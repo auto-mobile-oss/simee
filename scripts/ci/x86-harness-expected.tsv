@@ -1,0 +1,18 @@
+# Failures of AutoMobile's harness that x86-harness.sh expects on emu's x86 board (#4823), read by
+# x86-harness-verdict.py, which says what the words mean. Tab-separated: form factors, step, always or
+# sometimes, a pattern the step's log must match, why. A row needs a reason that isn't the board: the
+# same failure on QEMU's board (`board: qemu` in x86-images.yml), or a gap docs/automobile-tool-matrix.md
+# names. A failure that isn't here, or doesn't match, fails the job; so does a step here that passes.
+
+# What emu doesn't do on any host.
+*	deviceSnapshot --action capture --snapshotName simee-harness	always	Unable to save snapshot: This feature is not currently supported	no VM snapshots (#173)
+
+# What the device doesn't have: AutoMobile says so and does nothing.
+tv,watch,auto	rotate --orientation landscape --lockOrientation true	always	rotate is not supported on	a fixed display
+tv,watch,auto	rotate --orientation portrait	always	rotate is not supported on	a fixed display
+tv,watch	recentApps	always	recentApps is not supported on	no recent apps screen
+tv	phoneCall --action call --phoneNumber 5551234	always	Emulator console rejected command: radio is off	a TV has no telephony
+tv	phoneCall --action cancel --phoneNumber 5551234	always	no current call to/from number	a TV has no telephony
+tv	openLink --url https://example.com	always	resolves only to the framework stub	no browser on the TV image
+watch	openLink --url https://example.com	always	Wear OS has no browser	no browser on a watch
+tv	simee:screen_lock,foreground	always	The device does not support lock screen	a TV has no lock screen

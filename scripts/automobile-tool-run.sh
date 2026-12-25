@@ -117,6 +117,9 @@ am_run_tools() {
       *)
         fail=$((fail + 1))
         echo "$out" | tail -8 >"$log/fail-$(printf '%s' "$line" | tr -c 'A-Za-z0-9' _).log"
+        # HARNESS_FAIL_SHOT=<serial>: the Android device's screen as the tool left it.
+        [ -z "${HARNESS_FAIL_SHOT:-}" ] || "${ADB:-adb}" -s "$HARNESS_FAIL_SHOT" exec-out 'screencap -p 2>/dev/null' \
+          </dev/null >"$log/fail-$(printf '%s' "$line" | tr -c 'A-Za-z0-9' _).png" 2>/dev/null || true
         ;;
     esac
     printf '%-40s %s %6d ms%s\n' "$line" "$result" "$ms" "$([ "$calls" -eq 0 ] || echo "  $calls escaped")"
