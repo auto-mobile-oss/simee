@@ -111,8 +111,8 @@ shell busy loop showed as user samples; 0 missed rounds and 0 unreadable vCPUs i
 
 - Sample times are emu's monotonic clock from its start; put them on the guest's boot clock
   (`sim_core::clock`'s vtimer mapping) so the trace merges with an on-device one (#167).
-- KVM: the same rendezvous with `KVM_GET_ONE_REG` at a kicked exit (`Hypervisor::use_profiler`
-  is a no-op there now).
+- KVM on arm64: the same rendezvous with `KVM_GET_ONE_REG` at a kicked exit
+  (`Hypervisor::use_profiler` is a no-op there now). KVM on x86 has it ("x86-64 on KVM" below).
 - A user build has no root for kallsyms: symbols embedded in `kernel-ranchu` plus the KASLR slide
   from TTBR1 (the 2026-12-04 note on #186).
 - Whose samples: EL0 samples need the process's mappings (`/proc/<pid>/maps` over adb, keyed by
@@ -122,3 +122,20 @@ shell busy loop showed as user samples; 0 missed rounds and 0 unreadable vCPUs i
   is not walked.
 - The `profile_vm {device, seconds, rate}` method, and the overhead measured on a Mac at 1 kHz
   (the issue's target is a few percent).
+
+## x86-64 on KVM (#4825)
+
+simee's x86 board on KVM samples the same way: one kick per round (`emu_kvm::Kicks`, which can't
+miss a vCPU), and each vCPU answers at the `EINTR` exit the kick makes.
+
+- **Registers:** `KVM_GET_REGS` and `KVM_GET_SREGS`. The privilege level is SS's DPL.
+- **Idle:** a halted vCPU waits inside `KVM_RUN` (the kernel has the local APICs), so it is kicked
+  like the others, and `KVM_GET_MP_STATE` says it is halted, or not started yet.
+- **The walk:** `emu-x86walk`, the page walk proved in Lean, with writes to the tables dropped, so
+  sampling sets no accessed bit. SMAP is ignored, so a kernel sample can read a process's stack.
+- **Frames:** the RBP chain has arm64's record layout. An interrupt's or a system call's entry
+  leaves RBP at its saved registers with bit 0 set; the walk goes on from the RIP and RBP saved
+  there, so an x86 stack can pass from the kernel into the process that called it.
+- **Limits:** code without frame pointers ends a stack early. A caller is looked up 4 bytes before
+  its return address, as on arm64, so an interrupted instruction in a function's first 4 bytes is
+  named after the function before it.
