@@ -230,6 +230,7 @@ coherence! {
     smc_rewritten, long_smc_rewritten, 10_000, rewrites;
     smc_in_the_running_block, long_smc_in_the_running_block, 60, in_the_running_block;
     smc_over_the_edge_of_a_line, long_smc_over_the_edge_of_a_line, 600, over_the_edge;
+    smc_over_two_pages, long_smc_over_two_pages, 1_000, over_two_pages;
     smc_beside, long_smc_beside, 3_000, stores_beside;
     smc_in_a_loop, long_smc_in_a_loop, 20_000, in_a_loop;
     smc_of_forgotten_blocks, long_smc_of_forgotten_blocks, 20_000, forgotten;
@@ -1296,6 +1297,49 @@ fn over_the_edge(rounds: u32) {
             }
         }
         drive("smc-edges", &how, g, rounds * 2 * all.len() as u32, alone);
+    }
+}
+
+/// An instruction whose last two bytes are in the next page: they are rewritten there, or another frame with others comes behind that
+/// address. It is the first of its block, or behind a `nop`.
+fn over_two_pages(rounds: u32) {
+    const SECOND: u64 = VA + PAGE;
+    for how in ways(&[1, 2, 4]) {
+        let g = guest(&how, None, None, |a, c| {
+            let check = |a: &mut CodeAssembler| {
+                for entry in [SECOND - 3, SECOND - 4] {
+                    a.mov(edi, entry as u32)?;
+                    ask(a, c, act::CALL)?;
+                }
+                round(a)
+            };
+            // The number goes into the upper half of the constant.
+            let number = |a: &mut CodeAssembler, to: u64| {
+                next(a)?;
+                a.shl(ebp, 16)?;
+                a.mov(word_ptr(to), r12w)
+            };
+            a.xor(r12d, r12d)?;
+            repeat(a, rounds, |a| {
+                for n in [2, 1] {
+                    number(a, frame(n))?;
+                    a.mov(qword_ptr(PTES + 8), (frame(n) | 7) as i32)?;
+                    shoot(a, c, SECOND, Flush::Invlpg)?;
+                    check(a)?;
+                    number(a, SECOND)?;
+                    check(a)?;
+                }
+                Ok(())
+            })
+        });
+        // nop; mov eax, n << 16; ret
+        g.ram.write(frame(1) - 4, &[0x90, 0xb8, 0, 0]).expect("in RAM");
+        for n in [1, 2] {
+            g.ram.write(frame(n), &[0, 0, 0xc3]).expect("in RAM");
+        }
+        g.word(PTES, frame(0) | 7);
+        g.word(PTES + 8, frame(1) | 7);
+        drive("smc-two-pages", &how, g, rounds * 4, alone);
     }
 }
 

@@ -513,7 +513,8 @@ impl Drop for PixelBufferPool {
 /// The H.264 profile to ask for; the level follows the frame size and rate (`AutoLevel`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum H264Profile {
-    /// Baseline with `constraint_set1`: what every WebRTC endpoint decodes (macOS 12 on).
+    /// Baseline with `constraint_set1`: what every WebRTC endpoint decodes (macOS 12 on). Apple's software
+    /// encoder knows it only as Baseline, which [`CompressionSession::new`] then asks for.
     ConstrainedBaseline,
     Baseline,
     Main,
@@ -727,7 +728,14 @@ impl CompressionSession {
         // SAFETY: every key below is one of VideoToolbox's constant strings, live for the process.
         unsafe {
             self.set("RealTime", kVTCompressionPropertyKey_RealTime, boolean(config.real_time))?;
-            self.set("ProfileLevel", kVTCompressionPropertyKey_ProfileLevel, profile)?;
+            let set = self.set("ProfileLevel", kVTCompressionPropertyKey_ProfileLevel, profile);
+            // Apple's software encoder refuses the Constrained Baseline name (-12902), but
+            // its Baseline is that profile: the SPS has `constraint_set1`. The hardware encoder's doesn't.
+            if set.is_err() && config.profile == H264Profile::ConstrainedBaseline && !self.query_hardware() {
+                self.set("ProfileLevel", kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Baseline_AutoLevel)?;
+            } else {
+                set?;
+            }
             self.set("AllowFrameReordering", kVTCompressionPropertyKey_AllowFrameReordering, boolean(false))?;
             if config.max_keyframe_interval > 0 {
                 let n = number_i32(i32::try_from(config.max_keyframe_interval).unwrap_or(i32::MAX))?;

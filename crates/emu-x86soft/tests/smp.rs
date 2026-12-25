@@ -1004,28 +1004,32 @@ fn the_halves_of_16_bytes_are_never_seen_apart() {
     }
 }
 
+/// Where a `mov eax, imm32` that others write is. The second is over the end of a page, its number all in the next one: no block has
+/// that, and the interpreter keeps it decoded.
+const IN_A_PAGE: u64 = 0x1a_0040;
+const OVER_TWO: u64 = 0x1a_0fff;
+
 /// A function is written, and then the number that says which: who sees the number runs the new code. Its page is translated, linked and
 /// run by all of them meanwhile.
 #[test]
 fn code_that_another_vcpu_changed_is_seen_in_order() {
     const CPUS: usize = 4;
-    const FUNCTION: u64 = 0x1a_0040;
     let rounds = times(20_000);
     let (number, wrong, quit) = (word(1), word(2), word(3));
-    for mode in modes() {
+    for (mode, function) in modes().into_iter().flat_map(|m| [IN_A_PAGE, OVER_TWO].map(|f| (m, f))) {
         let g = smp(mode, Size::cpus(CPUS), |a| {
             let mut reader = a.create_label();
             a.test(r15, r15)?;
-            a.mov(r12, FUNCTION)?;
+            a.mov(r12, function)?;
             a.jnz(reader)?;
             // mov eax, 0; ret
             a.mov(rax, 0xc300_0000_00b8u64)?;
-            a.mov(qword_ptr(FUNCTION), rax)?;
+            a.mov(qword_ptr(function), rax)?;
             meet(a, word(0), CPUS)?;
             let mut again = a.create_label();
             a.mov(r14d, 1)?;
             a.set_label(&mut again)?;
-            a.mov(dword_ptr(FUNCTION + 1), r14d)?;
+            a.mov(dword_ptr(function + 1), r14d)?;
             a.mov(dword_ptr(number), r14d)?;
             a.mov(ecx, r14d)?;
             a.and(ecx, 0x7f)?;
@@ -1058,7 +1062,7 @@ fn code_that_another_vcpu_changed_is_seen_in_order() {
             finish(a, CPUS)
         });
         g.run();
-        assert_eq!(g.peek(wrong), 0, "{mode:?}, of {}", g.peek(wrong + 8));
+        assert_eq!(g.peek(wrong), 0, "{mode:?} at {function:x}, of {}", g.peek(wrong + 8));
     }
 }
 
@@ -1067,10 +1071,9 @@ fn code_that_another_vcpu_changed_is_seen_in_order() {
 #[test]
 fn an_instruction_is_patched_behind_a_breakpoint() {
     const CPUS: usize = 4;
-    const FUNCTION: u64 = 0x1a_0040;
     let rounds = meetings(5_000);
     let (answers, wrong, quit) = (word(1), word(2), word(3));
-    for mode in modes() {
+    for (mode, function) in modes().into_iter().flat_map(|m| [IN_A_PAGE, OVER_TWO].map(|f| (m, f))) {
         let g = smp(mode, Size::cpus(CPUS), |a| {
             let (mut sync, mut breakpoint, mut over) = (a.create_label(), a.create_label(), a.create_label());
             a.jmp(over)?;
@@ -1092,14 +1095,14 @@ fn an_instruction_is_patched_behind_a_breakpoint() {
             a.add(qword_ptr(rsp), 4)?;
             a.iretq()?;
             a.set_label(&mut over)?;
-            a.mov(r12, FUNCTION)?;
+            a.mov(r12, function)?;
             let mut reader = a.create_label();
             a.test(r15, r15)?;
             a.jnz(reader)?;
             gate(a, FLUSH, sync, 0)?;
             gate(a, 3, breakpoint, 0)?;
             a.mov(rax, 0xc300_0000_00b8u64)?;
-            a.mov(qword_ptr(FUNCTION), rax)?;
+            a.mov(qword_ptr(function), rax)?;
             meet(a, word(0), CPUS)?;
             a.mov(r14d, 1)?;
             let mut again = a.create_label();
@@ -1110,9 +1113,9 @@ fn an_instruction_is_patched_behind_a_breakpoint() {
             for step in 0..3 {
                 a.mov(dword_ptr(answers), 0)?;
                 match step {
-                    0 => a.mov(byte_ptr(FUNCTION), 0xcc)?,
-                    1 => a.mov(dword_ptr(FUNCTION + 1), ebx)?,
-                    _ => a.mov(byte_ptr(FUNCTION), 0xb8)?,
+                    0 => a.mov(byte_ptr(function), 0xcc)?,
+                    1 => a.mov(dword_ptr(function + 1), ebx)?,
+                    _ => a.mov(byte_ptr(function), 0xb8)?,
                 }
                 icr(a, 0, 0xc_4000 | u32::from(FLUSH))?;
                 wait_for(a, answers, CPUS as i32 - 1)?;
@@ -1141,8 +1144,8 @@ fn an_instruction_is_patched_behind_a_breakpoint() {
             finish(a, CPUS)
         });
         g.run();
-        assert_eq!(g.peek(wrong), 0, "{mode:?}: {:x}", g.peek(wrong + 8));
-        assert_eq!(g.peek(FUNCTION + 1) as u32, u32::from_ne_bytes([rounds as u8; 4]), "{mode:?}");
+        assert_eq!(g.peek(wrong), 0, "{mode:?} at {function:x}: {:x}", g.peek(wrong + 8));
+        assert_eq!(g.peek(function + 1) as u32, u32::from_ne_bytes([rounds as u8; 4]), "{mode:?} at {function:x}");
     }
 }
 

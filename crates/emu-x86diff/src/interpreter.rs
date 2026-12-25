@@ -3,18 +3,18 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use emu_x86cpu::{CodeSize, CpuModel, CpuState, Exception, rflags, seg, vector};
-use emu_x86dec::{Fault, Insn, Mode, Op, decode};
-use emu_x86interp::{By, Env, Flush, Step, step};
+use emu_x86cpu::{Activity, CodeSize, CpuModel, CpuState, Exception, cr0, rflags, seg, vector};
+use emu_x86dec::{Insn, Mode, Op, Operand, decode};
+use emu_x86interp::{By, Env, Flush, Step, Stop, turn};
 use emu_x86run::Vector;
-use emu_x86walk::{Access, Memory, Operation, Outcome as Walk, physical, walk};
+use emu_x86walk::{Access, Memory, Operation, Outcome as Walk, is_canonical, physical, walk};
 
 use crate::accesses::prefixes;
 use crate::case::Case;
 use crate::engine::Engine;
-use crate::forms::{cpu_model, offered, runs_alone};
+use crate::forms::{NO_TABLES, cpu_model, offered, runs_alone};
 use crate::layout::{self, HIGH, PAGE, Ram, STUBS, control};
-use crate::monitor::{STUB_LEN, TSS};
+use crate::monitor::{CURRENT, LEFT, STUB_LEN, TSS};
 use crate::outcome::{End, Outcome, Slot, System, port_value, visible};
 
 /// Steps a case may take, iterations of a repeated instruction included.
@@ -32,6 +32,8 @@ struct Machine {
     cr8: u8,
     /// It answers as AMD's CPUs do where they read an instruction in their own way.
     amd: bool,
+    /// The instruction fetched last, as an AMD CPU reads it. Only with `amd`.
+    insn: Option<Insn>,
     /// `Err` where the host isn't x86-64 Linux.
     vector: Result<Vector, emu_x86run::Error>,
     /// Why the case can't go on, when that isn't the guest's doing.
@@ -65,10 +67,20 @@ impl Machine {
             }
             assert!(part <= PAGE as usize, "an access longer than a page");
             out[n] = match walk(&mut self.memory, &s.paging(&self.model), from, access) {
+                // The monitor's view goes on past what this engine has, where the real one has more slots.
+                Walk::Mapped(page) if physical(page, from) + part as u64 > self.memory.0.len() as u64 => {
+                    self.unsupported = Some(NO_TABLES.into());
+                    return Err(Exception::protection(0));
+                }
                 Walk::Mapped(page) => (physical(page, from), part),
                 Walk::NotCanonical => return Err(Exception::protection(0)),
                 Walk::Fault(code) => return Err(Exception::page_fault(code, from)),
-                Walk::NoMemory(_) | Walk::Again => unreachable!("one CPU, and tables inside its memory"),
+                Walk::NoMemory(_) => {
+                    // The case took other tables. It ends here: what is raised is never looked at.
+                    self.unsupported = Some(NO_TABLES.into());
+                    return Err(Exception::protection(0));
+                }
+                Walk::Again => unreachable!("there is one CPU"),
             };
         }
         Ok(out)
@@ -95,17 +107,35 @@ impl Machine {
 
 impl Env for Machine {
     fn fetch(&mut self, s: &CpuState, at: u64, into: &mut [u8; 15]) -> Result<usize, Exception> {
-        let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
+        let by = current(s);
         let len = ((PAGE - at % PAGE) as usize).min(15);
         self.get(s, at, Access { kind: Operation::Fetch, by }, &mut into[..len])?;
+        if self.amd {
+            self.read_as_amd(s, at, into, len);
+        }
         Ok(len)
     }
 
     fn read(&mut self, s: &CpuState, at: u64, by: By, into: &mut [u8]) -> Result<(), Exception> {
+        if by != By::Implicit
+            && let Some(slot) = self.whole_slot(false, s, into.len())
+        {
+            check_slot(s, at, slot)?;
+            self.pieces(s, at, slot, Access { kind: Operation::Read, by })?;
+        }
         self.get(s, at, Access { kind: Operation::Read, by }, into)
     }
 
     fn write(&mut self, s: &CpuState, at: u64, by: By, from: &[u8]) -> Result<(), Exception> {
+        let mut whole = [0; 8];
+        let mut from = from;
+        if by == current(s)
+            && let Some(slot) = self.whole_slot(true, s, from.len())
+        {
+            check_slot(s, at, slot)?;
+            whole[..2].copy_from_slice(from);
+            from = &whole[..slot];
+        }
         let pieces = self.pieces(s, at, from.len(), Access { kind: Operation::Write, by })?;
         self.put(pieces, from);
         Ok(())
@@ -183,11 +213,42 @@ impl Env for Machine {
     }
 }
 
-/// The memory with one slot, and the TSS as the monitor leaves it for that slot.
+/// Who the code running now accesses memory as.
+fn current(s: &CpuState) -> By {
+    if s.cpl() == 3 { By::User } else { By::Supervisor }
+}
+
+/// What the segment, the canonical addresses and the alignment say of a whole slot, of which the interpreter saw 2 bytes.
+fn check_slot(s: &CpuState, at: u64, size: usize) -> Result<(), Exception> {
+    let more = size as u64 - 1;
+    let stack = &s.seg[seg::SS];
+    let inside = if s.code_size() == CodeSize::Bits64 {
+        [at, at.wrapping_add(more)].iter().all(|&a| is_canonical(a, false))
+    } else {
+        let from = at.wrapping_sub(stack.base) & 0xffff_ffff;
+        let bit = |n: u32| stack.attrs & 1 << n != 0;
+        // An expand-down segment is what its limit leaves out.
+        if bit(2) {
+            from > stack.limit.into() && from + more <= if bit(14) { 0xffff_ffff } else { 0xffff }
+        } else {
+            from + more <= stack.limit.into()
+        }
+    };
+    if !inside {
+        return Err(Exception::stack(0));
+    }
+    let checked = s.cpl() == 3 && s.cr0 & cr0::AM != 0 && s.rflags & rflags::AC != 0;
+    if checked && !at.is_multiple_of(size as u64) { Err(Exception::alignment()) } else { Ok(()) }
+}
+
+/// The memory with one slot, and the TSS and the monitor's own words as it leaves them for that slot: a case that loads
+/// the monitor's tables runs the monitor.
 fn image() -> Vec<u8> {
     let mut memory = vec![0; layout::ram_len(1) as usize];
     layout::build(&mut memory, 1);
     memory.set_word(TSS - HIGH + 0x24, HIGH + layout::slot(0) + control::TOP);
+    memory.set_word(CURRENT - HIGH, HIGH + layout::slot(0));
+    memory.set_word(LEFT - HIGH, 0);
     memory
 }
 
@@ -200,6 +261,7 @@ impl Interpreter {
             ports: Vec::new(),
             cr8: 0,
             amd: false,
+            insn: None,
             vector: Vector::new(&offered()),
             unsupported: None,
         };
@@ -230,14 +292,14 @@ impl Interpreter {
 
     fn try_one(&mut self, case: &Case, mut s: CpuState) -> Outcome {
         self.slot.fill(&mut self.machine.memory.0, case);
+        if case.mode == Mode::Bits16 {
+            // The monitor's IRET loads only SP, and on AMD's CPUs all the rest stays as the monitor has it.
+            s.gpr[4] = s.gpr[4] & 0xffff | if self.machine.amd { layout::FRAME & !0xffff } else { 0 };
+        }
         (self.machine.unsupported, self.machine.cr8) = (None, 0);
         let end = catch_unwind(AssertUnwindSafe(|| self.machine.execute(&mut s))).unwrap_or_else(|panic| {
             let text = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()));
-            match text {
-                // `step` has no module for the instruction yet.
-                Some(why) if why.starts_with("not implemented: ") => End::Unsupported(why),
-                text => End::Panic(text.unwrap_or_else(|| "with no message".into())),
-            }
+            End::Panic(text.unwrap_or_else(|| "with no message".into()))
         });
         let ports = std::mem::take(&mut self.machine.ports);
         if matches!(end, End::Shutdown | End::Hang | End::Unsupported(_) | End::Panic(_)) {
@@ -279,10 +341,6 @@ fn system(s: &CpuState, cr8: u8) -> System {
     }
 }
 
-fn vectored(e: Exception) -> End {
-    End::Vector { vector: e.vector, code: e.code, address: e.address }
-}
-
 /// Rewrites an instruction that AMD's CPUs read as another, as an EPYC 9V74 did, to that one for Intel's.
 pub fn as_amd(mode: Mode, bytes: &mut [u8]) {
     let (before, rex) = prefixes(mode, bytes);
@@ -298,86 +356,103 @@ pub fn as_amd(mode: Mode, bytes: &mut [u8]) {
             // DS means nothing in 64-bit mode.
             bytes[..count].iter_mut().filter(|b| matches!(b, 0xf2 | 0xf3)).for_each(|b| *b = 0x3e);
         }
+        // REX.W doesn't widen a far pointer: LSS, LFS, LGS, and far calls and jumps through memory.
+        ([0x0f, 0xb2 | 0xb4 | 0xb5, ..], _) => narrow(bytes, count, rex),
+        ([0xff, modrm, ..], _) if matches!(modrm >> 3 & 7, 3 | 5) && modrm >> 6 != 3 => narrow(bytes, count, rex),
         _ => {}
     }
 }
 
+/// Takes REX.W off, and the operand size prefix that it still overrides.
+fn narrow(bytes: &mut [u8], at: usize, rex: Option<u8>) {
+    if let Some(rex) = rex.filter(|b| b & 8 != 0) {
+        bytes[..at].iter_mut().filter(|b| **b == 0x66).for_each(|b| *b = 0x3e);
+        bytes[at] = rex & !8;
+    }
+}
+
 impl Machine {
-    /// Runs until something ends the case, and leaves `s` as the handler would find it in its frame.
+    /// Runs until something ends the case, and leaves `s` as the handler would find it in its frame. Everything
+    /// goes through the image's IDT, as on the real CPU: the frame is part of what is compared.
     fn execute(&mut self, s: &mut CpuState) -> End {
         for _ in 0..LIMIT {
-            let trap = s.rflags & rflags::TF != 0;
-            let insn = match self.next(s) {
-                Ok(insn) => insn,
-                Err(e) => return vectored(e),
-            };
-            if insn.op() == Op::Int3 {
-                s.rip = insn.next_pc();
-                return End::Vector { vector: vector::BP, code: None, address: None };
-            }
-            let done = self.advance(s, &insn);
+            let done = self.advance(s);
             if let Some(why) = self.unsupported.take() {
                 return End::Unsupported(why);
             }
             match done {
-                Err(e) => return vectored(e),
-                Ok(Step::Halt) => return End::Halt,
+                Err(Stop::Shutdown) => return End::Shutdown,
+                Err(Stop::Unsupported) => return End::Unsupported("the interpreter doesn't have it".into()),
+                Ok(Step::Halt) if s.activity == Activity::Halted => return End::Halt,
                 Ok(_) => {}
             }
-            // `int n` went through the IDT by itself, to one of the monitor's stubs.
-            if let Some(vector) = s.rip.checked_sub(STUBS).filter(|at| at / STUB_LEN < 256 && at % STUB_LEN == 0) {
-                return self.unwind(s, (vector / STUB_LEN) as u8);
-            }
-            // A trap after the instruction that began with TF set (SDM 3B 20.3.1.4), but for these, which go by the flags they
-            // load (tests/calls.rs).
-            let calls = matches!(insn.op(), Op::Syscall | Op::Sysret | Op::Sysretq);
-            if if calls { s.rflags & rflags::TF != 0 } else { trap } {
-                return vectored(Exception::debug());
+            // One of the monitor's stubs.
+            if let Some(at) = s.rip.checked_sub(STUBS).filter(|at| at / STUB_LEN < 256 && at % STUB_LEN == 0) {
+                return self.unwind(s, (at / STUB_LEN) as u8);
             }
         }
         End::Hang
     }
 
     /// One instruction, or one iteration of it.
-    fn advance(&mut self, s: &mut CpuState, insn: &Insn) -> Result<Step, Exception> {
+    fn advance(&mut self, s: &mut CpuState) -> Result<Step, Stop> {
+        if !self.amd {
+            return turn(s, self, &offered());
+        }
         const REGISTERS: [usize; 3] = [1, 6, 7];
-        let before = REGISTERS.map(|n| s.gpr[n]);
-        let done = step(s, self, insn);
+        let (before, wide) = (REGISTERS.map(|n| s.gpr[n]), s.code_size() == CodeSize::Bits64);
+        self.insn = None;
+        let done = turn(s, self, &offered());
         // A repeated string instruction with 32-bit addresses writes RCX, RSI and RDI as 32-bit registers. On an EPYC
         // 9V74 not when it did nothing: a count of 0, or a fault in its first iteration.
-        let repeats = (insn.rep() || insn.repne()) && insn.mem().is_some_and(|m| m.addr_size == 4);
-        if self.amd && repeats && s.code_size() == CodeSize::Bits64 && s.gpr[1] as u32 == before[0] as u32 {
+        let repeats = |i: &Insn| (i.rep() || i.repne()) && i.mem().is_some_and(|m| m.addr_size == 4);
+        if wide && self.insn.as_ref().is_some_and(repeats) && s.gpr[1] as u32 == before[0] as u32 {
             REGISTERS.iter().zip(before).for_each(|(&n, value)| s.gpr[n] = value);
         }
         done
     }
 
-    /// Fetches and decodes the instruction at RIP.
-    fn next(&mut self, s: &CpuState) -> Result<Insn, Exception> {
+    /// The bytes at RIP as an AMD CPU reads them, from `at` on, of which there are `len`; and what instruction they are.
+    fn read_as_amd(&mut self, s: &CpuState, at: u64, into: &mut [u8; 15], len: usize) {
         let mode = match s.code_size() {
             CodeSize::Bits16 => Mode::Bits16,
             CodeSize::Bits32 => Mode::Bits32,
             CodeSize::Bits64 => Mode::Bits64,
         };
-        let base = if mode == Mode::Bits64 { 0 } else { s.seg[seg::CS].base };
-        let mut bytes = [0; 15];
-        let mut len = self.fetch(s, base.wrapping_add(s.rip), &mut bytes)?;
-        loop {
-            if self.amd {
-                as_amd(mode, &mut bytes[..len]);
-            }
-            match decode(&offered(), mode, &bytes[..len], s.rip) {
-                Ok(insn) => return Ok(insn),
-                Err(Fault::NeedMore) => {
-                    let mut more = [0; 15];
-                    let got = self.fetch(s, base.wrapping_add(s.rip).wrapping_add(len as u64), &mut more)?.min(15 - len);
-                    bytes[len..len + got].copy_from_slice(&more[..got]);
-                    len += got;
-                }
-                Err(Fault::TooLong) => return Err(Exception::protection(0)),
-                Err(Fault::Undefined | Fault::NotOffered(..)) => return Err(Exception::undefined()),
-            }
+        let start = if mode == Mode::Bits64 { s.rip } else { s.seg[seg::CS].base.wrapping_add(s.rip) & 0xffff_ffff };
+        let done = at.wrapping_sub(start) as usize;
+        let mut whole = [0; 30];
+        let access = Access { kind: Operation::Fetch, by: current(s) };
+        // The part of an earlier page was read before.
+        if done >= 15 || done != 0 && self.get(s, start, access, &mut whole[..done]).is_err() {
+            return;
         }
+        whole[done..done + len].copy_from_slice(&into[..len]);
+        let mut have = (done + len).min(15);
+        // What this part means may depend on the next page, if there is one.
+        if have < 15 && self.get(s, at.wrapping_add(len as u64), access, &mut whole[have..15]).is_ok() {
+            have = 15;
+        }
+        as_amd(mode, &mut whole[..have]);
+        into[..len].copy_from_slice(&whole[done..done + len]);
+        self.insn = decode(&offered(), mode, &whole[..have], s.rip).ok();
+    }
+
+    /// How many bytes an AMD CPU moves where one of Intel's moves the 2 of a segment register on the stack, in a push, a
+    /// pop or a far return: all that RSP moves by.
+    fn whole_slot(&self, push: bool, s: &CpuState, size: usize) -> Option<usize> {
+        let insn = self.insn.as_ref().filter(|_| self.amd && size == 2)?;
+        let segment = matches!(insn.operand(0), Some(Operand::Reg(r)) if r.is_segment_register());
+        let far = matches!(insn.op(), Op::Retf | Op::Iret | Op::Iretd | Op::Iretq);
+        let (mode, sizes) = match s.code_size() {
+            CodeSize::Bits64 => (Mode::Bits64, [if far { 4 } else { 8 }, 2]),
+            CodeSize::Bits32 => (Mode::Bits32, [4, 2]),
+            CodeSize::Bits16 => (Mode::Bits16, [2, 4]),
+        };
+        let (legacy, rex) = prefixes(mode, insn.bytes());
+        let slot = if rex.is_some_and(|b| b & 8 != 0) { 8 } else { sizes[usize::from(legacy.contains(&0x66))] };
+        let op = if push { Op::Push } else { Op::Pop };
+        (segment && insn.op() == op || far && !push).then_some(slot)
     }
 
     /// Takes the frame of a delivery off IST1's stack, back into `s`.
@@ -422,6 +497,9 @@ mod tests {
         // `add eax, imm32` with its last byte on a page that isn't there.
         assert_eq!(end("64 user at=2ffc code=05010203"), (vector(14, Some(0x14), Some(0x3000)), 0x2ffc));
         assert_eq!(end("64 user at=8000000000000000 code="), (vector(13, Some(0), None), 1 << 63));
+        // mov cr3, rcx: the table of the monitor's pages as the root, by which it runs the monitor from address 1FFAH.
+        // That stops at the first use of the slot's linear address, on a Xeon 6975P-C too.
+        assert_eq!(end("64 kernel at=1ff6 code=f20f22d9 rcx=5000").0, End::Shutdown);
     }
     /// Each as an EPYC 9V74 and a Xeon 6975P-C ended it.
     #[test]
@@ -458,6 +536,53 @@ mod tests {
         assert_eq!(registers(both(&run(2, 0x4000))), ((0, 0x4002), (0, 0x4002)));
         assert_eq!(registers(both(&run(2, 0x3000))), ((upper | 2, upper | 0x3000), (2, 0x3000)));
         assert_eq!(registers(both(&run(2, 0x5fff))), ((1, 0x6000), (1, 0x6000)));
+    }
+
+    /// Each as EPYC 9V74 and 9V45 ended it.
+    #[test]
+    fn amds_segment_registers_take_whole_slots_of_the_stack() {
+        let mut intel = Interpreter::new(40);
+        let mut amd = Interpreter::new(40).on_amd(true);
+        let mut both = |case: &str| {
+            let case = case.parse().expect("a case");
+            (amd.run_one(&case).end, intel.run_one(&case).end)
+        };
+        let fault = |vector| End::Vector { vector, code: Some(0), address: None };
+        let page = |code, address| End::Vector { vector: 14, code: Some(code), address: Some(address) };
+        let ran = End::Vector { vector: 3, code: None, address: None };
+        // push es on a slot around 4 GiB, and with SP around 64 KiB; pop fs at the end of the canonical addresses
+        assert_eq!(both("32 user code=06 rsp=1").0, fault(vector::SS));
+        assert_eq!(both("16 user code=6606 rsp=1").0, fault(vector::SS));
+        // pop ss with an expand-down segment, then push es in it
+        assert_eq!(both("32 user code=1706 rsp=50e0 mem=50e0:7300000000000000").0, ran);
+        assert_eq!(both("64 user code=0fa1 rsp=7ffffffffffa").0, fault(vector::SS));
+        // pop es, pop gs and retf, misaligned for 4 or 8 bytes and not for 2, with AC
+        assert_eq!(both("32 user code=07 rsp=4716 flags=40202"), (fault(vector::AC), ran.clone()));
+        assert_eq!(both("64 user code=0fa9 rsp=41c2 flags=40202"), (fault(vector::AC), ran.clone()));
+        // pop gs with 66 and REX.W, whose slot goes on to a page that isn't there; the same with the CS of a retf
+        assert_eq!(both("64 kernel code=66480fa9 rsp=fffe").0, page(0, 0x10000));
+        assert_eq!(both("32 kernel code=cb rsp=fffa").0, page(0, 0x10000));
+    }
+
+    #[test]
+    fn amds_far_pointers_are_never_wide() {
+        let mut intel = Interpreter::new(40);
+        let mut amd = Interpreter::new(40).on_amd(true);
+        let mut both = |case: &str| {
+            let case = case.parse().expect("a case");
+            (amd.run_one(&case).gpr[1], intel.run_one(&case).gpr[1])
+        };
+        // lfs rcx, [r9] with 66 and REX.W; the same over two pages, and with no REX.W
+        let pointer = "rcx=ff0000 r9=5000 mem=5000:31000000000001000000";
+        assert_eq!(both(&format!("64 user code=66490fb409 {pointer}")), (0x31, 1 << 48 | 0x31));
+        assert_eq!(both(&format!("64 user at=1ffd code=66490fb409 {pointer}")), (0x31, 1 << 48 | 0x31));
+        assert_eq!(both(&format!("64 user code=66410fb409 {pointer}")), (0xff_0031, 0xff_0031));
+    }
+
+    #[test]
+    fn a_16_bit_stack_leaves_the_monitors_upper_half() {
+        let rsp = |amd: bool| Interpreter::new(40).on_amd(amd).run_one(&"16 user code=90 rsp=54800".parse().expect("a case")).gpr[4];
+        assert_eq!((rsp(false), rsp(true)), (0x4800, 0xffff_8080_0000_4800));
     }
 
     #[test]
