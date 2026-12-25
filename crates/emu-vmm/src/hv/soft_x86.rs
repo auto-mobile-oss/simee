@@ -33,10 +33,34 @@ const CODE_CACHE: u32 = 256 << 20;
 /// The running machine, for host memory mapped from any thread ([`current`]).
 static CURRENT: Mutex<Weak<Machine>> = Mutex::new(Weak::new());
 
-/// The machine that runs a guest in this process, if one does.
+/// Whether simee's own CPU runs this process's guest.
+pub(super) enum Running {
+    #[cfg_attr(not(hv_kvm_x86), allow(dead_code))]
+    Yes(Arc<Machine>),
+    /// It did, and is gone; what was mapped into it went with it.
+    Ended,
+    Never,
+}
+
+impl Running {
+    fn of(machine: &Weak<Machine>) -> Running {
+        match machine.upgrade() {
+            Some(machine) => Running::Yes(machine),
+            None if machine.ptr_eq(&Weak::new()) => Running::Never,
+            None => Running::Ended,
+        }
+    }
+}
+
 #[cfg_attr(not(hv_kvm_x86), allow(dead_code))]
-pub(super) fn current() -> Option<Arc<Machine>> {
-    CURRENT.lock().unwrap_or_else(PoisonError::into_inner).upgrade()
+pub(super) fn current() -> Running {
+    Running::of(&CURRENT.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Before another guest of this process.
+#[cfg_attr(not(hv_kvm_x86), allow(dead_code))]
+pub(super) fn forget() {
+    *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Weak::new();
 }
 
 pub struct Hypervisor {
@@ -144,7 +168,8 @@ fn run(machine: &Machine, idx: usize, board: &Board) -> Result<(), Error> {
         return Ok(());
     }
     if let End::Shutdown(why) = machine.run(idx, board)? {
-        board.cpus.request_stop(StopReason::Fault(format!("vcpu{idx}: triple fault ({why})")));
+        // A triple fault, or something this CPU doesn't have: it says which.
+        board.cpus.request_stop(StopReason::Fault(format!("vcpu{idx}: {why}")));
     }
     Ok(())
 }
@@ -268,6 +293,18 @@ mod tests {
         fn write(&self, offset: u64, data: &[u8]) {
             self.0.lock().expect("log").push((offset, data.len()));
         }
+    }
+
+    #[test]
+    fn a_machine_that_ended_is_not_one_that_never_was() {
+        let ram = Arc::new(GuestRam::new(0, 1 << 20).expect("ram"));
+        let hv = Hypervisor::new(1, Engine::Interpret);
+        hv.map_ram(&ram).expect("a machine");
+        let weak = Arc::downgrade(hv.machine().expect("it is there"));
+        assert!(matches!(Running::of(&weak), Running::Yes(_)));
+        drop(hv);
+        assert!(matches!(Running::of(&weak), Running::Ended));
+        assert!(matches!(Running::of(&Weak::new()), Running::Never));
     }
 
     #[test]

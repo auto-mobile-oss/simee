@@ -10,6 +10,8 @@ use emu_hvf::HostMemory;
 
 #[cfg(any(hv_kvm_x86, test))]
 pub use super::soft_x86::Engine;
+#[cfg(hv_kvm_x86)]
+use super::soft_x86::Running;
 use super::{ApicInfo, Eoi};
 use crate::vcpu::{Cpus, ForceExit};
 use crate::x86::boot::LongModeState;
@@ -30,15 +32,31 @@ pub enum Cpu {
     Soft(Engine),
 }
 
+/// The CPU that [`CPU_VAR`] asks for.
+#[cfg(hv_kvm_x86)]
+pub fn cpu() -> anyhow::Result<Cpu> {
+    chosen(std::env::var_os(CPU_VAR).as_deref()).map_err(anyhow::Error::msg)
+}
+
 /// What [`CPU_VAR`]'s value `var` asks for.
 #[cfg(any(hv_kvm_x86, test))]
-fn chosen(var: Option<&str>) -> Result<Cpu, String> {
-    match var.map(str::trim) {
+fn chosen(var: Option<&std::ffi::OsStr>) -> Result<Cpu, String> {
+    // What isn't UTF-8 is no CPU's name either way.
+    match var.map(|v| v.to_string_lossy()).as_deref().map(str::trim) {
         None | Some("" | "kvm") => Ok(Cpu::Kvm),
         Some("soft") => Ok(Cpu::Soft(Engine::Translate)),
         Some("interpreter") => Ok(Cpu::Soft(Engine::Interpret)),
         Some(other) => Err(format!("EMU_X86_CPU={other}: use kvm, soft or interpreter")),
     }
+}
+
+/// Whether `cpu` can be a machine's `cpus` CPUs.
+#[cfg(any(hv_kvm_x86, test))]
+fn check_count(cpu: Cpu, cpus: u32) -> anyhow::Result<()> {
+    if matches!(cpu, Cpu::Soft(_)) && cpus != 1 {
+        anyhow::bail!("simee's own x86-64 CPU runs one vCPU so far, and this guest has {cpus}: start it with -cores 1");
+    }
+    Ok(())
 }
 
 pub enum Hypervisor {
@@ -80,7 +98,7 @@ impl Hypervisor {
     /// KVM, or what [`CPU_VAR`] asks for.
     #[cfg(hv_kvm_x86)]
     pub fn new(cpus: u32) -> anyhow::Result<Hypervisor> {
-        let cpu = chosen(std::env::var(CPU_VAR).ok().as_deref()).map_err(anyhow::Error::msg)?;
+        let cpu = cpu()?;
         if let Cpu::Soft(engine) = cpu {
             eprintln!("emu: guest CPU in simee's own x86-64 CPU, not on KVM ({CPU_VAR}, {engine:?})");
         }
@@ -90,6 +108,9 @@ impl Hypervisor {
     /// The backend for `cpu`. It fails when that can't run here: neither stands in for the other.
     #[cfg(hv_kvm_x86)]
     pub fn on(cpu: Cpu, cpus: u32) -> anyhow::Result<Hypervisor> {
+        check_count(cpu, cpus)?;
+        // What an earlier guest left of simee's own CPU isn't this one's.
+        super::soft_x86::forget();
         Ok(match cpu {
             Cpu::Kvm => Hypervisor::Kvm(Arc::new(super::kvm_x86::Hypervisor::new(cpus)?)),
             Cpu::Soft(engine) => Hypervisor::Soft(Arc::new(super::soft_x86::Hypervisor::new(cpus, engine))),
@@ -125,7 +146,7 @@ impl Hypervisor {
 /// What an Android guest's machine asks for besides.
 #[cfg(hv_kvm_x86)]
 impl Hypervisor {
-    /// Lets `clock` drive the vCPUs' time. Elsewhere than on KVM it stays unbound.
+    /// Lets `clock` drive the vCPUs' time. Elsewhere than on KVM it stays unbound, and its commands say so.
     pub fn use_clock(&self, clock: &Arc<crate::clock::GuestClock>) {
         match self {
             Hypervisor::Kvm(hv) => hv.use_clock(clock),
@@ -135,7 +156,7 @@ impl Hypervisor {
         }
     }
 
-    /// Lets `hub` sample the vCPUs. Elsewhere than on KVM it stays unbound.
+    /// Lets `hub` sample the vCPUs. Elsewhere than on KVM it stays unbound, and refuses to start.
     pub fn use_profiler(&self, hub: &crate::profile::hub::Hub, cpus: u32, mem: &Arc<GuestRam>) {
         match self {
             Hypervisor::Kvm(hv) => hv.use_profiler(hub, cpus, mem),
@@ -184,8 +205,9 @@ impl Hypervisor {
 #[cfg(hv_kvm_x86)]
 pub fn map_raw(host: Arc<dyn HostMemory>, ipa: u64) -> anyhow::Result<()> {
     match super::soft_x86::current() {
-        Some(machine) => Ok(machine.map_host(host, ipa)?),
-        None => super::kvm_raw::map_raw(host, ipa),
+        Running::Yes(machine) => Ok(machine.map_host(host, ipa)?),
+        Running::Ended => anyhow::bail!("simee's own CPU has stopped"),
+        Running::Never => super::kvm_raw::map_raw(host, ipa),
     }
 }
 
@@ -193,8 +215,10 @@ pub fn map_raw(host: Arc<dyn HostMemory>, ipa: u64) -> anyhow::Result<()> {
 #[cfg(hv_kvm_x86)]
 pub fn unmap_raw(ipa: u64, len: usize) -> anyhow::Result<()> {
     match super::soft_x86::current() {
-        Some(machine) => Ok(machine.unmap_host(ipa, len as u64)?),
-        None => Ok(super::kvm_raw::unmap_raw(ipa, len)?),
+        Running::Yes(machine) => Ok(machine.unmap_host(ipa, len as u64)?),
+        // It let go of all of it.
+        Running::Ended => Ok(()),
+        Running::Never => Ok(super::kvm_raw::unmap_raw(ipa, len)?),
     }
 }
 
@@ -210,11 +234,28 @@ mod tests {
 
     #[test]
     fn the_cpu_is_kvms_unless_another_is_asked_for_by_name() {
+        let chosen = |var: Option<&str>| chosen(var.map(std::ffi::OsStr::new));
         for var in [None, Some(""), Some("kvm")] {
             assert_eq!(chosen(var), Ok(Cpu::Kvm), "{var:?}");
         }
         assert_eq!(chosen(Some("soft")), Ok(Cpu::Soft(Engine::Translate)));
         assert_eq!(chosen(Some("interpreter")), Ok(Cpu::Soft(Engine::Interpret)));
         assert_eq!(chosen(Some("tcg")), Err("EMU_X86_CPU=tcg: use kvm, soft or interpreter".into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_utf_8_is_an_error_and_not_kvm() {
+        use std::os::unix::ffi::OsStrExt;
+        let said = chosen(Some(std::ffi::OsStr::from_bytes(b"soft\xff"))).expect_err("no CPU's name");
+        assert!(said.ends_with("use kvm, soft or interpreter"), "{said}");
+    }
+
+    #[test]
+    fn more_than_one_cpu_of_ours_is_refused_with_what_to_do() {
+        let soft = Cpu::Soft(Engine::Translate);
+        assert!(check_count(soft, 1).is_ok() && check_count(Cpu::Kvm, 4).is_ok());
+        let said = check_count(soft, 4).expect_err("one so far").to_string();
+        assert!(said.contains("has 4") && said.contains("-cores 1"), "{said}");
     }
 }

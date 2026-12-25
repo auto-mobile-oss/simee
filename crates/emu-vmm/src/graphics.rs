@@ -5,7 +5,7 @@ use std::path::PathBuf;
 #[cfg(any(test, target_os = "macos"))]
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -427,15 +427,16 @@ type GpuMaker = Box<dyn FnOnce(Arc<emu_gfxstream::Renderer>) -> virtio::gpu::Gpu
 /// it took the translator, to remove at teardown.
 ///
 /// What the renderer writes there isn't reported ([`GuestRam::wrote`]): it asks for an address without a
-/// length, from its own threads, and doesn't say whether it reads or writes. So it gets none in RAM that
+/// length, from its own threads, and doesn't say whether it reads or writes. So it gets none into RAM that
 /// somebody listens to ([`dma_pointer`]).
 fn install_dma_translator(
     r: &Arc<emu_gfxstream::Renderer>,
     ram: Arc<GuestRam>,
     area: Option<Arc<GuestRam>>,
 ) -> Option<Arc<emu_gfxstream::Renderer>> {
+    let elsewhere = OnceLock::new();
     let translate: emu_gfxstream::DmaTranslator =
-        Box::new(move |gpa| dma_pointer(&ram, area.as_deref(), gpa).map_or(std::ptr::null_mut(), |h| h.as_ptr()));
+        Box::new(move |gpa| dma_pointer(&ram, area.as_deref(), &elsewhere, gpa).map_or(std::ptr::null_mut(), |h| h.as_ptr()));
     match r.set_dma_translator(Some(translate)) {
         Ok(()) => Some(r.clone()),
         Err(e) => {
@@ -454,19 +455,20 @@ pub(crate) fn dma_refusals() -> u64 {
     DMA_REFUSED.swap(0, Ordering::Relaxed)
 }
 
-/// The host memory at `gpa` for the renderer to use when it likes. None in RAM whose writes somebody has to hear of
-/// (a CPU translator, which may have code from there): nobody would tell it of these.
-fn dma_pointer(ram: &GuestRam, area: Option<&GuestRam>, gpa: u64) -> Option<emu_hvf::HostRange> {
+/// The host memory at `gpa` for the renderer to use when it likes. It gets none of the RAM whose writes somebody has to hear
+/// of (a CPU translator, which may have code from there), since nobody would tell of these. The renderer uses a null pointer as
+/// it is, so it gets the same place in `elsewhere`: as much memory as the RAM, empty at first and never the guest's.
+fn dma_pointer(ram: &GuestRam, area: Option<&GuestRam>, elsewhere: &OnceLock<Option<GuestRam>>, gpa: u64) -> Option<emu_hvf::HostRange> {
     let Some(range) = ram.host_range(gpa, 1) else { return area?.host_range(gpa, 1) };
     if !ram.reports_writes() {
         return Some(range);
     }
     if DMA_REFUSED.fetch_add(1, Ordering::Relaxed) == 0 {
         eprintln!(
-            "emu: the renderer asked for guest RAM at {gpa:#x} to use directly, which simee's own CPU can't allow; what it draws there is lost"
+            "emu: the renderer asked for guest RAM at {gpa:#x} to use directly, which simee's own CPU can't allow; it gets empty memory instead, so that image is wrong"
         );
     }
-    None
+    elsewhere.get_or_init(|| GuestRam::new(ram.base(), ram.len()).ok()).as_ref()?.host_range(gpa, 1)
 }
 
 /// The GPU of a boot whose vCPUs started while its renderer was still initializing.
@@ -715,12 +717,17 @@ mod tests {
     #[test]
     fn the_renderer_gets_no_pointer_into_ram_that_is_listened_to() {
         let [ram, area] = [0x4000_0000, 0x8000_0000].map(|at| GuestRam::new(at, 0x8000).expect("ram"));
-        let at = |gpa| dma_pointer(&ram, Some(&area), gpa).map(|r| r.as_ptr());
+        let elsewhere = OnceLock::new();
+        let at = |gpa| dma_pointer(&ram, Some(&area), &elsewhere, gpa).map(|r| r.as_ptr());
         let of = |ram: &GuestRam, gpa| ram.host_range(gpa, 1).map(|r| r.as_ptr());
         assert_eq!(at(0x4000_1000), of(&ram, 0x4000_1000));
         dma_refusals();
         ram.on_write(Box::new(|_, _| ())).expect("the first listener");
-        assert_eq!(at(0x4000_1000), None);
+        let given = at(0x4000_1000);
+        let empty = elsewhere.get_or_init(|| panic!("it isn't there yet"));
+        assert_eq!(given, of(empty.as_ref().expect("memory"), 0x4000_1000));
+        assert!(given.is_some() && given != of(&ram, 0x4000_1000), "neither null nor the guest's");
+        assert_eq!(empty.as_ref().map(|e| (e.base(), e.len())), Some((ram.base(), ram.len())), "as much after it as in the RAM");
         assert_eq!(at(0x8000_1000), of(&area, 0x8000_1000), "the address space's area never holds translated code");
         assert_eq!(at(0x9000_0000), None);
         assert_eq!(dma_refusals(), 1, "an address that isn't memory isn't counted");
