@@ -1975,6 +1975,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          devices simee's emu runs), stock through the adb binary. Not on iOS: a simulator has no such radios",
     ),
     (
+        "media_session",
+        "device, action?(get|play|pause|play-pause|next|previous|stop|fast-forward|rewind), bundle_id?, state?, timeout_ms?, backend?(auto|native|stock)",
+        "Android's media sessions (#2520). get (the default) answers each session's package, tag, playback state, position, speed, actions and \
+         metadata, and which one media keys go to; bundle_id keeps one app's. With state (playing, paused, stopped, buffering, ...) it waits \
+         until a session reports it, for timeout_ms (default 10000), and answers matched. Any other action is a transport key, sent as a \
+         headset sends it to the media button session: the answer says who took it, its state before and after, and restore, the key that \
+         undoes it. With bundle_id a key that would go to another app is refused and not sent. Positions are what the session last reported. \
+         Volumes are audio_volume's",
+    ),
+    (
         "jobs",
         "device, bundle_id?, run?, force?, backend?(auto|native|stock)",
         "Android's scheduled jobs (#2513), from `dumpsys jobscheduler`: each job's id, user, package, service, whether WorkManager \
@@ -3212,8 +3222,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "audio_volume",
-        "device, level(0-100); iOS: set?",
-        "Device output volume. iOS: 100 = unity, for audio clients started afterwards. Android: the media stream's volume index, \
+        "device, level(0-100); Android: stream?(music|ring|alarm); iOS: set?",
+        "Device output volume. iOS: 100 = unity, for audio clients started afterwards. Android: a stream's volume index (stream, default music, what apps play on), \
          the level scaled to its range, live (`cmd media_session volume`, or `media volume` on older images; as root on \
          API 34, whose shell is refused)",
     ),
@@ -4126,6 +4136,7 @@ const ANDROID_ONLY: &[&str] = &[
     "intent",
     "jobs",
     "alarms",
+    "media_session",
     "phone_call",
     "sms",
     "sensor",
@@ -10212,6 +10223,7 @@ pub(crate) mod tests {
             "every parameter is optional, and it samples a running emu's vCPUs for whole seconds: android_vm_profile.rs tests its options and report",
         ),
         ("mem_heap", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
+        ("media_session", "every parameter is optional: android_media_session.rs runs it on a fake player"),
         ("mem_vmmap", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
         ("mem_meminfo", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
         ("mem_alloc_sites", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
