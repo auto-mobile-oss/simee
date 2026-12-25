@@ -1,0 +1,69 @@
+name: invalidate finds
+
+# For this branch alone: which planted mistakes (crates/emu-x86soft/tests/mistakes) the random invalidations find. Never merged.
+on:
+  push:
+    branches: [work/4838-nightly-invalidate-lab]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: work-4838-nightly-invalidate-lab
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+  CARGO_INCREMENTAL: 1
+
+jobs:
+  finds:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: lscpu | grep 'Model name'; nproc
+      - name: Without a mistake
+        shell: bash
+        run: |
+          cargo test --locked -p simee-emu-x86soft --test invalidate --test invalidate_smp -- --nocapture 2>&1 | grep -av '^invalidate_smp: seed'
+          export RUSTFLAGS="--cap-lints warn"
+          SIMEE_X86_INVALIDATE_SEEDS=2000 cargo test --locked --release -p simee-emu-x86soft --test invalidate -- --nocapture 2>&1 | cut -c1-400
+          SIMEE_X86_INVALIDATE_SEEDS=1000 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture 2>&1 | grep -av '^invalidate_smp: seed' | cut -c1-400
+      - name: Mistakes
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          export RUSTFLAGS="--cap-lints warn"
+          dir=crates/emu-x86soft/tests/mistakes
+          run() { # NAME TEST FIRST SEEDS LIMIT
+            r=0
+            begin=$SECONDS
+            SIMEE_X86_INVALIDATE_SEED=$3 SIMEE_X86_INVALIDATE_SEEDS=$4 timeout -s KILL "$5" "$RUNNER_TEMP/$2" --nocapture > "$RUNNER_TEMP/out" 2>&1 || r=$?
+            seeds=$(grep -aoE '^seed [0-9]+, [^:]*(more|[a-z]):' "$RUNNER_TEMP/out" | sed -E 's/^seed ([0-9]+),.*and ([0-9]+) times of ([0-9]+) more:/\1(\2\/\3)/; s/^seed ([0-9]+),.*/\1/' | tr '\n' ' ')
+            [ $r = 0 ] && found=- || found=FOUND
+            [ $r = 0 ] || [ -n "$seeds" ] || seeds="no report: $(grep -a 'panicked\|SIG\|signal' "$RUNNER_TEMP/out" | head -2 | cut -c1-160 | tr '\n' ' ') last $(grep -a '^invalidate_smp: seed' "$RUNNER_TEMP/out" | tail -1)"
+            echo "RESULT $1 $2 from $3: $found exit $r, $((SECONDS - begin)) s; $seeds"
+          }
+          for patch in "$dir"/across-*.patch "$dir"/retire-*.patch "$dir"/*.patch; do
+            name=$(basename "$patch" .patch)
+            [ ! -e "$RUNNER_TEMP/done-$name" ] || continue
+            touch "$RUNNER_TEMP/done-$name"
+            git apply "$patch" || { echo "RESULT $name doesn't apply"; continue; }
+            if cargo test --locked --release -p simee-emu-x86soft --test invalidate --test invalidate_smp --no-run --message-format json > "$RUNNER_TEMP/build" 2> "$RUNNER_TEMP/err"; then
+              for t in invalidate invalidate_smp; do
+                cp "$(jq -r 'select(.executable != null) | .executable' "$RUNNER_TEMP/build" | grep "/$t-")" "$RUNNER_TEMP/$t"
+              done
+              run "$name" invalidate 1 400 60s
+              run "$name" invalidate_smp 1 100 90s
+              run "$name" invalidate_smp 101 100 90s
+            else
+              echo "RESULT $name doesn't build"
+              tail -20 "$RUNNER_TEMP/err"
+            fi
+            git apply -R "$patch"
+          done
