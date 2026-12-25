@@ -470,3 +470,45 @@ fn speed_of_an_instruction_over_two_pages() {
         }
     }
 }
+
+/// A store to a page that holds code: to another line than the code's, and to the code, which then runs again. Each less the same loop
+/// with a page of data.
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_a_write_beside_code() {
+    // Two pages with a function at 0x100, and one without.
+    const PAGES: u64 = 0x20_0000;
+    const FUNCTION: u64 = 0x100;
+    // mov eax, 1; ret
+    let prepare = |g: &Guest| (0..2).for_each(|n| g.ram.write(PAGES + n * 0x1000 + FUNCTION, &[0xb8, 1, 0, 0, 0, 0xc3]).expect("in RAM"));
+    for engine in engines() {
+        let of = |interpret, translate, body: &dyn Fn(&mut CodeAssembler) -> Result<(), IcedError>| {
+            let before = |a: &mut CodeAssembler| {
+                a.mov(r12, PAGES)?;
+                a.lea(r13, qword_ptr(r12 + FUNCTION as i32))?;
+                // Often enough that both are translated.
+                for _ in 0..4 {
+                    a.call(r13)?;
+                    a.lea(rax, qword_ptr(r13 + 0x1000))?;
+                    a.call(rax)?;
+                }
+                a.nop()
+            };
+            time(engine, rounds(engine, interpret, translate), prepare, before, body)
+        };
+        let (data, _) = of(300_000, 20_000_000, &|a| a.mov(qword_ptr(r12 + 0x2800), r15));
+        let (one, counters) = of(300_000, 3_000_000, &|a| a.mov(qword_ptr(r12 + 0x800), r15));
+        println!("{engine:?}: {:.1} ns for a store beside code, {counters:?}", one - data);
+        let (two, _) = of(300_000, 3_000_000, &|a| {
+            a.mov(qword_ptr(r12 + 0x800), r15)?;
+            a.mov(qword_ptr(r12 + 0x1800), r15)
+        });
+        println!("{engine:?}: {:.1} ns each for stores beside code in two pages in turn", (two - data) / 2.0);
+        let (call, _) = of(300_000, 20_000_000, &|a| a.call(r13));
+        let (on, counters) = of(100_000, 100_000, &|a| {
+            a.mov(dword_ptr(r13 + 1), r15d)?;
+            a.call(r13)
+        });
+        println!("{engine:?}: {:.0} ns to store to code, translate it again and run it, {counters:?}", on - call);
+    }
+}

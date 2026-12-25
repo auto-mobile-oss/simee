@@ -80,6 +80,16 @@ impl Regions {
         at / self.size
     }
 
+    /// The bytes of the newest region that are taken.
+    pub fn used(&self) -> u32 {
+        self.used
+    }
+
+    /// Whether every region holds code, so that the oldest is the next to go.
+    pub fn is_full(&self) -> bool {
+        self.live == REGIONS
+    }
+
     /// The length of a region: region `r` starts at `r` times this.
     pub fn region_size(&self) -> u32 {
         self.size

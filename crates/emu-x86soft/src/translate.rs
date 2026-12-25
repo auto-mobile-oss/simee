@@ -8,12 +8,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Removed, Timed, Wait};
+use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Timed, Wait};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
 use emu_x86dec::Model;
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{Stop, deliver};
-use emu_x86run::{Area, Blocks, CodeMemory, Error, Left, Remote};
+use emu_x86run::{Area, Blocks, CodeMemory, Error, Filled, Left, Remote};
 use emu_x86walk::tlb::{Entry, current_pcid, entry};
 use emu_x86walk::{Access, Operation, physical};
 
@@ -112,18 +112,6 @@ impl Host for Code<'_> {
     }
 }
 
-impl Code<'_> {
-    /// Runs `write`, which stores to the `len` bytes at `at` of guest RAM, and takes away the blocks made from them.
-    pub fn store(&self, at: u64, len: u64, write: impl FnOnce()) -> Removed {
-        self.translator.cache.store(at, len, self, write).1
-    }
-
-    /// Returns once no vCPU can still be in one of the blocks. `cpu` as for `emu_x86cache::Grace::start`.
-    pub fn settle(&self, removed: &Removed, cpu: Option<usize>) {
-        removed.start(&self.inner.grace, cpu).wait(&|c| self.poke(c));
-    }
-}
-
 /// The cache as the runtime asks it, and the walk for a miss. The vCPU stays inside meanwhile.
 struct Found<'a, 'b> {
     code: Code<'a>,
@@ -141,48 +129,60 @@ impl Blocks for Found<'_, '_> {
         self.code.translator.cache.block_at(self.inside, host)
     }
 
-    /// False when the access is the interpreter's: it faults, or reaches a device or a page that holds code, or no
-    /// entry could allow it.
-    fn fill(&self, area: &mut Area, host: u32, va: u64, access: Access) -> bool {
+    /// `No` when the access is the interpreter's: it faults, or reaches a device or code, or no entry could allow it.
+    fn fill(&self, area: &mut Area, host: u32, va: u64, access: Access, len: Option<u16>) -> Filled {
         let mut bus = self.bus.borrow_mut();
         bus.walk_stored = false;
         let s = area.registers();
-        let Some(page) = bus.page_for_area(s, va, access) else { return false };
+        let Some(page) = bus.page_for_area(s, va, access) else { return Filled::No };
         // This very block may be one of them.
         if bus.has_unsettled() {
-            return false;
+            return Filled::No;
         }
         let entry = entry(va, current_pcid(s.cr3, s.cr4), page);
-        let frame = physical(page, va) & !(PAGE - 1);
+        let at = physical(page, va);
+        let frame = at & !(PAGE - 1);
         if bus.is_apic(frame) {
-            return false;
+            return Filled::No;
         }
-        let Some(memory) = bus.memory.page(frame) else { return false };
+        let Some(memory) = bus.memory.page(frame) else { return Filled::No };
+        let cache = &self.code.translator.cache;
         let mut writable = page.writable && page.dirty;
         // No block comes from anything else (`Vcpu::make`), so nobody has to know of stores there.
         let watched = writable && bus.memory.is_ram(frame);
+        let mut inserted = false;
         if watched {
-            writable = self.code.translator.cache.allow_writes(frame, || area.insert(va, entry, memory, true));
+            writable = cache.allow_writes(frame, || {
+                area.insert(va, entry, memory, true);
+                inserted = true;
+            });
         }
-        if !watched || !writable {
+        let write = access.kind == Operation::Write;
+        // A page of code, but maybe not its lines.
+        let once = watched && !writable && write && len.is_some_and(|len| self.code.allow_once(self.inside, at, len));
+        if !watched || !writable && (inserted || !once) {
             area.insert(va, entry, memory, writable);
         }
+        bus.counters.let_through += u64::from(once);
         // The access, or the walk, may write to this block's own bytes. The cache takes the block away for that, but nobody
         // watches them any more if another vCPU had it forgotten before.
-        if writable && watched || bus.walk_stored {
-            let cache = &self.code.translator.cache;
+        if writable && watched || once || bus.walk_stored {
             // Before the question: it is about that moment or a later one.
             let now = cache.removals();
             if now != self.removals.get() {
                 if !cache.still_has(self.inside, host) {
-                    return false;
+                    return Filled::No;
                 }
                 self.removals.set(now);
             }
         }
-        let filled = writable || access.kind != Operation::Write;
+        if once {
+            bus.counters.beside_code += 1;
+            return Filled::Once(memory);
+        }
+        let filled = writable || !write;
         bus.counters.entries += u64::from(filled);
-        filled
+        if filled { Filled::Entry } else { Filled::No }
     }
 }
 
@@ -387,6 +387,7 @@ impl Vcpu<'_> {
         area.hold_interrupt(self.bus.irq.may_have());
         let found = Found { code, inside, bus: RefCell::new(&mut self.bus), removals: Cell::new(self.ahead.removals) };
         let left = run(area, &found);
+        code.translator.cache.store_is_over(inside);
         self.bus.counters.spent.leave(before);
         left
     }
@@ -572,6 +573,7 @@ mod tests {
     use std::sync::Arc;
 
     use emu_hvf::{GuestRam, RamRange};
+    use emu_x86cpu::{Segment, efer, seg};
     use emu_x86interp::{Env, Flush};
     use emu_x86walk::By;
 
@@ -604,6 +606,38 @@ mod tests {
         let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu)));
         let said = again.expect_err("nobody else ran");
         assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("register 0: 2 interpreted, 1 generated")), "{said:?}");
+    }
+
+    /// `xor` leaves AF open (SDM volume 2, XOR), and `syscall` has it in R11.
+    #[test]
+    fn a_flag_that_is_open_is_not_compared_in_r11() {
+        const AT: u64 = 0x8_0000;
+        let mut r = Rig::new(1);
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
+        // xor eax, eax; syscall
+        assert!(r.inner.memory.write(AT, &[0x31, 0xc0, 0x0f, 0x05]));
+        let mut user = kernel();
+        user.msr.efer |= efer::SCE;
+        // Without AC in there it is the interpreter's, as from CPL 0.
+        (user.msr.star, user.msr.lstar, user.msr.sfmask) = (8 << 32, AT + 0x100, rflags::AC);
+        user.seg[seg::CS] = Segment { selector: 0x2b, attrs: 0xa0fb, limit: u32::MAX, base: 0 };
+        user.seg[seg::SS] = Segment { selector: 0x23, attrs: 0xc0f3, limit: u32::MAX, base: 0 };
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, user.clone());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        for af in [0, rflags::AF].repeat(4) {
+            let s = cpu.regs.get_mut();
+            *s = user.clone();
+            (s.rip, s.gpr[4]) = (AT, 0x9_0800);
+            s.rflags = rflags::fixed(af);
+            assert!(cpu.translated(code).is_ok());
+            // The first miss is the interpreter's, and may end there.
+            assert!([AT, AT + 2, AT + 0x100].contains(&cpu.regs.get_mut().rip));
+        }
+        assert_eq!(cpu.regs.get_mut().rip, AT + 0x100);
+        // So a block did it.
+        assert!(cpu.ahead.checks.report().contains("past what only the machine can do"), "{}", cpu.ahead.checks.report());
     }
 
     /// It would count among those that are worth a stop of every CPU.
@@ -654,7 +688,7 @@ mod tests {
         let inside = cpu.bus.inside.take().expect("it went in");
         let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
         let found = Found { code, inside: &inside, bus: RefCell::new(&mut cpu.bus), removals: Cell::new(cpu.ahead.removals) };
-        let mut fill = |block, va, kind| found.fill(area, block, va, Access { kind, by: By::Supervisor });
+        let mut fill = |block, va, kind| matches!(found.fill(area, block, va, Access { kind, by: By::Supervisor }, None), Filled::Entry);
 
         assert!(fill(mine, MINE + 0x800, Operation::Read));
         assert!(!fill(mine, MINE + 0x800, Operation::Write), "the page holds code");
@@ -668,6 +702,41 @@ mod tests {
         // Nothing leads into it any more, so what is asked for another block says that this one was left.
         assert!(fill(other, MINE + 0x800, Operation::Write));
         assert!(fill(other, 0x9_2000, Operation::Read));
+    }
+
+    #[test]
+    fn a_store_beside_code_is_let_through_once() {
+        const CODE: u64 = 0x8_0000;
+        let mut r = Rig::new(2);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
+        // nop; ret
+        assert!(r.inner.memory.write(CODE, &[0x90, 0xc3]));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        cpu.regs.get_mut().rip = CODE;
+        let place = cpu.place().expect("mapped");
+        let block = cpu.find(code, &place, false).ok().expect("a block").entry;
+        let marked = code.translator.cache.watched(CODE);
+        assert_eq!(marked, 0xffff, "what the translator may have read");
+
+        let inside = cpu.bus.inside.take().expect("it went in");
+        let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
+        let found = Found { code, inside: &inside, bus: RefCell::new(&mut cpu.bus), removals: Cell::new(cpu.ahead.removals) };
+        let access = Access { kind: Operation::Write, by: By::Supervisor };
+        // The first walk sets bits in the table, which is RAM.
+        let _ = found.fill(area, block, CODE + 0x800, access, None);
+        let mut fill = |offset, len| found.fill(area, block, CODE + offset, access, len);
+        for (offset, len) in [(0x400, 1), (0x7fc, 8), (0xff0, 16)] {
+            assert!(matches!(fill(offset, Some(len)), Filled::Once(_)), "{offset:#x}");
+        }
+        assert!(matches!(fill(0x800, None), Filled::No), "it needs an entry");
+        assert!(matches!(fill(0x3fc, Some(8)), Filled::No), "the first half may be code");
+        assert_eq!(found.bus.borrow().counters.beside_code, 3);
+        // Nobody would notice a store to the block it is in once that is forgotten. A store to the other page's code says so to all.
+        assert_eq!(code.store(CODE, 1, || ()).gone().len(), 1);
+        let _ = code.translator.cache.watch(CODE & !(PAGE - 1), 1).clear(&code.translator.cache, &code.inner.grace, Some(0), &code);
+        assert!(matches!(fill(0x800, Some(8)), Filled::No), "the block is gone");
     }
 
     /// The renderer writes there too, and says nothing: a block could be out of date at any time. Without one, stores there can have a tag.
@@ -698,10 +767,13 @@ mod tests {
         let found = Found { code, inside: &inside, bus: RefCell::new(&mut cpu.bus), removals: Cell::new(cpu.ahead.removals) };
         let access = Access { kind: Operation::Write, by: By::Supervisor };
         // The first walk sets bits in the table, which is RAM.
-        let _ = found.fill(area, block, WINDOW + 0x800, access);
+        let _ = found.fill(area, block, WINDOW + 0x800, access, None);
         assert_eq!(code.store(CODE, 1, || ()).gone().len(), 1);
-        assert!(found.fill(area, block, WINDOW + 0x800, access), "the block is gone, and wasn't made from this page");
-        assert!(!found.fill(area, block, CODE + 0x800, access), "as it may have been from this one");
+        assert!(
+            matches!(found.fill(area, block, WINDOW + 0x800, access, None), Filled::Entry),
+            "the block is gone, and wasn't made from this page"
+        );
+        assert!(matches!(found.fill(area, block, CODE + 0x800, access, None), Filled::No), "as it may have been from this one");
     }
 
     /// Each run of one was another try at a block, and the interpreter decoded it anew: a boot has 1.4 million runs of the same one.
