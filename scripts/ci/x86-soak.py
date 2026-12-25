@@ -219,6 +219,7 @@ class Soak:
             "arm": a.arm,
             "image": a.image,
             "cores": a.cores,
+            "memory": a.memory,
             "shard": a.shard,
             "asked": {"boots": a.boots} if a.boots else {"minutes": a.minutes},
             "host_cpu": cpu[1] if cpu else "unknown",
@@ -318,7 +319,7 @@ class Soak:
         said = ""
         for channel in ("stable", "stable", "canary"):
             cmd = [self.emu_bin, "-provision", api, "-tag", tag, "-abi", "x86_64", "-channel", channel, "-create-avd", self.avd]
-            cmd += ["-no-golden", "-cores", str(a.cores), "-memory", "4096"]
+            cmd += ["-no-golden", "-cores", str(a.cores), "-memory", str(a.memory)]
             got = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1200)
             said = got.stdout.decode(errors="replace")
             (self.out / "provision.log").write_text(said)
@@ -438,6 +439,9 @@ class Soak:
             if self.emu.poll() is None:
                 self.emu.kill()
             self.emu.wait()
+            if self.args.arm == "qemu":
+                # Its QEMU ends after it, and holds the disks until then.
+                time.sleep(5)
         self.emu = None
         self.installed = False
 
@@ -807,6 +811,7 @@ def main():
     parse.add_argument("--arm", required=True)
     parse.add_argument("--image", default="36:default")
     parse.add_argument("--cores", type=int, default=1)
+    parse.add_argument("--memory", type=int, default=4096)
     parse.add_argument("--shard", type=int, default=1)
     much = parse.add_mutually_exclusive_group(required=True)
     much.add_argument("--minutes", type=int)

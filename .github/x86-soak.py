@@ -13,6 +13,7 @@ Settings, a line each:
                            interpreter), `qemu`, the patched one without KVM, the control that is as slow, and `kvm@12`,
                            KVM with 12% of a CPU for each vCPU: harsher than the translator, for the guest's kernel stalls
   cores: 1                 the guest's CPUs
+  memory: 4096             its RAM in MiB
   jobs: 3                  how many run at once: these runners are shared with every pull request
 
 For a soak:
@@ -36,6 +37,7 @@ DEFAULTS = {
     "ref": "work/4830-seam",
     "arms": "soft kvm",
     "cores": "1",
+    "memory": "4096",
     "jobs": "3",
     "minutes": "",
     "boots": "",
@@ -87,6 +89,7 @@ def settings(message):
     else:
         number("boots", 1, 2000)
     number("cores", 1, 8)
+    number("memory", 1024, 12288)
     number("jobs", 1, 20)
     number("shard", 10, 300)
     number("limit", 60, 15000)
@@ -106,7 +109,7 @@ def runs(found):
     arms = found["arms"].split()
     if found["what"] == "images":
         return [
-            {"name": images.split(",")[0].replace(":", "-"), "images": images.split(","), "arms": arms, "cores": found["cores"], "limit": found["limit"]}
+            {"name": images.split(",")[0].replace(":", "-"), "images": images.split(","), "arms": arms, "cores": found["cores"], "memory": found["memory"], "limit": found["limit"]}
             for images in found["images"].split()
         ]
     out = []
@@ -118,7 +121,7 @@ def runs(found):
             unit, parts = "minutes", shares(found["minutes"], found["shard"])
         for n, much in enumerate(parts, 1):
             name = f"{arm.replace('@', '-')}-{n}"
-            out.append({"name": name, "arm": arm, "shard": n, unit: much, "image": found["image"], "cores": found["cores"]})
+            out.append({"name": name, "arm": arm, "shard": n, unit: much, "image": found["image"], "cores": found["cores"], "memory": found["memory"]})
     # An arm's first shards first: a run that is cancelled has compared something.
     return sorted(out, key=lambda r: r["shard"])
 
@@ -135,11 +138,11 @@ def plan():
 
 def command(run):
     if "images" in run:
-        specs = [f"{image}:{run['cores']}x4096" for image in run["images"]]
+        specs = [f"{image}:{run['cores']}x{run['memory']}" for image in run["images"]]
         env = {"ARMS": " ".join(run["arms"]), "BOOT_LIMIT": str(run["limit"])}
         return ["scripts/ci/x86-image-boots.sh", "bin/emu", "out", *specs], env
     much = ["--minutes", str(run["minutes"])] if "minutes" in run else ["--boots", str(run["boots"])]
-    args = ["--arm", run["arm"], "--image", run["image"], "--cores", str(run["cores"]), "--shard", str(run["shard"]), *much]
+    args = ["--arm", run["arm"], "--image", run["image"], "--cores", str(run["cores"]), "--memory", str(run["memory"]), "--shard", str(run["shard"]), *much]
     return [sys.executable, "-I", "scripts/ci/x86-soak.py", "--emu", "bin/emu", "--app", "bin/soak.apk", "--out", "out", *args], {}
 
 
