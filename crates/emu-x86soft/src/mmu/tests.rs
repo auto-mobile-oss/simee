@@ -324,7 +324,7 @@ fn what_is_not_memory_is_the_boards_or_the_apics() {
     // A level-triggered interrupt from the board to its end.
     irq::send_message(&r.inner.mail, Message { vector: 0x51, dest: 0, logical: false, delivery: 0, level: true });
     b.irq.collect(&r.inner.mail[0]);
-    let mut open = s;
+    let mut open = s.clone();
     open.rflags |= emu_x86cpu::rflags::IF;
     assert_eq!(b.irq.take(&open), Some(emu_x86cpu::Event::Interrupt(0x51)));
     b.write(&s, 0xd000_20b0, By::Supervisor, &[0; 4]).expect("mapped");

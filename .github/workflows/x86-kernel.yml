@@ -17,6 +17,18 @@ env:
   CARGO_NET_RETRY: 10
 
 jobs:
+  guests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: cargo test --locked --no-fail-fast -p simee-emu-x86soft
+      - if: ${{ !cancelled() }}
+        run: EMU_X86_CHECK=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
+
   kernel:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
