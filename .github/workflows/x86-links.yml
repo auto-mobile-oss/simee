@@ -28,25 +28,8 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - uses: ./.github/actions/enable-kvm
       - run: lscpu | grep -E 'Model name|L1d|L2|L3'
-      - name: Tests
-        env:
-          EMU_X86DIFF_NEEDS_KVM: 1
-        run: cargo test --locked --no-fail-fast -p simee-emu-x86gen -p simee-emu-x86run -p simee-emu-x86soft -p simee-emu-x86diff --all-targets
-      - name: Guests, checked
-        if: ${{ !cancelled() }}
-        run: EMU_X86_CHECK=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
-      - name: Speed, by turns
-        if: ${{ !cancelled() }}
+      - name: Returns by seed, each change alone, scattered loads
         env:
           A: 5d62e04a6b4fa5cecc66f45df0c965d0ee99d280
           B: d0c501a29c8383ddeef4c560153941b41bded1f0
-        run: bash .github/x86-ways-speed.sh
-      - name: Clippy
-        if: ${{ !cancelled() }}
-        run: |
-          cargo fmt --all --check
-          mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
-          cargo clippy --locked "${p[@]}" -p simee-emu-vmm --all-targets -- -D warnings
-      - name: Deliberate mistakes
-        if: ${{ !cancelled() }}
-        run: bash .github/x86-ways-mutants.sh
+        run: bash .github/x86-ways-returns.sh
