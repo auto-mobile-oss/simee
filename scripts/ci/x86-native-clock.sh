@@ -137,6 +137,14 @@ for _ in $(seq 1 25); do
 done
 check "a timer an hour ahead fired" "$fired" 1 1
 
+complaints() { adb shell dmesg | grep -ciE 'soft lockup|hard lockup|rcu.*stall|clocksource.*(unstable|skew)|hung_task|backwards' || true; }
+check "complaints from the guest's kernel after an hour's step" "$(complaints)" 0 0
+# Jumps longer than the kernel's lockup detectors wait: they are told the host stopped them.
+from=$(host_ms)
+clock step 24h
+check "host ms a day's step took" $(($(host_ms) - from)) 0 12000
+check "complaints from the guest's kernel after a day's step" "$(complaints)" 0 0
+
 clock rate 10
 from=$(host_ms)
 adb shell sleep 40
