@@ -410,6 +410,15 @@ fn iret_checks_what_it_returns_to() {
     frame(&s, &mut ram, [1 << 32 | CODE, UCODE32.into(), 2, 0x7770, UDATA.into()]);
     goes(&mut s, &mut ram, &IRETQ);
     assert_eq!(s.rip, CODE);
+    // One that isn't canonical is refused on the way to an outer level, and only there.
+    let odd = 0x1234_0000_0000_0000 | CODE;
+    let (s, mut ram) = kernel();
+    frame(&s, &mut ram, [odd, UCODE32.into(), 2, 0x7770, UDATA.into()]);
+    assert_eq!(fault(&s, &ram, &IRETQ), GP0);
+    let (mut s, mut ram) = user_mode();
+    frame(&s, &mut ram, [odd, UCODE32.into(), 2, 0x7770, UDATA.into()]);
+    goes(&mut s, &mut ram, &IRETQ);
+    assert_eq!(s.rip, CODE);
     // Not to a more privileged level.
     let (s, mut ram) = user_mode();
     frame(&s, &mut ram, [CODE, KCODE.into(), 2, STACK, KDATA.into()]);
