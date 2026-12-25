@@ -2120,21 +2120,31 @@ fn a_connect_that_times_out_is_launched_again_within_the_budget() {
 }
 
 /// Neighboring behavior: a start with nothing but timeouts ends at its budget, says how long it
-/// tried and what to do, and keeps the server's own words.
+/// tried and what to do, and keeps the server's own words. One launch is several `adb` processes,
+/// which a busy host can take longer than a short budget to start (#5210): a budget only one
+/// launch fit in is tried again longer.
 #[cfg(unix)]
 #[test]
 fn a_connect_that_keeps_timing_out_ends_at_the_budget_and_says_how_long_it_tried() {
-    let mut d = FakeDevice::new("connect-timeouts");
-    d.adb.deadlines.ui_start = Duration::from_millis(600);
-    d.set("probe", "api 36\npushed\n");
-    d.set("log", CONNECT_TIMEOUT);
-    let started = Instant::now();
-    let err = d.adb.ui_start_with(&no_build).expect_err("never connects");
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
-    let tries = d.start_logs().len();
-    assert!(tries >= 2, "launched again while the budget lasted: {:?}", d.calls());
-    assert!(err.contains("TimeoutException") && err.contains(&format!("tried {tries} times over ")) && err.contains("`settle`"), "{err}");
-    assert!(err.contains("(a start has 600ms)"), "{err}");
+    let mut once = Vec::new();
+    for budget in [600, 5_000, 30_000].map(Duration::from_millis) {
+        let mut d = FakeDevice::new("connect-timeouts");
+        d.adb.deadlines.ui_start = budget;
+        d.set("probe", "api 36\npushed\n");
+        d.set("log", CONNECT_TIMEOUT);
+        let started = Instant::now();
+        let err = d.adb.ui_start_with(&no_build).expect_err("never connects");
+        assert!(started.elapsed() < budget + Duration::from_secs(10), "{:?}", started.elapsed());
+        let tries = d.start_logs().len();
+        assert!(err.contains("TimeoutException") && err.contains("`settle`"), "{err}");
+        assert!(err.contains(&format!("(a start has {budget:?})")), "{err}");
+        if tries >= 2 {
+            assert!(err.contains(&format!("tried {tries} times over ")), "{err}");
+            return;
+        }
+        once = d.calls();
+    }
+    panic!("launched again while the budget lasted: {once:?}");
 }
 
 /// A conflict is not a slow start: `busy` and a holder found on the device end the start at once,

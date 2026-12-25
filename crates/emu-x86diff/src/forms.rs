@@ -7,16 +7,32 @@ use std::sync::OnceLock;
 use emu_x86cpu::CpuModel;
 use emu_x86dec::{Feature, Form, Insn, Mode, Model, Op, decode};
 
-/// What the guest is offered here: SHA and AES only on a CPU that has them. Where no guest runs, everything, for the tests.
+/// What the guest is offered here: SHA and AES, RDRAND, and RDSEED only on a CPU that has them. Where no guest runs, everything, for
+/// the tests.
 pub fn offered() -> Model {
     let runs = cfg!(all(target_os = "linux", target_arch = "x86_64"));
-    if !runs || emu_x86run::sha_aes() { Model::ANDROID_SHA_AES } else { Model::ANDROID }
+    let mut model = if !runs || emu_x86run::sha_aes() { Model::ANDROID_SHA_AES } else { Model::ANDROID };
+    for (has, feature) in [(emu_x86run::has_rdrand(), Feature::RDRAND), (emu_x86run::has_rdseed(), Feature::RDSEED)] {
+        if !runs || has {
+            model = model.with(&[feature]);
+        }
+    }
+    model
 }
 
 /// The CPU model whose CPUID says the same.
 pub fn cpu_model(physical_bits: u8) -> CpuModel {
-    let model = CpuModel::android(physical_bits, None);
-    if offered().has(Feature::SHA) { model.with_sha_aes() } else { model }
+    let (offered, mut model) = (offered(), CpuModel::android(physical_bits, None));
+    if offered.has(Feature::SHA) {
+        model = model.with_sha_aes();
+    }
+    if offered.has(Feature::RDRAND) {
+        model = model.with_rdrand();
+    }
+    if offered.has(Feature::RDSEED) {
+        model = model.with_rdseed();
+    }
+    model
 }
 
 /// One way to encode a form: everything up to the ModRM byte, and which ModRM bytes mean this form.
@@ -376,6 +392,9 @@ mod tests {
         assert_eq!(of(Mode::Bits64, &[0xd8, 0xc1]), Group::X87);
         assert_eq!(of(Mode::Bits64, &[0x0f, 0x58, 0xc1]), Group::Sse);
         assert_eq!(of(Mode::Bits64, &[0xf2, 0x0f, 0x38, 0xf0, 0xc1]), Group::Integer, "crc32");
+        if offered().has(Feature::RDRAND) {
+            assert_eq!(of(Mode::Bits64, &[0x0f, 0xc7, 0xf0]), Group::Integer, "rdrand");
+        }
     }
     #[test]
     fn only_what_is_listed_may_have_no_answer() {

@@ -3,7 +3,7 @@
 //! What the table offers, some piece of the translator has to do. What it leaves out is as deliberate:
 //! the test `nothing_else_is_offered` has every feature bit. Left out besides the design's list are
 //! MTRRs and machine checks (memory types mean nothing here, no machine check is ever raised, and each
-//! needs a family of MSRs), virtual-8086 extensions, and RDRAND, PCLMULQDQ and the other instructions no
+//! needs a family of MSRs), virtual-8086 extensions, and PCLMULQDQ and the other instructions no
 //! guest was seen to gain from.
 //!
 //! The vendor is Intel's because the local APIC that goes with this CPU is: TSC-deadline mode is
@@ -28,6 +28,10 @@ pub struct CpuModel {
     pub tsc_hz: Option<u64>,
     /// The SHA and AES instructions are offered: see [`CpuModel::with_sha_aes`].
     pub sha_aes: bool,
+    /// The RDRAND instruction is offered: see [`CpuModel::with_rdrand`].
+    pub rdrand: bool,
+    /// The RDSEED instruction is offered: see [`CpuModel::with_rdseed`].
+    pub rdseed: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -68,6 +72,7 @@ const X2APIC: u32 = 1 << 21;
 const POPCNT: u32 = 1 << 23;
 const TSC_DEADLINE: u32 = 1 << 24;
 const AES: u32 = 1 << 25;
+const RDRAND: u32 = 1 << 30;
 /// Always 0 in Intel's own CPUs; hypervisors set it by convention, as emu does on KVM. Leaf 40000000H
 /// names none.
 const HYPERVISOR: u32 = 1 << 31;
@@ -98,6 +103,7 @@ const FSGSBASE: u32 = 1 << 0;
 const SMEP: u32 = 1 << 7;
 const ERMS: u32 = 1 << 9;
 const INVPCID: u32 = 1 << 10;
+const RDSEED: u32 = 1 << 18;
 const SMAP: u32 = 1 << 20;
 const SHA: u32 = 1 << 29;
 
@@ -198,7 +204,7 @@ const CR4_BITS: [(u64, u32, usize, u32); 11] = [
 impl CpuModel {
     /// The CPU for an Android x86_64 guest. `physical_bits` is held to 36 to 52, what x86-64 CPUs have.
     pub fn android(physical_bits: u8, tsc_hz: Option<u64>) -> CpuModel {
-        CpuModel { leaves: ANDROID, physical_bits: physical_bits.clamp(36, 52), tsc_hz, sha_aes: false }
+        CpuModel { leaves: ANDROID, physical_bits: physical_bits.clamp(36, 52), tsc_hz, sha_aes: false, rdrand: false, rdseed: false }
     }
 
     /// Offers the SHA and AES instructions too. For a host that has both: Android hashes and decrypts so much
@@ -208,6 +214,20 @@ impl CpuModel {
     #[must_use]
     pub fn with_sha_aes(self) -> CpuModel {
         CpuModel { sha_aes: true, ..self }
+    }
+
+    /// Offers RDRAND too. For a host that has it, since the guest gets the host's numbers and never any other: without it
+    /// or RDSEED a kernel gathers randomness from the timing of interrupts, and init waits for that. The decoder's model then has
+    /// `Feature::RDRAND`.
+    #[must_use]
+    pub fn with_rdrand(self) -> CpuModel {
+        CpuModel { rdrand: true, ..self }
+    }
+
+    /// Offers RDSEED too, for a host that has it. The decoder's model then has `Feature::RDSEED`.
+    #[must_use]
+    pub fn with_rdseed(self) -> CpuModel {
+        CpuModel { rdseed: true, ..self }
     }
 
     /// EAX, EBX, ECX and EDX for vCPU `cpu` of `cpus`, whose APIC ID is its number: one package of
@@ -290,10 +310,10 @@ impl CpuModel {
     fn fixed(&self, leaf: u32, subleaf: u32) -> [u32; 4] {
         let found = self.leaves.iter().find(|l| l.leaf == leaf && l.subleaf.is_none_or(|s| s == subleaf));
         let mut out = found.map_or([0; 4], |l| l.out);
-        match (leaf, subleaf) {
-            (1, _) if self.sha_aes => out[ECX] |= AES,
-            (7, 0) if self.sha_aes => out[EBX] |= SHA,
-            _ => {}
+        let offered =
+            [(self.sha_aes, 1, ECX, AES), (self.sha_aes, 7, EBX, SHA), (self.rdrand, 1, ECX, RDRAND), (self.rdseed, 7, EBX, RDSEED)];
+        for (_, _, reg, bit) in offered.into_iter().filter(|&(has, of, ..)| has && of == leaf && (of != 7 || subleaf == 0)) {
+            out[reg] |= bit;
         }
         out
     }
