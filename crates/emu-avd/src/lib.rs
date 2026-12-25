@@ -673,6 +673,8 @@ pub struct Avd {
     /// The SDK the image came from (holds the gfxstream renderer in `emulator/lib64` or
     /// `simee/renderer/<revision>/lib64`).
     pub sdk_root: Option<PathBuf>,
+    /// Image features a launch turned on or off ([`Avd::with_features`]).
+    pub features: Arc<BTreeMap<String, bool>>,
 }
 
 /// Whether `sysdir` holds a system image `Avd::new` accepts.
@@ -692,7 +694,7 @@ impl Avd {
             .ok_or_else(|| {
                 Error::MissingImage(format!("{name}: no system image found (image.sysdir.N in config.ini, SDK root {sdk_root:?})"))
             })?;
-        Ok(Avd { name: name.to_string(), dir, config, sysdir, sdk_root: sdk_root.map(Path::to_path_buf) })
+        Ok(Avd { name: name.to_string(), dir, config, sysdir, sdk_root: sdk_root.map(Path::to_path_buf), features: Arc::default() })
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -723,9 +725,13 @@ impl Avd {
     /// configured with 512 MB and the OOM killer takes `system_server` and adbd without it.
     /// Guest RAM is committed lazily, so the padding costs host memory only if it's used.
     pub fn ram_bytes(&self) -> u64 {
-        let mb = self.get("hw.ramSize").and_then(parse_size_mb).unwrap_or(2048);
-        let mb = if mb < 1024 { mb + 512 } else { mb };
-        mb * 1024 * 1024
+        let bytes = self.configured_ram_bytes();
+        if bytes < 1 << 30 { bytes + (512 << 20) } else { bytes }
+    }
+
+    /// `hw.ramSize` as it is, with nothing added: what `-lowram` boots with.
+    pub fn configured_ram_bytes(&self) -> u64 {
+        self.get("hw.ramSize").and_then(parse_size_mb).unwrap_or(2048) * 1024 * 1024
     }
 
     /// `disk.dataPartition.size`, a disk size: `6G`, `2048M`, or plain bytes (`6442450944`, as
@@ -872,9 +878,25 @@ impl Avd {
         if props.is_empty() { self.image_tags().contains("automotive") } else { is_car_build(&props) }
     }
 
+    /// This AVD with image features turned on or off for one launch (`-feature`): what
+    /// [`Avd::image_feature`] says of each; the last of a name wins.
+    pub fn with_features(mut self, features: impl IntoIterator<Item = (String, bool)>) -> Avd {
+        Arc::make_mut(&mut self.features).extend(features);
+        self
+    }
+
+    /// Whether this launch turned the feature `name` on or off itself; None leaves it to the image.
+    pub fn feature_override(&self, name: &str) -> Option<bool> {
+        self.features.get(name).copied()
+    }
+
     /// Whether the image's `advancedFeatures.ini` turns `name` on (`VirtioSndCard = on`); a
     /// feature it doesn't list is off, as stock reads it. None when the image has no such file.
+    /// A launch's own answer ([`Avd::with_features`]) wins over the image's.
     pub fn image_feature(&self, name: &str) -> Option<bool> {
+        if let Some(on) = self.feature_override(name) {
+            return Some(on);
+        }
         let text = std::fs::read_to_string(self.sysdir.join("advancedFeatures.ini")).ok()?;
         Some(text.lines().any(|l| l.split_once('=').is_some_and(|(k, v)| k.trim() == name && v.trim().eq_ignore_ascii_case("on"))))
     }
@@ -2563,6 +2585,10 @@ mod tests {
         env.create_avd(&glasses).expect("create glasses");
         assert_eq!(env.load("glasses").expect("load glasses").touchpad(), Some((1542, 297)), "the temple touchpad");
         assert_eq!(made.image_feature("VirtioDualModeMouse"), None, "no advancedFeatures.ini");
+        let launched = made.clone().with_features([("VirtioDualModeMouse".to_owned(), true), ("GuestAngle".to_owned(), false)]);
+        assert_eq!((launched.image_feature("VirtioDualModeMouse"), launched.image_feature("GuestAngle")), (Some(true), Some(false)));
+        assert_eq!((launched.feature_override("GuestAngle"), made.feature_override("GuestAngle")), (Some(false), None));
+        assert_eq!(launched.image_feature("VirtioSndCard"), None, "left to the image");
         std::fs::write(xr_sys.join("advancedFeatures.ini"), "GuestAngle = on\nVirtioDualModeMouse = on\nXrModeUI=off\n").expect("write");
         assert_eq!(
             ["VirtioDualModeMouse", "XrModeUI", "VirtioMouse"].map(|f| made.image_feature(f)),
