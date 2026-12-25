@@ -573,6 +573,7 @@ mod tests {
     use emu_x86walk::By;
 
     use super::*;
+    use crate::Machine;
     use crate::mmu::tests::{Rig, kernel};
 
     /// The interpreter reads other bytes than the block was made from, as if that were wrong.
@@ -665,6 +666,33 @@ mod tests {
         // Nothing leads into it any more, so what is asked for another block says that this one was left.
         assert!(fill(other, MINE + 0x800, Operation::Write));
         assert!(fill(other, 0x9_2000, Operation::Read));
+    }
+
+    /// The block was retired, and no vCPU told of that, so one may run it until it hears of the device's write.
+    #[test]
+    fn a_device_that_writes_to_a_retired_block_waits_for_who_is_in_it() {
+        let mut r = Rig::new(2);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
+        let code = r.inner.code().expect("a translator");
+        let cache = &code.translator.cache;
+        // Two fill a region, and a retirement of one tells nobody.
+        let unit = Unit { code: vec![0xcc; 32 << 10], source_len: 64, exits: Vec::new(), points: Vec::new(), outer: None };
+        for page in 8..40 {
+            let key = Key { pc: page << 12, frame: page << 12, mode: kernel().code_mode() };
+            let source = cache.watch(key.frame, 1).clear(cache, &r.inner.grace, None, &code).wait(cache, &code);
+            cache.publish(&source, &key, None, &unit, &code).expect("room");
+        }
+        assert_eq!(cache.retire(1, &code), 1);
+        let machine = Machine { inner: Arc::new(r.inner), alarm: None };
+        let (inside, bell) = (machine.inner.grace.enter(1).expect("no step"), &machine.inner.mail[1].bell);
+        std::thread::scope(|s| {
+            let device = s.spawn(|| machine.ram_written(8 << 12, 4));
+            while !bell.is_rung() && !device.is_finished() {
+                std::thread::yield_now();
+            }
+            assert!(!device.is_finished(), "it went on, and the block still runs");
+            drop(inside);
+        });
     }
 
     /// The renderer writes there too, and says nothing: a block could be out of date at any time. Without one, stores there can have a tag.

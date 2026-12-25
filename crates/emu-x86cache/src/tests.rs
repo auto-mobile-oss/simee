@@ -548,7 +548,7 @@ fn a_store_to_a_retired_block_waits_for_who_is_in_it() {
 #[test]
 fn the_vcpus_are_told_once_for_many_retired_blocks() {
     let r = Rig::new(1 << 22);
-    (0..16 * 1024).for_each(|i| _ = r.publish(&key(1 + i / 64, i % 64 * 64), &unit(256, 0, 64, &[])).expect("room"));
+    (0..16 * 1024).for_each(|i| _ = r.publish(&key(1 + i / 64, i % 64 * 64), &unit(64, 0, 64, &[])).expect("room"));
     let orders: Vec<bool> = (0..20)
         .map(|_| {
             assert_eq!(r.cache.retire(32, &r.m), 32);
