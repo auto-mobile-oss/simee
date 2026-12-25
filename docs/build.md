@@ -874,7 +874,7 @@ ci.yml runs each lane once between the two jobs and has no check step of its own
 | lane (job) | steps |
 |---|---|
 | `lint` (`checks`) | `scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint` |
-| `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, the Python client's `unittest` |
+| `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, `x86-coherence-mistakes.sh --check` (added later, #4838), the Python client's `unittest` |
 | `fmt` (`checks`) | `cargo fmt --all --check`, `rustfmt` of `desktop/src/main.rs` and `tear/src/main.rs` |
 | `locks` (`checks`) | `cargo metadata --locked` over `desktop/`, `website/` and `tear/` |
 | `script` (`script-tests`) | `scripts/script-tests.sh`, strict, four at once |

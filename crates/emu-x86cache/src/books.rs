@@ -103,6 +103,8 @@ pub struct New<'a> {
     pub outer: Option<u32>,
     /// What it compares there. Its page's number: [`Books::keep_number`].
     pub page: Option<PageId>,
+    /// The next page, whose number it compares too: [`Books::keep_number`].
+    pub beyond: Option<Packed>,
     pub exits: &'a [Exit],
     pub source_len: u16,
     /// As [`emu_x86math::encode_point`] writes them.
@@ -129,7 +131,7 @@ pub struct Frame {
 #[derive(Clone, Copy, Debug)]
 struct Page {
     id: PageId,
-    /// How many living blocks compare that number at their outer entry.
+    /// How many living blocks compare that number: their own page's at the outer entry, or the next one's ([`New::beyond`]).
     blocks: u32,
 }
 
@@ -170,6 +172,8 @@ pub struct Books {
     /// The pages they came from, and those of earlier ones, whose marks haven't been seen to. A page is there twice at times.
     waiting: Vec<u64>,
     told: Vec<u64>,
+    /// The next pages of the living blocks that have a [`New::beyond`], by [`BlockId`].
+    beyond: HashMap<u64, Packed, BuildHasherDefault<Mix>>,
     /// For a bug that a Tear model plants.
     #[cfg(feature = "tear")]
     pub noted: Option<Since>,
@@ -242,6 +246,7 @@ impl Books {
             untold: 0,
             waiting: Vec::new(),
             told: Vec::new(),
+            beyond: HashMap::default(),
             #[cfg(feature = "tear")]
             noted: None,
         }
@@ -324,7 +329,7 @@ impl Books {
     /// Adds a block and returns its number. Nobody finds it before [`Books::publish`]. If it has an outer entry, its page has the
     /// number that is compared there ([`Books::keep_number`]).
     pub fn add(&mut self, new: &New<'_>) -> BlockId {
-        let &New { key, entry, len, outer, page, exits, source_len, points } = new;
+        let &New { key, entry, len, outer, page, beyond, exits, source_len, points } = new;
         let id = BlockId(self.next_block);
         self.next_block = self.next_block.wrapping_add(1);
         let r = self.regions.region_of(entry) as usize;
@@ -341,6 +346,10 @@ impl Books {
         }
         if outer.is_some() {
             self.numbered(key).blocks += 1;
+        }
+        if let Some(next) = beyond {
+            self.numbered(next).blocks += 1;
+            self.beyond.insert(id.0.into(), next);
         }
         id
     }
@@ -440,6 +449,9 @@ impl Books {
         if r.outer.is_some() {
             self.numbered(key).blocks -= 1;
         }
+        if let Some(next) = self.beyond.remove(&id.0.into()) {
+            self.numbered(next).blocks -= 1;
+        }
         self.block(b).incoming = NONE;
         self.index.bury(b.region(), b.index());
         gone
@@ -528,15 +540,18 @@ impl Books {
         for i in from..self.region[r].blocks.len().min(from.saturating_add(most)) {
             let Record { exits_at, exits, .. } = self.region[r].blocks[i];
             let b = self.indexed(At::new(r, i));
-            let (key, alive) = (b.packed(), b.is_alive());
+            let (key, id, alive) = (b.packed(), b.id(), b.is_alive());
             if alive {
                 if !self.owes(key.frame()) {
                     self.waiting.push(key.frame());
                 }
+                let next = self.beyond.get(&id.0.into()).copied();
                 self.remove(table, At::new(r, i), host);
                 // So that a guest that goes on to other pages doesn't leave the numbers of all those behind.
-                if self.pages.get(&key.page()).is_some_and(|p| p.blocks == 0) {
-                    self.pages.remove(&key.page());
+                for page in [Some(key), next].into_iter().flatten().map(Packed::page) {
+                    if self.pages.get(&page).is_some_and(|p| p.blocks == 0) {
+                        self.pages.remove(&page);
+                    }
                 }
             }
             for e in 0..usize::from(exits) {
@@ -584,6 +599,7 @@ mod tests {
             len: 16,
             outer: Some(0),
             page: Some(PageId(1)),
+            beyond: None,
             exits: &[],
             source_len: 1,
             points: &[],
