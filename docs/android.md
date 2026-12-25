@@ -78,7 +78,23 @@ SDK emulator flag is in [SDK emulator flags](#sdk-emulator-flags-3274).
 
 ## What emu changes in the Android image
 
-emu never writes to the SDK's image files. A few things it changes in memory, for the running device only.
+emu never writes to the SDK's image files. A few things it changes in memory, for the running device only. These are on by default,
+because they make a boot faster or keep known faults away.
+
+**To boot the image exactly as shipped,** start emu with `-unmodified-image`, or put `simee.image=unmodified` in the AVD's `config.ini`
+(`fast` is the default). It turns off everything in this section at once, and the log says
+`emu: the Android image boots as shipped, nothing of it changed in memory`. The CPU, the board and the renderer stay the same. What it costs:
+
+| What stays off | What you see |
+| --- | --- |
+| `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
+| The GPU driver in the first stage | x86_64, kernel 6.12 and later (API 37): a boot takes about 5 s longer, and surfaceflinger restarts once |
+| The fixes to vendor files | API 35, and XR's API 34: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
+| Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow |
+| The debug boot that brings in adb's key | API 29 and 30 Play Store images on arm64: a new AVD's adb says `unauthorized` |
+
+What would change the image is refused beside it, by name: `-debug-boot`, `-balloon`, `EMU_TIMEOUT_MULTIPLIER` above 1 and a CA
+declared for the AVD.
 
 **`/init`, to boot faster (#4826).** On x86_64 images of API 31 and later, emu changes two bytes of `/init`, the first program Android
 runs. As shipped, it waits twice, 1 s each time, for a link (`/dev/block/by-name/system`) that these images never make, then goes on
@@ -91,7 +107,7 @@ without it. emu sets the limit of that wait from 1000 ms to 0, so `/init` looks 
 - An `/init` that doesn't look as emu expects (another build, a custom `-ramdisk`) boots as shipped.
 - arm64 images don't have the wait, and emu leaves theirs alone.
 
-To turn it off, set `EMU_INIT_WAIT=stock` for one boot, or put `simee.init.wait=stock` in the AVD's `config.ini`. The variable goes
+To turn off only this, set `EMU_INIT_WAIT=stock` for one boot, or put `simee.init.wait=stock` in the AVD's `config.ini`. The variable goes
 first; `short` is the default. Why it isn't done without touching `/init`: [first-stage-wait.md](research/first-stage-wait.md).
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU ([software mode](#software-mode-linux-without-kvm)), the
