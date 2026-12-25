@@ -36,6 +36,9 @@ pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), 
     if method == "wait_for" {
         return crate::wait_for::Request::parse(p).map(drop);
     }
+    if crate::navigation::is_method(method) {
+        return crate::navigation::Request::parse(method, p).map(drop);
+    }
     if method == "share_sheet" {
         return crate::share_sheet::Request::parse(p).map(drop);
     }
@@ -60,6 +63,9 @@ pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), 
 #[cfg(test)]
 pub(crate) fn covered(platform: Platform, method: &str) -> bool {
     if matches!(method, "wait_for" | "set_ui_state" | "notification" | "share_sheet") {
+        return true;
+    }
+    if matches!(method, "wait_for" | "set_ui_state" | "share_sheet") || crate::navigation::is_method(method) {
         return true;
     }
     match platform {

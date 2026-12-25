@@ -299,6 +299,7 @@ x86-64-v2 (`emu_x86dec::Model::ANDROID`), which is what Android's ABI requires.
 | PCID, INVPCID, PGE, 1 GiB pages, NX | fewer entries dropped, shorter walks |
 | SMEP, SMAP | SMAP is what separates the kernel's table from the user's |
 | FSGSBASE, x2APIC, TSC deadline, invariant TSC | cheaper switches, timers and clocks |
+| SHA and AES, where the host has both | a first boot takes half the instructions: 88 billion instead of 179 ([x86-coverage.md](../research/x86-coverage.md)) |
 | ERMS, FSRM | the kernel's copies become `rep movsb`, which runs as one `memcpy` for each page |
 | `RDCL_NO` and the other "not affected" bits, enhanced IBRS (`IA32_SPEC_CTRL`) | no page-table isolation or retpolines in the guest, which the translator would pay for on every system call |
 
@@ -312,8 +313,8 @@ x86-64-v2 (`emu_x86dec::Model::ANDROID`), which is what Android's ABI requires.
 check would have refused, emu's own memory included. Architecturally the check holds. Masking every address
 would cost cycles on every load; a host that runs untrusted guests should use KVM.
 
-AES-NI, PCLMUL, SHA, BMI and POPCNT's neighbors would run as they are where the host has them. They wait for #4832's
-result: whether an API 30 or 36 image uses them when offered. 32-bit code runs with flat segments; others go to the interpreter.
+SHA and AES run as they are. PCLMULQDQ, MOVBE and BMI would too, but offering them as well saved nothing in a first boot and
+1.5% in use, so they stay out. 32-bit code runs with flat segments; others go to the interpreter.
 
 ## 7. The interpreter, the generator and the truth
 
@@ -422,7 +423,7 @@ pub enum Event { Exception(Exception), /** `int n`, and the length of the instru
 pub struct CodeMode(pub u32);
 /// The CPUID answers and the instructions that go with them.
 #[derive(Clone, Debug)]
-pub struct CpuModel { pub leaves: &'static [Leaf], pub physical_bits: u8, pub tsc_hz: Option<u64> }
+pub struct CpuModel { pub leaves: &'static [Leaf], pub physical_bits: u8, pub tsc_hz: Option<u64>, pub sha_aes: bool }
 #[derive(Clone, Copy, Debug)]
 pub struct Leaf { pub leaf: u32, pub subleaf: Option<u32>, pub out: [u32; 4] }
 
@@ -434,6 +435,8 @@ impl CpuState {
 }
 impl CpuModel {
     pub fn android(physical_bits: u8, tsc_hz: Option<u64>) -> CpuModel;
+    /// For a host that has both. The decoder's model is then `Model::ANDROID_SHA_AES`.
+    pub fn with_sha_aes(self) -> CpuModel;
     pub fn cpuid(&self, leaf: u32, subleaf: u32, cpu: u32, cpus: u32) -> [u32; 4];
 }
 ```

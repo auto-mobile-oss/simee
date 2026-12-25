@@ -298,6 +298,8 @@ pub(crate) const ORDERED: &[&str] = &[
     "act",
     "set_ui_state",
     "notification",
+    "navigate_to",
+    "explore",
     "share_sheet",
     "global_action",
     "clipboard_set",
