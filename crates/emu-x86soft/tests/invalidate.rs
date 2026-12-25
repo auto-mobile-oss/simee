@@ -142,16 +142,16 @@ enum Kind {
     Store,
     /// Writes the number in another function.
     Patch,
-    /// Writes a constant of its own that comes next. The manual wants a jump in between, as for [`Kind::Patch`]. Some have none: the interpreter
-    /// and translated code both promise more than the manual, that a store is seen by the next instruction (`Cache::still_has`).
+    /// Writes a constant of its own that comes next. The manual wants a jump in between, as for [`Kind::Patch`]. Some have none: both
+    /// engines promise more, that the next instruction sees it.
     PatchAhead,
-    /// `stac` or `clac`.
+    /// `stac` or `clac`, some on a bit of the result so far. So a call comes back in one mode or the other.
     Access,
     /// At the page's end, and goes on in the next one.
     Fall,
 }
 
-/// Every page has these, in an order that the seed gives, and [`Kind::Fall`].
+/// Every page has these, or others in place of some, in an order that the seed gives, and [`Kind::Fall`].
 const KINDS: [Kind; 19] = [
     Kind::Call,
     Kind::Call,
@@ -310,10 +310,16 @@ fn encode(slot: &Slot, f: &Function) -> (Vec<u8>, [usize; 2]) {
             near(&mut b, &[0xe9], f.near[0]);
         }
         Kind::Access => {
+            if !loads {
+                // test bl, 10h; jz
+                b.extend_from_slice(&[0xf6, 0xc3, 0x10, 0x74, 3]);
+            }
             b.extend_from_slice(&[0x0f, 0x01, if f.count == 1 { 0xcb } else { 0xca }]);
             mix(&mut b);
             load(&mut b);
-            near(&mut b, &[0xe9], f.near[0]);
+            if goes_on {
+                near(&mut b, &[0xe9], f.near[0]);
+            }
         }
         Kind::Fall => {
             mix(&mut b);
@@ -613,7 +619,43 @@ struct Setup {
     /// Of a hundred pages, how many are the user's.
     user: usize,
     code_cache: u32,
+    /// Where functions go by address, and in how many pages of it.
+    regions: &'static [usize],
+    pages: usize,
+    /// How often something happens, by [`Change`].
+    often: [usize; CHANGES],
+    /// Of a hundred: walks in user mode, changes with only the invalidation that they need, switches back to a process of just now,
+    /// and starts with the loads of CR3 that use all numbers up.
+    walks_of_user: usize,
+    exact: usize,
+    back: usize,
+    wraps: usize,
 }
+
+/// What happens to the world. Each seed has some more often and leaves some out: a mistake about one is hidden by another that has much
+/// forgotten.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    Remap,
+    Rewrite,
+    Switch,
+    RemapRegion,
+    Pge,
+    Words,
+    Ac,
+    Flush,
+}
+const CHANGES: usize = 8;
+const OFTEN: [(Change, usize); CHANGES] = [
+    (Change::Remap, 34),
+    (Change::Rewrite, 14),
+    (Change::Switch, 19),
+    (Change::RemapRegion, 10),
+    (Change::Pge, 3),
+    (Change::Words, 3),
+    (Change::Ac, 11),
+    (Change::Flush, 6),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
@@ -911,8 +953,21 @@ fn make(seed: u64, walks: usize, traced: bool) -> Made {
         global: random.percent(50),
         // 64 KiB is the smallest there is: 16 regions of 4 KiB.
         code_cache: random.of(&[64 << 10, 64 << 10, 128 << 10, 256 << 10, 8 << 20, 8 << 20]),
+        regions: random.of(&[&WITH_CODE[..], &WITH_CODE[..], &[0, 1], &[0, 1, LARGE], &[0, 2, SHARED]]),
+        pages: random.of(&[PAGES, PAGES, 4]),
+        often: OFTEN.map(|(_, often)| often * random.of(&[0, 1, 1, 1, 4])),
+        walks_of_user: random.of(&[20, 50, 85]),
+        exact: random.of(&[30, 62, 95]),
+        back: random.of(&[10, 50, 80]),
+        wraps: random.of(&[0, 0, 1, 8]),
     };
     let mut kinds = KINDS;
+    // Those that write code have a lot forgotten, and those that lose return addresses hide what a return does: not every seed has them.
+    for kind in &mut kinds {
+        if matches!(kind, Kind::Patch | Kind::PatchAhead | Kind::Drop | Kind::ReturnTo | Kind::Access) && random.percent(40) {
+            *kind = random.of(&[Kind::Call, Kind::CallIndirect, Kind::JumpIndirect, Kind::Return, Kind::Load]);
+        }
+    }
     for i in (1..kinds.len()).rev() {
         kinds.swap(i, random.below(i + 1));
     }
@@ -995,8 +1050,8 @@ impl Maker {
     }
 
     fn address(&mut self) -> u64 {
-        let region = self.random.of(&WITH_CODE);
-        (REGIONS[region] + self.random.below(PAGES) as u64 * PAGE).wrapping_add(self.entry() as u64)
+        let region = self.random.of(self.setup.regions);
+        (REGIONS[region] + self.random.below(self.setup.pages) as u64 * PAGE).wrapping_add(self.entry() as u64)
     }
 
     fn word(&mut self) -> i32 {
@@ -1016,7 +1071,7 @@ impl Maker {
             _ => self.word(),
         };
         let far = if kind == Kind::Store {
-            REGIONS[DATA] + (self.random.below(PAGES) * 4096) as u64 + self.word() as u64
+            REGIONS[DATA] + (self.random.below(self.setup.pages) * 4096) as u64 + self.word() as u64
         } else {
             self.address()
         };
@@ -1104,7 +1159,7 @@ impl Maker {
     fn invalidate(&mut self, region: usize, pages: std::ops::Range<usize>) {
         let va = |page: usize| REGIONS[region] + page as u64 * PAGE;
         match self.random.below(100) {
-            0..62 => {
+            n if n < self.setup.exact => {
                 for page in pages.clone() {
                     self.invlpg(va(page));
                 }
@@ -1121,8 +1176,8 @@ impl Maker {
                     }
                 }
             }
-            62..92 => self.flush_something(),
-            _ => {}
+            99 => {}
+            _ => self.flush_something(),
         }
     }
 
@@ -1145,7 +1200,7 @@ impl Maker {
     /// Another process, often one whose PCID still has entries.
     fn switch(&mut self) {
         // Often back to one of the last ones, whose entries are still there.
-        let back = self.random.percent(50) && !self.pcids.is_empty();
+        let back = self.random.percent(self.setup.back) && !self.pcids.is_empty();
         let pcid = if back { self.random.of(&self.pcids.clone()) } else { self.random.below(PCIDS.len()) };
         self.pcids.retain(|p| *p != self.world.pcid);
         self.pcids.push(self.world.pcid);
@@ -1308,19 +1363,26 @@ impl Maker {
 
     /// One thing that happens. `walking`: in the middle of a walk.
     fn change(&mut self, walking: bool) {
-        match self.random.below(100) {
-            0..34 => self.remap(),
-            34..48 => self.rewrite(),
-            48..67 => self.switch(),
-            67..77 => self.remap_region(),
-            77..80 => self.change_pge(),
-            80..83 => self.write_words(),
-            83..94 if walking && !self.world.user => {
+        let mut n = self.random.below(self.setup.often.iter().sum::<usize>().max(1));
+        let found = OFTEN.iter().zip(&self.setup.often).find(|(_, often)| {
+            let this = n < **often;
+            n = n.saturating_sub(**often);
+            this
+        });
+        match found.map_or(Change::Remap, |((change, _), _)| *change) {
+            Change::Remap => self.remap(),
+            Change::Rewrite => self.rewrite(),
+            Change::Switch => self.switch(),
+            Change::RemapRegion => self.remap_region(),
+            Change::Pge => self.change_pge(),
+            Change::Words => self.write_words(),
+            Change::Ac if walking && !self.world.user => {
                 trace!(self, "rflags.ac: {}", !self.world.ac);
                 self.emit(Op::FlipAc, [0; 3]);
                 self.world.ac = !self.world.ac;
             }
-            _ => self.flush_something(),
+            Change::Ac => {}
+            Change::Flush => self.flush_something(),
         }
     }
 
@@ -1337,15 +1399,14 @@ impl Maker {
                 starts[n] = self.start();
             }
             let mut start = starts[n];
-            match self.random.below(200) {
-                // Every number that a PCID's entries can go under is used up (there are 2,047), and they start over: a few less than
-                // all, to come back to one that had entries.
-                0..4 => {
-                    let times = 2047 - self.random.below(100) as u64;
-                    self.load_cr3(self.world.pcid, self.world.space, false, times);
-                }
-                4 => start = self.deep(start),
-                _ => {}
+            if self.random.percent(self.setup.wraps) {
+                // Every number that a PCID's entries can go under is used up (there are 2,047), and they start over: a few less than all,
+                // to come back to one that had entries.
+                let times = 2047 - self.random.below(100) as u64;
+                self.load_cr3(self.world.pcid, self.world.space, false, times);
+            }
+            if self.random.below(200) == 0 {
+                start = self.deep(start);
             }
             // More than once, for links.
             for _ in 0..self.random.of(&[1, 1, 2, 3, 5]) {
@@ -1358,8 +1419,8 @@ impl Maker {
     }
 
     fn start(&mut self) -> Start {
-        let op = self.random.of(&[Op::Kernel, Op::Kernel, Op::KernelAc, Op::UserByIret, Op::UserByIret, Op::UserBySysret]);
-        let user = matches!(op, Op::UserByIret | Op::UserBySysret);
+        let user = self.random.percent(self.setup.walks_of_user);
+        let op = self.random.of(if user { &[Op::UserByIret, Op::UserBySysret] } else { &[Op::Kernel, Op::KernelAc] });
         let mut places = [0; 2];
         for place in &mut places {
             // One that can be fetched, if that is soon found.
@@ -1594,15 +1655,18 @@ impl Maker {
                 Ok(from(f.near[0]))
             }
             Kind::Access => {
-                if self.world.user {
-                    self.world.rbx = self.world.rbx.rotate_left(9) ^ (pc + 26);
+                let on_a_bit = !slot.loads;
+                if on_a_bit && self.world.rbx & 0x10 == 0 {
+                    // Not this time.
+                } else if self.world.user {
+                    self.world.rbx = self.world.rbx.rotate_left(9) ^ (pc + if on_a_bit { 31 } else { 26 });
                     self.world.written.clear();
                 } else {
                     self.world.ac = f.count == 1;
                 }
                 self.world.rbx ^= extended;
                 self.load(from(f.word))?;
-                Ok(from(f.near[0]))
+                if slot.goes_on { Ok(from(f.near[0])) } else { self.pop() }
             }
             Kind::Fall => {
                 self.world.rbx ^= extended;
