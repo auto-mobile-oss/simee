@@ -401,6 +401,8 @@ class Soak:
         ours = dict(ARMS[self.kind])
         if fork := re.search(r"\+(fork\d)", a.arm):
             ours["SIMEE_RENDERER"] = str(Path("bin", fork[1], "lib64").resolve())
+            # emu takes a renderer named this way for a stranger's, and would draw with SwiftShader.
+            cmd += ["-gpu", "lavapipe"]
         env = {**os.environ, **ours}
         print(*(f"{k}={v}" for k, v in ours.items()), *cmd, flush=True)
         began = time.monotonic()
@@ -419,9 +421,12 @@ class Soak:
         if held != wanted:
             raise Wrong(f"the arm {a.arm} {'runs' if held else 'does not run'} on KVM")
         # A build of the renderer that emu passed over would be compared with itself.
-        if "SIMEE_RENDERER" in ours and ours["SIMEE_RENDERER"] not in self.path("log").read_text(errors="replace"):
-            self.note("cpu", False, 0, f"emu didn't take the renderer of the arm {a.arm}")
-            raise Wrong(f"the arm {a.arm} runs with another renderer")
+        if "SIMEE_RENDERER" in ours:
+            log = self.path("log").read_text(errors="replace")
+            for sign, what in ((ours["SIMEE_RENDERER"], "renderer"), ("using Lavapipe ICD", "Vulkan driver")):
+                if sign not in log:
+                    self.note("cpu", False, 0, f"emu didn't take the {what} of the arm {a.arm}")
+                    raise Wrong(f"the arm {a.arm} runs with another {what}")
         self.booted += 1
         self.boot_took = took
         self.note("boot", True, took)
