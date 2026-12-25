@@ -4,7 +4,7 @@
 //!
 //! Each host has its own runtime, a [`Build`]. Linux x86_64 has R8's prebuilt host ART of Android 15
 //! ([`LINUX_X86_64`]), a glibc `dalvikvm64` with its libcore, ICU and boot image. An Apple silicon Mac
-//! has simee's own build of Android 16's from source ([`MACOS_ARM64`], `scripts/host-art/build`), with
+//! has simee's own build of Android 16's from source ([`MACOS_ARM64`], auto-mobile-oss/host-art), with
 //! no boot image. Neither has `android.*`: a test that touches the framework needs a [`Framework`], the
 //! boot jars of a system image plus layoutlib's host `libandroid_runtime`, all of the runtime's own
 //! Android release (section 9): API 35 on Linux, API 36 on a Mac. A test that doesn't runs with the
@@ -107,8 +107,8 @@ pub static LINUX_X86_64: Build = Build {
     profile: &API_35,
 };
 
-/// simee's own host ART of Android 16 (`android-16.0.0_r4`) for Apple silicon Macs, which
-/// `scripts/host-art/build/package.sh` packs and `.github/workflows/host-art-release.yml` publishes.
+/// simee's own host ART of Android 16 (`android-16.0.0_r4`) for Apple silicon Macs, a release of
+/// auto-mobile-oss/host-art (`build/package.sh` there packs it).
 /// `lib/` also holds each library's `.so` name as a link.
 pub static MACOS_ARM64: Build = Build {
     release: "art-16.0.0_r4-1",
@@ -280,7 +280,7 @@ static API_35: ApiProfile = ApiProfile {
 
 /// Android 16 on macOS arm64: layoutlib 16.0.1's library there registers 75 class names (found as
 /// Android 15's were, by `scripts/host-art/framework-smoke.sh`), and simee's own natives
-/// (`scripts/host-art/natives`), which the runtime's archive holds, the ones it lacks. Those take
+/// (`natives/` in auto-mobile-oss/host-art), which the runtime's archive holds, the ones it lacks. Those take
 /// `JNIEnv*` and `jclass` everywhere.
 static API_36_MACOS: ApiProfile = ApiProfile {
     api: 36,

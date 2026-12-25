@@ -219,7 +219,7 @@ image build, with layoutlib's host `libandroid_runtime` of the same Android rele
 the research found runnable ([research/host-art.md](research/host-art.md) section 9): `Uri`,
 `Bundle`, `Parcel` and `Bitmap` run in the end-to-end test; `Binder`, `SurfaceControl` and the
 window system do not exist on host ART yet. On a Mac layoutlib's library has no natives for `Parcel`,
-`MessageQueue`, `Binder` and a few more: simee's own (`scripts/host-art/natives`), in the runtime's
+`MessageQueue`, `Binder` and a few more: simee's own, in the runtime's
 archive, are loaded after it. A runtime takes the framework of its own Android release only, so any
 other `api` is refused with why.
 
@@ -228,10 +228,11 @@ other `api` is refused with why.
 | Host | Runtime | `framework: true` |
 |---|---|---|
 | Linux x86_64 | R8's prebuilt host ART of Android 15, about 92 MB of a 979 MB archive | yes, with an API 35 image |
-| macOS arm64 | simee's own build of Android 16's (`scripts/host-art/build`), a 24 MB archive, 54 MB on disk | yes, with an API 36 image |
+| macOS arm64 | simee's own build of Android 16's ([auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art)), a 24 MB archive, 54 MB on disk | yes, with an API 36 image |
 
-simee's own is built, checked and published by `.github/workflows/host-art-release.yml`, and its archive
-holds the licenses and the list of sources. Any other host answers `unsupported: host ART runs on Linux
+simee's own is built, checked and published by [auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art),
+which holds Android's sources and simee's changes to them; a release's tag is its complete source, and
+its archive holds the licenses. Any other host answers `unsupported: host ART runs on Linux
 x86_64 and Apple silicon Macs only (this host is ...)`. The crate and every other piece build on Windows
 too.
 

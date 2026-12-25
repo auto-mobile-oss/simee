@@ -32,11 +32,11 @@ pub const RUNTIME: Pinned = Pinned {
     sha256: "ad176d0ffebf19dd2e2d970048e81516848859e4ca319d9bc7de45bce6fe0e0d",
 };
 
-/// simee's own host ART for Apple silicon Macs, which `.github/workflows/host-art-release.yml` built
-/// and published; its summary has these lines. A new build gets a new release name, never a new file
-/// under an old one.
+/// simee's own host ART for Apple silicon Macs, a release of its fork of Android's sources,
+/// auto-mobile-oss/host-art, whose notes have these lines. A new build gets a new release name, never
+/// a new file under an old one.
 pub const RUNTIME_MACOS: Pinned = Pinned {
-    url: "https://github.com/auto-mobile-oss/simee/releases/download/art-16.0.0_r4-1/art-16.0.0_r4-1-macos-aarch64.tar.gz",
+    url: "https://github.com/auto-mobile-oss/host-art/releases/download/art-16.0.0_r4-1/art-16.0.0_r4-1-macos-aarch64.tar.gz",
     size: 1,
     sha256: "0000000000000000000000000000000000000000000000000000000000000000",
 };
