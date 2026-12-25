@@ -129,7 +129,8 @@ impl Sdk {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
-    /// Refuse every new remote connection (`ENETUNREACH`).
+    /// Refuse every new remote connection (`ENETUNREACH`) and end the TCP streams already open
+    /// (`ECONNRESET`).
     pub offline: bool,
     /// Added round-trip latency, applied to the handshake and to each request/response turnaround.
     pub latency_ms: u32,
@@ -255,6 +256,11 @@ impl Profile {
     pub fn rate_kbps(&self, host: &str, up: bool) -> u32 {
         let rule = self.rules.iter().find(|r| r.matches(host));
         if up { rule.and_then(|r| r.up_kbps).unwrap_or(self.up_kbps) } else { rule.and_then(|r| r.down_kbps).unwrap_or(self.down_kbps) }
+    }
+
+    /// Whether `host` is offline, without building its whole profile.
+    pub fn offline_for(&self, host: &str) -> bool {
+        self.rules.iter().find(|r| r.matches(host)).and_then(|r| r.offline).unwrap_or(self.offline)
     }
 
     /// The profile in effect for connections to `host`.
@@ -599,12 +605,16 @@ mod tests {
         let p = Profile {
             down_kbps: 780,
             up_kbps: 330,
-            rules: vec![Rule { pattern: "example.com".into(), down_kbps: Some(50), ..Rule::default() }],
+            rules: vec![
+                Rule { pattern: "example.com".into(), down_kbps: Some(50), ..Rule::default() },
+                Rule { pattern: "off.org".into(), offline: Some(true), ..Rule::default() },
+            ],
             ..Profile::default()
         };
-        for host in ["example.com", "api.example.com", "other.org"] {
+        for host in ["example.com", "api.example.com", "other.org", "off.org"] {
             let full = p.for_host(host);
             assert_eq!((p.rate_kbps(host, true), p.rate_kbps(host, false)), (full.up_kbps, full.down_kbps), "{host}");
+            assert_eq!(p.offline_for(host), full.offline, "{host}");
         }
     }
 

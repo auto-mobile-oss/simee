@@ -7,7 +7,8 @@
 //! - **Route / volume:** each device reads its host devices and volume from
 //!   `<data>/var/run/simulatoraudio/audiosettings.plist` when an audio client starts.
 //!
-//! Capture needs the System Audio Recording permission for the app that runs simee.
+//! Capture needs the System Audio Recording permission for the app that runs simee. Without it a tap
+//! starts and is silent, and macOS has no public way to read it: [`permission`] infers it (#4103).
 //!
 //! A recording's audio track (#1057) is the same tap in stream mode ([`start_stream`],
 //! [`stream`]): every buffer with the host time of its first sample.
@@ -21,10 +22,19 @@ use serde_json::Value;
 use sim_core::plist::Scalar;
 
 pub mod mic;
+pub mod permission;
 pub mod stream;
 
-/// The helper's Swift source.
-pub const HELPER_SOURCE: &str = include_str!("../native/simaudio.swift");
+/// The helper's Swift source: its decisions (no Core Audio, tested on their own), then the rest.
+pub const HELPER_SOURCE: &str = concat!(include_str!("../native/policy.swift"), include_str!("../native/simaudio.swift"));
+
+/// What a capture whose tap couldn't be rebuilt says.
+pub fn degraded_message(failures: u64) -> String {
+    format!(
+        "the audio tap couldn't be rebuilt after the device's audio apps changed ({failures} tries): audio of apps started \
+         since then is missing until they change again; stop the capture and start another"
+    )
+}
 
 /// The UID that means "follow the host's default device".
 pub const HOST_DEFAULT_UID: &str = "__sim__hostUseSystemDefaultDeviceUID";
@@ -202,7 +212,8 @@ impl Drop for StreamStop {
     }
 }
 
-/// A running tap of one device's audio output.
+/// A running tap of one device's audio output. `started` and [`Capture::stop`] carry the helper's
+/// `evidence` about the permission ([`permission::Evidence::take`]).
 pub struct Capture {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -240,7 +251,9 @@ impl Capture {
         Ok(Self { child, stdin, stdout, started, path: out.map(Path::to_path_buf) })
     }
 
-    /// Stops the tap and returns its stats (frames, duration_ms, rms, peak, dbfs, path).
+    /// Stops the tap and returns its stats: frames, duration_ms (with the time no buffer came for,
+    /// silence in the file: silence_ms), rms, peak and dbfs of the audio itself, gaps and gap_count
+    /// (when a rebuild left the device uncovered), degraded, path and evidence.
     pub fn stop(mut self) -> Result<Value, String> {
         drop(self.stdin.take()); // EOF tells the helper to stop
         let mut last = String::new();
@@ -248,7 +261,11 @@ impl Capture {
             last = line;
         }
         let _ = self.child.wait();
-        serde_json::from_str(&last).map_err(|_| format!("audio helper ended without stats: {last}"))
+        let mut stats: Value = serde_json::from_str(&last).map_err(|_| format!("audio helper ended without stats: {last}"))?;
+        if let Some(failures) = stats["degraded"]["failures"].as_u64() {
+            stats["degraded"]["message"] = degraded_message(failures).into();
+        }
+        Ok(stats)
     }
 }
 
@@ -328,43 +345,40 @@ mod tests {
         }
     }
 
-    /// The stream mode stamps each buffer with the IO proc's input time (the buffer's first sample,
-    /// 32 ms before the callback on Apple silicon), never the callback's own clock, and writes the
-    /// flags the reader knows.
+    /// Where the helper's Core Audio half, which no test can run without a device, calls the
+    /// decisions `tests/policy.rs` tests, and that both sides of the stream agree on its numbers.
     #[test]
-    fn the_stream_mode_stamps_the_input_time_and_shares_the_readers_flags() {
-        assert!(HELPER_SOURCE.contains("case \"--stream\": stream = true"));
-        assert!(HELPER_SOURCE.contains("hostTime: inputTime.pointee.mHostTime"));
-        // The one host-clock read is the rebuild mark's, outside the IO proc: no buffer is
-        // stamped at callback time.
-        assert_eq!(HELPER_SOURCE.matches("mach_absolute_time()").count(), 1, "no stamp at callback time");
-        assert!(HELPER_SOURCE.contains("let stoppedAt = mach_absolute_time()\n        session.stop()"));
-        assert!(HELPER_SOURCE.contains(&format!(
-            "let flagRebuilt: UInt32 = {}, flagEnd: UInt32 = {}, flagRebuilding: UInt32 = {}",
+    fn the_helper_stamps_the_input_time_and_shares_the_readers_numbers() {
+        use stream::Status;
+        let has = |text: &str| assert!(HELPER_SOURCE.contains(text), "{text}");
+        let at = |text: &str| HELPER_SOURCE.find(text).unwrap_or_else(|| panic!("{text}"));
+        has(&format!(
+            "let flagRebuilt: UInt32 = {}, flagEnd: UInt32 = {}, flagRebuilding: UInt32 = {}, flagStatus: UInt32 = {}\n",
             stream::FLAG_REBUILT,
             stream::FLAG_END,
-            stream::FLAG_REBUILDING
-        )));
-        // #3144: the mark is written after the old tap stopped (so it follows that tap's last
-        // buffer), only for a tap that ran, and before the new tap starts.
-        let mark = HELPER_SOURCE.find("flags: flagRebuilding, rate: 0)").expect("the rebuild mark");
-        let stop = HELPER_SOURCE.find("let stoppedAt = mach_absolute_time()\n        session.stop()").expect("stop");
-        assert!(stop < mark, "the mark follows the stop");
-        assert!(HELPER_SOURCE.contains("if stream && live {\n            capture.lock.lock(); capture.appendRecord(hostTime: stoppedAt, frames: 0, flags: flagRebuilding"));
-        assert!(HELPER_SOURCE.contains("\"timebase_numer\": Int(tb.numer), \"timebase_denom\": Int(tb.denom)"));
-        // Review of #1057: each record carries its tap's rate; the rebuild flag is set before the
-        // new tap starts; a debug line never lands in the binary stream.
-        assert!(HELPER_SOURCE.contains("hostTime: inputTime.pointee.mHostTime, rate: rate)"));
-        let rebuilt = HELPER_SOURCE.find("capture.rebuilt = true").expect("rebuilt");
-        let restart = HELPER_SOURCE.find("guard let next = start(Array(now)) else { continue }").expect("restart");
-        assert!(rebuilt < restart, "the flag is set before the new tap starts");
-        assert!(mark < restart, "the mark precedes the new tap");
-        // A failed rebuild is retried on the next tick: the clients count as handled only once a
-        // tap over them runs, and a stopped tap is rebuilt even when the clients didn't change.
-        let handled = HELPER_SOURCE.find("        current = now\n        live = true").expect("current after start");
-        assert!(restart < handled, "current is updated only after the new tap started");
-        assert!(HELPER_SOURCE.contains("guard !now.isEmpty, now != current || !live else { continue }"));
-        assert!(HELPER_SOURCE.contains("FileHandle.standardError.write(Data(\"{\\\"retap\\\""));
+            stream::FLAG_REBUILDING,
+            stream::FLAG_STATUS
+        ));
+        has(&format!(
+            "let statusDropped = {}, statusDegraded = {}, statusSilent = {}\n",
+            Status::Dropped { frames: 0 }.fields().0,
+            Status::Degraded { failures: 0 }.fields().0,
+            Status::SilentWhilePlaying { ms: 0 }.fields().0
+        ));
+        // #1057: a buffer's time is its first sample's (32 ms before the callback on Apple silicon),
+        // never the callback's own clock, and its rate its own tap's.
+        has("hostTime: inputTime.pointee.mHostTime, rate: rate)");
+        // #3144: the mark is written once, before the new tap starts, so no reader takes the time
+        // until its first buffer for quiet.
+        assert!(at("if first { capture.mark(at: noticed, flags: flagRebuilding) }") < at("var fresh = start(Array(now))"));
+        // #4103: the old tap stops only after the new one took over, else the new one does.
+        has(
+            "if handOver() {\n                session.stop()\n                session = made\n            } else {\n                made.stop()\n",
+        );
+        // Sound, not buffers: the tap of an app that quit goes on delivering zeros.
+        has("oldHears: capture.locked { capture.soundEnd } > before");
+        // A debug line never lands in the binary stream.
+        has("(stream ? FileHandle.standardError : FileHandle.standardOutput).write");
     }
 
     #[test]
