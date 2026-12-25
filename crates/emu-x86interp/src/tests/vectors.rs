@@ -271,6 +271,10 @@ fn the_x87s_whole_state_faults_at_its_last_byte() {
     let store = |at, absent: &[u64]| first(Mode::Bits64, at, &[0x0f, 0xae, 0x03], absent);
     assert_eq!(store(0x5000, &[0x5000, 0x51ff]), page_fault(0x51ff));
     assert_eq!(store(0x5000, &[0x5000]), page_fault(0x5000));
+    // Into the hole between the canonical halves, and out of it: no byte is looked at.
+    for (at, absent) in [(0x7fff_ffff_ff00, 0x7fff_ffff_ff00), (0xffff_7fff_ffff_ff00, 0xffff_8000_0000_00ff)] {
+        assert_eq!(store(at, &[absent]), Exception::protection(0));
+    }
 }
 
 #[test]

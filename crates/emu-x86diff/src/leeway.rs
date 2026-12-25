@@ -17,10 +17,17 @@ pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
     let (End::Vector { vector: a, address: at_a, .. }, End::Vector { vector: b, address: at_b, .. }) = (&first.end, &second.end) else {
         return None;
     };
-    if first.rip != second.rip {
-        return None;
-    }
     let insns = case.instructions();
+    // "When the effective limit is FFFFFFFFH (4 GBytes), these accesses may or may not cause the indicated
+    // exceptions. Behavior is implementation-specific" (SDM 3A 6.3).
+    let around = |o: &Outcome, v: u8| {
+        let insn =
+            insns.iter().find(|i| i.pc() == o.rip).filter(|i| case.mode != Mode::Bits64 && [SS, GP].contains(&v) && is_state(i.op()));
+        insn.and_then(|i| Some(offset(i, o)? + u64::from(i.mem()?.size) > 1 << 32)) == Some(true)
+    };
+    if first.rip != second.rip {
+        return (around(first, *a) || around(second, *b)).then(|| "an access that wraps around a 4 GiB segment".into());
+    }
     let only = |names: &[&str]| differences.iter().all(|d| names.contains(&d.what.as_str()));
     // The manual's ENTER copies ESP after a push that moved only SP. A Xeon 8573C borrows from the upper half when SP
     // wraps; EPYCs don't.
@@ -68,24 +75,18 @@ pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
             return Some("where a maskmovdqu that stores nothing faults".into());
         }
     }
-    // "When the effective limit is FFFFFFFFH (4 GBytes), these accesses may or may not cause the indicated
-    // exceptions. Behavior is implementation-specific" (SDM 3A 6.3).
-    use Op::{Fldenv, Fnsave, Fnstenv, Frstor, Fxrstor, Fxrstor64, Fxsave, Fxsave64};
-    let most = if matches!(op, Fldenv | Fnsave | Fnstenv | Frstor | Fxrstor | Fxrstor64 | Fxsave | Fxsave64) { 512 } else { 16 };
-    let wraps = |at: &Option<u64>| {
-        let ends = insn.mem().zip(offset(insn, first)).map(|(m, at)| at + u64::from(m.size));
-        at.is_some_and(|at| !(16..(1 << 32) - 16).contains(&at)) || most == 512 && ends.is_some_and(|end| end > 1 << 32)
-    };
+    let most = if is_state(op) { 512 } else { 16 };
+    let wraps = |at: &Option<u64>| at.is_some_and(|at| !(16..(1 << 32) - 16).contains(&at)) || around(first, *a) || around(second, *b);
     let limit = |v: &u8| [SS, GP].contains(v);
     if case.mode != Mode::Bits64 && (*a == PF && wraps(at_a) && limit(b) || *b == PF && wraps(at_b) && limit(a)) {
         return Some("an access that wraps around a 4 GiB segment".into());
     }
     // Neither manual says where the end of an operand is that 16-bit addresses leave no room for: past 64 KiB, or at 0.
     if let (PF, PF, Some(at_a), Some(at_b)) = (*a, *b, at_a, at_b)
-        && (most == 512 || is_80_bits)
+        && (most == 512 || is_80_bits || op == Op::Maskmovdqu)
         && (0x1_0000 - most..=0x1_0000).contains(&at_a.abs_diff(*at_b))
     {
-        return Some("an x87 operand that wraps around 64 KiB".into());
+        return Some("an x87 or maskmovdqu operand that wraps around 64 KiB".into());
     }
     // "Exceptions within each class are implementation-dependent and may vary from processor to processor"
     // (SDM 3A table 7-2, the faults on executing an instruction).
@@ -204,6 +205,12 @@ fn amd_faults_differently(insn: &Insn, first: &Outcome, second: &Outcome, differ
     }
 }
 
+/// The instructions that save or load the x87's whole state or environment, alone or with SSE's.
+fn is_state(op: Op) -> bool {
+    use Op::{Fldenv, Fnsave, Fnstenv, Frstor, Fxrstor, Fxrstor64, Fxsave, Fxsave64};
+    matches!(op, Fldenv | Fnsave | Fnstenv | Frstor | Fxrstor | Fxrstor64 | Fxsave | Fxsave64)
+}
+
 /// The offset of the memory operand of the instruction that `end` stopped at.
 fn offset(insn: &Insn, end: &Outcome) -> Option<u64> {
     let value = |r: Reg| if r.is_gpr() { end.gpr[r.full_register().number()] } else { 0 };
@@ -212,16 +219,23 @@ fn offset(insn: &Insn, end: &Outcome) -> Option<u64> {
 
 /// SSE, MMX and x87.
 fn amd_vectors(insns: &[Insn], first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
-    use Op::{Fldenv, Fnsave, Fnstenv, Frstor, Fxrstor, Fxrstor64, Fxsave, Fxsave64};
-    let ran = |ops: &[Op]| insns.iter().any(|i| ops.contains(&i.op()));
-    let only = |names: &[&str]| differences.iter().all(|d| names.contains(&d.what.as_str()));
-    if only(&["memory"]) && first.end == second.end && ran(&[Fnstenv, Fnsave, Fxsave, Fxsave64]) {
-        // Which bytes differ, in a run no longer than the pointers.
+    let saves = |i: &Insn| matches!(i.op(), Op::Fnstenv | Op::Fnsave | Op::Fxsave | Op::Fxsave64);
+    let saved = insns.iter().filter(|i| saves(i)).count();
+    if saved > 0 && differences.iter().any(|d| d.what == "memory") {
+        // Which bytes differ: a run no longer than from the opcode to the MXCSR mask for each instruction that saves them.
         let bytes = |o: &Outcome| -> BTreeMap<u64, u8> { o.writes.iter().flat_map(|(at, b)| (*at..).zip(b.iter().copied())).collect() };
         let (a, b) = (bytes(first), bytes(second));
         let mut differ: Vec<u64> = a.keys().chain(b.keys()).copied().filter(|at| a.get(at) != b.get(at)).collect();
         differ.sort_unstable();
-        let short = differ.last().zip(differ.first()).is_some_and(|(last, first)| last - first < 16);
+        let (mut runs, mut start) = (0, None);
+        for at in differ {
+            if start.is_none_or(|start| at - start >= 25) {
+                (runs, start) = (runs + 1, Some(at));
+            }
+        }
+        // Something else only if a later instruction could have read those bytes.
+        let read = insns.iter().skip_while(|i| !saves(i)).skip(1).any(|i| i.mem().is_some_and(|m| m.size > 0));
+        let short = runs <= saved && (read || differences.iter().all(|d| d.what == "memory"));
         return short.then_some("the pointers that fnstenv saves after any instruction, selectors too, or fxsave's MXCSR mask");
     }
     let (End::Vector { vector: a, .. }, End::Vector { vector: b, .. }) = (&first.end, &second.end) else { return None };
@@ -229,11 +243,12 @@ fn amd_vectors(insns: &[Insn], first: &Outcome, second: &Outcome, differences: &
     let insn = insns.iter().find(|i| i.pc() == first.rip);
     let faulted = [SS, GP, PF, AC].contains(a);
     if let Some(insn) = insn.filter(|_| faulted) {
-        let large = matches!(insn.op(), Fldenv | Fnsave | Fnstenv | Frstor | Fxrstor | Fxrstor64 | Fxsave | Fxsave64);
         let of_mmx = insn.operands().any(|o| matches!(o, Operand::Reg(r) if r.is_mm()));
         let x87 = matches!(insn.op(), Op::Fst | Op::Fstp | Op::Fist | Op::Fistp | Op::Fisttp | Op::Fbstp);
-        let size = insn.mem().map_or(0, |m| m.size);
-        let near = |x: Option<u64>, y: Option<u64>| x.zip(y).is_some_and(|(x, y)| x.wrapping_sub(y).min(y.wrapping_sub(x)) < size.into());
+        let (size, bits) = insn.mem().map_or((0, 64), |m| (m.size, 8 * u32::from(m.addr_size)));
+        // In the arithmetic of addresses.
+        let less = |x: u64, y: u64| x.wrapping_sub(y) & u64::MAX >> (64 - bits) < size.into();
+        let near = |x: Option<u64>, y: Option<u64>| x.zip(y).is_some_and(|(x, y)| less(x, y) || less(y, x));
         // The registers themselves, whichever is on top.
         let mm = |o: &Outcome, n: usize| {
             let top = usize::from(o.fpu.0[3] >> 3 & 7);
@@ -242,10 +257,10 @@ fn amd_vectors(insns: &[Insn], first: &Outcome, second: &Outcome, differences: &
         let only_the_top = differences.iter().all(|d| d.what == "fsw" || d.what == "ftw" || d.what.starts_with("st"))
             && (0..8).all(|n| mm(first, n) == mm(second, n));
         if let (End::Vector { address: x, .. }, End::Vector { address: y, .. }) = (&first.end, &second.end)
-            && large
+            && is_state(insn.op())
             && first.rip == second.rip
-            && only(&["end"])
-            && (near(*x, *y) || *a == GP && *b == SS)
+            && differences.iter().all(|d| d.what == "end")
+            && (*a == PF && *b == PF && near(*x, *y) || a != b && [SS, GP, PF].contains(b))
         {
             return Some("which fault of an operand of the x87's whole state comes first");
         }
@@ -260,7 +275,7 @@ fn amd_vectors(insns: &[Insn], first: &Outcome, second: &Outcome, differences: &
         }
     }
     let mxcsr = |o: &Outcome| u32::from_le_bytes(std::array::from_fn(|i| o.fpu.0[MXCSR + i]));
-    let refused = insns.iter().find(|i| i.pc() == second.rip).is_some_and(|i| matches!(i.op(), Op::Ldmxcsr | Fxrstor | Fxrstor64));
+    let refused = insns.iter().find(|i| i.pc() == second.rip).is_some_and(|i| matches!(i.op(), Op::Ldmxcsr | Op::Fxrstor | Op::Fxrstor64));
     (*b == GP && refused && mxcsr(first) & 1 << 17 != 0).then_some("MXCSR has a bit 17, for misaligned operands")
 }
 
@@ -357,9 +372,13 @@ mod tests {
         let ran = || End::Vector { vector: 3, code: None, address: None };
         let same: fn(&mut Outcome) = |_| {};
         let on: fn(&mut Outcome) = |o| o.rip += 4;
-        // fnstenv [rax]: 16 bytes that differ, and more.
-        assert!(why("64 user code=d930", (ran(), ran()), |o| o.writes = vec![(0x4000, vec![1]), (0x400f, vec![1])]));
-        assert!(!why("64 user code=d930", (ran(), ran()), |o| o.writes = vec![(0x4000, vec![1]), (0x4010, vec![1])]));
+        // fnstenv [rax]: 25 bytes that differ, and more.
+        assert!(why("64 user code=d930", (ran(), ran()), |o| o.writes = vec![(0x4000, vec![1]), (0x4018, vec![1])]));
+        assert!(!why("64 user code=d930", (ran(), ran()), |o| o.writes = vec![(0x4000, vec![1]), (0x4019, vec![1])]));
+        // Two of them, and a fld tbyte [rax] that may have read what one saved.
+        assert!(why("64 user code=d930d930", (ran(), ran()), |o| o.writes = vec![(0x4000, vec![1]), (0x4019, vec![1])]));
+        let loaded: fn(&mut Outcome) = |o| (o.writes, o.fpu.0[32]) = (vec![(0x4000, vec![1])], 7);
+        assert!(why("64 user code=d930db28", (ran(), ran()), loaded) && !why("64 user code=db28d930", (ran(), ran()), loaded));
         assert!(!why("64 user code=d938", (ran(), ran()), |o| o.writes = vec![(0x4000, vec![1])]));
         // Its first byte's fault or its last's, and another's.
         assert!(

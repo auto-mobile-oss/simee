@@ -3,8 +3,9 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 The comparison of simee's own CPU translator with a real CPU (#4827, docs/design/x86-translator.md
-section 7). Not published. Everything but `kvm.rs` builds and is tested on every host; `tests/kvm.rs` needs
-x86-64 Linux with `/dev/kvm`.
+section 7). Not published. Everything but `kvm.rs` builds and is tested on every host; `tests/kvm.rs`,
+`tests/generated.rs` (generated code) and `tests/vector.rs` (every SSE, MMX and x87 form with CR0, CR4, a waiting
+exception or a misaligned operand in its way) need x86-64 Linux with `/dev/kvm`.
 
 - `campaign.rs` (many cases of every form on two engines, on several threads; the report)
 - `case.rs` (`Case`: a CPU's state and up to 8 instructions, and its one line of text)
