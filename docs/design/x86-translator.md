@@ -227,8 +227,7 @@ instruction that crosses a page is interpreted; if the counters show hot ones, a
   indirect `jmp` and `call`), runs `ret`, and compares at the landing. A mismatch (a context switch, `longjmp`) goes to the jump
   cache. The host stack is 64 KiB for each vCPU with a guard page; running off either end resets it.
 - **Patching.** A link's 32-bit displacement is aligned to 4 bytes (blocks start at multiples of 16, so an offset in the block is enough) and stored in one write through the writable mapping.
-  Before a link is *removed* counts as done, `membarrier(SYNC_CORE)` makes every running thread serialize: 1.8 to 3.3 µs
-  (measured). Intel's manual doesn't promise that another CPU can execute a jump while it is patched without
+  Intel's manual doesn't promise that another CPU can execute a jump while it is patched without
   synchronizing; other JITs rely on it. A build option links through pointers in data instead, which is
   defined, costs 0.2 to 0.4 cycles more warm (measured) and more when cold (estimated). The soak in piece 15 runs both.
 
@@ -256,18 +255,50 @@ entered by the jump cache when that has it.
   cleared, and it is reused. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is done
   a few hundred at a time once the newest region is half full, while the vCPUs run (`Cache::retire`). Of the vCPUs that find
   the cache full at the same time, the first evicts, and the others find that somebody has.
-- **New code in a used region**: Intel asks for a serializing instruction on each CPU between the store of new code and its first
-  run there. So from the first eviction on, `publish` runs `membarrier(SYNC_CORE)` between writing a block and letting it be
-  found, 1.8 to 3.3 µs (measured) for each block. In a region that never held code it doesn't, and there the rule (SDM volume 3A,
-  9.1.3) isn't kept to the letter. Blocks begin at 16 bytes, so a CPU that runs a block may have fetched the bytes behind it, from the
-  same line or ahead of it, before the next block is stored there. We accept that: those bytes were never the target of a jump, a CPU
-  gets there only through a table entry or a link that was stored after the code, and the caches are coherent, so what would have to be
-  old is what the CPU already holds of a place it never went to. No failure is known. Beginning at 64 bytes would cost 24 bytes a block
-  more on average (7% of 364) and not satisfy the rule either, which isn't about lines; serializing would cost the time above for
-  every block, 3 to 6 s for the 1.7 million before zygote.
+- **New code, and links taken away**: a CPU may have old bytes of the code cache, fetched ahead, until it executes a serializing instruction
+  (SDM volume 3A, 11.1.3; APM volume 2, 7.6.1). Section 4.1 is how every way to new code has one.
 - **Translate at first execution.** Interpreting first would need to win back more than a translation costs, and how
   many blocks run once is unknown. More than half running once, with translation over 5% of boot, would change it.
 - Slow paths sit apart from hot code: five bytes for each check, and the return address says which one it was.
+
+### 4.1 Old bytes in a CPU
+
+Every block counts, one in a region that never held code too: blocks begin at multiples of 16, so a CPU that runs one may have fetched the
+bytes behind it before the next is stored there. To stop every CPU for each block was 3.6 million `membarrier` calls and 15.8 s in a boot with
+4 vCPUs (measured), under the cache's lock. So **a vCPU sees to its own CPU**, on its way into translated code, and only links stop the others.
+
+- **Publish**: store the code, raise `stored` to the block's number (release), then insert the block in the table (release).
+- **Enter**, the last thing before translated code: load `serialized`, and go in if it is as the vCPU remembers, the CPU is the one it remembers, and
+  nothing is `wanted`. If not: load `stored` (acquire), serialize, and remember the two numbers from before the instruction and the CPU's from after it.
+- **Leave**, the first thing after translated code: on another CPU than the remembered one, forget which it was. The vCPU was moved inside, and the first CPU
+  hasn't serialized for what it reached since.
+- `wanted`: the vCPU found a block that isn't from before the `stored` it remembers, or took an order to forget blocks.
+- **Forget**: take the links away, then give the orders, then clear the marks. The order is taken before the vCPU serializes.
+- **Link**: whoever comes through a link hasn't looked the target up. So one is made only to a block from before the last time that every CPU
+  serialized. Links to newer ones wait in a list of the vCPU's; when it has 64, or one of them was taken 8 times, the vCPU notes the newest block's
+  number, raises `serialized`, calls `membarrier(SYNC_CORE)` without the lock, and links what is still there.
+
+Why a vCPU can't find a block and go in with a `stored` from before it: the block's number is `stored`'s value when it was published, less one. It remembers a
+smaller one, so the block isn't from before it.
+
+| Way in | Why its CPU has serialized since the code was stored |
+|---|---|
+| A block that was looked up | its number |
+| The jump cache | filled only by the vCPU, with a block it found: `wanted` from then on |
+| The return stack, a landing, a stub | in a block that the vCPU was in, and an order to forget empties the stack |
+| Back in after an access that missed, or a poll | the test is on this way too |
+| A link | `membarrier` for a thread that was running; `serialized` for one that slept, as it is raised before the call |
+| A link that was taken away, fetched before | leads to the old block, which stays until everybody was out; the next poll takes the order |
+| A thread on another CPU | outside translated code the CPU's number; inside there is no system call, so it moves by an interrupt or a fault and comes back by `IRET`, which serializes |
+
+- **The CPU's number is read after the instruction.** Moved from A to B between a read and the instruction, a thread would serialize on B and remember A. It
+  comes from the thread's `rseq` area, as `sched_getcpu` may be a system call, from which a thread returns without serializing. Without that area it serializes each time.
+- **The instruction** is SERIALIZE where the CPU has it, or an IRETQ to the next instruction. CPUID would leave a VM.
+- **An assumption**: a kernel that uses FRED returns by ERETU, which orders no more than SYSRET does (SDM volume 3A, 8.4.2.4). On such a host nothing says
+  that a thread that is moved inside translated code serializes.
+
+- **A signal's handler** returns by a system call. SYSRET takes RIP from RCX and RFLAGS from R11, so a kernel that restores every register of translated code
+  has to use IRET.
 
 ### Code that changes
 
@@ -279,8 +310,8 @@ block was translated from. A page with any bit set gets no write tag, so writes 
 - **No bit under the write**: store, and go on. Data beside code costs a slow store (estimated 20 to 50 ns), never an invalidation.
   A bit can outlive its line's blocks while the page has others: only the page's last one takes all bits away. The first store
   to the line then finds nothing to remove, and clears it.
-- **A bit under it**: remove every link into the blocks from that line, serialize, have every vCPU forget its jump cache and
-  return stack before it next uses them, clear the bit, then store. In that order: a vCPU that finds no bit goes on at once, and
+- **A bit under it**: remove every link into the blocks from that line, have every vCPU forget its jump cache and
+  return stack before it next uses them, and serialize, clear the bit, then store. In that order: a vCPU that finds no bit goes on at once, and
   must not find the old block in its own tables. A block that wrote its own bytes ends after that instruction. To know, the vCPU
   looks its block up again after every slow store it made from inside one, and after it got a write tag there. What the store
   removed doesn't tell: the block may have been retired before, and nobody watches a retired block's bytes.
@@ -616,10 +647,11 @@ pub struct Block { pub id: BlockId, pub entry: u32 }
 /// Point the displacement at offset `at` to offset `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Patch { pub at: u32, pub to: u32 }
-/// The code's memory and the vCPUs' tables. The first four are called with the cache's lock held, which keeps them in order.
+/// The code's memory and the vCPUs' tables. `write`, `patch` and `forget` are called with the cache's lock held, which keeps them in order.
 pub trait Host {
-    fn write(&self, at: u32, code: &[u8]);
+    fn write(&self, id: BlockId, at: u32, code: &[u8]);
     fn patch(&self, patch: Patch);
+    /// Every CPU that runs code. Without the lock.
     fn serialize(&self);
     /// `cpu` drops its jump cache and return stack before it next runs translated code, and at its next poll.
     fn forget(&self, cpu: usize);
@@ -655,7 +687,8 @@ impl Cache {
     /// `insert` gives a TLB entry a write tag. False: the page holds code, take the tag away again. A tag is checked and used only
     /// between `enter` and the next `point` or leave.
     pub fn allow_writes(&self, frame: u64, insert: impl FnOnce()) -> bool;
-    pub fn link(&self, from: BlockId, exit: u16, to: BlockId, host: &dyn Host) -> bool;
+    pub fn link(&self, link: Link, host: &dyn Host) -> Linked;
+    pub fn link_all(&self, links: &[Link], host: &dyn Host) -> usize;
     /// Every store that isn't made through a write tag. Forgets the blocks translated from those bytes. A vCPU that made it from
     /// inside a block goes on there only if `find` still has the block.
     pub fn store<T>(&self, at: u64, len: u64, host: &dyn Host, write: impl FnOnce() -> T) -> (T, Removed);
@@ -719,8 +752,9 @@ pub struct CodeMemory { /* private */ }
 impl CodeMemory {
     pub fn new(bytes: u32) -> Result<CodeMemory, Error>;
     pub fn write(&self, at: u32, code: &[u8]);
+    pub fn write_block(&self, id: BlockId, at: u32, code: &[u8]);
     pub fn patch(&self, p: Patch);
-    /// Returns when no thread can still run what was patched before.
+    /// Returns when no thread can still run what was there before.
     pub fn serialize(&self);
 }
 /// Guest physical memory as the TLB sees it: RAM, and host memory mapped since.

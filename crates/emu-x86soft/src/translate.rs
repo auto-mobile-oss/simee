@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use emu_x86cache::{Block, BlockId, Cache, Host, Inside, PageId, Patch, Refused, Removed, Timed, Wait};
+use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Removed, Timed, Wait};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
 use emu_x86dec::Model;
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
@@ -31,6 +31,10 @@ const SOURCE: usize = 1024;
 /// How often old blocks are cleared away, and how many at a time, so that an eviction stops everybody for less.
 const RETIRE_EVERY: u64 = 250;
 const RETIRE: usize = 500;
+/// How many links a vCPU makes at a time where every CPU has to serialize first, and how often one of them is taken before the vCPU
+/// doesn't wait for more.
+const LINKS: usize = 64;
+const TAKEN: u32 = 8;
 
 /// A vCPU's area until it runs, and how others reach it.
 struct Slot {
@@ -87,8 +91,8 @@ pub(crate) struct Code<'a> {
 }
 
 impl Host for Code<'_> {
-    fn write(&self, at: u32, code: &[u8]) {
-        self.translator.code.write(at, code);
+    fn write(&self, id: BlockId, at: u32, code: &[u8]) {
+        self.translator.code.write_block(id, at, code);
     }
     fn patch(&self, patch: Patch) {
         self.translator.code.patch(patch);
@@ -198,6 +202,8 @@ const ALONE: u32 = 16;
 pub(crate) struct Ahead {
     /// The exit it last left through, to be linked to the block that is found for it.
     from: Option<(BlockId, u16)>,
+    /// Links to blocks that are too new for one, and how often each was taken.
+    links: Vec<(Link, u32)>,
     /// It left for want of a block, so the area has no way to the next one.
     missed: bool,
     /// The last instruction was the interpreter's. Those come in runs, so the next one's name is looked up before a block's.
@@ -281,10 +287,39 @@ impl Vcpu<'_> {
             enter_page(area, &place, id, block);
         }
         if let Some((from, exit)) = self.ahead.from.take() {
-            code.translator.cache.link(from, exit, block.id, &code);
+            self.link(code, Link { from, exit, to: block.id });
         }
         let left = self.start(code, block);
         self.go_on(left)
+    }
+
+    /// Has an exit go straight to its block from now on, or from when there are more of them ([`Cache::link`]), or it was taken often: a
+    /// loop goes round through the exit until then.
+    fn link(&mut self, code: Code<'_>, link: Link) {
+        let cache = &code.translator.cache;
+        if cache.link(link, &code) != Linked::Later {
+            return;
+        }
+        let waiting = &mut self.ahead.links;
+        let taken = match waiting.iter_mut().find(|(l, _)| *l == link) {
+            Some((_, taken)) => {
+                *taken += 1;
+                *taken
+            }
+            None => {
+                waiting.push((link, 1));
+                1
+            }
+        };
+        if let Some(count) = &mut self.count
+            && taken > 1
+        {
+            count.leaves("at an exit whose link waits");
+        }
+        if waiting.len() >= LINKS || taken >= TAKEN {
+            let links: Vec<Link> = waiting.drain(..).map(|(l, _)| l).collect();
+            cache.link_all(&links, &code);
+        }
     }
 
     /// Sees to what blocks were left for.

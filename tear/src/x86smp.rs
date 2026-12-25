@@ -104,6 +104,10 @@ struct Owed {
     must_nmi: bool,
     /// Vectors with a level-triggered interrupt whose end the I/O APIC waits for.
     must_end: BTreeSet<u8>,
+    /// Those of them that the vCPU's APIC has, and vectors sent by an edge that the vCPU hasn't collected. An edge that is collected
+    /// after the level takes the APIC's one bit for the mode, so that nobody hears of the level's end (SDM volume 3A, 13.8.4).
+    requested: BTreeSet<u8>,
+    edges: BTreeSet<u8>,
     /// An INIT was sent, and no startup IPI since.
     waits: bool,
     /// Where it was started.
@@ -149,6 +153,9 @@ impl Rig {
                         owed.must_end.insert(vector);
                     }
                 }
+                if !level {
+                    owed.edges.insert(vector);
+                }
             }
             What::Nmi => {
                 cpu.leave(Letter::Nmi);
@@ -162,6 +169,8 @@ impl Rig {
                     base: (v == 0).then(|| Steps::new(0).base()),
                     must: BTreeSet::new(),
                     must_end: BTreeSet::new(),
+                    requested: BTreeSet::new(),
+                    edges: BTreeSet::new(),
                     resets: true,
                     must_nmi: false,
                     open: false,
@@ -228,6 +237,12 @@ impl Rig {
             At::Collect => {
                 cpu.collect();
                 owed.resets = false;
+                for vector in std::mem::take(&mut owed.edges) {
+                    if owed.requested.remove(&vector) {
+                        owed.must_end.remove(&vector);
+                    }
+                }
+                owed.requested = owed.must_end.clone();
                 At::Top
             }
             At::Serve => match cpu.take() {
@@ -332,6 +347,7 @@ impl Owed {
                 }
                 *sent -= 1;
                 self.must.remove(&vector);
+                self.requested.remove(&vector);
                 if level {
                     self.must_end.remove(&vector);
                 }

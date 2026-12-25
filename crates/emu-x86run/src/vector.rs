@@ -203,7 +203,7 @@ impl Vector {
         self.next += STUB as u32;
         self.code.write(at, &stub.bytes);
         // Written through another address than it runs from, so a serializing instruction has to come between (SDM volume 3A, 11.1.3).
-        std::hint::black_box(std::arch::x86_64::__cpuid(0));
+        sys::serialize();
         self.stubs.insert(stub.bytes, (at, insn.form()));
         (self.code.address(at), stub.general)
     }
