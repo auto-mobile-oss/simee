@@ -3,9 +3,8 @@
 //! block and the runtime to find the guest instruction behind a fault. It emits bytes and runs none, so
 //! it builds and is tested on every host.
 //!
-//! [`generate`] translates 64-bit integer code. A block ends before an instruction it doesn't know, with a call
-//! of [`area::stub::INTERPRET`]. Not built yet: vector and x87 instructions (`vector.rs`), and one check for
-//! several accesses (`group.rs`).
+//! [`generate`] translates 64-bit code: integer, SSE, MMX and x87 instructions. A block ends before an instruction it
+//! doesn't know, with a call of [`area::stub::INTERPRET`]. Not built yet: one check for several accesses (`group.rs`).
 //!
 //! # The contract with the runtime
 //!
@@ -313,7 +312,8 @@ fn decode(model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
         let bytes = &source[at..];
         let decoded = emu_x86dec::decode(model, Mode::Bits64, bytes, key.pc.wrapping_add(at as u64)).ok().and_then(|insn| {
             let raw = Raw::new(&bytes[..insn.len()]);
-            Some(Decoded { insn, raw, shape: Shape::new(&insn, &raw)?, flags_wanted: true })
+            let shape = if vector::is_one(&insn, &raw) { vector::shape(key.mode, &insn, &raw)? } else { Shape::new(&insn, &raw)? };
+            Some(Decoded { insn, raw, shape, flags_wanted: true })
         });
         let Some(d) = decoded else {
             unknown = true;
