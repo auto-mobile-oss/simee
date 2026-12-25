@@ -217,10 +217,23 @@ fn a_load_of_ss_holds_traps_and_interrupts_for_one_instruction() {
     let start = (s.clone(), ram.clone());
     turns(&mut s, &mut ram, &[0x8e, 0x13, 0x90, 0x90], 1);
     assert_eq!(trapped(&s, &ram), Some((CODE + 3, 1)));
-    // Not after an int3.
-    let (mut s, mut ram) = start;
+    // After an int3 it comes in the handler, whose own frame is where RSP was.
+    let (mut s, mut ram) = start.clone();
     turns(&mut s, &mut ram, &[0x8e, 0x13, 0xcc], 1);
-    assert_eq!((s.rip, s.dr[6] & 0xf), (handler(3), 0));
+    assert_eq!(trapped(&s, &ram), Some((handler(3), 1)));
+    assert_eq!(ram.peek(ram.peek(s.gpr[4] + 24, 8), 8), CODE + 3);
+    // Not after a ud2.
+    let (mut s, mut ram) = start;
+    turns(&mut s, &mut ram, &[0x8e, 0x13, 0x0f, 0x0b], 1);
+    assert_eq!((s.rip, s.dr[6] & 0xf), (handler(6), 0));
+}
+
+#[test]
+fn an_int1_is_no_breakpoint() {
+    let (mut s, mut ram) = kernel();
+    s.dr[6] |= 5;
+    turns(&mut s, &mut ram, &[0xf1], 1);
+    assert_eq!(trapped(&s, &ram), Some((CODE + 1, 0)));
 }
 
 #[test]
