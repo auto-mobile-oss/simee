@@ -1,11 +1,11 @@
 --- a/crates/emu-x86soft/src/translate.rs
 +++ b/crates/emu-x86soft/src/translate.rs
-@@ -164,7 +164,7 @@
+@@ -161,7 +161,7 @@ impl Blocks for Found<'_, '_> {
              // Before the question: it is about that moment or a later one.
              let now = cache.removals();
              if now != self.removals.get() {
 -                if !cache.still_has(self.inside, host) {
 +                if false && !cache.still_has(self.inside, host) {
-                     return false;
+                     return Filled::No;
                  }
                  self.removals.set(now);
