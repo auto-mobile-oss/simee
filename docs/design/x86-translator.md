@@ -317,10 +317,16 @@ smaller one, so the block isn't from before it.
 - **The CPU's number is read after the instruction.** Moved from A to B between a read and the instruction, a thread would serialize on B and remember A. It
   comes from the thread's `rseq` area, as `sched_getcpu` may be a system call, from which a thread returns without serializing. Without that area it serializes each time.
 - **The instruction** is SERIALIZE where the CPU has it, or an IRETQ to the next instruction. CPUID would leave a VM.
-- **An assumption**: a kernel that uses FRED returns by ERETU, which orders no more than SYSRET does (SDM volume 3A, 8.4.2.4). On such a host nothing says
-  that a thread that is moved inside translated code serializes.
+- **An assumption**: a kernel that uses FRED returns by ERETU, which orders no more than SYSRET does (SDM volume 3A, 8.4.2.4). AMD has a CPUID bit
+  for FRED (APM volume 3), and says nothing about ERETU there or in volume 2. On such a host nothing says that a thread that is moved inside translated
+  code serializes.
 - **Another assumption**: where the host is a VM, its hypervisor may move a virtual CPU to another physical one. No number in the guest tells. We take it that
-  the physical CPU then has nothing old of the code: that the way into a guest serializes, or the hypervisor sees to it.
+  the physical CPU then has nothing old of the code: that the way into a guest serializes, or the hypervisor sees to it. Neither maker says that the way in or
+  out serializes what is fetched. AMD calls #VMEXIT serializing only for the write buffer (APM volume 2, 7.5).
+- **A third, which nothing rests on while links wait on AMD hosts too**: the APM lets a CPU go to new code without serializing, if one aligned store that leads to it
+  comes after the code's stores, since the CPU's fetches see stores in program order (volume 2, 7.6.1). That order is one processor's. For code
+  that one vCPU stored and another linked, after it saw it published, the same is our inference. A link made at once on an AMD host would need it. It would also
+  need a vCPU that comes out on another CPU, or by a fault, to serialize on its next way in: the Tear model found that, below.
 - **A signal's handler** returns by a system call, maybe on another CPU. So it never goes back into translated code: a fault leaves through a stub, as does a `call` that
   found the return stack full, which then goes in again through the test above.
 
@@ -914,7 +920,12 @@ pub struct Counters {
   Not that the instructions the generator emits compute `emu_x86math::check`: a test on a real CPU does that.
 - **Tear**: link, unlink, write, evict and run on 3 vCPUs (no jump lands in freed code; after a store to code and grace, no vCPU enters
   the old block); grace and exclusion (nobody waits for ever for vCPUs that answer their requests, nobody runs during an
-  exclusive step); the mailbox and `hlt` (no lost wake).
+  exclusive step); the mailbox and `hlt` (no lost wake). `x86-serialize-*` has the rules of section 4.1, with host CPUs that keep old code until they
+  serialize and threads that move between them: no vCPU gets to code that is newer than its CPU's last serializing instruction. Leaving out any one of
+  16 parts of the rules is found. The runtime's side is a copy there, a load or a store at a time, so a change to `CodeMemory::entering`, `left` or
+  `Area::obey` changes the model too. `tear/x86-serialize.py` tries every order of steps of a smaller form. Not modeled: the three assumptions, and memory orderings.
+- **A real CPU**: `crates/emu-x86run/tests/serialize.rs` leaves the same protections out in turn, and counts how often stale code runs. With all of them it never may.
+  A zero without them says only that this CPU wasn't caught. It is a copy of the rules as well.
 - **Neither**: the generator and `emu-x86run`. The differential tests are all that stands behind them.
 
 ## 9. The pieces

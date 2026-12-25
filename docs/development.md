@@ -1095,7 +1095,7 @@ every nextest run (`linux`, `linux-tls-off`, `linux-coverage`'s two runs, `lint-
 request that added or changed it, or file an issue naming the test; don't merge past it. A retry
 that passes is luck, not a pass.
 
-## The x86-64 CPU's coherence tests (#4838)
+## The x86-64 CPU's coherence tests (#4838, #4840)
 
 `crates/emu-x86soft/tests/coherence.rs` asks whether a guest ever runs or reads what a page used to hold. With the other tests it runs a
 hundredth of its rounds with 1 and 2 vCPUs. After a change to what happens to code that changes, run all of it on an x86-64 Linux host
@@ -1106,6 +1106,14 @@ SIMEE_X86_FULL=1 cargo test --release -p simee-emu-x86soft --test coherence -- -
 ```
 
 `SIMEE_X86_CPUS=8` runs it with that many vCPUs, and `EMU_X86_CHECK=1` compares every block with the interpreter.
+
+`crates/emu-x86run/tests/serialize.rs` asks whether the host's CPU ever runs old bytes of the code cache (docs/design/x86-translator.md, section 4.1).
+By itself it takes a few seconds. After a change to how a vCPU goes into translated code, run all of it on such a host, of both makers
+if you can (about ten minutes), and the Tear models `x86-serialize-*` and `python3 tear/x86-serialize.py` anywhere:
+
+```bash
+SIMEE_X86_FULL=1 cargo test --release -p simee-emu-x86run --test serialize -- --nocapture --test-threads=1
+```
 
 ## Test order (#4251)
 
