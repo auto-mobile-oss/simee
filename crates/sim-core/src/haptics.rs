@@ -29,6 +29,10 @@
 //! together) that has left the recent list: it prints the run's first, `-> Skipping 98 aggregated
 //! entries, latest:`, and its last. [`Event::collapsed_before`] carries that count.
 //!
+//! From API 35 the service also collapses a run of the same vibration (one caller, one effect, close
+//! together) that has left the recent list: it prints the run's first, `-> Skipping 98 aggregated
+//! entries, latest:`, and its last. [`Event::collapsed_before`] carries that count.
+//!
 //! Times are the guest's local clock. A recording starts at a [`Mark`] (the guest's `date`), and
 //! each event's `at_ms` is its time since then.
 

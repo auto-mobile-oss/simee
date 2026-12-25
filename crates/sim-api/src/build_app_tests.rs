@@ -37,6 +37,16 @@ fn a_gradle_project_answers_its_variants_apk_and_a_failure_its_errors() {
 }
 
 #[test]
+fn a_gradle_build_with_no_jdk_says_what_to_install_first() {
+    let d = dir("nojdk");
+    executable(&d.join("gradlew"), "echo \"ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.\" >&2\nexit 1\n");
+    let v = run_with(&Host::default(), &json!({"project": d.join("")})).expect("a failed build answers");
+    assert_eq!(v["status"], "failed", "{v}");
+    assert!(v["errors"][0].as_str().is_some_and(|e| e.starts_with("Gradle found no JDK: install JDK 17")), "{v}");
+    assert!(v["errors"][1].as_str().is_some_and(|e| e.contains("JAVA_HOME is not set")), "Gradle's own line stays: {v}");
+}
+
+#[test]
 fn a_module_built_elsewhere_is_found_by_asking_gradle() {
     let d = dir("moved");
     let out = d.join("out");
