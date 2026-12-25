@@ -39,6 +39,14 @@ jobs:
         env:
           EMU_X86DIFF_NEEDS_KVM: 1
         run: cargo test --locked --no-fail-fast -p simee-emu-x86run -p simee-emu-x86soft -p simee-emu-x86diff --all-targets
+      - name: The test of how many blocks are cleared at a time fails with twice as many as are made
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/^const RETIRE: usize = 40;/const RETIRE: usize = 32;/' crates/emu-x86soft/src/translate.rs
+          git diff --exit-code --quiet && exit 1
+          rc=0; cargo test --locked -p simee-emu-x86soft --lib old_blocks_are_cleared_away > planted.log 2>&1 || rc=$?
+          git checkout crates; grep -E 'panicked|block [0-9]+:|error' planted.log
+          test $rc != 0 && grep -q 'asked to poll at block' planted.log
       - name: Format, clippy, the map
         if: ${{ !cancelled() }}
         run: |
@@ -99,7 +107,7 @@ jobs:
           done
           exit "${rc:-0}"
         env:
-          TESTS: x86-evict x86-evict-notes x86-early-number x86-old-chunk x86-closed-chunk x86-blocks x86-first-translation x86-beside-code x86-retire x86-tag-inside x86-host-offset x86-grace x86-smp
+          TESTS: x86-evict x86-evict-notes x86-early-number x86-old-chunk x86-closed-chunk x86-blocks x86-first-translation x86-beside-code x86-retire x86-retired-marks x86-tag-inside x86-host-offset x86-grace x86-smp
       - if: ${{ !cancelled() }}
         run: |
           cargo clippy --locked --manifest-path tear/Cargo.toml 2>&1 | tee clippy.log

@@ -522,6 +522,18 @@ impl Books {
         self.told.append(&mut self.waiting);
     }
 
+    /// The bug `store-without-order`: no page owes an order for what was removed until now, though none was given.
+    #[cfg(feature = "tear")]
+    pub fn forgo_orders(&mut self) {
+        self.orders += 1;
+    }
+
+    /// The bug `marks-before-order`: takes the pages of removed blocks whose marks were to stay until the order.
+    #[cfg(feature = "tear")]
+    pub fn take_waiting(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.waiting)
+    }
+
     /// Up to `most` pages that lost blocks to [`Books::clear_out`], all of which the vCPUs were told of.
     pub fn take_told(&mut self, most: usize) -> Vec<u64> {
         self.told.split_off(self.told.len().saturating_sub(most))
@@ -542,7 +554,8 @@ impl Books {
         self.regions.is_full() && self.regions.used() >= self.regions.region_size() / 2
     }
 
-    /// Takes the next `most` blocks of the oldest region out of every list, and first of all closes it. How many. The region's own links are taken away too: who is still there would get to blocks that go later.
+    /// Takes the next `most` blocks of the oldest region out of every list, and first of all closes it. How many. The region's own links are
+    /// taken away too: who is still there would get to blocks that go later.
     pub fn clear_out(&mut self, table: &Table, most: usize, host: &dyn Host) -> usize {
         let r = self.regions.oldest();
         if !std::mem::replace(&mut self.closed, true) {
@@ -561,9 +574,10 @@ impl Books {
             if taken == most {
                 break;
             }
+            // One that made the host panic comes again.
+            self.clear_block(table, b, host);
             taken += 1;
             self.cleared.1 += 1;
-            self.clear_block(table, b, host);
         }
         while self.ids.front() == Some(&NONE) {
             self.ids.pop_front();
@@ -587,6 +601,8 @@ impl Books {
             if self.pages.get(&key.page()).is_some_and(|p| p.blocks == 0) {
                 self.pages.remove(&key.page());
             }
+            // One that made the host panic comes again.
+            self.cleared = i + 1;
         }
         for e in 0..usize::from(exits) {
             let e = At::new(b.chunk(), exits_at as usize + e);

@@ -17,8 +17,8 @@
 //!     Some(block) => // link the exit it came from, run, and keep `inside` until it is out again
 //!     None => {
 //!         drop(inside);
-//!         let page = cache.page(&key);
-//!         let source = cache.watch(frame, lines).clear(&cache, &grace, Some(cpu), host).wait(&cache, host);
+//!         let (watched, page) = cache.watch_for(&key, lines);
+//!         let source = watched.clear(&cache, &grace, Some(cpu), host).wait(&cache, host);
 //!         // read the bytes, generate, with the page's number
 //!         let Some(inside) = grace.enter(cpu) else { /* as above */ };
 //!         match cache.publish(&inside, &mut room, &source, &Made { key: &key, page, unit: &unit }, host) {

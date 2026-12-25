@@ -265,8 +265,18 @@ entered by the jump cache when that has it.
   says so and names the setting.
 - **256 MiB** by default, committed as used, in 16 regions. QEMU translated 1.65 million blocks in a boot, about 1 GB
   (software-mode-profile.md section 4). At 266 bytes a block (measured over a libc, 4.0 instructions a block, half of the bytes in line), 256 MiB holds a million.
+  A larger one saves little, and each device would pay for it. Boots of API 36 until `sys.boot_completed`, with 4 vCPUs, one build and 3 boots
+  of each size in turn on one hosted runner (Intel Xeon Platinum 8573C), 2026-12-25; medians, but evictions and blocks are the last boot's:
+
+  | Code cache | Boot | emu's memory (Pss) | Evictions | Blocks made |
+  |---|---|---|---|---|
+  | 256 MiB | 62.6 s (61.6 to 62.7) | 2281 MiB | 85 | 4.59 million |
+  | 512 MiB | 60.2 s (59.7 to 60.5) | 2726 MiB | 26 | 3.80 million |
+  | 1024 MiB | 59.2 s (59.1 to 60.0) | 3599 MiB | 4 | 3.52 million |
+
+  So eviction costs a boot about 5%. Most blocks that are made are made at any size. Memory grows by more than the code, as each block has records.
 - **Eviction**: the oldest region, whole, while the vCPUs run. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is
-  done 40 at a time, after every 16th new block, once the newest region is half full (`Cache::retire`): out of the table, and links to them and
+  done 40 at a time, after every 16th new block (2.5 times as many as are made, so that a tenth of a region is left for the wait), once the newest region is half full (`Cache::retire`): out of the table, and links to them and
   from them taken away.
   After the last one every vCPU is told to clear its return stack and jump cache, and those that are in translated code then are noted. When each of
   them has polled or left once, nobody can be in the region or get there, and it is reused. That is noticed by the next `retire`, or by who wants a chunk;

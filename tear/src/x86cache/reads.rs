@@ -1,10 +1,13 @@
 //! What a vCPU asks the cache without its lock, and blocks that are retired one at a time, with one order for several: the part of the blocks' model that
 //! knows which block is at every host offset.
 //!
-//! `x86-retire`, `x86-tag-inside` and `x86-host-offset` are the machine of `x86-blocks` with other weights, each with a bug of its own:
+//! `x86-retire`, `x86-retired-marks`, `x86-tag-inside` and `x86-host-offset` are the machine of `x86-blocks` with other weights, each with a
+//! bug of its own:
 //!
-//! - `slice-without-order`: nobody knows that the vCPUs haven't been told to forget a retired block. A store to
-//!   such a block's line finds nothing to remove, and its vCPU takes the old block from its jump cache (`stale`);
+//! - `store-without-order`: the vCPUs haven't been told to forget a retired block yet, and a store to its line doesn't tell them either. Its
+//!   vCPU takes the old block from its jump cache (`stale`);
+//! - `marks-before-order`: a page whose last block is retired loses its marks before the vCPUs are told. A store there doesn't come to the
+//!   cache at all, and a vCPU that is in the block gets a write tag for its own page (`stale` or `tagged`);
 //! - `alive-after-unmark`: a removed block stays alive in the index until the vCPU that removed it takes its next step. Another one,
 //!   which is in the block, gets a write tag for the block's own page, asks, and goes on in it (`tagged`);
 //! - `read-across-reuse`: a vCPU keeps a host offset while it is outside, and asks about it when it is back (`offset`).
@@ -23,7 +26,8 @@ use tear_host::{Choice, Failure, Hosts, Sent, Test, TestInfo, World};
 
 use super::{Act, Answer, BlocksTest, CACHE, CPUS, Doing, EXIT, LINES, Machine, MachineHost, Outcome, Slot, fail, key};
 
-const NO_ORDER: &str = "slice-without-order";
+const NO_ORDER: &str = "store-without-order";
+const EARLY: &str = "marks-before-order";
 const LATE_DEATH: &str = "alive-after-unmark";
 const ACROSS: &str = "read-across-reuse";
 
@@ -113,6 +117,11 @@ impl Truth {
 
     fn at(&self, entry: u32) -> Option<Known> {
         self.blocks.borrow().get(&entry).cloned()
+    }
+
+    /// Whether lookups find the block at `entry`.
+    pub fn lives(&self, entry: u32) -> bool {
+        self.at(entry).is_some_and(|b| self.living(&b.key) == Some(entry))
     }
 
     /// The region that the next blocks to be retired are in.
@@ -213,7 +222,10 @@ impl Machine {
         let did = clear(self);
         self.after_clearing();
         if self.planted(NO_ORDER) {
-            self.cache.lose_untold();
+            self.cache.forgo_orders();
+        }
+        if self.planted(EARLY) {
+            self.cache.unmark_early();
         }
         self.removed_by(Some(v));
         did
@@ -302,11 +314,12 @@ impl Machine {
             (&Act::Walk { line, .. }, Some(at)) => {
                 let (cache, memory) = (self.cache.clone(), self.memory.clone());
                 let place = key(line).frame + key(line).pc % 4096;
+                self.excuse(line);
                 let ((), removed) = cache.store(place, 8, &*memory, || self.ram[line] += 1);
                 let value = self.ram[line];
                 self.cpus[v].own[line] = value;
                 self.removed_by(Some(v));
-                if !removed.gone().is_empty() {
+                if removed.has_told() {
                     // It has to wait for the others, and does so outside.
                     self.memory.at[v].set(None);
                     drop(inside);
@@ -315,7 +328,7 @@ impl Machine {
                     self.cpus[v].doing = Doing::Removing(waiting, line, value);
                     return Ok(None);
                 }
-                self.settled[line] = self.settled[line].max(value);
+                self.settle(line, value)?;
                 self.goes_on(v, &inside, at, &format!("stores in a walk to line {line}"), |b| *b == key(line))?;
             }
             _ => {}
@@ -390,8 +403,15 @@ impl Machine {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Focus {
     Retire,
+    Marks,
     TagInside,
     HostOffset,
+}
+
+impl Focus {
+    pub fn retires(self) -> bool {
+        matches!(self, Focus::Retire | Focus::Marks)
+    }
 }
 
 /// The steps that are here, beside the others. `lines` as in [`BlocksTest`].
@@ -409,7 +429,7 @@ pub fn choices(m: &Machine, lines: usize, focus: Option<Focus>) -> Vec<Choice<Ac
         (0..lines).any(|l| known(l) && truth.living(&key(l)).is_some_and(|entry| entry / truth.region.get() == region))
     });
     // Before the vCPUs are told, stores to what is gone and jumps to it are what matters.
-    let retiring = focus == Some(Focus::Retire) && truth.untold.get();
+    let retiring = focus.is_some_and(Focus::retires) && truth.untold.get();
     let exposed = |line: usize| retiring && known(line) && truth.living(&key(line)).is_none();
     // Whose block a store just removed.
     let removing = |page: usize| m.cpus.iter().any(|c| matches!(c.doing, Doing::Removing(_, line, _) if line / 2 == page));
@@ -432,7 +452,7 @@ pub fn choices(m: &Machine, lines: usize, focus: Option<Focus>) -> Vec<Choice<Ac
         match &cpu.doing {
             Doing::Outside if full => {
                 for tell in [1, 3, 6] {
-                    add(much(Focus::Retire, 1, if aimed { 10 } else { 1 }), Act::Slice { v, tell });
+                    add(if focus.is_some_and(Focus::retires) && aimed { 10 } else { 1 }, Act::Slice { v, tell });
                 }
                 if focus == Some(Focus::HostOffset) {
                     add(6, Act::Evict { v });
@@ -474,6 +494,7 @@ impl Test for ReadsTest {
     fn info(&self) -> TestInfo {
         let (id, what, bug) = match self.0 {
             Focus::Retire => ("x86-retire", "blocks retired a few at a time against stores to them", NO_ORDER),
+            Focus::Marks => ("x86-retired-marks", "the marks of pages whose blocks were retired", EARLY),
             Focus::TagInside => ("x86-tag-inside", "a write tag for the page of the block that a vCPU is in", LATE_DEATH),
             Focus::HostOffset => ("x86-host-offset", "host offsets against evictions", ACROSS),
         };

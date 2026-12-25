@@ -28,8 +28,10 @@ use crate::{Inner, Registers};
 const PAGE: u64 = 4096;
 /// Bytes of guest code to give the generator: more than its longest block of 64 instructions takes.
 const SOURCE: usize = 1024;
-/// How often old blocks are cleared away, and how many at a time. It begins when half of a region is left, so with more than twice as many as
-/// are made the next one is empty before anybody needs it.
+/// How often old blocks are cleared away, and how many at a time. That begins when the newest region is half full, so exactly twice as many as
+/// are made would clear the oldest one just when its room is needed. After that every vCPU still has to poll once before the region can be
+/// emptied ([`Cache::retire`]), or whoever needs the room waits for them. With 2.5 times as many a tenth of a region is left for that, 1.6 MiB
+/// of the 16. A test asks for half of it.
 const RETIRE_EVERY: u64 = 16;
 const RETIRE: usize = 40;
 /// How many links a vCPU makes at a time where every CPU has to serialize first, and how often one of them is taken before the vCPU
@@ -529,8 +531,6 @@ impl Vcpu<'_> {
         let (first, last) = (from >> 6, (from + len as u64 - 1) >> 6);
         let lines = u64::MAX >> (63 - (last - first)) << first;
         let ahead = &mut self.ahead;
-        let page = cache.page(key);
-        let number = page.map(|id| id.0);
         let mut full = None;
         loop {
             let source = self.bus.outside(|bus| {
@@ -539,16 +539,17 @@ impl Vcpu<'_> {
                     // Clearing didn't keep up. Of several vCPUs that found it full, one makes room.
                     cache.evict(grace, cpu, seen, &code);
                 }
-                let source = cache.watch(key.frame, lines).clear(cache, grace, cpu, &code).wait(cache, &code);
+                let (watched, page) = cache.watch_for(key, lines);
+                let source = watched.clear(cache, grace, cpu, &code).wait(cache, &code);
                 let mut bytes = [0; SOURCE];
                 if !bus.memory.read(key.frame + from, &mut bytes[..len]) {
                     return Err(Made::NotNow);
                 }
-                let made = generate(code.translator.cpu, code.inner.decodes, key, number, &bytes[..len], &mut ahead.unit);
-                made.map(|_| source).map_err(|_| Made::Never)
+                let made = generate(code.translator.cpu, code.inner.decodes, key, page.map(|id| id.0), &bytes[..len], &mut ahead.unit);
+                made.map(|_| (source, page)).map_err(|_| Made::Never)
             });
-            let source = match source {
-                Ok(source) => source,
+            let (source, page) = match source {
+                Ok(read) => read,
                 Err(not) => return not,
             };
             // It goes in for the block anyway, and nobody waits long for it here.
@@ -586,12 +587,16 @@ fn enter_page(area: &mut Area, place: &Place, id: PageId, block: Block) {
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::Relaxed;
 
     use emu_hvf::{GuestRam, RamRange};
+    use emu_x86cache::{Grace, Polled};
     use emu_x86cpu::{Segment, efer, seg};
     use emu_x86walk::By;
 
     use super::*;
+    use crate::Machine;
     use crate::mmu::tests::{Rig, kernel};
 
     /// The interpreter reads other bytes than the block was made from, as if that were wrong.
@@ -751,6 +756,84 @@ mod tests {
         assert_eq!(code.store(CODE, 1, || ()).gone().len(), 1);
         let _ = code.translator.cache.watch(CODE & !(PAGE - 1), 1).clear(&code.translator.cache, &code.inner.grace, Some(0), &code);
         assert!(matches!(fill(0x800, Some(8)), Filled::No), "the block is gone");
+    }
+
+    /// The block was retired, and no vCPU told of that, so one may run it until it hears of the device's write.
+    #[test]
+    fn a_device_that_writes_to_a_retired_block_waits_for_who_is_in_it() {
+        let mut r = Rig::new(2);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
+        let code = r.inner.code().expect("a translator");
+        let cache = &code.translator.cache;
+        // Two fill a region, and a retirement of one tells nobody.
+        let unit = Unit { code: vec![0xcc; 32 << 10], source_len: 64, exits: Vec::new(), points: Vec::new(), outer: None };
+        let mut room = Room::default();
+        for page in 8..40 {
+            let key = Key { pc: page << 12, frame: page << 12, mode: kernel().code_mode() };
+            let source = cache.watch(key.frame, 1).clear(cache, &r.inner.grace, None, &code).wait(cache, &code);
+            let inside = r.inner.grace.enter(0).expect("no step");
+            cache.publish(&inside, &mut room, &source, &emu_x86cache::Made { key: &key, page: None, unit: &unit }, &code).expect("room");
+        }
+        assert_eq!(cache.retire(1, &r.inner.grace, &code), 1);
+        let machine = Machine { inner: Arc::new(r.inner), alarm: None };
+        let (inside, bell) = (machine.inner.grace.enter(1).expect("no step"), &machine.inner.mail[1].bell);
+        std::thread::scope(|s| {
+            let device = s.spawn(|| machine.ram_written(8 << 12, 4));
+            while !bell.is_rung() && !device.is_finished() {
+                std::thread::yield_now();
+            }
+            assert!(!device.is_finished(), "it went on, and the block still runs");
+            drop(inside);
+        });
+    }
+
+    /// Notes only that the vCPUs were asked to poll.
+    struct Asked(AtomicBool);
+    impl Host for Asked {
+        fn write(&self, _: u32, _: &[u8]) {}
+        fn stored(&self, _: BlockId) {}
+        fn close(&self, _: u32) {}
+        fn patch(&self, _: Patch) {}
+        fn serialize(&self) {}
+        fn forget(&self, _: usize) {}
+        fn clear_write_tags(&self, _: usize, _: u64) {}
+        fn poke(&self, _: usize) {
+            self.0.store(true, Relaxed);
+        }
+    }
+
+    /// A vCPU that stays in translated code, and polls only a twentieth of a region after it was asked, keeps nobody waiting: [`RETIRE`].
+    #[test]
+    fn old_blocks_are_cleared_away_early_enough_for_a_slow_vcpu() {
+        // 64 chunks a region, and 64 blocks a chunk.
+        const REGION: u64 = 4096;
+        let grace = Grace::new(2);
+        let cache = Cache::new(64 << 20, 4096, 2).expect("room");
+        let (host, mut room) = (Asked(AtomicBool::new(false)), Room::default());
+        let unit = Unit { code: vec![0xcc; 1 << 10], source_len: 64, exits: Vec::new(), points: Vec::new(), outer: None };
+        let slow = grace.enter(1).expect("no step");
+        let mut asked = None;
+        for n in 0..20 * REGION {
+            let key = Key { pc: n * 64, frame: n / 64 << 12, mode: kernel().code_mode() };
+            let source = cache.watch(key.frame, !0).clear(&cache, &grace, None, &host).wait(&cache, &host);
+            {
+                let inside = grace.enter(0).expect("no step");
+                let made = emu_x86cache::Made { key: &key, page: None, unit: &unit };
+                let made = cache.publish(&inside, &mut room, &source, &made, &host);
+                assert!(made.is_ok(), "block {n}: {made:?}, asked to poll at block {asked:?}");
+            }
+            if (n + 1).is_multiple_of(RETIRE_EVERY) {
+                cache.retire(RETIRE, &grace, &host);
+            }
+            if host.0.swap(false, Relaxed) {
+                asked = Some(n);
+            }
+            if asked.is_some_and(|a| n >= a + REGION / 20) {
+                asked = None;
+                assert_eq!(slow.point(), Polled::GoOn);
+            }
+        }
+        assert_eq!(cache.take_evictions(), 5, "the last one before its room was needed");
     }
 
     /// The renderer writes there too, and says nothing: a block could be out of date at any time. Without one, stores there can have a tag.

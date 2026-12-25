@@ -74,6 +74,7 @@ fn main() {
         Box::new(x86cache::BlocksTest { first: true, once: false }),
         Box::new(x86cache::BlocksTest { first: true, once: true }),
         Box::new(x86cache::reads::ReadsTest(x86cache::reads::Focus::Retire)),
+        Box::new(x86cache::reads::ReadsTest(x86cache::reads::Focus::Marks)),
         Box::new(x86cache::reads::ReadsTest(x86cache::reads::Focus::TagInside)),
         Box::new(x86cache::reads::ReadsTest(x86cache::reads::Focus::HostOffset)),
         Box::new(x86cache::chunks::ChunksTest(x86cache::chunks::Focus::Number)),
