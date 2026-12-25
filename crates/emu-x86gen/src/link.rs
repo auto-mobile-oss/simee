@@ -10,7 +10,7 @@ use emu_x86math::{align_padding, page_tag};
 use crate::emit::{Address, Alu, Asm, Bytes, NE, Opcode, Rm};
 use crate::flow::Cold;
 use crate::regs::{RCX, SCRATCH, SCRATCH2};
-use crate::{Exit, ExitKind, Gen, area};
+use crate::{Exit, ExitKind, Gen, Tally, area};
 
 /// How an exit leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,14 +57,19 @@ impl Gen<'_> {
         self.asm.modrm(Opcode::sized(0xff, 4), 4, Rm::area(stub), Bytes::None, &[]);
     }
 
+    pub fn leaves(&self, target: u64) -> bool {
+        page_tag(target) != page_tag(self.key.pc)
+    }
+
     /// Whether a branch to `target` takes a poll: backward in the page, itself included, or out of it.
     pub fn polls(&self, target: u64) -> bool {
-        page_tag(target) != page_tag(self.key.pc) || target <= self.key.pc.wrapping_add(self.guest.into())
+        self.leaves(target) || target <= self.key.pc.wrapping_add(self.guest.into())
     }
 
     /// Asks whether somebody wants the vCPU, before the instruction being translated does anything.
     /// `checked`: a TLB check follows, which takes the host's flags anyway.
     pub fn poll(&mut self, checked: bool) {
+        self.tally(Tally::Poll, 1);
         let request = Rm::area(area::REQUEST);
         if !checked && self.flags.only_host() {
             self.counts.flagless += 1;
@@ -104,9 +109,11 @@ impl Gen<'_> {
         self.asm.bytes(&[0xe3, 0]);
         let here = self.asm.here() - 1;
         self.asm.land_short(another_mode);
+        self.tally_with(RCX, Tally::ReturnedElsewhere, 1);
         self.asm.load(RCX, rcx, 8);
         self.jump(area::stub::INDIRECT);
         self.asm.land_short(here);
+        self.tally_with(RCX, Tally::Returned, 1);
         self.asm.load(RCX, rcx, 8);
         self.exit(Go::Returned, next);
     }
@@ -116,12 +123,14 @@ impl Gen<'_> {
     pub fn outer(&mut self, number: u32) -> u32 {
         let at = self.asm.here();
         let table = if self.key.mode.cpl() == 3 { area::USER_PAGES } else { area::KERNEL_PAGES };
+        self.tally(Tally::Outer, 1);
         self.asm.mov(SCRATCH2, RCX);
         self.asm.load(RCX, Rm::area(table + area::page_offset(self.key.pc)), 4);
         self.asm.lea(RCX, Address { base: Some(RCX), index: None, disp: number.wrapping_neg() as i32 }, 4);
         self.asm.bytes(&[0xe3, 0]);
         let same = self.asm.here() - 1;
         self.asm.mov(RCX, SCRATCH2);
+        self.tally(Tally::OuterWrong, 1);
         self.asm.constant(SCRATCH2, self.key.pc);
         self.indirect();
         self.asm.land_short(same);

@@ -17,6 +17,7 @@ use emu_x86walk::tlb::{Entry, current_pcid, entry};
 use emu_x86walk::{Access, Operation, physical};
 
 use crate::check::Trace;
+use crate::count::{Why, wanted};
 use crate::irq::request;
 use crate::mmu::Bus;
 use crate::vcpu::{DR7_ENABLED, Plain, Vcpu};
@@ -56,7 +57,13 @@ impl Translator {
         };
         let cache = Cache::new(bytes, ram_pages, cpus).ok_or_else(|| Error::Unavailable("too small a code cache".into()))?;
         let area = |_| Area::new().map(|a| Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) });
-        Ok(Translator { cache, code, areas: (0..cpus).map(area).collect::<Result<_, _>>()?, cpu: HostCpu::default(), check })
+        Ok(Translator {
+            cache,
+            code,
+            areas: (0..cpus).map(area).collect::<Result<_, _>>()?,
+            cpu: HostCpu { count: wanted(), ..HostCpu::default() },
+            check,
+        })
     }
 
     pub fn area(&self, cpu: usize) -> Remote {
@@ -202,19 +209,23 @@ impl Vcpu<'_> {
     pub(crate) fn translated(&mut self, code: Code<'_>) -> Result<(), Stop> {
         self.pass_on();
         if !suits(self.regs.get()) {
+            self.because(Why::State);
             return self.interpret();
         }
         // Its bytes are compared each time.
         let first = std::mem::take(&mut self.ahead.interpreted);
         if first && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
             self.ahead.interpreted = true;
+            self.because(Why::Alone);
             return self.plain(plain);
         }
+        self.because(Why::NoPlace);
         let Some(place) = self.place() else { return self.interpret() };
         let block = match self.find(code, &place, !first) {
             Ok(block) => block,
             Err(Some(plain)) => {
                 (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
+                self.because(Why::Alone);
                 return self.plain(plain);
             }
             Err(None) => return self.interpret(),
@@ -231,7 +242,20 @@ impl Vcpu<'_> {
         if let Some((from, exit)) = self.ahead.from.take() {
             code.translator.cache.link(from, exit, block.id, &code);
         }
-        match self.start(code, block) {
+        let left = self.start(code, block);
+        if let Some(count) = &mut self.count {
+            let (how, why) = match &left {
+                Left::Miss { .. } => ("for an access", Why::Miss),
+                Left::Interpret => ("for the interpreter", Why::Asked),
+                Left::NoBlock { from: Some(_) } => ("at an exit without a link", Why::default()),
+                Left::NoBlock { from: None } => ("at an address the jump cache doesn't have", Why::default()),
+                Left::Request => ("for a request", Why::default()),
+                Left::Exception(_) => ("at an exception", Why::default()),
+            };
+            count.why = why;
+            count.leaves(how);
+        }
+        match left {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
             Left::NoBlock { from } => {
                 (self.ahead.from, self.ahead.missed) = (from, true);

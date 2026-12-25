@@ -7,7 +7,7 @@ use std::time::Instant;
 use emu_x86cache::{Block, PageId, Patch};
 use emu_x86cpu::{CpuState, Exception};
 use emu_x86dec::Insn;
-use emu_x86gen::Key;
+use emu_x86gen::{Key, Tally};
 use emu_x86walk::tlb::{Entry, Flush};
 
 use crate::{Blocks, Error, HostPage, Left, Memory};
@@ -121,6 +121,10 @@ impl Area {
     }
 
     pub fn misses(&self) -> u64 {
+        match self.never {}
+    }
+
+    pub fn tally(&self, _what: Tally) -> u64 {
         match self.never {}
     }
 

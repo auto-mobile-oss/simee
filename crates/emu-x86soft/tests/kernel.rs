@@ -177,6 +177,7 @@ fn boot(engine: Engine, expect: &[&str], patience: Duration) -> Vec<Duration> {
     }
     let instructions = counters.interpreted as f64;
     eprintln!("{engine:?}: {:.2} s, {counters:?}, {:.1} M interpreted/s", took.as_secs_f64(), instructions / took.as_secs_f64() / 1e6);
+    eprint!("{}", machine.profile(0));
     if let End::Shutdown(why) = &end {
         eprintln!("{why}");
     }

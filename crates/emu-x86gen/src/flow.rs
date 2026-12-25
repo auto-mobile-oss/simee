@@ -2,7 +2,6 @@
 //! keeps out of line.
 
 use emu_x86dec::{Insn, Op, Operand};
-use emu_x86math::page_tag;
 
 use crate::alu::{Decoded, READ, Raw, SPILL, TOP, WRITE};
 use crate::emit::{A, Alu, Bytes, Opcode, Rm};
@@ -10,7 +9,7 @@ use crate::flags::Flags;
 use crate::link::Go;
 use crate::mem::{Miss, Place};
 use crate::regs::{Home, RCX, RSP, SCRATCH, SCRATCH2, bit, home};
-use crate::{Gen, area};
+use crate::{Gen, Tally, area};
 
 /// Where a block goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +166,7 @@ impl Gen<'_> {
         let next = d.insn.next_pc();
         match flow {
             Flow::Jump(target) => {
+                self.tally(if self.leaves(target) { Tally::JumpOther } else { Tally::JumpSame }, 1);
                 if self.polls(target) {
                     self.poll(false);
                 }
@@ -174,25 +174,30 @@ impl Gen<'_> {
                 self.exit(Go::Jump, target);
             }
             Flow::Branch(condition, target) => {
+                self.tally(if self.leaves(target) || self.leaves(next) { Tally::BranchOther } else { Tally::BranchSame }, 1);
                 if self.polls(target) || self.polls(next) {
                     self.poll(false);
                 }
                 self.bring_back();
                 self.exit(Go::If(condition), target);
+                self.tally(Tally::NotTaken, 1);
                 self.exit(Go::Jump, next);
             }
             Flow::CountZero(target) => {
+                self.tally(if self.leaves(target) || self.leaves(next) { Tally::BranchOther } else { Tally::BranchSame }, 1);
                 if self.polls(target) || self.polls(next) {
                     self.poll(false);
                 }
                 self.bring_back();
                 self.asm.bytes(&[0xe3, 0]);
                 let taken = self.asm.here() - 1;
+                self.tally(Tally::NotTaken, 1);
                 self.exit(Go::Jump, next);
                 self.asm.land_short(taken);
                 self.exit(Go::Jump, target);
             }
             Flow::Call(target) => {
+                self.tally(if self.leaves(target) { Tally::CallOther } else { Tally::CallSame }, 1);
                 if self.polls(target) {
                     self.poll(true);
                 }
@@ -201,6 +206,7 @@ impl Gen<'_> {
                 self.returned(next);
             }
             Flow::Return(drop) => {
+                self.tally(Tally::Return, 1);
                 self.poll(true);
                 let from = self.check(Place::Stack(0), READ);
                 self.touch();
@@ -212,6 +218,7 @@ impl Gen<'_> {
                 self.asm.bytes(&[0xc3]);
             }
             Flow::Indirect { call } => {
+                self.tally(if call { Tally::CallIndirect } else { Tally::JumpIndirect }, 1);
                 let memory = d.shape.memory;
                 if let Some((place, access)) = memory {
                     let from = self.check(place, access);
@@ -285,7 +292,8 @@ impl Gen<'_> {
     /// Goes on at `next`, where nothing branched. That is ahead of the block's start, so without a poll it can only
     /// go on like this to the page's end.
     pub fn fall_through(&mut self, next: u64) {
-        if page_tag(next) != page_tag(self.key.pc) {
+        self.tally(Tally::Through, 1);
+        if self.leaves(next) {
             self.poll(false);
         }
         self.bring_back();

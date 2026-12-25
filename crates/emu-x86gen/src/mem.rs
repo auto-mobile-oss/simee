@@ -26,7 +26,7 @@ use emu_x86math::{ENTRY, INDEX_SHIFT, PAGE, page_tag, tlb_offset};
 use crate::emit::{A, Address, Alu, Asm, NE, Rm};
 use crate::flow::Cold;
 use crate::regs::{Home, RBP, RSP, SCRATCH, SCRATCH2, STACK, home};
-use crate::{Gen, area};
+use crate::{Gen, Tally, area};
 
 /// `emu_x86math::tlb_mask`, which can't make a constant.
 pub(crate) const MASK: u32 = (area::TLB_ENTRIES - 1) * ENTRY;
@@ -144,6 +144,11 @@ fn add_constant(asm: &mut Asm, from: u8, disp: i32) {
 }
 
 impl Sum {
+    /// The base register and the distance from it, if there is nothing else.
+    pub fn simple(self) -> Option<(u8, i32)> {
+        if self.index.is_some() || self.segment.is_some() || self.narrow { None } else { self.base.map(|b| (b, self.disp)) }
+    }
+
     /// Brings the registers kept in the area to the scratch ones. The segment's base is left out.
     fn registers(self, asm: &mut Asm) -> Address {
         let mut to = |guest: u8, scratch: u8| match home(guest) {
@@ -193,6 +198,14 @@ impl Gen<'_> {
     /// changed the guest's state. Changes both scratch registers and the host's flags.
     pub fn check(&mut self, place: Place, access: Access) -> Rm {
         self.kept = matches!(place, Place::Stack(_));
+        self.tally(
+            match place {
+                Place::Stack(_) => Tally::Stack,
+                Place::Fixed(_) => Tally::Fixed,
+                Place::Other(_) => Tally::Table,
+            },
+            1,
+        );
         self.flags.clobber(self.kept, &mut self.asm, self.counts);
         let tag = if access.write { WRITE_TAG } else { READ_TAG };
         let limit = PAGE as u32 - u32::from(access.size);

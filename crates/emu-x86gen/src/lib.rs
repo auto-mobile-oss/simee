@@ -176,6 +176,7 @@
 //!   callee may have changed what is mapped here.
 
 mod alu;
+mod count;
 mod emit;
 mod flags;
 mod flow;
@@ -185,6 +186,7 @@ mod mem;
 mod regs;
 mod vector;
 
+pub use count::Tally;
 pub use emu_x86math::{FlagsAt, Point, Term};
 pub use flags::Counts;
 
@@ -205,10 +207,12 @@ pub struct Key {
     pub mode: CodeMode,
 }
 
-/// Host instructions the generator may use besides x86-64-v2.
+/// Host instructions the generator may use besides x86-64-v2, and what else is one choice for all blocks.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostCpu {
     pub bmi2: bool,
+    /// Blocks count their runs and exits: [`Tally`].
+    pub count: bool,
 }
 
 /// A block's host code, before it has an address.
@@ -259,7 +263,7 @@ pub fn generate(host: HostCpu, model: &Model, key: &Key, page: Option<u32>, sour
 
 /// [`generate`], adding to `counts` how it kept the guest's flags.
 pub fn generate_counting(
-    _: HostCpu,
+    host: HostCpu,
     model: &Model,
     key: &Key,
     page: Option<u32>,
@@ -280,6 +284,7 @@ pub fn generate_counting(
     counts.blocks += 1;
     counts.instructions += block.len() as u64;
     let mut g = Gen {
+        host,
         asm: Asm { code: &mut out.code },
         exits: &mut out.exits,
         points: &mut out.points,
@@ -291,6 +296,7 @@ pub fn generate_counting(
         x87: false,
         cold: Vec::with_capacity(16),
     };
+    g.tally_block(&block);
     let mut ended = false;
     for d in &block {
         if let Kind::Flow(flow) = d.shape.kind {
@@ -303,6 +309,7 @@ pub fn generate_counting(
     }
     out.source_len = g.guest;
     if unknown {
+        g.tally(Tally::Interpret, 1);
         g.interpret();
     } else if !ended {
         g.fall_through(key.pc.wrapping_add(g.guest.into()));
@@ -348,6 +355,7 @@ fn decode(model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
 
 /// A block being translated.
 struct Gen<'a> {
+    host: HostCpu,
     asm: Asm<'a>,
     exits: &'a mut Vec<Exit>,
     points: &'a mut Vec<Point>,
@@ -414,6 +422,9 @@ pub mod area {
     pub const CODE_BASE: usize = 0x8a8;
     /// From here to the kernel's TLB is the runtime's own.
     pub const RUNTIME: usize = 0x8c0;
+
+    /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
+    pub const TALLY: usize = 0xe80;
 
     /// 512 TLB entries of 32 bytes.
     pub const KERNEL_TLB: usize = 0x1000;

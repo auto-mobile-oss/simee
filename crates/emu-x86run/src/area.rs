@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use emu_x86cache::{Block, PageId};
 use emu_x86cpu::{CodeMode, CpuState, offset};
-use emu_x86gen::{Key, area};
+use emu_x86gen::{Key, Tally, area};
 use emu_x86math::{empty_tag, tlb_offset};
 use emu_x86walk::physical;
 use emu_x86walk::tlb::{Entry, Flush};
@@ -925,6 +925,11 @@ impl Area {
         self.get(own::MISSES)
     }
 
+    /// What blocks counted of `what` (`emu_x86gen::HostCpu::count`).
+    pub fn tally(&self, what: Tally) -> u64 {
+        self.get(area::TALLY + 8 * what as usize)
+    }
+
     /// Pushes a return address on the return stack, as a `call` in translated code would.
     pub(crate) fn push_return(&mut self, address: u64) {
         let mut sp = self.get(own::RETURN_SP) as usize - 8;
@@ -963,8 +968,8 @@ fn flags_of(entry: Entry) -> u64 {
     whose | size | if page.global { flag::GLOBAL } else { 0 }
 }
 
-const _: () =
-    assert!(own::X87_INITIAL + own::X87_SIZE <= area::KERNEL_TLB && own::X87_IMAGE.is_multiple_of(64) && offset::FPU.is_multiple_of(16));
+const _: () = assert!(own::X87_INITIAL + own::X87_SIZE <= area::TALLY && area::TALLY + 8 * Tally::ALL.len() <= area::KERNEL_TLB);
+const _: () = assert!(own::X87_IMAGE.is_multiple_of(64) && offset::FPU.is_multiple_of(16));
 
 #[cfg(test)]
 mod tests {

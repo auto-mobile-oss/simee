@@ -1,6 +1,7 @@
 //! One vCPU's loop: requests, the timer, interrupts, `hlt`, and an instruction or a block at a time in between.
 
 use std::fmt::Write;
+use std::sync::PoisonError;
 
 use emu_lapic::{Lapic, Wake};
 use emu_x86cpu::{Activity, CodeSize, CpuState, Event, rflags, seg};
@@ -8,6 +9,7 @@ use emu_x86dec::{Insn, MAX_LEN, Mode, decode};
 use emu_x86interp::{Env, Flush, Step, Stop, deliver, step, turn};
 use emu_x86walk::physical;
 
+use crate::count::{Count, Why};
 use crate::irq::{Irq, Start, request};
 use crate::mmu::Bus;
 use crate::time::NEVER;
@@ -105,6 +107,7 @@ pub(crate) struct Vcpu<'a> {
     pub bus: Bus<'a>,
     pub decoded: Decoded,
     pub ahead: Ahead,
+    pub count: Option<Box<Count>>,
     /// The timer as `deadline` was worked out from it: what the APIC said, and the TSC's offset.
     timer: (Option<Wake>, u64),
     /// The counter's value when it is due.
@@ -125,7 +128,18 @@ impl<'a> Vcpu<'a> {
             }
             None => Registers::Own(Box::new(s)),
         };
-        Vcpu { inner, cpu, regs, bus, decoded: Decoded::new(), ahead: Ahead::default(), timer: (None, 0), deadline: NEVER, armed: NEVER }
+        Vcpu {
+            inner,
+            cpu,
+            regs,
+            bus,
+            decoded: Decoded::new(),
+            ahead: Ahead::default(),
+            count: Count::new(),
+            timer: (None, 0),
+            deadline: NEVER,
+            armed: NEVER,
+        }
     }
 
     pub fn run(mut self) -> End {
@@ -137,6 +151,9 @@ impl<'a> Vcpu<'a> {
         };
         self.inner.alarm.set(self.cpu, NEVER);
         self.publish_counters();
+        if let Some(count) = &self.count {
+            *self.inner.profiles[self.cpu].lock().unwrap_or_else(PoisonError::into_inner) = count.report(&self.regs);
+        }
         end
     }
 
@@ -302,6 +319,13 @@ impl<'a> Vcpu<'a> {
         }
     }
 
+    /// Notes for [`Count`] why the next instruction is the interpreter's.
+    pub fn because(&mut self, why: Why) {
+        if let Some(count) = &mut self.count {
+            count.why = why;
+        }
+    }
+
     /// Runs the instruction at RIP, or enters the handler of the exception it raises.
     pub fn instruction(&mut self) -> Result<(), Stop> {
         let s = self.regs.get();
@@ -313,6 +337,9 @@ impl<'a> Vcpu<'a> {
             return self.plain(plain);
         }
         self.bus.counters.interpreted += 1;
+        if let Some(count) = &mut self.count {
+            count.interprets(None);
+        }
         turn(self.regs.get_mut(), &mut self.bus, self.inner.decodes).map(|_| ())
     }
 
@@ -320,6 +347,9 @@ impl<'a> Vcpu<'a> {
     pub fn plain(&mut self, Plain(n): Plain) -> Result<(), Stop> {
         let known = self.decoded.at[n].as_ref().expect("it was just found there");
         self.bus.counters.interpreted += 1;
+        if let Some(count) = &mut self.count {
+            count.interprets(Some(known.insn.op()));
+        }
         let s = self.regs.get_mut();
         match step(s, &mut self.bus, &known.insn) {
             Ok(Step::Unsupported) => Err(Stop::Unsupported),
