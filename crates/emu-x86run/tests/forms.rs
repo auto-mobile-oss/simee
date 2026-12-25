@@ -903,8 +903,9 @@ fn mix(name: &'static str, blocks: usize, branches: bool, seed: u64) -> Program 
     let (mut at, mut limit) = (0x40, 1024);
     let mut stack: Vec<(u64, u64)> = Vec::new();
     let mut c = Counts::default();
-    for n in 0..blocks {
-        // What has no place here changes places with a later one.
+    let mut n = 0;
+    while n < ends.len() {
+        // What has no place here changes places with a later one, or waits for a jump to a new piece.
         let fits = |e: End, stack: &[(u64, u64)]| match e {
             End::Return => !stack.is_empty(),
             End::Call { .. } => stack.len() < 8 && limit - at > 400,
@@ -912,14 +913,14 @@ fn mix(name: &'static str, blocks: usize, branches: bool, seed: u64) -> Program 
             _ => true,
         };
         if !fits(ends[n], &stack) {
-            let later = (n + 1..blocks).find(|m| fits(ends[*m], &stack));
+            let later = (n + 1..ends.len()).find(|m| fits(ends[*m], &stack));
             match later {
                 Some(m) => ends.swap(n, m),
-                None => ends[n] = End::Other,
+                None => ends.insert(n, End::Other),
             }
         }
         p.order.push(at);
-        let (near, address) = has[n];
+        let (near, address) = has.get(n).copied().unwrap_or_default();
         let to = DATA + (NEAR + r.below(8)) * 4096 + 8 * r.below(500);
         let low = |r: &mut Random| ((r.below(200) * 8) as u32).to_le_bytes();
         let red = |r: &mut Random| (-16 - 8 * r.below(13) as i32) as u8;
@@ -1004,6 +1005,7 @@ fn mix(name: &'static str, blocks: usize, branches: bool, seed: u64) -> Program 
                 at = after + gap;
             }
         }
+        n += 1;
     }
     assert!(stack.is_empty(), "calls that don't come back");
     c.other += u32::from(at >> 12 != 0);
