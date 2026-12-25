@@ -510,14 +510,19 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                 let mut out = conn.try_clone().expect("display writer");
                 for l in BufReader::new(conn).lines().map_while(Result::ok) {
                     // Recorded before any reply: a client that has its frame sees its line counted.
-                    let hello = l.starts_with("hello ");
+                    let hello = l.strip_prefix("hello ").map(str::to_owned);
                     lines.lock().expect("lines").push(l);
                     // Like emu, the newest frame at once after `hello`: here a 4x2 one, two gray
-                    // levels side by side (the size `hello` asks for is not honored).
-                    if hello {
-                        let header = sim_core::stream::FrameHeader::new(4, 2, 4, 2, 1).expect("header");
-                        let rows: Vec<u8> =
-                            [[40u8, 40, 40, 255], [40, 40, 40, 255], [200, 200, 200, 255], [200, 200, 200, 255]].repeat(2).concat();
+                    // levels side by side. Of the sizes `hello` may ask for only a half and a quarter of a
+                    // 720-wide screen (`create`'s default) are honored.
+                    if let Some(width) = hello {
+                        let (dark, light) = ([40u8, 40, 40, 255], [200, 200, 200, 255]);
+                        let (w, h, rows) = match width.as_str() {
+                            "360" => (2, 1, [dark, light].concat()),
+                            "180" => (1, 1, dark.to_vec()),
+                            _ => (4, 2, [dark, dark, light, light].repeat(2).concat()),
+                        };
+                        let header = sim_core::stream::FrameHeader::new(w, h, 4, 2, 1).expect("header");
                         let _ = out.write_all(&header.encode()).and_then(|()| out.write_all(&rows));
                     }
                 }

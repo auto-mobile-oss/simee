@@ -228,9 +228,11 @@ conflict. Don't put tables, headings or text that depends on order here.
   pass, load 23 to 35) and [research/compose-inspector.md](research/compose-inspector.md) (1.3 to
   3.6 µs per event) were taken on busy hosts and are not publishable rows.
 
-- Agent-sized screenshots (#200): bytes and end-to-end time of `screenshot` with `max_size: 1024`
-  (and `scale: 0.5`) and `format: "jpeg"` against today's full-size PNG, on a home screen of each
-  platform, median of 3 or more under the quiet-host protocol. The goal is a half-scale JPEG at
+- Agent-sized screenshots (#200, #5152): bytes and end-to-end time of `screenshot` with `scale: 0.5`
+  and `format: "jpeg"` against today's full-size PNG, on a home screen of each platform:
+  `scripts/bench/ios-command.sh` and `scripts/bench/android-command.sh`, 3 or more rounds under the
+  quiet-host protocol (their "half-scale JPEG" and "screenshot" rows). `max_size: 1024` has no
+  script yet. The goal is a half-scale JPEG at
   least 5x smaller and faster end to end. Only a unit test on a synthetic 1206x2622 picture exists
   (`cargo test -p simee-core --lib screenshot`), which is not a device number.
 

@@ -2329,6 +2329,10 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   4. *Teardown.* A stop takes 0.2–0.6 s; releasing the userdata disk took 0.3 s once (its
      worker's last writes). `-verbose` prints every teardown step over 250 ms, and a stop that
      overruns 5 s says which step it was waiting for and prints the exit counts before exiting.
+     That limit is a signal's. Any other stop (console `kill`, `-quit-after-boot`, the guest's
+     power-off, reset or fault) gives each step 10 s, then does the same and exits 1 (#5170). A
+     disk's release, which writes out what the guest wrote, has no limit there and comes before
+     the other devices'; nor do emu's own last writes once the machine is down.
      Once the machine is down, emu flushes stdout, stderr and `console.log`, drops the
      running-instance advertisement and the display socket, then calls `_exit` with the same code
      (#829): the renderer's C++ static destructors no longer run beside threads the guest started
@@ -2764,6 +2768,10 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   boot `adb get-state` says `device` 113 ms after init starts adbd instead of 210 ms (medians of
   nine boots each, polled every 50 ms, M3 Max under other load, 2026-12-25). `sys.boot_completed`
   doesn't move (#3933).
+  A guest can also take the first request and never answer it: emu sends it as soon as the guest turns its vsock device on.
+  API 34's kernel (6.1) lost it in 9 of 13 boots on KVM, API 31's (5.10) and 36's (6.6) in none of 26, and adb then said
+  `offline` until `adb reconnect offline`. So a request that isn't answered within 250 ms is made again (then after 500 ms,
+  and so on up to 8 s).
 - **goldfish-logcat.** `init.ranchu.rc` runs `logcat -f /dev/hvc1` all the time. hvc1 had no
   backend, so logcat restarted every ~5 s. The virtio-console's third port (unnamed, so a console
   port, which makes it hvc1) now backs it. Its output is discarded with filter `*:S` unless
