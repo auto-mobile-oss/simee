@@ -14,6 +14,7 @@ mod mailbox;
 mod mmu;
 mod smc;
 mod smp;
+mod spent;
 #[cfg(feature = "tear")]
 pub mod tear;
 mod time;
@@ -23,16 +24,19 @@ mod vcpu;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use emu_hvf::{GuestRam, HostMemory};
 use emu_lapic::Lapic;
 use emu_x86cache::Grace;
+pub use emu_x86cache::Took;
 use emu_x86cpu::{Activity, CpuModel, CpuState};
 use emu_x86dec::Model;
 pub use emu_x86run::Error;
 use emu_x86run::{Area, Counter, Memory};
 
 use crate::mailbox::{Mail, request};
+pub use crate::spent::{Part, Spent};
 use crate::time::{Alarm, Source};
 use crate::translate::{Code, Translator};
 use crate::vcpu::Vcpu;
@@ -222,7 +226,7 @@ impl Machine {
         let ram_pages = ram.regions().map(|(at, len)| (at + len).div_ceil(4096)).max().unwrap_or(0) as usize;
         let mut inner = Inner::new(cpus, ram, model, clock);
         if engine == Engine::Translate {
-            let mut translator = Translator::new(code_cache, ram_pages, cpus)?;
+            let mut translator = Translator::new(inner.decodes, code_cache, ram_pages, cpus)?;
             translator.cpu.tsc = inner.source.is_hosts();
             // Before anybody can send a vCPU something: its requests go to the area from the start.
             for (cpu, mail) in inner.mail.iter().enumerate() {
@@ -305,9 +309,11 @@ impl Machine {
         Ok(())
     }
 
-    /// As of the vCPU's last halt or request, or its end.
+    /// As of the vCPU's last halt or request, or its end. [`Counters::spent`] goes on to now: with what it did then, for a vCPU that still runs.
     pub fn counters(&self, cpu: usize) -> Counters {
-        *self.inner.counters(cpu)
+        let mut counters = *self.inner.counters(cpu);
+        counters.spent = counters.spent.until(Instant::now());
+        counters
     }
 
     /// With `EMU_X86_COUNT=1` in the environment, once the vCPU has ended: how its blocks ended and what was interpreted.
@@ -349,4 +355,6 @@ pub struct Counters {
     /// With `EMU_X86_CHECK` and several vCPUs: blocks that differed from the interpreter, which another vCPU's store explains. Their next
     /// runs had the memory to themselves, and agreed.
     pub rechecked: u64,
+    /// Where its time went. With `EMU_X86_COUNT=1` also what is too frequent to read a clock for each time.
+    pub spent: Spent,
 }

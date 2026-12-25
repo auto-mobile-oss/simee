@@ -24,9 +24,9 @@ import kotlin.system.exitProcess
  *
  *     HostArtDexer @ARGS    # a line each: tests|needs, the API level, android.jar, the output, the jars
  *
- * D8 refuses a class it can't express in dex: a Kotlin test called `` `a, b` `` has a comma. Such a class
- * is left out so the rest run, and is named with D8's reason in [REJECTED], which `host_test` reads: a test
- * class left out is an error of the run. `assert` is on, as in Gradle's and Bazel's test JVMs.
+ * The names a dex can't hold are changed first ([DexNames]). A class D8 refuses all the same is left out so
+ * the rest run, and is named with D8's reason in [REJECTED], which `host_test` reads: a test class left out
+ * is an error of the run. `assert` is on, as in Gradle's and Bazel's test JVMs.
  */
 object HostArtDexer {
   /** `sim_core::host_test::REJECTED_ENTRY`. */
@@ -81,6 +81,8 @@ object HostArtDexer {
 
   /** The dex files of [classes] by index; those D8 refuses move to [rejected], a pass at a time. */
   private fun dex(classes: MutableMap<String, ByteArray>, rejected: MutableMap<String, String>, api: Int, androidJar: File): Map<Int, ByteArray> {
+    val names = DexNames(api)
+    classes.replaceAll { _, data -> names.rewrite(data) }
     while (classes.isNotEmpty()) {
       val dex = TreeMap<Int, ByteArray>()
       val errors = mutableListOf<Diagnostic>()
@@ -121,7 +123,7 @@ object HostArtDexer {
       if (refused.isEmpty()) error("D8 failed: " + errors.joinToString("\n") { "${it.origin}: ${it.diagnosticMessage}" })
       for ((entry, why) in refused) {
         classes.remove(entry)
-        rejected.putIfAbsent(entry, reason(why))
+        rejected.putIfAbsent(entry, reason(names.original(why)))
       }
     }
     return emptyMap()

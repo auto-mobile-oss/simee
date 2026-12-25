@@ -4,13 +4,13 @@
 use std::convert::Infallible;
 use std::time::Instant;
 
-use emu_x86cache::{Block, PageId, Patch};
+use emu_x86cache::{Block, BlockId, PageId, Patch};
 use emu_x86cpu::{CodeMode, CpuState, Exception};
-use emu_x86dec::Insn;
+use emu_x86dec::{Insn, Model};
 use emu_x86gen::{Key, Tally};
 use emu_x86walk::tlb::{Entry, Flush};
 
-use crate::{Blocks, Error, HostPage, Left, Memory};
+use crate::{Blocks, Error, HostPage, Left, Memory, Serialized};
 
 fn unavailable<T>() -> Result<T, Error> {
     Err(Error::Unavailable("simee's own x86-64 CPU runs on x86-64 Linux only".into()))
@@ -27,6 +27,10 @@ impl CodeMemory {
     }
 
     pub fn write(&self, _at: u32, _code: &[u8]) {
+        match self.never {}
+    }
+
+    pub fn write_block(&self, _id: BlockId, _at: u32, _code: &[u8]) {
         match self.never {}
     }
 
@@ -64,7 +68,7 @@ pub struct Area {
 }
 
 impl Area {
-    pub fn new() -> Result<Area, Error> {
+    pub fn new(_offered: &Model) -> Result<Area, Error> {
         unavailable()
     }
 
@@ -128,6 +132,10 @@ impl Area {
         match self.never {}
     }
 
+    pub fn serialized(&self) -> Serialized {
+        match self.never {}
+    }
+
     pub fn hold_interrupt(&mut self, _waits: bool) {
         match self.never {}
     }
@@ -160,7 +168,7 @@ pub struct Vector {
 }
 
 impl Vector {
-    pub fn new() -> Result<Vector, Error> {
+    pub fn new(_offered: &Model) -> Result<Vector, Error> {
         unavailable()
     }
 
@@ -176,7 +184,7 @@ mod tests {
     #[test]
     fn nothing_starts_and_it_says_so() {
         assert!(matches!(CodeMemory::new(1 << 20), Err(Error::Unavailable(_))));
-        assert!(matches!(Area::new(), Err(Error::Unavailable(_))));
-        assert!(matches!(Vector::new(), Err(Error::Unavailable(_))));
+        assert!(matches!(Area::new(&Model::ANDROID), Err(Error::Unavailable(_))));
+        assert!(matches!(Vector::new(&Model::ANDROID), Err(Error::Unavailable(_))));
     }
 }

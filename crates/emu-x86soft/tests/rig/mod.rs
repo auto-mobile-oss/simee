@@ -52,7 +52,7 @@ pub const APIC: u64 = 0xfee0_0000;
 pub const SAY: u32 = 0x3f8;
 /// Any write stops the machine.
 pub const EXIT: u32 = 0xf4;
-/// A read sends the message the test left in [`Port::answer`].
+/// A read sends the message the test left in [`Ports::answer`].
 pub const ASK: u32 = 0x60;
 /// Reading a byte here gives [`Ports::told`].
 pub const TOLD: u32 = 0x61;
@@ -191,7 +191,7 @@ impl Guest {
         Guest::with_all(engine, size, code, Arc::new(Hosts))
     }
 
-    fn with_all(engine: Engine, size: Size, code: &[u8], clock: Arc<dyn Clock>) -> Guest {
+    pub fn with_all(engine: Engine, size: Size, code: &[u8], clock: Arc<dyn Clock>) -> Guest {
         let ram = Arc::new(GuestRam::new(0, size.ram).expect("RAM"));
         let model = host_model(40);
         let config = Config { cpus: size.cpus, ram: ram.clone(), model, engine, code_cache: size.code_cache, clock };

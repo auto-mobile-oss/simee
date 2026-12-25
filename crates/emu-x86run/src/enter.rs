@@ -13,6 +13,7 @@ use emu_x86gen::area;
 use emu_x86walk::{Access, By, Operation};
 
 use crate::area::{Area, Resume, own};
+use crate::code::Mark;
 use crate::{Blocks, CodeMemory, Filled, Left, Memory, fault, flags, second, sys};
 
 /// Which way translated code was left.
@@ -722,6 +723,7 @@ impl Area {
     /// the guest's state is lost.
     pub fn run(&mut self, code: &CodeMemory, memory: &Memory, blocks: &dyn Blocks, at: Block) -> Left {
         self.adopt_code(code);
+        self.mark.found(at.id);
         self.resume = None;
         let ax = flags::to_ax(self.registers().rflags);
         self.put(own::FLAGS, ax.into());
@@ -782,7 +784,7 @@ impl Area {
             self.put32(own::X87, x87.into());
             self.put(area::stub::X87, x87_stub(x87) as u64);
             self.put(own::ENTER_AT, at as u64);
-            code.entering(&self.pages);
+            code.entering(&self.pages, &mut self.mark);
             fault::guarded(&self.here, || {
                 // SAFETY: GS base is this area's current view, which `ready` set, and the entry keeps the ABI's registers. The
                 // rest nothing here checks, and is the promise of whoever wrote the code (`CodeMemory::write`) and named the
@@ -909,6 +911,9 @@ impl Area {
         }
         self.forget_code();
         self.code = code.stamp();
+        let done = self.mark.done;
+        self.mark = Mark::new();
+        self.mark.done = done;
         self.here.code = code.range();
         self.put(area::CODE_BASE, code.range().start as u64);
         code.add_vcpu(&self.pages);
@@ -951,6 +956,8 @@ impl Area {
 mod tests {
     use std::time::Instant;
 
+    use emu_x86dec::Model;
+
     use super::*;
 
     /// The entry loads no x87 registers and asks nothing about them, whatever the guest's are and whichever way the way out puts
@@ -967,7 +974,7 @@ mod tests {
         let code = CodeMemory::new(1 << 16).expect("code memory");
         code.write(0, &leave);
         code.write(16, &[through(0x14, area::stub::X87), leave].concat());
-        for (area, xrstor) in [(Area::new(), sys::tracks_x87()), (Area::new_without_xrstor(), false)] {
+        for (area, xrstor) in [(Area::new(&Model::ANDROID), sys::tracks_x87()), (Area::new_without_xrstor(&Model::ANDROID), false)] {
             let mut area = area.expect("an area");
             assert_eq!(area.get32(own::X87_TRACKED), xrstor.into());
             area.adopt_code(&code);
@@ -1004,7 +1011,7 @@ mod tests {
     #[test]
     #[ignore = "a measurement"]
     fn speed_of_the_bare_entry() {
-        let mut area = Area::new().expect("an area");
+        let mut area = Area::new(&Model::ANDROID).expect("an area");
         let code = CodeMemory::new(1 << 16).expect("code memory");
         // jmp qword ptr gs:[INDIRECT]
         let mut block = [0x65, 0xff, 0x24, 0x25, 0, 0, 0, 0];

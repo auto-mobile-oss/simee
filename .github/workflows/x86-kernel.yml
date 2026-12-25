@@ -3,7 +3,7 @@ name: x86 kernel
 # This lane's branch only: boots an SDK image's kernel on simee's own CPU. Dropped before a pull request.
 on:
   push:
-    branches: [work/x86-machine, work/x86-links, work/x86-smp, work/x86-next]
+    branches: [work/x86-machine, work/x86-smp]
 
 permissions:
   contents: read

@@ -9,7 +9,7 @@ use emu_x86dec::{Insn, Op, Operand as Of, Reg};
 use emu_x86math::Term;
 
 use crate::emit::{Address, Alu, Asm, Bytes, E, NE, Opcode, Rm};
-use crate::flags::{ARITHMETIC, Flags, Source, save};
+use crate::flags::{ARITHMETIC, Flags, Source, given, needed, save};
 use crate::flow::{Cold, Flow};
 use crate::mem::{Access, Place};
 use crate::regs::{Home, RAX, RBP, RCX, RDI, RDX, RSI, RSP, SCRATCH, SCRATCH2, STACK, bit, home};
@@ -353,6 +353,10 @@ impl Shape {
                 let mut m = insn.mem()?;
                 if m.base.is_some_and(|r| r.is_gpr() && r.number() == usize::from(RSP)) {
                     m.disp = m.disp.wrapping_add(8);
+                    // A 32-bit address is cut after the sum. In a 64-bit one that displacement has to be one still.
+                    if m.addr_size == 8 && i32::try_from(m.disp as i64).is_err() {
+                        return None;
+                    }
                 }
                 let access = Access { write: true, size: 8, locked: false };
                 (self.kind, self.implicit) = (Kind::PopTo, bit(RSP));
@@ -756,11 +760,15 @@ impl Gen<'_> {
         if s.traps {
             self.flags.recorded(&mut self.asm, self.counts);
         }
+        if reads || s.flags == Effect::Part && d.flags_wanted {
+            needed(&self.asm);
+        }
     }
 
     /// The instruction is done.
     pub fn after(&mut self, d: &Decoded, source: Option<Source>) {
         if matches!(d.shape.flags, Effect::Full | Effect::Part) {
+            given(&self.asm);
             self.flags = Flags { host: true, saved: false, source };
         } else {
             self.flags.after_change(d.shape.writes(&d.raw));
@@ -1062,6 +1070,8 @@ impl Gen<'_> {
     fn pop_flags(&mut self, d: &Decoded) {
         let kernel = self.mode.cpl() == 0;
         let from = self.check(Place::Stack(0), READ);
+        // The interpreter may still find that the read faults, and then they are the ones before it. This may change r11.
+        self.flags.put_away(0, &mut self.asm, self.counts);
         self.touch();
         self.asm.load(SCRATCH2, from, 8);
         let flags = Rm::area(area::STATE + offset::RFLAGS);

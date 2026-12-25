@@ -16,8 +16,37 @@ got=$("$here/../run.sh" "$dir/out" -cp "$tmp/classes.dex" Hello 2>"$tmp/err") ||
 }
 echo "$got"
 # The French line groups with U+202F, so the pattern skips over the separators.
-if ! grep -q '^hello from simee-built host ART .* 100 ' <<<"$got" || ! grep -q '^1.*234.*567,89$' <<<"$got" ||
-  ! grep -q '^deflate round trip ok$' <<<"$got" || ! grep -q '^wait ok$' <<<"$got"; then
-  echo "smoke.sh: unexpected output" >&2
-  exit 1
+for want in '^hello from simee-built host ART .* 100 ' '^1.*234.*567,89$' '^deflate round trip ok$' '^wait ok$' \
+  '^time zones ok$' '^large arrays ok$' '^cpu time ok$' '^security ok$' '^files and sockets ok$'; do
+  grep -q "$want" <<<"$got" || {
+    echo "smoke.sh: no line matches '$want'" >&2
+    exit 1
+  }
+done
+
+# On macOS, a run started with SIGQUIT ignored (as a script's background jobs are) dumps its stacks
+# when told to, native frames too, and still ends (patches/art.darwin-diagnostics.patch).
+if [[ $(uname -s) == Darwin ]]; then
+  (
+    trap '' QUIT
+    exec "$here/../run.sh" "$dir/out" -cp "$tmp/classes.dex" Hello dump
+  ) >"$tmp/dump" 2>&1 &
+  pid=$!
+  for _ in $(seq 60); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.5
+  done
+  if kill -9 "$pid" 2>/dev/null; then
+    echo "smoke.sh: a run with SIGQUIT ignored didn't end in 30 s" >&2
+    exit 1
+  fi
+  wait "$pid" || {
+    cat "$tmp/dump" >&2
+    exit 1
+  }
+  grep -q 'native: #0.*libart.dylib (art::' "$tmp/dump" || {
+    echo "smoke.sh: no native frames in the stack dump" >&2
+    exit 1
+  }
+  echo "stack dump ok"
 fi

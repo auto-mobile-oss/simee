@@ -173,11 +173,12 @@ fn what_the_control_registers_forbid_comes_first() {
     let (ud, nm, mf, pf) = (vector::UD, vector::NM, vector::MF, vector::PF);
     // The vectors with CR0.EM, without CR4.OSFXSR, with CR0.TS, with an x87 exception pending, and with none of it.
     let table: &[(&[u8], [u8; 5])] = &[
-        // movaps, addps, ldmxcsr, cvtpi2pd xmm0, [rbx]
+        // movaps, addps, ldmxcsr, cvtpi2pd, cvtpi2ps xmm0, [rbx]
         (&[0x0f, 0x28, 0x03], [ud, ud, nm, pf, pf]),
         (&[0x0f, 0x58, 0x03], [ud, ud, nm, pf, pf]),
         (&[0x0f, 0xae, 0x13], [ud, ud, nm, pf, pf]),
         (&[0x66, 0x0f, 0x2a, 0x03], [ud, ud, nm, pf, pf]),
+        (&[0x0f, 0x2a, 0x03], [ud, ud, nm, pf, pf]),
         // movq mm0, [rbx]; paddb mm0, [rbx]; cvtps2pi mm0, [rbx]
         (&[0x0f, 0x6f, 0x03], [ud, pf, nm, mf, pf]),
         (&[0x0f, 0xfc, 0x03], [ud, pf, nm, mf, pf]),

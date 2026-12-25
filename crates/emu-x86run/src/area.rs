@@ -10,14 +10,16 @@ use std::time::Instant;
 
 use emu_x86cache::{Block, PageId};
 use emu_x86cpu::{CodeMode, CpuState, Segment, efer, offset, rflags, seg};
+use emu_x86dec::{Feature, Model};
 use emu_x86gen::{Key, Tally, area};
 use emu_x86math::{empty_tag, tlb_offset};
 use emu_x86walk::physical;
 use emu_x86walk::tlb::{Entry, Flush};
 
+use crate::code::Mark;
 use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
-use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, enter, fault};
+use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
 
 const VIEWS: usize = 8;
 /// The host's return stack, between two pages nobody can access.
@@ -286,6 +288,7 @@ pub struct Area {
     pub(crate) here: Box<fault::Here>,
     /// The stamp of the [`CodeMemory`](crate::CodeMemory) it ran from last, or 0.
     pub(crate) code: u64,
+    pub(crate) mark: Mark,
 }
 
 // SAFETY: the raw pointers in `here` are to memory `pages` and `returns` own, which moves with the area. Only the
@@ -296,17 +299,20 @@ unsafe impl Send for Area {}
 const TLB_MASK: u32 = (area::TLB_ENTRIES - 1) * emu_x86math::ENTRY;
 
 impl Area {
-    pub fn new() -> Result<Area, Error> {
-        Self::with(sys::tracks_x87())
+    /// For blocks that were generated for a guest that is offered `offered`. An error on a host that lacks some of it: most of
+    /// the guest's SSE, SHA and AES instructions are in them as they are.
+    pub fn new(offered: &Model) -> Result<Area, Error> {
+        Self::on(offered, sys::has, sys::tracks_x87())
     }
 
     /// [`Area::new`] as it is on a CPU where FNINIT has to put the x87 registers in their initial state, for the tests.
     #[doc(hidden)]
-    pub fn new_without_xrstor() -> Result<Area, Error> {
-        Self::with(false)
+    pub fn new_without_xrstor(offered: &Model) -> Result<Area, Error> {
+        Self::on(offered, sys::has, false)
     }
 
-    fn with(tracks_x87: bool) -> Result<Area, Error> {
+    fn on(offered: &Model, has: impl Fn(Feature) -> bool, tracks_x87: bool) -> Result<Area, Error> {
+        sys::can_run(offered, has)?;
         fault::install()?;
         let pages = Arc::new(Pages::new()?);
         let second = Second::new()?;
@@ -341,6 +347,7 @@ impl Area {
             calls: None,
             here: Box::new(here),
             code: 0,
+            mark: Mark::new(),
         };
         // SAFETY: the state's place in the area, which nothing refers to yet.
         unsafe { area.base().add(area::STATE).cast::<CpuState>().write(CpuState::reset(true)) };
@@ -489,6 +496,8 @@ impl Area {
             if orders.forget {
                 self.clear_jumps();
                 self.reset_returns();
+                // Links were taken away, which the CPU may have fetched. After the order was taken: it is stored after they were.
+                self.mark.wanted = true;
             }
         }
         self.adopt(memory.stamp());
@@ -867,6 +876,7 @@ impl Area {
             return;
         }
         self.code_pages(table).jumps = true;
+        self.mark.found(block.id);
         let (view, _, jumps) = self.code_tables(table);
         let at = jumps + area::jump_offset(key.pc);
         self.put_in(view, at, key.pc);
@@ -1032,6 +1042,11 @@ impl Area {
         self.get(own::MISSES)
     }
 
+    /// How often its CPU serialized before it went into translated code.
+    pub fn serialized(&self) -> Serialized {
+        self.mark.done
+    }
+
     /// What blocks counted of `what` (`emu_x86gen::HostCpu::count`).
     pub fn tally(&self, what: Tally) -> u64 {
         self.get(area::TALLY + 8 * what as usize)
@@ -1092,6 +1107,7 @@ const _: () = assert!(own::X87_IMAGE.is_multiple_of(64) && offset::FPU.is_multip
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Vector;
 
     #[test]
     fn the_first_tables_are_the_size_the_proved_arithmetic_is_for() {
@@ -1100,7 +1116,7 @@ mod tests {
 
     #[test]
     fn views_share_the_state_and_the_kernels_tables() {
-        let area = Area::new().expect("an area");
+        let area = Area::new(&Model::ANDROID).expect("an area");
         // SAFETY: words of the area's tables, which no code uses.
         unsafe {
             for view in 0..VIEWS {
@@ -1114,10 +1130,31 @@ mod tests {
         }
     }
 
+    /// Neither an area nor the stubs start where the guest would be offered what the host's CPU doesn't have.
+    #[test]
+    fn a_host_that_lacks_what_the_guest_is_offered_is_an_error() {
+        use Feature as F;
+        let start = |offered: &Model, lacks: Option<F>| {
+            let has = |f| Some(f) != lacks;
+            let (area, vector) = (Area::on(offered, has, false).map(|_| ()), Vector::on(offered, has).map(|_| ()));
+            assert_eq!(area.is_ok(), vector.is_ok(), "{lacks:?}");
+            area
+        };
+        for f in [F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::POPCNT, F::CMPXCHG16B] {
+            let Err(Error::Unavailable(why)) = start(&Model::ANDROID, Some(f)) else { panic!("{f:?} isn't asked for") };
+            assert!(why.contains(&format!("{f:?}")), "{why}");
+        }
+        for f in [F::SHA, F::AES] {
+            assert!(start(&Model::ANDROID, Some(f)).is_ok());
+            assert!(matches!(start(&Model::ANDROID_SHA_AES, Some(f)), Err(Error::Unavailable(_))), "{f:?}");
+        }
+        assert!(start(&Model::ANDROID_SHA_AES, None).is_ok());
+    }
+
     /// Of a vCPU that never runs.
     #[test]
     fn orders_do_not_pile_up() {
-        let mut area = Area::new().expect("an area");
+        let mut area = Area::new(&Model::ANDROID).expect("an area");
         let memory = Memory::new(Arc::new(emu_hvf::GuestRam::new(0, 1 << 20).expect("RAM")));
         let remote = area.remote();
         let waiting = |area: &Area| {
@@ -1139,7 +1176,7 @@ mod tests {
 
     #[test]
     fn spaces_run_out_and_start_over() {
-        let mut area = Area::new().expect("an area");
+        let mut area = Area::new(&Model::ANDROID).expect("an area");
         for i in 0..20_000u32 {
             let pcid = (i % 3) as u16;
             area.select(pcid);

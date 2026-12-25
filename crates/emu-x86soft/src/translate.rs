@@ -8,18 +8,20 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use emu_x86cache::{Block, BlockId, Cache, Host, Inside, PageId, Patch, Refused};
+use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Timed, Wait};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
+use emu_x86dec::Model;
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{Stop, deliver};
 use emu_x86run::{Area, Blocks, CodeMemory, Error, Filled, Left, Remote};
 use emu_x86walk::tlb::{Entry, current_pcid, entry};
 use emu_x86walk::{Access, Operation, physical};
 
-use crate::check::Trace;
+use crate::check::{Checks, Trace, Verdict};
 use crate::count::{Why, wanted};
 use crate::mailbox::request;
 use crate::mmu::Bus;
+use crate::spent::Part;
 use crate::vcpu::{DR7_ENABLED, Plain, Vcpu};
 use crate::{Inner, Registers};
 
@@ -29,6 +31,10 @@ const SOURCE: usize = 1024;
 /// How often old blocks are cleared away, and how many at a time, so that an eviction stops everybody for less.
 const RETIRE_EVERY: u64 = 250;
 const RETIRE: usize = 500;
+/// How many links a vCPU makes at a time where every CPU has to serialize first, and how often one of them is taken before the vCPU
+/// doesn't wait for more.
+const LINKS: usize = 64;
+const TAKEN: u32 = 8;
 
 /// A vCPU's area until it runs, and how others reach it.
 struct Slot {
@@ -48,7 +54,8 @@ pub(crate) struct Translator {
 }
 
 impl Translator {
-    pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Result<Translator, Error> {
+    /// For a guest that is offered `offered`: an error where the host lacks some of it.
+    pub fn new(offered: &Model, bytes: u32, ram_pages: usize, cpus: usize) -> Result<Translator, Error> {
         let code = CodeMemory::new(bytes)?;
         let check = match std::env::var("EMU_X86_CHECK").as_deref() {
             Ok("1") => u32::MAX,
@@ -56,7 +63,7 @@ impl Translator {
             Err(_) => 0,
         };
         let cache = Cache::new(bytes, ram_pages, cpus).ok_or_else(|| Error::Unavailable("too small a code cache".into()))?;
-        let area = |_| Area::new().map(|a| Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) });
+        let area = |_| Area::new(offered).map(|a| Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) });
         Ok(Translator {
             cache,
             code,
@@ -84,13 +91,14 @@ pub(crate) struct Code<'a> {
 }
 
 impl Host for Code<'_> {
-    fn write(&self, at: u32, code: &[u8]) {
-        self.translator.code.write(at, code);
+    fn write(&self, id: BlockId, at: u32, code: &[u8]) {
+        self.translator.code.write_block(id, at, code);
     }
     fn patch(&self, patch: Patch) {
         self.translator.code.patch(patch);
     }
     fn serialize(&self) {
+        let _waits = Timed::begun(Wait::Serialize);
         self.translator.code.serialize();
     }
     fn forget(&self, cpu: usize) {
@@ -193,6 +201,8 @@ const ALONE: u32 = 16;
 pub(crate) struct Ahead {
     /// The exit it last left through, to be linked to the block that is found for it.
     from: Option<(BlockId, u16)>,
+    /// Links to blocks that are too new for one, and how often each was taken.
+    links: Vec<(Link, u32)>,
     /// It left for want of a block, so the area has no way to the next one.
     missed: bool,
     /// The last instruction was the interpreter's. Those come in runs, so the next one's name is looked up before a block's.
@@ -201,6 +211,7 @@ pub(crate) struct Ahead {
     made: u64,
     /// The blocks that ran while they are checked.
     checked: HashMap<u32, Runs>,
+    pub checks: Checks,
     /// Whose view the area has.
     pcid: Option<u16>,
     /// `Cache::removals` before the last block was looked up.
@@ -275,10 +286,39 @@ impl Vcpu<'_> {
             enter_page(area, &place, id, block);
         }
         if let Some((from, exit)) = self.ahead.from.take() {
-            code.translator.cache.link(from, exit, block.id, &code);
+            self.link(code, Link { from, exit, to: block.id });
         }
         let left = self.start(code, block);
         self.go_on(left)
+    }
+
+    /// Has an exit go straight to its block from now on, or from when there are more of them ([`Cache::link`]), or it was taken often: a
+    /// loop goes round through the exit until then.
+    fn link(&mut self, code: Code<'_>, link: Link) {
+        let cache = &code.translator.cache;
+        if cache.link(link, &code) != Linked::Later {
+            return;
+        }
+        let waiting = &mut self.ahead.links;
+        let taken = match waiting.iter_mut().find(|(l, _)| *l == link) {
+            Some((_, taken)) => {
+                *taken += 1;
+                *taken
+            }
+            None => {
+                waiting.push((link, 1));
+                1
+            }
+        };
+        if let Some(count) = &mut self.count
+            && taken > 1
+        {
+            count.leaves("at an exit whose link waits");
+        }
+        if waiting.len() >= LINKS || taken >= TAKEN {
+            let links: Vec<Link> = waiting.drain(..).map(|(l, _)| l).collect();
+            cache.link_all(&links, &code);
+        }
     }
 
     /// Sees to what blocks were left for.
@@ -338,12 +378,14 @@ impl Vcpu<'_> {
     fn enter<T>(&mut self, code: Code<'_>, inside: &Inside<'_>, run: impl FnOnce(&mut Area, &Found<'_, '_>) -> T) -> T {
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         self.bus.counters.entries += 1;
+        let before = self.bus.counters.spent.enter(Part::Running);
         // What comes from now on sets a bit in the request word.
         area.hold_interrupt(self.bus.irq.may_have());
         let found = Found { code, inside, bus: RefCell::new(&mut self.bus), removals: Cell::new(self.ahead.removals) };
-        let result = run(area, &found);
+        let left = run(area, &found);
         code.translator.cache.store_is_over(self.bus.cpu);
-        result
+        self.bus.counters.spent.leave(before);
+        left
     }
 
     /// One block, compared with what the interpreter makes of it. It leaves at its end: nothing leads out of it.
@@ -378,8 +420,11 @@ impl Vcpu<'_> {
             ran
         };
         self.bus.settle();
-        let Some((left, wrong)) = ran else { return Ok(()) };
-        if let Some(wrong) = wrong {
+        let Some((left, verdict)) = ran else { return Ok(()) };
+        if let Some(verdict) = &verdict {
+            self.ahead.checks.add(verdict);
+        }
+        if let Some(Verdict::Wrong(wrong)) = &verdict {
             assert!(!alone && code.inner.mail.len() > 1, "{wrong}");
             self.bus.counters.rechecked += 1;
             self.ahead.checked.entry(block.id.0).or_default().alone = ALONE;
@@ -391,16 +436,16 @@ impl Vcpu<'_> {
         }
     }
 
-    /// Runs `block`, and says what it did otherwise than the interpreter, if that is to be checked. `None` when it wasn't run, as it may
+    /// Runs `block`, and says whether it did what the interpreter does, if that is to be checked. `None` when it wasn't run, as it may
     /// be gone.
-    fn compared(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block, check: bool) -> Option<(Left, Option<String>)> {
+    fn compared(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block, check: bool) -> Option<(Left, Option<Verdict>)> {
         let trace = check.then(|| Trace::new(self.regs.get(), &mut self.bus));
         if self.bus.has_unsettled() {
             return None;
         }
         let left = self.start_inside(code, inside, block);
-        let wrong = trace.and_then(|t| t.wrong(self.regs.get(), self.bus.memory, &left));
-        Some((left, wrong))
+        let verdict = trace.map(|t| t.compare(self.regs.get(), self.bus.memory, &left));
+        Some((left, verdict))
     }
 
     /// Does to the area's TLB what instructions and exceptions did to the interpreter's.
@@ -442,7 +487,10 @@ impl Vcpu<'_> {
         if ask && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
             return Err(Some(plain));
         }
-        match self.make(code, &place.key) {
+        let before = self.bus.counters.spent.enter(Part::Translating);
+        let made = self.make(code, &place.key);
+        self.bus.counters.spent.leave(before);
+        match made {
             Made::Block => {}
             Made::Never => {
                 self.decoded.refuse(self.regs.get(), &mut self.bus);
@@ -530,7 +578,8 @@ mod tests {
     fn a_wrong_block_is_found_with_several_vcpus() {
         const AT: u64 = 0x8_0000;
         let mut r = Rig::new(2);
-        r.inner.translator = Some(Translator { check: u32::MAX, ..Translator::new(1 << 20, 256, 2).expect("a translator") });
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator") });
         // mov eax, 1; ret
         assert!(r.inner.memory.write(AT, &[0xb8, 1, 0, 0, 0, 0xc3]));
         let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
@@ -558,7 +607,7 @@ mod tests {
         const MINE: u64 = 0x8_0000;
         const OTHER: u64 = 0x8_1000;
         let mut r = Rig::new(2);
-        r.inner.translator = Some(Translator::new(1 << 20, 256, 2).expect("a translator"));
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
         for at in [MINE, OTHER] {
             // nop; ret
             assert!(r.inner.memory.write(at, &[0x90, 0xc3]));
@@ -594,7 +643,7 @@ mod tests {
     fn a_store_beside_code_is_let_through_once() {
         const CODE: u64 = 0x8_0000;
         let mut r = Rig::new(2);
-        r.inner.translator = Some(Translator::new(1 << 20, 256, 2).expect("a translator"));
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
         // nop; ret
         assert!(r.inner.memory.write(CODE, &[0x90, 0xc3]));
         let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
@@ -631,7 +680,7 @@ mod tests {
         const WINDOW: u64 = 0xd000_0000;
         const CODE: u64 = 0x8_0000;
         let mut r = Rig::new(1);
-        r.inner.translator = Some(Translator::new(1 << 20, 256, 1).expect("a translator"));
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
         let ram = Arc::new(GuestRam::new(0, 1 << 16).expect("RAM"));
         let owner = Arc::new(RamRange::new(ram, 0, 1 << 16).expect("in RAM"));
         r.inner.memory.map(owner, WINDOW).expect("nothing is there");

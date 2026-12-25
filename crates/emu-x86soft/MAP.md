@@ -15,6 +15,7 @@ A machine of software x86-64 CPUs (#4827, docs/design/x86-translator.md sections
 - `mmu.rs` (`Bus`, all an instruction reaches: the interpreter's TLB, page walks, RAM, the board and the APIC's registers)
 - `smc.rs` (code that changes: stores beside code and to it, and device writes)
 - `smp.rs` (`Orders`: NMI, INIT and startup IPIs in their order, and what they do to the registers)
+- `spent.rs` (`Spent`: where a vCPU's time goes, by `Part`; the hot parts only with `EMU_X86_COUNT=1`)
 - `tear.rs` (with the `tear` feature: a vCPU's loop around its mailbox step by step, for `tear/src/x86smp.rs`)
 - `time.rs` (the TSC, the local APIC timer's ticks, and the thread that rings a running vCPU when its timer is due)
 - `translate.rs` (`Vcpu::translated`: finding and making blocks, the area's TLB, and each way out of translated code)

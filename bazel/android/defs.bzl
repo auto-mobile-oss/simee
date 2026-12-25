@@ -100,11 +100,12 @@ def _glob_srcs(dirs):
     )
 
 def _kotlinc_options(name, opt_ins):
-    """The module's compiler options: the project's opt-ins plus its own."""
+    """The module's compiler options: the project's (//bazel/android/kotlin:kotlinc_options), with its own opt-ins added."""
     if not opt_ins:
         return None
     kt_kotlinc_options(
         name = name,
+        x_lambdas = "indy",
         x_optin = _OPT_INS + opt_ins,
     )
     return ":" + name
