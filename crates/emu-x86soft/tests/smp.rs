@@ -922,6 +922,86 @@ fn locked_additions_all_count() {
     }
 }
 
+/// A locked CMPXCHG16B is the one access of 16 bytes that is a single step on every CPU (SDM 2A, CMPXCHG8B/CMPXCHG16B). The upper half of each
+/// pair is always the lower one inverted: two vCPUs count in the lower halves, and two only read, as software does it with a compare that
+/// fails, and with one that stores what is there already.
+#[test]
+fn the_halves_of_16_bytes_are_never_seen_apart() {
+    const CPUS: usize = 4;
+    let rounds = times(20_000);
+    // The first and the last of one line, and one in the middle of another.
+    let places = [word(1), word(1) + 48, word(3) + 16];
+    let wrong = word(2);
+    for mode in modes() {
+        let g = smp(mode, Size::cpus(CPUS), |a| {
+            // Whether what an exchange found belongs together. Changes rcx and r8.
+            let check = |a: &mut CodeAssembler| -> Asm {
+                let mut good = a.create_label();
+                a.mov(rcx, rax)?;
+                a.not(rcx)?;
+                a.cmp(rcx, rdx)?;
+                a.je(good)?;
+                a.mov(qword_ptr(wrong + 8), rax)?;
+                a.mov(qword_ptr(wrong + 16), rdx)?;
+                a.lock().inc(dword_ptr(wrong))?;
+                a.set_label(&mut good)?;
+                a.nop()
+            };
+            let (mut write, mut read, mut done) = (a.create_label(), a.create_label(), a.create_label());
+            a.mov(r14d, rounds)?;
+            meet(a, word(0), CPUS)?;
+            // With both engines one vCPU of each kind is in each.
+            a.test(r15d, 2)?;
+            a.jnz(read)?;
+            a.set_label(&mut write)?;
+            for at in places {
+                // Two loads, which may not belong together. Then the exchange doesn't match, and says what is there.
+                a.mov(rax, qword_ptr(at))?;
+                a.mov(rdx, qword_ptr(at + 8))?;
+                let (mut swap, mut next) = (a.create_label(), a.create_label());
+                a.set_label(&mut swap)?;
+                a.lea(rbx, qword_ptr(rax + 1))?;
+                a.mov(rcx, rbx)?;
+                a.not(rcx)?;
+                a.lock().cmpxchg16b(xmmword_ptr(at))?;
+                a.je(next)?;
+                check(a)?;
+                a.jmp(swap)?;
+                a.set_label(&mut next)?;
+                a.nop()?;
+            }
+            a.dec(r14d)?;
+            a.jnz(write)?;
+            a.jmp(done)?;
+            a.set_label(&mut read)?;
+            for at in places {
+                // No pair is 0 and 0.
+                for r in [eax, edx, ebx, ecx] {
+                    a.xor(r, r)?;
+                }
+                a.lock().cmpxchg16b(xmmword_ptr(at))?;
+                check(a)?;
+                a.mov(rbx, rax)?;
+                a.lock().cmpxchg16b(xmmword_ptr(at))?;
+                check(a)?;
+            }
+            a.dec(r14d)?;
+            a.jnz(read)?;
+            a.set_label(&mut done)?;
+            finish(a, CPUS)
+        });
+        for at in places {
+            g.word(at + 8, u64::MAX);
+        }
+        g.run();
+        assert_eq!(g.peek(wrong), 0, "{mode:?}: {:x} and {:x}", g.peek(wrong + 8), g.peek(wrong + 16));
+        let all = 2 * u64::from(rounds);
+        for at in places {
+            assert_eq!((g.peek(at), g.peek(at + 8)), (all, !all), "{mode:?}, at {at:x}");
+        }
+    }
+}
+
 /// A function is written, and then the number that says which: who sees the number runs the new code. Its page is translated, linked and
 /// run by all of them meanwhile.
 #[test]
