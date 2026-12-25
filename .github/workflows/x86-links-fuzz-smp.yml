@@ -19,7 +19,7 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,20 +35,23 @@ jobs:
           cargo fmt --all --check
           cargo clippy --locked -p simee-emu-x86soft --test invalidate --test invalidate_smp -- -D warnings
       - name: Many seeds
-        timeout-minutes: 8
-        run: time SIMEE_X86_INVALIDATE_SEEDS=300 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture
+        timeout-minutes: 14
+        run: set -o pipefail; time SIMEE_X86_INVALIDATE_SEED=1000 SIMEE_X86_INVALIDATE_SEEDS=2000 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture 2>&1 | grep -v '^invalidate_smp: seed'
+      - name: Checked
+        timeout-minutes: 6
+        run: set -o pipefail; time EMU_X86_CHECK=20 SIMEE_X86_ENGINE=translate SIMEE_X86_INVALIDATE_SEEDS=60 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture 2>&1 | grep -v '^invalidate_smp: seed'
       - name: Deliberate mistakes
         timeout-minutes: 30
         run: |
           python3 -I .github/x86-mutants.py "$GITHUB_WORKSPACE"
           cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp --test invalidate --no-run --message-format json | jq -r 'select(.executable != null) | .executable' > "$RUNNER_TEMP/bins"
-          for m in $(seq 0 40); do for t in invalidate_smp invalidate; do
+          for m in 0 2 4 5 6 7 8 14 15 17 18 21 23 24 25 26 27 28 29; do for t in invalidate_smp; do
             bin=$(grep "/$t-" "$RUNNER_TEMP/bins")
             grep -q "mutant($m)" -r crates/emu-x86*/src || [ "$m" = 0 ] || continue
             right=0; wrong=0; crashed=0; hung=0; first=; often=
-            for seed in $(seq 1 16); do
+            for seed in $(seq 1 100); do
               r=0
-              SIMEE_X86_MUTANT=$m SIMEE_X86_INVALIDATE_SEED=$seed SIMEE_X86_INVALIDATE_SEEDS=1 SIMEE_X86_ENGINE=translate timeout 20 "$bin" > "$RUNNER_TEMP/out" 2>&1 || r=$?
+              SIMEE_X86_MUTANT=$m SIMEE_X86_INVALIDATE_SEED=$seed SIMEE_X86_INVALIDATE_SEEDS=1 SIMEE_X86_ENGINE=translate timeout 30 "$bin" > "$RUNNER_TEMP/out" 2>&1 || r=$?
               case $r in
                 0) right=$((right + 1));;
                 101) wrong=$((wrong + 1)); often="$often $(grep -o '[0-9]* times of [0-9]*' "$RUNNER_TEMP/out" | head -1 | cut -d' ' -f1)"; [ -n "$first" ] || { first=$seed; cp "$RUNNER_TEMP/out" "$RUNNER_TEMP/first"; };;

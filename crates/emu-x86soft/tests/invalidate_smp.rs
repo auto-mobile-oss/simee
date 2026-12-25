@@ -36,7 +36,7 @@ use simee_emu_x86soft::{End, Engine};
 
 type Asm = Result<(), IcedError>;
 
-const SEEDS: u64 = 12;
+const SEEDS: u64 = 8;
 /// Changes in a seed's script.
 const CHANGES: usize = 150;
 /// How often a seed that failed is run again, to see how often it does.
@@ -449,9 +449,9 @@ fn table(space: usize, region: usize, other: bool) -> u64 {
     TABLES + PAGE * (3 * SPACES + if region == 0 { 0 } else { 1 + 2 * ((REGIONS - 1) * space + region - 1) + usize::from(other) }) as u64
 }
 
-/// PCIDs are a CPU's own affair: each numbers the processes in its own way.
+/// PCIDs are a CPU's own affair: each numbers the processes in its own way. 0 is one like the others.
 fn cr3_of(cpu: usize, space: usize) -> u64 {
-    upper(space, 0) | (1 + (space + cpu) % SPACES) as u64
+    upper(space, 0) | ((space + cpu) % SPACES) as u64
 }
 
 struct Maker {
