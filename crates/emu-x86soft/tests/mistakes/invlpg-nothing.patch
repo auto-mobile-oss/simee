@@ -1,5 +1,7 @@
 Found by: smp after_a_shootdown_nobody_uses_the_old_page
 Found by: mmstress mappings_change_while_others_use_them
+Found by: invalidate whatever_is_invalidated_no_stale_block_runs
+Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
 
 --- a/crates/emu-x86run/src/area.rs
 +++ b/crates/emu-x86run/src/area.rs

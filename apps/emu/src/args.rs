@@ -123,6 +123,11 @@ options:
                     google_apis image of the same API level (emu -provision API -tag google_apis)
                     and reports the boot as unlocked (verifiedbootstate orange). The next boot
                     without it is a normal user build again
+  -unmodified-image boot the Android image exactly as shipped. By default emu changes a few things of
+                    it in memory, never in its files, to boot faster or past known faults
+                    (docs/android.md, \"What emu changes in the Android image\"). For every boot of
+                    one AVD: simee.image=unmodified in its config.ini. Refused together with
+                    -debug-boot, -balloon and whatever else changes the image
   -accel MODE       x86_64 Linux: auto (default: simee's own board on KVM when /dev/kvm is
                     usable, else QEMU's TCG), on (KVM or fail), off (QEMU's TCG); -no-accel is
                     -accel off. With -provision, off fetches a QEMU whether or not KVM is usable
@@ -257,6 +262,8 @@ pub struct Opts {
     /// `-debug-boot`: this boot appends `emu_avd::debug_boot`'s ramdisk (a user image made
     /// debuggable for one boot).
     pub debug_boot: bool,
+    /// `-unmodified-image`: nothing of the Android image is changed in memory (`emu_avd::unmodified`).
+    pub unmodified_image: bool,
     pub no_window: bool,
     /// `-no-audio` (or `-audio none`): the sound card neither plays nor records on the host.
     pub no_audio: bool,
@@ -521,6 +528,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "verbose" | "debug-init" => o.verbose = true,
             "no-boot-anim" => o.no_boot_anim = true,
             "debug-boot" => o.debug_boot = true,
+            "unmodified-image" => o.unmodified_image = true,
             "no-window" => o.no_window = true,
             "sensors-on-change" => o.sensors_on_change = true,
             "report-console" => {
@@ -926,6 +934,10 @@ mod tests {
         let d = p("-avd pixel -debug-boot -port 5570");
         assert!(d.debug_boot && d.ignored.is_empty());
         assert_eq!(d.port, Some(5570), "-debug-boot takes no value");
+        assert!(!o.unmodified_image, "the fastest boot unless asked");
+        let shipped = p("-avd pixel -unmodified-image -port 5570");
+        assert!(shipped.unmodified_image && shipped.ignored.is_empty());
+        assert_eq!(shipped.port, Some(5570), "-unmodified-image takes no value");
         assert_eq!(o.gpu.as_deref(), Some("swiftshader_indirect"));
         assert_eq!(o.grpc, Some(8554));
         assert!(!o.ignored.iter().any(|i| i.starts_with("-grpc")), "{:?}", o.ignored);

@@ -1,4 +1,5 @@
 Found by: coherence invpcid
+Found by: invalidate whatever_is_invalidated_no_stale_block_runs
 
 --- a/crates/emu-x86walk/src/tlb.rs
 +++ b/crates/emu-x86walk/src/tlb.rs
