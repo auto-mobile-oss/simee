@@ -57,7 +57,7 @@ pub const ASK: u32 = 0x60;
 /// Reading a byte here gives [`Ports::told`].
 pub const TOLD: u32 = 0x61;
 
-struct Hosts;
+pub struct Hosts;
 
 impl Clock for Hosts {
     fn now(&self) -> Option<u64> {
@@ -122,7 +122,8 @@ pub struct Guest {
     pub ram: Arc<GuestRam>,
     pub ports: Arc<Ports>,
     pub machine: Arc<Machine>,
-    cpus: usize,
+    /// The vCPUs that get a thread, the first of which comes first: all, unless the test says otherwise.
+    pub runs: Vec<usize>,
     /// How long it may take.
     pub patience: Duration,
 }
@@ -154,7 +155,7 @@ pub struct Ran {
     pub end: End,
     pub said: Vec<u32>,
     pub counters: Counters,
-    /// Every vCPU's.
+    /// Every vCPU's that ran.
     pub ends: Vec<End>,
 }
 
@@ -198,7 +199,7 @@ impl Guest {
         let machine = Machine::new(config).expect("a machine");
         let ports = Arc::new(Ports::default());
         ports.machine.set(Arc::downgrade(&machine)).expect("set once");
-        let g = Guest { ram, ports, machine, cpus: size.cpus, patience: Duration::from_secs(60) };
+        let g = Guest { ram, ports, machine, runs: (0..size.cpus).collect(), patience: Duration::from_secs(60) };
         g.ram.write(CODE, code).expect("in RAM");
         for (at, value) in [(ROOT, (ROOT + 0x1000) | 7), (ROOT + 0x1000, LARGE | 7), (ROOT + 0x1018, DEVICES | 7), (LARGE, TABLE | 7)] {
             g.word(at, value);
@@ -317,7 +318,7 @@ impl Guest {
     pub fn run_beside(&self, other: impl FnOnce() + Send) -> Ran {
         // vCPUs that wait for each other take many times as long beside another guest's, where there is a CPU for each of them alone.
         static ALONE: Mutex<()> = Mutex::new(());
-        let _alone = (self.cpus > 1).then(|| ALONE.lock().unwrap_or_else(PoisonError::into_inner));
+        let _alone = (self.runs.len() > 1).then(|| ALONE.lock().unwrap_or_else(PoisonError::into_inner));
         let (done, wait) = std::sync::mpsc::channel::<()>();
         let (ends, late) = std::thread::scope(|scope| {
             let watchdog = scope.spawn(move || {
@@ -329,15 +330,15 @@ impl Guest {
             });
             scope.spawn(other);
             let run = |cpu| self.machine.run(cpu, &*self.ports).expect("it runs once");
-            let others: Vec<_> = (1..self.cpus).map(|cpu| scope.spawn(move || run(cpu))).collect();
-            let mut ends = vec![run(0)];
+            let others: Vec<_> = self.runs[1..].iter().map(|&cpu| scope.spawn(move || run(cpu))).collect();
+            let mut ends = vec![run(self.runs[0])];
             ends.extend(others.into_iter().map(|t| t.join().expect("a vCPU's thread")));
             drop(done);
             (ends, watchdog.join().expect("the watchdog"))
         });
         let said = self.ports.said.lock().expect("no panic").clone();
-        let ran = Ran { end: ends[0].clone(), said, counters: self.machine.counters(0), ends };
-        let others: Vec<_> = (1..self.cpus).map(|cpu| self.machine.counters(cpu)).collect();
+        let ran = Ran { end: ends[0].clone(), said, counters: self.machine.counters(self.runs[0]), ends };
+        let others: Vec<_> = self.runs[1..].iter().map(|&cpu| self.machine.counters(cpu)).collect();
         assert!(!late, "the guest hangs: {ran:x?}, the others' {others:x?}");
         ran
     }

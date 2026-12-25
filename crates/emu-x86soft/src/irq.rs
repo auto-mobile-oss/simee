@@ -236,6 +236,49 @@ mod tests {
         assert_eq!(who(&mail), [false; 3]);
     }
 
+    /// As many as there can be: 255 vCPUs, whose numbers need all eight bits of an APIC ID.
+    #[test]
+    fn each_of_255_vcpus_is_reached_by_its_own_number() {
+        const CPUS: u32 = 255;
+        let (mut irqs, mail): (Vec<_>, Vec<_>) = (0..CPUS).map(cpu).unzip();
+        let who = || (0..CPUS).filter(|&i| mail[i as usize].bell.take() != 0).collect::<Vec<_>>();
+        for id in 0..CPUS {
+            assert!(send_message(&mail, message(0x40, id as u8)));
+            assert_eq!(who(), [id]);
+        }
+        assert!(send_message(&mail, message(0x40, 0xff)));
+        assert_eq!(who().len(), 255, "everybody");
+        // In x2APIC mode the logical ID is made from the number: its cluster in bits 31:16, and a bit for each of the 16 in one
+        // (SDM 13.12.10.2).
+        for (irq, mail) in irqs.iter_mut().zip(&mail) {
+            assert!(irq.change().set_base(BASE_ADDRESS | BASE_ENABLE | BASE_X2APIC, 40).is_ok());
+            irq.publish(mail);
+        }
+        let ipi = |dest, logical| {
+            let taken = send(&mail, Some(0), Target::Apic { dest, logical }, Delivery::Fixed, 0x41, false);
+            let who = who();
+            assert_eq!(taken, !who.is_empty());
+            who
+        };
+        for id in 0..CPUS {
+            assert_eq!((ipi(id, false), ipi((id >> 4) << 16 | 1 << (id & 15), true)), (vec![id], vec![id]));
+        }
+        assert_eq!((ipi(0x1_0001, true), ipi(0xf_4000, true)), (vec![16], vec![254]));
+        assert_eq!(ipi(0x1_8003, true), [16, 17, 31]);
+        assert_eq!(ipi(0xf_ffff, true), (240..255).collect::<Vec<_>>());
+        // No such vCPU: 255, the last one of its cluster, a cluster more, and a number with more bits.
+        for (dest, logical) in [(255, false), (0xf_8000, true), (0x10_0001, true), (0x110, false)] {
+            assert_eq!(ipi(dest, logical), [], "{dest:x}");
+        }
+        // What the guest reads there says the same.
+        for id in [16, 254] {
+            let lapic = irqs[id as usize].change();
+            assert_eq!(lapic.msr_read(0x802, NOW).ok(), Some(id.into()));
+            let logical = lapic.msr_read(0x80d, NOW).ok();
+            assert_eq!(logical.map(|dest| ipi(dest as u32, true)), Some(vec![id]));
+        }
+    }
+
     #[test]
     fn the_guest_holds_interrupts_back() {
         let (mut irq, mail) = cpu(0);
