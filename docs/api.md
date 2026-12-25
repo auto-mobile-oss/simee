@@ -1071,7 +1071,8 @@ says what an agent needs to choose and call it. The rest is here.
   only), where a call without them keeps its list. `since` is a Unix time in milliseconds (a session's start) and replaces
   `last`'s window; `regex` keeps the lines it matches on every read. Android: `buffer` is `main`, `system`, `crash`, `events`
   or `radio`, comma-separated, or `default` (main, system, crash, logcat's own, also what a routed read takes without one) or
-  `all`; `clear: true` empties those buffers and reads nothing (it takes no filter, `since` or `regex`). Native is simee's
+  `all`; `clear: true` empties those buffers and reads nothing (it takes no filter, `since` or `regex`). Before API 31 the
+  last 3 seconds of lines can stay, and the answer's `warning` says so. Native is simee's
   guest agent (the app_process server behind `settings`) reading logd's `logdr` socket and clearing through `logd` as logcat
   does, from API 30, the agent's floor; its entries are printed as `logcat -v threadtime` prints them (an events entry's tag
   name and values too). Stock is one `adb logcat -d -v threadtime -b ..` (`-t` from `since` or the window, `--uid` for an app
