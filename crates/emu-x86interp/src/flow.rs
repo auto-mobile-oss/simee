@@ -88,37 +88,46 @@ fn pointer_size(insn: &Insn) -> usize {
     }
 }
 
-/// Where a relative branch goes.
-fn target(s: &CpuState, insn: &Insn) -> Result<u64, Exception> {
+/// Where a relative branch would go, before anything checks it.
+fn relative(insn: &Insn) -> u64 {
     match first(insn) {
-        Operand::Near(to) => near(s, to, pointer_size(insn)),
+        Operand::Near(to) => to,
         other => unreachable!("{:?} goes to {other:?}", insn.form()),
     }
 }
 
-/// Where a near `jmp` or `call` goes; `None` for a far one.
+/// Where a relative branch goes.
+fn target(s: &CpuState, insn: &Insn) -> Result<u64, Exception> {
+    near(s, relative(insn), pointer_size(insn))
+}
+
+/// Where a near `jmp` or `call` would go, before [`near`] checks it; `None` for a far one.
 fn destination<E: Env>(s: &CpuState, env: &mut E, insn: &Insn) -> Option<Result<u64, Exception>> {
     use Form::*;
     match insn.form() {
-        Jmp_rm16 | Jmp_rm32 | Jmp_rm64 | Call_rm16 | Call_rm32 | Call_rm64 => {
-            Some(load(s, env, &first(insn)).and_then(|to| near(s, to, pointer_size(insn))))
-        }
+        Jmp_rm16 | Jmp_rm32 | Jmp_rm64 | Call_rm16 | Call_rm32 | Call_rm64 => Some(load(s, env, &first(insn))),
         Jmp_m1616 | Jmp_m1632 | Jmp_m1664 | Jmp_ptr1616 | Jmp_ptr1632 | Call_m1616 | Call_m1632 | Call_m1664 | Call_ptr1616
         | Call_ptr1632 => None,
-        _ => Some(target(s, insn)),
+        _ => Some(Ok(relative(insn))),
     }
 }
 
 fn jump<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
-    Some(destination(s, env, insn)?.map(|to| go(s, to)))
+    Some(destination(s, env, insn)?.and_then(|to| near(s, to, pointer_size(insn))).map(|to| go(s, to)))
 }
 
+/// The stack's faults come before the #GP of a bad target (Intel's and AMD's CPUs, crates/emu-x86diff),
+/// though the pseudocode has them the other way round.
 fn call<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
     let to = destination(s, env, insn)?;
+    let size = pointer_size(insn);
     Some(to.and_then(|to| {
         let mut stack = Stack::of(s);
-        let back = next_rip(s, insn);
-        stack.push(s, env, pointer_size(insn), back)?;
+        let to = match near(s, to, size) {
+            Ok(to) => to,
+            Err(bad) => return stack.probe_push(s, env, size).and(Err(bad)),
+        };
+        stack.push(s, env, size, next_rip(s, insn))?;
         stack.commit(s);
         Ok(go(s, to))
     }))
