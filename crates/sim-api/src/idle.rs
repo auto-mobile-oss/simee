@@ -213,7 +213,7 @@ pub(crate) type Look = Arc<dyn Fn() -> Option<Layers> + Send + Sync>;
 pub(crate) fn look(d: &sim_android::Device) -> Look {
     let d = d.clone();
     Arc::new(move || {
-        let limits = sim_android::apps::ExecLimits { timeout: Duration::from_secs(5), max_bytes: 1 << 20 };
+        let limits = sim_android::procs::ExecLimits { timeout: Duration::from_secs(5), max_bytes: 1 << 20 };
         let ran = d.adb_native().ok()?.exec("sh", &["-c".to_owned(), idle_layers::SCRIPT.to_owned()], &[], limits).ok()?;
         Layers::parse(&ran.stdout)
     })
