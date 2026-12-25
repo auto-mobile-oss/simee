@@ -113,8 +113,10 @@ impl How {
 
 /// Every mode with so many vCPUs.
 fn ways(cpus: &[usize]) -> Vec<How> {
+    // To try one number of vCPUs alone.
+    let only = std::env::var("SIMEE_X86_CPUS").ok().and_then(|n| n.parse().ok());
     let mut all = Vec::new();
-    for &cpus in cpus {
+    for &cpus in cpus.iter().filter(|n| only.is_none_or(|o| o == **n)) {
         for mode in modes().into_iter().filter(|m| cpus > 1 || !m.mixed) {
             for lead in 0..if mode.mixed { 2 } else { 1 } {
                 all.push(How { mode, cpus, lead, running: false, code_cache: 8 << 20, pcid: false });

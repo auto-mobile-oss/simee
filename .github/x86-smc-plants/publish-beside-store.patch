@@ -1,0 +1,11 @@
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -207,7 +207,7 @@
+         // A slow store that found no mark, because it looked before this translator set them, may have changed the bytes after they were
+         // read. It will see the marks, but only after others can see what it stored. One that isn't counted here either finds the marks at
+         // its first look, and waits for the lock before it stores, or was over before, and `changed` tells.
+-        if self.lines.is_being_stored_to(key.frame) {
++        if false && self.lines.is_being_stored_to(key.frame) {
+             return Err(Refused::Changed);
+         }
+         if let Some(b) = self.table.find(packed) {

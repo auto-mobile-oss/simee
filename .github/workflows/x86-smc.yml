@@ -1,0 +1,121 @@
+name: x86 code that changes
+
+# This lane's branch only, dropped before a pull request. At most three jobs: the runners are shared. The pushed commit's message says
+# which: [plants] whether tests/coherence.rs finds the mistakes in x86-smc-plants, [tear] the models, and otherwise the tests, the speed
+# and scripts/qemu/tcg-coherence.c in a real Linux guest.
+on:
+  push:
+    branches: [work/x86-smc]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-smc-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  test:
+    if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: clippy rustfmt
+      - run: |
+          lscpu | grep 'Model name'
+          cargo fmt --all --check || rc=1
+          mapfile -t p < <(cd crates && for c in emu-x86*; do [[ $c == emu-x86diff ]] || printf -- '-p\nsimee-%s\n' "$c"; done)
+          cargo clippy --locked "${p[@]}" --all-targets -- -D warnings || rc=1
+          cargo test --locked --no-fail-fast "${p[@]}" --all-targets || rc=1
+          python3 scripts/check-map.py || rc=1
+          exit "${rc:-0}"
+  coherence:
+    if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: |
+          lscpu | grep 'Model name'
+          cargo test --locked --release -p simee-emu-x86soft --test speed -- --ignored --nocapture --test-threads=1 beside_code plain_code miss_with || rc=1
+          for _ in 1 2 3; do
+            cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 || rc=1
+          done
+          EMU_X86_CHECK=1 cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 || rc=1
+          for _ in 1 2 3; do cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test smp || rc=1; done
+          exit "${rc:-0}"
+  linux:
+    if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      - run: |
+          mkdir -p bin
+          gcc -O2 -Wall -static -o bin/tcg-coherence scripts/qemu/tcg-coherence.c -lpthread
+          gcc -O2 -Wall -static -o bin/init scripts/qemu/coherence-init.c
+          python3 -I .github/x86-smc-linux.py pack bin/initramfs bin/init bin/tcg-coherence
+          cargo build --locked --profile dist -p simee-emu-vmm --example x86_boot
+          cp target/dist/examples/x86_boot bin/
+          # `xor eax, eax; syscall` leaves AF open and then has it in R11, where the check calls it a mistake.
+          sed -i 's/insn\.op() == Op::Pushfq &&/matches!(insn.op(), Op::Pushfq | Op::Syscall) \&\&/' crates/emu-x86soft/src/check.rs
+          cargo build --locked --profile dist -p simee-emu-vmm --example x86_boot
+          cp target/dist/examples/x86_boot bin/x86_boot-check
+          python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
+          python3 -I .github/x86-smc-linux.py run bin/x86_boot "$RUNNER_TEMP/kernel-ranchu" bin/initramfs --seconds 3 kvm:2 soft:1 soft:2 soft:4 interpreter:2 check100:1 check100:2
+  plants:
+    if: ${{ contains(github.event.head_commit.message, '[plants]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - env:
+          SHARD: ${{ matrix.shard }}
+          # A mistake may leave something unused.
+          RUSTFLAGS: --cap-lints warn
+          # A guest that hangs says so sooner.
+          SIMEE_X86_PATIENCE: 30
+        run: .github/x86-smc-plants.sh
+  tear:
+    if: ${{ contains(github.event.head_commit.message, '[tear]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: clippy
+      - run: scripts/tear.sh install
+      - run: |
+          for t in x86-blocks x86-first-translation x86-grace; do
+            scripts/tear.sh test --test "$t" --runs 5000 --seed 1 --time 4m || rc=1
+            scripts/tear.sh plant --test "$t" --runs 1000 --seed 1 || rc=1
+          done
+          cargo clippy --locked --manifest-path tear/Cargo.toml 2>&1 | tee clippy.log
+          grep -A3 -E '^(warning|error)' clippy.log | grep -E 'src/x86cache.rs' && rc=1
+          exit "${rc:-0}"
