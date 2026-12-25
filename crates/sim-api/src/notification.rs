@@ -645,8 +645,8 @@ impl<'a> Tray<'a> {
                 return Ok(Some(()));
             }
             if let Some((window, n)) = tray::drawn_out(&frame, row).last().filter(|_| !pressed) {
-                t.act(*window, &n.key, "click", json!({}))?;
-                pressed = true;
+                // Refused while the row still moves: pressed again on the next read.
+                pressed = t.act(*window, &n.key, "click", json!({})).is_ok();
             }
             Ok(None)
         })?;
