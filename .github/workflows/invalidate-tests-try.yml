@@ -1,0 +1,80 @@
+name: invalidate tests try
+
+# For this branch alone: crates/emu-x86soft/tests/invalidate.rs and invalidate_smp.rs. Never merged.
+on:
+  push:
+    branches: [work/4837-invalidate-tests-try]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: work-4837-invalidate-tests-try
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@0.9.152
+      - run: lscpu | grep 'Model name'; nproc
+      - name: Default seeds
+        shell: bash
+        run: cargo test --locked -p simee-emu-x86soft --test invalidate --test invalidate_smp -- --nocapture 2>&1 | grep -v '^invalidate_smp. seed'
+      - name: All of the crate's tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p simee-emu-x86soft --no-fail-fast
+      - name: As main's CI runs them
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          run() {
+            time cargo nextest run --locked --profile ci -p simee-emu-x86soft -p simee-emu-x86run -p simee-emu-x86cache -p simee-emu-x86gen --hide-progress-bar 2>&1 | tee "$RUNNER_TEMP/out" | grep 'invalidat\|Summary\|FAIL\|TIMEOUT\|FLAKY\|SLOW\|error'
+          }
+          bad=0
+          for n in 1 2 3; do echo "NEXTEST as committed, alone, $n"; run || bad=1; done
+          sed -i 's/ binary(invalidate_smp) |//' .config/nextest.toml
+          git diff --stat -- .config
+          for n in 1 2 3; do echo "NEXTEST without the line, $n"; run || bad=1; done
+          exit $bad
+      - name: Lint
+        if: ${{ !cancelled() }}
+        run: |
+          rustup component add clippy rustfmt
+          cargo fmt --all --check
+          cargo clippy --locked -p simee-emu-x86soft --all-targets -- -D warnings
+          python3 scripts/check-map.py
+      - name: Many seeds, several vCPUs
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          bin=$(cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp --no-run --message-format json | jq -r 'select(.executable != null) | .executable' | grep '/invalidate_smp-')
+          bad=0
+          for first in $(seq 5000 100 5900); do
+            r=0
+            SECONDS=0
+            SIMEE_X86_INVALIDATE_SEED=$first SIMEE_X86_INVALIDATE_SEEDS=100 timeout -s KILL 180 "$bin" --nocapture > "$RUNNER_TEMP/out" 2>&1 || r=$?
+            echo "BATCH $first: exit $r, $SECONDS s; $(grep 'walks through' "$RUNNER_TEMP/out")"
+            if [ $r != 0 ]; then
+              bad=1
+              grep -v '^invalidate_smp: seed' "$RUNNER_TEMP/out" | cut -c1-300 | head -90
+              grep '^invalidate_smp: seed' "$RUNNER_TEMP/out" | tail -1
+            fi
+          done
+          exit $bad
+      - name: Many seeds, one vCPU
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: SIMEE_X86_INVALIDATE_SEEDS=1000 cargo test --locked --release -p simee-emu-x86soft --test invalidate -- --nocapture
