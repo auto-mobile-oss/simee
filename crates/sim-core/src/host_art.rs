@@ -177,7 +177,7 @@ pub struct ApiProfile {
     pub plain_jni_classes: &'static [&'static str],
     /// The methods of those classes that are `@CriticalNative` off a device too.
     pub real_critical: &'static [(&'static str, &'static str)],
-    /// The classes simee's own natives ([`Build::natives`]) register, because layoutlib's library has
+    /// The classes simee's own natives (`Build::natives`) register, because layoutlib's library has
     /// none for them. All plain JNI.
     pub own_native_classes: &'static [&'static str],
 }
