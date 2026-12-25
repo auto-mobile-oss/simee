@@ -186,6 +186,11 @@ pub(crate) enum Kind {
         moves: bool,
         size: u8,
     },
+    /// `repe cmps`, or `repne scas`.
+    Compare {
+        moves: bool,
+        size: u8,
+    },
     /// `swapgs`.
     SwapGs,
     Flow(Flow),
@@ -377,6 +382,16 @@ impl Shape {
                 }
                 (self.kind, self.implicit) = (Kind::String { moves, size: sized }, bit(RCX) | bit(RSI) | bit(RDI));
             }
+            // `repe cmps` and `repne scas`. The other two prefixes are rare.
+            0xa6 | 0xa7 | 0xae | 0xaf if raw.opcode.rep == if byte < 0xa8 { 0xf3 } else { 0xf2 } => {
+                let moves = byte < 0xa8;
+                let plain = |m: emu_x86dec::Mem| m.addr_size == 8 && ![Reg::FS, Reg::GS].contains(&m.seg);
+                if !insn.operands().all(|o| if let Of::Mem(m) = o { plain(m) } else { true }) {
+                    return None;
+                }
+                let writes = bit(RCX) | bit(RDI) | if moves { bit(RSI) } else { 0 };
+                (self.kind, self.implicit) = (Kind::Compare { moves, size: sized }, writes);
+            }
             0xfa => self.kind = Kind::Hold,
             0xfb => self.kind = Kind::Release,
             // `pause` ends the block: the machine counts them, for a vCPU that waits for one that has no CPU to run on.
@@ -536,7 +551,7 @@ impl Shape {
     pub fn shows_flags(&self) -> bool {
         match self.kind {
             Kind::Push(_) | Kind::Pop | Kind::PopTo | Kind::PushFlags | Kind::PopFlags | Kind::Leave | Kind::LoadMxcsr => true,
-            Kind::Release | Kind::String { .. } | Kind::Flow(_) => true,
+            Kind::Release | Kind::String { .. } | Kind::Compare { .. } | Kind::Flow(_) => true,
             Kind::Selector(_) => self.memory.is_some(),
             Kind::Modrm => self.memory.is_some() || self.traps,
             Kind::Fixed
@@ -632,6 +647,8 @@ pub(crate) fn effect_by_tables(insn: &Insn, raw: &Raw, s: &Shape) -> (Effect, bo
             !shift(if raw.opcode.w { 63 } else { 31 })
         }
         Op::Fcomi | Op::Fcomip | Op::Fucomi | Op::Fucomip => true,
+        // Nothing is compared when the count is 0 (SDM 2B, REP).
+        _ if matches!(s.kind, Kind::Compare { .. }) => true,
         _ => false,
     };
     let f = insn.flags();
@@ -719,6 +736,7 @@ impl Gen<'_> {
             Kind::Selector(n) => self.selector(d, n),
             Kind::Counter { aux } => self.counter(d, aux),
             Kind::String { moves, size } => self.string(d, moves, size),
+            Kind::Compare { moves, size } => self.compare(d, moves, size),
             Kind::Leave => {
                 // The frame's end is where rbp points, and rsp goes above what is popped there.
                 let from = self.check(Place::FRAME, READ);
@@ -1170,6 +1188,63 @@ impl Gen<'_> {
             self.flags = flags;
             self.asm.land(early);
         }
+        self.interpret();
+    }
+
+    /// `repe cmps` or `repne scas`, whose flags are the last comparison's.
+    fn compare(&mut self, d: &Decoded, moves: bool, size: u8) {
+        self.flags.bring_back(&mut self.asm, self.counts);
+        // Any other way to them is by registers that change.
+        self.flags = Flags { host: true, saved: false, source: None };
+        self.compared(moves, size, false);
+        self.after(d, None);
+    }
+
+    /// Calls [`area::stub::COMPARE`] with the guest's flags in the host's, where they are afterwards too.
+    fn compared(&mut self, moves: bool, size: u8, again: bool) {
+        self.asm.constant(SCRATCH, self.table() as u64);
+        let word = area::access(self.mode, size.into(), false, false) | if moves { area::ACCESS_MOVES } else { 0 };
+        self.asm.constant(SCRATCH2, word.into());
+        self.point();
+        self.call(area::stub::COMPARE);
+        given(&self.asm);
+        let rcx = Rm::area(area::SPILL);
+        self.asm.store(rcx, RCX);
+        self.asm.mov(RCX, SCRATCH2);
+        // jrcxz past the jump
+        self.asm.bytes(&[0xe3, 5, 0xe9, 0, 0, 0, 0]);
+        let at = self.asm.here() - 4;
+        let on = self.asm.here();
+        self.out_of_line(Cold::Compare { at, on, moves, size, again });
+        self.asm.load(RCX, rcx, 8);
+    }
+
+    /// It came back early, once or twice.
+    pub fn compare_again(&mut self, on: u32, moves: bool, size: u8, again: bool) {
+        given(&self.asm);
+        let rcx = Rm::area(area::SPILL);
+        // The second page's miss may have driven out the first: that is the interpreter's then.
+        if again {
+            self.asm.load(RCX, rcx, 8);
+            self.interpret();
+            return;
+        }
+        // In line this would be one of the ways that are counted.
+        let mut uncounted = crate::Counts::default();
+        self.flags.clobber(true, &mut self.asm, &mut uncounted);
+        // rcx still has what r11 said.
+        self.asm.alu_imm(Alu::Cmp, Rm::Reg(RCX), 1, 4);
+        self.asm.mov(SCRATCH2, RCX);
+        self.asm.load(RCX, rcx, 8);
+        let refused = self.asm.jcc(E);
+        let flags = self.flags;
+        self.point();
+        self.call(area::stub::MISS);
+        self.flags.bring_back(&mut self.asm, &mut uncounted);
+        self.compared(moves, size, true);
+        self.asm.jmp_back(on);
+        self.asm.land(refused);
+        self.flags = flags;
         self.interpret();
     }
 
