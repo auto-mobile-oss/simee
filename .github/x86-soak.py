@@ -33,6 +33,7 @@ For a soak:
   shard: 240               minutes that one job may take, which runs every arm on its one host; more than that in all is
                            several jobs, each on a host of its own
   image: 36:default        <api>:<tag>; several take turns, a job each, and one that is there twice gets twice as many
+  store: on                `off` turns Google's store off on the images that have it: it replaces itself and Play services in mid-run
   crash: 0                 jobs, the first ones, whose app crashes once more than it owns up to: they have to fail, and stop
                            those that haven't started
   stop: 2                  once so many jobs have failed, those that haven't started yet don't; 0 for never
@@ -67,6 +68,7 @@ DEFAULTS = {
     "turns": "1",
     "looks": "100",
     "crash": "0",
+    "store": "on",
     "shard": "240",
     "controls": "100",
     "image": "36:default",
@@ -136,6 +138,10 @@ def settings(message):
         number("minutes", 5, 6000)
     else:
         number("boots", 1, 2000)
+    if found["store"] not in ("on", "off"):
+        sys.exit("store: on or off")
+    if found["store"] == "off" and (found["what"] == "images" or found["rounds"]):
+        sys.exit("store: for a soak without rounds")
     number("cores", 1, 8)
     number("memory", 1024, 12288)
     number("jobs", 1, 20)
@@ -200,7 +206,7 @@ def runs(found):
 
 def plan():
     found = settings(os.environ["MESSAGE"])
-    jobs = runs(found)
+    jobs = [{**run, "store": found["store"]} if "parts" in run else run for run in runs(found)]
     if len(jobs) > 256:
         sys.exit(f"{len(jobs)} jobs: GitHub starts 256 at most")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
@@ -226,6 +232,7 @@ def commands(run):
             shape["cores"] = cpus[1]
         much += ["--crash"] if run.get("crash") and part["arm"] == "soft" else []
         args = ["--arm", part["arm"], "--out", f"out/{part['arm'].replace('@', '-')}" + (f".{part['turn']}" if part.get("turn", 1) > 1 else ""), *much]
+        args += ["--store", run.get("store", "on")]
         args += [x for key, value in shape.items() for x in (f"--{key}", value)]
         out.append([sys.executable, "-I", "scripts/ci/x86-soak.py", "--emu", f"bin/ref{ref}/emu" if ref else "bin/emu", "--app", "bin/soak.apk", *args])
     # Its own verdict is the job's: what `stop` counts.

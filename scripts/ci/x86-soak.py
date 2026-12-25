@@ -50,6 +50,9 @@ COMPLETED = b"emu: boot completed in"
 PORT = 5554
 APP = "dev.simee.soak"
 KEPT = "/data/local/tmp/soak.kept"
+STORE = "com.android.vending"
+# The images that come with Google's store, which replaces itself and Play services when it likes. Others have a stub by its name.
+HAS_STORE = re.compile(r"playstore|google-tv|signed")
 SLEEPERS = "/data/local/tmp/sleepers"
 # Screens that don't turn: a television, a car, a watch, a headset, a desktop.
 FIXED = re.compile(r"tv|automotive|wear|xr|desktop")
@@ -226,6 +229,7 @@ class Soak:
         self.rebooted = self.restarted = False
         self.is_root = False
         self.timeouts = None
+        self.store = None
         self.installed = False
         self.kept = None
         self.apps = []
@@ -272,6 +276,7 @@ class Soak:
             "host_cpu": cpu[1] if cpu else "unknown",
             "emu": commit.read_text().strip() if commit.exists() else "",
             "timeouts": self.timeouts,
+            "store": self.store,
             "planted": self.planted,
             "began": round(self.began),
             "ended": ended,
@@ -458,8 +463,42 @@ class Soak:
             )
         except Late as e:
             self.note("shell", None, 0, f"setting up: {e}")
+        self.store_off()
         # What starts with Android is still starting.
         time.sleep(min(10 * self.slow, 60, max(self.work_end - time.monotonic(), 0)))
+
+    def store_off(self):
+        """With `--store off`, Google's store stays off on the images that have it: Android keeps that over a boot, which is looked at after each."""
+        if not HAS_STORE.search(self.args.image):
+            return
+        if self.args.store != "off":
+            self.store = "on"
+            return
+        self.until = min(time.monotonic() + 120 * self.slow, self.end)
+
+        def is_off():
+            return f"package:{STORE}" in self.shell(f"pm list packages -d {STORE}", seconds=30 * self.slow).split()
+
+        try:
+            stayed = is_off()
+            if self.store is not None and not stayed:
+                self.store = "came back on"
+                self.note("store", None, 0, "it was on again after a boot")
+            for _ in range(3):
+                if stayed or is_off():
+                    break
+                said = self.shell(f"pm disable-user --user 0 {STORE}", seconds=60 * self.slow)
+            else:
+                stayed = is_off()
+                if not stayed:
+                    self.note("store", False, 0, f"it can't be turned off: {last_line(said)}")
+                    raise Wrong("Google's store is on")
+        except Late as e:
+            self.note("store", False, 0, f"whether it is off isn't known: {e}")
+            raise Wrong("Google's store may be on") from e
+        self.store = self.store or "off"
+        self.until = self.work_end
+        self.write_run()
 
     def follow_logcat(self):
         """A build that isn't debuggable doesn't let init run logcat for emu's file (Play, TV and Wear images); adb's shell may."""
@@ -1113,6 +1152,7 @@ def main():
     parse.add_argument("--cores", type=int, default=1)
     parse.add_argument("--memory", type=int, default=4096)
     parse.add_argument("--shard", type=int, default=1)
+    parse.add_argument("--store", choices=("on", "off"), default="on", help="Google's, on the images that have it")
     much = parse.add_mutually_exclusive_group(required=True)
     much.add_argument("--minutes", type=int)
     much.add_argument("--boots", type=int)

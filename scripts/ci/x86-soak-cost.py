@@ -132,7 +132,7 @@ def run(a):
             emu = Path(a.emu)
             if ref := re.search(r"\+(ref\d)", arm):
                 emu = emu.parent / ref[1] / emu.name
-            args = argparse.Namespace(emu=str(emu), app=a.app, out=str(out / f"round-{n}" / arm), arm=arm, minutes=None, boots=1, tries=None, most=60, **shape)
+            args = argparse.Namespace(emu=str(emu), app=a.app, out=str(out / f"round-{n}" / arm), arm=arm, minutes=None, boots=1, tries=None, most=60, store="on", **shape)
             Path(args.out).mkdir(parents=True)
             one = Cost(args)
             try:

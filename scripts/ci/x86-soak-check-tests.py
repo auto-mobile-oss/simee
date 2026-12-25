@@ -383,6 +383,21 @@ class Soak(Case):
         code, out = self.check("soak")
         self.assertEqual(code, 0, out)
 
+    def test_the_table_says_whose_play_store_was_off(self):
+        image = "36:google_apis_playstore"
+        update = "12-25 05:02:00.000   600   690 I ActivityManager: Force stopping com.google.android.gms appid=10148 user=-1: installPackageLI\n"
+        own = update.replace("com.google.android.gms", "dev.simee.soak").replace("05:02", "05:03")
+        self.shard("kvm", image=image, logcat=START + update + own)
+        self.shard("soft", image=image, store="off")
+        self.shard("soft", n=2, image=image, store="came back on")
+        out = self.check("soak")[1]
+        self.assertIn("| on, as shipped; 1 updates |", self.row(out, "logs-kvm-1"))
+        self.assertIn("| off |", self.row(out, "logs-soft-1"))
+        self.assertIn("| came back on |", self.row(out, "logs-soft-2"))
+
+    def test_a_play_store_that_stays_on_fails(self):
+        self.fails("complete", "it can't be turned off", events=[{"what": "store", "note": "it can't be turned off: SecurityException"}])
+
     def test_a_reboot_that_was_not(self):
         self.fails("guest-reset", "reset 1 times, and was asked to 0", logcat=real("kvm-reboot.logcat"), log=real("kvm-reboot.log"))
 

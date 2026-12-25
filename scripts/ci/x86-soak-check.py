@@ -382,7 +382,7 @@ def table(rows):
 # --- A soak -----------------------------------------------------------------------------------------------------------
 
 STEPS = ("launch", "rotate", "install", "uninstall", "webview", "frames", "sound", "camera", "files")
-WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", "plant": "complete", "cpu": "cpu", "page": "webview"}
+WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", "plant": "complete", "store": "complete", "cpu": "cpu", "page": "webview"}
 WHATS |= {s: s for s in STEPS}
 # The rules in the table's order, and what each means.
 RULES = {
@@ -448,6 +448,7 @@ class Shard:
     samples: list = field(default_factory=list)
     events: list = field(default_factory=list)
     notes: list = field(default_factory=list)
+    replaced: int = 0
 
     def bad(self, what, line):
         self.events.append(Event("complete", what, plain(line), line))
@@ -544,6 +545,8 @@ def logs(path, s):
         text = "\n".join(read(p) for p in parts)
         found, lost = logcat(text, boot)
         crashes += found
+        # An app that was replaced in mid-run, but for the soak's own.
+        s.replaced += len({m for m in re.findall(r"(?m)^(\S+ \S+) .* ActivityManager: Force stopping (\S+) .*: installPackageLI$", text) if m[1] != APP})
         if lost:
             s.notes.append(f"{label(path)}: the start of boot-{boot}.logcat was overwritten; only tombstones and the dropbox tell what crashed then")
         if boot in booted and not text.strip():
@@ -629,7 +632,10 @@ def hosted(s):
 
     bad = Counter(e.rule for e in s.events)
     facts = [s.name, s.run.get("host_cpu", "?"), asked, s.run.get("rounds", "?"), times("boot"), times("reboot")]
-    facts += [f"x{s.run.get('timeouts') or '?'}", ", ".join(f"{n} {r}" for r, n in bad.items()) or "none"]
+    # Runs from before the setting had it on.
+    store = s.run.get("store", "on" if re.search(r"playstore|google-tv|signed", s.run.get("image", "")) else None)
+    store = {"on": "on, as shipped", None: "none"}.get(store, store)
+    facts += [f"x{s.run.get('timeouts') or '?'}", store + (f"; {s.replaced} updates" if s.replaced else ""), ", ".join(f"{n} {r}" for r, n in bad.items()) or "none"]
     return [cell(f) for f in facts]
 
 
@@ -845,7 +851,7 @@ def soak(paths, runs):
                 out += [f"**{rule} fails more often on {cell(arm)} than on KVM**: {a} of {n}, KVM {b} of {m}{slow}; {sure}.", ""]
     shape = f"{first.get('image', '?')}, {first.get('cores', '?')} vCPU, {first.get('memory', '?')} MiB"
     out += [f"{cell(shape)}, emu at {code(first.get('emu', '?'), 80)}", ""]
-    out += table([["job", "host", "asked", "rounds", "boots: median, s", "reboots: median, s", "timeouts", "failures"], *map(hosted, shards)])
+    out += table([["job", "host", "asked", "rounds", "boots: median, s", "reboots: median, s", "timeouts", "Play Store", "failures"], *map(hosted, shards)])
     makers = {m for s in shards if (m := maker(s))}
     if len(makers) == 1:
         out += ["", f"All of it on {makers.pop()}'s CPUs: nothing is known of another maker's."]
