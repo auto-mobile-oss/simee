@@ -34,8 +34,14 @@ const VA: u64 = 0x4000_0000;
 const LARGE_VA: u64 = VA + 0x20_0000;
 const DIRECTORY: u64 = 0x20_0000;
 const PTES: u64 = DIRECTORY + PAGE;
+/// With [`How::guard`]: user mode's own addresses for the first 2 MiB, where the code and the stacks are. The kernel's are not for it.
+const ALIAS: u64 = 0x1000_0000;
+const ALIAS_TABLE: u64 = DIRECTORY + 2 * PAGE;
 /// More page tables for [`LARGE_VA`].
 const PIECES: u64 = 0x20_4000;
+/// Two directories and three page tables for [`GIB_VA`].
+const GIB_TABLES: u64 = 0x20_6000;
+const GIB_VA: u64 = 0x8000_0000;
 /// Four pages for each address space of [`space`].
 const SPACES: u64 = 0x21_0000;
 /// Tables of the tests' own.
@@ -45,6 +51,8 @@ const FRAMES: u64 = 0x40_0000;
 const SLED: u64 = 0x60_0000;
 const EDGES: u64 = 0x68_0000;
 const LOOP: u64 = 0x74_0000;
+/// 32-bit code, at each of [`compat`].
+const COMPAT: u64 = 0x78_0000;
 /// 2 MiB frames, four.
 const CHUNKS: u64 = 0x80_0000;
 const CHUNK: u64 = 0x20_0000;
@@ -70,6 +78,8 @@ const READY: u64 = word(11);
 /// Whether user mode may use the page that is checked.
 const USER: u64 = word(12);
 const GO: u64 = word(13);
+/// The PCID for a [`Flush`] by INVPCID.
+const FLUSH_PCID: u64 = word(14);
 /// By vCPU: where to go on after a page fault and with which rsp, or 0 when none may come; then CR2, the error code, and how many there were.
 const FAULT: u64 = word(16);
 /// 16 bytes of code that [`By`] brings to their place.
@@ -84,6 +94,11 @@ const TASK_STACKS: u64 = SHARED + 0x1_0000;
 
 const SHOOT: u8 = 0x51;
 const PCIDE: i32 = 1 << 17;
+const SMEP: i32 = 1 << 20;
+const SMAP: i32 = 1 << 21;
+/// 32-bit code for user mode, and the vector it comes back with.
+const UCODE_32: i32 = 0x1b;
+const BACK_32: u8 = 0x80;
 const NO_FLUSH: u64 = 1 << 63;
 const NO_EXECUTE: u64 = 1 << 63;
 
@@ -98,6 +113,10 @@ struct How {
     running: bool,
     code_cache: u32,
     pcid: bool,
+    /// CR4.SMEP and CR4.SMAP. The kernel then neither runs what user mode may use, nor touches it without `stac`.
+    guard: bool,
+    /// User mode runs pages from 32-bit code too.
+    compat: bool,
 }
 
 impl How {
@@ -113,13 +132,16 @@ impl How {
 
 /// Every mode with so many vCPUs.
 fn ways(cpus: &[usize]) -> Vec<How> {
-    // To try one number of vCPUs alone.
+    // To try one number of vCPUs alone. A test for 4 can have up to 8.
     let only = std::env::var("SIMEE_X86_CPUS").ok().and_then(|n| n.parse::<usize>().ok());
     let mut all = Vec::new();
-    for &cpus in cpus.iter().filter(|n| only.is_none_or(|o| **n == o)) {
+    for cpus in match only {
+        Some(n @ 5..=8) if cpus.contains(&4) => vec![n],
+        _ => cpus.iter().copied().filter(|n| only.is_none_or(|o| *n == o)).collect(),
+    } {
         for mode in modes().into_iter().filter(|m| cpus > 1 || !m.mixed) {
             for lead in 0..if mode.mixed { 2 } else { 1 } {
-                all.push(How { mode, cpus, lead, running: false, code_cache: 8 << 20, pcid: false });
+                all.push(How { mode, cpus, lead, running: false, code_cache: 8 << 20, pcid: false, guard: false, compat: false });
             }
         }
     }
@@ -198,6 +220,10 @@ coherence! {
     cow, long_cow, 300, cows;
     huge, long_huge, 100, huges;
     switch, long_switch, 60, switches;
+    guard, long_guard, 20, guards;
+    invpcid, long_invpcid, 200, invpcids;
+    compat, long_compat, 5_000, compats;
+    gib, long_gib, 100, gibs;
 }
 
 // ---- the guest around a test
@@ -228,12 +254,16 @@ mod act {
     pub const SPACE: i32 = 2;
     /// The function at rdi returns ebp.
     pub const CALL: i32 = 3;
+    /// Has CR4.SMEP and CR4.SMAP as in rdi.
+    pub const GUARD: i32 = 4;
 }
 
 const STORE: i32 = 0;
 const FETCH: i32 = 1;
 const READ: i32 = 2;
 const BY_USER: i32 = 4;
+/// Between `stac` and `clac`.
+const WITH_AC: i32 = 8;
 
 /// How entries of the TLB are dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,6 +274,11 @@ enum Flush {
     Cr3,
     /// None: a serializing instruction.
     Nothing,
+    /// INVPCID, by its types: an address's under [`FLUSH_PCID`], all under that, all, and all that aren't global.
+    One,
+    Context,
+    Every,
+    NotGlobal,
 }
 
 /// A label, and an instruction of its own: two at one place are more than the assembler takes.
@@ -304,18 +339,53 @@ fn judge(a: &mut CodeAssembler, wrong: CodeLabel, which: i32, exact: bool) -> As
 }
 
 /// Goes on at `to` in user mode, with r10 for the way back.
-fn to_user(a: &mut CodeAssembler, to: CodeLabel, back: CodeLabel) -> Asm {
+fn to_user(a: &mut CodeAssembler, how: &How, to: CodeLabel, back: CodeLabel) -> Asm {
     a.lea(r10, qword_ptr(back))?;
     a.pushfq()?;
     a.pop(r11)?;
     a.lea(rcx, qword_ptr(to))?;
+    if how.guard {
+        a.add(rcx, ALIAS as i32)?;
+        a.add(rsp, ALIAS as i32)?;
+    }
     a.sysretq()
 }
 
-fn checker(a: &mut CodeAssembler, mut label: CodeLabel, wrong: CodeLabel, user: CodeLabel, near: Option<u64>, exact: bool) -> Asm {
+/// Goes on at `to` in 32-bit user mode, with r10 for the way back.
+fn to_compat(a: &mut CodeAssembler, to: u64, back: CodeLabel) -> Asm {
+    a.lea(r10, qword_ptr(back))?;
+    a.mov(rax, rsp)?;
+    a.push(i32::from(UDATA))?;
+    a.push(rax)?;
+    a.pushfq()?;
+    a.push(UCODE_32)?;
+    a.push(to as i32)?;
+    a.iretq()
+}
+
+fn checker(
+    a: &mut CodeAssembler,
+    how: &How,
+    mut label: CodeLabel,
+    wrong: CodeLabel,
+    user: CodeLabel,
+    near: Option<u64>,
+    exact: bool,
+) -> Asm {
     let first = if exact { 0 } else { 10 };
     let (mut far, mut back, mut done) = (a.create_label(), a.create_label(), a.create_label());
+    let (mut by_user, mut compat) = (a.create_label(), a.create_label());
     at(a, &mut label)?;
+    if how.guard {
+        // The kernel may read what is user mode's, but not run it.
+        a.cmp(dword_ptr(USER), 0)?;
+        a.je(far)?;
+        a.stac()?;
+        a.mov(eax, dword_ptr(rdi))?;
+        a.clac()?;
+        judge(a, wrong, first + 3, exact)?;
+        a.jmp(by_user)?;
+    }
     if let Some(page) = near {
         // A direct call: its block gets linked to the function's.
         a.cmp(edi, page as u32)?;
@@ -331,25 +401,45 @@ fn checker(a: &mut CodeAssembler, mut label: CodeLabel, wrong: CodeLabel, user: 
     judge(a, wrong, first + 3, exact)?;
     a.cmp(dword_ptr(USER), 0)?;
     a.je(done)?;
-    to_user(a, user, back)?;
+    at(a, &mut by_user)?;
+    to_user(a, how, user, back)?;
     at(a, &mut back)?;
     a.mov(eax, edx)?;
     judge(a, wrong, first + 4, exact)?;
     a.mov(eax, ebx)?;
     judge(a, wrong, first + 5, exact)?;
+    if how.compat {
+        to_compat(a, COMPAT + compat::RUN, compat)?;
+        at(a, &mut compat)?;
+        a.mov(eax, edx)?;
+        judge(a, wrong, first + 7, exact)?;
+        a.mov(eax, ebx)?;
+        judge(a, wrong, first + 8, exact)?;
+    }
     at(a, &mut done)?;
     a.lock().inc(dword_ptr(CHECKS))?;
     a.ret()
 }
 
 /// The routines, and the handlers of the shootdown and of page faults, which are returned.
-fn routines(a: &mut CodeAssembler, how: &How, near: Option<u64>, c: &Calls) -> Result<[CodeLabel; 3], IcedError> {
-    let (mut shot, mut fault, mut system) = (a.create_label(), a.create_label(), a.create_label());
+fn routines(a: &mut CodeAssembler, how: &How, near: Option<u64>, c: &Calls) -> Result<[CodeLabel; 4], IcedError> {
+    let (mut shot, mut fault, mut system, mut back_32) = (a.create_label(), a.create_label(), a.create_label(), a.create_label());
     let (mut drop_it, mut user) = (a.create_label(), a.create_label());
     let Calls { exact, least, act: mut do_it, mut ask, mut shoot, mut wrong } = *c;
 
     at(a, &mut system)?;
+    if how.guard {
+        a.sub(rsp, ALIAS as i32)?;
+    }
     a.push(r11)?;
+    a.popfq()?;
+    a.jmp(r10)?;
+
+    // Its frame has the flags and the stack from before the way there.
+    at(a, &mut back_32)?;
+    a.mov(rax, qword_ptr(rsp + 16))?;
+    a.mov(rsp, qword_ptr(rsp + 24))?;
+    a.push(rax)?;
     a.popfq()?;
     a.jmp(r10)?;
 
@@ -359,8 +449,8 @@ fn routines(a: &mut CodeAssembler, how: &How, near: Option<u64>, c: &Calls) -> R
     a.mov(edx, eax)?;
     a.mov(ebx, dword_ptr(rdi))?;
     a.syscall()?;
-    checker(a, exact, wrong, user, near, true)?;
-    checker(a, least, wrong, user, near, false)?;
+    checker(a, how, exact, wrong, user, near, true)?;
+    checker(a, how, least, wrong, user, near, false)?;
 
     at(a, &mut wrong)?;
     a.push(rax)?;
@@ -381,7 +471,7 @@ fn routines(a: &mut CodeAssembler, how: &How, near: Option<u64>, c: &Calls) -> R
     a.ret()?;
 
     // What each vCPU does when it is asked.
-    let (mut must, mut space) = (a.create_label(), a.create_label());
+    let (mut must, mut space, mut guard) = (a.create_label(), a.create_label(), a.create_label());
     at(a, &mut do_it)?;
     a.test(r8d, r8d)?;
     a.je(exact)?;
@@ -389,6 +479,8 @@ fn routines(a: &mut CodeAssembler, how: &How, near: Option<u64>, c: &Calls) -> R
     a.je(must)?;
     a.cmp(r8d, act::SPACE)?;
     a.je(space)?;
+    a.cmp(r8d, act::GUARD)?;
+    a.je(guard)?;
     // Some of the functions tell what they were by the carry flag.
     a.clc()?;
     a.call(rdi)?;
@@ -397,6 +489,12 @@ fn routines(a: &mut CodeAssembler, how: &How, near: Option<u64>, c: &Calls) -> R
     a.ret()?;
     at(a, &mut space)?;
     a.mov(cr3, rdi)?;
+    a.ret()?;
+    at(a, &mut guard)?;
+    a.mov(rax, cr4)?;
+    a.and(eax, !(SMEP | SMAP))?;
+    a.or(rax, rdi)?;
+    a.mov(cr4, rax)?;
     a.ret()?;
 
     let (mut access, mut from_user, mut in_user) = (a.create_label(), a.create_label(), a.create_label());
@@ -412,11 +510,18 @@ fn routines(a: &mut CodeAssembler, how: &How, near: Option<u64>, c: &Calls) -> R
     a.mov(qword_ptr(rbx + 8), rsp)?;
     a.test(ecx, BY_USER)?;
     a.jnz(from_user)?;
+    if how.guard {
+        let mut without = a.create_label();
+        a.test(ecx, WITH_AC)?;
+        a.jz(without)?;
+        a.stac()?;
+        at(a, &mut without)?;
+    }
     a.call(access)?;
     a.jmp(passed)?;
     at(a, &mut from_user)?;
     a.mov(r8d, ecx)?;
-    to_user(a, in_user, passed)?;
+    to_user(a, how, in_user, passed)?;
     at(a, &mut in_user)?;
     a.mov(ecx, r8d)?;
     a.call(access)?;
@@ -432,6 +537,9 @@ fn routines(a: &mut CodeAssembler, how: &How, near: Option<u64>, c: &Calls) -> R
     // The fault was another address's.
     a.mov(eax, dword_ptr(rbx + 16))?;
     at(a, &mut verdict)?;
+    if how.guard {
+        a.clac()?;
+    }
     a.pop(rcx)?;
     a.pop(rdx)?;
     a.push(rbp)?;
@@ -482,17 +590,26 @@ fn routines(a: &mut CodeAssembler, how: &How, near: Option<u64>, c: &Calls) -> R
         wait_for(a, FLUSHED, others)?;
     }
     a.ret()?;
-    let (mut all, mut nothing) = (a.create_label(), a.create_label());
+    let (mut all, mut more, mut nothing) = (a.create_label(), a.create_label(), a.create_label());
     at(a, &mut drop_it)?;
     a.cmp(dword_ptr(FLUSH + 8), Flush::Cr3 as i32)?;
     a.je(all)?;
-    a.ja(nothing)?;
+    a.ja(more)?;
     a.mov(rax, qword_ptr(FLUSH))?;
     a.invlpg(byte_ptr(rax))?;
     a.ret()?;
     at(a, &mut all)?;
     a.mov(rax, cr3)?;
     a.mov(cr3, rax)?;
+    a.ret()?;
+    at(a, &mut more)?;
+    a.mov(ecx, dword_ptr(FLUSH + 8))?;
+    a.sub(ecx, Flush::One as i32)?;
+    a.jb(nothing)?;
+    a.push(qword_ptr(FLUSH))?;
+    a.push(qword_ptr(FLUSH_PCID))?;
+    a.invpcid(rcx, xmmword_ptr(rsp))?;
+    a.add(rsp, 16)?;
     a.ret()?;
     at(a, &mut nothing)?;
     cpuid(a)?;
@@ -547,7 +664,7 @@ fn routines(a: &mut CodeAssembler, how: &How, near: Option<u64>, c: &Calls) -> R
     a.mov(r8d, 99)?;
     a.call(wrong)?;
     exit(a)?;
-    Ok([shot, fault, system])
+    Ok([shot, fault, system, back_32])
 }
 
 /// What a vCPU that isn't the lead does.
@@ -561,7 +678,7 @@ fn guest(how: &How, near: Option<u64>, peer: Peer<'_>, main: impl Fn(&mut CodeAs
         let calls = Calls { exact: l(), least: l(), act: l(), ask: l(), shoot: l(), wrong: l() };
         let (mut over, mut set, mut others) = (l(), l(), l());
         a.jmp(over)?;
-        let [shot, fault, system] = routines(a, how, near, &calls)?;
+        let [shot, fault, system, back_32] = routines(a, how, near, &calls)?;
         at(a, &mut over)?;
         a.lgdt(tbyte_ptr(SEGMENTS))?;
         a.mov(eax, r15d)?;
@@ -574,16 +691,23 @@ fn guest(how: &How, near: Option<u64>, peer: Peer<'_>, main: impl Fn(&mut CodeAs
         a.mov(ecx, 0xc000_0082u32)?;
         a.wrmsr()?;
         wrmsr(a, 0xc000_0084, 0x4_0200)?;
-        if how.pcid {
+        if how.pcid || how.guard {
             a.mov(rax, cr4)?;
-            a.or(eax, PCIDE)?;
+            a.or(eax, if how.pcid { PCIDE } else { 0 } | if how.guard { SMEP | SMAP } else { 0 })?;
             a.mov(cr4, rax)?;
+        }
+        if how.compat {
+            // `iretq` takes away what user mode may not have.
+            a.mov(eax, i32::from(UDATA))?;
+            a.mov(ds, eax)?;
+            a.mov(es, eax)?;
         }
         a.mov(r9d, NEXT as u32)?;
         a.test(r15, r15)?;
         a.jnz(set)?;
         gate(a, SHOOT, shot, 0)?;
         gate(a, 14, fault, 0)?;
+        gate(a, BACK_32, back_32, 3)?;
         at(a, &mut set)?;
         meet(a, READY, how.cpus)?;
         a.cmp(r15d, how.lead as i32)?;
@@ -604,6 +728,19 @@ fn guest(how: &How, near: Option<u64>, peer: Peer<'_>, main: impl Fn(&mut CodeAs
     g.word(ROOT + PAGE + 8, DIRECTORY | 7);
     g.word(DIRECTORY, PTES | 7);
     g.word(USER, 1);
+    if how.guard {
+        for i in 0..512 {
+            g.word(TABLE + 8 * i, i << 12 | 3);
+            g.word(ALIAS_TABLE + 8 * i, i << 12 | 7);
+            if i > 0 {
+                g.word(LARGE + 8 * i, i << 21 | 0x83);
+            }
+        }
+        g.word(LARGE + 8 * (ALIAS >> 21), ALIAS_TABLE | 7);
+    }
+    if how.compat {
+        compat::put(&g);
+    }
     for i in 0..8 {
         g.word(TABLE_OF_SEGMENTS + 8 * i, g.peek(GDT + 8 * i));
     }
@@ -695,7 +832,7 @@ fn must(a: &mut CodeAssembler, c: &Calls, access: i32, to: u64, error: i32) -> A
 }
 
 fn shoot(a: &mut CodeAssembler, c: &Calls, va: u64, how: Flush) -> Asm {
-    a.mov(qword_ptr(FLUSH), va as i32)?;
+    set_word(a, FLUSH, va)?;
     a.mov(dword_ptr(FLUSH + 8), how as i32)?;
     a.call(c.shoot)
 }
@@ -2192,4 +2329,311 @@ fn switch_at_will(how: &How, rounds: u32) -> Guest {
         g.word(NEXTS + 64 * process, first_number(process).into());
     }
     g
+}
+
+// ---- what the kernel must not touch: CR4.SMEP and CR4.SMAP
+
+/// How an access ends (SDM 5.6.1): with this error code, or -1.
+fn end_of(rights: u64, cr4: i32, access: i32) -> i32 {
+    let (what, by_user, ac) = (access & 3, access & BY_USER != 0, access & WITH_AC != 0);
+    let allowed = match what {
+        STORE => rights & 2 != 0,
+        FETCH => rights & NO_EXECUTE == 0,
+        _ => true,
+    };
+    let its = match (by_user, rights & 4 != 0) {
+        (true, user) => user,
+        (false, false) => true,
+        (false, true) if what == FETCH => cr4 & SMEP == 0,
+        (false, true) => ac || cr4 & SMAP == 0,
+    };
+    if rights & 1 != 0 && allowed && its {
+        return -1;
+    }
+    rights as i32 & 1 | if what == STORE { 2 } else { 0 } | if by_user { 4 } else { 0 } | if what == FETCH { 0x10 } else { 0 }
+}
+
+/// CR4 changes while the page's entry stays in the TLB, then the page's rights while CR4 stays.
+fn guards(rounds: u32) {
+    const RIGHTS: [u64; 8] = [7, 5, 3, 1, 7 | NO_EXECUTE, 3 | NO_EXECUTE, 0, 7];
+    const GUARDS: [i32; 6] = [SMEP | SMAP, SMAP, 0, SMEP, SMEP | SMAP, 0];
+    for how in ways(&[1, 2, 4]).into_iter().map(|h| How { guard: true, ..h }) {
+        let g = guest(&how, Some(VA), None, |a, c| {
+            a.xor(r12d, r12d)?;
+            repeat(a, rounds, |a| {
+                for (n, rights) in RIGHTS.into_iter().enumerate() {
+                    next(a)?;
+                    // By the kernel's own address for it.
+                    fill(a, place(frame(n as u64 % 2)), r12d)?;
+                    set_word(a, PTES, if rights == 0 { 0 } else { frame(n as u64 % 2) | rights })?;
+                    shoot(a, c, VA, Flush::Invlpg)?;
+                    a.mov(dword_ptr(USER), (rights >> 2 & 1) as i32)?;
+                    for (m, cr4) in GUARDS.into_iter().enumerate() {
+                        a.mov(edi, cr4)?;
+                        ask(a, c, act::GUARD)?;
+                        for by in [0, WITH_AC, BY_USER] {
+                            for what in [STORE, FETCH, READ] {
+                                // Each comes first somewhere.
+                                let what = (what + m as i32 + n as i32) % 3;
+                                let to = VA + [128, FUNCTION, 0][what as usize];
+                                ask_must(a, c, what | by, to, end_of(rights, cr4, what | by))?;
+                            }
+                        }
+                        if rights & (1 | NO_EXECUTE) == 1 {
+                            a.mov(ebp, r12d)?;
+                            ask_page(a, c, VA)?;
+                        }
+                    }
+                    round(a)?;
+                }
+                Ok(())
+            })
+        });
+        drive("guard", &how, g, rounds, alone);
+    }
+}
+
+// ---- entries of another address space: INVPCID
+
+/// What changed in one address space is dropped from the other, or from its own, by each type of INVPCID. Every space keeps its
+/// entries when CR3 changes. Nobody writes the frames.
+fn invpcids(rounds: u32) {
+    /// The last is global, and the same in both.
+    const N: u64 = 4;
+    const MANY: u64 = 16;
+    let tables = [PTES, space(0).1];
+    let entry = |i: u64, at: u64| frame(at) | if i == N - 1 { 0x107 } else { 7 };
+    for how in ways(&[1, 2, 4]).into_iter().map(|h| How { pcid: true, ..h }) {
+        let g = guest(&how, Some(VA), None, |a, c| {
+            let see = |a: &mut CodeAssembler, which: usize, maps: &[[u64; N as usize]; 2]| {
+                go_to(a, c, cr3s(&how, true)[which])?;
+                (0..N).try_for_each(|i| {
+                    a.mov(ebp, 1000 + maps[which][i as usize] as i32)?;
+                    ask_page(a, c, VA + PAGE * i)
+                })
+            };
+            repeat(a, rounds, |a| {
+                let mut maps = [[0, 1, 2, 3], [4, 5, 6, 3]];
+                for (table, map) in tables.into_iter().zip(maps) {
+                    for (i, at) in (0..N).zip(map) {
+                        a.mov(qword_ptr(table + 8 * i), entry(i, at) as i32)?;
+                    }
+                }
+                shoot(a, c, 0, Flush::Every)?;
+                let mut step = 0;
+                for from in [0, 1] {
+                    for changed in [0, 1] {
+                        for kind in [Flush::One, Flush::Context, Flush::NotGlobal, Flush::Every] {
+                            step += 1;
+                            see(a, changed, &maps)?;
+                            see(a, from, &maps)?;
+                            // The last two types don't look at it.
+                            let named = if matches!(kind, Flush::One | Flush::Context) { changed } else { 1 - changed };
+                            a.mov(qword_ptr(FLUSH_PCID), named as i32)?;
+                            for i in 0..N {
+                                // A global entry stays unless it is type 2.
+                                let both = i == N - 1;
+                                if both && kind != Flush::Every {
+                                    continue;
+                                }
+                                let to = (step * 5 + i * 3) % MANY;
+                                for which in if both { 0..2 } else { changed..changed + 1 } {
+                                    maps[which][i as usize] = to;
+                                    a.mov(qword_ptr(tables[which] + 8 * i), entry(i, to) as i32)?;
+                                }
+                                if kind == Flush::One {
+                                    shoot(a, c, VA + PAGE * i, kind)?;
+                                }
+                            }
+                            if kind != Flush::One {
+                                shoot(a, c, 0, kind)?;
+                            }
+                            see(a, changed, &maps)?;
+                            see(a, 1 - changed, &maps)?;
+                            round(a)?;
+                        }
+                    }
+                }
+                go_to(a, c, cr3s(&how, true)[0])
+            })
+        });
+        make_space(&g, 0);
+        for n in 0..MANY {
+            put(&g, frame(n), 1000 + n as u32);
+        }
+        drive("invpcid", &how, g, rounds, alone);
+    }
+}
+
+// ---- 32-bit code
+
+/// At [`COMPAT`], for user mode with edi and ebp as in [`Calls`]. Each ends with `int BACK_32`.
+mod compat {
+    use super::*;
+
+    /// Runs the page's function and reads its word, to edx and ebx.
+    pub const RUN: u64 = 0;
+    /// [`renumber`].
+    pub const RENUMBER: u64 = 0x100;
+    /// Rewrites its own next instruction, and answers with that in edx and ebx.
+    pub const OWN: u64 = 0x200;
+
+    pub fn put(g: &Guest) {
+        let run = assemble(32, COMPAT + RUN, |a| {
+            a.lea(eax, dword_ptr(edi + FUNCTION as i32))?;
+            a.call(eax)?;
+            a.mov(edx, eax)?;
+            a.mov(ebx, dword_ptr(edi))?;
+            a.int(i32::from(BACK_32))
+        });
+        let renumber = assemble(32, COMPAT + RENUMBER, |a| {
+            a.mov(dword_ptr(edi + FUNCTION as i32 + 1), ebp)?;
+            a.mov(dword_ptr(edi), ebp)?;
+            a.int(i32::from(BACK_32))
+        });
+        let own = assemble(32, COMPAT + OWN, |a| {
+            let mut patched = a.create_label();
+            a.mov(dword_ptr(patched + 1), ebp)?;
+            a.set_label(&mut patched)?;
+            a.mov(edx, 0)?;
+            a.mov(ebx, edx)?;
+            a.int(i32::from(BACK_32))
+        });
+        for (at, code) in [(RUN, run), (RENUMBER, renumber), (OWN, own)] {
+            g.ram.write(COMPAT + at, &code).expect("in RAM");
+        }
+    }
+}
+
+/// The same bytes are 64-bit code for some and 32-bit code for others, and both kinds rewrite them.
+fn compats(rounds: u32) {
+    for how in both(&[1, 2, 4]).into_iter().map(|h| How { compat: true, ..h }) {
+        let g = guest(&how, Some(VA), None, |a, c| {
+            let by_32 = |a: &mut CodeAssembler, what| {
+                let mut back = a.create_label();
+                a.mov(edi, VA as u32)?;
+                to_compat(a, COMPAT + what, back)?;
+                at(a, &mut back)
+            };
+            a.xor(r12d, r12d)?;
+            repeat(a, rounds, |a| {
+                for step in 0..3 {
+                    next(a)?;
+                    if step == 1 {
+                        renumber(a, place(VA), r12d)?;
+                    } else {
+                        by_32(a, compat::RENUMBER)?;
+                    }
+                    if how.running {
+                        done(a, c, VA)?;
+                    } else {
+                        ask_page(a, c, VA)?;
+                    }
+                    if step == 2 {
+                        by_32(a, compat::OWN)?;
+                        a.mov(eax, edx)?;
+                        judge(a, c.wrong, 32, true)?;
+                        a.mov(eax, ebx)?;
+                        judge(a, c.wrong, 33, true)?;
+                    }
+                    round(a)?;
+                }
+                Ok(())
+            })
+        });
+        put(&g, frame(0), 0);
+        g.word(PTES, frame(0) | 7);
+        g.word(WHAT, VA);
+        drive("compat", &how, g, rounds, alone);
+    }
+}
+
+// ---- a page of 1 GiB
+
+/// What the entry for [`GIB_VA`] is: one page over all of the RAM, or a directory with the chunks in another order, whole or in pieces.
+#[derive(Clone, Copy)]
+enum Gib {
+    Page(u64),
+    Large,
+    Small,
+}
+
+const GIB_PAGES: [Gib; 6] = [Gib::Page(0x87), Gib::Large, Gib::Page(0x187), Gib::Small, Gib::Page(0x83), Gib::Page(0x187)];
+
+impl Gib {
+    fn entry(self) -> u64 {
+        match self {
+            Gib::Page(flags) => flags,
+            Gib::Large => GIB_TABLES | 7,
+            Gib::Small => (GIB_TABLES + PAGE) | 7,
+        }
+    }
+
+    /// The chunk that is behind this one's address.
+    fn chunk(self, chunk: u64) -> u64 {
+        if matches!(self, Gib::Page(_)) { chunk } else { (chunk + 1) % 3 }
+    }
+
+    /// One `invlpg` drops all of a page of 1 GiB, wherever in it, though most of it isn't RAM.
+    fn drop(self, a: &mut CodeAssembler, c: &Calls) -> Asm {
+        match self {
+            Gib::Page(_) => shoot(a, c, GIB_VA + 0x2345_6123, Flush::Invlpg),
+            _ => shoot(a, c, 0, Flush::Cr3),
+        }
+    }
+}
+
+fn gibs(rounds: u32) {
+    const HERE: u64 = CHUNKS + 7 * PAGE;
+    let pieces = [0, 1, 7, 63, 64, 255, 256, 511];
+    let number = |chunk: u64, piece: u64| (1000 * (chunk + 1) + piece) as u32;
+    for how in both(&[1, 2, 4]) {
+        if how.running && checked() {
+            continue;
+        }
+        let g = guest(&how, None, None, |a, c| {
+            a.xor(r12d, r12d)?;
+            repeat(a, if how.running { rounds * 16 } else { rounds }, |a| {
+                for (n, page) in GIB_PAGES.into_iter().enumerate() {
+                    if how.running && matches!(page, Gib::Page(0x83)) {
+                        // Those who run it do so from user mode too. The next one drops this one's entry by an `invlpg`.
+                        continue;
+                    }
+                    if how.running {
+                        next(a)?;
+                        fill(a, place(HERE + CHUNK * page.chunk(0)), r12d)?;
+                    }
+                    a.mov(qword_ptr(ROOT + PAGE + 16), page.entry() as i32)?;
+                    let before = (n + GIB_PAGES.len() - 1) % GIB_PAGES.len();
+                    GIB_PAGES[if how.running && before == 4 { 3 } else { before }].drop(a, c)?;
+                    if how.running {
+                        done(a, c, GIB_VA + HERE)?;
+                    } else {
+                        a.mov(dword_ptr(USER), (page.entry() >> 2 & 1) as i32)?;
+                        for chunk in 0..3 {
+                            for piece in pieces {
+                                a.mov(ebp, number(page.chunk(chunk), piece))?;
+                                ask_page(a, c, GIB_VA + CHUNKS + CHUNK * chunk + PAGE * piece)?;
+                            }
+                        }
+                    }
+                    round(a)?;
+                }
+                Ok(())
+            })
+        });
+        for chunk in 0..3 {
+            for piece in 0..512 {
+                put(&g, CHUNKS + CHUNK * chunk + PAGE * piece, if how.running { 0 } else { number(chunk, piece) });
+                let to = CHUNKS + CHUNK * Gib::Small.chunk(chunk) + PAGE * piece;
+                g.word(GIB_TABLES + PAGE * (2 + chunk) + 8 * piece, to | 7);
+            }
+            let slot = 8 * (CHUNKS / CHUNK + chunk);
+            g.word(GIB_TABLES + slot, (CHUNKS + CHUNK * Gib::Large.chunk(chunk)) | 0x87);
+            g.word(GIB_TABLES + PAGE + slot, (GIB_TABLES + PAGE * (2 + chunk)) | 7);
+        }
+        g.word(ROOT + PAGE + 16, GIB_PAGES[GIB_PAGES.len() - 1].entry());
+        g.word(WHAT, GIB_VA + HERE);
+        drive("gib", &how, g, rounds, alone);
+    }
 }
