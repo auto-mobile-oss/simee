@@ -201,7 +201,7 @@ fn interpret(world: &mut World, program: &Program, mut s: CpuState) -> Result<(E
 fn unclear(world: &mut World, s: &CpuState, insn: &Insn) -> bool {
     use emu_x86dec::{Op, Operand};
     let source = match insn.operand(1) {
-        Some(Operand::Reg(r)) if r.is_gpr() => s.gpr[r.number()],
+        Some(Operand::Reg(r)) if r.is_gpr() && r.size() > 1 => s.gpr[r.number()],
         Some(Operand::Mem(m)) if matches!(insn.op(), Op::Bsf | Op::Bsr) => {
             let base = [seg::FS, seg::GS].into_iter().find(|n| m.seg.number() == *n).map_or(0, |n| s.seg[n].base);
             let mut bytes = [0; 8];
@@ -653,6 +653,9 @@ fn speed(source: &[u8], gpr: &[(usize, u64)]) -> f64 {
         let mut from = None;
         loop {
             let rip = cpu.area.registers().rip;
+            if source[(rip - CODE) as usize] == 0xf4 {
+                break;
+            }
             let key = Key { pc: rip, frame: CODE, mode };
             let block = *found.entry(rip).or_insert_with(|| cpu.translate(key, &source[(rip - CODE) as usize..]).expect("a block"));
             if let Some(exit) = from.take() {

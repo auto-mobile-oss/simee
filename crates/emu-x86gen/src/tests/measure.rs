@@ -51,13 +51,14 @@ fn speed_translate() {
     println!("{} KiB of {path}: {counts:?}", code.len() >> 10);
     println!("{skipped} instructions left to the interpreter by a block that starts with them");
     println!(
-        "a block: {:.1} instructions, {:.1} guest bytes, {:.0} host bytes, {:.1} exits, {:.1} points; {:.1} host bytes an instruction",
+        "a block: {:.1} instructions, {:.1} guest bytes, {:.0} host bytes, {:.1} exits, {:.1} points; {:.1} host bytes an instruction, {:.1} of them in line",
         n / counts.blocks as f64,
         guest as f64 / counts.blocks as f64,
         host as f64 / counts.blocks as f64,
         exits as f64 / counts.blocks as f64,
         points as f64 / counts.blocks as f64,
-        host as f64 / n
+        host as f64 / n,
+        counts.hot as f64 / n
     );
     let kept = (counts.saved + counts.recoverable) as f64;
     println!(

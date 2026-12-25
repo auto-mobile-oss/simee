@@ -173,6 +173,8 @@ fn scratch(asm: &mut Asm, op: Alu, b: Term, size: u8) {
 pub struct Counts {
     pub blocks: u64,
     pub instructions: u64,
+    /// Bytes of host code up to what is out of line.
+    pub hot: u64,
     /// TLB checks, by kind of operand.
     pub table: u64,
     pub fixed: u64,

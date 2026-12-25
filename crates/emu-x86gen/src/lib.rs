@@ -297,6 +297,7 @@ pub fn generate_counting(
     } else if !ended {
         g.fall_through(key.pc.wrapping_add(g.guest.into()));
     }
+    g.counts.hot += u64::from(g.asm.here());
     let outer = page.map(|number| g.outer(number));
     g.finish();
     out.outer = outer;

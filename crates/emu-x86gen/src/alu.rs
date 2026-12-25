@@ -217,7 +217,9 @@ impl Shape {
         if s.reg_is.how == Use::None && s.opcode.byte == raw.opcode.byte {
             s.reg = raw.modrm >> 3 & 7;
         }
-        if let Some(m) = insn.mem().filter(|_| s.rm_is != NONE) {
+        if s.rm_is != NONE
+            && let Some(m) = insn.mem()
+        {
             let size = u16::from(s.rm_is.size);
             let place = Place::new(&m).filter(|p| p.fits(size))?;
             s.memory = Some((place, Access { write: s.rm_is.how.writes(), size }));
@@ -479,6 +481,10 @@ impl Shape {
 /// From what the decoder's tables say, which is about the encoding. A shift by nothing leaves the flags,
 /// so one whose count is in CL, or masked to 0, may write none (SDM 2B, SAL/SAR/SHL/SHR).
 fn effect(insn: &Insn, raw: &Raw, s: &Shape) -> (Effect, bool) {
+    // Most of what runs has nothing to do with flags, and asking the tables takes time.
+    if matches!(s.kind, Kind::Nop | Kind::Constant(_) | Kind::Lea | Kind::Push(_) | Kind::Pop | Kind::Leave) || insn.op() == Op::Mov {
+        return (Effect::None, false);
+    }
     let shift = |mask: u8| if s.imm == 1 { raw.tail[7] & mask != 0 } else { matches!(raw.opcode.byte, 0xd0 | 0xd1) };
     let maybe_none = match insn.op() {
         Op::Shl | Op::Sal | Op::Shr | Op::Sar | Op::Rol | Op::Ror | Op::Rcl | Op::Rcr | Op::Shld | Op::Shrd => {
