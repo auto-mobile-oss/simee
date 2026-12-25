@@ -17,6 +17,8 @@ use simee_emu_x86diff::outcome::{End, Outcome};
 type Stop = (u8, u64);
 /// The RIP and the flags that an `iretq` at the start loads.
 type Frame = Option<(u64, u64)>;
+/// A call or a return, the RIP behind the `int3` it ends at, and CS and SS then on Intel's CPUs and on AMD's.
+type Call = (&'static str, Case, u64, [u16; 2], [u16; 2]);
 
 /// What each step comes to. An IRET or a POPF that loads TF has its trap after the next instruction (SDM 3B
 /// 20.3.1.4: "The processor will not generate this exception after the instruction that sets the TF flag"). A SYSRET has it at once,
@@ -53,10 +55,9 @@ fn case(text: &str, frame: Frame) -> Case {
     case
 }
 
-/// With these RPLs in both selectors of STAR (8 for SYSCALL and 20H for SYSRET): the way there, where it ends, and CS and SS then on
-/// Intel's CPUs and on AMD's. SYSCALL leaves the RPL in SS on both. SYSRET makes it 3 in SS on Intel's (SDM 2B), and leaves it on
+/// With these RPLs in both selectors of STAR (8 for SYSCALL and 20H for SYSRET): what each loads. SYSCALL leaves the RPL in SS on both. SYSRET makes it 3 in SS on Intel's (SDM 2B), and leaves it on
 /// AMD's: the guest gets Intel's.
-fn selectors(rpl: u16) -> [(&'static str, Case, u64, [u16; 2], [u16; 2]); 3] {
+fn selectors(rpl: u16) -> [Call; 3] {
     let star = u64::from(0x20 | rpl) << 16 | u64::from(8 | rpl);
     let with = |text: &str, frame| case(&format!("{text} rcx=c0000081 rdx={star:x}"), frame);
     [
