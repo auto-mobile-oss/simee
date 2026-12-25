@@ -31,7 +31,8 @@ DEFAULTS = {
 }
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 # A reference, and its vCPUs: one without a number.
-REFERENCE = re.compile(r"(qemu|kvm)([1-9]\d?)?")
+# After the number, where the whole of `emu` may run: `o` on one core's two threads, `s` on the first thread of each core.
+REFERENCE = re.compile(r"(qemu|kvm)([1-9]\d?[os]?)?")
 INIT = b"init: starting service 'zygote'..."
 ZYGOTE = b"START com.android.internal.os.ZygoteInit"
 # A line that init writes to the kernel's log, and logcat's stream with the wall clock.
@@ -61,7 +62,7 @@ def settings(message):
     if found["references"] != "none" and not all(REFERENCE.fullmatch(r) for r in found["references"].split()):
         sys.exit("references: qemu or kvm, each with a number of vCPUs or none for one, as in qemu4; or none")
     cores = found["cores"].split()
-    if not cores or len(set(cores)) != len(cores) or not all(re.fullmatch(r"[1-9]\d?", c) for c in cores):
+    if not cores or len(set(cores)) != len(cores) or not all(re.fullmatch(r"[1-9]\d?[os]?", c) for c in cores):
         sys.exit("cores: one or more numbers of vCPUs, 1 to 99")
     if found["counts"] not in ("yes", "no", "profile", "waits"):
         sys.exit("counts: yes, no, profile or waits")
@@ -216,14 +217,47 @@ END { clear(@at); clear(@op); clear(@mb); }
 SLEEPS = {"0": "halted", "9": "slept for a lock or a condition", "1": "woke another", "1000": "membarrier"}
 
 
+def pinned(cores):
+    """The number of vCPUs, and the host's CPUs they may use: none for all."""
+    where = cores[-1] if cores[-1] in "os" else ""
+    if not where:
+        return cores, ""
+    threads = []
+    for cpu in sorted(Path("/sys/devices/system/cpu").glob("cpu[0-9]*"), key=lambda c: int(c.name[3:])):
+        text = (cpu / "topology/thread_siblings_list").read_text().strip()
+        ids = []
+        for part in text.split(","):
+            first, _, last = part.partition("-")
+            ids += range(int(first), int(last or first) + 1)
+        if ids not in threads:
+            threads.append(ids)
+    if any(len(ids) < 2 for ids in threads) or len(threads) < 2:
+        sys.exit(f"this host doesn't have two cores of two threads: {threads}")
+    return cores[:-1], ",".join(map(str, threads[0] if where == "o" else [ids[0] for ids in threads]))
+
+
 def vcpus(n):
+    if n[-1] in "os":
+        return f"{vcpus(n[:-1])} on {'one core' if n[-1] == 'o' else 'a thread of each core'}"
     return "one vCPU" if n == "1" else f"{n} vCPUs"
+
+
+def guest_counts(said):
+    """What the guest's kernel counted since it started, of all its CPUs: proc_stat(5), and each named row of /proc/interrupts."""
+    found = {}
+    for line in said.splitlines():
+        words = line.split()
+        if len(words) > 1 and words[0] in ("ctxt", "processes", "softirq"):
+            found[words[0]] = int(words[1])
+        elif len(words) > 1 and words[0] in ("LOC:", "RES:", "CAL:", "TLB:"):
+            found[words[0][:-1]] = sum(int(n) for n in words[1:] if n.isdigit())
+    return found
 
 
 class Bench:
     def __init__(self):
         self.anrs, self.odd, self.stretched, self.spent = {}, {}, {}, {}
-        self.idle, self.why = {}, {}
+        self.idle, self.why, self.guest = {}, {}, {}
         self.set = settings("\n".join(f"{k}: {v}" for k, v in json.loads(os.environ["SETTINGS"]).items()))
         cores = self.set["cores"].split()
         self.builds = json.loads(os.environ["ARMS"])
@@ -254,7 +288,11 @@ class Bench:
         """Milliseconds from the start of `emu` to zygote and to a completed boot, as the host sees them, and what `emu` said."""
         binary, env, args = self.command(arm, kind)
         log, logcat = self.out / f"{name}.log", self.out / f"{name}.logcat"
-        cmd = [binary, "-avd", "bench", "-port", "5554", *args, "-no-audio", "-verbose", "-show-kernel"]
+        named = args.index("-cores") + 1
+        cores, cpus = pinned(args[named])
+        args = [*args[:named], cores, *args[named + 1 :]]
+        cmd = ["taskset", "-c", cpus] if cpus else []
+        cmd += [binary, "-avd", "bench", "-port", "5554", *args, "-no-audio", "-verbose", "-show-kernel"]
         cmd += ["-logcat-output", str(logcat)]
         if profile:
             # It starts `emu` itself: attached later, it can miss a vCPU's thread that is starting.
@@ -282,6 +320,12 @@ class Bench:
                 self.idle[name] = [int(n) / 100 for n in stat.split()[:7]]
             except subprocess.TimeoutExpired:
                 self.stretched[name] = "no answer"
+            try:
+                said = subprocess.run([*ask, "su 0 cat /proc/stat; su 0 cat /proc/interrupts"], capture_output=True, text=True, timeout=30).stdout
+                self.guest[name] = guest_counts(said)
+                print(f"{name}: guest {self.guest[name]}", flush=True)
+            except subprocess.TimeoutExpired:
+                pass
         if settle and until in took:
             settle()
         emu = run.pid
@@ -437,6 +481,8 @@ class Bench:
         row("the guest's own count at completed, s of all vCPUs: busy", lambda a: " ".join(f"{sum(t) - t[3] - t[4]:.1f}" for t in guest(a)))
         row("the guest's own count at completed, s of all vCPUs: idle", lambda a: " ".join(f"{t[3]:.1f}" for t in guest(a)))
         row("the guest's own count at completed, s of all vCPUs: idle with I/O under way", lambda a: " ".join(f"{t[4]:.1f}" for t in guest(a)))
+        for key, title in (("ctxt", "context switches"), ("processes", "processes and threads made"), ("softirq", "soft interrupts"), ("LOC", "timer interrupts"), ("RES", "reschedule IPIs"), ("CAL", "function call IPIs"), ("TLB", "TLB shootdowns")):
+            row(f"the guest's own count at completed: {title}", lambda a, key=key: " ".join(str(self.guest.get(f"{a}-{n}", {}).get(key, "?")) for n in rounds))
         for what in dict.fromkeys(k for a in names for n in rounds for k in self.why.get(f"{a}-{n}", {})):
             row(f"all vCPUs, why: {what}, s (times), each", lambda a, what=what: " ".join(self.why.get(f"{a}-{n}", {}).get(what, "-") for n in rounds), names)
         for what in dict.fromkeys(k for a in names for n in rounds for k in self.spent.get(f"{a}-{n}", {})):
