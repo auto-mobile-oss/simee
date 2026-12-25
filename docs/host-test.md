@@ -164,10 +164,14 @@ the class out.
 (Jupiter, and the vintage engine for JUnit 3 and 4 when it is there), static nested classes included.
 JUnit 3 and 4 classes run even with no vintage engine, where Gradle's `useJUnitPlatform()` passes over them
 and says nothing: `protocol` has 6 such classes with 16 tests, which only native reports.
-The runner is `crates/emu-hostart/runner/SimeeRunner.java`, checked in as a 24 KB dex built by `runner/build.sh`
+The runner is `crates/emu-hostart/runner/SimeeRunner.java`, checked in as a 28 KB dex built by `runner/build.sh`
 (a test fails while the two disagree). `filter` is `Class`, `Class#method` or `pkg.*`, with `*` for
 any run of characters. `cwd` is where the tests run: a module's own directory, as Gradle runs them,
 for tests that read `../../test/fixtures`.
+
+In a test, `localhost` is 127.0.0.1 alone, as a device's own hosts file has it. Linux hosts often list
+`::1` too and answer it first, so a test server on `localhost` was out of reach of a client that dials
+127.0.0.1.
 
 **The process.** Each run starts `dalvikvm64` as a child in a process group of its own, reports its
 PID, waits up to `timeout_s` (900 by default, at most 4 hours) and kills that child and what it

@@ -36,6 +36,7 @@
 //   {"event":"done","tests":N,"engines":[...]}
 // S is ok, failure (an assertion), error (any other throwable), ignored or assumption_failure,
 // the names of `am instrument`'s status codes 0, -2, -1, -3 and -4.
+import android.system.StructAddrinfo;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -47,6 +48,7 @@ import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Enumeration;
@@ -59,6 +61,8 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import libcore.io.ForwardingOs;
+import libcore.io.Os;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.discovery.DiscoverySelectors;
 import org.junit.platform.engine.support.descriptor.ClassSource;
@@ -125,6 +129,7 @@ public final class SimeeRunner {
       out.close();
       Runtime.getRuntime().halt(0);
     }
+    DeviceHosts.install();
     if (nativeLib != null) {
       try {
         loadNative(nativeLib, props);
@@ -262,6 +267,32 @@ public final class SimeeRunner {
         }
       }
       return super.getProperty(key, def);
+    }
+  }
+
+  /**
+   * "localhost" as a device's /system/etc/hosts has it, 127.0.0.1 alone. The host's own file often
+   * lists ::1 too, and its getaddrinfo answers that first: a test server on "localhost" then
+   * listens where nothing that dials 127.0.0.1 finds it.
+   */
+  private static final class DeviceHosts extends ForwardingOs {
+    private DeviceHosts(Os os) {
+      super(os);
+    }
+
+    static void install() {
+      Os os = Os.getDefault();
+      if (!Os.compareAndSetDefault(os, new DeviceHosts(os))) throw new IllegalStateException("libcore's Os changed");
+    }
+
+    @Override
+    public InetAddress[] android_getaddrinfo(String node, StructAddrinfo hints, int netId) throws android.system.GaiException {
+      if (!"localhost".equalsIgnoreCase(node)) return super.android_getaddrinfo(node, hints, netId);
+      try {
+        return new InetAddress[] {InetAddress.getByAddress(node, new byte[] {127, 0, 0, 1})};
+      } catch (java.net.UnknownHostException e) {
+        throw new AssertionError(e); // four bytes are an address
+      }
     }
   }
 
