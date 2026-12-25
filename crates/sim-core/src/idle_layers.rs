@@ -52,7 +52,10 @@ impl Layers {
         for line in lines {
             if let Some(name) = line.strip_prefix("L ") {
                 layers.push(Layer { name: name.trim().to_owned(), shown: Vec::new() });
-            } else if let (Some(layer), [_, shown, _]) = (layers.last_mut(), line.split_whitespace().collect::<Vec<_>>()[..])
+                continue;
+            }
+            let columns: Vec<&str> = line.split_whitespace().collect();
+            if let (Some(layer), [_, shown, _]) = (layers.last_mut(), &columns[..])
                 && let Ok(at) = shown.parse::<u64>()
             {
                 // A frame not shown yet has the largest number there is.
