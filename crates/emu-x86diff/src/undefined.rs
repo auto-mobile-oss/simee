@@ -159,7 +159,7 @@ fn changes_zf(insn: &Insn) -> bool {
 
 /// Whether `insn` is sure to leave alone the registers in `gpr` and ZF: one of those that use nothing but the operands
 /// they name.
-fn leaves_alone(insn: &Insn, gpr: &[u64; 16]) -> bool {
+pub fn leaves_alone(insn: &Insn, gpr: &[u64; 16]) -> bool {
     use Op::*;
     let explicit = matches!(insn.op(), Mov | Movzx | Movsx | Movsxd | Lea | Xchg | Not | Bswap | Nop | Movnti | Crc32)
         || matches!(insn.op(), Rol | Ror | Rcl | Rcr | Bt | Bts | Btr | Btc);

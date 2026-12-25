@@ -107,7 +107,7 @@ pub fn is_out_of_one_bound(case: &Case, insn: &Insn, now: &Outcome, end: &End) -
 }
 
 /// The base a segment adds.
-fn base(case: &Case, now: &Outcome, seg: Reg) -> u64 {
+pub fn base(case: &Case, now: &Outcome, seg: Reg) -> u64 {
     match seg {
         Reg::FS => now.fs_base,
         Reg::GS => now.gs_base,
@@ -191,6 +191,10 @@ pub fn accesses(case: &Case, insn: &Insn, now: &Outcome) -> Vec<Access> {
         out.extend((1..pushes / slot - 1).map(|n| stack(now.gpr[5].wrapping_sub(n * slot), false)));
     }
     out.extend((1..=pushes / slot).map(|n| stack(sp.wrapping_sub(n * slot), true)));
+    if let (Op::Enter, Some(Operand::Imm(size))) = (insn.op(), insn.operand(0)) {
+        // "if a write using the final value of the stack pointer [...] would cause a page fault" (SDM 2A, ENTER, #PF).
+        out.push(stack(sp.wrapping_sub(pushes).wrapping_sub(size & 0xffff), true));
+    }
     match insn.op() {
         Op::Popa | Op::Popad => out.extend((0..8).map(|n| stack(sp.wrapping_add(n * slot), false))),
         Op::Ret | Op::Popf | Op::Popfd | Op::Popfq => out.push(stack(sp, false)),
@@ -314,8 +318,9 @@ mod tests {
         assert_eq!(all("16 user code=6650 rsp=2"), [(0xfffe, 4, true)]);
         assert_eq!(all("32 user code=1e"), [(0x47fc, 2, true)]);
         assert_eq!(all("32 user code=60").len(), 8);
-        // enter 0, 2: RBP, a copied pointer, the frame's own
-        assert_eq!(all("64 user code=c8000002 rbp=5000"), [(0x4ff8, 8, false), (0x47f8, 8, true), (0x47f0, 8, true), (0x47e8, 8, true)]);
+        // enter 16, 2: a copied pointer, then RBP, that pointer and the frame's own, and what is at the new RSP
+        let writes = [0x47f8, 0x47f0, 0x47e8, 0x47d8].map(|at| (at, 8, true));
+        assert_eq!(all("64 user code=c8100002 rbp=5000"), [&[(0x4ff8, 8, false)], &writes[..]].concat());
     }
 
     #[test]
