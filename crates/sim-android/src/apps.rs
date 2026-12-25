@@ -637,9 +637,27 @@ impl Adb {
 
     /// `cmd jobscheduler run` for one of `package`'s jobs (#2513), its output whether or not it
     /// exited 0: it prints why a job didn't start and may exit 0 or not by release.
-    pub fn run_job(&self, package: &str, job_id: i64, force: bool) -> Result<String, String> {
-        let command = sim_core::background_work::run_command(sim_core::background_work::package_arg(package)?, job_id, force);
+    pub fn run_job(&self, package: &str, job: &sim_core::background_work::Target, force: bool) -> Result<String, String> {
+        let command = sim_core::background_work::run_command(sim_core::background_work::package_arg(package)?, job, force)?;
         Ok(self.run(&["shell", &command], self.deadlines.query)?.1)
+    }
+
+    /// WorkManager's work as the log has it (#2513), from `since` on or all of it.
+    pub fn logged_work(&self, since: Option<&str>) -> Result<Vec<sim_core::background_work::Work>, String> {
+        let log = self.shell(&sim_core::background_work::diagnostics_command(since), self.deadlines.query)?;
+        Ok(sim_core::background_work::parse_work(&log))
+    }
+
+    /// Asks `package`'s WorkManager to log its work, and returns the device's time just before.
+    pub fn ask_for_work(&self, package: &str) -> Result<String, String> {
+        let since = sim_core::background_work::parse_now(&self.shell("date +%s.%N", self.deadlines.query)?)?;
+        let package = sim_core::background_work::package_arg(package)?;
+        let action = sim_core::background_work::DIAGNOSTICS_ACTION;
+        let out = self.shell(&format!("am broadcast -a {action} -p {package}"), self.deadlines.start)?;
+        match am_error(&out) {
+            Some(e) => Err(format!("asking {package} for its WorkManager work: {e}")),
+            None => Ok(since),
+        }
     }
 
     /// Presses Android keys with `adb shell input` (#2437): `command` is

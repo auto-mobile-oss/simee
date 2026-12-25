@@ -14,11 +14,24 @@
 # lists layoutlib's JNI_OnLoad accepts and rewrites @CriticalNative where its natives need it.
 # framework-smoke.sh's header lists the environment it reads.
 
+# What GNU coreutils has and a Mac doesn't, by its own names there.
+hart_timeout() { # SECONDS COMMAND...: the command, killed after that long
+  if command -v timeout >/dev/null; then
+    timeout "$@"
+  else # perl's alarm outlives exec, and its signal ends the program
+    perl -e 'alarm shift; exec { $ARGV[0] } @ARGV or die "$ARGV[0]: $!\n"' "$@"
+  fi
+}
+hart_sha1() { # FILE
+  if command -v sha1sum >/dev/null; then sha1sum "$1"; else shasum -a 1 "$1"; fi | cut -d' ' -f1
+}
+
 hart_setup() {
   art=$(realpath "$1")
   fw=$(realpath "$2")
   android_jar=$(realpath "$3")
-  out=$(realpath -m "$4")
+  mkdir -p "$4"
+  out=$(realpath "$4")
   native=${5:+$(realpath "$5")}
   here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   # A host ART scripts/host-art/build made: its own boot jar, no boot image, no /host/ rule.
@@ -57,7 +70,7 @@ hart_setup() {
     sep=:
   done
   image=(-Ximage:"$art/apex/art_boot_images/javalib/boot.art")
-  [[ $image_libcore == image ]] && image=(-Xnoimage-dex2oat)
+  [[ $image_libcore == image || $own == 1 ]] && image=(-Xnoimage-dex2oat)
   if [[ $own == 1 ]]; then
     # core-all.jar holds core-oj, core-libart, okhttp and ICU4J; the image's other ART module
     # jars and conscrypt are plain Java and run on it.
@@ -66,7 +79,6 @@ hart_setup() {
       host_bcp+=":$fw/apex/$m.jar"
     done
     host_loc=$host_bcp
-    image=(-Xnoimage-dex2oat)
   fi
 
   # The image's boot jars, less those the host ART brings: device paths and host files.
@@ -124,28 +136,94 @@ hart_setup() {
   read -ra flags <<<"${SIMEE_HOST_ART_FLAGS:-}"
 
   # The classes whose natives the native runtime registers as plain JNI though the image marks
-  # them @CriticalNative: layoutlib's graphics classes (uncritical.py says why).
-  plain=${SIMEE_HOST_ART_PLAIN_JNI:-$(grep -o 'graphics_native_classes=[^ ]*' <<<"${SIMEE_HOST_ART_FLAGS:-}" | cut -d= -f2 || true)}
-  if [[ -n $native && -n $plain ]]; then
-    mkdir -p "$out/jars"
-    # Rewritten once per class list: a rewrite every run would evict them from the page cache.
-    local fresh=0
-    [[ $(cat "$out/jars/.plain" 2>/dev/null) == "$plain" ]] && fresh=1
-    for i in "${!jars[@]}"; do
-      g=$out/jars/$(echo "${paths[$i]#/}" | tr / _)
-      [[ $fresh == 1 && -s $g ]] || python3 -I "$here/uncritical.py" "${jars[$i]}" "$g" "$plain" >/dev/null
-      jars[i]=$g
-    done
-    echo "$plain" >"$out/jars/.plain"
+  # them @CriticalNative (uncritical.py says why): in layoutlib 15.0.1 and 16.0.1 alike, those that
+  # draw and these four. Parcel's are plain in 16.0.1 and not in 15.0.1: hart_parcel_form tries.
+  image_jars=("${jars[@]}")
+  natives="" own_natives=""
+  if [[ -n $native ]]; then
+    local lists=",${SIMEE_HOST_ART_FLAGS//[= ]/,},"
+    hart_natives "$lists"
+    plain=${SIMEE_HOST_ART_PLAIN_JNI:-}
+    if [[ -z $plain ]]; then
+      plain='android.graphics.*,android.content.res.ApkAssets,android.content.res.XmlBlock,android.os.SystemProperties,android.view.MotionEvent'
+      plain+=${own_natives:+,$own_natives}
+      if [[ $lists == *,android.os.Parcel,* ]]; then
+        [[ -s $out/parcel-form ]] || hart_parcel_form >"$out/parcel-form"
+        echo "Parcel's natives: $(cat "$out/parcel-form")"
+        [[ $(cat "$out/parcel-form") == plain* ]] && plain+=,android.os.Parcel
+      fi
+    fi
+    hart_rewrite "$plain"
   fi
 
   load=()
-  # With a native runtime, SystemProperties works: give it the image's build.prop.
-  if [[ -n $native ]]; then load=(--load "$native" --props "$fw/system/build.prop"); fi
+  # With a native runtime, SystemProperties works: give it the image's build.prop, while the lib
+  # loads (FrameworkProbe's Seed says why).
+  if [[ -n $native ]]; then load=(--props "$fw/system/build.prop" --load "$native"); fi
+  if [[ -n $natives ]]; then load+=(--load "$natives"); fi
+  local res=$fw/system/framework/framework-res.apk
+  if [[ -n $native && -e $res ]]; then load+=(--framework-res "$res"); fi
   # And layoutlib's fonts as the system fonts, so text measures and draws (#4519).
   local fonts
   [[ -n $native ]] && fonts=$(cd "$(dirname "$native")/../.." && pwd)/fonts
   if [[ -n $native && -f $fonts/font_fallback.xml ]]; then load+=(--fonts "$fonts"); fi
+}
+
+# hart_natives <class lists>: builds simee's own natives (natives/natives.cpp) for the classes of
+# theirs the native lib's accepted lists lack; sets natives to the library, own_natives to the
+# classes, and adds the flag that names them. Needs a C++ compiler; without one those natives stay
+# missing.
+hart_natives() {
+  local c missing="" src=$here/natives/natives.cpp lib=$out/libsimee_natives.so java_home
+  # shellcheck disable=SC2016 # a class's name, not an expansion
+  for c in android.os.Binder android.os.MessageQueue android.os.Parcel \
+    'android.os.PerfettoTrace$Category' android.os.PerfettoTrackEventExtra android.os.Process android.os.Trace; do
+    [[ $1 == *,$c,* ]] || missing+=${missing:+,}$c
+  done
+  [[ -n $missing ]] || return 0
+  if [[ ! $lib -nt $src ]]; then
+    java_home=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.home = //p')
+    if ! "${CXX:-c++}" -std=c++17 -O1 -Wall -Wextra -Wno-write-strings -shared -fPIC -I"$java_home/include" \
+      -I"$java_home/include/darwin" -I"$java_home/include/linux" -o "$lib" "$src"; then
+      rm -f "$lib"
+      echo "no natives for $missing: natives.cpp didn't build" >&2
+      return 0
+    fi
+  fi
+  natives=$lib own_natives=$missing
+  flags+=(-Dsimee_native_classes="$missing")
+  echo "simee's natives for: $missing"
+}
+
+# hart_rewrite <classes>: sets jars to the image's with those classes' natives called as plain JNI,
+# rewritten once per list: a rewrite every run would evict them from the page cache.
+hart_rewrite() {
+  local fresh=0 i g
+  mkdir -p "$out/jars"
+  [[ $(cat "$out/jars/.plain" 2>/dev/null) == "$1" ]] && fresh=1
+  [[ $fresh == 1 ]] || rm -f "$out/jars/.plain"
+  for i in "${!image_jars[@]}"; do
+    g=$out/jars/$(echo "${paths[$i]#/}" | tr / _)
+    [[ $fresh == 1 && -s $g ]] || python3 -I "$here/uncritical.py" "${image_jars[$i]}" "$g" "$1" >/dev/null
+    jars[i]=$g
+  done
+  echo "$1" >"$out/jars/.plain"
+}
+
+# hart_parcel_form: prints how the native lib's Parcel natives want to be called, by writing an int
+# and reading it back each way in a process of its own (called the wrong way, they read 0 or
+# crash): "critical", as the image marks them, or "plain".
+hart_parcel_form() {
+  local form got
+  for form in critical plain; do
+    hart_rewrite "$plain$([[ $form == plain ]] && echo ,android.os.Parcel)"
+    got=$(hart_java "$out/probe.jar" FrameworkProbe "$out" --load "$native" --calls parcel 2>/dev/null) || true
+    if grep -q '^call parcel -> 42$' <<<"$got"; then
+      echo "$form"
+      return
+    fi
+  done
+  echo "critical (a guess: an int written reads back neither way)"
 }
 
 # hart_exec <jar>... -- <runtime flag>... -- <classpath> <main> [arg...]: one host ART process,
@@ -165,22 +243,22 @@ hart_exec() {
   if [[ $own == 1 ]]; then
     ANDROID_DATA=$out/data ANDROID_ROOT=$art/root/system ANDROID_ART_ROOT=$art/root/art \
       ANDROID_I18N_ROOT=$art/root/i18n ANDROID_TZDATA_ROOT=$art/root/tzdata \
-      ANDROID_LOG_TAGS=${ANDROID_LOG_TAGS:-*:f} timeout 300 "$art/bin/dalvikvm" "${image[@]}" \
+      ANDROID_LOG_TAGS=${ANDROID_LOG_TAGS:-*:f} hart_timeout 300 "$art/bin/dalvikvm" "${image[@]}" \
       -Xbootclasspath:"$bcp" -Xbootclasspath-locations:"$loc" -XjdwpProvider:none \
-      "${rt[@]}" -cp "$@"
+      ${rt[@]+"${rt[@]}"} -cp "$@"
     return
   fi
   ANDROID_DATA=$out/data ANDROID_ROOT=$art ANDROID_ART_ROOT=$art/com.android.art \
     ANDROID_I18N_ROOT=$art/com.android.i18n ANDROID_TZDATA_ROOT=$art/com.android.tzdata \
     ANDROID_LOG_TAGS=${ANDROID_LOG_TAGS:-*:f} LD_LIBRARY_PATH=$art/lib64 \
-    timeout 300 "$art/bin/dalvikvm64" -XXlib:libart.so -Xnorelocate "${image[@]}" \
+    hart_timeout 300 "$art/bin/dalvikvm64" -XXlib:libart.so -Xnorelocate "${image[@]}" \
     -Xbootclasspath:"$bcp" -Xbootclasspath-locations:"$loc" -XjdwpProvider:none \
-    "${rt[@]}" -cp "$@"
+    ${rt[@]+"${rt[@]}"} -cp "$@"
 }
 
 # hart_java <classpath> <main> [arg...]: a program with the framework and its native runtime.
 hart_java() {
-  hart_exec "${jars[@]}" -- "${flags[@]}" -- "$@"
+  hart_exec "${jars[@]}" -- ${flags[@]+"${flags[@]}"} -- "$@"
 }
 
 # hart_main <classpath> <main> [arg...]: a program on the framework as an app process would see
@@ -188,13 +266,13 @@ hart_java() {
 hart_main() {
   local cp=$1
   shift
-  hart_java "$out/probe.jar:$cp" FrameworkProbe "$out" "${load[@]}" --main "$@"
+  hart_java "$out/probe.jar:$cp" FrameworkProbe "$out" ${load[@]+"${load[@]}"} --main "$@"
 }
 
 # hart_probe [arg...]: FrameworkProbe into $probe_dir (default <out>), the native lib loaded and
 # the image's build.prop set as properties.
 hart_probe() {
-  hart_java "$out/probe.jar" FrameworkProbe "${probe_dir:-$out}" "${load[@]}" "$@"
+  hart_java "$out/probe.jar" FrameworkProbe "${probe_dir:-$out}" ${load[@]+"${load[@]}"} "$@"
 }
 
 # The pinned runtime pieces for the matched Android 15 set (docs/research/host-art.md section 9):
@@ -217,7 +295,7 @@ hart_fetch() {
   fetch_one() { # URL SHA1 FILE
     [[ -s $3 ]] && return 0
     curl -fsSL --retry 3 -o "$3.part" "$1" || return 1
-    [[ $(sha1sum "$3.part" | cut -d' ' -f1) == "$2" ]] || {
+    [[ $(hart_sha1 "$3.part") == "$2" ]] || {
       echo "$1: sha1 mismatch" >&2
       rm -f "$3.part"
       return 1
