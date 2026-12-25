@@ -40,7 +40,8 @@ fn instructions(best: &mut Case, differs: &mut impl FnMut(&Case) -> bool) {
         }
         let start = (insn.pc() - best.at) as usize;
         let mut next = best.clone();
-        next.code.drain(start..start + insn.len());
+        // The last may end in the `int3`s that follow.
+        next.code.drain(start..(start + insn.len()).min(best.code.len()));
         if differs(&next) {
             *best = next;
         }

@@ -108,6 +108,19 @@ impl std::fmt::Display for Outcome {
     }
 }
 
+impl Outcome {
+    /// Whether the case may have written anywhere in memory: with paging off or other page tables it saw all of it
+    /// as its own, and a shutdown or a hang doesn't say what came before.
+    pub fn left_its_slot(&self, slot: u64) -> bool {
+        match &self.end {
+            End::Vector { .. } | End::Halt => {
+                self.system.as_ref().is_some_and(|s| (s.cr0, s.cr3, s.cr4) != (crate::case::CR0, layout::cr3(slot), crate::case::CR4))
+            }
+            _ => true,
+        }
+    }
+}
+
 /// A slot's memory, put back between cases by touching only what the last one changed.
 pub struct Slot {
     /// Physical.

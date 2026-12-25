@@ -213,6 +213,13 @@ impl Kvm {
         self.vcpu.set_registers(&self.ready)
     }
 
+    /// Writes the whole image again.
+    fn rebuild(&mut self) {
+        self.ram.write(0, &vec![0; layout::ram_len(SLOTS) as usize]);
+        layout::build(&mut self.ram, SLOTS);
+        self.slots = (0..SLOTS).map(Slot::new).collect();
+    }
+
     /// Which slots the next entry runs: `count` from the first.
     fn aim(&mut self, count: u64) {
         self.ram.set_word(CURRENT - HIGH, HIGH + layout::slot(0));
@@ -270,6 +277,9 @@ impl Kvm {
             outcome.ports = ports;
         }
         self.recover()?;
+        if outcome.left_its_slot(self.slots[0].at) {
+            self.rebuild();
+        }
         Ok((outcome, counters))
     }
 

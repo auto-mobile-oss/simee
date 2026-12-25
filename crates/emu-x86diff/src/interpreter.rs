@@ -163,12 +163,17 @@ impl Env for Machine {
     }
 }
 
+/// The memory with one slot, and the TSS as the monitor leaves it for that slot.
+fn image() -> Vec<u8> {
+    let mut memory = vec![0; layout::ram_len(1) as usize];
+    layout::build(&mut memory, 1);
+    memory.set_word(TSS - HIGH + 0x24, HIGH + layout::slot(0) + control::TOP);
+    memory
+}
+
 impl Interpreter {
     /// A CPU with this many physical address bits, which `cpuid` tells.
     pub fn new(physical_bits: u8) -> Interpreter {
-        let mut memory = vec![0; layout::ram_len(1) as usize];
-        layout::build(&mut memory, 1);
-        memory.set_word(TSS - HIGH + 0x24, HIGH + layout::slot(0) + control::TOP);
         let machine = Machine {
             memory: Physical(memory),
             model: CpuModel::android(physical_bits, None),
@@ -180,6 +185,14 @@ impl Interpreter {
     }
 
     fn one(&mut self, case: &Case) -> Outcome {
+        let outcome = self.try_one(case);
+        if outcome.left_its_slot(self.slot.at) {
+            (self.machine.memory.0, self.slot) = (image(), Slot::new(0));
+        }
+        outcome
+    }
+
+    fn try_one(&mut self, case: &Case) -> Outcome {
         self.slot.fill(&mut self.machine.memory.0, case);
         let mut s = case.state(self.slot.at);
         self.machine.unsupported = None;

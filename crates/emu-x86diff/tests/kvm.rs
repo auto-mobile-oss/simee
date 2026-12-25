@@ -83,7 +83,7 @@ fn the_cpu_answers_as_the_manual_says() {
     assert_eq!(run("32 user code=8b06 rsi=1ffd ds=6b").end, vector(13, Some(0), None));
     assert_eq!(run("32 user code=8b4604 rsi=fffffffc").end, vector(14, Some(4), Some(0)));
     // 16-bit code: push ax through SP.
-    assert_eq!(run("16 user code=50 rax=1234").gpr[4], 0x47fe);
+    assert_eq!(run("16 user code=50 rax=1234").gpr[4] as u32, 0x47fe);
     // rep stosb from the end of the data into the read-only page: as far as it got.
     let o = run("64 user code=f3aa rdi=5ffe rcx=8 rax=5a mem=5ffe:0000");
     assert_eq!((o.end, o.gpr[1], o.gpr[7], o.rip), (vector(14, Some(7), Some(0x6000)), 6, 0x6000, 0x1400));
