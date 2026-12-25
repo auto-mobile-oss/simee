@@ -254,7 +254,13 @@ impl Area {
         returns.guard(PAGE + RETURNS, 2 * PAGE)?;
         let view = |_| View { space: 0, used: 0, code: CodePages::new() };
         let stack = returns.ptr() as usize + PAGE;
-        let here = fault::Here { state: pages.view(0), low: stack - PAGE..stack, top: stack + RETURNS - 16, kept: stack + RETURNS + PAGE };
+        let here = fault::Here {
+            state: pages.view(0),
+            low: stack - PAGE..stack,
+            top: stack + RETURNS - 16,
+            code: 0..0,
+            kept: stack + RETURNS + PAGE,
+        };
         let mut area = Area {
             pages,
             second,
@@ -337,6 +343,21 @@ impl Area {
         assert!(at.is_multiple_of(8) && at < area::LEN);
         // SAFETY: as in `put_in`.
         unsafe { self.base().add(at).cast::<u64>().read() }
+    }
+
+    /// [`Area::get`] for a field of 4 bytes. A load that is wider than the store before it waits until that is in the cache.
+    pub(crate) fn get32(&self, at: usize) -> u32 {
+        assert!(at.is_multiple_of(4) && at < area::LEN);
+        // SAFETY: as in `put_in`, 4 bytes.
+        unsafe { self.base().add(at).cast::<u32>().read() }
+    }
+
+    /// The flags at `at`, in the form of `area::SAVED_FLAGS`.
+    pub(crate) fn get_flags(&self, at: usize) -> u16 {
+        const { assert!(own::FLAGS.is_multiple_of(2) && area::SAVED_FLAGS.is_multiple_of(2)) };
+        assert!(at == own::FLAGS || at == area::SAVED_FLAGS);
+        // SAFETY: as in `put_in`, 2 bytes.
+        unsafe { self.base().add(at).cast::<u16>().read() }
     }
 
     // ---- requests
@@ -524,7 +545,9 @@ impl Area {
         let space = self.space(self.pcid);
         self.put_space(space);
         self.clear_view(self.view);
+        self.clock += 1;
         self.views[self.view].space = space;
+        self.views[self.view].used = self.clock;
         self.empty_kept(1);
     }
 

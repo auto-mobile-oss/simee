@@ -481,7 +481,7 @@ impl Area {
         loop {
             self.put(own::ENTER_AT, at as u64);
             code.entering(&self.pages);
-            fault::guarded(&self.here, code.range(), || {
+            fault::guarded(&self.here, || {
                 // SAFETY: GS base is this area's current view, which `ready` set up for this code; `at` is a block the
                 // cache published or one of the stubs. The entry keeps the ABI's registers. Translated code reaches
                 // only the area, the return stack and host pages a `HostPage` named, as its generator promises.
@@ -489,9 +489,7 @@ impl Area {
             });
             enter = simee_x86run_enter;
             code.left(&self.pages);
-            let left = (self.get(own::HOST_MXCSR) >> 32) as u32;
-            const { assert!(own::REASON == own::HOST_MXCSR + 4) };
-            match left {
+            match self.get32(own::REASON) {
                 reason::POLL if !self.obey(memory) => {
                     // Only the runtime's own business: on, as if nothing had been.
                     at = self.get(own::SITE) as usize;
@@ -506,7 +504,7 @@ impl Area {
     fn left(&mut self, code: &CodeMemory, blocks: &dyn Blocks, why: u32) -> Left {
         let site = self.get(own::SITE) as usize;
         let (r10, r11) = (self.get(own::R10), self.get(own::R11));
-        let host = self.get(own::FLAGS) as u16;
+        let host = self.get_flags(own::FLAGS);
         // Where the host's flags are the guest's, and r11 is where it goes.
         let jump = |area: &mut Area| {
             let s = area.registers_mut();
@@ -533,7 +531,7 @@ impl Area {
         let at = if matches!(why, reason::FAULT | reason::KEPT) { site } else { site - 1 };
         let offset = code.offset(at).unwrap_or_else(|| panic!("left translated code from {at:#x}, which isn't any"));
         let (key, point) = blocks.point(offset).unwrap_or_else(|| panic!("no point for the code at {offset:#x} (reason {why})"));
-        let saved = self.get(area::SAVED_FLAGS) as u16;
+        let saved = self.get_flags(area::SAVED_FLAGS);
         let s = self.registers_mut();
         s.rip = key.pc.wrapping_add(point.guest.into());
         s.rflags = (s.rflags & !rflags::ARITHMETIC) | flags::at(point.flags, host, saved, &s.gpr);
@@ -557,13 +555,14 @@ impl Area {
         let first = code.range().start;
         if self.code != first {
             self.code = first;
+            self.here.code = code.range();
             self.put(area::CODE_BASE, first as u64);
             code.add_vcpu(&self.pages);
         }
         // `ldmxcsr` faults for a bit that doesn't exist.
         let mxcsr = area::STATE + offset::FPU + 24;
-        let word = self.get(mxcsr);
-        if word & 0xffff_0000 != 0 {
+        if self.get32(mxcsr) & 0xffff_0000 != 0 {
+            let word = self.get(mxcsr);
             self.put(mxcsr, word & !0xffff_0000);
         }
         match self.x87 {
