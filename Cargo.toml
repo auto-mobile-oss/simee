@@ -86,6 +86,7 @@ emu-sparse = { package = "simee-emu-sparse", path = "crates/emu-sparse", version
 emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.5.1" }
 emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.5.1" }
 sim-trace = { package = "simee-trace", path = "crates/sim-trace", version = "=0.5.1" }
+sim-png = { package = "simee-png", path = "crates/sim-png", version = "=0.5.1" }
 sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.5.1" }
 # Without its `pipe` feature (and so without sim-core): the crates that use the pipes turn it on.
 sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.5.1", default-features = false }
@@ -127,6 +128,8 @@ regex-syntax = "0.8"
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 thiserror = "2"
 crc32fast = { version = "1", default-features = false, features = ["std"] }
+# sim-png's compressor. Pinned: `join_after` relies on how this version ends a stream; its tests cover a bump.
+fdeflate = { version = "=0.3.7", default-features = false }
 # zlib-rs: ~2x miniz_oxide's inflate on a gzip kernel; runtime_detection lets it use the CPU's
 # crc32 instructions.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
@@ -381,6 +384,8 @@ opt-level = 0
 [profile.dev.package.png]
 opt-level = 3
 [profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.simee-png]
 opt-level = 3
 [profile.dev.package.miniz_oxide]
 opt-level = 3

@@ -2149,8 +2149,14 @@ mod tests {
             let info = crate::android_info("lane", sim_core::form_factor::FormFactor::Phone, "android-26;default", DeviceState::Booted);
             s.devices.push(info.clone());
             s.selected = Some("lane".into());
-            let avd =
-                sim_android::Avd { name: "lane".into(), dir: dir.clone(), config: Default::default(), sysdir: dir.clone(), sdk_root: None };
+            let avd = sim_android::Avd {
+                name: "lane".into(),
+                dir: dir.clone(),
+                config: Default::default(),
+                sysdir: dir.clone(),
+                sdk_root: None,
+                features: Default::default(),
+            };
             s.scan.android = Some(sim_android::Device { info, avd: Some(avd), load_error: None, running: Some(advertised(false)) });
         });
         settle(&mut rt);

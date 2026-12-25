@@ -3,11 +3,11 @@
 `host_test` (#4486) runs a module's JUnit tests without booting a device and without KVM, and answers
 in the shape of an instrumentation run. It is the test tier between JVM unit tests and a booted
 emulator ([research/host-art.md](research/host-art.md) section 6): the tests run on **host ART**,
-Android's own runtime built for a plain Linux host, with the dex a build produced. Tests that need
+Android's own runtime built for a plain Linux host or an Apple silicon Mac, with the dex a build produced. Tests that need
 **Robolectric** run on a plain JVM instead, through the project's Bazel build.
 
 ```bash
-# On Linux x86_64: build the module's tests, dex them and run them on host ART. Anywhere else, or
+# On Linux x86_64 or an Apple silicon Mac: build the module's tests, dex them and run them on host ART. Anywhere else, or
 # when they can't run there, the same command runs the project's own build tool and says why.
 simee host-test --install --project ondevice/android --module :playground:demos
 # One class, one method, or a package:
@@ -16,8 +16,8 @@ simee host-test --project ondevice/android --module :playground:demos --filter '
 simee host-test --project ondevice/android --module :protoviewer --jobs 2
 ```
 
-`--install` fetches the pinned runtime the first time (below). An Android module also needs an API 35
-x86_64 system image in the SDK (`emu -provision 35 -tag default -abi x86_64`). `simee host-test` exits
+`--install` fetches the pinned runtime the first time (below). An Android module also needs a
+system image: API 36 arm64-v8a on a Mac, and on Linux API 35 x86_64 in the SDK (`emu -provision 35 -tag default -abi x86_64`). `simee host-test` exits
 non-zero unless every test ran and passed. The method is `host_test` (`simee call host_test '{...}'`,
 and an MCP tool in the `host` toolset, a task there), Android only, and names no device.
 
@@ -29,7 +29,7 @@ and an MCP tool in the `host` toolset, a task there), Android only, and names no
 |---|---|---|
 | Runs | host ART: `dalvikvm64` over a JUnit runner and the dex you give it | `bazel test` of the module's `:tests` target, or the project's Gradle unit test task |
 | Input | `project` and `module`, whose tests it builds as dex, or `tests` (dex, jar or APK files holding the test classes) and `classpath` (what they need) | `project`, `module`; `task?` (Gradle's) |
-| Needs | Linux x86_64 and the pinned runtime; to make the dex, `bazel` or `bazelisk`, or for a module with no Bazel target python3, a JDK, the project's `gradlew` and the SDK's build tools and `platforms;android-35` | `bazel` or `bazelisk`; for Gradle a JDK and the project's `gradlew` (else `gradle` on the PATH) |
+| Needs | Linux x86_64 or an Apple silicon Mac, and the pinned runtime; to make the dex, `bazel` or `bazelisk`, or for a module with no Bazel target python3, a JDK, the project's `gradlew` and the SDK's build tools and `platforms;android-35` | `bazel` or `bazelisk`; for Gradle a JDK and the project's `gradlew` (else `gradle` on the PATH) |
 | Result | the runner's JSON lines | the same from Bazel's runner, or JUnit XML reports |
 
 `auto` runs native when the host and runtime allow it, else stock when `project` and `module` are
@@ -211,20 +211,30 @@ a size or hash mismatch, never unpacked unverified), keeps only the 92 MB a run 
 archive under `<sdk>/simee/host-art/art-15.0.0-beta2/`, and deletes the archive. It is never fetched
 at build time, and a run with no `install` and no runtime says how to get one.
 
-**The framework.** `framework: true` boots with an API 35 system image's `android.*` on the boot
+**The framework.** `framework: true` boots with a system image's `android.*` on the boot
 classpath: the 40-odd boot jars read out of the image in process (`emu-ext4`; the SDK's
-`system-images/android-35/*/x86_64`, or `system_image`) and cached per image build, with layoutlib
-15.0.1's host `libandroid_runtime` (fetched the same way, 75 MB) for the natives, the image's
+`system-images/android-35/*/x86_64`, on a Mac `android-36/*/arm64-v8a`, or `system_image`) and cached per
+image build, with layoutlib's host `libandroid_runtime` of the same Android release (15.0.1, on a Mac 16.0.1; fetched the same way, 75 MB) for the natives, the image's
 `build.prop` as system properties, layoutlib's fonts, and a main `Looper`. That is the matched set
 the research found runnable ([research/host-art.md](research/host-art.md) section 9): `Uri`,
 `Bundle`, `Parcel` and `Bitmap` run in the end-to-end test; `Binder`, `SurfaceControl` and the
-window system do not exist on host ART yet. `api` other than 35 is refused with why (API 36
-needs an Android 16 host ART nobody publishes).
+window system do not exist on host ART yet. On a Mac layoutlib's library has no natives for `Parcel`,
+`MessageQueue`, `Binder` and a few more: simee's own, in the runtime's
+archive, are loaded after it. A runtime takes the framework of its own Android release only, so any
+other `api` is refused with why.
 
-**Hosts.** Linux x86_64 only. Any other host answers `unsupported: host ART runs on Linux x86_64
-only (this host is ...)`; the whole gate is `emu_hostart::support()`, and macOS follows with its own
-build ([research/host-art.md](research/host-art.md) section 10). The crate and every other piece
-build on macOS and Windows.
+**Hosts.** Two have a runtime (`sim_core::host_art::Build`; the gate is `emu_hostart::support()`):
+
+| Host | Runtime | `framework: true` |
+|---|---|---|
+| Linux x86_64 | R8's prebuilt host ART of Android 15, about 92 MB of a 979 MB archive | yes, with an API 35 image |
+| macOS arm64 | simee's own build of Android 16's ([auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art)), a 24 MB archive, 54 MB on disk | yes, with an API 36 image |
+
+simee's own is built, checked and published by [auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art),
+which holds Android's sources and simee's changes to them; a release's tag is its complete source, and
+its archive holds the licenses. Any other host answers `unsupported: host ART runs on Linux
+x86_64 and Apple silicon Macs only (this host is ...)`. The crate and every other piece build on Windows
+too.
 
 No speed is claimed here: what was measured so far is smoke runs on two kinds of machine, in
 [research/host-art.md](research/host-art.md) section 11, and the comparison with Gradle waits in

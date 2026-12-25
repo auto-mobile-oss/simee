@@ -1128,6 +1128,9 @@ enum Cmd {
         /// Wait for the launch and report it (start only).
         #[arg(long)]
         wait: bool,
+        /// Send nothing: say which apps would take it, and what a start would open.
+        #[arg(long)]
+        dry_run: bool,
         /// `native` (simee's guest agent), `stock` (adb) or `auto` (native, falling back to stock).
         #[arg(long)]
         backend: Option<String>,
@@ -4697,7 +4700,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "{}", serde_json::to_string_pretty(&got)?)?;
             }
         }
-        Cmd::Intent { device, kind, action, data, mime, categories, component, bundle_id, extras, flags, user, wait, backend } => {
+        Cmd::Intent { device, kind, action, data, mime, categories, component, bundle_id, extras, flags, user, wait, dry_run, backend } => {
             let fields = [
                 ("action", action.as_deref()),
                 ("data", data.as_deref()),
@@ -4707,7 +4710,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 ("user", user.as_deref()),
                 ("backend", backend.as_deref()),
             ];
-            let p = intent_params(&device, &kind, &fields, &categories, extras.as_deref(), &flags, wait).map_err(anyhow::Error::msg)?;
+            let mut p = intent_params(&device, &kind, &fields, &categories, extras.as_deref(), &flags, wait).map_err(anyhow::Error::msg)?;
+            if dry_run {
+                p["dry_run"] = json!(true);
+            }
             writeln!(out, "{}", serde_json::to_string_pretty(&call("intent", p)?)?)?;
         }
         Cmd::AppLinks { device, bundle_id, action, domains, state, user, backend } => {

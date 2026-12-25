@@ -213,6 +213,8 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-plan]
 opt-level = 0
+[profile.ci.package.simee-png]
+opt-level = 0
 [profile.ci.package.simee-prefs-links]
 opt-level = 0
 [profile.ci.package.simee-prototype]
