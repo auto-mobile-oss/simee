@@ -63,8 +63,8 @@ def settings(message):
     cores = found["cores"].split()
     if not cores or len(set(cores)) != len(cores) or not all(re.fullmatch(r"[1-9]\d?", c) for c in cores):
         sys.exit("cores: one or more numbers of vCPUs, 1 to 99")
-    if found["counts"] not in ("yes", "no", "profile"):
-        sys.exit("counts: yes, no or profile")
+    if found["counts"] not in ("yes", "no", "profile", "waits"):
+        sys.exit("counts: yes, no, profile or waits")
     return found
 
 
@@ -200,6 +200,22 @@ def zygote_after_init(log, logcat):
     return round(1000 * ((at["zygote"] - at["both"]).total_seconds() - float(up["init"][1]) + float(up["both"][1])))
 
 
+# Where vCPUs' threads sleep. A halt is a plain FUTEX_WAIT (0) of `emu-x86run`; std's locks and condition variables wait with
+# FUTEX_WAIT_BITSET (9).
+WAITS = """
+tracepoint:syscalls:sys_enter_futex /strncmp(comm, "vcpu", 4) == 0/ { @at[tid] = nsecs; @op[tid] = (uint64)(args->op & 127); }
+tracepoint:syscalls:sys_exit_futex /@at[tid]/ {
+  @ns[comm, @op[tid]] = sum(nsecs - @at[tid]); @n[comm, @op[tid]] = count(); delete(@at[tid]); delete(@op[tid]);
+}
+tracepoint:syscalls:sys_enter_membarrier /strncmp(comm, "vcpu", 4) == 0/ { @mb[tid] = nsecs; }
+tracepoint:syscalls:sys_exit_membarrier /@mb[tid]/ {
+  @ns[comm, (uint64)1000] = sum(nsecs - @mb[tid]); @n[comm, (uint64)1000] = count(); delete(@mb[tid]);
+}
+END { clear(@at); clear(@op); clear(@mb); }
+"""
+SLEEPS = {"0": "halted", "9": "slept for a lock or a condition", "1": "woke another", "1000": "membarrier"}
+
+
 def vcpus(n):
     return "one vCPU" if n == "1" else f"{n} vCPUs"
 
@@ -245,6 +261,7 @@ class Bench:
         with log.open("wb") as to:
             began = time.monotonic()
             run = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, **env})
+        self.pid = run.pid
         took = {}
         while time.monotonic() - began < TIMEOUT and run.poll() is None:
             for what, file, words in (("init", log, INIT), ("zygote", logcat, ZYGOTE), ("completed", log, COMPLETED)):
@@ -311,6 +328,44 @@ class Bench:
             top[what, symbol] += n
         return groups, [(n, *at) for at, n in top.most_common(40)], busy
 
+    def waits(self, arm, until):
+        """Seconds and times, of all vCPUs, for each thing their threads did in the kernel or waited for; and the boot's seconds."""
+        name = f"{arm}-waits"
+        out, script, found = self.out / f"{name}.json", self.out / "waits.bt", {}
+        script.write_text(WAITS)
+        with out.open("wb") as to:
+            tracer = subprocess.Popen(["sudo", "bpftrace", "-f", "json", str(script)], stdout=to, stderr=subprocess.STDOUT)
+        began = time.monotonic()
+        while b"attached_probes" not in out.read_bytes() and tracer.poll() is None and time.monotonic() - began < 60:
+            time.sleep(0.2)
+
+        def settle():
+            for task in Path(f"/proc/{self.pid}/task").iterdir():
+                if (task / "comm").read_text().startswith("vcpu"):
+                    for what, ns in zip(("ran", "waited for a host CPU"), (task / "schedstat").read_text().split()):
+                        seconds, _ = found.get(what, (0, None))
+                        found[what] = (seconds + int(ns) / 1e9, None)
+            subprocess.run(["sudo", "pkill", "-INT", "-x", "bpftrace"], check=False)
+            tracer.wait(60)
+
+        took = self.boot(name, arm, until, settle=settle)[0].get(until)
+        if tracer.poll() is None:
+            subprocess.run(["sudo", "pkill", "-KILL", "-x", "bpftrace"], check=False)
+        maps = {}
+        for line in out.read_text(errors="replace").splitlines():
+            try:
+                got = json.loads(line)
+            except ValueError:
+                print(f"{name}: bpftrace: {line[:300]}", flush=True)
+                continue
+            if got.get("type") in ("map", "stats"):
+                maps.update(got["data"])
+        for key, ns in maps.get("@ns", {}).items():
+            op = key.rpartition(",")[2]
+            seconds, times = found.get(SLEEPS.get(op, f"futex {op}"), (0, 0))
+            found[SLEEPS.get(op, f"futex {op}")] = (seconds + ns / 1e9, times + maps.get("@n", {}).get(key, 0))
+        return found, took
+
     def run(self):
         until, rounds = self.set["until"], int(self.set["rounds"])
         names = list(self.arms)
@@ -322,20 +377,24 @@ class Bench:
                 self.restore()
                 took, logs[arm] = self.boot(f"{arm}-{n + 1}", arm, until)
                 times[arm].append(took)
-        profiles, counted = {}, {}
+        profiles, counted, waits = {}, {}, {}
         if self.set["cpu"] == "soft" and self.set["counts"] != "no":
             for arm in names:
+                self.restore()
+                waits[arm] = self.waits(arm, until)
+                if self.set["counts"] == "waits":
+                    continue
                 self.restore()
                 took = self.boot(f"{arm}-profile", arm, until, profile=True)[0]
                 profiles[arm] = *self.profile(f"{arm}-profile"), took.get(until)
                 if self.set["counts"] == "yes":
                     self.restore()
                     counted[arm] = self.boot(f"{arm}-counted", arm, until, kind="counted")[1]
-        self.table(order, names, times, logs, profiles, counted)
+        self.table(order, names, times, logs, profiles, counted, waits)
         if self.failed:
             sys.exit(f"did not get to {until}: {', '.join(self.failed)}")
 
-    def table(self, order, names, times, logs, profiles, counted):
+    def table(self, order, names, times, logs, profiles, counted, waits):
         until = self.set["until"]
         cpu = subprocess.run(["lscpu"], capture_output=True, text=True).stdout
         model = re.search(r"Model name:\s*(.*)", cpu)
@@ -372,6 +431,15 @@ class Bench:
             most = sorted({f for c in ran.values() for f in c}, key=lambda f: -max(c.get(f, 0) for c in ran.values()))
             for form in most[:30]:
                 row(f"interpreted: {form}", lambda a, form=form: str(ran[a].get(form, 0)), names)
+        if waits:
+            row(f"traced boot: {NAMES[until]}, s", lambda a: f"{waits[a][1] / 1000:.1f}" if waits[a][1] else "never", names)
+
+            def waited(a, what):
+                seconds, times = waits[a][0].get(what, (0, None))
+                return f"{seconds:.1f}" + (f" ({times} times)" if times is not None else "")
+
+            for what in dict.fromkeys(k for found, _ in waits.values() for k in found):
+                row(f"traced boot, s of all vCPUs: {what}", lambda a, what=what: waited(a, what), names)
         if profiles:
             row(f"profile: {NAMES[until]}, s", lambda a: f"{profiles[a][3] / 1000:.1f}" if profiles[a][3] else "never", names)
             row("profile: each vCPU ran, s", lambda a: " ".join(f"{n / HERTZ:.1f}" for _, n in sorted(profiles[a][2].items())), names)
