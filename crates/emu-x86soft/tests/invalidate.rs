@@ -353,7 +353,8 @@ enum Op {
     Device,
     /// Changes RFLAGS.AC of the walk.
     FlipAc,
-    /// Walks: the first function, the fuel, and the function for [`AGAIN`]. In the kernel without and with RFLAGS.AC, in user mode by `iretq` and by `sysretq`.
+    /// Walks: the first function, the fuel, and the function for [`AGAIN`]. In the kernel without and with RFLAGS.AC, in user mode by
+    /// `iretq` and by `sysretq`.
     Kernel,
     KernelAc,
     UserByIret,
@@ -409,8 +410,8 @@ fn driver() -> Vec<u8> {
         a.xor(qword_ptr(rsp + 48), rflags::AC as i32)?;
         a.jmp(next)?;
 
-        // The stores may be to code by another address than it runs at, so a serializing instruction follows: a write to CR2 is one (SDM 3A,
-        // "Serializing Instructions"), and nobody reads that here.
+        // The stores may be to code by another address than it runs at, so a serializing instruction follows: a write to CR2 is one
+        // (SDM 3A, "Serializing Instructions"), and nobody reads that here.
         a.set_label(&mut l[Op::Store4 as usize])?;
         a.mov(rax, qword_ptr(rsi + 8))?;
         a.mov(edx, dword_ptr(rsi + 16))?;
@@ -1528,8 +1529,8 @@ impl Maker {
                     self.pop()?
                 }
                 Found::Frame(frame) if frame < CODE_FRAMES => {
-                    // The manual promises the new bytes without a serializing instruction only at the address they were written through (SDM 3A,
-                    // "Self-Modifying Code").
+                    // The manual promises the new bytes without a serializing instruction only at the address they were written
+                    // through (SDM 3A, "Self-Modifying Code").
                     if self.world.written.iter().any(|(f, page)| *f == frame && *page != pc / PAGE) {
                         return Err(Unclear::Written);
                     }
