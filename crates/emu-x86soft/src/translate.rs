@@ -145,6 +145,14 @@ struct Place {
     entry: Entry,
 }
 
+enum Made {
+    Block,
+    /// The instruction there is one for the interpreter.
+    Never,
+    /// Its bytes changed meanwhile, or aren't in memory.
+    NotNow,
+}
+
 impl Vcpu<'_> {
     /// Runs blocks from RIP on, until one asks for something that the loop has to see to.
     pub(crate) fn translated(&mut self, code: Code<'_>) -> Result<(), Shutdown> {
@@ -254,16 +262,20 @@ impl Vcpu<'_> {
         if self.decoded.is_refused(self.regs.get(), &mut self.bus) {
             return None;
         }
-        if !self.make(code, &place.key) {
-            self.decoded.refuse(self.regs.get(), &mut self.bus);
-            return None;
+        match self.make(code, &place.key) {
+            Made::Block => {}
+            Made::Never => {
+                self.decoded.refuse(self.regs.get(), &mut self.bus);
+                return None;
+            }
+            Made::NotNow => return None,
         }
         // It went out for that, and what others did meanwhile may have taken the block away again.
         self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key))
     }
 
-    /// Translates the block at `key`. False when the first instruction can't be, or the bytes change.
-    fn make(&mut self, code: Code<'_>, key: &Key) -> bool {
+    /// Translates the block at `key`.
+    fn make(&mut self, code: Code<'_>, key: &Key) -> Made {
         let (cache, grace) = (&code.translator.cache, &code.inner.grace);
         let from = key.pc & (PAGE - 1);
         let len = SOURCE.min((PAGE - from) as usize);
@@ -277,11 +289,11 @@ impl Vcpu<'_> {
                 let source = cache.watch(key.frame, lines).clear(cache, grace, cpu, &code).wait(cache, &code);
                 let mut bytes = [0; SOURCE];
                 if !bus.memory.read(key.frame + from, &mut bytes[..len]) {
-                    return false;
+                    return Made::NotNow;
                 }
                 let made = generate(code.translator.cpu, &Model::ANDROID, key, number, &bytes[..len], &mut ahead.unit);
                 if made.is_err() {
-                    return false;
+                    return Made::Never;
                 }
                 match cache.publish(&source, key, &ahead.unit, &code) {
                     Ok(_) => break,
@@ -291,7 +303,7 @@ impl Vcpu<'_> {
                         // Nobody is in there, and whoever comes back forgets the way first.
                         let _ = cache.evict(&stopped, &code);
                     }
-                    Err(_) => return false,
+                    Err(_) => return Made::NotNow,
                 }
             }
             bus.counters.blocks += 1;
@@ -299,7 +311,7 @@ impl Vcpu<'_> {
             if ahead.made.is_multiple_of(RETIRE_EVERY) {
                 cache.retire(RETIRE, &code);
             }
-            true
+            Made::Block
         })
     }
 
