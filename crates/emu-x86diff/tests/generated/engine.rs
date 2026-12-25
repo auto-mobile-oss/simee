@@ -155,15 +155,15 @@ impl Env for Machine {
     }
 }
 
-/// The blocks of one case: where each starts, its key and its points.
+/// The blocks of one case: where each one's code is, its key and its points.
 #[derive(Default)]
 struct Table(Mutex<Vec<(u32, Key, Vec<Point>)>>);
 
 impl Blocks for Table {
     fn point(&self, host: u32) -> Option<(Key, Point)> {
         let blocks = self.0.lock().unwrap();
-        let (start, key, points) = blocks.iter().rfind(|b| b.0 <= host)?;
-        Some((*key, *points.iter().rfind(|p| p.host <= host - start)?))
+        let (code, key, points) = blocks.iter().rfind(|b| b.0 <= host)?;
+        Some((*key, *points.iter().rfind(|p| p.host <= host - code)?))
     }
 
     fn block(&self, host: u32) -> Option<BlockId> {
@@ -258,7 +258,7 @@ impl Generated {
             if !found.contains_key(&key) && generate(HostCpu::default(), &offered(), &key, Some(1), &page, &mut unit).is_ok() {
                 self.code.write(self.next, &unit.code);
                 let mut blocks = self.table.0.lock().unwrap();
-                found.insert(key, Block { id: BlockId(blocks.len() as u32), entry: self.next });
+                found.insert(key, Block { id: BlockId(blocks.len() as u32), entry: self.next + unit.start });
                 blocks.push((self.next, key, unit.points));
                 self.next += (unit.code.len() as u32).next_multiple_of(16);
             }

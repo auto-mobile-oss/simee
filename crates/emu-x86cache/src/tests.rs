@@ -92,7 +92,7 @@ fn unit(words: u32, tag: u32, source_len: u16, exits: &[(ExitKind, u64)]) -> Uni
     let exits = exits.collect();
     let point = |host, guest| Point { host, guest, flags: FlagsAt::Host };
     let points = vec![point(0, 0), point(8, 3)];
-    Unit { code: code.into_iter().flat_map(u32::to_le_bytes).collect(), source_len, exits, points, outer: Some(4) }
+    Unit { code: code.into_iter().flat_map(u32::to_le_bytes).collect(), source_len, exits, points, outer: Some(4), start: 0 }
 }
 
 struct Rig {
@@ -247,6 +247,28 @@ fn links_arrive_at_the_right_entry_or_are_refused() {
     let bare_id = r.publish(&key(3, 0), &bare).expect("room");
     let there = r.publish(&key(1, 0x80), &unit(32, 0, 5, &[(OtherPage, key(3, 0).pc)])).expect("room");
     assert!(!r.link(there, 0, bare_id));
+}
+
+/// Its code begins before that, with what links from other pages come through.
+#[test]
+fn a_block_is_found_at_its_start() {
+    use ExitKind::*;
+    let r = Rig::new(1 << 16);
+    let (before, k) = (key(1, 0), key(1, 0x40));
+    let exits = [(SamePage, k.pc), (OtherPage, k.pc)];
+    let from = r.publish(&before, &unit(16, 0, 5, &exits)).expect("room");
+    let id = r.publish(&k, &Unit { start: 32, ..unit(16, 0, 5, &exits) }).expect("room");
+    let (exit, code) = (r.entry(&before) + 8, 64);
+    assert_eq!(r.entry(&k), code + 32);
+    assert!(r.link(from, 0, id) && r.link(from, 1, id) && r.link(id, 0, id));
+    assert_eq!([exit, exit + 4, code + 8].map(|at| r.m.goes(at)), [code + 32, code + 4, code + 32]);
+    // All of it is the block's, and offsets count from its first byte.
+    let inside = r.grace.enter(1).expect("nobody stops it");
+    assert_eq!([code - 1, code, code + 63, code + 64].map(|host| r.cache.block_at(&inside, host)), [Some(from), Some(id), Some(id), None]);
+    assert_eq!([code + 7, code + 8].map(|host| r.cache.point(&inside, host).map(|(_, p)| p.guest)), [Some(0), Some(3)]);
+    drop(inside);
+    let (_, removed) = r.cache.store(k.frame + 0x40, 1, &r.m, || ());
+    assert_eq!(removed.gone(), [code..code + 64]);
 }
 
 #[test]
@@ -529,6 +551,7 @@ fn a_unit_the_cache_cannot_hold_is_refused() {
         wild,
         Unit { source_len: 0, ..good.clone() },
         Unit { outer: Some(64), ..good.clone() },
+        Unit { start: 64, ..good.clone() },
         Unit { code: Vec::new(), exits: Vec::new(), outer: None, ..good.clone() },
         Unit { code: vec![0; 4097], ..good.clone() },
         Unit { points: vec![good.points[1], good.points[0]], ..good.clone() },

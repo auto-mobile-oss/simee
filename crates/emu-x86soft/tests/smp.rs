@@ -1224,6 +1224,65 @@ fn a_vcpus_mappings_and_registers_are_its_own() {
     }
 }
 
+/// All run the same call, whose block leads straight to another page's: to the one that some vCPU found there first. Each goes from one
+/// set of page tables to the next, with code of its own in each, and has to arrive at what is there for it.
+#[test]
+fn a_jump_to_another_page_arrives_at_the_vcpus_own() {
+    const CPUS: usize = 4;
+    const VA: u64 = 0x4000_0000;
+    const TABLES: u64 = 0x20_0000;
+    const PAGES: u64 = 0x30_0000;
+    let wrong = word(1);
+    for mode in modes() {
+        let g = smp(mode, Size::cpus(CPUS), |a| {
+            meet(a, word(0), CPUS)?;
+            a.mov(r14d, times(20_000))?;
+            let (mut again, mut good) = (a.create_label(), a.create_label());
+            a.set_label(&mut again)?;
+            a.lea(ebx, dword_ptr(r14 + r15))?;
+            a.and(ebx, CPUS as i32 - 1)?;
+            a.mov(ecx, ebx)?;
+            a.shl(ecx, 14)?;
+            a.add(ecx, TABLES as i32)?;
+            a.mov(cr3, rcx)?;
+            a.call(VA)?;
+            a.inc(ebx)?;
+            a.imul_3(ebx, ebx, 0x11)?;
+            a.cmp(eax, ebx)?;
+            a.je(good)?;
+            a.lock().inc(dword_ptr(wrong))?;
+            a.set_label(&mut good)?;
+            a.dec(r14d)?;
+            a.jnz(again)?;
+            finish(a, CPUS)
+        });
+        for space in 0..CPUS as u64 {
+            let (table, code) = (TABLES + 0x4000 * space, PAGES + 0x2000 * space);
+            g.word(table, (table + 0x1000) | 7);
+            g.word(table + 0x1000, LARGE | 7);
+            g.word(table + 0x1000 + 8, (table + 0x2000) | 7);
+            g.word(table + 0x1000 + 0x18, DEVICES | 7);
+            g.word(table + 0x2000, (table + 0x3000) | 7);
+            let number = space as u32 + 1;
+            let first = assemble(64, VA, |a| {
+                a.mov(eax, number << 4)?;
+                a.jmp(VA + 0x1000)
+            });
+            let second = assemble(64, VA + 0x1000, |a| {
+                a.or(eax, number as i32)?;
+                a.ret()
+            });
+            for (page, bytes) in [first, second].iter().enumerate() {
+                let frame = code + 0x1000 * page as u64;
+                g.word(table + 0x3000 + 8 * page as u64, frame | 7);
+                g.ram.write(frame, bytes).expect("in RAM");
+            }
+        }
+        g.run();
+        assert_eq!(g.peek(wrong), 0, "{mode:?}");
+    }
+}
+
 /// More code than the cache holds, run by all in different orders: blocks are made, linked, forgotten and evicted under each other.
 #[test]
 fn a_small_code_cache_is_shared() {

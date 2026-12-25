@@ -5,7 +5,7 @@
 //! The guest's flags are in the host's at every exit, so what is compared here is compared with `lea` and
 //! `jrcxz`, which leave them alone.
 
-use emu_x86math::{align_padding, page_tag};
+use emu_x86math::{BLOCK_ALIGN, align_padding, page_tag};
 
 use crate::emit::{Address, Alu, Asm, Bytes, NE, Opcode, Rm};
 use crate::flags::{given, needed};
@@ -136,25 +136,22 @@ impl Gen<'_> {
         self.exit(Go::Returned, next);
     }
 
-    /// The entry for links from other pages: goes on to the block if its page, `number`, is the one this process
-    /// has here. Returns its offset.
+    /// The entry for links from other pages: goes on to the block, which comes right behind, if its page, `number`, is the one this
+    /// process has here. Returns its offset. Nothing may have been emitted before.
     pub fn outer(&mut self, number: u32) -> u32 {
-        given(&self.asm);
-        let at = self.asm.here();
+        debug_assert_eq!(self.asm.here(), 0);
         let table = if self.key.mode.cpl() == 3 { area::USER_PAGES } else { area::KERNEL_PAGES };
         self.tally(Tally::Outer, 1);
         self.asm.mov(SCRATCH2, RCX);
         self.asm.load(RCX, Rm::area(table + area::page_offset(self.key.pc)), 4);
         self.asm.lea(RCX, Address { base: Some(RCX), index: None, disp: number.wrapping_neg() as i32 }, 4);
-        self.asm.bytes(&[0xe3, 0]);
-        let same = self.asm.here() - 1;
+        // jrcxz past the jump
+        self.asm.bytes(&[0xe3, 5, 0xe9, 0, 0, 0, 0]);
+        let elsewhere = self.asm.here() - 4;
         self.asm.mov(RCX, SCRATCH2);
-        self.tally(Tally::OuterWrong, 1);
-        self.asm.constant(SCRATCH2, self.key.pc);
-        self.indirect();
-        self.asm.land_short(same);
-        self.asm.mov(RCX, SCRATCH2);
-        self.asm.jmp_back(0);
+        // Its length depends on the number and on whether it counts, so what aligns its end comes last.
+        let at = self.asm.align_end(BLOCK_ALIGN);
+        self.out_of_line(Cold::Elsewhere(at + elsewhere));
         at
     }
 }

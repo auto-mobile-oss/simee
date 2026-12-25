@@ -35,7 +35,7 @@ impl BlockId {
     }
 }
 
-/// A published block. `entry` is its offset in the cache.
+/// A published block. `entry` is the offset in the cache of its [`Unit::start`].
 ///
 /// It may be run until the vCPU that found it polls or leaves translated code, no longer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,7 +232,8 @@ impl Cache {
         let len = u32::try_from(unit.code.len()).map_err(|_| Refused::Broken)?;
         let mut exits = exits(unit).ok_or(Refused::Broken)?;
         let points = points(unit).ok_or(Refused::Broken)?;
-        let fits = lines != 0 && whole && exits.len() <= usize::from(u16::MAX) && unit.outer.is_none_or(|o| o < len);
+        let inside = unit.start < len && unit.outer.is_none_or(|o| o < len);
+        let fits = lines != 0 && whole && exits.len() <= usize::from(u16::MAX) && inside;
         if !fits || source.frame != key.frame || lines & !source.lines != 0 || unit.outer.is_some() && page.is_none() {
             return Err(Refused::Broken);
         }
@@ -266,12 +267,12 @@ impl Cache {
             e.at += entry;
             e.stub += entry;
         }
-        let outer = unit.outer.map(|o| entry + o);
-        let id = books.add(&New { key: packed, entry, len, outer, source_len: unit.source_len, exits: &exits, points: &points });
+        let (outer, start) = (unit.outer.map(|o| entry + o), entry + unit.start);
+        let id = books.add(&New { key: packed, entry, len, outer, start, source_len: unit.source_len, exits: &exits, points: &points });
         // Release, below: who finds the block finds its code, and that `Host::write` said so. Whether its CPU has old bytes of it,
         // fetched ahead, is what the vCPU sees to then.
         host.write(id, entry, &unit.code);
-        books.publish(&self.table, packed, id, entry);
+        books.publish(&self.table, packed, id, start);
         Ok(id)
     }
 

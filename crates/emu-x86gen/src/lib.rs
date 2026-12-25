@@ -207,8 +207,12 @@
 //! - **Another page's number is checked by the block that is entered**, not before the jump: a constant there
 //!   couldn't be patched as one with the displacement. An exit to another page is linked to the target's
 //!   outer entry (`Unit::outer`), which compares [`area::page_offset`] in the
-//!   table for its CPL with its own page's number, keeps the guest's flags, and goes on to the block's start.
+//!   table for its CPL with its own page's number, keeps the guest's flags, and falls through to the block's start (`Unit::start`).
 //!   When they differ it jumps to `INDIRECT` with its own address and mode. **0 is no page's number.**
+//! - **A block's start isn't the first byte of its code**, where that is in the cache. Everybody but a link from another page goes to the
+//!   start: links in the page, the jump cache and the runtime. The outer entry is before it, and before that `int3`s that nobody
+//!   gets to, as many as the start needs to be aligned. Offsets, those of points and exits too, count from the first byte. An
+//!   outer entry calls no stub and can't fault, so it has no point.
 //! - The exit behind a returned call is one to another page (`ExitKind::OtherPage`) even when it isn't: the
 //!   callee may have changed what is mapped here.
 
@@ -264,8 +268,10 @@ pub struct Unit {
     /// In order of `host`: from here on, a fault belongs to this guest instruction.
     pub points: Vec<Point>,
     /// Where links from another page arrive, an offset in `code`: it compares the number of the block's own page
-    /// with the vCPU's current one, and goes on to the block's start. `None`: only its own page links to it.
+    /// with the vCPU's current one, and goes on to `start`, which comes right behind. `None`: only its own page links to it.
     pub outer: Option<u32>,
+    /// Where the block starts for all others, an offset in `code` and a multiple of [`emu_x86math::BLOCK_ALIGN`]. 0 without an `outer`.
+    pub start: u32,
 }
 
 /// A place the block goes on from, unlinked until the cache patches it.
@@ -337,6 +343,8 @@ pub fn generate_counting(
         x87: false,
         cold: Vec::with_capacity(16),
     };
+    out.outer = page.map(|number| g.outer(number));
+    out.start = g.asm.here();
     g.tally_block(&block);
     let mut ended = false;
     for (i, d) in block.iter().enumerate() {
@@ -359,11 +367,8 @@ pub fn generate_counting(
     } else if !ended {
         g.fall_through(key.pc.wrapping_add(g.guest.into()));
     }
-    g.counts.hot += u64::from(g.asm.here());
-    g.mode = key.mode;
-    let outer = page.map(|number| g.outer(number));
+    g.counts.hot += u64::from(g.asm.here() - out.start);
     g.finish();
-    out.outer = outer;
     Ok(())
 }
 
