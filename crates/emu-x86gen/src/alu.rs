@@ -1070,6 +1070,8 @@ impl Gen<'_> {
     fn pop_flags(&mut self, d: &Decoded) {
         let kernel = self.mode.cpl() == 0;
         let from = self.check(Place::Stack(0), READ);
+        // The interpreter may still find that the read faults, and then they are the ones before it. This may change r11.
+        self.flags.put_away(0, &mut self.asm, self.counts);
         self.touch();
         self.asm.load(SCRATCH2, from, 8);
         let flags = Rm::area(area::STATE + offset::RFLAGS);
