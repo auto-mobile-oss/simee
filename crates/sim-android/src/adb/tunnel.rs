@@ -5,7 +5,7 @@
 //! adb stream on a connection of its own, and end when either side closes.
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -18,7 +18,8 @@ use crate::apps::Adb;
 
 /// One read of the device's side; a stream may be silent for as long as it likes.
 const SILENCE: Duration = Duration::from_secs(3600);
-/// How long one message may take to be written to the device before the tunnel gives up.
+/// How long one message may take to be written to the device, and how long the device may then leave it
+/// unacknowledged, before the tunnel gives up: a guest that hangs there never says the caller hung up.
 const SEND: Duration = Duration::from_secs(30);
 
 /// The caller's end of a tunnel, and the threads that carry it.
@@ -146,11 +147,12 @@ fn device_to_host(mut conn: Conn, shared: &Shared, mut host: TcpStream) {
         }
     }
     shared.end();
-    let _ = host.shutdown(Shutdown::Both);
+    // The other thread may be waiting for the caller's next bytes.
+    crate::end_connection(&host);
 }
 
-/// The host's bytes to the device, each write after the last one's `OKAY`.
-fn host_to_device(mut host: TcpStream, shared: &Shared, max: usize, _taken: Duration) {
+/// The host's bytes to the device, each write after the last one's `OKAY`, which may take `taken`.
+fn host_to_device(mut host: TcpStream, shared: &Shared, max: usize, taken: Duration) {
     let mut buf = vec![0u8; max];
     loop {
         let n = match host.read(&mut buf) {
@@ -160,10 +162,10 @@ fn host_to_device(mut host: TcpStream, shared: &Shared, max: usize, _taken: Dura
             Err(_) => break,
         };
         let mut side = shared.lock();
-        while side.stream.unacked && !side.stream.closed {
-            side = shared.moved.wait(side).unwrap_or_else(PoisonError::into_inner);
-        }
-        // A closed stream refuses the write, which ends the tunnel too.
+        // This thread isn't reading meanwhile, so it can't see the caller go: hence the limit.
+        let waiting = |side: &mut Side| side.stream.unacked && !side.stream.closed;
+        side = shared.moved.wait_timeout_while(side, taken, waiting).unwrap_or_else(PoisonError::into_inner).0;
+        // A closed stream refuses the write, and so does one still waiting: either ends the tunnel too.
         let sent = side.stream.write(&buf[..n]).is_ok_and(|m| side.send(&m).is_ok());
         drop(side);
         if !sent {

@@ -8,7 +8,7 @@
 //! rooted guest, a pushed one-shot that calls `clock_gettime` works for any adb user.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -150,9 +150,8 @@ impl Drop for PersistentShell {
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            Runs::Stream(stream) => {
-                let _ = stream.shutdown(Shutdown::Both);
-            }
+            // The reader too, though the guest may never answer the close.
+            Runs::Stream(stream) => crate::end_connection(stream),
         }
     }
 }
