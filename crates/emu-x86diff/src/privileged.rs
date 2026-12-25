@@ -58,6 +58,14 @@ fn strings_a_port(insn: &Insn) -> bool {
     matches!(insn.op(), Op::Insb | Op::Insw | Op::Insd | Op::Outsb | Op::Outsw | Op::Outsd)
 }
 
+/// Whether the model has this one of Intel's low MSRs. KVM has more: the P5's, the caches' ranges and types, machine check
+/// banks, its own clock.
+fn has_msr(n: u32) -> bool {
+    // The time, the APIC's base, speculation control, the microcode's revision and what the CPU isn't open to, SYSENTER's,
+    // what is enabled, PAT, the APIC's deadline and its registers.
+    matches!(n, 0x10 | 0x1b | 0x48 | 0x49 | 0x8b | 0x10a | 0x174..=0x176 | 0x1a0 | 0x277 | 0x6e0 | 0x800..=0x8ff)
+}
+
 /// EDX:EAX.
 fn written(o: &Outcome) -> u64 {
     o.gpr[2] << 32 | o.gpr[0] & 0xffff_ffff
@@ -203,7 +211,6 @@ impl Seen<'_> {
             Op::Invpcid if self.operand(insn, ours, 8, 8).is_some_and(is_wide) => {
                 Some("an address for INVPCID that is canonical with 57 bits")
             }
-            Op::Rdmsr | Op::Wrmsr if msr < 2 => Some("KVM answers for the P5's MSRs 0 and 1"),
             // LSTAR, CSTAR, the bases of FS, GS and SWAPGS, and SYSENTER's two.
             Op::Wrmsr if matches!(msr, 0xc000_0082 | 0xc000_0083 | 0xc000_0100..=0xc000_0102 | 0x175 | 0x176) && is_wide(value) => {
                 Some("an address in an MSR that is canonical with 57 bits")
@@ -211,11 +218,7 @@ impl Seen<'_> {
             Op::Wrmsr if matches!(msr, 0x175 | 0x176) && !emu_x86walk::is_canonical(value, false) => {
                 Some("KVM asks nothing of SYSENTER's addresses")
             }
-            // MTRRs: the variable ranges, the fixed ones and the default type. The banks are 32 of 4 registers. The engine's
-            // machine has neither, nor KVM's own clock.
-            Op::Rdmsr | Op::Wrmsr if matches!(msr, 0x11 | 0x12 | 0xfe | 0x200..=0x20f | 0x250 | 0x258 | 0x259 | 0x268..=0x26f | 0x2ff | 0x400..=0x47f) => {
-                Some("KVM has MTRRs, machine check banks and a clock")
-            }
+            Op::Rdmsr | Op::Wrmsr if msr < 0x1000 && !has_msr(msr) => Some("KVM has an MSR that the model's CPU doesn't"),
             Op::Wrmsr if msr == 0xc000_0084 && value >> 32 != 0 => Some("KVM takes any FMASK"),
             Op::Wrmsr if msr == 0xc000_0081 && value as u32 != 0 => {
                 Some("the low half of STAR, which is reserved: a Xeon 6975P-C takes it, 8370C and 8573C don't")
@@ -333,6 +336,13 @@ impl Seen<'_> {
         if let Some(insn) = self.at(real) {
             if insn.op() == Op::Int1 && a == Some(DB) && insn.next_pc() == ours.rip {
                 return Some("KVM delivers INT1 as a fault");
+            }
+            let segment = register(insn, 0).is_some_and(Reg::is_segment_register);
+            if insn.op() == Op::Push && segment && real.rip == ours.rip && (a == Some(AC)) != (b == Some(AC)) {
+                let slot = accesses::pushes(case, real, 1, accesses::stack_slot(case, insn))[0].faults(case, real);
+                if slot.contains(&real.end) && slot.contains(&ours.end) {
+                    return Some("whether the alignment check or another fault of a segment register's whole slot comes first");
+                }
             }
             if insn.op() == Op::Sysenter && a == Some(UD) {
                 return Some("no SYSENTER in long mode");
@@ -566,11 +576,11 @@ mod tests {
         assert!(any("64 kernel code=0f30 rcx=c0000084 rdx=1", ran(0x1402)));
         assert!(any("64 kernel code=0f30 rcx=c0000081 rax=1", ran(0x1402)));
         // An MTRR; SYSENTER_EIP and what isn't an address, whatever fault comes after it
-        assert!(any("64 kernel code=0f32 rcx=200", ran(0x1402)) && !any("64 kernel code=0f32 rcx=210", ran(0x1402)));
-        assert!(any("64 kernel code=0f32 rcx=400", ran(0x1402)) && !any("64 kernel code=0f32 rcx=480", ran(0x1402)));
+        assert!(any("64 kernel code=0f32 rcx=200", ran(0x1402)) && !any("64 kernel code=0f32 rcx=12345678", ran(0x1402)));
+        assert!(any("64 kernel code=0f32 rcx=400", ran(0x1402)) && !any("64 kernel code=0f32 rcx=800", ran(0x1402)));
         assert!(any("64 kernel code=0f30 rcx=176 rdx=1f000000", ran(0x1402)));
         assert!(any("64 kernel code=0f300f0b rcx=176 rdx=1f000000", |o| o.rip = 0x1402));
-        assert!(any("64 kernel code=0f32 rcx=1", ran(0x1402)) && !any("64 kernel code=0f32 rcx=3", ran(0x1402)));
+        assert!(any("64 kernel code=0f32 rcx=1", ran(0x1402)) && !any("64 kernel code=0f32 rcx=c0000085", ran(0x1402)));
         // mov cr8, rax; mov cr4, rax with UMIP, and with a bit nothing has
         assert!(any("64 kernel code=440f22c0 rax=10", ran(0x1404)));
         assert!(any("64 kernel code=0f22e0 rax=10e28", ran(0x1403)) && !any("64 kernel code=0f22e0 rax=80010628", ran(0x1403)));
@@ -604,7 +614,7 @@ mod tests {
         };
         let insd = "32 user code=6d0f01ca rdi=4ffd flags=43202";
         assert!(any(insd, past(true)) && !any(insd, past(false)));
-        assert!(any("64 kernel code=0f32 rcx=12", ran(0x1402)) && !any("64 kernel code=0f32 rcx=13", ran(0x1402)));
+        assert!(any("64 kernel code=0f32 rcx=12", ran(0x1402)) && !any("64 kernel code=0f32 rcx=1b", ran(0x1402)));
         // hlt with TF
         assert!(any("64 kernel code=f490 flags=302", ends(End::Halt)));
         // out 80h, al under a breakpoint on the port, and with TF off and none
@@ -750,6 +760,9 @@ mod tests {
 
     #[test]
     fn amds_segment_loads_differ_in_named_ways_only() {
+        // push gs with AC on a slot around 4 GiB, and on one that is only misaligned
+        let push = |rsp: &str| format!("32 user code=0fa8 rsp={rsp} flags=40202");
+        assert!(amd(&push("1"), ends(fault(SS))) && !amd(&push("4801"), ends(fault(SS))));
         // mov ss, eax with a null selector of RPL 3, and with one that isn't null
         assert!(amd("64 kernel code=8ed0 rax=3", ran(0x1402)) && !amd("64 kernel code=8ed0 rax=13", ran(0x1402)));
         // lar eax, ecx of a descriptor whose second half isn't there
