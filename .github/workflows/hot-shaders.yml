@@ -18,8 +18,8 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: v5 is the released lavapipe-26.2.8-5.
-  BUILDS: v5=51749941820 first=51770037796
+  # The first is what the others are compared with: v6 is the build of what lavapipe-26.2.8-6 releases.
+  BUILDS: v6=51770693359 round=51778552119
   MODE: ""
   ROUNDS: "3"
 
