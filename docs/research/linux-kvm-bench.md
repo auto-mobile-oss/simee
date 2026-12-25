@@ -208,7 +208,7 @@ scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --
 
 ### simee's own x86 board (research notes, not publishable)
 
-emu on its own x86_64 board (`EMU_X86_BOARD=native`, no QEMU), emu with QEMU 11.1 on the same KVM, and
+emu on its own x86_64 board (`EMU_X86_BOARD=native`, no QEMU), emu with the pinned QEMU (11.1.3, simee-2026.12.24.1) on the same KVM, and
 the stock emulator 37.3.10, taking turns on the same runner: two `ubuntu-24.04` runners at simee 0ccc6f4,
 2026-12-25 ([run 51689727635](https://github.com/auto-mobile-oss/simee/actions/runs/51689727635)). API 36
 `default` x86_64, 720x1280@320, 4 vCPUs and 2 GB, a new AVD each round, medians of 5 rounds. The quiet
