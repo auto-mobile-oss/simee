@@ -19,6 +19,8 @@
 mod area;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod code;
+mod counter;
+mod doorbell;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod elsewhere;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -40,9 +42,11 @@ mod vector;
 pub use area::{Area, Remote};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use code::CodeMemory;
+pub use counter::Counter;
+pub use doorbell::Doorbell;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub use elsewhere::{Area, CodeMemory, Remote, Vector, sha_aes};
-pub use ram::{HostPage, Memory};
+pub use ram::{HostPage, Memory, aligned_pieces};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use vector::{Vector, sha_aes};
 
@@ -57,6 +61,17 @@ pub enum Error {
     Unavailable(String),
     #[error("{0}: {1}")]
     Os(&'static str, std::io::Error),
+}
+
+/// How often a vCPU's CPU serialized on its way into translated code, by the first reason there was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Serialized {
+    /// A block it found is newer than the last time, or it was told to forget some.
+    pub wanted: u64,
+    /// Every CPU had to, for links.
+    pub all: u64,
+    /// It is on another CPU, or on one that can't be told.
+    pub moved: u64,
 }
 
 /// Why generated code stopped. RIP is the instruction to go on with.
@@ -87,6 +102,17 @@ pub trait Blocks {
     fn point(&self, host: u32) -> Option<(Key, Point)>;
     /// The block that holds `host`, for [`Left::NoBlock`]. `None` leaves the exit unlinked.
     fn block(&self, host: u32) -> Option<BlockId>;
+    /// The guest accesses `va`, and `area` has no entry for it. True when [`Area::insert`] was called with one that allows
+    /// it: the access is made again, at a fraction of what leaving and [`Area::resume`] cost. Otherwise, or when it misses
+    /// again right away, [`Area::run`] answers [`Left::Miss`].
+    ///
+    /// `host` is where the block is. When the answer is true it goes on, so one that must not run any more has to leave.
+    ///
+    /// `area`'s RIP and arithmetic flags aren't exact here; what a page walk asks for is. The vCPU stays in translated code as
+    /// far as `emu_x86cache::Grace` is concerned.
+    fn fill(&self, _area: &mut Area, _host: u32, _va: u64, _access: Access) -> bool {
+        false
+    }
 }
 
 /// The bits of the request word that this crate uses itself. [`Remote::request`] takes the others.

@@ -57,7 +57,7 @@ fn anchors(flat: &[Flat<'_>], q: &Query, ios: bool, scope: Option<usize>) -> Res
     if let Some(inner) = &q.sibling {
         (all, _) = hits(flat, q, inner, ios, Intent::Inspect, scope)?;
     } else {
-        let (found, _) = matched_in(flat, visible(flat, scope), q, ios, false)?;
+        let (found, _) = matched_in(flat, (visible(flat, scope), scope), q, ios, false)?;
         for source in found {
             let owner = q.text_clause().and_then(|_| clickable_owner(flat, source, ios, scope)).filter(|&o| Some(o) != scope);
             let target = owner.unwrap_or(source);
@@ -82,9 +82,15 @@ fn anchors(flat: &[Flat<'_>], q: &Query, ios: bool, scope: Option<usize>) -> Res
 }
 
 /// What a selector with nothing but `sibling` selects of `pool`: what is clickable.
-fn matching(flat: &[Flat<'_>], pool: Vec<usize>, q: &Query, ios: bool, hints: bool) -> Result<(Vec<usize>, Mode), Error> {
+fn matching(
+    flat: &[Flat<'_>],
+    (pool, scope): (Vec<usize>, Option<usize>),
+    q: &Query,
+    ios: bool,
+    hints: bool,
+) -> Result<(Vec<usize>, Mode), Error> {
     if q.names_a_node() {
-        return matched_in(flat, pool, q, ios, hints);
+        return matched_in(flat, (pool, scope), q, ios, hints);
     }
     Ok((pool.into_iter().filter(|&i| clickable(flat[i].node, ios)).collect(), Mode::Exact))
 }
@@ -104,7 +110,7 @@ fn row_of(flat: &[Flat<'_>], q: &Query, ios: bool, anchor: usize, scope: Option<
             .copied()
             .filter(|&i| within(flat, i, row) && i != anchor && !within(flat, i, anchor) && !in_nested_collection(flat, i, row))
             .collect();
-        if !matching(flat, last.clone(), q, ios, false)?.0.is_empty() || Some(row) == scope {
+        if !matching(flat, (last.clone(), scope), q, ios, false)?.0.is_empty() || Some(row) == scope {
             break;
         }
         up = flat[row].parent;
@@ -155,10 +161,10 @@ fn beside(
     let mut elsewhere = false;
     if q.index.is_none() {
         for &a in &anchors[1..] {
-            elsewhere = elsewhere || !matching(flat, row_of(flat, q, ios, a, scope)?, q, ios, false)?.0.is_empty();
+            elsewhere = elsewhere || !matching(flat, (row_of(flat, q, ios, a, scope)?, scope), q, ios, false)?.0.is_empty();
         }
     }
-    let (found, mode) = matching(flat, row, q, ios, !elsewhere)?;
+    let (found, mode) = matching(flat, (row, scope), q, ios, !elsewhere)?;
     let mut seen = HashSet::new();
     let mut all: Vec<Hit> = Vec::new();
     for source in found {

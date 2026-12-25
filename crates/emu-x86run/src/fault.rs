@@ -119,7 +119,8 @@ impl Drop for AltStack {
     }
 }
 
-/// Gives this thread a signal stack that is large enough, unless it has one.
+/// Gives this thread a signal stack that is large enough, unless it has one, and [keeps away](keep_away) the signals
+/// that wouldn't use it.
 ///
 /// Rust's own is 8 KiB or little more, and the CPU's state on it alone can take most of that (AT_MINSIGSTKSZ). It is looked at
 /// once: a smaller one that is set later is its owner's mistake.
@@ -130,6 +131,7 @@ pub(crate) fn ready_thread() {
     if READY.get() {
         return;
     }
+    keep_away();
     // SAFETY: a zeroed sigset_t is a valid one, and the calls get pointers to it. `install` put a handler for both.
     unsafe {
         let mut faults: libc::sigset_t = std::mem::zeroed();
@@ -158,6 +160,30 @@ pub(crate) fn ready_thread() {
     });
 }
 
+/// Blocks, on this thread, the signals whose handler runs on the stack rsp points at. In translated code that is the return
+/// stack, which has 64 KiB at most and may be nearly full. Such a signal for the process goes to another thread.
+///
+/// The signals a thread raises itself, by what it executes, can't be blocked usefully (sigprocmask(2)): their handlers have to
+/// ask for the signal stack, as Rust's and this module's do. So does a handler that is installed after this ran.
+fn keep_away() {
+    const OWN: [c_int; 7] = [libc::SIGSEGV, libc::SIGFPE, libc::SIGBUS, libc::SIGILL, libc::SIGTRAP, libc::SIGSYS, libc::SIGABRT];
+    // SAFETY: a zeroed sigset_t and sigaction are valid ones, and every call gets pointers to locals. The C library refuses to
+    // answer for the two signals it uses itself, which leaves those as they are.
+    unsafe {
+        let mut away: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut away);
+        for signal in (1..=libc::SIGRTMAX()).filter(|s| !OWN.contains(s)) {
+            let mut now: libc::sigaction = std::mem::zeroed();
+            let known = libc::sigaction(signal, std::ptr::null(), &mut now) == 0;
+            // Without a handler the kernel does what there is to do, on no stack of the thread's.
+            if known && !matches!(now.sa_sigaction, libc::SIG_DFL | libc::SIG_IGN) && now.sa_flags & libc::SA_ONSTACK == 0 {
+                libc::sigaddset(&mut away, signal);
+            }
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &away, std::ptr::null_mut());
+    }
+}
+
 /// Marks this thread as in translated code while `run` runs.
 pub(crate) fn guarded(here: &Here, run: impl FnOnce()) {
     HERE.with(|h| {
@@ -184,8 +210,10 @@ extern "C" fn on_fault(signal: c_int, info: *mut libc::siginfo_t, context: *mut 
     }
 }
 
-/// Handles a fault of translated code: afterwards the thread goes on in a stub, or tries again. False for
-/// any other fault.
+/// Handles a fault of translated code: afterwards the thread goes on in a stub that leaves. False for any other fault.
+///
+/// Never in translated code itself: this returns by a system call, so the CPU it returns on may have old bytes there
+/// (`CodeMemory::entering`).
 fn claim(signal: c_int, regs: &mut [i64; 23]) -> bool {
     let here = HERE.with(|h| h.load(Ordering::Relaxed));
     // SAFETY: `guarded` stored a reference that lives until it clears this, on this same thread.
@@ -202,12 +230,12 @@ fn claim(signal: c_int, regs: &mut [i64; 23]) -> bool {
                 // A `call` with no room for its return address. It hasn't happened yet: start the stack over and run it
                 // again. The calls that are forgotten return through a lookup.
                 regs[libc::REG_RSP as usize] = here.top as i64;
-                return true;
-            }
-            if !(here.kept..here.kept + crate::sys::PAGE).contains(&address) {
+                reason::FULL
+            } else if (here.kept..here.kept + crate::sys::PAGE).contains(&address) {
+                reason::KEPT
+            } else {
                 return false;
             }
-            reason::KEPT
         }
         (libc::SIGSEGV, trap::GP) | (libc::SIGFPE, trap::DE | trap::MF | trap::XM) => reason::FAULT,
         _ => return false,
@@ -281,6 +309,32 @@ mod tests {
     fn set(stack: &libc::stack_t) {
         // SAFETY: a stack that the test's mapping keeps.
         assert_eq!(unsafe { libc::sigaltstack(stack, std::ptr::null_mut()) }, 0);
+    }
+
+    /// See `claim`.
+    #[test]
+    fn no_fault_of_translated_code_goes_back_into_it() {
+        let mut state = vec![0u64; own::SITE.max(own::TRAP).max(own::REASON) / 8 + 1];
+        let here = Here { state: state.as_mut_ptr().cast(), low: 0x1000..0x2000, top: 0x9000, kept: 0x20_0000, code: 0x10_0000..0x11_0000 };
+        let site = 0x10_0040;
+        for (signal, trap, address, why) in [
+            (libc::SIGSEGV, trap::PF, 0x1ff8, reason::FULL),
+            (libc::SIGSEGV, trap::PF, 0x20_0010, reason::KEPT),
+            (libc::SIGSEGV, trap::GP, 0, reason::FAULT),
+            (libc::SIGFPE, trap::DE, 0, reason::FAULT),
+        ] {
+            let mut regs = [0i64; 23];
+            regs[libc::REG_RIP as usize] = site;
+            regs[libc::REG_RSP as usize] = 0x2000;
+            regs[libc::REG_TRAPNO as usize] = trap;
+            regs[libc::REG_CR2 as usize] = address;
+            guarded(&here, || assert!(claim(signal, &mut regs)));
+            assert_eq!(regs[libc::REG_RIP as usize], enter::landing() as i64, "{why}");
+            assert_eq!(regs[libc::REG_RSP as usize], if why == reason::FULL { 0x9000 } else { 0x2000 });
+            // SAFETY: a word of `state`, as `claim` wrote it.
+            assert_eq!(unsafe { here.state.add(own::REASON).cast::<u32>().read() }, why);
+            assert_eq!(state[own::SITE / 8], site as u64);
+        }
     }
 
     #[test]

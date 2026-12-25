@@ -870,7 +870,7 @@ so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
 which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
 `libxshmfence`), released from
-simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-5`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-8`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -1755,17 +1755,25 @@ opens the playback stream (48 kHz stereo S16, 2176-byte periods in an 8704-byte 
 UI sound or a ringtone preview, and a minute of logcat after that has no audio HAL errors. The
 looping ringtone preview on the phones logs `AudioTrack: pauseAndWait: timeout expired` (a
 warning in the player's client, about every 3 s while it loops). Not yet booted with the card:
-Automotive, XR; capture from a real microphone.
+XR; capture from a real microphone.
 
 An I/O buffer may carry at most the stream's buffer and no more than its ring holds (1 s):
 longer chains complete as a bad message without being read, so a guest can't make the card
 copy, decode or allocate gigabytes.
 
-**Needs a real boot.** Whether the car image reaches the launcher with these two pieces; that
-the VHAL connects and `car get gear` answers; that the kernel's `virtio_snd` driver binds on
-virtio-mmio and `caremu` opens card 0 (its mixer has no controls, which its init loop
-tolerates); and the rest of the car stack (EVS, cluster display, rotary controller), which
-simee doesn't model.
+**Booted** (2026-12-25, `system-images;android-34-ext9;android-automotive;arm64-v8a` r6, an
+`automotive_1024p_landscape` AVD, headless): the image reaches the car launcher in 13 s. The VHAL connects: `car get
+gear` and `cmd car_service get-property-value` give the same gear, and a gear set with `vehicle` reads back in the car.
+The `virtio_snd` card binds (`/dev/snd/pcmC0D0p` and `pcmC0D0c`). `rotary` drives the car's own rotary service: in Settings, 1, 3 and -2 `ticks` moved
+the focus that many rows, `press: down` and `up` went to the navigation bar and back, and `select` opened the row
+(`uiautomator dump` restarts that service and loses the focus, so read the focus some other way).
+
+Sound plays through the car's audio HAL (`caremu`) on card 0 (2026-12-25, #5142): a 1000 Hz and a 440 Hz tone, played with `AudioTrack` as
+media and as navigation guidance, came back in `audio_capture_start`'s file at 999.98 and 440.05 Hz and at the level they were written
+(peak 0.25), and neither the HAL nor `audioserver` restarted. It isn't clean yet: on a busy Mac, 9 of 14 runs of 5 s had 1 to 8 slips of
+about 15 ms, and a phone image had none in 4 (#5168). The card's mixer has only the two channel maps.
+
+**Not checked:** the microphone in a car. EVS and the cluster display aren't modeled.
 
 **Checked offline** against `system-images;android-34-ext9;android-automotive;arm64-v8a` r5
 (`scripts/inspect-image.py`, `emu -avd Car34 -dry-run`): the image ships `build.prop` beside it,

@@ -8,7 +8,7 @@
 //! rooted guest, a pushed one-shot that calls `clock_gettime` works for any adb user.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -150,9 +150,8 @@ impl Drop for PersistentShell {
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            Runs::Stream(stream) => {
-                let _ = stream.shutdown(Shutdown::Both);
-            }
+            // The reader too, though the guest may never answer the close.
+            Runs::Stream(stream) => crate::end_connection(stream),
         }
     }
 }
@@ -202,6 +201,36 @@ mod tests {
             i.set(i.get() + 1);
             v
         }
+    }
+
+    /// The shell's output, which says when the thread reading it let it go.
+    struct Output(TcpStream, mpsc::Sender<()>);
+
+    impl Read for Output {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+
+    impl Drop for Output {
+        fn drop(&mut self) {
+            let _ = self.1.send(());
+        }
+    }
+
+    /// Dropping a shell ends the thread reading it, though its guest hangs: connected and silent (#5061).
+    #[test]
+    fn dropping_a_shell_ends_its_reader_when_the_guest_hangs() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_guest, _) = listener.accept().unwrap();
+        let (tx, ended) = mpsc::channel();
+        let (stdin, stdout) = (stream.try_clone().unwrap(), Output(stream.try_clone().unwrap(), tx));
+        let mut shell = PersistentShell::over(Runs::Stream(stream), Box::new(stdin), stdout, Duration::from_millis(200));
+        assert!(shell.run("true").unwrap_err().contains("didn't answer"));
+        assert_eq!(ended.try_recv(), Err(mpsc::TryRecvError::Empty), "the reader waits while the shell is kept");
+        drop(shell);
+        assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok(()), "the reader outlives the shell");
     }
 
     #[test]

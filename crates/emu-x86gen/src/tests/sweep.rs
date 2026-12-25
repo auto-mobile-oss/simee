@@ -6,6 +6,7 @@ use emu_x86dec::{Mode, Model, decode};
 
 use super::{block, kernel, user};
 use crate::alu::{Effect, Raw, Shape, effect_by_tables, known_effect};
+use crate::{CodeMode, HostCpu, Key, Unit, generate};
 
 /// `shl rdx, 3`: flags that are nowhere but in the host's.
 const HOST_ONLY: &[u8] = &[0x48, 0xc1, 0xe2, 3];
@@ -13,6 +14,8 @@ const HOST_ONLY: &[u8] = &[0x48, 0xc1, 0xe2, 3];
 const PUT_OFF: &[u8] = &[0x48, 0x39, 0xc8];
 /// `sub rcx, rsi`: flags a point has no name for.
 const NAMELESS: &[u8] = &[0x48, 0x29, 0xf1];
+/// The same with RBX and RBP, which a `rep movs` leaves alone, and `mov rdx, [rdx]`, whose check loses the host's.
+const LOST: &[u8] = &[0x48, 0x29, 0xeb, 0x48, 0x8b, 0x12];
 /// `sub rcx, rsi` and `mov rdx, [rbx]`, whose check takes the host's: they are to be had from the registers only, and a point
 /// still has no name for them.
 const RECOMPUTED: &[u8] = &[0x48, 0x29, 0xf1, 0x48, 0x8b, 0x13];
@@ -65,9 +68,10 @@ fn every_block_keeps_the_rules() {
                 assert_eq!(known, effect_by_tables(&insn, &Raw::new(own), &shape), "{own:02x?}");
             }
         }
-        for before in [HOST_ONLY, PUT_OFF, NAMELESS, RECOMPUTED] {
+        for before in [HOST_ONLY, PUT_OFF, NAMELESS, LOST, RECOMPUTED] {
             let source = [before, own, READS].concat();
-            let key = if blocks % 2 == 0 { user() } else { kernel() };
+            // Each start with either, in turns.
+            let key = if blocks % 3 == 0 { user() } else { kernel() };
             let (unit, _) = block(&key, &source).expect("the first instruction is known");
             assert!(usize::from(unit.source_len) >= before.len(), "{own:02x?}");
             blocks += 1;
@@ -108,4 +112,53 @@ pub(super) fn most_of_what_a_guest_executes_is_translated() {
         println!("{:9.4}% {form}", share(*count));
     }
     assert!(share(yes) > 90.0, "{:.3}%", share(yes));
+}
+
+/// The interpreter knows a TSC that isn't the host's, and faults where CR4.TSD says so.
+#[test]
+fn a_counter_is_read_only_where_it_is_the_hosts() {
+    let made = |host, mode| {
+        let key = Key { mode, ..super::user() };
+        generate(host, &Model::ANDROID, &key, None, &[0x0f, 0x31], &mut Unit::default()).is_ok()
+    };
+    let own = HostCpu { tsc: true, ..HostCpu::default() };
+    assert!(made(own, super::USER));
+    assert!(!made(HostCpu::default(), super::USER));
+    assert!(!made(own, CodeMode(super::USER.0 | CodeMode::NO_TSC)));
+}
+
+/// A bit's address changes the host's flags on the way out too, so flags that a point has no name for are saved before it.
+#[test]
+fn flags_without_a_name_are_saved_before_a_bits_address() {
+    // sub eax, 2bh; mov rdx, [rdi]; btr [r15], rax; and with mov [r15], rax in its place, whose way out can work them out.
+    let made = |last: &[u8]| {
+        let source = [&[0x83, 0xe8, 0x2b, 0x48, 0x8b, 0x17], last, READS].concat();
+        block(&user(), &source).expect("the generator knows all of it").1.saved
+    };
+    assert_eq!((made(&[0x49, 0x0f, 0xb3, 0x07]), made(&[0x49, 0x89, 0x07])), (1, 0));
+}
+
+/// `pop` to memory that rsp points near counts 8 more, and those have to fit too.
+#[test]
+fn a_pop_whose_displacement_wraps_is_the_interpreters() {
+    let known = |form: &[u8], d: u32| block(&kernel(), &[form, &d.to_le_bytes(), &[0xf4]].concat()).is_some();
+    // pop [rsp + d]; pop [rsp + rax + d]
+    for form in [&[0x8f, 0x84, 0x24][..], &[0x8f, 0x84, 0x04]] {
+        assert_eq!([0x7fff_fff7, 0x7fff_fff8, 0x7fff_ffff, 0x8000_0000].map(|d| known(form, d)), [true, false, false, true]);
+    }
+    // A 32-bit address wraps by itself: pop [esp + d]. One without rsp in it counts nothing more: pop [rcx + d].
+    assert!(known(&[0x67, 0x8f, 0x84, 0x24], 0x7fff_ffff) && known(&[0x8f, 0x81], 0x7fff_ffff));
+}
+
+/// Flags that nobody reads may be nowhere by the time the counter is read, which changes the host's.
+#[test]
+fn the_counter_after_flags_nobody_wants() {
+    // cmp rax, 1; mov eax, 5; rdtsc or rdtscp; add ebx, ecx; hlt
+    for counter in [&[0x0f, 0x31][..], &[0x0f, 0x01, 0xf9]] {
+        let code = [&[0x48, 0x83, 0xf8, 1, 0xb8, 5, 0, 0, 0], counter, &[0x01, 0xcb, 0xf4]].concat();
+        assert!(block(&kernel(), &code).is_some());
+        // The same where somebody does: setb bl instead of the add.
+        let code = [&[0x48, 0x83, 0xf8, 1, 0xb8, 5, 0, 0, 0], counter, &[0x0f, 0x92, 0xc3, 0xf4]].concat();
+        assert!(block(&kernel(), &code).is_some());
+    }
 }

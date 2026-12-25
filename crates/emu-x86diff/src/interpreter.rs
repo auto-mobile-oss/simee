@@ -328,8 +328,10 @@ impl Machine {
             if let Some(vector) = s.rip.checked_sub(STUBS).filter(|at| at / STUB_LEN < 256 && at % STUB_LEN == 0) {
                 return self.unwind(s, (vector / STUB_LEN) as u8);
             }
-            // A trap after the instruction that began with TF set (SDM 3A 19.3.1.4).
-            if trap {
+            // A trap after the instruction that began with TF set (SDM 3B 20.3.1.4), but for these, which go by the flags they
+            // load (tests/calls.rs).
+            let calls = matches!(insn.op(), Op::Syscall | Op::Sysret | Op::Sysretq);
+            if if calls { s.rflags & rflags::TF != 0 } else { trap } {
                 return vectored(Exception::debug());
             }
         }
