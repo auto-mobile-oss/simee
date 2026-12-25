@@ -215,7 +215,7 @@ mod mem;
 mod regs;
 mod vector;
 
-pub use count::Tally;
+pub use count::{Tally, WORDS, flags_tally};
 pub use emu_x86math::{FlagsAt, Point, Term};
 pub use flags::Counts;
 
@@ -328,10 +328,20 @@ pub fn generate_counting(
         held: false,
         x87: false,
         cold: Vec::with_capacity(16),
+        block: &block,
+        fates: if host.count { count::fates(&block) } else { Vec::new() },
+        at: 0,
+        origin: count::Origin::Entry,
+        made: 0,
+        found: Flags::HOST,
+        found_only_host: true,
+        worked_out: true,
     };
     g.tally_block(&block);
+    g.tally_entry();
     let mut ended = false;
     for (i, d) in block.iter().enumerate() {
+        (g.at, g.found) = (i, g.flags);
         if let Kind::Flow(flow) = d.shape.kind {
             g.branch(d, flow);
             ended = true;
@@ -343,6 +353,7 @@ pub fn generate_counting(
         }
         g.guest += d.insn.len() as u16;
     }
+    g.at = block.len();
     out.source_len = g.guest;
     // What an `sti` holds back waits for the next instruction, which isn't here.
     if unknown || g.held {
@@ -416,6 +427,18 @@ struct Gen<'a> {
     /// The block has called [`area::stub::X87`].
     x87: bool,
     cold: Vec<OutOfLine>,
+    /// For counting only, from here on: the block and what becomes of the flags from each instruction on.
+    block: &'a [Decoded],
+    fates: Vec<count::Fate>,
+    /// The number of the instruction being translated.
+    at: usize,
+    /// What made the flags, which instruction, and where the ones before it were.
+    origin: count::Origin,
+    made: usize,
+    found: Flags,
+    found_only_host: bool,
+    /// They have been in the host's flags: not a compare put off.
+    worked_out: bool,
 }
 
 impl Gen<'_> {
@@ -488,7 +511,7 @@ pub mod area {
     pub const RUNTIME: usize = 0x8f0;
 
     /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
-    pub const TALLY: usize = 0xe80;
+    pub const TALLY: usize = 0x1_9000;
 
     /// 512 TLB entries of 32 bytes.
     pub const KERNEL_TLB: usize = 0x1000;
@@ -500,7 +523,7 @@ pub mod area {
     pub const KERNEL_JUMPS: usize = 0x9000;
     /// The current process's part, which has the same three tables. What comes before it is mapped again
     /// in front of every process's.
-    pub const USER: usize = 0x1_9000;
+    pub const USER: usize = 0x1_a000;
     pub const USER_TLB: usize = USER;
     pub const USER_PAGES: usize = USER + 0x4000;
     pub const USER_JUMPS: usize = USER + 0x8000;

@@ -23,9 +23,10 @@ use emu_x86cpu::{CodeMode, offset};
 use emu_x86dec::{Mem, Reg};
 use emu_x86math::{ENTRY, INDEX_SHIFT, PAGE, page_tag, tlb_offset};
 
+use crate::count::{Reader, Site};
 use crate::emit::{A, Address, Alu, Asm, Bytes, NE, Opcode, Rm};
 use crate::flow::Cold;
-use crate::regs::{Home, RBP, RSP, SCRATCH, SCRATCH2, STACK, home};
+use crate::regs::{Home, RBP, RSP, SCRATCH, SCRATCH2, STACK, bit, home};
 use crate::{Gen, Tally, area};
 
 /// `emu_x86math::tlb_mask`, which can't make a constant.
@@ -122,6 +123,17 @@ impl Place {
             Place::Other(s) => Place::Bit(s, number, size),
             Place::Bit(..) => return None,
         })
+    }
+
+    /// The registers it is made of.
+    pub fn uses(self) -> u16 {
+        let sum = |s: Sum| s.base.map_or(0, bit) | s.index.map_or(0, |(r, _)| bit(r));
+        match self {
+            Place::Stack(_) => bit(RSP),
+            Place::Fixed(_) => 0,
+            Place::Other(s) => sum(s),
+            Place::Bit(s, number, _) => sum(s) | bit(number),
+        }
     }
 
     /// Puts the address in [`SCRATCH`]. Leaves the flags but for [`Place::Bit`], and changes [`SCRATCH2`].
@@ -239,8 +251,14 @@ impl Gen<'_> {
         // A bit's address is worked out with the flags gone, on the way out too: a point there needs a record, which a source without one
         // whose host copy an earlier check has lost doesn't give.
         if matches!(place, Place::Bit(..)) {
-            self.flags.recorded(&mut self.asm, self.counts);
+            self.recorded();
         }
+        let site = match place {
+            Place::Stack(_) => Site::Stack,
+            Place::Fixed(_) => Site::Fixed,
+            Place::Other(_) | Place::Bit(..) => Site::Table,
+        };
+        self.tally_clobber(site, self.kept || matches!(place, Place::Bit(..)), Some(place));
         self.flags.clobber(self.kept || matches!(place, Place::Bit(..)), &mut self.asm, self.counts);
         let tag = if access.write { WRITE_TAG } else { READ_TAG };
         let limit = PAGE as u32 - u32::from(access.size);
@@ -325,9 +343,17 @@ impl Gen<'_> {
         let miss = Miss { at, done: self.asm.here(), place, access };
         self.out_of_line(Cold::Miss(miss));
         if self.kept {
-            self.flags.recorded(&mut self.asm, self.counts);
+            self.recorded();
         }
         operand
+    }
+
+    /// [`crate::flags::Flags::recorded`], counted.
+    pub fn recorded(&mut self) {
+        if self.flags.record().is_none() {
+            self.tally_back(SCRATCH2, Reader::Record);
+        }
+        self.flags.recorded(&mut self.asm, self.counts);
     }
 
     /// Leaves a locked access at the address in [`SCRATCH`] to the interpreter if it crosses into another cache line. One

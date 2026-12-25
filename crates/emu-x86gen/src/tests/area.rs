@@ -8,7 +8,8 @@ fn the_areas_parts_do_not_overlap() {
     let (tlb, pages, jumps) = (512 * 32, 4 * area::PAGES, 16 * area::JUMPS);
     assert_eq!(area::KERNEL_TLB + tlb, area::KERNEL_PAGES);
     assert_eq!(area::KERNEL_PAGES + pages, area::KERNEL_JUMPS);
-    assert_eq!(area::KERNEL_JUMPS + jumps, area::USER);
+    assert_eq!(area::KERNEL_JUMPS + jumps, area::TALLY);
+    assert_eq!(area::TALLY + 4096, area::USER);
     assert_eq!(area::USER_TLB + tlb, area::USER_PAGES);
     assert_eq!(area::USER_PAGES + pages, area::USER_JUMPS);
     assert_eq!(area::USER_JUMPS + jumps, area::BOTH_TLB);

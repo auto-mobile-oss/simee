@@ -7,6 +7,7 @@
 
 use emu_x86math::{align_padding, page_tag};
 
+use crate::count::Site;
 use crate::emit::{Address, Alu, Asm, Bytes, NE, Opcode, Rm};
 use crate::flags::{given, needed};
 use crate::flow::Cold;
@@ -89,6 +90,7 @@ impl Gen<'_> {
         let request = Rm::area(area::REQUEST);
         if !checked && self.flags.only_host() {
             self.counts.flagless += 1;
+            self.tally_flagless();
             self.asm.mov(SCRATCH2, RCX);
             self.asm.load(RCX, request, 4);
             // jrcxz past the jump
@@ -98,6 +100,7 @@ impl Gen<'_> {
             let on = self.asm.here();
             self.out_of_line(Cold::Poll { at, on, spared: true });
         } else {
+            self.tally_clobber(Site::Poll, checked, None);
             self.flags.clobber(checked, &mut self.asm, self.counts);
             self.asm.alu_imm(Alu::Cmp, request, 0, 4);
             let at = self.asm.jcc(NE);
@@ -143,6 +146,7 @@ impl Gen<'_> {
         let at = self.asm.here();
         let table = if self.key.mode.cpl() == 3 { area::USER_PAGES } else { area::KERNEL_PAGES };
         self.tally(Tally::Outer, 1);
+        self.tally_outer();
         self.asm.mov(SCRATCH2, RCX);
         self.asm.load(RCX, Rm::area(table + area::page_offset(self.key.pc)), 4);
         self.asm.lea(RCX, Address { base: Some(RCX), index: None, disp: number.wrapping_neg() as i32 }, 4);

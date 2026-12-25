@@ -5,6 +5,7 @@ use emu_x86cpu::{CodeMode, offset};
 use emu_x86dec::{Insn, Op, Operand};
 
 use crate::alu::{Decoded, READ, Raw, SPILL, TOP, WRITE};
+use crate::count::{Reader, Site};
 use crate::emit::{A, Alu, Bytes, E, NE, Opcode, Rm};
 use crate::flags::{Flags, needed};
 use crate::link::Go;
@@ -183,7 +184,10 @@ impl Gen<'_> {
         self.jump(area::stub::LEAVE);
     }
 
-    pub fn bring_back(&mut self) {
+    /// For the block's end.
+    pub fn bring_back(&mut self, who: Reader) {
+        self.tally_leave();
+        self.tally_back(SCRATCH2, who);
         self.flags.bring_back(&mut self.asm, self.counts);
     }
 
@@ -202,7 +206,7 @@ impl Gen<'_> {
                     self.poll(false);
                 }
                 self.let_go();
-                self.bring_back();
+                self.bring_back(Reader::End);
                 self.exit(Go::Jump, target);
             }
             Flow::Branch(condition, target) => {
@@ -211,7 +215,7 @@ impl Gen<'_> {
                     self.poll(false);
                 }
                 self.let_go();
-                self.bring_back();
+                self.bring_back(Reader::Branch);
                 self.exit(Go::If(condition), target);
                 self.tally(Tally::NotTaken, 1);
                 self.exit(Go::Jump, next);
@@ -222,7 +226,7 @@ impl Gen<'_> {
                     self.poll(false);
                 }
                 self.let_go();
-                self.bring_back();
+                self.bring_back(Reader::End);
                 self.asm.bytes(&[0xe3, 0]);
                 let taken = self.asm.here() - 1;
                 self.tally(Tally::NotTaken, 1);
@@ -248,6 +252,8 @@ impl Gen<'_> {
                 self.asm.load(SCRATCH2, from, 8);
                 self.canonical();
                 self.let_go();
+                self.tally_leave();
+                self.tally_back(SCRATCH, Reader::End);
                 self.flags.bring_back_with(SCRATCH, &mut self.asm, self.counts);
                 self.move_stack(8 + i32::from(drop));
                 self.constant_mode();
@@ -262,12 +268,15 @@ impl Gen<'_> {
                     self.touch();
                     self.asm.load(SCRATCH2, from, 8);
                 } else {
+                    self.tally_clobber(Site::Other, false, None);
                     self.flags.clobber(false, &mut self.asm, self.counts);
                     self.register_target(d);
                 }
                 self.canonical();
                 if !call {
                     self.let_go();
+                    self.tally_leave();
+                    self.tally_back(SCRATCH, Reader::End);
                     self.flags.bring_back_with(SCRATCH, &mut self.asm, self.counts);
                     self.indirect();
                     return;
@@ -288,7 +297,7 @@ impl Gen<'_> {
             }
             Flow::Syscall => {
                 self.tally(Tally::Syscall, 1);
-                self.bring_back();
+                self.bring_back(Reader::End);
                 self.asm.mov(SCRATCH2, RCX);
                 self.asm.load(RCX, Rm::area(area::SYSCALL_MODE), 8);
                 // jrcxz
@@ -302,6 +311,7 @@ impl Gen<'_> {
             }
             Flow::Sysret => {
                 self.tally(Tally::Sysret, 1);
+                self.tally_clobber(Site::Other, false, None);
                 self.flags.clobber(false, &mut self.asm, self.counts);
                 self.asm.alu_imm(Alu::Cmp, Rm::area(area::SYSRET_MODE), 0, 8);
                 let refused = self.asm.jcc(E);
@@ -343,7 +353,7 @@ impl Gen<'_> {
     /// A call's push, with the flags in the host's after it.
     fn push_return(&mut self, next: u64) {
         let to = self.check(TOP, WRITE);
-        self.bring_back();
+        self.bring_back(Reader::End);
         if let Ok(short) = i32::try_from(next as i64) {
             self.touch();
             self.asm.modrm(Opcode::sized(0xc7, 8), 0, to, Bytes::None, &short.to_le_bytes());
@@ -362,7 +372,7 @@ impl Gen<'_> {
         if self.leaves(next) {
             self.poll(false);
         }
-        self.bring_back();
+        self.bring_back(Reader::End);
         self.exit(Go::Jump, next);
     }
 }

@@ -132,6 +132,10 @@ impl Area {
         match self.never {}
     }
 
+    pub fn tally_at(&self, _n: usize) -> u64 {
+        match self.never {}
+    }
+
     pub fn tally(&self, _what: Tally) -> u64 {
         match self.never {}
     }

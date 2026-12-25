@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 use emu_x86dec::{Insn, Op};
-use emu_x86gen::Tally;
+use emu_x86gen::{Tally, WORDS, flags_tally};
 
 use crate::Registers;
 
@@ -59,6 +59,11 @@ impl Count {
                 let _ = writeln!(text, "{:>14} {}", area.tally(what), what.name());
             }
             let _ = writeln!(text, "{:>14} first TLB's misses", area.misses());
+            for n in 0..WORDS {
+                if let (Some(name), count @ 1..) = (flags_tally(n), area.tally_at(n)) {
+                    let _ = writeln!(text, "{count:>14} F {name}");
+                }
+            }
         }
         let mut left: Vec<_> = self.left.iter().collect();
         left.sort_by_key(|(how, n)| (std::cmp::Reverse(**n), **how));

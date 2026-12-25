@@ -8,6 +8,7 @@ use emu_x86cpu::{Blocked, CodeMode, Msrs, Segment, offset, rflags, seg};
 use emu_x86dec::{Insn, Op, Operand as Of, Reg};
 use emu_x86math::Term;
 
+use crate::count::{Reader, Site};
 use crate::emit::{Address, Alu, Asm, Bytes, E, NE, Opcode, Rm};
 use crate::flags::{ARITHMETIC, Flags, Source, given, needed, save};
 use crate::flow::{Cold, Flow};
@@ -704,12 +705,14 @@ impl Gen<'_> {
             Kind::PopTo => self.pop_to(d),
             Kind::PushFlags => self.push_flags(d),
             Kind::Hold => {
+                self.tally_clobber(Site::Other, true, None);
                 self.flags.clobber(true, &mut self.asm, self.counts);
                 self.asm.alu_imm(Alu::And, Rm::area(area::STATE + offset::RFLAGS), !(rflags::IF as i32), 4);
             }
             Kind::Release => self.release(next.is_some_and(|n| n.shape.stays())),
             Kind::PopFlags => self.pop_flags(d),
             Kind::Access(on) => {
+                self.tally_clobber(Site::Other, true, None);
                 self.flags.clobber(true, &mut self.asm, self.counts);
                 let flags = Rm::area(area::STATE + offset::RFLAGS);
                 let (op, value) = if on { (Alu::Or, rflags::AC as i32) } else { (Alu::And, !(rflags::AC as i32)) };
@@ -756,13 +759,17 @@ impl Gen<'_> {
         let s = &d.shape;
         let reads = s.reads_flags;
         if reads || s.flags == Effect::Part && d.flags_wanted {
+            self.tally_back(SCRATCH2, Reader::Instruction);
             self.flags.bring_back(&mut self.asm, self.counts);
         }
         // One that overwrites all the flags ends any interest in the ones before it.
         let wanted = s.flags != Effect::Full && d.flags_wanted;
+        if wanted && !self.flags.saved && self.flags.source.is_some_and(|f| f.uses() & s.writes(&d.raw) != 0) {
+            self.tally_back(SCRATCH2, Reader::Change);
+        }
         self.flags.before_change(s.writes(&d.raw), wanted, &mut self.asm, self.counts);
         if s.traps {
-            self.flags.recorded(&mut self.asm, self.counts);
+            self.recorded();
         }
         if reads || s.flags == Effect::Part && d.flags_wanted {
             needed(&self.asm);
@@ -773,6 +780,8 @@ impl Gen<'_> {
     pub fn after(&mut self, d: &Decoded, source: Option<Source>) {
         if matches!(d.shape.flags, Effect::Full | Effect::Part) {
             given(&self.asm);
+            self.made_flags(d, source.is_some());
+            self.worked_out = true;
             self.flags = Flags { host: true, saved: false, source };
         } else {
             self.flags.after_change(d.shape.writes(&d.raw));
@@ -790,6 +799,8 @@ impl Gen<'_> {
         // A compare of registers does nothing but set the flags: it can wait until they are read.
         if let Some(put_off @ (Source::Compare { .. } | Source::Test { .. })) = source {
             self.counts.deferred += 1;
+            self.made_flags(d, true);
+            self.worked_out = false;
             self.flags = Flags { host: false, saved: false, source: Some(put_off) };
             return;
         }
@@ -1047,6 +1058,7 @@ impl Gen<'_> {
 
     /// `simple`: the instruction after it can neither fault nor leave.
     fn release(&mut self, simple: bool) {
+        self.tally_clobber(Site::Other, true, None);
         self.flags.clobber(true, &mut self.asm, self.counts);
         // test dword ptr gs:[HELD_FLAGS], IF
         self.asm.modrm(Opcode::sized(0xf7, 4), 0, Rm::area(area::HELD_FLAGS), Bytes::None, &(rflags::IF as u32).to_le_bytes());
@@ -1075,6 +1087,7 @@ impl Gen<'_> {
         let kernel = self.mode.cpl() == 0;
         let from = self.check(Place::Stack(0), READ);
         // The interpreter may still find that the read faults, and then they are the ones before it. This may change r11.
+        self.tally_clobber(Site::Other, true, None);
         self.flags.put_away(0, &mut self.asm, self.counts);
         self.touch();
         self.asm.load(SCRATCH2, from, 8);
@@ -1121,6 +1134,7 @@ impl Gen<'_> {
 
     /// The host's counter and the guest's offset, in EDX and EAX with zeros above (SDM 2B, RDTSC).
     fn counter(&mut self, d: &Decoded, aux: bool) {
+        self.tally_clobber(Site::Other, true, None);
         self.flags.put_away(d.shape.implicit, &mut self.asm, self.counts);
         self.asm.bytes(if aux { &[0x0f, 0x01, 0xf9] } else { &[0x0f, 0x31] });
         // shl rdx, 32; or rax, rdx; add rax, gs:[TSC_OFFSET]; mov rdx, rax; shr rdx, 32; mov eax, eax
@@ -1133,6 +1147,7 @@ impl Gen<'_> {
     }
 
     fn string(&mut self, d: &Decoded, moves: bool, size: u8) {
+        self.tally_clobber(Site::Other, true, None);
         self.flags.put_away(d.shape.implicit, &mut self.asm, self.counts);
         self.piece(moves, size);
         let at = self.asm.jcc(NE);
