@@ -2749,6 +2749,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          already read: Android's [package, paneTitle] of the foreground app window (medium); iOS's navigation title, selected tab, \
          alert or popover, focused element and keyboard (high with a title or modal, else medium); null with no signal. Android's stock uiautomator read \
          always has null: a dump carries no pane title, so it can't know the app set one. \
+         hidden_regions (Android frames and diffs, left out when there is none): [{window, bounds, reason, area_percent}], the parts of a Compose screen, over 25% of \
+         the display each, whose content the tree likely lacks (an AndroidView that hides its descendants), so an element not found may still be there. \
          display (Android: an id from displays, active or all) cuts the frame to the windows AutoMobile's capture reads for one \
          display (its own and, on display 0 while one of them is focused or active, the keyboard and SystemUI windows of the \
          others; the nodes as read; view {name: raw, display}); active is AutoMobile's target display (0 while it has a focused or \
