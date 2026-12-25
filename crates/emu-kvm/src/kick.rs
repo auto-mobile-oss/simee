@@ -117,6 +117,11 @@ impl Running<'_> {
         }
         Ok(exit)
     }
+
+    /// [`Vcpu::complete`].
+    pub fn complete(&mut self) -> Result<()> {
+        self.vcpu.complete()
+    }
 }
 
 impl Deref for Running<'_> {

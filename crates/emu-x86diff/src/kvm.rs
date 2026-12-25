@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use emu_hvf::GuestRam;
-use emu_kvm::{CounterFile, Counters, CpuidLeaf, Error, Exit, Kicks, Registers, Result, Vcpu, Vm};
+use emu_kvm::{CounterFile, Counters, CpuidLeaf, Error, Exit, Kicks, Registers, Result, Running, Vm};
 use emu_x86cpu::{CpuModel, Fpu, rflags};
 use emu_x86dec::Mode;
 
@@ -54,21 +54,22 @@ struct Watch {
 }
 
 impl Watch {
-    fn start() -> Result<(Arc<Watch>, JoinHandle<()>)> {
+    /// The vCPU borrows it for as long as it lives, so it is never freed: a few bytes for each VM, of which a run has
+    /// one a thread.
+    fn start() -> Result<(&'static Watch, JoinHandle<()>)> {
         let kicks = Kicks::new(1).map_err(|err| Error::Kvm { call: "installing the kick signal", err })?;
-        let watch = Arc::new(Watch {
+        let watch: &'static Watch = Box::leak(Box::new(Watch {
             kicks,
             began: AtomicU64::new(0),
             limit: AtomicU64::new(0),
             since: Instant::now(),
             over: AtomicBool::new(false),
-        });
-        let own = watch.clone();
+        }));
         let thread = std::thread::spawn(move || {
-            while !own.over.load(Ordering::Relaxed) {
+            while !watch.over.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(20));
-                if own.late() {
-                    own.kicks.kick_running();
+                if watch.late() {
+                    watch.kicks.kick_running();
                 }
             }
         });
@@ -86,13 +87,13 @@ impl Watch {
 }
 
 pub struct Kvm {
-    vcpu: Vcpu,
+    vcpu: Running<'static>,
     ram: Memory,
     slots: Vec<Slot>,
     /// The vCPU about to run the monitor.
     ready: Registers,
     counters: Option<CounterFile>,
-    watch: Arc<Watch>,
+    watch: &'static Watch,
     watcher: Option<JoinHandle<()>>,
     /// Dropped last: the vCPU uses its memory.
     _vm: Vm,
@@ -182,6 +183,7 @@ impl Kvm {
         vcpu.set_registers(&ready)?;
         let counters = vcpu.counters()?;
         let (watch, watcher) = Watch::start()?;
+        let vcpu = watch.kicks.register(0, vcpu);
         let slots = (0..SLOTS).map(Slot::new).collect();
         Ok(Kvm { vcpu, ram, slots, ready, counters, watch, watcher: Some(watcher), _vm: vm, physical_bits, batches_lost: 0 })
     }
@@ -189,7 +191,6 @@ impl Kvm {
     /// Runs the vCPU until the monitor is done or the guest left in another way.
     fn enter(&mut self, limit: Duration, ports: &mut Vec<(u16, Vec<u8>)>) -> Left {
         self.watch.limit.store(limit.as_millis() as u64, Ordering::Relaxed);
-        let _running = self.watch.kicks.register(0);
         self.watch.began.store(self.watch.now(), Ordering::Relaxed);
         let left = loop {
             match self.vcpu.run() {
