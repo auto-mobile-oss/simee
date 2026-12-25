@@ -14,7 +14,7 @@ use emu_x86gen::{ExitKind, HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{By, Env, Flush, step, undefined_flags_in, undefined_result};
 use emu_x86walk::tlb::{Entry, entry};
 use emu_x86walk::{Operation, Page, Size};
-use simee_emu_x86run::{Area, Blocks, CodeMemory, Left, Memory};
+use simee_emu_x86run::{Area, Blocks, CodeMemory, Left, Memory, Vector};
 
 /// Where a program starts, or near the end of that page. Its pages, and the number each has in this process.
 const CODE: u64 = 0x40_1000;
@@ -66,9 +66,14 @@ fn page(va: u64, user: bool) -> Option<Page> {
 struct World {
     ram: Arc<GuestRam>,
     user: bool,
+    vector: Vector,
 }
 
 impl World {
+    fn new(ram: Arc<GuestRam>) -> World {
+        World { ram, user: true, vector: Vector::new().expect("stub memory") }
+    }
+
     /// The physical address of each byte.
     fn find(&self, s: &CpuState, at: u64, by: By, write: bool, len: usize) -> Result<Vec<u64>, Exception> {
         let user = by == By::User;
@@ -140,8 +145,8 @@ impl Env for World {
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
         unreachable!()
     }
-    fn vector(&mut self, _: &mut CpuState, _: &Insn, _: Option<&mut [u8]>) -> Result<(), Exception> {
-        unreachable!()
+    fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception> {
+        self.vector.run(s, insn, memory)
     }
 }
 
@@ -188,7 +193,8 @@ fn interpret(world: &mut World, program: &Program, mut s: CpuState) -> Result<(E
         let may = undefined_flags_in(&s, insn);
         let before = s.clone();
         if let Err(e) = step(&mut s, world, insn) {
-            return Ok((End { state: before, fault: Some(e) }, undefined));
+            // #XM leaves MXCSR's flags of it.
+            return Ok((End { state: CpuState { fpu: s.fpu, ..before }, fault: Some(e) }, undefined));
         }
         // A shift by nothing defines nothing.
         let wrote = if may == 0 && s.rflags == before.rflags { 0 } else { f.written | f.cleared | f.set };
@@ -280,7 +286,7 @@ impl Cpu {
             area: Area::new().expect("an area"),
             code: CodeMemory::new(CACHE).expect("code memory"),
             memory: Memory::new(ram.clone()),
-            world: World { ram, user: true },
+            world: World::new(ram),
             table: Table::default(),
             next: 0,
             seen: Seen::default(),
@@ -403,7 +409,7 @@ impl Cpu {
                     assert_eq!(own, e, "{insn:?}");
                     self.seen.exceptions += 1;
                 }
-                Some(End { state: before, fault: Some(e) })
+                Some(End { state: CpuState { fpu: s.fpu, ..before }, fault: Some(e) })
             }
             Ok(_) => {
                 assert!(matches!(left, None | Some(Left::Interpret)), "{left:?} for {insn:?}, which doesn't fault");
@@ -432,10 +438,15 @@ fn instruction(r: &mut Random) -> Vec<u8> {
         }
         match r.below(5) {
             0 | 1 => b.push(0x0f),
-            2 if r.one_in(10) => b.extend([0x0f, 0x38]),
+            2 if r.one_in(4) => b.extend([0x0f, 0x38]),
+            3 if r.one_in(6) => b.extend([0x0f, 0x3a]),
+            // x87
+            4 if r.one_in(5) => b.push(0xd8 | r.below(8) as u8),
             _ => {}
         }
-        b.push(r.next() as u8);
+        if b.last().is_none_or(|b| b & 0xf8 != 0xd8) {
+            b.push(r.next() as u8);
+        }
         // ModRM: a register, or memory not far from one.
         let modrm = r.next() as u8;
         b.push(if modrm >> 6 == 2 && !r.one_in(8) { modrm & 0x7f } else { modrm });
@@ -453,7 +464,7 @@ fn instruction(r: &mut Random) -> Vec<u8> {
         if insn.mem().is_some_and(|m| m.rip_relative) {
             continue;
         }
-        let key = Key { pc: CODE, frame: CODE, mode: emu_x86cpu::CodeMode(2) };
+        let key = Key { pc: CODE, frame: CODE, mode: emu_x86cpu::CodeMode(2 | emu_x86cpu::CodeMode::SSE) };
         if generate(HostCpu::default(), &Model::ANDROID, &key, None, &b, &mut Unit::default()).is_ok() {
             return b;
         }
@@ -490,6 +501,39 @@ fn joined(r: &mut Random, parts: &mut [Vec<u8>], start: u64) {
     }
 }
 
+/// Registers for SSE and x87: numbers near each other, zeros, denormals, infinities and NaNs. Each rounding mode, FTZ
+/// and DAZ, and mostly every exception masked.
+fn floats(r: &mut Random, image: &mut [u8; 512]) {
+    let mut few = |one_in: u64| if r.one_in(one_in) { r.next() } else { 0 };
+    let masks = (few(6), few(6));
+    let control = 0x37f & !(masks.0 as u16 & 0x3f) | (r.next() as u16 & 0xf00);
+    image[..2].copy_from_slice(&control.to_le_bytes());
+    // TOP, and which registers hold something.
+    image[2..4].copy_from_slice(&((r.below(8) as u16) << 11).to_le_bytes());
+    image[4] = [0, 0xff, r.next() as u8][r.below(3) as usize];
+    let mxcsr = 0x1f80 & !((masks.1 as u32 & 0x3f) << 7) | (r.below(4) as u32) << 13 | [0, 0, 0x8000, 0x40, 0x8040][r.below(5) as usize];
+    image[24..28].copy_from_slice(&mxcsr.to_le_bytes());
+    for at in (32..160).step_by(16) {
+        let mantissa = [1 << 63, 1 << 63 | r.next(), 3 << 62, r.next(), 0][r.below(5) as usize];
+        let exponent = [0x3fff, 0x3fff + r.below(70), 0x7fff, 0, r.next() & 0x7fff][r.below(5) as usize] as u16;
+        image[at..at + 8].copy_from_slice(&mantissa.to_le_bytes());
+        image[at + 8..at + 10].copy_from_slice(&(exponent | (r.next() as u16 & 0x8000)).to_le_bytes());
+    }
+    for at in (160..416).step_by(8) {
+        let sign = r.next() & (1 << 63 | 1 << 31);
+        let any = r.next();
+        let value = match r.below(8) {
+            0 => 0,
+            1 => any,
+            2 => (1.0 + any as f64 / 2f64.powi(60)).to_bits(),
+            3 => [f64::INFINITY.to_bits(), 0x7ff8_0000_0000_0001, 0x7ff0_0000_0000_0001, any >> 12][(any & 3) as usize],
+            4 => [0x7f80_0000_7f80_0001, 0x7fc0_0001_0000_0001, 0x0040_0000_007f_ffff, 0x7f7f_ffff_0080_0000][(any & 3) as usize],
+            _ => 0x3f80_0000_3f80_0000 + (any & 0x03ff_ffff_03ff_ffff),
+        };
+        image[at..at + 8].copy_from_slice(&(value ^ sign).to_le_bytes());
+    }
+}
+
 /// 64-bit code in ring 3 or 0, with registers that often point at data.
 fn state(r: &mut Random) -> CpuState {
     let mut s = CpuState::reset(true);
@@ -500,7 +544,8 @@ fn state(r: &mut Random) -> CpuState {
     s.seg[seg::CS] = Segment { attrs: 0xa09b | dpl, ..data };
     s.msr.efer = efer::LMA | efer::LME;
     s.cr0 = cr0::PE | cr0::PG | cr0::WP;
-    s.cr4 = cr4::SMAP | cr4::OSFXSR;
+    s.cr4 = cr4::SMAP | cr4::OSFXSR | if r.one_in(8) { 0 } else { cr4::OSXMMEXCPT };
+    floats(r, &mut s.fpu.0);
     s.rflags = rflags::ONE | rflags::IF | r.next() & rflags::ARITHMETIC | if !user && r.one_in(2) { rflags::AC } else { 0 };
     for reg in &mut s.gpr {
         *reg = match r.below(8) {
@@ -565,7 +610,12 @@ fn compare(cpu: &mut Cpu, other: &mut World, parts: &[Vec<u8>], start: &CpuState
     };
     cpu.world.ram.write(16 << 12, &memory).expect("in RAM");
     let got = cpu.run(&program, start, random);
-    let known = |s: &CpuState| CpuState { rflags: s.rflags & !undefined, ..s.clone() };
+    let known = |s: &CpuState| {
+        let mut s = CpuState { rflags: s.rflags & !undefined, ..s.clone() };
+        // The x87's pointers to its last instruction and operand, which translated code has none of.
+        s.fpu.0[6..24].fill(0);
+        s
+    };
     let show = || {
         let list: Vec<String> = parts.iter().map(|p| format!("{p:02x?}")).collect();
         format!("fill {fill:#x}\nfrom {:x?} flags {:#x}\n{}", start.gpr, start.rflags, list.join("\n"))
@@ -590,7 +640,7 @@ fn compare(cpu: &mut Cpu, other: &mut World, parts: &[Vec<u8>], start: &CpuState
 fn programs(seed: u64, count: u64, len: u64, jumps: bool) -> Seen {
     let times = std::env::var("EMU_X86_PROGRAMS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let count = count * times;
-    let (mut cpu, mut other) = (Cpu::new(), World { ram: ram(), user: true });
+    let (mut cpu, mut other) = (Cpu::new(), World::new(ram()));
     for n in 0..count {
         let mut r = Random(seed ^ n.wrapping_mul(0x2545_f491_4f6c_dd1d));
         let mut parts: Vec<Vec<u8>> = (0..1 + r.below(len)).map(|_| instruction(&mut r)).collect();
@@ -629,7 +679,7 @@ fn programs_with_jumps_do_what_the_interpreter_does() {
 /// Instructions that may write no flags at all, between a compare and what reads its flags.
 #[test]
 fn a_shift_by_nothing_keeps_the_flags_before_it() {
-    let (mut cpu, mut other) = (Cpu::new(), World { ram: ram(), user: true });
+    let (mut cpu, mut other) = (Cpu::new(), World::new(ram()));
     let mut r = Random(4);
     // eax, dword ptr [rsi], and shld eax, edx: by cl.
     let shifts: [&[u8]; 4] = [&[0xd3, 0xe0], &[0xd3, 0x3e], &[0xd3, 0xd0], &[0x0f, 0xa5, 0xd0]];
