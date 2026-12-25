@@ -11,6 +11,11 @@ const CHUNK: usize = 512;
 /// Counters of [`Lines::begin_store`]. Pages that share one only refuse each other's blocks now and then.
 const STORING: usize = 64;
 
+/// Alone in its lines: an experiment.
+#[derive(Debug, Default)]
+#[repr(align(128))]
+struct Alone<T>(T);
+
 #[derive(Debug)]
 struct Chunk {
     lines: [AtomicU64; CHUNK],
@@ -31,9 +36,9 @@ struct Page<'a> {
 pub struct Lines {
     chunks: Box<[OnceLock<Box<Chunk>>]>,
     /// How often [`Lines::keep`] ran, in any page.
-    kept: AtomicU64,
+    kept: Alone<AtomicU64>,
     /// Stores that are being made without a write tag, by page number.
-    storing: [AtomicU32; STORING],
+    storing: [Alone<AtomicU32>; STORING],
 }
 
 impl Lines {
@@ -41,8 +46,8 @@ impl Lines {
     pub fn new(pages: usize) -> Lines {
         Lines {
             chunks: (0..pages.div_ceil(CHUNK)).map(|_| OnceLock::new()).collect(),
-            kept: AtomicU64::new(0),
-            storing: [const { AtomicU32::new(0) }; STORING],
+            kept: Alone(AtomicU64::new(0)),
+            storing: [const { Alone(AtomicU32::new(0)) }; STORING],
         }
     }
 
@@ -81,7 +86,7 @@ impl Lines {
     /// `kept` one higher.
     pub fn keep(&self, frame: u64, lines: u64) {
         if let Some(p) = self.page(frame) {
-            self.kept.store(self.kept.load(Relaxed) + 1, Relaxed);
+            self.kept.0.store(self.kept.0.load(Relaxed) + 1, Relaxed);
             p.lines.store(p.lines.load(Relaxed) & lines, Release);
         }
     }
@@ -93,7 +98,7 @@ impl Lines {
     }
 
     fn storing(&self, frame: u64) -> &AtomicU32 {
-        &self.storing[(frame / 4096) as usize % STORING]
+        &self.storing[(frame / 4096) as usize % STORING].0
     }
 
     /// Before a slow store to the page first reads its marks. The fence pairs with the one in [`Lines::mark`]: the translator marks, then
@@ -121,7 +126,7 @@ impl Lines {
     /// have missed the tag and cleared the bit.
     pub fn allow_writes(&self, frame: u64, insert: impl FnOnce()) -> bool {
         let Some(p) = self.page(frame) else { return false };
-        let kept = self.kept.load(Acquire);
+        let kept = self.kept.0.load(Acquire);
         // A page of code stays untagged, so that its next translation needn't clear anything.
         if p.lines.load(Acquire) != 0 {
             return false;
@@ -131,7 +136,7 @@ impl Lines {
         }
         insert();
         fence(SeqCst);
-        p.lines.load(Acquire) == 0 && self.kept.load(Relaxed) == kept
+        p.lines.load(Acquire) == 0 && self.kept.0.load(Relaxed) == kept
     }
 
     /// After [`Lines::mark`]: whether a vCPU may have a write tag for the page, or a store on its way that used one.
