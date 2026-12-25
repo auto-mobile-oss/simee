@@ -272,6 +272,8 @@ impl CrashSignal {
 
 /// The marker line before the activity dump in [`android_command`]'s output.
 const MARK: &str = "@@simee-app-state:activities";
+/// The marker line before the pid of a process that isn't named for the package.
+const OTHER: &str = "@@simee-app-state:other";
 /// The marker line before the freezer state.
 const FROZEN: &str = "@@simee-app-state:frozen";
 
@@ -289,7 +291,7 @@ fn other_pids(package: &str) -> String {
 /// whatever the one before did, and it ends with the dump.
 pub fn android_command(package: &str) -> String {
     format!(
-        "p=$(pidof -s {package}); [ -n \"$p\" ] || p=$({} | head -n 1); echo \"$p\"; echo {FROZEN}; [ -n \"$p\" ] && c=$(sed -n 's/^0:://p' /proc/\"$p\"/cgroup \
+        "p=$(pidof -s {package}); [ -n \"$p\" ] || {{ p=$({} | head -n 1); echo {OTHER}; }}; echo \"$p\"; echo {FROZEN}; [ -n \"$p\" ] && c=$(sed -n 's/^0:://p' /proc/\"$p\"/cgroup \
          2>/dev/null) && [ -n \"$c\" ] && cat /sys/fs/cgroup\"$c\"/cgroup.freeze 2>/dev/null; echo {MARK}; dumpsys -t 3 \
          activity activities",
         other_pids(package)
@@ -298,21 +300,30 @@ pub fn android_command(package: &str) -> String {
 
 /// An Android app's state from [`android_command`]'s output: its pid, whether it is in front
 /// (the resumed activity of display 0 is one of its), and whether its process is frozen. An
-/// output without the dump's marker (the shell didn't run) is an error that quotes it.
+/// output without the dump's marker (the shell didn't run) is an error that quotes it. An app in front
+/// with no process of its own name is the process its activity runs in, not the first of the others.
 pub fn android(out: &str, package: &str) -> Result<(State, Option<i32>, Option<bool>), String> {
     let Some((head, activities)) = out.split_once(MARK) else {
         return Err(format!("reading {package}'s state: {}", out.trim()));
     };
     let (pid_text, frozen_text) = head.split_once(FROZEN).unwrap_or((head, ""));
-    let pid = pid_text.split_whitespace().next().and_then(|w| w.parse::<i32>().ok());
+    let pid = pid_text.split_whitespace().last().and_then(|w| w.parse::<i32>().ok());
     let frozen = match frozen_text.trim() {
         "1" => Some(true),
         "0" => Some(false),
         _ => None,
     };
-    let front = crate::foreground::resumed(activities, 0).is_some_and(|r| r.package == package);
-    let suspended = pid.and(frozen);
-    Ok((classify(pid, front, suspended), pid, suspended))
+    let front = crate::foreground::resumed(activities, 0).filter(|r| r.package == package);
+    let mut suspended = pid.and(frozen);
+    let mut pid = pid;
+    if let Some(r) = &front
+        && pid_text.contains(OTHER)
+        && let Some(own) = crate::foreground::process_of(activities, &r.record)
+        && pid != Some(own)
+    {
+        (pid, suspended) = (Some(own), None);
+    }
+    Ok((classify(pid, front.is_some(), suspended), pid, suspended))
 }
 
 /// The marker [`android_signal_command`] prints once its `kill` succeeded.
@@ -584,8 +595,20 @@ mod tests {
         // No process found: terminated behind another app, but in front whatever its process is called.
         let out = format!("\n{FROZEN}\n{MARK}\n{}", activities("com.google.android.apps.nexuslauncher"));
         assert_eq!(android(&out, "com.example.app"), Ok((State::Terminated, None, None)));
-        let out = format!("\n{FROZEN}\n{MARK}\n{}", activities("com.example.app"));
+        let out = format!("{OTHER}\n\n{FROZEN}\n{MARK}\n{}", activities("com.example.app"));
         assert_eq!(android(&out, "com.example.app"), Ok((State::Foreground, None, None)));
+        // The Google app (API 35): `:interactor` is the first of its processes, and `:search` is on screen.
+        let front = format!(
+            "{}    * Hist  #0: ActivityRecord{{a1b2 u0 com.example.app/.Main t12}}\n      app=ProcessRecord{{85c4 1573:com.example.app:search/u0a143}}\n",
+            activities("com.example.app")
+        );
+        let out = format!("{OTHER}\n1436\n{FROZEN}\n0\n{MARK}\n{front}");
+        assert_eq!(android(&out, "com.example.app"), Ok((State::Foreground, Some(1573), None)));
+        let out = format!("{OTHER}\n1436\n{FROZEN}\n0\n{MARK}\n{}", activities("com.google.android.apps.nexuslauncher"));
+        assert_eq!(android(&out, "com.example.app"), Ok((State::Background, Some(1436), Some(false))));
+        // A process named for the package stays the app's.
+        let out = format!("4321\n{FROZEN}\n0\n{MARK}\n{front}");
+        assert_eq!(android(&out, "com.example.app"), Ok((State::Foreground, Some(4321), Some(false))));
         assert!(android("/system/bin/sh: pidof: inaccessible", "com.example.app").expect_err("no mark").contains("pidof"));
     }
 
