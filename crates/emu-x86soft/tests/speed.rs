@@ -128,6 +128,41 @@ fn speed_of_a_miss_with_a_walk() {
     }
 }
 
+/// INVLPG of a page of 4 KiB that is cached, and the walk for it after that. Data and code in a page of 2 MiB elsewhere are cached too,
+/// as a kernel's always are.
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_dropping_a_page() {
+    // 2 MiB of addresses from 1 GiB + 2 MiB on, all of them the page at 3 MiB; the tables are at 2 MiB.
+    const TABLES: u64 = 0x20_0000;
+    const AT: u64 = 0x4020_0000;
+    let prepare = |g: &Guest| {
+        g.word(LARGE - 0x1000 + 8, TABLES | 7);
+        g.word(TABLES + 8, (TABLES + 0x1000) | 7);
+        for i in 0..512 {
+            g.word(TABLES + 0x1000 + 8 * i, 0x30_0067);
+        }
+        // ret
+        g.word(0x38_0000, 0xc3);
+    };
+    let before = |a: &mut CodeAssembler| {
+        a.mov(r12, AT)?;
+        a.mov(rax, 0x38_0000u64)?;
+        a.call(rax)?;
+        a.mov(rax, qword_ptr(0x38_0000))
+    };
+    for engine in engines() {
+        let of = |drops: bool| {
+            time(engine, rounds(engine, 200_000, 1_000_000), prepare, before, |a| {
+                a.mov(rax, qword_ptr(r12))?;
+                if drops { a.invlpg(ptr(r12)) } else { a.nop() }
+            })
+        };
+        let ((all, counters), (few, _)) = (of(true), of(false));
+        println!("{engine:?}: {:.1} ns for an invlpg and the walk after it ({all:.1} less {few:.1}), {counters:?}", all - few);
+    }
+}
+
 /// SYSCALL, SWAPGS twice and SYSRET, and nothing else but the loop.
 #[test]
 #[ignore = "a measurement: run it in release"]

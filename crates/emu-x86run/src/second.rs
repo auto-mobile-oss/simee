@@ -207,6 +207,10 @@ impl Second {
         first..first + WAYS
     }
 
+    pub fn lab_pieces(&self, va: u64) -> bool {
+        (0..SLOTS).filter_map(|i| self.get(i)).any(|s| s.size() != Size::Small && (s.va() ^ va) & !offset_mask(s.size()) == 0)
+    }
+
     /// Takes the write tag of slot `i` away.
     pub fn make_read_only(&mut self, i: usize) {
         let mut slot = self.load(i);

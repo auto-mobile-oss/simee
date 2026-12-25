@@ -1,0 +1,61 @@
+name: x86 links miss lab
+
+# This branch's only: where a TLB miss and a dropped page spend their time. Goes away with the branch.
+on:
+  push:
+    branches: [work/x86-links-miss]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-links-miss-lab-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+  CARGO_PROFILE_DIST_STRIP: none
+  CARGO_PROFILE_DIST_DEBUG: line-tables-only
+
+jobs:
+  profile:
+    strategy:
+      fail-fast: false
+      matrix:
+        turn: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: lscpu | grep 'Model name'
+      - run: python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy linux-tools-common "linux-tools-$(uname -r)" >/dev/null
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 kernel.perf_event_max_sample_rate=20000
+      - name: Build
+        run: |
+          for test in speed kernel; do
+            bin=$(cargo test --locked --profile dist -p simee-emu-x86soft --test "$test" --no-run --message-format json | jq -r 'select(.executable != null) | .executable' | grep "/$test-")
+            cp "$bin" "$RUNNER_TEMP/$test"
+          done
+      - name: The kernel, with counts of dropped pages
+        if: ${{ !cancelled() }}
+        run: |
+          export SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu"
+          for _ in 1 2 3; do "$RUNNER_TEMP/kernel" --ignored --nocapture --exact kernel_runs_its_first_program 2>&1 | grep -E '^(Translate|lab)' | cut -c1-420; done
+      - name: Speed
+        if: ${{ !cancelled() }}
+        run: for _ in 1 2 3; do SIMEE_X86_ENGINE=translate "$RUNNER_TEMP/speed" --ignored --nocapture --test-threads 1 2>&1 | grep -E 'Translate|lab' | cut -c1-200; done
+      - name: The profile of a miss
+        if: ${{ !cancelled() }}
+        run: |
+          SIMEE_X86_ENGINE=translate perf record -q -e cpu-clock -F 15000 -o perf.data "$RUNNER_TEMP/speed" --ignored --exact speed_of_a_miss_with_a_walk >/dev/null
+          perf report -i perf.data --stdio --no-children -g none --percent-limit 0.4 2>/dev/null | grep -v '^#' | grep -v '^$' | cut -c1-160
+          echo "::group::annotated"
+          perf annotate -i perf.data --stdio -l --percent-limit 1 2>/dev/null | grep -E '^ +[0-9]+\.[0-9]+ |Percent|^ +: +[0-9a-f]+ <' | awk '/Percent/ || $1 >= 0.7' | cut -c1-190
+          echo "::endgroup::"

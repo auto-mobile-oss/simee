@@ -285,6 +285,23 @@ pub struct Area {
     pub(crate) here: Box<fault::Here>,
     /// The stamp of the [`CodeMemory`](crate::CodeMemory) it ran from last, or 0.
     pub(crate) code: u64,
+    lab: [u64; 16],
+}
+
+impl Drop for Area {
+    fn drop(&mut self) {
+        let names = ["user, one set", "user, all sets", "kernel, one set", "kernel, all sets"];
+        for (n, name) in names.iter().enumerate() {
+            let count = self.lab[n].max(1);
+            eprintln!(
+                "lab area drop_page {name}: {} times, {} ticks each, {} code slots each, {} with pieces of that page",
+                self.lab[n],
+                self.lab[4 + n] / count,
+                self.lab[8 + n] / count,
+                self.lab[12 + n]
+            );
+        }
+    }
 }
 
 // SAFETY: the raw pointers in `here` are to memory `pages` and `returns` own, which moves with the area. Only the
@@ -343,6 +360,7 @@ impl Area {
             calls: None,
             here: Box::new(here),
             code: 0,
+            lab: [0; 16],
         };
         // SAFETY: the state's place in the area, which nothing refers to yet.
         unsafe { area.base().add(area::STATE).cast::<CpuState>().write(CpuState::reset(true)) };
@@ -619,9 +637,31 @@ impl Area {
                     self.renew_view();
                 }
             }
-            Flush::Page { va, pcid } => self.drop_page(va, pcid, true),
-            Flush::PageNotGlobal { va, pcid } => self.drop_page(va, pcid, false),
+            Flush::Page { va, pcid } | Flush::PageNotGlobal { va, pcid } => {
+                let from = self.lab_now();
+                let all = self.second.candidates(va, self.spaces[usize::from(pcid) % 4096]).len() == SLOTS;
+                let mut code = 0;
+                for table in std::iter::once(None).chain((0..VIEWS).map(Some)) {
+                    let c = self.code_pages(table);
+                    if c.any {
+                        code += ((emu_x86walk::offset_mask(c.largest) >> 12) as usize + 1).min(area::PAGES);
+                    }
+                }
+                let pieces = self.second.lab_pieces(va);
+                self.drop_page(va, pcid, matches!(what, Flush::Page { .. }));
+                let took = self.lab_now() - from;
+                let n = usize::from(all) + 2 * usize::from(va >> 63 != 0);
+                self.lab[n] += 1;
+                self.lab[4 + n] += took;
+                self.lab[8 + n] += code as u64;
+                self.lab[12 + n] += u64::from(pieces);
+            }
         }
+    }
+
+    fn lab_now(&self) -> u64 {
+        // SAFETY: reads the clock.
+        unsafe { std::arch::x86_64::_rdtsc() }
     }
 
     fn put_space(&mut self, space: u16) {

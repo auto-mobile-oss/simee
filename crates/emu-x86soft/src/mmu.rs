@@ -64,6 +64,14 @@ pub(crate) struct Tlb {
     global: u64,
     /// The 2 MiB and 1 GiB pages that have pieces here, by a hash of their number: one bit each, and maybe some that have none.
     large: [u64; 2],
+    lab: [u64; 3],
+}
+
+impl Drop for Tlb {
+    fn drop(&mut self) {
+        let [all, scans, ns] = self.lab;
+        eprintln!("lab tlb drop_page {all} times, {scans} of them all slots, {} ns each of those", ns / scans.max(1));
+    }
 }
 
 fn large_bit(size: Size, va: u64) -> u64 {
@@ -73,7 +81,7 @@ fn large_bit(size: Size, va: u64) -> u64 {
 
 impl Tlb {
     fn new() -> Tlb {
-        Tlb { slots: vec![EMPTY; SLOTS].into(), spaces: vec![0; 4096].into(), floor: 2, newest: 1, global: 1, large: [0; 2] }
+        Tlb { slots: vec![EMPTY; SLOTS].into(), spaces: vec![0; 4096].into(), floor: 2, newest: 1, global: 1, large: [0; 2], lab: [0; 3] }
     }
 
     fn space(&mut self, pcid: u16) -> u64 {
@@ -118,6 +126,7 @@ impl Tlb {
     }
 
     fn drop_page(&mut self, va: u64, pcid: u16, global_too: bool) {
+        self.lab[0] += 1;
         let (space, global) = (self.space(pcid), self.global);
         let whose = |s: &Slot| s.space == space || global_too && s.space == global;
         let slot = &mut self.slots[(va >> 12) as usize % SLOTS];
@@ -128,6 +137,8 @@ impl Tlb {
             return;
         }
         // Any piece of a larger page over `va` goes, wherever it is.
+        self.lab[1] += 1;
+        let from = std::time::Instant::now();
         self.large = [0; 2];
         for slot in self.slots.iter_mut().filter(|s| s.space != 0 && s.page.size != Size::Small) {
             let at = slot.number << 12;
@@ -137,6 +148,7 @@ impl Tlb {
                 self.large[usize::from(slot.page.size == Size::Huge)] |= large_bit(slot.page.size, at);
             }
         }
+        self.lab[2] += from.elapsed().as_nanos() as u64;
     }
 }
 
