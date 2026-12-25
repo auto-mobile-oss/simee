@@ -16,7 +16,7 @@ use emu_x86gen::{ExitKind, Key};
 use emu_x86math::{REGIONS, Regions, line_mask};
 
 use crate::table::{Packed, Table, Writer};
-use crate::{BlockId, Host, PageId, Patch};
+use crate::{BlockId, Host, Link, Linked, PageId, Patch};
 
 /// A block or an exit: its region in the top 4 bits, its index there below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,9 +106,12 @@ struct Region {
     exits: Vec<Exit>,
     /// Every block's points, one after the other.
     points: Vec<u8>,
-    /// It held other code before.
-    reused: bool,
+    /// For each [`PIECE`] of the region, up to the last block's entry, the first block that begins in it or after it.
+    starts: Vec<u32>,
 }
+
+/// How many bytes of code share a number in [`Region::starts`]: about a block, and 1/64 of the code's size for the numbers.
+const PIECE: u32 = 256;
 
 /// A page of RAM that has marked lines.
 #[derive(Clone, Copy, Debug)]
@@ -144,6 +147,8 @@ pub struct Books {
     /// Counts the changes to marked lines, so that a translator can tell whether its bytes may be old.
     pub changes: u64,
     next_block: u32,
+    /// Blocks from before this one may be linked to: [`Books::may_be_linked`].
+    linkable: BlockId,
     /// 0 when they ran out.
     next_page: u32,
     pub evictions: u32,
@@ -215,6 +220,7 @@ impl Books {
             most_pages: PAGES,
             changes: 0,
             next_block: 0,
+            linkable: BlockId(0),
             next_page: 1,
             evictions: 0,
             sweeps: 0,
@@ -294,6 +300,10 @@ impl Books {
         let r = self.regions.region_of(entry) as usize;
         self.current = r;
         let at = At::new(r, self.region[r].blocks.len());
+        let pieces = ((entry - r as u32 * self.regions.region_size()) / PIECE) as usize + 1;
+        // Blocks go in one after the other, so no later one begins in a piece before this.
+        let starts = &mut self.region[r].starts;
+        starts.resize(pieces.max(starts.len()), at.index() as u32);
         let next = std::mem::replace(&mut self.frame(key.frame()).first, at);
         let region = &mut self.region[r];
         if region.blocks.is_empty() {
@@ -329,25 +339,32 @@ impl Books {
         self.pages.get_mut(&key.page()).expect("a page keeps its number as long as it has such a block")
     }
 
-    /// Whether other code was at `entry` before.
-    pub fn is_reused(&self, entry: u32) -> bool {
-        self.region[self.regions.region_of(entry) as usize].reused
+    /// The number that the next block gets: the code of all before it is stored.
+    pub fn newest(&self) -> BlockId {
+        BlockId(self.next_block)
+    }
+
+    /// Every CPU has serialized since the code of the blocks before `stored` was.
+    pub fn may_be_linked(&mut self, stored: BlockId) {
+        if stored.is_after(self.linkable) {
+            self.linkable = stored;
+        }
     }
 
     pub fn publish(&mut self, table: &Table, key: Packed, id: BlockId, entry: u32) {
         table.insert(&mut self.writer, key, crate::Block { id, entry });
     }
 
-    /// Links an exit, if it can go to `to`. True when it goes there now.
-    pub fn link(&mut self, from: BlockId, exit: u16, to: BlockId, host: &dyn Host) -> bool {
-        let (Some((f, from)), Some((t, to))) = (self.living(from), self.living(to)) else { return false };
+    /// Links an exit, if it can go to `to`.
+    pub fn link(&mut self, Link { from, exit, to: target }: Link, host: &dyn Host) -> Linked {
+        let (Some((f, from)), Some((t, to))) = (self.living(from), self.living(target)) else { return Linked::Never };
         if exit >= from.exits {
-            return false;
+            return Linked::Never;
         }
         let e = At::new(f.region(), from.exits_at as usize + usize::from(exit));
         let was = *self.exit(e);
         if was.to != NONE {
-            return was.to == t;
+            return if was.to == t { Linked::Done } else { Linked::Never };
         }
         let arrives = match was.kind {
             // The vCPU has this page, so it needs no check.
@@ -357,8 +374,11 @@ impl Books {
             _ => None,
         };
         let Some(arrives) = arrives.filter(|&a| was.target == to.key.pc && emu_x86math::patch(was.at.into(), a.into()).is_some()) else {
-            return false;
+            return Linked::Never;
         };
+        if !self.linkable.is_after(target) {
+            return Linked::Later;
+        }
         if let Some(n) = to.incoming.get() {
             self.exit(n).prev = e;
         }
@@ -366,7 +386,7 @@ impl Books {
         (exit.to, exit.next, exit.prev) = (t, to.incoming, NONE);
         self.block(t).incoming = e;
         host.patch(Patch { at: was.at, to: arrives });
-        true
+        Linked::Done
     }
 
     /// Takes an exit out of its target's list. Its displacement stays as it is.
@@ -433,16 +453,9 @@ impl Books {
         self.frame(frame).changed = self.changes;
     }
 
-    /// The lines of the page that a block was translated from.
-    pub fn used_lines(&mut self, frame: u64) -> u64 {
-        let mut lines = 0;
-        let mut b = self.frames.get(&frame).map_or(NONE, |f| f.first);
-        while let Some(at) = b.get() {
-            let r = self.block(at);
-            lines |= r.lines();
-            b = r.next;
-        }
-        lines
+    /// Whether a living block was translated from the page.
+    pub fn has_blocks(&self, frame: u64) -> bool {
+        self.frames.get(&frame).is_some_and(|f| f.first != NONE)
     }
 
     /// Whether the oldest region is the next to go: all hold code, and the last half of the newest is left.
@@ -494,7 +507,7 @@ impl Books {
         region.blocks.clear();
         region.exits.clear();
         region.points.clear();
-        region.reused = true;
+        region.starts.clear();
         self.cleared = 0;
         self.sweep_pages();
         self.evictions = self.evictions.wrapping_add(1);
@@ -521,8 +534,13 @@ impl Books {
     }
 
     fn index_at(&self, host: u32) -> Option<(&Region, usize)> {
-        let region = self.region.get(self.regions.region_of(host) as usize)?;
-        let i = region.blocks.partition_point(|b| b.entry <= host).checked_sub(1)?;
+        let r = self.regions.region_of(host);
+        let region = self.region.get(r as usize)?;
+        let piece = ((host - r * self.regions.region_size()) / PIECE) as usize;
+        let start = |p: usize| region.starts.get(p).map_or(region.blocks.len(), |&i| i as usize);
+        // One that begins in this piece, or the last one before it.
+        let (first, end) = (start(piece), start(piece + 1));
+        let i = (first + region.blocks[first..end].partition_point(|b| b.entry <= host)).checked_sub(1)?;
         let b = &region.blocks[i];
         (host - b.entry < b.len).then_some((region, i))
     }
@@ -531,6 +549,44 @@ impl Books {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every offset, against the ranges themselves: blocks shorter than a piece and longer than several, gaps, and a region that is
+    /// filled a second time with others.
+    #[test]
+    fn a_host_offset_finds_its_block_wherever_the_pieces_end() {
+        let mut b = Books::new(Regions::new(1 << 16).expect("room"));
+        let table = Table::new(1 << 12);
+        let mut n = 0;
+        for round in 0..2 {
+            let mut all: Vec<(u32, u32, BlockId)> = Vec::new();
+            let mut at = 0;
+            for len in [1, 16, 17, 239, 256, 257, 1, 1024, 3, 600].into_iter().skip(round) {
+                let key = Packed { pc: n, place: 1 << 24 };
+                n += 64;
+                let id = b.add(&New { key, entry: at, len, outer: None, exits: &[], source_len: 1, points: &[] });
+                all.push((at, len, id));
+                at += len.next_multiple_of(16);
+            }
+            assert!(at <= b.regions.region_size());
+            for host in 0..b.regions.region_size() {
+                let real = all.iter().find(|&&(at, len, _)| (at..at + len).contains(&host)).map(|&(.., id)| id);
+                assert_eq!(b.id_at(host), real, "offset {host} in round {round}");
+            }
+            assert_eq!([b.id_at(b.regions.region_size()), b.id_at(!0)], [None; 2]);
+            b.clear_out(&table, usize::MAX, true, &Nobody);
+            b.empty_oldest();
+        }
+    }
+
+    struct Nobody;
+    impl Host for Nobody {
+        fn write(&self, _: BlockId, _: u32, _: &[u8]) {}
+        fn patch(&self, _: Patch) {}
+        fn serialize(&self) {}
+        fn forget(&self, _: usize) {}
+        fn clear_write_tags(&self, _: usize, _: u64) {}
+        fn poke(&self, _: usize) {}
+    }
 
     /// The guest maps pages, jumps there, and nothing is ever translated.
     #[test]

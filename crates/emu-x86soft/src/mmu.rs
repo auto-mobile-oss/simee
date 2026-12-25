@@ -4,6 +4,8 @@
 //! The interpreter runs through this alone, on every host. Translated code has a TLB of its own in its area; the vCPU's
 //! loop takes the entries for that from here ([`Bus::translate`]) and passes on what [`Bus::flushes`] collected.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use emu_lapic::{Access as ApicAccess, Effect, Ended};
 use emu_x86cache::{Grace, Inside, Removed};
 use emu_x86cpu::{CpuModel, CpuState, Exception, cr0, rflags};
@@ -12,10 +14,13 @@ use emu_x86interp::{By, Env, Flush};
 use emu_x86run::{Memory, Vector, aligned_pieces};
 use emu_x86walk::tlb::{current_pcid, usable};
 use emu_x86walk::{
-    Access, Cpu, FAULT_PRESENT, FAULT_RESERVED, Operation, Outcome, Page, Paging, Size, fault_code, offset_mask, physical, walk,
+    ACCESSED, Access, Cpu, Cursor, DIRTY, FAULT_PRESENT, FAULT_RESERVED, Operation, Outcome, Page, Paging, Size, Step, allows,
+    entry_address, fault_code, is_canonical, offset_mask, physical, root, step, walk,
 };
 
-use crate::irq::{self, Irq, Mail, request};
+use crate::irq::{self, Irq};
+use crate::mailbox::{Mail, request};
+use crate::spent::Part;
 use crate::time::Source;
 use crate::translate::Code;
 use crate::{Board, Counters, Inner};
@@ -137,6 +142,85 @@ impl Tlb {
     }
 }
 
+/// How many tables of the last level a vCPU has at hand, 2 MiB of addresses each.
+const TABLES: usize = 64;
+
+/// A table of the last level and the way there, as CPUs keep them too (SDM 5.10.3): the walk's upper levels are read again only after a
+/// flush, or another CR3.
+#[derive(Clone, Copy)]
+struct Table<'a> {
+    /// The linear address by 2 MiB.
+    number: u64,
+    /// [`Shortcuts::epoch`] when it was found.
+    epoch: u64,
+    at: Cursor,
+    words: &'a [AtomicU64; 512],
+}
+
+struct Shortcuts<'a> {
+    tables: Box<[Option<Table<'a>>]>,
+    /// Another number after each flush. Any flush drops all: `invlpg` too has to drop those of the whole PCID (SDM 5.10.4.1).
+    epoch: u64,
+    /// CR3, and what else decides which entries are good ones.
+    registers: (u64, bool, bool),
+}
+
+impl<'a> Shortcuts<'a> {
+    fn new() -> Shortcuts<'a> {
+        Shortcuts { tables: vec![None; TABLES].into(), epoch: 0, registers: (0, false, false) }
+    }
+
+    fn forget(&mut self) {
+        self.epoch += 1;
+    }
+
+    /// What `walk` would find, without a write to any table. `None` when it is for that to say: a fault, a bit to set, a large page, or
+    /// tables that aren't in RAM.
+    fn find(&mut self, memory: &'a Memory, paging: &Paging, va: u64, access: Access) -> Option<Page> {
+        let registers = (paging.cr3, paging.la57, paging.no_execute);
+        if self.registers != registers {
+            self.registers = registers;
+            self.forget();
+        }
+        let (number, epoch) = (va >> 21, self.epoch);
+        let slot = &mut self.tables[number as usize % TABLES];
+        let table = match *slot {
+            Some(t) if t.number == number && t.epoch == epoch => t,
+            _ => {
+                let (at, words) = descend(memory, paging, va)?;
+                *slot.insert(Table { number, epoch, at, words })
+            }
+        };
+        let entry = table.words[(va >> 12) as usize % 512].load(Ordering::Acquire);
+        let needed = if access.kind == Operation::Write { ACCESSED | DIRTY } else { ACCESSED };
+        match step(paging, table.at, entry) {
+            Step::Page(page) if entry & needed == needed && allows(paging, page, access) => Some(page),
+            // A fault may only come from what is in memory now (SDM 5.10.4.1, page faults), so the walk begins at the root.
+            _ => {
+                *slot = None;
+                None
+            }
+        }
+    }
+}
+
+/// The table of the last level for `va`, when every entry on the way has its accessed bit.
+fn descend<'a>(memory: &'a Memory, paging: &Paging, va: u64) -> Option<(Cursor, &'a [AtomicU64; 512])> {
+    if !is_canonical(va, paging.la57) {
+        return None;
+    }
+    let mut at = root(paging);
+    while at.level > 1 {
+        let words = memory.words(at.table)?;
+        let entry = words[entry_address(at.table, at.level, va) as usize / 8 % 512].load(Ordering::Acquire);
+        at = match step(paging, at, entry) {
+            Step::Table(next) if entry & ACCESSED != 0 => next,
+            _ => return None,
+        };
+    }
+    Some((at, memory.words(at.table)?))
+}
+
 /// Memory for a page walk. The accessed and dirty bits it sets may be in a page that holds code, like any other store.
 struct Tables<'a, 'b> {
     memory: &'a Memory,
@@ -200,6 +284,7 @@ pub(crate) struct Bus<'a> {
     /// [`Irq::page`], or [`NOWHERE`]. Only a write of IA32_APIC_BASE moves it.
     apic: u64,
     walks_as: Cpu,
+    shortcuts: Shortcuts<'a>,
     /// The page of the last fetch.
     here: Option<Here>,
     /// Blocks that a walk took away, and that nobody has waited for yet: [`Bus::settle`].
@@ -233,6 +318,7 @@ impl<'a> Bus<'a> {
             offset: 0,
             unsupported: None,
             walks_as: Cpu { physical_bits: model.physical_bits, huge_pages: model.huge_pages() },
+            shortcuts: Shortcuts::new(),
             here: None,
             unsettled: Vec::new(),
             walk_stored: false,
@@ -259,6 +345,16 @@ impl<'a> Bus<'a> {
         result
     }
 
+    /// Has a device do something.
+    fn on_board<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.outside(|b| {
+            let before = b.counters.spent.enter(Part::Board);
+            let result = f(b);
+            b.counters.spent.leave(before);
+            result
+        })
+    }
+
     pub fn paging(&self, s: &CpuState) -> Paging {
         Paging::new(self.walks_as, s.cr0, s.cr3, s.cr4, s.msr.efer, s.rflags)
     }
@@ -276,6 +372,11 @@ impl<'a> Bus<'a> {
             return Ok(Some(page));
         }
         self.counters.tlb_misses += 1;
+        if let Some(page) = self.shortcuts.find(self.memory, &paging, va, access) {
+            self.counters.walks += 1;
+            self.tlb.insert(va, pcid, page);
+            return Ok(Some(page));
+        }
         loop {
             self.counters.walks += 1;
             let mut tables = Tables { memory: self.memory, code: self.code, unsettled: &mut self.unsettled, stored: &mut self.walk_stored };
@@ -293,9 +394,23 @@ impl<'a> Bus<'a> {
                 Outcome::Fault(code) => Err(Exception::page_fault(code, va)),
                 // Reads where nothing is give ones, and an entry of all ones sets reserved bits.
                 Outcome::NoMemory(_) => Err(Exception::page_fault(fault_code(&paging, access, FAULT_PRESENT | FAULT_RESERVED), va)),
+                // Somebody else changed the entry in between, so somebody gets on. Who wants this vCPU out meanwhile waits a round or
+                // two: an exclusive step has stopped the others by then.
                 Outcome::Again => continue,
             };
         }
+    }
+
+    /// [`Bus::page`] for the TLB of translated code, which has asked its own tables: the interpreter's TLB is left alone where a shortcut will do.
+    pub fn page_for_area(&mut self, s: &CpuState, va: u64, access: Access) -> Option<Page> {
+        if s.cr0 & cr0::PG != 0
+            && let Some(page) = self.shortcuts.find(self.memory, &self.paging(s), va, access)
+        {
+            self.counters.tlb_misses += 1;
+            self.counters.walks += 1;
+            return Some(page);
+        }
+        self.page(s, va, access).ok()?
     }
 
     /// The page that the instruction at `at` is fetched from, with paging. It stays good until something is flushed. `None` for the
@@ -346,7 +461,7 @@ impl<'a> Bus<'a> {
             return self.apic_read(at as u16 & 0xfff, into);
         }
         if !self.memory.read(at, into) {
-            self.outside(|b| {
+            self.on_board(|b| {
                 for (from, len) in device_parts(at, into.len()) {
                     b.board.mmio_read(b.cpu, at + from as u64, &mut into[from..from + len]);
                 }
@@ -374,7 +489,8 @@ impl<'a> Bus<'a> {
 
     /// Runs `write`, a store to physical memory, and has the blocks made from those bytes taken away.
     fn watched(&mut self, at: u64, len: usize, write: &mut dyn FnMut()) {
-        let Some(code) = self.code else { return write() };
+        // Blocks come from RAM alone (`Vcpu::make`).
+        let Some(code) = self.code.filter(|_| self.memory.is_ram(at)) else { return write() };
         let removed = code.store(at, len as u64, write);
         if !removed.gone().is_empty() {
             self.taken_away(&removed);
@@ -392,7 +508,7 @@ impl<'a> Bus<'a> {
         let mut done = false;
         self.watched(at, from.len(), &mut || done |= self.memory.write(at, from));
         if !done {
-            self.outside(|b| {
+            self.on_board(|b| {
                 for (to, len) in device_parts(at, from.len()) {
                     b.board.mmio_write(b.cpu, at + to as u64, &from[to..to + len]);
                 }
@@ -437,18 +553,29 @@ impl<'a> Bus<'a> {
         // Only whole ones are written.
         let Some(value) = from.first_chunk::<4>().filter(|_| offset & 15 == 0) else { return };
         let now = self.source.at(self.source.now(), self.offset);
+        if offset == APIC_SVR {
+            self.irq.receive(&self.mail[self.cpu]);
+        }
         let effect = self.irq.change().mmio_write(offset, u32::from_le_bytes(*value), now);
         self.act(effect);
+    }
+
+    /// Ends the level-triggered interrupts that the APIC was turned off for: see [`Irq::refused`].
+    pub fn end_refused(&mut self) {
+        for vector in self.irq.refused() {
+            self.on_board(|b| b.board.eoi(vector));
+        }
     }
 
     /// Does what a register write asks for.
     fn act(&mut self, effect: Effect) {
         self.irq.publish(&self.mail[self.cpu]);
+        self.end_refused();
         match effect {
             Effect::None => {}
             Effect::Eoi(Ended { vector, broadcast, .. }) => {
                 if broadcast {
-                    self.outside(|b| b.board.eoi(vector));
+                    self.on_board(|b| b.board.eoi(vector));
                 }
             }
             Effect::Send(ipi) => {
@@ -465,6 +592,11 @@ fn device_parts(at: u64, len: usize) -> impl Iterator<Item = (usize, usize)> {
     let rest = if whole.is_some() { 0 } else { len };
     whole.into_iter().chain(aligned_pieces(at as usize, rest))
 }
+
+/// The spurious-interrupt vector register, which has the APIC's switch, in its page and as an MSR in x2APIC mode (SDM volume 3A, 13.9 and
+/// table 13-6).
+const APIC_SVR: u16 = 0xf0;
+const X2APIC_SVR: u32 = 0x80f;
 
 /// #GP(0).
 const REFUSED: Exception = Exception::protection(0);
@@ -532,10 +664,8 @@ impl Env for Bus<'_> {
                 }
                 return Ok(());
             }
-            if new.is_none() && size <= 8 {
-                return Ok(());
-            }
-            // 16 bytes weren't loaded in one step, so an answer that stores nothing is checked too.
+            // One that stores nothing is a full barrier as well (SDM 9.2.3.9), and 16 bytes weren't loaded in one step: so
+            // it stores what is there, as a CPU does (SDM 2A, CMPXCHG).
             let mut done = None;
             let mut exchange = || done = self.memory.compare_exchange(at, size, old, new.unwrap_or(old));
             match new {
@@ -570,11 +700,11 @@ impl Env for Bus<'_> {
     }
 
     fn port_read(&mut self, port: u16, into: &mut [u8]) {
-        self.outside(|b| b.board.port_read(b.cpu, port, into));
+        self.on_board(|b| b.board.port_read(b.cpu, port, into));
     }
 
     fn port_write(&mut self, port: u16, from: &[u8]) {
-        self.outside(|b| b.board.port_write(b.cpu, port, from));
+        self.on_board(|b| b.board.port_write(b.cpu, port, from));
     }
 
     fn msr_read(&mut self, number: u32) -> Result<u64, Exception> {
@@ -588,6 +718,9 @@ impl Env for Bus<'_> {
 
     fn msr_write(&mut self, number: u32, value: u64) -> Result<(), Exception> {
         let now = self.source.at(self.source.now(), self.offset);
+        if matches!(number, IA32_APIC_BASE | X2APIC_SVR) {
+            self.irq.receive(&self.mail[self.cpu]);
+        }
         let effect = match number {
             IA32_APIC_BASE => {
                 let was = self.apic;
@@ -625,6 +758,7 @@ impl Env for Bus<'_> {
             self.unsupported = Some("paging outside long mode");
         }
         self.tlb.flush(what);
+        self.shortcuts.forget();
         self.here = None;
         if self.code.is_some() && what != Flush::Nothing {
             self.flushes.push(what);

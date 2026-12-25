@@ -508,11 +508,11 @@ pub(crate) fn ensure_checked(
     if knob.checked == Some(want) {
         return Ok(json!({"skipped": "already-checked", "checked": want, "target": seen.at}));
     }
-    // On iOS only the switch itself flips; Android's row and switch both do, and its press point is
-    // already clear of what covers it.
-    if let Some(b) = knob.bounds.filter(|_| seen.typed.platform == "ios") {
-        let (x, y) = b.center();
-        seen.point = (i64::from(x), i64::from(y));
+    // On iOS only the switch itself flips; Android's row and switch both do.
+    if seen.typed.platform == "ios" {
+        let (x, y) = lookup::press_point(&seen.typed, found.window, &knob.key)
+            .map_err(|e| format!("selector {}: its switch can't be pressed: {e}; nothing was sent", target.name))?;
+        seen.point = (x, y);
         seen.at["x"] = json!(x);
         seen.at["y"] = json!(y);
         call.entry("hold_ms").or_insert(json!(SWITCH_HOLD_MS));

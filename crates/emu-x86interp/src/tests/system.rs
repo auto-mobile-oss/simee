@@ -418,6 +418,17 @@ fn a_system_call_and_back() {
     assert_eq!((s.rip, s.cpl(), s.rflags), (CODE + 2, 3, flags));
     assert_eq!((s.seg[seg::CS], s.seg[seg::SS]), (start.seg[seg::CS], start.seg[seg::SS]));
 
+    // Of STAR's RPLs only SYSCALL's SS keeps its own, and the CPL is CS's.
+    for rpl in 0..4 {
+        let (mut s, mut ram) = user_mode();
+        s.msr.star = u64::from(UCODE32 & !3 | rpl) << 48 | u64::from(KCODE | rpl) << 32;
+        goes(&mut s, &mut ram, &[0x0f, 0x05]);
+        assert_eq!((s.seg[seg::CS].selector, s.seg[seg::SS].selector, s.cpl()), (KCODE, KDATA | rpl, 0));
+        assert_eq!((s.seg[seg::CS].attrs, s.seg[seg::SS].attrs), (0xa09b, 0xc093));
+        goes(&mut s, &mut ram, &[0x48, 0x0f, 0x07]);
+        assert_eq!((s.seg[seg::CS], s.seg[seg::SS]), (start.seg[seg::CS], start.seg[seg::SS]));
+    }
+
     // To 32-bit code.
     let (mut s, mut ram) = kernel();
     (s.gpr[1], s.gpr[11]) = (0xffff_ffff_0000_1000, 0);

@@ -17,6 +17,7 @@ doctest = false
 
 [dependencies]
 emu-blockmath.workspace = true
+emu-erofsmath.workspace = true
 
 [lints]
 workspace = true

@@ -269,13 +269,16 @@ impl Insn {
     }
 
     /// Whether every flag may stay as it was, whatever [`Insn::flags`] says is written: a shift or rotate by
-    /// CL whose masked count is 0, and `rep cmps` or `rep scas` with a count of 0 (SDM 2B). What was in the flags
-    /// before is then still wanted after.
+    /// CL whose masked count is 0, `rep cmps` or `rep scas` with a count of 0 (SDM 2B), and, by the
+    /// manual, `fcomi` and its kind when they raise an x87 exception that isn't masked (SDM 2A), though CPUs were seen to set
+    /// them. What was in the flags before is then still wanted after.
     pub fn may_keep_flags(&self) -> bool {
         let by_cl =
             matches!(self.op(), Op::Shl | Op::Sal | Op::Shr | Op::Sar | Op::Rol | Op::Ror | Op::Rcl | Op::Rcr | Op::Shld | Op::Shrd)
                 && self.operands().last() == Some(Operand::Reg(Reg::CL));
-        by_cl || (self.rep() || self.repne()) && self.flags().written != 0
+        by_cl
+            || matches!(self.op(), Op::Fcomi | Op::Fcomip | Op::Fucomi | Op::Fucomip)
+            || (self.rep() || self.repne()) && self.flags().written != 0
     }
 
     /// What it does to RFLAGS, when it does anything ([`Insn::may_keep_flags`]). TF, IOPL, NT and ID aren't

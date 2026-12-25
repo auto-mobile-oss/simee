@@ -528,36 +528,45 @@ pub fn wait(
             }
             Ok((value, frame)) => {
                 out.polls += 1;
-                let snap = Snapshot::of(&frame);
-                out.fingerprint = Some(snap.fingerprint());
-                match previous.take() {
-                    Some(prev) if prev.screen == snap.screen => {
-                        let d = diff(&prev, &snap);
-                        let loud = tracker.mask(&d.text);
-                        only_ticking = d.structural.is_empty() && (!d.text.is_empty() || only_ticking);
-                        if d.structural.is_empty() && loud.is_empty() {
-                            run += 1;
-                        } else {
+                // Without the app's elements nothing says the screen held still (#5111).
+                if let Some(why) = frame.unread() {
+                    (run, previous, tracker, only_ticking) = (0, None, Tracker::default(), false);
+                    out.volatile_nodes = 0;
+                    out.unsettled_by = vec![why];
+                    out.fingerprint = None;
+                    out.frame = Some(value);
+                } else {
+                    let snap = Snapshot::of(&frame);
+                    out.fingerprint = Some(snap.fingerprint());
+                    match previous.take() {
+                        Some(prev) if prev.screen == snap.screen => {
+                            let d = diff(&prev, &snap);
+                            let loud = tracker.mask(&d.text);
+                            only_ticking = d.structural.is_empty() && (!d.text.is_empty() || only_ticking);
+                            if d.structural.is_empty() && loud.is_empty() {
+                                run += 1;
+                            } else {
+                                run = 1;
+                                out.unsettled_by =
+                                    d.structural.iter().chain(&loud).take(UNSETTLED_NAMED).map(|(w, k)| format!("{w}:{k}")).collect();
+                            }
+                        }
+                        // The first read, or another screen: nothing before it says anything about this.
+                        _ => {
+                            tracker = Tracker::default();
+                            only_ticking = false;
+                            out.unsettled_by.clear();
                             run = 1;
-                            out.unsettled_by =
-                                d.structural.iter().chain(&loud).take(UNSETTLED_NAMED).map(|(w, k)| format!("{w}:{k}")).collect();
                         }
                     }
-                    // The first read, or another screen: nothing before it says anything about this.
-                    _ => {
-                        tracker = Tracker::default();
-                        only_ticking = false;
+                    out.volatile_nodes = tracker.volatile();
+                    out.frame = Some(value);
+                    previous = Some(snap);
+                    if run >= options.stable_reads {
+                        out.settled = true;
                         out.unsettled_by.clear();
-                        run = 1;
+                        break;
                     }
-                }
-                out.volatile_nodes = tracker.volatile();
-                out.frame = Some(value);
-                previous = Some(snap);
-                if run >= options.stable_reads {
-                    out.settled = true;
-                    out.unsettled_by.clear();
-                    break;
                 }
             }
         }
