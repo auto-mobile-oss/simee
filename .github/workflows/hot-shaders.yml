@@ -18,8 +18,8 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: stretch has the driver code of lavapipe-26.2.8-8.
-  BUILDS: stretch=51782203413 rows=51796184984
+  # The first is what the others are compared with: rows is the row reader, which blur is on top of.
+  BUILDS: rows=51796184984 blur=51796829306
   MODE: ""
   ROUNDS: "3"
 
