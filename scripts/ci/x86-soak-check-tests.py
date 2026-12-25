@@ -6,6 +6,7 @@ under the name MADE_UP is written after the format of such logs, for failures th
 """
 
 import gzip
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -749,6 +750,33 @@ class Images(Case):
         (self.dir / "logs-b").mkdir()
         (self.dir / "logs-b/provision.log").write_text("x")
         self.assertIn("logs-b: boots.tsv can't be read", self.check("images")[1])
+
+
+class Cost(unittest.TestCase):
+    """x86-soak-cost.py's figures. MADE UP, after the format of `dumpsys gfxinfo` and of proc(5)."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("x86_soak_cost", HERE / "x86-soak-cost.py")
+        cls.cost = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.cost)
+
+    def test_reads_gfxinfo_and_stat(self):
+        text = "Total frames rendered: 240\nJanky frames: 12 (5.00%)\n50th percentile: 9ms\n90th percentile: 21ms\n"
+        self.assertEqual(self.cost.frames(text), (240, 5, 9, 21))
+        self.assertIsNone(self.cost.frames("No process found for: a.b"))
+        self.assertEqual(self.cost.cpu_seconds("7 (emu (x) y) S 1 2 3 4 5 6 7 8 9 10 300 45 0 0"), 345)
+
+    def test_compares_within_a_round(self):
+        def line(n, arm, what, value):
+            return {"round": n, "arm": arm, "what": what, "value": value, "job": "a"}
+
+        # The host is twice as slow in round 2, which says nothing about the setting.
+        lines = [line(n, arm, "first boot, s", v * n) for n in (1, 2) for arm, v in (("kvm", 20), ("kvm+noseq", 22))]
+        lines += [line(n, arm, "WebView page: hung", v) for n, arm, v in ((1, "kvm", 1), (2, "kvm", 0), (1, "kvm+noseq", 0))]
+        said = self.cost.table(lines)
+        self.assertIn("| first boot, s | 30 (20 to 40, 2) | 33 (22 to 44, 2) | +10.0% (higher in 2 of 2 rounds) |", said)
+        self.assertIn("| WebView page: hung | 1 of 2 | 0 of 1 |  |", said)
 
 
 if __name__ == "__main__":

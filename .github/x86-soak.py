@@ -25,6 +25,8 @@ For a soak:
                            or `tries: 30`: the app's WebView page alone, so often on each arm, `each: 15` a job, on one boot
                            each, with `wait: 90` seconds for a page; what a page that hangs waits for is looked into;
                            `kvm@10` brakes the vCPUs then, after the boot, and `kvm@10all` all of emu to as much in all
+                           or `rounds: 8`: what a setting costs (`arms: kvm kvm+noseq`), boots, swipes and pages of every
+                           arm in every round, one job (scripts/ci/x86-soak-cost.py)
   shard: 240               minutes that one job may take, which runs every arm on its one host; more than that in all is
                            several jobs, each on a host of its own
   image: 36:default        <api>:<tag>; several take turns, a job each, and one that is there twice gets twice as many
@@ -53,6 +55,7 @@ DEFAULTS = {
     "minutes": "",
     "boots": "",
     "tries": "",
+    "rounds": "",
     "each": "15",
     "wait": "90",
     "refs": "",
@@ -104,8 +107,12 @@ def settings(message):
         sys.exit("arms: soft, interpreter, check, qemu, kvm or kvm@<percent>")
     if found["what"] == "images" and re.search("[@+]", found["arms"]):
         sys.exit("kvm@<percent>, +1cpu, +noseq and +ref2 are for a soak")
-    if sum(bool(found[u]) for u in ("minutes", "boots", "tries")) > 1:
-        sys.exit("one of minutes, boots and tries")
+    if sum(bool(found[u]) for u in ("minutes", "boots", "tries", "rounds")) > 1:
+        sys.exit("one of minutes, boots, tries and rounds")
+    if found["rounds"]:
+        number("rounds", 1, 50)
+        if re.search(r"@|cpu|ref", found["arms"]):
+            sys.exit("rounds: for whole arms and +noseq")
     if found["tries"]:
         number("tries", 1, 300)
         number("each", 1, 100)
@@ -151,6 +158,9 @@ def runs(found):
     unit = "boots" if found["boots"] else "minutes"
     weight = sum(p * (BOOT_MINUTES["kvm" if a == "kvm" else "slow"] if found["boots"] else 1) for a, p in part.items())
     images, out = found["image"].split(), []
+    if found["rounds"]:
+        shape = {k: found[k] for k in ("cores", "memory", "rounds")}
+        return [{"name": "host-1", "arms": arms, "image": images[0], **shape}]
     if found["tries"]:
         # As long as each may take for all of them to end within a job.
         most = 320 // len(arms)
@@ -184,6 +194,10 @@ def commands(run):
         specs = [f"{image}:{run['cores']}x{run['memory']}" for image in run["images"]]
         env = {"ARMS": " ".join(run["arms"]), "BOOT_LIMIT": str(run["limit"])}
         return [["scripts/ci/x86-image-boots.sh", "bin/emu", "out", *specs]], env
+    if "rounds" in run:
+        args = [x for key in ("image", "cores", "memory", "rounds") for x in (f"--{key}", str(run[key]))]
+        cost = [sys.executable, "-I", "scripts/ci/x86-soak-cost.py", "run", "--emu", "bin/emu", "--app", "bin/soak.apk"]
+        return [[*cost, "--out", "out", "--arms", " ".join(run["arms"]), *args]], {}
     out = []
     for part in run["parts"]:
         much = next([f"--{unit}", str(part[unit])] for unit in ("minutes", "boots", "tries") if unit in part)
