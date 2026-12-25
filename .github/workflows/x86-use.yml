@@ -15,6 +15,8 @@ name: x86 use
 #   arms: qemu soft kvm     in this order in odd rounds and the other way round in even ones
 #   rounds: 3
 #   bins: RUN               programs that an earlier run built, instead of building them
+#   windows: idle echo      of the part `profile`: what to do under `perf`, by the names of `window_*` in x86-use.py; `load` does
+#   loads: a page fault,... the loads of .github/x86-use/load.c whose names have these words
 #
 # Read the table with `gh run view <run> -R auto-mobile-oss/simee --log | sed -n '/=== TABLE/,/=== END/p'`, or from the artifact
 # `use-<part>`. A hosted runner has no quiet gate, so nothing here is for docs/benchmarks.md. This lane's branches only, never main.
@@ -57,13 +59,13 @@ jobs:
         run: |
           python3 -I - <<'PY'
           import json, os, re
-          found = {"parts": "boot ui work", "arms": "qemu soft kvm", "rounds": "3", "bins": ""}
+          found = {"parts": "boot ui work", "arms": "qemu soft kvm", "rounds": "3", "bins": "", "windows": "", "loads": ""}
           for line in os.environ["MESSAGE"].splitlines():
               key, colon, value = line.partition(":")
               if colon and key.strip() in found:
                   found[key.strip()] = value.strip()
           for key, value in found.items():
-              assert re.fullmatch(r"[a-z0-9 ]*", value), (key, value)
+              assert re.fullmatch(r"[A-Za-z0-9:,. -]*", value), (key, value)
           run = found["bins"] or os.environ["GITHUB_RUN_ID"]
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"settings={json.dumps(found)}\nparts={json.dumps(found['parts'].split())}\nbins={run}\n")

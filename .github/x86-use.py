@@ -28,6 +28,7 @@ PLAYGROUND = "dev.jasonpearson.automobile.playground/.MainActivity"
 SETTINGS = "com.android.settings/.Settings"
 FIXTURE = "dev.jasonpearson.automobile.killprofilefixture"
 BOOT_LIMIT = 900
+HERTZ = 499
 # How each arm is started, whether it may open /dev/kvm, and the line in which emu says what runs the guest's CPU.
 ARMS = {
     "qemu": ({"EMU_X86_BOARD": "qemu"}, ["-accel", "off"], False, r"guest CPU on TCG"),
@@ -611,6 +612,113 @@ class Use:
 
         self.trying(arm, "dex2oat", lambda: compile("dex2oat: 11 MB of dex to `speed`, s", "speed", FIXTURE))
         self.trying(arm, "dex2oat", lambda: compile("dex2oat: the launcher to `speed`, s", "speed", "com.android.launcher3"))
+
+    # Where the time goes.
+
+    def window(self, arm, name, what, step):
+        """`step` under `perf`: host CPU seconds by thread and by symbol. The clock of `perf` counts a thread only while it runs."""
+        data = OUT / "perf.data"
+        pids = ",".join(map(str, children(self.emu.pid)))
+        perf = subprocess.Popen(["perf", "record", "-q", "-F", str(HERTZ), "-e", "cpu-clock", "-o", str(data), "-p", pids], stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        before, began = cpu_seconds(self.emu.pid), time.monotonic()
+        self.trying(arm, what, step)
+        took, used = time.monotonic() - began, cpu_seconds(self.emu.pid) - before
+        perf.send_signal(signal.SIGINT)
+        perf.wait(120)
+        report = ["perf", "report", "-i", str(data), "-F", "sample,comm,dso,sym", "-t", "~", "--stdio"]
+        text = subprocess.run(report, capture_output=True, text=True, errors="replace").stdout
+        data.unlink(missing_ok=True)
+        file = re.sub(r"[^a-z0-9]+", "-", f"{name}-{what}".lower())
+        (OUT / f"{file}.profile").write_text(text)
+        threads, symbols = {}, {}
+        for line in text.splitlines():
+            parts = [p.strip() for p in line.split("~", 3)]
+            if line.startswith("#") or len(parts) != 4 or not parts[0].isdigit():
+                continue
+            n, comm, dso, symbol = int(parts[0]), *parts[1:]
+            vcpu = comm.startswith(("vcpu", "CPU "))
+            symbol = "translated guest code" if "simee-code" in dso or (dso.startswith("[JIT]") and vcpu) else symbol
+            thread = "vCPUs" if vcpu else re.sub(r"\d+", "#", comm)
+            threads[thread] = threads.get(thread, 0) + n
+            if vcpu:
+                symbols[dso, symbol] = symbols.get((dso, symbol), 0) + n
+        lines = [f"### {arm}: {what}: {took:.1f} s, {used:.1f} s of host CPU", ""]
+        lines += ["  ".join(f"{t} {n / HERTZ:.2f}" for t, n in sorted(threads.items(), key=lambda x: -x[1])[:12]), ""]
+        lines += [f"{n / HERTZ:7.2f} s  {dso[:24]:24}  {symbol[:120]}" for (dso, symbol), n in sorted(symbols.items(), key=lambda x: -x[1])[:35]]
+        with (OUT / "profiles.md").open("a") as to:
+            to.write("\n".join(lines) + "\n\n")
+        print("\n=== PROFILE", *lines, "=== END", sep="\n", flush=True)
+
+    def part_profile(self, arm, name):
+        def use(arm):
+            self.api = Api(str(BIN / "simee"))
+            try:
+                for what in self.set["windows"].split():
+                    step = getattr(self, f"window_{what}")
+                    # `load` has a window for each of its loads.
+                    if what == "load":
+                        step(arm)
+                    else:
+                        self.window(arm, name, what, lambda step=step: step(arm))
+                    time.sleep(5)
+            finally:
+                self.api.close()
+
+        self.used(arm, name, use)
+
+    def window_idle(self, arm):
+        time.sleep(max(60, self.completed + 300 - time.monotonic()))
+
+    def window_launcher(self, arm):
+        shell("input keyevent KEYCODE_HOME")
+        self.swipes(arm, "launcher swipes under perf", "com.android.launcher3")
+
+    def window_settings(self, arm):
+        for _ in range(6):
+            shell("am force-stop com.android.settings; input keyevent KEYCODE_HOME")
+            time.sleep(1)
+            shell(f"am start -W -n {SETTINGS}")
+
+    def window_playground(self, arm):
+        for _ in range(4):
+            shell(f"am force-stop {PLAYGROUND.split('/')[0]}; input keyevent KEYCODE_HOME")
+            time.sleep(1)
+            shell(f"am start -W -n {PLAYGROUND}")
+
+    def window_observe(self, arm):
+        shell("input keyevent KEYCODE_HOME")
+        for _ in range(40):
+            self.api("observe")
+
+    def window_dex2oat(self, arm):
+        shell(f"cmd package compile -m speed -f {FIXTURE}")
+
+    def window_install(self, arm):
+        adb("install", "-r", "-g", str(APKS / "playground-app-debug.apk"))
+
+    def window_java(self, arm):
+        shell("CLASSPATH=/data/local/tmp/load.dex app_process /data/local/tmp Load")
+
+    def window_fresh(self, arm):
+        for _ in range(10):
+            shell("/data/local/tmp/load fresh /data/local/tmp/libfresh.so")
+
+    def window_echo(self, arm):
+        for _ in range(100):
+            shell("echo hi")
+
+    def window_push(self, arm):
+        data = Path(os.environ["RUNNER_TEMP"]) / "64m"
+        data.write_bytes(os.urandom(64 << 20))
+        for _ in range(4):
+            adb("push", str(data), "/data/local/tmp/64m")
+
+    def window_load(self, arm):
+        """Each load that `loads` names, one after another, in a window of its own."""
+        for name in self.set["loads"].split(","):
+            if name.strip():
+                self.window(arm, f"load-{self.round}", name.strip(), lambda name=name: self.lines(arm, "load", f"/data/local/tmp/load '{name.strip()}'", ", ns"))
 
     def run(self):
         self.prepare()
