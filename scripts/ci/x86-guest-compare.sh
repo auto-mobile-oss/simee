@@ -7,7 +7,10 @@
 # A machine is `native=<emu>`, `qemu=<emu>` or `stock=<SDK dir with emulator/>`. Each gets a fresh AVD
 # and boots it to `sys.boot_completed`; then scripts/ci/x86-guest-collect.sh runs as root in the
 # guest and its files land in <output dir>/<machine>. The guest's clocks are read against the host's
-# before and after <drift seconds>.
+# before and after <drift seconds> (a minute at most, except on the first machine), and fail the
+# script when they gained or lost over 50 ms beyond what reading them takes.
+#
+# scripts/ci/x86-guest-diff.py then compares the machines.
 set -euo pipefail
 adb_bin=${1:?adb} prefix=${2:?avd prefix} image=${3:?sysimg} out=${4:?output dir} drift=${5:?drift seconds}
 shift 5
@@ -37,6 +40,7 @@ clocks() {
 }
 
 "$adb_bin" start-server
+bad=0
 for machine in "$@"; do
   name=${machine%%=*} what=${machine#*=}
   dir=$out/$name avd=$prefix-$name
@@ -81,4 +85,10 @@ for machine in "$@"; do
   wait "$pid" 2>/dev/null || true
   pid=
   echo "::endgroup::"
+  if ! awk 'NR == 1 { h = $1; u = $2; w = $3 } { if ($4 > r) r = $4 } END { d = $1 - h; a = $2 - u - d; b = $3 - w - d; m = 50 + 2 * r; exit !(a <= m && a >= -m && b <= m && b >= -m) }' "$dir/drift"; then
+    echo "::error::$name: $(cat "$dir/drift.txt")"
+    bad=1
+  fi
+  [ "$drift" -le 60 ] || drift=60
 done
+exit "$bad"

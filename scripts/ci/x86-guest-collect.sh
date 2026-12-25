@@ -1,3 +1,4 @@
+# shellcheck shell=sh disable=SC2012 # `ls` counts names the kernel makes; Android has no find -printf
 # Run by `sh` as root inside an Android guest: writes what the guest sees of its machine to the
 # directory $1, a file a subject (scripts/ci/x86-guest-compare.sh compares them between machines).
 out=$1
