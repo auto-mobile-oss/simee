@@ -1,0 +1,16 @@
+[package]
+name = "simee-emu-x86diff"
+description = "Compares simee's x86-64 interpreter and generated code with a real CPU."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true

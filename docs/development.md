@@ -547,8 +547,8 @@ build-for-testing` (`AutoMobileTVTest`, `AutoMobileVisionTest` and `CtrlProxyWat
 test --package-path ondevice/ios/control-proxy`. To run the iPhone runner on a booted simulator:
 `TEST_RUNNER_CTRL_PROXY_IOS_PORT=8765 xcodebuild test-without-building -xctestrun <the ctrlproxy-iphone-xctestrun>
 -destination id=<udid> -only-testing:CtrlProxyUITests/CtrlProxyUITests/testRunService`, then
-`curl http://127.0.0.1:8765/health` (`TEST_RUNNER_CTRL_PROXY_IOS_TIMEOUT=<s>` ends it). Build output (`build/`,
-`.gradle/`, `OnDevice.xcodeproj`, `CtrlProxy.xcodeproj`, SwiftPM's `.build`, derived data) is not tracked.
+`curl http://127.0.0.1:8765/health` (`TEST_RUNNER_CTRL_PROXY_IOS_TIMEOUT=<s>` ends it). Build output (`ondevice/out`,
+`OnDevice.xcodeproj`, `CtrlProxy.xcodeproj`, SwiftPM's `.build`, derived data) is not tracked.
 
 On Android, CtrlProxy is the `control-proxy` module's APK (`control-proxy-debug.apk`). `simee ctrlproxy <device> install --apk
 ondevice/out/android/control-proxy-debug.apk` installs it, `enable` adds its accessibility service to
@@ -1491,12 +1491,11 @@ dependencies (#1768). The rules:
   entry beside the old one; a toolchain or Chrome pin change does the same to the
   rust-toolchain action's `rustup-*` and the chrome action's `chrome-*` entries (macOS only: Linux downloads Chrome every time and
   `emu-release` builds cold, #1977). So does a change
-  to the on-device Gradle cache's key (`ondevice-gradle-<hash>`; 3.3 GB when it held all of `~/.gradle/caches`, now only `modules-2`, `jars-*` and the wrapper, sized by the job's "Size the Gradle caches" step), to the Windows system
-  image's (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`, 1.8 GB) and to QEMU's
+  to the Windows system image's (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`, 1.8 GB) and to QEMU's
   (`qemu-<version>-<arch>-<OS>-v<N>`).
   `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per family (`scripts/ci/cache-prefix.jq`:
   rust-cache's key without its two hashes, rustup's host, Chrome's OS and arch, the system image's
-  tag and ABI, QEMU's arch and OS, `ondevice-gradle` as one, on main's ref) it keeps the most
+  tag and ABI, QEMU's arch and OS, on main's ref) it keeps the most
   recently created entry. Golden images prune themselves and are left alone. The family is the key
   without what changes with its inputs, so images with a different tag or ABI never delete each
   other (two that differ only by API level are one family: the newer replaces the older). The
