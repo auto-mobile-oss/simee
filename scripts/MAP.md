@@ -145,7 +145,7 @@
 - `windows/`: the desktop's live-window smoke on Windows (`desktop-smoke.ps1`, with `SimeeDesktop.psm1`, `uia-tree.ps1`, `window-shot.ps1`; #2071), and `install-check.ps1`, the MSI or Scoop install, launch, smoke and uninstall on a fresh profile (windows-install.yml, #2252)
 - `winget-manifest.sh`: a release's winget manifests (version, installer, defaultLocale) for the Windows CLI zip as a portable package, from the version and the zip's sha256 and URL, in winget-pkgs' layout (docs/release-packages.md "winget", #2013)
 - `x86-boot-stage.sh` (the boot stages an x86 console log reached and the furthest, for `windows-x86-boot.yml`'s and `linux-x86-boot.yml`'s summaries) (#2250)
-- `x86-coherence-mistakes.sh` (plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the coherence test that has to find it; `x86-coherence-nightly.yml` runs it; `test-x86-coherence-mistakes.sh` tests it with a stub cargo)
+- `x86-coherence-mistakes.sh` (plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the coherence test that has to find it; `--check` only says which patches don't apply; `x86-coherence-nightly.yml` runs it; `test-x86-coherence-mistakes.sh` tests it with a stub cargo)
 - `worktree-init.sh`: seeds a new git worktree's target dirs by APFS clone from a donor checkout (#1771)
 - `test-lint.sh`: `lint.sh` against a fixture repository, each installed linter passing a clean tree and failing one seeded defect
 - `xcode-env.sh` (sourced: sets `DEVELOPER_DIR` when the selected Xcode can't build for the simulator and an installed one can, in the order `sim_core::xcode` uses)
