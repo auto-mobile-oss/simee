@@ -285,6 +285,17 @@ entered by the jump cache when that has it.
   byte is read, since a living block is up to date: its lines are marked as long as it lives, and a store takes the lock and removes it first.
   The block is found and its code read without the lock, as its region isn't emptied while the vCPU is inside; under the lock the vCPU looks
   whether it still lives, moves the code and publishes it. A model in Tear lets others in between, and plants a version that doesn't look.
+  Boots of API 36 with and without copies, 3 of each in turn on one hosted runner (AMD EPYC 9V74), 2026-12-25, the median and all three in seconds:
+
+  | | without | with |
+  |---|---|---|
+  | zygote, 1 vCPU | 25.8 (25.8 25.8 26.9) | 24.4 (24.1 24.4 25.4) |
+  | zygote, 4 vCPUs | 19.7 (19.7 19.5 20.8) | 19.1 (19.1 19.2 18.1) |
+  | `sys.boot_completed`, 1 vCPU | 85.1 (84.9 85.1 88.4) | 83.0 (83.0 82.2 87.4) |
+  | `sys.boot_completed`, 4 vCPUs | 52.8 (52.8 52.6 53.9) | 52.1 (52.1 51.5 52.2) |
+
+  About half of the blocks made until then are copies. Doing all of a copy under the lock boots as fast, but 4 vCPUs then wait 13% longer for the
+  lock: 12.7 s against 11.2 s, all vCPUs together, means of 6 boots of each (Intel Xeon 6973P-C, 2026-12-25).
 - **One block for all addresses is for later.** It would address its page relative to a register, and save a boot more than copies do, but cost
   each run of a user block 0.2 to 1.8 cycles (small mixes, Xeon 8573C and EPYC 7763). Derived from counts of blocks and runs on a Xeon 6975P-C and
   times per block on an EPYC 9V74 and 7763, not booted:
@@ -296,7 +307,7 @@ entered by the jump cache when that has it.
   | sharing saves | 2.3 to 2.5 s | 3.9 to 4.2 s | 6.8 to 7.3 s |
   | sharing costs | 0.06 to 0.5 s | 0.3 to 2.9 s | 0.8 to 7.1 s |
   | it stops paying at | 8 cycles | 2.5 cycles | 1.8 cycles |
-  | copies save | 1.6 s | 2.7 s | 4.7 s |
+  | copies save, by the same estimate | 1.6 s | 2.7 s | 4.7 s |
 
   The cost goes on after the boot and the gain doesn't, so sharing needs a way to give hot blocks today's form first.
 - **New code, and links taken away**: a CPU may have old bytes of the code cache, fetched ahead, until it executes a serializing instruction
