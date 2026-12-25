@@ -3,10 +3,10 @@
 //! `add` to `xor`, `inc`, `dec`, `neg`, `not` and the bit tests take `lock` too: they are in `alu`, whose
 //! read-modify-write is one access either way.
 
-use emu_x86cpu::{CpuState, Exception, rflags};
+use emu_x86cpu::{CpuState, Exception, rflags, seg};
 use emu_x86dec::{Insn, Op, Operand};
 
-use crate::access::{RAX, RBX, RCX, RDX, address, finish, linear, load, low, mask, modify, pair, set_low, size_of, store, update};
+use crate::access::{RAX, RBX, RCX, RDX, address, finish, load, low, mask, modify, pair, set_low, size_of, store, update};
 use crate::{Env, Ran, alu};
 
 pub(crate) fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
@@ -59,17 +59,24 @@ fn exchange_add<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<()
 
 /// The flags are those of comparing the accumulator with the destination. When they differ the CPU
 /// writes back what it read; here nothing is written, which only a device could tell, but the access
-/// faults as a write.
+/// faults as a write. A 32-bit register that differs keeps its upper half too, on Intel's CPUs and AMD's.
 fn compare_exchange<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
     let (to, from) = pair(insn);
     let size = size_of(&to);
     let expected = low(s, RAX, size);
     let new = load(s, env, &from)?;
     let mut old = 0;
-    modify(s, env, &to, insn.lock(), |value| {
-        old = value;
-        (value == expected).then_some(new)
-    })?;
+    if let Operand::Reg(_) = to {
+        old = load(s, env, &to)?;
+        if old == expected {
+            store(s, env, &to, new)?;
+        }
+    } else {
+        modify(s, env, &to, insn.lock(), |value| {
+            old = value;
+            (value == expected).then_some(new)
+        })?;
+    }
     if old != expected {
         set_low(s, RAX, size, old);
     }
@@ -85,8 +92,9 @@ fn compare_exchange_pair<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> 
     let pair = |s: &CpuState, upper: usize, lower: usize| u128::from(low(s, upper, half)) << (half * 8) | u128::from(low(s, lower, half));
     let (expected, new) = (pair(s, RDX, RAX), pair(s, RCX, RBX));
     let (n, offset) = address(s, &mem);
-    // The larger has to be aligned (SDM 2A, CMPXCHG16B).
-    if half == 8 && linear(s, n, offset, 16, true)? & 15 != 0 {
+    // The larger has to be aligned (SDM 2A, CMPXCHG16B), which comes before the address being canonical.
+    let base = if n >= seg::FS { s.seg[n].base } else { 0 };
+    if half == 8 && base.wrapping_add(offset) & 15 != 0 {
         return Err(Exception::protection(0));
     }
     let mut old = 0;

@@ -8,6 +8,7 @@ use emu_x86dec::{Mode, Model, decode};
 use crate::{By, Env, Flush, Insn, Step, step};
 
 mod arithmetic;
+mod cpus;
 mod forms;
 mod memory;
 mod programs;
