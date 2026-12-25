@@ -198,8 +198,7 @@ impl Cache {
     /// [`Cache::page`] for the page of a block that was just found, without the lock if the block compares the number. If it is gone by now,
     /// that may be the page's last one ([`PageId`]).
     pub fn page_of(&self, _inside: &Inside<'_>, block: Block) -> Option<PageId> {
-        let found = self.index.of(block)?;
-        found.page().or_else(|| self.books().page(found.packed()))
+        self.index.page_of(block).or_else(|| self.books().page(self.index.of(block)?.packed()))
     }
 
     /// Takes no lock.
