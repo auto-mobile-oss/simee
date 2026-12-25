@@ -29,7 +29,8 @@ boot() { # boot <log>: prints the ms it took.
   start=$(date +%s%3N)
   "$emu" -avd "$avd" -port "$port" -profile full -no-audio -verbose -show-kernel -logcat-output "$out/logcat" >"$1" 2>&1 &
   pid=$!
-  until grep -aq '^emu: boot completed in' "$1"; do
+  # emu's line can follow the guest kernel's text on one line, so it isn't looked for at the start.
+  until grep -aq 'emu: boot completed in' "$1"; do
     kill -0 "$pid" 2>/dev/null || fail "emu exited before the boot completed: $(tail -1 "$1")"
     [ $(($(date +%s%3N) - start)) -lt 180000 ] || fail "no boot in 180 s"
     sleep 0.1

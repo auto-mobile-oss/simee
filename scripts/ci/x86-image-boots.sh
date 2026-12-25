@@ -36,11 +36,12 @@ boot() {
   fi
   "$emu" -avd "$avd" -port "$port" -profile full -no-audio -verbose -show-kernel -logcat-output "$dir/logcat" >"$dir/log" 2>&1 &
   pid=$!
+  # emu's line can follow the guest kernel's text on one line, so it isn't looked for at the start.
   while [ "$took" = - ]; do
     if ! kill -0 "$pid" 2>/dev/null; then
       note="emu exited: $(tail -1 "$dir/log" | tr '\t' ' ' | cut -c1-200)"
       break
-    elif grep -aq '^emu: boot completed in' "$dir/log"; then
+    elif grep -aq 'emu: boot completed in' "$dir/log"; then
       took=$(($(ms) - start))
     elif [ $(($(ms) - start)) -gt 180000 ]; then
       note="no boot in 180 s"
