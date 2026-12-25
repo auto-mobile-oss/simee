@@ -134,6 +134,22 @@ def read(path):
     return path.read_text(errors="replace") if path.exists() else ""
 
 
+def on_kvm(pid):
+    """Whether process `pid` or one it started has a KVM guest: its file descriptors say so. `emu` ignores an `EMU_X86_CPU` it doesn't know of."""
+    pids = [pid]
+    for p in pids:
+        for task in Path(f"/proc/{p}/task").glob("*/children"):
+            pids += [int(c) for c in task.read_text().split()]
+    for fd in [fd for p in pids for fd in Path(f"/proc/{p}/fd").iterdir()]:
+        try:
+            if os.readlink(fd).startswith("anon_inode:kvm-v"):
+                return True
+        except FileNotFoundError:
+            # Closed by now.
+            pass
+    return False
+
+
 class Emu:
     """One `emu`, from its start to its end: one boot, or two with a reboot between them."""
 
@@ -282,6 +298,10 @@ def boots():
             if emu.run.poll() is None:
                 emu.diagnose(why)
                 emu.kill()
+        elif on_kvm(emu.run.pid) != (task["arm"] == "kvm"):
+            bad = True
+            result["failed"].append("it runs on KVM" if task["arm"] != "kvm" else "it doesn't run on KVM")
+            emu.kill()
         else:
             until = time.monotonic() + SETTLE
             while time.monotonic() < until and emu.run.poll() is None:

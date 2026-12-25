@@ -220,6 +220,22 @@ def vcpus(n):
     return "one vCPU" if n == "1" else f"{n} vCPUs"
 
 
+def on_kvm(pid):
+    """Whether process `pid` or one it started has a KVM guest: its file descriptors say so. `emu` ignores an `EMU_X86_CPU` it doesn't know of."""
+    pids = [pid]
+    for p in pids:
+        for task in Path(f"/proc/{p}/task").glob("*/children"):
+            pids += [int(c) for c in task.read_text().split()]
+    for fd in [fd for p in pids for fd in Path(f"/proc/{p}/fd").iterdir()]:
+        try:
+            if os.readlink(fd).startswith("anon_inode:kvm-v"):
+                return True
+        except FileNotFoundError:
+            # Closed by now.
+            pass
+    return False
+
+
 class Bench:
     def __init__(self):
         self.anrs, self.odd, self.stretched, self.spent = {}, {}, {}, {}
@@ -264,12 +280,14 @@ class Bench:
             began = time.monotonic()
             run = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, **env})
         self.pid = run.pid
-        took = {}
+        took, looked, wrong = {}, False, False
         while time.monotonic() - began < TIMEOUT and run.poll() is None:
             for what, file, words in (("init", log, INIT), ("zygote", logcat, ZYGOTE), ("completed", log, COMPLETED)):
                 if what not in took and file.exists() and words in file.read_bytes():
                     took[what] = round((time.monotonic() - began) * 1000)
-            if until in took:
+            if took and not looked:
+                looked, wrong = True, on_kvm(run.pid) != ("EMU_X86_CPU" not in env and env["EMU_X86_BOARD"] == "native")
+            if until in took or wrong:
                 break
             time.sleep(0.05)
         if until == "completed" and until in took:
@@ -295,6 +313,8 @@ class Bench:
                 break
             except subprocess.TimeoutExpired:
                 print(f"{name}: emu didn't end by {sig.name}", flush=True)
+        if wrong:
+            sys.exit(f"{name}: this arm {'runs' if 'EMU_X86_CPU' in env or env['EMU_X86_BOARD'] == 'qemu' else 'does not run'} on KVM, so it measures something else")
         text = log.read_text(errors="replace")
         later = zygote_after_init(text, logcat.read_text(errors="replace") if logcat.exists() else "")
         if "zygote" in took:
