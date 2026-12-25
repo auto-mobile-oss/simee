@@ -25,12 +25,6 @@ jobs:
       - run: cargo build --locked --release -p simee-emu-x86diff
       - run: |
           for c in "64 user code=90" "64 user code=0f0b" "64 user code=900fffc0" "64 kernel code=6c rdx=60 rdi=4000" "64 kernel code=6e rdx=60 rsi=4000" "64 kernel code=ee rdx=60"; do target/release/x86-diff case "$c" || true; done
-      - run: |
-          t() { for m in user kernel; do target/release/x86-diff case "64 $m code=$1 $2 $3" || true; done; }
-          for b in 4002 0 1 2 3 5 fffffffffffffff0 fffffffffffffffb ffffffffffffffff ffff800000000000 7ffffffff010; do
-            t 654ea1feffffffffffffff "gsbase=$b"; t 64678b0425fcffffff "fsbase=$b"; done
-          for b in fffffffffffffff9 fffffffffffffffd 0 4000; do t 654ea10500000000000000 "gsbase=$b"; t 654ea1f8ffffffffffffff "gsbase=$b"; done
-          t 48a1feffffffffffffff ""; t 48a3f9ffffffffffffff ""
       - run: target/release/x86-diff run --with interpreter --groups integer --cases 8000 --seed "${GITHUB_RUN_NUMBER}${{ matrix.n }}"
       - if: ${{ !cancelled() }}
         run: target/release/x86-diff run --with kvm --cases 60 --seed "${GITHUB_RUN_NUMBER}${{ matrix.n }}"
