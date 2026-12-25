@@ -4,6 +4,7 @@
 //! Each program runs twice: moved, and made where it is. Beside the result, everything that is counted has to be the same: a block that
 //! looks for its page's number in the wrong place still gets where it goes, only by a longer way.
 
+use std::io::{Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use emu_x86gen::{Moves, Tally, What, generate_movable, moved};
@@ -506,34 +507,49 @@ enum Ended {
 
 const ENDS: [Ended; 7] = [Ended::Well, Ended::WrongResult, Ended::Lost, Ended::Crashed, Ended::ForEver, Ended::AnotherWay, Ended::Without];
 
-/// Code with a mistake in it may do anything.
-fn in_a_process(run: impl FnOnce() -> Ended) -> Ended {
-    // SAFETY: the child goes on with this thread alone and leaves by `_exit` below. It takes no lock that another thread of the tests may
-    // hold: the C library sees to its own for `fork`, and what is made only once was made before.
-    let child = unsafe { libc::fork() };
-    assert!(child >= 0, "fork: {}", std::io::Error::last_os_error());
-    if child == 0 {
-        // SAFETY: ends the process after a while. Nothing handles the signal.
-        unsafe { libc::alarm(20) };
-        let end = catch_unwind(AssertUnwindSafe(run)).unwrap_or(Ended::Lost);
-        // SAFETY: ends the process.
-        unsafe { libc::_exit(end as i32) };
+/// Runs programs with a mistake in their blocks, which may do anything: in a process of their own, and in another after one that took
+/// it down or left the rig in a state that can't be.
+fn in_processes(count: usize, mut run: impl FnMut(u64) -> Ended) -> Vec<Ended> {
+    let mut ends = Vec::new();
+    while ends.len() < count {
+        let (mut from, mut to) = std::io::pipe().expect("a pipe");
+        // SAFETY: the child goes on with this thread alone and leaves by `_exit` below. It takes no lock that another thread of the tests
+        // may hold: the C library sees to its own for `fork`, and what is made only once was made before.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0, "fork: {}", std::io::Error::last_os_error());
+        if child == 0 {
+            for n in ends.len()..count {
+                // SAFETY: ends the process after a while, but for the next call. Nothing handles the signal.
+                unsafe { libc::alarm(20) };
+                let end = catch_unwind(AssertUnwindSafe(|| run(n as u64))).unwrap_or(Ended::Lost);
+                if to.write_all(&[end as u8]).is_err() || end == Ended::Lost {
+                    break;
+                }
+            }
+            // SAFETY: ends the process.
+            unsafe { libc::_exit(0) };
+        }
+        drop(to);
+        let mut bytes = Vec::new();
+        from.read_to_end(&mut bytes).expect("the ends");
+        let mut status = 0;
+        // SAFETY: waits for the child, with a pointer to a local.
+        let r = unsafe { libc::waitpid(child, &mut status, 0) };
+        assert_eq!(r, child, "waitpid: {}", std::io::Error::last_os_error());
+        ends.extend(bytes.iter().map(|b| ENDS[usize::from(*b)]));
+        if libc::WIFSIGNALED(status) {
+            ends.push(match libc::WTERMSIG(status) {
+                libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGTRAP => Ended::Crashed,
+                libc::SIGALRM => Ended::ForEver,
+                signal => panic!("a program ended by signal {signal}"),
+            });
+        }
+        assert!(libc::WIFSIGNALED(status) || !bytes.is_empty(), "a process that did nothing");
     }
-    let mut status = 0;
-    // SAFETY: waits for the child, with a pointer to a local.
-    let r = unsafe { libc::waitpid(child, &mut status, 0) };
-    assert_eq!(r, child, "waitpid: {}", std::io::Error::last_os_error());
-    if libc::WIFEXITED(status) {
-        return ENDS[libc::WEXITSTATUS(status) as usize];
-    }
-    match libc::WTERMSIG(status) {
-        libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGTRAP => Ended::Crashed,
-        libc::SIGALRM => Ended::ForEver,
-        signal => panic!("the program ended by signal {signal}"),
-    }
+    ends
 }
 
-/// Journeys whose blocks have lost a spot of one kind, each in a process of its own.
+/// Journeys whose blocks have each lost a spot of one kind.
 #[test]
 fn a_spot_that_is_left_out_is_seen_by_running() {
     // What is made only once, before there is a child: the handler, and what the CPU is and has.
@@ -541,31 +557,30 @@ fn a_spot_that_is_left_out_is_seen_by_running() {
     amd();
     go_on_a_journey(&mut cpu, &mut other, 0).expect("as it should");
     drop((cpu, other));
-    const JOURNEYS: u64 = 300;
+    const JOURNEYS: usize = 300;
     for leave_out in [None].into_iter().chain(KINDS.map(Some)) {
-        let mut ends = [0u64; ENDS.len()];
-        for n in 0..JOURNEYS {
-            let end = in_a_process(|| {
-                let (mut cpu, mut other) = (Cpu::moving(n), World::new());
-                cpu.moving.as_mut().expect("moving").leave_out = leave_out;
-                // Without a mistake these are some of the test above.
-                let done = go_on_a_journey(&mut cpu, &mut other, n);
-                if leave_out.is_some() && cpu.moving.as_ref().is_some_and(|m| m.left_out == 0) {
-                    return Ended::Without;
-                }
-                match done {
-                    Ok(()) => Ended::Well,
-                    Err(Wrong::Result(_)) => Ended::WrongResult,
-                    Err(Wrong::Way(_)) => Ended::AnotherWay,
-                }
-            });
-            ends[end as usize] += 1;
-        }
-        let list: Vec<String> = ENDS.iter().zip(ends).filter(|(_, n)| *n > 0).map(|(e, n)| format!("{e:?} {n}")).collect();
+        // Made in the child.
+        let mut rig: Option<(Cpu, World)> = None;
+        let ends = in_processes(JOURNEYS, |n| {
+            let (cpu, other) = rig.get_or_insert_with(|| (Cpu::moving(0), World::new()));
+            let m = cpu.moving.as_mut().expect("moving");
+            (m.random, m.place, m.leave_out, m.left_out) = (Random(n), None, leave_out, 0);
+            let done = go_on_a_journey(cpu, other, n);
+            if leave_out.is_some() && cpu.moving.as_ref().is_some_and(|m| m.left_out == 0) {
+                // Then nothing is wrong.
+                return if done.is_ok() { Ended::Without } else { Ended::Lost };
+            }
+            match done {
+                Ok(()) => Ended::Well,
+                Err(Wrong::Result(_)) => Ended::WrongResult,
+                Err(Wrong::Way(_)) => Ended::AnotherWay,
+            }
+        });
+        let count = |e: Ended| ends.iter().filter(|end| **end == e).count();
+        let list: Vec<String> = ENDS.iter().filter(|e| count(**e) > 0).map(|e| format!("{e:?} {}", count(*e))).collect();
         println!("{}: {}", leave_out.map_or("nothing left out".into(), |w| format!("without a spot of kind {w:?}")), list.join(", "));
-        let count = |e: Ended| ends[e as usize];
         let Some(what) = leave_out else {
-            assert_eq!(count(Ended::Well), JOURNEYS, "{ends:?}");
+            assert_eq!(count(Ended::Well), JOURNEYS, "{list:?}");
             continue;
         };
         let with = JOURNEYS - count(Ended::Without);
