@@ -2104,7 +2104,12 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             let TypeRequest { text, mode, restore, settle, ime } = type_request(p)?;
             if let Some(how) = ime {
                 let clear = opt_bool(p, "clear")?.unwrap_or(false);
-                return crate::ime_typing::type_text(&mut ProxyKeyboard { android: &android, d: &d, state: &mut s.prototype }, how, text, clear);
+                return crate::ime_typing::type_text(
+                    &mut ProxyKeyboard { android: &android, d: &d, state: &mut s.prototype },
+                    how,
+                    text,
+                    clear,
+                );
             }
             d.check_type(&android, text, mode)?;
             // Below API 34 a field can ignore the clear's chord (#1831): say so rather than null.
@@ -2136,7 +2141,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                     crate::ime_typing::profiles(&mut ProxyKeyboard { android: &android, d: &d, state }, str_param(p, "set"))
                 },
             ),
-            (|_: &mut _| Err::<(), String>(crate::ime_typing::STOCK_UNSUPPORTED.into()), |_: &mut _, ()| Err(crate::ime_typing::STOCK_UNSUPPORTED.into())),
+            (
+                |_: &mut _| Err::<(), String>(crate::ime_typing::STOCK_UNSUPPORTED.into()),
+                |_: &mut _, ()| Err(crate::ime_typing::STOCK_UNSUPPORTED.into()),
+            ),
         ),
         // By HID usage: simee's one path, as on iOS.
         "key" if crate::params::android_key(p)?.is_none() => {
