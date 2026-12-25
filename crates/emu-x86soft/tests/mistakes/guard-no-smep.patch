@@ -1,4 +1,4 @@
-Found by: guard
+Found by: coherence guard
 
 --- a/crates/emu-x86walk/src/lib.rs
 +++ b/crates/emu-x86walk/src/lib.rs

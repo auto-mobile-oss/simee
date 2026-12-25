@@ -1,4 +1,4 @@
-Found by: smc_rewritten
+Found by: coherence smc_rewritten
 
 --- a/crates/emu-x86soft/src/translate.rs
 +++ b/crates/emu-x86soft/src/translate.rs

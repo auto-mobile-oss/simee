@@ -18,18 +18,20 @@ mistakes=$repo/crates/emu-x86soft/tests/mistakes
 mkdir -p "$repo/scripts" "$mistakes" "$tmp/bin"
 cp "$root/scripts/x86-coherence-mistakes.sh" "$repo/scripts/"
 printf 'good\n' >"$repo/code"
-patch() { printf 'Found by: remap\n\n--- a/code\n+++ b/code\n@@ -1 +1 @@\n-%s\n+%s\n' "$2" "$3" >"$mistakes/$1.patch"; }
+patch() { printf 'Found by: coherence remap\n\n--- a/code\n+++ b/code\n@@ -1 +1 @@\n-%s\n+%s\n' "$2" "$3" >"$mistakes/$1.patch"; }
 patch found good bad
 patch missed good harmless
 patch broken good nonsense
 patch moved old bad
+sed -i.bak '1s/$/\nFound by: smp other/' "$mistakes/found.patch" && rm "$mistakes/found.patch.bak"
 # The test fails for `bad` alone.
 cat >"$tmp/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 code=$(<code)
 case " $* " in
   *" --no-run "*) [[ $code != nonsense ]] ;;
-  *" --exact "*" remap "*) [[ $code != bad && $SIMEE_X86_FULL == 1 ]] ;;
+  *" coherence "*" --exact "*" remap "*) [[ $code != bad && $SIMEE_X86_FULL == 1 ]] ;;
+  *" smp "*" --exact "*" other "*) [[ $code != bad ]] ;;
   *) exit 9 ;;
 esac
 EOF
@@ -44,10 +46,10 @@ run() {
   rc=0
   out=$(env -u GITHUB_STEP_SUMMARY PATH="$tmp/bin:$PATH" RUNNER_TEMP="$tmp" SHARD="${shard:-0/1}" "$repo/scripts/x86-coherence-mistakes.sh" "$@" 2>/dev/null) || rc=$?
 }
-row() { sed -n "s/^| $1 | remap | \(.*\) |\$/\1/p" <<<"$out"; }
+row() { sed -n "s/^| $1 | ${2:-coherence remap} | \(.*\) |\$/\1/p" <<<"$out"; }
 
 run found
-check "a mistake that is found" "$rc $(row found)" "0 yes"
+check "a mistake that is found by both of its tests" "$rc $(row found) $(row found "smp other")" "0 yes yes"
 run
 check "one of them is not found" "$rc" 1
 check "the one that is" "$(row found)" yes
@@ -56,9 +58,9 @@ check "one that doesn't compile" "$(row broken)" "**it doesn't compile**"
 check "one whose code has moved" "$(row moved)" "**the patch doesn't apply**"
 check "the code is as it was" "$(<"$repo/code")" good
 shard=0/2 run
-first=$(grep -c remap <<<"$out")
+first=$(grep -c "coherence remap" <<<"$out")
 shard=1/2 run
-check "two halves are all of them" "$first $(grep -c remap <<<"$out")" "2 2"
+check "two halves are all of them" "$first $(grep -c "coherence remap" <<<"$out")" "2 2"
 printf 'mine\n' >"$repo/code"
 run found
 check "with changes that aren't committed" "$rc" 2

@@ -801,7 +801,7 @@ fn after_a_shootdown_nobody_uses_the_old_page() {
     const CPUS: usize = 4;
     const VA: u64 = 0x1e_0000;
     const FRAMES: u64 = 0x20_0000;
-    let rounds = times(10_000);
+    let rounds = meetings(10_000);
     let (round, answers, quit, wrong) = (word(0), word(1), word(2), word(3));
     for (mode, how) in modes().into_iter().flat_map(|m| [Forget::Invlpg, Forget::Cr3, Forget::Global, Forget::Invpcid].map(|d| (m, d))) {
         let flags = if matches!(how, Forget::Global) { 0x103 } else { 3 };
@@ -1066,7 +1066,7 @@ fn code_that_another_vcpu_changed_is_seen_in_order() {
 fn an_instruction_is_patched_behind_a_breakpoint() {
     const CPUS: usize = 4;
     const FUNCTION: u64 = 0x1a_0040;
-    let rounds = times(5_000);
+    let rounds = meetings(5_000);
     let (answers, wrong, quit) = (word(1), word(2), word(3));
     for mode in modes() {
         let g = smp(mode, Size::cpus(CPUS), |a| {

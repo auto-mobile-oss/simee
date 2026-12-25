@@ -1,7 +1,8 @@
 name: x86 coherence nightly
 
 # All of crates/emu-x86soft/tests/coherence.rs (#4838): whether a guest of simee's own x86-64 CPU ever runs or reads what a page used to
-# hold. A pull request runs a hundredth of its rounds with 1 and 2 vCPUs (docs/development.md). Not in `ci-ok`; nothing waits for it.
+# hold; and of the others with several vCPUs. A pull request runs a part of their rounds (docs/development.md). Not in `ci-ok`; nothing
+# waits for it.
 # Then the mistakes that it is known to find, one after another: a test that can't fail shows nothing.
 #   gh workflow run x86-coherence-nightly.yml --ref "$BRANCH"
 on:
@@ -56,6 +57,9 @@ jobs:
             tee "$RUNNER_TEMP/coherence.log" || rc=$?
           echo "$VCPUS vCPUs: $(grep -c ' vCPUs rounds .* bad 0$' "$RUNNER_TEMP/coherence.log") ways without a wrong answer, $(grep ' vCPUs rounds ' "$RUNNER_TEMP/coherence.log" | grep -vc ' bad 0$') with" |
             tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ $VCPUS != 8 ]]; then
+            cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test litmus --test mmstress --test smp --test unmap -- --test-threads=1 || rc=$?
+          fi
           exit "$rc"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

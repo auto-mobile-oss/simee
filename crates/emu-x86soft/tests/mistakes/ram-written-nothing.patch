@@ -1,4 +1,4 @@
-Found by: device
+Found by: coherence device
 
 --- a/crates/emu-x86soft/src/smc.rs
 +++ b/crates/emu-x86soft/src/smc.rs

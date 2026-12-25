@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Whether crates/emu-x86soft/tests/coherence.rs still finds the mistakes it is known to find (#4838): each patch in tests/mistakes is one,
-# with the test that has to fail on its first line. It is applied, that test runs, and it is taken back. x86-64 Linux only.
+# Whether the tests of crates/emu-x86soft with several vCPUs still find the mistakes they are known to find (#4838): each patch in
+# tests/mistakes is one, and begins with a line `Found by: FILE TEST` for each test that has to fail. It is applied, those tests run, and
+# it is taken back. x86-64 Linux only.
 #
 #   scripts/x86-coherence-mistakes.sh [NAME ...]          all of them without a name
 #   SHARD=1/3 scripts/x86-coherence-mistakes.sh           the second third
@@ -30,25 +31,30 @@ for i in "${!names[@]}"; do
   ((i % ${shard#*/} == ${shard%/*})) || continue
   name=${names[i]}
   patch=$dir/$name.patch
-  test=$(sed -n '1s/^Found by: //p' "$patch")
-  [[ -n $test ]] || {
-    echo "$patch: its first line has to be 'Found by: TEST'" >&2; exit 2
+  tests=()
+  while IFS= read -r line; do tests+=("$line"); done < <(sed -n -e '/^$/q' -e 's/^Found by: //p' "$patch")
+  [[ ${#tests[@]} -gt 0 ]] || {
+    echo "$patch has to begin with 'Found by: FILE TEST'" >&2
+    exit 2
   }
   if ! git apply "$patch"; then
     failed=1
-    table+=$'\n'"| $name | $test | **the patch doesn't apply** |"
+    table+=$'\n'"| $name | ${tests[*]} | **the patch doesn't apply** |"
     continue
   fi
   applied=$patch
-  if ! cargo test --locked --release -p simee-emu-x86soft --test coherence --no-run; then
-    failed=1
-    table+=$'\n'"| $name | $test | **it doesn't compile** |"
-  elif timeout 10m cargo test --locked --release -p simee-emu-x86soft --test coherence -- --exact --nocapture --test-threads=1 "$test" >"${RUNNER_TEMP:-/tmp}/mistake-$name.log" 2>&1; then
-    failed=1
-    table+=$'\n'"| $name | $test | **no** |"
-  else
-    table+=$'\n'"| $name | $test | yes |"
-  fi
+  for found in "${tests[@]}"; do
+    read -r file test <<<"$found"
+    if ! cargo test --locked --release -p simee-emu-x86soft --test "$file" --no-run; then
+      failed=1
+      table+=$'\n'"| $name | $found | **it doesn't compile** |"
+    elif timeout 10m cargo test --locked --release -p simee-emu-x86soft --test "$file" -- --exact --nocapture --test-threads=1 "$test" >"${RUNNER_TEMP:-/tmp}/mistake-$name-$file.log" 2>&1; then
+      failed=1
+      table+=$'\n'"| $name | $found | **no** |"
+    else
+      table+=$'\n'"| $name | $found | yes |"
+    fi
+  done
   git apply -R "$patch"
   applied=
 done
