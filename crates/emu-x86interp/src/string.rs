@@ -4,6 +4,10 @@
 //! registers at the element that faulted, and running the instruction again goes on there. The flags of
 //! `cmps` and `scas` are the exception: they change when the instruction ends, since a fault before
 //! that restores the ones from before it (SDM 2B, REP).
+//!
+//! In 64-bit code with 32-bit addresses a repeated one also clears the upper halves of the registers it
+//! counts and points with before anything else, so with a count of 0 and when its first element faults too:
+//! Intel's CPUs do (crates/emu-x86diff), and the model is one. AMD's write only what an iteration moves.
 
 use emu_x86cpu::{CpuState, Exception, rflags, seg};
 use emu_x86dec::{Insn, Mem, Op, Operand};
@@ -79,18 +83,25 @@ fn run<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn, e: &Elements) -> Resu
         s.rip = next_rip(s, insn);
         return Ok(Step::Next);
     }
+    if e.width == 4 && s.is_64bit() {
+        advance(s, e, 0);
+    }
     // With TF on, every iteration ends in a trap (SDM 20.3.1.4), which is the caller's to raise.
     let single = s.rflags & rflags::TF != 0;
-    if !single && let Some(done) = many(s, env, e) {
-        advance(s, e, done);
-        return Ok(ended(s, insn, e));
-    }
+    let mut try_many = !single;
     // No more than a page's worth, so that whoever runs this can look for interrupts.
     for _ in 0..if single { 1 } else { PAGE / e.size as u64 } {
         if low(s, RCX, e.width) == 0 {
             break;
         }
+        if try_many && let Some(done) = many(s, env, e) {
+            advance(s, e, done);
+            break;
+        }
+        let page = pages(s, e);
         let flags = element(s, env, e)?;
+        // An element across the end of a page goes alone; the ones after it may go together again.
+        try_many = !single && pages(s, e) != page;
         let left = low(s, RCX, e.width) - 1;
         set_low(s, RCX, e.width, left);
         if let Some(flags) = flags {
@@ -103,6 +114,15 @@ fn run<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn, e: &Elements) -> Resu
         }
     }
     Ok(ended(s, insn, e))
+}
+
+/// The linear pages RSI and RDI point into.
+fn pages(s: &CpuState, e: &Elements) -> (u64, u64) {
+    let page = |n: usize, segment: usize| {
+        let base = if s.is_64bit() && segment < seg::FS { 0 } else { s.seg[segment].base };
+        base.wrapping_add(low(s, n, e.width)) / PAGE
+    };
+    (page(RSI, e.source), page(RDI, seg::ES))
 }
 
 /// Moves on if the count ran out.
