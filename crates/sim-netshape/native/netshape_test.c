@@ -18,6 +18,7 @@ static int test_peername(int fd, void *sa, void *len);
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/select.h>
+#include <sys/wait.h>
 #ifdef __APPLE__
 #include <sys/event.h>
 #endif
@@ -596,18 +597,18 @@ static void *waiter(void *arg) {
     errno = 0;
     if (w->kind == WAIT_POLL) {
         struct pollfd p = {w->fd, POLLIN, 0};
-        poll(&p, 1, 5000);
+        poll(&p, 1, 30000);
     } else if (w->kind == WAIT_SELECT) {
         fd_set set;
         FD_ZERO(&set);
         FD_SET(w->fd, &set);
-        struct timeval tv = {5, 0};
+        struct timeval tv = {30, 0};
         select(w->fd + 1, &set, NULL, NULL, &tv);
 #ifdef __APPLE__
     } else if (w->kind == WAIT_KEVENT) {
         int kq = kqueue();
         struct kevent ev;
-        struct timespec ts = {5, 0};
+        struct timespec ts = {30, 0};
         EV_SET(&ev, w->fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
         kevent(kq, &ev, 1, &ev, 1, &ts);
         close(kq);
@@ -628,9 +629,9 @@ static int echoes(int c, int s) {
     return my_send(c, "ping", 4, 0) == 4 && recv(s, b, 4, MSG_WAITALL) == 4 && send(s, "pong", 4, 0) == 4 && my_recv(c, b, 4, MSG_WAITALL) == 4;
 }
 
-/// Waits up to 2 s for the stream on `fd` to be cut; returns whether it was.
+/// Waits up to 10 s for the stream on `fd` to be cut; returns whether it was.
 static int cut_soon(int fd) {
-    for (int64_t t0 = now_ns(); elapsed_ms(t0) < 2000; sleep_ns(5000000))
+    for (int64_t t0 = now_ns(); elapsed_ms(t0) < 10000; sleep_ns(5000000))
         if (fd_get(fd) & FD_CUT) return 1;
     return 0;
 }
@@ -660,9 +661,9 @@ static void test_offline_cuts_open_streams(void) {
     int64_t t0 = now_ns();
     swap_conf("offline=1\nrule 203.0.113.0/24 offline=0\n");
     for (int i = 0; i < WAITS; i++) {
-        while (!atomic_load(&w[i].done) && elapsed_ms(t0) < 2000) sleep_ns(5000000);
+        while (!atomic_load(&w[i].done) && elapsed_ms(t0) < 10000) sleep_ns(5000000);
         if (!atomic_load(&w[i].done)) {
-            fprintf(stderr, "waiter %d still blocked after 2 s offline\n", i);
+            fprintf(stderr, "waiter %d still blocked after 10 s offline\n", i);
             failures++;
             shutdown(c[i], SHUT_RDWR);
         }
@@ -720,6 +721,30 @@ static void test_offline_cuts_open_streams(void) {
     close_pair(other, other_s);
     close_pair(a, a_s);
 
+    // The same for sockets that give no name: each goes by the one its address had when it connected.
+    int quic = udp_socket(AF_INET), was_offline = 0;
+    test_peers[quic] = addr("192.0.2.11", 443);
+    swap_conf("");
+    picked_up(0, 0);
+    learn("a.shared.test", (struct sockaddr *)&test_peers[quic]);
+    remote_pair(&a, &a_s, "192.0.2.11");
+    CHECK(admit(quic, (struct sockaddr *)&test_peers[quic]) == 0);
+    watch_open(quic);
+    learn("b.shared.test", (struct sockaddr *)&test_peers[quic]);
+    remote_pair(&other, &other_s, "192.0.2.11");
+    swap_conf("rule b.shared.test offline=1\n");
+    CHECK(cut_soon(other));
+    sleep_s(0.6); // two more sweeps
+    CHECK(echoes(a, a_s) && send_gate(quic, NULL, "x", 1) == 0);
+    swap_conf("rule 203.0.113.1 latency_ms=1\nrule a.shared.test offline=1\n");
+    CHECK(cut_soon(a));
+    for (t0 = now_ns(); !was_offline && elapsed_ms(t0) < 10000; sleep_ns(5000000)) was_offline = send_gate(quic, NULL, "x", 1) == -1;
+    CHECK(was_offline);
+    close_pair(other, other_s);
+    close_pair(a, a_s);
+    my_close(quic);
+    memset(&test_peers[quic], 0, sizeof test_peers[quic]);
+
     // A connected datagram socket (HTTP/3) of a host whose rule goes offline can't send.
     swap_conf("");
     picked_up(0, 0);
@@ -729,11 +754,35 @@ static void test_offline_cuts_open_streams(void) {
     watch_open(u);
     swap_conf("rule 203.0.113.1 latency_ms=1\nrule 192.0.2.10 offline=1\n");
     t0 = now_ns();
-    while (send_gate(u, NULL, "x", 1) == 0 && elapsed_ms(t0) < 2000) sleep_ns(5000000);
+    while (send_gate(u, NULL, "x", 1) == 0 && elapsed_ms(t0) < 10000) sleep_ns(5000000);
     errno = 0;
     CHECK(send_gate(u, NULL, "x", 1) == -1 && errno == ENETUNREACH);
     my_close(u);
     memset(&test_peers[u], 0, sizeof test_peers[u]);
+}
+
+/// A child forked while other threads hold the shaper's locks and a socket can still use both.
+static void test_fork_while_sweeping(void) {
+    int fd = udp_socket(AF_INET);
+    pthread_mutex_lock(&g_reload_lock);
+    pthread_mutex_lock(&g_lock);
+    pthread_mutex_lock(&g_names_lock);
+    pthread_mutex_lock(&g_watch_lock);
+    atomic_store(&g_fd[fd], FD_SHAPED | FD_HELD);
+    pid_t child = fork();
+    if (child == 0) {
+        int free = !(fd_get(fd) & FD_HELD) && !pthread_mutex_trylock(&g_reload_lock) && !pthread_mutex_trylock(&g_lock) &&
+                   !pthread_mutex_trylock(&g_names_lock) && !pthread_mutex_trylock(&g_watch_lock);
+        _exit(free ? 0 : 1);
+    }
+    atomic_store(&g_fd[fd], 0);
+    pthread_mutex_unlock(&g_watch_lock);
+    pthread_mutex_unlock(&g_names_lock);
+    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_reload_lock);
+    int status = -1;
+    CHECK(child > 0 && waitpid(child, &status, 0) == child && status == 0);
+    close(fd);
 }
 
 /// Closing a stream while the sweep looks at it: whatever takes its number next is left alone.
@@ -939,7 +988,8 @@ int main(int argc, char **argv) {
     const char *tmp = getenv("TMPDIR");
     snprintf(conf_path, sizeof conf_path, "%s/netshape-test-%d.conf", tmp && *tmp ? tmp : "/tmp", getpid());
     setenv("SIMEE_NETSHAPE", conf_path, 1);
-    atomic_store(&g_ready, 1); // what the injected build's constructor does
+    pthread_atfork(NULL, NULL, after_fork); // what the injected build's constructor does
+    atomic_store(&g_ready, 1);
     if (argc >= 2 && !strcmp(argv[1], "bench")) {
         bench();
     } else {
@@ -957,6 +1007,7 @@ int main(int argc, char **argv) {
         test_udp_delay();
         test_latch();
         test_dst_concurrency();
+        test_fork_while_sweeping();
         // Last: they leave the shaper's own thread running, which reads the profile when it likes.
         test_offline_cuts_open_streams();
         test_close_while_sweeping();

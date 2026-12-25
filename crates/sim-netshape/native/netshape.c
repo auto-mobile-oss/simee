@@ -326,10 +326,12 @@ static void reload(void) {
     int64_t t = now_ns(), next = atomic_load_explicit(&g_next_check, memory_order_relaxed);
     if (t < next) return;
     if (atomic_load_explicit(&g_loaded, memory_order_acquire)) {
-        if (!atomic_compare_exchange_strong_explicit(&g_next_check, &next, t + CHECK_NS, memory_order_relaxed, memory_order_relaxed))
-            return;
+        // Taken before the next check is set: one that finds the lock held (by a sweep) stays due.
         if (pthread_mutex_trylock(&g_reload_lock) != 0) return;
-        check_profile();
+        if (t >= atomic_load_explicit(&g_next_check, memory_order_relaxed)) {
+            atomic_store_explicit(&g_next_check, t + CHECK_NS, memory_order_relaxed);
+            check_profile();
+        }
         pthread_mutex_unlock(&g_reload_lock);
         return;
     }
@@ -540,7 +542,8 @@ enum {
     FD_RULE_SHIFT = 8,   // bits 8-15: the peer's matching rule index + 1, 0 = none
     FD_RULE = 0xffu << FD_RULE_SHIFT,
     FD_HELD = 1u << 16,  // sweep is looking at the socket: the number mustn't be closed or reused
-    FD_NAMED = 1u << 17, // TCP: g_stream_name has the name its first bytes gave
+    FD_NAMED = 1u << 17, // g_stream_name has its host: the one learned for its address when it
+                         // connected, then (TCP) the one its first bytes gave
 };
 static _Atomic uint32_t g_fd[MAX_FD];
 static char g_stream_name[MAX_FD][128]; // only the pages of numbers that are used are ever resident
@@ -565,8 +568,7 @@ static uint32_t fd_get(int fd) { return fd >= 0 && fd < MAX_FD ? atomic_load_exp
 
 static int fd_rule(uint32_t st) { return (int)((st & FD_RULE) >> FD_RULE_SHIFT); }
 
-/// Whether state `st` is held by a thread of this process. (A fork's child may inherit the bit
-/// without the thread that would clear it.)
+/// Whether state `st` is held by a thread of this process.
 static int held(uint32_t st) { return (st & FD_HELD) && getpid() == atomic_load_explicit(&g_watch_pid, memory_order_relaxed); }
 
 /// Clears then sets bits of an fd's state, writing only if that changes it. Returns the old state.
@@ -758,8 +760,15 @@ static int admit(int fd, const struct sockaddr *sa) {
         fd_update(fd, ~(uint32_t)FD_TSTAMP, 0);
         return 0;
     }
-    int rule = match_rule(sa);
+    // Its host's name is kept from here: another host's lookup may give the address a new one.
+    char name[sizeof g_stream_name[0]];
+    int named = name_of(sa, name, sizeof name), rule = match_peer(sa, named ? name : NULL);
     uint32_t type = sock_type(fd); // read afresh at every remote connect
+    if (named && fd >= 0 && fd < MAX_FD) {
+        fd_update(fd, ~(uint32_t)FD_TSTAMP, 0); // unshaped, so no sweep reads the name meanwhile
+        memcpy(g_stream_name[fd], name, sizeof name);
+        type |= FD_NAMED;
+    }
     fd_update(fd, ~(uint32_t)FD_TSTAMP, FD_SHAPED | type | (uint32_t)rule << FD_RULE_SHIFT);
     profile_t p = effective(rule);
     if (p.offline) {
@@ -866,8 +875,11 @@ static int inspect_first(int fd, uint32_t st, const void *buf, size_t n) {
     struct sockaddr_storage peer;
     socklen_t len = sizeof peer;
     if (NETSHAPE_PEERNAME(fd, (struct sockaddr *)&peer, &len) != 0) return 0;
-    snprintf(g_stream_name[fd], sizeof g_stream_name[fd], "%s", name);
-    fd_update(fd, 0, FD_NAMED);
+    if (fd_hold(fd)) { // no sweep reads the name meanwhile
+        memcpy(g_stream_name[fd], name, sizeof name);
+        fd_update(fd, 0, FD_NAMED);
+        fd_release(fd);
+    }
     learn(name, (struct sockaddr *)&peer);
     int rule = match_rule((struct sockaddr *)&peer);
     int before = fd_rule(fd_update(fd, FD_RULE, (uint32_t)rule << FD_RULE_SHIFT));
@@ -1057,6 +1069,17 @@ static void *watch(void *arg) {
         } while (sweep());
     }
     return arg;
+}
+
+/// In a fork's child: the parent's other threads aren't here, so what they held is let go.
+static void after_fork(void) {
+    pthread_mutex_init(&g_reload_lock, NULL);
+    pthread_mutex_init(&g_lock, NULL);
+    pthread_mutex_init(&g_names_lock, NULL);
+    pthread_mutex_init(&g_watch_lock, NULL);
+    pthread_cond_init(&g_watch_wake, NULL);
+    for (int fd = 0; fd < MAX_FD; fd++)
+        if (fd_get(fd) & FD_HELD) fd_release(fd);
 }
 
 /// After a connect: has the thread sweep while `fd` is a shaped socket. Keeps errno.
@@ -1443,6 +1466,7 @@ static const struct sockaddr *my_dnssd_get_address(dnssd_getaddrinfo_result_t re
 DYLD_INTERPOSE(my_dnssd_get_address, dnssd_getaddrinfo_result_get_address)
 
 __attribute__((constructor)) static void netshape_init(void) {
+    pthread_atfork(NULL, NULL, after_fork);
     atomic_store_explicit(&g_ready, 1, memory_order_release);
     const char *marker = getenv("SIMEE_NETSHAPE_MARK");
     if (marker) {

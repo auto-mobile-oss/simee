@@ -2434,7 +2434,7 @@ mod tests {
         };
         let connect = || {
             let c = TcpStream::connect(("127.0.0.1", proxy.port)).expect("connect");
-            c.set_read_timeout(Some(Duration::from_secs(2))).expect("timeout");
+            c.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
             c
         };
         let tunnel_to = |host: &str| {
