@@ -230,11 +230,35 @@ fn text_the_field_did_not_take_is_an_error_and_formatting_is_not() {
         ("hi \u{1f44d}", "hi ", Some(false)),
         ("hi", "", Some(false)),
         ("ab", "ba", Some(false)),
+        ("sent\n", "", None),
+        ("1. Milk\n2. Eggs", "Milk\nEggs", Some(true)),
+        ("- Milk", "\u{2022} Milk", Some(true)),
     ] {
         assert_eq!(judged(sent, got, false), want, "{sent:?} became {got:?}");
     }
     assert_eq!(judged("one\ntwo", "two", true), None, "the first line was sent");
     assert_eq!(judged("one\ntwo", "one", true), Some(false));
+    assert_eq!(judged("one\ntwo", "", true), Some(false), "nothing came after the line it sent");
+    // Punctuation that went is said: it may have been formatting, or the point of a price.
+    let lost = |sent: &str, got: &str| {
+        let reply = json!({"insertedText": got});
+        inserted(sent, reply.as_object().expect("object")).expect("changed").expect("formatted").lost_marks
+    };
+    for (sent, got, want) in [
+        ("1.5", "15", true),
+        ("-5", "5", true),
+        ("hello!!!", "hello", true),
+        ("512-555-0142", "5125550142", true),
+        ("1000", "1,000", false),
+        ("**bold**", "bold", false),
+        ("1. Milk", "Milk", false),
+        ("a - b", "a  -  b", false),
+    ] {
+        assert_eq!(lost(sent, got), want, "{sent:?} became {got:?}");
+    }
+    let mut d = Phone { takes: Some(|t| t.replace('.', "")), ..Phone::new() };
+    let v = typed(&mut d, json!({"text": "1.5"}), false).expect("types");
+    assert!(v["inserted"] == "15" && v["warning"].as_str().is_some_and(|w| w.contains("punctuation")), "{v}");
     assert_eq!(inserted("hi", &Map::new()), None, "an older CtrlProxy doesn't say");
 }
 
@@ -242,7 +266,7 @@ fn text_the_field_did_not_take_is_an_error_and_formatting_is_not() {
 #[test]
 fn a_call_cut_short_is_made_good_by_the_next() {
     let samsung = "com.samsung.android.honeyboard/.service.HoneyBoardService";
-    let cut = Before { keyboard: Some(samsung.into()), enabled: false };
+    let cut = Before { keyboard: Some(samsung.into()), enabled: false, back: false };
     let mut d = Phone {
         current: Some(IME.into()),
         enabled: vec![LATIN.into(), samsung.into(), IME.into()],
@@ -260,7 +284,12 @@ fn a_call_cut_short_is_made_good_by_the_next() {
     // What can't be put back is still known to the next call.
     let mut d = Phone { fails: Some("disable"), ..Phone::new() };
     typed(&mut d, json!({"text": "hi"}), false).expect("types");
-    assert_eq!(d.record, Some(Before { keyboard: Some(LATIN.into()), enabled: false }));
+    assert_eq!(d.record, Some(Before { keyboard: Some(LATIN.into()), enabled: false, back: true }));
+    // CtrlProxy's, chosen after that, is the user's: it stays.
+    (d.fails, d.current) = (None, Some(IME.into()));
+    typed(&mut d, json!({"text": "hi"}), false).expect("types");
+    assert!(d.current.as_deref().is_some_and(is_ours) && d.enabled.iter().any(|i| is_ours(i)));
+    assert_eq!(d.record, None);
 }
 
 #[test]
@@ -269,7 +298,7 @@ fn the_record_is_a_file_of_the_devices_state_directory() {
     let dir = dir.join("simee");
     assert_eq!(Before::read(&dir), None);
     Before::write(&dir, None).expect("nothing to drop");
-    let before = Before { keyboard: Some(LATIN.into()), enabled: true };
+    let before = Before { keyboard: Some(LATIN.into()), enabled: true, back: false };
     Before::write(&dir, Some(&before)).expect("writes");
     assert_eq!(Before::read(&dir), Some(before));
     Before::write(&dir, None).expect("drops");

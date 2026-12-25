@@ -1814,6 +1814,7 @@ dependencies = [
  "simee-recording",
  "simee-trace",
  "simee-winpipe",
+ "unicode-normalization",
 ]
 
 [[package]]

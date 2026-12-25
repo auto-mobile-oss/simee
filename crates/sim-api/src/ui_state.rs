@@ -560,8 +560,9 @@ impl Form<'_> {
                 (Some(failed), _) => failed,
                 (None, Some((i, at))) => (i, self.set(&fields[i], &at, &frame)),
                 (None, None) => {
+                    let unset: Vec<&Field> = fields.iter().zip(&results).filter(|(_, r)| r.is_none()).map(|(f, _)| f).collect();
                     // The keyboard of the field before may be all that covers this one (#5118).
-                    if let Some(next) = self.without_keyboard(&frame)? {
+                    if let Some(next) = self.without_keyboard(&frame, &unset)? {
                         frame = next;
                         continue;
                     }
@@ -609,11 +610,16 @@ impl Form<'_> {
         Ok(Value::Object(o))
     }
 
-    /// The screen with its keyboard put away; `None` when `frame` shows none or it didn't go.
-    fn without_keyboard(&mut self, frame: &Screen) -> Result<Option<Screen>, String> {
-        let keyboard = |f: &Screen| f.windows.iter().any(|w| w.kind == "keyboard");
+    /// The screen with its keyboard put away; `None` when it isn't what covers one of `fields`, or
+    /// didn't go. Android's only, as in AutoMobile: iOS's goes by connecting a hardware keyboard.
+    fn without_keyboard(&mut self, frame: &Screen, fields: &[&Field]) -> Result<Option<Screen>, String> {
         // One that wouldn't go is not asked again.
-        if self.keyboard_stays || !keyboard(frame) {
+        if self.keyboard_stays || frame.keys.is_none() || self.platform != Platform::Android {
+            return Ok(None);
+        }
+        let mut bare = Screen { frame: frame.frame.clone(), keys: None };
+        bare.frame.windows.retain(|w| w.kind != "keyboard");
+        if !fields.iter().any(|f| matches!(spot(&bare, f), Ok(Some(_)))) {
             return Ok(None);
         }
         let call = self.call(json!({"hide": true}));
@@ -622,7 +628,7 @@ impl Form<'_> {
             return Ok(None);
         }
         let next = self.settled()?;
-        self.keyboard_stays = keyboard(&next);
+        self.keyboard_stays = next.keys.is_some();
         Ok((!self.keyboard_stays).then_some(next))
     }
 

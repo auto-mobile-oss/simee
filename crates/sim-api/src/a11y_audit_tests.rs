@@ -15,7 +15,7 @@ struct Fake {
 impl Target for Fake {
     fn read(&mut self, _: Option<&str>) -> Result<Reading, String> {
         self.reads += 1;
-        Ok(Reading { tree: self.tree.clone(), source: "fake", scale: None })
+        Ok(Reading { tree: self.tree.clone(), source: "fake", scale: None, covered: None })
     }
 
     fn capture(&mut self) -> Result<Frame, String> {
@@ -512,11 +512,30 @@ fn the_keyboard_is_left_out_of_an_audit_unless_asked_for() {
 #[test]
 fn text_behind_the_keyboard_is_not_evaluated_for_contrast() {
     let (tree, _) = tree_with_a_window_above_the_keyboard();
-    let audit = |source| {
-        let mut d = Sourced(Fake { tree: tree.clone(), scale: Some(2.0), frame: white(720, 1280), reads: 0, captures: 0 }, source);
-        let r = run(&mut d, &json!({"rules": ["insufficient-contrast"], "fail_on": "never"}), &dir("kb-contrast")).expect("audit");
-        r["not_evaluated"].to_string()
+    struct Covering(Sourced, Option<std::collections::HashSet<String>>);
+    impl Target for Covering {
+        fn read(&mut self, app: Option<&str>) -> Result<Reading, String> {
+            self.0.read(app).map(|r| Reading { covered: self.1.clone(), ..r })
+        }
+        fn capture(&mut self) -> Result<Frame, String> {
+            self.0.capture()
+        }
+        fn scale(&mut self) -> Option<f64> {
+            self.0.scale()
+        }
+    }
+    let audit = |source, covered| {
+        let d = Sourced(Fake { tree: tree.clone(), scale: Some(2.0), frame: white(720, 1280), reads: 0, captures: 0 }, source);
+        let p = json!({"rules": ["insufficient-contrast"], "fail_on": "never"});
+        run(&mut Covering(d, covered), &p, &dir("kb-contrast")).expect("audit")["not_evaluated"].to_string()
     };
-    assert!(audit(SERVER).contains("under the keyboard or another window"));
-    assert!(!audit("fake").contains("under the keyboard"), "a tree whose windows aren't known to be layers");
+    fn ids(n: &A11yNode) -> Vec<String> {
+        std::iter::once(n.id.clone()).chain(n.children.iter().flat_map(ids)).collect()
+    }
+    let all = || Some(ids(&tree).into_iter().collect());
+    assert!(audit(SERVER, all()).contains("under the keyboard or another window"));
+    assert!(!audit(SERVER, Some(Default::default())).contains("keyboard"));
+    // A dump that couldn't ask the window manager says so; iOS's reader has nothing to say.
+    assert!(audit(sim_android::a11y::SOURCE_DUMP, None).contains("isn't known"));
+    assert!(!audit("axserver", None).contains("keyboard"));
 }

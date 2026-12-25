@@ -37,6 +37,10 @@ pub(crate) struct Before {
     keyboard: Option<String>,
     /// CtrlProxy's was enabled already.
     enabled: bool,
+    /// `keyboard` is selected again, and only CtrlProxy's is still to be disabled: one selected
+    /// since is the user's choice, CtrlProxy's too.
+    #[serde(default)]
+    back: bool,
 }
 
 impl Before {
@@ -126,6 +130,36 @@ fn commit(k: &mut dyn Keyboard, text: &str, delivery: Delivery) -> Result<Map<St
     }
 }
 
+fn punctuation(c: char) -> bool {
+    c.is_ascii()
+        || c.is_whitespace()
+        || matches!(c, '\u{a0}'..='\u{bf}' | '\u{2000}'..='\u{206f}' | '\u{3000}'..='\u{3020}' | '\u{fe00}'..='\u{fe0f}')
+}
+
+/// Whether `part`'s characters are all in `whole`, in that order.
+fn within(part: &[char], whole: &[char]) -> bool {
+    let mut rest = whole.iter();
+    part.iter().all(|c| rest.any(|h| h == c))
+}
+
+/// The marks of `s` that are read: no spaces, no joiners or selectors, and not Markdown's, which an
+/// editor turns into a style.
+fn marks(s: &str) -> Vec<char> {
+    let unseen = |c: char| c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}');
+    s.nfc().filter(|c| !c.is_alphanumeric() && punctuation(*c) && !unseen(*c) && !"*_~`".contains(*c)).collect()
+}
+
+/// `s` without what an editor turns into a list or a quote at a line's start (`- `, `1. `, `> `).
+fn without_shortcuts(s: &str) -> String {
+    let rest = |line: &str| {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        let sign = &line[digits..];
+        let signs: &[char] = if digits > 0 { &['.', ')'] } else { &['>', '-', '*', '•', '+'] };
+        sign.strip_prefix(signs).and_then(|r| r.strip_prefix(' ')).unwrap_or(line).to_owned()
+    };
+    s.split('\n').map(rest).collect::<Vec<_>>().join("\n")
+}
+
 /// The characters of `s` that a field can't change by formatting it: letters and digits whatever
 /// their case or script, and symbols such as emoji. Punctuation and spaces are formatting.
 fn content(s: &str) -> Vec<char> {
@@ -133,33 +167,40 @@ fn content(s: &str) -> Vec<char> {
         let zero = [0x660, 0x6F0, 0x966, 0xFF10].into_iter().find(|z| (*z..z + 10).contains(&u32::from(c)));
         zero.and_then(|z| char::from_digit(u32::from(c) - z, 10)).unwrap_or(c)
     };
-    let punctuation = |c: char| {
-        c.is_ascii()
-            || c.is_whitespace()
-            || matches!(c, '\u{a0}'..='\u{bf}' | '\u{2000}'..='\u{206f}' | '\u{3000}'..='\u{3020}' | '\u{fe00}'..='\u{fe0f}')
-    };
     s.nfc().filter(|c| c.is_alphanumeric() || !punctuation(*c)).flat_map(|c| digit(c).to_uppercase()).collect()
+}
+
+/// Text the app formatted.
+#[derive(Debug, PartialEq)]
+struct Formatted {
+    text: String,
+    /// Some punctuation of what was sent isn't in it: `1.5` that became `15`.
+    lost_marks: bool,
 }
 
 /// What the editor took of `sent`, from the commit's reply: `None` when that is all of it, as sent,
 /// or the reply doesn't say; `Ok` when the app formatted it; an error when text is missing (#5114).
-fn inserted(sent: &str, reply: &Map<String, Value>) -> Option<Result<String, String>> {
+fn inserted(sent: &str, reply: &Map<String, Value>) -> Option<Result<Formatted, String>> {
     let got = reply.get("insertedText")?.as_str()?;
     // A last newline can be the editor's action (send, search), which inserts none.
     if got == sent || got == sent.strip_suffix('\n').unwrap_or(sent) {
         return None;
     }
-    let (want, have) = (content(sent), content(got));
-    // A chat field that sent a line and emptied itself holds only what came after it.
-    if reply.get("editorConsumed") == Some(&json!(true)) && want.ends_with(&have) {
+    // A chat field that sent its text on that newline is empty.
+    if got.is_empty() && sent.ends_with('\n') {
         return None;
     }
-    let mut rest = have.iter();
-    let all = want.iter().all(|c| rest.any(|h| h == c));
+    let (sent_plain, got_plain) = (without_shortcuts(sent), without_shortcuts(got));
+    let (want, have) = (content(&sent_plain), content(&got_plain));
+    // A chat field that sent a line and emptied itself holds only what came after it.
+    if reply.get("editorConsumed") == Some(&json!(true)) && !have.is_empty() && want.ends_with(&have) {
+        return None;
+    }
     // Text of nothing but punctuation is gone when nothing is there; Markdown's marks can turn into a style.
     let gone = want.is_empty() && got.is_empty() && sent.chars().any(|c| !c.is_whitespace() && !"*_~`".contains(c));
-    if all && !gone {
-        return Some(Ok(got.to_owned()));
+    if within(&want, &have) && !gone {
+        let lost_marks = !within(&marks(&sent_plain), &marks(&got_plain));
+        return Some(Ok(Formatted { text: got.to_owned(), lost_marks }));
     }
     let length = sent.chars().count();
     Some(Err(format!("the field didn't take all of the text: of {length} characters sent it holds {got:?}")))
@@ -176,8 +217,9 @@ pub(crate) fn type_text(k: &mut dyn Keyboard, how: ImeTyping<'_>, text: &str, cl
     // method is still selected or enabled from it. Any other keyboard selected since is the user's.
     let cut = k.before();
     let before = Before {
-        keyboard: cut.as_ref().filter(|_| selected).map_or(prior, |b| b.keyboard.clone()),
-        enabled: enabled && cut.as_ref().is_none_or(|b| b.enabled),
+        keyboard: cut.as_ref().filter(|b| selected && !b.back).map_or(prior, |b| b.keyboard.clone()),
+        enabled: enabled && cut.as_ref().is_none_or(|b| b.enabled || b.back && selected),
+        back: false,
     };
     let restore = !before.keyboard.as_deref().is_some_and(is_ours);
     let mut left = Vec::new();
@@ -185,7 +227,7 @@ pub(crate) fn type_text(k: &mut dyn Keyboard, how: ImeTyping<'_>, text: &str, cl
         left.push(format!("the keyboard to put back couldn't be noted: {e}"));
     }
     let mut swapped = None;
-    let mut typing = || -> Result<Option<String>, String> {
+    let mut typing = || -> Result<Option<Formatted>, String> {
         if !enabled {
             k.ime(json!({"action": "enable", "id": IME}))?;
         }
@@ -203,6 +245,7 @@ pub(crate) fn type_text(k: &mut dyn Keyboard, how: ImeTyping<'_>, text: &str, cl
     };
     let typed = typing();
     let noted = left.len();
+    let mut is_back = false;
     let mut put_back = |what: &str, r: Result<(), String>| {
         if let Err(e) = r {
             left.push(format!("{what} wasn't put back: {e}"));
@@ -216,6 +259,7 @@ pub(crate) fn type_text(k: &mut dyn Keyboard, how: ImeTyping<'_>, text: &str, cl
             Some(id) => k.ime(json!({"action": "set", "id": id})),
             None => k.ime(json!({"action": "reset"})),
         };
+        is_back = back.is_ok();
         put_back("the input method", back.map(drop));
     }
     if !before.enabled {
@@ -224,6 +268,8 @@ pub(crate) fn type_text(k: &mut dyn Keyboard, how: ImeTyping<'_>, text: &str, cl
     // What didn't go back is the next call's to try again.
     if left.len() == noted && (restore || cut.is_some()) {
         let _ = k.remember(None);
+    } else if is_back {
+        let _ = k.remember(Some(&Before { back: true, ..before.clone() }));
     }
     let formatted = typed.map_err(|e| {
         let left = if left.is_empty() { String::new() } else { format!("; {}", left.join("; ")) };
@@ -231,7 +277,10 @@ pub(crate) fn type_text(k: &mut dyn Keyboard, how: ImeTyping<'_>, text: &str, cl
         format!("typing through CtrlProxy's input method failed{holds}: {e}{left}")
     })?;
     let mut out = json!({"mode": if how.keys { "ime_keys" } else { "ime" }, "keyboard_profile": how.profile.map_or(active, |p| json!(p))});
-    if let Some(text) = formatted {
+    if let Some(Formatted { text, lost_marks }) = formatted {
+        if lost_marks {
+            left.push(format!("the field left out or changed punctuation of the text: it holds {text:?}"));
+        }
         out["inserted"] = text.into();
     }
     if !left.is_empty() {

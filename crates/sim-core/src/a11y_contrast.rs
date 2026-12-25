@@ -10,20 +10,22 @@
 use std::collections::HashSet;
 
 use sim_a11y::audit::{Contrast, Finding, Level, NotEvaluated, Rule, collect, finding};
-use sim_a11y::{A11yNode, Bounds};
+use sim_a11y::{A11yNode, Bounds, Layer};
 
 use crate::contrast::{self, Kind, Options, Rect, Region};
 use crate::frame::Frame;
 
 /// The ids of the elements another window is drawn over, wholly or in part: the screenshot's pixels
 /// there are that window's, so they say nothing of the element (#5138, AutoMobile's
-/// `ContrastCoverage.ts`). `tree` is Android's of every window, the topmost last. An accessibility
-/// service's overlay doesn't count: it draws over the app without hiding it.
-pub fn covered(tree: &A11yNode) -> HashSet<String> {
-    let kind = |w: &A11yNode| w.native.get("window_kind").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+/// `ContrastCoverage.ts`). `layers` are the windows of Android's `tree`, the topmost last. An
+/// accessibility service's overlay doesn't count: it draws over the app without hiding it. Nor does
+/// a window without a tree that isn't the keyboard: nothing says it draws anything.
+pub fn covered(tree: &A11yNode, layers: &[Layer]) -> HashSet<String> {
+    let hides = |l: &&Layer| if l.child.is_some() { !matches!(l.kind.as_str(), "overlay" | "part") } else { l.kind == "keyboard" };
     let mut out = HashSet::new();
-    for (i, window) in tree.children.iter().enumerate() {
-        let above: Vec<Bounds> = tree.children[i + 1..].iter().filter(|w| kind(w) != "overlay").filter_map(|w| w.bounds).collect();
+    for (i, layer) in layers.iter().enumerate() {
+        let Some(window) = layer.child.and_then(|c| tree.children.get(c)) else { continue };
+        let above: Vec<Bounds> = layers[i + 1..].iter().filter(hides).map(|l| l.bounds).collect();
         let mut nodes = Vec::new();
         collect(window, &mut nodes);
         let under = |b: &Bounds| {

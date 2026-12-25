@@ -147,6 +147,17 @@ impl Role {
     }
 }
 
+/// A window of an Android tree, from the bottom one up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    /// The observe frame's `kind`: `app`, `keyboard`, `system`...; `part` for one of several trees a
+    /// dump gives a single window, none of which is over another.
+    pub kind: String,
+    pub bounds: Bounds,
+    /// Which of the root's children its tree is; `None` when nothing of it was read.
+    pub child: Option<usize>,
+}
+
 /// One element of the screen's accessibility tree.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct A11yNode {

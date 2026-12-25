@@ -295,6 +295,10 @@ fn a_field_behind_the_keyboard_is_set_once_the_keyboard_is_gone() {
     let r = f.fill(fields);
     assert_eq!((&r["set"], f.news), (&json!(false), false), "{r}");
     assert_eq!(f.methods().iter().filter(|m| **m == "keyboard").count(), 1);
+    // A field further down is scrolled to: the keyboard isn't what hides it.
+    let mut f = Form { keyboard: Some(true), ..Form::default() };
+    f.fill(json!([{"selector": on("Name"), "value": "Ada"}, {"selector": on("Notes"), "value": "Ring"}]));
+    assert!(!f.methods().contains(&"keyboard"), "{:?}", f.methods());
 }
 
 #[test]

@@ -476,8 +476,8 @@ A selector is an object, with the keys and the rules a plan step has (AutoMobile
   one of `keyboard_profiles` for the call. `mode: ime_keys` sends printable ASCII as the method's key events, for
   editors that react to keystrokes. Both need CtrlProxy running (`ctrlproxy {action: enable}`), and nothing changes without it.
   A field that lost some of the text (a length limit, a filter) is an error that says what it holds; one that only formatted it
-  answers `inserted`, the text as it stands. When the editor restarts before any of the text lands, it is sent again, twice at most.
-  The user's keyboard is noted in the AVD's `simee/ime_before.json` until it is back, so a call that was killed is made good by the next.
+  answers `inserted`, the text as it stands, with a `warning` when punctuation of it is gone. When the editor restarts before any of the text lands, it is sent again, twice at most.
+  The user's keyboard is noted in the AVD's `simee/ime_before.json` (a physical device's under simee's state directory) until it is back, so a call that was killed is made good by the next.
 - `type {selector}` takes the first text field among the matches (a row or a caption can have its name too), taps it unless it has the input focus, and types once it does; nothing is typed when it doesn't within 3 s.
 - `drag_and_drop`'s `from` and `to` are each a point or a selector. Both must be on one screen.
 - `swipe {direction}` moves the finger that way across 80% of `container`, else of the innermost list that scrolls that way, else of the

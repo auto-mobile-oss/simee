@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 
 use super::keyboard::{self, Keyboard, KeyboardWindow, View};
 use super::screen::{self, ScreenIdentity};
-use super::{A11yNode, Bounds, Role};
+use super::{A11yNode, Bounds, Layer, Role};
 
 /// The abstract socket the server listens on (`adb forward tcp:0 localabstract:simee-ui`).
 pub const SOCKET: &str = "simee-ui";
@@ -618,6 +618,11 @@ impl ObserveFrame {
     /// it has none, its window's app as `package`. Ids and reading order are numbered anew
     /// (`finish_windows`): an observe frame's `key`s aren't kept.
     pub fn a11y_tree(&self, display: i64, api: Option<u32>) -> A11yNode {
+        self.a11y_layers(display, api).0
+    }
+
+    /// [`ObserveFrame::a11y_tree`] with every window of the display, those it has no elements of too.
+    pub fn a11y_layers(&self, display: i64, api: Option<u32>) -> (A11yNode, Vec<Layer>) {
         use super::automobile::{self as am, Captured, Rules};
         let rules = Rules::for_api(api);
         let mut root = A11yNode::new(Role::Application);
@@ -658,6 +663,10 @@ impl ObserveFrame {
         let main = |id: Option<i64>| captured.iter().find(|c| Some(c.id) == id).and_then(|c| c.tree.native.get("package").cloned());
         let package = main(primary).or_else(|| main(on.iter().find(|w| w.active).map(|w| w.id)));
         captured.sort_by_key(|c| (c.layer, c.id));
+        let mut stack: Vec<&&Window> = on.iter().collect();
+        stack.sort_by_key(|w| (w.layer, w.id));
+        let layer = |w: &&Window| Layer { kind: w.kind.clone(), bounds: w.bounds, child: captured.iter().position(|c| c.id == w.id) };
+        let layers = stack.into_iter().map(layer).collect();
         root.children = captured.into_iter().map(|c| c.tree).collect();
         root.bounds = super::uiautomator::union(&root.children);
         if let Some(package) = package {
@@ -671,7 +680,7 @@ impl ObserveFrame {
             root.native.insert("truncation".into(), json!(reasons));
         }
         super::finish_windows(&mut root);
-        root
+        (root, layers)
     }
 }
 

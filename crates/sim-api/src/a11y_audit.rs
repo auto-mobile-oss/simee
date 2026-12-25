@@ -213,12 +213,11 @@ pub fn run(t: &mut dyn Target, p: &Value, dir: &Path) -> Result<Value, String> {
         Some((name, Mode::Compare)) => Some(load(dir, name)?),
         _ => None,
     };
-    let Reading { mut tree, source, scale } = t.read(str_param(p, "app"))?;
+    let Reading { mut tree, source, scale, covered } = t.read(str_param(p, "app"))?;
     // A tree read through Android's UI server holds every window (#2114); the keyboard's keys aren't
     // the app's, so they're left out unless asked for. A dump marks no window's kind, and iOS's
     // trees mark theirs the same way but are audited whole.
     let windows = source == sim_android::a11y::SOURCE_SERVER;
-    let covered = if windows { sim_core::a11y_contrast::covered(&tree) } else { Default::default() };
     if !o.include_keyboard && windows {
         sim_a11y::drop_keyboard_windows(&mut tree);
     }
@@ -226,9 +225,15 @@ pub fn run(t: &mut dyn Target, p: &Value, dir: &Path) -> Result<Value, String> {
     let (mut findings, mut not_evaluated) = audit::evaluate(&tree, scale);
     if o.rules.contains(&Rule::InsufficientContrast) {
         let frame = t.capture()?;
-        let (f, n) = sim_core::a11y_contrast::evaluate(&tree, &frame, scale, o.level, &covered);
+        // iOS's keyboard is audited with the app, so only Android's readers have to say.
+        let unknown = covered.is_none() && (windows || source == sim_android::a11y::SOURCE_DUMP);
+        let (f, n) = sim_core::a11y_contrast::evaluate(&tree, &frame, scale, o.level, &covered.unwrap_or_default());
         findings.extend(f);
         not_evaluated.extend(n);
+        if unknown {
+            let reason = "whether the keyboard covers some of the text isn't known: a finding there is about its keys".into();
+            not_evaluated.push(audit::NotEvaluated { rule: Rule::InsufficientContrast, reason });
+        }
     }
     // The rules that ran: asked for, and not left out for want of a scale (or, for `missing-heading`,
     // of a platform that reports headings). Findings, the summary

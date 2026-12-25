@@ -140,7 +140,11 @@ fn text_under_another_window_is_counted_and_not_judged() {
     let app = window("0.0", "app", 0, vec![label("0.0.0", "Faint", 0), label("0.0.1", "Behind", 200)]);
     for (kind, judged) in [("keyboard", 1), ("system", 1), ("overlay", 2)] {
         let tree = screen(vec![app.clone(), window("0.1", kind, 300, vec![])]);
-        let hidden = covered(&tree);
+        let layer = |kind: &str, x: i32, child| Layer { kind: kind.into(), bounds: Bounds { x, y: 0, width: 400 - x, height: 160 }, child };
+        let hidden = covered(&tree, &[layer("app", 0, Some(0)), layer(kind, 300, Some(1))]);
+        // Without a tree of its own, only the keyboard is known to draw there.
+        let bare = covered(&tree, &[layer("app", 0, Some(0)), layer(kind, 300, None)]);
+        assert_eq!(bare.contains("0.0.1"), kind == "keyboard", "{kind}: {bare:?}");
         assert_eq!(hidden.contains("0.0.1"), judged == 1, "{kind}: {hidden:?}");
         assert!(!hidden.contains("0.0.0") && !hidden.contains("0.1"));
         let (found, not) = evaluate(&tree, &frame, Some(3.0), Level::Aa, &hidden);
