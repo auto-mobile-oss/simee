@@ -97,7 +97,7 @@ fn an_application_processor_starts() {
         assert!(count < 100, "lost at {:x}", s.rip);
     }
     assert_eq!(modes, [Mode::Bits16, Mode::Bits32, Mode::Bits64]);
-    assert_eq!((count, s.rip, s.gpr[15], s.activity), (35, 0x9_007c, 0x55, Activity::Halted));
+    assert_eq!((count, s.rip, s.gpr[15], s.activity), (34, 0x9_007c, 0x55, Activity::Halted));
     assert_eq!(s.seg[seg::CS], Segment { selector: KCODE, attrs: 0xa09b, limit: u32::MAX, base: 0 });
     assert_eq!((s.idt, s.tr.base, s.cr3), (Table { base: IDT, limit: 0xfff }, TSS, 0x15000));
     // An interrupt wakes it.

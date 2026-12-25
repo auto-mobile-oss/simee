@@ -107,6 +107,8 @@ fn tables() -> Ram {
     for (at, sp) in [(4, RSP0), (0x24, IST1), (0x2c, IST2)] {
         ram.poke(TSS + at, &sp.to_le_bytes());
     }
+    // The map of ports would be past the end: no port is allowed.
+    ram.poke(TSS + 0x66, &0x68u16.to_le_bytes());
     ram.poke(TSS32 + 4, &(RSP0 as u32).to_le_bytes());
     ram.poke(TSS32 + 8, &KDATA.to_le_bytes());
     ram
@@ -354,7 +356,6 @@ fn ports_by_iopl_or_by_the_tss_map() {
     let (mut s, mut ram) = user_mode();
     s.gpr[2] = 0x61;
     assert_eq!(fault(&s, &ram, &[0xec]), GP0);
-    ram.poke(TSS + 0x66, &0x68u16.to_le_bytes());
     ram.poke(TSS + 0x68, &[0xff; 0x20]);
     ram.poke(TSS + 0x68 + 0x61 / 8, &[0xfd]);
     s.tr.limit = 0x67 + 0x20;
