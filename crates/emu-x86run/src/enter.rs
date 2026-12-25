@@ -405,10 +405,10 @@ std::arch::global_asm!(
     "mov rax, r11",
     "shr rax, 12",
     "xor eax, r11d",
-    "mov ecx, eax",
-    "shl ecx, 8",
+    // Shifted by 1 and by 9 at the same time.
+    "lea ecx, [rax + rax]",
+    "shl eax, 9",
     "xor eax, ecx",
-    "add eax, eax",
     "and eax, {JUMPS_MASK}",
     "mov ecx, r10d",
     "and ecx, 12",
