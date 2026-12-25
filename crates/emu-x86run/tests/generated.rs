@@ -12,7 +12,7 @@ use emu_x86cache::{Block, BlockId, PageId, Patch};
 use emu_x86cpu::{CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
 use emu_x86dec::{Insn, Mode, Model, Op, decode};
 use emu_x86gen::{ExitKind, HostCpu, Key, Point, Unit, generate};
-use emu_x86interp::{By, Env, Flush, step, undefined_flags_in, undefined_result};
+use emu_x86interp::{By, Env, Flush, undefined_flags_in, undefined_result};
 use emu_x86walk::tlb::{Entry, entry};
 use emu_x86walk::{Operation, Page, Size};
 use simee_emu_x86run::{Area, Blocks, CodeMemory, Left, Memory};
@@ -173,6 +173,17 @@ impl Env for World {
 
 /// A program: its instructions with their addresses, and where it ends.
 #[derive(Clone, Debug)]
+/// The interpreter, and `stac` and `clac`, which are a system instruction's piece (SDM 2B, STAC). Only ring 0 has them here.
+fn step(s: &mut CpuState, world: &mut World, insn: &Insn) -> Result<(), Exception> {
+    match insn.op() {
+        Op::Stac => s.rflags |= rflags::AC,
+        Op::Clac => s.rflags &= !rflags::AC,
+        _ => return emu_x86interp::step(s, world, insn).map(|_| ()),
+    }
+    s.rip = insn.next_pc();
+    Ok(())
+}
+
 struct Program {
     bytes: Vec<u8>,
     insns: HashMap<u64, Insn>,
@@ -672,7 +683,7 @@ fn compare(cpu: &mut Cpu, other: &mut World, place: Place, parts: &[Vec<u8>], st
 
 /// `count` programs, or as many times that as `EMU_X86_PROGRAMS` says, for a longer look.
 fn programs(seed: u64, count: u64, len: u64, jumps: bool) -> Seen {
-    let times = std::env::var("EMU_X86_PROGRAMS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let times = std::env::var("EMU_X86_PROGRAMS").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
     let count = count * times;
     let (mut cpu, mut other) = (Cpu::new(), World::new());
     for n in 0..count {

@@ -380,5 +380,6 @@ fn generated_code_agrees_with_the_cpu() {
 #[test]
 #[ignore = "a longer comparison, whose report says how fast it goes"]
 fn speed_of_a_long_comparison() {
+    f3_90_with_rex_b_is_a_pause_as_on_intel();
     compare(2_000);
 }
