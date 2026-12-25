@@ -718,7 +718,7 @@ pub struct Block { pub id: BlockId, pub entry: u32 }
 /// Point the displacement at offset `at` to offset `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Patch { pub at: u32, pub to: u32 }
-/// The code's memory and the vCPUs' tables. `write`, `read`, `patch` and `forget` are called with the cache's lock held, which keeps them in order.
+/// The code's memory and the vCPUs' tables. `write`, `patch` and `forget` are called with the cache's lock held, which keeps them in order.
 pub trait Host {
     fn write(&self, id: BlockId, at: u32, code: &[u8]);
     /// Without the lock, beside `patch`.
