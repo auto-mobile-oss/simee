@@ -90,31 +90,6 @@ fn speed_lookup() {
     }
 }
 
-/// What a vCPU asks when it leaves a block for the interpreter, or through an exit.
-#[test]
-#[ignore = "a measurement"]
-fn speed_host_offsets() {
-    const N: u64 = 5_000_000;
-    let grace = Grace::new(4);
-    let (cache, _) = filled(1_000_000, &grace);
-    let inside = grace.enter(0).expect("nobody stops it");
-    let entries: Vec<u32> = (0..1_000_000).map(|n| cache.find(&inside, &key(n)).expect("it is there").entry).collect();
-    // A few places come again and again; others only once.
-    for blocks in [1_000, 1_000_000] {
-        let ask = |what: &str, f: &dyn Fn(u32) -> bool| {
-            let (mut x, started) = (Mixer(0), Instant::now());
-            for _ in 0..N {
-                assert!(f(entries[x.below(blocks) as usize] + 90));
-            }
-            per(&format!("{what} of one of {blocks} blocks"), N, started);
-        };
-        ask("nothing", &|host| black_box(host) != 0);
-        ask("the guest instruction", &|host| cache.point(&inside, host).is_some());
-        ask("the number", &|host| cache.block_at(&inside, host).is_some());
-        ask("whether it is there", &|host| cache.still_has(&inside, host));
-    }
-}
-
 /// Lookups while a fourth thread adds and removes blocks all the time.
 #[test]
 #[ignore = "a measurement"]

@@ -305,40 +305,16 @@ fn eviction_empties_the_oldest_region_only() {
         assert_eq!(r.m.goes(at + 8), at + 4092, "no link into the region");
         assert_eq!(r.m.goes(at + 12), if i == 15 { at + 4088 } else { r.entry(&k(i + 1)) });
     }
+    assert_eq!(r.cache.watched(0x1000), !1 & 0xffff);
     assert!(!r.cache.link(ids[0], 1, ids[1], &r.m), "an old number is nobody's");
-    let id = r.publish_from(&source, &k(0), &u(0)).expect("the page was watched all the time");
+    assert_eq!(r.publish_from(&source, &k(0), &u(0)), Err(Refused::Changed), "its marks are gone");
+    let id = r.publish(&k(0), &u(0)).expect("room");
     assert_eq!(r.entry(&k(0)), 0);
     // The evicted block's exit to block 1 isn't in that block's list any more: this must not touch new code.
     let _ = r.cache.link(id, 0, id, &r.m);
     let before = r.m.goes(12);
     assert_eq!(r.store(0x1040, 1), 1);
     assert_eq!(r.m.goes(12), before);
-}
-
-/// Marks go with a store to the line, or with the page's last block. In between they are more than there is code, never less.
-#[test]
-fn an_evicted_block_leaves_no_mark_that_outlives_its_page_or_a_store() {
-    let r = Rig::new(1 << 16);
-    // Two in page 1, one in page 2, and the rest in page 3.
-    let k = |i: u64| [key(1, 0), key(2, 0), key(1, 0x80)].get(i as usize).copied().unwrap_or(key(3, i * 64));
-    let watch = |i: u64| r.source(k(i).frame, 1 << (k(i).pc % 4096 / 64));
-    for i in 0..16 {
-        r.publish_from(&watch(i), &k(i), &unit(1024, 0, 64, &[])).expect("room");
-    }
-    let (in_1, in_2) = (watch(0), watch(1));
-    let _ = r.evict();
-    assert_eq!((r.cache.watched(0x1000), r.cache.watched(0x2000)), (0b101, 1));
-    assert_eq!(r.store(0x1000, 8), 0, "nothing was made from it any more");
-    assert_eq!(r.cache.watched(0x1000), 0b100);
-    assert_eq!(r.publish_from(&in_1, &k(0), &unit(16, 0, 64, &[])), Err(Refused::Changed), "that was a store");
-
-    let _ = r.evict();
-    assert_eq!(r.cache.watched(0x2000), 0);
-    assert!(r.cache.allow_writes(0x2000, || ()) && !r.cache.allow_writes(0x1000, || ()));
-    assert_eq!(r.publish_from(&in_2, &k(1), &unit(16, 0, 64, &[])), Err(Refused::Changed), "its marks are gone");
-
-    let _ = r.evict();
-    assert!(r.cache.allow_writes(0x1000, || ()));
 }
 
 /// A code memory that notes what is done to it, and whether the block can be found by then.

@@ -172,7 +172,7 @@ impl Cache {
         Watched { source: Source { frame, lines, changes: books.changes }, tagged: self.lines.tagged(frame) }
     }
 
-    /// The lines of the page that hold code, and maybe some that did or that a translator reads. All, past the end of RAM.
+    /// The lines of the page that hold code. All, past the end of RAM.
     pub fn watched(&self, frame: u64) -> u64 {
         self.lines.get(frame)
     }
@@ -283,16 +283,13 @@ impl Cache {
     }
 
     /// Leaves only the marks in `lines`, and none when the page has no block: nobody would take them away.
-    ///
-    /// A mark may stay on a line whose blocks are gone while the page has others. It keeps nothing from the page that they don't,
-    /// and the first store to the line takes it away.
     fn unmark(&self, books: &mut Books, frame: u64, lines: u64) {
-        let used = books.has_blocks(frame);
-        if !used {
+        let used = books.used_lines(frame);
+        if used == 0 {
             books.changes += 1;
             books.frames.remove(&frame);
         }
-        self.lines.keep(frame, if used { lines } else { 0 });
+        self.lines.keep(frame, if used == 0 { 0 } else { lines });
     }
 
     /// Runs `write`, which stores to the `len` bytes at `at` of guest RAM, and forgets the blocks that were
@@ -335,8 +332,10 @@ impl Cache {
             self.make_forget(host);
         }
         for frame in frames {
-            if !books.has_blocks(frame) {
-                self.unmark(books, frame, 0);
+            let used = books.used_lines(frame);
+            if self.lines.get(frame) & !used != 0 {
+                books.change(frame);
+                self.unmark(books, frame, used);
             }
         }
         blocks
