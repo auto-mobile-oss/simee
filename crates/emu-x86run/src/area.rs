@@ -15,7 +15,7 @@ use emu_x86math::{empty_tag, tlb_offset};
 use emu_x86walk::physical;
 use emu_x86walk::tlb::{Entry, Flush};
 
-use crate::second::{PAGE_MASK, SLOTS, Second, WAYS, flag, set_of};
+use crate::second::{PAGE_MASK, SLOTS, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{Mapping, PAGE, memfd};
 use crate::{Error, HostPage, Memory, RESERVED_REQUESTS, enter, fault};
 
@@ -56,6 +56,8 @@ pub(crate) mod own {
     pub const MISSES: usize = RUNTIME + 0x70;
     /// The number of the host's exception.
     pub const TRAP: usize = RUNTIME + 0x78;
+    /// What the second table's set of a lower half address is turned by, 128 bytes a set.
+    pub const TURN: usize = RUNTIME + 0x80;
 }
 
 /// What other threads can reach of an area.
@@ -224,7 +226,7 @@ pub struct Area {
     next_space: u16,
     pcid: u16,
     kernel: CodePages,
-    /// The [`Memory`] the entries' host pages come from.
+    /// The [`Memory`] the entries' host pages come from; 0 before there are any.
     memory: u64,
     pub(crate) resume: Option<Resume>,
     /// The thread whose x87 registers are the guest's.
@@ -398,7 +400,7 @@ impl Area {
         self.pcid = pcid;
         self.resume = None;
         let space = self.space(pcid);
-        self.put(own::SPACE, space.into());
+        self.put_space(space);
         self.clock += 1;
         // The process's stack page is in the shared part.
         self.empty_kept(1);
@@ -457,7 +459,7 @@ impl Area {
     pub fn insert(&mut self, va: u64, entry: Entry, host: HostPage, writable: bool) {
         self.adopt(host.stamp);
         let space = self.space(entry.pcid);
-        let set = set_of(va);
+        let set = set_of(va, space);
         // Any that would answer for the same address goes: two would leave the choice to chance.
         for i in set * WAYS..(set + 1) * WAYS {
             if self
@@ -508,10 +510,15 @@ impl Area {
         }
     }
 
+    fn put_space(&mut self, space: u16) {
+        self.put(own::SPACE, space.into());
+        self.put(own::TURN, (turn_of(space) * WAYS * 32) as u64);
+    }
+
     /// Gives the current PCID, whose space was taken, a new one and an empty view.
     fn renew_view(&mut self) {
         let space = self.space(self.pcid);
-        self.put(own::SPACE, space.into());
+        self.put_space(space);
         self.clear_view(self.view);
         self.views[self.view].space = space;
         self.empty_kept(1);
@@ -521,8 +528,7 @@ impl Area {
         // 0 is no entry's space, so a PCID without one leaves the global entries.
         let space = self.spaces[usize::from(pcid) % 4096];
         let goes = |s: &crate::second::Slot| s.answers(va, space) && (global || !s.has(flag::GLOBAL));
-        let range = if self.second.may_have_pieces(va) { 0..SLOTS } else { set_of(va) * WAYS..(set_of(va) + 1) * WAYS };
-        for i in range {
+        for i in self.second.candidates(va, space) {
             if self.second.get(i).is_some_and(|s| goes(&s)) {
                 self.drop_second(i);
             }
@@ -597,7 +603,9 @@ impl Area {
     /// Forgets every entry that has another memory's host pages.
     fn adopt(&mut self, memory: u64) {
         if self.memory != memory {
-            self.clear_tables();
+            if self.memory != 0 {
+                self.clear_tables();
+            }
             self.memory = memory;
         }
     }
@@ -830,7 +838,7 @@ impl Drop for Area {
     }
 }
 
-const _: () = assert!(own::TRAP + 8 <= area::KERNEL_TLB && offset::FPU.is_multiple_of(16));
+const _: () = assert!(own::TURN + 8 <= area::KERNEL_TLB && offset::FPU.is_multiple_of(16));
 
 #[cfg(test)]
 mod tests {

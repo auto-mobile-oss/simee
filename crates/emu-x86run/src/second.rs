@@ -8,6 +8,9 @@
 //! flushed, when it gets another. So a flushed process's entries stop matching at once, and are
 //! replaced in time. The mask leaves the space out for a global page. The stub's compare is
 //! `(address | current space) ^ tag & mask == 0`.
+//!
+//! The set follows from the address, and in its lower half, the processes', from the space too: programs forked from
+//! one parent, as Android's apps are, have the same addresses, and four ways would hold four of them.
 
 use emu_x86walk::{Size, offset_mask};
 
@@ -40,6 +43,8 @@ pub(crate) struct Second {
     huge: [u16; 64],
     /// Entries for supervisor pages that aren't global.
     pub kernel_local: u32,
+    /// Global entries in the lower half, which may be in any space's set.
+    scattered: u32,
     turn: usize,
 }
 
@@ -81,21 +86,30 @@ impl Slot {
     }
 }
 
-/// A tag that no address in set `set` matches, as `emu_x86math::empty_tag` has it for a first table: it
-/// names a page of another set.
-fn empty(set: usize) -> Slot {
-    let tag = if set == 0 { u64::MAX } else { 0 };
-    Slot { read: tag, write: tag, host: 0, mask: u64::MAX }
+/// An empty slot. Its tags match nothing: no space is 0.
+const EMPTY: Slot = Slot { read: 0, write: 0, host: 0, mask: u64::MAX };
+
+/// What `space` turns the set of a lower half address by: another set for each of 1,024 spaces in a row.
+pub(crate) fn turn_of(space: u16) -> usize {
+    usize::from(space) * 613 % SETS
 }
 
-pub(crate) fn set_of(va: u64) -> usize {
-    (va >> 12) as usize % SETS
+/// Where the page of `va` is cached for `space`. The miss stub does the same.
+pub(crate) fn set_of(va: u64, space: u16) -> usize {
+    let set = (va >> 12) as usize % SETS;
+    if lower(va) { set ^ turn_of(space) } else { set }
+}
+
+/// In the lower half of the address space.
+fn lower(va: u64) -> bool {
+    va >> 63 == 0
 }
 
 impl Second {
     pub fn new() -> Result<Second, Error> {
         let slots = Mapping::zeroed(SLOTS * size_of::<[u64; 4]>())?;
-        let mut second = Second { slots, frames: Box::new([0; SLOTS]), large: [0; 64], huge: [0; 64], kernel_local: 0, turn: 0 };
+        let mut second =
+            Second { slots, frames: Box::new([0; SLOTS]), large: [0; 64], huge: [0; 64], kernel_local: 0, scattered: 0, turn: 0 };
         second.clear();
         Ok(second)
     }
@@ -137,9 +151,9 @@ impl Second {
 
     /// Fills slot `i`, which is empty.
     pub fn put(&mut self, i: usize, va: u64, space: u16, host: u64, flags: u64, frame: u64) {
-        debug_assert!(self.get(i).is_none() && set_of(va) == i / WAYS);
+        debug_assert!(self.get(i).is_none() && space != 0 && set_of(va, space) == i / WAYS);
         let read = va & PAGE_MASK | u64::from(space);
-        let write = if flags & flag::WRITABLE != 0 { read } else { empty(i / WAYS).write };
+        let write = if flags & flag::WRITABLE != 0 { read } else { EMPTY.write };
         let mask = if flags & flag::GLOBAL != 0 { PAGE_MASK } else { u64::MAX };
         let slot = Slot { read, write, host: host | flags, mask };
         self.store(i, slot);
@@ -150,7 +164,7 @@ impl Second {
     pub fn remove(&mut self, i: usize) {
         if let Some(slot) = self.get(i) {
             self.count(slot, -1);
-            self.store(i, empty(i / WAYS));
+            self.store(i, EMPTY);
         }
     }
 
@@ -166,17 +180,26 @@ impl Second {
         if s.has(flag::KERNEL) && !s.has(flag::GLOBAL) {
             self.kernel_local = self.kernel_local.wrapping_add_signed(by.into());
         }
+        if s.has(flag::GLOBAL) && lower(s.va()) {
+            self.scattered = self.scattered.wrapping_add_signed(by.into());
+        }
     }
 
-    /// Whether there may be pieces of a larger page that `va` is in.
-    pub fn may_have_pieces(&self, va: u64) -> bool {
-        self.large[(va >> 21) as usize % 64] != 0 || self.huge[(va >> 30) as usize % 64] != 0
+    /// The slots that can hold an entry for the page `va` is in under `space`: its set, or all when there may be pieces of a
+    /// larger page or entries of other spaces.
+    pub fn candidates(&self, va: u64, space: u16) -> std::ops::Range<usize> {
+        let pieces = self.large[(va >> 21) as usize % 64] != 0 || self.huge[(va >> 30) as usize % 64] != 0;
+        if pieces || lower(va) && self.scattered != 0 {
+            return 0..SLOTS;
+        }
+        let first = set_of(va, space) * WAYS;
+        first..first + WAYS
     }
 
     /// Takes the write tag of slot `i` away.
     pub fn make_read_only(&mut self, i: usize) {
         let mut slot = self.load(i);
-        slot.write = empty(i / WAYS).write;
+        slot.write = EMPTY.write;
         slot.host &= !flag::WRITABLE;
         self.store(i, slot);
     }
@@ -189,10 +212,11 @@ impl Second {
 
     pub fn clear(&mut self) {
         for i in 0..SLOTS {
-            self.store(i, empty(i / WAYS));
+            self.store(i, EMPTY);
         }
         self.large = [0; 64];
         self.huge = [0; 64];
         self.kernel_local = 0;
+        self.scattered = 0;
     }
 }
