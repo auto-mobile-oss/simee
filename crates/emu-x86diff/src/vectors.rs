@@ -151,7 +151,8 @@ pub fn on_amd(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome, di
             return Some("an MMX store that faults leaves the x87 as it was");
         }
         let stores = matches!(insn.op(), Op::Fst | Op::Fstp | Op::Fist | Op::Fistp | Op::Fisttp | Op::Fbstp);
-        if stores && first.rip != second.rip {
+        // One that ran may have come back to the byte before.
+        if stores && (first.rip != second.rip || is(&second.end, &[3])) {
             return Some("an x87 store that an exception holds back checks its operand");
         }
         // Intel's have no check for the first kind, and #GP for the second. Seen on an EPYC 9V74 and a 9V45.
@@ -328,6 +329,8 @@ mod tests {
         // fst qword [rax] and fld qword [rax]
         assert_eq!(why("64 user code=dd10 rax=7000", page(6, 0x7000), RAN, on), AMD);
         assert_eq!(why("64 user code=dd10 rax=4000", page(6, 0x4000), RAN, on), NOBODY, "the page is there");
+        // fisttp [esi - 5eh]; jns to the byte before it. Seen on an EPYC 9V74.
+        assert_eq!(why("32 user code=df4ea279fb fcw=5c00", page(6, 0xffff_ffa2), RAN, same), AMD);
         assert_eq!(why("64 user code=dd00 rax=7000", page(4, 0x7000), RAN, on), NOBODY);
         // movups xmm0, [rax]; fld qword [rax]; and without the check
         assert_eq!(why("64 user code=0f1000 rax=4001 flags=40202", fault(AC), RAN, on), AMD);

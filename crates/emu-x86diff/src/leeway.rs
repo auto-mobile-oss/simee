@@ -143,14 +143,33 @@ pub fn intel_cut(case: &Case) -> Option<(usize, &'static str)> {
     let insns = case.instructions();
     let enter = insns.iter().position(|i| case.mode == Mode::Bits16 && i.form() == Form::Enterd_imm16_imm8);
     let enter = enter.map(|n| n + 1).filter(|n| *n < insns.len()).map(|n| (n, "what follows a 32-bit enter on a 16-bit stack"));
-    enter.into_iter().chain(kvms_clock(case, &insns)).min_by_key(|(n, _)| *n)
+    enter.into_iter().chain(of_the_host(case, &insns)).min_by_key(|(n, _)| *n)
 }
 
-/// KVM's guests turn its clocks on through MSRs 11H and 12H, which no CPU has, and KVM offers them unasked. It writes the
-/// time to the physical address it is given, over the monitor's code or another case's page: such a WRMSR never runs.
-fn kvms_clock(case: &Case, insns: &[Insn]) -> Option<(usize, &'static str)> {
-    let n = insns.iter().position(|i| i.op() == Op::Wrmsr).filter(|_| matches!(case.gpr[1] as u32, 0x11 | 0x12))?;
-    Some((n, "a WRMSR that has KVM write its clock to memory"))
+/// What never runs, on either maker's CPUs, by the registers the case starts with: its answer is the host's.
+fn of_the_host(case: &Case, insns: &[Insn]) -> Option<(usize, &'static str)> {
+    // KVM's guests turn its clocks on through MSRs 11H and 12H, which no CPU has, and KVM offers them unasked. It writes
+    // the time to the physical address it is given, over the monitor's code or another case's page.
+    let clock = |i: &Insn| i.op() == Op::Wrmsr && matches!(case.gpr[1] as u32, 0x11 | 0x12);
+    // KVM's tables may reach fewer addresses than the CPU, whose guests are told so (`emu_kvm::guest_phys_bits`). The CPU
+    // still takes its own number of bits in CR3, up to 52, and then finds no memory there or can't enter the guest again.
+    let far = |i: &Insn| match (i.op(), i.operand(0), i.operand(1)) {
+        (Op::Mov, Some(Operand::Reg(Reg::CR3)), Some(Operand::Reg(from))) => {
+            let value = case.gpr[from.full_register().number()];
+            value >> 36 != 0 && value >> 52 == 0
+        }
+        _ => false,
+    };
+    insns.iter().enumerate().find_map(|(n, i)| {
+        let why = if clock(i) {
+            "a WRMSR that has KVM write its clock to memory"
+        } else if far(i) {
+            "an address in CR3 that the CPU may have and its guests don't"
+        } else {
+            return None;
+        };
+        Some((n, why))
+    })
 }
 
 /// Where a case is cut short on an AMD CPU: how many instructions are left, and why. The next one does something else
@@ -170,7 +189,7 @@ pub fn amd_cut(case: &Case) -> Option<(usize, &'static str)> {
     let saved = saved.map(|n| (n, "AMD: what could read the pointers that fnstenv, fnsave or fxsave stored"));
     let copied = insns.iter().position(|i| case.mode != Mode::Bits64 && copies_short(i)).map(|n| n + 1).filter(|n| *n < insns.len());
     let copied = copied.map(|n| (n, "AMD: what could read the bytes that a REP MOVS with 16-bit addresses copied wrong"));
-    branch.into_iter().chain(saved).chain(copied).chain(kvms_clock(case, &insns)).min_by_key(|(n, _)| *n)
+    branch.into_iter().chain(saved).chain(copied).chain(of_the_host(case, &insns)).min_by_key(|(n, _)| *n)
 }
 
 /// MOVSXD with a 16-bit operand size still reads 32 bits: only where the two bytes more are what made the CPU stop.
@@ -500,6 +519,11 @@ mod tests {
             assert_eq!((cut(&case), amd_cut(&case.parse().expect("a case")).map(|(n, _)| n)), (at, at), "{case}");
         }
         assert_eq!(cut("64 kernel code=900f32 rcx=11"), None);
+        // nop; mov cr3, rax: with bit 48, with one that is reserved on every CPU, and with an address that all have
+        for (value, at) in [("1000100000000", Some(1)), ("10000000000000", None), ("100005000", None)] {
+            let case = format!("64 kernel code=900f22d8 rax={value}");
+            assert_eq!((cut(&case), amd_cut(&case.parse().expect("a case")).map(|(n, _)| n)), (at, at), "{case}");
+        }
         assert_eq!((cut("16 user code=9066c800000090"), cut("16 user code=9066c8000000")), (Some(2), None));
         assert_eq!((cut("16 user code=90c800000090"), cut("32 user code=90c800000090")), (None, None));
     }

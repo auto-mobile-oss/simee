@@ -8,7 +8,7 @@ use emu_x86dec::{Insn, Mode, Op, Operand, Reg};
 
 use crate::accesses::{self, Access, accesses, prefixes};
 use crate::case::{Case, NAMES};
-use crate::compare::{Difference, changed};
+use crate::compare::{Difference, changed, compare};
 use crate::forms::is_far;
 use crate::layout::RSP0;
 use crate::outcome::{End, Outcome};
@@ -110,6 +110,28 @@ impl Seen<'_> {
         from.map(|n| n as u16)
     }
 
+    /// Whether nothing would differ if RF didn't. An earlier instruction may have left other flags undefined.
+    fn only_rf(&self) -> bool {
+        let real = Outcome { rflags: self.real.rflags ^ rflags::RF, ..self.real.clone() };
+        (self.real.rflags ^ self.ours.rflags) & rflags::RF != 0 && compare(self.case, &real, self.ours).is_empty()
+    }
+
+    /// A far call with REX.W, last of the case: the model has it as the narrow one, whose pointer it reads, but the way back
+    /// takes 8 bytes a slot.
+    fn pushes_wide(&self) -> bool {
+        let (case, real, ours) = (self.case, self.real, self.ours);
+        let sp = real.gpr[4];
+        let slot = |at: u64| (0..8).rev().try_fold(0, |all, n| Some(all << 8 | u64::from(real.byte(case, at.wrapping_add(n))?)));
+        let wide = |i: &&Insn| {
+            i.op() == Op::Call && is_far(i) && i.mem().is_some() && prefixes(case.mode, i.bytes()).1.is_some_and(|rex| rex & 8 != 0)
+        };
+        self.insns.iter().find(wide).is_some_and(|i| slot(sp) == Some(i.next_pc()))
+            && slot(sp.wrapping_add(8)) == Some(case.code_selector().into())
+            && sp == ours.gpr[4].wrapping_sub(8)
+            && self.differences.iter().all(|d| matches!(d.what.as_str(), "rsp" | "memory"))
+            && changed(case, real, ours).iter().all(|at| at.wrapping_sub(sp) < 16)
+    }
+
     fn known(&self) -> Option<&'static str> {
         let (real, ours) = (self.real, self.ours);
         self.of_the_monitor()
@@ -120,7 +142,7 @@ impl Seen<'_> {
             .or_else(|| {
                 let insn = self.at(real)?;
                 let both = real.rip == ours.rip;
-                if both && insn.op() == Op::Wrmsr && refused(real) && self.only("flags") && real.rflags ^ ours.rflags == rflags::RF {
+                if both && insn.op() == Op::Wrmsr && refused(real) && self.only("flags") && self.only_rf() {
                     return Some("KVM raises an MSR's #GP itself, sometimes without RF");
                 }
                 if both && insn.op() == Op::Call && is_far(insn) && matches!(vector(ours), Some(GP | SS)) {
@@ -355,6 +377,9 @@ impl Seen<'_> {
         if small && self.insns.iter().any(adds) && self.only("rsp") && carried {
             return Some("what a far return adds to SP carries into the upper half of ESP");
         }
+        if self.pushes_wide() {
+            return Some("a far call with REX.W reads 6 bytes and pushes 16");
+        }
         if self.met_a_breakpoint(real) && !self.met_a_breakpoint(ours) && self.watches_a_whole_slot() {
             return Some("a segment register's whole slot on the stack meets a breakpoint");
         }
@@ -554,7 +579,6 @@ pub fn on_amd(case: &Case, real: &Outcome, ours: &Outcome, differences: &[Differ
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compare::compare;
     use crate::engine::Engine;
     use crate::interpreter::Interpreter;
 
@@ -692,8 +716,32 @@ mod tests {
         // wrmsr that is refused, without RF; and a flag more
         let refuse = "64 kernel code=0f30 rcx=277 rax=2";
         assert!(any(refuse, |o| o.rflags &= !rflags::RF) && !any(refuse, |o| o.rflags = o.rflags & !rflags::RF | 1));
+        // or ds:[di + 74h], 7fh before it, which leaves AF undefined
+        let after = "16 kernel code=838d74007f0f30 rcx=175 rdx=6000000 rdi=4000";
+        let less = |bits: u64| move |o: &mut Outcome| o.rflags ^= rflags::RF | bits;
+        assert!(any(after, less(rflags::AF)) && !any(after, less(rflags::CF)));
         // int 14
         assert!(any("64 kernel code=cd0e", ends(End::Vector { vector: PF, code: None, address: Some(0x1234) })));
+    }
+
+    /// As an EPYC 9V74 ended it.
+    #[test]
+    fn amds_wide_far_call_pushes_16_bytes() {
+        // call [rcx] with REX.W to 33:ffffffff, where nothing is
+        let case: Case = "64 user code=48ff19 rcx=4000 rsp=4800 mem=4000:ffffffff3300 mem=47f0:00000000000000000000000000000000"
+            .parse()
+            .expect("a case");
+        let ours = Interpreter::new(40).on_amd(true).run_one(&case);
+        assert_eq!((ours.gpr[4], ours.rip), (0x47f8, 0xffff_ffff), "{ours}");
+        let ends = |sp: u64, back: u8| {
+            let mut frame = vec![0; 16];
+            (frame[0], frame[1], frame[8]) = (back, 0x14, 0x33);
+            let mut real = Outcome { writes: vec![(0x47f0, frame)], ..ours.clone() };
+            real.gpr[4] = sp;
+            let differences = compare(&case, &real, &ours);
+            (leeway(&case, &real, &ours, &differences), on_amd(&case, &real, &ours, &differences).is_some())
+        };
+        assert_eq!([ends(0x47f0, 3), ends(0x47f0, 4), ends(0x47e8, 3)], [(None, true), (None, false), (None, false)]);
     }
 
     #[test]
