@@ -364,18 +364,22 @@ pub fn choices(m: &Machine, lines: usize, focus: Option<Focus>) -> Vec<Choice<Ac
     let full = m.memory.truth.is_full();
     // Between two slices, stores to what is gone and jumps to it are what matters.
     let retiring = focus == Some(Focus::Retire) && m.cpus.iter().any(|c| matches!(c.doing, Doing::Retiring(_)));
+    // Whose block a store just removed.
+    let removing = |page: usize| m.cpus.iter().any(|c| matches!(c.doing, Doing::Removing(_, line, _) if line / 2 == page));
+    let known = m.cpus.iter().any(|c| matches!(c.doing, Doing::Inside(_)) && c.jumps.iter().any(Option::is_some));
     for (v, cpu) in m.cpus.iter().enumerate() {
         for line in 0..if retiring { lines } else { 0 } {
             match &cpu.doing {
-                Doing::Outside => add(4, Act::Store { v, line }),
-                Doing::Inside(_) if cpu.jumps[line].is_some() => add(4, Act::Find { v, line }),
+                Doing::Outside => add(8, Act::Store { v, line }),
+                Doing::Inside(_) if cpu.jumps[line].is_some() => add(8, Act::Find { v, line }),
                 _ => {}
             }
         }
         match &cpu.doing {
             Doing::Outside if full => {
                 for n in [2, 6] {
-                    add(much(Focus::Retire, 1, 6), Act::Slices { v, n });
+                    // Worth more when somebody can still get to the blocks.
+                    add(much(Focus::Retire, 1, if known { 10 } else { 2 }), Act::Slices { v, n });
                 }
                 if focus == Some(Focus::HostOffset) {
                     add(6, Act::Evict { v });
@@ -387,11 +391,11 @@ pub fn choices(m: &Machine, lines: usize, focus: Option<Focus>) -> Vec<Choice<Ac
                 }
                 if let Some(at) = m.memory.at[v].get() {
                     for page in 0..lines / 2 {
-                        add(much(Focus::TagInside, 1, 8), Act::Write { v, page });
+                        add(much(Focus::TagInside, 1, if removing(page) { 30 } else { 8 }), Act::Write { v, page });
                     }
                     let own = m.memory.truth.at(at);
                     for line in (0..lines).filter(|&l| focus.is_some() || own.as_ref().is_some_and(|b| b.key == key(l))) {
-                        add(much(Focus::Retire, 1, 2), Act::Walk { v, line });
+                        add(1, Act::Walk { v, line });
                     }
                 }
             }

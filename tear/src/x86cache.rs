@@ -870,6 +870,8 @@ impl BlocksTest {
                         add(1 + 5 * first, Act::Check { v, line });
                     }
                 }
+                // What comes between two slices is what `x86-retire` is about.
+                Doing::Retiring(_) if focus == Some(reads::Focus::Retire) => add(3, Act::Step { v }),
                 _ => add(12, Act::Step { v }),
             }
         }
@@ -879,7 +881,10 @@ impl BlocksTest {
         for n in [1, 9] {
             add(blocks, Act::Retire { n });
         }
-        c.extend(reads::choices(m, lines, focus));
+        // The bugs of the two tests without a focus are about other steps, and more kinds of them only make the bugs rarer.
+        if focus.is_some() || m.bug.is_none() {
+            c.extend(reads::choices(m, lines, focus));
+        }
         c
     }
 }
