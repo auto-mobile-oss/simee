@@ -32,6 +32,8 @@ pub(crate) mod reason {
     pub const KEPT: u32 = 8;
     /// The interpreter's turn, at the address in r11.
     pub const LEAVE: u32 = 9;
+    /// A `call` that found the return stack full. It is empty now, and the call hasn't happened.
+    pub const FULL: u32 = 10;
 }
 
 unsafe extern "C" {
@@ -792,7 +794,7 @@ impl Area {
                 unsafe { enter() }
             });
             enter = simee_x86run_enter;
-            code.left(&self.pages);
+            code.left(&self.pages, &mut self.mark);
             x87 = self.used_x87();
             if x87 {
                 self.x87_out();
@@ -802,6 +804,8 @@ impl Area {
                     // Only the runtime's own business: on, as if nothing had been.
                     at = self.get(own::SITE) as usize;
                 }
+                // The signal's handler came back by a system call, maybe on another CPU: so through `entering`, as from any.
+                reason::FULL => at = self.get(own::SITE) as usize,
                 reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
                 reason::MISS if self.filled(code, blocks, &mut last) => {
                     self.obey(memory);

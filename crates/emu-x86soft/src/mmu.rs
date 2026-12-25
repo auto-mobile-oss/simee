@@ -490,7 +490,7 @@ impl<'a> Bus<'a> {
     /// Runs `write`, a store to physical memory, and has the blocks made from those bytes taken away.
     fn watched(&mut self, at: u64, len: usize, write: &mut dyn FnMut()) {
         // Blocks come from RAM alone (`Vcpu::make`).
-        let Some(code) = self.code.filter(|_| self.memory.is_ram(at)) else { return write() };
+        let Some(code) = self.code.filter(|_| self.memory.is_ram_page(at)) else { return write() };
         let removed = code.store(at, len as u64, write);
         if !removed.gone().is_empty() {
             self.taken_away(&removed);
@@ -553,13 +553,24 @@ impl<'a> Bus<'a> {
         // Only whole ones are written.
         let Some(value) = from.first_chunk::<4>().filter(|_| offset & 15 == 0) else { return };
         let now = self.source.at(self.source.now(), self.offset);
+        if offset == APIC_SVR {
+            self.irq.receive(&self.mail[self.cpu]);
+        }
         let effect = self.irq.change().mmio_write(offset, u32::from_le_bytes(*value), now);
         self.act(effect);
+    }
+
+    /// Ends the level-triggered interrupts that the APIC was turned off for: see [`Irq::refused`].
+    pub fn end_refused(&mut self) {
+        for vector in self.irq.refused() {
+            self.on_board(|b| b.board.eoi(vector));
+        }
     }
 
     /// Does what a register write asks for.
     fn act(&mut self, effect: Effect) {
         self.irq.publish(&self.mail[self.cpu]);
+        self.end_refused();
         match effect {
             Effect::None => {}
             Effect::Eoi(Ended { vector, broadcast, .. }) => {
@@ -581,6 +592,11 @@ fn device_parts(at: u64, len: usize) -> impl Iterator<Item = (usize, usize)> {
     let rest = if whole.is_some() { 0 } else { len };
     whole.into_iter().chain(aligned_pieces(at as usize, rest))
 }
+
+/// The spurious-interrupt vector register, which has the APIC's switch, in its page and as an MSR in x2APIC mode (SDM volume 3A, 13.9 and
+/// table 13-6).
+const APIC_SVR: u16 = 0xf0;
+const X2APIC_SVR: u32 = 0x80f;
 
 /// #GP(0).
 const REFUSED: Exception = Exception::protection(0);
@@ -702,6 +718,9 @@ impl Env for Bus<'_> {
 
     fn msr_write(&mut self, number: u32, value: u64) -> Result<(), Exception> {
         let now = self.source.at(self.source.now(), self.offset);
+        if matches!(number, IA32_APIC_BASE | X2APIC_SVR) {
+            self.irq.receive(&self.mail[self.cpu]);
+        }
         let effect = match number {
             IA32_APIC_BASE => {
                 let was = self.apic;

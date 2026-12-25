@@ -247,6 +247,7 @@ impl<'a> Vcpu<'a> {
         }
         if bits & request::MAIL != 0 {
             let orders = self.bus.irq.collect(mail);
+            self.bus.end_refused();
             let s = self.regs.get_mut();
             if orders.apply(s, self.cpu == 0) {
                 self.bus.flush(s, Flush::All);
@@ -368,10 +369,15 @@ impl<'a> Vcpu<'a> {
                 b.counters.spent.back_to(before);
             });
         }
-        let done = match step(s, &mut self.bus, &known.insn) {
-            Ok(Step::Unsupported) => Err(Stop::Unsupported),
-            Ok(_) => Ok(()),
-            Err(e) => deliver(s, &mut self.bus, Event::Exception(e)),
+        // Unlike a POPF or an IRET, one that turns TF on has its trap at once.
+        let done = if matches!(known.insn.op(), Op::Sysret | Op::Sysretq) && s.gpr[11] & rflags::TF != 0 {
+            turn(s, &mut self.bus, self.inner.decodes).map(|_| ())
+        } else {
+            match step(s, &mut self.bus, &known.insn) {
+                Ok(Step::Unsupported) => Err(Stop::Unsupported),
+                Ok(_) => Ok(()),
+                Err(e) => deliver(s, &mut self.bus, Event::Exception(e)),
+            }
         };
         self.bus.counters.spent.leave(Part::Rest);
         done
@@ -379,7 +385,7 @@ impl<'a> Vcpu<'a> {
 
     fn stopped(&self, stop: Stop) -> End {
         self.shutdown(match stop {
-            Stop::Shutdown => "a fault while delivering a double fault",
+            Stop::Shutdown => "triple fault, one while delivering a double fault",
             Stop::Unsupported => "a task switch, or an instruction this CPU doesn't have",
         })
     }
@@ -401,5 +407,59 @@ impl<'a> Vcpu<'a> {
             s.gdt.base, s.gdt.limit, s.idt.base, s.idt.limit, s.tr.selector, s.tr.base
         );
         End::Shutdown(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use emu_lapic::Delivery;
+    use emu_x86interp::By;
+
+    use super::*;
+    use crate::mmu::tests::{Rig, kernel};
+
+    /// The way up from an INIT turns paging on, which empties the TLB as well. So this looks at the TLB before that.
+    #[test]
+    fn after_an_init_the_tlb_is_empty() {
+        const AT: u64 = 0x9_0000;
+        // 16 KiB on, by the page table that `Rig` has: present, writable, for users, and global.
+        const ENTRY: u64 = 0x4000 + (AT >> 12) * 8;
+        let r = Rig::new(2);
+        let put = |at: u64, value: u64| assert!(r.inner.memory.write(at, &value.to_le_bytes()));
+        for global in [0, 0x100] {
+            let mut cpu = Vcpu::new(&r.inner, 1, &r.devices, kernel());
+            cpu.bus.enter();
+            let word = |cpu: &mut Vcpu<'_>| {
+                let mut word = [0; 8];
+                cpu.bus.read(&kernel(), AT, By::Supervisor, &mut word).map(|()| u64::from_le_bytes(word))
+            };
+            put(AT, 1);
+            put(AT + 0x4000, 2);
+            put(ENTRY, AT | 7 | global);
+            assert_eq!(word(&mut cpu), Ok(1));
+            put(ENTRY, (AT + 0x4000) | 7 | global);
+            assert_eq!(word(&mut cpu), Ok(1), "from the TLB");
+            r.inner.mail[1].post(Delivery::Init, 0, false);
+            assert!(cpu.requests().is_none());
+            assert_eq!(cpu.regs.get().activity, Activity::WaitForSipi);
+            assert_eq!(word(&mut cpu), Ok(2), "from the page table");
+        }
+    }
+
+    /// The same for the TLB of translated code, which hears of it before the vCPU's next block.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn after_an_init_the_areas_tlb_is_to_be_emptied() {
+        use crate::translate::Translator;
+
+        let mut r = Rig::new(2);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
+        let mut cpu = Vcpu::new(&r.inner, 1, &r.devices, kernel());
+        cpu.bus.enter();
+        cpu.request(request::MAIL);
+        assert_eq!(cpu.bus.flushes, []);
+        assert!(r.inner.mail[1].leave(Delivery::Init, 0, false));
+        cpu.request(request::MAIL);
+        assert_eq!(cpu.bus.flushes, [Flush::All]);
     }
 }

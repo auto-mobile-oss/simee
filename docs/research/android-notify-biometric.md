@@ -93,7 +93,8 @@ differences between the two:
   ([runtime-registered receivers][a14-receivers]), and one registered with
   `RECEIVER_NOT_EXPORTED` doesn't hear it either. In both cases `am` still prints
   `Broadcast completed`, so `notify` succeeds with nothing received: simee can't tell the two
-  apart from the host.
+  apart from the host. A package that isn't installed, and a receiver named by an `intent` that
+  doesn't exist, print the same; those simee looks up first and answers as errors (#5133).
 - The shell user may not send protected system broadcasts (`BOOT_COMPLETED`, battery and so on).
   The activity manager refuses them with a `SecurityException`, and that error is returned.
 

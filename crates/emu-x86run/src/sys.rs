@@ -165,8 +165,9 @@ fn rseq_offset() -> Option<isize> {
 pub(crate) fn cpu_number() -> Option<u32> {
     let offset = rseq_offset()?;
     let cpu: i32;
-    // SAFETY: loads `cpu_id`, the second word of this thread's `struct rseq` (rseq(2)), which is there as long as the thread. The kernel
-    // writes it before the thread goes on after a move.
+    // SAFETY: loads `cpu_id`, the second word of this thread's `struct rseq` (rseq(2)), which is there as long as the thread. `fs:[0]` is the
+    // thread pointer itself (x86-64's ABI for thread-local storage), and `__rseq_offset` counts from that, in every thread when `__rseq_size`
+    // isn't 0. The kernel writes the word before the thread goes on after a move.
     unsafe {
         asm!("mov {t}, fs:[0]", "mov {cpu:e}, [{t} + {offset} + 4]", t = out(reg) _, offset = in(reg) offset, cpu = lateout(reg) cpu, options(nostack, readonly, preserves_flags))
     };
@@ -189,7 +190,9 @@ pub(crate) fn serialize() {
         return;
     }
     // SAFETY: returns to the next instruction, with the stack pointer, the flags and the segments it has now. The frame goes on
-    // the stack, which this may use: there is no `nostack`.
+    // the stack, which this may use: there is no `nostack`. IRETQ faults when NT is set, and nothing here sets the host's: the guest's is only
+    // in its state. And with a shadow stack, which has no such frame: this crate can't run with one anyway, as `call` and `ret` of translated
+    // code don't pair.
     unsafe {
         asm!(
             "mov {sp}, rsp", "mov {t:e}, ss", "push {t}", "push {sp}", "pushfq", "mov {t:e}, cs", "push {t}",

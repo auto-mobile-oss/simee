@@ -129,6 +129,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "display" if method == "hit_test" => Int,
         // observe (#4468): merge a `uiautomator dump`'s nodes into a window the reader couldn't read.
         "supplement" if method == "observe" => Bool,
+        "stock_timeout_ms" if method == "observe" => Int,
         // observe (#4785): how many suggested actions to add.
         "suggest" if method == "observe" => Int,
         "devices" | "args" | "commands" => Strings,

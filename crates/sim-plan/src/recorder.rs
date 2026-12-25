@@ -141,6 +141,9 @@ fn steps(method: &str, args: &Map<String, Value>, platform: Platform, screen: Op
                 if a.take("retry_if_no_change") == Some(json!(true)) {
                     tap.insert("retryIfNoChange".into(), json!(true));
                 }
+                if let Some(on) = a.take("ensure_checked") {
+                    tap.insert("ensureChecked".into(), on);
+                }
                 vec![wait(&selector, search_ms), Step { tool: "tapOn", params: tap }]
             } else {
                 let mut tap = fraction(&mut a, ("x", "y"), screen)?;
