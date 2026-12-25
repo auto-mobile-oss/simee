@@ -1,0 +1,39 @@
+# TEMPORARY (#4841): what an image's logs tell of planted crashes, and what sets its timeouts. This branch only.
+name: x86 soak probe
+on:
+  push:
+    branches: ['x86-soak-probe/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - name: The trial's emu, and the app
+        run: |
+          gh run download 51804929244 -n bin -D bin
+          chmod +x bin/emu
+          cp "$(scripts/ci/x86-soak-app/build.sh "$RUNNER_TEMP/app")" bin/soak.apk
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 lz4 cpio > /dev/null
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >> "$GITHUB_ENV"
+      - run: bin/emu -provision-renderer
+      - run: python3 -I probe.py prop:37.2:default crash:36:google_apis_playstore crash:36:android-tv crash:36:default crash:37.2:android-wear-signed
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: probe
+          path: out/
