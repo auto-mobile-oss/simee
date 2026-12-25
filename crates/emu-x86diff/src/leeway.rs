@@ -12,7 +12,7 @@ use crate::outcome::{End, Outcome};
 
 /// Why these differences between two correct CPUs are possible, if they are.
 pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<String> {
-    if let Some(why) = system(case, first, differences) {
+    if let Some(why) = system(case, first, second, differences) {
         return Some(why.into());
     }
     let (End::Vector { vector: a, address: at_a, .. }, End::Vector { vector: b, address: at_b, .. }) = (&first.end, &second.end) else {
@@ -67,7 +67,7 @@ pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
 }
 
 /// What KVM does in software, and what a change to 32-bit code leaves. `real` is the CPU's outcome.
-fn system(case: &Case, real: &Outcome, differences: &[Difference]) -> Option<&'static str> {
+fn system(case: &Case, real: &Outcome, ours: &Outcome, differences: &[Difference]) -> Option<&'static str> {
     use Op::*;
     let insns = case.instructions();
     let has = |f: &dyn Fn(Op) -> bool| insns.iter().any(|i| f(i.op()));
@@ -80,12 +80,12 @@ fn system(case: &Case, real: &Outcome, differences: &[Difference]) -> Option<&'s
         return Some("KVM stops at HLT before its single step");
     }
     // Bits 63:32 are undefined after a change of mode (SDM 1 3.4.1.1).
-    let long = |cs: u16| matches!(cs & !3, 0x08 | 0x30 | 0x90 | 0x0c);
-    let only_rsp = !differences.is_empty() && differences.iter().all(|d| d.what == "rsp" || d.what == "memory");
-    if case.mode == Mode::Bits64 && !long(real.selectors[1]) && only_rsp {
+    let long = |cs: u16| matches!(cs & !3, 0 | 0x08 | 0x30 | 0x90 | 0x0c);
+    let only = |what: &str| !differences.is_empty() && differences.iter().all(|d| d.what == what);
+    if case.mode == Mode::Bits64 && !long(real.selectors[1]) && only("rsp") && real.gpr[4] as u32 == ours.gpr[4] as u32 {
         return Some("RSP's upper half after a change to 32-bit code");
     }
-    if case.mode != Mode::Bits64 && differences.iter().all(|d| d.what == "memory") && has(&|op| matches!(op, Call | Jmp)) {
+    if case.mode != Mode::Bits64 && only("memory") && insns.iter().any(crate::forms::is_far) {
         return Some("RSP's upper half in a frame pushed from 32-bit code");
     }
     None
