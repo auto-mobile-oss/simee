@@ -294,15 +294,7 @@ const GROUPS: usize = 1 << 16;
 const EMPTY: u8 = 0;
 const GONE: u8 = 1;
 
-/// A bit for each tag that is `tag`. 16 comparisons that the compiler makes one of: a crate without `unsafe` can't call the
-/// intrinsics, those of SSE2 included.
-fn equal_simd(words: [u64; 2], tag: u8) -> u32 {
-    let bytes = (u128::from(words[0]) | u128::from(words[1]) << 64).to_le_bytes();
-    let hits: [u8; 16] = std::array::from_fn(|i| if bytes[i] == tag { 0xff } else { 0 });
-    (0..16).fold(0, |all, i| all | u32::from(hits[i] >> 7) << i)
-}
-
-/// The same, 8 at a time. Exact.
+/// A bit for each tag that is `tag`, 8 at a time. Exact.
 fn equal_words(words: [u64; 2], tag: u8) -> u32 {
     const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
     let one = |w: u64| {
@@ -315,7 +307,7 @@ fn equal_words(words: [u64; 2], tag: u8) -> u32 {
 
 impl<const SIMD: bool> Tags<SIMD> {
     fn equal(words: [u64; 2], tag: u8) -> u32 {
-        if SIMD { equal_simd(words, tag) } else { equal_words(words, tag) }
+        equal_words(words, tag)
     }
 
     fn words(&self, g: usize) -> [u64; 2] {
@@ -498,17 +490,26 @@ impl Arm for Compact {
     }
 }
 
-/// Other work between two operations: 64 lines of 4 MiB, in turn.
-struct Ring(Vec<u64>, usize);
+/// Other work between two operations: some lines of a large array, page after page. That pushes the tables out of the caches and the
+/// host's TLB as fast as its size and the number of lines say.
+struct Ring {
+    words: Vec<u64>,
+    at: usize,
+    lines: usize,
+}
 
 impl Ring {
-    fn new() -> Ring {
-        Ring(vec![1; 4 << 17], 0)
+    fn new(mib: usize, lines: usize) -> Ring {
+        Ring { words: vec![1; mib << 17], at: 0, lines }
     }
 
     fn walk(&mut self) -> u64 {
-        self.1 = (self.1 + 512) % self.0.len();
-        self.0[self.1..self.1 + 512].iter().step_by(8).fold(0, |s, v| s ^ v)
+        // The next page, and in it other lines each time around.
+        self.at += 512 + 8;
+        if self.at + 512 > self.words.len() {
+            self.at %= 512;
+        }
+        self.words[self.at..self.at + 8 * self.lines].iter().step_by(8).fold(0, |s, v| s ^ v)
     }
 }
 
@@ -521,64 +522,62 @@ enum What {
     All,
 }
 
-/// Seconds, and what the answers add up to.
-fn pass<A: Arm>(r: &Record, what: What, mut ring: Option<&mut Ring>) -> (f64, [u64; 2]) {
+/// Seconds and answers of the operations from the 60th percent on. Before that all are done, without the ring.
+fn pass<A: Arm>(r: &Record, what: What, ring: &mut Ring) -> (f64, [u64; 2]) {
     let mut arm = A::new();
     // The next question depends on the last answer, as a guest's does. The CPU doesn't know that this is 0.
     let nothing = black_box(0u64);
-    let (mut last, mut sums) = (0, [0u64; 2]);
-    let started = Instant::now();
-    for (&kind, op) in r.kinds.iter().zip(&r.ops) {
-        if let Some(ring) = &mut ring {
-            last ^= ring.walk();
-        }
-        let key = Packed { pc: op.pc ^ last & nothing, place: op.place };
-        match kind {
-            Kind::Find | Kind::Both => {
-                if what >= What::Finds {
-                    last = arm.find(key);
-                    sums[0] = sums[0].wrapping_mul(31).wrapping_add(last);
-                }
-                if what >= What::All && kind == Kind::Both {
-                    let key = Packed { pc: op.pc ^ last & nothing, place: op.place };
-                    last = arm.page(key).into();
-                    sums[1] = sums[1].wrapping_mul(31).wrapping_add(last);
-                }
+    let mut last = 0;
+    let mut run = |range: std::ops::Range<usize>, what: What, ring: Option<&mut Ring>| {
+        let mut ring = ring;
+        let mut sums = [0u64; 2];
+        let started = Instant::now();
+        for (&kind, op) in r.kinds[range.clone()].iter().zip(&r.ops[range]) {
+            if let Some(ring) = &mut ring {
+                last ^= ring.walk();
             }
-            _ if what == What::Nothing => {}
-            Kind::Insert => arm.insert(key, unpack(op.block)),
-            Kind::Remove => arm.remove(key, BlockId(op.block as u32)),
-            Kind::Evict => arm.evict(),
+            let key = Packed { pc: op.pc ^ last & nothing, place: op.place };
+            match kind {
+                Kind::Find | Kind::Both => {
+                    if what >= What::Finds {
+                        last = arm.find(key);
+                        sums[0] = sums[0].wrapping_mul(31).wrapping_add(last);
+                    }
+                    if what >= What::All && kind == Kind::Both {
+                        let key = Packed { pc: op.pc ^ last & nothing, place: op.place };
+                        last = arm.page(key).into();
+                        sums[1] = sums[1].wrapping_mul(31).wrapping_add(last);
+                    }
+                }
+                _ if what == What::Nothing => {}
+                Kind::Insert => arm.insert(key, unpack(op.block)),
+                Kind::Remove => arm.remove(key, BlockId(op.block as u32)),
+                Kind::Evict => arm.evict(),
+            }
         }
+        (started.elapsed().as_secs_f64(), sums)
+    };
+    let (from, all) = (r.ops.len() / 10 * 6, r.ops.len());
+    if what != What::Nothing {
+        run(0..from, What::All, None);
     }
-    let took = started.elapsed().as_secs_f64();
-    (took, sums)
+    run(from..all, what, Some(ring))
 }
 
-fn bench<A: Arm>(name: &str, r: &Record) -> [u64; 2] {
-    let of = |f: &dyn Fn(Kind) -> bool| r.kinds.iter().filter(|&&k| f(k)).count() as f64;
+fn bench<A: Arm>(name: &str, r: &Record, ring: &mut Ring, nothing: f64) -> [u64; 2] {
+    let of = |f: &dyn Fn(Kind) -> bool| r.kinds[r.ops.len() / 10 * 6..].iter().filter(|&&k| f(k)).count() as f64;
     let changes = of(&|k| matches!(k, Kind::Insert | Kind::Remove));
     let finds = of(&|k| matches!(k, Kind::Find | Kind::Both));
     let pages = of(&|k| k == Kind::Both);
-    let mut sums = [0; 2];
-    for disturbed in [false, true] {
-        let mut ring = Ring::new();
-        let mut run = |what| pass::<A>(r, what, disturbed.then_some(&mut ring));
-        let (nothing, _) = run(What::Nothing);
-        let (c, _) = run(What::Changes);
-        let (f, _) = run(What::Finds);
-        let (all, s) = run(What::All);
-        sums = s;
-        println!(
-            "{name:>9}{} change {:6.1} ns, find {:6.1} ns, page {:6.1} ns, all {:5.2} s a boot (loop {:.1} s)",
-            if disturbed { " disturbed" } else { "       hot" },
-            (c - nothing) * 1e9 / changes,
-            (f - c) * 1e9 / finds,
-            (all - f) * 1e9 / pages,
-            all - nothing,
-            nothing,
-        );
-    }
+    let mut run = |what| pass::<A>(r, what, ring);
+    let ((c, _), (f, _), (all, sums)) = (run(What::Changes), run(What::Finds), run(What::All));
+    println!(
+        "{name:>9} change {:6.1} ns, find {:6.1} ns, page {:6.1} ns, all {:6.1} ns a find",
+        (c - nothing) * 1e9 / changes,
+        (f - c) * 1e9 / finds,
+        (all - f) * 1e9 / pages,
+        (all - nothing) * 1e9 / finds,
+    );
     sums
 }
 
@@ -605,28 +604,32 @@ fn chase() {
     }
 }
 
-fn arms() {
+fn arms(rings: &[(usize, usize)]) {
     let Some(r) = record() else { return };
     println!("huge pages: {}", std::env::var("GLIBC_TUNABLES").is_ok());
     chase();
-    let old = bench::<Old>("as it is", r);
-    if let Some(l) = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default().lines().find(|l| l.starts_with("AnonHuge")) {
-        println!("{l}");
+    for &(mib, lines) in rings {
+        let mut ring = Ring::new(mib, lines);
+        let (nothing, _) = pass::<Early>(r, What::Nothing, &mut ring);
+        println!("{lines} lines of {mib} MiB before each, {:.1} ns", nothing * 1e9 / (r.ops.len() / 10 * 4) as f64);
+        let old = bench::<Old>("as it is", r, &mut ring, nothing);
+        if let Some(l) = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default().lines().find(|l| l.starts_with("AnonHuge"))
+        {
+            println!("{l}");
+        }
+        let check = |name: &str, new: [u64; 2]| assert_eq!(new, old, "{name} answers otherwise");
+        check("early", bench::<Early>("early", r, &mut ring, nothing));
+        check("words", bench::<Tags<false>>("words", r, &mut ring, nothing));
+        check("compact", bench::<Compact>("compact", r, &mut ring, nothing));
+        check("paged", bench::<Paged>("paged", r, &mut ring, nothing));
     }
-    let check = |name: &str, new: [u64; 2]| println!("{name}: finds {}, numbers {}", new[0] == old[0], new[1] == old[1]);
-    if std::env::var("GLIBC_TUNABLES").is_err() {
-        check("early", bench::<Early>("early", r));
-        check("words", bench::<Tags<false>>("words", r));
-        check("simd", bench::<Tags<true>>("simd", r));
-        check("compact", bench::<Compact>("compact", r));
-    }
-    check("paged", bench::<Paged>("paged", r));
 }
 
 #[test]
 #[ignore = "a measurement"]
 fn small_pages() {
-    arms();
+    let huge = std::env::var("GLIBC_TUNABLES").is_ok();
+    arms(if huge { &[(64, 32)] } else { &[(1, 1), (64, 8), (64, 32), (256, 64)] });
 }
 
 /// The same with the allocator asking for huge pages, which it does only when it is told so before the process starts.
@@ -688,7 +691,7 @@ impl Bits {
 fn host_offsets() {
     let Some(r) = record() else { return };
     for disturbed in [false, true] {
-        let mut ring = Ring::new();
+        let mut ring = Ring::new(64, 32);
         let mut sums = Vec::new();
         for (name, how) in [("nothing", 0), ("as it is", 1), ("bits", 2)] {
             let nothing = black_box(0u64);
@@ -725,6 +728,7 @@ fn host_offsets() {
                 }
                 let (b, len) = (unpack(op.block), *lens.next().expect("each block's length"));
                 let key = Packed { pc: op.pc, place: op.place };
+                assert_eq!(books.regions.place(len), emu_x86math::Placement::At(b.entry));
                 let id = books.add(&New { key, entry: b.entry, len, outer: None, exits: &[], source_len: 1, points: &[] });
                 bits[(b.entry >> 24) as usize].add(b.entry & 0xff_ffff, len, id.0);
             }

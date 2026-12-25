@@ -371,3 +371,305 @@ impl Finder {
         Some(Array { first, log })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+
+    const REGION: u32 = 1 << 24;
+
+    /// Address `offset` in page `page`.
+    fn key(page: u64, offset: u64) -> Packed {
+        Packed { pc: 0x7f00_0000_0000 + page * 4096 + offset, place: page % 700 << 24 | 0x46 }
+    }
+
+    fn block(n: u32) -> Block {
+        Block { id: BlockId(n), entry: n * 16 }
+    }
+
+    fn array(f: &Finder, key: Packed) -> Array {
+        Array::unpack(f.pages.find(page_of(key)).expect("a page").entry).expect("blocks")
+    }
+
+    /// Each line that was ever made is in one array, or free, once.
+    fn check_lines(f: &Finder, w: &Writer, pages: impl Iterator<Item = Packed>) {
+        let mut all = HashSet::new();
+        let mut add = |i: u32| assert!(all.insert(i), "line {i} twice");
+        for a in pages.map(|k| array(f, k)) {
+            for i in a.lines() {
+                add(i);
+                let mut next = f.at(i).next();
+                while let Some(spill) = next {
+                    add(spill);
+                    next = f.at(spill).next();
+                }
+            }
+        }
+        for (log, free) in (0..).zip(&w.free) {
+            free.iter().for_each(|&first| Array { first, log }.lines().for_each(&mut add));
+        }
+        assert_eq!(all.len(), w.made as usize, "lines were lost");
+    }
+
+    #[test]
+    fn an_array_comes_out_of_its_word_as_it_went_in() {
+        for log in 0..=LARGEST {
+            for first in [0, 1 << log, 5 << log, (1 << 29) - (1 << log)] {
+                let a = Array { first, log };
+                assert_eq!((Array::unpack(a.pack()), a.pack() % 2), (Some(a), 0));
+                let mut lines = vec![0; 1 << log];
+                (0..4096).for_each(|o| lines[(a.line(o) - first) as usize] += 1);
+                assert!(lines.iter().all(|&n| n == 4096 >> log), "addresses are spread evenly");
+            }
+        }
+        assert_eq!(Array::unpack(0), None);
+    }
+
+    /// Pages with one block, with many, and one with a block at every address, which grow and shrink.
+    #[test]
+    fn it_holds_what_a_map_holds() {
+        let (f, mut w, mut map) = (Finder::new(100_000, REGION), Writer::default(), HashMap::new());
+        let mut x = 1u64;
+        for step in 1..400_000u32 {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            // Page 0 fills up while others stay small; every 100,000 steps most go.
+            let page = (x >> 33) % 300 * ((x >> 50) % 3);
+            let k = key(page, offset_of(page, x >> 20));
+            let fills = step % 100_000 < 70_000;
+            match map.get(&k.pc) {
+                Some(&b) if !fills || step % 4 == 0 => {
+                    f.remove(&mut w, k, BlockId(b));
+                    map.remove(&k.pc);
+                }
+                None if fills => {
+                    f.insert(&mut w, k, block(step));
+                    map.insert(k.pc, step);
+                }
+                _ => {}
+            }
+            assert_eq!(f.find(k), map.get(&k.pc).map(|&b| block(b)));
+            if matches!(step % 100_000, 69_999 | 99_999) {
+                for page in 0..600 {
+                    for offset in 0..if page == 0 { 4096 } else { 128 } {
+                        let k = key(page, offset);
+                        assert_eq!(f.find(k), map.get(&k.pc).map(|&b| block(b)), "page {page} at {offset:#x}");
+                    }
+                }
+                let pages: HashSet<u64> = map.keys().map(|pc| (pc - 0x7f00_0000_0000) >> 12).collect();
+                assert_eq!(w.pages.len(), pages.len(), "a page without a number goes with its last block");
+                check_lines(&f, &w, pages.into_iter().map(|p| key(p, 0)));
+            }
+        }
+    }
+
+    fn offset_of(page: u64, x: u64) -> u64 {
+        x % if page == 0 { 4096 } else { 1 + page * 7 % 97 }
+    }
+
+    #[test]
+    fn a_page_can_have_a_block_at_every_address() {
+        let (f, mut w) = (Finder::new(10_000, REGION), Writer::default());
+        for o in 0..4096 {
+            f.insert(&mut w, key(1, o), block(o as u32));
+        }
+        assert_eq!(array(&f, key(1, 0)).log, LARGEST);
+        assert!((0..4096).all(|o| f.find(key(1, o)) == Some(block(o as u32)) && f.find(key(2, o)).is_none()));
+        check_lines(&f, &w, [key(1, 0)].into_iter());
+        for o in 1..4096 {
+            f.remove(&mut w, key(1, o), BlockId(o as u32));
+        }
+        assert_eq!((f.find(key(1, 0)), array(&f, key(1, 0)).log), (Some(block(0)), 1));
+        check_lines(&f, &w, [key(1, 0)].into_iter());
+    }
+
+    #[test]
+    fn a_block_is_removed_only_by_its_number() {
+        let (f, mut w) = (Finder::new(1000, REGION), Writer::default());
+        f.insert(&mut w, key(1, 0), block(7));
+        f.remove(&mut w, key(1, 0), BlockId(8));
+        f.remove(&mut w, key(1, 1), BlockId(7));
+        f.remove(&mut w, key(2, 0), BlockId(7));
+        assert_eq!(f.find(key(1, 0)), Some(block(7)));
+        f.remove(&mut w, key(1, 0), BlockId(7));
+        assert_eq!(f.find(key(1, 0)), None);
+    }
+
+    /// Only 24 bits of a number are in a slot: the rest is the region's, whose blocks begin anywhere.
+    #[test]
+    fn a_number_is_whole_wherever_its_region_begins() {
+        let (f, mut w) = (Finder::new(1 << 16, 1 << 16), Writer::default());
+        let firsts = [0, 0xff_fff0, 0x100_0000, 0x7fff_ffff, 0xffff_fff8, 0xffff_ffff, 5];
+        for (r, first) in (0..).zip(firsts) {
+            f.begin(r << 16, BlockId(first));
+            // The last can't be had in a region of 64 KiB, but in one of 256 MiB.
+            for n in [0, 1, 7, 8, 100, 0xff_ffff] {
+                let b = Block { id: BlockId(first.wrapping_add(n)), entry: r << 16 | n * 16 & 0xffff };
+                f.insert(&mut w, key(r.into(), n as u64 & 0xfff), b);
+                assert_eq!(f.find(key(r.into(), n as u64 & 0xfff)), Some(b), "{n} after {first:#x}");
+            }
+        }
+        // The entry with the highest number that a cache can have.
+        let f = Finder::new(1, 0xf_fff0 << 8);
+        let last = Block { id: BlockId(1), entry: 0xffff_ffe0 };
+        f.insert(&mut Writer::default(), key(1, 0xfff), last);
+        assert_eq!(f.find(key(1, 0xfff)), Some(last));
+    }
+
+    #[test]
+    fn a_page_keeps_its_number_while_it_has_blocks() {
+        let (f, mut w) = (Finder::new(1000, REGION), Writer::default());
+        assert_eq!(f.page(key(1, 0)), None);
+        f.insert(&mut w, key(1, 0), block(1));
+        assert_eq!(f.page(key(1, 0)), None, "a block without one");
+        f.set_page(&mut w, key(1, 5), PageId(9));
+        assert_eq!((f.page(key(1, 0)), f.find(key(1, 0))), (Some(PageId(9)), Some(block(1))));
+        f.sweep(&mut w);
+        assert_eq!(f.page(key(1, 0)), Some(PageId(9)));
+        f.remove(&mut w, key(1, 0), BlockId(1));
+        assert_eq!(f.page(key(1, 0)), Some(PageId(9)), "until the next sweep");
+        f.sweep(&mut w);
+        assert_eq!((f.page(key(1, 0)), w.pages.len()), (None, 0));
+    }
+
+    /// The guest maps pages, jumps there, and nothing is ever translated.
+    #[test]
+    fn pages_without_blocks_cost_a_bounded_amount() {
+        let (f, mut w) = (Finder::new(4 * PAGES, REGION), Writer::default());
+        for n in 0..100 {
+            f.set_page(&mut w, key(n, 0), PageId(n as u32 + 1));
+            f.insert(&mut w, key(n, 0), block(n as u32));
+        }
+        for n in 100..5 * PAGES as u64 {
+            f.set_page(&mut w, key(n, 0), PageId(n as u32 + 1));
+            assert!(w.pages.len() <= PAGES, "{}", w.pages.len());
+        }
+        assert!((0..100).all(|n| f.page(key(n, 0)) == Some(PageId(n as u32 + 1))), "a page with a block keeps its number");
+        // More pages with blocks than that keep theirs too, and a sweep doesn't come with every new one then.
+        for n in 0..PAGES as u64 {
+            f.insert(&mut w, key(1 << 20 | n, 0), block(n as u32));
+            f.set_page(&mut w, key(1 << 20 | n, 0), PageId(n as u32 + 1));
+        }
+        f.sweep(&mut w);
+        let left = w.left;
+        for n in 0..100 {
+            f.set_page(&mut w, key(1 << 30 | n, 0), PageId(1));
+        }
+        assert!(left > PAGES && w.pages.len() == left + 100, "{} of {left}", w.pages.len());
+    }
+
+    /// Runs `change` once, at `step` of a lookup of `key`.
+    fn find_while(f: &Finder, key: Packed, step: u8, change: impl FnOnce()) -> Option<Block> {
+        let mut change = Some(change);
+        let found = f.find_with(key, |s| {
+            if s == step
+                && let Some(change) = change.take()
+            {
+                change();
+            }
+        });
+        assert!(change.is_none(), "step {step} never came");
+        found
+    }
+
+    #[test]
+    fn a_block_whose_array_is_copied_and_used_again_during_a_lookup_is_found() {
+        for step in [0, 1, 2] {
+            let (f, mut w) = (Finder::new(1000, REGION), Writer::default());
+            f.insert(&mut w, key(1, 0), block(1));
+            let old = array(&f, key(1, 0));
+            let found = find_while(&f, key(1, 0), step, || {
+                (1..5).for_each(|o| f.insert(&mut w, key(1, o), block(1 + o as u32)));
+                // Another page gets its line, with a block at the same address.
+                f.insert(&mut w, key(2, 0), block(99));
+                assert_eq!(array(&f, key(2, 0)), old);
+            });
+            assert_eq!(found, Some(block(1)), "step {step}");
+        }
+    }
+
+    #[test]
+    fn a_lookup_finds_nothing_of_a_page_that_got_the_array() {
+        for step in [0, 1] {
+            let (f, mut w) = (Finder::new(1000, REGION), Writer::default());
+            f.insert(&mut w, key(1, 0), block(1));
+            let old = array(&f, key(1, 0));
+            let found = find_while(&f, key(1, 0), step, || {
+                f.remove(&mut w, key(1, 0), BlockId(1));
+                f.insert(&mut w, key(2, 0), block(99));
+                assert_eq!(array(&f, key(2, 0)), old);
+            });
+            assert_eq!(found, None, "step {step}");
+        }
+    }
+
+    /// Addresses that share the line of an array of `1 << log`.
+    fn together(log: u32) -> impl Iterator<Item = u64> {
+        let a = Array { first: 0, log };
+        (0..4096).filter(move |&o| a.line(o) == a.line(0))
+    }
+
+    #[test]
+    fn a_block_whose_spill_line_is_used_again_during_a_lookup_is_found() {
+        let (f, mut w) = (Finder::new(1000, REGION), Writer::default());
+        // Eight in one line of four.
+        let all: Vec<u64> = together(2).take(SLOTS + 1).collect();
+        let others = (0..4096).filter(|o| !all.contains(o)).take(1);
+        for o in others.chain(all.iter().copied()) {
+            f.insert(&mut w, key(1, o), block(o as u32));
+        }
+        let old = array(&f, key(1, 0));
+        assert_eq!(old.log, 2);
+        let spill = f.at(old.line(all[0])).next().expect("a spill line");
+        let last = all[SLOTS];
+        assert!(f.at(spill).find(last) != 0);
+        let found = find_while(&f, key(1, last), 2, || {
+            // Eight more double it, and its lines go to others, with blocks at the same address.
+            let more = (0..4096).filter(|&o| f.find(key(1, o)).is_none()).take(8).collect::<Vec<_>>();
+            more.into_iter().for_each(|o| f.insert(&mut w, key(1, o), block(o as u32)));
+            (2..12).for_each(|p| f.insert(&mut w, key(p, last), block(5000 + p as u32)));
+            assert!(!w.free[0].contains(&spill) && f.at(spill).find(last) >> NUMBER != u64::from(last as u32 + 1));
+        });
+        assert_eq!(found, Some(block(last as u32)));
+    }
+
+    /// Readers never miss a block that stays, or get one of another key, while arrays grow, shrink and change hands.
+    #[test]
+    fn readers_and_a_writer_at_once() {
+        let (f, mut w) = (Finder::new(400_000, REGION), Writer::default());
+        const PAGES: u64 = 200;
+        // One block of each page stays, at an address of its own.
+        let stays = |n: u64| n / PAGES == n % PAGES % 40;
+        let at = |n: u64| key(n % PAGES, n / PAGES);
+        const ALL: u64 = PAGES * 60;
+        for n in (0..ALL).filter(|&n| stays(n)) {
+            f.insert(&mut w, at(n), block(n as u32));
+        }
+        let over = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for r in 0..3 {
+                let (f, over) = (&f, &over);
+                s.spawn(move || {
+                    let mut n = r;
+                    while !over.load(Relaxed) {
+                        n = (n + 7919) % ALL;
+                        let got = f.find(at(n));
+                        assert!(got == Some(block(n as u32)) || !stays(n) && got.is_none(), "{n}: {got:?}");
+                    }
+                });
+            }
+            for round in 0..40 {
+                // Page after page in some rounds, all together in others.
+                let order = |n: u64| if round % 2 == 0 { n } else { n % 60 * PAGES + n / 60 };
+                for n in (0..ALL).map(order).filter(|&n| !stays(n)) {
+                    f.insert(&mut w, at(n), block(n as u32));
+                }
+                for n in (0..ALL).map(order).filter(|&n| !stays(n)) {
+                    f.remove(&mut w, at(n), BlockId(n as u32));
+                }
+            }
+            over.store(true, Relaxed);
+        });
+        check_lines(&f, &w, (0..PAGES).map(|p| key(p, 0)));
+    }
+}
