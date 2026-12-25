@@ -65,7 +65,8 @@ impl Decoded {
                 (bytes.iter().rev().fold(0, |all, b| all << 8 | u128::from(*b)), have)
             }
         };
-        let n = s.rip as usize % KNOWN;
+        // Those over the end of a page all have nearly the same low bits, so the page's number counts too.
+        let n = (s.rip ^ s.rip >> 12) as usize % KNOWN;
         let slot = &mut self.at[n];
         let size = match mode {
             CodeSize::Bits16 => Mode::Bits16,
@@ -533,6 +534,21 @@ mod tests {
         assert!(known(&mut cpu));
         cpu.instruction().expect("it runs");
         assert_eq!(cpu.regs.get().rip, AT + 1);
+    }
+
+    /// Their addresses differ in the page's number alone, or nearly so.
+    #[test]
+    fn instructions_over_the_ends_of_many_pages_are_known_together() {
+        let r = Rig::new(1);
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        let mut slots = std::collections::BTreeSet::new();
+        for n in 0..64 {
+            let at = AT + (n << 12);
+            assert!(r.inner.memory.write(at, &MOV));
+            cpu.regs.get_mut().rip = at;
+            slots.insert(cpu.decoded.next(cpu.regs.get(), &mut cpu.bus).expect("a mov").0);
+        }
+        assert_eq!(slots.len(), 64);
     }
 
     #[test]
