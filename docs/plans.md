@@ -369,8 +369,9 @@ steps:
 each waiting up to `timeoutMs` (default 5000). A type outside these is recorded as not evaluated and the step goes on, as in
 AutoMobile. `waitFor` takes `absent: {<selector>}` to wait for an element to go.
 
-A `${name}` the run has no value for fails the step it is in, naming it, before anything is sent to
-the device.
+The run's parameters fill `${name}` in a call's strings, in `expect`, in `expectations` and in the
+texts of `when`. A `${name}` the run has no value for fails the step it is in, naming it, before
+anything is sent to the device.
 
 **`include:`** puts another plan's steps in place of the step. The path is relative to the including
 plan's directory, `params` fill the `${name}` placeholders of the included steps (a name it doesn't

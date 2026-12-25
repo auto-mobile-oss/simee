@@ -2724,7 +2724,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, scope?, suggest?(1-50); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+        "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, stock_timeout_ms?, scope?, suggest?(1-50); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
          source, read_ms, displays, focus, windows} and backend_used). Android's frame also says primary_window ({window, app}: \
@@ -2764,7 +2764,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          next start does); automation: off never sets it, assert fails busy instead of reading. backend: native is the resident reader, which \
          auto runs first. Android's stock path (#2432) is uiautomator dump in the same frame shape (source: uiautomator, \
          path keys p0.1.2, the active window only, no heading, state description or keyboard; docs/observe.md \"The stock \
-         path\"), which auto reads when the reader can't start on the device (unsupported, not_built); while simee's reader holds UiAutomation \
+         path\"), which auto reads when the reader can't start on the device (unsupported, not_built); uiautomator waits for a still screen, so a \
+         moving one fails after about 34 s, or after stock_timeout_ms (at most 90000; the supplement's dump too) when given; while simee's reader holds UiAutomation \
          it stops the reader for the dump and starts it again after (#2114), and a watch feed of this process resets to the restarted reader's frame instead of ending. iOS's stock answers unsupported and says what simctl lacks. An error starts with its code, busy (another UiAutomation client holds the connection, or another \
          simee process asserts the iOS device's automation mode), not_booted, not_built (the reader can't be built: \
          Android's dex, iOS's helper), unsupported or extract",
