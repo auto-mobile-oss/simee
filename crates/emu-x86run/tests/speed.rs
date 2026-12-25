@@ -189,6 +189,98 @@ fn speed_of_the_runtime() {
     measure("every CPU serializes", 5_000, || rig.code.serialize());
 }
 
+/// The jump cache: a hit in either way, an address it doesn't have, and what takes a jump away.
+#[test]
+#[ignore = "a measurement"]
+fn speed_of_the_jump_cache() {
+    println!("CPU\t{}\t{:.3} ns a cycle", cpu_name(), cycle());
+    let mut rig = Rig::new();
+    let jump_to = |rig: &mut Rig, code: &[u8]| {
+        let mut code = code.to_vec();
+        put_word(&mut code, USER.0);
+        rig.simple(USER, &code)
+    };
+    let start = jump_to(&mut rig, code!("mov r11, rcx", "mov r10d, 0x77777777", "jmp qword ptr gs:[{S}]"; S = area::stub::INDIRECT));
+    // Jumps to rcx again and again, or to rcx and rdx by turns.
+    let one = jump_to(
+        &mut rig,
+        code!("dec rbx", "jz 981f", "mov r11, rcx", "mov r10d, 0x77777777", "jmp qword ptr gs:[{S}]",
+        "981:", "call qword ptr gs:[{INTERPRET}]"; S = area::stub::INDIRECT, INTERPRET = area::stub::INTERPRET),
+    );
+    let turns = jump_to(
+        &mut rig,
+        code!("dec rbx", "jz 981f", "xchg rcx, rdx", "mov r11, rcx", "mov r10d, 0x77777777", "jmp qword ptr gs:[{S}]",
+        "981:", "call qword ptr gs:[{INTERPRET}]"; S = area::stub::INDIRECT, INTERPRET = area::stub::INTERPRET),
+    );
+    // In one set, however many there are.
+    let (a, b) = (0x6000u64, 0x1_6010u64);
+    assert_eq!(area::jump_offset(a), area::jump_offset(b));
+    rig.area.registers_mut().gpr[1] = a;
+    assert_eq!(rig.run(start), Left::NoBlock { from: None });
+    let learn = |rig: &mut Rig, pc: u64, number: u32, block| {
+        let (entry, _) = USER_PAGE.entry(pc, 6, 0);
+        rig.area.set_page(&key(pc, USER), entry, emu_x86cache::PageId(number));
+        rig.area.set_jump(&key(pc, USER), block);
+    };
+    let hops = |rig: &mut Rig, what: &str| {
+        let mut go = || {
+            let s = rig.area.registers_mut();
+            (s.gpr[1], s.gpr[2], s.gpr[3]) = (a, b, 1000);
+            rig.run(start)
+        };
+        if go() == Left::Interpret {
+            measure(what, 200, || assert_eq!(go(), Left::Interpret));
+        } else {
+            println!("{what}\tnot in the cache");
+        }
+    };
+    learn(&mut rig, a, 1, one);
+    hops(&mut rig, "1,000 jumps, the first way");
+    learn(&mut rig, b, 2, one);
+    hops(&mut rig, "1,000 jumps, the second way");
+    learn(&mut rig, a, 1, turns);
+    learn(&mut rig, b, 2, turns);
+    hops(&mut rig, "1,000 jumps, each way by turns");
+    let mut turn = false;
+    measure("a jump that finds no block, and the block put in", 50_000, || {
+        turn = !turn;
+        rig.area.registers_mut().gpr[1] = 0x7000;
+        black_box(rig.run(start));
+        rig.area.set_jump(&key(if turn { a } else { b }, USER), one);
+    });
+    measure("a page's number and a jump into it", 50_000, || learn(&mut rig, a, 1, one));
+    let mut number = 1;
+    measure("a page's number changes, and a jump into it", 20_000, || {
+        number ^= 3;
+        learn(&mut rig, a, number, one);
+    });
+    measure("a page's number, a jump and invlpg", 20_000, || {
+        learn(&mut rig, a, 1, one);
+        rig.area.flush(Flush::Page { va: a, pcid: 0 });
+    });
+    measure("a page's number, a jump and a CR3 load that flushes", 2_000, || {
+        learn(&mut rig, a, 1, one);
+        rig.area.flush(Flush::Pcid(0));
+        rig.area.select(0);
+    });
+    for pcid in [1, 0] {
+        rig.area.select(pcid);
+        learn(&mut rig, a, 1, one);
+    }
+    let mut pcid = 0;
+    measure("a CR3 load that doesn't flush", 100_000, || {
+        pcid ^= 1;
+        rig.area.select(pcid);
+    });
+    let remote = rig.area.remote();
+    measure("a page's number, a jump, and an order to forget", 2_000, || {
+        learn(&mut rig, a, 1, one);
+        remote.forget();
+        rig.area.registers_mut().gpr[1] = 0x7000;
+        black_box(rig.run(start));
+    });
+}
+
 /// What a vCPU could serialize its own CPU with, and ways to tell which CPU it is on.
 #[test]
 #[ignore = "a measurement"]
