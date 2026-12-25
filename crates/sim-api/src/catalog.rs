@@ -59,7 +59,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // nothing more.
         "observe_stop" => Set,
         // Node and global actions (#2115): input, as `tap` is; the node under a pixel is a read.
-        "act" | "global_action" | "set_ui_state" | "navigate_to" | "explore" | "share_sheet" => Act,
+        // A notification tapped, answered or dismissed; a find is a read (`call_effect`, #2471).
+        "act" | "global_action" | "set_ui_state" | "navigate_to" | "explore" | "notification" | "share_sheet" => Act,
         "nav_graph" => Act,
         "hit_test" | "wait_for" => Read,
         // What is in front (#2447): reads; on iOS the first call starts observe's helper, as observe does.
@@ -537,6 +538,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "system_alert" && params.get("press").is_none_or(serde_json::Value::is_null) {
         return Some(Effect::Read);
     }
+    // `notification` only looks with find (#2471).
+    if method == "notification" && params.get("action").and_then(serde_json::Value::as_str) == Some("find") {
+        return Some(Effect::Read);
+    }
     // `settings` changes the device only with put and delete (#2444).
     if method == "settings" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("get" | "list")) {
         return Some(Effect::Read);
@@ -770,7 +775,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "repair_input" | "siri" => Input,
         // Wake and unlock (#2450): the wake key or Home, then a dismissal and the PIN.
         "wake_and_unlock" => Input,
-        "act" | "global_action" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "share_sheet" => Input,
+        "act" | "global_action" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "notification" | "share_sheet" => Input,
         "keyboard" | "ime_action" | "focus_navigate" | "system_alert" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,

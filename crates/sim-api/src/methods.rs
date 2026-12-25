@@ -3208,19 +3208,36 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "notifications",
-        "device, bundle_id?, backend?(auto|native|stock)",
-        "Android's active notifications (#2471), as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, \
-         importance, title, text, sub_text, ongoing, actions: [label]}]}, one app's with bundle_id. backend: stock is adb; native (API 30+) is simee's \
+        "device, bundle_id?, backend?(auto|native|stock); iOS: set?",
+        "The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, \
+         importance, title, text, sub_text, ongoing, clearable, group_summary, picture, actions: [label]}]}, one app's with bundle_id. backend: stock is adb; native (API 30+) is simee's \
          guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs \
-         stock when the agent can't run. Posting is `notification_post`; tapping, dismissing and clearing a notification, and iOS's Notification \
-         Center, are not here yet (#2471). Not on iOS",
+         stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: \
+         {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose \
+         others aren't listed}]}; no service there lists them, so key, channel and the rest are Android's, a locked device is an error, and there is no stock path (simctl \
+         neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one",
+    ),
+    (
+        "notification",
+        "device, action(find|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, backend?(auto|native|stock); iOS: set?",
+        "Finds, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and \
+         contains (part of the title or the text) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to \
+         timeout_ms (5000, at most 60000); none is an error that names what is there. tap opens it, or with button presses the action button with that label; reply \
+         presses button (default `Reply`), types reply and sends it; dismiss swipes it away and is an error while the device still lists it; clear_all \
+         dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, \
+         unless it was open (iOS closes it with Home), and find on Android opens nothing. \
+         Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, \
+         waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on \
+         another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center \
+         (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
     ),
     (
         "notification_post",
-        "device, text, title?, tag?, backend?(auto|native|stock)",
+        "device, text, title?, tag?, picture?, backend?(auto|native|stock)",
         "Posts a local notification on Android (#2471): `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from \
          `dumpsys notification` by its tag (default `simee`; a post with the same tag replaces the last) and returns {tag, notification} as \
-         `notifications` lists it; one that isn't listed afterward is an error, because `cmd` exits 0 either way. Posting needs the \
+         `notifications` lists it; one that isn't listed afterward is an error, because `cmd` exits 0 either way. picture: a PNG, JPEG, GIF or WebP file on the host \
+         (16 MiB at most), shown as the big picture and read back as `picture: true`. The shell command has no option for a channel (its posts are in `shell_cmd`) or for action buttons. Posting needs the \
          notification service's shell command: on a device where it isn't there the error says what the device printed. backend: stock is adb; \
          native (API 30+) is simee's guest agent running the same command through the service's binder. Not on iOS",
     ),
@@ -4058,6 +4075,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "navigate_to",
     "explore",
     "set_ui_state",
+    // The active notifications, and one found, tapped, dismissed or answered (#2471).
+    "notifications",
+    "notification",
     "share_sheet",
     // Node actions (#2115): Android's UiAutomation server; on iOS the accessibility helper and the
     // text edits (#2429, #2434).
@@ -4191,8 +4211,7 @@ const ANDROID_ONLY: &[&str] = &[
     // App ops and the notification policy (#2472).
     "app_ops",
     "notification_policy",
-    // Active notifications and posting one (#2471).
-    "notifications",
+    // Posting a notification (#2471).
     "notification_post",
     // Users and system properties (#2474).
     "users",
@@ -6720,6 +6739,25 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             reads_only: true,
         };
         return crate::ui_state::run(&mut live, platform, p, &req);
+    }
+    // The tray (#2471): read by this session's `observe`, acted on by its gestures. iOS has no other list of notifications.
+    if method == "notification" || method == "notifications" {
+        let req = (method == "notification").then(|| crate::notification::Request::parse(p)).transpose()?;
+        let (platform, _) = resolve(s, p)?;
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: true,
+        };
+        if let Some(req) = req {
+            return crate::notification::run(&mut live, platform, p, &req);
+        }
+        if platform == Platform::Ios {
+            return crate::notification::list_ios(&mut live, p);
+        }
     }
     // Aimed at an element (#4767): found on the screen, then sent as the same call in pixels.
     if crate::by_selector::wanted(method, p) {
@@ -10291,6 +10329,10 @@ pub(crate) mod tests {
         (
             "global_action",
             "acts through the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",
+        ),
+        (
+            "notification",
+            "acts through the device's UI reader, which the shared fake adb can't run: notification_tests.rs runs both platforms on a fake phone",
         ),
         (
             "wait_for",

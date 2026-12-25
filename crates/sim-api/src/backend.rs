@@ -203,7 +203,12 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("notification_policy", Platform::Android, Support::Since(30), Support::All),
     // `notifications` and `notification_post` (#2471) on Android: the same guest agent and `adb`
     // paths, `dumpsys notification --noredact` read the same way and `cmd notification post`.
+    // iOS's `notifications` reads Notification Center by `observe`, and `notification` acts on
+    // either by `observe`, `act` and simee's input.
     ("notifications", Platform::Android, Support::Since(30), Support::All),
+    ("notifications", Platform::Ios, Support::All, Support::Missing),
+    ("notification", Platform::Android, Support::All, Support::All),
+    ("notification", Platform::Ios, Support::All, Support::Missing),
     ("notification_post", Platform::Android, Support::Since(30), Support::All),
     // An app's lifecycle (#2442). Android: the same `adb shell` reads, `input keyevent 3`, `am
     // kill` and signals over simee's own adb client (native) or the `adb` binary (stock). iOS:
@@ -496,7 +501,7 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         // How long each path took, and which report it found (the same one, read the same way).
         // A dump names windows and nodes its own way, and takes longer.
         "wait_for" => &["waited_ms", "polls", "target"],
-        "set_ui_state" => &["waited_ms"],
+        "set_ui_state" | "notification" => &["waited_ms"],
         "wait_for_app_state" | "background_app" => &["waited_ms"],
         // A crash is of a new process each run: its pid and report differ.
         "crash_app" => &["waited_ms", "pid", "report"],
@@ -592,7 +597,9 @@ mod tests {
                 continue;
             }
             // Each read is an `observe` call with the caller's `backend`, which picks the path (#4768).
-            if matches!(*m, "wait_for" | "set_ui_state" | "share_sheet") {
+            if matches!(*m, "wait_for" | "set_ui_state" | "notification" | "share_sheet")
+                || (*m, *platform) == ("notifications", Platform::Ios)
+            {
                 continue;
             }
             // The arm itself, or a call in it or in a module at any depth (`wait_idle` runs its

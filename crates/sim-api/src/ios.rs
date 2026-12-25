@@ -8061,6 +8061,10 @@ mod tests {
                     p["for"] = json!("stable");
                     p.as_object_mut().map(|o| (o.remove("text"), o.remove("selector")));
                 }
+                "notification" => {
+                    p["action"] = json!("find");
+                    p.as_object_mut().map(|o| (o.remove("key"), o.remove("button"), o.remove("reply")));
+                }
                 "navigate_to" => p["screen"] = json!("Home"),
                 "nav_graph" => p["action"] = json!("read"),
                 "explore" => p["mode"] = json!("hybrid"),

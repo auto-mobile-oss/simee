@@ -156,6 +156,7 @@
     {"method": "push", "phase": "act", "params": {"device": "{device}", "bundle_id": "{app}", "payload": {"aps": {"alert": "simee e2e"}}}, "android": {"params": {"bundle_id": "{fixture_id}", "payload": {"data": {"simee": "e2e"}}}}, "skip_if_error": ["no receiver for com.google.android.c2dm"]},
     {"method": "memory_warning", "phase": "act", "params": {"device": "{device}"}, "android": {"params": {"bundle_id": "{app}"}}},
     {"method": "launch", "variant": "relaunch", "phase": "act", "params": {"device": "{device}", "bundle_id": "{app}"}, "save": {"app_pid": "pid"}},
+    {"method": "notification", "phase": "act", "params": {"device": "{device}", "action": "clear_all"}},
     {"method": "nav_graph", "skip": "needs an app in front that was explored; navigation_tests.rs runs it on a fake app"},
     {"method": "navigate_to", "skip": "needs screens nav_graph knows; navigation_tests.rs runs it on a fake app"},
     {"method": "explore", "skip": "presses its way through an app; navigation_tests.rs runs it on a fake app"},

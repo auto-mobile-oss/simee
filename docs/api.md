@@ -275,8 +275,9 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `app_ops` | missing (AppOpsManager from an `app_process` server) | `adb shell appops get\|set`, read back; its zero-exit failures are read from the output | n/a | n/a |
 | `notification_policy` | missing (NotificationManager from an `app_process` server) | `adb shell cmd notification allow_listener\|allow_dnd`, `pm grant\|revoke` POST_NOTIFICATIONS (API 33+; the POST_NOTIFICATION op below it, where `enabled: true` sets `default`), read back from `dumpsys package`, `settings get secure` and `dumpsys notification` | n/a | n/a |
 | `privacy` | missing (the guest agent's PackageManager calls) | `adb shell pm grant\|revoke`, `pm set\|clear-permission-flags`, `dumpsys package` and `appops`, read back | CoreSimulator's `setPrivacyAccessForService:` and `resetPrivacyAccessForService:`, read back from TCC.db and locationd's `clients.plist` | `simctl privacy grant\|revoke\|reset` (deny is revoke; the services simctl takes; a change needs a booted device), read back the same way |
-| `notifications` | simee's guest agent dumping the notification service through its binder (API 30+), no adb shell | `adb shell dumpsys notification --noredact`, the `Notification List:` read into one notification type | n/a | n/a |
-| `notification_post` | the guest agent running the notification service's `post` shell command through its binder (API 30+), read back from the dump by tag | `adb shell cmd notification post [-t title] <tag> <text>`, read back from `dumpsys notification` (`cmd` exits 0 on failure) | n/a | n/a |
+| `notifications` | simee's guest agent dumping the notification service through its binder (API 30+), no adb shell | `adb shell dumpsys notification --noredact`, the `Notification List:` read into one notification type | Notification Center, opened with simee's input and read by `observe`'s helper | missing (simctl lists no notifications) |
+| `notification` | the list as `notifications`; the shade through `observe`'s UI reader (`global_action`, `act`) | the list as `notifications`; the shade opened with `cmd statusbar`, read by `uiautomator dump` and driven by `input` | Notification Center through `observe`'s helper and simee's HID | missing (simctl has no input) |
+| `notification_post` | the guest agent running the notification service's `post` shell command through its binder (API 30+), read back from the dump by tag; a `picture` is pushed over adb first | `adb shell cmd notification post [-S bigpicture --picture file://…] [-t title] <tag> <text>`, read back from `dumpsys notification` (`cmd` exits 0 on failure) | n/a | n/a |
 | `foreground` | one shell of `dumpsys activity activities`, `window policy`, `power` and `window displays`, over simee's own adb client | the same over `adb` | observe's helper and SpringBoard's notification states | `simctl spawn` `notifyutil -g` and `launchctl list`, and the host's `ps -o pri` for the focal app (a heuristic) |
 | `wait_for` | `observe`'s UI reader | `uiautomator dump`, as `observe` | `observe`'s helper | missing (simctl reads no elements) |
 | `set_ui_state` | `observe`, `act` and `tap` | the same, by `uiautomator dump` and `input`: about 40 s a field | `observe`'s helper and simee's HID | missing (simctl reads no elements) |
@@ -483,6 +484,29 @@ simee type booted "Ada" --on "Name"
 simee swipe booted --direction up --look-for "About phone"
 simee drag-and-drop booted --from "Milk" --to "Done"
 ```
+
+## Notifications (`notification`)
+
+`notification` does what AutoMobile's `systemTray` does (#2471): it waits for one notification, acts on it, checks that it worked where the
+device can say so, and leaves the shade or Notification Center as it was.
+
+```bash
+simee notification-post Pixel "Lunch at noon?" --title Ada --tag chat --picture lunch.png
+simee notification Pixel find --title Ada --timeout-ms 10000
+simee notification Pixel tap --bundle-id com.example.chat --contains lunch --button "Mark as read"
+simee notification Pixel reply --title Ada --reply "See you there"
+simee notification booted dismiss --title Ada
+simee notification booted clear_all
+```
+
+- `key`, `bundle_id`, `title`, `text` and `contains` narrow the match together. `title` and `text` ignore case and match whole first, then in part.
+- Android's list is the notification service's, so `find` opens nothing. Every other action goes through the shade, since the shell can't act on another
+  app's notification. A closed group is opened for its child. A dismissal is read back from the service.
+- iOS has no list but Notification Center: `bundle_id` is matched by the name the device shows for the app, a stack is opened for what is under
+  its top, and a dismissal is read back from the rows. A locked device is an error.
+- `clear_all` leaves what an app keeps there (Android's ongoing notifications, counted in `kept`).
+- `notification_post` can't choose a channel or add action buttons: `cmd notification post` has no option for either. A notification with
+  buttons has to come from an app.
 
 ## An app's screens (`nav_graph`, `navigate_to`, `explore`)
 

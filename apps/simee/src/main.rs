@@ -2091,7 +2091,38 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// Android: the active notifications (title, text, channel, actions), one app's with `--bundle-id`.
+    /// Find, tap, dismiss or answer a notification, or clear them all; the shade is closed after.
+    Notification {
+        device: String,
+        /// find, tap, dismiss, reply or clear_all.
+        action: String,
+        /// Android: its key, from `simee notifications`.
+        #[arg(long)]
+        key: Option<String>,
+        /// The app's id.
+        #[arg(long)]
+        bundle_id: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        text: Option<String>,
+        /// Part of its title or text.
+        #[arg(long)]
+        contains: Option<String>,
+        /// The label of the action button to press (tap, reply).
+        #[arg(long)]
+        button: Option<String>,
+        /// The text to answer with (reply).
+        #[arg(long)]
+        reply: Option<String>,
+        /// How long to wait for it (default 5000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// The active notifications, one app's with `--bundle-id`: Android's list, or what iOS's Notification Center shows.
     Notifications {
         device: String,
         #[arg(long)]
@@ -2110,6 +2141,9 @@ enum Cmd {
         /// Its handle (default `simee`); the same tag replaces the last post.
         #[arg(long)]
         tag: Option<String>,
+        /// An image file to show as its big picture.
+        #[arg(long)]
+        picture: Option<std::path::PathBuf>,
         /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
@@ -5147,12 +5181,19 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 "listener": listener, "listener_access": listener_access, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("notification_policy", p)?)?)?;
         }
+        Cmd::Notification { device, action, key, bundle_id, title, text, contains, button, reply, timeout_ms, backend } => {
+            let p = json!({"device": device, "action": action, "key": key, "bundle_id": bundle_id, "title": title, "text": text,
+                "contains": contains, "button": button, "reply": reply, "timeout_ms": timeout_ms, "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("notification", p)?)?)?;
+        }
         Cmd::Notifications { device, bundle_id, backend } => {
             let r = call("notifications", json!({"device": device, "bundle_id": bundle_id, "backend": backend}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
-        Cmd::NotificationPost { device, text, title, tag, backend } => {
-            let r = call("notification_post", json!({"device": device, "text": text, "title": title, "tag": tag, "backend": backend}))?;
+        Cmd::NotificationPost { device, text, title, tag, picture, backend } => {
+            let picture = picture.map(std::path::absolute).transpose()?;
+            let p = json!({"device": device, "text": text, "title": title, "tag": tag, "picture": picture, "backend": backend});
+            let r = call("notification_post", p)?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
         Cmd::MemoryWarning { device } => drop(call("memory_warning", json!({"device": device}))?),
@@ -7881,6 +7922,17 @@ mod tests {
     }
 
     #[test]
+    fn a_notification_command_parses() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let reply = parse(&["notification", "Pixel", "reply", "--title", "Ada", "--reply", "At noon"]);
+        assert!(matches!(reply, Ok(Cmd::Notification { ref action, title: Some(_), reply: Some(_), key: None, .. }) if action == "reply"));
+        assert!(matches!(
+            parse(&["notification-post", "Pixel", "hi", "--picture", "a.png"]),
+            Ok(Cmd::NotificationPost { picture: Some(_), .. })
+        ));
+    }
+
+    #[test]
     fn the_other_link_commands_parse() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
         assert!(matches!(parse(&["unlink", "--device", "Wear"]), Ok(Cmd::Unlink(ref a)) if a.device.is_some()));
@@ -7973,6 +8025,7 @@ mod tests {
             "app_ops",
             "notification_policy",
             "notifications",
+            "notification",
             "notification_post",
             "memory_warning",
             "repair_input",

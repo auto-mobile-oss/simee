@@ -373,7 +373,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // app_ops and notification_policy (#2472): the op's name and the listener's component; the on/off fields.
         "op" | "listener" => Str,
         // notification_post (#2471): the notification's title.
-        "title" if method == "notification_post" => Str,
+        "title" if matches!(method, "notification" | "notification_post") => Str,
+        // notification (#2471): part of a title or text, and the reply's text; notification_post's image file.
+        "contains" | "reply" if method == "notification" => Str,
+        "picture" if method == "notification_post" => Str,
         "enabled" | "dnd_access" | "listener_access" => Bool,
         // getprop (#2474): the property names to read.
         "keys" if method == "getprop" => Strings,
@@ -1598,6 +1601,15 @@ mod tests {
                 p.as_object_mut().and_then(|o| o.remove("text"));
                 p["for"] = json!("stable");
                 text(crate::wait_for::Request::parse(&p))
+            }
+            (_, "notification") => {
+                let mut p = p.clone();
+                p["action"] = json!("find");
+                p["title"] = json!("Ada");
+                for k in ["button", "reply"] {
+                    p.as_object_mut().and_then(|o| o.remove(k));
+                }
+                text(crate::notification::Request::parse(&p))
             }
             (_, "nav_graph" | "explore") => text(crate::navigation::Request::parse(method, p)),
             (_, "navigate_to") => {
