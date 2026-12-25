@@ -36,10 +36,10 @@ def link(a, b, amd, bugs):
     return [("link", a, b)] if amd else [*barrier(bugs), ("link", a, b)]
 
 
-def forget(blocks, links):
+def forget(blocks, links, evicts=True):
     """Out of the table, the links to them taken back, every vCPU told, and then no vCPU may still be there (`Removed::start`).
     `Cache::evict` tells them again while all are outside, and only then is there room for other code."""
-    return [*[("drop", b) for b in blocks], *[("link", a, None) for a in links], ("order",), ("wait",), ("evict",)]
+    return [*[("drop", b) for b in blocks], *[("link", a, None) for a in links], ("order",), ("wait",), *[("evict",)] * evicts]
 
 
 def programs(amd, bugs):
@@ -56,6 +56,9 @@ def programs(amd, bugs):
     yield "N to M is first", n + m + to("N", "M") + to(OLD, "N")
     yield "a region written again", n + to(OLD, "N") + forget("N", OLD) + new("P", 1) + to(OLD, "P")
     yield "an order after another", n + to(OLD, "N") + [("order",)] + forget("N", OLD)
+    # The cache takes back a dead block's exit too: a call from there may still come back.
+    dead_exit = [] if "dead-exit-kept" in bugs else ["N"]
+    yield "a dead block's exit", n + m + to("N", "M") + forget("N", "", False) + forget("M", dead_exit, False)
     yield "a region written again, no link", n + forget("N", "") + new("P", 1)
     swapped = new("P", 2) + new("Q", 1) + to(OLD, "P") + to("P", "Q")
     yield "two written again, swapped", n + m + to(OLD, "N") + to("N", "M") + forget("NM", [OLD, "N"]) + swapped
@@ -113,27 +116,28 @@ def search(steps, amd, bugs):
         def fresh(c):
             return {"ser": tuple(w.good[t] if i == c else x for i, x in enumerate(ser)), "shown": frozenset(x for x in shown if x[0] != c)}
 
-        def arrive(b, by_link=False, **k):
-            """The CPU fetches `b`: whether it may be there still, and what it gets is `b` now."""
+        def arrive(b, by_link=False, pc="code", **k):
+            """The CPU fetches `b`: whether it may be there still, and what it gets is `b` now. Behind a call that returned it may be
+            forgotten: no guest code is there, only a comparison and the block's exit."""
             c = k.get("on", on)
-            if t >= w.over.get(b, t + 1) or w.here[t].get(w.place[b]) != b:
+            if (pc == "code" and t >= w.over.get(b, t + 1)) or w.here[t].get(w.place[b]) != b:
                 return None
             if ser[c] >= w.stored_at[b] or (c, b) in shown:
-                return to(pc="code", cur=b, **k)
+                return to(pc=pc, cur=b, **k)
             if amd and by_link:
-                return to(pc="code", cur=b, shown=shown | {(c, b)}, **k)
+                return to(pc=pc, cur=b, shown=shown | {(c, b)}, **k)
             return None
 
         if t < len(steps):
             step = steps[t]
             name = "other: " + " ".join(map(str, step))
             if step[0] == "order":
-                yield name, to(t=t + 1, told=True, rest=pc == "away")
+                yield name, to(t=t + 1, told="all", rest=pc == "away")
             elif step[0] == "hit" and on == step[1]:
                 yield name, to(t=t + 1, ser=tuple(w.good[t] if i == on else x for i, x in enumerate(ser)), shown=fresh(on)["shown"])
             elif step[0] == "evict":
                 if pc == "away":
-                    yield name, to(t=t + 1, told=True)
+                    yield name, to(t=t + 1, told=told or ("jumps" if "evict-keeps-returns" in bugs else "all"))
             elif step[0] != "wait" or rest:
                 yield name, to(t=t + 1)
 
@@ -169,17 +173,12 @@ def search(steps, amd, bugs):
                 yield "looks for orders", to(pc="obey")
         elif pc == "obey":
             if told:
-                yield "takes the order", to(pc="took", told=False, jump=None, back=None)
+                yield "takes the order", to(pc="took", told=False, jump=None, back=None if told == "all" else back)
             else:
                 yield "has no order", to(pc="test")
         elif pc == "took":
             keep = "forget-unserialized" in bugs or "obey-before-order" in bugs
-            m = mark if keep else wanted
-            if "goes-on-after-order" in bugs:
-                yield f"goes on to {cur}", to(pc="test", mark=m)
-            else:
-                # The order may be about this very block, and a call from it would put it on the return stack again.
-                yield "looks its block up again", to(pc="in", mark=m, cur=None)
+            yield f"goes on to {cur}", to(pc="test", mark=mark if keep else wanted)
         elif pc == "test":
             yield "loads the barriers", to(pc="look", regs=(w.raised[t], None, 0))
         elif pc == "look":
@@ -198,16 +197,19 @@ def search(steps, amd, bugs):
             yield "notes it", to(pc="enter", mark=(regs[2], regs[0], cpu, False))
         elif pc == "enter":
             yield f"enters {cur}", arrive(cur, regs=(0, None, 0))
-        elif pc == "code":
+        elif pc in ("code", "behind"):
             # The displacement as it is now, or as this CPU may still have it.
             now = w.links[t].get(cur)
             for b in {w.links[i].get(cur) for i in range(ser[on], t + 1)} - {None}:
                 # The rule is for the store that shows the block: any value the CPU sees is one, and comes with what was stored before.
                 yield f"follows {'the' if b == now else 'an old'} link to {b}", arrive(b, True)
             if back:
-                yield f"returns to {back}", arrive(back)
+                yield f"returns to {back}", arrive(back, pc="behind")
             if jump and not told:
                 yield f"jumps to {jump}", arrive(jump)
+            if pc == "behind":
+                yield "leaves", to(pc="out", cur=None)
+                return
             yield "calls", to(back=cur)
             yield "leaves", to(pc="out")
             # The handler sends it to `landing`, which is not in the code cache. Its return is a system call, so it may be on the CPU
@@ -245,7 +247,8 @@ BUGS = {
     "obey-before-order": BOTH,
     "fresh-is-exempt": BOTH,
     "handler-goes-back": BOTH,
-    "goes-on-after-order": BOTH,
+    "dead-exit-kept": BOTH,
+    "evict-keeps-returns": BOTH,
     "moved-unnoted": ("amd",),
     "fault-unnoted": ("amd",),
     "leave-test-late": ("amd",),

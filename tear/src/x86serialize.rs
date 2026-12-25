@@ -15,6 +15,7 @@
 //!   [`Stage`], [`Machine::test`], [`Mark`]. The test is taken apart, each load and the instruction a step of its own;
 //! - `Area::{obey, set_jump, jump, reset_returns}` (`area.rs`), and `Area::{run, run_known, go}` (`enter.rs`): [`Machine::obey`],
 //!   [`Act::Known`], [`Machine::step`];
+//! - what a block does behind a call that came back (`emu-x86gen`'s "Exits"): `Vcpu::behind`;
 //! - `Vcpu::{translated, link}` (`crates/emu-x86soft/src/translate.rs`): [`Act::Find`];
 //! - the barrier of `Cache::link_all`, taken apart, and which links have to wait for one: [`Machine::link`] and [`Stage`]. The cache's own
 //!   is one call without a gap, and it has links wait on AMD hosts too;
@@ -70,10 +71,12 @@ const UNNOTED: &str = "moved-unnoted";
 const NOTED_LATE: &str = "leave-test-late";
 /// Nor does who leaves it by a fault, though the signal handler's return may take the thread back.
 const FAULT: &str = "fault-unnoted";
+/// The cache doesn't take back the exits of a block that is forgotten already, though a call from it may still come back there.
+const DEAD_EXIT: &str = "dead-exit-kept";
+/// The order that an eviction gives leaves the stacks of return addresses as they are.
+const KEEPS: &str = "evict-keeps-returns";
 /// The handler for a full stack of return addresses goes straight back into the block.
 const BACK: &str = "handler-goes-back";
-/// Who takes an order to forget goes on to the block it had, whose calls put it on the stack of return addresses again.
-const GOES_ON: &str = "goes-on-after-order";
 
 /// What a test does most.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,7 +139,11 @@ const IN_NEW_CODE: &[Act] = &[
     Act::Leave { v: 2 },
 ];
 
-const PLANS: [Plan; 14] = [
+/// vCPU 0 has called from block 0, and is in block 1.
+const CALLED: &[Act] =
+    &[Act::Enter { v: 0 }, Act::Find { v: 0, line: 0 }, Act::Run { v: 0 }, Act::Call { v: 0 }, Act::Follow { v: 0, old: 0 }];
+
+const PLANS: [Plan; 15] = [
     plan("amd", Kind::Amd, NO_CPU, Focus::All, &[]),
     plan("intel", Kind::Intel, BACK, Focus::All, &[]),
     plan("moved", Kind::Amd, UNNOTED, Focus::Links, IN_CODE),
@@ -150,7 +157,8 @@ const PLANS: [Plan; 14] = [
     plan("fresh", Kind::Amd, FRESH, Focus::Links, ON_THE_WAY),
     plan("forget", Kind::Amd, NO_ORDER, Focus::Forget, &[]),
     plan("forget-order", Kind::Intel, LATE_ORDER, Focus::Forget, &[]),
-    plan("again", Kind::Intel, GOES_ON, Focus::Forget, &[]),
+    plan("dead-exit", Kind::Amd, DEAD_EXIT, Focus::Forget, CALLED),
+    plan("evict", Kind::Intel, KEEPS, Focus::Forget, &[]),
 ];
 
 /// The most vCPUs of a test. There is one more host CPU than it has.
@@ -336,6 +344,8 @@ struct Image {
     len: u32,
     /// The number of the store that put it there.
     stored: u64,
+    /// The cache has forgotten it. Its code stays until the region is evicted.
+    dead: bool,
     /// Where its exit led, and since which store: the oldest first. `None` is its stub.
     goes: Vec<(u64, Option<Block>)>,
 }
@@ -422,6 +432,8 @@ struct Vcpu {
     mark: Mark,
     jumps: [Option<Block>; LINES],
     returns: Vec<Block>,
+    /// It is where a call in its block came back: only a comparison, and the block's exit. The block may be forgotten.
+    behind: bool,
     /// The exit it left through last, and the line that this goes to.
     from: Option<(BlockId, usize)>,
     /// The line it would go on with, and whether that has no block.
@@ -451,6 +463,11 @@ pub struct Machine {
     vcpus: Vec<RefCell<Vcpu>>,
     /// What others asked of each vCPU.
     forget: [Cell<bool>; VCPUS],
+    /// The order is about the stack of return addresses too, as every one is.
+    returns_too: [Cell<bool>; VCPUS],
+    evicting: Cell<bool>,
+    /// To ask the cache which blocks it has.
+    asks: Inside<'static>,
     poked: [Cell<bool>; VCPUS],
     /// Counts the stores to the code's memory.
     now: Cell<u64>,
@@ -489,6 +506,7 @@ impl Code for Machine {
         let mut images = self.images.borrow_mut();
         let to = images.get(&p.to).map(|i| Block { id: i.id, entry: p.to });
         match images.range_mut(..=p.at).next_back() {
+            Some((_, image)) if self.planted(DEAD_EXIT) && image.dead && to.is_none() => {}
             Some((entry, image)) if p.at == entry + EXIT && (to.is_some() || p.to == entry + STUB) => image.goes.push((now, to)),
             _ => self.breach(fail("freed", format!("a patch at {:#x} to {:#x}, where there is no exit or no block", p.at, p.to))),
         }
@@ -505,6 +523,9 @@ impl Code for Machine {
 
     fn forget(&self, cpu: usize) {
         self.forget[cpu].set(true);
+        if !(self.evicting.get() && self.planted(KEEPS)) {
+            self.returns_too[cpu].set(true);
+        }
         self.between(After::Forget);
     }
 
@@ -532,6 +553,7 @@ impl Machine {
             mark: Mark { stored: 0, barriers: 0, cpu: None, wanted: true },
             jumps: [None; LINES],
             returns: Vec::new(),
+            behind: false,
             from: None,
             wants: None,
             links: Vec::new(),
@@ -547,6 +569,9 @@ impl Machine {
             cpus: RefCell::new(vec![Cpu::default(); plan.vcpus + 1]),
             vcpus: (0..plan.vcpus).map(|v| RefCell::new(vcpu(v))).collect(),
             forget: Default::default(),
+            returns_too: Default::default(),
+            evicting: Cell::new(false),
+            asks: Box::leak(Box::new(Grace::new(1))).enter(0).expect("nobody else is there"),
             poked: Default::default(),
             now: Cell::new(0),
             images: RefCell::default(),
@@ -626,7 +651,7 @@ impl Machine {
         if let Some((e, _)) = images.iter().find(|(e, i)| **e < at + len && at < **e + i.len) {
             self.breach(fail("freed", format!("new code at {at:#x} over the block at {e:#x}, which wasn't evicted")));
         }
-        images.insert(at, Image { id, of: self.publishing.get(), len, stored, goes: vec![(stored, None)] });
+        images.insert(at, Image { id, of: self.publishing.get(), len, stored, dead: false, goes: vec![(stored, None)] });
         drop(images);
         self.end.set(at + len);
         if !self.planted(COUNT_FIRST) {
@@ -659,6 +684,13 @@ impl Machine {
         self.cpus.borrow_mut()[cpu].serialized = self.now.get();
     }
 
+    /// Which blocks the cache has forgotten by now.
+    fn look_for_dead(&self) {
+        for (&entry, image) in self.images.borrow_mut().iter_mut() {
+            image.dead = !self.cache.still_has(&self.asks, entry);
+        }
+    }
+
     fn cpu_of(&self, v: usize) -> usize {
         self.vcpus[v].borrow().on.expect("only a thread that runs does anything")
     }
@@ -668,7 +700,7 @@ impl Machine {
     }
 
     /// vCPU `v` gets to a block on the CPU it is on. `link`: by one that was stored then.
-    fn arrive(&self, v: usize, to: Block, link: Option<u64>) -> Outcome {
+    fn arrive(&self, v: usize, to: Block, link: Option<u64>, behind: bool) -> Outcome {
         let c = self.cpu_of(v);
         let Block { id, entry } = to;
         let images = self.images.borrow();
@@ -691,8 +723,11 @@ impl Machine {
             cpu.shown.insert(id.0);
         }
         let Some((line, value)) = image.of else { return Err(fail("model", "a block that nobody finds")) };
+        if behind && image.dead {
+            self.reach("a return to a forgotten block");
+        }
         let floor = self.vcpus[v].borrow().floor[line];
-        if value < floor {
+        if value < floor && !behind {
             return Err(fail("stale", format!("vCPU {v} goes to a block of line {line} from store {value}, after store {floor}")));
         }
         if self.is_reused(entry) {
@@ -701,21 +736,22 @@ impl Machine {
             self.reach("in a line that it shares");
         }
         drop(images);
-        self.vcpus[v].borrow_mut().doing = Doing::Code(to);
+        let mut cpu = self.vcpus[v].borrow_mut();
+        (cpu.doing, cpu.behind) = (Doing::Code(to), behind);
         Ok(())
     }
 
-    /// `Area::obey`: the vCPU takes its order. The links to forgotten blocks went before that was given. True when it was one.
-    fn obey(&self, v: usize) -> bool {
-        let told = self.forget[v].take();
-        if told {
+    /// `Area::obey`: the vCPU takes its order. The links to forgotten blocks went before that was given.
+    fn obey(&self, v: usize) {
+        if self.forget[v].take() {
             let mut cpu = self.vcpus[v].borrow_mut();
             cpu.jumps = [None; LINES];
-            cpu.returns.clear();
+            if self.returns_too[v].take() {
+                cpu.returns.clear();
+            }
             cpu.mark.wanted |= !self.planted(NO_ORDER) && !self.planted(LATE_ORDER);
             self.reach("an order obeyed");
         }
-        told
     }
 
     /// A step of `CodeMemory::entering`.
@@ -742,7 +778,7 @@ impl Machine {
                 self.vcpus[v].borrow_mut().mark = Mark { stored: read.stored, barriers: read.barriers, cpu, wanted: false };
                 self.reach("an entry that serializes");
             }
-            Look::Enter => return self.arrive(v, to, None),
+            Look::Enter => return self.arrive(v, to, None, false),
         }
         read.at += 1;
         self.vcpus[v].borrow_mut().doing = Doing::Testing(to, read);
@@ -819,11 +855,15 @@ impl Machine {
                 }
                 match claim.try_finish() {
                     Ok(stopped) => {
-                        for gone in self.cache.evict(&stopped, seen, self).gone() {
+                        self.evicting.set(true);
+                        let evicted = self.cache.evict(&stopped, seen, self);
+                        self.evicting.set(false);
+                        for gone in evicted.gone() {
                             self.images.borrow_mut().retain(|e, _| !gone.contains(e));
                             self.reused.set(self.reused.get() | 1 << (gone.start / REGION));
                             self.reach("a region evicted");
                         }
+                        self.look_for_dead();
                         Doing::Outside
                     }
                     Err(claim) => Doing::Claiming(claim, seen),
@@ -834,13 +874,10 @@ impl Machine {
                 Doing::Obeying(to)
             }
             Doing::Runtime(Some(to)) | Doing::Obeying(to) => {
-                // The order may be about this very block. It isn't gone yet, but a call from it would put it on the stack of return
-                // addresses again, and that outlives the wait for this vCPU. So it looks for the block again.
-                if self.obey(v) && !self.planted(GOES_ON) {
-                    Doing::Runtime(None)
-                } else {
-                    Doing::Testing(to, Read { at: 0, barriers: 0, cpu: 0, stored: 0 })
-                }
+                // The order may be about this very block. It may go on in it until its next poll, and what the block's calls put on the stack
+                // of return addresses leads to no guest code: `Vcpu::behind`.
+                self.obey(v);
+                Doing::Testing(to, Read { at: 0, barriers: 0, cpu: 0, stored: 0 })
             }
             Doing::Testing(to, read) => return self.test(v, to, read),
             Doing::Linking(at, newest, then) => {
@@ -850,6 +887,7 @@ impl Machine {
             Doing::Left(then) => {
                 // On an AMD host it may have been to blocks that are newer than its mark, on a CPU that an interrupt brought it to. They are on
                 // its stack of return addresses, or it goes on in one, and the CPU of its mark knows nothing of them. Before any system call.
+                // (`left` does so on an Intel host too, where nothing in this model needs it.)
                 let c = self.cpu_of(v);
                 let mark = &mut self.vcpus[v].borrow_mut().mark;
                 if self.kind == Kind::Amd && mark.cpu != Some(c) && !self.planted(UNNOTED) {
@@ -911,6 +949,7 @@ impl Machine {
                 if self.cache.retire(n, self) > 0 {
                     self.reach("blocks retired");
                 }
+                self.look_for_dead();
                 self.gap.set(None);
                 return Ok(());
             }
@@ -936,11 +975,14 @@ impl Machine {
             Act::Preempt { .. } => self.off(v, true),
             Act::Fault { to, full, .. } if to == c || self.is_free(to) => {
                 let Doing::Code(at) = self.vcpus[v].borrow().doing else { return Ok(()) };
+                if self.vcpus[v].borrow().behind {
+                    return Ok(());
+                }
                 self.off(v, false);
                 self.wake(v, to);
                 self.reach("a fault");
                 if full && self.planted(BACK) {
-                    return self.arrive(v, at, None);
+                    return self.arrive(v, at, None, false);
                 }
                 // The CPU may be the mark's again, and not the one that got to newer blocks by a link: the test on leaving can't tell.
                 let mut cpu = self.vcpus[v].borrow_mut();
@@ -1017,6 +1059,7 @@ impl Machine {
                 let value = self.ram[line].get() + 1;
                 let ((), removed) = self.cache.store(FRAME + line as u64 * 64, 8, self, || self.ram[line].set(value));
                 self.gap.set(None);
+                self.look_for_dead();
                 let waiting = removed.start(self.grace, Some(v));
                 waiting.left().for_each(|c| self.poke(c));
                 let mut cpu = self.vcpus[v].borrow_mut();
@@ -1072,7 +1115,7 @@ impl Machine {
                 };
                 drop(cpu);
                 self.reach(if old == 0 { "a link followed" } else { "an old link followed" });
-                return self.arrive(v, to, Some(since));
+                return self.arrive(v, to, Some(since), false);
             }
             (Act::Jump { line, .. }, (.., Some(_))) => {
                 let to = cpu.jumps[line].filter(|_| !self.poked[v].get() && !self.forget[v].get());
@@ -1082,9 +1125,9 @@ impl Machine {
                 };
                 drop(cpu);
                 self.reach("a jump through the jump cache");
-                return self.arrive(v, to, None);
+                return self.arrive(v, to, None, false);
             }
-            (Act::Call { .. }, (.., Some(at))) => {
+            (Act::Call { .. }, (.., Some(at))) if !cpu.behind => {
                 if cpu.returns.len() < 2 {
                     cpu.returns.push(at);
                 }
@@ -1093,10 +1136,10 @@ impl Machine {
                 if let Some(to) = cpu.returns.pop() {
                     drop(cpu);
                     self.reach("a return");
-                    return self.arrive(v, to, None);
+                    return self.arrive(v, to, None, true);
                 }
             }
-            (Act::Poll { .. }, (.., Some(at))) => cpu.doing = Doing::Left(Some(at)),
+            (Act::Poll { .. }, (.., Some(at))) if !cpu.behind => cpu.doing = Doing::Left(Some(at)),
             _ => {}
         }
         Ok(())
@@ -1331,8 +1374,11 @@ impl Test for SerializeTest {
                     for line in 0..LINES {
                         add(if vcpu.jumps[line].is_some() { 2 } else { 0 }, Act::Jump { v, line });
                     }
-                    add(if vcpu.returns.is_empty() { 3 } else { 0 }, Act::Call { v });
                     add(if vcpu.returns.is_empty() { 0 } else { 3 }, Act::Return { v });
+                    if vcpu.behind {
+                        continue;
+                    }
+                    add(if vcpu.returns.is_empty() { 3 } else { 0 }, Act::Call { v });
                     add(if poked { 20 } else { 6 }, Act::Poll { v });
                     for &to in free.iter().chain([&on]) {
                         add(1, Act::Fault { v, to, full: false });
