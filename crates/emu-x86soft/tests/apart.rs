@@ -32,7 +32,7 @@ fn allowed() -> String {
 
 fn cpus(list: &str) -> Vec<usize> {
     let number = |n: &str| n.parse::<usize>().expect("a number");
-    list.split(',').flat_map(|r| r.split_once('-').map_or(number(r)..=number(r), |(a, b)| number(a)..=number(b))).collect()
+    list.split(',').flat_map(|r| r.split_once('-').map_or_else(|| number(r)..=number(r), |(a, b)| number(a)..=number(b))).collect()
 }
 
 /// Every other CPU is ahead by more than a word takes to it: 700 counts are a few hundred ns.
@@ -206,6 +206,7 @@ fn what_a_read_costs() {
     let show = |what: &str, [nothing, bare, fenced, rdtscp]: [f64; 4]| {
         println!("{what}: rdtsc {:.2} ns, lfence and rdtsc {:.2}, rdtscp {:.2}", bare - nothing, fenced - nothing, rdtscp - nothing);
     };
+    assert!(Counter::stand_in(|_| 0, false), "no steady TSC");
     show("as the host is", all());
     if stand_in(true) {
         show("put right", all());

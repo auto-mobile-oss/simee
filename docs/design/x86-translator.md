@@ -382,6 +382,17 @@ never run has no translation, and code that was run is watched.
   clock read on the HPET under QEMU (tcg-performance.md). The guest is told the TSC is invariant, only on a host with
   `constant_tsc` and `nonstop_tsc`. Otherwise, or with the guest clock frozen or rated, `rdtsc` calls
   `GuestClock`; switching between the two empties the code cache.
+- **Host CPUs whose counters are apart** (`emu-x86run`'s `apart.rs`). On two of GitHub's machines with an EPYC 7763, a word from one thread of a
+  core was at the other 19 and 6 cycles before it was sent, by their counters. A guest sees its TSC go back there, on KVM too, and Linux then
+  gives the TSC up. So when the first machine is made, two threads send each other the counter for every pair of CPUs, in the 20 ms that measuring
+  the rate takes anyway. The least that a word took is a limit that a preempted thread can only make wider. Where a pair is within 32 counts of
+  going back, the CPUs that are behind get the least that leaves 40 for each direction, and `rdtsc` becomes `rdtscp`, which gives the counter and the
+  CPU's number at once, and an addition from a table. Every other host keeps its code. What is left:
+  - A busy host is measured again for up to 60 ms. A pair that still has no limit counts as one that agrees, and so does a CPU that comes later.
+  - A vCPU's own time doesn't go back when its thread moves: a move takes longer than the 1,000 counts that a correction may have.
+    With more, or where `rdtscp` doesn't say which CPU it is on, the guest gets a clock in place of the counter.
+  - Of more than 16 CPUs, only the threads of each core are compared, and each CPU with the first.
+  - A hypervisor that changes a CPU's counter later isn't noticed.
 - **The timer while the guest runs.** A poll sees the request word and no clock, so somebody else has to ring: one thread
   for the machine sleeps until the earliest expiry of a running vCPU and sets its bit. A halted vCPU keeps its own time.
 - **Idle.** `hlt` waits on the request word with a futex, until the local APIC timer's next expiry. No second thread and
@@ -610,7 +621,7 @@ pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<()
 pub struct Key { pub pc: u64, /** The physical page's address. */ pub frame: u64, pub mode: CodeMode }
 /// Host instructions the generator may use besides x86-64-v2.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct HostCpu { pub bmi2: bool, /** The guest's TSC is the host's plus an offset. */ pub tsc: bool, /** Blocks count their runs. */ pub count: bool }
+pub struct HostCpu { pub bmi2: bool, /** The guest's TSC is the host's plus an offset. */ pub tsc: bool, /** CPUs' counters are apart: `area::APART`. */ pub apart: bool, /** Blocks count their runs. */ pub count: bool }
 /// A block's host code, before it has an address.
 #[derive(Clone, Debug, Default)]
 pub struct Unit {
