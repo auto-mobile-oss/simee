@@ -188,22 +188,28 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
     let (w, h) = (a.width as usize, a.height as usize);
     let masked = mask_grid(w, h, &opts.masks);
     let gap = opts.gap.min(MAX_GAP) as usize;
-    if a.rgba == b.rgba {
-        // Nothing differs: skip the per-pixel buffers below.
-        let compared = masked.iter().filter(|m| !**m).count() as u64;
-        return Ok(PixelDiff { width: a.width, height: a.height, compared, differing: 0, antialiased: 0, regions: Vec::new() });
-    }
+    // Counted here, not pixel by pixel below, where most rows are never looked at.
+    let compared = (w * h - masked.iter().filter(|m| **m).count()) as u64;
     let max_delta = MAX_DELTA * opts.threshold * opts.threshold;
 
+    // A zeroed buffer costs only the pages it is written on, so this and `group`'s stay cheap when
+    // little changed.
     let mut hit = vec![false; w * h];
-    let (mut compared, mut differing, mut antialiased) = (0u64, 0u64, 0u64);
+    let mut hit_rows = Vec::new();
+    let (mut differing, mut antialiased) = (0u64, 0u64);
     for y in 0..h {
+        // Two screens mostly hold the same rows, and comparing a row's bytes is far cheaper than a
+        // look at each pixel.
+        let row = y * w * 4..(y + 1) * w * 4;
+        if a.rgba[row.clone()] == b.rgba[row] {
+            continue;
+        }
+        let before = differing;
         for x in 0..w {
             let i = y * w + x;
             if masked[i] {
                 continue;
             }
-            compared += 1;
             if pixel(&a.rgba, i) == pixel(&b.rgba, i) {
                 continue;
             }
@@ -222,9 +228,12 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
             differing += 1;
             hit[i] = true;
         }
+        if differing > before {
+            hit_rows.push(y);
+        }
     }
 
-    let regions = group(&hit, w, h, gap)
+    let regions = group(&hit, &hit_rows, w, gap)
         .into_iter()
         .map(|g| {
             let (ssim, shift) = region_score(&a.rgba, &b.rgba, &masked, w, h, &g);
@@ -320,9 +329,7 @@ fn mask_grid(w: usize, h: usize, masks: &[Bounds]) -> Vec<bool> {
         let x1 = (i64::from(m.x) + i64::from(m.width)).clamp(0, w as i64);
         let y1 = (i64::from(m.y) + i64::from(m.height)).clamp(0, h as i64);
         for y in y0..y1 {
-            for x in x0..x1 {
-                grid[y as usize * w + x as usize] = true;
-            }
+            grid[y as usize * w + x0 as usize..y as usize * w + x1.max(x0) as usize].fill(true);
         }
     }
     grid
@@ -421,19 +428,21 @@ struct Group {
     pixels: u32,
 }
 
-fn find(parent: &mut [u32], mut i: u32) -> u32 {
-    while parent[i as usize] != i {
-        parent[i as usize] = parent[parent[i as usize] as usize];
-        i = parent[i as usize];
+/// The root of pixel `i`. `up` holds how far back each pixel's parent is, 0 at a root, so a zeroed
+/// buffer is every pixel alone and nothing has to be written for the pixels that match.
+fn find(up: &mut [u32], mut i: u32) -> u32 {
+    while up[i as usize] != 0 {
+        up[i as usize] += up[(i - up[i as usize]) as usize];
+        i -= up[i as usize];
     }
     i
 }
 
 /// Connected groups of hit pixels, joined when within `gap` pixels on both axes, in reading order
-/// of their first pixel.
-fn group(hit: &[bool], w: usize, h: usize, gap: usize) -> Vec<Group> {
-    let mut parent: Vec<u32> = (0..hit.len() as u32).collect();
-    for y in 0..h {
+/// of their first pixel. `rows` are the rows with a hit pixel, in order.
+fn group(hit: &[bool], rows: &[usize], w: usize, gap: usize) -> Vec<Group> {
+    let mut up = vec![0u32; hit.len()];
+    for &y in rows {
         for x in 0..w {
             let i = y * w + x;
             if !hit[i] {
@@ -448,9 +457,9 @@ fn group(hit: &[bool], w: usize, h: usize, gap: usize) -> Vec<Group> {
                 for nx in lo..=hi {
                     let j = ny * w + nx;
                     if hit[j] {
-                        let (ra, rb) = (find(&mut parent, i as u32), find(&mut parent, j as u32));
+                        let (ra, rb) = (find(&mut up, i as u32), find(&mut up, j as u32));
                         if ra != rb {
-                            parent[ra.max(rb) as usize] = ra.min(rb);
+                            up[ra.max(rb) as usize] = ra.abs_diff(rb);
                         }
                     }
                 }
@@ -459,13 +468,13 @@ fn group(hit: &[bool], w: usize, h: usize, gap: usize) -> Vec<Group> {
     }
     let mut out: Vec<Group> = Vec::new();
     let mut slot: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
-    for y in 0..h {
+    for &y in rows {
         for x in 0..w {
             let i = y * w + x;
             if !hit[i] {
                 continue;
             }
-            let root = find(&mut parent, i as u32);
+            let root = find(&mut up, i as u32);
             let k = *slot.entry(root).or_insert_with(|| {
                 out.push(Group { x0: x, y0: y, x1: x, y1: y, pixels: 0 });
                 out.len() - 1
