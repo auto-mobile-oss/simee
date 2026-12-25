@@ -1,12 +1,11 @@
-package dev.jasonpearson.automobile.buildlogic.api
+package dev.jasonpearson.automobile.sdk.api
 
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 
 /**
- * Public API signatures of compiled classes, shared by the Gradle tasks and their JVM regression
- * tests. A non-empty [includedPackages] limits the signature to classes declared directly in those
+ * Public API signatures of compiled classes, as `api/auto-mobile-sdk.api` holds them. A non-empty [includedPackages] limits the signature to classes declared directly in those
  * packages (not their subpackages), for libraries whose stable API is one package.
  */
 class SdkApiSignature(
