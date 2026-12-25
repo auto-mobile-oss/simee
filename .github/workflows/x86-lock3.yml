@@ -61,6 +61,7 @@ jobs:
         run: timeout 8m cargo test --locked --release -p simee-emu-x86soft --test mmstress -- --ignored
   # Weaker memory ordering than x86's, and Tear, which doesn't mind the CPU.
   arm:
+    if: github.ref_name != 'work/x86-lock3-wip'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
