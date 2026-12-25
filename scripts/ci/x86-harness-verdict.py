@@ -10,7 +10,10 @@ other step that didn't pass; `FIXED`, a step the list says always fails that pas
 harness didn't run is `STALE`. Exits 1 on NEW, FIXED or STALE, so the list can't hide a failure or rot.
 
 The list has tab-separated fields: form factors (comma separated, or `*`), the step as the harness names
-it, `always` or `sometimes`, a regular expression the step's log must match, and why it fails."""
+it, `always` or `sometimes`, a regular expression the step's log must match, why it fails, and optionally
+a regular expression that what the guest had in front must match (the tool's `.front` file). In a `simee:`
+step, which makes several calls, every call that failed or missed its `expect` must match by itself, so a
+row for one call doesn't excuse another."""
 import argparse
 import re
 import sys
@@ -24,22 +27,51 @@ def expected(path: Path, form_factor: str):
         if not line.strip() or line.startswith("#"):
             continue
         fields = line.split("\t")
-        if len(fields) != 5 or not all(f.strip() for f in fields) or fields[2] not in ("always", "sometimes"):
-            sys.exit(f"{path}:{n}: want form factors, step, always|sometimes, pattern, why, separated by tabs")
-        where, step, how, pattern, why = fields
+        if len(fields) not in (5, 6) or not all(f.strip() for f in fields) or fields[2] not in ("always", "sometimes"):
+            sys.exit(f"{path}:{n}: want form factors, step, always|sometimes, pattern, why[, front], separated by tabs")
+        where, step, how, pattern, why, *front = fields
         if where != "*" and form_factor not in where.split(","):
             continue
         if step in rows:
             sys.exit(f"{path}:{n}: a second row for {step} on {form_factor}")
-        rows[step] = (how == "always", re.compile(pattern), why)
+        rows[step] = (how == "always", re.compile(pattern, re.M), why, re.compile(front[0], re.M) if front else None)
     return rows
 
 
-def step_log(logs: Path, step: str) -> str:
-    """What the failed step printed: the harness's file for it."""
+def step_log(logs: Path, step: str, kind: str = "log") -> str:
+    """What the failed step printed, or for `front` what the guest showed then: the harness's file for it."""
     name = re.sub(r"[^A-Za-z0-9]", "_", step.removeprefix("simee:"))
-    path = logs / (f"method-{name}.out" if step.startswith("simee:") else f"fail-{name}.log")
+    path = logs / (f"method-{name}.out" if step.startswith("simee:") else f"fail-{name}.{kind}")
     return path.read_text(errors="replace") if path.is_file() else ""
+
+
+def failed_calls(step: str, log: str) -> list[str]:
+    """The parts of the log a row must match: a tool's whole log, or each call of a method step that failed
+    or missed an `expect`. None when no call did: the step failed for another reason (an escape to adb)."""
+    if not step.startswith("simee:"):
+        return [log]
+    calls = re.split(r"^(?=\$ simee )", log, flags=re.M)
+    return [call for call in calls if re.search(r"^(call failed: exit \d+|expect .*: no match)$", call, re.M)]
+
+
+def matched(pattern: re.Pattern, log: str) -> str:
+    """The line the pattern matched; from the match to the end of its JSON string in a long one."""
+    m = pattern.search(log)
+    line = log[log.rfind("\n", 0, m.start()) + 1 :].splitlines()[0].strip()
+    return line if len(line) <= 200 else log[m.start() : m.start() + 200].splitlines()[0].split('"')[0]
+
+
+def excuse(row, step: str, log: str, front: str) -> tuple[bool, str]:
+    """Whether the list's row covers this failure, and what the step said."""
+    _, pattern, why, in_front = row
+    calls = failed_calls(step, log)
+    other = [call for call in calls if not pattern.search(call)]
+    if other or not calls:
+        return False, reason("".join(other) or log)
+    if in_front and not in_front.search(front):
+        shown = "; ".join(dict.fromkeys(re.findall(r"mCurrentFocus=Window.*", front))) or "nothing"
+        return False, f"{matched(pattern, calls[0])}, and the guest doesn't have /{in_front.pattern}/ in front: {shown}"
+    return True, f"{why}: {matched(pattern, calls[0])}"
 
 
 def reason(log: str) -> str:
@@ -69,14 +101,15 @@ def main() -> int:
     failed = {step for step, result, *_ in steps if result != "pass"}
     table = []
     for step, result, ms, *_ in steps:
-        always, pattern, why = known.get(step, (False, None, ""))
+        row = known.get(step)
         log = step_log(a.logs, step)
         if result == "pass":
             # A step that runs twice may fail once.
-            fixed = always and step not in failed
-            table.append((step, ms, "FIXED" if fixed else "pass", f"delete its row: {why}" if fixed else ""))
-        elif result == "fail" and pattern and pattern.search(log):
-            table.append((step, ms, "expected", why))
+            fixed = row and row[0] and step not in failed
+            table.append((step, ms, "FIXED" if fixed else "pass", f"delete its row: {row[2]}" if fixed else ""))
+        elif result == "fail" and row:
+            ok, said = excuse(row, step, log, step_log(a.logs, step, "front"))
+            table.append((step, ms, "expected" if ok else "NEW", said))
         else:
             table.append((step, ms, "NEW", reason(log) if result == "fail" else result))
     ran = {step for step, *_ in steps}

@@ -58,7 +58,7 @@ printf 'Pkg.Path=emulator\nPkg.Desc=simee\nPkg.Revision=0.1.0\n' >"$ANDROID_HOME
 "$simee" create "$ff" --platform android --system-image "system-images;android-$api;$tag;x86_64" --form-factor "$ff"
 config=${ANDROID_AVD_HOME:?}/$ff.avd/config.ini
 # Half the runner's CPUs: the renderer draws on the others.
-sed -i -E '/^hw\.(ramSize|cpu\.ncore)=/d' "$config"
+sed -i.orig -E '/^hw\.(ramSize|cpu\.ncore)=/d' "$config"
 printf 'hw.ramSize=2048\nhw.cpu.ncore=2\n' >>"$config"
 cp "$config" "$out/"
 "$adb" start-server
@@ -80,25 +80,28 @@ echo "[$ff] booted in $boot_s s on the $EMU_X86_BOARD board"
 sleep 30
 # A boot that completed has a working adbd. One that adb still calls offline is a failure of emu's adb
 # bridge or the guest's adbd, so say what adb had to say and whether a new connection helps, and stop.
-state() { "$adb" -s "emulator-$port" get-state 2>&1 | tail -1; }
+# `get-state` of an offline device fails, which must not end this script.
+state() { { "$adb" -s "emulator-$port" get-state 2>&1 || true; } | tail -1; }
 for _ in $(seq 30); do
   [ "$(state)" != device ] || break
   sleep 1
 done
 if [ "$(state)" != device ]; then
-  "$adb" devices -l | tee "$out/adb-devices.txt"
+  # Seen once on a watch, cause unknown: #5275.
   was=$(state)
+  "$adb" devices -l 2>&1 | tee "$out/adb-devices.txt" || true
   "$adb" reconnect offline || true
   sleep 5
-  echo "after adb reconnect offline: $(state)"
+  now=$(state)
   cp "${TMPDIR:-/tmp}/adb.$(id -u).log" "$out/adb-server.log" || true
-  fail "adb has no device a minute after the boot: $was; after adb reconnect offline: $(state)"
+  fail "adb has no device a minute after the boot: $was; after adb reconnect offline: $now (compare #5275)"
 fi
 
 if [ "$ff" = watch ]; then
   # As on a wrist: on its charger a watch covers every app with the charging screen, then sleeps.
-  "$adb" -s "emulator-$port" emu power ac off
-  "$adb" -s "emulator-$port" shell 'settings put system screen_off_timeout 1800000; input keyevent WAKEUP; input keyevent HOME'
+  "$adb" -s "emulator-$port" emu power ac off || fail "the console refused to unplug the charger"
+  "$adb" -s "emulator-$port" shell 'settings put system screen_off_timeout 1800000; input keyevent WAKEUP; input keyevent HOME' ||
+    fail "adb couldn't wake the watch"
 fi
 
 harness=0

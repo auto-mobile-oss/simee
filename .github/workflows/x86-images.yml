@@ -261,11 +261,15 @@ jobs:
           pattern: harness-*
           path: results
       - name: Every form factor
+        env:
+          FORM_FACTORS: ${{ inputs.form_factor && inputs.form_factor != 'all' && inputs.form_factor || 'phone tablet foldable tv watch auto' }}
+        # A lone artifact is unpacked into results/ itself, not into a directory with its name.
         run: |
           {
             printf 'form factor\tboard\tboot s\tsteps\tpass\texpected failures\tnew failures\tresult\n'
-            for f in phone tablet foldable tv watch auto; do
-              cat "results/harness-$f/result.tsv" 2>/dev/null || [ ! -d "results/harness-$f" ] || printf '%s\t-\t-\t-\t-\t-\t-\tno result\n' "$f"
+            for f in $FORM_FACTORS; do
+              cat "results/harness-$f/result.tsv" 2>/dev/null || grep -s "^$f$(printf '\t')" results/result.tsv ||
+                printf '%s\t-\t-\t-\t-\t-\t-\tno result\n' "$f"
             done
           } | column -t -s "$(printf '\t')" | tee table.txt
           { echo '```'; cat table.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

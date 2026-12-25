@@ -32,7 +32,7 @@
 # kind (scripts/ci/x86-harness.sh sets it): taps land on its screen, the steps that open Settings open
 # the app that is Settings there (a TV, a watch and a car have no com.android.settings), as its current
 # user (a car's is 10), and a foldable is also folded and unfolded. Unset, every device gets a phone's.
-# HARNESS_FAIL_SHOT=<serial> saves a screenshot beside each failed tool's log.
+# HARNESS_FAIL_SHOT=<serial> saves a screenshot and what the guest says is in front beside each failed tool's log.
 #
 # The audio tools (captureAudio, injectAudioInput) need emu's gRPC service, which is off unless
 # asked for: a device AutoMobile boots here gets SIMEE_EMU_GRPC=1; a running one must have been
@@ -304,6 +304,7 @@ for row in "${method_steps[@]}"; do
     one_rc=0
     "$simee_bin" "${argv[@]}" >"$last" 2>&1 || one_rc=$?
     printf '$ simee %s\n%s\n' "$call" "$(cat "$last")" >>"$step_out"
+    [ "$one_rc" -eq 0 ] || printf 'call failed: exit %s\n' "$one_rc" >>"$step_out"
     [ "$rc" -ne 0 ] || rc=$one_rc
   done
   verdict=$(method_step_verdict "$methods" "$rc" "$step_out" "$SIMEE_CALL_TRACE" "$trace_before" "$gated" "$gate_before" "$([[ "$step_device" == emulator-* ]] && echo "$step_device")")
