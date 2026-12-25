@@ -770,3 +770,38 @@ fn a_vcpu_runs_once() {
     assert!(g.machine.run(0, &*g.ports).is_err() && g.machine.run(1, &*g.ports).is_err());
     assert!(g.machine.set_boot_state(CpuState::reset(true)).is_err(), "nobody would see it");
 }
+
+/// `pop` to an address that rsp is in counts from rsp after it (SDM 2B, POP), and the 8 more don't fit a displacement every time.
+/// 4 GiB below, where a displacement that wrapped would lead, there is memory too.
+#[test]
+fn a_pop_to_the_farthest_address_from_the_stack() {
+    const FARTHER: u64 = 0x8000;
+    let tables = ROOT + 0x1000;
+    for (d, indexed) in [0x7fff_fff7, 0x7fff_fff8, 0x7fff_ffff].into_iter().flat_map(|d| [(d, false), (d, true)]) {
+        let code = assemble(64, CODE, |a| {
+            a.mov(rsp, 0x1_0018_0000u64)?;
+            a.xor(eax, eax)?;
+            if indexed {
+                a.pop(qword_ptr(rsp + rax + d))?
+            } else {
+                a.pop(qword_ptr(rsp + d))?
+            }
+            a.sub(rsp, 8)?;
+            say(a, esp)?;
+            exit(a)
+        });
+        for engine in engines() {
+            let g = Guest::new(engine, &code);
+            // 4 GiB on is all as from 0, and so is 2 GiB on. The second 2 MiB are 6 GiB on.
+            for gib in [2, 4] {
+                g.word(tables + 8 * gib, LARGE | 7);
+            }
+            g.word(tables + 8 * 6, FARTHER | 7);
+            g.word(FARTHER, 0x20_0000 | 0x87);
+            g.word(0x18_0000, 0x1122_3344_5566_7788);
+            let ran = g.run();
+            assert_eq!((ran.end, ran.said), (End::Stopped, vec![0x18_0000]), "{engine:?}");
+            assert_eq!(g.peek(0x18_0000 + 8 + d as u64 - 0x8000_0000 + 0x20_0000), 0x1122_3344_5566_7788, "{engine:?}: {d:#x}");
+        }
+    }
+}

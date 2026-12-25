@@ -8,6 +8,7 @@
 use emu_x86math::{align_padding, page_tag};
 
 use crate::emit::{Address, Alu, Asm, Bytes, NE, Opcode, Rm};
+use crate::flags::{given, needed};
 use crate::flow::Cold;
 use crate::regs::{RCX, SCRATCH, SCRATCH2};
 use crate::{Exit, ExitKind, Gen, Tally, area};
@@ -27,6 +28,7 @@ pub(crate) enum Go {
 impl Gen<'_> {
     /// Leaves for `target`, with the guest's flags in the host's.
     pub fn exit(&mut self, how: Go, target: u64) {
+        needed(&self.asm);
         // A link is to a block of this one's mode. The one behind a returned call has looked.
         if self.mode != self.key.mode && how != Go::Returned {
             let opcode: &[u8] = match how {
@@ -56,6 +58,7 @@ impl Gen<'_> {
 
     /// Leaves for the address in [`SCRATCH2`], with the guest's flags in the host's.
     pub fn indirect(&mut self) {
+        needed(&self.asm);
         self.constant_mode();
         self.jump(area::stub::INDIRECT);
     }
@@ -107,6 +110,7 @@ impl Gen<'_> {
     /// mode it did so in. Goes on at `next` if they are this call's.
     pub fn returned(&mut self, next: u64) {
         self.mode = self.key.mode;
+        given(&self.asm);
         let rcx = Rm::area(area::SPILL);
         self.asm.store(rcx, RCX);
         let away = self.key.mode.0.wrapping_neg() as i32;
@@ -135,6 +139,7 @@ impl Gen<'_> {
     /// The entry for links from other pages: goes on to the block if its page, `number`, is the one this process
     /// has here. Returns its offset.
     pub fn outer(&mut self, number: u32) -> u32 {
+        given(&self.asm);
         let at = self.asm.here();
         let table = if self.key.mode.cpl() == 3 { area::USER_PAGES } else { area::KERNEL_PAGES };
         self.tally(Tally::Outer, 1);

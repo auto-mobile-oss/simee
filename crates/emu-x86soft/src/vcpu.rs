@@ -155,9 +155,11 @@ impl<'a> Vcpu<'a> {
         };
         self.inner.alarm.set(self.cpu, NEVER);
         self.publish_counters();
-        if let Some(count) = &self.count {
-            *self.inner.profiles[self.cpu].lock().unwrap_or_else(PoisonError::into_inner) = count.report(&self.regs);
+        let mut profile = self.count.as_ref().map(|count| count.report(&self.regs)).unwrap_or_default();
+        if self.inner.translator.as_ref().is_some_and(|t| t.check != 0) {
+            profile += &self.ahead.checks.report();
         }
+        *self.inner.profiles[self.cpu].lock().unwrap_or_else(PoisonError::into_inner) = profile;
         end
     }
 

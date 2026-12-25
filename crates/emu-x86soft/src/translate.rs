@@ -16,7 +16,7 @@ use emu_x86run::{Area, Blocks, CodeMemory, Error, Left, Remote};
 use emu_x86walk::tlb::{Entry, current_pcid, entry};
 use emu_x86walk::{Access, Operation, physical};
 
-use crate::check::Trace;
+use crate::check::{Checks, Trace, Verdict};
 use crate::count::{Why, wanted};
 use crate::mailbox::request;
 use crate::mmu::Bus;
@@ -48,7 +48,8 @@ pub(crate) struct Translator {
 }
 
 impl Translator {
-    pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Result<Translator, Error> {
+    /// For a guest that is offered `offered`.
+    pub fn new(bytes: u32, ram_pages: usize, cpus: usize, offered: &emu_x86dec::Model) -> Result<Translator, Error> {
         let code = CodeMemory::new(bytes)?;
         let check = match std::env::var("EMU_X86_CHECK").as_deref() {
             Ok("1") => u32::MAX,
@@ -56,7 +57,7 @@ impl Translator {
             Err(_) => 0,
         };
         let cache = Cache::new(bytes, ram_pages, cpus).ok_or_else(|| Error::Unavailable("too small a code cache".into()))?;
-        let area = |_| Area::new().map(|a| Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) });
+        let area = |_| Area::new(offered).map(|a| Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) });
         Ok(Translator {
             cache,
             code,
@@ -202,6 +203,7 @@ pub(crate) struct Ahead {
     made: u64,
     /// The blocks that ran while they are checked.
     checked: HashMap<u32, Runs>,
+    pub checks: Checks,
     /// Whose view the area has.
     pcid: Option<u16>,
     /// `Cache::removals` before the last block was looked up.
@@ -377,8 +379,11 @@ impl Vcpu<'_> {
             ran
         };
         self.bus.settle();
-        let Some((left, wrong)) = ran else { return Ok(()) };
-        if let Some(wrong) = wrong {
+        let Some((left, verdict)) = ran else { return Ok(()) };
+        if let Some(verdict) = &verdict {
+            self.ahead.checks.add(verdict);
+        }
+        if let Some(Verdict::Wrong(wrong)) = &verdict {
             assert!(!alone && code.inner.mail.len() > 1, "{wrong}");
             self.bus.counters.rechecked += 1;
             self.ahead.checked.entry(block.id.0).or_default().alone = ALONE;
@@ -390,16 +395,16 @@ impl Vcpu<'_> {
         }
     }
 
-    /// Runs `block`, and says what it did otherwise than the interpreter, if that is to be checked. `None` when it wasn't run, as it may
+    /// Runs `block`, and says whether it did what the interpreter does, if that is to be checked. `None` when it wasn't run, as it may
     /// be gone.
-    fn compared(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block, check: bool) -> Option<(Left, Option<String>)> {
+    fn compared(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block, check: bool) -> Option<(Left, Option<Verdict>)> {
         let trace = check.then(|| Trace::new(self.regs.get(), &mut self.bus));
         if self.bus.has_unsettled() {
             return None;
         }
         let left = self.start_inside(code, inside, block);
-        let wrong = trace.and_then(|t| t.wrong(self.regs.get(), self.bus.memory, &left));
-        Some((left, wrong))
+        let verdict = trace.map(|t| t.compare(self.regs.get(), self.bus.memory, &left));
+        Some((left, verdict))
     }
 
     /// Does to the area's TLB what instructions and exceptions did to the interpreter's.
@@ -529,7 +534,7 @@ mod tests {
     fn a_wrong_block_is_found_with_several_vcpus() {
         const AT: u64 = 0x8_0000;
         let mut r = Rig::new(2);
-        r.inner.translator = Some(Translator { check: u32::MAX, ..Translator::new(1 << 20, 256, 2).expect("a translator") });
+        r.inner.translator = Some(Translator { check: u32::MAX, ..Translator::new(1 << 20, 256, 2, r.inner.decodes).expect("a translator") });
         // mov eax, 1; ret
         assert!(r.inner.memory.write(AT, &[0xb8, 1, 0, 0, 0, 0xc3]));
         let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
@@ -557,7 +562,7 @@ mod tests {
         const MINE: u64 = 0x8_0000;
         const OTHER: u64 = 0x8_1000;
         let mut r = Rig::new(2);
-        r.inner.translator = Some(Translator::new(1 << 20, 256, 2).expect("a translator"));
+        r.inner.translator = Some(Translator::new(1 << 20, 256, 2, r.inner.decodes).expect("a translator"));
         for at in [MINE, OTHER] {
             // nop; ret
             assert!(r.inner.memory.write(at, &[0x90, 0xc3]));
@@ -595,7 +600,7 @@ mod tests {
         const WINDOW: u64 = 0xd000_0000;
         const CODE: u64 = 0x8_0000;
         let mut r = Rig::new(1);
-        r.inner.translator = Some(Translator::new(1 << 20, 256, 1).expect("a translator"));
+        r.inner.translator = Some(Translator::new(1 << 20, 256, 1, r.inner.decodes).expect("a translator"));
         let ram = Arc::new(GuestRam::new(0, 1 << 16).expect("RAM"));
         let owner = Arc::new(RamRange::new(ram, 0, 1 << 16).expect("in RAM"));
         r.inner.memory.map(owner, WINDOW).expect("nothing is there");

@@ -12,16 +12,20 @@ use crate::compare::{Difference, changed, compare};
 use crate::forms::{Group, group};
 use crate::outcome::{End, Outcome};
 use crate::undefined::leaves_alone;
+use crate::vectors;
 
 /// Why these differences between two correct CPUs are possible, if they are.
 pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<String> {
     let (End::Vector { vector: a, .. }, End::Vector { vector: b, .. }) = (&first.end, &second.end) else {
         return None;
     };
+    let insns = case.instructions();
+    if let Some(why) = vectors::leeway(case, &insns, first, second) {
+        return Some(why.into());
+    }
     if first.rip != second.rip {
         return None;
     }
-    let insns = case.instructions();
     // The manual's ENTER copies ESP after a push that moved only SP (SDM 2A, ENTER). Where SP wraps, Intel's CPUs borrow
     // from the upper half (seen on a Xeon 8573C, 6973P-C and 6975P-C); EPYCs (7763, 9V74, 9V45) do as the manual says.
     let enters = insns.iter().any(|i| i.form() == Form::Enterd_imm16_imm8);
@@ -117,6 +121,7 @@ pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
     leeway(case, first, second, differences).or_else(|| {
         let insns = case.instructions();
         let why = zen5_copies_old_bytes(case, &insns, first, differences);
+        let why = why.or_else(|| vectors::on_amd(case, &insns, first, second, differences));
         let why = why.or_else(|| {
             let last = insns.iter().find(|i| i.pc() == first.rip)?;
             amd_checks_the_offset(case, last, first)
@@ -144,8 +149,15 @@ pub fn amd_cut(case: &Case) -> Option<(usize, &'static str)> {
         let bytes = case.code.get((insn.pc() - case.at) as usize..).unwrap_or_default();
         prefixes(case.mode, bytes).0.contains(&0x66) && insn.ends_block() && group(insn) == Group::Integer
     };
-    let n = case.instructions().iter().position(|i| case.mode == Mode::Bits64 && short(i))?;
-    Some((n, "AMD: a near branch with a 66 prefix in 64-bit mode"))
+    let insns = case.instructions();
+    let branch = insns.iter().position(|i| case.mode == Mode::Bits64 && short(i));
+    let branch = branch.map(|n| (n, "AMD: a near branch with a 66 prefix in 64-bit mode"));
+    // The instruction itself is compared.
+    let saved = insns.iter().position(vectors::saves_pointers).map(|n| n + 1).filter(|n| *n < insns.len());
+    let saved = saved.map(|n| (n, "AMD: what could read the pointers that fnstenv, fnsave or fxsave stored"));
+    let copied = insns.iter().position(|i| case.mode != Mode::Bits64 && copies_short(i)).map(|n| n + 1).filter(|n| *n < insns.len());
+    let copied = copied.map(|n| (n, "AMD: what could read the bytes that a REP MOVS with 16-bit addresses copied wrong"));
+    branch.into_iter().chain(saved).chain(copied).min_by_key(|(n, _)| *n)
 }
 
 /// MOVSXD with a 16-bit operand size still reads 32 bits: only where the two bytes more are what made the CPU stop.
@@ -155,12 +167,16 @@ fn amd_reads_32_bits(case: &Case, insn: &Insn, first: &Outcome) -> Option<&'stat
     (faults(Access { size: 4, ..short }) && !faults(short)).then_some("MOVSXD to 16 bits reads 32")
 }
 
+/// Whether it is a repeated MOVS with 16-bit addresses.
+fn copies_short(insn: &Insn) -> bool {
+    let copies = matches!(insn.op(), Op::Movsb | Op::Movsw | Op::Movsd) && (insn.rep() || insn.repne());
+    copies && insn.mem().is_some_and(|m| m.addr_size == 2)
+}
+
 /// An EPYC 9V45 (family 1AH) copies bytes the copy itself should have replaced, in a forward REP MOVS with 16-bit
 /// addresses onto its own source, when the upper half of EDI isn't 0, which the address doesn't use. The manuals'
 /// one element at a time gives the model's answer, as an EPYC 9V74 does: here it is the CPU that is wrong.
 fn zen5_copies_old_bytes(case: &Case, insns: &[Insn], first: &Outcome, differences: &[Difference]) -> Option<&'static str> {
-    let copies = |i: &Insn| matches!(i.op(), Op::Movsb | Op::Movsw | Op::Movsd) && (i.rep() || i.repne());
-    let short = |i: &Insn| i.mem().is_some_and(|m| m.addr_size == 2);
     // How far one is ahead of the other stays the same while it copies: the registers the case ended with tell, or those it
     // began with where nothing before the copy changed them.
     let overlaps = |gpr: &[u64; 16]| {
@@ -172,7 +188,7 @@ fn zen5_copies_old_bytes(case: &Case, insns: &[Insn], first: &Outcome, differenc
     let found = case.mode != Mode::Bits64
         && first.rflags & emu_x86cpu::rflags::DF == 0
         && differences.iter().all(|d| d.what == "memory")
-        && insns.iter().enumerate().any(|(n, i)| copies(i) && short(i) && (overlaps(&first.gpr) || is_first(n) && overlaps(&case.gpr)));
+        && insns.iter().enumerate().any(|(n, i)| copies_short(i) && (overlaps(&first.gpr) || is_first(n) && overlaps(&case.gpr)));
     found.then_some("a 16-bit rep movs onto its own source with EDI's upper half set")
 }
 
@@ -458,6 +474,11 @@ mod tests {
         // nop, then ret with 66 and without; the same in 32-bit code; a mov with 66
         assert_eq!((cut("64 user code=9066c3"), cut("64 user code=90c3")), (Some(1), None));
         assert_eq!((cut("32 user code=9066c3"), cut("64 user code=6689c8")), (None, None));
+        // fnstenv [rax] before a nop, a ret with 66 and nothing, and after such a ret
+        assert_eq!((cut("64 user code=d93090"), cut("64 user code=d93066c3")), (Some(1), Some(1)));
+        assert_eq!((cut("64 user code=d930"), cut("64 user code=66c3d930")), (None, Some(0)));
+        // rep movsb, then nop: with 16-bit addresses and 32-bit ones
+        assert_eq!((cut("16 user code=f3a490"), cut("16 user code=67f3a490"), cut("16 user code=f3a4")), (Some(1), None, None));
         // On Intel's, enter 0, 0 with 66 in 16-bit code, then nop: after the enter, if anything is there.
         let cut = |case: &str| intel_cut(&case.parse().expect("a case")).map(|(n, _)| n);
         assert_eq!((cut("16 user code=9066c800000090"), cut("16 user code=9066c8000000")), (Some(2), None));

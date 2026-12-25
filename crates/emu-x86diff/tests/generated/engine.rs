@@ -1,32 +1,25 @@
-//! Generated code against a real CPU, and against the interpreter, which has no answer where it needs a host CPU (SSE, x87):
-//! `emu-x86gen`'s blocks, run by `emu-x86run`, as an engine. A
-//! fault, an access that generated code leaves to the interpreter, and an instruction that crosses a page take
-//! its answer; a case with an instruction the generator doesn't know isn't compared.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#![allow(clippy::expect_used, clippy::unwrap_used)]
+//! Generated code as an engine: `emu-x86gen`'s blocks, run by `emu-x86run`. A fault, an access that generated code leaves
+//! to the interpreter, and an instruction that crosses a page take the interpreter's answer.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId};
-use emu_x86cpu::{CpuModel, CpuState, Exception, rflags, seg, vector};
-use emu_x86dec::{Insn, Mode, Model, Op, decode};
+use emu_x86cpu::{CodeMode, CpuModel, CpuState, Exception, rflags, seg, vector};
+use emu_x86dec::{Insn, Mode, Op, decode};
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{By, Env, Flush, step};
 use emu_x86run::{Area, Blocks, CodeMemory, Left, Memory, Vector};
 use emu_x86walk::tlb::entry;
 use emu_x86walk::{Access, Operation, Outcome as Walk, Page, physical, walk};
-use simee_emu_x86diff::campaign::{self, Plan};
 use simee_emu_x86diff::case::Case;
-use simee_emu_x86diff::compare::Difference;
 use simee_emu_x86diff::engine::Engine;
-use simee_emu_x86diff::forms::Group;
-use simee_emu_x86diff::interpreter::Interpreter;
-use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
+use simee_emu_x86diff::forms::{cpu_model, offered};
 use simee_emu_x86diff::layout::{self, PAGE, Ram};
-use simee_emu_x86diff::leeway;
 use simee_emu_x86diff::outcome::{End, Outcome, Slot};
+
+use crate::knows;
 
 struct Physical(Arc<GuestRam>);
 
@@ -148,10 +141,10 @@ impl Env for Machine {
     fn flush(&mut self, _: &CpuState, _: Flush) {
         unreachable!()
     }
-    fn tsc(&mut self) -> u64 {
+    fn set_tsc_offset(&mut self, _: u64) {
         unreachable!()
     }
-    fn set_tsc_offset(&mut self, _: u64) {
+    fn tsc(&mut self) -> u64 {
         unreachable!()
     }
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
@@ -184,15 +177,10 @@ fn held_back(s: &CpuState, insn: &Insn) -> bool {
     matches!(insn.opcode().1[0], 0xd8..=0xdf) && s.fpu.0[2] & 0x80 != 0
 }
 
-/// Whether the generator takes an instruction.
-fn knows(key: &Key, bytes: &[u8]) -> bool {
-    generate(HostCpu::default(), &Model::ANDROID, key, Some(1), bytes, &mut Unit::default()).is_ok()
-}
-
 /// Room for one case's blocks, which are translated for it alone.
 const CODE: u32 = 1 << 20;
 
-struct Generated {
+pub struct Generated {
     area: Area,
     code: CodeMemory,
     memory: Memory,
@@ -203,15 +191,18 @@ struct Generated {
 }
 
 impl Generated {
-    fn new() -> Generated {
+    pub fn new() -> Generated {
         let ram = Arc::new(GuestRam::new(0, layout::ram_len(1)).expect("RAM"));
         let mut memory = Physical(ram.clone());
         layout::build(&mut memory, 1);
+        let mut area = Area::new(&offered()).expect("an area");
+        // None waits here, so a `popfq` that sets IF is generated code's.
+        area.hold_interrupt(false);
         Generated {
-            area: Area::new().expect("an area"),
+            area,
             code: CodeMemory::new(CODE).expect("code memory"),
             memory: Memory::new(ram),
-            machine: Machine { memory, model: CpuModel::android(40, None), vector: Vector::new().expect("stub memory") },
+            machine: Machine { memory, model: cpu_model(40), vector: Vector::new(&offered()).expect("stub memory") },
             slot: Slot::new(0),
             table: Table::default(),
             next: 0,
@@ -226,7 +217,7 @@ impl Generated {
         Ram::read(&self.machine.memory, from, &mut page);
         let mut bytes = page[..page.len().min(15)].to_vec();
         loop {
-            match decode(&Model::ANDROID, Mode::Bits64, &bytes, s.rip) {
+            match decode(&offered(), Mode::Bits64, &bytes, s.rip) {
                 Ok(insn) => return Ok((insn, bytes, page)),
                 Err(emu_x86dec::Fault::NeedMore) => {
                     let mut b = [0];
@@ -245,11 +236,7 @@ impl Generated {
         let mut found: HashMap<Key, Block> = HashMap::new();
         for _ in 0..10_000 {
             let s = self.area.registers().clone();
-            // `popf` turned it on.
-            if s.rflags & rflags::TF != 0 {
-                return End::Unsupported("another mode".into());
-            }
-            let (insn, bytes, page) = match self.fetch(&s) {
+            let (insn, _, page) = match self.fetch(&s) {
                 Ok(it) => it,
                 Err(e) => return vectored(e),
             };
@@ -257,10 +244,18 @@ impl Generated {
                 self.area.registers_mut().rip = insn.next_pc();
                 return End::Vector { vector: vector::BP, code: None, address: None };
             }
-            // The mode too is new after such a `popf`: it may have set AC.
+            // `popfq` turned one of these on. A single step traps after the instruction that began with it (SDM 3A 19.3.1.4).
+            let trap = s.rflags & rflags::TF != 0;
+            if trap || s.code_mode().has(CodeMode::ALIGN) {
+                match self.step(&insn) {
+                    Some(e) => return vectored(e),
+                    None if trap => return vectored(Exception::debug()),
+                    None => continue,
+                }
+            }
             let key = Key { pc: s.rip, frame: s.rip & !(PAGE - 1), mode: s.code_mode() };
             let mut unit = Unit::default();
-            if !found.contains_key(&key) && generate(HostCpu::default(), &Model::ANDROID, &key, Some(1), &page, &mut unit).is_ok() {
+            if !found.contains_key(&key) && generate(HostCpu::default(), &offered(), &key, Some(1), &page, &mut unit).is_ok() {
                 self.code.write(self.next, &unit.code);
                 let mut blocks = self.table.0.lock().unwrap();
                 found.insert(key, Block { id: BlockId(blocks.len() as u32), entry: self.next });
@@ -268,10 +263,9 @@ impl Generated {
                 self.next += (unit.code.len() as u32).next_multiple_of(16);
             }
             let Some(&block) = found.get(&key) else {
-                // One that crosses into the next page is the interpreter's, if the generator knows it elsewhere.
-                let elsewhere = Key { pc: key.frame, ..key };
-                if !knows(&elsewhere, &bytes[..insn.len()]) || insn.len() <= page.len() {
-                    return End::Unsupported("not generated".into());
+                // One that crosses into the next page is the interpreter's too, if it isn't among those listed.
+                if crate::left(&insn).is_some() || insn.len() <= page.len() {
+                    return End::Unsupported(format!("no generated code for {:?}", insn.form()));
                 }
                 match self.step(&insn) {
                     Some(e) => return vectored(e),
@@ -316,10 +310,6 @@ impl Generated {
     }
 
     fn one(&mut self, case: &Case) -> Outcome {
-        // No single-stepping, and 32-bit code is the interpreter's.
-        if case.mode != Mode::Bits64 || case.rflags & rflags::TF != 0 {
-            return Outcome::only(End::Unsupported("another mode".into()));
-        }
         self.slot.fill(&mut self.machine.memory, case);
         self.area.flush(Flush::All);
         self.area.reset_returns();
@@ -357,82 +347,4 @@ impl Engine for Generated {
     fn run(&mut self, cases: &[Case]) -> Vec<Outcome> {
         cases.iter().map(|c| self.one(c)).collect()
     }
-}
-
-type Leeway = fn(&Case, &Outcome, &Outcome, &[Difference]) -> Option<String>;
-
-/// Against KVM, which has to be there if `EMU_X86DIFF_NEEDS_KVM` is set.
-fn compare_with_the_cpu(cases: u64) {
-    if let Err(e) = Kvm::new() {
-        assert!(std::env::var_os("EMU_X86DIFF_NEEDS_KVM").is_none(), "{e}");
-        eprintln!("skipped: {e}");
-        return;
-    }
-    let real = || Kvm::new().map(|k| Box::new(k) as Box<dyn Engine>).map_err(|e| e.to_string());
-    compare(cases, &real, if is_amd() { leeway::on_amd } else { leeway::leeway });
-}
-
-fn compare_with_the_interpreter(cases: u64) {
-    compare(cases, &|| Ok(Box::new(Interpreter::new(40)) as Box<dyn Engine>), leeway::leeway);
-}
-
-/// Compares `cases` of each form but the segment and system ones with `first`, and prints the report.
-fn compare(cases: u64, first: &campaign::Make, skip: Leeway) {
-    // One generated by hand, to see that the engine runs anything: add rax, [rcx]; push rax.
-    let o = Generated::new().run_one(&"64 user code=48030150 rax=1 rcx=4000 mem=4000:0200000000000000".parse().unwrap());
-    assert_eq!((o.end, o.gpr[0], o.gpr[4]), (End::Vector { vector: 3, code: None, address: None }, 3, 0x47f8));
-    assert_eq!(o.writes, [(0x47f8, vec![3, 0, 0, 0, 0, 0, 0, 0])]);
-
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let plan = Plan {
-        modes: vec![Mode::Bits64],
-        groups: vec![Group::Integer, Group::Mmx, Group::X87, Group::Sse],
-        cases,
-        threads,
-        ..Plan::default()
-    };
-    let generated = || Ok(Box::new(Generated::new()) as Box<dyn Engine>);
-    let report = campaign::run(&plan, first, &generated, &skip).expect("both engines");
-    let skipped: u64 = report.skipped.values().sum();
-    println!("{}\n{report}\n{skipped} of {} cases not compared", host_cpu(), report.cases);
-    assert!(report.failures.is_empty());
-    assert!(report.cases - skipped > report.cases / 4, "most cases weren't compared");
-}
-
-/// F3 90 with REX.B: `pause` to Intel's CPUs, `xchg r8, rax` to AMD's. The guest's CPU is an Intel, so the decoder says
-/// `pause` on both: the interpreter runs it as one, and the generator leaves it to the interpreter.
-#[test]
-fn f3_90_with_rex_b_is_a_pause_as_on_intel() {
-    let Ok(mut kvm) = Kvm::new() else { return assert!(std::env::var_os("EMU_X86DIFF_NEEDS_KVM").is_none(), "no KVM") };
-    for code in ["f34190", "f34990"] {
-        let case: Case = format!("64 user code={code} rax=1 r8=2").parse().unwrap();
-        let real = kvm.run_one(&case);
-        println!("{}: {code} leaves rax {} and r8 {}", host_cpu(), real.gpr[0], real.gpr[8]);
-        assert_eq!((real.gpr[0], real.gpr[8]), if is_amd() { (2, 1) } else { (1, 2) }, "{code}");
-        let ours = Interpreter::new(40).run_one(&case);
-        assert_eq!((ours.end, ours.gpr[0], ours.gpr[8]), (real.end, 1, 2), "{code}");
-        assert_eq!(Generated::new().run_one(&case).end, End::Unsupported("not generated".into()), "{code}");
-    }
-}
-
-fn cases() -> u64 {
-    std::env::var("EMU_X86DIFF_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(100)
-}
-
-#[test]
-fn generated_code_agrees_with_the_cpu() {
-    compare_with_the_cpu(cases());
-}
-
-#[test]
-fn generated_code_agrees_with_the_interpreter() {
-    compare_with_the_interpreter(cases());
-}
-
-#[test]
-#[ignore = "a longer comparison, whose report says how fast it goes"]
-fn speed_of_a_long_comparison() {
-    f3_90_with_rex_b_is_a_pause_as_on_intel();
-    compare_with_the_interpreter(2_000);
-    compare_with_the_cpu(2_000);
 }
