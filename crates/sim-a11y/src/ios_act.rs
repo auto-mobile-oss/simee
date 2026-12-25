@@ -769,6 +769,12 @@ fn host(n: &A11yNode, window: Bounds, node: Bounds) -> bool {
     spans(n, window) || (n.role == Role::Group && n.label.as_deref().is_none_or(|l| l.trim().is_empty()) && n.actions.is_empty() && holds)
 }
 
+/// The empty view a process keeps where the keyboard goes. The keyboard is another process's, a window of
+/// its own while it is up, and SpringBoard keeps these after it has gone (iOS 27.2, #5107).
+fn stand_in(n: &A11yNode) -> bool {
+    n.native.get("class").and_then(Value::as_str) == Some("_UIRemoteKeyboardPlaceholderView")
+}
+
 /// The topmost element of `n`'s subtree that draws at (`x`, `y`), with its ancestors: the later of
 /// overlapping siblings on top, and an element `passes` names claiming the point only through a
 /// child that draws there. Children are searched even where their parent's box doesn't hold the
@@ -818,7 +824,8 @@ fn above(
     }
     let switcher = is_switcher(w);
     let framed = |n: &A11yNode| switcher && ios_windows::frames(n, o);
-    let passes = |n: &A11yNode| if w.kind == WindowKind::Application { host(n, whole, node) } else { spans(n, whole) || framed(n) };
+    let passes =
+        |n: &A11yNode| stand_in(n) || if w.kind == WindowKind::Application { host(n, whole, node) } else { spans(n, whole) || framed(n) };
     if top(&w.root, x, y, &passes, &mut path) {
         return path.last().map(|n| cover(w, id, n, (x, y)));
     }
