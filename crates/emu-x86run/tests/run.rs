@@ -97,8 +97,8 @@ fn guest_registers_are_where_the_contract_says() {
         "lea rsi, [rsi + 6]", "lea rdi, [rdi + 7]", "lea r8, [r8 + 8]", "lea r9, [r9 + 9]", "lea r12, [r12 + 12]",
         "lea r14, [r14 + 14]", "lea r15, [r15 + 15]",
         ".irp n,10,11,13", "mov r10, gs:[8 * \\n]", "lea r10, [r10 + \\n]", "mov gs:[8 * \\n], r10", ".endr",
-        "paddq xmm15, xmm0", "fld1",
-        "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET);
+        "paddq xmm15, xmm0", "call qword ptr gs:[{X87}]", "fld1",
+        "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87);
     let block = rig.simple(KERNEL, code);
     let mut expect = fill(&mut rig.area, rflags::CF | rflags::OF);
     assert_eq!(rig.run(block), Left::Interpret);
@@ -418,14 +418,14 @@ fn a_misaligned_operand_is_a_protection_fault() {
 
 #[test]
 fn unmasked_sse_and_x87_exceptions_are_the_guests() {
-    for rig in [Rig::new(), Rig::without_xgetbv()] {
+    for rig in [Rig::new(), Rig::without_xrstor()] {
         unmasked_exceptions(rig);
     }
 }
 
 fn unmasked_exceptions(mut rig: Rig) {
     let sse = rig.simple(USER, code!("divss xmm1, xmm2", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
-    let x87 = rig.simple(USER, code!("fld1", "fldz", "fdivp st(1), st", "fwait", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let x87 = rig.simple(USER, code!("call qword ptr gs:[{X87}]", "fld1", "fldz", "fdivp st(1), st", "fwait", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87));
     let set = |rig: &mut Rig, mxcsr: u32, fcw: u16, cr4: u64| {
         fill(&mut rig.area, 0);
         let s = rig.area.state();
@@ -1056,13 +1056,15 @@ fn no_wake_is_lost() {
 #[test]
 fn two_vcpus_on_one_thread_and_one_on_two() {
     two_vcpus(Rig::new(), Rig::new());
-    two_vcpus(Rig::without_xgetbv(), Rig::without_xgetbv());
-    two_vcpus(Rig::new(), Rig::without_xgetbv());
+    two_vcpus(Rig::without_xrstor(), Rig::without_xrstor());
+    two_vcpus(Rig::new(), Rig::without_xrstor());
 }
 
 fn two_vcpus(mut a: Rig, mut b: Rig) {
     // ST0 += 1.
-    let step = |rig: &mut Rig| rig.simple(USER, code!("fld1", "faddp st(1), st", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let step = |rig: &mut Rig| {
+        rig.simple(USER, code!("call qword ptr gs:[{X87}]", "fld1", "faddp st(1), st", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87))
+    };
     let blocks = [step(&mut a), step(&mut b)];
     // One register in use, with 0 in one and 2^32 in the other, so that each sum is exact and shows where it began.
     let start = |rig: &mut Rig, high: u16| {
@@ -1106,7 +1108,7 @@ fn x87() -> (u16, u16, u16) {
 
 #[test]
 fn the_x87_registers_are_the_hosts_between_runs() {
-    for rig in [Rig::new(), Rig::without_xgetbv()] {
+    for rig in [Rig::new(), Rig::without_xrstor()] {
         x87_between_runs(rig);
     }
 }
@@ -1114,8 +1116,11 @@ fn the_x87_registers_are_the_hosts_between_runs() {
 fn x87_between_runs(mut rig: Rig) {
     let interpret = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
     // 1 / 0, noticed by the next x87 instruction that waits.
-    let divide = rig.simple(USER, code!("fld1", "fldz", "fdivp st(1), st", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
-    let wait = rig.simple(USER, code!("fwait", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let divide = rig.simple(USER, code!("call qword ptr gs:[{X87}]", "fld1", "fldz", "fdivp st(1), st", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87));
+    let wait = rig.simple(
+        USER,
+        code!("call qword ptr gs:[{X87}]", "fwait", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87),
+    );
     // Zero-divide unmasked, and rounded to 53 bits.
     rig.area.state().fpu.0[..5].copy_from_slice(&[0x7b, 2, 0, 0, 0]);
     let mine = x87();
@@ -1149,14 +1154,17 @@ fn x87_between_runs(mut rig: Rig) {
         sound("before a run");
         assert_eq!(rig.run(interpret), Left::Interpret);
         assert_eq!(rig.area.registers().fpu.0, expect.0);
-        let push = rig.simple(USER, code!("fldz", "fstp st(0)", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+        let push = rig.simple(USER, code!("call qword ptr gs:[{X87}]", "fldz", "fstp st(0)", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87));
         sound("before a run that uses them");
         assert_eq!(rig.run(push), Left::Interpret);
         assert_eq!(rig.area.registers().fpu.0[32..160], expect.0[32..160]);
         rig.area.state().fpu = expect.clone();
     }
     // One that gets there by itself.
-    let init = rig.simple(USER, code!("fninit", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let init = rig.simple(
+        USER,
+        code!("call qword ptr gs:[{X87}]", "fninit", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87),
+    );
     rig.area.state().fpu.0[..5].copy_from_slice(&[0x7f, 2, 0, 0, 0]);
     assert_eq!(rig.run(init), Left::Interpret);
     assert_eq!(rig.area.registers().fpu.0[..5], [0x7f, 3, 0, 0, 0]);
@@ -1171,6 +1179,37 @@ fn x87_between_runs(mut rig: Rig) {
     }
     // SAFETY: the one it was.
     unsafe { std::arch::asm!("fldcw [{}]", in(reg) &mine.0) };
+}
+
+/// A block asks for its x87 registers once, so they have to be there again after a miss in the middle of it.
+#[test]
+fn a_block_finds_its_x87_registers_again_after_a_miss() {
+    let mut rig = Rig::new();
+    // fld1; mov rax, [rcx]; fadd st, st(0)
+    let mut code = code!("call qword ptr gs:[{X87}]", "fld1", check!("TABLE", "0", "4088", "WORD", "mov rax, [r10 + r11]"), mark!(1),
+        "fadd st, st(0)", "call qword ptr gs:[{INTERPRET}]"; X87 = area::stub::X87, TABLE = area::USER_TLB, WORD = 0x7777_7777,
+        MISS = area::stub::MISS, INTERPRET = area::stub::INTERPRET)
+    .to_vec();
+    put_word(&mut code, area::access(USER, 8, false, false));
+    let end = at_mark(&code, 1);
+    let block = rig.block(key(PC, USER), &code, vec![point(0, 0, FlagsAt::Saved), point(end, 5, FlagsAt::Host)]);
+    fill(&mut rig.area, 0);
+    let s = rig.area.state();
+    s.gpr[1] = VA;
+    s.fpu.0[..5].copy_from_slice(&[0x7f, 3, 0, 0, 0]);
+    let xmm = s.fpu.0[160..416].to_vec();
+    let st0 = |rig: &Rig| <[u8; 10]>::try_from(&rig.area.registers().fpu.0[32..42]).expect("10 bytes");
+    let mine = x87();
+    assert!(matches!(rig.run(block), Left::Miss { .. }));
+    assert_eq!(st0(&rig), [0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f], "1.0, while Rust looks for the page");
+    assert_eq!((x87().0, x87().2), (mine.0, mine.2));
+    assert!(matches!(rig.resume(), Some(Left::Miss { .. })));
+    rig.insert(VA, 77, 0, USER_PAGE);
+    assert_eq!(rig.resume(), Some(Left::Interpret));
+    assert_eq!(st0(&rig), [0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0x40], "2.0");
+    assert_eq!(rig.area.registers().fpu.0[160..416], xmm[..]);
+    assert_eq!(rig.area.registers().fpu.0[4], 0x80, "one register in use");
+    assert_eq!((x87().0, x87().2), (mine.0, mine.2));
 }
 
 #[test]

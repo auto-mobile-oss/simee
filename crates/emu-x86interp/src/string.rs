@@ -17,6 +17,7 @@ use crate::access::{
     RAX, RCX, RDI, RDX, RSI, address, by, check_port, linear, low, mask, misaligned, next_rip, probe, read, read_linear, set_low, write,
     write_linear,
 };
+use crate::turn::DR7_ENABLED;
 use crate::{Env, Ran, Step, alu};
 
 const PAGE: u64 = 4096;
@@ -74,7 +75,8 @@ const fn is_source(r: emu_x86dec::Reg) -> bool {
 }
 
 fn run<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn, e: &Elements) -> Result<Step, Exception> {
-    if matches!(e.op, Op::Insb | Op::Outsb) && !(e.repeated && low(s, RCX, e.width) == 0) {
+    // Asked even when it repeats 0 times, as Intel's and AMD's CPUs do.
+    if matches!(e.op, Op::Insb | Op::Outsb) {
         check_port(s, env, low(s, RDX, 2) as u16, e.size)?;
     }
     if !e.repeated {
@@ -90,8 +92,9 @@ fn run<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn, e: &Elements) -> Resu
             move_indexes(s, e, 0);
         }
     }
-    // With TF on, every iteration ends in a trap (SDM 20.3.1.4), which is the caller's to raise.
-    let single = s.rflags & rflags::TF != 0;
+    // With TF on, every iteration ends in a trap (SDM 20.3.1.4), which is the caller's to raise; and one that
+    // meets a data breakpoint does.
+    let single = s.rflags & rflags::TF != 0 || s.dr[7] & DR7_ENABLED != 0;
     let mut try_many = !single;
     // No more than a page's worth, so that whoever runs this can look for interrupts.
     for _ in 0..if single { 1 } else { PAGE / e.size as u64 } {
@@ -203,6 +206,7 @@ fn advance(s: &mut CpuState, e: &Elements, elements: u64) {
 ///
 /// It tells an overlap by linear addresses. Two mappings of one physical page that overlap in a
 /// repeated move are the one case where that isn't what single elements give.
+#[inline(never)]
 fn many<E: Env>(s: &CpuState, env: &mut E, e: &Elements) -> Option<u64> {
     let size = e.size as u64;
     let count = low(s, RCX, e.width);

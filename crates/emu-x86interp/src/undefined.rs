@@ -9,7 +9,7 @@ use crate::alu::masked_count;
 use rflags::{AF, CF, OF, PF, SF, ZF};
 
 /// The flags an instruction of this form may leave undefined (SDM 2, "Flags Affected" of each). The
-/// interpreter leaves them as they were. A form it doesn't list, and any outside the integer core, answers 0.
+/// interpreter leaves them as they were. A form it doesn't list, and any of SSE, MMX and x87, answers 0.
 ///
 /// For shifts and rotates this is the most any count leaves; [`undefined_flags_in`] knows the count.
 pub fn undefined_flags(form: Form) -> u64 {
@@ -54,6 +54,7 @@ pub fn undefined_flags(form: Form) -> u64 {
         Op::Daa | Op::Das => OF,
         Op::Aaa | Op::Aas => OF | SF | ZF | PF,
         Op::Aam | Op::Aad => OF | AF | CF,
+        Op::Mov if moves_control(form) => rflags::ARITHMETIC,
         _ => 0,
     }
 }
@@ -85,6 +86,12 @@ pub fn undefined_result(s: &CpuState, insn: &Insn, source: u64) -> bool {
         Op::Bswap => insn.form() == Form::Bswap_r16,
         _ => false,
     }
+}
+
+/// `mov` to or from a control or debug register.
+const fn moves_control(form: Form) -> bool {
+    use Form::*;
+    matches!(form, Mov_r32_cr | Mov_r64_cr | Mov_cr_r32 | Mov_cr_r64 | Mov_r32_dr | Mov_r64_dr | Mov_dr_r32 | Mov_dr_r64)
 }
 
 const fn by_one(form: Form) -> bool {
