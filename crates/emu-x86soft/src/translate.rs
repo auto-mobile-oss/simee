@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Removed, Timed, Wait};
+use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Known, Link, Linked, PageId, Patch, Refused, Removed, Timed, Wait};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
 use emu_x86dec::Model;
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
@@ -215,6 +215,7 @@ pub(crate) struct Ahead {
     pub checks: Checks,
     /// Whose view the area has.
     pcid: Option<u16>,
+    pages: Known,
     /// `Cache::removals` before the last block was looked up.
     removals: u64,
 }
@@ -282,7 +283,7 @@ impl Vcpu<'_> {
         }
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         if (std::mem::take(&mut self.ahead.missed) || first)
-            && let Some(id) = code.translator.cache.page(&place.key)
+            && let Some(id) = code.translator.cache.page_known(&mut self.ahead.pages, &place.key)
         {
             enter_page(area, &place, id, block);
         }

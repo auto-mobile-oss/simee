@@ -10,6 +10,9 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Release;
 
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{ExitKind, Key};
@@ -144,6 +147,8 @@ pub struct Books {
     /// How many there may be before the next sweep: twice as many as the last one left, so that a sweep costs little for each
     /// new page.
     most_pages: usize,
+    /// Another number after pages lost theirs. Read without the lock ([`crate::known`]).
+    pub losses: Arc<AtomicU64>,
     /// Counts the changes to marked lines, so that a translator can tell whether its bytes may be old.
     pub changes: u64,
     next_block: u32,
@@ -198,7 +203,7 @@ impl Packed {
     }
 
     /// The virtual page, the physical page and the mode.
-    fn page(self) -> (u64, u64) {
+    pub fn page(self) -> (u64, u64) {
         (self.pc >> 12, self.place)
     }
 }
@@ -218,6 +223,7 @@ impl Books {
             frames: HashMap::default(),
             pages: HashMap::default(),
             most_pages: PAGES,
+            losses: Arc::default(),
             changes: 0,
             next_block: 0,
             linkable: BlockId(0),
@@ -277,6 +283,8 @@ impl Books {
     /// Takes the numbers of pages without blocks away.
     fn sweep_pages(&mut self) {
         self.pages.retain(|_, p| p.blocks > 0);
+        // Release, and only now: who sees it gets none of the old ones from here.
+        self.losses.fetch_add(1, Release);
         self.most_pages = PAGES.max(2 * self.pages.len());
     }
 
