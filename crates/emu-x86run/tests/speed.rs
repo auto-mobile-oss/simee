@@ -1222,46 +1222,41 @@ fn speed_of_ways_to_return() {
             &[0x48, 0x8d, 0x34, 0x16][..],
         ),
     ];
-    let mut arms = Vec::new();
-    let mut native = Vec::new();
-    for (around, _, before, after, body) in &guests {
+    const SHIFTS: [usize; 4] = [0, 16, 32, 48];
+    println!("TABLE\tcycles a turn, the median of four places in the code (least to most); over the native loop; bytes of the whole loop");
+    // One after the other: each arm has 16 MiB of guest RAM of its own, and all at once are more than a runner has.
+    for (around, sums, before, after, body) in guests {
         let mut image = Image::default();
         let at = image.put(CODE, before);
         let at = image.near(at, &[0xe8], CODE + 0x1040);
-        let at = image.put(at, after);
+        let at = image.put(at, &after);
         image.again(at, CODE);
         let at = image.put(CODE + 0x1040, body);
         image.put(at, &[0xc3]);
-        native.push((*around, arms.len() + 1));
-        arms.extend(both(&format!("{around}\tthe generator's"), &image, TURNS, 1));
-    }
-    const SHIFTS: [usize; 4] = [0, 16, 32, 48];
-    let first = arms.len();
-    for w in &ways {
-        let sums = guests.iter().find(|g| g.0 == w.around).expect("its surroundings").1;
-        for shift in SHIFTS {
-            arms.push(Arm { what: format!("{}\t{}\t+{shift}", w.around, w.what), per: TURNS as f64, run: way(w.code, sums, shift, TURNS) });
+        let mut arms = Vec::from(both(&format!("{around}\tthe generator's"), &image, TURNS, 1));
+        let ways: Vec<&Way> = ways.iter().filter(|w| w.around == around).collect();
+        for w in &ways {
+            for shift in SHIFTS {
+                arms.push(Arm { what: format!("{around}\t{}\t+{shift}", w.what), per: TURNS as f64, run: way(w.code, sums, shift, TURNS) });
+            }
         }
-    }
-    let took = three_rounds(&mut arms);
-    println!("TABLE\tcycles a turn, the median of four places in the code (least to most); over the native loop; bytes of the whole loop");
-    for (around, at) in &native {
-        println!("TABLE\t{around}\tnatively\t{:.2}", took[*at]);
-        println!("TABLE\t{around}\tby the generator\t{:.2}\t{:+.2}", took[at - 1], took[at - 1] - took[*at]);
-    }
-    for (i, w) in ways.iter().enumerate() {
-        let mut each = took[first + i * SHIFTS.len()..][..SHIFTS.len()].to_vec();
-        each.sort_by(f64::total_cmp);
-        let (middle, own) = ((each[1] + each[2]) / 2.0, native.iter().find(|n| n.0 == w.around).expect("natively").1);
-        println!(
-            "TABLE\t{}\t{}\t{middle:.2}\t({:.2} to {:.2})\t{:+.2}\t{}",
-            w.around,
-            w.what,
-            each[0],
-            each[3],
-            middle - took[own],
-            w.code.len()
-        );
+        let took = three_rounds(&mut arms);
+        let own = took[1];
+        println!("TABLE\t{around}\tnatively\t{own:.2}");
+        println!("TABLE\t{around}\tby the generator\t{:.2}\t{:+.2}", took[0], took[0] - own);
+        for (w, each) in ways.iter().zip(took[2..].chunks(SHIFTS.len())) {
+            let mut each = each.to_vec();
+            each.sort_by(f64::total_cmp);
+            let middle = (each[1] + each[2]) / 2.0;
+            println!(
+                "TABLE\t{around}\t{}\t{middle:.2}\t({:.2} to {:.2})\t{:+.2}\t{}",
+                w.what,
+                each[0],
+                each[3],
+                middle - own,
+                w.code.len()
+            );
+        }
     }
 }
 
