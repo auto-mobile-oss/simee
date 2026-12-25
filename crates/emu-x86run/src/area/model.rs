@@ -408,7 +408,7 @@ fn a_page_goes_from_whichever_way_it_is_in() {
     for way in 0..WAYS as u64 {
         let mut area = Area::new(&Model::ANDROID).expect("an area");
         area.select(1);
-        let address = |i: u64| KERNEL | i * SETS as u64 * 4096;
+        let address = |i: u64| KERNEL | (i * SETS as u64 * 4096);
         for i in 0..WAYS as u64 {
             let page =
                 Page { frame: i << 12, size: Size::Small, writable: true, user: false, no_execute: false, global: true, dirty: true };
