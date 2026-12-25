@@ -853,6 +853,7 @@ const NO_TOUCH: &str = "KO: this device has no touch screen (hw.screen=no-touch)
 /// Commands this console implements (stock names first, then simee extensions).
 const HELP: &[(&str, &str)] = &[
     ("help|h|?", "print a list of commands"),
+    ("help-verbose", "print a list of commands with descriptions"),
     ("kill", "kill the emulator instance"),
     ("quit|exit", "quit control session"),
     ("event", "simulate hardware events"),
@@ -1298,7 +1299,10 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
     let Some(&cmd) = words.first() else { return String::new() };
     match cmd {
         // Lists what simee implements, in stock's format (tools probe it, e.g. for "finger").
-        "help" | "h" | "?" => {
+        "help" | "h" | "?" | "help-verbose" => {
+            if let Some(help) = words.get(1).and_then(|name| crate::stock_console::help(name)) {
+                return help;
+            }
             let mut s = String::from("Android console commands:\r\n\r\n");
             for (name, what) in HELP {
                 s.push_str(&format!("    {name:<16} {what}\r\n"));
@@ -1481,7 +1485,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
             Some("snapshot") => avd_snapshot(&words[2..]),
             _ => "KO: unsupported 'avd' subcommand in simee".to_string(),
         },
-        other => not_dispatched(other),
+        other => crate::stock_console::answer(words).unwrap_or_else(|| not_dispatched(other)),
     }
 }
 
@@ -2352,6 +2356,10 @@ mod tests {
                 assert!(!run(&info, name).contains("is not implemented"), "{name} is listed but not dispatched");
             }
         }
+        assert_eq!(run(&info, "help-verbose"), help);
+        assert_eq!(run(&info, "help proxy").lines().next(), Some("manage network proxy server settings"));
+        assert_eq!(run(&info, "help ping"), help, "simee has no help of its own for one command");
+        assert_eq!(run(&info, "proxy set"), "KO: Argument missing");
         assert_eq!(run(&info, "ping"), "I am alive!\r\nOK");
         assert_eq!(run(&info, "avd name"), "Test_AVD\r\nOK");
         assert_eq!(run(&info, "cdma ssource nv"), "KO: 'cdma' is not implemented in simee yet");
