@@ -790,7 +790,9 @@ mod tests {
 
         impl Write for Bytes {
             fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-                b.iter().for_each(|b| drop(self.0.send(*b)));
+                for byte in b {
+                    let _ = self.0.send(*byte);
+                }
                 Ok(b.len())
             }
             fn flush(&mut self) -> std::io::Result<()> {

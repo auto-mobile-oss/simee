@@ -296,7 +296,14 @@ mod tests {
         let rung = Arc::new(AtomicU32::new(0));
         let bell = |addr, value, weight| {
             let rung = rung.clone();
-            QueueNotify { addr, value, on: Arc::new(move || drop(rung.fetch_add(weight, Ordering::Relaxed))), bell: None }
+            QueueNotify {
+                addr,
+                value,
+                on: Arc::new(move || {
+                    rung.fetch_add(weight, Ordering::Relaxed);
+                }),
+                bell: None,
+            }
         };
         let doorbells = vec![bell(0x1050, Some(0), 1), bell(0x1050, Some(1), 10), bell(0x1054, None, 100)];
         let board = Board { cpus: Arc::new(Cpus::new(bus, 1, Arc::new(Nothing))), doorbells, eoi: Arc::new(|_| ()) };
