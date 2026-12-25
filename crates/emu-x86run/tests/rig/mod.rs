@@ -156,7 +156,8 @@ impl Rig {
         self.next += (code.len() as u32).next_multiple_of(16);
         let mut blocks = self.blocks.0.lock().expect("the blocks");
         let id = BlockId(blocks.len() as u32);
-        self.code.write_block(id, entry, code);
+        self.code.write(entry, code);
+        self.code.stored(id);
         self.written.resize(entry as usize, 0xcc);
         self.written.extend(code);
         blocks.push(Entered { start: entry, len: code.len() as u32, key, points });

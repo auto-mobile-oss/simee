@@ -430,7 +430,10 @@ impl Host for Noted<'_> {
     }
     /// Whoever finds a block takes its code to be stored, and its number to be noted.
     fn stored(&self, id: BlockId) {
-        assert!(self.keys.iter().all(|k| self.r.find(k).is_none_or(|b| b.id != id)), "block {} is found before it is stored", id.0);
+        // The other vCPU: this one is inside.
+        let inside = self.r.grace.enter(1).expect("nobody stops it");
+        let found = self.keys.iter().any(|k| self.r.cache.find(&inside, k).is_some_and(|b| b.id == id));
+        assert!(!found, "block {} is found before it is stored", id.0);
         self.note(format!("stored {}", id.0));
     }
     fn close(&self, at: u32) {

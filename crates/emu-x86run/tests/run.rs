@@ -1224,7 +1224,8 @@ fn a_vcpu_serializes_for_a_new_block_an_order_to_forget_and_links() {
 
         // Another code memory, whose blocks have the same numbers.
         let other = CodeMemory::new(1 << 20).expect("code memory");
-        other.write_block(a.id, a.entry, &rig.code_at(a.entry));
+        other.write(a.entry, &rig.code_at(a.entry));
+        other.stored(a.id);
         rig.code = Arc::new(other);
         assert_eq!([run(&mut rig, a), run(&mut rig, a)], [WANTED, NOT], "nothing is known of this one");
     }
