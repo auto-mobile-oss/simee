@@ -449,14 +449,22 @@ impl CpuModel {
 ```rust
 // ---- emu-x86interp ----
 /// What an instruction reaches outside the registers. Addresses are linear. An error leaves memory as it was.
+///
+/// No other CPU may see part of an aligned access of 1, 2, 4 or 8 bytes (SDM 11.1.1). A longer one is many elements
+/// of a string instruction: every aligned 8 bytes in it are copied whole, and at its ends the largest aligned pieces.
 pub trait Env {
     /// How many bytes at `at` could be fetched, up to 15 and at least 1.
     fn fetch(&mut self, s: &CpuState, at: u64, into: &mut [u8; 15]) -> Result<usize, Exception>;
     fn read(&mut self, s: &CpuState, at: u64, by: By, into: &mut [u8]) -> Result<(), Exception>;
     fn write(&mut self, s: &CpuState, at: u64, by: By, from: &[u8]) -> Result<(), Exception>;
     /// Reads `size` bytes, stores what `f` returns if anything, as one atomic step when `locked`. Faults as a write
-    /// before `f` runs. `f` runs again if another CPU got in between.
+    /// before `f` runs. `f` runs again if another CPU got in between. When `locked` it is a full barrier, also when
+    /// `f` returns `None`: a `lock cmpxchg` that doesn't match orders memory like any other (SDM 11.2.2).
     fn update(&mut self, s: &CpuState, at: u64, size: usize, locked: bool, f: &mut dyn FnMut(u128) -> Option<u128>) -> Result<(), Exception>;
+    /// Whether the page at `at` is plain memory that such an access may touch. A string instruction then
+    /// reads or writes many elements at once in it, up to the page's end. Where the answer is no, which is always safe,
+    /// it makes one access for each element: a device sees them as the guest made them, and a fault is that element's.
+    fn plain(&mut self, _s: &CpuState, _at: u64, _write: bool) -> bool { false }
     fn port_read(&mut self, port: u16, into: &mut [u8]);
     fn port_write(&mut self, port: u16, from: &[u8]);
     /// The MSRs that aren't in `CpuState::msr`: the local APIC's and the TSC deadline.
@@ -477,7 +485,9 @@ pub enum Step { Next, /** A string instruction with more to do; RIP hasn't moved
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shutdown;
 
-/// Runs `insn`, which is at RIP. After an error `s` is as before it.
+/// Runs `insn`, which is at RIP. After an error `s` is as before it. A repeated string instruction is the
+/// exception: its registers are as after its last whole iteration, its flags as before it, and RIP still on it. With 32-bit
+/// addresses in 64-bit code the upper half of RCX, and for `movs` and `stos` of RSI and RDI, is gone even if no iteration ended.
 pub fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, Exception>;
 /// Delivers `event` through the IDT, turning faults on the way into the exceptions the manual names.
 pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<(), Shutdown>;

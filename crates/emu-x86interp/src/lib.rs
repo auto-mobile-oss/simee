@@ -32,6 +32,9 @@ use emu_x86dec::{Insn, Op};
 
 /// What an instruction reaches outside the registers. Addresses are linear. An error leaves memory as it was.
 ///
+/// No other CPU may see part of an aligned access of 1, 2, 4 or 8 bytes (SDM 11.1.1). A longer one is many elements
+/// of a string instruction: every aligned 8 bytes in it are copied whole, and at its ends the largest aligned pieces.
+///
 /// `s` is the state the access is made in: its CPL, control registers and RFLAGS.AC decide what is
 /// allowed, with `by`.
 pub trait Env {
@@ -40,7 +43,8 @@ pub trait Env {
     fn read(&mut self, s: &CpuState, at: u64, by: By, into: &mut [u8]) -> Result<(), Exception>;
     fn write(&mut self, s: &CpuState, at: u64, by: By, from: &[u8]) -> Result<(), Exception>;
     /// Reads `size` bytes, stores what `f` returns if anything, as one atomic step when `locked`. Faults as a write
-    /// before `f` runs. `f` runs again if another CPU got in between.
+    /// before `f` runs. `f` runs again if another CPU got in between. When `locked` it is a full barrier, also when
+    /// `f` returns `None`: a `lock cmpxchg` that doesn't match orders memory like any other (SDM 11.2.2).
     fn update(
         &mut self,
         s: &CpuState,
@@ -50,8 +54,8 @@ pub trait Env {
         f: &mut dyn FnMut(u128) -> Option<u128>,
     ) -> Result<(), Exception>;
     /// Whether the page at `at` is plain memory that such an access may touch. A string instruction then
-    /// reads or writes many elements at once in it. Where the answer is no, which is always safe, it makes one access for
-    /// each element: a device sees them as the guest made them, and a fault is that element's.
+    /// reads or writes many elements at once in it, up to the page's end. Where the answer is no, which is always safe,
+    /// it makes one access for each element: a device sees them as the guest made them, and a fault is that element's.
     fn plain(&mut self, _s: &CpuState, _at: u64, _write: bool) -> bool {
         false
     }
@@ -88,9 +92,10 @@ pub struct Shutdown;
 /// What a group answers: `None` when the instruction isn't one of its.
 type Ran = Option<Result<Step, Exception>>;
 
-/// Runs `insn`, which is at RIP. After an error `s` is as before it; after a string instruction's, as
-/// after its last whole iteration, with RIP still on it; after #XM, with MXCSR's flags of what went wrong; after an
-/// MMX store's, with the x87's TOP at 0.
+/// Runs `insn`, which is at RIP. After an error `s` is as before it. A repeated string instruction is one
+/// exception: its registers are as after its last whole iteration, its flags as before it, and RIP still on it. With 32-bit
+/// addresses in 64-bit code the upper half of RCX, and for `movs` and `stos` of RSI and RDI, is gone even if no iteration ended.
+/// #XM is another: MXCSR has the flags of what went wrong. And an MMX store that faults has set the x87's TOP to 0.
 ///
 /// It keeps what every instruction does besides its own work: RF goes off (SDM 20.3.1.1), and the
 /// hold on interrupts that an `sti` or a load of SS put on this one instruction ends. Left to the

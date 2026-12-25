@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{Ordering, fence};
 
-use emu_x86cpu::{CpuState, Exception, rflags, seg};
+use emu_x86cpu::{CpuState, Exception, cr0, rflags, seg};
 use emu_x86dec::{Form, Insn, Op, Operand};
 
 use crate::access::{
@@ -179,6 +179,11 @@ const ALL: [usize; 8] = [RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI];
 
 fn push_all<E: Env>(s: &mut CpuState, env: &mut E, size: usize) -> Result<(), Exception> {
     let mut stack = Stack::of(s);
+    // Real and virtual-8086 mode name these a #GP; at 1, 3 and 5 it is the #SS of any push that doesn't
+    // fit (SDM 2B, PUSHA). Not compared with a CPU.
+    if (s.cr0 & cr0::PE == 0 || s.is_virtual_8086()) && matches!(stack.sp, 7 | 9 | 11 | 13 | 15) {
+        return Err(Exception::protection(0));
+    }
     for _ in ALL {
         stack.probe_push(s, env, size)?;
     }
