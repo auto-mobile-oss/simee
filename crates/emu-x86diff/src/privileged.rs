@@ -186,8 +186,14 @@ impl Seen<'_> {
         let interrupt = self.after(real).is_some_and(|i| matches!(i.op(), Op::Int | Op::Into) && i.pc() == ours.rip);
         // KVM delivers an INT1 on AMD's CPUs with RIP before it, as after a step: DR6 is all that says which it was.
         let int1 = self.at(real).is_some_and(|i| i.op() == Op::Int1) && self.only("system registers");
-        let later =
-            if on == 0 { vector(real) != Some(DB) || int1 } else { on <= 15 && (interrupt || matches!(vector(real), Some(DB | 3))) };
+        // The trap that did come is after the next instruction, a branch: where its operand says, if that is an address.
+        let jumped = vector(real) == Some(DB)
+            && self.at(ours).is_some_and(|i| if let Some(Operand::Near(to)) = i.operand(0) { to == real.rip } else { i.ends_block() });
+        let later = if on == 0 {
+            vector(real) != Some(DB) || int1
+        } else {
+            jumped || on <= 15 && (interrupt || matches!(vector(real), Some(DB | 3)))
+        };
         let port = matches!(insn.op(), Op::In | Op::Out) || strings_a_port(insn);
         if later && port && self.met_a_breakpoint(ours) {
             return Some("KVM does ports in software, without their breakpoints");
@@ -290,12 +296,20 @@ impl Seen<'_> {
     fn of_the_time(&self) -> Option<&'static str> {
         let (real, ours) = (self.real, self.ours);
         let read = self.insns.iter().position(|i| i.op() == Op::Rdmsr)?;
+        // A repeated `scas` changes RCX too, and so may others: what it was is known for the first instruction, or if it stayed.
+        let known = |ecx: u64| matches!(ecx as u32, 0x10 | 0x8b);
+        if !(if read == 0 { known(self.case.gpr[1]) } else { known(real.gpr[1]) && known(ours.gpr[1]) }) {
+            return None;
+        }
         let (mut gpr, mut flags, mut memory) = (1 << 0 | 1 << 2, 0, false);
         for insn in &self.insns[read + 1..] {
             let takes = |r: Reg| r.is_gpr() && gpr & 1 << r.full_register().number() != 0;
             if insn.operands().any(|o| matches!(o, Operand::Reg(r) if takes(r))) {
                 let f = insn.flags();
                 flags |= f.written | f.undefined;
+                if repeats(insn) && matches!(insn.op(), Op::Scasb | Op::Scasw | Op::Scasd | Op::Scasq) {
+                    gpr |= 1 << 1 | 1 << 7;
+                }
                 match insn.operand(0) {
                     Some(Operand::Reg(r)) if r.is_gpr() => gpr |= 1 << r.full_register().number(),
                     Some(Operand::Mem(_)) => memory = true,
@@ -308,9 +322,7 @@ impl Seen<'_> {
             "memory" => memory,
             name => NAMES.iter().position(|n| *n == name).is_some_and(|n| gpr & 1 << n != 0),
         };
-        let known = [real, ours].iter().all(|o| matches!(o.gpr[1] as u32, 0x10 | 0x8b));
-        (known && !self.differences.is_empty() && self.differences.iter().all(time))
-            .then_some("the time or the microcode's revision, from its MSR")
+        (!self.differences.is_empty() && self.differences.iter().all(time)).then_some("the time or the microcode's revision, from its MSR")
     }
 
     /// Bits 63:32 of a register are undefined after a change of mode (SDM 1 3.4.1.1).
@@ -620,6 +632,13 @@ mod tests {
         let later = |o: &mut Outcome| o.rip += 1;
         assert!(any("64 kernel code=0f3290 rcx=c0000080 flags=302", later) && !any("64 kernel code=9090 flags=302", later));
         assert!(!any("64 kernel code=0f3290 rcx=c0000080 flags=302", |o| o.rip += 0x100));
+        // rdmsr and a jb to itself less 32h, whose trap comes there and nowhere else; a nop and the jb
+        let back = |to: u64| move |o: &mut Outcome| o.rip = to;
+        assert!(
+            any("32 kernel code=0f3272cc rcx=176 flags=303", back(0x13d0))
+                && !any("32 kernel code=0f3272cc rcx=176 flags=303", back(0x13c0))
+        );
+        assert!(!any("32 kernel code=909072cc flags=303", back(0x13d0)));
         // rdmsr and an instruction that faults
         assert!(any("64 kernel code=0f320f0b rcx=c0000080 flags=302", ends(End::Vector { vector: UD, code: None, address: None })));
         // wbinvd and an int 57h; mov cr0, rax with AM off; mov cr3, rax
@@ -636,6 +655,10 @@ mod tests {
         assert!(any("32 kernel code=0f3266af rcx=10 rdi=4000", scan) && !any("32 kernel code=0f3266af rcx=c0000080 rdi=4000", scan));
         assert!(!any("32 kernel code=0f3266af rcx=10 rdi=4000", |o| o.rflags ^= 0x280));
         assert!(!any("32 kernel code=0f3290 rcx=10 rdi=4000", |o| o.rflags ^= 0x80));
+        // and repne scasw, which leaves 0 in ECX; the count of a rep stosd isn't of the time.
+        let count = |o: &mut Outcome| (o.gpr[0], o.gpr[1], o.gpr[7]) = (0x1234, 3, 0x401a);
+        assert!(any("32 kernel code=0f32f266af rcx=10 rdi=4000", count) && !any("32 kernel code=0f32f266af rcx=1b rdi=4000", count));
+        assert!(!any("32 kernel code=0f32f3ab rcx=10 rdi=4000", count));
         // and mov [rdi], ecx, which has nothing of the time
         assert!(!any("64 kernel code=0f32890f rcx=10 rdi=4000", |o| o.writes = vec![(0x4000, vec![0xee])]));
         // rdmsr and an int1 on AMD's CPUs
