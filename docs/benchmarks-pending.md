@@ -231,7 +231,8 @@ conflict. Don't put tables, headings or text that depends on order here.
 - Agent-sized screenshots (#200, #5152): bytes and end-to-end time of `screenshot` with `scale: 0.5`
   and `format: "jpeg"` against today's full-size PNG, on a home screen of each platform:
   `scripts/bench/ios-command.sh` and `scripts/bench/android-command.sh`, 3 or more rounds under the
-  quiet-host protocol (their "half-scale JPEG" and "screenshot" rows). `max_size: 1024` has no
+  quiet-host protocol (their "half-scale JPEG" and "screenshot" rows; on iOS also the two "after a change" rows, since the
+  server keeps the last picture of an unchanged screen). `max_size: 1024` has no
   script yet. The goal is a half-scale JPEG at
   least 5x smaller and faster end to end. Only a unit test on a synthetic 1206x2622 picture exists
   (`cargo test -p simee-core --lib screenshot`), which is not a device number.
