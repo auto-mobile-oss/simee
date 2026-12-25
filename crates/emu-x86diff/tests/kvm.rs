@@ -4,12 +4,12 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use emu_x86cpu::rflags;
+use emu_x86cpu::{cr0, cr4, rflags};
 use emu_x86dec::{Feature, Insn, Mode, Op, Operand};
 use simee_emu_x86diff::campaign::{self, Failure, Plan};
-use simee_emu_x86diff::case::Case;
+use simee_emu_x86diff::case::{CR0, CR4, Case};
 use simee_emu_x86diff::compare::compare;
 use simee_emu_x86diff::engine::{Engine, Planted};
 use simee_emu_x86diff::forms::{Group, offered};
@@ -85,6 +85,10 @@ fn the_cpu_answers_as_the_manual_says() {
     assert_eq!(run("32 user code=8b4604 rsi=fffffffc").end, vector(14, Some(4), Some(0)));
     // 16-bit code: push ax through SP.
     assert_eq!(run("16 user code=50 rax=1234").gpr[4] as u32, 0x47fe);
+    // iret from a 16-bit stack that ends at 64 KiB, to 64-bit code and to 16-bit code: SP wraps only in the second.
+    // Bits 32 to 63 are the monitor's on AMD's CPUs, whose IRET to the case loads only SP.
+    assert_eq!(run("16 user code=cf rsp=fffa mem=fffa:801133000202").gpr[4] as u32, 0x1_0000);
+    assert_eq!(run("16 user code=cf rsp=fffa mem=fffa:801153000202").gpr[4] as u32, 0);
     // rep stosb from the end of the data into the read-only page: as far as it got.
     let o = run("64 user code=f3aa rdi=5ffe rcx=8 rax=5a mem=5ffe:0000");
     assert_eq!((o.end, o.gpr[1], o.gpr[7], o.rip), (vector(14, Some(7), Some(0x6000)), 6, 0x6000, 0x1400));
@@ -110,6 +114,11 @@ fn a_case_that_breaks_the_machine_leaves_the_next_one_alone() {
         // swapgs; mov cr0 without WP; wrmsr LSTAR; in al, dx; out dx, eax
         ("64 kernel code=0f01f8 gsbase=4000", None),
         ("64 kernel code=0f22c0 rax=80000033", None),
+        // mov cr0 without PG: the monitor's code runs as 32-bit code then, and may write anywhere
+        ("32 kernel code=0f22c0 rax=13", None),
+        ("32 kernel code=0f22c0 rax=13 rdi=1000", None),
+        // mov cr0 with TS
+        ("64 kernel code=0f22c0 rax=8005003b", Some(vector(3, None, None))),
         ("64 kernel code=0f30 rcx=c0000082 rax=5000", None),
         ("64 kernel code=ec rdx=60", None),
         ("64 kernel code=ef rdx=60 rax=1234", None),
@@ -131,6 +140,75 @@ fn a_case_that_breaks_the_machine_leaves_the_next_one_alone() {
     assert_eq!(system("64 kernel code=ef rdx=60 rax=12345678").ports, [(0x60, vec![0x78, 0x56, 0x34, 0x12])]);
     assert_eq!(system("64 kernel code=0f30 rcx=c0000082 rax=5000").system.unwrap().msrs[1], 0x5000);
     assert_eq!(system("64 kernel code=0f01f8 gsbase=4000").gs_base, 0x5100);
+}
+
+/// The monitor saves the x87 and SSE state and the bases of FS and GS whatever a case left in CR0 and CR4, and shows those as they
+/// were left.
+#[test]
+fn a_case_may_leave_any_cr0_and_cr4() {
+    let Some(mut kvm) = kvm() else { return };
+    let mut interpreter = Interpreter::new(kvm.physical_bits).on_amd(is_amd());
+    let state = "ftw=81 st0=0100000000000080ff3f xmm0=0102030405060708090a0b0c0d0e0f10 xmm15=112233445566778899aabbccddeeff00 fsbase=4123 gsbase=5123";
+    let (usual, fxsr, bases) = (CR4, cr4::OSFXSR, cr4::FSGSBASE);
+    for (cr0, cr4) in [
+        (CR0, usual),
+        (CR0 | cr0::TS, usual),
+        (CR0 | cr0::EM, usual),
+        (CR0 | cr0::TS | cr0::EM, usual),
+        (CR0 & !cr0::MP | cr0::TS, usual),
+        (CR0, usual & !bases),
+        (CR0, usual & !fxsr),
+        (CR0 | cr0::TS | cr0::EM, usual & !(bases | fxsr)),
+    ] {
+        // mov cr4, rcx; mov cr0, rax
+        let case: Case = format!("64 kernel code=0f22e10f22c0 rax={cr0:x} rcx={cr4:x} {state}").parse().unwrap();
+        let (real, ours) = (kvm.run_one(&case), interpreter.run_one(&case));
+        assert_eq!((&real.end, real.emulated), (&vector(3, None, None), false), "{case}");
+        assert_eq!(real.system.as_ref().map(|s| (s.cr0, s.cr4)), Some((cr0, cr4)), "{case}");
+        assert_eq!((real.fpu.0[160..176].to_vec(), real.fs_base, real.gs_base), (case.fpu.0[160..176].to_vec(), 0x4123, 0x5123), "{case}");
+        assert_eq!(compare(&case, &real, &ours).iter().map(ToString::to_string).collect::<Vec<_>>(), Vec::<String>::new(), "{case}");
+    }
+}
+
+/// `emu-x86run`, which the interpreter runs vector instructions with, blocks the kick's signal on its thread.
+#[test]
+fn a_case_that_never_ends_is_stopped_after_the_interpreter_ran_here() {
+    let Some(mut kvm) = kvm() else { return };
+    let mut interpreter = Interpreter::new(kvm.physical_bits);
+    // addps xmm0, xmm1; then jmp to itself
+    assert_eq!(interpreter.run_one(&"64 user code=0f58c1".parse().unwrap()).end, vector(3, None, None));
+    assert_eq!(kvm.run_one(&"64 user code=ebfe".parse().unwrap()).end, End::Hang);
+}
+
+/// A vCPU that stays in the guest ends the run, which says which case it was in. This test runs itself again for that, with
+/// less patience than a case that never ends is given.
+#[test]
+fn a_vcpu_that_stays_in_ends_the_run() {
+    const AGAIN: &str = "EMU_X86DIFF_STAYS_IN";
+    let Some(mut kvm) = kvm() else { return };
+    if std::env::var_os(AGAIN).is_some() {
+        kvm.set_patience(Duration::from_millis(40));
+        kvm.begins("--seed 5 --shard 6/1000000", &[7]);
+        // jmp to itself
+        kvm.run_one(&"64 user code=ebfe".parse().unwrap());
+        return;
+    }
+    drop(kvm);
+    let me = std::env::current_exe().unwrap();
+    let ran = std::process::Command::new(me).args(["--exact", "a_vcpu_that_stays_in_ends_the_run"]).env(AGAIN, "1").output().unwrap();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(ran.status.code(), Some(2), "{said}");
+    for part in [
+        "--seed 5 --shard 6/1000000, case 7",
+        "State:",
+        "SigPnd:",
+        "ShdPnd:",
+        "SigBlk:",
+        "ticks outside the kernel",
+        "rescheduling interrupts",
+    ] {
+        assert!(said.contains(part), "no {part} in {said}");
+    }
 }
 
 /// What only a case of its own shows: CR8, and what a data segment register keeps of its descriptor.
