@@ -661,6 +661,17 @@ fn debug(android: &Android, d: &sim_android::Device, method: &str, p: &Value) ->
     }
 }
 
+/// `audio_volume`'s `stream`: what apps play on by default.
+fn volume_stream(p: &Value) -> Result<sim_android::audio::VolumeStream, String> {
+    use sim_android::audio::VolumeStream as S;
+    match str_param(p, "stream").unwrap_or("music") {
+        "music" => Ok(S::Music),
+        "ring" => Ok(S::Ring),
+        "alarm" => Ok(S::Alarm),
+        other => Err(format!("`stream` is music, ring or alarm, not `{other}`")),
+    }
+}
+
 /// `audio_state`, `audio_volume` and `audio_mute` on the guest's media stream, over adb, in iOS's
 /// shapes: `{settings, muted, host_devices}` (settings: the media stream's `volume` as
 /// `audio_volume`'s level, every stream, the ringer mode and the focus stack; muted: the media
@@ -670,7 +681,7 @@ fn audio(android: &Android, d: &sim_android::Device, method: &str, p: &Value) ->
     match method {
         "audio_volume" => {
             let level = crate::params::volume_level(p)?;
-            d.adb(android)?.set_media_volume(level).map(|_| Value::Null)
+            d.adb(android)?.set_stream_volume(volume_stream(p)?, level).map(|_| Value::Null)
         }
         "audio_mute" => {
             let on = crate::params::need_bool(p, "on")?;
@@ -1530,7 +1541,8 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("exec", |p| exec_request(p).and_then(|_| opt_bool(p, "root")).map(drop)),
     ("console", |p| console_commands(p).map(drop)),
     ("location", |p| crate::refuse_early::location_request(p).map(drop)),
-    ("audio_volume", |p| crate::params::volume_level(p).map(drop)),
+    ("audio_volume", |p| crate::params::volume_level(p).and_then(|_| volume_stream(p)).map(drop)),
+    ("media_session", |p| crate::android_media_session::parse(p).map(drop)),
     ("audio_mute", |p| crate::params::need_bool(p, "on").map(drop)),
     ("settings", |p| crate::android_settings_provider::parse(p).map(drop)),
     ("system", |p| sim_core::device_system::SystemRequest::parse(p).map(drop)),
@@ -1540,6 +1552,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("intent", |p| sim_core::intent::Intent::parse(p).map(drop)),
     ("app_links", |p| sim_core::app_links::Call::parse(p).map(drop)),
     ("getprop", |p| crate::android_users::keys(p).map(drop)),
+    ("setprop", |p| crate::android_users::assignment(p).map(drop)),
     ("button", button_early),
     ("focus_navigate", |p| crate::focus_navigate::early(sim_core::platform::Platform::Android, p)),
     ("device_snapshot", |p| crate::device_snapshot::params(p).map(drop)),
@@ -2178,6 +2191,21 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (keys, adb)| crate::android_users::getprop(&adb, keys.as_deref()),
             ),
         ),
+        "setprop" => crate::backend::run(
+            "setprop",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| Ok((crate::android_users::assignment(p)?, d.adb_native()?)),
+                |_: &mut (), ((key, value), adb)| crate::android_users::setprop(&adb, &key, &value),
+            ),
+            (
+                |_: &mut ()| Ok((crate::android_users::assignment(p)?, crate::android_users::stock_adb(&d, &android)?)),
+                |_: &mut (), ((key, value), adb)| crate::android_users::setprop(&adb, &key, &value),
+            ),
+        ),
         // One app's version, SDKs, signing, filters and deep links (#2443): the same reads over
         // simee's own adb client (native) or the `adb` binary (stock).
         "app_info" => {
@@ -2273,6 +2301,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         ),
         m if crate::android_background::METHODS.contains(&m) => crate::android_background::call(&android, &d, m, p),
         m if crate::android_app_ops::METHODS.contains(&m) => crate::android_app_ops::call(&android, &d, m, p),
+        "media_session" => crate::android_media_session::call(&android, &d, p),
         m if crate::android_connectivity::METHODS.contains(&m) => crate::android_connectivity::call(&android, &d, p),
         // Runtime permissions (#2470). Native (the guest agent's PackageManager calls) isn't built
         // yet; stock is adb's `pm`, `dumpsys package` and `appops`.
@@ -2378,10 +2407,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             })
         }
         "profile" => profile(&android, &d, p),
-        "location" => {
-            let (lat, lon) = crate::refuse_early::location_request(p)?;
-            null(d.set_location(lat, lon))
-        }
+        "location" => null(match crate::refuse_early::location_request(p)? {
+            Some((lat, lon)) => d.set_location(lat, lon),
+            None => d.clear_location(),
+        }),
         "info" => {
             let avd = d.avd.as_ref();
             let running = d
@@ -2878,6 +2907,7 @@ mod tests {
             "foreground" => json!({}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
             "tasks" | "users" | "getprop" => json!({}),
+            "setprop" => json!({"key": "debug.simee.test", "value": "1"}),
             "wear" => json!({"ambient": "on"}),
             "app_ops" => json!({"bundle_id": "com.example.app", "op": "POST_NOTIFICATION"}),
             "notification_policy" => json!({"bundle_id": "com.example.app"}),
@@ -2893,7 +2923,7 @@ mod tests {
             "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
             "launch" => json!({"bundle_id": "com.example.app"}),
             "app_links" => json!({"bundle_id": "com.example.app", "action": "get"}),
-            "jobs" | "alarms" => json!({}),
+            "jobs" | "alarms" | "media_session" => json!({}),
             "highlight" => json!({}),
             "install" => json!({"existing": "com.example.app"}),
             "app_state" | "background_app" | "crash_app" => json!({"bundle_id": "com.example.app"}),
@@ -3127,8 +3157,12 @@ mod tests {
                 || matches!(
                     *method,
                     "connectivity"
+                        // `android_media_session.rs` runs it on a fake player.
+                        | "media_session"
                         | "app_info"
                         | "getprop"
+                        // `android_users.rs` drives it on a fake guest.
+                        | "setprop"
                         | "logs"
                         | "display_profile"
                         | "screen_lock"
