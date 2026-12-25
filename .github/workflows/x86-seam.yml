@@ -3,7 +3,7 @@ name: x86 seam
 # This lane's branch only: simee's own x86-64 CPU behind emu-vmm's hypervisor seam. Dropped before a pull request.
 on:
   push:
-    branches: [work/x86-seam]
+    branches: [work/x86-seam, 'x86-seam/**']
 
 permissions:
   contents: read
@@ -29,8 +29,16 @@ jobs:
       - uses: ./.github/actions/enable-kvm
       - run: lscpu | grep 'Model name'
       - run: cargo test --locked --no-fail-fast -p simee-emu-vmm -p simee-emu-gfxstream --lib
-      - if: ${{ !cancelled() }}
-        run: cargo test --locked --no-fail-fast -p simee-emu-vmm --lib x86::machine::tests::kvm -- --ignored
+      - name: KVM's tests, 400 times
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked --no-run -p simee-emu-vmm --lib
+          bad=0
+          for n in $(seq 1 400); do
+            cargo test -q --locked --no-fail-fast -p simee-emu-vmm --lib x86::machine::tests::kvm -- --ignored > one.log 2>&1 || { bad=$((bad + 1)); grep -A1 panicked one.log; }
+          done
+          echo "KVM's tests: $bad of 400 runs failed"
+          [ "$bad" = 0 ]
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
