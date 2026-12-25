@@ -146,8 +146,8 @@ impl Gen<'_> {
         self.call(area::stub::INTERPRET);
     }
 
-    fn to_host(&mut self) {
-        self.flags.to_host(&mut self.asm, self.counts);
+    fn bring_back(&mut self) {
+        self.flags.bring_back(&mut self.asm, self.counts);
     }
 
     /// Leaves for `target` when `condition` holds, or always. The guest's flags are in the host's.
@@ -208,18 +208,18 @@ impl Gen<'_> {
         match flow {
             Flow::Jump(target) => {
                 self.poll_before(target);
-                self.to_host();
+                self.bring_back();
                 self.exit(None, target);
             }
             Flow::Branch(condition, target) => {
                 self.poll_before(target);
-                self.to_host();
+                self.bring_back();
                 self.exit(Some(condition), target);
                 self.exit(None, next);
             }
             Flow::CountZero(target) => {
                 self.poll_before(target);
-                self.to_host();
+                self.bring_back();
                 self.asm.bytes(&[0xe3, 0]);
                 let taken = self.asm.here() - 1;
                 self.exit(None, next);
@@ -233,7 +233,7 @@ impl Gen<'_> {
             }
             Flow::Return(drop) => {
                 let from = self.check(Place::Stack(0), READ);
-                self.to_host();
+                self.bring_back();
                 self.touch();
                 self.asm.load(SCRATCH2, from, 8);
                 self.move_stack(8 + i32::from(drop));
@@ -243,7 +243,7 @@ impl Gen<'_> {
                 if let Some((place, access)) = d.shape.memory {
                     let from = self.check(place, access);
                     if !call {
-                        self.to_host();
+                        self.bring_back();
                     }
                     self.touch();
                     self.asm.load(SCRATCH2, from, 8);
@@ -256,7 +256,7 @@ impl Gen<'_> {
                     if call {
                         self.push_return(next);
                     } else {
-                        self.to_host();
+                        self.bring_back();
                     }
                     match home(d.shape.rm) {
                         Home::Host(r) => self.asm.mov(SCRATCH2, r),
@@ -271,7 +271,7 @@ impl Gen<'_> {
     /// A call's push, with the flags in the host's after it.
     fn push_return(&mut self, next: u64) {
         let to = self.check(TOP, WRITE);
-        self.to_host();
+        self.bring_back();
         if let Ok(short) = i32::try_from(next as i64) {
             self.touch();
             self.asm.modrm(Opcode::sized(0xc7, 8), 0, to, Bytes::None, &short.to_le_bytes());
@@ -285,7 +285,7 @@ impl Gen<'_> {
 
     /// Goes on at `next`, where nothing branched.
     pub fn fall_through(&mut self, next: u64) {
-        self.to_host();
+        self.bring_back();
         self.exit(None, next);
     }
 }

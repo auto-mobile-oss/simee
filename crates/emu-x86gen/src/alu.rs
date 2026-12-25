@@ -115,10 +115,6 @@ pub(crate) enum Use {
 }
 
 impl Use {
-    fn reads(self) -> bool {
-        matches!(self, Use::Read | Use::Update)
-    }
-
     fn writes(self) -> bool {
         matches!(self, Use::Write | Use::Update)
     }
@@ -574,7 +570,7 @@ impl Gen<'_> {
         let s = &d.shape;
         let reads = d.insn.flags().read & ARITHMETIC != 0;
         if reads || s.flags == Effect::Part && d.flags_wanted {
-            self.flags.to_host(&mut self.asm, self.counts);
+            self.flags.bring_back(&mut self.asm, self.counts);
         }
         // One that overwrites all the flags ends any interest in the ones before it.
         let wanted = s.flags != Effect::Full && d.flags_wanted;

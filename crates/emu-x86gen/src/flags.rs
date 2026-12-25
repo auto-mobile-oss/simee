@@ -162,7 +162,7 @@ fn scratch(asm: &mut Asm, op: Alu, b: Term, size: u8) {
                 Home::Area(m) => m,
             };
             let from = if let Rm::Reg(r) = b { r } else { 0 };
-            asm.modrm(Opcode::sized((op as u8) << 3 | 3 - u8::from(size == 1), size), SCRATCH2, b, low_byte(size, &[from]), &[]);
+            asm.modrm(Opcode::sized(((op as u8) << 3 | 3) - u8::from(size == 1), size), SCRATCH2, b, low_byte(size, &[from]), &[]);
         }
         Term::Imm(_) => on(asm, Operation::Alu(op), Rm::Reg(SCRATCH2), b, size),
     }
@@ -230,7 +230,7 @@ impl Flags {
     }
 
     /// Brings them into the host's flags. Changes [`SCRATCH2`].
-    pub fn to_host(&mut self, asm: &mut Asm, counts: &mut Counts) {
+    pub fn bring_back(&mut self, asm: &mut Asm, counts: &mut Counts) {
         if self.host {
             return;
         }
@@ -249,7 +249,7 @@ impl Flags {
     /// may still look at the flags.
     pub fn before_change(&mut self, writes: u16, needed: bool, asm: &mut Asm, counts: &mut Counts) {
         if needed && !self.saved && self.source.is_some_and(|s| s.uses() & writes != 0) {
-            self.to_host(asm, counts);
+            self.bring_back(asm, counts);
         }
     }
 
@@ -264,7 +264,7 @@ impl Flags {
     /// before the record is read. Changes [`SCRATCH2`].
     pub fn recorded(&mut self, asm: &mut Asm, counts: &mut Counts) {
         if self.record().is_none() {
-            self.to_host(asm, counts);
+            self.bring_back(asm, counts);
         }
     }
 }

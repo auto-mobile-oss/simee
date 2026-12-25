@@ -3808,6 +3808,7 @@ version = "0.5.1"
 name = "simee-emu-x86gen"
 version = "0.5.1"
 dependencies = [
+ "iced-x86",
  "simee-emu-x86cpu",
  "simee-emu-x86dec",
  "simee-emu-x86math",
