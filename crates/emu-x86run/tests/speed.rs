@@ -135,8 +135,21 @@ fn speed_of_the_runtime() {
         remote.clear_write_tags(black_box(0x5000));
         black_box(rig.area.run(&rig.code, &rig.memory, &one, interpret));
     });
-    measure("state() and the x87 registers back in", 20_000, || {
-        black_box(rig.area.state());
+    // Three ways the x87 registers can go: never touched (all above), used in a run by a guest that had them initial or not, and
+    // left initial by a guest while the host used its own.
+    let uses = rig.simple(USER, code!("fldz", "fstp st(0)", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    measure("in and out, with x87 registers in use", 20_000, || {
+        black_box(rig.area.run(&rig.code, &rig.memory, &one, uses));
+    });
+    let fpu = &mut rig.area.state().fpu.0;
+    fpu[..24].fill(0);
+    fpu[..2].copy_from_slice(&[0x7f, 3]);
+    fpu[32..160].fill(0);
+    measure("in and out, when the host used the x87 registers", 20_000, || {
+        // SAFETY: leaves the x87 stack empty.
+        unsafe {
+            std::arch::asm!("fldz", "fstp st(0)", out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _, out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _)
+        };
         black_box(rig.area.run(&rig.code, &rig.memory, &one, interpret));
     });
     let mut jump = code!("mov r11, rcx", "mov r10d, 0x77777777", "jmp qword ptr gs:[{S}]"; S = area::stub::INDIRECT).to_vec();
@@ -146,6 +159,7 @@ fn speed_of_the_runtime() {
         "981:", "call qword ptr gs:[{INTERPRET}]"; MODE = 2 | (3 << 2) | CodeMode::FLAT, S = area::stub::INDIRECT, INTERPRET = area::stub::INTERPRET),
         vec![point(0, 0, emu_x86gen::FlagsAt::Host)]);
     let (entry, _) = USER_PAGE.entry(0x6000, 6, 0);
+    assert_eq!(rig.run(interpret), Left::Interpret);
     rig.area.set_page(&key(0x6000, USER), entry, emu_x86cache::PageId(1));
     rig.area.set_jump(&key(0x6000, USER), hop);
     let hops = measure("1,000 jumps through the jump cache", 200, || {

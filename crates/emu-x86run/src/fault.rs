@@ -9,7 +9,7 @@
 //! statics that were set before it was installed, stores to plain memory, and calls only `sigaction`,
 //! `pthread_sigmask` and `raise` (signal-safety(7)).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_int, c_void};
 use std::io;
 use std::ops::Range;
@@ -42,6 +42,7 @@ thread_local! {
     /// The area whose code this thread is running, or null. Constant, and nothing to drop, so that reading it in a
     /// signal handler does nothing but read it.
     static HERE: AtomicPtr<Here> = const { AtomicPtr::new(std::ptr::null_mut()) };
+    static READY: Cell<bool> = const { Cell::new(false) };
     static STACK: RefCell<Option<AltStack>> = const { RefCell::new(None) };
 }
 
@@ -90,34 +91,58 @@ fn install_one(signal: c_int) -> io::Result<()> {
     }
 }
 
-/// A signal stack this module gave the thread.
-struct AltStack(#[allow(dead_code)] Mapping);
+/// What a signal stack needs for this handler and one it passes a fault on to, besides the kernel's frame.
+const ENOUGH: usize = 16 << 10;
+
+/// The signal stack this module gave the thread, and the one that was there before.
+struct AltStack {
+    ours: Mapping,
+    before: libc::stack_t,
+}
+
+/// The thread's signal stack.
+fn signal_stack() -> libc::stack_t {
+    let mut now = libc::stack_t { ss_sp: std::ptr::null_mut(), ss_flags: libc::SS_DISABLE, ss_size: 0 };
+    // SAFETY: only asks, into a local.
+    unsafe { libc::sigaltstack(std::ptr::null(), &mut now) };
+    now
+}
 
 impl Drop for AltStack {
     fn drop(&mut self) {
-        let off = libc::stack_t { ss_sp: std::ptr::null_mut(), ss_flags: libc::SS_DISABLE, ss_size: 0 };
-        // SAFETY: takes the stack out of use before its mapping goes. The thread is ending, and not in a handler.
-        unsafe { libc::sigaltstack(&off, std::ptr::null_mut()) };
+        // Somebody may have set another since, or none, as Rust's own runtime does at a thread's end after it freed `before`.
+        if signal_stack().ss_sp == self.ours.ptr().cast() {
+            // SAFETY: takes the stack out of use before its mapping goes, for the one whose owner took none back. The
+            // thread is ending, and not in a handler.
+            unsafe { libc::sigaltstack(&self.before, std::ptr::null_mut()) };
+        }
     }
 }
 
 /// Gives this thread a signal stack that is large enough, unless it has one.
 ///
-/// Rust's own is 8 KiB or little more, and the CPU's state on it alone can take most of that (AT_MINSIGSTKSZ).
+/// Rust's own is 8 KiB or little more, and the CPU's state on it alone can take most of that (AT_MINSIGSTKSZ). It is looked at
+/// once: a smaller one that is set later is its owner's mistake.
 pub(crate) fn ready_thread() {
+    if READY.get() {
+        return;
+    }
     STACK.with_borrow_mut(|stack| {
-        if stack.is_some() {
-            return;
-        }
         // SAFETY: reads the auxiliary vector.
         let frame = unsafe { libc::getauxval(libc::AT_MINSIGSTKSZ) } as usize;
-        let size = (frame.max(libc::MINSIGSTKSZ) + (64 << 10)).next_multiple_of(crate::sys::PAGE);
-        let memory = Mapping::zeroed(size).expect("a stack for signals");
+        let frame = frame.max(libc::MINSIGSTKSZ);
+        let before = signal_stack();
+        if before.ss_flags & libc::SS_DISABLE == 0 && before.ss_size >= frame + ENOUGH {
+            READY.set(true);
+            return;
+        }
+        let memory = Mapping::zeroed((frame + (64 << 10)).next_multiple_of(crate::sys::PAGE)).expect("a stack for signals");
         let new = libc::stack_t { ss_sp: memory.ptr().cast(), ss_flags: 0, ss_size: memory.len() };
         // SAFETY: the mapping stays until `AltStack` is dropped, which first takes it out of use.
         let r = unsafe { libc::sigaltstack(&new, std::ptr::null_mut()) };
         assert!(r == 0, "sigaltstack: {}", io::Error::last_os_error());
-        *stack = Some(AltStack(memory));
+        *stack = Some(AltStack { ours: memory, before });
+        READY.set(true);
     });
 }
 
@@ -138,7 +163,11 @@ pub(crate) fn guarded(here: &Here, run: impl FnOnce()) {
 extern "C" fn on_fault(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
     // SAFETY: the kernel passes a ucontext_t to a handler with SA_SIGINFO, for this handler to change.
     let regs = unsafe { &mut (*context.cast::<libc::ucontext_t>()).uc_mcontext.gregs };
-    if !claim(signal, regs) {
+    // One that a program sent is nobody's fault, wherever it found the thread; its context has the trap number of an older one
+    // (sigaction(2): a code of the kernel's is over 0).
+    // SAFETY: and a siginfo_t.
+    let sent = unsafe { (*info).si_code } <= 0;
+    if sent || !claim(signal, regs) {
         pass_on(signal, info, context);
     }
 }
@@ -230,5 +259,45 @@ fn pass_on(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(stack: &libc::stack_t) {
+        // SAFETY: a stack that the test's mapping keeps.
+        assert_eq!(unsafe { libc::sigaltstack(stack, std::ptr::null_mut()) }, 0);
+    }
+
+    #[test]
+    fn a_threads_own_signal_stack_is_kept_or_comes_back() {
+        let old = signal_stack();
+        let memory = Mapping::zeroed(1 << 20).expect("memory");
+        let large = libc::stack_t { ss_sp: memory.ptr().cast(), ss_flags: 0, ss_size: 1 << 20 };
+        set(&large);
+        ready_thread();
+        assert_eq!(signal_stack().ss_sp, large.ss_sp, "it is large enough");
+
+        READY.set(false);
+        // SAFETY: reads the auxiliary vector.
+        let least = unsafe { libc::getauxval(libc::AT_MINSIGSTKSZ) } as usize;
+        let small = libc::stack_t { ss_size: least.max(libc::MINSIGSTKSZ), ..large };
+        set(&small);
+        ready_thread();
+        assert_ne!(signal_stack().ss_sp, small.ss_sp);
+        assert!(signal_stack().ss_size > small.ss_size + ENOUGH);
+        // What the thread's end does.
+        STACK.take();
+        assert_eq!((signal_stack().ss_sp, signal_stack().ss_size), (small.ss_sp, small.ss_size));
+
+        // And one that was set later isn't taken away.
+        READY.set(false);
+        ready_thread();
+        set(&large);
+        STACK.take();
+        assert_eq!((signal_stack().ss_sp, signal_stack().ss_size), (large.ss_sp, large.ss_size));
+        set(&old);
     }
 }

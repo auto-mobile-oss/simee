@@ -6,7 +6,8 @@
 //! An entry is 32 bytes: the read tag, the write tag, the host page with [`flag`]s in its low bits, and a mask. A tag is
 //! the page's address with a *space* in its low 12 bits: a number that stands for a PCID until that PCID is
 //! flushed, when it gets another. So a flushed process's entries stop matching at once, and are
-//! replaced in time. The mask leaves the space out for a global page. The stub's compare is
+//! replaced in time. The mask leaves the space out for a global page, but not bit 11, which no space has: it is set
+//! in the write tag of an entry that may not be written. The stub's compare is
 //! `(address | current space) ^ tag & mask == 0`.
 //!
 //! The set follows from the address, and in its lower half, the processes', from the space too: programs forked from
@@ -86,8 +87,18 @@ impl Slot {
     }
 }
 
-/// An empty slot. Its tags match nothing: no space is 0.
-const EMPTY: Slot = Slot { read: 0, write: 0, host: 0, mask: u64::MAX };
+/// Spaces are 1 to 2,047.
+pub(crate) const SPACES: u16 = 1 << 11;
+
+/// The write tag of an entry that may not be written. It matches no address, page 0's included, under either mask: what is
+/// looked for has a space in its low 12 bits, and so never bit 11.
+const NO_WRITE: u64 = SPACES as u64;
+
+/// The mask of a global entry: all but the space.
+const GLOBAL_MASK: u64 = PAGE_MASK | NO_WRITE;
+
+/// An empty slot. Its read tag matches nothing: no space is 0.
+const EMPTY: Slot = Slot { read: 0, write: NO_WRITE, host: 0, mask: u64::MAX };
 
 /// What `space` turns the set of a lower half address by: another set for each of 1,024 spaces in a row.
 pub(crate) fn turn_of(space: u16) -> usize {
@@ -151,10 +162,10 @@ impl Second {
 
     /// Fills slot `i`, which is empty.
     pub fn put(&mut self, i: usize, va: u64, space: u16, host: u64, flags: u64, frame: u64) {
-        debug_assert!(self.get(i).is_none() && space != 0 && set_of(va, space) == i / WAYS);
+        debug_assert!(self.get(i).is_none() && (1..SPACES).contains(&space) && set_of(va, space) == i / WAYS);
         let read = va & PAGE_MASK | u64::from(space);
-        let write = if flags & flag::WRITABLE != 0 { read } else { EMPTY.write };
-        let mask = if flags & flag::GLOBAL != 0 { PAGE_MASK } else { u64::MAX };
+        let write = if flags & flag::WRITABLE != 0 { read } else { NO_WRITE };
+        let mask = if flags & flag::GLOBAL != 0 { GLOBAL_MASK } else { u64::MAX };
         let slot = Slot { read, write, host: host | flags, mask };
         self.store(i, slot);
         self.frames[i] = (frame >> 12) as u32;
@@ -199,7 +210,7 @@ impl Second {
     /// Takes the write tag of slot `i` away.
     pub fn make_read_only(&mut self, i: usize) {
         let mut slot = self.load(i);
-        slot.write = EMPTY.write;
+        slot.write = NO_WRITE;
         slot.host &= !flag::WRITABLE;
         self.store(i, slot);
     }

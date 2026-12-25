@@ -36,7 +36,8 @@ pub struct HostPage {
     pub(crate) stamp: u64,
 }
 
-fn new_stamp() -> u64 {
+/// A number that nothing else in the process has, and not 0.
+pub(crate) fn new_stamp() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -74,7 +75,8 @@ impl Memory {
 
     /// Takes away the mapping that is exactly `len` bytes at `at`.
     ///
-    /// No area enters translated code with an entry for it from now on. One that is in translated code
+    /// No access of [`Memory`]'s own is under way when this returns, and no area enters translated code with an
+    /// entry for it from now on. One that is in translated code
     /// may still use it: the caller frees the memory only once every vCPU has been outside, or has
     /// polled and gone in again through [`Area::run`](crate::Area::run).
     pub fn unmap(&self, at: u64, len: u64) -> Result<(), Error> {
@@ -102,66 +104,102 @@ impl Memory {
         self.stamp.load(Ordering::SeqCst)
     }
 
-    /// Where the `len` bytes at `at` are, when they are all in one piece of memory.
+    /// Where the `len` bytes at `at` are, when they are all in one piece of memory. Only an address: a mapping may
+    /// go away at any time ([`Memory::with`]).
     fn host(&self, at: u64, len: usize) -> Option<*mut u8> {
+        self.with(at, len, |p| p)
+    }
+
+    /// Calls `f` with where the `len` bytes at `at` are. They stay there until it returns: [`Memory::unmap`] waits.
+    fn with<R>(&self, at: u64, len: usize, f: impl FnOnce(*mut u8) -> R) -> Option<R> {
+        // RAM is there as long as `self`, and takes no lock.
         if let Some(range) = self.ram.host_range(at, len) {
-            return Some(range.as_ptr());
+            return Some(f(range.as_ptr()));
         }
         let mapped = self.mapped.read().unwrap_or_else(PoisonError::into_inner);
-        mapped.iter().find_map(|m| {
+        let to = mapped.iter().find_map(|m| {
             let offset = usize::try_from(at.checked_sub(m.at)?).ok()?;
             (offset.checked_add(len)? <= m.range.len()).then(|| m.range.as_ptr().wrapping_add(offset))
-        })
+        })?;
+        let done = f(to);
+        drop(mapped);
+        Some(done)
     }
 
     /// Copies the bytes at `at` to `into`. False when they aren't all memory, and then `into` is as it was.
     pub fn read(&self, at: u64, into: &mut [u8]) -> bool {
-        let Some(from) = self.host(at, into.len()) else { return false };
-        // SAFETY: `host` found all of the range in guest RAM or a mapping its owner keeps valid. Whoever
+        // SAFETY: `with` found all of the range in guest RAM or a mapping, and keeps it there. Whoever
         // writes it meanwhile is a guest, a device or another caller here: the accesses are
         // atomic where they are aligned, and torn bytes are what the guest would see.
-        unsafe {
-            match (into.len(), from.addr() % into.len().max(1)) {
-                (2, 0) => into.copy_from_slice(&AtomicU16::from_ptr(from.cast()).load(Ordering::Acquire).to_ne_bytes()),
-                (4, 0) => into.copy_from_slice(&AtomicU32::from_ptr(from.cast()).load(Ordering::Acquire).to_ne_bytes()),
-                (8, 0) => into.copy_from_slice(&AtomicU64::from_ptr(from.cast()).load(Ordering::Acquire).to_ne_bytes()),
-                _ => {
-                    for (i, b) in into.iter_mut().enumerate() {
-                        *b = AtomicU8::from_ptr(from.add(i)).load(Ordering::Acquire);
-                    }
-                }
-            }
-        }
-        true
+        self.with(at, into.len(), |from| unsafe { copy_out(from, into) }).is_some()
     }
 
     /// Stores `from` at `at`. False when that isn't all memory, and then nothing is stored.
     pub fn write(&self, at: u64, from: &[u8]) -> bool {
-        let Some(to) = self.host(at, from.len()) else { return false };
         // SAFETY: as in `read`.
-        unsafe {
-            match (from, to.addr() % from.len().max(1)) {
-                (&[a, b], 0) => AtomicU16::from_ptr(to.cast()).store(u16::from_ne_bytes([a, b]), Ordering::Release),
-                (&[a, b, c, d], 0) => AtomicU32::from_ptr(to.cast()).store(u32::from_ne_bytes([a, b, c, d]), Ordering::Release),
-                (&[a, b, c, d, e, f, g, h], 0) => {
-                    AtomicU64::from_ptr(to.cast()).store(u64::from_ne_bytes([a, b, c, d, e, f, g, h]), Ordering::Release);
-                }
-                _ => {
-                    for (i, b) in from.iter().enumerate() {
-                        AtomicU8::from_ptr(to.add(i)).store(*b, Ordering::Release);
-                    }
-                }
-            }
-        }
-        true
+        self.with(at, from.len(), |to| unsafe { copy_in(to, from) }).is_some()
     }
 
     /// Stores the low `size` bytes of `new` at `at` if they hold `old`, in one step that no CPU or device can
     /// get between, and otherwise answers what they hold. `size` is 1, 2, 4, 8 or 16. `None` where there isn't
     /// memory, and off x86-64 for 16 bytes or an address that isn't a multiple of `size`.
     pub fn compare_exchange(&self, at: u64, size: usize, old: u128, new: u128) -> Option<Result<(), u128>> {
-        let to = self.host(at, size)?;
-        exchange(to, size, old, new)
+        self.with(at, size, |to| exchange(to, size, old, new))?
+    }
+}
+
+/// Copies what is at `from` to `into`: one access if it is an aligned 2, 4 or 8 bytes.
+///
+/// # Safety
+///
+/// `from` has as many bytes, mapped, which everybody else uses atomically or through a guest.
+unsafe fn copy_out(from: *mut u8, into: &mut [u8]) {
+    // SAFETY: the caller's.
+    unsafe {
+        match (into.len(), from.addr() % into.len().max(1)) {
+            (2, 0) => into.copy_from_slice(&AtomicU16::from_ptr(from.cast()).load(Ordering::Acquire).to_ne_bytes()),
+            (4, 0) => into.copy_from_slice(&AtomicU32::from_ptr(from.cast()).load(Ordering::Acquire).to_ne_bytes()),
+            (8, 0) => into.copy_from_slice(&AtomicU64::from_ptr(from.cast()).load(Ordering::Acquire).to_ne_bytes()),
+            _ => {
+                // Bytes up to a multiple of 8, words, and bytes.
+                let (head, rest) = into.split_at_mut((from.addr().wrapping_neg() % 8).min(into.len()));
+                let after = from.add(head.len());
+                let (words, tail) = rest.as_chunks_mut::<8>();
+                let bytes = |to: &mut [u8], from: *mut u8| {
+                    for (i, b) in to.iter_mut().enumerate() {
+                        *b = AtomicU8::from_ptr(from.add(i)).load(Ordering::Acquire);
+                    }
+                };
+                bytes(head, from);
+                bytes(tail, after.add(8 * words.len()));
+                for (i, w) in words.iter_mut().enumerate() {
+                    *w = AtomicU64::from_ptr(after.add(8 * i).cast()).load(Ordering::Acquire).to_ne_bytes();
+                }
+            }
+        }
+    }
+}
+
+/// Copies `from` to `to`, as [`copy_out`].
+///
+/// # Safety
+///
+/// As for [`copy_out`].
+unsafe fn copy_in(to: *mut u8, from: &[u8]) {
+    // SAFETY: the caller's.
+    unsafe {
+        match (from, to.addr() % from.len().max(1)) {
+            (&[a, b], 0) => AtomicU16::from_ptr(to.cast()).store(u16::from_ne_bytes([a, b]), Ordering::Release),
+            (&[a, b, c, d], 0) => AtomicU32::from_ptr(to.cast()).store(u32::from_ne_bytes([a, b, c, d]), Ordering::Release),
+            (&[a, b, c, d, e, f, g, h], 0) => {
+                AtomicU64::from_ptr(to.cast()).store(u64::from_ne_bytes([a, b, c, d, e, f, g, h]), Ordering::Release);
+            }
+            _ => {
+                for (i, b) in from.iter().enumerate() {
+                    AtomicU8::from_ptr(to.add(i)).store(*b, Ordering::Release);
+                }
+            }
+        }
     }
 }
 
@@ -274,9 +312,9 @@ mod tests {
     #[test]
     fn copies_stay_inside_and_swaps_are_exact() {
         let m = memory();
-        let bytes: Vec<u8> = (0..16).collect();
+        let bytes: Vec<u8> = (0..32).collect();
         for at in 0..9u64 {
-            for len in 0..9usize {
+            for len in 0..33usize {
                 assert!(m.write(0x100 + at, &bytes[..len]));
                 let mut back = vec![0xff; len];
                 assert!(m.read(0x100 + at, &mut back));
@@ -299,6 +337,58 @@ mod tests {
             assert_eq!(around.iter().filter(|b| **b == 0x22).count(), size);
         }
         assert_eq!(m.compare_exchange(0xfffc, 8, 0, 0), None);
+    }
+
+    /// Whoever owns a mapping may free it once `unmap` returns.
+    #[test]
+    fn unmapping_waits_for_a_copy_that_is_under_way() {
+        const LEN: usize = 4 << 20;
+        const AT: u64 = 0x8000_0000;
+        let m = Arc::new(memory());
+        let range = host(LEN / 4096);
+        let fill = |byte: u8| {
+            // SAFETY: LEN leaked bytes, which nobody else uses unless `unmap` returned too early.
+            unsafe { std::ptr::write_bytes(range.as_ptr(), byte, LEN) }
+        };
+        let bytes = |expect: u8| {
+            // SAFETY: as above.
+            unsafe { std::slice::from_raw_parts(range.as_ptr(), LEN) }.iter().all(|b| *b == expect)
+        };
+        let copy = |write: bool| {
+            // SAFETY: the same bytes again.
+            m.map(unsafe { HostRange::from_raw(range.as_ptr(), LEN) }, AT).expect("mapped");
+            let started = Arc::new(std::sync::Barrier::new(2));
+            let other = std::thread::spawn({
+                let (m, started) = (m.clone(), started.clone());
+                move || {
+                    let mut buffer = vec![if write { 2 } else { 0 }; LEN];
+                    started.wait();
+                    let done = if write { m.write(AT, &buffer) } else { m.read(AT, &mut buffer) };
+                    (done, buffer)
+                }
+            });
+            started.wait();
+            std::thread::sleep(std::time::Duration::from_micros(200));
+            m.unmap(AT, LEN as u64).expect("unmapped");
+            other
+        };
+        let mut under_way = 0;
+        for _ in 0..20 {
+            fill(1);
+            let other = copy(false);
+            fill(3);
+            let (done, read) = other.join().expect("the reader");
+            assert!(read.iter().all(|b| *b == u8::from(done)), "it read what came after");
+            under_way += u32::from(done);
+
+            fill(1);
+            let other = copy(true);
+            fill(3);
+            let (done, _) = other.join().expect("the writer");
+            assert!(bytes(3), "it wrote after");
+            under_way += u32::from(done);
+        }
+        assert!(under_way > 0, "no copy began before the memory went");
     }
 
     #[cfg(target_arch = "x86_64")]
