@@ -12,6 +12,7 @@ name: x86 use
 #
 #   parts: boot ui work     a job for each: boot (first and second boot, idle, memory), ui (steps of the API, tap to frame, app
 #                           starts, frames), work (adb, transfers, CPU loads in the guest, new code, ART, installing, dex2oat)
+#                           ab, short, one (a comparison of simee's own arms; both boots, memory and program starts; that with 1 vCPU)
 #                           nothing after the colon: only the tests of `emus`, and how each went
 #   arms: qemu soft kvm     in this order in odd rounds and the other way round in even ones
 #   rounds: 3
