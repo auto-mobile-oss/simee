@@ -17,7 +17,7 @@ use emu_x86dec::Mode;
 
 use crate::case::{Case, NAMES, msrs};
 use crate::engine::Engine;
-use crate::forms::runs_alone;
+use crate::forms::{cpu_model, runs_alone};
 use crate::layout::{self, HIGH, MONITOR, Ram};
 use crate::monitor::{CURRENT, DONE, DONE_PORT, LEFT};
 use crate::outcome::{End, Outcome, Slot, System, port_value, visible};
@@ -180,7 +180,7 @@ impl Kvm {
         let mut ram = Memory(ram);
         layout::build(&mut ram, SLOTS);
         let mut vcpu = vm.create_vcpu(0)?;
-        vcpu.set_exact_cpuid(&cpuid(&CpuModel::android(physical_bits, None)))?;
+        vcpu.set_exact_cpuid(&cpuid(&cpu_model(physical_bits)))?;
         // Memory types and fast strings as firmware leaves them.
         vcpu.set_firmware_state()?;
         let ready = ready();
