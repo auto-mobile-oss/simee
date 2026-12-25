@@ -384,8 +384,8 @@ fn blob_window(place: GpuPlace, renderer: &Arc<emu_gfxstream::Renderer>) -> Arc<
     let renderer = renderer.clone();
     let export = Box::new(move |id| renderer.export_blob(id).map(|(fd, _)| fd).map_err(|e| e.to_string()));
     let slots = virtio::blob_window::Slots {
-        map: Box::new(|host, at| crate::hv::map_raw(host, at).map_err(|e| format!("KVM memory slot: {e}"))),
-        unmap: Box::new(|at, len| crate::hv::unmap_raw(at, len).map_err(|e| e.to_string())),
+        map: Box::new(|host, at| crate::hv::map_memory(host, at).map_err(|e| e.to_string())),
+        unmap: Box::new(|at, len| crate::hv::unmap_memory(at, len).map_err(|e| e.to_string())),
     };
     Arc::new(virtio::blob_window::BlobWindow::new(place.shm.0, place.page, export, slots))
 }
