@@ -37,6 +37,18 @@ matters, add pf/dummynet on runners that allow sudo (hosted macOS runners do).
   reachable, so app code using `NWPathMonitor` sees no network (verified). URLSession itself reports
   -1003/-1004 rather than airplane mode's -1009, because its internal path evaluation doesn't go
   through the exported getter.
+- **Connections open when it goes offline (#4102):** a stream already open is shut down
+  (`shutdown(SHUT_RDWR)`), and every hooked call on it then fails with `ECONNRESET`. An idle app
+  makes no call that would notice, so one thread per process looks every 250 ms, only while the
+  process has a remote socket open; the kernel's shutdown is what wakes a blocked `recv`, `send`,
+  `select`, `poll` or `kevent`. Each stream's peer is matched afresh against the rules in effect, by
+  the name the stream itself gave (TLS SNI or HTTP `Host`), else the one its address had when it
+  connected, so a rule for one of two hosts that share an address ends only its own streams. The
+  descriptor is held while it is looked at: a `close` or `dup2` of it waits those few system calls,
+  so a reused number is never shut down. The peer sees an ordinary close, which a real network loss
+  wouldn't send. Not ended: connections the app accepted, descriptors numbered 8192 and up, copies
+  made with `dup` or `dup2` (they aren't shaped at all), and HTTP/3 connections, whose datagram sends
+  fail instead while what arrives is still delivered.
 - **Latency:** TCP pays one round trip at connect (blocking or not) and one per request/response
   turnaround. UDP is a true delay line: each datagram is released at its kernel arrival time
   (`SO_TIMESTAMP`) plus the latency, so a burst arrives together and request/response pays exactly

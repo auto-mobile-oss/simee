@@ -4257,7 +4257,9 @@ mod tests {
     #[test]
     fn install_if_changed_skips_the_build_simee_installed_until_it_or_the_device_changes() {
         crate::isolate_for_tests();
-        let (mut s, root, adb, _emulator) = session("install-if-changed");
+        // Its own AVD: the record of what was installed is the device's, in the process's state directory.
+        let (mut s, root, adb, _emulator) = session_on("install-if-changed", "install-if-changed", |_, _| {});
+        let run = |s: &mut Session, method: &str, p: Value| run_on("install-if-changed", s, method, p);
         let tools = root.join("sdk/platform-tools");
         let dumpsys_for = |when: &str, user0: bool| {
             std::fs::write(
