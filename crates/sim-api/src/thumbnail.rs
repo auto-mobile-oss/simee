@@ -75,10 +75,9 @@ fn capture(s: &mut Session, t: &Target, long: u32) -> Result<Frame, String> {
     match t.platform {
         Platform::Android => s.android.backend().device(&t.udid)?.thumbnail(long),
         Platform::Ios => {
-            let shot = crate::ios::call(&mut s.ios, "screenshot", &json!({"device": t.udid, "max_size": long}))?;
-            let png = shot["png"].as_str().ok_or("the screenshot had no PNG")?;
-            let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png).map_err(|e| e.to_string())?;
-            Ok(thumb::shrink(&sim_core::frame::decode_png(&png)?, long))
+            let ask = json!({"device": t.udid, "max_size": long});
+            let (_, frame) = crate::params::shot_frame(|| crate::ios::call(&mut s.ios, "screenshot", &ask))?;
+            Ok(thumb::shrink(&frame, long))
         }
     }
 }

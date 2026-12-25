@@ -5,8 +5,12 @@
 //! Scaling only shrinks the picture. Coordinates a caller sends back (`tap`, `swipe`) stay in the
 //! full-size screen's units, whatever size the image was sent at.
 
+use std::borrow::Cow;
+
 use crate::colorvision::Simulation;
 use crate::frame::{Frame, encode_rgba};
+
+mod jpeg;
 
 /// The image encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,30 +149,25 @@ impl Shape {
         }
     }
 
+    /// `frame`'s pixels at this shape, before any encoding: resized and simulated as it says.
+    pub fn pixels<'a>(&self, frame: &'a Frame) -> Cow<'a, Frame> {
+        let (w, h) = self.target(frame.width, frame.height);
+        let src = if (w, h) == (frame.width, frame.height) { Cow::Borrowed(frame) } else { Cow::Owned(resize(frame, w, h)) };
+        match self.simulate {
+            Some(sim) => Cow::Owned(sim.frame(&src)),
+            None => src,
+        }
+    }
+
     /// `frame` at this shape: the image's width, height and encoded bytes.
     pub fn render(&self, frame: &Frame) -> Result<(u32, u32, Vec<u8>), String> {
-        let (w, h) = self.target(frame.width, frame.height);
-        let resized;
-        let src = if (w, h) == (frame.width, frame.height) {
-            frame
-        } else {
-            resized = resize(frame, w, h);
-            &resized
-        };
-        let simulated;
-        let src = match self.simulate {
-            Some(sim) => {
-                simulated = sim.frame(src);
-                &simulated
-            }
-            None => src,
-        };
+        let src = self.pixels(frame);
         let bytes = match self.format {
             Format::Png => encode_rgba(src.width, src.height, &src.rgba)?,
-            Format::Jpeg => encode_jpeg(src, self.quality)?,
-            Format::Raw => src.rgba.clone(),
+            Format::Jpeg => encode_jpeg(&src, self.quality)?,
+            Format::Raw => return Ok((src.width, src.height, src.into_owned().rgba)),
         };
-        Ok((w, h, bytes))
+        Ok((src.width, src.height, bytes))
     }
 }
 
@@ -272,17 +271,13 @@ fn taps(src: usize, dst: usize) -> Vec<(usize, Vec<f32>)> {
 }
 
 /// `frame` as a baseline JPEG at `quality` (1-100); alpha is dropped. Chroma is subsampled 2x2
-/// below quality 90, kept whole at 90 and over.
+/// below quality 90, kept whole at 90 and over. A large frame is encoded on up to four threads.
 pub fn encode_jpeg(frame: &Frame, quality: u8) -> Result<Vec<u8>, String> {
     let side = |n: u32| u16::try_from(n).ok().filter(|n| *n > 0);
     let (Some(w), Some(h)) = (side(frame.width), side(frame.height)) else {
         return Err(format!("a JPEG is 1-65535 pixels a side, not {}x{}", frame.width, frame.height));
     };
-    let mut out = Vec::with_capacity(frame.rgba.len() / 16 + 1024);
-    jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100))
-        .encode(&frame.rgba, w, h, jpeg_encoder::ColorType::Rgba)
-        .map_err(|e| e.to_string())?;
-    Ok(out)
+    jpeg::encode(&frame.rgba, w, h, quality.clamp(1, 100), sim_png::strips::threads())
 }
 
 #[cfg(test)]
