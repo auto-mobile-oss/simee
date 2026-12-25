@@ -568,6 +568,7 @@ mod tests {
     use std::sync::Arc;
 
     use emu_hvf::{GuestRam, RamRange};
+    use emu_x86cpu::efer;
     use emu_x86walk::By;
 
     use super::*;
@@ -599,6 +600,32 @@ mod tests {
         let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu)));
         let said = again.expect_err("nobody else ran");
         assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("register 0: 2 interpreted, 1 generated")), "{said:?}");
+    }
+
+    /// `xor` leaves AF open (SDM volume 2, XOR), and `syscall` has it in R11.
+    #[test]
+    fn a_flag_that_is_open_is_not_compared_in_r11() {
+        const AT: u64 = 0x8_0000;
+        let mut r = Rig::new(1);
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
+        // xor eax, eax; syscall
+        assert!(r.inner.memory.write(AT, &[0x31, 0xc0, 0x0f, 0x05]));
+        let mut s = kernel();
+        s.msr.efer |= efer::SCE;
+        (s.msr.star, s.msr.lstar) = (8 << 32, AT + 0x100);
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, s);
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        for af in [0, rflags::AF].repeat(4) {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[4]) = (AT, 0x9_0800);
+            s.rflags = rflags::fixed(af);
+            assert!(cpu.translated(code).is_ok());
+            // The first miss is the interpreter's, and may end there.
+            assert!([AT, AT + 2, AT + 0x100].contains(&cpu.regs.get_mut().rip));
+        }
+        assert_eq!(cpu.regs.get_mut().rip, AT + 0x100);
     }
 
     /// Nobody watches the bytes of a block that is forgotten, so a store to them from inside it wouldn't be noticed.
