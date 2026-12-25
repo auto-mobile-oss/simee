@@ -27,6 +27,31 @@ const FLOOR_SHADOW_BLEND: wgpu::BlendState = wgpu::BlendState {
 /// The scene shader: scene.wgsl with environment.wgsl (#1378, the glass) appended, then one file
 /// per environment preset (#1766), one sorted line each. One module, so the files share one
 /// namespace: a test checks no name is defined twice.
+/// Scratch (#5227): `wgsl` with the body of each function `SIMEE_STUB` names (comma separated) replaced
+/// by a zero value of its return type.
+fn stubbed(wgsl: &str) -> String {
+    let mut s = wgsl.to_owned();
+    for name in std::env::var("SIMEE_STUB").unwrap_or_default().split(',').filter(|n| !n.is_empty()) {
+        let Some(at) = s.find(&format!("fn {name}(")) else { continue };
+        let Some(open) = s[at..].find('{').map(|i| at + i) else { continue };
+        let Some((_, ret)) = s[at..open].rsplit_once("->") else { continue };
+        let ret = ret.trim().rsplit(") ").next().unwrap_or_default().trim().to_owned();
+        let mut depth = 0;
+        let end = s[open..].char_indices().find_map(|(i, c)| {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(open + i)
+        });
+        let Some(end) = end else { continue };
+        s.replace_range(open..=end, &format!("{{ return {ret}(); }}"));
+        eprintln!("STUBBED {name} -> {ret}");
+    }
+    s
+}
+
 pub(crate) const SCENE_WGSL: &str = concat!(
     include_str!("scene.wgsl"),
     "\n",
@@ -973,7 +998,7 @@ impl Gpu {
     fn new(device: &wgpu::Device, key: Option<DeviceKey>, color: wgpu::TextureFormat, readable: bool) -> Gpu {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("simee scene"),
-            source: wgpu::ShaderSource::Wgsl(SCENE_WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(stubbed(SCENE_WGSL).into()),
         });
         let frame_layout = textured_layout(device, FRAME_BYTES);
         let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1064,7 +1089,7 @@ impl Gpu {
         });
         let blit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("simee scene blit"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("blit.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(stubbed(include_str!("blit.wgsl")).into()),
         });
         Gpu {
             key,
