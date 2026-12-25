@@ -347,7 +347,6 @@ class Bench:
             adb = f"{os.environ['ANDROID_HOME']}/platform-tools/adb"
             subprocess.run([adb, "-s", "emulator-5554", "shell", "sync"], timeout=60, check=True)
 
-        subprocess.run(["cp", "-a", "--sparse=always", self.avd, self.fresh], check=True)
         self.boot("first", "kvm", "completed", settle=settle)
         if self.failed:
             sys.exit("the first boot failed")
@@ -413,21 +412,41 @@ class Bench:
             found[SLEEPS.get(op, f"futex {op}")] = (seconds + ns / 1e9, times + maps.get("@n", {}).get(key, 0))
         return found, took
 
+    def order(self):
+        return [r for r in self.set["references"].split() if r != "none"] + list(self.arms)
+
+    def new_disks(self):
+        """The first boots, before all others and with a table of their own: it can be read while the others run."""
+        until, rounds, order = self.set["until"], int(self.set["rounds"]), self.order()
+        times = {a: [] for a in order}
+        self.avd.rename(self.fresh)
+        for n in range(rounds):
+            for arm in order if n % 2 == 0 else reversed(order):
+                self.restore(self.fresh)
+                times[arm].append(self.boot(f"{arm}-first-{n + 1}", arm, until)[0].get(until))
+        self.restore(self.fresh)
+        rows = []
+        for a in order:
+            got = [ms / 1000 for ms in times[a] if ms is not None]
+            anrs = " ".join(str(len(self.anrs[f"{a}-first-{n + 1}"])) for n in range(rounds))
+            rows.append([a, f"{statistics.median(got):.1f}" if got else "never", " ".join(f"{s:.1f}" for s in got), anrs])
+        text = ["", f"### First boots of a new disk to {until}", "", "| | median s | each s | ANRs, each |", "|---|---|---|---|"]
+        text += ["| " + " | ".join(r) + " |" for r in rows]
+        text += [f"Did not get there: {', '.join(self.failed)}"] if self.failed else []
+        (self.out / "first.md").write_text("\n".join(text) + "\n")
+        print(*text, sep="\n", flush=True)
+
     def run(self):
         until, rounds = self.set["until"], int(self.set["rounds"])
         names = list(self.arms)
-        order = [r for r in self.set["references"].split() if r != "none"] + names
+        order = self.order()
         self.first()
         times, logs = {a: [] for a in order}, {}
-        self.firsts = {a: [] for a in order}
         for n in range(rounds):
             for arm in order if n % 2 == 0 else reversed(order):
                 self.restore()
                 took, logs[arm] = self.boot(f"{arm}-{n + 1}", arm, until)
                 times[arm].append(took)
-                if self.set["first"] == "yes":
-                    self.restore(self.fresh)
-                    self.firsts[arm].append(self.boot(f"{arm}-first-{n + 1}", arm, until)[0])
         profiles, counted, waits = {}, {}, {}
         if self.set["cpu"] == "soft" and self.set["counts"] != "no":
             for arm in names:
@@ -460,11 +479,6 @@ class Bench:
                 row(f"{NAMES[what]}, median s", lambda a, got=got: f"{statistics.median(got[a]):.1f}" if got[a] else "never")
                 row(f"{NAMES[what]}, each s", lambda a, got=got: " ".join(f"{s:.1f}" for s in got[a]))
         rounds = range(1, 1 + int(self.set["rounds"]))
-        if self.set["first"] == "yes":
-            got = {a: [t[until] / 1000 for t in self.firsts[a] if t.get(until) is not None] for a in order}
-            row(f"first boot of a new disk: {NAMES[until]}, median s", lambda a: f"{statistics.median(got[a]):.1f}" if got[a] else "never")
-            row(f"first boot of a new disk: {NAMES[until]}, each s", lambda a: " ".join(f"{s:.1f}" for s in got[a]))
-            row("first boot of a new disk: ANRs, each", lambda a: " ".join(str(len(self.anrs.get(f"{a}-first-{n}", []))) for n in rounds))
         row("ro.hw_timeout_multiplier in the guest", lambda a: " ".join(self.stretched.get(f"{a}-{n}", "?") for n in rounds))
         guest = lambda a: [t for n in rounds if len(t := self.idle.get(f"{a}-{n}", [])) == 7]
         row("the guest's own count at completed, s of all vCPUs: busy", lambda a: " ".join(f"{sum(t) - t[3] - t[4]:.1f}" for t in guest(a)))
@@ -534,6 +548,8 @@ class Bench:
             lines = re.findall(r"(?m)^bench: (\d+)\| (.*)", counted.get(a, ""))
             for cpu in dict.fromkeys(cpu for cpu, _ in lines):
                 text += ["", f"Counts of {a}, vCPU {cpu}:", "", "```", *(line for of, line in lines if of == cpu), "```"]
+        if (firsts := self.out / "first.md").exists():
+            text += firsts.read_text().splitlines()
         (self.out / "table.md").write_text("\n".join(text) + "\n")
         print("\n=== TABLE", *text, "=== END", sep="\n", flush=True)
         if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -546,6 +562,8 @@ if __name__ == "__main__":
             plan()
         case ["count", tree]:
             count(tree)
+        case ["first"]:
+            Bench().new_disks()
         case ["boot"]:
             Bench().run()
         case _:
