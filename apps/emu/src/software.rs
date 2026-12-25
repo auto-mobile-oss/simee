@@ -192,25 +192,10 @@ fn with_qemu_hint(failure: &str, named: Option<&str>) -> String {
     format!("{}; -accel off{unset} runs the guest in QEMU, without KVM", failure.trim_end_matches('.'))
 }
 
-/// How many vCPUs a guest gets on `cpu` when its AVD has `avd` and `-cores` asks for `asked`, and what to say when the AVD
-/// doesn't get its own. More than simee's own CPU has, asked for by name, is the machine's to refuse.
-fn vcpus(cpu: Cpu, asked: Option<u32>, avd: u32) -> (u32, Option<String>) {
-    match (cpu, asked) {
-        (Cpu::Soft(_), None) if avd > 1 => {
-            (1, Some(format!("emu: the guest gets 1 vCPU, not the AVD's {avd}: simee's own x86-64 CPU runs no more yet")))
-        }
-        _ => (asked.unwrap_or(avd), None),
-    }
-}
-
 /// Runs the guest on simee's own board, on `cpu`, until it powers off, faults or is stopped, booting it again
 /// when it resets; the exit code.
 fn run_own(inst: &instance::Instance, opts: &args::Opts, cpu: Cpu, launched: std::time::Instant, stop: &Arc<AtomicBool>) -> Result<i32> {
-    let (cpus, notice) = vcpus(cpu, opts.cores, inst.plan(opts).cpus);
-    if let Some(notice) = notice {
-        eprintln!("{notice}");
-    }
-    let config = || inst.x86_config(opts, launched, cpu, cpus);
+    let config = || inst.x86_config(opts, launched, cpu);
     let mut cfg = config()?;
     if opts.quit_after_boot.is_some() {
         let stopping = stop.clone();
@@ -632,18 +617,6 @@ mod tests {
         for board in [None, Some(Kind::Native), Some(Kind::Qemu), Some(ours)] {
             assert_eq!(with_cpu(board, Cpu::Kvm), board);
         }
-    }
-
-    #[test]
-    fn an_avds_guest_gets_the_one_vcpu_there_is_and_one_asked_for_by_name_what_it_asks() {
-        let soft = Cpu::Soft(Engine::Translate);
-        let (n, said) = vcpus(soft, None, 4);
-        assert_eq!(n, 1);
-        assert!(said.expect("a notice").contains("not the AVD's 4"));
-        assert_eq!(vcpus(soft, None, 1), (1, None));
-        assert_eq!(vcpus(soft, Some(2), 4), (2, None), "the machine refuses it with what to do");
-        assert_eq!(vcpus(Cpu::Kvm, None, 4), (4, None));
-        assert_eq!(vcpus(Cpu::Kvm, Some(2), 4), (2, None));
     }
 
     #[test]

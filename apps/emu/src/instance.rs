@@ -565,17 +565,10 @@ impl Instance {
         self.config_of(plan, opts, launched)
     }
 
-    /// The same for simee's own x86 board, with `cpus` vCPUs on `cpu`.
+    /// The same for simee's own x86 board, on `cpu`.
     #[cfg(soft)]
-    pub fn x86_config(
-        &self,
-        opts: &Opts,
-        launched: std::time::Instant,
-        cpu: emu_vmm::hv::x86::Cpu,
-        cpus: u32,
-    ) -> Result<emu_vmm::MachineConfig> {
+    pub fn x86_config(&self, opts: &Opts, launched: std::time::Instant, cpu: emu_vmm::hv::x86::Cpu) -> Result<emu_vmm::MachineConfig> {
         let mut plan = self.plan(opts);
-        plan.cpus = cpus;
         plan.timeout_multiplier = own_board_multiplier(cpu, timeouts_var().as_deref())?;
         self.config_of(plan, opts, launched)
     }
