@@ -259,6 +259,32 @@ many in its time: a boot to completed ran 12 to 15 million (interpreted instruct
   synchronizing; other JITs rely on it. A build option links through pointers in data instead, which is
   defined, costs 0.2 to 0.4 cycles more warm (measured) and more when cold (estimated). The soak in piece 15 runs both.
 
+### Tried, and left out
+
+The branches have the code. The first three were booted: API 36 to completed on an EPYC 9V74, each added to the one before it, five alternated
+rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Medians in seconds, with the lowest and highest:
+
+| vCPUs | Before | SYSCALL's registers | and the miss | and `iretq`, `cld`, `std` | Patched QEMU |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 70.7 (65.6 to 78.1) | 67.0 (66.4 to 72.2) | 68.5 (66.4 to 70.1) | 70.0 (66.0 to 72.5) | 145.3 (120.5 to 165.1) |
+| 4 | 43.5 (42.7 to 44.6) | 43.3 (42.9 to 44.6) | 44.3 (42.7 to 45.0) | 44.0 (42.7 to 44.4) | 60.5 (59.1 to 67.9) |
+
+- **What decides SYSCALL compared register by register** at each of 52 million entries into translated code: 34 cycles to 12 in a loop (Xeon
+  6975P-C). No gain in a boot. `work/4837-learn-calls`.
+- **A miss that goes on right behind its call** once its entry is there, without the stub's second look: 87 ns to 74 for a miss with a walk
+  (Xeon 8573C). A boot has 20 million, so 0.25 s by arithmetic, and no gain could be measured. `work/4837-hand-over`. Rust called from the stub,
+  so that the block isn't left at all, would save part of the same, and needs a second `&mut Area` and a way for a panic across assembly.
+  Not booted.
+- **`iretq`, `cld` and `std` without the interpreter:** 0.7 million fewer interpreted instructions of 17 million. No gain in a boot.
+  `work/4837-iretq`.
+- **The outer entry right before the block**, so that it goes on without a jump: 0.2 to 1.3 cycles less for a link from another page (Xeon
+  6975P-C and EPYC 9V45), and 4 to 9 bytes more a block. The cache's records, and copies of blocks, would have to tell a block's first byte
+  from its start. Not booted. `work/x86-links-fall-final`.
+- **A second table twice as large** (2,048 sets of 4): about 20% fewer misses in a model of a boot's accesses. But loads scattered over 2,048
+  pages went from 72 to 83 cycles (EPYC 9V74), and a flush of everything from 10,400 to 18,700 (EPYC 7763). Not booted.
+  `work/x86-links-ways-final`.
+- **MXCSR always loaded at an entry**, not only when it isn't there already: neither built nor measured in a boot.
+
 ### Interrupts
 
 Every link that goes backward or leaves the page, and every indirect jump, polls one word. Between polls, guest
