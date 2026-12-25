@@ -10,6 +10,9 @@
 //! - code that is in use: an interrupt gathers everyone, the code is written, and each executes CPUID before it goes on
 //!   (SDM 3A, "Handling Self- and Cross-Modifying Code").
 //!
+//! After each walk a vCPU also writes a number into its own next instruction, in a page that only it runs, and adds to a word beside the
+//! next vCPU's code of that kind: what it runs then is new at once ("Self-Modifying Code", in the same place), whoever took the block away.
+//!
 //! How the vCPUs' instructions fall between each other is different every time, and no answer depends on it. The next change starts
 //! when all have answered the last, and a vCPU's answers have their places in its log. So what it ran after its answer to change n is
 //! as n left it, or as n + 1 does if that is under way: until the answer both are right, for each access by itself. The test goes
@@ -48,6 +51,9 @@ const FRAMES: u64 = 0x20_0000;
 const FRAME_COUNT: usize = 32;
 /// The page tables: three upper ones for each process, the shared region's, and two for each other region of a process.
 const TABLES: u64 = 0x24_0000;
+/// Each vCPU's page with the function that changes itself, and in there the word its neighbor adds to.
+const SELVES: u64 = 0x27_0000;
+const BESIDE: i32 = 0x3c;
 /// What a vCPU has for itself, a page each.
 const OWN: u64 = 0x28_0000;
 const ORDERS: u64 = 0x2a_0000;
@@ -77,6 +83,10 @@ const SAVED: i32 = 0x48;
 const LIMIT: i32 = 0x50;
 const FULL: i32 = 0x58;
 const DESCRIPTOR: i32 = 0x60;
+const BUSY: i32 = 0x70;
+/// The function that changes itself, and the word beside the neighbor's.
+const ITSELF: i32 = 0x78;
+const NEIGHBOR: i32 = 0x80;
 
 const READY: u64 = word(0);
 const LOCK: u64 = word(1);
@@ -101,6 +111,8 @@ const FAULT: u64 = 2;
 const IS_FAULT: u64 = 0x100;
 /// The vector. The next entry is RIP.
 const BAD: u64 = 3;
+/// The number that an instruction had which was written just before. It has to be the walk's.
+const OWN_CODE: u64 = 4;
 
 // How a vCPU drops entries.
 const BY_INVLPG: usize = 0;
@@ -532,7 +544,7 @@ impl Maker {
     fn entry(&mut self, at: usize, frame: Option<usize>) -> u64 {
         let Some(frame) = frame else { return 0 };
         let global = if parts(at).1 == 0 { GLOBAL } else { 0 };
-        FRAMES + PAGE * frame as u64 | PRESENT | WRITABLE | global | self.random.of(&[0, ACCESSED, ACCESSED | DIRTY])
+        (FRAMES + PAGE * frame as u64) | PRESENT | WRITABLE | global | self.random.of(&[0, ACCESSED, ACCESSED | DIRTY])
     }
 
     fn page(&mut self) -> usize {
@@ -703,7 +715,8 @@ impl Maker {
                 }
                 let _ = write!(told, "{:?}", &self.state.map[place(space, region, 0)..][..PAGES]);
                 self.made.told[number] = told;
-                self.store(upper(space, 2) + 8 * region as u64, new | PRESENT | WRITABLE | self.random.of(&[0, ACCESSED]));
+                let accessed = self.random.of(&[0, ACCESSED]);
+                self.store(upper(space, 2) + 8 * region as u64, new | PRESENT | WRITABLE | accessed);
                 let pages: Vec<_> = (0..PAGES).map(|page| place(space, region, page)).collect();
                 self.drop(number, &pages, true);
             }
@@ -919,6 +932,24 @@ fn change(a: &mut CodeAssembler, cpus: usize, begin: &mut CodeLabel, obey: CodeL
     a.ret()
 }
 
+/// Stores ebx into the instruction after the store, whose number is what the log gets. It ends before [`BESIDE`], and begins a line.
+fn change_itself() -> Vec<u8> {
+    let code = assemble(64, 0, |a| {
+        // Some time, for the neighbor.
+        for _ in 0..4 {
+            a.lock().inc(dword_ptr(r13 + BUSY))?;
+        }
+        // mov dword ptr [rip + 1], ebx; mov eax, 0
+        a.db(&[0x89, 0x1d, 1, 0, 0, 0, 0xb8, 0, 0, 0, 0])?;
+        a.mov(dword_ptr(rdi + 4), OWN_CODE as i32)?;
+        a.mov(dword_ptr(rdi), eax)?;
+        a.add(rdi, 8)?;
+        a.ret()
+    });
+    assert!(code.len() <= BESIDE as usize, "{}", code.len());
+    code
+}
+
 /// Exceptions. One ends the walk it happened in, or the guest when it isn't a page fault.
 fn exceptions(a: &mut CodeAssembler, page_fault: &mut CodeLabel, bad: &mut [(u8, CodeLabel)], done: CodeLabel) -> Asm {
     let mut counted = a.create_label();
@@ -1040,6 +1071,10 @@ fn code(a: &mut CodeAssembler, cpus: usize) -> Asm {
     a.mov(dword_ptr(rdi + 4), END as i32)?;
     a.mov(dword_ptr(rdi), eax)?;
     a.add(rdi, 8)?;
+    a.mov(ebx, eax)?;
+    a.call(qword_ptr(r13 + ITSELF))?;
+    a.mov(rax, qword_ptr(r13 + NEIGHBOR))?;
+    a.lock().inc(dword_ptr(rax))?;
     a.mov(ebx, dword_ptr(r12 + 24))?;
     a.add(r12, 32)?;
     a.lea(rax, qword_ptr(r14 + 32 * WALK_COUNT as i32))?;
@@ -1109,7 +1144,10 @@ fn guest(mode: Mode, made: &Made) -> Guest {
         g.word(own + SPACE as u64, u32::MAX.into());
         g.word(own + ANSWER as u64, answers_at(cpu));
         (0..SPACES).for_each(|space| g.word(own + ROOTS as u64 + 8 * space as u64, cr3_of(cpu, space)));
-        g.word(own + LEFT as u64 & !7, 40 << 32);
+        g.word((own + LEFT as u64) & !7, 40 << 32);
+        g.ram.write(SELVES + PAGE * cpu as u64, &change_itself()).expect("in RAM");
+        g.word(own + ITSELF as u64, SELVES + PAGE * cpu as u64);
+        g.word(own + NEIGHBOR as u64, SELVES + PAGE * ((cpu + 1) % setup.cpus) as u64 + BESIDE as u64);
         g.word(own + LIMIT as u64, log_at(cpu) + LOG_SIZE - 0x1_0000);
         for (i, w) in walks.iter().enumerate() {
             let words = [w.entry, w.again, u64::from(w.fuel) | u64::from(w.space) << 32, w.tries.into()];
@@ -1187,6 +1225,7 @@ impl Made {
         match kind {
             0 => {}
             END => return format!("the end of walk {low}"),
+            OWN_CODE => return format!("ran {low} in the instruction it wrote"),
             FAULT => return format!("page fault, error code {:x}, at the next entry's address", u64::from(low) & !IS_FAULT),
             BAD => return format!("exception {low}, at the next entry's address"),
             _ => return format!("{entry:x}"),
@@ -1275,6 +1314,11 @@ impl Made {
                     faulted = true;
                     sums.faults += 1;
                     i += 1;
+                }
+                OWN_CODE if last.is_none() && log.entries[..i].last().is_some_and(|e| e >> 32 == END) => {
+                    if entry as u32 as usize != walks {
+                        return Err((i, answered, format!("{walks}, which was written just before")));
+                    }
                 }
                 _ => return wrong(i),
             }
