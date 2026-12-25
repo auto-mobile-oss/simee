@@ -1,9 +1,9 @@
 //! Mappings and code that change at random while 2 to 4 vCPUs run it, against all that leads from block to block: links, the jump
 //! cache, predicted returns and evictions. `invalidate.rs` has the same for one vCPU, where every answer is known beforehand.
 //!
-//! Every vCPU goes from function to function through pages of a few processes, each with PCIDs of its own numbering, and changes the
-//! process when its own script says so. Each function writes a number into its vCPU's log that no other function ever has. Whoever
-//! gets a lock makes the next change of one common script, as a kernel does:
+//! Every vCPU goes from function to function, as the kernel or the user, through pages of a few processes, each with PCIDs of its own
+//! numbering, and changes the process when its own script says so. Each function writes a number into its vCPU's log that no other
+//! function ever has. Whoever gets a lock makes the next change of one common script, as a kernel does:
 //!
 //! - entries of page tables, or a page directory's: then an interrupt for everyone, who drop what they may have by INVLPG, INVPCID or
 //!   a load of CR3, now or when that process comes next, and answer; only then is a frame that nobody has any more used again;
@@ -18,12 +18,14 @@
 //! as n left it, or as n + 1 does if that is under way: until the answer both are right, for each access by itself. The test goes
 //! along each log and takes a function for wrong only if it is neither, or isn't where the one before went.
 //!
-//! `SIMEE_X86_INVALIDATE_SEEDS` is how many seeds to run, `SIMEE_X86_INVALIDATE_SEED` the first.
+//! `SIMEE_X86_INVALIDATE_SEEDS` is how many seeds to run, `SIMEE_X86_INVALIDATE_SEED` the first. Each is named when it begins, for one
+//! that takes the whole process down.
 
 mod rig;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -63,6 +65,8 @@ const ORDERS: u64 = 0x2a_0000;
 const ORDER_SIZE: u64 = 0x200;
 const ANSWERED: u64 = 0x30_0000;
 const STACKS: u64 = 0x34_0000;
+const USER_STACKS: u64 = 0x35_0000;
+const STACK_SIZE: u64 = 0x4000;
 const WALKS: u64 = 0x38_0000;
 const WALK_COUNT: usize = 1024;
 const IMAGES: u64 = 0x40_0000;
@@ -90,6 +94,13 @@ const BUSY: i32 = 0x70;
 /// The function that changes itself, and the word beside the neighbor's.
 const ITSELF: i32 = 0x78;
 const NEIGHBOR: i32 = 0x80;
+const USER_STACK: i32 = 0x88;
+/// A task state segment, for the stack of interrupts from user mode, a descriptor table with it, and what loads that.
+const TASK: i32 = 0x200;
+const DESCRIPTORS: i32 = 0x300;
+const POINTER: i32 = 0x380;
+/// The task's selector.
+const SELECTOR: u16 = 0x30;
 
 const READY: u64 = word(0);
 const LOCK: u64 = word(1);
@@ -106,6 +117,8 @@ const QUIT: u64 = word(7);
 const ASTRAY: u64 = word(8);
 
 const VECTOR: u8 = 0x52;
+/// The end of a walk in user mode.
+const LEAVE: u8 = 0x53;
 
 // A log's entries have 8 bytes. A function's have its number and 0, and the others one of these in the upper half.
 const END: u64 = 1;
@@ -129,6 +142,7 @@ const EVERY_SPACE: u32 = u32::MAX;
 
 const PRESENT: u64 = 1;
 const WRITABLE: u64 = 2;
+const USER: u64 = 4;
 const ACCESSED: u64 = 0x20;
 const DIRTY: u64 = 0x40;
 const GLOBAL: u64 = 0x100;
@@ -303,11 +317,17 @@ impl Layout {
 
 // ---- the scripts
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Page {
+    frame: usize,
+    /// The user may run it. The kernel may run all.
+    user: bool,
+}
+
 /// All that a vCPU may find, after a change. No frame is written while somebody has it, or everyone waits for that.
 #[derive(Clone)]
 struct State {
-    /// Which frame each page has.
-    map: Vec<Option<usize>>,
+    map: Vec<Option<Page>>,
     frames: Vec<Rc<Vec<Function>>>,
 }
 
@@ -328,10 +348,20 @@ fn address(region: usize, page: usize) -> u64 {
 }
 
 impl State {
-    fn frame(&self, space: usize, va: u64) -> Option<usize> {
+    fn page(&self, walk: &Walk, va: u64) -> Option<Page> {
         let at = va.checked_sub(VA)?;
         let (region, page) = ((at / REGION) as usize, (at % REGION / PAGE) as usize);
-        if region < REGIONS && page < PAGES { self.map[place(space, region, page)] } else { None }
+        if region < REGIONS && page < PAGES { self.map[place(walk.space, region, page)] } else { None }
+    }
+
+    /// The frame that a walk runs there, if it may.
+    fn frame(&self, walk: &Walk, va: u64) -> Option<usize> {
+        self.page(walk, va).filter(|page| page.user || !walk.user).map(|page| page.frame)
+    }
+
+    /// Whether a page fault with that error code is right there: for want of a page, or of the right to it.
+    fn faults(&self, walk: &Walk, va: u64, code: u64) -> bool {
+        self.frame(walk, va).is_none() && self.page(walk, va).is_some() == (code & PRESENT != 0) && walk.user == (code & USER != 0)
     }
 }
 
@@ -348,6 +378,9 @@ struct Setup {
     exact: usize,
     starts: usize,
     spaces: usize,
+    /// Of a hundred: walks in user mode, and pages that the user may run.
+    users: usize,
+    pages: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -367,7 +400,8 @@ struct Walk {
     entry: u64,
     again: u64,
     fuel: u32,
-    space: u32,
+    space: usize,
+    user: bool,
     tries: bool,
 }
 
@@ -446,6 +480,8 @@ fn make(seed: u64) -> Made {
         exact: r.of(&[20, 60, 90]),
         starts: r.of(&[2, 4, 12, 40]),
         spaces: 1 + r.below(SPACES),
+        users: r.of(&[0, 50, 90, 100]),
+        pages: r.of(&[70, 95, 100]),
     };
     let layout = Layout::new(r);
     let state = State { map: vec![None; place(SPACES - 1, REGIONS - 1, PAGES - 1) + 1], frames: Vec::new() };
@@ -484,7 +520,8 @@ fn make(seed: u64) -> Made {
         m.state.map[at] = if same {
             m.state.map[place(first.0, first.1, first.2)]
         } else if m.random.percent(95) {
-            Some(m.random.below(FRAME_COUNT - 4))
+            let frame = m.random.below(FRAME_COUNT - 4);
+            Some(Page { frame, user: m.random.percent(setup.pages) })
         } else {
             None
         };
@@ -494,7 +531,7 @@ fn make(seed: u64) -> Made {
     }
     for space in 0..SPACES {
         for region in 0..REGIONS {
-            m.made.last.insert(upper(space, 2) + 8 * (FIRST + region) as u64, table(space, region, false) | PRESENT | WRITABLE);
+            m.made.last.insert(upper(space, 2) + 8 * (FIRST + region) as u64, table(space, region, false) | PRESENT | WRITABLE | USER);
         }
     }
     m.made.first = m.made.last.clone();
@@ -544,10 +581,11 @@ impl Maker {
         address(self.random.below(REGIONS), self.random.below(PAGES)) + self.start()
     }
 
-    fn entry(&mut self, at: usize, frame: Option<usize>) -> u64 {
-        let Some(frame) = frame else { return 0 };
+    fn entry(&mut self, at: usize, page: Option<Page>) -> u64 {
+        let Some(Page { frame, user }) = page else { return 0 };
         let global = if parts(at).1 == 0 { GLOBAL } else { 0 };
-        (FRAMES + PAGE * frame as u64) | PRESENT | WRITABLE | global | self.random.of(&[0, ACCESSED, ACCESSED | DIRTY])
+        let user = if user { USER } else { 0 };
+        (FRAMES + PAGE * frame as u64) | PRESENT | WRITABLE | user | global | self.random.of(&[0, ACCESSED, ACCESSED | DIRTY])
     }
 
     fn page(&mut self) -> usize {
@@ -565,8 +603,8 @@ impl Maker {
         }
         loop {
             // Not one that is to be written, or is being.
-            if let Some(frame) = self.state.map[self.random.below(self.state.map.len())] {
-                return Some(frame);
+            if let Some(page) = self.state.map[self.random.below(self.state.map.len())] {
+                return Some(page.frame);
             }
         }
     }
@@ -598,9 +636,10 @@ impl Maker {
     /// Another frame for a page.
     fn remap(&mut self, at: usize, frame: Option<usize>) {
         let (space, region, page) = parts(at);
-        let entry = self.entry(at, frame);
+        let new = frame.map(|frame| Page { frame, user: self.random.percent(self.made.setup.pages) });
+        let entry = self.entry(at, new);
         self.store(table(space, region, self.other[space * REGIONS + region]) + 8 * page as u64, entry);
-        self.state.map[at] = frame;
+        self.state.map[at] = new;
     }
 
     /// Everyone drops these pages' entries. `upper`: also what they may have of a page directory.
@@ -659,8 +698,9 @@ impl Maker {
                 pages.dedup();
                 for at in &pages {
                     let frame = self.frame();
-                    let _ = write!(told, "{:?}: frame {:?} to {frame:?}, ", parts(*at), self.state.map[*at]);
+                    let old = self.state.map[*at];
                     self.remap(*at, frame);
+                    let _ = write!(told, "{:?}: {old:?} to {:?}, ", parts(*at), self.state.map[*at]);
                 }
                 self.made.told[number] = told;
                 self.drop(number, &pages, false);
@@ -668,7 +708,7 @@ impl Maker {
             // Nobody has a frame any more.
             Change::Free => {
                 let frame = self.frame();
-                let pages: Vec<_> = (0..before.len()).filter(|at| before[*at].is_some() && before[*at] == frame).collect();
+                let pages: Vec<_> = (0..before.len()).filter(|at| before[*at].is_some_and(|page| Some(page.frame) == frame)).collect();
                 let few = pages.len() <= 12;
                 let _ = write!(told, "frame {frame:?} leaves ");
                 for at in pages.iter().filter(|_| few) {
@@ -676,8 +716,8 @@ impl Maker {
                     if to == frame {
                         to = None;
                     }
-                    let _ = write!(told, "{:?} for {to:?}, ", parts(*at));
                     self.remap(*at, to);
+                    let _ = write!(told, "{:?} for {:?}, ", parts(*at), self.state.map[*at]);
                 }
                 self.made.told[number] = told;
                 self.drop(number, if few { &pages } else { &[] }, false);
@@ -687,7 +727,7 @@ impl Maker {
                 self.made.gathered[number] = true;
                 self.order(Op::Gather, [number as u32, 1].map(u32::to_le_bytes).concat());
                 for _ in 0..1 + self.random.below(3) {
-                    let Some(frame) = before[self.random.below(before.len())] else { continue };
+                    let Some(Page { frame, .. }) = before[self.random.below(before.len())] else { continue };
                     let mut functions = self.state.frames[frame].to_vec();
                     let one = self.random.below(functions.len());
                     let all = self.random.percent(30);
@@ -713,13 +753,13 @@ impl Maker {
                 let new = table(space, region, *other);
                 for page in 0..PAGES {
                     let at = place(space, region, page);
-                    let frame = if self.random.percent(60) { before[at] } else { self.frame() };
+                    let frame = if self.random.percent(60) { before[at].map(|page| page.frame) } else { self.frame() };
                     self.remap(at, frame);
                 }
                 let _ = write!(told, "{:?}", &self.state.map[place(space, region, 0)..][..PAGES]);
                 self.made.told[number] = told;
                 let accessed = self.random.of(&[0, ACCESSED]);
-                self.store(upper(space, 2) + 8 * (FIRST + region) as u64, new | PRESENT | WRITABLE | accessed);
+                self.store(upper(space, 2) + 8 * (FIRST + region) as u64, new | PRESENT | WRITABLE | USER | accessed);
                 let pages: Vec<_> = (0..PAGES).map(|page| place(space, region, page)).collect();
                 self.drop(number, &pages, true);
             }
@@ -729,7 +769,7 @@ impl Maker {
             }
         }
         self.emit(Op::End, [0; 3]);
-        let has = |map: &[Option<usize>], frame| map.contains(&Some(frame));
+        let has = |map: &[Option<Page>], frame| map.iter().flatten().any(|page| page.frame == frame);
         let map = &self.state.map;
         self.free.extend((0..FRAME_COUNT).filter(|f| has(&before, *f) && !has(map, *f)));
         self.ready.retain(|f| !has(map, *f));
@@ -747,7 +787,7 @@ impl Maker {
                     space = self.random.below(setup.spaces);
                 }
                 let (entry, again, fuel) = self.random.of(&starts);
-                Walk { entry, again, fuel, space: space as u32, tries: self.random.percent(setup.tries) }
+                Walk { entry, again, fuel, space, user: self.random.percent(setup.users), tries: self.random.percent(setup.tries) }
             });
             let walks = walks.collect();
             self.made.walks.push(walks);
@@ -990,7 +1030,8 @@ fn exceptions(a: &mut CodeAssembler, page_fault: &mut CodeLabel, bad: &mut [(u8,
 }
 
 fn code(a: &mut CodeAssembler, cpus: usize) -> Asm {
-    let [mut over, mut interrupt, mut obeys, mut answer, mut changes, mut page_fault, mut done] = std::array::from_fn(|_| a.create_label());
+    let [mut over, mut interrupt, mut obeys, mut answer, mut changes, mut page_fault, mut done, mut leave] =
+        std::array::from_fn(|_| a.create_label());
     let mut bad = [3, 6, 8, 13].map(|vector| (vector, a.create_label()));
     a.jmp(over)?;
     a.set_label(&mut interrupt)?;
@@ -1004,6 +1045,10 @@ fn code(a: &mut CodeAssembler, cpus: usize) -> Asm {
         a.pop(register)?;
     }
     a.iretq()?;
+    a.set_label(&mut leave)?;
+    a.mov(rsp, qword_ptr(r13 + SAVED))?;
+    a.sti()?;
+    a.jmp(done)?;
     obey(a, &mut obeys, &mut answer)?;
     change(a, cpus, &mut changes, obeys, answer)?;
     exceptions(a, &mut page_fault, &mut bad, done)?;
@@ -1013,6 +1058,7 @@ fn code(a: &mut CodeAssembler, cpus: usize) -> Asm {
     a.test(r15, r15)?;
     a.jnz(other)?;
     gate(a, VECTOR, interrupt, 0)?;
+    gate(a, LEAVE, leave, 3)?;
     gate(a, 14, page_fault, 0)?;
     for (vector, label) in bad {
         gate(a, vector, label, 0)?;
@@ -1021,9 +1067,10 @@ fn code(a: &mut CodeAssembler, cpus: usize) -> Asm {
     a.mov(r13d, r15d)?;
     a.shl(r13d, 12)?;
     a.add(r13d, OWN as i32)?;
-    a.lea(eax, dword_ptr(r15 + 1))?;
-    a.shl(eax, 14)?;
-    a.lea(rsp, qword_ptr(rax + STACKS as i32))?;
+    a.mov(rsp, qword_ptr(r13 + TASK + 4))?;
+    a.lgdt(tbyte_ptr(r13 + POINTER))?;
+    a.mov(eax, i32::from(SELECTOR))?;
+    a.ltr(ax)?;
     a.mov(edi, r15d)?;
     a.imul_3(edi, edi, LOG_SIZE as i32)?;
     a.add(edi, LOGS as i32)?;
@@ -1039,7 +1086,8 @@ fn code(a: &mut CodeAssembler, cpus: usize) -> Asm {
     meet(a, READY, cpus)?;
     a.sti()?;
 
-    let [mut next, mut same, mut drop, mut load, mut not_last, mut quits, mut leaves, mut full] = std::array::from_fn(|_| a.create_label());
+    let [mut next, mut same, mut drop, mut load, mut not_last, mut quits, mut leaves, mut full, mut user, mut returned] =
+        std::array::from_fn(|_| a.create_label());
     a.set_label(&mut next)?;
     a.cmp(rdi, qword_ptr(r13 + LIMIT))?;
     a.jae(full)?;
@@ -1062,10 +1110,29 @@ fn code(a: &mut CodeAssembler, cpus: usize) -> Asm {
     a.set_label(&mut same)?;
     a.mov(ebp, dword_ptr(r12 + 16))?;
     a.mov(qword_ptr(r13 + SAVED), rsp)?;
+    a.cmp(dword_ptr(r12 + 28), 0)?;
+    a.jne(user)?;
     a.lea(rax, qword_ptr(done))?;
     a.push(rax)?;
     a.push(qword_ptr(r12 + 8))?;
     a.jmp(qword_ptr(r12))?;
+
+    a.set_label(&mut user)?;
+    a.mov(rcx, qword_ptr(r13 + USER_STACK))?;
+    a.lea(rax, qword_ptr(returned))?;
+    a.mov(qword_ptr(rcx - 8), rax)?;
+    a.mov(rax, qword_ptr(r12 + 8))?;
+    a.sub(rcx, 16)?;
+    a.mov(qword_ptr(rcx), rax)?;
+    a.push(i32::from(UDATA))?;
+    a.push(rcx)?;
+    // RFLAGS, with interrupts on.
+    a.push(0x202)?;
+    a.push(i32::from(UCODE))?;
+    a.push(qword_ptr(r12))?;
+    a.iretq()?;
+    a.set_label(&mut returned)?;
+    a.int(i32::from(LEAVE))?;
 
     a.set_label(&mut done)?;
     a.mov(eax, dword_ptr(r13 + MADE))?;
@@ -1121,9 +1188,9 @@ fn guest(mode: Mode, made: &Made) -> Guest {
     let mut g = smp(mode, size, |a| code(a, setup.cpus));
     g.patience = Duration::from_secs(60);
     for space in 0..SPACES {
-        g.word(upper(space, 0), upper(space, 1) | 3);
-        g.word(upper(space, 1), LARGE | 3);
-        g.word(upper(space, 1) + 8, upper(space, 2) | 3);
+        g.word(upper(space, 0), upper(space, 1) | 7);
+        g.word(upper(space, 1), LARGE | 7);
+        g.word(upper(space, 1) + 8, upper(space, 2) | 7);
         g.word(upper(space, 1) + 0x18, DEVICES | 3);
     }
     made.first.iter().for_each(|(at, entry)| g.word(*at, *entry));
@@ -1151,9 +1218,16 @@ fn guest(mode: Mode, made: &Made) -> Guest {
         g.ram.write(SELVES + PAGE * cpu as u64, &change_itself()).expect("in RAM");
         g.word(own + ITSELF as u64, SELVES + PAGE * cpu as u64);
         g.word(own + NEIGHBOR as u64, SELVES + PAGE * ((cpu + 1) % setup.cpus) as u64 + BESIDE as u64);
+        g.word(own + USER_STACK as u64, USER_STACKS + STACK_SIZE * (cpu + 1) as u64);
+        // RSP0. The rig's descriptors, but for the task's, which has 16 bytes.
+        g.word(own + TASK as u64 + 4, STACKS + STACK_SIZE * (cpu + 1) as u64);
+        (0..6).for_each(|n| g.word(own + DESCRIPTORS as u64 + 8 * n, g.peek(GDT + 8 * n)));
+        g.word(own + DESCRIPTORS as u64 + u64::from(SELECTOR), 0x0000_8900_0000_0067 | (own + TASK as u64) << 16);
+        g.ram.write(own + POINTER as u64, &0x3fu16.to_le_bytes()).expect("in RAM");
+        g.word(own + POINTER as u64 + 2, own + DESCRIPTORS as u64);
         g.word(own + LIMIT as u64, log_at(cpu) + LOG_SIZE - 0x1_0000);
         for (i, w) in walks.iter().enumerate() {
-            let words = [w.entry, w.again, u64::from(w.fuel) | u64::from(w.space) << 32, w.tries.into()];
+            let words = [w.entry, w.again, u64::from(w.fuel) | (w.space as u64) << 32, u64::from(w.tries) | u64::from(w.user) << 32];
             words.iter().enumerate().for_each(|(n, word)| g.word(WALKS + 0x8000 * cpu as u64 + (32 * i + 8 * n) as u64, *word));
         }
     }
@@ -1282,24 +1356,23 @@ impl Made {
             let under_way = answered + 1 < self.states.len() && !self.gathered[answered + 1];
             let states = &self.states[before..=answered + usize::from(under_way)];
             let walk = self.walks[cpu][walks % WALK_COUNT];
-            let space = walk.space as usize;
             let (spots, fuel) = match &last {
                 None => (vec![(walk.entry, vec![OVER, walk.again])], walk.fuel as i32),
-                Some((spots, fuel)) => (self.go_on(spots, *fuel, space, states), *fuel),
+                Some((spots, fuel)) => (self.go_on(spots, *fuel, &walk, states), *fuel),
             };
             if last.is_some() {
                 sums.midway += (answered - before) as u64;
             }
-            let wrong = |i| Err((i, answered, self.expected(&spots, space, &states[states.len().saturating_sub(2)..])));
+            let wrong = |i| Err((i, answered, self.expected(&spots, &walk, &states[states.len().saturating_sub(2)..])));
             match entry >> 32 {
                 0 => {
                     let now = &states[answered - before..];
-                    let at: Vec<_> = spots.iter().filter_map(|spot| self.at(spot, entry as u32, space, now)).collect();
+                    let at: Vec<_> = spots.iter().filter_map(|spot| self.at(spot, entry as u32, &walk, now)).collect();
                     if faulted || at.is_empty() {
                         return wrong(i);
                     }
                     sums.functions += 1;
-                    let one = |state: &State| at.iter().any(|spot| state.frame(space, spot.0) != now[0].frame(space, spot.0));
+                    let one = |state: &State| at.iter().any(|spot| state.frame(&walk, spot.0) != now[0].frame(&walk, spot.0));
                     sums.between += u64::from(now.len() > 1 && one(&now[1]));
                     last = Some((at, fuel - 1));
                 }
@@ -1312,11 +1385,11 @@ impl Made {
                 }
                 FAULT => {
                     let Some(at) = log.entries.get(i + 1) else { return wrong(i) };
-                    let missing = |va: u64| at / PAGE == va / PAGE && states.iter().any(|s| s.frame(space, va).is_none());
+                    let missing = |va: u64| at / PAGE == va / PAGE && states.iter().any(|s| s.faults(&walk, va, entry));
                     // At the next function, the second half of its first instruction, or the rest of the last one.
                     let next = spots.iter().any(|(va, _)| *va != OVER && (missing(*va) || va % PAGE == PAGE - 4 && missing(va + 4)));
                     let rest = last.iter().flat_map(|(spots, _)| spots).any(|(va, _)| missing(*va));
-                    if faulted || entry & 1 != 0 || !next && !rest {
+                    if faulted || !next && !rest {
                         return wrong(i);
                     }
                     faulted = true;
@@ -1337,14 +1410,14 @@ impl Made {
     }
 
     /// The function at `spot`, if it can have written `number`. One that is in two pages goes on in the second.
-    fn at(&self, spot: &Spot, number: u32, space: usize, states: &[State]) -> Option<Spot> {
+    fn at(&self, spot: &Spot, number: u32, walk: &Walk, states: &[State]) -> Option<Spot> {
         let va = spot.0;
         if va == OVER {
             return None;
         }
         let i = usize::from(self.layout.at[(va % PAGE) as usize]?);
         let is = |va: u64, i: usize, number: u32| {
-            states.iter().any(|s| s.frame(space, va).is_some_and(|frame| s.frames[frame][i].number == number))
+            states.iter().any(|s| s.frame(walk, va).is_some_and(|frame| s.frames[frame][i].number == number))
         };
         if self.layout.kinds[i] == Kind::Cross {
             return (is(va, i, number & 0xffff) && is(va + 4, 0, number >> 16)).then(|| (va + 4, spot.1.clone()));
@@ -1353,13 +1426,13 @@ impl Made {
     }
 
     /// Where it may go from there. Every instruction may be the old or the new one.
-    fn go_on(&self, spots: &[Spot], fuel: i32, space: usize, states: &[State]) -> Vec<Spot> {
+    fn go_on(&self, spots: &[Spot], fuel: i32, walk: &Walk, states: &[State]) -> Vec<Spot> {
         let mut all: Vec<Spot> = Vec::new();
         for (va, returns) in spots {
             let i = usize::from(self.layout.at[(va % PAGE) as usize].expect("a function"));
             let kind = self.layout.kinds[i];
             for state in states {
-                let Some(frame) = state.frame(space, *va) else { continue };
+                let Some(frame) = state.frame(walk, *va) else { continue };
                 let f = &state.frames[frame][i];
                 let near = |n: usize| (va & !(PAGE - 1)).wrapping_add_signed(f.near[n].into());
                 let behind = || (va & !(PAGE - 1)) + self.layout.starts[i + 1] as u64;
@@ -1386,8 +1459,8 @@ impl Made {
         all
     }
 
-    fn expected(&self, spots: &[Spot], space: usize, states: &[State]) -> String {
-        let mut all = format!("in process {space}");
+    fn expected(&self, spots: &[Spot], walk: &Walk, states: &[State]) -> String {
+        let mut all = format!("in process {}, {} mode", walk.space, if walk.user { "user" } else { "kernel" });
         for (va, _) in spots {
             if *va == OVER {
                 all += ", the walk's end";
@@ -1396,7 +1469,7 @@ impl Made {
             let _ = write!(all, ", at {va:x}");
             for state in states {
                 let i = self.layout.at[(va % PAGE) as usize].map(usize::from);
-                let _ = match (state.frame(space, *va), i) {
+                let _ = match (state.frame(walk, *va), i) {
                     (Some(frame), Some(i)) => write!(all, " {:x} (frame {frame})", state.frames[frame][i].number),
                     _ => write!(all, " a page fault"),
                 };
@@ -1480,6 +1553,8 @@ fn whatever_others_invalidate_no_stale_block_runs() {
     for seed in first..first + seeds {
         let made = make(seed);
         for mode in modes() {
+            // Past the test's own standard error, which is lost with the process.
+            let _ = writeln!(std::io::stderr(), "invalidate_smp: seed {seed}, {mode:?}");
             let run = |sums: &mut Sums| {
                 let g = guest(mode, &made);
                 let (ran, late) = g.run_or_stop(|| ());

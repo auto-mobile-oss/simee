@@ -19,7 +19,7 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,11 +38,12 @@ jobs:
         timeout-minutes: 8
         run: time SIMEE_X86_INVALIDATE_SEEDS=300 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture
       - name: Deliberate mistakes
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: |
           python3 -I .github/x86-mutants.py "$GITHUB_WORKSPACE"
-          bin=$(cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp --no-run --message-format json | jq -r 'select(.executable != null) | .executable' | grep '/invalidate_smp-')
-          for m in $(seq 0 40); do
+          cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp --test invalidate --no-run --message-format json | jq -r 'select(.executable != null) | .executable' > "$RUNNER_TEMP/bins"
+          for m in $(seq 0 40); do for t in invalidate_smp invalidate; do
+            bin=$(grep "/$t-" "$RUNNER_TEMP/bins")
             grep -q "mutant($m)" -r crates/emu-x86*/src || [ "$m" = 0 ] || continue
             right=0; wrong=0; crashed=0; hung=0; first=; often=
             for seed in $(seq 1 16); do
@@ -55,6 +56,6 @@ jobs:
                 *) crashed=$((crashed + 1)); [ -n "$first" ] || { first=$seed; cp "$RUNNER_TEMP/out" "$RUNNER_TEMP/first"; };;
               esac
             done
-            echo "MUTANT $m: right $right, wrong $wrong, crashed $crashed, hung $hung; first seed $first; of 20 more:$often"
+            echo "MUTANT $m $t: right $right, wrong $wrong, crashed $crashed, hung $hung; first seed $first; of 20 more:$often"
             if [ -n "$first" ]; then grep -m3 "after its answer\|it hangs\|ended early\|panicked" "$RUNNER_TEMP/first" | cut -c1-260 | sed 's/^/  > /'; fi
-          done
+          done; done
