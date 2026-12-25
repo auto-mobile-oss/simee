@@ -172,8 +172,8 @@ Three kinds of operand, chosen when the block is translated:
 write to a clean page walks and sets the bit, as the manuals require.
 
 MMIO never gets an entry. The interpreter runs the instruction and calls the bus on the vCPU's thread; there is no
-"exit and resume" protocol. Host memory the machine maps later (the renderer's blobs) is RAM to the TLB, but has no write
-tags before piece 13: the cache keeps marks only for the pages of RAM, so each store there is the interpreter's.
+"exit and resume" protocol. Host memory the machine maps later (the renderer's blobs) is RAM to the TLB, with write tags
+that nobody has to take away: no block is made from it, so the cache isn't asked.
 
 ### Processes, kernel and user
 
@@ -258,7 +258,13 @@ entered by the jump cache when that has it.
   the cache full at the same time, the first evicts, and the others find that somebody has.
 - **New code in a used region**: Intel asks for a serializing instruction on each CPU between the store of new code and its first
   run there. So from the first eviction on, `publish` runs `membarrier(SYNC_CORE)` between writing a block and letting it be
-  found, 1.8 to 3.3 µs (measured) for each block. In a region that never held code nothing old can have been fetched.
+  found, 1.8 to 3.3 µs (measured) for each block. In a region that never held code it doesn't, and there the rule (SDM volume 3A,
+  9.1.3) isn't kept to the letter. Blocks begin at 16 bytes, so a CPU that runs a block may have fetched the bytes behind it, from the
+  same line or ahead of it, before the next block is stored there. We accept that: those bytes were never the target of a jump, a CPU
+  gets there only through a table entry or a link that was stored after the code, and the caches are coherent, so what would have to be
+  old is what the CPU already holds of a place it never went to. No failure is known. Beginning at 64 bytes would cost 24 bytes a block
+  more on average (7% of 364) and not satisfy the rule either, which isn't about lines; serializing would cost the time above for
+  every block, 3 to 6 s for the 1.7 million before zygote.
 - **Translate at first execution.** Interpreting first would need to win back more than a translation costs, and how
   many blocks run once is unknown. More than half running once, with translation over 5% of boot, would change it.
 - Slow paths sit apart from hot code: five bytes for each check, and the return address says which one it was.
@@ -268,7 +274,11 @@ entered by the jump cache when that has it.
 x86 guests don't say when they write code. Each RAM page has a word of 64 bits, one for each 64-byte line that some
 block was translated from. A page with any bit set gets no write tag, so writes to it take the slow path:
 
+- **Before either**, the store counts itself in for its page, and out again when it has looked at the bits a second time. No block is published from
+  the page meanwhile: its bytes may have been read before the store, which others can see before that second look.
 - **No bit under the write**: store, and go on. Data beside code costs a slow store (estimated 20 to 50 ns), never an invalidation.
+  A bit can outlive its line's blocks while the page has others: only the page's last one takes all bits away. The first store
+  to the line then finds nothing to remove, and clears it.
 - **A bit under it**: remove every link into the blocks from that line, serialize, have every vCPU forget its jump cache and
   return stack before it next uses them, clear the bit, then store. In that order: a vCPU that finds no bit goes on at once, and
   must not find the old block in its own tables. A block that wrote its own bytes ends after that instruction. To know, the vCPU
@@ -853,23 +863,25 @@ the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of 
 
 ## 10. Choosing between KVM and the translator
 
-Described for the owner of `crates/emu-vmm`; nothing there changes with this design.
-
-- `hv/` picks a backend when emu is built. On x86_64 Linux it would have two, so its `Hypervisor` becomes an enum,
-  `Kvm(kvm_x86::Hypervisor)` or `Soft(soft_x86::Hypervisor)`, with the methods the machine already calls. The machine,
-  the board and `Cpus` don't change.
+- `hv/` picks a backend when emu is built, but on x86_64 Linux it has two. There `Hypervisor` is an enum (`hv/x86.rs`),
+  `Kvm(kvm_x86::Hypervisor)` or `Soft(soft_x86::Hypervisor)`, with the methods the machine calls. The machine,
+  the board and `Cpus` are the same on both.
+- Until `-accel` chooses, the environment does: `EMU_X86_CPU=soft` is the translator, `interpreter` is its interpreter alone,
+  and `kvm` is the default. Neither falls back to the other. `Hypervisor::new` alone reads it. A caller that has
+  chosen names the CPU itself: `x86::android::run_on`.
 - `-accel on` is KVM or an error, `-accel off` is the translator, and `auto` is KVM when `/dev/kvm` opens. emu says which
   and why, as it does for QEMU. QEMU stays behind an option for one release.
 
 | The seam's | On the translator |
 |---|---|
-| `new(cpus)`, `map_ram` | collect the configuration; `Machine::new` at `start_vcpus` |
-| `guest_phys_bits` | the CPU model's, 39 at least |
+| `new(cpus)`, `map_ram` | `Machine::new` at the first `map_ram`, since `injector` is asked for before `start_vcpus`; `map_host` for the goldfish address space, mapped after it |
+| `guest_phys_bits` | the CPU model's: 40, for the graphics window above RAM |
 | `interrupt_controller` | `in_hypervisor: true`: the local APIC is the backend's |
 | `injector` | `Machine::interrupt`; `route` does nothing, since EOIs come back for every level-triggered vector |
 | `start_vcpus` | a thread for each that calls `Machine::run` with a `Board` over `Cpus::{mmio,pio}_{read,write}` |
 | `serve_notifies` | a lookup of the address before the bus, ringing the bell on the vCPU's thread |
-| `map_raw`, `unmap_raw` | `map_host`, `unmap_host` |
+| `map_raw`, `unmap_raw` | `map_host`, `unmap_host`, with an owner that keeps the memory: a blob stays the renderer's until its `BlobMapping` is dropped |
+| `use_clock`, `use_profiler` | nothing yet: the guest's time is the host's, and nobody samples its CPUs |
 | `ForceExit` | `Machine::stop`: every vCPU sees it at its next poll |
 
 **One addition the seam needs**: devices have to report what they wrote to RAM. `GuestRam` does it, not
@@ -880,9 +892,10 @@ devices start. Without one, as on KVM, HVF and WHPX, a write costs one more bran
 - **The renderer** writes a resource's guest memory through host pointers when the guest asks for a transfer from the host. The
   GPU device reports all of that memory (`GuestRam::wrote_host`) before it answers.
 - **The renderer's DMA pointers** (`graphics.rs`) can't be reported. The renderer asks for a guest address, without a length,
-  and writes there from its own threads when it likes. Proposed: such memory never holds translated code. The address space
-  device's area is a `GuestRam` of its own, and the GPU window isn't RAM, so code there is interpreted. An address in
-  the main RAM gets no pointer while a translator runs. Whether a guest ever sends one is to be measured first.
+  and writes there from its own threads when it likes. So such memory must never hold translated code. The address space
+  device's area is a `GuestRam` of its own, and the GPU window isn't RAM, so code there is interpreted
+  (`Vcpu::make`), and a vCPU's stores there have write tags like any page's without code. An address in the main RAM gets no pointer while a translator runs
+  (`graphics::dma_pointer`), and `-verbose` says how often that happened: never, in first and second boots of API 36 to `sys.boot_completed`.
 - **Another process**, the peer of a vhost-user or vfio-user device, writes RAM without a word to emu. It can only do that to
   shared memory, where `on_write` is an error and `GuestRam::is_shared` says why: the translator refuses to start.
 - **The translator's own writes**, by the interpreter and the page walk, are the guest's. They take the slow store above.

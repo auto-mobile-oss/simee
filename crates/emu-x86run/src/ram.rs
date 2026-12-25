@@ -139,6 +139,11 @@ impl Memory {
         Some(done)
     }
 
+    /// Whether the page at `frame` is RAM: not a device, and not host memory that was mapped.
+    pub fn is_ram(&self, frame: u64) -> bool {
+        self.ram.host_range(frame & !(PAGE - 1), PAGE as usize).is_some()
+    }
+
     /// The page of RAM at `frame`, by its words, for tables that are read often. `None` for mapped host memory too, which may go away.
     pub fn words(&self, frame: u64) -> Option<&[AtomicU64; 512]> {
         let at = self.ram.host_range(frame & !(PAGE - 1), PAGE as usize)?.as_ptr();
@@ -464,6 +469,20 @@ mod tests {
         assert_eq!(m.overlap(0x10000, 0xf_0000), []);
         assert_eq!(m.overlap(0x8000, u64::MAX), [(0x8000, 0x8000), (0x10_0000, 0x10000), (0x8000_0000, 0x4000)]);
         assert_eq!(m.overlap(u64::MAX, u64::MAX), []);
+    }
+
+    #[test]
+    fn ram_is_neither_a_hole_nor_what_is_mapped_there() {
+        let m = memory();
+        // One in the hole, right behind the RAM below it, and one above all RAM.
+        m.map(host(4), 0x10000).expect("mapped");
+        m.map(host(4), 0x8000_0000).expect("mapped");
+        for frame in [0, 0xf000, 0xffff, 0x10_0000, 0x10_f000] {
+            assert!(m.is_ram(frame), "{frame:#x}");
+        }
+        for frame in [0x10000, 0x13fff, 0x14000, 0xf_f000, 0x11_0000, 0x8000_0000, u64::MAX] {
+            assert!(!m.is_ram(frame), "{frame:#x}");
+        }
     }
 
     #[test]

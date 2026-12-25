@@ -313,8 +313,6 @@ pub struct Machine {
     settled: [u64; LINES],
     filled: u64,
     evictions: u32,
-    /// The line whose bytes a slow store has just changed: a block published now is removed before it returns.
-    storing: Option<usize>,
     bug: Option<String>,
 }
 
@@ -342,7 +340,6 @@ impl Machine {
             settled: [0; LINES],
             filled: 0,
             evictions: 0,
-            storing: None,
             bug,
         };
         for line in 0..if warm { LINES } else { 0 } {
@@ -570,7 +567,7 @@ impl Machine {
             Doing::Generated(line, page, source, value) => {
                 self.memory.publishing.set(Some((line, value)));
                 match self.cache.publish(&source, &key(line), page, &unit(line), &*self.memory) {
-                    Ok(_) if value != self.ram[line] && self.storing != Some(line) => {
+                    Ok(_) if value != self.ram[line] => {
                         let msg = format!("line {line} was read at store {value} and published after store {}", self.ram[line]);
                         return Err(fail("unseen", msg));
                     }
@@ -627,9 +624,7 @@ impl Machine {
         let (stepped, removed) = cache.store(at, 8, &*memory, || {
             let before = across.filter(|a| a.1).map_or(Ok(()), |(w, _)| self.step(w));
             self.ram[line] += 1;
-            self.storing = Some(line);
             let after = across.filter(|a| !a.1).map_or(Ok(()), |(w, _)| self.step(w));
-            self.storing = None;
             before.and(after)
         });
         stepped?;

@@ -932,7 +932,7 @@ impl crate::virtio::gpu::ShmWindow for ShmemWindow {
         host_page()
     }
 
-    fn map(&self, id: u32, _host: Option<emu_hvf::HostRange>, offset: u64, len: usize) -> std::result::Result<(), String> {
+    fn map(&self, id: u32, _host: Option<Arc<dyn emu_hvf::HostMemory>>, offset: u64, len: usize) -> std::result::Result<(), String> {
         self.send_deferred();
         let mut fds = self.fds.lock().unwrap_or_else(PoisonError::into_inner);
         let fd = match fds.entry(id) {
