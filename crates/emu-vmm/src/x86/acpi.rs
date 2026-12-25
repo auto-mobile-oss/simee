@@ -83,9 +83,9 @@ fn facs() -> Vec<u8> {
     t
 }
 
-/// The COM1 device, modeled on QEMU's `pc` DSDT (`hw/i386/acpi-build.c`, `build_isa_devices_aml`);
-/// the bytes are not yet diffed against a running stock emulator's DSDT (stock encodes `_UID` as
-/// OneOp and may add `_STA`), which the board rule asks for:
+/// The COM1 device, modeled on QEMU's `pc` DSDT (`hw/i386/acpi-build.c`, `build_isa_devices_aml`).
+/// Diffed against a running stock emulator's (#2301; docs/reference/stock-board.md, "The x86_64
+/// board"): the same `_HID`, `_UID` value and `_CRS`; stock adds a `_STA` that says what having none does:
 ///
 /// ```text
 /// Device (COM1) {
@@ -527,7 +527,7 @@ mod tests {
         let body = &d[dev + 2 + dw..dev + 2 + dlen];
         // Name(_HID, EisaId("PNP0501")), Name(_UID, 1), Name(_CRS, Buffer(13) {...}); the
         // buffer is IO(Decode16, 0x3f8, 0x3f8, 0, 8), IRQNoFlags {4} and the end tag, the
-        // resources QEMU's COM1 declares. The bytes are this encoder's, not a stock capture.
+        // resources QEMU's COM1 declares, and stock's `_CRS` byte for byte.
         let want = [
             &b"COM1"[..],
             &[0x08],
