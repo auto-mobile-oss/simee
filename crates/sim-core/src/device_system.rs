@@ -182,10 +182,12 @@ pub enum ClockRequest {
     Offset {
         ms: i64,
     },
+    /// Back to the host's time.
+    Host,
 }
 
 impl ClockRequest {
-    /// `time_s` (Unix seconds, fractions allowed) or `offset_s` (signed seconds), not both.
+    /// One of `time_s` (Unix seconds, fractions allowed), `offset_s` (signed seconds) and `host: true`.
     pub fn parse(p: &Value) -> Result<ClockRequest, String> {
         let given = |k: &str| p.get(k).filter(|v| !v.is_null());
         let secs = |k: &str, v: &Value| -> Result<i64, String> {
@@ -196,6 +198,11 @@ impl ClockRequest {
             }
             Ok(ms as i64)
         };
+        let host = given("host").map(|v| v.as_bool().ok_or_else(|| format!("host must be true or false, not {v}"))).transpose()?;
+        if host == Some(true) {
+            let alone = given("time_s").is_none() && given("offset_s").is_none();
+            return if alone { Ok(ClockRequest::Host) } else { Err("pass host: true alone, not with time_s or offset_s".to_owned()) };
+        }
         match (given("time_s"), given("offset_s")) {
             (Some(_), Some(_)) => Err("pass time_s or offset_s, not both".to_owned()),
             (Some(v), None) => {
@@ -357,7 +364,11 @@ mod tests {
         assert_eq!(ClockRequest::parse(&json!({"time_s": 1.5})), Ok(ClockRequest::Set { epoch_ms: 1500 }));
         assert_eq!(ClockRequest::parse(&json!({"offset_s": -3600})), Ok(ClockRequest::Offset { ms: -3_600_000 }));
         assert_eq!(ClockRequest::parse(&json!({"offset_s": null, "time_s": null})), Ok(ClockRequest::Read));
+        assert_eq!(ClockRequest::parse(&json!({"host": true})), Ok(ClockRequest::Host));
+        assert_eq!(ClockRequest::parse(&json!({"host": false})), Ok(ClockRequest::Read));
         for (p, want) in [
+            (json!({"host": true, "offset_s": 1}), "alone"),
+            (json!({"host": "yes"}), "true or false"),
             (json!({"time_s": 1, "offset_s": 1}), "not both"),
             (json!({"time_s": -5}), "from 0"),
             (json!({"time_s": "noon"}), "number of seconds"),
