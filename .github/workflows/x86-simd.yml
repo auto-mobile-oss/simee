@@ -1,0 +1,75 @@
+name: x86 simd
+
+# TEMPORARY, this lane's branches only, dropped before a pull request: one job on one runner. The crate's tests and lints, then its
+# ignored tests named `simd_speed`, three rounds, with what a boot asked of the tables (a run of `x86 simd trace`) to ask again.
+on:
+  push:
+    branches: [work/x86-simd-table, work/x86-simd-area, work/x86-simd-mmu]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: x86-simd-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+  TRACE_RUN: "51774038761"
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: clippy rustfmt
+      - uses: ./.github/actions/enable-kvm
+      - name: Which crate and record
+        run: |
+          case "$GITHUB_REF_NAME" in
+            *-table) c=cache r=table ;;
+            *-area) c=run r=area ;;
+            *-mmu) c=soft r=mmu ;;
+          esac
+          echo "CRATE=simee-emu-x86$c" >> "$GITHUB_ENV"
+          echo "RECORD=$r" >> "$GITHUB_ENV"
+          lscpu | grep -E 'Model name|^Flags|L[123]'
+          grep -H . /sys/kernel/mm/transparent_hugepage/{enabled,defrag}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: record-${{ env.RECORD }}
+          path: record
+          run-id: ${{ env.TRACE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Unpack
+        run: |
+          zstd -d --rm "record/$RECORD.zst" -o "$RUNNER_TEMP/record.bin"
+          ls -l "$RUNNER_TEMP/record.bin"
+      - name: Tests
+        run: cargo test --locked -p "$CRATE" --all-targets
+      - name: Speed
+        if: ${{ !cancelled() }}
+        env:
+          SIMEE_X86_RECORD_FILE: ${{ runner.temp }}/record.bin
+        run: |
+          cargo test --locked --profile dist -p "$CRATE" --lib --no-run
+          for round in 1 2 3; do
+            echo "== round $round"
+            cargo test -q --locked --profile dist -p "$CRATE" --lib -- --ignored --nocapture --test-threads=1 simd_speed
+          done
+      - name: Lints
+        if: ${{ !cancelled() }}
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked -p "$CRATE" --all-targets -- -D warnings
+          rustup target add aarch64-apple-darwin
+          cargo clippy --locked -p "$CRATE" --all-targets --target aarch64-apple-darwin -- -D warnings
+          python3 scripts/check-map.py
+          scripts/repo-rules.sh
