@@ -382,6 +382,8 @@ never run has no translation, and code that was run is watched.
   clock read on the HPET under QEMU (tcg-performance.md). The guest is told the TSC is invariant, only on a host with
   `constant_tsc` and `nonstop_tsc`. Otherwise, or with the guest clock frozen or rated, `rdtsc` calls
   `GuestClock`; switching between the two empties the code cache.
+  The board's timers (HPET, PIT, PM timer, RTC) count the same counter. On `CLOCK_MONOTONIC`, which the host's time daemon
+  slews, the HPET ran 0.72 and 0.83 ms ahead of the TSC in half a second in 2 of 10 boots; Linux then gave up the TSC for the HPET.
 - **The timer while the guest runs.** A poll sees the request word and no clock, so somebody else has to ring: one thread
   for the machine sleeps until the earliest expiry of a running vCPU and sets its bit. A halted vCPU keeps its own time.
 - **Idle.** `hlt` waits on the request word with a futex, until the local APIC timer's next expiry. No second thread and
@@ -947,7 +949,8 @@ Described for the owner of `crates/emu-vmm`; nothing there changes with this des
 | `injector` | `Machine::interrupt`; `route` does nothing, since EOIs come back for every level-triggered vector |
 | `start_vcpus` | a thread for each that calls `Machine::run` with a `Board` over `Cpus::{mmio,pio}_{read,write}` |
 | `serve_notifies` | a lookup of the address before the bus, ringing the bell on the vCPU's thread |
-| `map_raw`, `unmap_raw` | `map_host`, `unmap_host` |
+| `map_memory`, `unmap_memory` | `map_host`, `unmap_host`, with an owner that keeps the memory: a blob's is `BlobWindow`'s own mapping of its descriptor, which goes once `unmap_host` has returned |
+| `use_clock`, `use_profiler` | nothing yet: the guest's time is the host's, and nobody samples its CPUs |
 | `ForceExit` | `Machine::stop`: every vCPU sees it at its next poll |
 
 **One addition the seam needs**: devices have to report what they wrote to RAM. `GuestRam` does it, not
@@ -958,9 +961,11 @@ devices start. Without one, as on KVM, HVF and WHPX, a write costs one more bran
 - **The renderer** writes a resource's guest memory through host pointers when the guest asks for a transfer from the host. The
   GPU device reports all of that memory (`GuestRam::wrote_host`) before it answers.
 - **The renderer's DMA pointers** (`graphics.rs`) can't be reported. The renderer asks for a guest address, without a length,
-  and writes there from its own threads when it likes. Proposed: such memory never holds translated code. The address space
-  device's area is a `GuestRam` of its own, and the GPU window isn't RAM, so code there is interpreted. An address in
-  the main RAM gets no pointer while a translator runs. Whether a guest ever sends one is to be measured first.
+  and writes there from its own threads when it likes. So such memory must never hold translated code. The address space
+  device's area is a `GuestRam` of its own, and the GPU window isn't RAM, so code there is interpreted
+  (`Vcpu::make`), and a vCPU's stores there have write tags like any page's without code. An address in the main RAM gets one to empty memory
+  elsewhere while a translator runs (`graphics::dma_pointer`; the renderer doesn't check for a null pointer), and `-verbose` says how often that
+  happened: never, in first and second boots of API 36 to `sys.boot_completed`.
 - **Another process**, the peer of a vhost-user or vfio-user device, writes RAM without a word to emu. It can only do that to
   shared memory, where `on_write` is an error and `GuestRam::is_shared` says why: the translator refuses to start.
 - **The translator's own writes**, by the interpreter and the page walk, are the guest's. They take the slow store above.
