@@ -35,6 +35,7 @@ mod books;
 mod cache;
 mod grace;
 mod host;
+mod index;
 mod lines;
 mod table;
 mod waited;
