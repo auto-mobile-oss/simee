@@ -17,7 +17,7 @@ The unit compared is a job name without its matrix values, plus the steps that f
 clippy step failing in `linux` is not main's failing test step). `failed test` annotations
 (scripts/ci/slow-tests.py) come first: a test that failed in both runs is a match whatever its job and step
 are called (main runs most tests in `linux-coverage`, a pull request in `linux`), and a job whose tests are
-all named on both sides with none in common is not one. Main's state at a commit is the verdict of main's
+named on both sides with none in common is not one, unless GitHub could have cut a shared one. Main's state at a commit is the verdict of main's
 first finished run that included that commit (runs are coalesced).
 
 Env: REPO, GH_TOKEN, WORKFLOW (default ci.yml); explain: RUN_ID (the PR run); refresh: RUN_ID (the
@@ -158,11 +158,19 @@ def failures(gh, run_id):
     return out
 
 
+def may_hide_shared(a, b):
+    """Whether two lists of failed tests with none in common could still share one that GitHub cut.
+    slow-tests.py sorts a list before GitHub cuts it, so only a test after the last one kept can be
+    missing: one in the other list, or, with both cut, one in neither."""
+    cut_a, cut_b = len(a) >= MAX_NOTES, len(b) >= MAX_NOTES
+    return (cut_a and cut_b) or (cut_a and max(b) > max(a)) or (cut_b and max(a) > max(b))
+
+
 def shared(mine, theirs):
     """The failures of `mine` that `theirs` has too: {job: tests in both}. A test that failed in both
-    runs is a match in any job and step. Otherwise the job must be the same one: with every failed
-    test named on both sides none is shared, so it isn't a match; else a failed step both name
-    decides, and where either side names no steps the job name alone."""
+    runs is a match in any job and step. Otherwise the job must be the same one. Where both sides
+    name tests it is not a match, unless a shared one could have been cut (may_hide_shared). Else a
+    failed step both name decides, and where either side names no steps the job name alone."""
     out = {}
     their_tests = set().union(*(f.tests for f in theirs.values()))
     for job, a in mine.items():
@@ -173,7 +181,7 @@ def shared(mine, theirs):
         b = theirs.get(job)
         if b is None:
             continue
-        if a.tests and b.tests and max(len(a.tests), len(b.tests)) < MAX_NOTES:
+        if a.tests and b.tests and not may_hide_shared(a.tests, b.tests):
             continue
         if a.steps and b.steps and not a.steps & b.steps:
             continue

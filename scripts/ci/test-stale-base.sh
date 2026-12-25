@@ -140,9 +140,15 @@ class Explain(unittest.TestCase):
 
     def test_a_cut_list_of_tests_leaves_it_to_the_step(self):
         s = Saved()
-        s.main_run(101, 4, "failure", [("linux", [EXPORT], "Test")])
+        s.main_run(101, 4, "failure", [("linux", ["simee-z late"], "Test")])
         s.pr_run([("linux", [f"simee-a t{n}" for n in range(10)], "Test")])
         self.assertIn("red-from-main #7", explain(s)[0])
+
+    def test_a_cut_list_that_would_name_mains_test_is_unrelated(self):
+        s = Saved()
+        s.main_run(101, 4, "failure", [("linux", ["simee-a early"], "Test")])
+        s.pr_run([("linux", [f"simee-b t{n}" for n in range(10)], "Test")])
+        self.assertNotIn("red-from-main #7", explain(s)[0])
 
     def test_different_job_is_unrelated(self):
         s = main_red_at_base()
