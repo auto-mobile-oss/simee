@@ -2776,6 +2776,18 @@ mod audio_tap {
     }
 
     #[test]
+    fn a_take_that_asked_for_audio_on_a_silent_device_says_so() {
+        let rig = Rig::new();
+        fake_audio(&rig.rec);
+        let id = id_of(&rig.start(json!({"audio": true})));
+        let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+        assert!(stopped.audio.is_none());
+        let said: Vec<&String> = stopped.warnings.iter().filter(|w| w.contains("audio")).collect();
+        assert_eq!(said, ["audio: no app played a sound while it recorded, so there is no audio track"]);
+        assert_eq!(stopped.state, State::Complete);
+    }
+
+    #[test]
     fn no_audio_asked_starts_no_source_and_a_source_that_cannot_start_refuses_the_take() {
         let rig = Rig::new();
         let (started, _) = fake_audio(&rig.rec);

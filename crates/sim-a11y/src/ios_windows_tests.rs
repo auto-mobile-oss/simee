@@ -242,6 +242,31 @@ fn a_press_in_a_floating_window_lands_in_it() {
     assert!(press_point(&o, window, corner, SCREEN, 0).expect_err("covered").reason().contains("Window Controls"));
 }
 
+/// #4746: iPadOS gives a touch within about 5 points of the front window to that window, so a small
+/// node beside it is pressed on its far side, and one with no such side isn't pressed.
+#[test]
+fn a_press_beside_the_front_window_keeps_clear_of_its_edge() {
+    // Clip's window starts at 388 points; Settings' space is drawn from 224.5 at 383/386.
+    let beside = |width: f64| {
+        let x = (388.0 - 224.5) * 386.0 / 383.0 - width;
+        let behind = app(SETTINGS, [386.0, 528.0], vec![el("Button", "Info", [x, 450.0, width, 16.0], vec![])]);
+        let cards = vec![
+            card(SETTINGS.1, "Settings", [224.5, 263.0, 383.0, 524.0], false),
+            card(CLIP.1, "Clip", [388.0, 640.0, 375.0, 486.0], true),
+        ];
+        let mut o = read("Clip", cards, vec![behind, clip()]);
+        AppOrder::default().apply(&mut o, 0);
+        let (i, info) = find(&o, "Info").expect("node");
+        let id = ios_wire::window_ids(&o).into_iter().find(|w| w.0 == i).expect("id").1;
+        press_point(&o, id, info, SCREEN, 0).map(|p| 776 - p.0).map_err(|b| b.reason())
+    };
+    let clear = beside(14.0).expect("its far side");
+    assert!((17..28).contains(&clear), "{clear} px from the front window");
+    let center = beside(60.0).expect("a wider one");
+    assert!((58..=61).contains(&center), "its center, not {center} px from the front window");
+    assert!(beside(7.0).expect_err("all of it is within the edge").contains("`Plain`"));
+}
+
 /// Turned to landscape (the interface `rotation` 1), the recorded read: SpringBoard's card for Clip
 /// at (388, 768) 1092 x 826 of the portrait screen, Clip's own window 826 x 1092 the other way around.
 #[test]
