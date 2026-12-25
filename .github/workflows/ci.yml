@@ -778,7 +778,8 @@ jobs:
       # whose `linux` runs every test uninstrumented), with `linux`'s off-by-default features
       # (`openh264`, `hevc`, `vp9`, `av1`). The tests that exist only without `openh264` run in
       # `linux-tls-off`.
-      - run: cargo llvm-cov nextest --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
+      # `--tests`, as in `linux`: without it cargo also builds and links the 36 examples, which no test runs.
+      - run: cargo llvm-cov nextest --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
@@ -1073,18 +1074,16 @@ jobs:
           # The `big` half runs this clippy. It runs here too when this half is going to save its cache
           # entry (main, after a restore that was not an exact hit): the entry needs the check builds.
           SIMEE_CHECK_CLIPPY_ELSEWHERE: ${{ (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.cache.outputs.cache-hit != 'true') && '0' || '1' }}
-      # `cargo xtask check`'s test command for the packages it leaves out above.
-      - name: Test the big packages
+      # `cargo xtask check`'s test command for the packages it leaves out above, and beside it `cargo xtask
+      # check`'s clippy, which it leaves to this half (scripts/ci/lint-beside-tests.sh: each runs whatever
+      # the other does, and either failing fails the step).
+      - name: Test the big packages, and clippy
         if: matrix.half == 'big'
         shell: bash
         run: |
           read -ra names <<<"$BIG"
-          cargo test "${names[@]/#/-p}" --no-fail-fast --quiet
-        env:
-          CARGO_PROFILE_DEV_DEBUG: false
-      # `cargo xtask check`'s clippy, which it leaves to this half. Runs after a failed test too.
-      - if: ${{ !cancelled() && matrix.half == 'big' }}
-        run: cargo clippy --locked --all-targets -- -D warnings
+          scripts/ci/lint-beside-tests.sh 'cargo clippy --locked --all-targets -- -D warnings' \
+            -- cargo test "${names[@]/#/-p}" --no-fail-fast --quiet
         env:
           CARGO_PROFILE_DEV_DEBUG: false
 
@@ -1124,19 +1123,18 @@ jobs:
           shared-key: windows
           save-if: false
           cache-bin: false
-      # The workspace with the dev-dependencies' `testing` features off (no test targets), which
-      # every other Windows build turns on: Windows code that calls a `#[cfg(any(test, feature =
+      # The first lint is the workspace with the dev-dependencies' `testing` features off (no test targets),
+      # which every other Windows build turns on: Windows code that calls a `#[cfg(any(test, feature =
       # "testing"))]` item fails here. `windows` built this before its checks until 2026-12-11.
-      - run: cargo check --workspace --locked
-        env:
-          CARGO_PROFILE_DEV_DEBUG: false
-      # Each runs even when an earlier one failed, so an unrelated red does not hide this one.
-      - if: ${{ !cancelled() }}
-        run: cargo clippy --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264 --all-targets -- -D warnings
-        env:
-          CARGO_PROFILE_DEV_DEBUG: false
-      - if: ${{ !cancelled() }}
-        run: cargo test --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264
+      # The lints run beside the tests (scripts/ci/lint-beside-tests.sh), and each command runs even when
+      # another failed, so an unrelated red does not hide this one.
+      - name: Check, clippy and tests with OpenH264
+        shell: bash
+        run: >-
+          scripts/ci/lint-beside-tests.sh
+          'cargo check --workspace --locked'
+          'cargo clippy --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264 --all-targets -- -D warnings'
+          -- cargo test --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264
         env:
           CARGO_PROFILE_DEV_DEBUG: false
 

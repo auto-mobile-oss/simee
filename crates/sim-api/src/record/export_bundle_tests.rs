@@ -531,5 +531,7 @@ fn a_redacted_bundle_holds_no_home_directory_and_no_user_name_in_any_file() {
     // With reveal the rows are as recorded.
     let raw = rig.root.join("raw.tar");
     export(&rig, &id, &raw, json!({"reveal": true})).unwrap();
-    assert!(contains(file(&self::files(&raw, &id), "events.jsonl"), &set));
+    // Read back as JSON, not as bytes: a Windows home (`HOME` is set in Git Bash) has backslashes, escaped in the file.
+    let raw = rows(file(&self::files(&raw, &id), "events.jsonl"));
+    assert!(raw.iter().any(|r| r["type"] == "tap" && r["args"]["set"] == json!(set)), "{raw:?}");
 }
