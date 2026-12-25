@@ -58,12 +58,12 @@ pub(crate) mod own {
     pub const TRAP: usize = RUNTIME + 0x78;
     /// What the second table's set of a lower half address is turned by, 128 bytes a set.
     pub const TURN: usize = RUNTIME + 0x80;
-    /// On the way in, 1 to load `X87_IMAGE` and 0 for a guest whose x87 state is the initial one. On the way out, 1 when it was
-    /// stored there and 0 when it is the initial one. 4 bytes.
+    /// Whether the CPU has the guest's x87 registers: on the way in, for a block that had them before, and on the way out, when
+    /// they are stored in `X87_IMAGE`. 4 bytes.
     pub const X87: usize = RUNTIME + 0x88;
-    /// Whether XGETBV tells if the x87 state is the initial one. 4 bytes.
+    /// Whether XRSTOR may put the x87 registers in their initial state. 4 bytes.
     pub const X87_TRACKED: usize = RUNTIME + 0x8c;
-    /// The host's x87 control word, 2 bytes.
+    /// The host's x87 control word, when the CPU has the guest's. 2 bytes.
     pub const HOST_CW: usize = RUNTIME + 0x90;
     /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
     pub const X87_IMAGE: usize = 0xa00;
@@ -234,6 +234,8 @@ pub(crate) struct Resume {
     pub site: u64,
     /// `CodeMemory::begun` for it.
     pub begun: u32,
+    /// The block had called [`area::stub::X87`].
+    pub x87: bool,
 }
 
 /// One vCPU's area and its views. Belongs to one thread at a time, except through [`Area::remote`]; a thread may have several.
@@ -282,9 +284,9 @@ impl Area {
         Self::with(sys::tracks_x87())
     }
 
-    /// [`Area::new`] as it is on a CPU whose XGETBV can't tell which registers are in use, for the tests.
+    /// [`Area::new`] as it is on a CPU where FNINIT has to put the x87 registers in their initial state, for the tests.
     #[doc(hidden)]
-    pub fn new_without_xgetbv() -> Result<Area, Error> {
+    pub fn new_without_xrstor() -> Result<Area, Error> {
         Self::with(false)
     }
 
@@ -401,7 +403,7 @@ impl Area {
         unsafe { self.base().add(at).cast::<u32>().write(value) }
     }
 
-    /// The FXSAVE image the entry loads the x87 registers from and the way out stores them in.
+    /// The FXSAVE image the way out stores the x87 registers in.
     pub(crate) fn x87_image(&mut self) -> &mut [u8; 512] {
         // SAFETY: 512 bytes of the runtime's own part of the area, which nothing else refers to.
         unsafe { &mut *self.base().add(own::X87_IMAGE).cast() }
@@ -416,6 +418,12 @@ impl Area {
     }
 
     // ---- requests
+
+    /// Whether [`Area::take_requests`] would return any. For a vCPU that goes from one interpreted instruction to the
+    /// next: translated code polls.
+    pub fn has_requests(&self) -> bool {
+        self.pages.word().load(Ordering::Relaxed) & !RESERVED_REQUESTS != 0
+    }
 
     /// Takes the bits of the request word that others set, and clears them.
     pub fn take_requests(&mut self) -> u32 {

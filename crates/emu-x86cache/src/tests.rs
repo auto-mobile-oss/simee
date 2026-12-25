@@ -441,12 +441,32 @@ fn a_host_offset_leads_back_to_the_guest_instruction() {
         r.publish(&key(1, i * 64), &unit(15, 0, 5, &[])).expect("room");
     }
     let at = r.entry(&key(1, 64));
+    let id = r.find(&key(1, 64)).map(|b| b.id);
     let _ = r.store(0x1040, 1);
     let inside = r.grace.enter(1).expect("nobody stops it");
     let guest = |host| r.cache.point(&inside, host).map(|(k, p)| (k, p.guest));
     // Whoever was in the block when it was removed may still ask.
     assert_eq!([at, at + 7, at + 8, at + 59].map(guest), [(0), (0), (3), (3)].map(|g| Some((key(1, 64), g))));
     assert_eq!([at + 60, at + 1000, 0xffff, !0].map(guest), [None; 4], "between blocks, and past them");
+    assert_eq!([at, at + 59, at + 60, at - 1].map(|host| r.cache.block_at(&inside, host)), [id, id, None, None]);
+    // It was found and is gone; its neighbor isn't.
+    let other = r.entry(&key(1, 0));
+    assert_eq!([at, at + 59, other, other + 60].map(|host| r.cache.still_has(&inside, host)), [false, false, true, false]);
+}
+
+#[test]
+fn a_host_offset_names_the_block_after_its_region_was_filled_again() {
+    let r = Rig::new(1 << 16);
+    let k = |i: u64| Key { pc: VA + 0x1000 + i * 64, ..key(1, 0) };
+    let publish = |i: u64| r.publish(&k(i), &unit(1024, i as u32, 64, &[]));
+    for i in 0..16 {
+        publish(i).expect("room");
+    }
+    let _ = r.evict();
+    let id = publish(16).expect("room");
+    let inside = r.grace.enter(1).expect("nobody stops it");
+    assert_eq!(r.cache.block_at(&inside, 4095), Some(id), "the new block, not the 16th before it");
+    assert_eq!(r.cache.block_at(&inside, 4096), r.cache.find(&inside, &k(1)).map(|b| b.id));
 }
 
 #[test]

@@ -3883,9 +3883,17 @@ dependencies = [
 name = "simee-emu-x86soft"
 version = "0.5.1"
 dependencies = [
+ "iced-x86",
  "simee-emu-hvf",
+ "simee-emu-lapic",
+ "simee-emu-vmm",
+ "simee-emu-x86cache",
  "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86gen",
+ "simee-emu-x86interp",
  "simee-emu-x86run",
+ "simee-emu-x86walk",
 ]
 
 [[package]]

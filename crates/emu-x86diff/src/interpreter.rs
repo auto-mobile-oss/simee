@@ -108,8 +108,15 @@ impl Env for Machine {
         Ok(())
     }
 
-    fn update(&mut self, s: &CpuState, at: u64, size: usize, _: bool, f: &mut dyn FnMut(u128) -> Option<u128>) -> Result<(), Exception> {
-        let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
+    fn update(
+        &mut self,
+        s: &CpuState,
+        at: u64,
+        by: By,
+        size: usize,
+        _: bool,
+        f: &mut dyn FnMut(u128) -> Option<u128>,
+    ) -> Result<(), Exception> {
         let pieces = self.pieces(s, at, size, Access { kind: Operation::Write, by })?;
         let mut bytes = [0; 16];
         let mut done = 0;
@@ -154,6 +161,9 @@ impl Env for Machine {
     fn tsc(&mut self) -> u64 {
         0
     }
+
+    /// Nothing is timed.
+    fn set_tsc_offset(&mut self, _: u64) {}
 
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         self.model.cpuid(leaf, subleaf, 0, 1)

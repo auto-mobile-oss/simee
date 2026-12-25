@@ -106,8 +106,8 @@ pub(crate) fn has_fsgsbase() -> bool {
     unsafe { libc::getauxval(libc::AT_HWCAP2) & 2 != 0 }
 }
 
-/// Whether XGETBV with ECX = 1 says which registers are in their initial state, and XRSTOR may put them there (CPUID leaf 1, ECX
-/// bit 27, and leaf 0Dh, subleaf 1, EAX bit 2: SDM volume 1, 13.2).
+/// Whether the CPU says which registers are in their initial state (XGETBV with ECX = 1), and XRSTOR may put them there (CPUID leaf 1,
+/// ECX bit 27, and leaf 0Dh, subleaf 1, EAX bit 2: SDM volume 1, 13.2).
 pub(crate) fn tracks_x87() -> bool {
     use std::arch::x86_64::{__cpuid, __cpuid_count};
     __cpuid(1).ecx & 1 << 27 != 0 && __cpuid(0).eax >= 0xd && __cpuid_count(0xd, 1).eax & 1 << 2 != 0

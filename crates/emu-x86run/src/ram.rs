@@ -93,6 +93,17 @@ impl Memory {
         Ok(gone.owner)
     }
 
+    /// The parts of the `len` bytes at `at` that are memory, as addresses and lengths.
+    pub fn overlap(&self, at: u64, len: u64) -> Vec<(u64, u64)> {
+        let end = at.saturating_add(len);
+        let mapped = self.mapped.read().unwrap_or_else(PoisonError::into_inner);
+        let all = self.ram.regions().chain(mapped.iter().map(|m| (m.at, m.range.len() as u64)));
+        all.map(|(start, n)| (start.max(at), (start + n).min(end)))
+            .filter(|(from, to)| from < to)
+            .map(|(from, to)| (from, to - from))
+            .collect()
+    }
+
     /// The host's page behind the guest's at `frame`, or `None` where there is no memory.
     pub fn page(&self, frame: u64) -> Option<HostPage> {
         // Before the lookup: a page found in a mapping that goes away meanwhile has the old stamp.
@@ -128,6 +139,20 @@ impl Memory {
         Some(done)
     }
 
+    /// The 16 bytes at `at`, for a fetch, the first in the low bits. `None` over the end of a page, where `read` is for it.
+    pub fn read_16(&self, at: u64) -> Option<u128> {
+        if at % PAGE > PAGE - 16 {
+            return None;
+        }
+        self.with(at, 16, |from| {
+            let (words, shift) = (from.wrapping_sub(from.addr() % 8), 8 * (from.addr() % 8));
+            // SAFETY: as in `read`: the words that hold these bytes, which are in the same page.
+            let word = |i: usize| u128::from(unsafe { AtomicU64::from_ptr(words.add(8 * i).cast()).load(Ordering::Acquire) });
+            let low = word(0) | word(1) << 64;
+            if shift == 0 { low } else { low >> shift | word(2) << (128 - shift) }
+        })
+    }
+
     /// Copies the bytes at `at` to `into`. False when they aren't all memory, and then `into` is as it was.
     pub fn read(&self, at: u64, into: &mut [u8]) -> bool {
         // SAFETY: `with` found all of the range in guest RAM or a mapping, and keeps it there. Whoever
@@ -144,39 +169,49 @@ impl Memory {
 
     /// Stores the low `size` bytes of `new` at `at` if they hold `old`, in one step that no CPU or device can
     /// get between, and otherwise answers what they hold. `size` is 1, 2, 4, 8 or 16. `None` where there isn't
-    /// memory, and off x86-64 for 16 bytes or an address that isn't a multiple of `size`.
+    /// memory, and where no instruction of the host's may do it: over the end of a cache line, and off x86-64 for 16 bytes
+    /// or an address that isn't a multiple of `size`. The caller then has to keep everybody else away.
     pub fn compare_exchange(&self, at: u64, size: usize, old: u128, new: u128) -> Option<Result<(), u128>> {
         self.with(at, size, |to| exchange(to, size, old, new))?
     }
 }
 
-/// Copies what is at `from` to `into`: one access if it is an aligned 2, 4 or 8 bytes.
+/// Cuts `len` bytes at address `at` into accesses that a CPU makes in one step each (SDM 11.1.1): where each begins, from there, and
+/// its size, the largest up to 8 bytes that is aligned.
+pub fn aligned_pieces(at: usize, len: usize) -> impl Iterator<Item = (usize, usize)> {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        let size = 1 << (len - from).checked_ilog2()?.min((at.wrapping_add(from) | 8).trailing_zeros());
+        from += size;
+        Some((from - size, size))
+    })
+}
+
+/// Copies what is at `from` to `into`, in [`aligned_pieces`].
 ///
 /// # Safety
 ///
 /// `from` has as many bytes, mapped, which everybody else uses atomically or through a guest.
 unsafe fn copy_out(from: *mut u8, into: &mut [u8]) {
-    // SAFETY: the caller's.
-    unsafe {
-        match (into.len(), from.addr() % into.len().max(1)) {
-            (2, 0) => into.copy_from_slice(&AtomicU16::from_ptr(from.cast()).load(Ordering::Acquire).to_ne_bytes()),
-            (4, 0) => into.copy_from_slice(&AtomicU32::from_ptr(from.cast()).load(Ordering::Acquire).to_ne_bytes()),
-            (8, 0) => into.copy_from_slice(&AtomicU64::from_ptr(from.cast()).load(Ordering::Acquire).to_ne_bytes()),
-            _ => {
-                // Bytes up to a multiple of 8, words, and bytes.
-                let (head, rest) = into.split_at_mut((from.addr().wrapping_neg() % 8).min(into.len()));
-                let after = from.add(head.len());
-                let (words, tail) = rest.as_chunks_mut::<8>();
-                let bytes = |to: &mut [u8], from: *mut u8| {
-                    for (i, b) in to.iter_mut().enumerate() {
-                        *b = AtomicU8::from_ptr(from.add(i)).load(Ordering::Acquire);
-                    }
-                };
-                bytes(head, from);
-                bytes(tail, after.add(8 * words.len()));
-                for (i, w) in words.iter_mut().enumerate() {
-                    *w = AtomicU64::from_ptr(after.add(8 * i).cast()).load(Ordering::Acquire).to_ne_bytes();
-                }
+    const O: Ordering = Ordering::Acquire;
+    if let Ok(word) = <&mut [u8; 8]>::try_from(&mut *into)
+        && from.addr().is_multiple_of(8)
+    {
+        // Most of a walk's, and many others.
+        // SAFETY: as below.
+        *word = unsafe { AtomicU64::from_ptr(from.cast()) }.load(O).to_ne_bytes();
+        return;
+    }
+    for (i, size) in aligned_pieces(from.addr(), into.len()) {
+        let to = &mut into[i..i + size];
+        // SAFETY: the caller's, and it is aligned.
+        unsafe {
+            let from = from.add(i);
+            match size {
+                1 => to[0] = AtomicU8::from_ptr(from).load(O),
+                2 => to.copy_from_slice(&AtomicU16::from_ptr(from.cast()).load(O).to_ne_bytes()),
+                4 => to.copy_from_slice(&AtomicU32::from_ptr(from.cast()).load(O).to_ne_bytes()),
+                _ => to.copy_from_slice(&AtomicU64::from_ptr(from.cast()).load(O).to_ne_bytes()),
             }
         }
     }
@@ -188,18 +223,26 @@ unsafe fn copy_out(from: *mut u8, into: &mut [u8]) {
 ///
 /// As for [`copy_out`].
 unsafe fn copy_in(to: *mut u8, from: &[u8]) {
-    // SAFETY: the caller's.
-    unsafe {
-        match (from, to.addr() % from.len().max(1)) {
-            (&[a, b], 0) => AtomicU16::from_ptr(to.cast()).store(u16::from_ne_bytes([a, b]), Ordering::Release),
-            (&[a, b, c, d], 0) => AtomicU32::from_ptr(to.cast()).store(u32::from_ne_bytes([a, b, c, d]), Ordering::Release),
-            (&[a, b, c, d, e, f, g, h], 0) => {
-                AtomicU64::from_ptr(to.cast()).store(u64::from_ne_bytes([a, b, c, d, e, f, g, h]), Ordering::Release);
-            }
-            _ => {
-                for (i, b) in from.iter().enumerate() {
-                    AtomicU8::from_ptr(to.add(i)).store(*b, Ordering::Release);
-                }
+    const O: Ordering = Ordering::Release;
+    if let Ok(word) = from.try_into()
+        && to.addr().is_multiple_of(8)
+    {
+        // SAFETY: as below.
+        return unsafe { AtomicU64::from_ptr(to.cast()) }.store(u64::from_ne_bytes(word), O);
+    }
+    for (i, size) in aligned_pieces(to.addr(), from.len()) {
+        // The low `size` bytes, on a host of either order.
+        let mut word = [0; 8];
+        word[..size].copy_from_slice(&from[i..i + size]);
+        let word = u64::from_le_bytes(word);
+        // SAFETY: the caller's, and it is aligned.
+        unsafe {
+            let to = to.add(i);
+            match size {
+                1 => AtomicU8::from_ptr(to).store(word as u8, O),
+                2 => AtomicU16::from_ptr(to.cast()).store((word as u16).to_le(), O),
+                4 => AtomicU32::from_ptr(to.cast()).store((word as u32).to_le(), O),
+                _ => AtomicU64::from_ptr(to.cast()).store(word.to_le(), O),
             }
         }
     }
@@ -218,10 +261,14 @@ impl emu_x86walk::Memory for &Memory {
     }
 }
 
-/// `lock cmpxchg`, which needs no alignment: that is what the guest's own does.
+/// `lock cmpxchg`, which needs no alignment inside a cache line. Over the end of one it stops every CPU of the host, and a
+/// kernel with `split_lock_detect=fatal` kills the process for it.
 #[cfg(target_arch = "x86_64")]
 fn exchange(to: *mut u8, size: usize, old: u128, new: u128) -> Option<Result<(), u128>> {
     use std::arch::asm;
+    if to.addr() % 64 + size > 64 {
+        return None;
+    }
     let mut found = old as u64;
     // SAFETY: the caller found `size` bytes of guest memory at `to`. `cmpxchg` writes rax and the flags,
     // which asm! assumes changed. The 16 byte form is called only where the CPU has it, on an aligned address.
@@ -300,6 +347,68 @@ mod tests {
     }
 
     #[test]
+    fn the_pieces_of_an_access_are_the_largest_aligned_ones() {
+        let pieces = |at, len| aligned_pieces(at, len).map(|(_, size)| size).collect::<Vec<_>>();
+        for (at, len, sizes) in [
+            (0, 0, &[][..]),
+            (3, 1, &[1]),
+            (6, 2, &[2]),
+            (4, 12, &[4, 8]),
+            (0, 12, &[8, 4]),
+            (0, 15, &[8, 4, 2, 1]),
+            (7, 9, &[1, 8]),
+            (2, 8, &[2, 4, 2]),
+        ] {
+            assert_eq!(pieces(at, len), sizes, "{len} bytes at {at}");
+        }
+        for (at, len) in (0..16).flat_map(|at| (0..40).map(move |len| (at, len))) {
+            let mut next = 0;
+            for (from, size) in aligned_pieces(at, len) {
+                assert!(from == next && (at + from).is_multiple_of(size), "{len} bytes at {at}");
+                next += size;
+            }
+            assert_eq!(next, len);
+        }
+    }
+
+    /// An aligned word is written and read in one step, also when it is the start or the end of more (SDM 11.1.1).
+    #[test]
+    fn no_word_of_a_longer_access_is_seen_half_written() {
+        let m = memory();
+        // Twelve bytes: a double word and a quad word, or the other way round.
+        for at in [0x1004u64, 0x1008] {
+            let done = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for i in 0..400_000 {
+                        assert!(m.write(at, &[if i % 2 == 0 { 0 } else { 0xff }; 12]));
+                    }
+                    done.store(true, Ordering::Relaxed);
+                });
+                let (long, short) = if at % 8 == 0 { (0, 8) } else { (4, 0) };
+                while !done.load(Ordering::Relaxed) {
+                    let (mut all, mut word) = ([0; 12], [0; 8]);
+                    assert!(m.read(at, &mut all) && m.read(at + long as u64, &mut word));
+                    for piece in [&all[long..long + 8], &all[short..short + 4], &word] {
+                        assert!(piece.iter().all(|b| *b == piece[0]), "{piece:x?} at {at:#x}");
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn what_is_memory_of_a_range() {
+        let m = memory();
+        m.map(host(4), 0x8000_0000).expect("mapped");
+        assert_eq!(m.overlap(0xf000, 0x2000), [(0xf000, 0x1000)]);
+        assert_eq!(m.overlap(0x100, 1), [(0x100, 1)]);
+        assert_eq!(m.overlap(0x10000, 0xf_0000), []);
+        assert_eq!(m.overlap(0x8000, u64::MAX), [(0x8000, 0x8000), (0x10_0000, 0x10000), (0x8000_0000, 0x4000)]);
+        assert_eq!(m.overlap(u64::MAX, u64::MAX), []);
+    }
+
+    #[test]
     fn a_page_names_guest_memory_or_nothing() {
         let m = memory();
         let first = m.page(0x3000).expect("RAM");
@@ -333,6 +442,12 @@ mod tests {
                 assert_eq!(back, bytes[..len], "{len} bytes at {at}");
             }
         }
+        assert!(m.write(0xfe0, &bytes));
+        for at in 0..32 {
+            let expect = bytes[at..].first_chunk().filter(|_| at <= 16).map(|b| u128::from_le_bytes(*b));
+            assert_eq!(m.read_16(0xfe0 + at as u64), expect, "16 bytes at {at}");
+        }
+        assert_eq!(m.read_16(0x1_0000), None, "a hole");
         assert!(!m.write(0xfffc, &bytes[..8]), "runs into the hole");
         let mut same = [7; 8];
         assert!(!m.read(0xfffc, &mut same));
@@ -429,6 +544,9 @@ mod tests {
         assert!(m.write(0x201, &[1; 8]));
         assert_eq!(m.compare_exchange(0x201, 8, 0x0101_0101_0101_0101, 5), Some(Ok(())));
         assert_eq!(m.compare_exchange(0x201, 8, 0, 6), Some(Err(5)));
+        // The last 4 bytes of a cache line, and one more.
+        assert_eq!(m.compare_exchange(0x23c, 4, 0, 7), Some(Ok(())));
+        assert_eq!(m.compare_exchange(0x23d, 4, 0, 8), None);
         assert!(m.write(0x210, &(3u128 << 64 | 4).to_le_bytes()));
         assert_eq!(m.compare_exchange(0x210, 16, 3 << 64 | 4, 5 << 64 | 6), Some(Ok(())));
         assert_eq!(m.compare_exchange(0x210, 16, 0, 0), Some(Err(5 << 64 | 6)));
