@@ -1540,6 +1540,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("intent", |p| sim_core::intent::Intent::parse(p).map(drop)),
     ("app_links", |p| sim_core::app_links::Call::parse(p).map(drop)),
     ("getprop", |p| crate::android_users::keys(p).map(drop)),
+    ("setprop", |p| crate::android_users::assignment(p).map(drop)),
     ("button", button_early),
     ("focus_navigate", |p| crate::focus_navigate::early(sim_core::platform::Platform::Android, p)),
     ("device_snapshot", |p| crate::device_snapshot::params(p).map(drop)),
@@ -2178,6 +2179,21 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (keys, adb)| crate::android_users::getprop(&adb, keys.as_deref()),
             ),
         ),
+        "setprop" => crate::backend::run(
+            "setprop",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| Ok((crate::android_users::assignment(p)?, d.adb_native()?)),
+                |_: &mut (), ((key, value), adb)| crate::android_users::setprop(&adb, &key, &value),
+            ),
+            (
+                |_: &mut ()| Ok((crate::android_users::assignment(p)?, crate::android_users::stock_adb(&d, &android)?)),
+                |_: &mut (), ((key, value), adb)| crate::android_users::setprop(&adb, &key, &value),
+            ),
+        ),
         // One app's version, SDKs, signing, filters and deep links (#2443): the same reads over
         // simee's own adb client (native) or the `adb` binary (stock).
         "app_info" => {
@@ -2378,10 +2394,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             })
         }
         "profile" => profile(&android, &d, p),
-        "location" => {
-            let (lat, lon) = crate::refuse_early::location_request(p)?;
-            null(d.set_location(lat, lon))
-        }
+        "location" => null(match crate::refuse_early::location_request(p)? {
+            Some((lat, lon)) => d.set_location(lat, lon),
+            None => d.clear_location(),
+        }),
         "info" => {
             let avd = d.avd.as_ref();
             let running = d
@@ -2878,6 +2894,7 @@ mod tests {
             "foreground" => json!({}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
             "tasks" | "users" | "getprop" => json!({}),
+            "setprop" => json!({"key": "debug.simee.test", "value": "1"}),
             "wear" => json!({"ambient": "on"}),
             "app_ops" => json!({"bundle_id": "com.example.app", "op": "POST_NOTIFICATION"}),
             "notification_policy" => json!({"bundle_id": "com.example.app"}),
@@ -3129,6 +3146,8 @@ mod tests {
                     "connectivity"
                         | "app_info"
                         | "getprop"
+                        // `android_users.rs` drives it on a fake guest.
+                        | "setprop"
                         | "logs"
                         | "display_profile"
                         | "screen_lock"
