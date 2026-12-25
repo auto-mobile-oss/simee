@@ -568,6 +568,7 @@ impl Instance {
             image_features: image_renderer_features(&self.avd),
             #[cfg(soft)]
             image_features: software_renderer_features(&self.avd, software_vendor_fixed(&self.plan(opts))),
+            features_off: image_renderer_features_off(&self.avd),
             metal_present: opts.metal_present,
             vsync_hz: self.avd.vsync_hz(),
             pages: guest_pages(&self.avd),
@@ -842,6 +843,7 @@ impl Instance {
             height: h,
             display: display.clone(),
             image_features: software_renderer_features(&self.avd, software_vendor_fixed(&plan)),
+            features_off: image_renderer_features_off(&self.avd),
             pages: guest_pages(&self.avd),
             verbose: opts.verbose,
         });
@@ -2471,6 +2473,13 @@ fn image_renderer_features(avd: &Avd) -> Vec<&'static str> {
     sim_core::image_features::renderer_features_for(&avd.image_tags(), |name| avd.image_feature(name) == Some(true))
 }
 
+/// The renderer features turned off because `avd`'s image has a feature list without them
+/// (`sim_core::image_features::ONLY_IF_LISTED`), as on API 30 (#3275).
+#[cfg_attr(not(boots), allow(dead_code))]
+fn image_renderer_features_off(avd: &Avd) -> Vec<&'static str> {
+    sim_core::image_features::renderer_features_off(|name| avd.image_feature(name) == Some(false))
+}
+
 /// [`image_renderer_features`] for software mode's x86 board. An image before API 36 goes without the
 /// YUV cache unless this boot fixes its allocator (`fixed`, `sim_core::vendor_fix`): unfixed, the
 /// allocator gives a decoded frame's YV12 buffer no format ANGLE can import, so SurfaceFlinger aborts
@@ -2646,6 +2655,19 @@ mod tests {
         assert_eq!(of("yuv-cache"), ["YuvCache"]);
         assert_eq!(of("both"), ["YuvCache", "Yuv420888ToNv21"]);
         assert!(of("neither").is_empty());
+    }
+
+    #[test]
+    fn vulkan_sequence_numbers_are_expected_only_of_images_that_list_them() {
+        let s = sdk("seqno");
+        add_image(&s, "r", 30, "Vulkan = on\nVulkanIgnoredHandles = on\n");
+        add_image(&s, "t", 33, "VulkanQueueSubmitWithCommands = on\n");
+        let of = |name: &str| image_renderer_features_off(&s.env.load(name).expect("load"));
+        assert_eq!(of("r"), ["VulkanQueueSubmitWithCommands"]);
+        assert!(of("t").is_empty());
+        let list = s.env.load("r").expect("load").sysdir.join("advancedFeatures.ini");
+        std::fs::remove_file(list).expect("remove");
+        assert!(of("r").is_empty(), "an image that says nothing keeps the renderer's defaults");
     }
 
     #[test]
