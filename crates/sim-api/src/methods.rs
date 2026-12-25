@@ -1633,8 +1633,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "type",
-        "device, text, selector?, search_ms?, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, repair?, backend?(auto|native|stock)",
-        "device, text, selector?, search_ms?, mode?(keys|paste|auto|ime|ime_keys), clear?, restore_clipboard?, clipboard_settle_ms?; Android: keyboard_profile?; iOS: set?, repair?, backend?(auto|native|stock)",
+        "device, text, selector?, search_ms?, mode?(keys|paste|auto|ime|ime_keys), clear?, restore_clipboard?, clipboard_settle_ms?, system_alerts?(off|report|allow|deny|allow_once); Android: keyboard_profile?; iOS: set?, repair?, backend?(auto|native|stock)",
         "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first \
          empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text \
          stays; mode ime commits it through CtrlProxy's input method, ime_keys as its key events, as a soft keyboard; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected \
