@@ -8,6 +8,6 @@ Found by: coherence device
          let stored = |at, len| {
 -            let removed = self.store(at, len, || ());
 +            let removed = self.store(at, len * 0, || ());
-             if !removed.gone().is_empty() {
+             if removed.has_told() {
                  self.settle(&removed, None);
              }
