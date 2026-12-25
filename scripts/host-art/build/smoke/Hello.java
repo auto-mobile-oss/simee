@@ -1,4 +1,14 @@
 public class Hello {
+  int field;
+
+  int method() {
+    return field;
+  }
+
+  static int recurse(int n) {
+    return recurse(n + 1) + 1;
+  }
+
   static long cpu() throws Exception {
     return (Long) Class.forName("dalvik.system.VMDebug").getMethod("threadCpuTimeNanos").invoke(null);
   }
@@ -70,6 +80,24 @@ public class Hello {
       read += " then a timeout";
     }
     System.out.println("files and sockets " + (read.equals("7 then a timeout") ? "ok" : "WRONG: " + read));
+    // nterp finds null references and the end of the stack by faulting on them.
+    String faults = "";
+    try {
+      faults += ((Hello) null).field;
+    } catch (NullPointerException e) {
+      faults += "null field ";
+    }
+    try {
+      faults += ((Hello) null).method();
+    } catch (NullPointerException e) {
+      faults += "null call ";
+    }
+    try {
+      faults += recurse(0);
+    } catch (StackOverflowError e) {
+      faults += "stack";
+    }
+    System.out.println("faults " + (faults.equals("null field null call stack") ? "ok" : "WRONG: " + faults));
     // A thread's CPU time grows with work and not with sleep.
     long c0 = cpu();
     t0 = System.nanoTime();
