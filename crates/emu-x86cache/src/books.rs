@@ -247,6 +247,7 @@ impl Books {
 
     /// The number of the key's page, a new one if it has none. `None` when there are none left.
     pub fn page(&mut self, key: Packed) -> Option<PageId> {
+        crate::record::record(crate::record::Channel::Table, b'p', &[key.pc, key.place]);
         if let Some(p) = self.pages.get(&key.page()) {
             return Some(p.id);
         }
@@ -294,6 +295,7 @@ impl Books {
     /// number that is compared there ([`Books::keep_number`]).
     pub fn add(&mut self, new: &New<'_>) -> BlockId {
         let &New { key, entry, len, outer, exits, source_len, points } = new;
+        crate::record::record(crate::record::Channel::Table, b'a', &[u64::from(entry) << 32 | u64::from(len)]);
         let id = BlockId(self.next_block);
         self.next_block = self.next_block.wrapping_add(1);
         let r = self.regions.region_of(entry) as usize;
@@ -490,6 +492,7 @@ impl Books {
 
     /// Empties the oldest region, whose blocks are all cleared out. Which one it was.
     pub fn empty_oldest(&mut self) -> u32 {
+        crate::record::record(crate::record::Channel::Table, b'e', &[]);
         let oldest = self.regions.evict();
         let region = &mut self.region[oldest as usize];
         debug_assert_eq!(self.cleared, region.blocks.len());
@@ -524,6 +527,7 @@ impl Books {
     }
 
     fn index_at(&self, host: u32) -> Option<(&Region, usize)> {
+        crate::record::record(crate::record::Channel::Table, b'x', &[host.into()]);
         let r = self.regions.region_of(host);
         let region = self.region.get(r as usize)?;
         let piece = ((host - r * self.regions.region_size()) / PIECE) as usize;

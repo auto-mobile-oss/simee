@@ -38,7 +38,7 @@ mod sys;
 mod vector;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use area::{Area, Remote};
+pub use area::{Area, Remote, bits, flush_words};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use code::CodeMemory;
 pub use counter::Counter;

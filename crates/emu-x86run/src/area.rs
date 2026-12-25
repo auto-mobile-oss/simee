@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use emu_x86cache::record::{Channel, record};
 use emu_x86cache::{Block, PageId};
 use emu_x86cpu::{CodeMode, CpuState, Segment, efer, offset, rflags, seg};
 use emu_x86dec::{Feature, Model};
@@ -294,6 +295,26 @@ unsafe impl Send for Area {}
 /// [`emu_x86math::tlb_mask`] of the size the area has. A test compares the two.
 const TLB_MASK: u32 = (area::TLB_ENTRIES - 1) * emu_x86math::ENTRY;
 
+/// The benchmarks': an entry's PCID and what its page is, in the low 32 bits.
+pub fn bits(e: Entry) -> u64 {
+    let p = e.page;
+    let flags = [p.writable, p.user, p.no_execute, p.global, p.dirty];
+    let flags = flags.iter().enumerate().fold(0, |all, (i, f)| all | u64::from(*f) << (18 + i));
+    u64::from(e.pcid) | (p.size as u64) << 16 | flags
+}
+
+/// The benchmarks': a flush as its kind with the PCID, and the address.
+pub fn flush_words(what: Flush) -> (u64, u64) {
+    match what {
+        Flush::Nothing => (0, 0),
+        Flush::All => (1, 0),
+        Flush::NotGlobal => (2, 0),
+        Flush::Pcid(pcid) => (3 | u64::from(pcid) << 8, 0),
+        Flush::Page { va, pcid } => (4 | u64::from(pcid) << 8, va),
+        Flush::PageNotGlobal { va, pcid } => (5 | u64::from(pcid) << 8, va),
+    }
+}
+
 impl Area {
     /// For blocks that were generated for a guest that is offered `offered`. An error on a host that lacks some of it: most of
     /// the guest's SSE, SHA and AES instructions are in them as they are.
@@ -507,6 +528,7 @@ impl Area {
 
     /// Makes `pcid`'s view current: what a write to CR3 does, after the flush it asks for.
     pub fn select(&mut self, pcid: u16) {
+        record(Channel::Area, b'S', &[pcid.into()]);
         assert!(pcid < 4096, "a PCID has 12 bits");
         let changed = pcid != self.pcid;
         self.pcid = pcid;
@@ -571,6 +593,7 @@ impl Area {
     /// Which code may use it follows from `entry.page.user`; CR0.WP has no part, so while it is 0 the
     /// interpreter makes the kernel's writes to pages that are read-only.
     pub fn insert(&mut self, va: u64, entry: Entry, host: HostPage, writable: bool) {
+        record(Channel::Area, b'I', &[va, entry.page.frame, bits(entry) | u64::from(writable) << 32]);
         self.adopt(host.stamp);
         let space = self.space(entry.pcid);
         let set = set_of(va, space);
@@ -596,6 +619,8 @@ impl Area {
     /// Drops what `what` says from both tables, the kept entries, the page numbers and the jump caches
     /// (`emu_x86walk::tlb::drops`), and sometimes more, as the manuals allow.
     pub fn flush(&mut self, what: Flush) {
+        let (kind, va) = flush_words(what);
+        record(Channel::Area, b'F', &[kind, va]);
         match what {
             Flush::Nothing => {}
             Flush::All => self.clear_tables(),
@@ -711,6 +736,7 @@ impl Area {
     }
 
     fn take_all_write_tags(&mut self) {
+        record(Channel::Area, b'A', &[]);
         self.second.make_all_read_only();
         // What was copied from it comes back from there.
         self.clear_tlb(self.view, area::KERNEL_TLB);
@@ -724,6 +750,7 @@ impl Area {
     }
 
     fn take_write_tags(&mut self, frame: u64) {
+        record(Channel::Area, b'W', &[frame]);
         let mut from = 0;
         while let Some(i) = self.second.writable(frame, from) {
             if let Some(slot) = self.second.get(i) {
@@ -823,6 +850,7 @@ impl Area {
     /// Notes that the page of `key.pc` holds code numbered `id` in the current process. `entry` is what a
     /// walk for the fetch found.
     pub fn set_page(&mut self, key: &Key, entry: Entry, id: PageId) {
+        record(Channel::Area, b'P', &[key.pc, u64::from(key.mode.0) | u64::from(id.0) << 32, entry.page.frame, bits(entry)]);
         assert!(id.0 != 0, "0 is no page's number");
         let table = self.table_for(key.mode);
         let page = key.pc & PAGE_MASK;
@@ -865,6 +893,7 @@ impl Area {
     ///
     /// Panics when the block isn't in that code memory.
     pub fn set_jump(&mut self, key: &Key, block: Block) {
+        record(Channel::Area, b'J', &[key.pc, u64::from(key.mode.0) | u64::from(block.entry) << 32]);
         if self.code == 0 {
             return;
         }
@@ -961,6 +990,7 @@ impl Area {
 
     /// Every jump cache: the kernel's and each view's.
     fn clear_jumps(&mut self) {
+        record(Channel::Area, b'C', &[]);
         for table in std::iter::once(None).chain((0..VIEWS).map(Some)) {
             if self.code_pages(table).jumps {
                 self.clear_jump_table(table);

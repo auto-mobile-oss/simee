@@ -154,6 +154,7 @@ impl Memory {
 
     /// The 16 bytes at `at`, for a fetch, the first in the low bits. `None` over the end of a page, where `read` is for it.
     pub fn read_16(&self, at: u64) -> Option<u128> {
+        emu_x86cache::record::record(emu_x86cache::record::Channel::Read, b'w', &[at]);
         if at % PAGE > PAGE - 16 {
             return None;
         }
@@ -168,6 +169,7 @@ impl Memory {
 
     /// Copies the bytes at `at` to `into`. False when they aren't all memory, and then `into` is as it was.
     pub fn read(&self, at: u64, into: &mut [u8]) -> bool {
+        emu_x86cache::record::record(emu_x86cache::record::Channel::Read, b'm', &[at, into.len() as u64]);
         // SAFETY: `with` found all of the range in guest RAM or a mapping, and keeps it there. Whoever
         // writes it meanwhile is a guest, a device or another caller here: the accesses are
         // atomic where they are aligned, and torn bytes are what the guest would see.

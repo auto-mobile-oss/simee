@@ -150,6 +150,7 @@ impl<'a> Vcpu<'a> {
             }
         };
         self.inner.alarm.set(self.cpu, NEVER);
+        emu_x86cache::record::finish();
         self.publish_counters();
         let mut profile = self.count.as_ref().map(|count| count.report(&self.regs)).unwrap_or_default();
         if self.inner.translator.as_ref().is_some_and(|t| t.check != 0) {

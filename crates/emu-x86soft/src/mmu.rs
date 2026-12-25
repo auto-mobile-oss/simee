@@ -7,6 +7,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use emu_lapic::{Access as ApicAccess, Effect, Ended};
+use emu_x86cache::record::{Channel, record};
 use emu_x86cache::{Grace, Inside, Removed};
 use emu_x86cpu::{CpuModel, CpuState, Exception, cr0, rflags};
 use emu_x86dec::{Insn, Model};
@@ -86,12 +87,14 @@ impl Tlb {
     }
 
     fn find(&mut self, va: u64, pcid: u16) -> Option<Page> {
+        record(Channel::Mmu, b'l', &[va, pcid.into()]);
         let space = self.space(pcid);
         let slot = &self.slots[(va >> 12) as usize % SLOTS];
         (slot.number == va >> 12 && (slot.space == space || slot.space == self.global)).then_some(slot.page)
     }
 
     fn insert(&mut self, va: u64, pcid: u16, page: Page) {
+        record(Channel::Mmu, b'n', &[va, page.frame, emu_x86run::bits(emu_x86walk::tlb::Entry { base: 0, pcid, page })]);
         let space = if page.global { self.global } else { self.space(pcid) };
         match page.size {
             Size::Small => {}
@@ -102,6 +105,8 @@ impl Tlb {
     }
 
     pub fn flush(&mut self, what: Flush) {
+        let (kind, va) = emu_x86run::flush_words(what);
+        record(Channel::Mmu, b'g', &[kind, va]);
         match what {
             Flush::Nothing => {}
             Flush::All => {
@@ -176,6 +181,7 @@ impl<'a> Shortcuts<'a> {
     /// tables that aren't in RAM.
     fn find(&mut self, memory: &'a Memory, paging: &Paging, va: u64, access: Access) -> Option<Page> {
         let registers = (paging.cr3, paging.la57, paging.no_execute);
+        record(Channel::Mmu, b's', &[va, paging.cr3, u64::from(access.kind == Operation::Write)]);
         if self.registers != registers {
             self.registers = registers;
             self.forget();
@@ -190,6 +196,7 @@ impl<'a> Shortcuts<'a> {
             }
         };
         let entry = table.words[(va >> 12) as usize % 512].load(Ordering::Acquire);
+        record(Channel::Mmu, b'd', &[entry_address(table.at.table, 1, va)]);
         let needed = if access.kind == Operation::Write { ACCESSED | DIRTY } else { ACCESSED };
         match step(paging, table.at, entry) {
             Step::Page(page) if entry & needed == needed && allows(paging, page, access) => Some(page),
@@ -211,6 +218,7 @@ fn descend<'a>(memory: &'a Memory, paging: &Paging, va: u64) -> Option<(Cursor, 
     while at.level > 1 {
         let words = memory.words(at.table)?;
         let entry = words[entry_address(at.table, at.level, va) as usize / 8 % 512].load(Ordering::Acquire);
+        record(Channel::Mmu, b'd', &[entry_address(at.table, at.level, va)]);
         at = match step(paging, at, entry) {
             Step::Table(next) if entry & ACCESSED != 0 => next,
             _ => return None,

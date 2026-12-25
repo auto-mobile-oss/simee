@@ -215,6 +215,7 @@ impl Table {
 
     /// Adds a block, whose key isn't in the table.
     pub fn insert(&self, w: &mut Writer, key: Packed, block: Block) {
+        crate::record::record(crate::record::Channel::Table, b'i', &[key.pc, key.place, pack(block)]);
         let buckets = self.buckets.load(Relaxed);
         self.change(w, Self::index(key.hash(), buckets), |all| all.push((key, block)));
         w.blocks += 1;
@@ -225,6 +226,7 @@ impl Table {
 
     /// Takes the block `id` out, if `key` is its.
     pub fn remove(&self, w: &mut Writer, key: Packed, id: BlockId) {
+        crate::record::record(crate::record::Channel::Table, b'r', &[key.pc, key.place, id.0.into()]);
         let i = Self::index(key.hash(), self.buckets.load(Relaxed));
         let mut gone = 0;
         self.change(w, i, |all| {

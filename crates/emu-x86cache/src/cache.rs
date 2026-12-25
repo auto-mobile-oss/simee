@@ -155,7 +155,9 @@ impl Cache {
 
     /// Takes no lock.
     pub fn find(&self, _inside: &Inside<'_>, key: &Key) -> Option<Block> {
-        self.table.find(pack(key)?)
+        let packed = pack(key)?;
+        crate::record::record(crate::record::Channel::Table, b'f', &[packed.pc, packed.place]);
+        self.table.find(packed)
     }
 
     /// The first step of a translation: marks the lines it will read as code. More than it ends up using
