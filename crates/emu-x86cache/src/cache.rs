@@ -391,6 +391,30 @@ impl Cache {
     }
 }
 
+/// A block that [`Cache::copy`] would have copied when it was looked up.
+#[cfg(feature = "tear")]
+#[derive(Clone, Copy, Debug)]
+pub struct Sibling(At);
+
+/// The bug the `x86-copies` model plants: a copy in two steps, with the lock released between them. The block may be dead by the second.
+/// The vCPU stays inside from one to the other, so the block's region isn't emptied.
+#[cfg(feature = "tear")]
+impl Cache {
+    pub fn sibling(&self, _inside: &Inside<'_>, key: &Key) -> Option<Sibling> {
+        self.books().sibling(pack(key)?).map(Sibling)
+    }
+
+    pub fn copy_of(&self, _inside: &Inside<'_>, sibling: Sibling, key: &Key, host: &dyn Host) -> Copied {
+        let Some(packed) = pack(key) else { return Copied::Nothing };
+        let mut books = self.books();
+        if let Some(b) = self.table.find(packed) {
+            return Copied::Block(b);
+        }
+        let Some(page) = books.page(packed) else { return Copied::Nothing };
+        self.copy_from(&mut books, sibling.0, packed, page, &mut Copy::default(), host)
+    }
+}
+
 impl Watched {
     /// The second step: takes every vCPU's write tags for the page away, unless there are none. `cpu` as for
     /// [`Grace::start`].

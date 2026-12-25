@@ -44,6 +44,9 @@ pub use grace::Claim;
 pub use grace::{Exclusive, Grace, Inside, Polled, Waiting};
 pub use host::{Host, Patch};
 
+#[cfg(feature = "tear")]
+pub use cache::Sibling;
+
 #[cfg(test)]
 mod speed;
 #[cfg(test)]
