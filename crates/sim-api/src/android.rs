@@ -2396,10 +2396,6 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         }
         "profile" => profile(&android, &d, p),
         "device_resources" => crate::android_resources::call(&android, &d, p),
-        "location" => {
-            let (lat, lon) = crate::refuse_early::location_request(p)?;
-            null(d.set_location(lat, lon))
-        }
         "location" => null(match crate::refuse_early::location_request(p)? {
             Some((lat, lon)) => d.set_location(lat, lon),
             None => d.clear_location(),
