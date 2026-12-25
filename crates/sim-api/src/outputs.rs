@@ -772,6 +772,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             flags: number, flag_names: [string], running: boolean, current: boolean}], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "setprop",
+        r#"{key: string, value: string, prior: string|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "getprop",
         r#"{count: number, properties: {*: string|null}, missing?: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
@@ -854,6 +858,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             location: boolean|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "media_session",
+        r#"{sessions: [{package: string, tag: string, user_id: number, active: boolean, state: string, position_ms?: number,
+            speed?: number, actions?: [string], metadata?: object, is_media_button_session: boolean}],
+            media_button_session: object|null, matched?: boolean, waited_ms?: number, key?: string, handled_by?: object|null,
+            previous_state?: string, state?: string, state_changed?: boolean, restore?: string,
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "jobs",
         r#"{package: string|null, backend_used: "native"|"stock", fallback_reason?: string, count?: number,
             jobs?: [{job_id: number, user_id: number, package: string, service: string, work_manager: boolean,
@@ -877,7 +889,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screen_lock",
-        r#"{lock: "pin"|"password"|"none", commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
+        r#"{lock: "pin"|"password"|"pattern"|"none", commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "haptics",

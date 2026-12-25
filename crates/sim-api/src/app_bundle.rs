@@ -348,7 +348,7 @@ mod tests {
             assert!(keychain.contains("no keychain"), "{keychain}");
             let kind =
                 run(&mut f, "app_export", json!({"bundle_id": "com.example.app", "to": to, "include": "data"})).expect_err("not a list");
-            assert!(kind.contains("list of part names"), "{kind}");
+            assert!(kind.contains("`include` must be a list"), "{kind}");
             assert!(run(&mut f, "app_export", json!({"bundle_id": "com.example.app"})).expect_err("no to").contains("`to`"));
             assert!(run(&mut f, "app_import", json!({})).expect_err("no from").contains("`from`"));
             let missing = run(&mut f, "app_import", json!({"from": "/nonexistent/bundle.tar"})).expect_err("no bundle");

@@ -1,0 +1,24 @@
+[package]
+name = "simee-emu-x86interp"
+description = "An x86-64 interpreter: one decoded instruction on a vCPU's registers, over a trait for what it reaches outside them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["x86", "emulator"]
+categories = ["emulators"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[dependencies]
+emu-x86cpu.workspace = true
+emu-x86dec.workspace = true
+emu-x86walk.workspace = true
+
+[lints]
+workspace = true

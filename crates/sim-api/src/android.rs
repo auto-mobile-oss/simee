@@ -25,19 +25,17 @@ pub struct Session {
     /// ([`Session::with`]) is a front end's test of its own code, which makes AVDs of either
     /// architecture on any host, so it doesn't. A `boot_many` worker's session copies its caller's.
     pub(crate) check_guest: bool,
-    /// What `prototype` shows keeps between calls (#3330): revisions, events and connections.
-    pub(crate) prototype: crate::android_prototype::State,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Session { android: None, check_guest: true, prototype: Default::default() }
+        Session { android: None, check_guest: true }
     }
 }
 
 impl Session {
     pub fn with(android: Android) -> Session {
-        Session { android: Some(android), check_guest: false, prototype: Default::default() }
+        Session { android: Some(android), check_guest: false }
     }
 
     /// Whether an image this host can't run is refused ([`Android::create_blocker`]).
@@ -424,9 +422,14 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             let adb = d.adb(android)?;
             adb.open_url(url)?;
             // The app that received the URL (#3135): the resumed activity's package, read once
-            // with no wait (`am start` returns once the activity is started). A read that fails or
-            // finds nothing resumed names no app; the URL was opened either way.
-            let app = adb.foreground_package_if_any().ok().flatten();
+            // with no wait (`am start` returns once the activity is started). Reads that fail or
+            // find nothing resumed name no app; the URL was opened either way.
+            let read = || adb.foreground_package_if_any().ok().flatten();
+            // Between two activities nothing is resumed: one more look, a moment later (#4868).
+            let app = read().or_else(|| {
+                sleep(Duration::from_millis(500));
+                read()
+            });
             Ok(json!({"url": url, "app": app}))
         }
     }
@@ -661,6 +664,17 @@ fn debug(android: &Android, d: &sim_android::Device, method: &str, p: &Value) ->
     }
 }
 
+/// `audio_volume`'s `stream`: what apps play on by default.
+fn volume_stream(p: &Value) -> Result<sim_android::audio::VolumeStream, String> {
+    use sim_android::audio::VolumeStream as S;
+    match str_param(p, "stream").unwrap_or("music") {
+        "music" => Ok(S::Music),
+        "ring" => Ok(S::Ring),
+        "alarm" => Ok(S::Alarm),
+        other => Err(format!("`stream` is music, ring or alarm, not `{other}`")),
+    }
+}
+
 /// `audio_state`, `audio_volume` and `audio_mute` on the guest's media stream, over adb, in iOS's
 /// shapes: `{settings, muted, host_devices}` (settings: the media stream's `volume` as
 /// `audio_volume`'s level, every stream, the ringer mode and the focus stack; muted: the media
@@ -670,7 +684,7 @@ fn audio(android: &Android, d: &sim_android::Device, method: &str, p: &Value) ->
     match method {
         "audio_volume" => {
             let level = crate::params::volume_level(p)?;
-            d.adb(android)?.set_media_volume(level).map(|_| Value::Null)
+            d.adb(android)?.set_stream_volume(volume_stream(p)?, level).map(|_| Value::Null)
         }
         "audio_mute" => {
             let on = crate::params::need_bool(p, "on")?;
@@ -1173,7 +1187,12 @@ impl crate::a11y_audit::Target for AuditTarget<'_> {
     }
 
     fn capture(&mut self) -> Result<sim_core::frame::Frame, String> {
-        self.0.d.screenshot()
+        // The stock emulator's console has no PNG screenshot; `screencap` is its path (#4868).
+        self.0.d.screenshot().or_else(|native| {
+            let adb = self.0.d.adb(self.0.android).map_err(|_| native.clone())?;
+            let (_, _, png) = adb.screencap_png(None).map_err(|stock| format!("{native}; screencap: {stock}"))?;
+            sim_core::frame::decode_png(&png)
+        })
     }
 
     fn scale(&mut self) -> Option<f64> {
@@ -1340,6 +1359,15 @@ struct InputRun {
 /// [`refuse_early`] reads it too, so a bad tap is refused alike before and after a device unparks.
 fn tap_request(p: &Value) -> Result<(Vec<sim_core::gesture::Sample>, (String, Duration)), String> {
     Ok((tap_samples(p, TAP_HOLD)?, tap_stock_command(p)?))
+}
+
+/// Refuses a tap no rotation of the screen has a place for (#4868), as iOS refuses one off the
+/// screen. The longer side bounds both coordinates: asking the guest its rotation costs every tap a
+/// round trip. A device whose size isn't known is left to refuse it.
+fn tap_on_screen(d: &sim_android::Device, samples: &[sim_core::gesture::Sample]) -> Result<(), String> {
+    let Ok((w, h)) = d.screen_size() else { return Ok(()) };
+    let side = f64::from(w.max(h));
+    samples.iter().try_for_each(|s| sim_core::input_check::point_on_screen(s.point.x, s.point.y, side, side))
 }
 
 /// What `type` reads from its parameters, checked before anything reaches the device.
@@ -1530,7 +1558,8 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("exec", |p| exec_request(p).and_then(|_| opt_bool(p, "root")).map(drop)),
     ("console", |p| console_commands(p).map(drop)),
     ("location", |p| crate::refuse_early::location_request(p).map(drop)),
-    ("audio_volume", |p| crate::params::volume_level(p).map(drop)),
+    ("audio_volume", |p| crate::params::volume_level(p).and_then(|_| volume_stream(p)).map(drop)),
+    ("media_session", |p| crate::android_media_session::parse(p).map(drop)),
     ("audio_mute", |p| crate::params::need_bool(p, "on").map(drop)),
     ("settings", |p| crate::android_settings_provider::parse(p).map(drop)),
     ("system", |p| sim_core::device_system::SystemRequest::parse(p).map(drop)),
@@ -1540,6 +1569,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("intent", |p| sim_core::intent::Intent::parse(p).map(drop)),
     ("app_links", |p| sim_core::app_links::Call::parse(p).map(drop)),
     ("getprop", |p| crate::android_users::keys(p).map(drop)),
+    ("setprop", |p| crate::android_users::assignment(p).map(drop)),
     ("button", button_early),
     ("focus_navigate", |p| crate::focus_navigate::early(sim_core::platform::Platform::Android, p)),
     ("device_snapshot", |p| crate::device_snapshot::params(p).map(drop)),
@@ -1989,8 +2019,20 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 p,
                 &mut (),
                 |_| None,
-                (|_: &mut ()| d.check_display_input(), |_: &mut (), ()| d.play(&samples).map(|()| json!({}))),
-                (|_: &mut ()| input_stock_check(&d, &android, true, Ok(stock)), |_: &mut (), c| input_stock(&c)),
+                (
+                    |_: &mut ()| {
+                        tap_on_screen(&d, &samples)?;
+                        d.check_display_input()
+                    },
+                    |_: &mut (), ()| d.play(&samples).map(|()| json!({})),
+                ),
+                (
+                    |_: &mut ()| {
+                        tap_on_screen(&d, &samples)?;
+                        input_stock_check(&d, &android, true, Ok(stock))
+                    },
+                    |_: &mut (), c| input_stock(&c),
+                ),
             )
         }
         "swipe" => {
@@ -2178,6 +2220,21 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (keys, adb)| crate::android_users::getprop(&adb, keys.as_deref()),
             ),
         ),
+        "setprop" => crate::backend::run(
+            "setprop",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| Ok((crate::android_users::assignment(p)?, d.adb_native()?)),
+                |_: &mut (), ((key, value), adb)| crate::android_users::setprop(&adb, &key, &value),
+            ),
+            (
+                |_: &mut ()| Ok((crate::android_users::assignment(p)?, crate::android_users::stock_adb(&d, &android)?)),
+                |_: &mut (), ((key, value), adb)| crate::android_users::setprop(&adb, &key, &value),
+            ),
+        ),
         // One app's version, SDKs, signing, filters and deep links (#2443): the same reads over
         // simee's own adb client (native) or the `adb` binary (stock).
         "app_info" => {
@@ -2252,7 +2309,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         // Vibrations apps asked for (#2954): `dumpsys vibrator_manager` over simee's adb client or the `adb` binary.
         m if crate::android_haptics::METHODS.contains(&m) => crate::android_haptics::call(&android, &d, p),
         // A prototype shown, patched and read over CtrlProxy's WebSocket (#3330).
-        m if crate::android_prototype::METHODS.contains(&m) => crate::android_prototype::call(&android, &d, &mut s.prototype, p),
+        m if crate::android_prototype::METHODS.contains(&m) => crate::android_prototype::call(&android, &d, p),
         // Audio focus taken and given back (#2953): the guest agent's AudioService calls.
         m if crate::android_audio_event::METHODS.contains(&m) => crate::android_audio_event::call(&android, &d, p),
         // Two backends (#2589): native is `cmd activity compat` over simee's adb client, stock `am compat` through adb.
@@ -2273,6 +2330,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         ),
         m if crate::android_background::METHODS.contains(&m) => crate::android_background::call(&android, &d, m, p),
         m if crate::android_app_ops::METHODS.contains(&m) => crate::android_app_ops::call(&android, &d, m, p),
+        "media_session" => crate::android_media_session::call(&android, &d, p),
         m if crate::android_connectivity::METHODS.contains(&m) => crate::android_connectivity::call(&android, &d, p),
         // Runtime permissions (#2470). Native (the guest agent's PackageManager calls) isn't built
         // yet; stock is adb's `pm`, `dumpsys package` and `appops`.
@@ -2378,10 +2436,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             })
         }
         "profile" => profile(&android, &d, p),
-        "location" => {
-            let (lat, lon) = crate::refuse_early::location_request(p)?;
-            null(d.set_location(lat, lon))
-        }
+        "location" => null(match crate::refuse_early::location_request(p)? {
+            Some((lat, lon)) => d.set_location(lat, lon),
+            None => d.clear_location(),
+        }),
         "info" => {
             let avd = d.avd.as_ref();
             let running = d
@@ -2878,6 +2936,7 @@ mod tests {
             "foreground" => json!({}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
             "tasks" | "users" | "getprop" => json!({}),
+            "setprop" => json!({"key": "debug.simee.test", "value": "1"}),
             "wear" => json!({"ambient": "on"}),
             "app_ops" => json!({"bundle_id": "com.example.app", "op": "POST_NOTIFICATION"}),
             "notification_policy" => json!({"bundle_id": "com.example.app"}),
@@ -2893,7 +2952,7 @@ mod tests {
             "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
             "launch" => json!({"bundle_id": "com.example.app"}),
             "app_links" => json!({"bundle_id": "com.example.app", "action": "get"}),
-            "jobs" | "alarms" => json!({}),
+            "jobs" | "alarms" | "media_session" => json!({}),
             "highlight" => json!({}),
             "install" => json!({"existing": "com.example.app"}),
             "app_state" | "background_app" | "crash_app" => json!({"bundle_id": "com.example.app"}),
@@ -3127,8 +3186,12 @@ mod tests {
                 || matches!(
                     *method,
                     "connectivity"
+                        // `android_media_session.rs` runs it on a fake player.
+                        | "media_session"
                         | "app_info"
                         | "getprop"
+                        // `android_users.rs` drives it on a fake guest.
+                        | "setprop"
                         | "logs"
                         | "display_profile"
                         | "screen_lock"
@@ -3711,7 +3774,7 @@ mod tests {
         let e = run(&mut s, "jobs", json!({"bundle_id": "x; reboot", "run": 1})).expect_err("refused name");
         assert!(!adb.calls().iter().any(|c| c.contains("reboot")), "{e}");
         let e = run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "run": "7"})).expect_err("not an id");
-        assert!(e.contains("integer"), "{e}");
+        assert!(e.contains("whole number"), "{e}");
         let e = run(&mut s, "alarms", json!({"fire": true})).expect_err("no fire");
         assert!(e.contains("can't be fired"), "{e}");
         for method in ["jobs", "alarms"] {
@@ -4072,7 +4135,7 @@ mod tests {
             (json!({"path": root.join("x.apks"), "bundle": {"local_testing": true}}), "take an .aab"),
             (json!({"path": a, "user": 10, "allow_destructive_recovery": true}), "every user"),
             (json!({"existing": "com.a.b", "signing_sha256": ["ab"]}), "SHA-256"),
-            (json!({"path": a, "paths": "b.apk"}), "list of .apk"),
+            (json!({"path": a, "paths": "b.apk"}), "must be a list of strings"),
         ] {
             let e = run(&mut s, "install", p.clone()).expect_err("refused");
             assert!(e.contains(why), "{p}: {e}");
@@ -5398,13 +5461,14 @@ mod tests {
     fn exec_refuses_parameters_it_cant_pass_through() {
         let (mut s, root, adb, _emulator) = session("execparams");
         for args in [json!(["a", 1]), json!("a"), json!([null])] {
-            assert_eq!(run(&mut s, "exec", json!({"program": "echo", "args": args})), Err("`args` must be a list of strings".into()));
+            assert_eq!(
+                run(&mut s, "exec", json!({"program": "echo", "args": args})),
+                Err(format!("`args` must be a list of strings, not {args}"))
+            );
         }
         for env in [json!({"A": 1}), json!(["A=1"])] {
-            assert_eq!(
-                run(&mut s, "exec", json!({"program": "echo", "env": env})),
-                Err("`env` must be an object of strings (names to values)".into())
-            );
+            let e = run(&mut s, "exec", json!({"program": "echo", "env": env})).expect_err("env");
+            assert!(e.starts_with("`env` must be an object"), "{e}");
         }
         for timeout in [u64::MAX, 86_401] {
             assert_eq!(
@@ -5873,7 +5937,7 @@ mod tests {
         assert_eq!(run(&mut s, "audio_volume", json!({})), Err("missing number parameter `level`".into()));
         assert_eq!(
             run(&mut s, "audio_volume", json!({"level": "loud"})),
-            Err("invalid `level`: \"loud\" is not a whole number; it takes 0 to 100".into())
+            Err("`level` must be a whole number from 0 to 100, not \"loud\"".into())
         );
         assert_eq!(adb.calls().len(), before, "refused before adb");
         std::fs::remove_dir_all(root).ok();
