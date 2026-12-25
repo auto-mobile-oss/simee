@@ -846,7 +846,7 @@ impl Area {
     pub fn has_page(&self, key: &Key, entry: Entry) -> bool {
         let table = self.table_for(key.mode);
         let code = table.map_or(&self.kernel, |view| &self.views[view].code);
-        code.page[area::page_offset(key.pc) / 4] == key.pc & PAGE_MASK | flags_of(entry)
+        code.at(area::page_offset(key.pc) / 4).page == key.pc & PAGE_MASK | flags_of(entry)
     }
 
     /// Whether the exit of the last [`Left::NoBlock`] was a shared block's.
