@@ -225,8 +225,13 @@ QEMU spent 27% of boot vCPU time here ([software-mode-profile.md](../research/so
 **A block** is up to 64 guest instructions inside one page. Its key is the virtual address, the physical page and the
 mode (code size, CPL, whether the kernel may touch user pages, alignment checks, flat segments, CR0.TS, EM and MP, CR4.OSFXSR, TSD and
 FSGSBASE: `emu_x86cpu::CodeMode`). Physical, so processes that share a library at one
-address share its code, as everything forked from zygote does. Virtual too, so RIP-relative addresses are constants. An
-instruction that crosses a page is interpreted; if the counters show hot ones, a block gets a second page in its key.
+address share its code, as everything forked from zygote does. Virtual too, so RIP-relative addresses are constants.
+
+**An instruction that goes on in the next page** is a block of its own, of its first page. Nobody watches the second page for it or tells
+it of a new mapping there. It looks each time it runs: the next page has to have the number it had, in the area's table, and the
+instruction's bytes there, read from RAM, have to be the same. If not, the interpreter runs it this time. When those bytes have changed
+for good it stays the interpreter's until the block goes, with its first page or by eviction. Such instructions are few in the code and
+many in its time: a boot to completed ran 12 to 15 million (interpreted instructions with and without these blocks, 1 and 4 vCPUs).
 
 | Exit | How | Cycles, measured |
 |---|---|---|
