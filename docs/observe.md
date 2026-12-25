@@ -19,7 +19,7 @@ on the host (`sim_core::a11y::ios_wire`, #2180) and their diffs (`wire::Frame::d
 The commands are `observe`, `watch` and `observe_stop`. They reach the CLI, the socket API and MCP through sim-api's
 method table (#2121).
 
-- `observe {device, automation?, backend?, view?, display?, supplement?}`: one read of every window,
+- `observe {device, automation?, backend?, view?, display?, supplement?, stock_timeout_ms?}`: one read of every window,
   answered as an observe frame ([The envelope](#the-envelope)) with `backend_used`. On Android,
   `display` (an id, `active` or `all`) cuts the frame to [one display's windows](#one-display-android),
   `view: automobile` answers [AutoMobile's view](#automobiles-view-android) of one display instead
@@ -309,7 +309,10 @@ and later, `dumpsys window displays` cut by `grep` to the lines the insets read 
 second adb round trip: a read that has no such dump is a read as before) (an uncompressed dump, so the
 views accessibility ignores are in it, as the reader reads them), converted on the host
 (`sim_a11y::uiautomator_wire`), and `input` for actions. A dump takes about 2 s (the JVM
-starting); the reader's read is one round trip. The frame has the shape above; what a dump can't
+starting); the reader's read is one round trip. `uiautomator` waits up to 10 s for the screen to be
+still and simee tries three times, so a screen that keeps moving fails after about 34 s.
+`stock_timeout_ms` on `observe` bounds that, all tries together (#4913): the device's own `timeout`
+ends the dump, and the error says the limit was reached. Under 2 to 3 s even a still screen may not be read. The frame has the shape above; what a dump can't
 give is left out or null, never filled in:
 
 | Field | Stock |
