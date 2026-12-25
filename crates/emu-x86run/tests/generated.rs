@@ -171,8 +171,6 @@ impl Env for World {
     }
 }
 
-/// A program: its instructions with their addresses, and where it ends.
-#[derive(Clone, Debug)]
 /// The interpreter, and `stac` and `clac`, which are a system instruction's piece (SDM 2B, STAC). Only ring 0 has them here.
 fn step(s: &mut CpuState, world: &mut World, insn: &Insn) -> Result<(), Exception> {
     match insn.op() {
@@ -184,6 +182,8 @@ fn step(s: &mut CpuState, world: &mut World, insn: &Insn) -> Result<(), Exceptio
     Ok(())
 }
 
+/// A program: its instructions with their addresses, and where it ends.
+#[derive(Clone, Debug)]
 struct Program {
     bytes: Vec<u8>,
     insns: HashMap<u64, Insn>,
