@@ -56,6 +56,12 @@ jobs:
       - name: The interpreter's groups against the CPU
         if: ${{ !cancelled() }}
         run: target/release/x86-diff run --with interpreter --groups integer --cases 1000 --seconds 40 --seed "$GITHUB_RUN_NUMBER"
+      - name: System and segment instructions against the CPU
+        if: ${{ !cancelled() }}
+        run: target/release/x86-diff run --with interpreter --groups system,segment --cases 1500 --seconds 150 --failures 60 --seed "$GITHUB_RUN_NUMBER"
+      - name: Cases of several system instructions
+        if: ${{ !cancelled() }}
+        run: target/release/x86-diff cases crates/emu-x86diff/cases/system.txt
 
   exits:
     runs-on: ubuntu-24.04

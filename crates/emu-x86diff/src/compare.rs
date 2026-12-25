@@ -46,9 +46,8 @@ pub fn compare(case: &Case, first: &Outcome, second: &Outcome) -> Vec<Difference
     let wide = case.mode == Mode::Bits64;
     let address = if wide { u64::MAX } else { 0xffff_ffff };
     add("rip", number(first.rip & address), number(second.rip & address));
-    // A CPU sets RF in the image a fault pushes and clears it in a trap's (SDM 3A 19.3.1.1): it says
-    // which kind the vector was, not what the instruction did.
-    let flags = |o: &Outcome| o.rflags & rflags::DEFINED & !rflags::RF & !ignore.flags;
+    // RF too: a CPU sets it in the image a fault pushes and clears it in a trap's (SDM 3A 19.3.1.1).
+    let flags = |o: &Outcome| o.rflags & rflags::DEFINED & !ignore.flags;
     add("flags", number(flags(first)), number(flags(second)));
     for (n, name) in NAMES.iter().enumerate().take(if wide { 16 } else { 8 }) {
         let value = |o: &Outcome| o.gpr[n] & address & !ignore.gpr[n];

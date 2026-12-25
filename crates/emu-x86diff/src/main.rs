@@ -4,6 +4,7 @@
 //! x86-diff run [--with kvm|interpreter] [--cases N] [--seconds N] [--groups integer,sse] [--modes 64,32,16]
 //!              [--only FORM] [--seed N] [--shard K/N] [--threads N] [--failures N]
 //! x86-diff case '64 user code=4801c8 rax=1'
+//! x86-diff cases FILE
 //! x86-diff exits [--groups ...] [--modes ...]
 //! ```
 
@@ -30,6 +31,7 @@ fn main() -> ExitCode {
         "run" => options(&rest).and_then(|(plan, with)| real::run(&plan, &with)),
         "exits" => options(&rest).and_then(|(plan, _)| real::exits(&plan)),
         "case" => real::case(&rest.join(" ")),
+        "cases" => cases(&rest),
         _ => Err("x86-diff run | case '...' | exits: src/main.rs has the options".into()),
     };
     match result {
@@ -40,6 +42,19 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Every line of a file that is neither empty nor a comment.
+fn cases(files: &[String]) -> Result<bool, String> {
+    let mut same = true;
+    for file in files {
+        let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+        for line in text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            println!("{line}");
+            same &= real::case(line).map_err(|e| format!("{line}: {e}"))?;
+        }
+    }
+    Ok(same)
 }
 
 fn options(args: &[String]) -> Result<(Plan, String), String> {

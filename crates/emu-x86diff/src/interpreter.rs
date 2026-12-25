@@ -3,9 +3,9 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use emu_x86cpu::{CodeSize, CpuModel, CpuState, Exception, rflags, seg, vector};
-use emu_x86dec::{Fault, Insn, Mode, Model, Op, decode};
-use emu_x86interp::{By, Env, Flush, Step, step};
+use emu_x86cpu::{Activity, CpuModel, CpuState, Exception, rflags, seg, vector};
+use emu_x86dec::{Insn, Model};
+use emu_x86interp::{By, Env, Flush, Shutdown, Step, turn};
 use emu_x86walk::{Access, Memory, Operation, Outcome as Walk, physical, walk};
 
 use crate::case::Case;
@@ -105,8 +105,15 @@ impl Env for Machine {
         Ok(())
     }
 
-    fn update(&mut self, s: &CpuState, at: u64, size: usize, _: bool, f: &mut dyn FnMut(u128) -> Option<u128>) -> Result<(), Exception> {
-        let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
+    fn update(
+        &mut self,
+        s: &CpuState,
+        at: u64,
+        by: By,
+        size: usize,
+        _: bool,
+        f: &mut dyn FnMut(u128) -> Option<u128>,
+    ) -> Result<(), Exception> {
         let pieces = self.pieces(s, at, size, Access { kind: Operation::Write, by })?;
         let mut bytes = [0; 16];
         let mut done = 0;
@@ -237,67 +244,26 @@ fn system(s: &CpuState) -> System {
     }
 }
 
-fn vectored(e: Exception) -> End {
-    End::Vector { vector: e.vector, code: e.code, address: e.address }
-}
-
 impl Machine {
-    /// Runs until something ends the case, and leaves `s` as the handler would find it in its frame.
+    /// Runs until something ends the case, and leaves `s` as the handler would find it in its frame. Everything
+    /// goes through the image's IDT, as on the real CPU: the frame is part of what is compared.
     fn execute(&mut self, s: &mut CpuState) -> End {
         for _ in 0..LIMIT {
-            let trap = s.rflags & rflags::TF != 0;
-            let insn = match self.next(s) {
-                Ok(insn) => insn,
-                Err(e) => return vectored(e),
-            };
-            if insn.op() == Op::Int3 {
-                s.rip = insn.next_pc();
-                return End::Vector { vector: vector::BP, code: None, address: None };
-            }
-            let done = step(s, self, &insn);
+            let done = turn(s, self, &Model::ANDROID);
             if let Some(why) = self.unsupported.take() {
                 return End::Unsupported(why);
             }
             match done {
-                Err(e) => return vectored(e),
-                Ok(Step::Halt) => return End::Halt,
+                Err(Shutdown) => return End::Shutdown,
+                Ok(Step::Halt) if s.activity == Activity::Halted => return End::Halt,
                 Ok(_) => {}
             }
-            // `int n` went through the IDT by itself, to one of the monitor's stubs.
-            if let Some(vector) = s.rip.checked_sub(STUBS).filter(|at| at / STUB_LEN < 256 && at % STUB_LEN == 0) {
-                return self.unwind(s, (vector / STUB_LEN) as u8);
-            }
-            // A trap after the instruction that began with TF set (SDM 3A 19.3.1.4).
-            if trap {
-                return vectored(Exception::debug());
+            // One of the monitor's stubs.
+            if let Some(at) = s.rip.checked_sub(STUBS).filter(|at| at / STUB_LEN < 256 && at % STUB_LEN == 0) {
+                return self.unwind(s, (at / STUB_LEN) as u8);
             }
         }
         End::Hang
-    }
-
-    /// Fetches and decodes the instruction at RIP.
-    fn next(&mut self, s: &CpuState) -> Result<Insn, Exception> {
-        let mode = match s.code_size() {
-            CodeSize::Bits16 => Mode::Bits16,
-            CodeSize::Bits32 => Mode::Bits32,
-            CodeSize::Bits64 => Mode::Bits64,
-        };
-        let base = if mode == Mode::Bits64 { 0 } else { s.seg[seg::CS].base };
-        let mut bytes = [0; 15];
-        let mut len = self.fetch(s, base.wrapping_add(s.rip), &mut bytes)?;
-        loop {
-            match decode(&Model::ANDROID, mode, &bytes[..len], s.rip) {
-                Ok(insn) => return Ok(insn),
-                Err(Fault::NeedMore) => {
-                    let mut more = [0; 15];
-                    let got = self.fetch(s, base.wrapping_add(s.rip).wrapping_add(len as u64), &mut more)?.min(15 - len);
-                    bytes[len..len + got].copy_from_slice(&more[..got]);
-                    len += got;
-                }
-                Err(Fault::TooLong) => return Err(Exception::protection(0)),
-                Err(Fault::Undefined | Fault::NotOffered(..)) => return Err(Exception::undefined()),
-            }
-        }
     }
 
     /// Takes the frame of a delivery off IST1's stack, back into `s`.
