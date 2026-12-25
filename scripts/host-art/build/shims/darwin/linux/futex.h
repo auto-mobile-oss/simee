@@ -14,7 +14,6 @@
 #include <limits.h>
 #include <stdint.h>
 #include <time.h>
-#include <mach/mach_time.h>
 #include <os/os_sync_wait_on_address.h>
 
 #define FUTEX_WAIT 0
@@ -29,14 +28,6 @@
 #define FUTEX_REQUEUE_PRIVATE (FUTEX_REQUEUE | FUTEX_PRIVATE_FLAG)
 #define FUTEX_WAIT_BITSET_PRIVATE (FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG)
 #define FUTEX_BITSET_MATCH_ANY 0xffffffff
-
-static inline uint64_t simee_ns_to_mach(uint64_t ns) {
-  static mach_timebase_info_data_t tb;
-  if (tb.denom == 0) {
-    mach_timebase_info(&tb);
-  }
-  return (uint64_t)((__uint128_t)ns * tb.denom / tb.numer);
-}
 
 static inline int simee_darwin_futex(volatile int* uaddr, int op, int val,
                                      const struct timespec* timeout) {
@@ -69,8 +60,9 @@ static inline int simee_darwin_futex(volatile int* uaddr, int op, int val,
       errno = ETIMEDOUT;
       return -1;
     }
+    /* the timeout is in nanoseconds whatever the clock, not in its ticks */
     r = os_sync_wait_on_address_with_timeout(addr, (uint64_t)(uint32_t)val, sizeof(int), OS_SYNC_WAIT_ON_ADDRESS_NONE,
-                                             OS_CLOCK_MACH_ABSOLUTE_TIME, simee_ns_to_mach((uint64_t)ns));
+                                             OS_CLOCK_MACH_ABSOLUTE_TIME, (uint64_t)ns);
   }
   return r >= 0 ? 0 : -1;
 }
