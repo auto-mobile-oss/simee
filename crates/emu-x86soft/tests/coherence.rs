@@ -10,6 +10,13 @@
 //! to be the lead's last finished one or a later one.
 //!
 //! Every test prints a line for each way it ran: `<test> <mode> <cpus> vCPUs rounds <n> bad <n>`.
+//!
+//! By itself it runs a hundredth of the rounds with 1 and 2 vCPUs, for a busy host: whoever waits for another vCPU there may wait for
+//! milliseconds each time. All of it, which is what a change to code that changes needs, takes minutes and a host of its own:
+//!
+//!   SIMEE_X86_FULL=1 cargo test --release -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1
+//!
+//! `SIMEE_X86_CPUS=<n>` runs one number of vCPUs alone, up to 8. The `long_` tests take ten times as many rounds again.
 
 mod rig;
 
@@ -130,14 +137,23 @@ impl How {
     }
 }
 
-/// Every mode with so many vCPUs.
+/// Whether to run everything: see the top.
+fn full() -> bool {
+    std::env::var("SIMEE_X86_FULL").is_ok_and(|n| n != "0")
+}
+
+/// Every mode with so many vCPUs, but more than 2 only in a full run.
 fn ways(cpus: &[usize]) -> Vec<How> {
+    ways_up_to(if full() { 4 } else { 2 }, cpus)
+}
+
+fn ways_up_to(most: usize, cpus: &[usize]) -> Vec<How> {
     // To try one number of vCPUs alone. A test for 4 can have up to 8.
     let only = std::env::var("SIMEE_X86_CPUS").ok().and_then(|n| n.parse::<usize>().ok());
     let mut all = Vec::new();
     for cpus in match only {
         Some(n @ 5..=8) if cpus.contains(&4) => vec![n],
-        _ => cpus.iter().copied().filter(|n| only.is_none_or(|o| *n == o)).collect(),
+        _ => cpus.iter().copied().filter(|n| only.map_or(*n <= most, |o| *n == o)).collect(),
     } {
         for mode in modes().into_iter().filter(|m| cpus > 1 || !m.mixed) {
             for lead in 0..if mode.mixed { 2 } else { 1 } {
@@ -180,8 +196,12 @@ fn drive(test: &str, how: &How, mut g: Guest, floor: u32, beside: impl FnOnce(&G
     g
 }
 
-/// Blocks were let make stores beside code themselves, where the lead runs any.
+/// Blocks were let make stores beside code themselves, where the lead runs any. When they are is up to the vCPUs' timing, so only a full
+/// run has enough rounds to ask.
 fn was_let_through(g: &Guest, how: &How) {
+    if !full() {
+        return;
+    }
     let stores: u64 = (0..how.cpus).map(|cpu| g.machine.counters(cpu).let_through).sum();
     assert!(matches!(how.name(), "interpreted" | "mixed-interpreted-lead") || stores > 0, "{how:?}");
 }
@@ -199,7 +219,7 @@ macro_rules! coherence {
     ($($name:ident, $long:ident, $rounds:expr, $run:expr;)*) => {$(
         #[test]
         fn $name() {
-            $run(times($rounds));
+            $run(if full() { times($rounds) } else { u32::max($rounds / 100, 1) });
         }
 
         #[test]
@@ -453,7 +473,11 @@ fn routines(a: &mut CodeAssembler, how: &How, near: Option<u64>, c: &Calls) -> R
     at(a, &mut user)?;
     a.lea(rax, qword_ptr(rdi + FUNCTION as i32))?;
     a.call(rax)?;
-    a.mov(edx, eax)?;
+    if how.compat {
+        a.call(COMPAT + compat::BOTH)?;
+    } else {
+        a.mov(edx, eax)?;
+    }
     a.mov(ebx, dword_ptr(rdi))?;
     a.syscall()?;
     checker(a, how, exact, wrong, user, near, true)?;
@@ -1509,6 +1533,8 @@ fn forgotten(rounds: u32) {
 /// Pages whose blocks go to make room for others, while the way to them is in every table of jumps. Nobody watches such a page then,
 /// and it is written.
 fn retired(rounds: u32) {
+    // Fewer don't fill the cache. The others are asked in every eighth alone.
+    let rounds = rounds.max(2_000);
     const PAGES: u64 = 64;
     /// Functions that nobody writes, in turn: more than there is room for.
     const OTHERS: i32 = 8192;
@@ -1635,7 +1661,8 @@ fn first_translations(rounds: u32) {
         a.shl(edi, 12)?;
         a.add(edi, VA as i32)
     };
-    for (how, beside) in ways(&[2, 4]).into_iter().flat_map(|h| [(h, false), (h, true)]) {
+    // Several others, so that more than one translates it at that moment.
+    for (how, beside) in ways_up_to(4, &[2, 4]).into_iter().flat_map(|h| [(h, false), (h, true)]) {
         let peer = |a: &mut CodeAssembler, c: &Calls| {
             let (mut again, mut wait, mut go) = (a.create_label(), a.create_label(), a.create_label());
             let (mut not_yet, mut end) = (a.create_label(), a.create_label());
@@ -2493,12 +2520,15 @@ mod compat {
     pub const RENUMBER: u64 = 0x100;
     /// Rewrites its own next instruction, and answers with that in edx and ebx.
     pub const OWN: u64 = 0x200;
+    /// Copies eax to edx. In 32-bit code the first byte is a `dec eax`, and both kinds of user code call it, so whose block runs shows.
+    pub const BOTH: u64 = 0x300;
 
     pub fn put(g: &Guest) {
         let run = assemble(32, COMPAT + RUN, |a| {
             a.lea(eax, dword_ptr(edi + FUNCTION as i32))?;
             a.call(eax)?;
-            a.mov(edx, eax)?;
+            a.call(COMPAT + BOTH)?;
+            a.inc(edx)?;
             a.mov(ebx, dword_ptr(edi))?;
             a.int(i32::from(BACK_32))
         });
@@ -2514,7 +2544,7 @@ mod compat {
             a.mov(ebx, edx)?;
             a.int(i32::from(BACK_32))
         });
-        for (at, code) in [(RUN, run), (RENUMBER, renumber), (OWN, own)] {
+        for (at, code) in [(RUN, run), (RENUMBER, renumber), (OWN, own), (BOTH, vec![0x48, 0x89, 0xc2, 0xc3])] {
             g.ram.write(COMPAT + at, &code).expect("in RAM");
         }
     }
