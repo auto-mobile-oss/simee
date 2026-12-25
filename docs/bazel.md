@@ -226,7 +226,7 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
 - **Tests as dex.** `:tests_dex` (`manual`) is the same tests for host ART, which `simee host-test` builds
   (#4732): `host_art_dex.bzl` splits the runtime classpath of the module's JVM test into the test classes,
   the workspace's own code and the libraries, and `HostArtDexer.kt` dexes each in an action of its own with the R8 rules_android
-  pins. It leaves out and lists the classes D8 refuses. Its test, `//bazel/android/testing:host_art_dexer_test`,
+  pins, the names a dex can't hold changed first (`DexNames.kt`, with ASM). It leaves out and lists the classes D8 still refuses. Its test, `//bazel/android/testing:host_art_dexer_test`,
   runs with the runner's.
 - **Matching Gradle's APKs.** Libraries' `uses-permission` merge into an app's manifest
   (`--@rules_android//flags:merge_android_manifest_permissions`), an app's manifest carries its
