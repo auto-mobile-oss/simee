@@ -3213,8 +3213,20 @@ isn't in `backend::DECLARED` until it is).
 - `trim_memory` at a level the process already has or is past answers `already: true`; `am` calls that repeat an error.
 - `memory_pressure {mb}` keeps a shell process holding `mb` MiB of random bytes (at most 8192, for an hour at most).
   Stock backend has no helper binary to build, so the holder is a shell variable; peak use while it fills is about twice `mb`.
-- `kill_profile {profile, bundle_id}` applies a bundle of the kinds above, as data in `sim_core::fault::PROFILES`. The
-  first three share an id with AutoMobile's `KillProfiles.ts` and keep only the steps `fault` can do: `samsung-sleeping`
-  (restricted standby bucket; no battery unplug), `samsung-auto-disable` (hibernation; no runtime-permission revoke),
-  `recents-swipe-kill` (`am kill`; the app isn't sent home first). `doze-restricted` is simee's own: Doze plus the
-  restricted bucket. `on: false` undoes the steps that can be undone, in reverse.
+- `kill_profile {profile, bundle_id}` does what a phone maker's battery manager does to an app: AutoMobile's 21 recipes
+  by the same ids (`samsung-deep-sleeping`, `xiaomi-autostart-off`, `huawei-powergenie`, …), as data in
+  `sim_core::kill_profile::PROFILES`, plus simee's own `doze-restricted`. `fault_state {profiles: true}` lists them with
+  their steps, what each leaves out, and how well it is grounded: most are inferred from community reports. They
+  reproduce what the app sees, not the vendor's firmware or its trigger.
+  - `on: false`, or `reset`, puts back the battery, buckets, app ops, permissions, hibernation and screen as they were
+    before the first step, in reverse. A force-stop can't be undone: open the app.
+  - An app op Android keeps at another mode is a `note` in that step's result, not an error: API 36 leaves
+    `SCHEDULE_EXACT_ALARM` at `default` for an app that never asked for it.
+  - `boot_receivers` predicts whether the app would hear a boot, from its receivers, permission and stopped state. Adb
+    isn't allowed to send `BOOT_COMPLETED`.
+  - `screen-off-stop` waits a minute with the screen off before it stops the app.
+- `integrity` is what the device shows an app's root and emulator checks: AutoMobile's 11 signals. `signals` or a
+  `preset` plants or hides an `su`, `Superuser.apk` and `otacerts.zip` as apps see them and sets SELinux's mode;
+  `reset` puts it back. The files are overlays in zygote's mount namespace, which each app started later copies, so the
+  AVD needs no `-writable-system`, nothing is written to the image, and adb keeps its own `su`. The overlays show in an
+  app's `/proc/self/mounts`. `ro.*` properties and `Build` fields are the image's own and stay as they are.
