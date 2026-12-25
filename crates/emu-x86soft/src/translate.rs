@@ -1124,7 +1124,7 @@ mod tests {
         assert!(cpu.bus.counters.interpreted < 20, "{} of 1000 interpreted", cpu.bus.counters.interpreted);
     }
 
-    /// One page at three addresses, with another one after it at each. The block that begins there is copied, and not the one that goes on: neither
+    /// One page at four addresses, with another one after it at each but the last. The block that begins there is copied, and not the one that goes on: neither
     /// while the bytes in the next page are as they were, nor once they are others.
     #[test]
     fn a_block_across_two_pages_is_not_copied_to_where_another_page_comes_next() {
@@ -1136,7 +1136,8 @@ mod tests {
         r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
         let word = |at: u64, value: u64| assert!(r.inner.memory.write(at, &value.to_le_bytes()));
         // Above 6 GiB, as a block with a low address isn't copied: a directory and a table for each.
-        let places = [(8 << 30, 0x1_0000, 0x8_1000), (16 << 30, 0x1_2000, 0x8_5000), (24 << 30, 0x1_4000, 0x8_5000)];
+        let places =
+            [(8 << 30, 0x1_0000, 0x8_1000), (16 << 30, 0x1_2000, 0x8_5000), (24 << 30, 0x1_4000, 0x8_9000), (32 << 30, 0x1_6000, 0x8_5000)];
         for (at, tables, next) in places {
             word(0x2000 + (at >> 30) * 8, tables | 7);
             word(tables, (tables + 0x1000) | 7);
@@ -1147,7 +1148,7 @@ mod tests {
         let code = [0x48, 0x05, 0x04, 0x03, 0x02, 0x01, 0x48, 0xff, 0xc9, 0x75, 0xf5, 0xf4];
         assert!(r.inner.memory.write(FIRST + JUMP, &[0xe9, (LOOP - JUMP - 5) as u8, 0, 0, 0]));
         assert!(r.inner.memory.write(FIRST + LOOP, &code));
-        assert!(r.inner.memory.write(0x8_5000, &code[3..]) && r.inner.memory.write(0x8_5000, &[5]));
+        assert!([0x8_5000, 0x8_9000].iter().all(|&at| r.inner.memory.write(at, &code[3..])));
         let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
         cpu.bus.enter();
         let translator = r.inner.code().expect("a translator");
@@ -1156,8 +1157,11 @@ mod tests {
             (places[1], 0x05, 1),
             (places[0], 0x03, 1),
             (places[1], 0x07, 1),
-            (places[2], 0x07, 2),
-            (places[1], 0x07, 2),
+            (places[2], 0x09, 2),
+            // The end of the loop is a block of the second page alone, which the second address has too: that one is copied as well.
+            (places[3], 0x07, 4),
+            (places[3], 0x0b, 4),
+            (places[1], 0x0b, 4),
         ];
         for ((at, _, next), byte, copied) in runs {
             // Nobody watches the next page for the block: this changes it, or nothing.
