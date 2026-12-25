@@ -46,7 +46,7 @@ r(L,'''        self.asm.bytes(&[0xe3, 0]);
 # 4: nor at the page
 r(L,'let same = how != Go::Returned &&','let same = (how != Go::Returned || crate::mutant(4)) &&')
 # 5: a block that changed the mode links as before
-r(L,'if self.mode != self.key.mode && how','if !crate::mutant(5) && self.mode != self.key.mode && how')
+r(L,'if self.mode != self.key.mode && how','if !crate::mutant(5) && !crate::mutant(52) && self.mode != self.key.mode && how')
 # 10, 11: the jump cache keeps a page's jumps when its number changes, or goes
 r(A,'            self.drop_jumps(table, old & PAGE_MASK);','            if !%s(10) {\n                self.drop_jumps(table, old & PAGE_MASK);\n            }'%M)
 r(A,'                self.drop_jumps(table, entry & PAGE_MASK);','                if !%s(11) {\n                    self.drop_jumps(table, entry & PAGE_MASK);\n                }'%M)
@@ -119,7 +119,10 @@ r(A,'''    fn drop_copies(&mut self, slot: crate::second::Slot) {
 r(S,'if pieces || lower(va) && self.scattered != 0 {','if (pieces || lower(va) && self.scattered != 0) && !%s(28) {'%M)
 # 29: the jump cache leads to the other mode's block
 r(A,'u64::from(key.mode.0) | u64::from(block.entry) << 32','u64::from(key.mode.0 ^ if %s(29) { CodeMode::USER_PAGES } else { 0 }) | u64::from(block.entry) << 32'%M)
-# 30: INVLPG takes everybody's or nobody's: only the current PCID's view
+# 54: drop_page looks at the current view only
+r(A,'        for view in 0..VIEWS {\n            ','        for view in if %s(54) { self.view..self.view + 1 } else { 0..VIEWS } {\n            '%M)
+# 55: a flush of another PCID than the current one is forgotten
+r(A,'            Flush::Pcid(pcid) => {\n','            Flush::Pcid(pcid) if %s(55) && pcid != self.pcid => {}\n            Flush::Pcid(pcid) => {\n'%M)
 # 40: links to a block that is gone stay
 r(B,'            if going != Some(at.region()) {','            if going != Some(at.region()) && !%s(40) {'%M)
 # 41, 42: nobody forgets after an eviction, or a store
@@ -136,7 +139,8 @@ r(C,'''        pieces(at, len).for_each(|(f, l)| check(f, l, self.lines.get(f)))
         pieces(at, len).take(most).for_each'''%M)
 # 44: links to other pages go past the check; 45: or to another mode
 r(B,'=> to.outer,','=> if %s(44) { Some(to.entry) } else { to.outer },'%M)
-r(B,'if from.key.mode() == to.key.mode() =>','if from.key.mode() == to.key.mode() || %s(45) =>'%M)
+r(B,'if from.key.mode() == to.key.mode() =>','if from.key.mode() == to.key.mode() || %s(45) || %s(52) =>'%(M,M))
+# 52: both 5 and 45
 # 46: a vCPU goes on in a block that is gone
 r(C,'        self.books().is_alive_at(host)','        %s(46) || self.books().is_alive_at(host)'%M)
 # 47: only the evicted region's incoming links are put back, not its own exits
