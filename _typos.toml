@@ -113,9 +113,6 @@ x_optin = "x_optin"
 labelled_by = "labelled_by"
 # A field of AboutLibraries' notices (bazel/android/notices.py).
 organisationUrl = "organisationUrl"
-# The Gradle maven-publish plugin's property names (ondevice/android/gradle.properties).
-POM_LICENCE_NAME = "POM_LICENCE_NAME"
-POM_LICENCE_URL = "POM_LICENCE_URL"
 # KVM's flag, misspelled in the kernel's own header (crates/emu-kvm/src/x86.rs).
 KVM_CPUID_FLAG_SIGNIFCANT_INDEX = "KVM_CPUID_FLAG_SIGNIFCANT_INDEX"
 
