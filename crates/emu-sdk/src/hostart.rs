@@ -1,15 +1,16 @@
-//! The pinned runtime behind `host_test` (#4486): R8's prebuilt host ART of Android 15 and
-//! layoutlib's host `libandroid_runtime`, each fetched through the resumable download and checked
-//! against its pinned size and SHA-256 before anything is unpacked, never at build time.
+//! The pinned runtimes behind `host_test` (#4486): R8's prebuilt host ART of Android 15 for Linux
+//! x86_64, simee's own build of Android 16's for Apple silicon Macs (#5102), and layoutlib's host
+//! `libandroid_runtime`, each fetched through the resumable download and checked against its pinned
+//! size and SHA-256 before anything is unpacked, never at build time.
 //!
-//! Only the runtime part of the 979 MB runtime tarball is kept: [`sim_core::host_art::FILES`] and
-//! [`sim_core::host_art::DIRS`], about 92 MB under `<sdk>/simee/host-art/<release>/`; the rest
+//! Only the runtime part of R8's 979 MB tarball is kept, what [`sim_core::host_art::Build`] names:
+//! about 92 MB under `<sdk>/simee/host-art/<release>/`; the rest
 //! (Cuttlefish's host tools, build jars, a second copy of libcore) is dropped after the unpack and
 //! the tarball deleted. From layoutlib's jar only the native library, ICU data, keyboard layout
 //! and fonts are kept, under `<sdk>/simee/host-art/layoutlib-<version>/`.
 use std::path::{Path, PathBuf};
 
-use sim_core::host_art;
+use sim_core::host_art::Build;
 
 use crate::archive::Archive;
 use crate::{Download, Error, Result, Revision, Sdk, io, stage};
@@ -30,6 +31,20 @@ pub const RUNTIME: Pinned = Pinned {
     size: 979_241_909,
     sha256: "ad176d0ffebf19dd2e2d970048e81516848859e4ca319d9bc7de45bce6fe0e0d",
 };
+
+/// simee's own host ART for Apple silicon Macs, which `.github/workflows/host-art-release.yml` built
+/// and published; its summary has these lines. A new build gets a new release name, never a new file
+/// under an old one.
+pub const RUNTIME_MACOS: Pinned = Pinned {
+    url: "https://github.com/auto-mobile-oss/simee/releases/download/art-16.0.0_r4-1/art-16.0.0_r4-1-macos-aarch64.tar.gz",
+    size: 1,
+    sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+};
+
+/// The archive of `build`.
+pub fn runtime_pin(build: &Build) -> &'static Pinned {
+    if build.release == sim_core::host_art::MACOS_ARM64.release { &RUNTIME_MACOS } else { &RUNTIME }
+}
 
 /// layoutlib's `layoutlib-runtime` 15.0.1 for Linux, matched to Android 15's framework
 /// (`ALR1.240830.016`), from Google's Maven. Pinned by size and SHA-256 on 2026-12-20.
@@ -63,9 +78,9 @@ pub fn layoutlib_dir(sdk_root: &Path, version: &str) -> PathBuf {
     sdk_root.join("simee/host-art").join(format!("layoutlib-{version}"))
 }
 
-/// Whether `dir` holds every file of the runtime a run loads.
-pub fn runtime_complete(dir: &Path) -> bool {
-    host_art::FILES.iter().all(|f| dir.join(f).is_file()) && host_art::DIRS.iter().all(|d| dir.join(d).is_dir())
+/// Whether `dir` holds every file of `build` a run loads.
+pub fn runtime_complete(dir: &Path, build: &Build) -> bool {
+    build.files.iter().all(|f| dir.join(f).is_file()) && build.dirs.iter().all(|d| dir.join(d).is_dir())
 }
 
 fn download(pin: &Pinned) -> Download {
@@ -82,10 +97,10 @@ fn download(pin: &Pinned) -> Download {
 }
 
 impl Sdk {
-    /// The installed runtime of `release`, when it is whole.
-    pub fn installed_host_art(&self, release: &str) -> Option<PathBuf> {
-        let dir = runtime_dir(self.root(), release);
-        runtime_complete(&dir).then_some(dir)
+    /// The installed runtime `build`, when it is whole.
+    pub fn installed_host_art(&self, build: &Build) -> Option<PathBuf> {
+        let dir = runtime_dir(self.root(), build.release);
+        runtime_complete(&dir, build).then_some(dir)
     }
 
     /// The installed layoutlib `version`, when its native library is there.
@@ -94,12 +109,13 @@ impl Sdk {
         dir.join(NATIVE_LIB).is_file().then_some(dir)
     }
 
-    /// Installs the runtime `pin` names as `release`: fetched, checked against the pin, unpacked
+    /// Installs the runtime `build` from the archive `pin` names: fetched, checked against the pin, unpacked
     /// to the files a run loads and moved into `<sdk>/simee/host-art/<release>` whole. An install
     /// already there is kept.
-    pub fn install_host_art(&self, pin: &Pinned, release: &str) -> Result<PathBuf> {
+    pub fn install_host_art(&self, pin: &Pinned, build: &Build) -> Result<PathBuf> {
+        let release = build.release;
         let _lock = self.lock_package(PACKAGE)?;
-        if let Some(dir) = self.installed_host_art(release) {
+        if let Some(dir) = self.installed_host_art(build) {
             return Ok(dir);
         }
         let part = self.fetch_to_part(pin)?;
@@ -113,7 +129,7 @@ impl Sdk {
         // The archive's one top directory is `<release>/`; only the members a run loads come out.
         let mut cmd = std::process::Command::new("tar");
         cmd.arg("-xzf").arg(&part).arg("-C").arg(&tmp).arg("--strip-components=1");
-        for m in host_art::FILES.iter().chain(host_art::DIRS) {
+        for m in build.files.iter().chain(build.dirs) {
             cmd.arg(format!("{release}/{m}"));
         }
         let status = self.run(&mut cmd);
@@ -129,7 +145,7 @@ impl Sdk {
             let _ = std::fs::remove_dir_all(&tmp);
             return Err(Error::Command(format!("tar of the host ART archive failed ({status})")));
         }
-        if !runtime_complete(&tmp) {
+        if !runtime_complete(&tmp, build) {
             let _ = std::fs::remove_dir_all(&tmp);
             return Err(Error::Command("the host ART archive lacks files a run loads".to_owned()));
         }
@@ -190,10 +206,12 @@ mod tests {
     #[cfg(unix)]
     use std::process::Command;
 
+    use sim_core::host_art::{LINUX_X86_64, MACOS_ARM64};
+
     use super::*;
 
     #[cfg(unix)]
-    const RELEASE: &str = "art-test";
+    const RELEASE: &str = LINUX_X86_64.release;
 
     /// A runtime tarball with every file of the runtime (and some a run doesn't load), served
     /// from a `file://` URL. Returns its pin, the SDK and the work directory.
@@ -201,12 +219,12 @@ mod tests {
     fn served(tag: &str, corrupt: bool) -> (Pinned, Sdk, sim_core::scratch::Scratch) {
         let work = sim_core::scratch::Scratch::new(&format!("emu-sdk-hostart-{tag}"));
         let top = work.join("tree").join(RELEASE);
-        for f in host_art::FILES {
+        for f in LINUX_X86_64.files {
             let p = top.join(f);
             std::fs::create_dir_all(p.parent().expect("parent")).expect("dirs");
             std::fs::write(&p, format!("file {f}")).expect("file");
         }
-        for d in host_art::DIRS {
+        for d in LINUX_X86_64.dirs {
             std::fs::create_dir_all(top.join(d).join("javalib")).expect("dir");
             std::fs::write(top.join(d).join("javalib/x.jar"), "jar").expect("jar");
         }
@@ -230,11 +248,18 @@ mod tests {
 
     #[test]
     fn the_pins_in_the_tree_are_well_formed() {
-        for p in [RUNTIME, LAYOUTLIB] {
+        for p in [RUNTIME, RUNTIME_MACOS, LAYOUTLIB] {
             assert!(p.url.starts_with("https://") && p.size > 0);
             assert!(p.sha256.len() == 64 && p.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{}", p.sha256);
         }
         assert!(RUNTIME.url.ends_with("b793914b82da4e1b94ec14750788981063b8c57f"), "R8's object name is its tarball's SHA-1");
+        assert_eq!(runtime_pin(&LINUX_X86_64), &RUNTIME);
+        assert_eq!(runtime_pin(&MACOS_ARM64), &RUNTIME_MACOS);
+        let release = MACOS_ARM64.release;
+        assert!(
+            RUNTIME_MACOS.url.ends_with(&format!("/{release}/{release}-macos-aarch64.tar.gz")),
+            "the archive of the release a run looks for"
+        );
     }
 
     #[test]
@@ -252,23 +277,23 @@ mod tests {
     #[test]
     fn a_verified_archive_installs_only_the_runtime_part_and_deletes_the_download() {
         let (pin, sdk, _work) = served("ok", false);
-        let dir = sdk.install_host_art(&pin, RELEASE).expect("installs");
+        let dir = sdk.install_host_art(&pin, &LINUX_X86_64).expect("installs");
         assert_eq!(dir, runtime_dir(sdk.root(), RELEASE));
-        assert!(runtime_complete(&dir));
+        assert!(runtime_complete(&dir, &LINUX_X86_64));
         assert!(!dir.join("framework").exists() && !dir.join("lib64/libvulkan.so").exists(), "what a run doesn't load is left out");
         assert_eq!(std::fs::read_to_string(dir.join("bin/dalvikvm64")).expect("read"), "file bin/dalvikvm64");
-        assert_eq!(sdk.installed_host_art(RELEASE), Some(dir.clone()));
+        assert_eq!(sdk.installed_host_art(&LINUX_X86_64), Some(dir.clone()));
         assert!(std::fs::read_dir(sdk.downloads()).map_or(true, |d| d.flatten().next().is_none()), "the archive is deleted");
-        assert_eq!(sdk.install_host_art(&pin, RELEASE).expect("again"), dir, "an install is kept");
+        assert_eq!(sdk.install_host_art(&pin, &LINUX_X86_64).expect("again"), dir, "an install is kept");
     }
 
     #[cfg(unix)]
     #[test]
     fn an_archive_that_differs_from_its_pin_is_deleted_and_never_unpacked() {
         let (pin, sdk, _work) = served("bad", true);
-        let err = sdk.install_host_art(&pin, RELEASE).expect_err("sha256 differs");
+        let err = sdk.install_host_art(&pin, &LINUX_X86_64).expect_err("sha256 differs");
         assert!(err.to_string().contains("sha256"), "{err}");
-        assert!(sdk.installed_host_art(RELEASE).is_none());
+        assert!(sdk.installed_host_art(&LINUX_X86_64).is_none());
         assert!(!runtime_dir(sdk.root(), RELEASE).exists(), "nothing was unpacked");
         assert!(std::fs::read_dir(sdk.downloads()).map_or(true, |d| d.flatten().next().is_none()), "the bad archive is deleted");
     }
@@ -287,9 +312,9 @@ mod tests {
         pin.size = std::fs::metadata(&archive).expect("meta").len();
         pin.sha256 = Box::leak(crate::tracing::sha256_file(&archive).expect("sha").into_boxed_str());
         pin.url = Box::leak(format!("file://{}", archive.display()).into_boxed_str());
-        let err = sdk.install_host_art(&pin, RELEASE).expect_err("incomplete");
+        let err = sdk.install_host_art(&pin, &LINUX_X86_64).expect_err("incomplete");
         assert!(err.to_string().contains("tar") || err.to_string().contains("lacks"), "{err}");
-        assert!(sdk.installed_host_art(RELEASE).is_none());
+        assert!(sdk.installed_host_art(&LINUX_X86_64).is_none());
         assert!(
             std::fs::read_dir(runtime_dir(sdk.root(), RELEASE).parent().expect("parent"))
                 .map_or(true, |d| d.flatten().all(|e| e.file_name() != RELEASE))

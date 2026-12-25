@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn two_calls_make_one_extraction_and_neither_removes_the_others() {
         let cache = sim_core::scratch::Scratch::new("emu-hostart-kept");
-        let (dir, profile) = (cache.join("35-X-1"), host_art::api_profile(35).expect("35"));
+        let (dir, profile) = (cache.join("35-X-1"), host_art::LINUX_X86_64.api_profile(35).expect("35"));
         let made = std::sync::atomic::AtomicU32::new(0);
         let make = |tmp: &Path| {
             made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -379,7 +379,7 @@ mod tests {
 
     #[test]
     fn the_stamp_names_what_the_extraction_was_patched_for() {
-        let a = stamp(host_art::api_profile(35).expect("35"));
+        let a = stamp(host_art::LINUX_X86_64.api_profile(35).expect("35"));
         assert!(a.starts_with("api=35 layoutlib=15.0.1 critical=android.graphics.Bitmap"), "{a}");
         assert!(a.contains(",android.view.MotionEvent real=android.view.MotionEvent.nativeGetSurfaceRotation"), "{a}");
     }
@@ -394,7 +394,7 @@ mod tests {
         std::fs::write(fw.join("bootclasspath.txt"), "/apex/com.android.art/javalib/core-oj.jar\n/system/framework/framework.jar\n")
             .expect("list");
         let ll = dir.join("ll");
-        let profile = host_art::api_profile(35).expect("35");
+        let profile = host_art::LINUX_X86_64.api_profile(35).expect("35");
         let e = assemble(&fw, &ll, profile).expect_err("no layoutlib").to_string();
         assert!(e.contains("data/icu") || e.contains("ICU"), "{e}");
         for (p, text) in [
@@ -446,7 +446,7 @@ mod tests {
         let Ok(image) = std::env::var("SIMEE_HOSTART_IMAGE") else { return eprintln!("skipped: set SIMEE_HOSTART_IMAGE") };
         let dir = sim_core::scratch::Scratch::new("emu-hostart-image");
         extract(Path::new(&image), &dir).expect("extracts");
-        patch_jars(&dir, host_art::api_profile(35).expect("35")).expect("patches");
+        patch_jars(&dir, host_art::LINUX_X86_64.api_profile(35).expect("35")).expect("patches");
         let jars = image_jars(&dir).expect("every jar is there");
         assert!(jars.len() > 30 && jars.iter().any(|(d, _)| d == "/system/framework/framework.jar"), "{jars:#?}");
     }
