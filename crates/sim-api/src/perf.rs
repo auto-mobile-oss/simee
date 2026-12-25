@@ -578,7 +578,7 @@ fn record_breach(
 }
 
 /// A manifest with its directory and artifact path, as the methods return it.
-fn record_json(store: &Store, m: &Manifest) -> Value {
+pub(crate) fn record_json(store: &Store, m: &Manifest) -> Value {
     let mut v = serde_json::to_value(m).unwrap_or(Value::Null);
     if let (Ok(dir), Ok(artifact)) = (store.records().dir(&m.device, &m.id), store.records().artifact(m)) {
         v["dir"] = json!(dir);

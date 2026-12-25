@@ -47,6 +47,8 @@ pub struct ConsoleInfo {
     pub audio_tee: Option<Arc<emu_vmm::audio::tee::Tee>>,
     /// What the guest's microphone hears (`audio mic`, #2520).
     pub mic: Arc<emu_vmm::audio::mic::Mic>,
+    /// The simulated BLE peripheral in the guest's radio range (`ble`, #2524).
+    pub ble: Arc<emu_vmm::bt::ble::Ble>,
     /// A foldable's hinge (`fold`, `unfold`, `posture`).
     pub fold: Option<Arc<crate::fold::Foldable>>,
     /// The virtio-balloon's handle (`-balloon`), for `memory`.
@@ -870,6 +872,7 @@ const HELP: &[(&str, &str)] = &[
         "audio",
         "capture what the guest plays: capture start|stop|status, tee start|stop|status; feed its microphone: mic off|silence|tone|file|status (simee)",
     ),
+    ("ble", "a simulated BLE peripheral in the guest's radio range: start|set|status|stop (simee)"),
     ("ping", "check if the emulator is alive"),
     ("sensor", "manage emulator sensors"),
     ("screenshot", "take a screenshot of the display"),
@@ -1318,6 +1321,11 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "clock" => clock(&info.clock, &words[1..]),
         "profile" => profile(info, &words[1..]),
         "audio" => audio(info, &words[1..]),
+        // simee, #2524: the words and the answer are `sim_core::ble_console`'s.
+        "ble" => match sim_core::ble_console::Command::parse(&words[1..]).and_then(|c| info.ble.run(c)) {
+            Ok(status) => format!("{}\r\nOK", status.line()),
+            Err(e) => format!("KO: {e}"),
+        },
         "memory" => memory(
             info.balloon.as_deref(),
             info.guest_ram_bytes,
@@ -1732,6 +1740,7 @@ mod tests {
             audio: Arc::default(),
             audio_tee: None,
             mic: Arc::new(emu_vmm::audio::mic::Mic::new(Arc::default())),
+            ble: Arc::default(),
             fold,
             balloon: None,
             guest_ram_bytes: 2 << 30,
@@ -2129,6 +2138,21 @@ mod tests {
                 start.elapsed().as_secs_f64() * 1000.0 / f64::from(n)
             );
         }
+    }
+
+    #[test]
+    fn ble_answers_its_status_and_says_what_a_start_needs() {
+        use sim_core::ble_peripheral::{Peripheral, Service};
+        let info = console(FormFactor::Phone);
+        let off = run(&info, "ble status");
+        assert!(off.starts_with(r#"{"state":"off","#) && off.ends_with("}\r\nOK"), "{off}");
+        assert!(run(&info, "ble").starts_with("KO: usage: ble start"));
+        // The built-in controller: no radio a peripheral could be in.
+        let services = vec![Service { uuid: "180F".into(), characteristics: vec![] }];
+        let start = sim_core::ble_console::Command::Start(Peripheral { name: "a b".into(), services, ..Default::default() });
+        let refused = run(&info, &format!("ble {}", start.words().expect("words")));
+        assert!(refused.starts_with("KO: ") && refused.contains("-bt-netsim"), "{refused}");
+        assert_eq!(run(&info, "ble stop"), off);
     }
 
     #[test]

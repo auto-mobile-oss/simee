@@ -4,9 +4,11 @@
 //! [`attestation::parse_base64`] reads). Requests are built with [`Request::new`], so
 //! `ctrlproxy/spec.rs` checks them.
 //!
-//! This covers only CtrlProxy's side. Resetting an app-declared scope goes through `sdk_request`'s
-//! `keystore.reset` (docs/design/sdk-channel.md). The transport is `sim-android`'s: each reader here
-//! takes the reply it got, or `None` when the wait timed out.
+//! `sim-api`'s `keystore` (#2517) sends `export_attestation` alone: CtrlProxy's reset and discovery
+//! ask a provider the app must ship, and the host lists and deletes an app's keys without one
+//! ([`cli`]). Resetting an app-declared scope goes through `sdk_request`'s `keystore.reset`
+//! (docs/design/sdk-channel.md). The transport is `sim-android`'s: each reader here takes the reply
+//! it got, or `None` when the wait timed out.
 //!
 //! A CtrlProxy that doesn't advertise a command is refused before anything is sent: reset and
 //! discovery answer with the `unsupported` / `DECLARED_UNSUPPORTED` state, export with
@@ -18,6 +20,8 @@ use crate::attestation::{self, Attestation};
 use crate::ctrlproxy::{Incoming, ProtocolError, Request};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+
+pub mod cli;
 
 /// First CtrlProxy release that implements `export_attestation`.
 pub const EXPORT_ATTESTATION_MIN_CTRL_PROXY_VERSION: &str = "0.0.90";

@@ -867,7 +867,7 @@ so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
 which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
 `libxshmfence`), released from
-the same fork under its own tag, `lavapipe-26.2.8-3`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-4`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -1080,6 +1080,12 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   vCPU can run the breakpoint after the patch finished: that was the `int3` panic in
   `__kmem_cache_alloc_node`, three CPUs at once. Turning it off cost nothing measurable
   ([benchmarks](benchmarks.md#software-mode-through-emu--avd)).
+- **Interrupt time counts against the thread it interrupts** (`tsc=noirqtime` on the x86 boards'
+  command line, #5009). Linux holds real-time threads to 95% of a CPU, but a kernel that trusts its time stamp counter
+  counts interrupt time apart, and a thread polling with sleeps shorter than arming its timer takes then stays under the
+  limit while nothing else runs. Beside such a thread (1 µs sleeps, API 36, KVM inside a VM), an ordinary one got 0% of the CPU
+  in 5 s on simee's own board, and 3.9% with this option, on the QEMU board or 2.4% on the stock emulator, whose guests use
+  kvm-clock. Without it, 1 of 48 first boots of the XR image stalled.
 - **Guest: the x86_64 images on x86_64 hosts**, with stock's x86 board (virtio-pci: `system.img`
   at `00:03.0`, so `androidboot.boot_devices=pci0000:00/0000:00:03.0`, and the fstab's metadata at
   `00:06.0`). They run guest code 1.8 to 2.0 times as fast as arm64 images, which take 13% longer to
@@ -1332,6 +1338,14 @@ rootcanal, as stock emulators on one host do (#435, #1454).
 - **Failure**: a group whose netsimd can't be started or reached prints why and boots with the
   built-in controller. A link that drops (netsimd restarted) reconnects every 500 ms and sends the
   device again; the guest's stack restarts its controller as it does on stock.
+- **A simulated BLE peripheral** (#2524): `ble_peripheral` (console `ble start|set|status|stop`) puts one
+  in the guest's radio range as one more device in the group, with a name, an address and GATT services of the
+  caller's (`emu_vmm::bt::ble`). Without a group there is no radio to put it in, and a start says so. The radio
+  is netsimd's, so every device in the group sees the peripheral and it can't be shown to one of them alone;
+  devices of other groups and stock emulators never see it. One runs per device, one central connects
+  at a time, and it doesn't advertise meanwhile. It has no pairing or encryption. It ends with `stop` or with the
+  emu process that runs it, not with the API session that started it, and it keeps the group's netsimd running
+  while it is there. Not yet checked with an app on a booted AVD.
 
 ### What stock does (evidence, 2026-12-01)
 

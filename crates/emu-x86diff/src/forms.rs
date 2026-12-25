@@ -296,9 +296,9 @@ pub fn cannot_run(insns: &[Insn], why: &str) -> bool {
     // AMD's CPUs refuse SYSENTER in long mode, and KVM then emulates it, but not for a guest told it has Intel's.
     let sysenter = has(&[Op::Sysenter]) && why.contains("couldn't emulate");
     // Once a case has turned paging off or taken other tables it runs what is at that address in physical memory, or
-    // outside it.
+    // outside it, and a fault there finds no IDT.
     let moves = |i: &Insn| i.op() == Op::Mov && i.operands().any(|o| matches!(o, emu_x86dec::Operand::Reg(r) if r.is_cr()));
-    let outside = ["couldn't emulate", "MmioRead", "MmioWrite"];
+    let outside = ["couldn't emulate", "MmioRead", "MmioWrite", "an exit while delivering an event"];
     // A jump into the middle of an instruction finds another one, of any group. One that is the case's own is no excuse.
     let named = why.split("no interpreter for ").nth(1);
     let strays = named.is_some_and(|form| insns.iter().any(Insn::ends_block) && insns.iter().all(|i| format!("{:?}", i.form()) != form));
@@ -363,6 +363,8 @@ mod tests {
         let why = "KVM internal error 1: it couldn't emulate an instruction (data [])";
         assert!(cannot_run(&insns(&[0x0f, 0x34]), why) && !cannot_run(&insns(&[0x0f, 0x34]), "a triple fault"));
         assert!(cannot_run(&insns(&[0x0f, 0x22, 0xc0]), why) && !cannot_run(&insns(&[0x0f, 0x23, 0xc0]), why));
+        let no_idt = "KVM internal error 3: an exit while delivering an event";
+        assert!(cannot_run(&insns(&[0x0f, 0x22, 0xc0]), no_idt) && !cannot_run(&insns(&[0x90]), no_idt));
         // jmp 1; then hlt, which an engine without it names, or an instruction that isn't in the case.
         let stray = |code: &[u8], form: &str| cannot_run(&insns(code), &format!("not implemented: no interpreter for {form}"));
         assert!(stray(&[0xeb, 1, 0xf4], "Retfw") && !stray(&[0xeb, 1, 0xf4], "Jmp_rel8_64"));
