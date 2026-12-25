@@ -71,7 +71,7 @@ jobs:
               if colon and key.strip() in found:
                   found[key.strip()] = value.strip()
           for key, value in found.items():
-              assert re.fullmatch(r"[A-Za-z0-9:,. =/_-]*", value), (key, value)
+              assert re.fullmatch(r"[A-Za-z0-9:,. =/_+-]*", value), (key, value)
           run = found["bins"] or os.environ["GITHUB_RUN_ID"]
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"settings={json.dumps(found)}\nparts={json.dumps(found['parts'].split())}\nbins={run}\nemus={found['emus']}\ntests={found['tests']}\nspeed={found['speed']}\n")
