@@ -8,6 +8,13 @@ use emu_x86dec::{Mode, Model, decode};
 use super::user;
 use crate::*;
 
+/// The lab's choices.
+fn host() -> HostCpu {
+    let is = |value: &str| std::env::var("EMU_X86_GROUPS").is_ok_and(|v| v == value);
+    let far = std::env::var("EMU_X86_FAR").is_ok_and(|v| v == "1");
+    HostCpu { single: is("0"), intact: is("2"), far, ..HostCpu::default() }
+}
+
 /// The bytes of a 64-bit ELF file's executable segment (System V ABI, "Program Header").
 fn text(file: &[u8]) -> &[u8] {
     let word = |at: usize| u64::from_le_bytes(file[at..at + 8].try_into().expect("8 bytes")) as usize;
@@ -33,16 +40,16 @@ fn speed_translate() {
     let path = "/lib/x86_64-linux-gnu/libc.so.6";
     let Ok(file) = std::fs::read(path) else { return println!("no {path}") };
     let code = text(&file);
-    let (mut unit, mut counts) = (Unit::default(), Counts::default());
-    let (mut host, mut guest, mut exits, mut points, mut skipped) = (0, 0, 0, 0, 0);
+    let (mut unit, mut counts, own) = (Unit::default(), Counts::default(), host());
+    let (mut bytes, mut guest, mut exits, mut points, mut skipped) = (0, 0, 0, 0, 0);
     // What a block can't start with is passed over by its length, or by a byte.
     let past = |key: &Key, page: &[u8]| decode(&Model::EVERY, Mode::Bits64, page, key.pc).map_or(1, |i| i.len());
     blocks(code, |key, page| {
-        if generate_counting(HostCpu::default(), &Model::ANDROID, key, Some(7), page, &mut unit, &mut counts).is_err() {
+        if generate_counting(own, &Model::ANDROID, key, Some(7), page, &mut unit, &mut counts).is_err() {
             skipped += 1;
             return past(key, page);
         }
-        host += unit.code.len();
+        bytes += unit.code.len();
         exits += unit.exits.len();
         points += unit.points.len();
         guest += usize::from(unit.source_len);
@@ -55,10 +62,10 @@ fn speed_translate() {
         "a block: {:.1} instructions, {:.1} guest bytes, {:.0} host bytes, {:.1} exits, {:.1} points; {:.1} host bytes an instruction, {:.1} of them in line",
         n / counts.blocks as f64,
         guest as f64 / counts.blocks as f64,
-        host as f64 / counts.blocks as f64,
+        bytes as f64 / counts.blocks as f64,
         exits as f64 / counts.blocks as f64,
         points as f64 / counts.blocks as f64,
-        host as f64 / n,
+        bytes as f64 / n,
         counts.hot as f64 / n
     );
     let kept = (counts.saved + counts.recoverable) as f64;
@@ -73,7 +80,7 @@ fn speed_translate() {
         let start = Instant::now();
         let mut count = 0u64;
         blocks(code, |key, page| {
-            let done = generate(HostCpu::default(), &Model::ANDROID, key, Some(7), page, &mut unit);
+            let done = generate(own, &Model::ANDROID, key, Some(7), page, &mut unit);
             count += 1;
             if done.is_ok() { unit.source_len.into() } else { past(key, page) }
         });
@@ -88,7 +95,7 @@ fn speed_translate() {
         // The first of generate's two steps.
         let start = Instant::now();
         blocks(code, |key, page| {
-            let (block, _) = super::super::decode(HostCpu::default(), &Model::ANDROID, key, page);
+            let (block, _) = super::super::decode(own, &Model::ANDROID, key, page);
             let len: usize = std::hint::black_box(&block).iter().map(|d| d.insn.len()).sum();
             if len == 0 { past(key, page) } else { len }
         });
@@ -110,7 +117,7 @@ fn speed_translate() {
     let mut ten = Vec::new();
     blocks(code, |key, page| {
         let mut one = Counts::default();
-        if generate_counting(HostCpu::default(), &Model::ANDROID, key, Some(7), page, &mut unit, &mut one).is_err() {
+        if generate_counting(own, &Model::ANDROID, key, Some(7), page, &mut unit, &mut one).is_err() {
             return past(key, page);
         }
         if one.instructions == 10 {
@@ -122,7 +129,7 @@ fn speed_translate() {
     for _ in 0..9 {
         let start = Instant::now();
         for (key, page) in &ten {
-            std::hint::black_box(generate(HostCpu::default(), &Model::ANDROID, key, Some(7), page, &mut unit)).expect("a block");
+            std::hint::black_box(generate(own, &Model::ANDROID, key, Some(7), page, &mut unit)).expect("a block");
         }
         least = least.min(start.elapsed().as_nanos() as f64);
     }
@@ -132,7 +139,7 @@ fn speed_translate() {
     let mut all = Vec::new();
     let mut translated = 0;
     blocks(code, |key, page| {
-        if all.len() > 200_000 || generate(HostCpu::default(), &Model::ANDROID, key, Some(7), page, &mut unit).is_err() {
+        if all.len() > 200_000 || generate(own, &Model::ANDROID, key, Some(7), page, &mut unit).is_err() {
             return past(key, page);
         }
         translated += 1;

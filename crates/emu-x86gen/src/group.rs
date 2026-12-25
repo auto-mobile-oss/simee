@@ -83,8 +83,6 @@ pub(crate) struct Used {
 /// The registers' values on the way through a block.
 pub(crate) struct Values {
     pub now: [Value; 16],
-    /// Where each root from 16 on was born.
-    born: Vec<u16>,
     epoch: u8,
     epoch_from: u16,
     x87: bool,
@@ -93,23 +91,16 @@ pub(crate) struct Values {
 
 impl Values {
     pub fn new() -> Values {
-        Values {
-            now: std::array::from_fn(|r| Value { root: r as u16, plus: 0 }),
-            born: Vec::new(),
-            epoch: 0,
-            epoch_from: 0,
-            x87: false,
-            held: false,
-        }
+        Values { now: std::array::from_fn(|r| Value { root: r as u16, plus: 0 }), epoch: 0, epoch_from: 0, x87: false, held: false }
     }
 
-    fn fresh(&mut self, at: u16) -> Value {
-        self.born.push(at + 1);
-        Value { root: 15 + self.born.len() as u16, plus: 0 }
+    /// What the instruction numbered `at` leaves in a register.
+    fn fresh(at: u16, register: usize) -> Value {
+        Value { root: 16 + at * 16 + register as u16, plus: 0 }
     }
 
-    fn since(&self, root: u16) -> u16 {
-        if (16..CONSTANT).contains(&root) { self.born[usize::from(root) - 16] } else { 0 }
+    fn since(root: u16) -> u16 {
+        if (16..CONSTANT).contains(&root) { root / 16 } else { 0 }
     }
 
     /// An address as its root and the distance from it.
@@ -119,7 +110,7 @@ impl Values {
             Place::Stack(disp) => {
                 let v = value(RSP).and(disp.into());
                 let root = Root { base: Some(v.root), index: None, segment: None, epoch: self.epoch };
-                (Which::Stack, Some(root), v.plus, self.since(v.root).max(self.epoch_from))
+                (Which::Stack, Some(root), v.plus, Values::since(v.root).max(self.epoch_from))
             }
             Place::Fixed(va) => {
                 let root = Root { base: Some(CONSTANT), index: None, segment: None, epoch: self.epoch };
@@ -131,13 +122,13 @@ impl Values {
                 let base = s.base.map(|b| {
                     let v = value(b);
                     off = off.wrapping_add(v.plus);
-                    from = from.max(self.since(v.root));
+                    from = from.max(Values::since(v.root));
                     v.root
                 });
                 let index = s.index.map(|(x, scale)| {
                     let v = value(x);
                     off = off.wrapping_add(v.plus << scale);
-                    from = from.max(self.since(v.root));
+                    from = from.max(Values::since(v.root));
                     (v.root, scale)
                 });
                 (Which::Table, Some(Root { base, index, segment: s.segment.map(|s| s as u16), epoch: self.epoch }), off, from)
@@ -203,7 +194,7 @@ impl Values {
             writes &= !(1 << r);
         }
         for r in (0..16).filter(|r| writes & 1 << r != 0) {
-            self.now[r] = self.fresh(at);
+            self.now[r] = Values::fresh(at, r);
         }
         // What comes after an `sti` is kept apart too: the block then has something to undo.
         let held = std::mem::replace(&mut self.held, s.kind == Kind::Release);
@@ -269,21 +260,6 @@ pub(crate) struct Group {
     pub write: bool,
     /// By number in the block's list, in order.
     pub members: Vec<u16>,
-}
-
-impl Group {
-    /// The group of some of its members.
-    fn part(&self, members: &[u16], all: &[Used]) -> Group {
-        let own = || members.iter().map(|m| &all[usize::from(*m)]);
-        Group {
-            which: own().next().map_or(self.which, |u| u.which),
-            root: self.root,
-            lo: own().map(|u| u.off).min().unwrap_or(self.lo),
-            hi: own().map(|u| u.off.wrapping_add(u.size.into())).max().unwrap_or(self.hi),
-            write: own().any(|u| u.write),
-            members: members.to_vec(),
-        }
-    }
 }
 
 /// `limit`: the most bytes from a range's first to its last. `early`: a write may join a read's check, which then asks for a
@@ -398,10 +374,30 @@ fn disturbs(d: &Decoded) -> bool {
     }
 }
 
+/// A group that the next access may join.
+struct Open {
+    root: Root,
+    lo: i64,
+    hi: i64,
+    write: bool,
+    /// All of them are a register and a distance.
+    near: bool,
+    first: u16,
+    last: u16,
+    /// Its members in [`Plan::roles`] start here.
+    roles: usize,
+    /// The first one's distance from the root.
+    lead: i64,
+}
+
 impl Plan {
     pub fn new(block: &[Decoded], far: bool, intact: bool) -> Plan {
         let mut plan = Plan::default();
         if block.iter().flat_map(places).nth(1).is_none() {
+            return plan;
+        }
+        if intact {
+            plan.neighbors(block, far);
             return plan;
         }
         let (mut all, _) = used(block);
@@ -417,11 +413,7 @@ impl Plan {
         // Something between one of them and the next changes r10: another check, or an instruction's own use.
         let between =
             |a: u16, b: u16| b != a + 1 || (all[usize::from(a)].at..all[usize::from(b)].at).any(|i| disturbs(&block[usize::from(i)]));
-        let mut found = groups(&all, REACH, true, true);
-        if intact {
-            found = found.iter().flat_map(|g| g.members.chunk_by(|a, b| !between(*a, *b)).map(|m| g.part(m, &all))).collect();
-        }
-        for g in found {
+        for g in groups(&all, REACH, true, true) {
             if g.members.len() < 2 || plan.shared.len() == usize::from(u8::MAX) {
                 continue;
             }
@@ -457,6 +449,67 @@ impl Plan {
             one
         });
         plan
+    }
+
+    /// Groups of accesses with nothing between them that changes r10, in one pass.
+    fn neighbors(&mut self, block: &[Decoded], far: bool) {
+        let mut values = Values::new();
+        let mut open: Option<Open> = None;
+        for (at, d) in block.iter().enumerate() {
+            let at = at as u16;
+            values.begin(at, d);
+            for (nth, (place, access)) in places(d).enumerate() {
+                let alone = access.locked
+                    || matches!(place, Place::Fixed(_) | Place::Bit(..))
+                    || matches!(d.shape.kind, Kind::LoadMxcsr | Kind::PushFlags | Kind::Flow(Flow::Indirect { .. }))
+                    || place.below(REACH as i32).is_none();
+                let (_, root, off, _) = values.address(place);
+                let Some(root) = root.filter(|_| !alone) else {
+                    self.close(open.take());
+                    continue;
+                };
+                let (lo, hi) = (off, off.wrapping_add(access.size.into()));
+                let near = far && !d.has_high() && place.near().is_some();
+                let joined = open.as_mut().is_some_and(|o| {
+                    let (lo, hi) = (o.lo.min(lo), o.hi.max(hi));
+                    let joins = o.root == root && hi.wrapping_sub(lo) as u64 <= REACH as u64;
+                    if joins {
+                        (o.lo, o.hi, o.write, o.near, o.last) = (lo, hi, o.write | access.write, o.near & near, at);
+                    }
+                    joins
+                });
+                if !joined {
+                    self.close(open.take());
+                    open = Some(Open { root, lo, hi, write: access.write, near, first: at, last: at, roles: self.roles.len(), lead: off });
+                }
+                // How far it is from the group's first, until the group is closed.
+                let lead = open.as_ref().map_or(off, |o| o.lead);
+                self.roles.push((at, nth as u8, Role { group: 0, lead: !joined, off: off.wrapping_sub(lead) as i32 }));
+            }
+            if disturbs(d) {
+                self.close(open.take());
+            }
+            values.step(at, d);
+        }
+        self.close(open);
+    }
+
+    fn close(&mut self, open: Option<Open>) {
+        let Some(o) = open else { return };
+        if self.roles.len() - o.roles < 2 || self.shared.len() == usize::from(u8::MAX) {
+            self.roles.truncate(o.roles);
+            return;
+        }
+        let group = self.shared.len() as u8;
+        for (_, _, r) in &mut self.roles[o.roles..] {
+            (r.group, r.off) = (group, r.off + o.lead.wrapping_sub(o.lo) as i32);
+        }
+        self.shared.push(Shared { span: o.hi.wrapping_sub(o.lo) as u16, write: o.write, far: o.near, slot: None });
+        match self.regions.last_mut() {
+            // They have an instruction in common.
+            Some(r) if o.first <= r.last => r.last = o.last,
+            _ => self.regions.push(Region { first: o.first, last: o.last, back: None, mode: CodeMode(0) }),
+        }
     }
 
     /// The instruction numbered `at` comes next.
