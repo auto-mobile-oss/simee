@@ -287,6 +287,7 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
     runner_args.extend(req.runner_args.iter().cloned());
     let launch = host_art::launch(&Input {
         runtime: req.runtime.root(),
+        build: req.runtime.build(),
         data_dir: &data,
         classpath: &classpath,
         framework: req.framework,
@@ -342,7 +343,7 @@ mod tests {
         let body = format!("while [ $# -gt 0 ]; do [ \"$1\" = --results ] && R=$2; shift; done\n{script}\n");
         let bin = dir.join("bin/dalvikvm64");
         sim_core::script::write_script(&bin, &body);
-        (Runtime::at(&*dir).expect("runtime"), dir)
+        (Runtime::at(&*dir, &host_art::LINUX_X86_64).expect("runtime"), dir)
     }
 
     fn go(rt: &Runtime, dir: &Path, timeout: Duration, limit: usize) -> Outcome {

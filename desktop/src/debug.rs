@@ -725,13 +725,11 @@ impl Debug {
     /// Reads the Failures page's feed for `udid`: the failures after that device's cursor, all of them
     /// the first time.
     fn load_failures(&mut self, udid: &str) {
-        // The cursor first (Android), then the list, on one lane in order: a crash filed between
-        // the two is in the list or after the cursor, and the feed counts it once.
-        self.failures_follow.open(udid, self.android, self.seq);
+        // The cursor first, then the list, on one lane in order: a crash filed between the two is
+        // in the list or after the cursor, and the feed counts it once.
+        self.failures_follow.open(udid, self.seq);
         self.failures.loading();
-        if self.android {
-            self.submit(udid, Tag::Failures, "failures_watch", json!({}));
-        }
+        self.submit(udid, Tag::Failures, "failures_watch", json!({}));
         self.submit(udid, Tag::Failures, "crash_reports", json!({}));
     }
 
@@ -1684,8 +1682,12 @@ impl Debug {
                 // device it left is dropped.
                 Err(e) if tag == Tag::Failures => {
                     if self.failures_follow.accepts(&device, seq) {
-                        self.failures_follow.failed();
-                        self.failures.failed(e);
+                        if self.failures_follow.refuses(&e) {
+                            self.failures.not_following(&e);
+                        } else {
+                            self.failures_follow.failed();
+                            self.failures.failed(e);
+                        }
                     }
                     continue;
                 }
@@ -3410,9 +3412,14 @@ mod tests {
         .report()
     }
 
+    fn ios_report(at: &str) -> String {
+        json!({"procName": "Demo", "captureTime": at}).to_string()
+    }
+
     /// A stand-in Android device: `failures_watch` answers the crashes filed after its cursor (the
     /// number it has seen), `crash_reports` lists every one filed, newest first. A device named
-    /// `ios*` answers `failures_watch` as iOS does; `broken*` fails every read.
+    /// `ios*` answers both as iOS does, an `ios-old*` one has no `failures_watch`; `broken*` fails every
+    /// read.
     fn failure_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
         FAILURE_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
         let device = params["device"].as_str().unwrap_or_default();
@@ -3421,19 +3428,27 @@ mod tests {
         }
         let filed = FILED.lock().map_err(|e| e.to_string())?.clone();
         match method {
-            "failures_watch" if device.starts_with("ios") => Err("failures_watch isn't available on iOS devices".into()),
+            "failures_watch" if device.starts_with("ios-old") => Err("`failures_watch` isn't available on iOS devices".into()),
             "failures_watch" => {
                 let seen: usize = params["cursor"].as_str().and_then(|c| c.parse().ok()).unwrap_or(filed.len());
+                let ios = device.starts_with("ios");
                 let failures: Vec<Value> = filed[seen.min(filed.len())..]
                     .iter()
-                    .map(|(at, pid)| json!({"at": at, "tag": "data_app_crash", "process": "com.example.app", "pid": pid, "summary": "boom",
-                        "report": crash_report(at, *pid)}))
+                    .map(|(at, pid)| {
+                        if ios {
+                            json!({"at": at, "kind": "crash", "tag": "309", "process": "Demo", "pid": pid,
+                        "path": format!("/L/Demo-{at}.ips"), "report": ios_report(at)})
+                        } else {
+                            json!({"at": at, "tag": "data_app_crash", "process": "com.example.app", "pid": pid, "summary": "boom",
+                        "report": crash_report(at, *pid)})
+                        }
+                    })
                     .collect();
                 Ok(json!({"cursor": filed.len().to_string(), "failures": failures}))
             }
-            "crash_reports" if device.starts_with("ios") => {
-                Ok(json!(filed.iter().rev().map(|(at, _)| json!({"path": format!("/L/Demo-{at}.ips"), "text": format!("{{\"procName\":\"Demo\",\"captureTime\":\"{at}\"}}")})).collect::<Vec<_>>()))
-            }
+            "crash_reports" if device.starts_with("ios") => Ok(json!(
+                filed.iter().rev().map(|(at, _)| json!({"path": format!("/L/Demo-{at}.ips"), "text": ios_report(at)})).collect::<Vec<_>>()
+            )),
             "crash_reports" => Ok(json!(filed.iter().rev().map(|(at, pid)| crash_report(at, *pid)).collect::<Vec<_>>())),
             _ => Ok(json!({})),
         }
@@ -3487,25 +3502,25 @@ mod tests {
         d.set_page(Some(PaneId::Failures));
         wait_idle(&mut d);
         take();
-        assert_eq!(d.due_host(0.0), Some(crate::failures_pane::POLL_ANDROID), "it asks to be woken");
+        assert_eq!(d.due_host(0.0), Some(crate::failures_pane::POLL), "it asks to be woken");
         assert!(take().is_empty(), "an interval from opening");
         FILED.lock().expect("filed").push(("2026-12-12 09:40:00".into(), 2));
-        let wake = d.due_host(crate::failures_pane::POLL_ANDROID);
-        assert_eq!(wake, Some(crate::failures_pane::POLL_ANDROID));
+        let wake = d.due_host(crate::failures_pane::POLL);
+        assert_eq!(wake, Some(crate::failures_pane::POLL));
         assert_eq!(d.busy, 0, "a follow read is quiet");
         quiet(&mut d);
         assert_eq!(take(), [("failures_watch".to_owned(), json!({"device": "A", "cursor": "1", "wait_ms": 0}))]);
         assert_eq!(d.failures.rows()[0].count, 2, "the new crash is in its group");
         // One read at a time, and the next after an interval.
-        d.due_host(crate::failures_pane::POLL_ANDROID + 1.0);
+        d.due_host(crate::failures_pane::POLL + 1.0);
         assert!(take().is_empty());
-        d.due_host(crate::failures_pane::POLL_ANDROID * 2.0);
+        d.due_host(crate::failures_pane::POLL * 2.0);
         quiet(&mut d);
         assert_eq!(take().len(), 1);
         // Hidden: no wake, no call, and an answer still out is dropped.
-        d.due_host(crate::failures_pane::POLL_ANDROID * 3.0);
+        d.due_host(crate::failures_pane::POLL * 3.0);
         d.set_page(None);
-        assert_eq!(d.due_host(crate::failures_pane::POLL_ANDROID * 4.0), None);
+        assert_eq!(d.due_host(crate::failures_pane::POLL * 4.0), None);
         std::thread::sleep(std::time::Duration::from_millis(50));
         d.drain();
         let before = d.failures.rows()[0].count;
@@ -3516,24 +3531,35 @@ mod tests {
         assert!(take().iter().filter(|(m, _)| m == "failures_watch").count() <= 1, "nothing polls once it's hidden");
     }
 
-    /// #4018: an iPhone lists `crash_reports` and reads it again; it never calls `failures_watch`,
-    /// and a read that fails is said in the page.
+    /// #5166: an iPhone's page follows `failures_watch` too, and a crash the list already had is
+    /// counted once. A read that fails is said in the page.
     #[test]
-    fn an_ios_failures_page_lists_reports_and_never_says_no_failures_for_an_unsupported_call() {
+    fn an_ios_failures_page_follows_the_feed_after_one_listing() {
         let _one = FAILURE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let (mut d, take) = failure_window(&[("2026-12-12 09:15:42", 1)]);
         d.aim("ios-1", false);
         d.set_page(Some(PaneId::Failures));
         wait_idle(&mut d);
-        assert_eq!(take().iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["crash_reports"]);
-        assert_eq!(d.failures.rows().len(), 1);
-        assert_eq!(d.failures.rows()[0].kind, "ios");
+        assert_eq!(take().iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["failures_watch", "crash_reports"]);
+        assert_eq!((d.failures.rows().len(), d.failures.rows()[0].kind), (1, "ios"));
         FILED.lock().expect("filed").push(("2026-12-12 09:40:00".into(), 2));
-        assert_eq!(d.due_host(0.0), Some(crate::failures_pane::POLL_IOS));
-        d.due_host(crate::failures_pane::POLL_IOS);
+        assert_eq!(d.due_host(0.0), Some(crate::failures_pane::POLL));
+        d.due_host(crate::failures_pane::POLL);
         quiet(&mut d);
-        assert_eq!(take().iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["crash_reports"], "iOS reads the list again");
+        assert_eq!(take().iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["failures_watch"], "the list is read once");
         assert_eq!(d.failures.rows().iter().map(|r| r.count).sum::<usize>(), 2);
+        assert_eq!(d.failures.note(), None);
+        // One without the feed lists what there is and says that it doesn't follow.
+        d.aim("ios-old", false);
+        d.due_host(20.0);
+        wait_idle(&mut d);
+        assert_eq!(take().len(), 2);
+        assert!(d.failures.status().is_none(), "{:?}", d.failures.status());
+        assert!(d.failures.rows().iter().any(|r| r.devices.iter().any(|v| v == "ios-old")));
+        let note = d.failures.note().expect("a note").to_owned();
+        assert!(note.contains("don't appear by themselves") && note.contains("isn't available"), "{note}");
+        d.due_host(40.0);
+        assert!(take().is_empty(), "nothing to follow");
         // A device that can't answer: the page says so.
         d.aim("broken-1", false);
         d.due_host(50.0);
