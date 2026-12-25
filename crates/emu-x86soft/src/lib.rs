@@ -2,9 +2,8 @@
 //! each vCPU, their interrupts, clocks and halts, around the interpreter and the translated code. The
 //! board plugs in with [`Board`], and `emu-vmm` will use a [`Machine`] where it uses KVM.
 //!
-//! Not built yet: these are the signatures the pieces of the design's section 9 fill in, so that they
-//! can be written at once. [`Machine::new`] answers [`Error::Unavailable`], and no [`Machine`] can exist, so
-//! nothing else can be called.
+//! One vCPU runs today, in the interpreter or in translated code ([`Engine`]). Several vCPUs, device writes to translated code
+//! and mapping host memory while the guest runs come with later pieces.
 
 mod idle;
 mod irq;
@@ -16,12 +15,20 @@ mod smp;
 mod time;
 mod vcpu;
 
-use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 
 use emu_hvf::{GuestRam, HostRange};
-use emu_x86cpu::{CpuModel, CpuState};
+use emu_lapic::Lapic;
+use emu_x86cache::Grace;
+use emu_x86cpu::{Activity, CpuModel, CpuState};
 pub use emu_x86run::Error;
+use emu_x86run::{Counter, Memory};
+
+use crate::irq::{Mail, request};
+use crate::time::{Alarm, Source};
+use crate::vcpu::Vcpu;
 
 /// The machine around the CPUs. Called on a vCPU's thread, which counts as out of the guest meanwhile.
 pub trait Board: Send + Sync {
@@ -41,10 +48,27 @@ pub trait Clock: Send + Sync {
 pub struct Config {
     pub cpus: usize,
     pub ram: Arc<GuestRam>,
+    /// Its TSC goes at [`tsc_hz`], unless `clock` answers.
     pub model: CpuModel,
+    pub engine: Engine,
     /// Bytes of translated code to keep.
     pub code_cache: u32,
     pub clock: Arc<dyn Clock>,
+}
+
+/// What runs the guest's instructions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Engine {
+    /// Translated code, and the interpreter for what that leaves to it. x86-64 Linux only.
+    #[default]
+    Translate,
+    /// The interpreter alone, on any host. Slow, and simpler to find a mistake in.
+    Interpret,
+}
+
+/// How fast the counter behind the guest's TSC goes on this host, for [`CpuModel::android`].
+pub fn tsc_hz() -> u64 {
+    Counter::new().hz()
 }
 
 /// An interrupt message from an I/O APIC or an MSI.
@@ -65,51 +89,135 @@ pub enum End {
     Shutdown(String),
 }
 
-#[derive(Debug)]
+/// The CPUs of a guest. The caller gives each a thread, with [`Machine::run`].
 pub struct Machine {
-    never: Infallible,
+    inner: Arc<Inner>,
+    alarm: Option<JoinHandle<()>>,
+}
+
+/// What the vCPUs, the alarm's thread and the callers share.
+struct Inner {
+    memory: Arc<Memory>,
+    model: CpuModel,
+    source: Source,
+    /// By vCPU, as are the next three.
+    mail: Box<[Mail]>,
+    ran: Box<[AtomicBool]>,
+    counters: Box<[Mutex<Counters>]>,
+    alarm: Alarm,
+    /// Who is in the guest.
+    grace: Grace,
+    boot: Mutex<CpuState>,
+}
+
+impl Inner {
+    fn new(cpus: usize, ram: Arc<GuestRam>, model: CpuModel, clock: Arc<dyn Clock>) -> Inner {
+        let source = Source::new(clock, &model);
+        Inner {
+            memory: Arc::new(Memory::new(ram)),
+            model,
+            source,
+            mail: (0..cpus).map(|cpu| Mail::new(&Lapic::new(cpu as u32, cpu == 0))).collect(),
+            ran: (0..cpus).map(|_| AtomicBool::new(false)).collect(),
+            counters: (0..cpus).map(|_| Mutex::default()).collect(),
+            alarm: Alarm::new(cpus),
+            grace: Grace::new(cpus),
+            boot: Mutex::new(CpuState::reset(true)),
+        }
+    }
+
+    fn counters(&self, cpu: usize) -> MutexGuard<'_, Counters> {
+        self.counters[cpu].lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl std::fmt::Debug for Machine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Machine").field("cpus", &self.inner.mail.len()).finish_non_exhaustive()
+    }
+}
+
+fn unavailable(what: &str) -> Error {
+    Error::Unavailable(what.into())
 }
 
 impl Machine {
-    /// Not built yet: [`Error::Unavailable`], as it will stay off x86-64 Linux.
-    pub fn new(_config: Config) -> Result<Arc<Machine>, Error> {
-        Err(Error::Unavailable("simee's own x86-64 CPU isn't built yet (#4827)".into()))
+    pub fn new(config: Config) -> Result<Arc<Machine>, Error> {
+        let Config { cpus, ram, model, engine, clock, .. } = config;
+        if cpus != 1 {
+            return Err(unavailable("simee's own x86-64 CPU has one vCPU so far (#4840)"));
+        }
+        if engine == Engine::Translate {
+            return Err(unavailable("translated code isn't joined to the machine yet (#4838)"));
+        }
+        let inner = Arc::new(Inner::new(cpus, ram, model, clock));
+        // CPUID would tell the guest a rate that its clock doesn't keep.
+        if inner.source.error() > 1000 {
+            return Err(unavailable("the CPU model's TSC doesn't go at the host's rate: see tsc_hz()"));
+        }
+        let on_thread = inner.clone();
+        let alarm = std::thread::Builder::new()
+            .name("x86 timers".into())
+            .spawn(move || on_thread.alarm.run(&on_thread.source, &|cpu| on_thread.mail[cpu].bell.request(request::TIMER)))
+            .map_err(|e| Error::Os("starting the timers' thread", e))?;
+        Ok(Arc::new(Machine { inner, alarm: Some(alarm) }))
     }
 
     /// Before `run`: where the boot CPU starts. The others wait for a startup IPI.
-    pub fn set_boot_state(&self, _state: CpuState) {
-        match self.never {}
+    pub fn set_boot_state(&self, state: CpuState) {
+        *self.inner.boot.lock().unwrap_or_else(PoisonError::into_inner) = state;
     }
 
-    /// Runs one vCPU on the calling thread until `stop` or a triple fault.
-    pub fn run(&self, _cpu: usize, _board: &dyn Board) -> Result<End, Error> {
-        match self.never {}
+    /// Runs one vCPU on the calling thread until `stop` or a triple fault. Once for each.
+    pub fn run(&self, cpu: usize, board: &dyn Board) -> Result<End, Error> {
+        let inner = &*self.inner;
+        if inner.ran.get(cpu).is_none_or(|ran| ran.swap(true, Ordering::Relaxed)) {
+            return Err(unavailable("there is no such vCPU, or it has run"));
+        }
+        let state = if cpu == 0 {
+            inner.boot.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        } else {
+            CpuState { activity: Activity::WaitForSipi, ..CpuState::reset(false) }
+        };
+        Ok(Vcpu::new(inner, cpu, board, state).run())
     }
 
-    pub fn interrupt(&self, _message: Message) {
-        match self.never {}
+    pub fn interrupt(&self, message: Message) {
+        irq::send_message(&self.inner.mail, message);
     }
 
     pub fn stop(&self) {
-        match self.never {}
+        self.inner.mail.iter().for_each(|m| m.bell.request(request::STOP));
     }
 
     /// A device wrote guest RAM. Before the guest can learn that it did.
     pub fn ram_written(&self, _at: u64, _len: u64) {
-        match self.never {}
+        // The interpreter compares an instruction's bytes each time it runs it.
     }
 
-    pub fn map_host(&self, _range: HostRange, _at: u64) -> Result<(), Error> {
-        match self.never {}
+    pub fn map_host(&self, range: HostRange, at: u64) -> Result<(), Error> {
+        self.inner.memory.map(range, at)
     }
 
     /// No vCPU reaches the range once this returns.
-    pub fn unmap_host(&self, _at: u64, _len: u64) -> Result<(), Error> {
-        match self.never {}
+    pub fn unmap_host(&self, at: u64, len: u64) -> Result<(), Error> {
+        self.inner.memory.unmap(at, len)?;
+        self.inner.grace.wait(None, &|cpu| self.inner.mail[cpu].bell.request(request::POKE));
+        Ok(())
     }
 
-    pub fn counters(&self, _cpu: usize) -> Counters {
-        match self.never {}
+    /// As of the vCPU's last halt or request, or its end.
+    pub fn counters(&self, cpu: usize) -> Counters {
+        *self.inner.counters(cpu)
+    }
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        self.inner.alarm.stop();
+        if let Some(thread) = self.alarm.take() {
+            let _ = thread.join();
+        }
     }
 }
 

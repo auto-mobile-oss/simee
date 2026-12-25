@@ -1,0 +1,344 @@
+//! Small guests, each run by every engine there is on this host: the way into long mode, faults, interrupts, `hlt`, system
+//! calls, and code that changes itself.
+
+mod rig;
+
+use std::time::{Duration, Instant};
+
+use emu_x86cpu::CpuState;
+use iced_x86::code_asm::*;
+use rig::*;
+use simee_emu_x86soft::{End, Engine, Message, tsc_hz};
+
+const APIC: u64 = 0xfee0_0000;
+
+/// Turns the local APIC on.
+fn apic_on(a: &mut CodeAssembler) -> Result<(), IcedError> {
+    a.mov(esi, APIC as u32)?;
+    a.mov(dword_ptr(rsi + 0xf0), 0x1ff)
+}
+
+#[test]
+fn the_way_from_a_reset_to_long_mode() {
+    const REAL: u64 = 0x8000;
+    // As a boot loader does it: real mode, protected mode, then paging and a far jump into 64-bit code.
+    let real = assemble(16, REAL, |a| {
+        a.cli()?;
+        a.xor(eax, eax)?;
+        a.mov(ds, eax)?;
+        a.mov(dword_ptr(0x7000), 0x3f | (GDT as i32) << 16)?;
+        a.mov(word_ptr(0x7004), 0)?;
+        a.lgdt(fword_ptr(0x7000))?;
+        a.mov(eax, cr0)?;
+        a.or(eax, 1)?;
+        a.mov(cr0, eax)?;
+        // jmp 38h:8100h, into 32-bit code.
+        a.db(&[0x66, 0xea, 0x00, 0x81, 0x00, 0x00, 0x38, 0x00])
+    });
+    let protected = assemble(32, REAL + 0x100, |a| {
+        a.mov(eax, i32::from(KDATA))?;
+        a.mov(ds, eax)?;
+        a.mov(ss, eax)?;
+        a.mov(eax, 0xa0)?;
+        a.mov(cr4, eax)?;
+        a.mov(eax, ROOT as i32)?;
+        a.mov(cr3, eax)?;
+        a.mov(ecx, 0xc000_0080u32)?;
+        a.rdmsr()?;
+        a.or(eax, 0x100)?;
+        a.wrmsr()?;
+        a.mov(eax, cr0)?;
+        a.or(eax, 0x8000_0000u32)?;
+        a.mov(cr0, eax)?;
+        // jmp 8:CODE
+        a.db(&[0xea, 0x00, 0x00, 0x10, 0x00, 0x08, 0x00])
+    });
+    let long = assemble(64, CODE, |a| {
+        a.mov(ecx, 0xc000_0080u32)?;
+        a.rdmsr()?;
+        say(a, eax)?;
+        a.mov(rbx, 0x1_0000_0000u64)?;
+        a.shr(rbx, 20)?;
+        say(a, ebx)?;
+        exit(a)
+    });
+    for engine in engines() {
+        let g = Guest::new(engine, &long);
+        g.word(GDT + 0x38, 0x00cf_9b00_0000_ffff);
+        g.ram.write(REAL, &real).expect("in RAM");
+        g.ram.write(REAL + 0x100, &protected).expect("in RAM");
+        let mut s = CpuState::reset(true);
+        s.seg[emu_x86cpu::seg::CS].base = 0;
+        s.seg[emu_x86cpu::seg::CS].selector = 0;
+        s.rip = REAL;
+        g.machine.set_boot_state(s);
+        let ran = g.run();
+        assert_eq!((ran.end, ran.said), (End::Stopped, vec![0x500, 0x1000]), "{engine:?}");
+    }
+}
+
+/// The handler maps the page it was called for, so the instruction is run again and does its work.
+#[test]
+fn a_page_fault_is_fixed_and_the_instruction_runs_again() {
+    const MISSING: u64 = 0x18_0000;
+    let entry = TABLE + (MISSING >> 12) * 8;
+    let ran = run(|a| {
+        let mut handler = a.create_label();
+        gate(a, 14, handler, 0)?;
+        a.mov(qword_ptr(entry), 0)?;
+        a.invlpg(byte_ptr(MISSING))?;
+        a.mov(ecx, 5)?;
+        a.mov(dword_ptr(MISSING + 0x123), 0x4567)?;
+        a.add(dword_ptr(MISSING + 0x123), ecx)?;
+        a.mov(ebx, dword_ptr(MISSING + 0x123))?;
+        say(a, ebx)?;
+        a.mov(rbx, qword_ptr(entry))?;
+        say(a, ebx)?;
+        exit(a)?;
+        a.set_label(&mut handler)?;
+        a.push(rax)?;
+        a.push(rdx)?;
+        a.mov(rax, qword_ptr(rsp + 16))?;
+        say(a, eax)?;
+        a.mov(rax, cr2)?;
+        say(a, eax)?;
+        a.mov(qword_ptr(entry), (MISSING | 3) as i32)?;
+        a.pop(rdx)?;
+        a.pop(rax)?;
+        a.add(rsp, 8)?;
+        a.iretq()
+    });
+    // A write to a page that isn't there; then the entry has its accessed and dirty bits.
+    assert_eq!(ran.said, [2, MISSING as u32 + 0x123, 0x456c, MISSING as u32 | 0x63]);
+}
+
+#[test]
+fn a_periodic_timer_ends_every_halt() {
+    let begin = Instant::now();
+    let ran = run(|a| {
+        let mut handler = a.create_label();
+        gate(a, 0x40, handler, 0)?;
+        apic_on(a)?;
+        // Divide by 1, periodic, every 2 ms of the crystal's.
+        a.mov(dword_ptr(rsi + 0x3e0), 0xb)?;
+        a.mov(dword_ptr(rsi + 0x320), 1 << 17 | 0x40)?;
+        a.mov(dword_ptr(rsi + 0x380), 2000)?;
+        a.xor(edi, edi)?;
+        let mut again = a.create_label();
+        a.set_label(&mut again)?;
+        a.sti()?;
+        a.hlt()?;
+        a.cli()?;
+        a.cmp(edi, 10)?;
+        a.jb(again)?;
+        say(a, edi)?;
+        exit(a)?;
+        a.set_label(&mut handler)?;
+        a.inc(edi)?;
+        a.mov(dword_ptr(rsi + 0xb0), 0)?;
+        a.iretq()
+    });
+    assert_eq!(ran.said, [10]);
+    assert!(begin.elapsed() >= Duration::from_millis(18), "ten periods took {:?}", begin.elapsed());
+}
+
+/// Nothing in the loop leaves the guest, so the interrupt has to come to it.
+#[test]
+fn a_deadline_stops_a_loop() {
+    let ran = run(|a| {
+        let (mut handler, mut done, mut spin) = (a.create_label(), a.create_label(), a.create_label());
+        gate(a, 0x41, handler, 0)?;
+        apic_on(a)?;
+        a.mov(dword_ptr(rsi + 0x320), 2 << 17 | 0x41)?;
+        a.rdtsc()?;
+        a.shl(rdx, 32)?;
+        a.or(rax, rdx)?;
+        a.add(rax, (tsc_hz() / 200) as i32)?;
+        a.mov(rbp, rax)?;
+        a.mov(rdx, rax)?;
+        a.shr(rdx, 32)?;
+        a.mov(ecx, 0x6e0)?;
+        a.wrmsr()?;
+        a.sti()?;
+        a.set_label(&mut spin)?;
+        a.inc(rdi)?;
+        a.jmp(spin)?;
+        a.set_label(&mut handler)?;
+        a.rdtsc()?;
+        a.shl(rdx, 32)?;
+        a.or(rax, rdx)?;
+        a.xor(ebx, ebx)?;
+        a.cmp(rax, rbp)?;
+        a.setae(bl)?;
+        say(a, ebx)?;
+        a.jmp(done)?;
+        a.set_label(&mut done)?;
+        exit(a)
+    });
+    assert_eq!(ran.said, [1], "not before the deadline");
+}
+
+#[test]
+fn system_calls_from_user_mode() {
+    let ran = run(|a| {
+        let (mut user, mut system, mut again, mut fault) = (a.create_label(), a.create_label(), a.create_label(), a.create_label());
+        gate(a, 13, fault, 0)?;
+        wrmsr(a, 0xc000_0081, 0x18 << 48 | u64::from(KCODE) << 32)?;
+        a.lea(rax, qword_ptr(system))?;
+        a.mov(rdx, rax)?;
+        a.shr(rdx, 32)?;
+        a.mov(ecx, 0xc000_0082u32)?;
+        a.wrmsr()?;
+        wrmsr(a, 0xc000_0084, 0x200)?;
+        a.push(i32::from(UDATA))?;
+        a.push(0x18_0000)?;
+        a.push(0x202)?;
+        a.push(i32::from(UCODE))?;
+        a.lea(rax, qword_ptr(user))?;
+        a.push(rax)?;
+        a.iretq()?;
+
+        a.set_label(&mut user)?;
+        a.mov(ebx, 1000)?;
+        a.xor(edi, edi)?;
+        a.set_label(&mut again)?;
+        a.mov(eax, ebx)?;
+        a.syscall()?;
+        a.add(edi, eax)?;
+        a.dec(ebx)?;
+        a.jne(again)?;
+        // Only the kernel may: #GP, which ends the test.
+        a.cli()?;
+
+        a.set_label(&mut system)?;
+        a.mov(r8, rsp)?;
+        a.mov(esp, KERNEL_STACK as u32)?;
+        a.push(rcx)?;
+        a.push(r11)?;
+        a.add(eax, eax)?;
+        a.pop(r11)?;
+        a.pop(rcx)?;
+        a.mov(rsp, r8)?;
+        a.sysretq()?;
+
+        a.set_label(&mut fault)?;
+        say(a, edi)?;
+        a.mov(rax, qword_ptr(rsp + 16))?;
+        say(a, eax)?;
+        a.mov(rax, qword_ptr(rsp + 40))?;
+        say(a, eax)?;
+        a.lea(rax, qword_ptr(rsp + 48))?;
+        say(a, eax)?;
+        exit(a)
+    });
+    assert_eq!(
+        ran.said,
+        [1000 * 1001, u32::from(UCODE), u32::from(UDATA), KERNEL_STACK as u32],
+        "the sum, and the frame on the TSS's stack"
+    );
+}
+
+#[test]
+fn a_level_interrupt_of_the_boards() {
+    let code = assemble(64, CODE, |a| {
+        let mut handler = a.create_label();
+        gate(a, 0x51, handler, 0)?;
+        apic_on(a)?;
+        a.xor(edi, edi)?;
+        // The read brings the interrupt, which waits for IF, and then for the instruction after sti.
+        a.in_(al, ASK)?;
+        a.mov(ebx, 1)?;
+        a.nop()?;
+        a.sti()?;
+        a.mov(ebx, 2)?;
+        a.mov(ebx, 3)?;
+        a.cli()?;
+        say(a, edi)?;
+        exit(a)?;
+        a.set_label(&mut handler)?;
+        a.mov(edi, ebx)?;
+        a.mov(dword_ptr(rsi + 0xb0), 0)?;
+        a.iretq()
+    });
+    for engine in engines() {
+        let g = Guest::new(engine, &code);
+        *g.ports.answer.lock().expect("no panic") = Some(Message { vector: 0x51, dest: 0, logical: false, delivery: 0, level: true });
+        assert_eq!(g.run().said, [2], "{engine:?}");
+        assert_eq!(*g.ports.eois.lock().expect("no panic"), [0x51]);
+    }
+}
+
+/// Another thread wakes the guest from `hlt`, many times: a wake that got lost hangs it.
+#[test]
+fn interrupts_from_another_thread_wake_it() {
+    const ROUNDS: u32 = 500;
+    let code = assemble(64, CODE, |a| {
+        let (mut handler, mut again) = (a.create_label(), a.create_label());
+        gate(a, 0x52, handler, 0)?;
+        apic_on(a)?;
+        a.xor(edi, edi)?;
+        a.set_label(&mut again)?;
+        say(a, edi)?;
+        a.sti()?;
+        a.hlt()?;
+        a.cli()?;
+        a.cmp(edi, ROUNDS)?;
+        a.jb(again)?;
+        exit(a)?;
+        a.set_label(&mut handler)?;
+        a.inc(edi)?;
+        a.mov(dword_ptr(rsi + 0xb0), 0)?;
+        a.iretq()
+    });
+    for engine in engines() {
+        let g = Guest::new(engine, &code);
+        let ran = g.run_beside(|| {
+            for i in 0..ROUNDS {
+                while g.ports.said.lock().expect("no panic").len() <= i as usize {
+                    std::thread::yield_now();
+                }
+                g.machine.interrupt(Message { vector: 0x52, dest: 0, logical: false, delivery: 0, level: false });
+            }
+        });
+        assert_eq!(ran.said, (0..ROUNDS).collect::<Vec<_>>(), "{engine:?}");
+    }
+}
+
+#[test]
+fn code_that_changes_itself() {
+    let ran = run(|a| {
+        let (mut again, mut patch) = (a.create_label(), a.create_label());
+        a.xor(edi, edi)?;
+        a.xor(ebx, ebx)?;
+        a.set_label(&mut again)?;
+        a.inc(edi)?;
+        // Over the immediate of the instruction right behind it.
+        a.mov(dword_ptr(patch) + 1, edi)?;
+        a.set_label(&mut patch)?;
+        a.mov(eax, 0x1000_0000)?;
+        a.add(ebx, eax)?;
+        a.cmp(edi, 100)?;
+        a.jb(again)?;
+        say(a, ebx)?;
+        exit(a)
+    });
+    assert_eq!(ran.said, [5050]);
+}
+
+#[test]
+fn a_triple_fault_ends_the_machine() {
+    // No gate is present.
+    let ran = run(|a| {
+        a.mov(ebx, 0x1234)?;
+        a.ud2()
+    });
+    let End::Shutdown(why) = ran.end else { panic!("{ran:?}") };
+    assert!(why.contains(&format!("rip {:x}", CODE + 5)) && why.contains("rbx 1234"), "{why}");
+}
+
+#[test]
+fn a_vcpu_runs_once() {
+    let g = Guest::new(Engine::Interpret, &assemble(64, CODE, exit));
+    g.run();
+    assert!(g.machine.run(0, &*g.ports).is_err() && g.machine.run(1, &*g.ports).is_err());
+}
