@@ -12,7 +12,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 use anyhow::Context;
 use emu_hvf::GuestRam;
@@ -40,17 +39,13 @@ fn gicv2_opted_in() -> bool {
 }
 /// EL1h with D, A, I and F masked: the state the arm64 boot protocol requires.
 const PSTATE_EL1H_DAIF: u64 = 0x3c5;
-/// How often a stop kicks vCPU threads again: a kick that lands just before a thread enters
-/// `KVM_RUN` is lost, the next one isn't.
-const KICK_RETRY: Duration = Duration::from_millis(1);
 
 pub struct Hypervisor {
     vm: Arc<Vm>,
     lines: Arc<EarlyLines>,
     cpus: u32,
     vgic: Mutex<Option<Vgic>>,
-    kicks: Arc<Kicks>,
-    kicking: AtomicBool,
+    kicks: Kicks,
     doorbells: Doorbells,
 }
 
@@ -69,8 +64,7 @@ impl Hypervisor {
             vm,
             cpus,
             vgic: Mutex::new(None),
-            kicks: Arc::new(Kicks::new(cpus as usize).context("installing the vCPU kick signal")?),
-            kicking: AtomicBool::new(false),
+            kicks: Kicks::new(cpus as usize).context("installing the vCPU kick signal")?,
             doorbells: Doorbells::default(),
         })
     }
@@ -178,8 +172,8 @@ impl Hypervisor {
         })
     }
 
-    fn run(&self, cpus: &Cpus, idx: usize, mut vcpu: Vcpu) -> Result<(), Error> {
-        let _running = self.kicks.register(idx);
+    fn run(&self, cpus: &Cpus, idx: usize, vcpu: Vcpu) -> Result<(), Error> {
+        let mut vcpu = self.kicks.register(idx, vcpu);
         let stats = &cpus.stats[idx];
         while !cpus.is_stopping() {
             let t = cpus.entering_guest();
@@ -215,18 +209,10 @@ fn stop_reason(event: SystemEvent, idx: usize) -> StopReason {
 }
 
 impl ForceExit for Hypervisor {
-    /// Kicks every running vCPU, and keeps kicking from a helper thread until none is left: the
-    /// caller may be a vCPU thread (a guest power-off), which mustn't wait for itself.
+    /// Kicks every running vCPU once, which none can miss, and waits for none: the caller may be a
+    /// vCPU thread (a guest power-off).
     fn force_exit_all(&self) {
-        if self.kicks.kick_running() == 0 || self.kicking.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let kicks = self.kicks.clone();
-        let _ = std::thread::Builder::new().name("vcpu-kick".into()).spawn(move || {
-            while kicks.kick_running() > 0 {
-                std::thread::sleep(KICK_RETRY);
-            }
-        });
+        self.kicks.kick_running();
     }
 }
 
