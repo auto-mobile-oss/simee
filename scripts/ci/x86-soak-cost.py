@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""What a setting costs that an arm of the soak turns off: boots, swipes and pages, every arm in every round.
+"""What another emu costs, or gains, its renderer included: boots, swipes and pages, every arm in every round.
 
-  x86-soak-cost.py run --emu EMU --app APK --out DIR --arms "kvm kvm+noseq" --rounds N [--minutes N] [--image ...]
+  x86-soak-cost.py run --emu EMU --app APK --out DIR --arms "kvm kvm+ref2" --rounds N [--minutes N] [--image ...]
   x86-soak-cost.py table DIR...
 
 A round gives each arm a new AVD: its first boot, launcher swipes, scrolling Settings, --pages of the app's page, and a
 second boot. The next round takes the arms the other way round, so that a host that gets slower is slower for all.
 Each line of DIR/cost.jsonl is one figure. `table` gives each arm's median and range, and the median of what
-`+noseq` changed within a round, against the same arm without it.
+`+ref2` changed within a round, against the same arm without it. `+ref2` runs the emu in ref2/ beside EMU.
 """
 
 import argparse
@@ -128,7 +128,9 @@ def run(a):
 
             print(f"== round {n}, {arm}", flush=True)
             shape = {"image": a.image, "cores": a.cores, "memory": a.memory, "shard": n, "sleepers": None, "crash": False, "wait": 120}
-            args = argparse.Namespace(emu=a.emu, app=a.app, out=str(out / f"round-{n}" / arm), arm=arm, minutes=None, boots=1, tries=None, most=60, **shape)
+            emu = Path(a.emu)
+            emu = emu.parent / arm.partition("+")[2] / emu.name
+            args = argparse.Namespace(emu=str(emu), app=a.app, out=str(out / f"round-{n}" / arm), arm=arm, minutes=None, boots=1, tries=None, most=60, **shape)
             Path(args.out).mkdir(parents=True)
             one = Cost(args)
             try:
@@ -156,7 +158,7 @@ def table(lines):
     arms = list(dict.fromkeys(x["arm"] for x in lines))
     first = {what: n for n, what in enumerate(ORDER)}
     whats = sorted(dict.fromkeys(x["what"] for x in lines), key=lambda w: (first.get(w.partition(":")[0], len(ORDER)), w))
-    pairs = [(a, a + "+noseq") for a in arms if a + "+noseq" in arms]
+    pairs = [(a, b) for a in arms for b in arms if b.startswith(a + "+")]
     head = ["", *arms, *(f"`{b}` against `{a}`" for a, b in pairs)]
     out = [f"| {' | '.join(head)} |", "|" + "---|" * len(head)]
     for what in whats:
@@ -195,7 +197,7 @@ def main():
     lines = [json.loads(line) | {"job": d} for d, f in found for line in f.read_text().splitlines()]
     if not lines:
         sys.exit("no figures")
-    print(f"## What the setting costs\n\nMedian (lowest to highest, how many); a change is the median of each round's own.\n\n{table(lines)}")
+    print(f"## What the other emu costs\n\nMedian (lowest to highest, how many); a change is the median of each round's own.\n\n{table(lines)}")
     return 0
 
 

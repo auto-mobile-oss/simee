@@ -771,9 +771,9 @@ class Cost(unittest.TestCase):
         def line(n, arm, what, value):
             return {"round": n, "arm": arm, "what": what, "value": value, "job": "a"}
 
-        # The host is twice as slow in round 2, which says nothing about the setting.
-        lines = [line(n, arm, "first boot, s", v * n) for n in (1, 2) for arm, v in (("kvm", 20), ("kvm+noseq", 22))]
-        lines += [line(n, arm, "WebView page: hung", v) for n, arm, v in ((1, "kvm", 1), (2, "kvm", 0), (1, "kvm+noseq", 0))]
+        # The host is twice as slow in round 2, which says nothing about emu.
+        lines = [line(n, arm, "first boot, s", v * n) for n in (1, 2) for arm, v in (("kvm", 20), ("kvm+ref2", 22))]
+        lines += [line(n, arm, "WebView page: hung", v) for n, arm, v in ((1, "kvm", 1), (2, "kvm", 0), (1, "kvm+ref2", 0))]
         said = self.cost.table(lines)
         self.assertIn("| first boot, s | 30 (20 to 40, 2) | 33 (22 to 44, 2) | +10.0% (higher in 2 of 2 rounds) |", said)
         self.assertIn("| WebView page: hung | 1 of 2 | 0 of 1 |  |", said)

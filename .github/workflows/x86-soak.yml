@@ -146,8 +146,10 @@ jobs:
         run: |
           chmod -R +x bin
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 > /dev/null
-          bin/emu -provision-renderer
+          sudo apt-get install -yq --no-install-recommends gdb libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 > /dev/null
+          for emu in bin/emu bin/ref*/emu; do
+            if [[ -x $emu ]]; then "$emu" -provision-renderer; fi
+          done
       - name: Run
         env:
           GH_TOKEN: ${{ github.token }}

@@ -45,8 +45,6 @@ ARMS = {
     "kvm": NATIVE | {"EMU_X86_CPU": "kvm"},
     "qemu": STRETCHED | {"EMU_X86_BOARD": "qemu"},
 }
-# `+noseq`: the renderer takes each thread's Vulkan commands as they come, not in one order for the whole process.
-NO_SEQUENCE = {"EMU_RENDERER_FEATURES": "VulkanQueueSubmitWithCommands:disabled"}
 SLOWER = {"soft": 6, "qemu": 6, "interpreter": 60, "check": 60}
 COMPLETED = b"emu: boot completed in"
 PORT = 5554
@@ -398,7 +396,7 @@ class Soak:
         self.log, self.logcat = Follow(self.path("log")), Follow(self.path("logcat"))
         cmd = [self.emu_bin, "-avd", self.avd, "-port", str(PORT), "-cores", str(a.cores), "-no-audio", "-verbose", "-show-kernel"]
         cmd += ["-logcat-output", str(self.path("logcat"))] + (["-accel", "off"] if self.kind == "qemu" else [])
-        ours = ARMS[self.kind] | (NO_SEQUENCE if "+noseq" in a.arm else {})
+        ours = ARMS[self.kind]
         env = {**os.environ, **ours}
         print(*(f"{k}={v}" for k, v in ours.items()), *cmd, flush=True)
         began = time.monotonic()
@@ -734,8 +732,19 @@ class Soak:
                 self.free(those)
             for what, pid in those.items():
                 add(f"stacks of the {what}", f"debuggerd -b {pid}")
+            self.host_stacks(self.path(f"{why}-{self.asked}.host"))
         except Late as e:
             print(f"{why}: {e}", flush=True)
+
+    def host_stacks(self, to):
+        """Where emu's own threads are, the renderer's among them. It stops emu for some seconds, so it comes last."""
+        cmd = ["sudo", "-n", "gdb", "-p", str(self.emu.pid), "-batch", "-nx", "-ex", "set pagination off", "-ex", "info sharedlibrary"]
+        try:
+            with to.open("wb") as out:
+                subprocess.run([*cmd, "-ex", "thread apply all bt 16"], stdin=subprocess.DEVNULL, stdout=out, stderr=out, timeout=150)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(f"no stacks of emu: {e}", flush=True)
+        self.still_runs("a look at emu's threads")
 
     def free(self, those):
         """Which of the things that can wake a sleeper has the page go on."""
@@ -1046,7 +1055,7 @@ def main():
     parse.add_argument("--crash", action="store_true", help="the app crashes once more than is owned up to: the checker has to fail this")
     parse.add_argument("--most", type=int, default=330, help="minutes that --boots or --tries may take")
     args = parse.parse_args()
-    if not re.fullmatch(r"(soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?)(\+[1-8]cpu)?(\+noseq)?(\+ref[2-9])?", args.arm):
+    if not re.fullmatch(r"(soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?)(\+[1-8]cpu)?(\+ref[2-9])?", args.arm):
         parse.error("--arm: soft, interpreter, check, qemu, kvm, kvm@<percent> or kvm@<percent>all")
     if (args.minutes or args.boots or args.tries or 0) < 1:
         parse.error("--minutes, --boots or --tries: at least 1")
