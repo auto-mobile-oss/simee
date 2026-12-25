@@ -434,7 +434,7 @@ missing; `gap` has no simee method yet; `unverified` means the mapping was not c
 take `backend` in [api.md](api.md) have two paths; for the others `covered` means the native path, and the stock-tool path is
 [#2451](https://github.com/auto-mobile-oss/simee/issues/2451) (iOS) and [#2452](https://github.com/auto-mobile-oss/simee/issues/2452) (Android).
 The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon-settings).
-Rows with a simee method added since were corrected on 2026-12-23. Refreshed 2026-12-10 against `db8e959e07` (no source change since the first pass) and `main` of that day; every request type in
+Rows with a simee method added since were corrected on 2026-12-24. Refreshed 2026-12-10 against `db8e959e07` (no source change since the first pass) and `main` of that day; every request type in
 CtrlProxy's `RequestType.swift` and `WebSocketRequest.kt` is named below. `scripts/check-porting-map.py` (CI's `checks` job)
 fails when a method in a "simee method" column is not in `METHODS`; the status and issue columns are still hand-kept
 (generating them from `METHODS` is [#1764](https://github.com/auto-mobile-oss/simee/issues/1764)).
@@ -444,8 +444,8 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | AutoMobile call family (file:line of one example) | AutoMobile tool/purpose | simee method | Status | Issue |
 | --- | --- | --- | --- | --- |
 | `adb devices -l` (utils/android-cmdline-tools/AdbDeviceDiscovery.ts:109) | device discovery | `devices` | covered | |
-| `adb devices` on physical phones, USB and Wi-Fi transport (AdbDeviceDiscovery.ts:161) | physical Android discovery | `devices` | partial: emulators only; physical devices not discovered | #2502 |
-| `adb kill-server`, `wait-for-device` (utils/android-cmdline-tools/AdbServerLifecycle.ts:41) | adb server recovery | `none` (native path needs no adb server) | partial: stock path only needs the adb binary; native adb transport not written | #2237 |
+| `adb devices` on physical phones, USB and Wi-Fi transport (AdbDeviceDiscovery.ts:161) | physical Android discovery | `devices` | covered | |
+| `adb kill-server`, `wait-for-device` (utils/android-cmdline-tools/AdbServerLifecycle.ts:41) | adb server recovery | `none` (needed: the native path is simee's own adb client, with no adb server) | covered | #2237 |
 | `adb root` (utils/android-cmdline-tools/ensureAndroidRoot.ts:12) | root for emulator-only tools | `exec {root: true}` (adbd's root, else `su 0`), `root?` on file methods | partial: stock only (adb), no `adb root` call (it restarts adbd) | #2474 |
 | `adb reverse tcp:D tcp:H`, `--list`, `--remove` (utils/android-cmdline-tools/adbReverse.ts:185) | portReverse | `port_reverse` | covered | |
 | `adb forward` to the CtrlProxy socket (ctrlProxy/foreignForwardError.ts:15) | CtrlProxy transport | `ctrlproxy` | covered | #2457 |
@@ -489,7 +489,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `settings put system font_scale` (features/utility/DisplayConfig.ts:883) | displayConfig font scale | `content_size`, `accessibility` | covered | |
 | `cmd uimode night yes/no/auto` (features/utility/DisplayConfig.ts:885) | displayConfig theme | `appearance` | covered | |
 | `wm size`, `wm density` (features/utility/DisplayProfile.ts:44; daemon/sessionBroker/androidMutationBaseline.ts:195) | displayProfile, displayConfig | `display_density` | covered | |
-| `cmd overlay enable-exclusive`, `wm overscan`, rotation lock, OEM display profile (features/utility/DisplayProfile.ts:28) | displayProfile, manufacturerProfile | `display_profile`, `rotate` (`lock`, `user_rotation`) | partial: no screen size or posture facets, no OEM Build props (AutoMobile's descriptors are data only too) | #2484 |
+| `cmd overlay enable-exclusive`, `wm overscan`, rotation lock, OEM display profile (features/utility/DisplayProfile.ts:28) | displayProfile, manufacturerProfile | `display_profile`, `manufacturer_profile`, `rotate` (`lock`, `user_rotation`) | partial: no screen size or posture facets, no OEM Build props (AutoMobile's descriptors are data only too) | #2484 |
 | `settings put system user_rotation`, `wm user-rotation`, accelerometer_rotation (utils/android-cmdline-tools/readWindowManagerRotation.ts:11 reads it) | rotate | `rotate` | covered | |
 | `settings` animation scales, brightness, screen_off_timeout (utils/KeepScreenAwakeManager.ts:38) | keep-awake, animation scales, brightness | `screen_awake`; `system` (`animation_scale`, `brightness`, `screen_timeout_ms`), `accessibility` (`reduce_motion`) | covered |  |
 | `svc wifi`, `svc data`, `svc bluetooth`, `cmd connectivity airplane-mode`, `cmd location set-location-enabled` (daemon/sessionBroker/androidDeviceStateRevert.ts:40) | setDeviceState connectivity | `connectivity` | covered | |
@@ -503,38 +503,38 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `input keyevent KEYCODE_*` and `keycombination` (features/action/InputKey.ts:419; features/action/ClearText.ts:471) | pressButton, sendKeys | `button`, `key` (HID usage), `type` (`clear?`), `select` | partial: raw Android keycodes, combinations and long press are in (`key {android_keycode, modifiers, long_press, hold_ms}`, native and stock); the e2e test and parity check are not done | #2437 |
 | `input text` and asciiKeyEvents (utils/android-cmdline-tools/AndroidInputText.ts:38; utils/android-cmdline-tools/asciiKeyEvents.ts) | sendKeys eventAll, eventLast | `type` (`mode: keys\|paste\|auto`) | covered | |
 | `ime list -s`, `ime enable`, `ime set`, `ime disable` (features/action/sendkeys/ImeRestore.ts:217) | AutoMobile IME install and restore | `ime` (`action: list|enable|disable|set|current|reset`) | covered (native and stock) |  |
-| IME commit through CtrlProxy input connection, keyboard profiles (features/action/InstalledImeKeySession.ts:83) | sendKeys, keyboard | `ime_action` (`go|search|send|done|next`), `keyboard` (`hide?`), `type`; no input-connection commit or keyboard profiles | partial: IME action and keyboard hide are in; per-grapheme commit and profiles are not | #2516 |
+| IME commit through CtrlProxy input connection, keyboard profiles (features/action/InstalledImeKeySession.ts:83) | sendKeys, keyboard | `type` (`mode: ime` and `ime_keys`), `keyboard_profiles`, `ime_action`, `keyboard` (`hide?`) | covered | #2516 |
 | `input rotaryencoder scroll`, `input roll` (server/rotaryScrollTool.ts:135) | rotaryScroll | `rotary` | covered | |
-| `input keyevent` for XR glasses and Wear keys (features/xr/GlassesInput.ts:60) | glassesInput, ambient | `xr`, `button` | partial: `wear` exposes ambient and watch surfaces (stock path); `car_templates` not yet | #2523 |
+| `input keyevent` for XR glasses and Wear keys (features/xr/GlassesInput.ts:60) | glassesInput, ambient | `xr`, `wear`, `button` | partial: `car_templates` not yet; `wear` has no native path | #2523 |
 | `cmd clipboard get / set / clear` (features/action/Clipboard.ts:477) | clipboard | `clipboard_get`, `clipboard_set` | covered | |
 | `screencap -p` (features/observe/TakeScreenshot.ts:869; features/observe/android/AndroidScreenshotCapture.ts:209) | screenshot, snapshotOf | `screenshot` (`backend?(auto\|native\|stock)`) | covered | |
-| `screencap -d <display id>`, `cmd display get-displays`, `dumpsys SurfaceFlinger --display-id` (features/observe/android/AndroidPhysicalDisplayId.ts:17) | per-display capture | `screenshot` (`display?(main\|outer\|inner\|carplay\|car)`; stock path is main display only) | partial: stock path has no per-display capture | #2452 |
+| `screencap -d <display id>`, `cmd display get-displays`, `dumpsys SurfaceFlinger --display-id` (features/observe/android/AndroidPhysicalDisplayId.ts:17) | per-display capture | `screenshot` (`display?(main\|outer\|inner\|carplay\|car)`) | partial: stock path is the main display only | #2452 |
 | `screenrecord`, `exec-out screenrecord -` to ffmpeg, then `pull` (features/video/PlatformVideoCaptureBackend.ts:885; features/video/FfmpegVideoProcessingBackend.ts:430) | videoRecording | `record_start`, `record_stop`, `record_save`, `recording_export` | covered | |
 | `uiautomator dump` (features/accessibility/TalkBackToggle.ts:645; features/androidAuto/AdbAndroidAutoScreenDriver.ts:105) | observe fallback, hierarchy | `observe` (`backend: stock` is `uiautomator dump`), `a11y_tree` | covered | #2432 |
 | `dumpsys window`, `dumpsys window windows`, `displays` (features/observe/Window.ts:249, :367; features/observe/collectors/DeviceStateCollector.ts:221) | window list, focus, display state | `observe`, `watch` | covered | |
-| `dumpsys window policy` lock state; `dumpsys power` wakefulness (utils/android-cmdline-tools/AdbDeviceReadings.ts:133; daemon/sessionBroker/androidDeviceMutationResetPort.ts:258) | lock and screen state | `foreground` (resumed app, lock and screen state, wakefulness; stock path on Android) | partial: native Android path missing | #2447 |
-| `dumpsys activity activities` resumed activity, back stack (features/observe/GetBackStack.ts:570) | getBackStack, foreground app | `foreground` (resumed activity), `tasks` (task list and back stack) | partial: stock path only on Android | #2447, #2483 |
+| `dumpsys window policy` lock state; `dumpsys power` wakefulness (utils/android-cmdline-tools/AdbDeviceReadings.ts:133; daemon/sessionBroker/androidDeviceMutationResetPort.ts:258) | lock and screen state | `foreground` (resumed app, lock and screen state, wakefulness) | covered | #2447 |
+| `dumpsys activity activities` resumed activity, back stack (features/observe/GetBackStack.ts:570) | getBackStack, foreground app | `foreground` (resumed activity), `tasks` (task list and back stack; native from API 30) | covered | #2447 |
 | `dumpsys activity processes`, `dumpsys activity services` (features/observe/android/CachedPackageLiveness.ts:42; features/observe/android/CarAppTemplateReader.ts:338) | app liveness, car-app templates | `processes` (liveness), `none` (templates) | partial: Android Auto car-app templates missing | #2523 |
 | `am task resize`, `cmd activity`, freeform and split settings (features/windowing/windowModeCommands.ts:45; features/windowing/FreeformSettings.ts) | windowMode | `window_mode` (`mode: fullscreen|freeform|pip|split`, `bounds?`, `side?`), `tasks` | partial: stock path only on Android | #2483 |
 | `cmd device_state state`, `print-states` (features/observe/ObservationDisplay.ts:137; features/utility/SetPostureControl.ts:27) | setPosture | `fold` | covered | |
 | `dumpsys gfxinfo <pkg>`, `reset` (features/observe/AwaitIdle.ts:130, :400; features/performance/PerformanceAudit.ts:308) | frame jank, idle wait | `frame_stats` | covered | |
 | idle wait on the Android UI and frames (features/observe/AwaitIdle.ts) | awaitIdle | `wait_idle` (Android: emu's frame count, or `dumpsys gfxinfo` with `backend: stock`) | covered | #2448 |
 | `dumpsys meminfo [--unreachable] <pkg>` (features/memory/MemoryMetricsCollector.ts:17) | memory metrics | `mem_meminfo`, `mem_leaks` | covered | |
-| `am dumpheap` to an hprof file (features/profiling/AndroidHeapDump.ts:59) | heapDump | `mem_heap` (class histogram), `mem_artifacts` | partial: hprof capture as a stored record is #669; `mem_heap` is a class histogram | #669 |
-| `perfetto --background`, trace files in /data/misc/perfetto-traces, `adb pull` (features/performanceTrace/perfettoDevice.ts:52) | performanceTrace, captureTrace | `none` (`profile_vm` is a hypervisor CPU profile, not Perfetto on the guest) | gap | #668 |
+| `am dumpheap` to an hprof file (features/profiling/AndroidHeapDump.ts:59) | heapDump | `mem_heap` (an hprof kept as a record, classes, retained sizes, leaks), `mem_artifacts` | covered | #669 |
+| `perfetto --background`, trace files in /data/misc/perfetto-traces, `adb pull` (features/performanceTrace/perfettoDevice.ts:52) | performanceTrace, captureTrace | `trace_start`, `trace_stop`, `traces` | covered | #668 |
 | `logcat -d -v brief --pid`, `-b crash`, `-b all -t`, `logcat -c` (server/AndroidSessionLogProvider.ts:113; features/action/CrashApp.ts:73; features/memory/MemoryMetricsCollector.ts:553) | getLogs | `logs` (Android: `lines?`, `bundle_id?`, `tag?`, `min_level?`, `buffer?`, `clear?`, `since?`, `regex?`, `backend?`) | covered: native (guest agent on logd's sockets, API 30+) and stock (`logcat -d -b`, `-c`) | #2477 |
 | `dumpsys dropbox --print <tag>` (features/crashReports/AndroidDropboxCrashReportFinder.ts:39) | crash reports, ANRs | `crash_reports` | covered | |
-| `getevent` touch track (features/record/android/DualTrackRecorder.ts:187) | recordDeviceGestures | `none` | gap | #2521 |
+| `getevent` touch track (features/record/android/DualTrackRecorder.ts:187) | recordDeviceGestures | `record_calls` (`touches`) | covered | #2521 |
 | `input tap` then `dumpsys gfxinfo` timing (features/performance/TouchLatencyTracker.ts:211) | touch-to-pixel latency | `touch_latency` | covered | #2521 |
 | `getprop`, `setprop` (ctrlProxy/AndroidInstallSettleGate.ts:49; features/deviceCondition/integritySignals.ts:104) | boot state, API level, integrity signals | `getprop`, `setprop` (stock and native: simee's own adb client), `integrity` (the 11 signals) | covered | |
 | `adb shell <argv>` arbitrary command, with timeout (features/deviceCondition/injectorSupport.ts:13) | any in-device program | `exec` | covered | |
 | `su`, `setenforce`, planted files for root-state faults (features/deviceCondition/rootStateInjector.ts:25) | rootState fault | `integrity` (planted `su` and `Superuser.apk` as apps see them), `fault` (`selinux_permissive`) | partial: build tags and bootloader state are the image's own | #2514 |
 | `content query --uri` MediaStore (server/sharedStorageService.ts:939) | media index checks | `add_media` (reads MediaStore back), `content` | covered (native and stock) | #2476, #2775 |
 | `content call --uri ... --method` (features/database/DatabaseInspector.ts:198; features/observe/android/CarAppTemplateReader.ts:520) | database inspector, SDK calls | `db_list`, `db_query`, `db_exec`, `content` | covered (native and stock) | #2476, #2775 |
-| `content insert`, `cmd role add-role-holder`, contacts, calendar, call log seeding (features/contentSeed/SeedContent.ts:452) | seedContent | `content` | partial: rows one at a time; no role holder or ready-made contacts, calendar and call log | #2512 |
+| `content insert`, `cmd role add-role-holder`, contacts, calendar, call log seeding (features/contentSeed/SeedContent.ts:452) | seedContent | `seed` (contacts, calendar, call log, SMS), `content` (any row) | covered | #2512 |
 | `sqlite3` on device for app databases (features/database/DatabaseInspector.ts) | database inspection | `db_query`, `db_exec` | covered | |
 | `cmd jobscheduler run`, `dumpsys jobscheduler`, `dumpsys alarm` (features/backgroundWork/BackgroundWork.ts:95, :113, :157) | backgroundWork | `jobs` (`workers`, `run`, `run_worker`), `alarms` | covered | stock path (adb); the native path is open on #2513 |
-| `dumpsys media_session`, `cmd media_session volume`, `input keyevent` media keys (features/media/MediaSessionController.ts) | mediaSession | `audio_volume`, `audio_state` (no media sessions) | partial: no media sessions | #2520 |
+| `dumpsys media_session`, `cmd media_session volume`, `input keyevent` media keys (features/media/MediaSessionController.ts) | mediaSession | `media_session`, `audio_volume` (`stream?`), `audio_state` | covered | #2520 |
 | `dumpsys wear_service`, tiles, watch faces, complications (server/wearSurfaceTool.ts:158) | wearSurface | `wear` | covered: tiles, faces and complications set, removed and listed (stock path) | #2523 |
 | `cmd car_service inject-vhal-event` (features/deviceCondition/vehicleProperties.ts:8) | vehicle state | `vehicle` | covered | |
 | `am start -a ANDROID_AUTO_SETTINGS`, `svc power stayon`, `install-multiple` Android Auto APKs (features/androidAuto/AndroidAutoPhone.ts:143) | Android Auto phone setup | `car_prepare`, `car_start`, `car_stop` | covered | #2523 |
@@ -542,7 +542,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `dumpsys user`, `settings` for CtrlProxy accessibility service enable (ctrlProxy/AndroidCtrlProxyAccessibility.ts:83) | install and enable CtrlProxy | `ctrlproxy` | covered | #2456 |
 | `am instrument` for pointer dispatch (features/action/pointer/instrumentationDispatch.ts:15) | pointer and hover input | `pointer`, `touch` | covered | |
 | `ps`, `top` host processes; `ps -axo` (daemon/processTable.ts:26) | daemon process table (host, not adb) | `processes` (device), `devices_usage` (host) | unverified | |
-| `emulator -avd <name>` and flags (utils/android-cmdline-tools/EmulatorLauncher.ts:128) | provision and boot emulators | `boot` | partial: no cold, wipe, gpu, memory, cores, lcd, disk options | #2515 |
+| `emulator -avd <name>` and flags (utils/android-cmdline-tools/EmulatorLauncher.ts:128) | provision and boot emulators | `boot` (`cold`, `wipe_data`, `gpu`, `memory_mb`, `cores`), `create` (`lcd`, `disk_mb`, `ram_mb`, `heap_mb`) | covered | #2515 |
 | `avdmanager create avd`, `list avd` (utils/android-cmdline-tools/AvdManagerClient.ts:148) | provisionDevice, listDeviceImages | `create`, `devices`, `runtimes`, `device_types` | covered | |
 | `sdkmanager --install` (utils/android-cmdline-tools/SdkManagerClient.ts:134) | system image provisioning | `tooling_check`, `tooling_stage`, `tooling_apply` | unverified | |
 | emulator snapshots, `avd snapshot` (utils/android-cmdline-tools/AvdSnapshotService.ts:57) | boot from snapshot, deviceSnapshot | `device_snapshot` (apps, data and settings on both platforms; the whole machine through a stock emulator's `avd snapshot`), `clone`, `export`, `import` (a shut-down device) | partial: no whole-machine snapshot in simee's emu | #173 |
@@ -597,15 +597,15 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `simctl spawn <udid> notifyutil -p <name>` (`features/action/BiometricAuth.ts:485`) | Darwin notification, biometric match | `notify` (`name`, `state?`), `biometric` | covered | none |
 | `simctl spawn <udid> <program> ...` (`utils/ios/carPlayProjection.ts:72`) | run program in device | `exec` (`program`, `args?`, `env?`) | covered | none |
 | `simctl spawn ... launchctl` for VoiceOver and camera poster (`features/accessibility/VoiceOverToggle.ts:173`) | VoiceOver toggle, camera poster | `accessibility` (`voiceover`); `camera_link` for camera | covered: VoiceOver; the camera poster is unverified |  |
-| `xcrun xctrace record --template ... --attach` (`features/performanceTrace/XctraceRecorder.ts:155`) | on-demand Instruments trace | `perf_record_open` opens a record; `ui_updates` runs xctrace for SwiftUI only | gap | #668 |
-| `xcrun xctrace list templates` / `export --xpath` (`features/performanceTrace/XctraceRecorder.ts:232`, `:463`) | template check, trace summary | none | gap | #668, #739 |
-| `xcrun devicectl list devices --json-output` (`utils/ios-cmdline-tools/DevicectlDeviceLister.ts:572`) | physical device discovery | none | gap | #2505 |
+| `xcrun xctrace record --template ... --attach` (`features/performanceTrace/XctraceRecorder.ts:155`) | on-demand Instruments trace | `trace_start`, `trace_stop` | covered | #668 |
+| `xcrun xctrace list templates` / `export --xpath` (`features/performanceTrace/XctraceRecorder.ts:232`, `:463`) | template check, trace summary | `trace_stop` (its summary), `perf_record_query` | covered | #668 |
+| `xcrun devicectl list devices --json-output` (`utils/ios-cmdline-tools/DevicectlDeviceLister.ts:572`) | physical device discovery | `devices` | covered | #2505 |
 | `devicectl device info details\|displays` (`utils/ios-cmdline-tools/DeviceAppManager.ts:904`, `DevicectlDisplayInfo.ts`) | device identity, display info | none | gap | #2505 |
-| `devicectl device install app` / `uninstall app` (`utils/ios-cmdline-tools/DeviceAppManager.ts:503`, `:482`) | physical install/uninstall | none (`install`, `uninstall` are simulator only) | gap | #2506 |
-| `devicectl device process launch [--terminate-existing]` / `terminate --pid` / `signal` (`utils/ios-cmdline-tools/DeviceAppManager.ts:559`, `:639`, `:828`) | physical launch, terminate, signal | none | gap | #2506 |
-| `devicectl device info apps` / `info processes` (`utils/ios-cmdline-tools/DeviceAppManager.ts:401`, `:872`) | physical app and process lists | none | gap | #2506 |
-| `devicectl device copy from` (`utils/ios-cmdline-tools/DeviceAppManager.ts:428`) | physical app files, crash logs | none | gap | #2509 |
-| `devicectl device capture screenshot --destination` (`utils/ios-cmdline-tools/DevicectlDisplayScreenshot.ts:40`) | physical screenshot per display | none | gap | #2508 |
+| `devicectl device install app` / `uninstall app` (`utils/ios-cmdline-tools/DeviceAppManager.ts:503`, `:482`) | physical install/uninstall | `install`, `uninstall` | covered | #2506 |
+| `devicectl device process launch [--terminate-existing]` / `terminate --pid` / `signal` (`utils/ios-cmdline-tools/DeviceAppManager.ts:559`, `:639`, `:828`) | physical launch, terminate, signal | `launch`, `terminate`, `kill` | covered | #2506 |
+| `devicectl device info apps` / `info processes` (`utils/ios-cmdline-tools/DeviceAppManager.ts:401`, `:872`) | physical app and process lists | `apps`, `processes` | covered | #2506 |
+| `devicectl device copy from` (`utils/ios-cmdline-tools/DeviceAppManager.ts:428`) | physical app files, crash logs | `crash_reports` | partial: no app files from a phone (`pull_file` is a simulator's) | #2509 |
+| `devicectl device capture screenshot --destination` (`utils/ios-cmdline-tools/DevicectlDisplayScreenshot.ts:40`) | physical screenshot per display | `screenshot` | partial: the main display only | #2508 |
 | `idevice_id`, `ideviceinstaller`, `iproxy` (`ctrlProxy/ios/IosDeviceDetector.ts:146`, `IosCtrlProxySetup.ts:258`, `IosTunnelClient.ts:198`) | physical discovery, runner install, port tunnel | none | gap | #2505, #2506, #2507 |
 | `xcodebuild test-without-building` (`ctrlProxy/ios/IosCtrlProxyLaunch.ts:309`) | start the XCTest runner (CtrlProxy) | `ctrlproxy` | covered | #2455, #2458 |
 | `plutil` (`utils/ios-cmdline-tools/PlistClient.ts:61`) | read Info.plist, entitlements | `app_info` (Info.plist version, name, URL schemes, entitlements) | covered: AutoMobile reads the plists of the app it installs and of its own agents; `prefs_read` reads the preference ones | |
@@ -623,8 +623,8 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `request_screenshot` (Android WebSocketRequest.kt:53; iOS RequestType.swift:10) | Screenshot | `screenshot` | covered | - |
 | `request_tap_coordinates` (Android WebSocketRequest.kt:77; iOS RequestType.swift:13) | Tap at x,y | `tap` | covered | - |
 | `request_swipe` (Android WebSocketRequest.kt:89; iOS RequestType.swift:14) | Swipe between two points | `swipe` | covered | - |
-| `request_two_finger_swipe` (Android WebSocketRequest.kt:102; iOS RequestType.swift:15) | Two-finger swipe | `multi_touch` | partial: `multi_touch` exists; AutoMobile-shaped multi-finger swipe tracked in the issue | #1176 |
-| `request_multi_finger_swipe` (iOS RequestType.swift:16) | Swipe with N fingers | `multi_touch` | partial: as request_two_finger_swipe | #1176 |
+| `request_two_finger_swipe` (Android WebSocketRequest.kt:102; iOS RequestType.swift:15) | Two-finger swipe | `multi_touch` (`action: swipe`, two `fingers`) | covered | #1176 |
+| `request_multi_finger_swipe` (iOS RequestType.swift:16) | Swipe with N fingers | `multi_touch` (`action: swipe`, 2 to 5 `fingers`) | covered | #1176 |
 | `request_drag` (Android WebSocketRequest.kt:121; iOS RequestType.swift:17) | Press, hold, drag, release | `drag_and_drop` | covered | - |
 | `request_pinch` (Android WebSocketRequest.kt:147; iOS RequestType.swift:18) | Pinch in or out | `pinch` | covered | - |
 | `request_path_gesture` (iOS RequestType.swift:19) | Touch along a multi-point path | `drag_path` | covered | - |
@@ -632,8 +632,8 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `request_set_text` (Android WebSocketRequest.kt:213; iOS RequestType.swift:22) | Replace a field's text | `act` (`set_text` on Android and iOS) | covered |  |
 | `request_append_text` (iOS RequestType.swift:23) | Append text to a field | `act` (`append_text`, iOS) | covered |  |
 | `request_clear_text` (iOS RequestType.swift:24) | Clear a field | `act` (`clear_text` on Android and iOS), `type` (`clear?`) | covered |  |
-| `request_insert_text_state / request_insert_text / request_commit_text / request_cancel_ime_commit` (Android WebSocketRequest.kt:231) | Android IME: commit text grapheme by grapheme through the input connection, report and cancel pending commits | none (`type` presses keys or pastes, not through an input method) | gap | #2516 |
-| `request_set_keyboard_profile / request_list_keyboard_profiles` (Android WebSocketRequest.kt:263) | Android IME keyboard profiles | none | gap | #2516 |
+| `request_insert_text_state / request_insert_text / request_commit_text / request_cancel_ime_commit` (Android WebSocketRequest.kt:231) | Android IME: commit text grapheme by grapheme through the input connection, report and cancel pending commits | `type` (`mode: ime`) | covered | #2516 |
+| `request_set_keyboard_profile / request_list_keyboard_profiles` (Android WebSocketRequest.kt:263) | Android IME keyboard profiles | `keyboard_profiles` | covered | #2516 |
 | `request_ime_action` (Android WebSocketRequest.kt:277; iOS RequestType.swift:25) | Send the IME action (done, next, search, ...) | `ime_action` | covered |  |
 | `request_select_all` (Android WebSocketRequest.kt:285; iOS RequestType.swift:26) | Select all text in the focused field | `select` (`extent: all`; Android and iOS) | covered |  |
 | `request_keyboard` (iOS RequestType.swift:28) | iOS keyboard detect and close | `keyboard` (`hide?`: detect and close) | covered |  |
