@@ -566,6 +566,22 @@ fn instruction(r: &mut Random) -> Vec<u8> {
     }
 }
 
+/// Three in a row that random programs hardly ever have: `sub` or `add` of two registers, a load that takes the host's flags,
+/// and a stack access, before which they are computed again. What it does with them itself, the rest of the program sees.
+fn put_back(r: &mut Random, parts: &mut [Vec<u8>]) {
+    let at = r.below(parts.len() as u64 - 2) as usize;
+    let to = [0, 1, 2, 3, 5, 6, 7][r.below(7) as usize];
+    let load = [0, 1, 2, 3, 5, 7][r.below(6) as usize];
+    let op = [0x01, 0x29][r.below(2) as usize];
+    parts[at] = vec![0x48, op, 0xc0 | (r.below(8) as u8) << 3 | to];
+    // mov load, [rsi]
+    parts[at + 1] = vec![0x48, 0x8b, load << 3 | 6];
+    // ldmxcsr, stmxcsr; add [rsp + x], eax; mov [rsp + x], eax; movaps xmm0, [rsp + x]; cmovz eax, [rsp + x]
+    let own: [&[u8]; 6] =
+        [&[0x0f, 0xae, 0x54], &[0x0f, 0xae, 0x5c], &[0x01, 0x44], &[0x89, 0x44], &[0x0f, 0x28, 0x44], &[0x0f, 0x44, 0x44]];
+    parts[at + 2] = [own[r.below(6) as usize], &[0x24, 8 * r.below(8) as u8]].concat();
+}
+
 /// Puts jumps, calls and returns between the instructions, most of them to instructions.
 fn joined(r: &mut Random, parts: &mut [Vec<u8>], start: u64) {
     let mut to = vec![None; parts.len()];
@@ -773,6 +789,9 @@ fn programs(seed: u64, count: u64, len: u64, jumps: bool) -> Seen {
     for n in 0..count {
         let mut r = Random(seed ^ n.wrapping_mul(0x2545_f491_4f6c_dd1d));
         let mut parts: Vec<Vec<u8>> = (0..1 + r.below(len)).map(|_| instruction(&mut r)).collect();
+        if parts.len() > 2 && r.one_in(4) {
+            put_back(&mut r, &mut parts);
+        }
         let place = PLACES[r.below(PLACES.len() as u64) as usize];
         let mut start = state(&mut r, place);
         if r.one_in(4) {
