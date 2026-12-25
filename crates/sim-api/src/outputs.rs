@@ -61,7 +61,10 @@ const DEFS: &[(&str, &str)] = &[
             storage: {total_bytes: number, free_bytes: number}|null, ballast_bytes: number|null,
             selinux: string|null, data_readonly: boolean|null, memory_pressure_mb: number|null,
             packages: [{package: string, bucket: string|null, bucket_before: string|null, bucket_set: boolean, inactive: boolean|null,
-            disabled: boolean|null, hidden: boolean|null, hibernated: boolean|null}]"#,
+            disabled: boolean|null, hidden: boolean|null, hibernated: boolean|null,
+            ops_before: [{op: string, uid: boolean, mode: string}], revoked: [string]}],
+            profiles?: [{id: string, description: string, steps: [string], gaps: string, evidence: string, source: string|null}],
+            not_reproduced?: [string]"#,
     ),
     ("device", "{...@device_fields}"),
     (
@@ -933,6 +936,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             source: string, limits: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "ble_peripheral",
+        r#"{state: "off"|"starting"|"advertising"|"connected"|"rejoining"|"failed", name: string|null, address: string|null, group: string|null,
+            central: string|null, subscribed: [string], services: [{uuid: string, characteristics: [{uuid: string, properties: [string],
+            value: string}]}], backend_used: "native"}"#,
+    ),
+    (
         "prototype",
         r#"{id: string, revision: number, device?: object, device_revision?: number|null, dismissed?: [string],
             event?: {sequence: number, kind: string, name: string|null, payload: any}|null, timed_out?: boolean, waited_ms?: number,
@@ -1190,7 +1199,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("system_alert_policy", r#"{mode: "off"|"report"|"allow"|"deny"|"allow_once", match: [{text_contains?: string, button: string}]}"#),
     (
         "system_alert",
-        r#"{alert: null|{kind: "anr"|"crash"|"permission"|"location"|"paste"|"other", title: string|null, message: string|null,
+        r#"{alert: null|{kind: "anr"|"crash"|"permission"|"location"|"paste"|"chooser"|"other", title: string|null, message: string|null,
             buttons: [{window: number, key: string, label: string|null, kind: "allow"|"allow_once"|"deny"|"other", id?: string,
             bounds: object|null}], window: number|null, process?: string, system_process: boolean},
             pressed?: {window: number, key: string, label: string|null, kind: string, id?: string, bounds: object|null}, via?: string,
@@ -1328,8 +1337,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "port_reverse",
         r#"{running: boolean, reverses: [{device_port: number, host_port: number, recorded: boolean, active: boolean|null, reachable?: boolean|null, unreachable_reason?: string}], note?: string}"#,
     ),
-    ("fault", r#"{kind: string, commands: [string], state: {...@fault_state_fields}, bucket?: string, inactive?: boolean|null, note?: string, ballast_bytes?: number, memory_mb?: number, already?: boolean, profile?: string, on?: boolean, steps?: [string]}"#),
+    ("fault", r#"{kind: string, commands: [string], state: {...@fault_state_fields}, bucket?: string, inactive?: boolean|null, note?: string, ballast_bytes?: number, memory_mb?: number, already?: boolean, profile?: string, on?: boolean, steps?: [string], results?: [object]}"#),
     ("fault_state", "{...@fault_state_fields}"),
+    (
+        "integrity",
+        r#"{signals: [{id: string, family: "root"|"emulator", description: string, active: boolean, changeable: boolean}],
+            seen_by: "apps"|"adb", changed?: [string], unchanged?: [string], note?: string}"#,
+    ),
     (
         "app_ops",
         r#"{bundle_id: string, ops?: [{op: string, mode: string, scope: "uid"|"package"|null, detail: string|null}], op?: string, mode?: string, scope?: "uid"|"package"|null, previous_mode?: string, changed?: boolean, backend_used: "native"|"stock", fallback_reason?: string}"#,

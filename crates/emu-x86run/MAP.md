@@ -3,14 +3,18 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 The host side of simee's own CPU translator (#4827, docs/design/x86-translator.md sections 1, 2, 4 and 8):
-x86-64 Linux only, and the one crate of it that will have `unsafe`. Not built yet: nothing can be made, and
-the constructors say so.
+x86-64 Linux only, and the one crate of it that has `unsafe`. `emu-x86gen`'s crate description is the
+contract with the code that runs here.
 
-- `area.rs` (`Area`, a vCPU's state, TLB and jump cache, and `Remote`, what other threads may do to it)
-- `code.rs` (`CodeMemory`, the code cache's two mappings)
-- `enter.rs` (`Area::run`, into translated code, and `Left`, why it stopped)
-- `fault.rs` (host signals that are the guest's faults: a division, an SSE exception, a misaligned operand)
-- `lib.rs` (`Error`)
-- `link.rs` (what an unlinked exit asks for, and the stack of return addresses)
+- `area.rs` (`Area`, a vCPU's state, views, TLBs, page numbers and jump caches, and `Remote`, what other threads may ask of it)
+- `code.rs` (`CodeMemory`, the code cache's two mappings, patching a jump and `serialize`)
+- `elsewhere.rs` (the same names on every other host, where the constructors answer `Unavailable`)
+- `enter.rs` (`Area::run` and `resume`: the entry, the stubs a block calls, and making the state exact again)
+- `fault.rs` (the signal handler: host faults that are the guest's, a full return stack, and passing on the rest)
+- `flags.rs` (the six arithmetic flags from a point's record)
+- `lib.rs` (`Error`, `Left`, `Blocks`)
+- `link.rs` (what an unlinked exit asks for, and the stack of return addresses: not built yet)
 - `ram.rs` (`Memory` and `HostPage`, guest physical memory)
-- `vector.rs` (stubs that run one SSE, MMX or x87 instruction for the interpreter)
+- `second.rs` (the second TLB, 4 ways of 1,024 sets, which the miss stub probes)
+- `sys.rs` (mappings, `memfd_create`, `membarrier`)
+- `vector.rs` (stubs that run one SSE, MMX or x87 instruction for the interpreter: not built yet)

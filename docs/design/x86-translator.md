@@ -69,8 +69,9 @@ the right RFLAGS. No choice here trades exactness for speed. How often each is n
   NaNs and the sticky exception flags then come from the CPU itself. A call into Rust saves and restores all of it: 7 to
   11 ns (measured).
 - A memory operand goes through the TLB, then the same instruction runs on the host address.
-- x87 and MMX state stays in the host's x87 registers, which Rust doesn't use. `fxsave` runs in the interpreter, which
-  replaces the last-instruction pointers (host addresses) with guest ones.
+- x87 and MMX registers are the host's while translated code runs, and never between: a control word or an exception that is
+  pending would reach host code. The way in and the way out load and store them only when they aren't in their initial state,
+  which XGETBV with ECX = 1 tells (16 to 47 cycles), and drop the last-instruction pointers, which are host addresses.
 - `CR0.TS` and `CR0.EM` are part of the block's mode: a block that would raise #NM is translated to raise it.
 
 ### Back to an exact guest instruction
@@ -214,7 +215,8 @@ instruction that crosses a page is interpreted; if the counters show hot ones, a
   executes an invalidation, which ends its block.
 - **The jump cache** is 1,024 entries of (guest address, host address) in each view, and one for the kernel.
 - **Returns.** A guest call pushes the guest's return address on the guest's stack and runs a host `call`. A return
-  reads the guest's, runs `ret`, and compares at the landing. A mismatch (a context switch, `longjmp`) goes to the jump
+  reads the guest's, checks that it is canonical (a guest `ret` to another address is #GP before RIP changes; the same check goes with an
+  indirect `jmp` and `call`), runs `ret`, and compares at the landing. A mismatch (a context switch, `longjmp`) goes to the jump
   cache. The host stack is 64 KiB for each vCPU with a guard page; running off either end resets it.
 - **Patching.** A link's 32-bit displacement is aligned to 4 bytes (blocks start at multiples of 16, so an offset in the block is enough) and stored in one write through the writable mapping.
   Before a link is *removed* counts as done, `membarrier(SYNC_CORE)` makes every running thread serialize: 1.8 to 3.3 µs
@@ -237,7 +239,7 @@ With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `
 - **Two mappings** of one `memfd`: writable, and executable. No page is ever both. If `vm.memfd_noexec` forbids it, emu
   says so and names the setting.
 - **256 MiB** by default, committed as used, in 16 regions. QEMU translated 1.65 million blocks in a boot, about 1 GB
-  (software-mode-profile.md section 4). At an estimated 200 bytes a block, 256 MiB holds 1.3 million.
+  (software-mode-profile.md section 4). At 266 bytes a block (measured over a libc, 4.0 instructions a block, half of the bytes in line), 256 MiB holds a million.
 - **Eviction**: the oldest region, whole. Everything stops, links into it are removed, return stacks and jump caches are
   cleared, and it is reused. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is done
   a few hundred at a time once the newest region is half full, while the vCPUs run (`Cache::retire`). Of the vCPUs that find
@@ -500,7 +502,7 @@ pub struct Shutdown;
 
 /// Runs `insn`, which is at RIP. After an error `s` is as before it. A repeated string instruction is the
 /// exception: its registers are as after its last whole iteration, its flags as before it, and RIP still on it. With 32-bit
-/// addresses in 64-bit code the upper halves of its registers are gone even if no iteration ended.
+/// addresses in 64-bit code the upper half of RCX, and for `movs` and `stos` of RSI and RDI, is gone even if no iteration ended.
 pub fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, Exception>;
 /// Delivers `event` through the IDT, turning faults on the way into the exceptions the manual names.
 pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<(), Shutdown>;
@@ -535,7 +537,7 @@ pub use emu_x86math::{FlagsAt, Point, Term};
 pub struct Interpret;
 
 /// Translates from `key.pc`, whose bytes up to the end of the page are `source`.
-pub fn generate(host: HostCpu, model: &emu_x86dec::Model, key: &Key, source: &[u8], out: &mut Unit) -> Result<(), Interpret>;
+pub fn generate(host: HostCpu, model: &emu_x86dec::Model, key: &Key, page: Option<u32>, source: &[u8], out: &mut Unit) -> Result<(), Interpret>;
 /// Offsets in a vCPU's area that generated code uses.
 pub mod area {
     pub const STATE: usize = 0;
@@ -748,7 +750,8 @@ impl Machine {
     pub fn stop(&self);
     /// A device wrote guest RAM. Before the guest can learn that it did.
     pub fn ram_written(&self, at: u64, len: u64);
-    pub fn map_host(&self, range: HostRange, at: u64) -> Result<(), Error>;
+    /// Keeps `owner`, which keeps the memory mapped (`emu_hvf::HostMemory`), until `unmap_host`.
+    pub fn map_host(&self, owner: Arc<dyn HostMemory>, at: u64) -> Result<(), Error>;
     /// No vCPU reaches the range once this returns.
     pub fn unmap_host(&self, at: u64, len: u64) -> Result<(), Error>;
     pub fn counters(&self, cpu: usize) -> Counters;
@@ -839,7 +842,7 @@ the address space device need the same call when a command completes. KVM and WH
 
 Riskiest first.
 
-1. **Code size.** An estimated 200 bytes a block against roughly 40 of guest code. The lab's loops fit in the
+1. **Code size.** 266 bytes a block, 66 for each guest instruction, measured over a libc; 33 of the 66 are in line, the rest is slow paths. The lab's loops fit in the
    instruction cache; Android's million blocks don't. Piece 11 measures front-end stalls in a boot.
 2. **How often flags need saving** at a check, poll or link. Piece 5 counts it over #4832's corpus.
 3. **How many device paths write RAM** without going through a queue. A missed one runs stale code. In a debug build, each block

@@ -76,7 +76,9 @@ mod audio_permission;
 mod audio_wait;
 mod awake;
 pub mod backend;
+mod ble_peripheral;
 mod by_selector;
+mod integrity;
 mod ui_state;
 mod wait_for;
 pub(crate) use sim_api_camera as camera;
@@ -132,6 +134,7 @@ mod ios;
 #[path = "ios_unavailable.rs"]
 mod ios;
 mod last_action;
+mod kill_profile;
 mod lease;
 mod plan_run;
 mod plan_runs;
