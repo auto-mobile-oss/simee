@@ -870,7 +870,7 @@ so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
 which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
 `libxshmfence`), released from
-simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-5`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-6`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -940,7 +940,8 @@ yet measured on a guest; they go to `docs/benchmarks-pending.md` until they are.
 Android's own timeouts are stretched too (#4490): on an emulated CPU, emu boots API 31 and later with
 `ro.hw_timeout_multiplier=10`, so System UI's services, the phone app and others that start slowly during boot no longer
 time out, which put an "isn't responding" dialog over the screen. Every framework timeout that follows the property stretches with
-them: an app has 50 s instead of 5 to answer a touch. `EMU_TIMEOUT_MULTIPLIER=1` leaves the image's timeouts as they are (1 to 100).
+them: an app has 50 s instead of 5 to answer a touch. `EMU_TIMEOUT_MULTIPLIER` (1 to 100) sets the multiplier on any CPU, KVM and
+Hypervisor.framework included, where it is 1 otherwise; `EMU_TIMEOUT_MULTIPLIER=1` leaves the image's timeouts as they are.
 A real hang takes as much longer to be reported.
 On a GitHub runner the dialog had stopped every scroll of Settings before (9 of 9 boots, 2 to 6 ANRs each); with
 this no boot logged one, first boots included, and Settings scrolled ([run](https://github.com/auto-mobile-oss/simee/actions/runs/51319001790)).

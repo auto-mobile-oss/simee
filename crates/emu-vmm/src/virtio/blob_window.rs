@@ -66,11 +66,14 @@ fn check_size(fd: BorrowedFd<'_>, len: u64) -> Result<(), String> {
     }
 }
 
+type Map = Box<dyn Fn(Arc<dyn HostMemory>, u64) -> Result<(), String> + Send + Sync>;
+type Unmap = Box<dyn Fn(u64, usize) -> Result<(), String> + Send + Sync>;
+
 /// How the VM maps host memory at a guest address, and unmaps an address and length. A VM may keep the memory's owner; the
 /// window keeps the memory in any case until `unmap` has succeeded.
 pub struct Slots {
-    pub map: Box<dyn Fn(Arc<dyn HostMemory>, u64) -> Result<(), String> + Send + Sync>,
-    pub unmap: Box<dyn Fn(u64, usize) -> Result<(), String> + Send + Sync>,
+    pub map: Map,
+    pub unmap: Unmap,
 }
 
 /// Blobs mapped into the VM at `base + offset`, each through emu's own mapping of its descriptor.
@@ -199,7 +202,7 @@ mod tests {
     /// A VM that keeps the memory's owner lets go of it when it unmaps, and then nobody has it.
     #[test]
     fn a_vm_that_keeps_the_memory_is_given_its_owner() {
-        let kept: Arc<Mutex<Option<Arc<dyn HostMemory>>>> = Arc::default();
+        let kept = Arc::new(Mutex::new(None::<Arc<dyn HostMemory>>));
         let (mut w, _, _) = window();
         let (at_map, at_unmap) = (kept.clone(), kept.clone());
         w.slots.map = Box::new(move |host, at| {

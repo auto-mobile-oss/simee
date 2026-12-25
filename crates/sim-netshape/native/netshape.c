@@ -277,7 +277,11 @@ static pthread_mutex_t g_reload_lock = PTHREAD_MUTEX_INITIALIZER; // one thread 
 #define CHECK_NS 250000000LL
 static _Atomic int64_t g_next_check;
 static _Atomic int g_loaded;
+// The file last read. Its mtime alone doesn't tell: two profiles written in one tick of the filesystem's
+// clock share it. simee swaps a profile in with a rename, so the second is another file.
 static struct timespec g_mtime;
+static ino_t g_ino;
+static off_t g_size;
 static profile_t g_base;
 
 static void publish(const profile_t *base, const rule_t *rules, int nrules) {
@@ -333,8 +337,10 @@ static void check_profile(void) {
         }
         return;
     }
-    if (MTIME(st).tv_sec == g_mtime.tv_sec && MTIME(st).tv_nsec == g_mtime.tv_nsec) return;
+    if (MTIME(st).tv_sec == g_mtime.tv_sec && MTIME(st).tv_nsec == g_mtime.tv_nsec && st.st_ino == g_ino && st.st_size == g_size) return;
     g_mtime = MTIME(st);
+    g_ino = st.st_ino;
+    g_size = st.st_size;
     static parser_t ps;
     parse_begin(&ps);
     int fd = open(path, O_RDONLY | O_CLOEXEC);

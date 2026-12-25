@@ -5,8 +5,9 @@
 //! adb stream on a connection of its own, and end when either side closes.
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use emu_proto::adb_wire::{Device, Event, Message, Stream};
@@ -17,8 +18,13 @@ use crate::apps::Adb;
 
 /// One read of the device's side; a stream may be silent for as long as it likes.
 const SILENCE: Duration = Duration::from_secs(3600);
-/// How long one message may take to be written to the device before the tunnel gives up.
+/// How long one message may take to be written to the device, and how long the next one waits for
+/// the device to acknowledge it, before the tunnel gives up. A caller that writes must also read: the `OKAY`
+/// comes behind the device's own bytes.
 const SEND: Duration = Duration::from_secs(30);
+
+/// The caller's end of a tunnel, and the threads that carry it.
+type Carried = (TcpStream, [JoinHandle<()>; 2]);
 
 /// What both threads write: the stream's state and the adb connection's sending side.
 struct Side {
@@ -69,8 +75,15 @@ fn pair() -> std::io::Result<(TcpStream, TcpStream)> {
 impl NativeAdb {
     /// A connection to the guest socket `service` (`localabstract:<name>`), opened by `limit`.
     /// `None` when adbd refused it: nothing listens there. It closes when the caller drops the
-    /// stream (every clone of it) or the guest closes its end.
+    /// stream (every clone of it), the guest closes its end, or a write waits 30 seconds for the guest to
+    /// acknowledge the last one.
     pub fn tunnel(&self, service: &str, limit: Duration) -> Result<Option<TcpStream>, OpError> {
+        Ok(self.tunnel_threads(service, limit, SEND)?.map(|(ours, _)| ours))
+    }
+
+    /// [`NativeAdb::tunnel`] and the two threads that carry it, for the tests that watch them end;
+    /// `taken` is how long the device may leave a write unacknowledged.
+    pub(super) fn tunnel_threads(&self, service: &str, limit: Duration, taken: Duration) -> Result<Option<Carried>, OpError> {
         let what = self.what(&format!("connect {service}"));
         let failed = |e: std::io::Error| OpError::Failed(format!("`{what}`: {e}"));
         let chan = match self.open(Kind::Calls, &|_: &Device| service.to_owned(), Instant::now() + limit, &what) {
@@ -87,14 +100,16 @@ impl NativeAdb {
         let to_host = theirs.try_clone().map_err(failed)?;
         let shared = Arc::new(Shared { side: Mutex::new(Side { stream, tcp }), moved: Condvar::new() });
         let from_device = shared.clone();
-        let spawn = |name: &str, run: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).spawn(run).map(drop);
-        spawn("adb-tunnel-in", Box::new(move || device_to_host(conn, &from_device, to_host))).map_err(failed)?;
+        let spawn = |name: &str, run: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).spawn(run);
+        let inward = spawn("adb-tunnel-in", Box::new(move || device_to_host(conn, &from_device, to_host))).map_err(failed)?;
         let to_device = shared.clone();
-        if let Err(e) = spawn("adb-tunnel-out", Box::new(move || host_to_device(theirs, &to_device, max))) {
-            shared.end();
-            return Err(failed(e));
+        match spawn("adb-tunnel-out", Box::new(move || host_to_device(theirs, &to_device, max, taken))) {
+            Ok(outward) => Ok(Some((ours, [inward, outward]))),
+            Err(e) => {
+                shared.end();
+                Err(failed(e))
+            }
         }
-        Ok(Some(ours))
     }
 }
 
@@ -134,11 +149,12 @@ fn device_to_host(mut conn: Conn, shared: &Shared, mut host: TcpStream) {
         }
     }
     shared.end();
-    let _ = host.shutdown(Shutdown::Both);
+    // The other thread may be waiting for the caller's next bytes.
+    crate::end_connection(&host);
 }
 
-/// The host's bytes to the device, each write after the last one's `OKAY`.
-fn host_to_device(mut host: TcpStream, shared: &Shared, max: usize) {
+/// The host's bytes to the device, each write after the last one's `OKAY`, which may take `taken`.
+fn host_to_device(mut host: TcpStream, shared: &Shared, max: usize, taken: Duration) {
     let mut buf = vec![0u8; max];
     loop {
         let n = match host.read(&mut buf) {
@@ -148,10 +164,10 @@ fn host_to_device(mut host: TcpStream, shared: &Shared, max: usize) {
             Err(_) => break,
         };
         let mut side = shared.lock();
-        while side.stream.unacked && !side.stream.closed {
-            side = shared.moved.wait(side).unwrap_or_else(PoisonError::into_inner);
-        }
-        // A closed stream refuses the write, which ends the tunnel too.
+        // This thread isn't reading meanwhile, so it can't see the caller go: hence the limit.
+        let waiting = |side: &mut Side| side.stream.unacked && !side.stream.closed;
+        side = shared.moved.wait_timeout_while(side, taken, waiting).unwrap_or_else(PoisonError::into_inner).0;
+        // A closed stream refuses the write, and so does one still waiting: either ends the tunnel too.
         let sent = side.stream.write(&buf[..n]).is_ok_and(|m| side.send(&m).is_ok());
         drop(side);
         if !sent {
