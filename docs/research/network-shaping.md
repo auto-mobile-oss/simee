@@ -84,6 +84,8 @@ matters, add pf/dummynet on runners that allow sudo (hosted macOS runners do).
   are learned from `getaddrinfo`, `DNSServiceGetAddrInfo(Ex)` (Network.framework and URLSession
   resolve through the `Ex` variant) and, as a fallback, the TLS SNI or HTTP `Host` of a socket's
   first bytes. Resolver names arrive as FQDNs (`example.com.`) and are normalized.
+  An address is learned under the name the app looked up, not the one a DNS alias (CNAME) leads to,
+  which is what `DNSServiceGetAddrInfo(Ex)` answers with (#5072).
 - **Source ports:** with `port_base`, shaped sockets bind to a fixed source-port range so pf can
   target exactly those flows.
 
