@@ -18,7 +18,9 @@ Settings, a line each:
 
 For a soak:
   minutes: 20              or `boots: 200`: how much each arm does in all
-  shard: 240               minutes that one job may take; more than that in all is several jobs
+  controls: 100            percent of that for each of KVM and QEMU
+  shard: 240               minutes that one job may take, which runs every arm on its one host; more than that in all is
+                           several jobs, each on a host of its own
   image: 36:default        <api>:<tag>
 
 For images:
@@ -42,6 +44,7 @@ DEFAULTS = {
     "minutes": "",
     "boots": "",
     "shard": "240",
+    "controls": "100",
     "image": "36:default",
     "limit": "1500",
     # What scripts/ci/x86-image-boots.sh boots on KVM (x86-images.yml). The last job's images draw with the host's GL,
@@ -92,6 +95,7 @@ def settings(message):
     number("memory", 1024, 12288)
     number("jobs", 1, 20)
     number("shard", 10, 300)
+    number("controls", 1, 100)
     number("limit", 60, 15000)
     for image in [found["image"], *found["images"].replace(",", " ").split()]:
         if not IMAGE.fullmatch(image):
@@ -112,18 +116,19 @@ def runs(found):
             {"name": images.split(",")[0].replace(":", "-"), "images": images.split(","), "arms": arms, "cores": found["cores"], "memory": found["memory"], "limit": found["limit"]}
             for images in found["images"].split()
         ]
+    # Every arm on one host, one after the other: runners have different CPUs, and a job can't choose.
+    part = {a: found["controls"] / 100 if a.startswith(("kvm", "qemu")) else 1 for a in arms}
+    if 1 not in part.values():
+        part = dict.fromkeys(arms, 1)
+    unit = "boots" if found["boots"] else "minutes"
+    weight = sum(p * (BOOT_MINUTES["kvm" if a == "kvm" else "slow"] if found["boots"] else 1) for a, p in part.items())
     out = []
-    for arm in arms:
-        if found["boots"]:
-            each = BOOT_MINUTES["kvm" if arm == "kvm" else "slow"]
-            unit, parts = "boots", shares(found["boots"], max(int(found["shard"] / each), 1))
-        else:
-            unit, parts = "minutes", shares(found["minutes"], found["shard"])
-        for n, much in enumerate(parts, 1):
-            name = f"{arm.replace('@', '-')}-{n}"
-            out.append({"name": name, "arm": arm, "shard": n, unit: much, "image": found["image"], "cores": found["cores"], "memory": found["memory"]})
-    # An arm's first shards first: a run that is cancelled has compared something.
-    return sorted(out, key=lambda r: r["shard"])
+    for n, much in enumerate(shares(found[unit], max(int(found["shard"] / weight), 1)), 1):
+        # Another arm first each time: a host's first hour isn't its last.
+        turn = arms[(n - 1) % len(arms) :] + arms[: (n - 1) % len(arms)]
+        parts = [{"arm": a, unit: max(round(much * part[a]), 1 if found["boots"] else 5)} for a in turn]
+        out.append({"name": f"host-{n}", "shard": n, "parts": parts, "image": found["image"], "cores": found["cores"], "memory": found["memory"]})
+    return out
 
 
 def plan():
@@ -136,14 +141,18 @@ def plan():
     print(json.dumps({"settings": found, "runs": jobs}, indent=2))
 
 
-def command(run):
+def commands(run):
     if "images" in run:
         specs = [f"{image}:{run['cores']}x{run['memory']}" for image in run["images"]]
         env = {"ARMS": " ".join(run["arms"]), "BOOT_LIMIT": str(run["limit"])}
-        return ["scripts/ci/x86-image-boots.sh", "bin/emu", "out", *specs], env
-    much = ["--minutes", str(run["minutes"])] if "minutes" in run else ["--boots", str(run["boots"])]
-    args = ["--arm", run["arm"], "--image", run["image"], "--cores", str(run["cores"]), "--memory", str(run["memory"]), "--shard", str(run["shard"]), *much]
-    return [sys.executable, "-I", "scripts/ci/x86-soak.py", "--emu", "bin/emu", "--app", "bin/soak.apk", "--out", "out", *args], {}
+        return [["scripts/ci/x86-image-boots.sh", "bin/emu", "out", *specs]], env
+    out = []
+    for part in run["parts"]:
+        much = next([f"--{unit}", str(part[unit])] for unit in ("minutes", "boots") if unit in part)
+        args = ["--arm", part["arm"], "--out", f"out/{part['arm'].replace('@', '-')}", *much]
+        args += [x for key in ("image", "cores", "memory", "shard") for x in (f"--{key}", str(run[key]))]
+        out.append([sys.executable, "-I", "scripts/ci/x86-soak.py", "--emu", "bin/emu", "--app", "bin/soak.apk", *args])
+    return out, {}
 
 
 if __name__ == "__main__":
@@ -154,8 +163,11 @@ if __name__ == "__main__":
             # What it starts deletes system images and AVDs, which on anybody's own machine aren't its own.
             if os.environ.get("GITHUB_ACTIONS") != "true":
                 sys.exit("only on a runner")
-            cmd, env = command(json.loads(os.environ["RUN"]))
-            print(*(f"{k}={v}" for k, v in env.items()), *cmd, flush=True)
-            sys.exit(subprocess.run(cmd, env={**os.environ, **env}).returncode)
+            cmds, env = commands(json.loads(os.environ["RUN"]))
+            codes = []
+            for cmd in cmds:
+                print(*(f"{k}={v}" for k, v in env.items()), *cmd, flush=True)
+                codes.append(subprocess.run(cmd, env={**os.environ, **env}).returncode)
+            sys.exit(max(map(abs, codes)))
         case _:
             sys.exit(__doc__)

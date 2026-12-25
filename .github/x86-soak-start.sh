@@ -12,6 +12,12 @@ shift
 : "${GIT_AUTHOR_EMAIL:=1414364+kaeawc@users.noreply.github.com}" "${GIT_COMMITTER_EMAIL:=$GIT_AUTHOR_EMAIL}"
 export GIT_AUTHOR_EMAIL GIT_COMMITTER_EMAIL
 git fetch -q origin
+# A commit by its whole name: checkout takes no other.
+for i in $(seq $#); do
+  if [[ ${!i} =~ ^ref:\ *([0-9a-f]{7,39})$ ]]; then
+    set -- "${@:1:i-1}" "ref: $(git rev-parse --verify "${BASH_REMATCH[1]}^{commit}")" "${@:i+1}"
+  fi
+done
 tip=$(git rev-parse --verify 'origin/work/x86-soak^{commit}')
 # After its own last run, so that nothing is pushed by force.
 parent=$(git rev-parse -q --verify "refs/remotes/origin/x86-soak/$name" || echo "$tip")
