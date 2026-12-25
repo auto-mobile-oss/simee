@@ -2,7 +2,7 @@
 # Linux with KVM (GitHub's x86_64 Ubuntu runner): boot, memory, idle CPU, screenshot, frame pacing.
 #
 #   scripts/bench/linux-kvm.sh [--image DIR | --api N [--tag TAG]] [--cores N] [--ram MB] [--gpu MODE]
-#                              [--arms "emu stock"] [--lcd WxH@DPI] [--port N] [--settle S] [--window S]
+#                              [--arms "native emu stock"] [--lcd WxH@DPI] [--port N] [--settle S] [--window S]
 #                              [--shots N] [--jank N] [--budget MIN] [--dry-run] [--no-quiet-gate] [--rounds N] [--quick]
 #                              [--out DIR]
 #
@@ -15,7 +15,7 @@
 #                do a full boot), the same two times, then, once --settle s (60) have passed:
 #   memory       RSS and PSS of the emulator and everything under it (/proc/<pid>/smaps_rollup), MB
 #   idle CPU     the tree's user + system CPU over the next --window s (60), as % of one core
-#   screenshot   --shots (30) `simee screenshot` calls (emu only), each a process of its own through
+#   screenshot   --shots (30) `simee screenshot` calls (emu's arms only), each a process of its own through
 #                the display socket: p50 and p95 in ms; the same for `adb exec-out screencap -p`
 #                (every arm)
 #   frame pacing scripts/android-jank.sh: 10 launcher app-drawer swipes up and down, then the
@@ -25,8 +25,9 @@
 # profile (lscpu, memory, /dev/kvm, load) is recorded before anything is measured and merged into
 # the result JSON under "runner". Also written beside it: linux-kvm-summary.md, the table.
 #
-# Arms: `emu` (the default; its column is `emu-kvm`) and `stock`, the SDK emulator at
-# $ANDROID_HOME/emulator/emulator (column `SDK emulator`). With both, each round runs every
+# Arms: `emu` (the default; its column is `emu-kvm`), emu with QEMU running the CPU; `native`, emu on
+# its own x86 board, no QEMU (EMU_X86_BOARD=native; column `emu-native`, #4812); and `stock`, the SDK
+# emulator at $ANDROID_HOME/emulator/emulator (column `SDK emulator`). With several, each round runs every
 # arm in turn, the order alternating from round to round (emu, stock; stock, emu; ...), so drift on
 # the runner falls on both arms alike. --api/--tag pick system-images/android-N/TAG/x86_64 (TAG
 # default); --gpu MODE passes -gpu MODE to every arm's boots (emu renders on SwiftShader in software
@@ -157,9 +158,9 @@ if [ -n "$api" ]; then
 fi
 case $gpu in *[!a-z0-9_]*) bench_die "--gpu $gpu: expected a mode such as swiftshader_indirect" ;; *) ;; esac
 read -r -a arm_list <<<"$arms"
-[ ${#arm_list[@]} -gt 0 ] || bench_die "--arms needs emu, stock or both"
+[ ${#arm_list[@]} -gt 0 ] || bench_die "--arms needs one or more of emu, native and stock"
 for a in "${arm_list[@]}"; do
-  case $a in emu | stock) ;; *) bench_die "--arms: $a is not emu or stock" ;; esac
+  case $a in emu | native | stock) ;; *) bench_die "--arms: $a is not emu, native or stock" ;; esac
 done
 [ "$port" -ge 5700 ] || bench_die "--port $port: benchmarks use ports 5700 and up"
 bench_refuse_protected_port "$port"
@@ -178,7 +179,7 @@ linux-kvm.sh plan (dry run: nothing is built, created or booted)
                 2. stop, warm boot of the same AVD (same two times)
                 3. settle ${settle} s, then RSS and PSS of the process tree
                 4. idle host CPU over ${window} s
-                5. ${shots} x simee screenshot (emu), ${shots} x adb screencap (every arm): p50, p95
+                5. ${shots} x simee screenshot (emu's arms), ${shots} x adb screencap (every arm): p50, p95
                 6. scripts/android-jank.sh: janky %, frame time p50/p90/p99 (rounds 1 to $jank)
                 7. stop (console kill, then SIGINT/SIGTERM by recorded PID), delete the AVD
   results       $BENCH_OUT/linux-kvm-<time>.json (+ linux-kvm-summary.md)
@@ -241,7 +242,7 @@ bench_log "runner profile recorded (load $(load1))"
 
 # The arms' columns: emu keeps `emu-kvm`, the name the nightly history records.
 label_of() {
-  if [ "$1" = stock ]; then echo "SDK emulator"; else echo emu-kvm; fi
+  case $1 in stock) echo "SDK emulator" ;; native) echo emu-native ;; *) echo emu-kvm ;; esac
 }
 field() { printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
 # pss_mb PID...: proportional set size of each process and its descendants, MB.
@@ -279,18 +280,22 @@ gpu_args=()
 boot() {
   local arm=$1 avd=$2 phase=$3 label how extra=() log
   label=$(label_of "$arm")
-  how="emu${EMU_QEMU:+:EMU_QEMU=$EMU_QEMU}"
-  if [ "$arm" = stock ]; then
-    how=stock
-    [ "$phase" = warm ] && extra=(-no-snapshot-load)
-  fi
+  case $arm in
+    stock)
+      how=stock
+      [ "$phase" = warm ] && extra=(-no-snapshot-load)
+      ;;
+    # A QEMU that can't run: this arm must not start one.
+    native) how="emu:EMU_X86_BOARD=native,EMU_QEMU=/nonexistent" ;;
+    *) how="emu${EMU_QEMU:+:EMU_QEMU=$EMU_QEMU}" ;;
+  esac
   log="$BENCH_WORK/$phase-$BENCH_ROUND-$arm.log"
   if ! android_boot "$how" "$avd" "$port" "$log" -accel on ${gpu_args[@]+"${gpu_args[@]}"} ${extra[@]+"${extra[@]}"}; then
     bench_sample "$label" "$phase boot: launch until sys.boot_completed, s" failed
     android_stop "$BOOT_PID" "$port"
     return 1
   fi
-  [ "$arm" = stock ] || grep -q 'guest CPU on KVM' "$log" || bench_log "round $BENCH_ROUND $phase: no 'guest CPU on KVM' line in the log"
+  [ "$arm" != emu ] || grep -q 'guest CPU on KVM' "$log" || bench_log "round $BENCH_ROUND $phase: no 'guest CPU on KVM' line in the log"
   bench_sample "$label" "$phase boot: launch until sys.boot_completed, s" "$BOOT_S"
   bench_sample "$label" "$phase boot: launch until adb lists the device, s" "$ADB_S"
   bench_sample "$label" "$phase boot: peak RSS of the process tree, MB" "$PEAK_RSS_MB"
@@ -319,16 +324,16 @@ measure() {
   u1=$(cut -d' ' -f1 /proc/uptime)
   bench_sample "$label" "idle host CPU over ${window} s, % of one core" \
     "$(awk -v a="$c0" -v b="$c1" -v t0="$u0" -v t1="$u1" 'BEGIN { printf "%.1f", (b - a) * 100 / (t1 - t0) }')"
-  # `simee screenshot` reads emu's display socket, so it is measured on emu only; adb on every arm.
+  # `simee screenshot` reads emu's display socket, so it is measured on emu's arms only; adb on every arm.
   : >"$BENCH_WORK/shots-simee.txt"
-  if [ "$arm" = emu ]; then
+  if [ "$arm" != stock ]; then
     # A first call warms the path (the server's first frame); it isn't counted.
     with_timeout "$BENCH_SIMEE" screenshot "$avd" "$BENCH_WORK/shot.png" >/dev/null 2>&1
     time_calls "$shots" "$BENCH_SIMEE" screenshot "$avd" "$BENCH_WORK/shot.png" >"$BENCH_WORK/shots-simee.txt"
   fi
   time_calls "$shots" "$BENCH_ADB" -s "emulator-$port" exec-out screencap -p >"$BENCH_WORK/shots-adb.txt"
   for kind in simee adb; do
-    [ "$kind" = simee ] && [ "$arm" != emu ] && continue
+    [ "$kind" = simee ] && [ "$arm" = stock ] && continue
     n=$(wc -l <"$BENCH_WORK/shots-$kind.txt")
     if [ "$n" -gt 0 ]; then
       bench_sample "$label" "screenshot via $kind: p50, ms" "$(pct 50 <"$BENCH_WORK/shots-$kind.txt")"
@@ -415,7 +420,7 @@ for arm in "${arm_list[@]}"; do
   metrics=("cold boot: launch until sys.boot_completed, s" "warm boot: launch until sys.boot_completed, s"
     "memory: RSS of the process tree, MB" "memory: PSS of the process tree, MB"
     "idle host CPU over ${window} s, % of one core" "screenshot via adb: p50, ms")
-  [ "$arm" = emu ] && metrics+=("screenshot via simee: p50, ms")
+  [ "$arm" != stock ] && metrics+=("screenshot via simee: p50, ms")
   [ "$jank" -gt 0 ] && metrics+=("frame time p50, ms")
   for metric in "${metrics[@]}"; do
     awk -F'\t' -v a="$label" -v m="$metric" '$2 == a && $3 == m && $4 ~ /^-?[0-9.]+$/ { ok = 1 } END { exit !ok }' "$BENCH_SAMPLES" ||

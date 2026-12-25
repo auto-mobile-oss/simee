@@ -228,28 +228,13 @@ Thread-safety and concurrent access:
 
 ### Run all tests:
 ```bash
-./gradlew :auto-mobile-sdk:test
+bazel test --config=android //ondevice/android/auto-mobile-sdk:tests
 ```
 
-### Run specific test class:
+### Run one class, or one method:
 ```bash
-./gradlew :auto-mobile-sdk:test --tests "dev.jasonpearson.automobile.sdk.AutoMobileSDKTest"
-```
-
-### Run specific test method:
-```bash
-./gradlew :auto-mobile-sdk:test --tests "dev.jasonpearson.automobile.sdk.AutoMobileSDKTest.addNavigationListener should register listener"
-```
-
-### Run tests with HTML report:
-```bash
-./gradlew :auto-mobile-sdk:test
-open android/auto-mobile-sdk/build/reports/tests/testDebugUnitTest/index.html
-```
-
-### Run tests with coverage:
-```bash
-./gradlew :auto-mobile-sdk:testDebugUnitTestCoverage
+bazel test --config=android //ondevice/android/auto-mobile-sdk:tests --test_filter='.*AutoMobileSDKTest.*'
+bazel test --config=android //ondevice/android/auto-mobile-sdk:tests --test_filter='.*AutoMobileSDKTest#addNavigationListener should register listener'
 ```
 
 ---

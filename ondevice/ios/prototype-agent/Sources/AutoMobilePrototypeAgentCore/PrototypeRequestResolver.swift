@@ -64,6 +64,7 @@ enum PrototypeRequestResolver {
             do { upload = try PrototypeUploadResolver.resolve(
                 binding,
                 inputs: inputs,
+                context: context,
                 assets: assets,
                 boundary: boundary
             ) } catch let error as PrototypeRequestError { return .failure(error) }

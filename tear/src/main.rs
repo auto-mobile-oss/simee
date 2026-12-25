@@ -40,9 +40,12 @@ mod signpost;
 mod sparse;
 mod state_lock;
 mod transcode;
+mod vcpu_stop;
 mod vhal;
 mod virtio_pci;
 mod ws;
+mod x86_clocks;
+mod x86_ioapic;
 mod x86_timers;
 mod x86cache;
 
@@ -62,7 +65,10 @@ fn main() {
         Box::new(audio_ring::AudioRingTest),
         Box::new(virtio_pci::VirtioPciTest),
         Box::new(x86_timers::X86TimersTest),
+        Box::new(x86_ioapic::X86IoapicTest),
+        Box::new(x86_clocks::X86ClocksTest),
         Box::new(kvm_slots::KvmSlotsTest),
+        Box::new(vcpu_stop::VcpuStopTest),
         Box::new(x86cache::BlocksTest { first: false }),
         Box::new(x86cache::BlocksTest { first: true }),
         Box::new(x86cache::GraceTest),
