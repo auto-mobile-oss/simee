@@ -44,12 +44,29 @@ pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
             {
                 Some("the registers a popa loaded before it faulted".into())
             }
+            // Which registers were loaded when the operand turned out to wrap around its 4 GiB segment.
+            Op::Frstor
+                if a == b
+                    && [SS, GP].contains(a)
+                    && offset(insn, first).is_some_and(|at| at + 108 > 1 << 32)
+                    && differences.iter().all(|d| d.what == "fsw" || d.what == "ftw" || d.what == "fcw" || d.what.starts_with("st")) =>
+            {
+                Some("what an frstor that wraps around a 4 GiB segment loaded before its fault".into())
+            }
             // The mantissa and the rest are two stores.
             Op::Fstp | Op::Fbstp if is_80_bits && a == b && *a == PF && only(&["memory"]) => {
                 Some("what an 80-bit store left before a fault".into())
             }
             _ => None,
         };
+    }
+    // "Exceptions associated with addressing memory" for a mask of zeros are "implementation dependent" (SDM 2B, MASKMOVDQU).
+    if op == Op::Maskmovdqu && a == b && *a == PF {
+        let mask = insn.operand(2).and_then(|o| if let Operand::Reg(r) = o { Some(r.number()) } else { None })?;
+        let bytes = &first.fpu.0[XMM + 16 * mask..][..16];
+        if bytes.iter().all(|b| b & 0x80 == 0) {
+            return Some("where a maskmovdqu that stores nothing faults".into());
+        }
     }
     // "When the effective limit is FFFFFFFFH (4 GBytes), these accesses may or may not cause the indicated
     // exceptions. Behavior is implementation-specific" (SDM 3A 6.3).
@@ -216,7 +233,16 @@ fn amd_vectors(insns: &[Insn], first: &Outcome, second: &Outcome, differences: &
         let of_mmx = insn.operands().any(|o| matches!(o, Operand::Reg(r) if r.is_mm()));
         let x87 = matches!(insn.op(), Op::Fst | Op::Fstp | Op::Fist | Op::Fistp | Op::Fisttp | Op::Fbstp);
         let size = insn.mem().map_or(0, |m| m.size);
-        let near = |x: Option<u64>, y: Option<u64>| x.zip(y).is_some_and(|(x, y)| x.abs_diff(y) < size.into());
+        let near = |x: Option<u64>, y: Option<u64>| {
+            x.zip(y).is_some_and(|(x, y)| x.wrapping_sub(y).min(y.wrapping_sub(x)) < size.into())
+        };
+        // The registers themselves, whichever is on top.
+        let mm = |o: &Outcome, n: usize| {
+            let top = usize::from(o.fpu.0[3] >> 3 & 7);
+            <[u8; 10]>::try_from(&o.fpu.0[32 + 16 * ((n + 8 - top) % 8)..][..10]).expect("10 bytes")
+        };
+        let only_the_top = differences.iter().all(|d| d.what == "fsw" || d.what == "ftw" || d.what.starts_with("st"))
+            && (0..8).all(|n| mm(first, n) == mm(second, n));
         if let (End::Vector { address: x, .. }, End::Vector { address: y, .. }) = (&first.end, &second.end)
             && large
             && first.rip == second.rip
@@ -225,7 +251,7 @@ fn amd_vectors(insns: &[Insn], first: &Outcome, second: &Outcome, differences: &
         {
             return Some("which fault of an operand of the x87's whole state comes first");
         }
-        if of_mmx && first.end == second.end && only(&["fsw", "ftw"]) {
+        if of_mmx && first.end == second.end && only_the_top {
             return Some("an MMX store that faults leaves the x87 as it was");
         }
         if x87 && first.rip != second.rip {
@@ -321,7 +347,9 @@ mod tests {
     fn amds_vectors_are_let_through_only_on_amd() {
         let why = |case: &str, ends: (End, End), change: fn(&mut Outcome)| {
             let case: Case = case.parse().expect("a case");
-            let first = Outcome { rip: case.at, gpr: case.gpr, ..Outcome::only(ends.0) };
+            let mut first = Outcome { rip: case.at, gpr: case.gpr, ..Outcome::only(ends.0) };
+            first.fpu.0[3] = 2 << 3;
+            first.fpu.0[32] = 1;
             let mut second = Outcome { end: ends.1, ..first.clone() };
             change(&mut second);
             let differences = compare(&case, &first, &second);
@@ -339,8 +367,12 @@ mod tests {
         assert!(
             why("64 user code=d930", (fault(PF, 0), fault(PF, 27)), same) && !why("64 user code=d930", (fault(PF, 0), fault(PF, 28)), same)
         );
-        // movntq [rax], mm0 and movntps [rax], xmm0
-        let entered: fn(&mut Outcome) = |o| o.fpu.0[4] ^= 0xff;
+        // movntq [rax], mm0 and movntps [rax], xmm0: TOP from 2 to 0, and ST0 with it.
+        let entered: fn(&mut Outcome) = |o| {
+            o.fpu.0[3] = 0;
+            o.fpu.0[32] = 0;
+            o.fpu.0[32 + 16 * 2] = 1;
+        };
         assert!(why("64 user code=0fe700", (fault(PF, 0), fault(PF, 0)), entered));
         assert!(!why("64 user code=0f2b00", (fault(PF, 0), fault(PF, 0)), entered));
         // fst qword [rax] and fld qword [rax]
