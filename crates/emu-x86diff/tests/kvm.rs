@@ -85,8 +85,9 @@ fn the_cpu_answers_as_the_manual_says() {
     // 16-bit code: push ax through SP.
     assert_eq!(run("16 user code=50 rax=1234").gpr[4] as u32, 0x47fe);
     // iret from a 16-bit stack that ends at 64 KiB, to 64-bit code and to 16-bit code: SP wraps only in the second.
-    assert_eq!(run("16 user code=cf rsp=fffa mem=fffa:801133000202").gpr[4], 0x1_0000);
-    assert_eq!(run("16 user code=cf rsp=fffa mem=fffa:801153000202").gpr[4], 0);
+    // Bits 32 to 63 are the monitor's on AMD's CPUs, whose IRET to the case loads only SP.
+    assert_eq!(run("16 user code=cf rsp=fffa mem=fffa:801133000202").gpr[4] as u32, 0x1_0000);
+    assert_eq!(run("16 user code=cf rsp=fffa mem=fffa:801153000202").gpr[4] as u32, 0);
     // rep stosb from the end of the data into the read-only page: as far as it got.
     let o = run("64 user code=f3aa rdi=5ffe rcx=8 rax=5a mem=5ffe:0000");
     assert_eq!((o.end, o.gpr[1], o.gpr[7], o.rip), (vector(14, Some(7), Some(0x6000)), 6, 0x6000, 0x1400));
