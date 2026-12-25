@@ -411,6 +411,16 @@ impl Drop for OpenRelay<'_> {
     }
 }
 
+/// Ends a connection from any thread: shuts the socket and wakes whoever is blocked reading or writing
+/// it, through this clone or another. On unix `shutdown` does both. On Windows it leaves a blocked read
+/// waiting until the peer closes, so a client that keeps its end open kept the relay's threads (#5010).
+pub(crate) fn end(sock: &TcpStream) {
+    let _ = sock.shutdown(Shutdown::Both);
+    // Fails when nothing was waiting. After the shutdown, so a read that starts now ends at once.
+    #[cfg(windows)]
+    let _ = sim_winpipe::cancel_socket_io(std::os::windows::io::AsSocket::as_socket(sock));
+}
+
 /// How often the open relays are checked against the profile, while there are any.
 const OFFLINE_CHECK: Duration = Duration::from_millis(250);
 
@@ -714,7 +724,7 @@ impl Shared {
             let offline = profile.offline_for(&r.host);
             if offline {
                 for sock in &r.socks {
-                    let _ = sock.shutdown(Shutdown::Both);
+                    end(sock);
                 }
             }
             !offline
@@ -743,7 +753,7 @@ impl Shared {
     fn end_live(&self) {
         let socks: Vec<TcpStream> = self.live.lock().map(|mut l| l.drain().map(|(_, s)| s).collect()).unwrap_or_default();
         for s in socks {
-            let _ = s.shutdown(std::net::Shutdown::Both);
+            end(&s);
         }
     }
 }
@@ -1215,7 +1225,7 @@ pub(crate) fn connect_and_tunnel(
         if !profile.offline {
             std::thread::sleep(Duration::from_secs(10));
         }
-        let _ = client.shutdown(Shutdown::Both);
+        end(&client);
         flow.millis = started.elapsed().as_millis() as u64;
         s.record(flow);
         return;
@@ -2478,6 +2488,22 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Ending a connection wakes the thread blocked reading a clone of it while the peer keeps its end
+    /// open and says nothing (#5010: `shutdown` alone doesn't on Windows).
+    #[test]
+    fn ending_a_connection_wakes_its_reader() {
+        let l = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let peer = TcpStream::connect(l.local_addr().expect("addr")).expect("connect");
+        let (sock, _) = l.accept().expect("accept");
+        let mut reader = sock.try_clone().expect("clone");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(reader.read(&mut [0u8; 1]).unwrap_or(0)));
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "the read blocks");
+        end(&sock);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(0), "the read ended");
+        drop(peer);
     }
 
     /// A dead address first, then a live one: the dial reaches the live one (#1863).
