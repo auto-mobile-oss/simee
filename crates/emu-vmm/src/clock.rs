@@ -298,10 +298,14 @@ impl Gate {
     }
 
     /// Whether a vCPU that ran since the last release was stopped with no timer armed, other than one
-    /// that said at a WFI it has none: this one may be about to arm it, in its timer interrupt.
-    pub fn unarmed(&self) -> bool {
+    /// that said at a WFI it has none: this one may be about to arm it, in its timer interrupt. A
+    /// deadline not past `now` is one that fired and the guest hasn't got to yet.
+    pub fn unarmed(&self, now: u64) -> bool {
         let s = self.lock();
-        s.deadlines.iter().enumerate().any(|(i, d)| (s.ran | s.expected) & (1 << i) != 0 && d.is_none() && s.published[i] != Some(None))
+        s.deadlines
+            .iter()
+            .enumerate()
+            .any(|(i, d)| (s.ran | s.expected) & (1 << i) != 0 && d.is_none_or(|d| d <= now) && s.published[i] != Some(None))
     }
 
     /// Whether the guest has handled the timers due at `now`: every vCPU released or run since
@@ -650,7 +654,7 @@ impl GuestClock {
             let host = b.backend.host_ticks();
             let now = locked(&self.model).guest_at(host);
             let deadlines = b.gate.deadlines();
-            let Some(stop) = plan.next(now, &deadlines, b.gate.unarmed()) else { break };
+            let Some(stop) = plan.next(now, &deadlines, b.gate.unarmed(now)) else { break };
             substeps += 1;
             crossed += guest_time::due_in(&deadlines, now, stop).len() as u64;
             {

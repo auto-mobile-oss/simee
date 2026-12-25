@@ -426,10 +426,11 @@ fn a_vcpu_stopped_in_its_timer_interrupt_is_unarmed_even_after_it_settled() {
     // It re-armed its timer, which then fired again before the hold: no deadline, but one to come.
     gate.publish(0, Some(50));
     gate.publish(0, Some(90));
-    assert!(gate.settled(60) && !gate.unarmed());
+    assert!(gate.settled(60) && !gate.unarmed(60));
+    assert!(gate.settled(60) && gate.unarmed(95), "fired, and not taken yet");
     gate.lock().deadlines[0] = None;
-    assert!(gate.settled(60) && gate.unarmed());
+    assert!(gate.settled(60) && gate.unarmed(60));
     // At a WFI with its timer off it has none to come.
     gate.publish(0, None);
-    assert!(gate.settled(60) && !gate.unarmed());
+    assert!(gate.settled(60) && !gate.unarmed(60));
 }
