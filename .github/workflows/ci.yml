@@ -859,9 +859,12 @@ jobs:
       # --jobs=64: a warm run is about 5,600 remote cache lookups, and at one per core (4) they took
       # 3.5 minutes; each waits on the network, not the runner.
       # Bazel's output base, the SDK and the Maven jars need more room than the image leaves free:
-      # drop toolchains this job doesn't use (.NET, Haskell, CodeQL), about 10 GB.
-      - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+      # drop toolchains this job doesn't use (.NET, Haskell, CodeQL), about 10 GB. Beside the build, which
+      # fills the disk over minutes: the deletion took 21 s (median of 21 runs, 2026-12-24) in front of it.
+      - name: Free disk space in the background
+        run: |
+          df -h /
+          nohup sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 </dev/null &
         if: steps.scope.outputs.run == 'true'
       - name: Build the debug APKs and run the unit tests
         timeout-minutes: 45
@@ -1023,15 +1026,15 @@ jobs:
     # `cargo xtask check` about 41 min in all; at 45 the job was canceled in its post steps after
     # every check passed (PRs #2076, #2081). A cold desktop build (#2024) adds more.
     timeout-minutes: 60
-    # Two halves beside each other: `big` tests the three packages whose test builds take the longest and runs the
-    # workspace's clippy, `rest` does everything else (docs/build.md "Windows in two halves"). Both read BIG, so a
+    # Two halves beside each other: `big` tests the packages in BIG (the longest test builds, and crates that build on
+    # little else) and runs the workspace's clippy, `rest` does everything else (docs/build.md "Windows in two halves"). Both read BIG, so a
     # package is in exactly one, and `ci-ok` needs both.
     strategy:
       fail-fast: false
       matrix:
         half: [rest, big]
     env:
-      BIG: simee-core simee-prototype simee-body
+      BIG: simee-core simee-prototype simee-body simee-emu-vmm simee-recording simee-plan simee-a11y simee-trace
     steps:
       # Two commits deep: `cargo xtask check` lists the changed files against the first parent.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1056,8 +1059,8 @@ jobs:
       # `/bin/sh` or a hypervisor compiled out. No separate build first: `cargo build` leaves the
       # dev-dependencies' `testing` features off, so the test build recompiled most of what it built
       # (25 of 38 workspace crates); `windows-openh264` type-checks that feature set instead.
-      # SIMEE_CHECK_NEUTRAL_ELSEWHERE skips fmt and both lockfile checks, which ci.yml's `checks`
-      # runs on every pull request: about 14 s for fmt and 50 s for the lockfiles (the first
+      # SIMEE_CHECK_NEUTRAL_ELSEWHERE skips fmt, the lockfile checks and `ci-scope.py check`, which
+      # `checks` runs in every run: about 14 s for fmt and 50 s for the lockfiles (the first
       # `cargo metadata` outside the root workspace fetches what rust-cache pruned).
       # No debug info for the workspace's crates, like ci.yml's `ci` profile (dev's line tables
       # otherwise). Set on the step, not the job: rust-cache keys its entry on the job's `CARGO_*`.
