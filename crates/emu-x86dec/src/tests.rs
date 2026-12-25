@@ -301,3 +301,52 @@ fn the_bytes_and_the_opcode_are_the_instructions_own() {
     assert_eq!(insn(Mode::Bits32, &[0x40]).opcode(), (0, &[0x40][..]));
     assert_eq!(long(&[0x9b]).opcode(), (0, &[0x9b][..]));
 }
+
+/// What [`Reader`] makes of `bytes`, against a call of [`decode`] for each instruction.
+fn reads_as_decode(model: &Model, bytes: &[u8], pc: u64) {
+    let all = |i: &Insn| (*i, format!("{i:?}"), i.pc(), i.len());
+    let mut reader = Reader::new(model, bytes, pc);
+    let mut at = 0;
+    loop {
+        let one = decode(model, Mode::Bits64, &bytes[at..], pc.wrapping_add(at as u64)).ok();
+        assert_eq!(reader.next().as_ref().map(all), one.as_ref().map(all), "{:02x?}", &bytes[at..]);
+        let Some(one) = one else { break };
+        at += one.len();
+    }
+    assert_eq!(reader.next(), None, "it doesn't go on behind bytes that are none");
+}
+
+/// Every opcode, and every place that a page can end at.
+#[test]
+fn a_reader_gives_what_decode_gives() {
+    let models = [Model::ANDROID, Model::ANDROID_SHA_AES, Model::none().with(&[Feature::INTEL386, Feature::X64])];
+    let prefixes: [&[u8]; 8] = [&[], &[0x66], &[0xf3], &[0xf2, 0x48], &[0xf0], &[0x4f], &[0x65, 0x67], &[0x48, 0x66, 0x41]];
+    let maps: [&[u8]; 4] = [&[], &[0x0f], &[0x0f, 0x38], &[0x0f, 0x3a]];
+    let mut n = 0;
+    for (prefix, map, op) in prefixes.iter().flat_map(|p| maps.iter().flat_map(move |m| (0..=255u8).map(move |op| (p, m, op)))) {
+        for modrm in [0x05, 0x84, 0xfa] {
+            // The next one is `endbr64`, which is a NOP to these models, and `add eax, imm32`.
+            let bytes = [prefix, *map, &[op, modrm, 0x25, 1, 2, 3, 4, 5, 6, 7, 8], &[0xf3, 0x0f, 0x1e, 0xfa, 5, 1, 2, 3, 4]].concat();
+            n += 1;
+            reads_as_decode(&models[n % 3], &bytes, 0xffff_ffff_8000_0ff0);
+            // `decode` takes long to say why there is none: each ends somewhere, and between them everywhere.
+            reads_as_decode(&models[n % 3], &bytes[..1 + n % 12], 0x1000);
+        }
+    }
+}
+
+#[test]
+fn a_reader_gives_what_decode_gives_for_random_bytes() {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    for n in 0..20_000 {
+        let mut bytes = [0u8; 64];
+        for part in bytes.chunks_mut(8) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            part.copy_from_slice(&state.to_le_bytes());
+        }
+        // No shorter than one instruction and its next, most of them.
+        reads_as_decode(&Model::ANDROID_SHA_AES, &bytes[..n % 65], state);
+    }
+}

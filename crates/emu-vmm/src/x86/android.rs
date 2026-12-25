@@ -135,6 +135,10 @@ fn boot_and_run(cpu: Cpu, mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Resu
     if verbose && refused > 0 {
         eprintln!("emu: the renderer asked {refused} times for guest RAM to use directly, and got empty memory");
     }
+    let no_block = graphics::dma_without_block();
+    if verbose && no_block > 0 {
+        eprintln!("emu: the renderer looked up {no_block} places in the address space area that no buffer had (any more)");
+    }
     drop(area);
     teardown_step(Some(RETURNING_STEP), verbose);
     if let (StopReason::Reset, Some(spec)) = (&reason, &cfg.gpu) {

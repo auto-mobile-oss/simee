@@ -18,7 +18,7 @@
 # the measured boot), for reference.
 #
 # Arms: emu, stock, or emu:K=V[,K=V] for an A/B arm of emu with EMU_* settings (android-bench.sh
-# passes only EMU_* through), e.g. --arms "emu:EMU_VCPU_WAKE=targeted emu:EMU_VCPU_WAKE=none".
+# passes only EMU_* and SIMEE_RENDERER_SOURCE through), e.g. --arms "emu:EMU_VCPU_WAKE=targeted emu:EMU_VCPU_WAKE=none".
 # On x86_64 Linux with KVM emu runs the guest on its own board; EMU_X86_BOARD=qemu in the environment
 # (or an arm emu:EMU_X86_BOARD=qemu) measures it in QEMU, and the result's note says so.
 #
@@ -127,6 +127,7 @@ bench_boot() {
   state=$(field state "$line")
   local a
   a=$(label "$arm")
+  [ "$state" != wrong-renderer ] || bench_die "$arm didn't run simee's renderer (scripts/android-bench.sh says why above)"
   if [ "$state" != booted ]; then
     bench_sample "$a" "$phase: launch until sys.boot_completed, s" "${state:-failed}"
     return 1

@@ -275,17 +275,13 @@ fn size_of(v: &Value) -> Option<(u32, u32)> {
 /// (a device that isn't running).
 pub(crate) fn screen_frame(s: &mut Session, platform: Platform, device: &str, p: &Value) -> (Option<Frame>, Option<String>) {
     let ask = json!({"device": device, "platform": platform, "set": p.get("set")});
-    let shot = match crate::methods::dispatch(s, "screenshot", &ask) {
-        Ok(v) => v,
-        Err(e) => return (None, Some(e)),
-    };
-    match decode(&shot) {
-        Ok(f) => (Some(f), None),
+    match crate::params::shot_frame(|| crate::methods::dispatch(s, "screenshot", &ask)) {
+        Ok((_, f)) => (Some(f), None),
         Err(e) => (None, Some(e)),
     }
 }
 
-/// The frame in a `screenshot` answer's base64 `png`.
+/// The frame in an answer's base64 `png`.
 pub(crate) fn decode(shot: &Value) -> Result<Frame, String> {
     use base64::Engine as _;
     let text = shot["png"].as_str().ok_or("the screenshot came back without a PNG")?;

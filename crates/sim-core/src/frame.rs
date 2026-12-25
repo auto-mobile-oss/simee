@@ -178,23 +178,40 @@ pub fn shrink_png(png: &[u8], max_side: u32) -> Result<Vec<u8>, String> {
 pub fn from_i420_bt709(width: u32, height: u32, y: &[u8], u: &[u8], v: &[u8]) -> Option<Frame> {
     let (w, h) = (width as usize, height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-    if y.len() < w * h || u.len() < cw * ch || v.len() < cw * ch {
+    if w == 0 || y.len() < w * h || u.len() < cw * ch || v.len() < cw * ch {
         return None;
     }
     let mut rgba = vec![0u8; w * h * 4];
-    for (row, out) in rgba.chunks_exact_mut(w * 4).enumerate() {
-        for (col, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let c = i32::from(y[row * w + col]) - 16;
-            let d = i32::from(u[row / 2 * cw + col / 2]) - 128;
-            let e = i32::from(v[row / 2 * cw + col / 2]) - 128;
-            let luma = 298 * c + 128;
-            px[0] = ((luma + 459 * e) >> 8).clamp(0, 255) as u8;
-            px[1] = ((luma - 55 * d - 136 * e) >> 8).clamp(0, 255) as u8;
-            px[2] = ((luma + 541 * d) >> 8).clamp(0, 255) as u8;
-            px[3] = 0xff;
+    // Each chroma row at full width, so a row is a plain walk over four slices, which the compiler
+    // turns into vector code (#5155).
+    let (mut wide_u, mut wide_v) = (vec![0u8; cw * 2], vec![0u8; cw * 2]);
+    for (row, (out, y)) in rgba.chunks_exact_mut(w * 4).zip(y.chunks_exact(w)).enumerate() {
+        if row % 2 == 0 {
+            widen(&u[row / 2 * cw..], &mut wide_u);
+            widen(&v[row / 2 * cw..], &mut wide_v);
+        }
+        for (((px, &y), &u), &v) in out.as_chunks_mut::<4>().0.iter_mut().zip(y).zip(&wide_u).zip(&wide_v) {
+            // R = (298c + 459e + 128) / 256, G = (298c - 55d - 136e + 128) / 256 and B = (298c + 541d +
+            // 128) / 256, with the multiples of 256 taken out of each: what is left fits 16 bits, and
+            // plain x86-64 multiplies those in vectors but not 32-bit numbers (#5158).
+            let (c, d, e) = (i16::from(y) - 16, i16::from(u) - 128, i16::from(v) - 128);
+            let luma = 42 * c + 128;
+            *px = [
+                (c + 2 * e + ((luma - 53 * e) >> 8)).clamp(0, 255) as u8,
+                (c - e + ((luma - 55 * d + 120 * e) >> 8)).clamp(0, 255) as u8,
+                (c + 2 * d + ((luma + 29 * d) >> 8)).clamp(0, 255) as u8,
+                0xff,
+            ];
         }
     }
     Some(Frame { width, height, rgba })
+}
+
+/// Each sample twice, until `wide` is full.
+fn widen(samples: &[u8], wide: &mut [u8]) {
+    for (pair, &s) in wide.as_chunks_mut::<2>().0.iter_mut().zip(samples) {
+        *pair = [s; 2];
+    }
 }
 
 /// Linear light of each sRGB-encoded 8-bit level.
@@ -413,5 +430,39 @@ mod tests {
             }
         }
         assert!(from_i420_bt709(2, 2, &[0; 3], &[0], &[0]).is_none(), "a short plane is refused");
+        assert!(from_i420_bt709(0, 2, &[], &[], &[]).is_none(), "nothing to show");
+    }
+
+    #[test]
+    fn every_i420_pixel_takes_its_own_samples() {
+        for (w, h) in [(1usize, 1usize), (5, 3), (18, 4), (33, 7)] {
+            let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+            let noise =
+                |n: usize, seed: usize| -> Vec<u8> { (0..n).map(|i| ((i + seed).wrapping_mul(2_654_435_761) >> 11) as u8).collect() };
+            let (y, u, v) = (noise(w * h, 1), noise(cw * ch, 1000), noise(cw * ch, 2000));
+            let f = from_i420_bt709(w as u32, h as u32, &y, &u, &v).expect("planes");
+            for (i, px) in f.rgba.as_chunks::<4>().0.iter().enumerate() {
+                let (luma, at) = (y[i], i / w / 2 * cw + i % w / 2);
+                let alone = from_i420_bt709(1, 1, &[luma], &[u[at]], &[v[at]]).expect("one pixel");
+                assert_eq!(px[..], alone.rgba[..], "pixel {i} of {w}x{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn i420_sums_are_exact_in_sixteen_bits() {
+        // Every luma against chroma across its range, ends included, with the sums in 32 bits.
+        let chroma: Vec<u8> = (0..=255).step_by(5).collect();
+        for &u in &chroma {
+            for &v in &chroma {
+                let y: Vec<u8> = (0..=255).collect();
+                let f = from_i420_bt709(256, 1, &y, &[u; 128], &[v; 128]).expect("planes");
+                for (px, &y) in f.rgba.as_chunks::<4>().0.iter().zip(&y) {
+                    let (l, d, e) = (298 * (i32::from(y) - 16) + 128, i32::from(u) - 128, i32::from(v) - 128);
+                    let want = [l + 459 * e, l - 55 * d - 136 * e, l + 541 * d].map(|sum| (sum >> 8).clamp(0, 255) as u8);
+                    assert_eq!(px[..3], want, "y {y}, u {u}, v {v}");
+                }
+            }
+        }
     }
 }
