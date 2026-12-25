@@ -19,6 +19,7 @@ the Android emulator binary, a drop-in for the SDK's `emulator`: `args.rs` (SDK 
 - `profile.rs` (which display a software-mode boot gives the guest (#1655): the AVD's own or the `software-lite` 540x960 at 30 Hz)
 - `provision.rs` (`-provision`, `-list-images`)
 - `quit_after_boot.rs` (`-quit-after-boot <timeout>`, #3594: exit 0 as soon as the guest reports boot completed, as stock 37.2.13 does; the timeout is checked as stock checks it and, as there, never ends a boot early; builds and tests on any host)
+- `renderer_check.rs` (whether simee's own gfxstream renderer loads and starts here, asked in child processes before a boot commits to it, and Google's in its place when it doesn't and nobody named one, #2102)
 - `report_console.rs` (`-report-console <socket>`, #3594: the bound console port sent to a script's TCP or Unix socket, as a client with retries or as a one-connection server, before the guest starts; `emu_proto::report_console` parses the value; builds and tests on any host)
 - `sdk_root.rs` (the SDK root `build.rs` bakes into rpaths, in the runtime's order: `ANDROID_HOME` when a directory, else `ANDROID_SDK_ROOT`; #2557)
 - `software.rs` (software mode's boot on x86_64 Linux: QEMU's TCG with emu's devices). Boots on Apple silicon, and x86_64 images on x86_64 Linux in software mode; elsewhere it lists, creates and provisions AVDs.

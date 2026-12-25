@@ -113,6 +113,7 @@ ADB
   cat >"$work/sdk/emulator/emulator" <<'EMU'
 #!/bin/sh
 echo "emu: at boot completed: vcpu0: run=$(cat WORK/runs)"
+cat WORK/says 2>/dev/null
 touch WORK/up
 exec sleep 30
 EMU
@@ -134,6 +135,9 @@ EMU
   check "android-bench.sh leaves a healthy run alone" "$(has 'vcpu0_starved=no load_starved=' "$line")"
   line=$(bench e 330000 first)
   check "android-bench.sh: a first boot is judged against first boots" "$(has 'vcpu0_starved=no' "$line")"
+  echo "emu: running Google's gfxstream renderer from /g (r1), because simee's own didn't load: x" >"$work/says"
+  line=$(bench g 98000 warm 2>/dev/null)
+  check "android-bench.sh: Google's renderer in place of simee's is no result" "$(has ' state=wrong-renderer ' "$line")"
 else
   echo "skip android-bench.sh wiring: perl not installed"
 fi
