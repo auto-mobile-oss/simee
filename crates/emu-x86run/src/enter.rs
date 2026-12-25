@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 
 use emu_x86cache::Block;
-use emu_x86cpu::{CpuState, Msrs, offset, rflags, seg};
+use emu_x86cpu::{Blocked, CpuState, Msrs, Segment, Table, offset, rflags, seg};
 use emu_x86gen::area;
 use emu_x86walk::{Access, By, Operation};
 
@@ -52,10 +52,11 @@ unsafe extern "C" {
     static simee_x86run_sysret: u8;
     static simee_x86run_string: u8;
     static simee_x86run_leave: u8;
+    static simee_x86run_iret: u8;
 }
 
 /// The addresses that go in the area, and where.
-pub(crate) fn stubs() -> [(usize, usize); 9] {
+pub(crate) fn stubs() -> [(usize, usize); 10] {
     [
         (area::stub::MISS, (&raw const simee_x86run_miss).addr()),
         (area::stub::POLL, (&raw const simee_x86run_poll).addr()),
@@ -66,6 +67,7 @@ pub(crate) fn stubs() -> [(usize, usize); 9] {
         (area::stub::SYSRET, (&raw const simee_x86run_sysret).addr()),
         (area::stub::STRING, (&raw const simee_x86run_string).addr()),
         (area::stub::LEAVE, (&raw const simee_x86run_leave).addr()),
+        (area::stub::IRET, (&raw const simee_x86run_iret).addr()),
     ]
 }
 
@@ -88,7 +90,7 @@ pub(crate) fn landing() -> usize {
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
-    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret,string,leave",
+    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret,string,leave,iret",
     ".globl simee_x86run_\\name",
     ".hidden simee_x86run_\\name",
     // So that a profile names them.
@@ -396,8 +398,8 @@ std::arch::global_asm!(
     "lahf",
     "seto al",
     "mov gs:[{FLAGS}], ax",
-    // rax and the flags are stored.
-    "73:",
+    // rax and the flags are stored. `first` is done when it has found the block.
+    ".macro simee_x86run_jump first:vararg",
     "cmp dword ptr gs:[{REQUEST}], 0",
     "jne 71f",
     "mov gs:[{SAVE} + 8], rcx",
@@ -421,11 +423,18 @@ std::arch::global_asm!(
     "add rcx, gs:[{CODE_BASE}]",
     "mov r10, rcx",
     "mov rcx, gs:[{SAVE} + 8]",
+    "\\first",
     "movzx eax, word ptr gs:[{FLAGS}]",
     "add al, 0x7f",
     "sahf",
     "mov rax, gs:[{GPR}]",
     "jmp r10",
+    ".endm",
+    "73:",
+    "simee_x86run_jump",
+    // To an instruction that has RF on, which it turns off (SDM 3B, 19.3.1.1).
+    "77:",
+    "simee_x86run_jump and dword ptr gs:[{RFLAGS}], {NOT_RF}",
     "70:",
     "mov rcx, gs:[{SAVE} + 8]",
     "mov dword ptr gs:[{REASON}], {INDIRECT}",
@@ -479,7 +488,146 @@ std::arch::global_asm!(
     "mov ah, al",
     "setc al",
     "mov gs:[{FLAGS}], ax",
+    "test eax, {RF}",
+    "jnz 77b",
     "jmp 73b",
+    // Called for a guest's IRETQ in CPL 0 (SDM 2A, IRET; 3A, 7.14.3). It does what the interpreter does when nothing is out of the
+    // ordinary, and nothing at all when something is. r8: 8 for a return to CPL 3, and 0 for one to CPL 0.
+    ".macro simee_x86run_descriptor selector, raw",
+    // Null, in the LDT, or past the table's end.
+    "cmp \\selector, 4",
+    "jb 68f",
+    "test \\selector, 4",
+    "jnz 68f",
+    "mov ecx, \\selector",
+    "or ecx, 7",
+    "cmp cx, gs:[{GDT} + {LIMIT}]",
+    "ja 68f",
+    "mov r11d, \\selector",
+    "and r11d, ~7",
+    "add r11, gs:[{GDT}]",
+    "mov ecx, r11d",
+    "shr ecx, 7",
+    "and ecx, {TLB_MASK}",
+    "mov r10, r11",
+    "xor r10, gs:[rcx + {KERNEL_TLB}]",
+    "cmp r10, 0x1000 - 8",
+    "ja 67f",
+    "add r10, gs:[rcx + {KERNEL_TLB} + 16]",
+    "mov r10, [r10]",
+    // The DPL, bits 46:45, is the CPL to return to.
+    "lea r11, [r8 + 2 * r8]",
+    "shl r11, 42",
+    "movabs rcx, \\raw",
+    "or rcx, r11",
+    "cmp r10, rcx",
+    "jne 68f",
+    ".endm",
+    ".p2align 4",
+    "simee_x86run_iret:",
+    "mov gs:[{KEEP}], rax",
+    "mov gs:[{KEEP} + 8], rdx",
+    "mov gs:[{KEEP} + 16], rbx",
+    "mov gs:[{KEEP} + 24], rcx",
+    "mov gs:[{KEEP} + 32], r8",
+    // NT is #GP, and the end of an NMI's handler may let another in.
+    "test dword ptr gs:[{RFLAGS}], {NT}",
+    "jnz 68f",
+    "cmp byte ptr gs:[{NMI}], 0",
+    "jne 68f",
+    // rax: the frame's host address. RIP, CS, RFLAGS, RSP and SS.
+    "mov r11, r13",
+    "mov ecx, r11d",
+    "shr ecx, 7",
+    "and ecx, {TLB_MASK}",
+    "mov rax, r11",
+    "xor rax, gs:[rcx + {KERNEL_TLB}]",
+    "cmp rax, 0x1000",
+    "jae 66f",
+    "cmp rax, 0x1000 - 40",
+    "ja 68f",
+    "add rax, gs:[rcx + {KERNEL_TLB} + 16]",
+    // What `Area::learn_calls` has for the selector: two words for SYSCALL, and two for SYSRET.
+    "movzx edx, word ptr [rax + 8]",
+    "mov r8d, edx",
+    "and r8d, 2",
+    "shl r8d, 2",
+    "cmp dx, gs:[2 * r8 + {SYSCALL_CS}]",
+    "jne 68f",
+    "simee_x86run_descriptor edx, {CODE}",
+    "movzx ebx, word ptr [rax + 32]",
+    // SS's RPL has to be CS's. What SYSCALL loads need not be so: SS keeps the RPL that STAR has.
+    "mov ecx, ebx",
+    "xor ecx, edx",
+    "test cl, 3",
+    "jnz 68f",
+    // A null SS, and all of it 0, is as good for CPL 0 (SDM 3A, 7.14.4).
+    "mov ecx, ebx",
+    "or ecx, r8d",
+    "jz 65f",
+    "cmp bx, gs:[2 * r8 + {SYSCALL_SS}]",
+    "jne 68f",
+    "simee_x86run_descriptor ebx, {DATA}",
+    "mov rbx, gs:[2 * r8 + {SYSCALL_SS}]",
+    "65:",
+    // A return to CPL 3 empties the segment registers that it may not use (SDM 3A, 6.8.6). P is bit 7 here, and the DPL 6:5.
+    "test r8d, r8d",
+    "jz 64f",
+    ".irp n,{ES},{DS},{FS},{GS}",
+    "movzx ecx, byte ptr gs:[{SEG} + 16 * \\n + {ATTRS}]",
+    "and ecx, 0xe0",
+    "sub ecx, 0x80",
+    "cmp ecx, 0x60",
+    "jb 68f",
+    ".endr",
+    "64:",
+    "mov rdx, [rax + 16]",
+    "test rdx, gs:[{HELD_FLAGS}]",
+    "jnz 68f",
+    "mov r11, [rax]",
+    "mov rcx, r11",
+    "sar rcx, 47",
+    "inc rcx",
+    "cmp rcx, 1",
+    "ja 68f",
+    "mov r10, gs:[r8 + {SYSCALL_MODE}]",
+    "test r10, r10",
+    "jz 68f",
+    // Nothing stops it any more. It is a serializing instruction (SDM 3A, 9.3): other CPUs see the stores before it before any load
+    // behind it is made.
+    "lock or dword ptr [rsp], 0",
+    "mov r13, [rax + 24]",
+    "mov rcx, gs:[2 * r8 + {SYSCALL_CS}]",
+    "mov gs:[{CS}], rcx",
+    "mov gs:[{SS}], rbx",
+    "mov rax, gs:[{KEEP}]",
+    "mov gs:[{GPR}], rax",
+    "mov rax, rdx",
+    "and rax, {IRET_KEEPS}",
+    "mov rdx, gs:[{KEEP} + 8]",
+    "mov rbx, gs:[{KEEP} + 16]",
+    "mov rcx, gs:[{KEEP} + 24]",
+    "mov r8, gs:[{KEEP} + 32]",
+    // The block's call.
+    "lea rsp, [rsp + 8]",
+    "jmp 74b",
+    "66:",
+    "mov r10, r11",
+    "mov r11d, {ACCESS_KERNEL} + 40",
+    "jmp 69f",
+    "67:",
+    "mov r10, r11",
+    "mov r11d, {ACCESS_KERNEL} + 8",
+    "jmp 69f",
+    "68:",
+    "xor r11d, r11d",
+    "69:",
+    "mov rax, gs:[{KEEP}]",
+    "mov rdx, gs:[{KEEP} + 8]",
+    "mov rbx, gs:[{KEEP} + 16]",
+    "mov rcx, gs:[{KEEP} + 24]",
+    "mov r8, gs:[{KEEP} + 32]",
+    "ret",
     // Called for a guest's `rep movs` or `rep stos`. r10: the first-level TLB's offset, r11d: area::access for an element. Each round does
     // what is in one page on both sides, and has the guest's rcx, rsi and rdi right after it.
     ".p2align 6",
@@ -638,6 +786,23 @@ std::arch::global_asm!(
     CS = const area::STATE + offset::SEG + seg::CS * offset::SEGMENT_SIZE,
     SS = const area::STATE + offset::SEG + seg::SS * offset::SEGMENT_SIZE,
     BASE = const offset::SEGMENT_BASE,
+    SEG = const area::STATE + offset::SEG,
+    ATTRS = const std::mem::offset_of!(Segment, attrs),
+    ES = const seg::ES,
+    DS = const seg::DS,
+    FS = const seg::FS,
+    GS = const seg::GS,
+    GDT = const area::STATE + offset::GDT,
+    LIMIT = const std::mem::offset_of!(Table, limit),
+    // Flat, present, accessed and of CPL 0: 64-bit code, and data that may be written (SDM 3A, 3.4.5).
+    CODE = const 0x00af_9b00_0000_ffffu64,
+    DATA = const 0x00cf_9300_0000_ffffu64,
+    NMI = const area::STATE + offset::BLOCKED + std::mem::offset_of!(Blocked, nmi),
+    NT = const rflags::NT,
+    RF = const rflags::RF,
+    NOT_RF = const !(rflags::RF as i32),
+    IRET_KEEPS = const (rflags::DEFINED & !rflags::VM) as i32,
+    HELD_FLAGS = const area::HELD_FLAGS,
     SYSCALL_MODE = const area::SYSCALL_MODE,
     SYSCALL_KEEPS = const own::SYSCALL_KEEPS,
     SYSCALL_CS = const own::SYSCALL_CS,
@@ -679,6 +844,8 @@ std::arch::global_asm!(
 const _: () = {
     assert!(second::flag::KERNEL == (area::ACCESS_KERNEL >> 16) as u64 && second::flag::USER == (area::ACCESS_USER >> 16) as u64);
     assert!(second::SETS == 1024 && second::WAYS == 4, "the miss stub has these built in");
+    assert!(own::SYSRET_CS == own::SYSCALL_CS + 16 && area::SYSRET_MODE == area::SYSCALL_MODE + 8, "and `iretq`'s these");
+    assert!(offset::SEGMENT_SIZE == 16);
 };
 
 /// arch_prctl(2)'s operation, which the libc crate doesn't have.
@@ -807,7 +974,8 @@ impl Area {
                 }
                 // The signal's handler came back by a system call, maybe on another CPU: so through `entering`, as from any.
                 reason::FULL => at = self.get(own::SITE) as usize,
-                reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
+                // An `iretq` may have left RF on, which only the way through its own stub turns off.
+                reason::INDIRECT_POLL if !self.obey(memory) && self.registers().rflags & rflags::RF == 0 => at = stubs()[4].1,
                 reason::MISS => match self.filled(code, blocks, &mut last) {
                     Filled::No => return self.left(code, blocks, reason::MISS),
                     Filled::Entry => {
@@ -972,6 +1140,21 @@ mod tests {
     use emu_x86dec::Model;
 
     use super::*;
+
+    /// IRET serializes (SDM 3A, 9.3), so a load behind it may not pass a store before it, and a jump alone would let it. That can't be left to
+    /// `emu-x86soft`'s litmus tests: on an EPYC 9V45 they passed without the fence too, as a store is long done by the end of the stub.
+    #[test]
+    fn an_iretq_has_a_fence_between_what_may_refuse_it_and_what_it_changes() {
+        // Up to the next stub.
+        let from = &raw const simee_x86run_iret;
+        let len = (&raw const simee_x86run_string).addr() - from.addr();
+        assert!((200..2000).contains(&len), "{len}");
+        // SAFETY: both are symbols in one section of this program's code, the second behind the first, as just checked.
+        let code = unsafe { std::slice::from_raw_parts(from, len) };
+        // lock or dword ptr [rsp], 0; mov r13, [rax + 24], which is the first that it changes
+        let fence = [0xf0, 0x83, 0x0c, 0x24, 0, 0x4c, 0x8b, 0x68, 24];
+        assert_eq!(code.windows(fence.len()).filter(|w| **w == fence).count(), 1);
+    }
 
     /// The entry loads no x87 registers and asks nothing about them, whatever the guest's are and whichever way the way out puts
     /// them in their initial state. A block that calls the stub has them, and only then does the way out store them.

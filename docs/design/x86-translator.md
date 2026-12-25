@@ -240,6 +240,19 @@ instruction that crosses a page is interpreted; if the counters show hot ones, a
   synchronizing; other JITs rely on it. A build option links through pointers in data instead, which is
   defined, costs 0.2 to 0.4 cycles more warm (measured) and more when cold (estimated). The soak in piece 15 runs both.
 
+### Tried, and left out
+
+Measured in loops, not in boots. The branches have the code.
+
+- **The outer entry right before the block**, so that it goes on without a jump: 0.2 to 1.3 cycles less for a link from another page (Xeon
+  6975P-C and EPYC 9V45), and 4 to 9 bytes more a block. The cache's records, and copies of blocks, would have to tell a block's first byte
+  from its start. `work/x86-links-fall-final`.
+- **A second table twice as large** (2,048 sets of 4): about 20% fewer misses in a model of a boot's accesses. But loads scattered over 2,048
+  pages went from 72 to 83 cycles (EPYC 9V74), and a flush of everything from 10,400 to 18,700 (EPYC 7763). `work/x86-links-ways-final`.
+- **A return within 10% of the CPU's own**: a call and its return take 13 to 14 cycles, and 3 to 5 natively (Xeon 8370C, EPYC 9V74). Many checks
+  share the rest, each worth 0 to 2. Leaving the guest's flags saved from the call to the landing would save 3 to 5, and isn't built yet.
+  `work/x86-links-return`.
+
 ### Interrupts
 
 Every link that goes backward or leaves the page, and every indirect jump, polls one word. Between polls, guest
@@ -249,7 +262,13 @@ under 1 ms when each of 4,096 instructions takes the slow path. A signal would c
 host instructions; a poll reaches a running thread in 52 to 158 ns (measured).
 
 With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `iret` raise it again. `cli`, `sti`, `pushfq` and
-`popfq` run in generated code; an `sti` or `popfq` that would let a waiting interrupt in leaves for the interpreter instead.
+`popfq` run in generated code; an `sti` or `popfq` that would let a waiting interrupt in leaves for the interpreter instead. So do
+`cld` and `std`: they change DF in the area's RFLAGS, which the string stub and the interpreter read. The host's own DF stays 0.
+
+An `iretq` of CPL 0 goes through a stub. It reads the frame and the descriptors of CS and SS through the kernel's TLB every time, and
+has the interpreter run the instruction unless they are the flat ones that `syscall` and `sysretq` load, or a null SS for a return to
+the kernel. So nobody can tell that the interpreter wasn't there: a changed table, a segment register that has to be emptied, NT, an NMI's
+handler, TF, AC and an interrupt that waits for IF are all its business. RF, which a page fault's frame has, goes off with the jump.
 
 `syscall`, `sysretq` and `swapgs` run there too. What the first two load is worked out when an MSR or control register they depend on changes.
 A `sysretq` that loads RFLAGS.TF is the interpreter's, and has its #DB before the user's first instruction. That is measured on AMD's EPYC

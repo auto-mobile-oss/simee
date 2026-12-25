@@ -15,7 +15,7 @@ fn the_areas_parts_do_not_overlap() {
     assert_eq!(area::BOTH_TLB + tlb, area::LEN);
     const { assert!(area::REQUEST + 128 <= area::SAVED_FLAGS && area::SAVED_FLAGS + 2 <= area::SPILL) };
     assert_eq!(area::SPILL + 8 * area::SPILL_WORDS, area::STACK_ENTRY[0]);
-    const { assert!(area::STACK_ENTRY[1] + 32 <= area::stub::MISS && area::stub::LEAVE + 8 <= area::RUNTIME) };
+    const { assert!(area::STACK_ENTRY[1] + 32 <= area::stub::MISS && area::stub::IRET + 8 <= area::RUNTIME) };
     assert_eq!(area::TLB_ENTRIES as usize * emu_x86math::ENTRY as usize, tlb);
     assert_eq!(area::USER % 4096, 0, "views are mapped by the page");
     assert_eq!(area::page_offset(u64::MAX) + 4, pages);

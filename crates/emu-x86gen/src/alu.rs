@@ -167,6 +167,8 @@ pub(crate) enum Kind {
     Hold,
     /// `sti`.
     Release,
+    /// `std`, or `cld`.
+    Direction(bool),
     PopFlags,
     /// `stac`, or `clac`.
     Access(bool),
@@ -374,6 +376,7 @@ impl Shape {
             }
             0xfa => self.kind = Kind::Hold,
             0xfb => self.kind = Kind::Release,
+            0xfc | 0xfd => self.kind = Kind::Direction(byte == 0xfd),
             // `pause` ends the block: the machine counts them, for a vCPU that waits for one that has no CPU to run on.
             0x90 if insn.op() == Op::Pause => return None,
             0x90 if raw.rex & 1 == 0 => self.kind = Kind::Nop,
@@ -442,7 +445,7 @@ impl Shape {
                 (self.kind, self.implicit) = (Kind::Counter { aux }, bit(RAX) | bit(RDX) | if aux { bit(RCX) } else { 0 });
             }
             Op::Stac | Op::Clac => self.kind = Kind::Access(insn.op() == Op::Stac),
-            Op::Syscall | Op::Sysretq => self.flow(insn, raw)?,
+            Op::Syscall | Op::Sysretq | Op::Iretq => self.flow(insn, raw)?,
             Op::Bsf | Op::Bsr => (self.reg_is, self.rm_is) = (update(size), read(size)),
             Op::Popcnt => {
                 self.opcode.rep = 0xf3;
@@ -540,6 +543,7 @@ impl Shape {
             | Kind::Lea
             | Kind::SwapGs
             | Kind::Hold
+            | Kind::Direction(_)
             | Kind::Access(_)
             | Kind::Counter { .. } => false,
         }
@@ -547,7 +551,7 @@ impl Shape {
 
     /// Only for CPL 0.
     pub fn privileged(&self) -> bool {
-        matches!(self.kind, Kind::SwapGs | Kind::Hold | Kind::Release | Kind::Access(_) | Kind::Flow(Flow::Sysret))
+        matches!(self.kind, Kind::SwapGs | Kind::Hold | Kind::Release | Kind::Access(_) | Kind::Flow(Flow::Sysret | Flow::Iret))
     }
 
     /// Nothing can come between it and the instruction before it: it neither faults nor leaves.
@@ -599,6 +603,7 @@ pub(crate) fn known_effect(insn: &Insn, raw: &Raw, s: &Shape) -> Option<(Effect,
                 | Kind::Leave
                 | Kind::Hold
                 | Kind::Release
+                | Kind::Direction(_)
                 | Kind::Access(_)
                 | Kind::Selector(_)
                 | Kind::Counter { .. }
@@ -700,6 +705,12 @@ impl Gen<'_> {
             Kind::Hold => {
                 self.flags.clobber(true, &mut self.asm, self.counts);
                 self.asm.alu_imm(Alu::And, Rm::area(area::STATE + offset::RFLAGS), !(rflags::IF as i32), 4);
+            }
+            // The host's own stays 0: what reads the guest's is the string instructions' stub, and the interpreter.
+            Kind::Direction(down) => {
+                self.flags.clobber(true, &mut self.asm, self.counts);
+                let (op, value) = if down { (Alu::Or, rflags::DF as i32) } else { (Alu::And, !(rflags::DF as i32)) };
+                self.asm.alu_imm(op, Rm::area(area::STATE + offset::RFLAGS), value, 4);
             }
             Kind::Release => self.release(next.is_some_and(|n| n.shape.stays())),
             Kind::PopFlags => self.pop_flags(d),

@@ -51,6 +51,7 @@
 //! | [`INDIRECT`](area::stub::INDIRECT) | `jmp` | the block's `CodeMode` bits | guest address to go to | never |
 //! | [`SYSCALL`](area::stub::SYSCALL) | `jmp` | | | never |
 //! | [`SYSRET`](area::stub::SYSRET) | `jmp` | | guest rcx | never |
+//! | [`IRET`](area::stub::IRET) | `call` | | | see below |
 //!
 //! After one that never comes back the block needs no code. Every stub leaves the guest's registers,
 //! xmm, MXCSR, x87, [`area::SPILL`] and [`area::SAVED_FLAGS`] as they were. r10, r11 and the host's
@@ -67,6 +68,13 @@
 //! `SYSCALL` takes over with guest rcx written already and the flags in the host's. `SYSRET` takes them from guest r11, so the
 //! host's are free. Before that the block looks that guest r11 has none of the bits in [`area::HELD_FLAGS`], and that
 //! rcx is canonical. Both stubs then go on as `INDIRECT` does.
+//!
+//! ## `iretq`
+//!
+//! `IRET` runs one of CPL 0, in code that may not touch user pages, on what the kernel's first-level TLB has. It reads the frame and
+//! both descriptors each time, and goes on as `SYSRET` does when they are the flat ones that `syscall` and `sysretq` load without
+//! looking. It comes back with everything as it was when it didn't run it: r11 is 0 when it is the interpreter's, and otherwise
+//! r10 and r11 are what `MISS` takes for the page that isn't there. The block calls that and `IRET` again, but not for ever.
 //!
 //! ## `rep movs` and `rep stos`
 //!
@@ -489,6 +497,8 @@ pub mod area {
         pub const STRING: usize = 0x8e0;
         /// The instruction at the address in r11 is for the interpreter.
         pub const LEAVE: usize = 0x8e8;
+        /// A guest's `iretq` in CPL 0.
+        pub const IRET: usize = 0x8f0;
     }
 
     /// A 64-bit word each: the `CodeMode` that `syscall` and `sysretq` lead to, or 0.
@@ -501,7 +511,7 @@ pub mod area {
     /// The host address of the code cache's first byte. A jump cache entry's host offset counts from it.
     pub const CODE_BASE: usize = 0x8a8;
     /// From here to the kernel's TLB is the runtime's own.
-    pub const RUNTIME: usize = 0x8f0;
+    pub const RUNTIME: usize = 0x900;
 
     /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
     pub const TALLY: usize = 0xe80;
