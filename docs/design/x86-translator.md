@@ -285,7 +285,9 @@ entered by the jump cache when that has it.
 - **One lock, held briefly.** Who changes something takes it. Many short holds in a row keep the others out as long as one long hold does, for who
   unlocks and locks again is there before who has to wake up (measured), so the retirement is spread over the new blocks. The vCPUs are told to
   forget once for 500 retired blocks, since that costs each its jump cache. Until then the blocks' pages keep their marks, and a store to one of
-  them finds that its page is owed an order, and gives it.
+  them finds that its page is owed an order, gives it, and waits for who is in translated code, though it removes nothing itself
+  (`Removed::has_told`). Shorter holds yet didn't help: 2 blocks after every new one, or in the hold that adds it, made a boot with 4 vCPUs
+  no faster than 8 after every 4th.
 - **What is only read takes no lock**: a block by its key (a table), and by a host offset its number, its points, whether it is still there, and its
   page's number (`Index`). That one is only added to, for each chunk: records and points in segments of `OnceLock`, and a count that is stored
   last. A removed block's record stays, marked dead before `removals` changes and before a mark goes. A region is emptied only when no vCPU can
@@ -404,7 +406,7 @@ is a ring entry on a page without code.
 when it stored through another linear address or another CPU stored (SDM volume 3A, 9.1.3 and 12.6). AMD needs nothing for a CPU's own stores, through
 any address, and allows a store inside an aligned 8 bytes under a CPU that runs them (APM volume 2, 7.6.1). A page's bits are by physical
 address, and a store that removed blocks returns when nobody is in one, which is more than either asks. It doesn't wait for who is still in a
-block that was retired before, of which it finds nothing. No guest that serializes can
+block that was retired, and that the vCPUs were told to forget, before the store. No guest that serializes can
 tell whether the store waited: its serializing instruction ends the block. One that only watches for a flag can.
 
 **What Android does.** ART's JIT writes code through a second mapping of the same memory, then publishes a pointer, and other threads jump through it.
