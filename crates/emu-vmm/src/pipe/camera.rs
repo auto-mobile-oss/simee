@@ -547,7 +547,8 @@ impl Session {
 
     /// `frame dim=WxH pix=<fourcc> offset=<n>`: the frame goes into the guest buffer at `offset`
     /// in the address-space area (a guest-physical address is accepted too). The buffer is claimed
-    /// before the wait for the frame: one freed by then, its process killed, isn't written to.
+    /// before the wait for the frame: one freed by then, its process killed, is nobody else's until
+    /// the frame is written.
     fn frame_to_buffer(&mut self, facing: Facing, param: &str, offset: u64) -> Vec<u8> {
         let Some(blocks) = self.blocks.clone() else { return ko("no address space for offset frames") };
         let started = self.started.as_ref().map(|s| (s.width, s.height, s.format.fourcc()));
@@ -570,7 +571,7 @@ impl Session {
         if !write_frame(&frame, width as usize, height as usize, format, &mut bytes) {
             return ko("conversion failed");
         }
-        if buffer.write(&bytes) { ok() } else { ko("the buffer was freed") }
+        if buffer.write(&bytes) { ok() } else { ko("offset out of range") }
     }
 
     /// The linked source subscribed at `width` x `height`; when it can't be opened, the test card
@@ -865,30 +866,30 @@ mod tests {
     }
 
     /// While this source opens, the process that asked for the frame is killed: its buffer goes, and
-    /// the next process gets the same place.
+    /// the next process gets one.
     struct KillsTheApp(Arc<GoldfishAddressSpace>);
 
     impl sim_camera::Opener for KillsTheApp {
         fn open(&self, _: &SourceSpec, _: FrameSpec) -> sim_camera::Result<Box<dyn sim_camera::Source>> {
             assert!(unblock(&self.0, 0));
-            assert_eq!(block(&self.0, 1 << 20), Some(0));
+            assert_eq!(block(&self.0, 1 << 19), Some(1 << 19), "not the one waiting for its frame");
             sim_camera::synth::open(&SourceSpec::parse("solid:red").expect("red"))
         }
     }
 
     #[test]
-    fn a_frame_for_a_buffer_freed_meanwhile_goes_nowhere() {
+    fn a_frame_for_a_buffer_freed_meanwhile_reaches_no_other_buffer() {
         let (d, area, blocks) = address_space();
-        assert_eq!(block(&d, 1 << 20), Some(0));
+        assert_eq!(block(&d, 1 << 19), Some(0));
         let c = Arc::new(Cameras::with_opener(KillsTheApp(d), Duration::from_millis(40)));
         c.link(Facing::Back, Some(SourceSpec::Webcam("cam".into())));
         let mut s = Session::new(Some(Facing::Back), c, Some(blocks));
-        let q = format!("frame dim=176x144 pix={} offset=0", CameraFormat::Rgb32.fourcc());
-        assert_eq!(payload(&s.handle(&q)), b"ko:the buffer was freed\0");
-        let mut all = vec![0xff; 1 << 20];
-        area.read(area.base(), &mut all).expect("read");
-        assert!(all.iter().all(|&b| b == 0), "the next process's buffer is as it got it");
-        assert_eq!(payload(&s.handle(&q)), b"ok\0", "the next request names the new buffer");
+        let q = |at: u64| format!("frame dim=176x144 pix={} offset={at}", CameraFormat::Rgb32.fourcc());
+        assert_eq!(payload(&s.handle(&q(0))), b"ok\0", "to nobody");
+        let mut next = vec![0xff; 1 << 19];
+        area.read(area.base() + (1 << 19), &mut next).expect("read");
+        assert!(next.iter().all(|&b| b == 0), "the next process's buffer is as it got it");
+        assert_eq!(payload(&s.handle(&q(1 << 19))), b"ok\0", "the next request names the new buffer");
     }
 
     #[test]
