@@ -1076,7 +1076,9 @@ passes leaves a green job and one `FLAKY` line in its log. `python3 -I scripts/c
 `<flakyFailure>` as a Markdown line for a job summary, and prints a `::warning title=Flaky test::`
 annotation per test under `GITHUB_ACTIONS`. It never fails on a flaky test (exit 0); a missing,
 empty or malformed report exits 2. A test that failed every try is not flaky: nextest fails the job
-for it. Each nextest run rewrites the same `junit.xml`, so a job with several runs has to call the
+for it, and the same call lists it and prints `::error title=failed test::<binary> <test>`, which
+`scripts/ci/stale_base.py` compares with main's failures, in whichever job they ran (#4324; the `windows` jobs use `cargo test`,
+which writes no report, so they are still matched by step). Each nextest run rewrites the same `junit.xml`, so a job with several runs has to call the
 script after each. `scripts/ci/flaky-report.sh [report]` is that step: it runs the script on the
 report, writes the list to the job summary, deletes the report (a later run that stops before
 writing one then finds none, not the last run's flaky tests) and always exits 0, even for a missing
