@@ -1453,7 +1453,7 @@ impl Maker {
             for _ in 0..20 {
                 *place = self.address();
                 if let Some(page) = written {
-                    *place = page | *place % PAGE;
+                    *place = page + *place % PAGE;
                 }
                 if matches!(self.world.translate(&self.setup, *place, Access::Fetch, user, false), Ok(Found::Frame(_))) {
                     break;
@@ -1813,13 +1813,14 @@ fn number(name: &str) -> Option<u64> {
     std::env::var(name).ok().map(|n| n.parse().unwrap_or_else(|_| panic!("{name} isn't a number")))
 }
 
+const SEEDS: u64 = 16;
 const WALKS: usize = 200;
 const _: () = assert!(WALKS <= MOST_WALKS);
 
 #[test]
 fn whatever_is_invalidated_no_stale_block_runs() {
     let first = number("SIMEE_X86_INVALIDATE_SEED").unwrap_or(1);
-    let seeds = number("SIMEE_X86_INVALIDATE_SEEDS").unwrap_or(16);
+    let seeds = number("SIMEE_X86_INVALIDATE_SEEDS").unwrap_or(SEEDS);
     let driver = driver();
     let mut wrong = String::new();
     let mut failed = 0;
@@ -1860,10 +1861,11 @@ fn whatever_is_invalidated_no_stale_block_runs() {
         "{walks} walks, {long} of them long, through {visits} functions with {faults} page faults; {thrown} thrown away; {evictions} evictions, {invalidated} blocks taken away"
     );
     assert!(failed == 0, "{failed} runs of {seeds} seeds were wrong\n{wrong}");
-    // With so many seeds the programs are about functions that run, not about faults, and some have a small cache.
-    if seeds >= 16 {
+    // In the usual run the programs are about functions that run, not about faults, and some have a small cache. Other seeds may have
+    // another mix.
+    if (first, seeds) == (1, SEEDS) {
         assert!(walks >= seeds * WALKS as u64 && long * 4 > walks && faults * 4 < visits);
-        assert!(!engines().contains(&Engine::Translate) || evictions > 10);
+        assert!(!engines().contains(&Engine::Translate) || evictions > 40);
     }
 }
 
