@@ -288,6 +288,12 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   6975P-C, four alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51848914956, 2026-12-25): the first boot took 70.7 s (70.0 to 72.5)
   against 72.0 (71.2 to 72.7), the second 36.6 (36.5 to 37.7) against 37.2 (36.3 to 38.0). That is inside the spread, and starting programs
   took as long. `work/4837-jump-index`.
+- **A chunk of 64 KiB for each vCPU's new code**, filled without the cache's lock: a boot with 4 vCPUs gained 3%, and one with 1 vCPU lost 3%. API 36
+  to completed on an EPYC 9V74, five alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51857899337, 2026-12-25): with 4 vCPUs 45.6 s (45.0 to
+  46.1) against 47.0 (46.7 to 47.8), with 1 vCPU 79.9 (79.7 to 83.2) against 77.6 (75.9 to 78.8). An EPYC 7763 and a Xeon 8573C showed the same two
+  signs. Most of the gain isn't the lock but where the code is. On an EPYC 7763 with 4 vCPUs (run 51863034736, five rounds) the chunks took 49.4 s,
+  chunks written under the lock 50.3, and one place for all 51.9. That two vCPUs' code shares cache lines is not why: another's code from the next
+  line on took 51.9 too. It is 335 lines more in the sources and 660 in tests and models, for records that no longer come in the order of their addresses. `work/4838-chunks`.
 - **MXCSR always loaded at an entry**, not only when it isn't there already: neither built nor measured in a boot.
 
 ### Interrupts
