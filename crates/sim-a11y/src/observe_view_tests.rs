@@ -989,8 +989,11 @@ fn a_view_of_a_display_selection_is_the_cut_the_tree_or_the_frame_as_it_is() {
     let tree = view_of(&raw, key(true, DisplaySel::Active), Some(36)).expect("a tree");
     assert_eq!(tree["view"], json!({"name": "automobile", "display": 1, "api": 36}));
     assert_eq!(tree["primary_window"]["window"], 3);
-    let e = view_of(&raw, key(true, DisplaySel::All), None).expect_err("one display's rules");
-    assert!(e.contains("reads one display"), "{e}");
+    // Every display (#4552): the active one's tree, and the others' beside it, each a frame.
+    let mut all = view_of(&raw, key(true, DisplaySel::All), Some(36)).expect("trees");
+    let others = all.as_object_mut().expect("a frame").remove(OTHER_DISPLAYS);
+    assert_eq!(all, tree);
+    assert_eq!(others, Some(json!([automobile(&raw, 0, Some(36)).expect("display 0's")])));
 }
 
 #[test]

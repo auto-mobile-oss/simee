@@ -959,9 +959,17 @@ pub fn view_args(p: &Value, platform: Platform, method: &str) -> Result<ViewArgs
         return Err("`display` is Android's: it picks the windows AutoMobile's capture reads for one display".to_owned());
     }
     if automobile && display == Some(DisplaySel::All) {
-        return Err("`view: automobile` reads one display: AutoMobile's rules are a display's, with one primary window and one \
-                    occlusion scope; give `display` an id or `active`, or `view: raw` for every display"
-            .to_owned());
+        // `observe` answers a frame for each display (#4552); a diff leads from one frame to the next.
+        if method != "observe" {
+            return Err("with `view: automobile`, `watch` reads one display: its diffs are of one frame, and that view has one for each \
+                        display; give `display` an id or `active`, or `view: raw` for every display"
+                .to_owned());
+        }
+        if p.get("scope").is_some_and(|s| !s.is_null()) {
+            return Err("`scope` cuts one frame, and `view: automobile` with `display: all` has one for each display: give `display` an \
+                        id or `active`"
+                .to_owned());
+        }
     }
     let supplement = opt_bool(p, "supplement")?.unwrap_or(false);
     if supplement {
