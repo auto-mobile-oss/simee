@@ -5,7 +5,7 @@ use emu_x86cpu::{Activity, Event};
 use super::system::*;
 use super::*;
 use crate::deliver::{Entry, enter_handler};
-use crate::{Shutdown, deliver};
+use crate::{Refusal, Stop, deliver};
 
 const fn handler(vector: u8) -> u64 {
     HANDLERS + 16 * vector as u64
@@ -100,7 +100,7 @@ fn rf_in_the_pushed_flags() {
 fn refused(s: &CpuState, ram: &Ram) -> Exception {
     let (mut after, mut ram_after) = (s.clone(), ram.clone());
     let entry = Entry { ext: 1, software: false, rip: s.rip, flags: s.rflags, vector: 0x20, code: Some(9) };
-    let error = enter_handler(&mut after, &mut ram_after, &entry).expect_err("a fault");
+    let Err(Refusal::Fault(error)) = enter_handler(&mut after, &mut ram_after, &entry) else { panic!("no fault") };
     assert_eq!((&after, &ram_after), (s, ram), "changed before {error:?}");
     error
 }
@@ -239,7 +239,7 @@ fn two_faults_at_once() {
             assert_eq!((ran, s.rip), (Ok(()), handler(vector)), "{event:?} {missing:?}");
             assert_eq!(ram.peek(RSP0 - 48, 8), if vector == DF { 0 } else { (missing[0] as u64) * 8 + 3 });
         } else {
-            assert_eq!((ran, s.activity, s.rip), (Err(Shutdown), Activity::Shutdown, CODE), "{event:?} {missing:?}");
+            assert_eq!((ran, s.activity, s.rip), (Err(Stop::Shutdown), Activity::Shutdown, CODE), "{event:?} {missing:?}");
         }
     }
 }
@@ -357,7 +357,7 @@ fn real_mode_interrupts() {
     deliver(&mut s, &mut ram, Event::Exception(GP0)).expect("a good table");
     assert_eq!(s.gpr[4], STACK - 6);
     s.idt.limit = 0;
-    assert_eq!(deliver(&mut s, &mut ram, Event::Nmi), Err(Shutdown));
+    assert_eq!(deliver(&mut s, &mut ram, Event::Nmi), Err(Stop::Shutdown));
 }
 
 // IRET.
@@ -498,4 +498,33 @@ fn iret_inside_compatibility_mode_leaves_the_stack_segment() {
     ram.poke(STACK, &[0x2000u32, UCODE32.into(), 2].map(u32::to_le_bytes).concat());
     goes(&mut s, &mut ram, &[0xcf]);
     assert_eq!((s.rip, s.gpr[4], s.cpl()), (0x2000, STACK + 12, 3));
+}
+
+/// `Ram` refuses one access that goes on at 0.
+#[test]
+fn a_frame_or_a_gate_across_the_top_of_memory_is_two_accesses() {
+    let (mut s, mut ram) = kernel();
+    s.gpr[4] = 0x10;
+    let event = Event::Exception(GP0);
+    let mut before = ram.clone();
+    deliver(&mut s, &mut ram, event).expect("a good table");
+    assert_eq!((s.rip, s.gpr[4]), (handler(13), 0x20u64.wrapping_neg()));
+    assert_eq!(values(&ram, 0x20u64.wrapping_neg(), 8, 4), [0, CODE, KCODE.into(), rflags::ONE | rflags::RF]);
+    assert_eq!(values(&ram, 0, 8, 2), [0x10, KDATA.into()]);
+    // The push at 0 fails, and nothing has been written.
+    let (mut s, _) = kernel();
+    s.gpr[4] = 0x10;
+    before.no_write.insert(3);
+    let untouched = before.clone();
+    let entry = Entry { ext: 1, software: false, rip: s.rip, flags: s.rflags, vector: 0x20, code: None };
+    assert_eq!(enter_handler(&mut s, &mut before, &entry), Err(Refusal::Fault(Exception::page_fault(2, 3))));
+    assert_eq!(before, untouched);
+
+    // Gate 0's second half is at 0.
+    let (mut s, mut ram) = kernel();
+    let gate = gate(0xe, 0, KCODE, 0xffff_8000_0000_0040, 0);
+    s.idt.base = 8u64.wrapping_neg();
+    ram.poke(s.idt.base, &gate);
+    deliver(&mut s, &mut ram, Event::Interrupt(0)).expect("a good gate");
+    assert_eq!(s.rip, 0xffff_8000_0000_0040);
 }

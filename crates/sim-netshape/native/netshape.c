@@ -19,6 +19,10 @@
 // - Bandwidth token buckets are single atomics advanced by compare-and-swap.
 // docs/research/netshape-overhead.md compares this with other interposers.
 //
+// Going offline also ends the TCP streams that are already open (#4102). An idle app makes no call
+// that would notice, so one thread per process, started by its first remote connect and asleep while
+// no remote socket is open, looks every 250 ms and shuts the matching streams down (sweep).
+//
 // NETSHAPE_HOST_TEST builds the portable core into a host program (native/netshape_test.c): no
 // interposing and none of the Apple-only hooks.
 #include <arpa/inet.h>
@@ -28,6 +32,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -61,6 +66,9 @@
 #endif
 #ifndef NETSHAPE_RANDOM
 #define NETSHAPE_RANDOM(n) arc4random_uniform(n)
+#endif
+#ifndef NETSHAPE_PEERNAME // host tests give loopback sockets remote peers
+#define NETSHAPE_PEERNAME(fd, sa, len) getpeername(fd, sa, len)
 #endif
 #ifndef NETSHAPE_COUNT // host tests count rule matches and socket-type lookups
 #define NETSHAPE_COUNT(what) ((void)0)
@@ -138,9 +146,29 @@ static void compile_rule(rule_t *r) {
     r->bits = bits < 0 || bits > len * 8 ? len * 8 : bits;
 }
 
+/// Whether this process is the app `id`, or an extension of it (whose own id starts with the
+/// app's). launchd names it: `UIKitApplication:<id>[...]`, or an extension's id.
+static int is_app(const char *id) {
+    static const char ui[] = "UIKitApplication:";
+    const char *own = getenv("XPC_SERVICE_NAME");
+    if (!own) return 0;
+    int app = !strncmp(own, ui, sizeof ui - 1);
+    if (app) own += sizeof ui - 1;
+    size_t n = strlen(id);
+    return !strncmp(own, id, n) && (app ? own[n] == '[' || !own[n] : own[n] == '.');
+}
+
 static void parse_line(parser_t *ps, char *line) {
     char key[64];
     long value;
+    // `app <bundle id> <line>`: a line for that app's processes alone.
+    if (!strncmp(line, "app ", 4)) {
+        char *id = line + 4, *rest = strchr(id, ' ');
+        if (!rest) return;
+        *rest = 0;
+        if (!is_app(id)) return;
+        line = rest + 1;
+    }
     if (!strncmp(line, "rule ", 5)) {
         if (ps->nrules >= MAX_RULES) return;
         rule_t *r = &ps->rules[ps->nrules];
@@ -318,10 +346,12 @@ static void reload(void) {
     int64_t t = now_ns(), next = atomic_load_explicit(&g_next_check, memory_order_relaxed);
     if (t < next) return;
     if (atomic_load_explicit(&g_loaded, memory_order_acquire)) {
-        if (!atomic_compare_exchange_strong_explicit(&g_next_check, &next, t + CHECK_NS, memory_order_relaxed, memory_order_relaxed))
-            return;
+        // Taken before the next check is set: one that finds the lock held (by a sweep) stays due.
         if (pthread_mutex_trylock(&g_reload_lock) != 0) return;
-        check_profile();
+        if (t >= atomic_load_explicit(&g_next_check, memory_order_relaxed)) {
+            atomic_store_explicit(&g_next_check, t + CHECK_NS, memory_order_relaxed);
+            check_profile();
+        }
         pthread_mutex_unlock(&g_reload_lock);
         return;
     }
@@ -430,8 +460,9 @@ static int net_match(const struct sockaddr *sa, const rule_t *r) {
     return !rest || !((have[whole] ^ r->net[whole]) & (0xff00 >> rest) & 0xff);
 }
 
-/// Index + 1 of the first rule matching the peer `sa`, or 0.
-static int match_rule(const struct sockaddr *sa) {
+/// Index + 1 of the first rule matching the peer `sa`, or 0. `own` is the name the connection gave
+/// itself, when known: hosts can share an address, and the names learned for one keep only the last.
+static int match_peer(const struct sockaddr *sa, const char *own) {
     if (!sa) return 0;
     reload(); // the first connection in a process may come before anything else loaded the rules
     if (!atomic_load_explicit(&g_nrules_hint, memory_order_relaxed)) return 0;
@@ -442,12 +473,17 @@ static int match_rule(const struct sockaddr *sa) {
     for (int i = 0; i < g_nrules && !hit; i++) {
         const rule_t *r = &g_rules[i];
         if (r->any || net_match(sa, r)) { hit = i + 1; break; }
-        if (named < 0) named = name_of(sa, name, sizeof name); // looked up once, when a rule needs it
+        if (named < 0) { // looked up once, when a rule needs it
+            if (own) snprintf(name, sizeof name, "%s", own);
+            named = own ? 1 : name_of(sa, name, sizeof name);
+        }
         if (named && suffix_match(name, r->pattern)) hit = i + 1;
     }
     pthread_mutex_unlock(&g_lock);
     return hit;
 }
+
+static int match_rule(const struct sockaddr *sa) { return match_peer(sa, NULL); }
 
 /// Index + 1 of the first rule matching a hostname (for DNS lookups), or 0.
 static int match_rule_name(const char *name) {
@@ -522,10 +558,16 @@ enum {
     FD_DEBT = 1u << 4,   // TCP: handshake round trip owed by the first receive
     FD_TYPED = 1u << 5,  // FD_DGRAM is known (always, once shaped)
     FD_DGRAM = 1u << 6,  // SOCK_DGRAM
+    FD_CUT = 1u << 7,    // TCP: ended by going offline; its I/O fails
     FD_RULE_SHIFT = 8,   // bits 8-15: the peer's matching rule index + 1, 0 = none
     FD_RULE = 0xffu << FD_RULE_SHIFT,
+    FD_HELD = 1u << 16,  // sweep is looking at the socket: the number mustn't be closed or reused
+    FD_NAMED = 1u << 17, // g_stream_name has its host: the one learned for its address when it
+                         // connected, then (TCP) the one its first bytes gave
 };
 static _Atomic uint32_t g_fd[MAX_FD];
+static char g_stream_name[MAX_FD][128]; // only the pages of numbers that are used are ever resident
+static _Atomic int g_watch_pid;         // the process whose thread sweeps (a fork's child has none)
 // libSystem's own socket calls can call each other (recv -> recvfrom); count only the outermost.
 static __thread int g_depth;
 // Set by the constructor, once the process's libSystem is initialized. Until then no hook touches
@@ -546,19 +588,56 @@ static uint32_t fd_get(int fd) { return fd >= 0 && fd < MAX_FD ? atomic_load_exp
 
 static int fd_rule(uint32_t st) { return (int)((st & FD_RULE) >> FD_RULE_SHIFT); }
 
+/// Whether state `st` is held by a thread of this process.
+static int held(uint32_t st) { return (st & FD_HELD) && getpid() == atomic_load_explicit(&g_watch_pid, memory_order_relaxed); }
+
 /// Clears then sets bits of an fd's state, writing only if that changes it. Returns the old state.
+/// Clearing FD_HELD waits for the holder to let go: a few system calls that never block, and only a
+/// shaped socket is ever held, so no other descriptor waits.
 static uint32_t fd_update(int fd, uint32_t clear, uint32_t set) {
     if (fd < 0 || fd >= MAX_FD) return 0;
     uint32_t old = atomic_load_explicit(&g_fd[fd], memory_order_relaxed);
-    while (((old & ~clear) | set) != old &&
-           !atomic_compare_exchange_weak_explicit(&g_fd[fd], &old, (old & ~clear) | set, memory_order_relaxed, memory_order_relaxed)) {}
+    while (((old & ~clear) | set) != old) {
+        if (held(old & clear)) {
+            sleep_ns(20000);
+            old = atomic_load_explicit(&g_fd[fd], memory_order_relaxed);
+        } else if (atomic_compare_exchange_weak_explicit(&g_fd[fd], &old, (old & ~clear) | set, memory_order_acq_rel, memory_order_relaxed)) {
+            break;
+        }
+    }
     return old;
 }
 
 /// A closed or newly created fd starts unshaped.
-static void fd_reset(int fd) {
-    if (fd >= 0 && fd < MAX_FD) atomic_store_explicit(&g_fd[fd], 0, memory_order_relaxed);
+static void fd_reset(int fd) { fd_update(fd, ~0u, 0); }
+
+/// Holds a shaped socket's number: until fd_release, a close or reuse we can see waits. Returns 0,
+/// holding nothing, when it isn't shaped (any more).
+static int fd_hold(int fd) {
+    uint32_t old = fd_get(fd);
+    while (old & FD_SHAPED) {
+        if (held(old)) {
+            sleep_ns(20000);
+            old = fd_get(fd);
+        } else if (atomic_compare_exchange_weak_explicit(&g_fd[fd], &old, old | FD_HELD, memory_order_acq_rel, memory_order_relaxed)) {
+            return 1;
+        }
+    }
+    return 0;
 }
+
+static void fd_release(int fd) { atomic_fetch_and_explicit(&g_fd[fd], ~(uint32_t)FD_HELD, memory_order_release); }
+
+/// Whether going offline ended the stream on `fd` (errno set).
+static int is_cut(int fd) {
+    if (!(fd_get(fd) & FD_CUT)) return 0;
+    errno = ECONNRESET;
+    return 1;
+}
+
+/// A call's result `r` on `fd`: one that was blocked when its stream was cut woke with an end of
+/// file or EPIPE, and fails as the next call will.
+static ssize_t or_cut(int fd, ssize_t r) { return r <= 0 && is_cut(fd) ? -1 : r; }
 
 static uint32_t sock_type(int fd) {
     NETSHAPE_COUNT(sockopts);
@@ -701,8 +780,15 @@ static int admit(int fd, const struct sockaddr *sa) {
         fd_update(fd, ~(uint32_t)FD_TSTAMP, 0);
         return 0;
     }
-    int rule = match_rule(sa);
+    // Its host's name is kept from here: another host's lookup may give the address a new one.
+    char name[sizeof g_stream_name[0]];
+    int named = name_of(sa, name, sizeof name), rule = match_peer(sa, named ? name : NULL);
     uint32_t type = sock_type(fd); // read afresh at every remote connect
+    if (named && fd >= 0 && fd < MAX_FD) {
+        fd_update(fd, ~(uint32_t)FD_TSTAMP, 0); // unshaped, so no sweep reads the name meanwhile
+        memcpy(g_stream_name[fd], name, sizeof name);
+        type |= FD_NAMED;
+    }
     fd_update(fd, ~(uint32_t)FD_TSTAMP, FD_SHAPED | type | (uint32_t)rule << FD_RULE_SHIFT);
     profile_t p = effective(rule);
     if (p.offline) {
@@ -800,14 +886,20 @@ static int http_host(const unsigned char *b, size_t n, char *out, size_t outlen)
 
 /// Inspects the first outgoing bytes of a shaped TCP socket (state `st`) for its hostname (TLS SNI
 /// or HTTP Host), learns it and re-matches rules. Returns -1 with errno set if a hostname rule makes
-/// it offline.
+/// it offline, or going offline ended it.
 static int inspect_first(int fd, uint32_t st, const void *buf, size_t n) {
+    if ((st & FD_CUT) && is_cut(fd)) return -1;
     if ((st & (FD_SHAPED | FD_DGRAM | FD_SEEN)) != FD_SHAPED || !buf || n == 0 || (fd_update(fd, 0, FD_SEEN) & FD_SEEN)) return 0;
     char name[128];
     if (!tls_sni(buf, n, name, sizeof name) && !http_host(buf, n, name, sizeof name)) return 0;
     struct sockaddr_storage peer;
     socklen_t len = sizeof peer;
-    if (getpeername(fd, (struct sockaddr *)&peer, &len) != 0) return 0;
+    if (NETSHAPE_PEERNAME(fd, (struct sockaddr *)&peer, &len) != 0) return 0;
+    if (fd_hold(fd)) { // no sweep reads the name meanwhile
+        memcpy(g_stream_name[fd], name, sizeof name);
+        fd_update(fd, 0, FD_NAMED);
+        fd_release(fd);
+    }
     learn(name, (struct sockaddr *)&peer);
     int rule = match_rule((struct sockaddr *)&peer);
     int before = fd_rule(fd_update(fd, FD_RULE, (uint32_t)rule << FD_RULE_SHIFT));
@@ -932,11 +1024,115 @@ static void pace(int fd, ssize_t bytes, int sending) {
     if (rate > 0) bucket_wait(&g_free_at[sending != 0], bytes, rate);
 }
 
+// ---- Open sockets while offline (#4102) ----
+
+/// Ends the stream on `fd` if its peer is offline now. The rules may have changed since it
+/// connected (and with them what its state's rule index means), so its peer is matched afresh; that
+/// also leaves alone a number closed and reused where we couldn't see it.
+static void check_open(int fd) {
+    if (!fd_hold(fd)) return;
+    uint32_t st = fd_get(fd);
+    struct sockaddr_storage peer;
+    socklen_t len = sizeof peer;
+    // Still connecting (ENOTCONN): looked at again on the next sweep.
+    if (NETSHAPE_PEERNAME(fd, (struct sockaddr *)&peer, &len) == 0 && is_remote((struct sockaddr *)&peer)) {
+        int rule = match_peer((struct sockaddr *)&peer, st & FD_NAMED ? g_stream_name[fd] : NULL);
+        int offline = effective(rule).offline;
+        if (st & FD_DGRAM) {
+            // A connected datagram socket (HTTP/3) needs no ending: send_gate refuses its sends under the right rule.
+            if (offline != effective(fd_rule(st)).offline) fd_update(fd, FD_RULE, (uint32_t)rule << FD_RULE_SHIFT);
+        } else if (offline) {
+            fd_update(fd, 0, FD_CUT); // first, so a call the shutdown wakes sees it
+#ifdef SO_NOSIGPIPE
+            int on = 1; // a write we don't hook, or one blocked now, mustn't kill the app
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+            shutdown(fd, SHUT_RDWR); // wakes blocked reads and writes, select, poll and kevent
+        }
+    }
+    fd_release(fd);
+}
+
+/// Checks every shaped socket while the profile or a rule is offline, not only when that changes: a
+/// socket may still have been connecting, or its host's name unknown. Returns how many there are.
+static int sweep(void) {
+    int offline = 0, shaped = 0;
+    // No reload meanwhile: a rule's index must mean the same when it is matched and when it is read.
+    pthread_mutex_lock(&g_reload_lock);
+    for (int rule = atomic_load_explicit(&g_nrules_hint, memory_order_relaxed); rule >= 0; rule--) offline |= effective(rule).offline;
+    for (int fd = 0; fd < MAX_FD; fd++) {
+        uint32_t st = fd_get(fd);
+        if (!(st & FD_SHAPED)) continue;
+        shaped++;
+        if (offline && !(st & FD_CUT)) check_open(fd);
+    }
+    pthread_mutex_unlock(&g_reload_lock);
+    return shaped;
+}
+
+static pthread_mutex_t g_watch_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_watch_wake = PTHREAD_COND_INITIALIZER;
+static int g_watch_more; // a socket connected since the thread last went to sleep
+
+static void *watch(void *arg) {
+#ifdef __APPLE__
+    pthread_setname_np("simee.netshape");
+#endif
+    for (;;) {
+        pthread_mutex_lock(&g_watch_lock);
+        while (!g_watch_more) pthread_cond_wait(&g_watch_wake, &g_watch_lock);
+        g_watch_more = 0;
+        pthread_mutex_unlock(&g_watch_lock);
+        do {
+            sleep_ns(CHECK_NS);
+            reload();
+        } while (sweep());
+    }
+    return arg;
+}
+
+/// In a fork's child: the parent's other threads aren't here, so what they held is let go.
+static void after_fork(void) {
+    pthread_mutex_init(&g_reload_lock, NULL);
+    pthread_mutex_init(&g_lock, NULL);
+    pthread_mutex_init(&g_names_lock, NULL);
+    pthread_mutex_init(&g_watch_lock, NULL);
+    pthread_cond_init(&g_watch_wake, NULL);
+    for (int fd = 0; fd < MAX_FD; fd++)
+        if (fd_get(fd) & FD_HELD) fd_release(fd);
+}
+
+/// After a connect: has the thread sweep while `fd` is a shaped socket. Keeps errno.
+static void watch_open(int fd) {
+    if (!(fd_get(fd) & FD_SHAPED) || !atomic_load_explicit(&g_ready, memory_order_acquire)) return;
+    int err = errno;
+    pthread_mutex_lock(&g_watch_lock);
+    g_watch_more = 1;
+    if (atomic_load_explicit(&g_watch_pid, memory_order_relaxed) == getpid()) {
+        pthread_cond_signal(&g_watch_wake);
+    } else {
+        // None of the app's signal handlers run on this thread.
+        sigset_t all, old;
+        sigfillset(&all);
+        pthread_sigmask(SIG_SETMASK, &all, &old);
+        pthread_t t;
+        if (pthread_create(&t, NULL, watch, NULL) == 0) {
+            pthread_detach(t);
+            atomic_store_explicit(&g_watch_pid, getpid(), memory_order_relaxed);
+        }
+        pthread_sigmask(SIG_SETMASK, &old, NULL);
+    }
+    pthread_mutex_unlock(&g_watch_lock);
+    errno = err;
+}
+
 // ---- Interposed calls ----
 
 static int my_connect(int fd, const struct sockaddr *sa, socklen_t len) {
     if (admit(fd, sa) != 0) return -1;
-    return connect(fd, sa, len);
+    int r = connect(fd, sa, len);
+    watch_open(fd);
+    return r;
 }
 DYLD_INTERPOSE(my_connect, connect)
 
@@ -951,7 +1147,7 @@ static ssize_t my_send(int fd, const void *b, size_t n, int fl) {
         if (gate > 0) return (ssize_t)n;
     }
     if (OUTER(send(fd, b, n, fl))) pace(fd, _r, 1);
-    return _r;
+    return or_cut(fd, _r);
 }
 DYLD_INTERPOSE(my_send, send)
 
@@ -963,7 +1159,7 @@ static ssize_t my_sendto(int fd, const void *b, size_t n, int fl, const struct s
         if (gate > 0) return (ssize_t)n;
     }
     if (OUTER(sendto(fd, b, n, fl, to, tl))) pace(fd, _r, 1);
-    return _r;
+    return or_cut(fd, _r);
 }
 DYLD_INTERPOSE(my_sendto, sendto)
 
@@ -983,37 +1179,40 @@ static ssize_t my_sendmsg(int fd, const struct msghdr *m, int fl) {
         if (gate > 0) return m ? iov_total(m->msg_iov, (int)m->msg_iovlen) : 0;
     }
     if (OUTER(sendmsg(fd, m, fl))) pace(fd, _r, 1);
-    return _r;
+    return or_cut(fd, _r);
 }
 DYLD_INTERPOSE(my_sendmsg, sendmsg)
 
 static ssize_t my_recv(int fd, void *b, size_t n, int fl) {
     ssize_t _r;
     profile_t up;
+    if (shaping_idle() && is_cut(fd)) return -1;
     if (shaping_idle() && udp_delayed(fd, &up)) return udp_recv(fd, b, n, fl, NULL, NULL, &up);
     if (OUTER(recv(fd, b, n, fl))) pace(fd, _r, 0);
-    return _r;
+    return or_cut(fd, _r);
 }
 DYLD_INTERPOSE(my_recv, recv)
 
 static ssize_t my_recvfrom(int fd, void *b, size_t n, int fl, struct sockaddr *from, socklen_t *fl2) {
     ssize_t _r;
     profile_t up;
+    if (shaping_idle() && is_cut(fd)) return -1;
     if (shaping_idle() && udp_delayed(fd, &up)) return udp_recv(fd, b, n, fl, from, fl2, &up);
     if (OUTER(recvfrom(fd, b, n, fl, from, fl2))) pace(fd, _r, 0);
-    return _r;
+    return or_cut(fd, _r);
 }
 DYLD_INTERPOSE(my_recvfrom, recvfrom)
 
 static ssize_t my_recvmsg(int fd, struct msghdr *m, int fl) {
     ssize_t _r;
     profile_t up;
+    if (shaping_idle() && is_cut(fd)) return -1;
     int delayed = shaping_idle() && udp_delayed(fd, &up);
     if (OUTER(recvmsg(fd, m, fl))) {
         if (delayed && _r >= 0 && !(fl & MSG_PEEK)) deliver_at(cmsg_arrival(m), &up);
         pace(fd, _r, 0);
     }
-    return _r;
+    return or_cut(fd, _r);
 }
 DYLD_INTERPOSE(my_recvmsg, recvmsg)
 
@@ -1021,14 +1220,15 @@ static ssize_t my_write(int fd, const void *b, size_t n) {
     ssize_t _r;
     if (shaping_idle() && inspect_first(fd, fd_get(fd), b, n) < 0) return -1;
     if (OUTER(write(fd, b, n))) pace(fd, _r, 1);
-    return _r;
+    return or_cut(fd, _r);
 }
 DYLD_INTERPOSE(my_write, write)
 
 static ssize_t my_read(int fd, void *b, size_t n) {
     ssize_t _r;
+    if (shaping_idle() && is_cut(fd)) return -1;
     if (OUTER(read(fd, b, n))) pace(fd, _r, 0);
-    return _r;
+    return or_cut(fd, _r);
 }
 DYLD_INTERPOSE(my_read, read)
 
@@ -1036,14 +1236,15 @@ static ssize_t my_writev(int fd, const struct iovec *v, int c) {
     ssize_t _r;
     if (shaping_idle() && c > 0 && inspect_first(fd, fd_get(fd), v[0].iov_base, v[0].iov_len) < 0) return -1;
     if (OUTER(writev(fd, v, c))) pace(fd, _r, 1);
-    return _r;
+    return or_cut(fd, _r);
 }
 DYLD_INTERPOSE(my_writev, writev)
 
 static ssize_t my_readv(int fd, const struct iovec *v, int c) {
     ssize_t _r;
+    if (shaping_idle() && is_cut(fd)) return -1;
     if (OUTER(readv(fd, v, c))) pace(fd, _r, 0);
-    return _r;
+    return or_cut(fd, _r);
 }
 DYLD_INTERPOSE(my_readv, readv)
 
@@ -1077,8 +1278,11 @@ static int my_dup(int fd) {
 DYLD_INTERPOSE(my_dup, dup)
 
 static int my_dup2(int fd, int to) {
+    // dup2 closes `to`, but only if it succeeds: hold it meanwhile, so sweep doesn't act on the new one.
+    int holding = fd != to && fd_hold(to);
     int r = dup2(fd, to);
-    if (r >= 0 && fd != to) fd_reset(to);
+    if (r >= 0 && fd != to && to < MAX_FD) atomic_store_explicit(&g_fd[to], 0, memory_order_release);
+    else if (holding) fd_release(to);
     return r;
 }
 DYLD_INTERPOSE(my_dup2, dup2)
@@ -1110,7 +1314,9 @@ DYLD_INTERPOSE(my_getaddrinfo, getaddrinfo)
 static int my_connectx(int fd, const sa_endpoints_t *ep, sae_associd_t aid, unsigned int flags, const struct iovec *iov,
                        unsigned int iovcnt, size_t *len, sae_connid_t *cid) {
     if (ep && admit(fd, ep->sae_dstaddr) != 0) return -1;
-    return connectx(fd, ep, aid, flags, iov, iovcnt, len, cid);
+    int r = connectx(fd, ep, aid, flags, iov, iovcnt, len, cid);
+    watch_open(fd);
+    return r;
 }
 DYLD_INTERPOSE(my_connectx, connectx)
 
@@ -1164,13 +1370,14 @@ static ssize_t my_sendmsg_x(int fd, const struct msghdr_x *m, unsigned int cnt, 
         for (ssize_t i = 0; i < _r; i++) total += iov_total(m[i].msg_iov, m[i].msg_iovlen);
         pace(fd, total, 1);
     }
-    return _r;
+    return or_cut(fd, _r);
 }
 DYLD_INTERPOSE(my_sendmsg_x, sendmsg_x)
 
 static ssize_t my_recvmsg_x(int fd, const struct msghdr_x *m, unsigned int cnt, int fl) {
     ssize_t _r;
     profile_t up;
+    if (shaping_idle() && is_cut(fd)) return -1;
     int delayed = shaping_idle() && udp_delayed(fd, &up);
     if (OUTER(recvmsg_x(fd, m, cnt, fl)) && _r > 0) {
         if (delayed) {
@@ -1187,7 +1394,7 @@ static ssize_t my_recvmsg_x(int fd, const struct msghdr_x *m, unsigned int cnt, 
         }
         pace(fd, datalen(m, _r), 0);
     }
-    return _r;
+    return or_cut(fd, _r);
 }
 DYLD_INTERPOSE(my_recvmsg_x, recvmsg_x)
 
@@ -1279,6 +1486,7 @@ static const struct sockaddr *my_dnssd_get_address(dnssd_getaddrinfo_result_t re
 DYLD_INTERPOSE(my_dnssd_get_address, dnssd_getaddrinfo_result_get_address)
 
 __attribute__((constructor)) static void netshape_init(void) {
+    pthread_atfork(NULL, NULL, after_fork);
     atomic_store_explicit(&g_ready, 1, memory_order_release);
     const char *marker = getenv("SIMEE_NETSHAPE_MARK");
     if (marker) {

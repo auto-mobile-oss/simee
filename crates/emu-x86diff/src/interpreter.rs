@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use emu_x86cpu::{Activity, CpuModel, CpuState, Exception, rflags, seg, vector};
 use emu_x86dec::{Insn, Model};
-use emu_x86interp::{By, Env, Flush, Shutdown, Step, turn};
+use emu_x86interp::{By, Env, Flush, Step, Stop, turn};
 use emu_x86walk::{Access, Memory, Operation, Outcome as Walk, physical, walk};
 
 use crate::case::Case;
@@ -155,6 +155,7 @@ impl Env for Machine {
     /// Nothing is cached.
     fn flush(&mut self, _: &CpuState, _: Flush) {}
 
+    fn set_tsc_offset(&mut self, _: u64) {}
     fn tsc(&mut self) -> u64 {
         0
     }
@@ -254,7 +255,8 @@ impl Machine {
                 return End::Unsupported(why);
             }
             match done {
-                Err(Shutdown) => return End::Shutdown,
+                Err(Stop::Shutdown) => return End::Shutdown,
+                Err(Stop::Unsupported) => return End::Unsupported("the interpreter doesn't have it".into()),
                 Ok(Step::Halt) if s.activity == Activity::Halted => return End::Halt,
                 Ok(_) => {}
             }

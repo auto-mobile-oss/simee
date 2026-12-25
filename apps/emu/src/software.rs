@@ -308,9 +308,9 @@ pub fn boot(
             guest_ram_bytes: inst.plan(opts).ram_bytes,
             software_mode: true,
             rotation_unknown: instance::rotation_unknown(&avd),
-            // Neither board's guest clock is driven from here (QEMU keeps its own).
-            clock: Default::default(),
-            // The native board binds its vCPUs to it. QEMU's can't be sampled: `profile start` says so.
+            // The native board binds its vCPUs to both. QEMU keeps its own clock and its vCPUs can't be
+            // sampled, so `clock` and `profile start` say there.
+            clock: if matches!(board, Board::Native) { inst.clock.clone() } else { Default::default() },
             profiler: if matches!(board, Board::Native) { inst.profiler.clone() } else { Default::default() },
             profile_dir: emu_avd::private::private_state_dir(&avd.dir).ok(),
         },

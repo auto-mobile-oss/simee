@@ -14,6 +14,8 @@ use crate::observe::{Automation, Reader, code, coded};
 
 const NO_STOCK: &str = "system_alert has no stock path on iOS: simctl neither reads nor presses an alert; use backend native or auto";
 
+const NEXT_STEP: &str = "this button only opens the prompt's second page, which decides access: call system_alert again in about a second to read it and answer it";
+
 /// The alert showing now, `None` when there is none.
 pub(crate) fn read(reader: &mut dyn Reader, udid: &str) -> Result<Option<Alert>, String> {
     // iOS answers no windows without its automation mode.
@@ -55,7 +57,11 @@ pub(crate) fn call(s: &mut crate::Session, udid: &str, p: &Value, asked: Option<
                 Some(Err(why)) => Err(why),
                 Some(Ok(button)) => {
                     let via = press(&mut s.ios, &mut *s.observe.ios, udid, &button)?;
-                    Ok(json!({"alert": alert, "pressed": button, "via": via}))
+                    let mut out = json!({"alert": alert, "pressed": button, "via": via});
+                    if alerts::opens_next_step(&button) {
+                        out["note"] = json!(NEXT_STEP);
+                    }
+                    Ok(out)
                 }
             },
         ),

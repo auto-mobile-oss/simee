@@ -783,6 +783,14 @@ struct PrototypeRepeatInstance {
                 bindString("path", in: &markers)
                 fields["markers"] = .object(markers)
             }
+            // The marker's own placeholders stay for the tap (`PrototypeMap.markerActions`); a marker
+            // alias that repeats this row's name shadows it.
+            if fields["markers"]?.objectFields?["as"]?.stringValue != alias {
+                bindActions("onMarkerTap", in: &fields)
+            }
+        case "webView":
+            bindActions("onNavigate", in: &fields)
+            bindActions("onBlockedNavigation", in: &fields)
         case "chart":
             // A repeat-bound series path takes the row's placeholders, as Android's repeat does.
             bindList("series", in: &fields) { bindString("path", in: &$0) }
@@ -815,10 +823,14 @@ struct PrototypeRepeatInstance {
         if case let .string(text)? = fields[key] { fields[key] = .string(interpolate(text)) }
     }
 
+    private func bindActions(_ key: String, in fields: inout [String: JSONValue]) {
+        if case let .array(actions)? = fields[key] { fields[key] = .array(actions.map(bindAction)) }
+    }
+
     /// A part's actions; its label was already mapped by `bindTextFields`.
     private func bindPartFields(_ part: inout [String: JSONValue]) {
         for key in ["onTap", "onLongPress", "onDoubleTap", "onAppear"] {
-            if case let .array(actions)? = part[key] { part[key] = .array(actions.map(bindAction)) }
+            bindActions(key, in: &part)
         }
     }
 

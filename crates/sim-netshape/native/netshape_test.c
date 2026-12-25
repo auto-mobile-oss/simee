@@ -11,9 +11,17 @@ static unsigned test_roll = 99;               // what NETSHAPE_RANDOM(100) retur
 #define NETSHAPE_RANDOM(n) (test_roll % (n))
 static _Atomic unsigned long test_matches, test_sockopts;
 #define NETSHAPE_COUNT(what) atomic_fetch_add_explicit(&test_##what, 1, memory_order_relaxed)
+static int test_peername(int fd, void *sa, void *len);
+#define NETSHAPE_PEERNAME(fd, sa, len) test_peername(fd, sa, len)
 #include "netshape.c"
 
 #include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/select.h>
+#include <sys/wait.h>
+#ifdef __APPLE__
+#include <sys/event.h>
+#endif
 
 static int failures;
 #define CHECK(cond)                                                                                                    \
@@ -57,6 +65,16 @@ static struct sockaddr_storage addr(const char *text, int port) {
 static int match(const char *text) {
     struct sockaddr_storage ss = addr(text, 443);
     return match_rule((struct sockaddr *)&ss);
+}
+
+// What the shaper takes for a loopback socket's peer (family 0: the real one), and how long asking takes.
+static struct sockaddr_storage test_peers[MAX_FD];
+static int64_t test_peername_ns;
+static int test_peername(int fd, void *sa, void *len) {
+    if (!test_peers[fd].ss_family) return getpeername(fd, sa, len);
+    memcpy(sa, &test_peers[fd], sizeof test_peers[fd]);
+    sleep_ns(test_peername_ns);
+    return 0;
 }
 
 static double elapsed_ms(int64_t since) { return (double)(now_ns() - since) / 1e6; }
@@ -139,6 +157,33 @@ static void test_reload_and_effective(void) {
     unlink(conf_path);
     atomic_store(&g_next_check, 0);
     CHECK(effective(0).latency_ms == 0 && effective(1).latency_ms == 3);
+    set_conf("");
+}
+
+/// Lines for one app reach its process and its extensions', and no other's (#4969).
+static void test_app(void) {
+    const char *conf = "app com.example.app offline=1\napp com.example.app rule 10.0.0.0/8 latency_ms=5\n"
+                       "app com.example.app fail dns fail.test 0 0 9\n";
+    const char *own[] = {"UIKitApplication:com.example.app[1234][rb-legacy]", "com.example.app.widget", "UIKitApplication:com.example.app"};
+    for (size_t i = 0; i < sizeof own / sizeof *own; i++) {
+        setenv("XPC_SERVICE_NAME", own[i], 1);
+        set_conf(conf);
+        CHECK(effective(0).offline == 1 && effective(1).latency_ms == 5 && atomic_load(&g_fail_kind) == FAIL_DNS);
+        set_conf("");
+    }
+    const char *others[] = {"UIKitApplication:com.example.app2[1][rb-legacy]", "UIKitApplication:com.example.app.beta[1][rb-legacy]",
+                            "UIKitApplication:com.example[1][rb-legacy]", "com.example.application", "com.apple.WebKit.Networking", "0", ""};
+    for (size_t i = 0; i < sizeof others / sizeof *others; i++) {
+        setenv("XPC_SERVICE_NAME", others[i], 1);
+        set_conf(conf);
+        CHECK(effective(0).offline == 0 && atomic_load(&g_nrules_hint) == 0 && atomic_load(&g_fail_kind) == FAIL_NONE);
+        set_conf("");
+    }
+    unsetenv("XPC_SERVICE_NAME");
+    set_conf(conf);
+    CHECK(effective(0).offline == 0);
+    set_conf("app com.example.app\napp\n"); // malformed
+    CHECK(effective(0).offline == 0);
     set_conf("");
 }
 
@@ -525,9 +570,294 @@ static void test_udp_delay(void) {
     set_conf("");
 }
 
-// ---- concurrency ----
-
 static _Atomic int stop;
+
+// ---- going offline with streams open (#4102) ----
+
+/// A connected pair whose client end connected, as far as the shaper knows, to `text`.
+static void remote_pair(int *c, int *s, const char *text) {
+    tcp_pair(c, s);
+    test_peers[*c] = addr(text, 443);
+    CHECK(admit(*c, (struct sockaddr *)&test_peers[*c]) == 0);
+    watch_open(*c); // what my_connect does after a remote connect
+}
+
+static void close_pair(int c, int s) {
+    my_close(c);
+    memset(&test_peers[c], 0, sizeof test_peers[c]);
+    my_close(s);
+}
+
+/// Replaces the profile as simee does (a rename) and leaves noticing it to the shaper.
+static void swap_conf(const char *text) {
+    char tmp[300];
+    snprintf(tmp, sizeof tmp, "%s.new", conf_path);
+    FILE *f = fopen(tmp, "w");
+    fputs(text, f);
+    fclose(f);
+    CHECK(rename(tmp, conf_path) == 0);
+}
+
+/// Waits until the shaper has picked up a profile with `rules` rules that is offline or not.
+static void picked_up(int offline, int rules) {
+    int64_t t0 = now_ns();
+    while ((effective(0).offline != offline || atomic_load(&g_nrules_hint) != rules) && elapsed_ms(t0) < 10000) sleep_ns(5000000);
+    CHECK(effective(0).offline == offline && atomic_load(&g_nrules_hint) == rules);
+}
+
+enum { WAIT_READ, WAIT_RECV, WAIT_RECVMSG, WAIT_POLL, WAIT_SELECT, WAIT_KEVENT, WAIT_WRITE, WAITS };
+typedef struct {
+    int kind, fd, err;
+    ssize_t r;
+    _Atomic int done;
+} waiter_t;
+
+/// Blocks on `fd` one way with no call of its own that would notice a profile change.
+static void *waiter(void *arg) {
+    waiter_t *w = arg;
+    static char big[1 << 16];
+    char b[8];
+    struct iovec v = {b, sizeof b};
+    struct msghdr m = {0};
+    m.msg_iov = &v;
+    m.msg_iovlen = 1;
+    errno = 0;
+    if (w->kind == WAIT_POLL) {
+        struct pollfd p = {w->fd, POLLIN, 0};
+        poll(&p, 1, 30000);
+    } else if (w->kind == WAIT_SELECT) {
+        fd_set set;
+        FD_ZERO(&set);
+        FD_SET(w->fd, &set);
+        struct timeval tv = {30, 0};
+        select(w->fd + 1, &set, NULL, NULL, &tv);
+#ifdef __APPLE__
+    } else if (w->kind == WAIT_KEVENT) {
+        int kq = kqueue();
+        struct kevent ev;
+        struct timespec ts = {30, 0};
+        EV_SET(&ev, w->fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
+        kevent(kq, &ev, 1, &ev, 1, &ts);
+        close(kq);
+#endif
+    }
+    if (w->kind == WAIT_WRITE) while ((w->r = my_write(w->fd, big, sizeof big)) > 0) {}
+    else if (w->kind == WAIT_RECV) w->r = my_recv(w->fd, b, sizeof b, 0);
+    else if (w->kind == WAIT_RECVMSG) w->r = my_recvmsg(w->fd, &m, 0);
+    else w->r = my_read(w->fd, b, sizeof b);
+    w->err = errno;
+    atomic_store(&w->done, 1);
+    return NULL;
+}
+
+/// Whether a request and its answer get through.
+static int echoes(int c, int s) {
+    char b[8];
+    return my_send(c, "ping", 4, 0) == 4 && recv(s, b, 4, MSG_WAITALL) == 4 && send(s, "pong", 4, 0) == 4 && my_recv(c, b, 4, MSG_WAITALL) == 4;
+}
+
+/// Waits up to 10 s for the stream on `fd` to be cut; returns whether it was.
+static int cut_soon(int fd) {
+    for (int64_t t0 = now_ns(); elapsed_ms(t0) < 10000; sleep_ns(5000000))
+        if (fd_get(fd) & FD_CUT) return 1;
+    return 0;
+}
+
+static void test_offline_cuts_open_streams(void) {
+#ifndef SO_NOSIGPIPE
+    signal(SIGPIPE, SIG_IGN); // elsewhere the shaper sets the option itself
+#endif
+    char b[8];
+    set_conf("rule 203.0.113.0/24 offline=0\n");
+    int c[WAITS], s[WAITS], keep, keep_s, local, local_s;
+    waiter_t w[WAITS];
+    pthread_t t[WAITS];
+    for (int i = 0; i < WAITS; i++) {
+        remote_pair(&c[i], &s[i], "198.51.100.7");
+        CHECK(echoes(c[i], s[i]));
+        w[i] = (waiter_t){.kind = i, .fd = c[i]};
+        pthread_create(&t[i], NULL, waiter, &w[i]);
+    }
+    remote_pair(&keep, &keep_s, "203.0.113.9");
+    // A number closed and reused where the shaper couldn't see it: marked shaped, its peer loopback.
+    tcp_pair(&local, &local_s);
+    sleep_s(0.3);
+    for (int i = 0; i < WAITS; i++) CHECK(!atomic_load(&w[i].done));
+
+    // The whole profile goes offline; the one host's rule keeps it online.
+    int64_t t0 = now_ns();
+    swap_conf("offline=1\nrule 203.0.113.0/24 offline=0\n");
+    for (int i = 0; i < WAITS; i++) {
+        while (!atomic_load(&w[i].done) && elapsed_ms(t0) < 10000) sleep_ns(5000000);
+        if (!atomic_load(&w[i].done)) {
+            fprintf(stderr, "waiter %d still blocked after 10 s offline\n", i);
+            failures++;
+            shutdown(c[i], SHUT_RDWR);
+        }
+        pthread_join(t[i], NULL);
+        CHECK(w[i].r == -1 && w[i].err == ECONNRESET);
+        // The next request fails in every form, and none reaches the server.
+        struct iovec v = {b, 1};
+        struct msghdr m = {0};
+        m.msg_iov = &v;
+        m.msg_iovlen = 1;
+#define FAILS(call) CHECK((errno = 0, (call)) == -1 && errno == ECONNRESET)
+        FAILS(my_send(c[i], "x", 1, 0));
+        FAILS(my_sendto(c[i], "x", 1, 0, NULL, 0));
+        FAILS(my_sendmsg(c[i], &m, 0));
+        FAILS(my_write(c[i], "x", 1));
+        FAILS(my_writev(c[i], &v, 1));
+        FAILS(my_recv(c[i], b, 1, 0));
+        FAILS(my_recvfrom(c[i], b, 1, 0, NULL, NULL));
+        FAILS(my_recvmsg(c[i], &m, 0));
+        FAILS(my_read(c[i], b, 1));
+        FAILS(my_readv(c[i], &v, 1));
+        close_pair(c[i], s[i]);
+    }
+    sleep_s(0.6); // two more sweeps
+    CHECK(echoes(keep, keep_s) && echoes(local, local_s) && !(fd_get(local) & FD_CUT));
+    close_pair(local, local_s);
+
+    // A rule added later cuts the host it names, and only it: `keep` matched rule 1 when it
+    // connected, which is now the offline rule of another host.
+    int other, other_s;
+    swap_conf("");
+    picked_up(0, 0);
+    remote_pair(&other, &other_s, "192.0.2.8");
+    CHECK(fd_rule(fd_get(keep)) == 1 && echoes(other, other_s)); // back online, new streams work
+    swap_conf("rule 192.0.2.8 offline=1\n");
+    CHECK(cut_soon(other));
+    FAILS(my_read(other, b, 1));
+    CHECK(echoes(keep, keep_s));
+    close_pair(other, other_s);
+    close_pair(keep, keep_s);
+
+    // Two hosts at one address: each stream goes by the name it gave.
+    unsigned char hello[256];
+    int a, a_s;
+    swap_conf("");
+    picked_up(0, 0);
+    remote_pair(&a, &a_s, "192.0.2.9");
+    remote_pair(&other, &other_s, "192.0.2.9");
+    size_t n = client_hello(hello, "a.shared.test");
+    CHECK(my_send(a, hello, n, 0) == (ssize_t)n && recv(a_s, hello, n, MSG_WAITALL) == (ssize_t)n);
+    n = client_hello(hello, "b.shared.test");
+    CHECK(my_send(other, hello, n, 0) == (ssize_t)n && recv(other_s, hello, n, MSG_WAITALL) == (ssize_t)n);
+    swap_conf("rule b.shared.test offline=1\n");
+    CHECK(cut_soon(other) && echoes(a, a_s));
+    close_pair(other, other_s);
+    close_pair(a, a_s);
+
+    // The same for sockets that give no name: each goes by the one its address had when it connected.
+    int quic = udp_socket(AF_INET), was_offline = 0;
+    test_peers[quic] = addr("192.0.2.11", 443);
+    swap_conf("");
+    picked_up(0, 0);
+    learn("a.shared.test", (struct sockaddr *)&test_peers[quic]);
+    remote_pair(&a, &a_s, "192.0.2.11");
+    CHECK(admit(quic, (struct sockaddr *)&test_peers[quic]) == 0);
+    watch_open(quic);
+    learn("b.shared.test", (struct sockaddr *)&test_peers[quic]);
+    remote_pair(&other, &other_s, "192.0.2.11");
+    swap_conf("rule b.shared.test offline=1\n");
+    CHECK(cut_soon(other));
+    sleep_s(0.6); // two more sweeps
+    CHECK(echoes(a, a_s) && send_gate(quic, NULL, "x", 1) == 0);
+    swap_conf("rule 203.0.113.1 latency_ms=1\nrule a.shared.test offline=1\n");
+    CHECK(cut_soon(a));
+    for (t0 = now_ns(); !was_offline && elapsed_ms(t0) < 10000; sleep_ns(5000000)) was_offline = send_gate(quic, NULL, "x", 1) == -1;
+    CHECK(was_offline);
+    close_pair(other, other_s);
+    close_pair(a, a_s);
+    my_close(quic);
+    memset(&test_peers[quic], 0, sizeof test_peers[quic]);
+
+    // A connected datagram socket (HTTP/3) of a host whose rule goes offline can't send.
+    swap_conf("");
+    picked_up(0, 0);
+    int u = udp_socket(AF_INET);
+    test_peers[u] = addr("192.0.2.10", 443);
+    CHECK(admit(u, (struct sockaddr *)&test_peers[u]) == 0 && send_gate(u, NULL, "x", 1) == 0);
+    watch_open(u);
+    swap_conf("rule 203.0.113.1 latency_ms=1\nrule 192.0.2.10 offline=1\n");
+    t0 = now_ns();
+    while (send_gate(u, NULL, "x", 1) == 0 && elapsed_ms(t0) < 10000) sleep_ns(5000000);
+    errno = 0;
+    CHECK(send_gate(u, NULL, "x", 1) == -1 && errno == ENETUNREACH);
+    my_close(u);
+    memset(&test_peers[u], 0, sizeof test_peers[u]);
+}
+
+/// A child forked while other threads hold the shaper's locks and a socket can still use both.
+static void test_fork_while_sweeping(void) {
+    int fd = udp_socket(AF_INET);
+    pthread_mutex_lock(&g_reload_lock);
+    pthread_mutex_lock(&g_lock);
+    pthread_mutex_lock(&g_names_lock);
+    pthread_mutex_lock(&g_watch_lock);
+    atomic_store(&g_fd[fd], FD_SHAPED | FD_HELD);
+    pid_t child = fork();
+    if (child == 0) {
+        int free = !(fd_get(fd) & FD_HELD) && !pthread_mutex_trylock(&g_reload_lock) && !pthread_mutex_trylock(&g_lock) &&
+                   !pthread_mutex_trylock(&g_names_lock) && !pthread_mutex_trylock(&g_watch_lock);
+        _exit(free ? 0 : 1);
+    }
+    atomic_store(&g_fd[fd], 0);
+    pthread_mutex_unlock(&g_watch_lock);
+    pthread_mutex_unlock(&g_names_lock);
+    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_reload_lock);
+    int status = -1;
+    CHECK(child > 0 && waitpid(child, &status, 0) == child && status == 0);
+    close(fd);
+}
+
+/// Closing a stream while the sweep looks at it: whatever takes its number next is left alone.
+static void *sweeper(void *arg) {
+    while (!atomic_load(&stop)) sweep();
+    return arg;
+}
+
+static void test_close_while_sweeping(void) {
+    swap_conf("offline=1\n");
+    picked_up(1, 0);
+    test_peername_ns = 200000; // the sweep is between looking and shutting down most of the time
+    atomic_store(&stop, 0);
+    pthread_t t;
+    pthread_create(&t, NULL, sweeper, NULL);
+    int reused = 0;
+    for (int i = 0; i < 200; i++) {
+        int c, s, c2, s2, sp[2];
+        tcp_pair(&c, &s);
+        tcp_pair(&c2, &s2);
+        atomic_store(&g_fd[c2], 0);
+        test_peers[c] = addr("198.51.100.7", 443);
+        sleep_ns(100000 + i * 1000);
+        // Even rounds close it and open another; odd ones replace it with dup2.
+        if (i % 2) {
+            CHECK(my_dup2(c2, c) == c);
+            memset(&test_peers[c], 0, sizeof test_peers[c]);
+            sp[0] = c, sp[1] = s2;
+        } else {
+            my_close(c);
+            memset(&test_peers[c], 0, sizeof test_peers[c]);
+            CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0);
+        }
+        reused += sp[0] == c;
+        sleep_ns(400000);
+        char b[4];
+        CHECK(send(sp[1], "ok", 2, 0) == 2 && my_read(sp[0], b, 2) == 2 && fd_get(sp[0]) == 0);
+        if (!(i % 2)) my_close(sp[0]), my_close(sp[1]);
+        else my_close(c);
+        my_close(c2), my_close(s), my_close(s2);
+    }
+    CHECK(reused >= 100);
+    atomic_store(&stop, 1);
+    pthread_join(t, NULL);
+    test_peername_ns = 0;
+}
+
+// ---- concurrency ----
 
 static void *publisher(void *arg) {
     (void)arg;
@@ -685,13 +1015,15 @@ int main(int argc, char **argv) {
     const char *tmp = getenv("TMPDIR");
     snprintf(conf_path, sizeof conf_path, "%s/netshape-test-%d.conf", tmp && *tmp ? tmp : "/tmp", getpid());
     setenv("SIMEE_NETSHAPE", conf_path, 1);
-    atomic_store(&g_ready, 1); // what the injected build's constructor does
+    pthread_atfork(NULL, NULL, after_fork); // what the injected build's constructor does
+    atomic_store(&g_ready, 1);
     if (argc >= 2 && !strcmp(argv[1], "bench")) {
         bench();
     } else {
         test_parse();
         test_reload_and_effective();
         test_fail();
+        test_app();
         test_match();
         test_fd_state();
         test_datagram_gate_and_cache();
@@ -703,6 +1035,10 @@ int main(int argc, char **argv) {
         test_udp_delay();
         test_latch();
         test_dst_concurrency();
+        test_fork_while_sweeping();
+        // Last: they leave the shaper's own thread running, which reads the profile when it likes.
+        test_offline_cuts_open_streams();
+        test_close_while_sweeping();
     }
     unlink(conf_path);
     if (failures) fprintf(stderr, "%d check(s) failed\n", failures);

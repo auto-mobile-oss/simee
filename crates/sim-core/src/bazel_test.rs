@@ -97,9 +97,7 @@ pub fn dex_args(label: &str, config: Option<&str>, events: &Path) -> Vec<String>
 
 /// The [`DEX_JARS`] a build of `label` made, from its events; an error names one that isn't there.
 pub fn dex_jars(events: &str, label: &str) -> Result<Vec<PathBuf>, String> {
-    let events = events.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
-    let sets = events.filter_map(|mut e| Some(e["namedSetOfFiles"]["files"].as_array_mut()?.split_off(0)));
-    let files: Vec<PathBuf> = sets.flatten().filter_map(|f| file_path(f["uri"].as_str()?, cfg!(windows))).collect();
+    let files = built_files(events);
     let find = |name: &&str| {
         let found = files.iter().find(|f| f.file_name().is_some_and(|n| n == *name));
         found.cloned().ok_or_else(|| format!("Bazel built {label} and named no {name} on this machine"))
@@ -178,6 +176,13 @@ pub fn shards(events: &str) -> Vec<Shard> {
         out.insert((label, id["run"].as_u64(), id["shard"].as_u64()), shard);
     }
     out.into_values().collect()
+}
+
+/// The files on this machine that a build's events name.
+pub fn built_files(events: &str) -> Vec<PathBuf> {
+    let events = events.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
+    let sets = events.filter_map(|mut e| Some(e["namedSetOfFiles"]["files"].as_array_mut()?.split_off(0)));
+    sets.flatten().filter_map(|f| file_path(f["uri"].as_str()?, cfg!(windows))).collect()
 }
 
 /// The path of a `file://` URL.

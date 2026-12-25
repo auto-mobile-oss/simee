@@ -297,6 +297,10 @@ pub(crate) const ORDERED: &[&str] = &[
     "drag_and_drop",
     "act",
     "set_ui_state",
+    "notification",
+    "navigate_to",
+    "explore",
+    "share_sheet",
     "global_action",
     "clipboard_set",
 ];
@@ -454,16 +458,19 @@ mod tests {
         assert!(!tap(&mut b, &d, None).contains("device_owned_by_other"));
     }
 
-    /// `reset` with no `action` (a status read) and `appearance` with no value read the device, so
+    /// `reset` with no `action` (a status read), and `appearance` and `content_size` with no value, read the device, so
     /// another owner's lease doesn't refuse them; `reset apply` and `appearance dark` it still does (#4207).
     #[test]
     fn a_lease_lets_the_status_reads_of_reset_and_appearance_through() {
         let d = udid(21);
         let (mut a, mut b) = (Session::default(), Session::default());
         lease(&mut a, &d, "acquire", "alice").expect("acquire");
-        for (method, params) in
-            [("reset", json!({"device": d})), ("reset", json!({"device": d, "action": "status"})), ("appearance", json!({"device": d}))]
-        {
+        for (method, params) in [
+            ("reset", json!({"device": d})),
+            ("reset", json!({"device": d, "action": "status"})),
+            ("appearance", json!({"device": d})),
+            ("content_size", json!({"device": d})),
+        ] {
             let e = call(&mut b, method, &params).expect_err("no simulator on this host");
             assert!(!e.contains("device_owned_by_other"), "{method}: {e}");
         }
@@ -471,6 +478,7 @@ mod tests {
             ("reset", json!({"device": d, "action": "apply"})),
             ("appearance", json!({"device": d, "mode": "dark"})),
             ("appearance", json!({"device": d, "follow_host": true})),
+            ("content_size", json!({"device": d, "size": "large"})),
         ] {
             let e = call(&mut b, method, &params).expect_err("held");
             assert!(e.starts_with("device_owned_by_other:"), "{method}: {e}");

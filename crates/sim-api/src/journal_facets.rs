@@ -2,7 +2,7 @@
 //! `network_shape`, `privacy`, `system`, `display_profile` and `app_links`. Each is a group of
 //! facets, one journal entry a facet: [`read`] answers every facet of the group from one read of the
 //! device, `journal` compares a read before the setter with one after it and records the facets that
-//! moved, and [`write`] puts one back through the setter's own method. Values are text (JSON where a
+//! moved, and [`write()`] puts one back through the setter's own method. Values are text (JSON where a
 //! facet holds more than a word), so the journal compares them as it does a settings row.
 //!
 //! - iOS `privacy {service: all}` keeps one row that stands for every service without its own:
@@ -339,9 +339,13 @@ fn network_calls(now: &Value, back: &Value, inspecting: bool, ios: bool) -> Vec<
     let on = |v: &Value, key: &str| v[key] == true;
     let mut calls = Vec::new();
     let none = serde_json::to_value(sim_netshape::Profile::default()).unwrap_or_default();
+    // Whether `network_shape` starts from an empty profile, which has no `fail` to keep: after a
+    // clear, or when the one in force is for another app (#4969).
+    let mut emptied = now["profile"]["bundle_id"] != back["profile"]["bundle_id"];
     if ios && !inspecting {
         let leaves = |key: &str| on(now, key) && !on(back, key);
         if leaves("proxy") || leaves("injected") {
+            emptied = true;
             calls.push(("network_clear", json!({})));
             if !on(back, "proxy") && !on(back, "injected") && back["profile"] == none {
                 return calls;
@@ -349,7 +353,7 @@ fn network_calls(now: &Value, back: &Value, inspecting: bool, ios: bool) -> Vec<
         }
     }
     let mut shape = Map::new();
-    let keys = ["offline", "latency_ms", "down_kbps", "up_kbps", "loss_pct", "port_base", "port_count", "rules"];
+    let keys = ["offline", "latency_ms", "down_kbps", "up_kbps", "loss_pct", "port_base", "port_count", "rules", "bundle_id"];
     for key in &keys[..if ios { keys.len() } else { 5 }] {
         shape.insert((*key).into(), back["profile"][*key].clone());
     }
@@ -357,7 +361,7 @@ fn network_calls(now: &Value, back: &Value, inspecting: bool, ios: bool) -> Vec<
         shape.insert("proxy".into(), json!(inspecting || on(back, "proxy")));
         shape.insert("inject".into(), json!(on(back, "injected")));
     }
-    if now["fail"] != back["fail"] {
+    if now["fail"] != back["fail"] || (emptied && !back["fail"].is_null()) {
         shape.insert("fail".into(), if back["fail"].is_null() { json!({"kind": "none"}) } else { back["fail"].clone() });
     }
     calls.push(("network_shape", Value::Object(shape)));

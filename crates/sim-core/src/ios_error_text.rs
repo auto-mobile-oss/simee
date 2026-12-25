@@ -39,6 +39,24 @@ pub fn check_keyboard_language(language: &str) -> Result<(), String> {
     Err(format!("`{language}` isn't a language identifier: give a locale such as `fr_FR`, `en_US` or `zh-Hans`"))
 }
 
+/// The keyboard bridge's name for `language`: `en-US` is `en_US` to it, and a language alone is its
+/// home region's keyboard, where the runtime takes its first by name (`de` is `de_AT`, #4858).
+pub fn keyboard_locale(language: &str) -> Result<String, String> {
+    check_keyboard_language(language)?;
+    const HOME: &[(&str, &str)] =
+        &[("de", "de_DE"), ("en", "en_US"), ("es", "es_ES"), ("fr", "fr_FR"), ("it", "it_IT"), ("nl", "nl_NL"), ("pt", "pt_BR")];
+    if let Some((_, home)) = HOME.iter().find(|(l, _)| l.eq_ignore_ascii_case(language)) {
+        return Ok((*home).to_owned());
+    }
+    Ok(match language.rsplit_once('-') {
+        // The last part is a region (`US`, `419`), not a script (`Hans`).
+        Some((head, region)) if region.len() == 2 || region.chars().all(|c| c.is_ascii_digit()) => {
+            format!("{head}_{}", region.to_ascii_uppercase())
+        }
+        _ => language.to_owned(),
+    })
+}
+
 /// A `keyboard_language` failure of `language`: the keyboard bridge's `Mach error 5`.
 pub fn keyboard_language_failed(language: &str, raw: &str) -> String {
     if raw.contains("Mach error 5") {
@@ -56,6 +74,22 @@ fn not_installed(bundle: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keyboard_language_takes_either_separator_and_its_home_region() {
+        for (given, name) in [
+            ("en-US", "en_US"),
+            ("de", "de_DE"),
+            ("de_AT", "de_AT"),
+            ("zh-Hans", "zh-Hans"),
+            ("zh-Hant-TW", "zh-Hant_TW"),
+            ("ja", "ja"),
+            ("es-419", "es_419"),
+        ] {
+            assert_eq!(keyboard_locale(given).as_deref(), Ok(name), "{given}");
+        }
+        assert!(keyboard_locale("not a language").is_err());
+    }
 
     const OPEN: &str = "launch failed: The request to open \"com.nope.missing\" failed.";
 

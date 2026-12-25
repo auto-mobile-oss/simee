@@ -28,10 +28,10 @@ playground README's screenshots) are AutoMobile's.
 
 ## What changed from upstream
 
-Nothing in the sources, resources, manifests, unit tests or Gradle files: the modules use the same
-`build-logic` convention plugins as the others and are all included in `settings.gradle.kts`. The
+Nothing in the sources, resources, manifests, or unit tests; Bazel builds them in place of
+upstream's Gradle files (#4732). The
 playground's `demos` module also compiles AutoMobile's prototype-embedding sample (Android half only,
-at `ondevice/samples/prototype-embedding/`, the path upstream's build file reaches from the module).
+at `ondevice/samples/prototype-embedding/`, the path upstream's build file reads).
 `scripts/ondevice-build.sh` names a nested module's APK for its path (`playground-app-debug.apk`),
 because `app-debug.apk` would collide.
 

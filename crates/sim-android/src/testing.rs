@@ -13,6 +13,9 @@ use crate::Android;
 #[path = "testing_adbd.rs"]
 mod adbd;
 pub use adbd::{Answer, FakeAdbd};
+#[path = "testing_perfetto.rs"]
+mod perfetto;
+pub use perfetto::PerfettoGuest;
 
 /// What a fake emulator received.
 pub struct FakeEmulator {
@@ -309,6 +312,8 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                             Some(lines) => format!("{lines}\r\nOK"),
                             None => "OK".to_owned(),
                         },
+                        // A Pixel Fold's hinge, as emu (and stock) refuse the postures it lacks.
+                        ["posture", id @ ("4" | "5")] => format!("KO: Posture {id} not supported"),
                         ["car", "get", ..] => "property=GEAR_SELECTION id=0x11400400 area=0 status=available value=8\r\nOK".to_owned(),
                         ["car", "list"] => "property=GEAR_SELECTION id=0x11400400 area=0 status=available value=8\r\n\
                                         property=INFO_MAKE id=0x11100101 area=0 status=available value=Toy Car\r\nOK"
@@ -753,6 +758,7 @@ pub fn fake_adb(android: &Android) -> FakeAdb {
     write_script(&shims.join("cmd"), FAKE_CMD);
     // `svc power stayon true|false` writes the row `settings get` reads back.
     write_script(&shims.join("svc"), "case \"$*\" in 'power stayon true') v=15;; *) v=0;; esac\necho $v > \"${0%/*}/../stay_on\"\n");
+    write_script(&shims.join("settings"), FAKE_SETTINGS);
     FakeAdb { log: dir.join("adb.log") }
 }
 
@@ -764,6 +770,17 @@ case "$*" in
   "+%s.%N") echo "$(( $(/bin/date +%s) + off )).000000000";;
   "+%z") /bin/date +%z;;
   *) echo "fake date: unhandled: $*" >&2; exit 2;;
+esac
+"#;
+
+/// The guest's `settings` as an exec line runs it: `font_scale`, kept beside it (`null` until one
+/// is put, as a guest whose size was never changed answers); anything else fails loudly.
+const FAKE_SETTINGS: &str = r#"f="${0%/*}/font_scale"
+case "$*" in
+  "get system font_scale") cat "$f" 2>/dev/null || echo null;;
+  "put system font_scale "*) echo "$4" > "$f";;
+  "delete system font_scale") rm -f "$f"; echo "Deleted 1 rows";;
+  *) echo "fake settings: unhandled: $*" >&2; exit 127;;
 esac
 "#;
 
@@ -1332,6 +1349,7 @@ net_traffic() {
   net_owners
 }
 case "$2" in
+    "am broadcast -a androidx.work.diagnostics.REQUEST_DIAGNOSTICS -p "*) printf 'Broadcasting: Intent { act=x }\nBroadcast completed: result=0\n';;
     # sim_android::wear: Play services' pairing broadcasts, the watch's companion choice, the
     # package versions and the companion's activity, answered per serial from `wear.<what>.<serial>`
     # files beside the script (FakeAdb::wear). Text here is spelled out, not shared with the code.
@@ -1396,6 +1414,7 @@ case "$2" in
     "am start"*"android.intent.action.VIEW"*"nowhere://"*)
       printf 'Starting: Intent { act=android.intent.action.VIEW dat=nowhere://x }\nError: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=nowhere://x flg=0x10000000 }\n';;
     "am start"*"android.intent.action.VIEW"*) printf 'Starting: Intent { act=android.intent.action.VIEW dat=https://example.com/ }\n';;
+    # `startup_time`'s setup (#166): `noroot` has no `su`; `fully.drawn` is the log its start wrote.
     # The nth `am start` takes its `LaunchState` and `TotalTime` from line n of `start.states` and
     # `start.times` (beside the script), COLD and 812 where there are none; `none` prints no `TotalTime`.
     "am start"*)
@@ -1688,7 +1707,8 @@ net_traffic() {
   net_owners
 }
 case "$2" in
-    "cmd jobscheduler run -f com.example.app "*) echo "Running job [FORCED]";;
+    "cmd package compile -m speed -f com.example.app") echo Success; touch "$d/compiled";;
+    "cmd jobscheduler run -f com.example.app "*|"cmd jobscheduler run -f -n "*" com.example.app "*) echo "Running job [FORCED]";;
     "cmd jobscheduler run com.example.app 7") echo "Running job";;
     "cmd jobscheduler run com.example.app "*) echo "Job not ready (constraints unsatisfied); use -f to force";;
     "cmd jobscheduler run "*) echo "Package not found";;
@@ -1908,12 +1928,14 @@ case "$2" in
       printf 'Display #0 (activities from top to bottom):\n    topResumedActivity=ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n    * Hist  #0: ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n      app=ProcessRecord{a1 1234:com.android.settings/1000}\n@@simee-foreground:policy\n    KeyguardServiceDelegate\n      showing=false\n      occluded=false\n      secure=false\n@@simee-foreground:power\n  mWakefulness=Awake\n@@simee-foreground:displays\n@@simee-foreground:end\n';;
     # `app_info` (#2443): `dumpsys.package` beside the script, and the base APK when `base.apk` is there.
     "dumpsys package com.example.app")
+      if [ -e "$d/compiled" ]; then printf 'Dexopt state:\n  [com.example.app]\n    path: /data/app/base.apk\n      arm64: [status=verify] [reason=cmdline] [primary-abi]\n'; exit 0; fi
       if [ -e "$d/dumpsys.package" ]; then cat "$d/dumpsys.package"
       else printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    versionName=1.0\n'; fi;;
     # Scheduled work (#2513): the dumps are `dumpsys.jobscheduler` and `dumpsys.alarm` beside the
     # script (empty when absent); a job run prints what AOSP does: started, or why not.
     "dumpsys jobscheduler"*) if [ -e "$d/dumpsys.jobscheduler" ]; then cat "$d/dumpsys.jobscheduler"; fi;;
     "dumpsys alarm") if [ -e "$d/dumpsys.alarm" ]; then cat "$d/dumpsys.alarm"; fi;;
+    # WorkManager's work (#2513): the broadcast it answers, and `logcat.work`, what it logged.
     # Home-screen widgets (#3050): no provider installed, nothing bound.
     "dumpsys appwidget") printf 'Providers:\n \nWidgets:\n \nHosts:\n \nGrants:\n';;
     "dumpsys package com.missing.app") printf 'Activity Resolver Table:\n\nPackages:\n';;
@@ -1974,6 +1996,8 @@ case "$2" in
     "dumpsys activity service SystemUIService WMShell "*) echo "$2" >> "$d/wm.log"; true;;
     "dumpsys activity service com.android.systemui/.SystemUIService DemoModeController")
       printf 'DemoModeController state -\n  isInDemoMode=%s\n' "$(cat "$d/demo.mode" 2>/dev/null || echo false)";;
+    # `wear.faces` is what `dumpsys wear_service` prints.
+    "dumpsys wear_service") [ -e "$d/wear.faces" ] && cat "$d/wear.faces"; true;;
     "dumpsys power") printf 'POWER MANAGER (dumpsys power)\n\nPower Manager State:\n  mWakefulness=%s\n  mWakefulnessChanging=false\n' "$(cat "$d/wear.wake" 2>/dev/null || echo Awake)";;
     # The file `foreground.switch` beside the script (`<n> <package>`) puts that package in front
     # from the nth question on, and nothing else changes with time.
@@ -2973,6 +2997,8 @@ net_traffic() {
   net_owners
 }
 case "$2" in
+    "su 0 sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'") ;;
+    "su 0 id") if [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi; echo "uid=0(root) gid=0(root)";;
     "su 0 id -u")
       if [ -e "$d/wear.noroot.$serial" ] || [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
       echo 0;;
@@ -3126,6 +3152,11 @@ proc_memory() {
 stat() { echo "$1 ($2) S $3 1 1 0 -1 4194560 100 0 0 0 $4 $5 0 0 20 0 1 0 100 0 0"; }
 installed() { printf 'package:android\npackage:com.android.systemui\npackage:com.google.android.apps.turbo\npackage:com.google.android.apps.wellbeing\npackage:com.google.android.partnersetup\n'; }
 case "$2" in
+    "logcat -d -v epoch -t 500 "*) cat "$d/fully.drawn" 2>/dev/null; true;;
+    "date +%s.%N") echo 1798142250.250000000;;
+    "id") echo "uid=2000(shell) gid=2000(shell)";;
+    "logcat -d -v brief -v uid"*) if [ -e "$d/logcat.work" ]; then cat "$d/logcat.work"; fi;;
+    "date +%s.%N") echo 1798143723.945709927;;
     "command -v sqlite3") if [ -e "$d/wear.nosqlite.$serial" ]; then exit 1; fi; echo /system/bin/sqlite3;;
     "id -u") if [ -e "$d/wear.root.$serial" ]; then echo 0; else echo 2000; fi;;
     "chmod 755 /data/local/tmp/simee-sqlite3"|"rm -f /data/local/tmp/simee-sqlite3; sync") ;;
@@ -3476,6 +3507,52 @@ case "$1 $2 $3 $4" in
   *) echo "fake adb: unhandled shell: $*" >&2; exit 2;;
 esac
 "#;
+
+/// The script behind [`write_keystore_guest`]: `adb shell` with the guest's `run-as`, `su`, `id`,
+/// `stat`, `getprop` and `keystore_cli_v2` as links to itself, first on the line's path.
+#[cfg(unix)]
+const KEYSTORE_GUEST: &str = r#"d="$(dirname "$0")"
+case "$(basename "$0")" in
+  adb)
+    [ "$1" = "-s" ] && shift 2
+    [ "$1" = shell ] || { echo "$*" >> "$d/log"; exit 0; }
+    printf '%s\n' "$2" >> "$d/log"
+    PATH="$d:$PATH" exec sh -c "$2";;
+  run-as)
+    case "$1" in
+      com.example.app) shift; export FAKE_UID=10123; exec "$@";;
+      com.example.release) echo "run-as: package not debuggable: $1" >&2; exit 1;;
+      *) echo "run-as: unknown package: $1" >&2; exit 1;;
+    esac;;
+  su)
+    [ -e "$d/rooted" ] || { echo "su: inaccessible or not found" >&2; exit 127; }
+    export FAKE_UID="$1"; echo "$1" > "$d/uid"; shift; exec "$@";;
+  id) echo "${FAKE_UID:-2000}";;
+  stat) echo 10456;;
+  getprop) cat "$d/api";;
+  keystore_cli_v2)
+    case "$FAKE_UID" in 10???) ;; *) echo "ListKeys failed: not an app's uid"; exit 1;; esac
+    if [ "$1" = list ]; then echo "Keys:"; sed 's/^/  /' "$d/keys"; exit 0; fi
+    name="${2#--name=}"
+    if [ "$name" = "$(cat "$d/sticky" 2>/dev/null)" ]; then echo "Failed to delete key: 6" >&2; exit 1; fi
+    grep -vxF -- "$name" "$d/keys" > "$d/keys.new"; mv "$d/keys.new" "$d/keys"; echo "Successfully deleted key.";;
+esac
+"#;
+
+/// Writes `dir/adb`, a guest at API level `api` whose apps' keystore holds the entries of `keys`
+/// (one a line; the file `keys`). `com.example.app` is debuggable; `com.example.release` isn't and
+/// needs the file `rooted`. `log` has each shell line and every other call's arguments (which do nothing), `uid` the last uid `su` took, and the entry
+/// the file `sticky` names is never deleted. Returns an adb bound to it.
+#[cfg(unix)]
+pub fn write_keystore_guest(dir: &std::path::Path, api: u32, keys: &str) -> crate::apps::Adb {
+    write_script(&dir.join("adb"), KEYSTORE_GUEST);
+    for tool in ["run-as", "su", "id", "stat", "getprop", "keystore_cli_v2"] {
+        std::os::unix::fs::symlink("adb", dir.join(tool)).expect("link");
+    }
+    std::fs::write(dir.join("api"), format!("{api}\n")).expect("api");
+    std::fs::write(dir.join("keys"), keys).expect("keys");
+    crate::apps::Adb::bound(dir.join("adb"), "emulator-5554".into())
+}
 
 const COMPOSE_START: &str =
     "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nend\n";
