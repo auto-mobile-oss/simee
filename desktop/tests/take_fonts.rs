@@ -17,10 +17,10 @@ const SIDEBAR: [usize; 4] = [0, 0, 240, 640];
 const WIDTH: usize = 1340;
 
 /// FNV-1a over the sidebar's RGBA bytes, row by row, as measured on x86_64 Linux with Mesa's
-/// lavapipe (the bottom group gained the Health entry in #2382 and the Failures page in #3743, which folded it under "Host pages", so the value moved). Another GPU or CPU architecture may round differently, so only that target asserts
+/// lavapipe (the bottom group gained the Health entry in #2382 and the Failures page in #3743, which folded it under "Host pages", and #3613's Rune pin draws text with Rune's own renderer, so the value moved). Another GPU or CPU architecture may round differently, so only that target asserts
 /// it; the take-equals-take and take-differs-from-window checks run everywhere.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const TAKE_SIDEBAR_HASH: u64 = 0xa6e8_9ae7_4eda_0bb3;
+const TAKE_SIDEBAR_HASH: u64 = 0xc7b9_0a95_0b7d_d466;
 
 /// A PNG's RGBA bytes and size.
 fn rgba(path: &Path) -> (Vec<u8>, usize) {

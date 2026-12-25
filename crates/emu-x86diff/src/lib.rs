@@ -29,6 +29,7 @@ pub mod leeway;
 #[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64")), allow(dead_code, reason = "only the KVM engine enters it"))]
 mod monitor;
 pub mod outcome;
+mod privileged;
 pub mod rng;
 pub mod shrink;
 pub mod undefined;

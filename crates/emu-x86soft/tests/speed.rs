@@ -472,3 +472,78 @@ fn speed_of_several_vcpus() {
         }
     }
 }
+
+/// `mov eax, imm32` over the end of a page, and the same in the middle of one: one after another in as many pages, with a jump from each to the
+/// next. It is the first instruction of its block, or behind a `nop`.
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_an_instruction_over_two_pages() {
+    const PLACES: u64 = 0x12_0000;
+    for engine in engines() {
+        for pages in [1, 64] {
+            for (offset, first) in [(0xffd, true), (0xffc, false), (0x7fd, true), (0x7fc, false)] {
+                let prepare = |g: &Guest| {
+                    for n in 0..pages {
+                        let mut code = if first { vec![] } else { vec![0x90] };
+                        code.extend([0xb8, 0x44, 0x33, 0x22, 0x11]);
+                        if n + 1 < pages {
+                            code.push(0xe9);
+                            code.extend((0x1000 - code.len() as i32 - 4).to_le_bytes());
+                        } else {
+                            code.push(0xc3);
+                        }
+                        g.ram.write(PLACES + 0x1000 * n + offset, &code).expect("in RAM");
+                    }
+                };
+                let rounds = rounds(engine, 200_000, 2_000_000) / pages as u32;
+                let (ns, _) = time(engine, rounds, prepare, |a| a.mov(r12, PLACES + offset), |a| a.call(r12));
+                let ns = ns / pages as f64;
+                let place = if offset > 0x800 { "over two pages" } else { "in one page" };
+                let behind = if first { "first in its block" } else { "behind a nop" };
+                println!("{engine:?}: {ns:.1} ns for a mov {place}, {behind}, {pages} of them");
+            }
+        }
+    }
+}
+
+/// A store to a page that holds code: to another line than the code's, and to the code, which then runs again. Each less the same loop
+/// with a page of data.
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_a_write_beside_code() {
+    // Two pages with a function at 0x100, and one without.
+    const PAGES: u64 = 0x20_0000;
+    const FUNCTION: u64 = 0x100;
+    // mov eax, 1; ret
+    let prepare = |g: &Guest| (0..2).for_each(|n| g.ram.write(PAGES + n * 0x1000 + FUNCTION, &[0xb8, 1, 0, 0, 0, 0xc3]).expect("in RAM"));
+    for engine in engines() {
+        let of = |interpret, translate, body: &dyn Fn(&mut CodeAssembler) -> Result<(), IcedError>| {
+            let before = |a: &mut CodeAssembler| {
+                a.mov(r12, PAGES)?;
+                a.lea(r13, qword_ptr(r12 + FUNCTION as i32))?;
+                // Often enough that both are translated.
+                for _ in 0..4 {
+                    a.call(r13)?;
+                    a.lea(rax, qword_ptr(r13 + 0x1000))?;
+                    a.call(rax)?;
+                }
+                a.nop()
+            };
+            time(engine, rounds(engine, interpret, translate), prepare, before, body)
+        };
+        let (data, _) = of(300_000, 20_000_000, &|a| a.mov(qword_ptr(r12 + 0x2800), r15));
+        let (one, counters) = of(300_000, 3_000_000, &|a| a.mov(qword_ptr(r12 + 0x800), r15));
+        println!("{engine:?}: {:.1} ns for a store beside code, {counters:?}", one - data);
+        let (two, _) = of(300_000, 3_000_000, &|a| {
+            a.mov(qword_ptr(r12 + 0x800), r15)?;
+            a.mov(qword_ptr(r12 + 0x1800), r15)
+        });
+        println!("{engine:?}: {:.1} ns each for stores beside code in two pages in turn", (two - data) / 2.0);
+        let (call, _) = of(300_000, 20_000_000, &|a| a.call(r13));
+        let (on, counters) = of(100_000, 100_000, &|a| {
+            a.mov(dword_ptr(r13 + 1), r15d)?;
+            a.call(r13)
+        });
+        println!("{engine:?}: {:.0} ns to store to code, translate it again and run it, {counters:?}", on - call);
+    }
+}

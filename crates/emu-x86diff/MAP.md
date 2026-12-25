@@ -24,6 +24,7 @@ interpreter is checked on every host).
 - `main.rs` (`x86-diff`, the command line)
 - `monitor.rs` (the ring 0 program that enters each case and writes down how it ended)
 - `outcome.rs` (`Outcome`: how a case ended; `Slot`: the memory it ran in, put back between cases)
+- `privileged.rs` (the rules of `leeway.rs` for system and segment instructions: what KVM answers itself, what the monitor can't show, AMD's own ways)
 - `rng.rs` (SplitMix64: a seed repeats exactly)
 - `shrink.rs` (the smallest case that still differs)
 - `undefined.rs` (what each instruction leaves undefined, from Intel's manual)
