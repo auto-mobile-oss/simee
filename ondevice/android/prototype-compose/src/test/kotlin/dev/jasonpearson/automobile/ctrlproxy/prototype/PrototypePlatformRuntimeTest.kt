@@ -320,7 +320,6 @@ class PrototypePlatformRuntimeTest {
                 .content,
             )
             assertEquals(PrototypeScalar.Text("success"), it.state["status"])
-            assertEquals(JsonPrimitive("old"), runtime.current.spec.data!!["observed"])
             seen += "event"
           }
         },
@@ -342,6 +341,10 @@ class PrototypePlatformRuntimeTest {
     val resultIndex = events.indexOfFirst { it.name == "/data/result" }
     val metaIndex = events.indexOfFirst { it.name == "/data/result__meta" }
     assertTrue(resultIndex >= 0 && metaIndex > resultIndex)
+    // The completion event is sent after the follow-ups run, still ahead of their own events.
+    val completionIndex = events.indexOfFirst { it.name == PrototypePlatform.CALL_EVENT_NAME }
+    val observedIndex = events.indexOfFirst { it.name == "/data/observed" }
+    assertTrue(completionIndex in 0 until observedIndex)
     assertEquals(
       10L,
       outcomes(events).single().payload!!.jsonObject["durationMs"]!!.jsonPrimitive.long,
@@ -613,6 +616,7 @@ class PrototypePlatformRuntimeTest {
       "test.echo",
       mapOf("message" to obj("value" to JsonPrimitive("next"))),
       into = "/data/observed",
+      statusKey = "status",
     )
 
   /** The first call settles with [first]; the follow-up call it starts never settles. */
@@ -637,8 +641,15 @@ class PrototypePlatformRuntimeTest {
       assertEquals(2, module.calls.size)
       val first = outcomes(events).single()
       assertEquals(JsonPrimitive(1), first.payload!!.jsonObject["inFlight"])
-      assertEquals(first, events.first { it.sequence >= first.sequence })
-      assertTrue(events.filter { it !== first && it.sequence > first.sequence }.isNotEmpty())
+      // Starting the new call writes its "loading" status: a change event after the completion.
+      val firstIndex = events.indexOf(first)
+      val loadingIndex = events.indexOfLast {
+        it.name == "change" &&
+          it.payload?.jsonObject?.get("key") == JsonPrimitive("status") &&
+          it.payload?.jsonObject?.get("value") == JsonPrimitive("loading") &&
+          it.sequence > first.sequence
+      }
+      assertTrue(loadingIndex > firstIndex && firstIndex >= 0)
       assertEquals(events.map { it.sequence }.sorted(), events.map { it.sequence })
       runtime.close()
     }
@@ -668,8 +679,9 @@ class PrototypePlatformRuntimeTest {
         PlatformCallResult.Success(JsonPrimitive("ok")),
         events,
         sink = {
+          val completed = outcomes(events).isNotEmpty()
           events += it
-          if (it.name != PrototypePlatform.CALL_EVENT_NAME) throw CancellationException("stop")
+          if (completed) throw CancellationException("stop")
         },
       )
     runCatching {
