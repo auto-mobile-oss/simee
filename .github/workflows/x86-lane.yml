@@ -52,10 +52,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: litmus, times: 5, args: --test litmus }
-          - { name: guests, times: 15, args: --test smp }
+          - { name: litmus, times: 5, args: --test litmus -- --test-threads=1 }
+          - { name: guests, times: 15, args: --test smp -- --test-threads=1 }
           # Every block against the interpreter.
-          - { name: checked, times: 1, args: --test smp, check: 1 }
+          - { name: checked, times: 1, args: --test smp -- --test-threads=1, check: 1 }
           - { name: mapping changes, times: 1, args: --test mmstress -- --ignored --nocapture }
     name: smp, ${{ matrix.name }}
     steps:
@@ -122,18 +122,18 @@ jobs:
       - if: steps.cli.outputs.cache-hit != 'true'
         run: scripts/tear.sh install
       - run: |
-          for t in x86-blocks x86-first-translation x86-grace; do
+          for t in x86-blocks x86-first-translation x86-grace x86-smp; do
             scripts/tear.sh test --test "$t" --runs 5000 --seed 1 --time 4m || rc=1
           done
           exit "${rc:-0}"
       - if: ${{ !cancelled() }}
         run: |
-          for t in x86-blocks x86-first-translation x86-grace; do
+          for t in x86-blocks x86-first-translation x86-grace x86-smp; do
             scripts/tear.sh plant --test "$t" --runs 1000 --seed 1 || rc=1
           done
           exit "${rc:-0}"
       - if: ${{ !cancelled() }}
-        # Only this branch's file: x86_timers.rs has findings from before it.
+        # Only this branch's files: x86_timers.rs has findings from before it.
         run: |
           cargo clippy --locked --manifest-path tear/Cargo.toml 2>&1 | tee clippy.log
-          ! grep -A3 -E '^(warning|error)' clippy.log | grep 'src/x86cache.rs'
+          ! grep -A3 -E '^(warning|error)' clippy.log | grep -E 'src/(x86cache|x86smp).rs'

@@ -325,7 +325,8 @@ impl Guest {
         });
         let said = self.ports.said.lock().expect("no panic").clone();
         let ran = Ran { end: ends[0].clone(), said, counters: self.machine.counters(0), ends };
-        assert!(!late, "the guest hangs: {ran:x?}");
+        let others: Vec<_> = (1..self.cpus).map(|cpu| self.machine.counters(cpu)).collect();
+        assert!(!late, "the guest hangs: {ran:x?}, the others' {others:x?}");
         ran
     }
 }

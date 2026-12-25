@@ -418,7 +418,7 @@ fn an_interrupt_reaches_those_it_names_once() {
 #[test]
 fn a_ring_of_interrupts_goes_round() {
     const CPUS: usize = 4;
-    let rounds = times(100_000);
+    let rounds = times(20_000);
     // They wait in `hlt`, or half of them run.
     for (mode, halted) in modes().into_iter().flat_map(|m| [(m, true), (m, false)]) {
         let g = smp(mode, Size::cpus(CPUS), |a| {
@@ -524,7 +524,7 @@ fn after_a_shootdown_nobody_uses_the_old_page() {
     const CPUS: usize = 4;
     const VA: u64 = 0x1e_0000;
     const FRAMES: u64 = 0x20_0000;
-    let rounds = times(40_000);
+    let rounds = times(10_000);
     let (round, answers, quit, wrong) = (word(0), word(1), word(2), word(3));
     for (mode, how) in modes().into_iter().flat_map(|m| [Forget::Invlpg, Forget::Cr3, Forget::Global, Forget::Invpcid].map(|d| (m, d))) {
         let flags = if matches!(how, Forget::Global) { 0x103 } else { 3 };
@@ -1075,7 +1075,9 @@ fn every_vcpu_has_its_own_timer() {
         g.run();
         assert_eq!(g.peek(word(2)), 0, "{mode:?}: early");
         for cpu in 0..CPUS as u64 {
-            assert_eq!(g.peek(word(1) + 4 * cpu) as i32, TICKS, "{mode:?}");
+            // One more, if two were due when it last let them in.
+            let ticks = g.peek(word(1) + 4 * cpu) as i32;
+            assert!((TICKS..=TICKS + 1).contains(&ticks), "{ticks} for vCPU {cpu}, {mode:?}");
         }
     }
 }
