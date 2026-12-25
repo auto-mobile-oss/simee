@@ -38,8 +38,11 @@ check "drop= and append= edit the kernel's words" has "a=1 b tsc=reliable quiet"
 check "accel= extends -accel" has "tcg,thread=multi,tb-size=64"
 check "arg= adds an argument" has "-perfmap"
 check "the dropped word is gone" lacks "clocksource=pit"
+wrap "$work/qemu;model=Nehalem;cpu=+invtsc" || exit 1
+out=$("$work/w" "${guest[@]}")
+check "model= replaces the CPU model and keeps its flags" has "Nehalem,-erms,+invtsc"
 out=$(wrap "$work/qemu;nonsense=1")
-check "an unknown edit is refused" grep -q "expected cpu=" <<<"$out"
+check "an unknown edit is refused" grep -q "expected model=" <<<"$out"
 out=$(wrap "$work/none")
 check "a missing QEMU is refused" grep -q "no program at" <<<"$out"
 out=$("$here/qemu-arms.sh" --no-quiet-gate 2>&1)

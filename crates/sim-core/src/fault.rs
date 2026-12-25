@@ -2,7 +2,7 @@
 //! as the adb shell commands that do it, and `fault_state`'s reading of what is active. No I/O:
 //! `sim-api`'s `android_fault.rs` runs the commands over adb.
 //!
-//! - Doze and app standby: `dumpsys deviceidle force-idle deep` / `unforce`,
+//! - Doze and app standby: `dumpsys deviceidle force-idle deep` (or `light`) / `unforce`,
 //!   `am set-standby-bucket <package> <bucket>`, `am set-inactive <package> true|false`.
 //! - Battery saver, data saver and thermal: `settings put global low_power 1|0`,
 //!   `cmd netpolicy set restrict-background true|false`, `cmd thermalservice override-status <n>`
@@ -15,7 +15,7 @@
 //!   set-state` (API 31+).
 //! - System: `setenforce 0|1` and `mount -o remount,ro|rw /data` (both need root), and memory
 //!   pressure from a process that holds [`MEMORY_FILE`]'s megabytes (a shell variable).
-//! - Kill profiles ([`PROFILES`]): named bundles of the kinds above, as data.
+//! - Kill profiles: `kill_profile.rs`, named recipes of these kinds and a few more steps.
 //!
 //! Doze and battery saver both need the framework to think the device runs on battery, so turning
 //! either on first runs `dumpsys battery unplug`; once neither is on, `dumpsys battery reset` gives
@@ -136,7 +136,8 @@ impl Kind {
     /// meant for another kind is never silently dropped.
     pub fn params(self) -> &'static [&'static str] {
         match self {
-            Kind::Doze | Kind::BatterySaver | Kind::DataSaver | Kind::AlwaysFinishActivities => &["on"],
+            Kind::Doze => &["on", "light"],
+            Kind::BatterySaver | Kind::DataSaver | Kind::AlwaysFinishActivities => &["on"],
             Kind::StandbyBucket => &["on", "bundle_id", "bucket"],
             Kind::Inactive => &["on", "bundle_id"],
             Kind::Thermal => &["on", "status"],
@@ -153,7 +154,7 @@ impl Kind {
 }
 
 /// Every parameter some kind reads, for [`Kind::params`]' check.
-pub const PARAMS: &[&str] = &["on", "bundle_id", "pid", "bucket", "status", "trim_level", "free_mib", "mb", "profile"];
+pub const PARAMS: &[&str] = &["on", "light", "bundle_id", "pid", "bucket", "status", "trim_level", "free_mib", "mb", "profile"];
 
 /// An app standby bucket `standby_bucket` sets, by name and the number the framework uses.
 pub const BUCKETS: &[(&str, u32)] = &[("active", 10), ("working_set", 20), ("frequent", 30), ("rare", 40), ("restricted", 45)];
@@ -233,6 +234,8 @@ pub enum Target {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fault {
     Doze(bool),
+    /// Light Doze, from whatever Doze was forced before.
+    LightDoze,
     /// The bucket to put the app in, by number.
     StandbyBucket {
         package: String,
@@ -294,6 +297,11 @@ impl Fault {
         Ok(match self {
             Fault::Doze(true) => vec![argv(&["dumpsys", "battery", "unplug"]), argv(&["dumpsys", "deviceidle", "force-idle", "deep"])],
             Fault::Doze(false) => vec![argv(&["dumpsys", "deviceidle", "unforce"])],
+            Fault::LightDoze => vec![
+                argv(&["dumpsys", "battery", "unplug"]),
+                argv(&["dumpsys", "deviceidle", "unforce"]),
+                argv(&["dumpsys", "deviceidle", "force-idle", "light"]),
+            ],
             Fault::StandbyBucket { package, bucket } => {
                 check_package(package)?;
                 let named = BUCKETS.iter().find(|(_, b)| b == bucket).map_or_else(|| bucket.to_string(), |(n, _)| (*n).to_owned());
@@ -413,76 +421,6 @@ pub fn data_mount() -> Argv {
     argv(&["sh", "-c", "grep ' /data ' /proc/mounts"])
 }
 
-/// One step of a kill profile: a kind with the one value it needs (a standby bucket's name).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProfileStep {
-    pub kind: Kind,
-    pub value: Option<&'static str>,
-}
-
-/// A named bundle of fault kinds on one app, reproducing the effect of a vendor's background
-/// restriction (what the app observes, not the firmware that triggers it).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Profile {
-    pub id: &'static str,
-    pub description: &'static str,
-    /// What the recipe leaves out of the vendor's behavior.
-    pub gaps: &'static str,
-    pub steps: &'static [ProfileStep],
-}
-
-const fn step(kind: Kind, value: Option<&'static str>) -> ProfileStep {
-    ProfileStep { kind, value }
-}
-
-/// Every kill profile. The first three are named after AutoMobile's recipes of the same ids
-/// (`KillProfiles.ts`), narrowed to the kinds `fault` has.
-pub const PROFILES: &[Profile] = &[
-    Profile {
-        id: "samsung-sleeping",
-        description: "Samsung 'Sleeping apps': the app in the restricted standby bucket",
-        gaps: "no battery unplug (add `fault {kind: battery_saver}`); the restricted bucket needs API 30+",
-        steps: &[step(Kind::StandbyBucket, Some("restricted"))],
-    },
-    Profile {
-        id: "samsung-auto-disable",
-        description: "Samsung auto-disable of unused apps: the app hibernated",
-        gaps: "runtime permissions are not revoked; hibernation needs API 31+",
-        steps: &[step(Kind::Hibernate, None)],
-    },
-    Profile {
-        id: "recents-swipe-kill",
-        description: "A swipe in recents: the app's background processes end",
-        gaps: "the app isn't sent home first; `am kill` ends only background processes",
-        steps: &[step(Kind::Kill, None)],
-    },
-    Profile {
-        id: "doze-restricted",
-        description: "Deep Doze with the app in the restricted standby bucket",
-        gaps: "simee's own bundle, not a vendor's; the restricted bucket needs API 30+",
-        steps: &[step(Kind::Doze, None), step(Kind::StandbyBucket, Some("restricted"))],
-    },
-];
-
-/// A profile by id.
-pub fn profile(id: &str) -> Result<&'static Profile, String> {
-    PROFILES.iter().find(|p| p.id == id).ok_or_else(|| {
-        let ids: Vec<&str> = PROFILES.iter().map(|p| p.id).collect();
-        format!("unknown kill profile `{id}` ({})", ids.join(", "))
-    })
-}
-
-impl Profile {
-    /// The steps to run: in order to apply it, reversed and without the ones that act once (a kill
-    /// can't be undone) to take it off.
-    pub fn steps_for(&self, on: bool) -> Vec<ProfileStep> {
-        match on {
-            true => self.steps.to_vec(),
-            false => self.steps.iter().rev().copied().filter(|s| s.kind.lasting()).collect(),
-        }
-    }
-}
-
 /// `rm -f` of the ballast: run before a fill too, so `df` reads the space without it.
 pub fn remove_ballast() -> Argv {
     argv(&["rm", "-f", BALLAST])
@@ -499,11 +437,12 @@ pub fn get_bucket(package: &str) -> Result<Argv, String> {
     Ok(argv(&["am", "get-standby-bucket", package]))
 }
 
-/// `dumpsys battery reset`, once neither doze, battery saver nor an app simee made inactive needs the
-/// device on battery.
+/// `dumpsys battery reset`, once neither doze, battery saver, a kill profile nor an app simee made
+/// inactive needs the device on battery.
 pub fn replug(state: &State, record: &Record) -> Option<Argv> {
     let idle_app = record.packages.iter().any(|p| p.inactive);
-    (state.doze != Some(true) && state.battery_saver != Some(true) && !idle_app).then(|| argv(&["dumpsys", "battery", "reset"]))
+    (!record.unplugged && state.doze != Some(true) && state.battery_saver != Some(true) && !idle_app)
+        .then(|| argv(&["dumpsys", "battery", "reset"]))
 }
 
 /// A partition's size and free space, from `df`.
@@ -602,11 +541,32 @@ pub struct PackageRecord {
     /// Whether simee hibernated it.
     #[serde(default)]
     pub hibernated: bool,
+    /// The app ops a kill profile set, each with the mode it had.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ops: Vec<OpBefore>,
+    /// The runtime permissions a kill profile revoked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revoked: Vec<String>,
+}
+
+/// An app op's mode before a kill profile set it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpBefore {
+    pub op: String,
+    /// Set for the app's uid, not its package.
+    pub uid: bool,
+    pub mode: String,
 }
 
 impl PackageRecord {
     fn any(&self) -> bool {
-        self.bucket_set || self.inactive || self.disabled || self.hidden || self.hibernated
+        self.bucket_set
+            || self.inactive
+            || self.disabled
+            || self.hidden
+            || self.hibernated
+            || !self.ops.is_empty()
+            || !self.revoked.is_empty()
     }
 }
 
@@ -632,6 +592,12 @@ pub struct Record {
     /// Whether simee started a memory holder.
     #[serde(default)]
     pub memory_pressure: bool,
+    /// Whether a kill profile put the device on battery.
+    #[serde(default)]
+    pub unplugged: bool,
+    /// Whether a kill profile turned the screen off (it was on before).
+    #[serde(default)]
+    pub screen_off: bool,
 }
 
 impl Record {
@@ -691,8 +657,47 @@ impl Record {
         self.prune();
     }
 
+    /// Notes the mode an app op had before simee first set it.
+    pub fn note_op(&mut self, package: &str, op: &str, uid: bool, before: &str) {
+        let e = self.entry(package);
+        if !e.ops.iter().any(|o| o.op == op) {
+            e.ops.push(OpBefore { op: op.to_owned(), uid, mode: before.to_owned() });
+        }
+    }
+
+    pub fn op_before(&self, package: &str, op: &str) -> Option<String> {
+        let app = self.packages.iter().find(|p| p.package == package)?;
+        app.ops.iter().find(|o| o.op == op).map(|o| o.mode.clone())
+    }
+
+    pub fn forget_op(&mut self, package: &str, op: &str) {
+        self.entry(package).ops.retain(|o| o.op != op);
+        self.prune();
+    }
+
+    /// Notes the permissions simee is about to revoke, beside those it did earlier.
+    pub fn note_revoked(&mut self, package: &str, permissions: &[String]) {
+        let e = self.entry(package);
+        for p in permissions {
+            if !e.revoked.contains(p) {
+                e.revoked.push(p.clone());
+            }
+        }
+        self.prune();
+    }
+
+    pub fn revoked(&self, package: &str) -> Vec<String> {
+        self.packages.iter().find(|p| p.package == package).map(|p| p.revoked.clone()).unwrap_or_default()
+    }
+
+    pub fn forget_revoked(&mut self, package: &str, permission: &str) {
+        self.entry(package).revoked.retain(|p| p != permission);
+        self.prune();
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.packages.is_empty() && !self.selinux_permissive && !self.readonly_data && !self.memory_pressure
+        self.packages.is_empty()
+            && !(self.selinux_permissive || self.readonly_data || self.memory_pressure || self.unplugged || self.screen_off)
     }
 }
 
@@ -715,6 +720,9 @@ pub enum System {
     Selinux,
     ReadonlyData,
     MemoryPressure,
+    /// The battery unplugged by a kill profile.
+    Unplugged,
+    ScreenOff,
 }
 
 impl System {
@@ -743,6 +751,8 @@ impl Record {
             System::Selinux => self.selinux_permissive = false,
             System::ReadonlyData => self.readonly_data = false,
             System::MemoryPressure => self.memory_pressure = false,
+            System::Unplugged => self.unplugged = false,
+            System::ScreenOff => self.screen_off = false,
         }
     }
 }
@@ -782,6 +792,12 @@ pub fn reset_plan(record: &Record) -> Vec<Step> {
             let named = BUCKETS.iter().find(|(_, b)| *b == back).map_or("active", |(n, _)| n);
             steps.push(app(argv(&["am", "set-standby-bucket", &p.package, named])));
         }
+        for o in &p.ops {
+            steps.push(app(crate::kill_profile::app_op(&p.package, &o.op, &o.mode, o.uid)));
+        }
+        for permission in &p.revoked {
+            steps.push(app(argv(&["pm", "grant", &p.package, permission])));
+        }
     }
     steps.push(device(remove_ballast()));
     // Only what simee changed: setenforce and remount need root, so a device simee never touched
@@ -792,7 +808,10 @@ pub fn reset_plan(record: &Record) -> Vec<Step> {
     if record.memory_pressure {
         steps.push(sys(memory_stop(), System::MemoryPressure));
     }
-    steps.push(device(argv(&["dumpsys", "battery", "reset"])));
+    if record.screen_off {
+        steps.push(sys(argv(&["input", "keyevent", "KEYCODE_WAKEUP"]), System::ScreenOff));
+    }
+    steps.push(sys(argv(&["dumpsys", "battery", "reset"]), System::Unplugged));
     steps
 }
 
@@ -843,6 +862,9 @@ pub struct PackageState {
     pub disabled: Option<bool>,
     pub hidden: Option<bool>,
     pub hibernated: Option<bool>,
+    /// The app ops and runtime permissions a kill profile took, as a reset gives them back.
+    pub ops_before: Vec<OpBefore>,
+    pub revoked: Vec<String>,
 }
 
 /// What `fault_state` reads: each value as the device reports it, null where the device couldn't
@@ -855,6 +877,8 @@ pub struct State {
     pub doze: Option<bool>,
     /// The deep idle state (`ACTIVE`, `IDLE`, …).
     pub idle_state: Option<String>,
+    /// The light idle state, by the same names.
+    pub light_idle_state: Option<String>,
     pub battery_saver: Option<bool>,
     pub data_saver: Option<bool>,
     pub thermal_override: Option<bool>,
@@ -918,6 +942,8 @@ pub fn parse_state(text: &str, record: &Record) -> State {
     if let Some(b) = get("doze") {
         st.doze = after(b, "mForceIdle=").and_then(|v| v.parse().ok());
         st.idle_state = after(b, "mState=").and_then(|v| v.split_whitespace().next()).map(str::to_owned);
+        // On `mState`'s own line.
+        st.light_idle_state = b.split_once("mLightState=").and_then(|(_, v)| v.split_whitespace().next()).map(str::to_owned);
     }
     st.battery_saver = get("low_power").and_then(flag);
     st.data_saver = get("restrict").and_then(|b| {
@@ -959,6 +985,8 @@ pub fn parse_state(text: &str, record: &Record) -> State {
             disabled,
             hidden,
             hibernated,
+            ops_before: p.ops.clone(),
+            revoked: p.revoked.clone(),
         });
     }
     st.active = Kind::ALL
@@ -1010,6 +1038,7 @@ mod tests {
         let cases: Vec<(Fault, Vec<&str>)> = vec![
             (Fault::Doze(true), vec!["dumpsys battery unplug", "dumpsys deviceidle force-idle deep"]),
             (Fault::Doze(false), vec!["dumpsys deviceidle unforce"]),
+            (Fault::LightDoze, vec!["dumpsys battery unplug", "dumpsys deviceidle unforce", "dumpsys deviceidle force-idle light"]),
             (Fault::StandbyBucket { package: "com.example.app".into(), bucket: 40 }, vec!["am set-standby-bucket com.example.app rare"]),
             (Fault::StandbyBucket { package: "com.example.app".into(), bucket: 5 }, vec!["am set-standby-bucket com.example.app 5"]),
             (
@@ -1188,6 +1217,8 @@ Idle=true
                 disabled: None,
                 hidden: None,
                 hibernated: None,
+                ops_before: Vec::new(),
+                revoked: Vec::new(),
             }]
         );
         assert_eq!(replug(&st, &Record::default()), None);
@@ -1278,25 +1309,32 @@ Idle=true
     }
 
     #[test]
-    fn kill_profiles_are_data_that_applies_and_undoes() {
-        for p in PROFILES {
-            assert!(!p.steps.is_empty() && !p.description.is_empty() && !p.gaps.is_empty(), "{}", p.id);
-            assert_eq!(profile(p.id), Ok(p));
-            for s in p.steps {
-                // A profile bundles kinds that exist, takes one app and one value.
-                assert!(Kind::ALL.contains(&s.kind) && !matches!(s.kind, Kind::KillProfile | Kind::Reset | Kind::TrimMemory), "{}", p.id);
-                if s.kind == Kind::StandbyBucket {
-                    assert!(bucket(s.value.expect("bucket")).is_ok(), "{}", p.id);
-                }
-            }
+    fn a_reset_puts_back_what_a_kill_profile_took() {
+        let mut r = Record { unplugged: true, screen_off: true, ..Record::default() };
+        r.note_op("a.b", "WAKE_LOCK", false, "allow");
+        r.note_op("a.b", "WAKE_LOCK", false, "ignore");
+        r.note_op("a.b", "SCHEDULE_EXACT_ALARM", true, "default");
+        r.note_revoked("a.b", &["android.permission.CAMERA".into()]);
+        assert_eq!(r.op_before("a.b", "WAKE_LOCK").as_deref(), Some("allow"), "the first one's");
+        let lines: Vec<String> = reset_plan(&r).iter().map(|s| s.argv.join(" ")).collect();
+        for want in [
+            "appops set a.b WAKE_LOCK allow",
+            "appops set --uid a.b SCHEDULE_EXACT_ALARM default",
+            "pm grant a.b android.permission.CAMERA",
+            "input keyevent KEYCODE_WAKEUP",
+        ] {
+            assert!(lines.iter().any(|l| l == want), "{want} in {lines:?}");
         }
-        let e = profile("oem-x").expect_err("unknown");
-        assert!(e.starts_with("unknown kill profile `oem-x` (samsung-sleeping,"), "{e}");
-        let both = profile("doze-restricted").expect("profile");
-        assert_eq!(both.steps_for(true).iter().map(|s| s.kind).collect::<Vec<_>>(), [Kind::Doze, Kind::StandbyBucket]);
-        // Off: reversed, and a kill (which acts once) is left out.
-        assert_eq!(both.steps_for(false).iter().map(|s| s.kind).collect::<Vec<_>>(), [Kind::StandbyBucket, Kind::Doze]);
-        assert!(profile("recents-swipe-kill").expect("profile").steps_for(false).is_empty());
+        let plugged = State::default();
+        assert_eq!(replug(&plugged, &r), None, "the profile still needs it unplugged");
+        r.clear_system(System::Unplugged);
+        assert!(replug(&plugged, &r).is_some());
+        r.clear_system(System::ScreenOff);
+        r.forget_op("a.b", "WAKE_LOCK");
+        r.forget_op("a.b", "SCHEDULE_EXACT_ALARM");
+        assert!(!r.is_empty());
+        r.forget_revoked("a.b", "android.permission.CAMERA");
+        assert!(r.is_empty());
     }
 
     #[test]

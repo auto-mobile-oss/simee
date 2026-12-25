@@ -18,6 +18,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc-no-stdlib"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a"
+
+[[package]]
+name = "alloc-stdlib"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b5c1865780388bfa186411ab5f247819487fc4864c6e9c3106611fa347586e1"
+dependencies = [
+ "alloc-no-stdlib",
+]
+
+[[package]]
 name = "alsa"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -161,6 +176,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdeb9d870516001442e364c5220d3574d2da8dc765554b4a617230d33fa58ef5"
 dependencies = [
  "objc2",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "6.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
 ]
 
 [[package]]
@@ -762,6 +787,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "iced-x86"
+version = "1.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c23ad4d19dca41180e835ef6fbd2c1ee655777eca086ad80dd517e0513322879"
+dependencies = [
+ "lazy_static",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -898,6 +932,12 @@ dependencies = [
  "libc",
  "vmm-sys-util",
 ]
+
+[[package]]
+name = "lazy_static"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "libc"
@@ -1981,10 +2021,15 @@ name = "simee-emu-diskmath"
 version = "0.5.1"
 
 [[package]]
+name = "simee-emu-erofsmath"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-ext4"
 version = "0.5.1"
 dependencies = [
  "simee-emu-blockmath",
+ "simee-emu-erofsmath",
 ]
 
 [[package]]
@@ -2049,6 +2094,10 @@ dependencies = [
  "thiserror 2.0.21",
  "vmm-sys-util",
 ]
+
+[[package]]
+name = "simee-emu-lapic"
+version = "0.5.1"
 
 [[package]]
 name = "simee-emu-netpkt"
@@ -2147,8 +2196,10 @@ dependencies = [
  "simee-emu-virtq",
  "simee-emu-vsockcredit",
  "simee-emu-whpx",
+ "simee-emu-x86walk",
  "simee-hostclock",
  "simee-trace",
+ "simee-winpipe",
  "smoltcp",
  "thiserror 2.0.21",
 ]
@@ -2165,6 +2216,85 @@ dependencies = [
  "thiserror 2.0.21",
  "windows-sys",
 ]
+
+[[package]]
+name = "simee-emu-x86cache"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-x86cpu",
+ "simee-emu-x86gen",
+ "simee-emu-x86math",
+]
+
+[[package]]
+name = "simee-emu-x86cpu"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-x86walk",
+]
+
+[[package]]
+name = "simee-emu-x86dec"
+version = "0.5.1"
+dependencies = [
+ "iced-x86",
+]
+
+[[package]]
+name = "simee-emu-x86gen"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86math",
+]
+
+[[package]]
+name = "simee-emu-x86interp"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86walk",
+]
+
+[[package]]
+name = "simee-emu-x86math"
+version = "0.5.1"
+
+[[package]]
+name = "simee-emu-x86run"
+version = "0.5.1"
+dependencies = [
+ "libc",
+ "simee-emu-hvf",
+ "simee-emu-x86cache",
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86gen",
+ "simee-emu-x86math",
+ "simee-emu-x86walk",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "simee-emu-x86soft"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-hvf",
+ "simee-emu-lapic",
+ "simee-emu-x86cache",
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86gen",
+ "simee-emu-x86interp",
+ "simee-emu-x86run",
+ "simee-emu-x86walk",
+]
+
+[[package]]
+name = "simee-emu-x86walk"
+version = "0.5.1"
 
 [[package]]
 name = "simee-encode"
@@ -2211,12 +2341,14 @@ name = "simee-netshape"
 version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
+ "brotli-decompressor",
  "flate2",
  "serde",
  "serde_json",
  "simee-apple-tooling",
  "simee-core",
  "simee-hostclock",
+ "simee-winpipe",
 ]
 
 [[package]]
@@ -2292,6 +2424,10 @@ dependencies = [
  "simee-emu-proto",
  "simee-emu-sparse",
  "simee-emu-vmm",
+ "simee-emu-x86cache",
+ "simee-emu-x86cpu",
+ "simee-emu-x86gen",
+ "simee-emu-x86soft",
  "simee-encode",
  "simee-host",
  "simee-mcp",

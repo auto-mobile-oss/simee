@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** no: it drives the emulator console, which a physical device doesn't have
 - **MCP toolsets:** `core`, `settings`
-- **Parameters:** `device, latitude, longitude; iOS: set?`
+- **Parameters:** `device, latitude | clear, longitude?; iOS: set?`
 
-Simulated location
+Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one

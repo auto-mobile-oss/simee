@@ -56,6 +56,7 @@ mod paste;
 mod privacy;
 mod prototype;
 mod ready;
+mod resources;
 mod rows;
 mod shake;
 mod siri;
@@ -135,6 +136,14 @@ fn device_proxy(device: &Device, args: &[&str]) -> Result<(), String> {
     }
 }
 
+/// Whether the device's proxy is one simee set, by this process or another (one that exited leaves
+/// it): apps then connect to it, not to their servers.
+fn simee_proxy_set(device: &Device) -> Result<bool, String> {
+    let tool = sim_netshape::scproxy_tool(shaper_sdk(device)?)?;
+    let out = device.exec(&tool.display().to_string(), &["get".to_owned()], &[]).map_err(err)?;
+    Ok(sim_netshape::is_simee_proxy(&out.stdout))
+}
+
 /// The device's trust store, where trustd keeps the roots a user (or `simctl keychain
 /// add-root-cert`) added: one row per certificate, keyed by its SHA-256.
 fn trust_store(device: &Device) -> std::path::PathBuf {
@@ -159,6 +168,12 @@ fn inspect_on(d: &Device, p: &Value) -> Result<Value, String> {
             return Err("boot the device first: inspection changes its trust store and proxy live".into());
         }
         let udid = d.info().udid;
+        if let Some(app) = sim_netshape::read_profile(&udid).bundle_id {
+            return Err(format!(
+                "the network is shaped for one app (`{app}`), which network_inspect would undo: apps connect to its proxy, not to \
+                 their servers. Call network_clear first"
+            ));
+        }
         let ca = crate::inspect::ca()?;
         let path = match sim_netshape::profile_path(&udid) {
             p if p.is_file() => p,
@@ -475,6 +490,16 @@ fn launchd_injected(device: &Device) -> bool {
     )
 }
 
+/// Whether launchd gives new processes this build's shaper: an older one ignores a profile for one
+/// app (#4969).
+fn launchd_injected_current(device: &Device) -> bool {
+    let Ok(dylib) = shaper_sdk(device).and_then(sim_netshape::dylib) else { return false };
+    // The whole value: the service cuts a long one short.
+    let args = ["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()];
+    crate::launchctl_helper::run(device, &args, &[], crate::launchd_env::TIMEOUT)
+        .is_ok_and(|(libraries, _)| libraries.trim().split(':').any(|l| Path::new(l) == dylib))
+}
+
 /// The device's injection as it is now; `removal_asked` when the call wanted it gone.
 fn injection_of(device: &Device, removal_asked: bool) -> sim_core::device_getenv::Injection {
     sim_core::device_getenv::injection(launchd_injected(device), boot_injected(device), removal_asked)
@@ -693,6 +718,7 @@ fn refuse_being_updated(d: &Device, bundle: &str) -> Result<(), String> {
 fn launch_app(d: &Device, bundle: &str, args: &[String], env: &[(String, String)], restart: bool) -> Result<i32, String> {
     refuse_being_updated(d, bundle)?;
     let udid = d.udid();
+    settle_home_press(&udid);
     let boot = || sim_coresim::procs::launchd_sim(&udid);
     d.launch_with(bundle, args, env, restart)
         .inspect(|&pid| crate::observe_ios::launched(&udid, pid))
@@ -919,6 +945,29 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
     }
 }
 
+/// What a trace (#668) must know before it starts: the booted device's runtime, and whether it is
+/// in the default device set, the only one `xctrace` sees.
+pub(crate) fn trace_device(s: &mut Session, p: &Value) -> Result<(String, bool), String> {
+    let default_set = s.set()?.is_none();
+    Ok((booted_with_simctl(s, p)?.info().runtime_id, default_set))
+}
+
+/// What a trace records: the app `bundle_id` names, running (or, when the template `launches` it,
+/// its bundle, with a running instance terminated first), or everything.
+pub(crate) fn trace_subject(s: &mut Session, p: &Value, launches: bool) -> Result<crate::trace::Subject, String> {
+    use crate::trace::Subject;
+    let device = s.device(p)?;
+    let Some(app) = str_param(p, "bundle_id") else { return Ok(Subject::Everything) };
+    if !launches {
+        return app_pid(&device_tree(&device.info().udid)?, &json!({"bundle_id": app})).map(Subject::Pid);
+    }
+    let root = device.runtime_root().ok().map(std::path::PathBuf::from);
+    let bundle = crate::app_info::ios_app_find(Path::new(&device.data_path()), root.as_deref(), p)?;
+    // Not running is the state wanted.
+    let _ = device.terminate(app);
+    Ok(Subject::Launch(bundle))
+}
+
 static HANG_WATCHES: std::sync::LazyLock<crate::ios_hang::Watches> = std::sync::LazyLock::new(Default::default);
 
 /// How long `sample` may take to capture a stalled main thread (a cold symbol cache can take 10 s).
@@ -1058,14 +1107,19 @@ enum ShapeStep {
 /// proxy, on a booted device or not. The preflight comes first, so a shaper the runtime can't load
 /// is refused before the profile, proxy or injection changes. It runs only on a booted device:
 /// programs run only there, and a shut-down device given "boot" is booted with the shaper.
-fn shape_steps(inject_mode: &str, proxy: bool, booted: bool) -> Vec<ShapeStep> {
+/// `back`: a device that was offline no longer is. Its apps connect as soon as the profile says so
+/// (#5005), so the proxy, which offline points at a closed port, is set first.
+fn shape_steps(inject_mode: &str, proxy: bool, booted: bool, back: bool) -> Vec<ShapeStep> {
     let inject = inject_mode != "none";
     let mut steps = Vec::with_capacity(4);
     if inject && booted {
         steps.push(ShapeStep::Preflight);
     }
+    if proxy && back {
+        steps.push(ShapeStep::Proxy);
+    }
     steps.push(ShapeStep::WriteProfile);
-    if proxy {
+    if proxy && !back {
         steps.push(ShapeStep::Proxy);
     }
     if inject {
@@ -1189,8 +1243,10 @@ pub fn flush_input(timeout: Duration) -> bool {
 /// How long `tap` holds the touch without `hold_ms`. UIKit and SwiftUI buttons, WKWebView links
 /// and table rows recognized 20 of 20 taps at every hold from 0 ms (down and up sent back to back,
 /// as idb does) to 30 ms, quiet and with 32 busy processes on the host (docs/benchmarks.md
-/// "iOS input defaults"); 10 ms keeps a margin over that floor while a tap stays one display frame.
-pub const TAP_HOLD: Duration = Duration::from_millis(10);
+/// "iOS input defaults"). A `UISwitch` is stricter: it ignores a touch that begins and ends within one
+/// display frame (16.7 ms at 60 Hz), so at 10 ms it missed 11 of 25 taps on a busy host, and at 25 ms
+/// still 2 of 25. 40 ms spans two frames, with a margin.
+pub const TAP_HOLD: Duration = Duration::from_millis(40);
 /// How long `home` and `lock` hold without `hold_ms` on an iPhone or iPad ([`button_hold`]): both
 /// were recognized 20 of 20 times at every hold from 0 ms to 30 ms, quiet and loaded
 /// (docs/benchmarks.md "iOS input defaults").
@@ -1207,6 +1263,53 @@ fn button_hold(button: Button, form_factor: Option<FormFactor>) -> Duration {
         _ => UNMEASURED_BUTTON_HOLD,
     }
 }
+/// How long after a press that locks an unlocked device `button` waits for SpringBoard to say it is
+/// locked. It takes 1 to 3 s (iOS 27.2), and a call answered before then lets the next one, such as
+/// `wake_and_unlock`, read "unlocked" from a device about to lock (#4853).
+const LOCK_LIMIT: Duration = Duration::from_secs(5);
+const LOCK_POLL: Duration = Duration::from_millis(50);
+/// A press at least this long asks for something else (Siri, the power-off slider).
+const LONG_PRESS: Duration = Duration::from_millis(400);
+
+/// How long after a home press a launch or an opened link waits. SpringBoard acts on a press while the home screen is
+/// in front (back to its first page) some time after it, and an app launched before then ends up
+/// behind it: lost 6 of 6 times up to 0.1 s after the press, 1 of 3 at 0.2 s, never from 0.35 s on
+/// (iOS 27.2, #4978). Over an app the press is not late, but telling costs as much as the wait.
+const HOME_SETTLE: Duration = Duration::from_millis(500);
+/// When each device's home button was last pressed by this process.
+static HOME_PRESSES: std::sync::Mutex<std::collections::BTreeMap<String, Instant>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// What is left at `now` of the wait after a home press at `pressed`.
+fn home_settle_left(pressed: Option<Instant>, now: Instant) -> Duration {
+    pressed.map_or(Duration::ZERO, |at| HOME_SETTLE.saturating_sub(now.saturating_duration_since(at)))
+}
+
+/// Waits until SpringBoard has acted on this process's last home press on `udid`. The press stays
+/// on record, so calls at the same time all wait.
+fn settle_home_press(udid: &str) {
+    let pressed = HOME_PRESSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(udid).copied();
+    std::thread::sleep(home_settle_left(pressed, Instant::now()));
+}
+
+/// The wait after a call that pressed Home, in a process that ends with it: the next call's won't
+/// know of the press. Not part of the press, or the two of `recents` would be too far apart.
+fn settle_one_shot_home(udid: &str) {
+    if !crate::holds_across_calls() {
+        settle_home_press(udid);
+    }
+}
+
+/// Whether pressing `button` for `hold` locks an unlocked device.
+fn locks_screen(button: Button, hold: Option<Duration>) -> bool {
+    matches!(button, Button::Lock | Button::Side) && hold.is_none_or(|h| h < LONG_PRESS)
+}
+
+/// SpringBoard's lock state (0 is unlocked); `None` where there is none to read.
+fn lock_state(input: &mut Input, udid: &str) -> Option<u64> {
+    input.on_device(udid, |d| d.notification_state(sim_core::foreground::IOS_LOCKSTATE)).ok()
+}
+
 /// The time between key reports when typing or pressing a key, sent against deadlines from the
 /// first. A 41-character mixed-case string with punctuation typed the same, autocorrected the same,
 /// 10 of 10 times at every gap from 1 ms to 5 ms, quiet and loaded; at 0 ms one run in 10 lost
@@ -2388,6 +2491,10 @@ fn settle_foreground(
     app
 }
 
+/// What `open_url` adds for a link of an app's own scheme (#4858).
+const ASKS_FIRST: &str =
+    "iOS may ask `Open in <app>?` before a link of an app's own scheme reaches it: read it with system_alert and answer with press accept";
+
 /// `open_url` on iOS (#3052): `route` auto opens the URL as the system routes it; app approves
 /// `bundle_id`'s associated domain for the URL's host in swcd first (`app_links set verified`,
 /// unless approved already), so the link reaches the app as a universal link with no
@@ -2413,6 +2520,7 @@ fn open_url(s: &mut Session, p: &Value) -> Result<Value, String> {
         }
     }
     let read = |s: &mut Session| foreground(s, &d).ok().and_then(|f| f["bundle_id"].as_str().map(str::to_owned));
+    settle_home_press(&d.udid());
     d.open_url(url).map_err(err)?;
     // Only `route: app` knows which app to wait for; `auto` answers `app: null` at once.
     let wait_for = if let Route::App(bundle) = route { Some(bundle) } else { None };
@@ -2421,6 +2529,10 @@ fn open_url(s: &mut Session, p: &Value) -> Result<Value, String> {
     let mut out = json!({"url": url, "route": route.name(), "app": app});
     if !links.is_null() {
         out["links"] = links;
+    }
+    let web = url.split(':').next().is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"));
+    if !web && app.is_none() {
+        out["note"] = json!(ASKS_FIRST);
     }
     Ok(out)
 }
@@ -2541,10 +2653,32 @@ fn wait_app_gone(device: &Device, bundle: &str) -> Result<(), String> {
             return Err(format!("{bundle} (pid {pid}) was terminated but still ran {} s later", APP_GONE_TIMEOUT.as_secs()));
         }
         if crate::call_canceled() {
-            return Err("canceled: startup_time was canceled".to_owned());
+            return Err("canceled: the call was canceled".to_owned());
         }
         sleep(Duration::from_millis(20));
     }
+}
+
+/// Stops `app` and empties its data container (#4890): AutoMobile's `clearAppData`. The app stays
+/// installed and keeps its permission grants, which live outside the container.
+fn clear_app_data(d: &Device, app: &str, prefs: &mut crate::prefs::ios::Ios) -> Result<Value, String> {
+    let root = d.data_path();
+    let base = Path::new(&root).join("Containers/Data/Application");
+    let container =
+        crate::db::find_container(&base, app).ok_or_else(|| format!("`{app}` isn't installed on this device, or has no data yet"))?;
+    let name = container.file_name().ok_or("the container has no name")?.to_string_lossy();
+    if d.state() == DeviceState::Booted {
+        // Asked before the app is stopped: a watch or a Vision Pro has no writer for its preferences.
+        sim_netshape::Sdk::for_runtime(&d.info().runtime_id).map_err(|_| {
+            format!("`{app}`'s UserDefaults can only be cleared on a booted iPhone, iPad or Apple TV: shut the device down first. Nothing was changed")
+        })?;
+        sim_core::already::settle(d.terminate(app).map(|()| Value::Null).map_err(err), terminate_found_nothing)?;
+        wait_app_gone(d, app)?;
+        // The files' deletion alone leaves its UserDefaults in cfprefsd's memory.
+        prefs.clear_own(&d.info().udid, app).map_err(|e| format!("`{app}`'s UserDefaults could not be cleared: {e}"))?;
+    }
+    sim_debug::storage::clear_container(Path::new(&root), &format!("Containers/Data/Application/{name}"))?;
+    Ok(Value::Null)
 }
 
 /// `startup_time`'s `settle_ms` (default 500) and `timeout_ms` (default 15 s).
@@ -3111,6 +3245,7 @@ pub(crate) fn link_unpair(s: &mut Session, id: &str) -> Result<(), String> {
 
 /// Runs an input method on its device's worker.
 fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    sim_core::form_factor::refuse_touch(method, s.device(p)?.info().form_factor)?;
     // Before the drag, and off the input worker: a SpringBoard restart can take seconds (#1841).
     if method == "drag_and_drop"
         && let Some(on) = opt_bool(p, "icon_drags")?
@@ -3222,6 +3357,10 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             let samples = pencil_samples(p)?;
             null(input.run(udid, true, |hid, screen| {
                 let screen = screen.ok_or("no screen size")?;
+                let (size, first) = (screen.size(), samples.first().ok_or("no point to touch")?);
+                if first.phase == sim_core::gesture::Phase::Down {
+                    sim_core::input_check::point_on_screen(first.point.x, first.point.y, size.width, size.height)?;
+                }
                 paced(&samples, |s| hid.pencil(screen.on_panel(s.point, None).0, s.phase).map_err(err))
             }))
         }
@@ -3244,14 +3383,28 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             crate::backend::refuse_on_bypass("button", p, "on iOS")?;
             let (button, given) = (button(p, Duration::ZERO)?.0, opt_u64(p, "hold_ms").map(Duration::from_millis));
             input.pressing = Some(button);
+            // Unlocked before the press: a short one locks, which SpringBoard says only later.
+            let locks = locks_screen(button, given) && lock_state(input, udid) == Some(0);
             let result = input.run(udid, false, |hid, _| {
                 let hold = given.unwrap_or_else(|| button_hold(button, hid.form_factor()));
                 hid.button(button, Direction::Down).map_err(err)?;
                 sleep(hold);
-                hid.button(button, Direction::Up).map_err(err)
+                hid.button(button, Direction::Up).map_err(err)?;
+                Ok(hid.form_factor())
             });
             input.pressing = None;
-            null(result)
+            // A watch's side button opens Control Center: only these lock.
+            let lockable = matches!(result, Ok(Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable)));
+            if locks && lockable {
+                let until = Instant::now() + LOCK_LIMIT;
+                while lock_state(input, udid) == Some(0) && Instant::now() < until {
+                    sleep(LOCK_POLL);
+                }
+            }
+            if button == Button::Home && result.is_ok() {
+                HOME_PRESSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(udid.to_owned(), Instant::now());
+            }
+            null(result.map(|_| ()))
         }
         // US ASCII as key reports; other text pasted through the pasteboard with Cmd+V (#1121);
         // `clear` empties the focused field first with Cmd+A and Backspace (#2435).
@@ -4447,6 +4600,11 @@ fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMa
         // The pointer moves in the interface's frame, so its points and the edges it homes
         // against are the upright screen's (#943).
         let screen = screen.size();
+        // A drag may end past an edge; where it starts, or a click, is on the screen (#4858). A
+        // move or a release stops at the edge: a button held must always be let go.
+        if pressing {
+            sim_core::input_check::point_on_screen(at.x, at.y, screen.width, screen.height)?;
+        }
         let scale = if hid.scale() > 0.0 { hid.scale() } else { 1.0 };
         let points = Size::new(screen.width / scale, screen.height / scale);
         let in_points = |p: Point| Point::new(p.x.clamp(0.0, screen.width) / scale, p.y.clamp(0.0, screen.height) / scale);
@@ -4829,9 +4987,9 @@ fn profile_param(p: &Value) -> Result<Option<&'static Profile>, String> {
     }
 }
 
-/// Each profile's name and labels, as [`sim_core::launchd::Ledger::undo`] takes them.
+/// Each profile's name and labels, `device_resources`' groups among them, as [`sim_core::launchd::Ledger::undo`] takes them.
 fn profile_table() -> Vec<(&'static str, &'static [&'static str])> {
-    PROFILES.iter().map(|p| (p.name, p.disabled)).collect()
+    PROFILES.iter().map(|p| (p.name, p.disabled)).chain(resources::profiles()).collect()
 }
 
 fn profile(name: &str) -> Result<&'static Profile, String> {
@@ -6079,6 +6237,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             out["relocated"] = relocated;
             Ok(out)
         }
+        "device_resources" => resources::call(s, p),
         "rename" => {
             // One rename at a time in this process, so two to one name can't both pass the check.
             // Other processes can still race it: CoreSimulator itself allows duplicate names.
@@ -6258,6 +6417,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             (|_| Ok(()), |s, ()| audit(s, p, A11yReader::Helper)),
             (|_| Ok(()), |s, ()| audit(s, p, A11yReader::Translator)),
         ),
+        "button" => {
+            let out = input(s, method, p)?;
+            settle_one_shot_home(&s.udid(p)?);
+            Ok(out)
+        }
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => {
             crate::params::refuse_android_rotate_params(p)?;
@@ -6479,8 +6643,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 "note": "a simulator never locks itself: SpringBoard's idle timer doesn't run on one, so it stays awake already"}))
         }
         "location" => {
-            let (latitude, longitude) = location_request(p)?;
-            ok(s.device(p)?.set_location(latitude, longitude))
+            let at = location_request(p)?;
+            let d = s.device(p)?;
+            ok(match at {
+                Some((latitude, longitude)) => d.set_location(latitude, longitude),
+                None => d.clear_location(),
+            })
         }
         // Two backends (#2428): native is CoreSimulator's privacy calls, stock is `simctl privacy`;
         // both read back from the device's TCC.db and locationd's plist.
@@ -6506,34 +6674,43 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             ok(d.push(bundle, &payload.to_string()))
                 .map_err(|e| sim_core::ios_error_text::push_failed(bundle, &e, || is_installed(&d, bundle)))
         }
-        "status_bar" if crate::refuse_early::status_bar_read(p)? => {
-            let held = s.device(p)?.status_bar().map_err(err)?;
-            let values = crate::refuse_early::StatusBarValues {
-                data_network: held.data_network,
-                wifi: held.wifi,
-                cellular: held.cellular,
-                battery: held.battery,
-            };
-            Ok(crate::refuse_early::status_bar_answer(held.time.as_deref(), held.operator.as_deref(), &values))
-        }
         "status_bar" => {
-            let values = status_bar_values(p)?;
+            let read = crate::refuse_early::status_bar_read(p)?;
+            let device = s.device(p)?;
+            let now = device.status_bar().map_err(err)?;
+            let held = crate::refuse_early::StatusBarValues {
+                data_network: now.data_network,
+                wifi: now.wifi,
+                cellular: now.cellular,
+                operator: now.operator,
+                battery: now.battery,
+            };
+            if read {
+                return Ok(crate::refuse_early::status_bar_answer(now.time.as_deref(), &held));
+            }
+            let values = status_bar_values(p, &held)?;
             let overrides = StatusBar {
                 time: str_param(p, "time").map(str::to_owned),
                 data_network: values.data_network,
                 wifi: values.wifi,
                 cellular: values.cellular,
-                operator: str_param(p, "operator").map(str::to_owned),
+                operator: values.operator,
                 battery: values.battery,
             };
-            s.device(p)?.override_status_bar(&overrides).map_err(err)?;
+            device.override_status_bar(&overrides).map_err(err)?;
             Ok(applied_answer(p, &crate::refuse_early::STATUS_BAR_KEYS))
         }
         "clear_status_bar" => ok(s.device(p)?.clear_status_bar()),
         "content_size" => {
-            let category = content_size_request(p)?;
-            s.device(p)?.set_content_size(category).map_err(err)?;
-            Ok(json!({"size": debug::CONTENT_SIZES[category as usize], "backend_used": "native"}))
+            let asked = content_size_request(p)?;
+            let d = s.device(p)?;
+            // No size: a read of the one in force.
+            let category = match asked {
+                Some(category) => d.set_content_size(category).map(|()| Some(category)),
+                None => d.content_size(),
+            };
+            let size = category.map_err(err)?.and_then(|i| debug::CONTENT_SIZES.get(usize::try_from(i).ok()?));
+            Ok(json!({"size": size, "backend_used": "native"}))
         }
         // The pasteboard's plain text (#162), through the simctl helpers `type` pastes with. The
         // device is looked up first, so one the set lacks is named as every other method names it.
@@ -6577,8 +6754,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(json!({"on": on, "backend_used": "native"}))
         }
         "keyboard_language" => {
-            let language = need_str(p, "language")?;
-            sim_core::ios_error_text::check_keyboard_language(language)?;
+            let language = &sim_core::ios_error_text::keyboard_locale(need_str(p, "language")?)?;
             let d = s.device(p)?;
             let set =
                 ok(d.set_keyboard_language(language)).map_err(|e| sim_core::ios_error_text::keyboard_language_failed(language, &e))?;
@@ -6655,6 +6831,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     d.post_notification(debug::biometric_notification(face, action == "match")).map_err(err)?;
                     Ok(json!({"action": action, "face": face}))
                 }
+                // The state enrollment is kept in (#4785); one flag for Touch ID and Face ID.
+                "status" => {
+                    let on = d.notification_state(debug::BIOMETRIC_ENROLLMENT).map_err(err)?;
+                    Ok(json!({"action": "status", "enrolled": on != 0}))
+                }
                 action @ ("enroll" | "unenroll") => {
                     d.set_notification_state(debug::BIOMETRIC_ENROLLMENT, u64::from(action == "enroll")).map_err(err)?;
                     d.post_notification(debug::BIOMETRIC_ENROLLMENT).map_err(err)?;
@@ -6704,6 +6885,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "logs" => logs(s, p),
         "logs_watch" => logs_watch(s, p),
+        "failures_watch" => {
+            let request = crate::ios_failures::Request::parse(p)?;
+            crate::ios_failures::watch(&s.device(p)?.info().udid, request)
+        }
         "processes" => serde_json::to_value(processes_in(&device_tree(&s.device(p)?.info().udid)?)).map_err(err),
         "kill" => {
             // `pid`, or the running app `bundle_id` names, as help says (scripts/e2e-harness.sh found it refused).
@@ -6743,7 +6928,16 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "clear_container" => {
             let root = s.device(p)?.data_path();
-            let rel = need_str(p, "path")?;
+            let rel = match crate::refuse_early::container_to_clear(p)? {
+                crate::refuse_early::ToClear::Path(rel) => rel,
+                crate::refuse_early::ToClear::App(app) => {
+                    let mut prefs = match s.set()? {
+                        Some(set) => crate::prefs::ios::Ios::in_set(set, s.opener()),
+                        None => crate::prefs::ios::Ios::default(),
+                    };
+                    return clear_app_data(&s.device(p)?, app, &mut prefs);
+                }
+            };
             // Checked on the resolved path: a symlink under Containers/ must not lead elsewhere in the device.
             let containers = std::fs::canonicalize(Path::new(&root).join("Containers")).map_err(|e| format!("Containers/: {e}"))?;
             let resolved = sim_debug::storage::confine(Path::new(&root), rel)?;
@@ -6799,12 +6993,21 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "network_shape" => {
             let d = s.device(p)?;
             let udid = d.info().udid;
-            let mut profile = crate::params::shape_profile(p, sim_netshape::read_profile(&udid))?;
+            let before = sim_netshape::read_profile(&udid);
+            let was_offline = before.offline;
+            let mut profile = crate::params::app_shape_profile(p, before)?;
+            if let Some(app) = &profile.bundle_id
+                && d.installed_apps().is_ok_and(|apps| !apps.contains(app))
+            {
+                return Err(format!("`{app}` {}", crate::journal_facets::NOT_INSTALLED));
+            }
             let fail = crate::params::network_fail(p)?;
             let failing = fail.as_ref().is_some_and(Option::is_some);
             let keeps_failing = failing || (fail.is_none() && profile.fail.is_some());
-            // Calls fail in the injected shaper; through a proxy, apps would see only the proxy's.
-            let use_proxy = p.get("proxy").and_then(Value::as_bool).unwrap_or(!keeps_failing && fail.is_none());
+            // Calls fail in the injected shaper; through a proxy, apps would see only the proxy's. One
+            // app's profile is the shaper's too: the proxy can't tell apps apart (#4969).
+            let for_app = p.get("bundle_id").is_some_and(|v| !v.is_null());
+            let use_proxy = p.get("proxy").and_then(Value::as_bool).unwrap_or(!keeps_failing && fail.is_none() && !for_app);
             // inject: false | true (launchd setenv: new processes) | "boot" (reboot: every process).
             let inject_mode = match p.get("inject") {
                 Some(Value::Bool(true)) => "launchd",
@@ -6813,52 +7016,82 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 None | Some(Value::Bool(false)) => "none",
                 Some(other) => return Err(format!("inject must be true, false, \"launchd\" or \"boot\", not {other}")),
             };
-            if failing {
+            if failing || for_app {
+                let what = if failing { "`fail`" } else { "`bundle_id`" };
                 if crate::inspect::state(&udid).0 {
-                    return Err(crate::inspect::FAIL_INSPECTED.into());
+                    let why = "`bundle_id` can't shape one app while network_inspect is on: apps connect to its proxy, not to their servers. Turn it off";
+                    return Err(if failing { crate::inspect::FAIL_INSPECTED } else { why }.into());
                 }
-                if use_proxy || with_proxies(|m| m.contains_key(&udid)) {
-                    return Err("`fail` needs the shaping proxy off (apps would connect to it, not to their servers): \
-                        call network_clear, then network_shape with `inject`"
-                        .into());
+                let booted = d.state() == DeviceState::Booted;
+                if use_proxy || with_proxies(|m| m.contains_key(&udid)) || (booted && simee_proxy_set(&d)?) {
+                    return Err(format!(
+                        "{what} needs the shaping proxy off (apps would connect to it, not to their servers): \
+                         call network_clear, then network_shape with `inject`"
+                    ));
                 }
                 let now = injection_of(&d, false);
-                if inject_mode == "none" && !now.injected && !now.boot_injected {
-                    return Err("`fail` needs the shaper in the device's processes: pass `inject: true` (apps started from \
-                        now on) or \"boot\""
-                        .into());
+                let shapes = failing || profile.bundle_id.is_some();
+                let current = now.boot_injected || (now.injected && (!for_app || launchd_injected_current(&d)));
+                if inject_mode == "none" && shapes && !current {
+                    return Err(format!(
+                        "{what} needs the shaper in the device's processes: pass `inject: true` (apps started from \
+                         now on) or \"boot\""
+                    ));
                 }
             }
             if let Some(fail) = fail {
                 sim_netshape::reset_hits(&udid)?;
                 profile.fail = fail.map(|what| sim_netshape::ProfileFail { what, since_ms: unix_ms() });
             }
-            let (mut path, mut port) = (std::path::PathBuf::new(), None);
-            for step in shape_steps(inject_mode, use_proxy, d.state() == DeviceState::Booted) {
+            let (mut path, mut port) = (sim_netshape::profile_path(&udid), None);
+            let back = was_offline && !profile.offline;
+            let mut proxy_failed = None;
+            for step in shape_steps(inject_mode, use_proxy, d.state() == DeviceState::Booted, back) {
                 match step {
                     ShapeStep::Preflight => shaper_loads(&d, &shaper_env(&d)?)?,
-                    ShapeStep::WriteProfile => path = sim_netshape::write_profile(&udid, &profile)?,
-                    ShapeStep::Proxy => {
-                        let started = with_proxies(|m| -> Result<u16, String> {
-                            if let Some(px) = m.get(&udid) {
-                                return Ok(px.port);
-                            }
-                            let px = sim_netshape::proxy::Proxy::start(path.clone()).map_err(err)?;
-                            let port = px.port;
-                            m.insert(udid.clone(), px);
-                            Ok(port)
-                        })?;
-                        // Offline points the device at a closed port: clients then fail exactly as
-                        // with no network ("could not connect to the server"), not a proxy error.
-                        let target = if profile.offline { closed_port()? } else { started };
-                        device_proxy(&d, &["set", "127.0.0.1", &target.to_string()])?;
-                        // Shaping owns it now: turning inspection off leaves it running.
-                        crate::inspect::set_owned(&udid, false);
-                        port = Some(started);
+                    ShapeStep::WriteProfile => {
+                        path = sim_netshape::write_profile(&udid, &profile)?;
+                        // Best effort: unposted, a running app keeps the path it had and its calls fail all the same.
+                        if profile.offline && d.state() == DeviceState::Booted {
+                            let _ = d.post_notification(sim_netshape::NETWORK_CHANGED);
+                        }
                     }
+                    ShapeStep::Proxy => {
+                        let set = || -> Result<u16, String> {
+                            let started = with_proxies(|m| -> Result<u16, String> {
+                                if let Some(px) = m.get(&udid) {
+                                    return Ok(px.port);
+                                }
+                                let px = sim_netshape::proxy::Proxy::start(path.clone()).map_err(err)?;
+                                let port = px.port;
+                                m.insert(udid.clone(), px);
+                                Ok(port)
+                            })?;
+                            // Offline points the device at a closed port: clients then fail exactly as
+                            // with no network ("could not connect to the server"), not a proxy error.
+                            let target = if profile.offline { closed_port()? } else { started };
+                            device_proxy(&d, &["set", "127.0.0.1", &target.to_string()])?;
+                            Ok(started)
+                        };
+                        match set() {
+                            Ok(started) => {
+                                // Shaping owns it now: turning inspection off leaves it running.
+                                crate::inspect::set_owned(&udid, false);
+                                port = Some(started);
+                            }
+                            // The profile isn't written yet: without it the device would stay offline.
+                            Err(e) if back => proxy_failed = Some(e),
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    // Every process has the shaper already, and launchd doesn't take it a second time.
+                    ShapeStep::Inject if boot_injected(&d) => {}
                     ShapeStep::Inject if inject_mode == "boot" => boot_inject(&d)?,
                     ShapeStep::Inject => device_inject(&d, true)?,
                 }
+            }
+            if let Some(e) = proxy_failed {
+                return Err(format!("the profile is set, but not the device proxy: {e}"));
             }
             // The answer is the device's, read after the change: `inject: false` leaves what was there.
             let now = injection_of(&d, inject_mode == "none");
@@ -6893,6 +7126,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let udid = s.device(p)?.info().udid;
             crate::inspect::attribute(&udid, || device_tree(&udid).ok().map(|t| connections_in(&t, false)));
             crate::inspect::flows(&udid, p, "no shaping proxy for this device; call network_shape or network_inspect")
+        }
+        "network_stats" => {
+            let udid = s.device(p)?.info().udid;
+            crate::inspect::attribute(&udid, || device_tree(&udid).ok().map(|t| connections_in(&t, false)));
+            crate::inspect::stats(&udid, p, "no shaping proxy for this device; call network_shape or network_inspect")
         }
         "network_replay" => {
             let udid = s.device(p)?.info().udid;
@@ -6939,8 +7177,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             } else {
                 Ok(())
             };
-            sim_netshape::write_profile(&udid, &sim_netshape::Profile::default())?;
+            // The proxy first: apps connect again as soon as the profile is no longer offline (#5005).
             let proxy = device_proxy(&d, &["clear"]);
+            sim_netshape::write_profile(&udid, &sim_netshape::Profile::default())?;
             let inject = device_inject(&d, false);
             with_proxies(|m| m.remove(&udid));
             crate::inspect::set_owned(&udid, false);
@@ -6966,23 +7205,33 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 "input" => false,
                 other => return Err(format!("scope must be input or output, not `{other}`")),
             };
-            sim_audio::set_route(Path::new(&s.device(p)?.data_path()), output, need_str(p, "uid")?).map(|()| Value::Null)
+            let uid = need_str(p, "uid")?;
+            if let Ok(devices) = sim_audio::host_devices() {
+                sim_audio::check_route(&devices, uid)?;
+            }
+            sim_audio::set_route(Path::new(&s.device(p)?.data_path()), output, uid).map(|()| Value::Null)
         }
         "audio_capture_start" => {
             let udid = s.device(p)?.info().udid;
             let pid = launchd_sim(&udid)?;
             let path = str_param(p, "path").map(std::path::PathBuf::from);
             let mute = p.get("mute").and_then(Value::as_bool).unwrap_or(false);
-            let cap = sim_audio::Capture::start(pid, path.as_deref(), mute)?;
+            let mut cap = sim_audio::Capture::start(pid, path.as_deref(), mute)?;
+            let evidence = sim_audio::permission::Evidence::take(&mut cap.started);
             let id = format!("cap-{}", NEXT_CAPTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
             let started = cap.started.clone();
             with_captures(|m| m.insert(id.clone(), cap));
-            Ok(json!({"capture_id": id, "started": started}))
+            let mut out = json!({"capture_id": id, "started": started});
+            crate::audio_permission::report(&mut out, evidence);
+            Ok(out)
         }
         "audio_capture_stop" => {
             let id = need_str(p, "capture_id")?;
             let cap = with_captures(|m| m.remove(id)).ok_or_else(|| format!("no capture `{id}`"))?;
-            cap.stop()
+            let mut out = cap.stop()?;
+            let evidence = sim_audio::permission::Evidence::take(&mut out);
+            crate::audio_permission::report(&mut out, evidence);
+            Ok(out)
         }
         "audio_mute" => {
             let udid = s.device(p)?.info().udid;
@@ -7050,8 +7299,8 @@ fn logs(s: &mut Session, p: &Value) -> Result<Value, String> {
             (
                 |_: &mut ()| Ok(()),
                 |_: &mut (), ()| {
-                    let out = device.exec("log", &args, &[]).map_err(err)?;
-                    Ok(crate::ios_logs::result(out.stdout.lines().map(str::to_owned).collect(), re.as_ref()))
+                    let lines = log_lines(device.exec("log", &args, &[]).map_err(err)?)?;
+                    Ok(crate::ios_logs::result(lines, re.as_ref()))
                 },
             ),
             (
@@ -7083,6 +7332,16 @@ fn logs(s: &mut Session, p: &Value) -> Result<Value, String> {
     };
     let lines = sim_core::log_query::without_log_header(lines);
     Ok(crate::ios_logs::answer(sim_core::log_query::matching(lines, re.as_ref()), stopped))
+}
+
+/// What `log show` printed, or why it printed nothing: a predicate it can't parse (#4858).
+fn log_lines(out: sim_coresim::ExecOutput) -> Result<Vec<String>, String> {
+    match out.status {
+        Some(status) if status != 0 && out.stdout.trim().is_empty() && !out.stderr.trim().is_empty() => {
+            Err(format!("log show: {}", out.stderr.trim()))
+        }
+        _ => Ok(out.stdout.lines().map(str::to_owned).collect()),
+    }
 }
 
 /// `logs_watch` (#4020): the device's kept `log stream` as a feed by cursor, so a follower reads
@@ -7238,8 +7497,7 @@ impl LogSource for DeviceLog<'_> {
 
     fn show(&self, last: &str, predicate: Option<&str>) -> Result<Vec<String>, String> {
         let args = crate::ios_logs::show_args(last, None, predicate);
-        let out = self.0.exec("log", &args, &[]).map_err(err)?;
-        Ok(out.stdout.lines().map(str::to_owned).collect())
+        log_lines(self.0.exec("log", &args, &[]).map_err(err)?)
     }
 }
 
@@ -7687,7 +7945,41 @@ mod tests {
         for f in [Some(FormFactor::Tv), Some(FormFactor::Watch), Some(FormFactor::Vision), None] {
             assert_eq!(super::button_hold(Button::Home, f), Duration::from_millis(80), "{f:?}: unmeasured, as before");
         }
-        assert!(super::TAP_HOLD <= Duration::from_millis(20) && super::BUTTON_HOLD <= Duration::from_millis(20));
+        assert!(super::BUTTON_HOLD <= Duration::from_millis(20));
+    }
+
+    /// A launch or a link right after a home press waits for what is left of the settle, once (#4978).
+    #[test]
+    fn a_launch_waits_out_a_home_press_and_nothing_else() {
+        let now = std::time::Instant::now();
+        let ago = |ms| now.checked_sub(Duration::from_millis(ms));
+        assert_eq!(super::home_settle_left(None, now), Duration::ZERO, "no press");
+        assert_eq!(super::home_settle_left(Some(now), now), super::HOME_SETTLE);
+        assert_eq!(super::home_settle_left(ago(100), now), super::HOME_SETTLE - Duration::from_millis(100));
+        assert_eq!(super::home_settle_left(ago(3000), now), Duration::ZERO, "long done");
+        let udid = "a-launch-waits-out-a-home-press";
+        super::HOME_PRESSES.lock().expect("presses").insert(udid.to_owned(), now);
+        super::settle_home_press(udid);
+        assert!(now.elapsed() >= super::HOME_SETTLE);
+        let again = Instant::now();
+        super::settle_home_press(udid);
+        assert!(again.elapsed() < super::HOME_SETTLE, "waited for once");
+    }
+
+    /// A `UISwitch` ignores a touch that begins and ends within one display frame.
+    #[test]
+    fn a_tap_holds_for_two_display_frames() {
+        let frame = Duration::from_secs(1) / 60;
+        assert!(super::TAP_HOLD >= 2 * frame && super::TAP_HOLD < 3 * frame, "{:?}", super::TAP_HOLD);
+    }
+
+    /// Only a short press of the side button locks, so only that waits for the lock to show (#4853).
+    #[test]
+    fn a_short_press_of_the_lock_button_locks() {
+        let ms = |ms| Some(Duration::from_millis(ms));
+        assert!(super::locks_screen(Button::Lock, None) && super::locks_screen(Button::Side, ms(10)));
+        assert!(!super::locks_screen(Button::Lock, ms(2000)), "the power-off slider");
+        assert!(!super::locks_screen(Button::Home, None));
     }
 
     /// `screen`, `tap`, `swipe`, `touch` and `stylus` take the upright screen's pixels, the
@@ -7824,10 +8116,30 @@ mod tests {
                 // A link joins two devices; `links`' state is a link state's name.
                 "link" => p["devices"] = json!(["409409A0-0000-4000-8000-000000000409", "409409A0-0000-4000-8000-000000000410"]),
                 "links" => p["state"] = json!("active"),
+                "app_links" => p["state"] = json!("verified"),
+                "signposts" => p["category"] = json!("a"),
+                "a11y_audit" => p["level"] = json!("aa"),
+                "act" => p["args"] = json!({}),
+                // `observe`'s scope is an element (#4919); the shared one is `audio_route`'s direction.
+                "observe" => drop(p.as_object_mut().map(|o| o.remove("scope"))),
+                "audio_route" => p["uid"] = json!("default"),
+                "clear_container" => drop(p.as_object_mut().map(|o| o.remove("bundle_id"))),
                 // An app's lifecycle (#2442): a state's name and a crash signal's.
                 "wait_for" => {
                     p["for"] = json!("stable");
                     p.as_object_mut().map(|o| (o.remove("text"), o.remove("selector")));
+                }
+                "notification" => {
+                    p["action"] = json!("find");
+                    p.as_object_mut().map(|o| (o.remove("key"), o.remove("button"), o.remove("reply")));
+                }
+                "navigate_to" => p["screen"] = json!("Home"),
+                "nav_graph" => p["action"] = json!("read"),
+                "explore" => p["mode"] = json!("hybrid"),
+                // It names a target or lists them all: this sweep lists.
+                "share_sheet" => {
+                    p["action"] = json!("list");
+                    p.as_object_mut().map(|o| (o.remove("label"), o.remove("bundle_id")));
                 }
                 "set_ui_state" => {
                     p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);
@@ -8793,15 +9105,18 @@ mod tests {
     fn network_shape_preflights_first_and_only_on_a_booted_device() {
         use ShapeStep::{Inject, Preflight, Proxy, WriteProfile};
         // A shut-down device given inject "boot" is booted with the shaper: nothing runs in it first.
-        assert_eq!(shape_steps("boot", false, false), [WriteProfile, Inject]);
-        assert_eq!(shape_steps("boot", true, false), [WriteProfile, Proxy, Inject]);
+        assert_eq!(shape_steps("boot", false, false, false), [WriteProfile, Inject]);
+        assert_eq!(shape_steps("boot", true, false, false), [WriteProfile, Proxy, Inject]);
         // On a booted device a shaper that won't load is refused before anything changes.
-        assert_eq!(shape_steps("boot", true, true), [Preflight, WriteProfile, Proxy, Inject]);
-        assert_eq!(shape_steps("launchd", true, true), [Preflight, WriteProfile, Proxy, Inject]);
-        assert_eq!(shape_steps("launchd", false, true), [Preflight, WriteProfile, Inject]);
+        assert_eq!(shape_steps("boot", true, true, false), [Preflight, WriteProfile, Proxy, Inject]);
+        assert_eq!(shape_steps("launchd", true, true, false), [Preflight, WriteProfile, Proxy, Inject]);
+        assert_eq!(shape_steps("launchd", false, true, false), [Preflight, WriteProfile, Inject]);
         // Without injection nothing is preflighted.
-        assert_eq!(shape_steps("none", true, true), [WriteProfile, Proxy]);
-        assert_eq!(shape_steps("none", false, false), [WriteProfile]);
+        assert_eq!(shape_steps("none", true, true, false), [WriteProfile, Proxy]);
+        assert_eq!(shape_steps("none", false, false, false), [WriteProfile]);
+        // Back online, the proxy no longer points at a closed port when apps are told.
+        assert_eq!(shape_steps("launchd", true, true, true), [Preflight, Proxy, WriteProfile, Inject]);
+        assert_eq!(shape_steps("none", false, true, true), [WriteProfile]);
     }
 
     #[test]

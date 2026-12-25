@@ -704,6 +704,9 @@ struct FileState {
     path: Option<PathBuf>,
     rules: Arc<Rules>,
     mtime: Option<SystemTime>,
+    /// What was read while the file's last write was under [`crate::proxy::MTIME_TICK`] old: a second write may
+    /// then have the same mtime (#5034), so the next look compares the bytes. `None` once it is older.
+    fresh: Option<Vec<u8>>,
     checked: Option<Instant>,
     error: Option<String>,
 }
@@ -744,13 +747,24 @@ impl FileState {
             return;
         };
         let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        if modified.is_some() && modified == self.mtime {
+        let same = modified.is_some() && modified == self.mtime;
+        let before = self.fresh.take();
+        if same && before.is_none() {
             return;
         }
         self.mtime = modified;
+        let now = SystemTime::now();
+        let old = modified.is_some_and(|m| now.duration_since(m).is_ok_and(|age| age >= crate::proxy::MTIME_TICK));
         let base = path.parent().map(Path::to_path_buf);
-        let read = read_regular(path, MAX_RULES_FILE)
-            .and_then(|b| String::from_utf8(b).map_err(|_| format!("{}: not UTF-8 text", path.display())));
+        let bytes = read_regular(path, MAX_RULES_FILE);
+        if !old {
+            self.fresh = Some(bytes.clone().unwrap_or_default());
+        }
+        // The same file: the rules stay, and with them how often each has been hit.
+        if same && before == Some(bytes.clone().unwrap_or_default()) {
+            return;
+        }
+        let read = bytes.and_then(|b| String::from_utf8(b).map_err(|_| format!("{}: not UTF-8 text", path.display())));
         match read.and_then(|t| Rules::parse(&t, base)) {
             Ok(r) => {
                 self.rules = Arc::new(r);
@@ -940,6 +954,36 @@ mod tests {
         assert_eq!(a.status, 500);
         assert!(String::from_utf8_lossy(&a.body).contains("body.txt"));
         assert!(f.set(None).expect("none").is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Two rule files written in one mtime tick: the first stayed in force (#5034). One that didn't
+    /// change keeps its rules, so a `limit` isn't counted from the start again.
+    #[test]
+    fn a_second_write_in_one_mtime_tick_is_read_and_an_unchanged_file_keeps_its_counts() {
+        let dir = std::env::temp_dir().join(format!("sim-netshape-mock-tick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("mocks.json");
+        let tick = SystemTime::now();
+        let write = |id: &str, at: SystemTime| {
+            std::fs::write(&path, json!([{"id": id, "respond": {"status": 200}}]).to_string()).expect("write");
+            std::fs::File::options().write(true).open(&path).and_then(|h| h.set_modified(at)).expect("mtime");
+        };
+        let look = |f: &File| {
+            std::thread::sleep(Duration::from_millis(270));
+            f.rules()
+        };
+        write("a", tick);
+        let f = File::default();
+        let first = f.set(Some(path.clone())).expect("read");
+        assert!(Arc::ptr_eq(&first, &look(&f)), "unchanged: the same rules and their hits");
+        write("b", tick);
+        let second = look(&f);
+        assert_eq!(second.rules[0].id, "b");
+        assert!(Arc::ptr_eq(&second, &look(&f)));
+        // The same rules written again, later, start again, as before.
+        write("b", tick + Duration::from_secs(1));
+        assert!(!Arc::ptr_eq(&second, &look(&f)));
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -166,9 +166,10 @@ pub(crate) fn intercept(
     let _ = up_tcp.set_read_timeout(None);
     // 4. The relay, ended (both sockets shut) when inspection goes off.
     let Some(_live) = s.live(generation, &[&client, &up_tcp]) else {
-        let _ = client.shutdown(Shutdown::Both);
+        crate::proxy::end(&client);
         return;
     };
+    let _relay = s.open_relay(&host, &client, &up_tcp);
     let limit = ins.body_limit;
     let watcher: Box<dyn Watcher> = match chosen.as_deref() {
         Some(b"h2") => Box::new(crate::h2::H2::new(limit).with_budget(s.budget.clone())),
@@ -230,7 +231,7 @@ pub(crate) fn fail_handshake(ins: &Inspector, client: &mut TcpStream, rest: &[u8
             let _ = client.write_all(&[21, 3, 3, 0, 2, 2, 40]);
         }
     }
-    let _ = client.shutdown(Shutdown::Both);
+    crate::proxy::end(client);
 }
 
 /// Handshakes with a self-signed certificate until the app gives up on it.
@@ -512,7 +513,7 @@ impl Ends<'_> {
     fn abort(&self) {
         for end in [self.device, self.origin] {
             if let Ok(w) = end.wr.lock() {
-                let _ = w.shutdown(Shutdown::Both);
+                crate::proxy::end(&w);
             }
         }
     }

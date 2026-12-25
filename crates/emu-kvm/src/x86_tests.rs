@@ -4,7 +4,7 @@
 //! and kicks. Run with `cargo test -p simee-emu-kvm -- --ignored --nocapture` where `/dev/kvm` is
 //! accessible.
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -246,35 +246,46 @@ fn irqfds_register_on_an_in_kernel_irqchip() {
     vm.set_irq_line(6, false).expect("irq line");
 }
 
-/// A vCPU idling in the guest (a `jmp $` spin, as close to KVM_RUN never returning as a test
-/// guest gets) is forced out by a kick.
+/// One kick is enough for a vCPU that never leaves the guest by itself (a `jmp $` spin), wherever
+/// it lands: before the first entry, inside, or, over thousands of kicks sent the moment the vCPU
+/// is about to go back in, just before `KVM_RUN` (where a signal alone would be lost).
 #[test]
 #[ignore = "needs /dev/kvm (x86_64)"]
-fn a_kick_forces_a_running_vcpu_out() {
-    let (_vm, mut vcpu, _ram) = vm_with(&[0xeb, 0xfe]);
+fn a_single_kick_always_forces_a_vcpu_out() {
+    const KICKS: u64 = 20_000;
+    let (_vm, vcpu, _ram) = vm_with(&[0xeb, 0xfe]);
     let kicks = Arc::new(Kicks::new(1).expect("kicks"));
+    let outs = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));
+    let (registered, wait) = channel();
     let t = std::thread::spawn({
-        let (kicks, stop) = (kicks.clone(), stop.clone());
+        let (kicks, outs, stop) = (kicks.clone(), outs.clone(), stop.clone());
         move || {
-            let _running = kicks.register(0);
-            let mut runs = 0;
+            let mut vcpu = kicks.register(0, vcpu);
+            assert_eq!(kicks.kick_running(), 1, "its own thread kicks it too");
+            assert!(matches!(vcpu.run().expect("run"), Exit::Interrupted), "kicked before it went in");
+            registered.send(()).expect("the test waits");
             while !stop.load(Ordering::SeqCst) {
-                runs += 1;
                 assert!(matches!(vcpu.run().expect("run"), Exit::Interrupted));
+                outs.fetch_add(1, Ordering::SeqCst);
             }
-            runs
         }
     });
-    std::thread::sleep(Duration::from_millis(50));
-    stop.store(true, Ordering::SeqCst);
-    let start = Instant::now();
-    while !t.is_finished() {
-        assert!(start.elapsed() < Duration::from_secs(5), "the vCPU never left the guest");
-        kicks.kick_running();
-        std::thread::sleep(Duration::from_millis(1));
+    wait.recv().expect("the vCPU registered");
+    // A kick can make it leave twice (the flag as it goes in, then the signal), so count from here.
+    for n in 1..=KICKS {
+        let before = outs.load(Ordering::SeqCst);
+        assert_eq!(kicks.kick_running(), 1);
+        let start = Instant::now();
+        while outs.load(Ordering::SeqCst) == before {
+            assert!(start.elapsed() < Duration::from_secs(5), "kick {n} was lost");
+            std::hint::spin_loop();
+        }
     }
-    assert!(t.join().expect("vcpu thread") >= 1);
+    stop.store(true, Ordering::SeqCst);
+    kicks.kick_running();
+    t.join().expect("vcpu thread");
+    assert_eq!(kicks.kick_running(), 0, "the thread unregistered as it ended");
 }
 
 const PML4: u64 = 0x2000;
@@ -425,11 +436,11 @@ impl Interrupts {
         let threads = vcpus
             .into_iter()
             .enumerate()
-            .map(|(i, mut vcpu)| {
+            .map(|(i, vcpu)| {
                 let (send, kicks, stop, ram) = (send.clone(), kicks.clone(), stop.clone(), ram.clone());
                 std::thread::spawn(move || {
                     let _ram = ram;
-                    let _running = kicks.register(i);
+                    let mut vcpu = kicks.register(i, vcpu);
                     while !stop.load(Ordering::SeqCst) {
                         let event = match vcpu.run().expect("run") {
                             Exit::IoOut { port: 0x70, .. } => Event::Ready,
@@ -465,9 +476,9 @@ impl Interrupts {
 impl Drop for Interrupts {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        while self.threads.iter().any(|t| !t.is_finished()) {
-            self.kicks.kick_running();
-            std::thread::sleep(Duration::from_millis(1));
+        self.kicks.kick_running();
+        for t in self.threads.drain(..) {
+            let _ = t.join();
         }
     }
 }
@@ -560,4 +571,34 @@ fn a_routed_level_interrupt_reports_every_eoi_and_an_edge_one_none() {
         assert_eq!(g.next(), (1, Event::Took(0x42)), "no EOI exit in between");
     }
     assert!(g.vm.route_ioapic(24, Some(level)).is_err(), "past the IOAPIC's inputs");
+}
+
+/// The guest's own RDTSC follows the offset, on every vCPU, and a deadline put away and armed again
+/// reads back.
+#[test]
+#[ignore = "needs /dev/kvm (x86_64)"]
+fn a_vcpus_tsc_is_the_hosts_plus_its_offset() {
+    // rdtsc; mov edx, 0x70; out dx, eax: the low half is enough for a counter near zero.
+    const OUT: [u8; 8] = [0x0f, 0x31, 0xba, 0x70, 0x00, 0x00, 0x00, 0xef];
+    let (vm, vcpus, _ram) = long_mode_vm(2, &OUT, |vm| vm.split_irqchip().expect("irqchip"));
+    let mhz = u64::from(vcpus[0].tsc_khz().expect("khz")) / 1000;
+    assert!((500..10_000).contains(&mhz), "{mhz} MHz");
+    let zero = crate::host_tsc();
+    for (i, mut vcpu) in vcpus.into_iter().enumerate() {
+        assert!(vcpu.has_tsc_offset(), "Linux 5.16 or newer");
+        let ahead = 1_000_000 * (i as u64 + 1);
+        vcpu.set_tsc_offset(ahead.wrapping_sub(zero)).expect("offset");
+        assert!(!vcpu.is_idle().expect("state"), "it hasn't halted");
+        assert_eq!(vcpu.tsc_deadline().expect("deadline"), None);
+        let read = match vcpu.run().expect("run") {
+            Exit::IoOut { port: 0x70, data, .. } => u64::from(u32::from_le_bytes(data.try_into().expect("4 bytes"))),
+            other => panic!("{other:?}"),
+        };
+        let now = crate::host_tsc() - zero;
+        assert!((ahead..=ahead + now).contains(&read), "vCPU {i} read {read}, not {ahead} plus at most {now}");
+    }
+    let at = vm.clock_ns().expect("clock");
+    vm.set_clock_ns(at + 3_600_000_000_000).expect("set");
+    let moved = vm.clock_ns().expect("clock") - at;
+    assert!((3_600_000_000_000..3_601_000_000_000).contains(&moved), "{moved}");
 }

@@ -8,4 +8,6 @@ pub mod diff;
 pub use sim_core::gym;
 pub mod history;
 pub mod plan;
+pub mod recorder;
 pub mod suite;
+pub mod touches;

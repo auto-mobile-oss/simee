@@ -13,7 +13,7 @@ use sim_android::state::{DemoStatusBar, Radio};
 use sim_android::{Android, Device};
 use sim_core::{debug, input_check};
 
-use crate::params::{need_bool, str_param};
+use crate::params::{need_bool, opt_bool, str_param};
 
 /// iOS methods Android has no host-side counterpart for, and why: the dispatcher adds the reason
 /// to its "isn't available on Android devices" error.
@@ -78,7 +78,7 @@ fn wifi_level(bars: u64) -> u8 {
 fn demo_status_bar(p: &Value) -> Result<DemoStatusBar, String> {
     let pick = |key: &str, table: &[&str]| -> Result<Option<u64>, String> {
         match str_param(p, key) {
-            Some(name) => debug::index_of(table, name).map(Some).ok_or_else(|| format!("unknown {key} `{name}`")),
+            Some(name) => debug::index_of(table, debug::status_bar_name(name)).map(Some).ok_or_else(|| format!("unknown {key} `{name}`")),
             None => Ok(None),
         }
     };
@@ -116,7 +116,7 @@ fn demo_status_bar(p: &Value) -> Result<DemoStatusBar, String> {
     };
     // debug::BATTERY_STATES: charging, charged, discharging.
     let battery = pick("battery_state", debug::BATTERY_STATES)?.map(|state| (battery_level as u8, state != 2));
-    Ok(DemoStatusBar { clock, wifi, mobile, datatype, battery })
+    Ok(DemoStatusBar { clock, wifi, mobile, datatype, battery, hide_notifications: opt_bool(p, "hide_notifications")? })
 }
 
 #[cfg(all(test, unix))]
@@ -197,8 +197,12 @@ mod tests {
                 mobile: Some(Radio::Up(4)),
                 datatype: Some("lte+"),
                 battery: Some((42, false)),
+                hide_notifications: None,
             })
         );
+        let quiet = demo_status_bar(&json!({"hide_notifications": true})).expect("quiet");
+        assert_eq!(quiet.commands().last().map(|c| c.ends_with(" notifications -e visible false")), Some(true));
+        assert!(demo_status_bar(&json!({"hide_notifications": "yes"})).is_err());
         // iOS's defaults: 3 bars (Wi-Fi's full 3 is Android's 4), battery 100.
         let defaults = demo_status_bar(&json!({"wifi_mode": "active", "cellular_mode": "searching", "battery_state": "charged"}));
         assert_eq!(
@@ -226,6 +230,7 @@ mod tests {
         // Wi-Fi as the data network shows Wi-Fi, unless wifi_mode says otherwise.
         let wifi = demo_status_bar(&json!({"data_network": "wifi"})).expect("wifi");
         assert_eq!((wifi.wifi, wifi.datatype), (Some(Radio::Up(4)), None));
+        assert!(demo_status_bar(&json!({"wifi_mode": "notSupported"})).is_ok(), "simctl's spelling");
         let hidden = demo_status_bar(&json!({"data_network": "wifi", "wifi_mode": "not-supported"})).expect("hidden");
         assert_eq!(hidden.wifi, Some(Radio::Hidden));
         // Bars and a level past iOS's range are refused, not clamped (#4191).

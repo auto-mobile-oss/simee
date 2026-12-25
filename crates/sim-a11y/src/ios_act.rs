@@ -543,9 +543,9 @@ impl Blocked {
 ///
 /// On top means, in this read: no window above the node's (`ios_wire`'s order: alerts, the
 /// keyboard, then apps' windows; over an app's node, SpringBoard's windows too) draws there, and in
-/// the node's window no later overlapping element holds the point. An alert window draws everywhere
-/// it spans, and the keyboard's and SpringBoard's windows wherever an element smaller than the
-/// window is (SpringBoard's status bar, Dynamic Island, banners and Control Center). In an app's window, an element whose box spans
+/// the node's window no later overlapping element holds the point. An alert window and Control Center draw everywhere
+/// they span, and the keyboard's and SpringBoard's windows wherever an element smaller than the
+/// window is (SpringBoard's status bar, Dynamic Island, and banners). In an app's window, an element whose box spans
 /// the whole window (a window's root and the containers UIKit stacks over it), and an unlabeled
 /// group with no actions whose box holds the node's whole box (a floating bar's host view laid over
 /// the content), draw nothing of their own and cover nothing.
@@ -564,7 +564,19 @@ pub fn press_point_at(
     screen: Screen,
     rotation: u8,
 ) -> Result<(i32, i32), Blocked> {
-    let order = window_ids(o);
+    press_point_in(o, &window_ids(o), (window, target), activation, screen, rotation)
+}
+
+/// [`press_point_at`] with `o`'s windows and their ids given, topmost first ([`window_ids`]'s, or
+/// those of the frame `o` was made from, [`super::ios_press`]).
+pub(super) fn press_point_in(
+    o: &Observation,
+    order: &[(usize, i64)],
+    (window, target): (i64, &A11yNode),
+    activation: Option<(f64, f64)>,
+    screen: Screen,
+    rotation: u8,
+) -> Result<(i32, i32), Blocked> {
     let Some(place) = order.iter().position(|&(_, id)| id == window) else {
         return Err(Blocked::OffScreen);
     };
@@ -592,7 +604,7 @@ pub fn press_point_at(
     let mut first_cover = None;
     let whole = target.bounds.unwrap_or(visible);
     // SpringBoard's windows are stacked under apps' in a frame, but some draw over an app: the
-    // status bar, the Dynamic Island, banners, Control Center. Over an app's node they count as
+    // status bar, the Dynamic Island, banners. Over an app's node they count as
     // above it wherever they draw (an element smaller than the window).
     let springboard: Vec<(usize, i64)> = if own.kind == WindowKind::Application {
         order[place + 1..].iter().copied().filter(|&(i, _)| o.windows[i].kind == WindowKind::System).collect()
@@ -757,6 +769,12 @@ fn host(n: &A11yNode, window: Bounds, node: Bounds) -> bool {
     spans(n, window) || (n.role == Role::Group && n.label.as_deref().is_none_or(|l| l.trim().is_empty()) && n.actions.is_empty() && holds)
 }
 
+/// The empty view a process keeps where the keyboard goes. The keyboard is another process's, a window of
+/// its own while it is up, and SpringBoard keeps these after it has gone (iOS 27.2, #5107).
+fn stand_in(n: &A11yNode) -> bool {
+    n.native.get("class").and_then(Value::as_str) == Some("_UIRemoteKeyboardPlaceholderView")
+}
+
 /// The topmost element of `n`'s subtree that draws at (`x`, `y`), with its ancestors: the later of
 /// overlapping siblings on top, and an element `passes` names claiming the point only through a
 /// child that draws there. Children are searched even where their parent's box doesn't hold the
@@ -781,7 +799,7 @@ fn cover(w: &super::ios_ax::Window, id: i64, n: &A11yNode, at: (i32, i32)) -> Co
 }
 
 /// What the window `i` of `o` (`id`), above the node's (whose box is `node`), draws at (`x`, `y`). An
-/// alert window draws everywhere it spans once it shows anything (what's under it takes no
+/// alert window, or Control Center, draws everywhere it spans once it shows anything (what's under it takes no
 /// touches), named by its first labeled element; the keyboard is opaque wherever an element
 /// smaller than its window is. Another app's window that isn't the whole screen (iPadOS, #4451) is
 /// opaque, but under the window menu SpringBoard's switcher draws; the frame that window has around
@@ -806,11 +824,12 @@ fn above(
     }
     let switcher = is_switcher(w);
     let framed = |n: &A11yNode| switcher && ios_windows::frames(n, o);
-    let passes = |n: &A11yNode| if w.kind == WindowKind::Application { host(n, whole, node) } else { spans(n, whole) || framed(n) };
+    let passes =
+        |n: &A11yNode| stand_in(n) || if w.kind == WindowKind::Application { host(n, whole, node) } else { spans(n, whole) || framed(n) };
     if top(&w.root, x, y, &passes, &mut path) {
         return path.last().map(|n| cover(w, id, n, (x, y)));
     }
-    if windowed && w.pid != own.pid || w.kind == WindowKind::Alert && draws(&w.root, whole) {
+    if windowed && w.pid != own.pid || (w.kind == WindowKind::Alert || super::ios_ax::covers_apps(w)) && draws(&w.root, whole) {
         return Some(cover(w, id, first_labeled(&w.root).unwrap_or(&w.root), (x, y)));
     }
     None

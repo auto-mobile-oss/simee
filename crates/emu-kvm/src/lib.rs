@@ -9,10 +9,12 @@
 //! - on x86_64, a vCPU's state before it runs: CPUID (`Vcpu::set_cpuid`), what firmware sets and
 //!   64-bit mode at the kernel's entry (`Vcpu::set_long_mode`), and the split interrupt controller
 //!   (`Vm::split_irqchip`): local APICs in the kernel, messages to them and the GSI routes;
-//! - `Kicks`: forcing vCPU threads out of `KVM_RUN` with a signal.
+//! - `Kicks`: forcing vCPU threads out of `KVM_RUN` with its exit flag and a signal.
 //!
-//! Linux only, but for the slot table ([`slots`]), which is pure.
+//! Linux only, but for the slot table ([`slots`]) and the table of kicks ([`kick_table`]), which are
+//! pure.
 
+pub mod kick_table;
 pub mod slots;
 
 #[cfg(target_os = "linux")]
@@ -26,6 +28,10 @@ mod irqchip;
 mod kick;
 #[cfg(target_os = "linux")]
 mod kvm;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod state;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod tsc;
 #[cfg(target_os = "linux")]
 mod vcpu;
 #[cfg(target_os = "linux")]
@@ -40,11 +46,15 @@ pub use cpuid::{CpuidLeaf, guest_phys_bits};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use irqchip::{IOAPIC_PINS, Msi, MsiLine};
 #[cfg(target_os = "linux")]
-pub use kick::Kicks;
+pub use kick::{Kicks, Running};
 #[cfg(target_os = "linux")]
 pub(crate) use kvm::kvm_err;
 #[cfg(target_os = "linux")]
 pub use kvm::{Error, Kvm, Result, open};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use state::{CounterFile, Counters, MSRS, Registers};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use tsc::host_tsc;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub use vcpu::{CoreReg, KVM_PSCI_0_2};
 #[cfg(target_os = "linux")]

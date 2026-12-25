@@ -48,6 +48,7 @@ use sim_camera::{CameraFrame, FrameSpec, HostOpener, Hub, Subscription};
 use sim_core::yuv::{self, CameraFormat};
 
 use super::{HostMsg, PipeCtx, PipeHandler, PipeService};
+use crate::devices::goldfish_as::Blocks;
 
 /// Frame sizes `list` offers for every camera; sources are scaled to whichever the guest starts.
 pub const FRAME_DIMS: &str = "1280x720,640x480,352x288,320x240,176x144";
@@ -259,8 +260,8 @@ fn log_frames() -> bool {
 
 pub struct CameraService {
     cameras: Arc<Cameras>,
-    /// The goldfish address-space area, where `offset=` frames go (None without graphics).
-    area: Option<Arc<GuestRam>>,
+    /// The goldfish address space's blocks, where `offset=` frames go (None without graphics).
+    blocks: Option<Blocks>,
 }
 
 impl CameraService {
@@ -269,8 +270,9 @@ impl CameraService {
         CameraService::with(Cameras::global(), area)
     }
 
+    /// The service for `cameras`. The device that carves up `area` is made before it.
     pub fn with(cameras: Arc<Cameras>, area: Option<Arc<GuestRam>>) -> CameraService {
-        CameraService { cameras, area }
+        CameraService { cameras, blocks: area.and_then(|a| Blocks::of(&a)) }
     }
 }
 
@@ -289,7 +291,7 @@ impl PipeService for CameraService {
             return Some(Box::new(RefusePipe { why: "too many sessions", buf: Vec::new() }));
         };
         let (tx, rx) = mpsc::channel();
-        let session = Session::new(Some(facing), self.cameras.clone(), self.area.clone());
+        let session = Session::new(Some(facing), self.cameras.clone(), self.blocks.clone());
         thread::Builder::new().name(format!("camera {}", facing.dir())).spawn(move || serve(session, rx, ctx)).ok()?;
         Some(Box::new(SessionPipe { tx, buf: Vec::new(), awaiting: false, unread: 0, busy: 0, _slot: slot }))
     }
@@ -456,7 +458,7 @@ struct Started {
 struct Session {
     facing: Option<Facing>,
     cameras: Arc<Cameras>,
-    area: Option<Arc<GuestRam>>,
+    blocks: Option<Blocks>,
     started: Option<Started>,
     feed: Option<Feed>,
     /// Frame queries logged since the last start (the first few are, always).
@@ -464,8 +466,8 @@ struct Session {
 }
 
 impl Session {
-    fn new(facing: Option<Facing>, cameras: Arc<Cameras>, area: Option<Arc<GuestRam>>) -> Session {
-        Session { facing, cameras, area, started: None, feed: None, frames_logged: 0 }
+    fn new(facing: Option<Facing>, cameras: Arc<Cameras>, blocks: Option<Blocks>) -> Session {
+        Session { facing, cameras, blocks, started: None, feed: None, frames_logged: 0 }
     }
 
     fn label(&self) -> &'static str {
@@ -544,9 +546,11 @@ impl Session {
     }
 
     /// `frame dim=WxH pix=<fourcc> offset=<n>`: the frame goes into the guest buffer at `offset`
-    /// in the address-space area (a guest-physical address is accepted too).
+    /// in the address-space area (a guest-physical address is accepted too). The buffer is claimed
+    /// before the source opens and the wait for the frame: one freed by then, its process killed, is
+    /// nobody else's until the frame is written. Claimed later, `offset` could name another's.
     fn frame_to_buffer(&mut self, facing: Facing, param: &str, offset: u64) -> Vec<u8> {
-        let Some(area) = self.area.clone() else { return ko("no address space for offset frames") };
+        let Some(blocks) = self.blocks.clone() else { return ko("no address space for offset frames") };
         let started = self.started.as_ref().map(|s| (s.width, s.height, s.format.fourcc()));
         let (width, height) = token(param, "dim").and_then(dims).or(started.map(|s| (s.0, s.1))).unwrap_or((0, 0));
         let pix = token(param, "pix").and_then(|p| p.parse::<u32>().ok()).or(started.map(|s| s.2)).unwrap_or(0);
@@ -557,19 +561,17 @@ impl Session {
         if !offered(width, height) {
             return ko("unsupported frame size");
         }
+        let size = format.frame_size(width as usize, height as usize);
+        let Some(buffer) = blocks.claim(offset, size) else {
+            eprintln!("emu: camera {}: no buffer of {size} bytes at offset {offset:#x}", self.label());
+            return ko("offset out of range");
+        };
         let frame = self.next_frame(facing, width, height);
-        let mut bytes = vec![0; format.frame_size(width as usize, height as usize)];
+        let mut bytes = vec![0; size];
         if !write_frame(&frame, width as usize, height as usize, format, &mut bytes) {
             return ko("conversion failed");
         }
-        let addr = if offset >= area.base() { offset } else { area.base() + offset };
-        match area.write(addr, &bytes) {
-            Ok(()) => ok(),
-            Err(e) => {
-                eprintln!("emu: camera {}: frame at offset {offset:#x} ({} bytes): {e:?}", self.label(), bytes.len());
-                ko("offset out of range")
-            }
-        }
+        if buffer.write(&bytes) { ok() } else { ko("offset out of range") }
     }
 
     /// The linked source subscribed at `width` x `height`; when it can't be opened, the test card
@@ -696,6 +698,8 @@ mod tests {
     use sim_camera::Yuv420;
 
     use super::*;
+    use crate::devices::goldfish_as::GoldfishAddressSpace;
+    use crate::devices::goldfish_as::tests::{block, unblock};
     use crate::pipe::WorkerEvent;
 
     fn nv21() -> u32 {
@@ -827,14 +831,17 @@ mod tests {
 
     #[test]
     fn offset_frames_go_into_the_area() {
-        let area = Arc::new(GuestRam::new(0x1_0000_0000, 1 << 20).expect("area"));
+        let (d, area, blocks) = address_space();
+        assert_eq!(block(&d, 1 << 20), Some(0));
         let c = cameras(Some("solid:blue"), None);
-        let mut s = Session::new(Some(Facing::Back), c.clone(), Some(area.clone()));
+        let mut s = Session::new(Some(Facing::Back), c.clone(), Some(blocks));
         assert_eq!(payload(&s.handle("connect")), b"ok\0");
         assert_eq!(payload(&s.handle("start")), b"ok\0", "API 34+: a bare start, sizes come per frame");
         let rgb32 = CameraFormat::Rgb32.fourcc();
         let q = format!("frame dim=176x144 pix={rgb32} offset=4096 whiteb=1,1,1 expcomp=1 time=0");
+        let reports = crate::ram_reports::Reports::watch(&area, &[]);
         assert_eq!(payload(&s.handle(&q)), b"ok\0");
+        reports.wrote(&[0x1_0000_0000 + 4096]);
         let mut px = [0u8; 8];
         area.read(0x1_0000_0000 + 4096, &mut px).expect("read");
         assert_eq!(px, [0, 0, 255, 255, 0, 0, 255, 255]);
@@ -848,6 +855,41 @@ mod tests {
         assert_eq!(payload(&s.handle(&q)), b"ko:offset out of range\0");
         let mut none = Session::new(Some(Facing::Back), c, None);
         assert_eq!(payload(&none.handle(&q)), b"ko:no address space for offset frames\0");
+    }
+
+    fn address_space() -> (Arc<GoldfishAddressSpace>, Arc<GuestRam>, Blocks) {
+        let ram = Arc::new(GuestRam::new(0x4000_0000, 0x4000).expect("ram"));
+        let area = Arc::new(GuestRam::new(0x1_0000_0000, 1 << 20).expect("area"));
+        let d = Arc::new(GoldfishAddressSpace::new(ram, area.clone()));
+        let blocks = Blocks::of(&area).expect("the area's device");
+        (d, area, blocks)
+    }
+
+    /// While this source opens, the process that asked for the frame is killed: its buffer goes, and
+    /// the next process gets one.
+    struct KillsTheApp(Arc<GoldfishAddressSpace>);
+
+    impl sim_camera::Opener for KillsTheApp {
+        fn open(&self, _: &SourceSpec, _: FrameSpec) -> sim_camera::Result<Box<dyn sim_camera::Source>> {
+            assert!(unblock(&self.0, 0));
+            assert_eq!(block(&self.0, 1 << 19), Some(1 << 19), "not the one waiting for its frame");
+            sim_camera::synth::open(&SourceSpec::parse("solid:red").expect("red"))
+        }
+    }
+
+    #[test]
+    fn a_frame_for_a_buffer_freed_meanwhile_reaches_no_other_buffer() {
+        let (d, area, blocks) = address_space();
+        assert_eq!(block(&d, 1 << 19), Some(0));
+        let c = Arc::new(Cameras::with_opener(KillsTheApp(d), Duration::from_millis(40)));
+        c.link(Facing::Back, Some(SourceSpec::Webcam("cam".into())));
+        let mut s = Session::new(Some(Facing::Back), c, Some(blocks));
+        let q = |at: u64| format!("frame dim=176x144 pix={} offset={at}", CameraFormat::Rgb32.fourcc());
+        assert_eq!(payload(&s.handle(&q(0))), b"ok\0", "to nobody");
+        let mut next = vec![0xff; 1 << 19];
+        area.read(area.base() + (1 << 19), &mut next).expect("read");
+        assert!(next.iter().all(|&b| b == 0), "the next process's buffer is as it got it");
+        assert_eq!(payload(&s.handle(&q(1 << 19))), b"ok\0", "the next request names the new buffer");
     }
 
     #[test]
@@ -902,8 +944,8 @@ mod tests {
         assert_eq!(payload(&s.handle(&format!("start dim=8192x8192 pix={}", nv21()))), b"ko:unsupported frame size\0");
         assert_eq!(payload(&s.handle(&format!("start dim=160x120 pix={}", nv21()))), b"ko:unsupported frame size\0", "not offered by list");
         assert_eq!(payload(&s.handle(&format!("start dim=640x480 pix={}", nv21()))), b"ok\0");
-        let area = Arc::new(GuestRam::new(0x1_0000_0000, 1 << 20).expect("area"));
-        let mut s = Session::new(Some(Facing::Back), cameras(Some("solid:red"), None), Some(area));
+        let (_d, _area, blocks) = address_space();
+        let mut s = Session::new(Some(Facing::Back), cameras(Some("solid:red"), None), Some(blocks));
         let q = format!("frame dim=8192x8192 pix={} offset=0", CameraFormat::Rgb32.fourcc());
         assert_eq!(payload(&s.handle(&q)), b"ko:unsupported frame size\0");
     }

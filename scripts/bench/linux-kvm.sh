@@ -2,9 +2,9 @@
 # Linux with KVM (GitHub's x86_64 Ubuntu runner): boot, memory, idle CPU, screenshot, frame pacing.
 #
 #   scripts/bench/linux-kvm.sh [--image DIR | --api N [--tag TAG]] [--cores N] [--ram MB] [--gpu MODE]
-#                              [--arms "emu stock"] [--lcd WxH@DPI] [--port N] [--settle S] [--window S]
+#                              [--arms "native emu stock"] [--lcd WxH@DPI] [--port N] [--settle S] [--window S]
 #                              [--shots N] [--jank N] [--budget MIN] [--dry-run] [--no-quiet-gate] [--rounds N] [--quick]
-#                              [--out DIR]
+#                              [--scroll-apk FILE] [--out DIR]
 #
 # Each arm gets a new AVD every round (emu -create-avd -no-golden, --cores vCPUs (4), --ram MB
 # (2048)), booted with `-accel on` (KVM or fail, so a run that fell back to TCG is an error, never
@@ -15,18 +15,25 @@
 #                do a full boot), the same two times, then, once --settle s (60) have passed:
 #   memory       RSS and PSS of the emulator and everything under it (/proc/<pid>/smaps_rollup), MB
 #   idle CPU     the tree's user + system CPU over the next --window s (60), as % of one core
-#   screenshot   --shots (30) `simee screenshot` calls (emu only), each a process of its own through
+#   KVM exits    how often a second the guest's CPUs left the guest over the same idle window and over the
+#                Compose scroll, all of them and by kind (port I/O, MMIO, halt, a host interrupt): the kernel's
+#                own counters (/sys/kernel/debug/kvm), so they mean the same for every arm. Every VM on the
+#                host is in them; a runner has one. Left out where `sudo -n` can't read them
+#   screenshot   --shots (30) `simee screenshot` calls (emu's arms only), each a process of its own through
 #                the display socket: p50 and p95 in ms; the same for `adb exec-out screencap -p`
 #                (every arm)
 #   frame pacing scripts/android-jank.sh: 10 launcher app-drawer swipes up and down, then the
 #                launcher's `dumpsys gfxinfo`: janky frames %, frame time p50/p90/p99; in the first
 #                --jank rounds only (every round by default; 0 for none: about 45 s an arm)
+#   scroll       with --scroll-apk FILE, the same swipes over a Compose list of 500 rows, in the same rounds: FILE
+#                is a release build of docs/research/compose-trace/sample (its `plain` flavor)
 # then deletes the AVD. --rounds defaults to 5 here (lib.sh's default is 3). The runner's host
 # profile (lscpu, memory, /dev/kvm, load) is recorded before anything is measured and merged into
 # the result JSON under "runner". Also written beside it: linux-kvm-summary.md, the table.
 #
-# Arms: `emu` (the default; its column is `emu-kvm`) and `stock`, the SDK emulator at
-# $ANDROID_HOME/emulator/emulator (column `SDK emulator`). With both, each round runs every
+# Arms: `emu` (the default; its column is `emu-kvm`), emu with QEMU running the CPU; `native`, emu on
+# its own x86 board, no QEMU (EMU_X86_BOARD=native; column `emu-native`, #4812); and `stock`, the SDK
+# emulator at $ANDROID_HOME/emulator/emulator (column `SDK emulator`). With several, each round runs every
 # arm in turn, the order alternating from round to round (emu, stock; stock, emu; ...), so drift on
 # the runner falls on both arms alike. --api/--tag pick system-images/android-N/TAG/x86_64 (TAG
 # default); --gpu MODE passes -gpu MODE to every arm's boots (emu renders on SwiftShader in software
@@ -72,6 +79,8 @@ gpu=""
 arms=emu
 dry=0
 budget=0
+scroll_apk=""
+scroll_activity=dev.simee.composesample.plain/dev.simee.composesample.MainActivity
 BENCH_ROUNDS=5
 while [ $# -gt 0 ]; do
   case $1 in
@@ -127,6 +136,10 @@ while [ $# -gt 0 ]; do
       arms=$2
       shift 2
       ;;
+    --scroll-apk)
+      scroll_apk=$2
+      shift 2
+      ;;
     --budget)
       budget=$2
       shift 2
@@ -155,11 +168,12 @@ if [ -n "$api" ]; then
   case $tag in '' | *[!a-z0-9_]*) bench_die "--tag $tag: expected an image tag such as default or google_apis" ;; *) ;; esac
   image=system-images/android-$api/$tag/x86_64
 fi
+[ -z "$scroll_apk" ] || [ -f "$scroll_apk" ] || bench_die "--scroll-apk $scroll_apk: no such file"
 case $gpu in *[!a-z0-9_]*) bench_die "--gpu $gpu: expected a mode such as swiftshader_indirect" ;; *) ;; esac
 read -r -a arm_list <<<"$arms"
-[ ${#arm_list[@]} -gt 0 ] || bench_die "--arms needs emu, stock or both"
+[ ${#arm_list[@]} -gt 0 ] || bench_die "--arms needs one or more of emu, native and stock"
 for a in "${arm_list[@]}"; do
-  case $a in emu | stock) ;; *) bench_die "--arms: $a is not emu or stock" ;; esac
+  case $a in emu | native | stock) ;; *) bench_die "--arms: $a is not emu, native or stock" ;; esac
 done
 [ "$port" -ge 5700 ] || bench_die "--port $port: benchmarks use ports 5700 and up"
 bench_refuse_protected_port "$port"
@@ -177,9 +191,9 @@ linux-kvm.sh plan (dry run: nothing is built, created or booted)
   each round    1. cold boot to sys.boot_completed (adb listing time, peak RSS)
                 2. stop, warm boot of the same AVD (same two times)
                 3. settle ${settle} s, then RSS and PSS of the process tree
-                4. idle host CPU over ${window} s
-                5. ${shots} x simee screenshot (emu), ${shots} x adb screencap (every arm): p50, p95
-                6. scripts/android-jank.sh: janky %, frame time p50/p90/p99 (rounds 1 to $jank)
+                4. idle host CPU and KVM exits a second over ${window} s
+                5. ${shots} x simee screenshot (emu's arms), ${shots} x adb screencap (every arm): p50, p95
+                6. scripts/android-jank.sh: janky %, frame time p50/p90/p99 (rounds 1 to $jank)$([ -n "$scroll_apk" ] && echo "; the same over the Compose list of $scroll_apk")
                 7. stop (console kill, then SIGINT/SIGTERM by recorded PID), delete the AVD
   results       $BENCH_OUT/linux-kvm-<time>.json (+ linux-kvm-summary.md)
   runner profile  $(uname -m) $(getconf _NPROCESSORS_ONLN) CPUs, load $(load1), /dev/kvm $([ -e /dev/kvm ] && echo present || echo absent)
@@ -241,7 +255,7 @@ bench_log "runner profile recorded (load $(load1))"
 
 # The arms' columns: emu keeps `emu-kvm`, the name the nightly history records.
 label_of() {
-  if [ "$1" = stock ]; then echo "SDK emulator"; else echo emu-kvm; fi
+  case $1 in stock) echo "SDK emulator" ;; native) echo emu-native ;; *) echo emu-kvm ;; esac
 }
 field() { printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
 # pss_mb PID...: proportional set size of each process and its descendants, MB.
@@ -272,6 +286,21 @@ time_calls() {
     since "$t0" 4 | awk '{ printf "%.1f\n", $1 * 1000 }'
   done
 }
+# kvm_exits: "all io mmio halt irq", the kernel's counts since it booted, or nothing where they can't be read.
+kvm_exits() {
+  sudo -n sh -c 'cd /sys/kernel/debug/kvm && cat exits io_exits mmio_exits halt_exits irq_exits' 2>/dev/null |
+    awk '{ v = v (NR > 1 ? " " : "") $1 } END { if (NR == 5) print v }'
+}
+# exit_rates LABEL WHEN BEFORE AFTER SECONDS: a row for each kind, from two of kvm_exits' lines.
+exit_rates() {
+  local label=$1 when=$2 kind rate
+  [ -n "$3" ] && [ -n "$4" ] || return 0
+  while read -r kind rate; do
+    bench_sample "$label" "KVM exits $when, ${kind//_/ }, per second" "$rate"
+  done < <(printf '%s\n%s\n' "$3" "$4" | awk -v t="$5" '
+    NR == 1 { split($0, a); next }
+    { split("all port_I/O MMIO halt host_interrupt", k); for (i = 1; i <= 5; i++) printf "%s %.0f\n", k[i], ($i - a[i]) / t }')
+}
 gpu_args=()
 [ -n "$gpu" ] && gpu_args=(-gpu "$gpu")
 # boot ARM AVD PHASE: one boot with `-accel on`; records its two times and peak RSS under PHASE.
@@ -279,26 +308,53 @@ gpu_args=()
 boot() {
   local arm=$1 avd=$2 phase=$3 label how extra=() log
   label=$(label_of "$arm")
-  how="emu${EMU_QEMU:+:EMU_QEMU=$EMU_QEMU}"
-  if [ "$arm" = stock ]; then
-    how=stock
-    [ "$phase" = warm ] && extra=(-no-snapshot-load)
-  fi
+  case $arm in
+    stock)
+      how=stock
+      [ "$phase" = warm ] && extra=(-no-snapshot-load)
+      ;;
+    # A QEMU that can't run: this arm must not start one.
+    native) how="emu:EMU_X86_BOARD=native,EMU_QEMU=/nonexistent" ;;
+    *) how="emu${EMU_QEMU:+:EMU_QEMU=$EMU_QEMU}" ;;
+  esac
   log="$BENCH_WORK/$phase-$BENCH_ROUND-$arm.log"
   if ! android_boot "$how" "$avd" "$port" "$log" -accel on ${gpu_args[@]+"${gpu_args[@]}"} ${extra[@]+"${extra[@]}"}; then
     bench_sample "$label" "$phase boot: launch until sys.boot_completed, s" failed
     android_stop "$BOOT_PID" "$port"
     return 1
   fi
-  [ "$arm" = stock ] || grep -q 'guest CPU on KVM' "$log" || bench_log "round $BENCH_ROUND $phase: no 'guest CPU on KVM' line in the log"
+  [ "$arm" != emu ] || grep -q 'guest CPU on KVM' "$log" || bench_log "round $BENCH_ROUND $phase: no 'guest CPU on KVM' line in the log"
   bench_sample "$label" "$phase boot: launch until sys.boot_completed, s" "$BOOT_S"
   bench_sample "$label" "$phase boot: launch until adb lists the device, s" "$ADB_S"
   bench_sample "$label" "$phase boot: peak RSS of the process tree, MB" "$PEAK_RSS_MB"
   return 0
 }
+# scroll ARM LABEL: android-jank.sh's swipes over the Compose list, and the exits they cost.
+scroll() {
+  local arm=$1 label=$2 line="" e0 e1 u0 u1
+  if ! with_timeout "$BENCH_ADB" -s "emulator-$port" install -r "$scroll_apk" >"$BENCH_WORK/install.log" 2>&1; then
+    bench_log "round $BENCH_ROUND $arm: the scroll app didn't install: $(tail -1 "$BENCH_WORK/install.log")"
+  else
+    # Installing compiles the app and the system reads it: let that end first.
+    sleep 10
+    e0=$(kvm_exits)
+    u0=$(cut -d' ' -f1 /proc/uptime)
+    line=$(ANDROID_JANK_ACTIVITY=$scroll_activity BENCH_CALL_TIMEOUT=${BENCH_JANK_TIMEOUT:-300} bench_jank "$BENCH_WORK/jank.log" "emulator-$port" "$BOOT_PID") ||
+      bench_log "round $BENCH_ROUND $arm: the scroll failed or timed out: $(tail -1 "$BENCH_WORK/jank.log" 2>/dev/null)"
+    e1=$(kvm_exits)
+    u1=$(cut -d' ' -f1 /proc/uptime)
+    [ -z "$line" ] || exit_rates "$label" "over the Compose scroll" "$e0" "$e1" "$(awk -v a="$u0" -v b="$u1" 'BEGIN { print b - a }')"
+  fi
+  bench_log "round $BENCH_ROUND $arm scroll: $line"
+  bench_sample "$label" "Compose scroll: janky frames, %" "$(jank_field janky_pct "$line")"
+  bench_sample "$label" "Compose scroll: frame time p50, ms" "$(jank_field p50 "$line")"
+  bench_sample "$label" "Compose scroll: frame time p90, ms" "$(jank_field p90 "$line")"
+  bench_sample "$label" "Compose scroll: frame time p99, ms" "$(jank_field p99 "$line")"
+  bench_sample "$label" "Compose scroll: frames rendered" "$(jank_field frames "$line")"
+}
 # measure ARM: one round of one arm, on a new AVD of its own that is deleted at the end.
 measure() {
-  local arm=$1 label avd kind n c0 c1 u0 u1 jank_line
+  local arm=$1 label avd kind n c0 c1 u0 u1 e0 e1 jank_line
   label=$(label_of "$arm")
   avd="bench-kvm-$$-$BENCH_ROUND-$arm"
   avd_create "$avd" "$IMAGE_DIR" -cores "$cores" -memory "$ram" -lcd "$lcd"
@@ -313,22 +369,25 @@ measure() {
   bench_sample "$label" "memory: PSS of the process tree, MB" "$(pss_mb "$BOOT_PID")"
   # Idle host CPU: CPU seconds of the tree over the window, as % of one core (wall time from /proc/uptime).
   c0=$(cpu_s "$BOOT_PID")
+  e0=$(kvm_exits)
   u0=$(cut -d' ' -f1 /proc/uptime)
   sleep "$window"
   c1=$(cpu_s "$BOOT_PID")
+  e1=$(kvm_exits)
   u1=$(cut -d' ' -f1 /proc/uptime)
+  exit_rates "$label" idle "$e0" "$e1" "$(awk -v a="$u0" -v b="$u1" 'BEGIN { print b - a }')"
   bench_sample "$label" "idle host CPU over ${window} s, % of one core" \
     "$(awk -v a="$c0" -v b="$c1" -v t0="$u0" -v t1="$u1" 'BEGIN { printf "%.1f", (b - a) * 100 / (t1 - t0) }')"
-  # `simee screenshot` reads emu's display socket, so it is measured on emu only; adb on every arm.
+  # `simee screenshot` reads emu's display socket, so it is measured on emu's arms only; adb on every arm.
   : >"$BENCH_WORK/shots-simee.txt"
-  if [ "$arm" = emu ]; then
+  if [ "$arm" != stock ]; then
     # A first call warms the path (the server's first frame); it isn't counted.
     with_timeout "$BENCH_SIMEE" screenshot "$avd" "$BENCH_WORK/shot.png" >/dev/null 2>&1
     time_calls "$shots" "$BENCH_SIMEE" screenshot "$avd" "$BENCH_WORK/shot.png" >"$BENCH_WORK/shots-simee.txt"
   fi
   time_calls "$shots" "$BENCH_ADB" -s "emulator-$port" exec-out screencap -p >"$BENCH_WORK/shots-adb.txt"
   for kind in simee adb; do
-    [ "$kind" = simee ] && [ "$arm" != emu ] && continue
+    [ "$kind" = simee ] && [ "$arm" = stock ] && continue
     n=$(wc -l <"$BENCH_WORK/shots-$kind.txt")
     if [ "$n" -gt 0 ]; then
       bench_sample "$label" "screenshot via $kind: p50, ms" "$(pct 50 <"$BENCH_WORK/shots-$kind.txt")"
@@ -345,6 +404,7 @@ measure() {
     bench_sample "$label" "frame time p90, ms" "$(jank_field p90 "$jank_line")"
     bench_sample "$label" "frame time p99, ms" "$(jank_field p99 "$jank_line")"
     bench_sample "$label" "frames rendered" "$(jank_field frames "$jank_line")"
+    [ -z "$scroll_apk" ] || scroll "$arm" "$label"
   fi
   android_stop "$BOOT_PID" "$port"
   avd_delete "$avd"
@@ -415,8 +475,9 @@ for arm in "${arm_list[@]}"; do
   metrics=("cold boot: launch until sys.boot_completed, s" "warm boot: launch until sys.boot_completed, s"
     "memory: RSS of the process tree, MB" "memory: PSS of the process tree, MB"
     "idle host CPU over ${window} s, % of one core" "screenshot via adb: p50, ms")
-  [ "$arm" = emu ] && metrics+=("screenshot via simee: p50, ms")
+  [ "$arm" != stock ] && metrics+=("screenshot via simee: p50, ms")
   [ "$jank" -gt 0 ] && metrics+=("frame time p50, ms")
+  [ "$jank" -gt 0 ] && [ -n "$scroll_apk" ] && metrics+=("Compose scroll: frame time p50, ms")
   for metric in "${metrics[@]}"; do
     awk -F'\t' -v a="$label" -v m="$metric" '$2 == a && $3 == m && $4 ~ /^-?[0-9.]+$/ { ok = 1 } END { exit !ok }' "$BENCH_SAMPLES" ||
       missing+=("$metric ($label)")

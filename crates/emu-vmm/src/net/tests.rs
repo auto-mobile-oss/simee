@@ -371,6 +371,42 @@ fn tcp_handshake_transfer_both_ways_and_teardown() {
     }
 }
 
+/// #3936: a guest with Nagle on (smoltcp's default, as Linux's) that writes a request in two small
+/// parts sends the second only once the first is acknowledged, so the NAT acknowledges at once. The
+/// fastest of many exchanges is what counts: a delayed ACK makes every one take 10 ms.
+#[test]
+fn a_request_in_two_small_writes_isnt_held_for_a_delayed_ack() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().expect("accept");
+        s.set_nodelay(true).expect("nodelay");
+        let mut both = [0; 2];
+        while s.read_exact(&mut both).is_ok() {
+            s.write_all(b"!").expect("reply");
+        }
+    });
+    let mut g = Guest::new(Config::default());
+    let h = g.connect(port, 49153);
+    g.until("established", |g| g.sock(h).state() == tcp::State::Established);
+    let mut fastest = Duration::MAX;
+    for _ in 0..30 {
+        let start = Instant::now();
+        assert_eq!(g.sock(h).send_slice(b"h"), Ok(1));
+        g.pump();
+        assert_eq!(g.sock(h).send_slice(b"b"), Ok(1));
+        g.until("the reply", |g| g.sock(h).can_recv());
+        assert_eq!(g.sock(h).recv(|d| (d.len(), d.len())), Ok(1));
+        fastest = fastest.min(start.elapsed());
+    }
+    assert!(fastest < Duration::from_millis(9), "the fastest exchange took {fastest:?}");
+    g.sock(h).abort();
+    g.until("reset", |g| g.sock(h).state() == tcp::State::Closed);
+    g.pump();
+    drop(g);
+    server.join().expect("server");
+}
+
 /// A guest that sends its request and shuts its half (FIN) before reading the reply, which the
 /// host writes and closes after (#3718): the NAT's socket then holds data for the guest with
 /// both FINs to come. The reply crosses six of the guest's 64 KiB windows, so the guest's window

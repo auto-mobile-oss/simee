@@ -39,6 +39,7 @@ emu-ioapic.workspace = true
 emu-pciaddr.workspace = true
 emu-rammap.workspace = true
 emu-ticks.workspace = true
+emu-x86walk.workspace = true
 emu-vsockcredit.workspace = true
 emu-netpkt.workspace = true
 emu-gpumath.workspace = true
@@ -65,8 +66,16 @@ emu-kvm.workspace = true
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 emu-whpx.workspace = true
 
+# `end_connection`: waking a read on a socket this side ends (`cancel_socket_io`).
+[target.'cfg(windows)'.dependencies]
+sim-winpipe.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 cpal.workspace = true
+
+# The fake renderer behind the GPU device's tests.
+[dev-dependencies]
+emu-gfxstream = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

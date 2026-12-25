@@ -21,12 +21,14 @@ pub mod audit;
 pub mod audit_baseline;
 pub mod automobile;
 pub mod ax;
+mod hit;
 pub mod ios_act;
 pub mod ios_automation;
 pub mod ios_ax;
 pub mod ios_dupes;
 pub mod ios_identity;
 pub mod ios_owner;
+pub mod ios_press;
 mod ios_windows;
 pub mod ios_wire;
 pub mod keyboard;
@@ -375,50 +377,11 @@ fn number(node: &mut A11yNode, id: String, next: &mut u32) {
 }
 
 /// The deepest element holding the pixel and its ancestors, outermost first (the element is
-/// last). Among siblings that overlap, the later one is on top, as drawn, except that a bare
-/// container (a group or view of no known kind with no label, value or action; an identifier
-/// alone doesn't count, Safari names its screen-sized `CapsuleViewController`) with
-/// nothing under the pixel lets the pixel through to the siblings below it (#2746: iOS lays
-/// screen-sized containers over the content). Where nothing but bare containers holds the pixel,
-/// the topmost deepest one answers. A node scrolled out of sight (`visible: false`) never answers.
-/// `None` when the pixel is outside the root.
+/// last), by the walk `act::hit_test` shares (`hit.rs`): the later of overlapping siblings is on
+/// top, past the containers iOS lays over the content (#2746, #4852). `None` when the pixel is
+/// outside the root.
 pub fn hit(root: &A11yNode, x: i32, y: i32) -> Option<Vec<&A11yNode>> {
-    let mut path = Vec::new();
-    // Only the root itself: no element below it took the pixel, so the bare containers answer.
-    if descend(root, x, y, &mut path, true) && path.len() > 1 {
-        return Some(path);
-    }
-    path.clear();
-    descend(root, x, y, &mut path, false).then_some(path)
-}
-
-/// A container that only lays out others: nothing a person reads or operates (a developer's
-/// identifier alone doesn't make it either).
-fn bare(node: &A11yNode) -> bool {
-    matches!(node.role, Role::Group | Role::Other) && node.actions.is_empty() && node.label.is_none() && node.value.is_none()
-}
-
-fn descend<'a>(node: &'a A11yNode, x: i32, y: i32, path: &mut Vec<&'a A11yNode>, pass_bare: bool) -> bool {
-    // A node without a box (a grouping container) neither claims the pixel nor hides its children,
-    // nor does one scrolled out of sight ([`mark_clipped`]).
-    let inside = !node.visible || node.bounds.is_none_or(|b| b.contains(x, y));
-    // A copy of another element (iOS lists some twice, #4453) doesn't answer: the original does.
-    if !inside || ios_dupes::is_duplicate(node) {
-        return false;
-    }
-    path.push(node);
-    for child in node.children.iter().rev() {
-        if descend(child, x, y, path, pass_bare) {
-            return true;
-        }
-    }
-    // A box-less node with no hit below doesn't count as the answer, nor (when passing bare
-    // containers through) a bare one.
-    if node.bounds.is_none() || !node.visible || (pass_bare && bare(node)) {
-        path.pop();
-        return false;
-    }
-    true
+    hit::path(root, x, y, &|_| true)
 }
 
 /// Trims the tree to at most `max` nodes, removing the deepest nodes first (later siblings before

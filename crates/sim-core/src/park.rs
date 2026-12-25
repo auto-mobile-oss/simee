@@ -425,6 +425,9 @@ const NEVER: &[&str] = &[
     "streams",
     "stream_status",
     "stream_stop",
+    // This process's traces and the store (#668).
+    "traces",
+    "trace_stop",
     "audio_capture_stop",
     "link",
     "unlink",
@@ -453,6 +456,8 @@ const NEVER: &[&str] = &[
     "mem_artifact_delete",
     // A Gradle module's or dex files' tests, on this host (#4486).
     "host_test",
+    // A project's app, built on this host (#4784).
+    "build_app",
     // The host's tools, disks, pools, sessions and plan records: none takes a `device`, so `booted` would
     // stand for one they never touch, waking it or keeping it from being parked (#4689).
     "doctor",
@@ -484,6 +489,8 @@ const NEVER: &[&str] = &[
     "plan_status",
     "plan_runs",
     "plan_cancel",
+    "prototype_export",
+    "record_calls",
     "demo_list",
 ];
 
@@ -881,6 +888,8 @@ mod tests {
             "streams",
             "stream_status",
             "stream_stop",
+            "traces",
+            "trace_stop",
             "audio_capture_stop",
             "perf_series",
             "perf_metrics",

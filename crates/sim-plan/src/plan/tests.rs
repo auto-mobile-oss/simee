@@ -102,8 +102,8 @@ fn launch_maps_to_launch_and_clears_data_first() {
     let e = Plan::parse("name: t\nplatform: ios\nsteps:\n  - tool: launchApp\n    appId: com.a\n    clearAppData: true\n")
         .unwrap()
         .map(None)
-        .unwrap_err();
-    assert_eq!((e.line, &e.kind), (4, &ErrorKind::Unsupported { tool: "launchApp".into() }));
+        .unwrap();
+    assert_eq!((e[0].calls[0].method, &e[0].calls[0].args), ("clear_container", &args(json!({"bundle_id": "com.a"}))));
 }
 
 #[test]
@@ -132,6 +132,14 @@ fn a_selectors_matching_keys_go_with_it_beside_the_tool_or_beside_its_mapping() 
     assert_eq!(m[0].ignored, ["index"]);
 }
 
+/// #4855: a misspelled selector key beside a good one used to be dropped, and the tap went elsewhere.
+#[test]
+fn a_tap_with_a_key_it_doesnt_know_is_refused_naming_it() {
+    let plan = Plan::parse("name: t\nsteps:\n  - tool: tapOn\n    text: Save\n    indx: 2\n").expect("parses");
+    let e = plan.map(None).expect_err("refused");
+    assert!(e.line == 3 && e.to_string().contains("`indx`"), "{e}");
+}
+
 #[test]
 fn tap_resolves_a_selector_or_takes_coordinates() {
     let m = mapped(
@@ -155,7 +163,7 @@ fn observe_waits_with_a_default_timeout() {
         "  - tool: observe\n  - tool: observe\n    waitFor:\n      text: Hi\n      timeout: 20000\n  - tool: observe\n    waitFor:\n      id: x\n",
     );
     assert_eq!((m[0].calls[0].method, &m[0].calls[0].resolve), ("observe", &None));
-    assert!(matches!(&m[1].calls[0].resolve, Some(Resolve::Wait { timeout_ms: 20000, selector }) if selector["text"] == "Hi"));
+    assert!(matches!(&m[1].calls[0].resolve, Some(Resolve::Wait { timeout_ms: 20000, selector, gone: false }) if selector["text"] == "Hi"));
     assert!(matches!(&m[2].calls[0].resolve, Some(Resolve::Wait { timeout_ms: 5000, .. })));
 }
 
@@ -418,11 +426,12 @@ fn the_target_platform_is_the_fallback_for_rotate() {
     // The plan's own platform wins over the target's.
     let m = Plan::parse(&format!("platform: ios\n{yaml}")).unwrap().map(Some(PlanPlatform::Android)).unwrap();
     assert_eq!(m[0].calls[0].args, args(json!({"orientation": "landscape"})));
-    // `clearAppData` agrees: the target's iOS refuses it.
+    // `clearAppData` agrees: iOS names the app, Android its data dir, which is also the unknown platform's.
     let clear = Plan::parse("name: t\nsteps:\n  - tool: launchApp\n    appId: a.b\n    clearAppData: true\n").unwrap();
-    assert!(clear.map(Some(PlanPlatform::Ios)).is_err());
-    assert!(clear.map(Some(PlanPlatform::Android)).is_ok());
-    assert!(clear.map(None).is_ok());
+    let of = |p| clear.map(p).unwrap()[0].calls[0].args.clone();
+    let android = args(json!({"path": "data/data/a.b", "pm_clear": true}));
+    assert_eq!(of(Some(PlanPlatform::Ios)), args(json!({"bundle_id": "a.b"})));
+    assert_eq!((of(Some(PlanPlatform::Android)), of(None)), (android.clone(), android));
 }
 
 #[test]
@@ -721,4 +730,17 @@ mod ensure_tap {
         let m = tap_with("    action: longPress\n    duration: 500\n    ensureTap: true\n").map(Some(PlanPlatform::Android)).unwrap();
         assert_eq!(element(&m, 0), (true, true));
     }
+}
+
+#[test]
+fn ensure_checked_is_read_with_a_selector_and_leaves_the_retry_keys_unread() {
+    let step = |body: &str| mapped(&format!("  - tool: tapOn\n{body}")).remove(0);
+    let m = step("    text: Wi-Fi\n    ensureChecked: true\n    retryIfNoChange: true\n");
+    assert!(matches!(&m.calls[0].resolve, Some(Resolve::Element { checked: Some(true), stable: false, retry: false, .. })));
+    assert_eq!(m.ignored, ["retryIfNoChange"], "`tap` checks the toggle itself");
+    let off = step("    text: Wi-Fi\n    ensureChecked: false\n");
+    assert!(matches!(&off.calls[0].resolve, Some(Resolve::Element { checked: Some(false), .. })));
+    // At a point there is no toggle to read.
+    let xy = step("    x: 1\n    y: 2\n    ensureChecked: true\n");
+    assert_eq!((xy.calls[0].resolve.is_none(), xy.ignored), (true, vec!["ensureChecked".to_owned()]));
 }

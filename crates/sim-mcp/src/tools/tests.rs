@@ -117,7 +117,7 @@ fn there_is_a_tool_for_every_method_in_the_table() {
         assert!(t["outputSchema"].is_object(), "{method} has an output schema");
         assert!(t["annotations"]["readOnlyHint"].is_boolean(), "{method} has annotations");
     }
-    assert_eq!(tools.len(), METHODS.len() + 1, "the table plus the view");
+    assert_eq!(tools.len(), METHODS.len() + 2, "the table, `set_tool_enabled` and the view");
     assert_eq!(tools.last().map(|t| t["name"].clone()), Some(json!(VIEW_TOOL)));
     // Tool names are what the spec allows, and unique.
     let mut names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
@@ -228,6 +228,7 @@ fn every_destructive_method_is_annotated_destructive() {
         "kill",
         "clear_container",
         "reset_keychain",
+        "keystore",
         "shutdown",
         "uninstall",
         "terminate",
@@ -336,7 +337,7 @@ fn every_tool_has_an_output_schema_its_results_fit() {
         }
     }
     // The schemas say something: a wrong shape doesn't fit.
-    assert!(misfit(&output_schema("drag_path", Era::Modern), &json!({"x": 1}), "drag_path").is_some());
+    assert!(misfit(&output_schema("touch", Era::Modern), &json!({"x": 1}), "touch").is_some());
     assert!(misfit(&output_schema("logs", Era::Modern), &json!({"x": 1}), "logs").is_some());
     assert!(misfit(&output_schema("logs", Era::Legacy), &json!({"result": "x"}), "logs").is_some());
 }
@@ -596,11 +597,13 @@ fn toolsets_pick_the_tools_and_a_hidden_one_says_where_it_is() {
     assert!(with_debug.iter().any(|t| t["name"] == "exec"));
     assert_eq!(picked.label(), "core,debug");
     let prefs = list(&Toolsets::parse("prefs").expect("prefs"), &modern());
-    assert!(prefs.iter().all(|t| t["name"].as_str().is_some_and(|n| n.starts_with("prefs_"))) && prefs.len() == 6);
+    // Its own tools, and the way to turn on others.
+    assert!(prefs.iter().filter(|t| t["name"].as_str().is_some_and(|n| n.starts_with("prefs_"))).count() == 6 && prefs.len() == 7);
+    assert!(prefs.iter().any(|t| t["name"] == SET_TOOL));
     assert_eq!(Toolsets::parse("all").expect("all"), Toolsets::all());
     assert_eq!(Toolsets::parse("").expect("empty"), Toolsets::default());
     assert_eq!(Toolsets::all().label(), "all");
-    assert_eq!(list(&Toolsets::all(), &modern()).len(), METHODS.len() + 1);
+    assert_eq!(list(&Toolsets::all(), &modern()).len(), METHODS.len() + 2);
     for bad in ["all,bogus", "bogus,all"] {
         assert!(Toolsets::parse(bad).expect_err(bad).contains("unknown toolset `bogus`"), "{bad}");
     }

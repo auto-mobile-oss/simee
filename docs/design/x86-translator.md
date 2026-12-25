@@ -2,7 +2,8 @@
 
 Design for epic [#4827](https://github.com/auto-mobile-oss/simee/issues/4827): a CPU in Rust that runs an Android x86_64
 guest on an x86_64 Linux host without KVM, in place of QEMU's. It plugs into the board of
-[x86-machine-model.md](x86-machine-model.md). Nothing here is built yet, except the three crates marked "being written".
+[x86-machine-model.md](x86-machine-model.md). Built so far: pieces 1 to 12 but for the group checks of section 2: a machine with
+one or several vCPUs on which an Android kernel boots to its first program. `emu` doesn't use it yet.
 
 Each claim is one of:
 
@@ -68,9 +69,12 @@ the right RFLAGS. No choice here trades exactness for speed. How often each is n
   NaNs and the sticky exception flags then come from the CPU itself. A call into Rust saves and restores all of it: 7 to
   11 ns (measured).
 - A memory operand goes through the TLB, then the same instruction runs on the host address.
-- x87 and MMX state stays in the host's x87 registers, which Rust doesn't use. `fxsave` runs in the interpreter, which
-  replaces the last-instruction pointers (host addresses) with guest ones.
-- `CR0.TS` and `CR0.EM` are part of the block's mode: a block that would raise #NM is translated to raise it.
+- x87 and MMX state is in the host's x87 registers from a block's first instruction that uses it, which calls a stub to load it, until
+  the code leaves for Rust. Loading and storing cost over 100 cycles, and most runs need neither. The CPU's pointers to the last x87
+  instruction and its operand are host addresses then, and the guest never sees them: they read as 0 after translated code,
+  and as the guest's own after the interpreter. `fxsave`, `fnstenv` and their kind run in the interpreter.
+- `CR0.TS`, `CR0.EM` and `CR4.OSFXSR` are part of the block's mode: where they forbid an instruction, a block ends before it, and
+  the interpreter raises #NM or #UD.
 
 ### Back to an exact guest instruction
 
@@ -80,9 +84,10 @@ instruction, and the flags are where the record says.
 
 - **Page faults aren't host faults.** The TLB check fails, the slow path walks, and a real fault leaves the block with
   the guest instruction's number.
-- **Three host faults can happen**: `div` (SIGFPE), an unmasked SSE exception (SIGFPE), and a misaligned 16-byte
-  operand (SIGSEGV; the host address has the guest's low 12 bits, so the host checks alignment for free). The handler
-  puts a landing address in RIP and returns; 1.4 to 2.9 µs (measured), paid only by a guest that faults.
+- **Four host faults can happen**: `div` (SIGFPE), an unmasked SSE exception (SIGFPE), an unmasked x87 exception at the next
+  x87 or MMX instruction (SIGFPE), and a misaligned 16-byte operand (SIGSEGV; the host address has the guest's low
+  12 bits, so the host checks alignment for free). The handler puts a landing address in RIP and returns; 1.4 to 2.9 µs
+  (measured), paid only by a guest that faults.
 - Each block has a table from host offset to guest instruction and flags record, read only on these paths. A SIGSEGV
   outside the code cache goes to the handler that was installed before, since the renderer's libraries have their own.
 - Whatever the generator doesn't handle, it doesn't half-handle: it ends the block before the instruction and the
@@ -130,8 +135,10 @@ mov  r11, gs:[r11 + TABLE + 16]    ; the host page
 mov  rax, [r10 + r11]
 ```
 
-An entry is `{read tag, write tag, host page, what the walk said}`. A tag is the page's address, or all ones. One compare
-finds a wrong page, an invalid entry and an access that crosses pages. `emu-x86math` proves it.
+An entry is `{read tag, write tag, host page, what the walk said}`. A tag is the page's address. One compare
+finds a wrong page, an empty entry and an access that crosses pages. `emu-x86math` proves it, and that no single value is empty in
+every slot: all ones is the last page of memory's tag. An empty tag is a page that belongs to another slot
+(`emu_x86math::empty_tag`): all ones in slot 0, zero elsewhere, so clearing a table is zeroing it and writing slot 0.
 
 **512 entries** hold: in a traced boot and use of Android 36, 0.7 to 0.9% of accesses missed and 0.08 to 0.18% needed a walk
 (measured). 1,024 would save a third of the misses and take a whole 32 KiB first-level cache for each table; the size is one
@@ -148,7 +155,11 @@ Three kinds of operand, chosen when the block is translated:
 - A group that crosses a page, or misses, goes to an out-of-line copy that makes each access on its own, in order, so
   faults stay exact. Using one translation for a whole block is what a hardware TLB does; an invalidation can only
   arrive between blocks.
-- The stack entry is refilled from the table.
+- The stack entry is refilled from the table. It has no slot, so no tag of its own is safely empty. Its empty tag is
+  `0x8000_0000_0000_0000`, a page that is never canonical, and its host page then points at a guard page: an access that
+  matches faults on the host, and the interpreter runs the instruction, which raises #GP or #SS. Not tested yet.
+- Groups aren't built yet. An earlier check of the same block covers a third of the table's, 1.3 of 3.9 billion in a boot to zygote
+  (counted, section 7).
 - Later, if counts support it: one range entry for reads through the kernel's direct map (2 cycles, measured).
 
 ### A miss
@@ -157,25 +168,33 @@ Three kinds of operand, chosen when the block is translated:
    Estimated at 20 to 30 cycles.
 2. Then Rust walks with `emu_x86walk::walk`, which sets the accessed and dirty bits and names the fault. At least 6 to 9
    ns for the walk and 7 to 11 for the call (measured, tables in cache).
-3. The entry goes in both tables and the instruction runs again. An access that crosses a page is interpreted.
+   The vCPU keeps 64 tables of the last level at hand, so most walks read one entry. Any flush drops them, as `invlpg` has to
+   drop the upper levels of the whole PCID (SDM 5.10.4.1), and a fault is only believed after a walk from the root.
+3. The entry goes in the first and the second table and the instruction runs again. An access that crosses a page is interpreted.
+   The `movdqu` stores left to the interpreter are those: up to 0.7 million in a boot to zygote, about 0.1 s.
 
 **The write tag is set only if** the page is writable, its dirty bit is set, and it holds no translated code. So the first
 write to a clean page walks and sets the bit, as the manuals require.
 
 MMIO never gets an entry. The interpreter runs the instruction and calls the bus on the vCPU's thread; there is no
-"exit and resume" protocol. Host memory the machine maps later (the renderer's blobs) is RAM to the TLB.
+"exit and resume" protocol. Host memory the machine maps later (the renderer's blobs) is RAM to the TLB, with write tags
+that nobody has to take away: no block is made from it, so the cache isn't asked.
 
 ### Processes, kernel and user
 
 - **The kernel's table and each process's are separate**, and the generator knows which to use: user code has only user pages, and
-  kernel code touches user pages only between `stac` and `clac`, because the guest is offered SMAP. Inside those it tries
-  the user table, and the stub tries the other on a miss. While CR4.SMAP is off, all kernel code runs in that mode.
+  kernel code touches user pages only between `stac` and `clac`, because the guest is offered SMAP. Between those it is code of
+  another mode, with a third table that has pages of both kinds. While CR4.SMAP is off, all kernel code runs in that mode.
 - **A PCID gets a view**: the area's pages (state, kernel table, kernel jump cache) mapped at one more address, followed
   by that process's own table and jump cache. Changing process is one `wrgsbase`, and every offset stays the same. Eight
   views a vCPU, reused oldest first; Linux keeps six PCIDs a CPU.
 - **Dropping entries** follows `emu_x86walk::tlb::drops` for every slot, in both tables. An entry remembers the size of the guest page
   it came from, so `invlpg` in a 2 MiB page drops all of its 4 KiB pieces, and the jump cache's entries for them. Stock QEMU
   missed that ([tcg-performance.md](../research/tcg-performance.md) section 3).
+- **CR0.WP and CR4.SMAP drop nothing**, because `emu_x86walk` reads both at every access, so `Env::flush` brings a change of either as
+  `Flush::Nothing`. The inline tables need nothing either: only a page that its entries let everyone write who may read it gets
+  a write tag, so with WP off the interpreter makes the kernel's writes to read-only pages; and a change of SMAP changes the
+  code mode, which picks the table and is worked out again after every interpreted instruction.
 - Kernel entries that aren't global are counted, and a CR3 write looks for them only when there are some.
 - **Shootdown between vCPUs is the guest's own**: it sends an IPI and each vCPU runs `invlpg`. Nothing is added.
 
@@ -184,7 +203,8 @@ MMIO never gets an entry. The interpreter runs the instruction and calls the bus
 QEMU spent 27% of boot vCPU time here ([software-mode-profile.md](../research/software-mode-profile.md)).
 
 **A block** is up to 64 guest instructions inside one page. Its key is the virtual address, the physical page and the
-mode (code size, CPL 0 or 3, AC, flat segments, TS and EM). Physical, so processes that share a library at one
+mode (code size, CPL, whether the kernel may touch user pages, alignment checks, flat segments, CR0.TS, EM and MP, CR4.OSFXSR, TSD and
+FSGSBASE: `emu_x86cpu::CodeMode`). Physical, so processes that share a library at one
 address share its code, as everything forked from zygote does. Virtual too, so RIP-relative addresses are constants. An
 instruction that crosses a page is interpreted; if the counters show hot ones, a block gets a second page in its key.
 
@@ -192,23 +212,31 @@ instruction that crosses a page is interpreted; if the counters show hot ones, a
 |---|---|---|
 | Same page, forward | a patched `jmp` or `jcc` | 0.6 to 1.1 |
 | Same page, backward | the same, after a poll | 0.9 to 1.5 |
-| Another page | poll, then compare the target page's number in line | adds 0.1 to 0.4 for the compare |
+| Another page | poll, jump, then compare the target page's number at its outer entry | adds 0.1 to 0.4 for the compare |
 | Call | as above, but the host's `call` | |
 | Return | the host's `ret`, then compare the guest's return address and the page | 0.4 to 68 ns less than a lookup |
 | Other indirect | compare with the target seen last, in line, then the jump cache | 1.1 to 2.1 |
 
 - **The page number** makes links survive process switches. Each (virtual page, physical page, mode) that holds code has a 32-bit
-  number, never reused. The area has a table of the numbers current in this process, filled by a fetch walk and dropped
-  with the TLB. A link compares one word with a constant. If the process maps something else there, they differ.
+  number, never reused. The guest makes up as many of these pages as it likes, so once 65,536 have a number, those without
+  blocks lose theirs, and get a new one when they are asked for again. An old number left in a vCPU's table equals no block's, so
+  the vCPU looks the block up and learns the new one. The area has a table of the numbers current in this process, filled by a fetch walk and dropped
+  with the TLB. A link from another page arrives at the target's outer entry, which compares one word with the target's own
+  number. If the process maps something else there, they differ. (Comparing before the jump would need the constant and
+  the displacement patched as one: a vCPU between the two could pass with the old number and take the new jump.)
 - **Inside a page nothing is checked**: a vCPU running the page already has the mapping, and may use it until it
   executes an invalidation, which ends its block.
-- **The jump cache** is 1,024 entries of (guest address, host address) in each view, and one for the kernel.
+- **The jump cache** is 4,096 entries of (guest address, host address) in each view, and one for the kernel.
+  With 1,024, finding blocks took 8% of the vCPU's time in a boot to zygote, with 4,096 it takes 6% (EPYC 7763, one job).
+- **What no link takes** in such a boot, beside 508 million arrivals from another page: 3.6 million first arrivals at an exit, 6.1
+  million jumps that the smaller jump cache lacked, and 0.3 million misses (counted, Xeon 8573C). So blocks aren't joined into larger
+  units: that would save little.
 - **Returns.** A guest call pushes the guest's return address on the guest's stack and runs a host `call`. A return
-  reads the guest's, runs `ret`, and compares at the landing. A mismatch (a context switch, `longjmp`) goes to the jump
+  reads the guest's, checks that it is canonical (a guest `ret` to another address is #GP before RIP changes; the same check goes with an
+  indirect `jmp` and `call`), runs `ret`, and compares at the landing. A mismatch (a context switch, `longjmp`) goes to the jump
   cache. The host stack is 64 KiB for each vCPU with a guard page; running off either end resets it.
-- **Patching.** A link's 32-bit displacement is aligned to 4 bytes and stored in one write through the writable mapping.
-  Before a link is *removed* counts as done, `membarrier(SYNC_CORE)` makes every running thread serialize: 1.8 to 3.3 µs
-  (measured). Intel's manual doesn't promise that another CPU can execute a jump while it is patched without
+- **Patching.** A link's 32-bit displacement is aligned to 4 bytes (blocks start at multiples of 16, so an offset in the block is enough) and stored in one write through the writable mapping.
+  Intel's manual doesn't promise that another CPU can execute a jump while it is patched without
   synchronizing; other JITs rely on it. A build option links through pointers in data instead, which is
   defined, costs 0.2 to 0.4 cycles more warm (measured) and more when cold (estimated). The soak in piece 15 runs both.
 
@@ -220,28 +248,88 @@ stop-the-world request is seen**. A string instruction polls every page. Estimat
 under 1 ms when each of 4,096 instructions takes the slow path. A signal would cost 2.5 to 4.8 µs and could land between any two
 host instructions; a poll reaches a running thread in 52 to 158 ns (measured).
 
-With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `iret` raise it again.
+With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `iret` raise it again. `cli`, `sti`, `pushfq` and
+`popfq` run in generated code; an `sti` or `popfq` that would let a waiting interrupt in leaves for the interpreter instead.
+
+`syscall`, `sysretq` and `swapgs` run there too. What the first two load is worked out when an MSR or control register they depend on changes.
+A `sysretq` that loads RFLAGS.TF is the interpreter's, and has its #DB before the user's first instruction. That is measured on AMD's EPYC
+7763 and 9V74. For Intel's CPUs, one of which the guest has, it is an assumption, as the manual doesn't say: `emu-x86diff`'s `tests/calls.rs`
+fails on the first Intel host that does otherwise.
+
+**An instruction for the interpreter** leaves by a stub that takes its address, so no point is looked up, and what follows it is
+entered by the jump cache when that has it.
 
 ## 4. The code cache
 
 - **Two mappings** of one `memfd`: writable, and executable. No page is ever both. If `vm.memfd_noexec` forbids it, emu
   says so and names the setting.
 - **256 MiB** by default, committed as used, in 16 regions. QEMU translated 1.65 million blocks in a boot, about 1 GB
-  (software-mode-profile.md section 4). At an estimated 200 bytes a block, 256 MiB holds 1.3 million.
+  (software-mode-profile.md section 4). At 266 bytes a block (measured over a libc, 4.0 instructions a block, half of the bytes in line), 256 MiB holds a million.
 - **Eviction**: the oldest region, whole. Everything stops, links into it are removed, return stacks and jump caches are
-  cleared, and it is reused. No flush of everything.
+  cleared, and it is reused. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is done
+  a few hundred at a time once the newest region is half full, while the vCPUs run (`Cache::retire`). Of the vCPUs that find
+  the cache full at the same time, the first evicts, and the others find that somebody has.
+- **New code, and links taken away**: a CPU may have old bytes of the code cache, fetched ahead, until it executes a serializing instruction
+  (SDM volume 3A, 11.1.3; APM volume 2, 7.6.1). Section 4.1 is how every way to new code has one.
 - **Translate at first execution.** Interpreting first would need to win back more than a translation costs, and how
   many blocks run once is unknown. More than half running once, with translation over 5% of boot, would change it.
 - Slow paths sit apart from hot code: five bytes for each check, and the return address says which one it was.
+
+### 4.1 Old bytes in a CPU
+
+Every block counts, one in a region that never held code too: blocks begin at multiples of 16, so a CPU that runs one may have fetched the
+bytes behind it before the next is stored there. To stop every CPU for each block was 3.6 million `membarrier` calls and 15.8 s in a boot with
+4 vCPUs (measured), under the cache's lock. So **a vCPU sees to its own CPU**, on its way into translated code, and only links stop the others.
+
+- **Publish**: store the code, raise `stored` to the block's number (release), then insert the block in the table (release).
+- **Enter**, the last thing before translated code: load `serialized`, and go in if it is as the vCPU remembers, the CPU is the one it remembers, and
+  nothing is `wanted`. If not: load `stored` (acquire), serialize, and remember the two numbers from before the instruction and the CPU's from after it.
+- **Leave**, the first thing after translated code: on another CPU than the remembered one, forget which it was. The vCPU was moved inside, and the first CPU
+  hasn't serialized for what it reached since.
+- `wanted`: the vCPU found a block that isn't from before the `stored` it remembers, or took an order to forget blocks.
+- **Forget**: take the links away, then give the orders, then clear the marks. The order is taken before the vCPU serializes.
+- **Link**: whoever comes through a link hasn't looked the target up. So one is made only to a block from before the last time that every CPU
+  serialized. Links to newer ones wait in a list of the vCPU's; when it has 64, or one of them was taken 8 times, the vCPU notes the newest block's
+  number, raises `serialized`, calls `membarrier(SYNC_CORE)` without the lock, and links what is still there.
+
+Why a vCPU can't find a block and go in with a `stored` from before it: the block's number is `stored`'s value when it was published, less one. It remembers a
+smaller one, so the block isn't from before it.
+
+| Way in | Why its CPU has serialized since the code was stored |
+|---|---|
+| A block that was looked up | its number |
+| The jump cache | filled only by the vCPU, with a block it found: `wanted` from then on |
+| The return stack, a landing, a stub | in a block that the vCPU was in, and an order to forget empties the stack |
+| Back in after an access that missed, or a poll | the test is on this way too |
+| A link | `membarrier` for a thread that was running; `serialized` for one that slept, as it is raised before the call |
+| A link that was taken away, fetched before | leads to the old block, which stays until everybody was out; the next poll takes the order |
+| A thread on another CPU | outside translated code the CPU's number; inside there is no system call, so it moves by an interrupt or a fault and comes back by `IRET`, which serializes |
+
+- **The CPU's number is read after the instruction.** Moved from A to B between a read and the instruction, a thread would serialize on B and remember A. It
+  comes from the thread's `rseq` area, as `sched_getcpu` may be a system call, from which a thread returns without serializing. Without that area it serializes each time.
+- **The instruction** is SERIALIZE where the CPU has it, or an IRETQ to the next instruction. CPUID would leave a VM.
+- **An assumption**: a kernel that uses FRED returns by ERETU, which orders no more than SYSRET does (SDM volume 3A, 8.4.2.4). On such a host nothing says
+  that a thread that is moved inside translated code serializes.
+- **Another assumption**: where the host is a VM, its hypervisor may move a virtual CPU to another physical one. No number in the guest tells. We take it that
+  the physical CPU then has nothing old of the code: that the way into a guest serializes, or the hypervisor sees to it.
+- **A signal's handler** returns by a system call, maybe on another CPU. So it never goes back into translated code: a fault leaves through a stub, as does a `call` that
+  found the return stack full, which then goes in again through the test above.
 
 ### Code that changes
 
 x86 guests don't say when they write code. Each RAM page has a word of 64 bits, one for each 64-byte line that some
 block was translated from. A page with any bit set gets no write tag, so writes to it take the slow path:
 
+- **Before either**, the store counts itself in for its page, and out again when it has looked at the bits a second time. No block is published from
+  the page meanwhile: its bytes may have been read before the store, which others can see before that second look.
 - **No bit under the write**: store, and go on. Data beside code costs a slow store (estimated 20 to 50 ns), never an invalidation.
-- **A bit under it**: remove every link into the blocks from that line, serialize, then store. A block that wrote its own bytes
-  ends after that instruction.
+  A bit can outlive its line's blocks while the page has others: only the page's last one takes all bits away. The first store
+  to the line then finds nothing to remove, and clears it.
+- **A bit under it**: remove every link into the blocks from that line, order every vCPU to forget its jump cache and
+  return stack, clear the bit, then store. Each does what it was ordered to, and serializes, on its next way into translated code; the bit
+  doesn't wait for that. In that order: a vCPU that finds no bit goes on at once, and must not find the old block in its own tables. A block that wrote its own bytes ends after that instruction. To know, the vCPU
+  looks its block up again after every slow store it made from inside one, and after it got a write tag there. What the store
+  removed doesn't tell: the block may have been retired before, and nobody watches a retired block's bytes.
 
 **The race that matters** is a vCPU storing to a page while another translates from it for the first time. The store may
 have passed its check with the old write tag. So, before the translator reads the first byte of a page:
@@ -251,38 +339,62 @@ have passed its check with the old write tag. So, before the translator reads th
 3. wait until every other vCPU has polled, or is outside translated code;
 4. read the bytes.
 
-After 3, any store that saw the old tag has landed. When the page was already watched and only a line is new, there are no tags to
+After 3, any store that saw the old tag has landed, because a vCPU uses a write tag only in translated code, and checks it again
+after each poll. Its other stores are slow ones. A second translator of the page does the same while the first still waits: a bit
+that is already set doesn't mean that step 3 is over. Once it was, and only a line is new, there are no tags to
 clear: the translator sets the bit and then reads, and a slow store stores and then reads the bits again, with a fence between in
-both, so one of them sees the other.
+both, so one of them sees the other. A line written between 4 and publishing the block refuses the block.
 
 **Devices write RAM too**, without a TLB: a page that held code can be
 reused for a disk read. `Machine::ram_written` does the same for them, and has to be called before the guest is told
-that a transfer finished.
+that a transfer finished. `GuestRam::on_write` calls it (section 10). The device's store comes first and the look at the
+page's bits second, so `ram_written` starts with a fence, as a slow store has one, and then tests the bits: nearly every call
+is a ring entry on a page without code.
 
 ART's JIT writes code, publishes a pointer, and other threads jump through it. Both orders are safe: code that was
 never run has no translation, and code that was run is watched.
 
 ## 5. vCPUs, time and idle
 
-- **One host thread for each vCPU.** An x86 host orders memory as an x86 guest expects, so plain loads and stores need no
-  fences. `lock` instructions run as they are, on the host address. One that crosses a page runs with the others stopped.
+- **One host thread for each vCPU.** An x86 host orders memory as an x86 guest expects, so generated loads and stores need no
+  fences. `lock` instructions run as they are, on the host address, inside a cache line. The interpreter has to add what its own
+  code doesn't have: a fence after each serializing instruction (`mov cr3`, `invlpg`, `cpuid`), an exchange also for a `cmpxchg` that
+  fails, and one host `mov` for each access of 2, 4 or 8 bytes without alignment, which nobody may see in halves inside a line.
 - **The only shared state** is the code cache, the pages' code bits and the interrupt mailboxes. TLBs, jump caches, registers and the
   local APIC belong to one thread.
 - **Grace and exclusion** (`emu_x86cache::Grace`): each vCPU says when it is in translated code. `wait` returns once
   every other vCPU has been seen outside it or has polled; `exclusive` keeps them out until it is dropped. A vCPU that
   waits counts as outside, so two that wait don't deadlock. Calls to the bus and halts are outside.
-- **Interrupts.** Each vCPU owns an `emu_lapic::Lapic`. Others leave vectors in a 256-bit atomic mailbox and set the
-  request word; the owner moves them into the local APIC. Senders read a small published copy of each APIC's address. No locks.
+- **A locked access over the end of a cache line** never becomes a locked instruction of the host's: that stops every CPU there, and
+  Linux may end the process for it (`split_lock_detect=fatal`). Generated code leaves it to the interpreter, whose `Env::update`
+  takes an exclusive step and reads and writes plainly, over the end of a page too. All of a guest's own accesses are made between
+  `enter` and leaving, so none comes between. A device that writes the same bytes at that moment can. `Counters::split_locks`
+  counts them.
+- **A poll that finds a request** is the same everywhere, after `enter` too: take the bits, do what they ask, call
+  `Inside::point`, and repeat until the word is 0. Who waits pokes once, so bits taken without a `point` could leave it waiting
+  for ever. `point` says whether an exclusive step waits, and then the vCPU leaves: a poll isn't enough for that one. And a
+  request that came between the swap and `point` is from somebody whose wait that `point` ended, so the vCPU has to see it first.
+- **Interrupts.** Each vCPU owns an `emu_lapic::Lapic`. Others leave vectors in an atomic mailbox and set the
+  request word; the owner moves them into the local APIC. Each vector has two bits there, one for an edge and one for a level: with one for the
+  vector and another for the mode, a level could be taken as an edge, and its I/O APIC would wait for the end for ever. NMI, INIT and startup
+  IPIs share one word that keeps their order, as an INIT undoes what came before it. Senders read a small published copy of each APIC's address. No locks.
 - **Time.** `rdtsc` is the host's, in line, plus the vCPU's offset: 9.5 to 12 ns (measured), against 1 to 1.8 µs for a
   clock read on the HPET under QEMU (tcg-performance.md). The guest is told the TSC is invariant, only on a host with
   `constant_tsc` and `nonstop_tsc`. Otherwise, or with the guest clock frozen or rated, `rdtsc` calls
   `GuestClock`; switching between the two empties the code cache.
-- **Idle.** `hlt` waits on the request word with a futex, until the local APIC timer's next expiry. No timer thread and
+- **The timer while the guest runs.** A poll sees the request word and no clock, so somebody else has to ring: one thread
+  for the machine sleeps until the earliest expiry of a running vCPU and sets its bit. A halted vCPU keeps its own time.
+- **Idle.** `hlt` waits on the request word with a futex, until the local APIC timer's next expiry. No second thread and
   no spinning: the wake costs 7 to 15 µs (measured), and spinning to hide it would cost the idle CPU this exists to
   save. Target: 0.05 host cores idle, against 0.14 to 0.21 for patched QEMU (tcg-performance.md).
 - **More vCPUs than CPUs.** A run of `pause` in one loop gives up the CPU after 64 rounds. On KVM, the
   paravirtual TLB flush made a protection change over 150 times faster there ([kvm-paravirt.md](../research/kvm-paravirt.md));
   offering the guest the same comes after the first boot.
+- **Where a vCPU's time went** (`Counters::spent`, in the line `emu -verbose` ends with): halts, CPUs given up, and each kind of
+  wait (a grace period, an exclusive step, another's exclusive step, the cache's lock, `membarrier`) with how often. A wait that is over
+  at once reads no clock and isn't counted. With `EMU_X86_COUNT=1` also translated code, translating, the interpreter, the devices and
+  all of a loop around a `pause`: that reads the clock twice for each way into translated code and each interpreted instruction. The
+  rest is one number.
 
 ## 6. The CPU the guest sees
 
@@ -293,8 +405,9 @@ x86-64-v2 (`emu_x86dec::Model::ANDROID`), which is what Android's ABI requires.
 | PCID, INVPCID, PGE, 1 GiB pages, NX | fewer entries dropped, shorter walks |
 | SMEP, SMAP | SMAP is what separates the kernel's table from the user's |
 | FSGSBASE, x2APIC, TSC deadline, invariant TSC | cheaper switches, timers and clocks |
+| SHA and AES, where the host has both | a first boot takes half the instructions: 88 billion instead of 179 ([x86-coverage.md](../research/x86-coverage.md)) |
 | ERMS, FSRM | the kernel's copies become `rep movsb`, which runs as one `memcpy` for each page |
-| `RDCL_NO` and the other "not affected" bits | no page-table isolation or retpolines in the guest, which the translator would pay for on every system call |
+| `RDCL_NO` and the other "not affected" bits, enhanced IBRS (`IA32_SPEC_CTRL`) | no page-table isolation or retpolines in the guest, which the translator would pay for on every system call |
 
 | Not offered | Why |
 |---|---|
@@ -306,8 +419,8 @@ x86-64-v2 (`emu_x86dec::Model::ANDROID`), which is what Android's ABI requires.
 check would have refused, emu's own memory included. Architecturally the check holds. Masking every address
 would cost cycles on every load; a host that runs untrusted guests should use KVM.
 
-AES-NI, PCLMUL, SHA, BMI and POPCNT's neighbors would run as they are where the host has them. They wait for #4832's
-result: whether an API 30 or 36 image uses them when offered. 32-bit code runs with flat segments; others go to the interpreter.
+SHA and AES run as they are. PCLMULQDQ, MOVBE and BMI would too, but offering them as well saved nothing in a first boot and
+1.5% in use, so they stay out. 32-bit code runs with flat segments; others go to the interpreter.
 
 ## 7. The interpreter, the generator and the truth
 
@@ -321,15 +434,22 @@ result: whether an API 30 or 36 image uses them when offered. 32-bit code runs w
   checked. On another host they are `Unsupported`, and their tests don't run.
 - **Three answers**: `emu-x86diff` makes a state and up to 8 instructions, and runs them in the interpreter, in generated
   code, and on the CPU through `emu-kvm`. It compares registers, memory, faults and the flags the manual defines, and
-  shrinks what differs. The CPU is right, except where KVM emulated the instruction instead of running it; those are marked.
-- In a debug build, `EMU_X86_CHECK=1` runs every block twice, generated and interpreted, on a copy of the state, with stores
-  recorded and compared. It finds what random states don't reach.
+  shrinks what differs. The CPU is right, except where KVM emulated the instruction instead of running it; those are marked
+  and reported apart. A run also fails when an engine panics, when one gives no answer for a reason that isn't listed, and when
+  it covers a form and compares no case of it.
+- `EMU_X86_CHECK=1` runs every block twice, interpreted, on a copy of the state with its stores kept aside, and generated,
+  and compares them. It finds what random states don't reach. In any build: it takes a kernel to use it on, and a debug
+  build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.
+  Of one repeated string instruction it checks the first pages only, or a long one would take minutes. At the end it says how
+  many runs it compared only in part, and why.
+- `EMU_X86_COUNT=1` has blocks count how they end and what they check, and the machine what it interprets and why:
+  `Machine::profile`. "Counted" above means by this, in boots of API 36 to zygote on one vCPU with piece 14's branch merged in.
 
 ## 8. The crates
 
 ```text
-emu-x86dec    decoder (being written, #4832)          emu-x86walk  page walk, TLB rules (being written, #4835)
-emu-lapic     local APIC (being written, #4831)       emu-x86math  the proved arithmetic
+emu-x86dec    decoder (#4832)                         emu-x86walk  page walk, TLB rules (#4835)
+emu-lapic     local APIC (#4831)                      emu-x86math  the proved arithmetic
 emu-x86cpu    state, modes, CPUID, exceptions         emu-x86interp  the interpreter
 emu-x86gen    decoded block to host bytes             emu-x86cache   blocks, links, code pages, grace
 emu-x86run    everything unsafe                       emu-x86soft    the machine: threads, interrupts, idle
@@ -397,6 +517,8 @@ pub struct Msrs {
     pub sysenter_cs: u64, pub sysenter_esp: u64, pub sysenter_eip: u64, pub pat: u64, pub tsc_aux: u64,
     /// Added to the host's counter.
     pub tsc_offset: u64,
+    /// `IA32_SPEC_CTRL`, for the guest to read back.
+    pub spec_ctrl: u64,
 }
 /// What holds interrupts back for one instruction, or until `iret`.
 #[repr(C)]
@@ -414,7 +536,7 @@ pub enum Event { Exception(Exception), /** `int n`, and the length of the instru
 pub struct CodeMode(pub u32);
 /// The CPUID answers and the instructions that go with them.
 #[derive(Clone, Debug)]
-pub struct CpuModel { pub leaves: &'static [Leaf], pub physical_bits: u8, pub tsc_hz: Option<u64> }
+pub struct CpuModel { pub leaves: &'static [Leaf], pub physical_bits: u8, pub tsc_hz: Option<u64>, pub sha_aes: bool }
 #[derive(Clone, Copy, Debug)]
 pub struct Leaf { pub leaf: u32, pub subleaf: Option<u32>, pub out: [u32; 4] }
 
@@ -426,6 +548,8 @@ impl CpuState {
 }
 impl CpuModel {
     pub fn android(physical_bits: u8, tsc_hz: Option<u64>) -> CpuModel;
+    /// For a host that has both, which `emu_x86run::sha_aes` says. The decoder's model is then `Model::ANDROID_SHA_AES`.
+    pub fn with_sha_aes(self) -> CpuModel;
     pub fn cpuid(&self, leaf: u32, subleaf: u32, cpu: u32, cpus: u32) -> [u32; 4];
 }
 ```
@@ -433,14 +557,22 @@ impl CpuModel {
 ```rust
 // ---- emu-x86interp ----
 /// What an instruction reaches outside the registers. Addresses are linear. An error leaves memory as it was.
+///
+/// No other CPU may see part of an aligned access of 1, 2, 4 or 8 bytes (SDM 11.1.1). A longer one is many elements
+/// of a string instruction: every aligned 8 bytes in it are copied whole, and at its ends the largest aligned pieces.
 pub trait Env {
     /// How many bytes at `at` could be fetched, up to 15 and at least 1.
     fn fetch(&mut self, s: &CpuState, at: u64, into: &mut [u8; 15]) -> Result<usize, Exception>;
     fn read(&mut self, s: &CpuState, at: u64, by: By, into: &mut [u8]) -> Result<(), Exception>;
     fn write(&mut self, s: &CpuState, at: u64, by: By, from: &[u8]) -> Result<(), Exception>;
     /// Reads `size` bytes, stores what `f` returns if anything, as one atomic step when `locked`. Faults as a write
-    /// before `f` runs. `f` runs again if another CPU got in between.
-    fn update(&mut self, s: &CpuState, at: u64, size: usize, locked: bool, f: &mut dyn FnMut(u128) -> Option<u128>) -> Result<(), Exception>;
+    /// before `f` runs. `f` runs again if another CPU got in between. When `locked` it is a full barrier, also when
+    /// `f` returns `None`: a `lock cmpxchg` that doesn't match orders memory like any other (SDM 11.2.2).
+    fn update(&mut self, s: &CpuState, at: u64, by: By, size: usize, locked: bool, f: &mut dyn FnMut(u128) -> Option<u128>) -> Result<(), Exception>;
+    /// Whether the page at `at` is plain memory that such an access may touch. A string instruction then
+    /// reads or writes many elements at once in it, up to the page's end. Where the answer is no, which is always safe,
+    /// it makes one access for each element: a device sees them as the guest made them, and a fault is that element's.
+    fn plain(&mut self, _s: &CpuState, _at: u64, _write: bool) -> bool { false }
     fn port_read(&mut self, port: u16, into: &mut [u8]);
     fn port_write(&mut self, port: u16, from: &[u8]);
     /// The MSRs that aren't in `CpuState::msr`: the local APIC's and the TSC deadline.
@@ -448,23 +580,28 @@ pub trait Env {
     fn msr_write(&mut self, msr: u32, value: u64) -> Result<(), Exception>;
     fn cr8(&mut self) -> u8;
     fn set_cr8(&mut self, value: u8);
+    /// Comes with every load of CR0, CR3 and CR4, `Flush::Nothing` too: a change of CR0.WP or CR4.SMAP is that (section 2).
     fn flush(&mut self, s: &CpuState, what: Flush);
     fn tsc(&mut self) -> u64;
+    /// The guest wrote its counter: an armed TSC deadline comes at another time.
+    fn set_tsc_offset(&mut self, offset: u64);
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4];
     /// Runs one SSE, MMX or x87 instruction on `s.fpu` and `s.gpr`. `memory` is its operand, read
     /// before and written after by the caller.
     fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception>;
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step { Next, /** A string instruction with more to do; RIP hasn't moved. */ Repeat, Halt }
-/// A fault while delivering a double fault.
+pub enum Step { Next, /** A string instruction with more to do; RIP hasn't moved. */ Repeat, Halt, /** Nothing ran: this CPU doesn't have it. */ Unsupported }
+/// Why a CPU can't go on: a fault while delivering a double fault, or a task switch or an instruction that isn't built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shutdown;
+pub enum Stop { Shutdown, Unsupported }
 
-/// Runs `insn`, which is at RIP. After an error `s` is as before it.
+/// Runs `insn`, which is at RIP. After an error `s` is as before it. A repeated string instruction is the
+/// exception: its registers are as after its last whole iteration, its flags as before it, and RIP still on it. With 32-bit
+/// addresses in 64-bit code the upper half of RCX, and for `movs` and `stos` of RSI and RDI, is gone even if no iteration ended.
 pub fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, Exception>;
 /// Delivers `event` through the IDT, turning faults on the way into the exceptions the manual names.
-pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<(), Shutdown>;
+pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<(), Stop>;
 ```
 
 ```rust
@@ -473,7 +610,7 @@ pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<()
 pub struct Key { pub pc: u64, /** The physical page's address. */ pub frame: u64, pub mode: CodeMode }
 /// Host instructions the generator may use besides x86-64-v2.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct HostCpu { pub bmi2: bool }
+pub struct HostCpu { pub bmi2: bool, /** The guest's TSC is the host's plus an offset. */ pub tsc: bool, /** Blocks count their runs. */ pub count: bool }
 /// A block's host code, before it has an address.
 #[derive(Clone, Debug, Default)]
 pub struct Unit {
@@ -483,92 +620,144 @@ pub struct Unit {
     pub exits: Vec<Exit>,
     /// In order of `host`: from here on, a fault belongs to this guest instruction.
     pub points: Vec<Point>,
+    /// Where links from another page arrive: compares the number of the block's own page, then goes on to its start.
+    pub outer: Option<u32>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exit { /** Offset of the 32-bit displacement to patch, a multiple of 4. */ pub at: u32, pub kind: ExitKind, pub target: u64 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExitKind { SamePage, OtherPage, Return, Indirect }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Point { pub host: u32, /** From `Key::pc`. */ pub guest: u16, pub flags: FlagsAt }
-/// Where the guest's arithmetic flags are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FlagsAt { Host, Saved, Compare { a: u8, b: Term, size: u8 }, Test { a: u8, b: Term, size: u8 }, Added { result: u8, term: i32, size: u8 }, Logic { result: u8, size: u8 } }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Term { Reg(u8), Imm(i32) }
+pub use emu_x86math::{FlagsAt, Point, Term};
 /// The first instruction can't be translated: interpret it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interpret;
 
 /// Translates from `key.pc`, whose bytes up to the end of the page are `source`.
-pub fn generate(host: HostCpu, model: &emu_x86dec::Model, key: &Key, source: &[u8], out: &mut Unit) -> Result<(), Interpret>;
+pub fn generate(host: HostCpu, model: &emu_x86dec::Model, key: &Key, page: Option<u32>, source: &[u8], out: &mut Unit) -> Result<(), Interpret>;
 /// Offsets in a vCPU's area that generated code uses.
 pub mod area {
     pub const STATE: usize = 0;
-    pub const REQUEST: usize = 0x800;
+    pub const REQUEST: usize = 0x400;
     pub const SAVED_FLAGS: usize = 0x808;
     pub const STACK_ENTRY: [usize; 2] = [0x840, 0x860];
     pub const KERNEL_TLB: usize = 0x1000;
     pub const KERNEL_PAGES: usize = 0x5000;
-    pub const KERNEL_JUMPS: usize = 0x6000;
-    pub const USER: usize = 0xa000;
+    pub const KERNEL_JUMPS: usize = 0x9000;
+    pub const USER: usize = 0x1_9000;
     pub const USER_TLB: usize = USER;
     pub const USER_PAGES: usize = USER + 0x4000;
-    pub const USER_JUMPS: usize = USER + 0x5000;
-    pub const LEN: usize = USER + 0x9000;
+    pub const USER_JUMPS: usize = USER + 0x8000;
+    pub const BOTH_TLB: usize = USER + 0x1_8000;
+    pub const LEN: usize = USER + 0x1_c000;
 }
 ```
 
 ```rust
 // ---- emu-x86cache ----
-/// The number of a (virtual page, physical page, mode) that holds code.
+/// The number of a (virtual page, physical page, mode) that holds code. Never 0, never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PageId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BlockId(pub u32);
-/// A published block. `entry` is its offset in the cache.
+/// A published block. `entry` is its offset in the cache. Good until the vCPU that found it polls or leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Block { pub id: BlockId, pub entry: u32 }
 /// Point the displacement at offset `at` to offset `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Patch { pub at: u32, pub to: u32 }
+/// The code's memory and the vCPUs' tables. `write`, `patch` and `forget` are called with the cache's lock held, which keeps them in order.
+pub trait Host {
+    fn write(&self, id: BlockId, at: u32, code: &[u8]);
+    fn patch(&self, patch: Patch);
+    /// Every CPU that runs code. Without the lock.
+    fn serialize(&self);
+    /// `cpu` drops its jump cache and return stack before it next runs translated code, and at its next poll.
+    fn forget(&self, cpu: usize);
+    fn clear_write_tags(&self, cpu: usize, frame: u64);
+    fn poke(&self, cpu: usize);
+}
+/// How many evictions there had been.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Evictions(u32);
+pub enum Refused {
+    /// The bytes may have changed, or the page's number has: translate again.
+    Changed,
+    /// `evict` first, with this.
+    Full(Evictions),
+    /// Interpret.
+    Broken,
+}
 /// Which blocks exist, where, and what links to what. Holds no code and touches none. Every method may be called
 /// from any thread.
 pub struct Cache { /* private */ }
 impl Cache {
-    pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Cache;
-    pub fn page(&self, key: &Key) -> PageId;
-    pub fn find(&self, key: &Key) -> Option<Block>;
-    /// Marks the lines as code. True when the page had none: then clear write tags and wait for grace before reading it.
-    pub fn watch(&self, frame: u64, lines: u64) -> bool;
-    /// The lines of the page that hold code; 0 lets a TLB entry have a write tag.
+    pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Option<Cache>;
+    /// A page without blocks may have another number the next time.
+    pub fn page(&self, key: &Key) -> Option<PageId>;
+    pub fn find(&self, inside: &Inside<'_>, key: &Key) -> Option<Block>;
+    /// A translation: `watch(..).clear(..).wait(..)` gives the `Source` that `publish` asks for. Read the bytes once there is one.
+    /// Panics without a line, or when `frame` isn't a page's address.
+    pub fn watch(&self, frame: u64, lines: u64) -> Watched;
+    /// `page` is the number that `unit` compares at its outer entry.
+    pub fn publish(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, host: &dyn Host) -> Result<BlockId, Refused>;
+    /// The lines of the page that hold code.
     pub fn watched(&self, frame: u64) -> u64;
-    /// Space for `len` bytes, or `None` when a region has to be evicted first.
-    pub fn place(&self, cpu: usize, len: u32) -> Option<u32>;
-    /// Adds the block whose code is now at `at`. The block that got there first if two raced.
-    pub fn publish(&self, key: &Key, at: u32, unit: &Unit) -> Block;
-    /// `None` when either block is gone.
-    pub fn link(&self, from: BlockId, exit: u16, to: BlockId) -> Option<Patch>;
-    /// The guest or a device wrote these lines. Forgets their blocks; apply the patches, then serialize.
-    pub fn written(&self, frame: u64, lines: u64) -> Vec<Patch>;
-    /// Empties the oldest region. Only while every vCPU is out of translated code.
-    pub fn evict(&self, stopped: &Exclusive<'_>) -> Vec<Patch>;
+    /// `insert` gives a TLB entry a write tag. False: the page holds code, take the tag away again. A tag is checked and used only
+    /// between `enter` and the next `point` or leave.
+    pub fn allow_writes(&self, frame: u64, insert: impl FnOnce()) -> bool;
+    pub fn link(&self, link: Link, host: &dyn Host) -> Linked;
+    pub fn link_all(&self, links: &[Link], host: &dyn Host) -> usize;
+    /// Every store that isn't made through a write tag. Forgets the blocks translated from those bytes. A vCPU that made it from
+    /// inside a block goes on there only if `find` still has the block.
+    pub fn store<T>(&self, at: u64, len: u64, host: &dyn Host, write: impl FnOnce() -> T) -> (T, Removed);
+    pub fn written(&self, frame: u64, lines: u64, host: &dyn Host) -> Removed;
+    /// Forgets up to `most` blocks of the region that goes next, so that `evict` stops everyone for less time.
+    pub fn retire(&self, most: usize, host: &dyn Host) -> usize;
+    /// Whether `find` still has the block whose code holds a host offset.
+    pub fn still_has(&self, inside: &Inside<'_>, host: u32) -> bool;
+    pub fn evictions(&self) -> Evictions;
+    /// Empties the oldest region. Nothing, if there was another eviction since `seen`.
+    pub fn evict(&self, stopped: &Exclusive<'_>, seen: Evictions, host: &dyn Host) -> Removed;
     /// The guest instruction and flags at a host offset.
-    pub fn point(&self, host: u32) -> Option<(Key, Point)>;
+    pub fn point(&self, inside: &Inside<'_>, host: u32) -> Option<(Key, Point)>;
 }
+impl Watched { pub fn clear<'a>(self, cache: &Cache, grace: &'a Grace, cpu: Option<usize>, host: &dyn Host) -> Settling<'a>; }
+impl<'a> Settling<'a> {
+    pub fn wait(self, cache: &Cache, host: &dyn Host) -> Source;
+    /// The same without waiting or poking: the caller pokes `left`, once.
+    pub fn done(self, cache: &Cache) -> Result<Source, Settling<'a>>;
+    pub fn left(&self) -> impl Iterator<Item = usize>;
+}
+/// Blocks that are gone. Once `start(..).wait(..)` returns, no vCPU is in one or gets into one.
+impl Removed { pub fn gone(&self) -> &[Range<u32>]; pub fn start<'a>(&self, grace: &'a Grace, cpu: Option<usize>) -> Waiting<'a>; }
 /// Which vCPUs are in translated code.
 pub struct Grace { /* private */ }
-pub struct Exclusive<'a> { grace: &'a Grace, cpu: Option<usize> }
 impl Grace {
     pub fn new(cpus: usize) -> Grace;
-    /// False when an exclusive step is waiting: call `leave` and `park`.
-    pub fn enter(&self, cpu: usize) -> bool;
-    pub fn leave(&self, cpu: usize);
-    /// A poll was taken.
-    pub fn point(&self, cpu: usize);
+    /// `None` when an exclusive step waits: `park`, and try again. Dropping `Inside` leaves. Then look at the request word.
+    pub fn enter(&self, cpu: usize) -> Option<Inside<'_>>;
     pub fn park(&self, cpu: usize);
-    /// Returns when every other vCPU has been outside, or polled, since the call. `poke` sets a vCPU's request word.
+    /// Notes who is in translated code now. `cpu` is the caller's own, which is outside.
+    pub fn start(&self, cpu: Option<usize>) -> Waiting<'_>;
+    /// `start(cpu).wait(poke)`: returns when every other vCPU has been outside, or polled, since the call. `poke` sets a vCPU's
+    /// request word, once for each that is waited for.
     pub fn wait(&self, cpu: Option<usize>, poke: &dyn Fn(usize));
     pub fn exclusive(&self, cpu: Option<usize>, poke: &dyn Fn(usize)) -> Exclusive<'_>;
+}
+/// The vCPUs that were in translated code, and haven't polled or left since.
+pub struct Waiting<'a> { /* private */ }
+impl Waiting<'_> {
+    pub fn wait(self, poke: &dyn Fn(usize));
+    /// Whether it is over, without waiting or poking: the caller pokes `left`, once.
+    pub fn done(&mut self) -> bool;
+    pub fn left(&self) -> impl Iterator<Item = usize>;
+}
+#[must_use]
+pub enum Polled { /** Look at the request word again. */ GoOn, /** An exclusive step waits: drop `Inside`. */ Leave }
+impl Inside<'_> {
+    pub fn cpu(&self) -> usize;
+    /// The vCPU took its request bits and did what they ask. Repeat until the word is 0.
+    pub fn point(&self) -> Polled;
 }
 ```
 
@@ -581,8 +770,9 @@ pub struct CodeMemory { /* private */ }
 impl CodeMemory {
     pub fn new(bytes: u32) -> Result<CodeMemory, Error>;
     pub fn write(&self, at: u32, code: &[u8]);
+    pub fn write_block(&self, id: BlockId, at: u32, code: &[u8]);
     pub fn patch(&self, p: Patch);
-    /// Returns when no thread can still run what was patched before.
+    /// Returns when no thread can still run what was there before.
     pub fn serialize(&self);
 }
 /// Guest physical memory as the TLB sees it: RAM, and host memory mapped since.
@@ -598,7 +788,8 @@ impl Remote {
     pub fn clear_write_tags(&self, frame: u64);
 }
 impl Area {
-    pub fn new() -> Result<Area, Error>;
+    /// For blocks generated for this model. An error where the host lacks some of it.
+    pub fn new(offered: &Model) -> Result<Area, Error>;
     pub fn remote(&self) -> Remote;
     pub fn state(&mut self) -> &mut CpuState;
     /// Makes `pcid`'s view current.
@@ -619,7 +810,8 @@ pub struct HostPage(usize);
 /// Why generated code stopped. RIP is the instruction to go on with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Left {
-    /// No TLB entry allows this access, by the instruction at RIP.
+    /// No TLB entry allows this access, by the instruction at RIP. If the page tables don't either, the interpreter runs the
+    /// instruction: something else may be its first fault.
     Miss { va: u64, access: Access },
     /// RIP has no block yet, or this exit isn't linked to it.
     NoBlock { from: Option<(BlockId, u16)> },
@@ -645,33 +837,42 @@ pub trait Clock: Send + Sync {
     /// The guest's counter, when it isn't the host's plus an offset.
     fn now(&self) -> Option<u64>;
 }
-pub struct Config { pub cpus: usize, pub ram: Arc<GuestRam>, pub model: CpuModel, pub code_cache: u32, pub clock: Arc<dyn Clock> }
+/// `Interpret` runs on every host, for comparison and where there is no generator.
+pub enum Engine { Translate, Interpret }
+pub struct Config { pub cpus: usize, pub ram: Arc<GuestRam>, pub model: CpuModel, pub engine: Engine, pub code_cache: u32, pub clock: Arc<dyn Clock> }
 /// An interrupt message from an I/O APIC or an MSI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Message { pub vector: u8, pub dest: u8, pub logical: bool, pub delivery: u8, pub level: bool }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End { Stopped, /** A triple fault, with the registers. */ Shutdown(String) }
+/// The CPU to offer a guest here: with the SHA and AES instructions where the host has them.
+pub fn host_model(physical_bits: u8) -> CpuModel;
 pub struct Machine { /* private */ }
 impl Machine {
     pub fn new(config: Config) -> Result<Arc<Machine>, Error>;
-    /// Before `run`: where the boot CPU starts. The others wait for a startup IPI.
-    pub fn set_boot_state(&self, state: CpuState);
+    /// Where the boot CPU starts. The others wait for a startup IPI. An error once it runs.
+    pub fn set_boot_state(&self, state: CpuState) -> Result<(), Error>;
     /// Runs one vCPU on the calling thread until `stop` or a triple fault.
     pub fn run(&self, cpu: usize, board: &dyn Board) -> Result<End, Error>;
-    pub fn interrupt(&self, message: Message);
+    /// Whether a vCPU takes it: an I/O APIC sets Remote IRR only then.
+    pub fn interrupt(&self, message: Message) -> bool;
     pub fn stop(&self);
     /// A device wrote guest RAM. Before the guest can learn that it did.
     pub fn ram_written(&self, at: u64, len: u64);
-    pub fn map_host(&self, range: HostRange, at: u64) -> Result<(), Error>;
+    /// Keeps `owner`, which keeps the memory mapped (`emu_hvf::HostMemory`), until `unmap_host`.
+    pub fn map_host(&self, owner: Arc<dyn HostMemory>, at: u64) -> Result<(), Error>;
     /// No vCPU reaches the range once this returns.
     pub fn unmap_host(&self, at: u64, len: u64) -> Result<(), Error>;
     pub fn counters(&self, cpu: usize) -> Counters;
+    /// What `EMU_X86_COUNT=1` counted, as text, once the vCPU has ended.
+    pub fn profile(&self, cpu: usize) -> String;
 }
 /// Counted always: each is one add on a slow path.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counters {
-    pub tlb_misses: u64, pub walks: u64, pub blocks: u64, pub lookups: u64, pub interpreted: u64, pub polls_taken: u64,
-    pub invalidated: u64, pub watched_writes: u64, pub return_misses: u64, pub evictions: u64,
+    pub tlb_misses: u64, pub walks: u64, pub blocks: u64, pub lookups: u64, pub entries: u64, pub interpreted: u64, pub polls_taken: u64,
+    pub invalidated: u64, pub watched_writes: u64, pub return_misses: u64, pub evictions: u64, pub split_locks: u64,
+    pub spent: Spent,
 }
 ```
 
@@ -679,9 +880,10 @@ pub struct Counters {
 
 - **Lean** (`emu-x86math`): the TLB check passes exactly when the whole access lies in the tagged page; a line mask covers exactly
   the lines a range touches; a displacement reaches its target or is refused; the point table's encoding reads back.
+  Not that the instructions the generator emits compute `emu_x86math::check`: a test on a real CPU does that.
 - **Tear**: link, unlink, write, evict and run on 3 vCPUs (no jump lands in freed code; after a store to code and grace, no vCPU enters
-  the old block); grace and exclusion (nobody waits for ever, nobody runs during an exclusive step); the mailbox and `hlt` (no
-  lost wake).
+  the old block); grace and exclusion (nobody waits for ever for vCPUs that answer their requests, nobody runs during an
+  exclusive step); the mailbox and `hlt` (no lost wake).
 - **Neither**: the generator and `emu-x86run`. The differential tests are all that stands behind them.
 
 ## 9. The pieces
@@ -706,6 +908,10 @@ comparison. Where the lab has an arm, the target is that arm plus about 20%, for
 | 13 | Code that changes (#4838) | `crates/emu-x86soft/src/smc.rs`, tests in `scripts/qemu/tcg-coherence.c`'s manner | 6, 12 | all seven coherence tests with 0 wrong answers; 100 app launches | a write beside code 60 ns |
 | 14 | Behind the seam (#4830) | `crates/emu-vmm/src/hv/soft_x86.rs` and the choice in section 10, by that crate's owner | 10 | the stub test on every host; the boot probe in `linux-x86-boot.yml` without KVM | zygote before uemulator's 12.4 s |
 | 15 | Android (#4841) | bench and soak scripts | 9 to 14 | 200 boots, 8 hours, the image matrix, both kinds of link | below |
+
+**Reached with piece 11:** a miss with a walk takes 65 ns instead of 117 on an EPYC 9V74 (57 to 87 on the other CPUs), and a null system call
+13 ns instead of 347. Finding blocks takes 6% of a boot, not yet under 5%. The measurements of a block's exit, a return and the
+longest poll gap come with their code in a later change.
 
 **Start at once: 1 to 5.** Piece 1 is types only and lands first. 2, 3, 4 and 5 then share no file, and each
 has a test that needs none of the others: 3 checks KVM against itself, 4 runs bytes written by hand, 5 compares and
@@ -744,24 +950,35 @@ Described for the owner of `crates/emu-vmm`; nothing there changes with this des
 | `map_raw`, `unmap_raw` | `map_host`, `unmap_host` |
 | `ForceExit` | `Machine::stop`: every vCPU sees it at its next poll |
 
-**One addition the seam needs**: devices have to report what they wrote to RAM. `virtio::queue::add_used` is the place for
-virtio, since it knows the chain's writable buffers and runs before the guest can see the result. The goldfish pipe and
-the address space device need the same call when a command completes. KVM and WHPX ignore it.
+**One addition the seam needs**: devices have to report what they wrote to RAM. `GuestRam` does it, not
+`virtio::queue::add_used`: every device's copies go through its methods, so a new device can't forget, and the bytes are
+reported before the used index is stored, which goes through them too. `GuestRam::on_write` sets the one listener before the
+devices start. Without one, as on KVM, HVF and WHPX, a write costs one more branch. What it doesn't see:
+
+- **The renderer** writes a resource's guest memory through host pointers when the guest asks for a transfer from the host. The
+  GPU device reports all of that memory (`GuestRam::wrote_host`) before it answers.
+- **The renderer's DMA pointers** (`graphics.rs`) can't be reported. The renderer asks for a guest address, without a length,
+  and writes there from its own threads when it likes. Proposed: such memory never holds translated code. The address space
+  device's area is a `GuestRam` of its own, and the GPU window isn't RAM, so code there is interpreted. An address in
+  the main RAM gets no pointer while a translator runs. Whether a guest ever sends one is to be measured first.
+- **Another process**, the peer of a vhost-user or vfio-user device, writes RAM without a word to emu. It can only do that to
+  shared memory, where `on_write` is an error and `GuestRam::is_shared` says why: the translator refuses to start.
+- **The translator's own writes**, by the interpreter and the page walk, are the guest's. They take the slow store above.
 
 ## What isn't known
 
 Riskiest first.
 
-1. **Code size.** An estimated 200 bytes a block against roughly 40 of guest code. The lab's loops fit in the
+1. **Code size.** 266 bytes a block, 66 for each guest instruction, measured over a libc; 33 of the 66 are in line, the rest is slow paths. The lab's loops fit in the
    instruction cache; Android's million blocks don't. Piece 11 measures front-end stalls in a boot.
 2. **How often flags need saving** at a check, poll or link. Piece 5 counts it over #4832's corpus.
-3. **How many device paths write RAM** without going through a queue. A missed one runs stale code. In a debug build, each block
-   lookup compares a checksum of the guest's bytes.
+3. **Whether a device path that writes RAM is missed.** Section 10 lists those that don't go through `GuestRam`'s methods. A missed
+   one runs stale code. In a debug build, each block lookup compares a checksum of the guest's bytes.
 4. **Executing a jump while it is patched**: relied on by others, not promised by Intel. Hence the pointer option.
 5. **How many blocks run once**, which decides whether interpreting first is worth it.
 6. **Processes that map a library at different addresses** each translate it. If that is over a third of translations,
    blocks need position-independent code.
-7. **A CPU without BMI2, or a host with `split_lock_detect`**: the lab had neither.
+7. **A CPU without BMI2**: the lab had none.
 
 ## Sources
 

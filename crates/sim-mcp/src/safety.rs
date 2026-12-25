@@ -92,13 +92,17 @@ const CONFIRMED_BY_SERVER: &[&str] = &[
 /// host's ceiling for a client limited to some devices (it limits every device), and
 /// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked), and
 /// `tooling_cleanup` and `reclaim` with `dry_run: false` (the plan itself only reads), and
-/// `fault` with `kind: kill` (an app's processes end, as `kill` does; so does `kill_profile` with
-/// `recents-swipe-kill`), `kind: storage_fill` filling `/data` (the device's apps lose their free
-/// space; `on: false` only frees it), `kind: readonly_data` (apps can't write) or `package_disable`, `package_hide` and `hibernate` (the app is taken out of use).
+/// `fault` with `kind: kill` (an app's processes end, as `kill` does; so does a `kill_profile`
+/// that stops, hibernates or revokes), `kind: storage_fill` filling `/data` (the device's apps
+/// lose their free space; `on: false` only frees it), `kind: readonly_data` (apps can't write) or
+/// `package_disable`, `package_hide` and `hibernate` (the app is taken out of use), and
+/// `keystore` with `action: reset` (an app's keys, and the data only they can decrypt).
 pub const CONFIRM_SOMETIMES: &[&str] = &[
     "create",
     "install",
     "fault",
+    "manufacturer_profile",
+    "keystore",
     "prefs_batch",
     "console",
     "network_flows",
@@ -129,6 +133,7 @@ pub fn confirm_sentence(tool: &str) -> String {
     let when = match tool {
         "shutdown" => "for a device this client didn't boot",
         "prefs_batch" => "when an op deletes a key",
+        "keystore" => "with `action: reset` (the app's keys are deleted; data encrypted with them can't be read again)",
         "console" => "for a command that stops the emulator (`kill`, `avd stop`) or deletes a snapshot, unless this client booted it",
         "network_flows" => "with `reveal: true` (decrypted bodies and credential headers as sent; a read-only client can't ask for it)",
         "recording_events" => {
@@ -153,7 +158,10 @@ pub fn confirm_sentence(tool: &str) -> String {
         }
         "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
         "fault" => {
-            "for `kind: kill` (the app's processes are killed; also `kind: kill_profile` with `recents-swipe-kill`), `kind: storage_fill` filling `/data` (apps lose their free space) `kind: readonly_data` (apps can't write) and `kind: package_disable`, `package_hide` and `hibernate` (the app stops running)"
+            "for `kind: kill` (the app's processes are killed; also a `kind: kill_profile` whose recipe stops, hibernates or revokes), `kind: storage_fill` filling `/data` (apps lose their free space) `kind: readonly_data` (apps can't write) and `kind: package_disable`, `package_hide` and `hibernate` (the app stops running)"
+        }
+        "manufacturer_profile" => {
+            "for `action: apply` of an oem whose battery manager stops or hibernates the app or takes its permissions"
         }
         _ => "every time",
     };
@@ -1021,6 +1029,10 @@ fn what_it_does(
         },
         "clear_container" => format!("empty `{}` on {on}: an app's data is deleted", text("path")),
         "reset_keychain" => format!("delete every keychain item on {on}"),
+        "keystore" => {
+            let keys = args.get("alias").and_then(Value::as_str).map_or_else(|| "every key".to_owned(), |a| format!("the key `{a}`"));
+            format!("delete {keys} in the keystore of `{}` on {on}: data encrypted with it can't be read again", app())
+        }
         "shutdown" => format!("shut down {on}, which this client didn't boot"),
         "unlink" => match args.get("link").and_then(Value::as_str) {
             Some(id) => {
@@ -1076,6 +1088,13 @@ fn what_it_does(
             )
         }
         "tooling_pin" => format!("unpin `{}`: updates and cleanup can then reach it", text("item")),
+        "manufacturer_profile" => {
+            format!(
+                "do to `{}` on {on} what `{}`'s battery manager does, which ends its processes: its unsaved state is lost",
+                app(),
+                text("oem")
+            )
+        }
         "fault" if matches!(args.get("kind").and_then(Value::as_str), Some("kill" | "kill_profile")) => {
             format!("kill every process of `{}` on {on}: its unsaved state is lost", app())
         }
@@ -1292,7 +1311,7 @@ fn console_refusal(args: &Value) -> Option<String> {
 enum Destructive {
     /// What the commands of a `console` call do between them.
     Console(sim_core::console::Effects),
-    /// A batch of preferences with a delete in it.
+    /// A batch of preferences with a delete in it, or a `keystore` reset.
     Deletes,
     /// A `network_flows` that reveals secrets (`reveal: true`), or a `network_har` that writes
     /// them (`bodies` or `reveal`).
@@ -1340,6 +1359,7 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
             // An op that isn't an object is the method's to refuse; one that says `delete` at all is asked about.
             ops.iter().any(|op| op.get("delete").is_some_and(|d| d != &json!(false))).then_some(Destructive::Deletes)
         }
+        "keystore" => (args.get("action").and_then(Value::as_str) == Some("reset")).then_some(Destructive::Deletes),
         "tooling_policy" => sim_api::policy_loosens(args).then_some(Destructive::Loosens),
         "tooling_pin" => sim_api::pin_loosens(args).then_some(Destructive::Loosens),
         "tooling_images" => sim_api::images_change(args).then_some(Destructive::Cleans),
@@ -1348,6 +1368,9 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
                 .then_some(Destructive::Cleans)
         }
         "fault" => fault_destroys(args).then_some(Destructive::Fault),
+        "manufacturer_profile" => (args.get("action").and_then(Value::as_str) == Some("apply")
+            && args.get("oem").and_then(Value::as_str).is_some_and(sim_core::manufacturer::ends_app))
+        .then_some(Destructive::Fault),
         "create" => (args.get("install") == Some(&Value::Bool(true))).then_some(Destructive::Installs),
         "install" => (args.get("allow_destructive_recovery") == Some(&Value::Bool(true))).then_some(Destructive::Replaces),
         // Whatever sim-api says reveals secrets (`network_flows {reveal}`, a `network_har` that writes bodies or
@@ -1366,9 +1389,10 @@ fn fault_destroys(args: &Value) -> bool {
         Some("storage_fill" | "readonly_data" | "package_disable" | "package_hide" | "hibernate") => {
             args.get("on") != Some(&Value::Bool(false))
         }
-        // The profile that ends the app's processes, as `kill` does.
+        // A profile that ends the app's processes, as `kill` does.
         Some("kill_profile") => {
-            args.get("profile").and_then(Value::as_str) == Some("recents-swipe-kill") && args.get("on") != Some(&Value::Bool(false))
+            let ends = |id: &str| sim_core::kill_profile::profile(id).is_ok_and(|p| p.ends_app());
+            args.get("profile").and_then(Value::as_str).is_some_and(ends) && args.get("on") != Some(&Value::Bool(false))
         }
         _ => false,
     }
@@ -1533,7 +1557,7 @@ impl Guard {
         queries.dedup();
         sources.sort();
         sources.dedup();
-        if matches!(method, "streams" | "camera_links") && params.get("device").is_none_or(Value::is_null) {
+        if matches!(method, "streams" | "camera_links" | "traces") && params.get("device").is_none_or(Value::is_null) {
             return Err(format!(
                 "{REFUSED}`{method}` without `device` lists every device's, and this client may touch only some: name a device"
             ));
@@ -1564,6 +1588,16 @@ impl Guard {
             let streams = self.inner.call("streams", &json!({}))?;
             let owner = streams.as_array().into_iter().flatten().find(|s| s["stream_id"] == id).and_then(|s| s["device"].as_str());
             if let Some(device) = owner {
+                self.permit(method, device, set, None, false)?;
+            }
+        }
+        // So is a trace. One that isn't listed has ended: its record is read as `perf_record` reads it.
+        if method == "trace_stop"
+            && let Some(id) = params.get("trace_id").and_then(Value::as_str)
+        {
+            let traces = self.inner.call("traces", &json!({}))?;
+            let live = traces["traces"].as_array().into_iter().flatten().find(|t| t["trace_id"] == id);
+            if let Some(device) = live.and_then(|t| t["device"].as_str()) {
                 self.permit(method, device, set, None, false)?;
             }
         }

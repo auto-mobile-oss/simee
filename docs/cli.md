@@ -125,7 +125,8 @@ simee frames Pixel --watch                   # fps, long frames and p95 each sec
 simee ui-updates Pixel com.example.app       # which composables re-ran over 5 s (--source trace, --duration, --top)
 adb -s emulator-5554 shell                    # it is an ordinary emulator to every tool
 simee fold Fold fold                         # the outer screen; `unfold`, a posture or an angle
-simee rotary Wear 3                          # the rotary input (watches only)
+simee rotary Wear 3                          # a watch's rotary input
+simee rotary Car 2                           # a car's rotary controller; --press up nudges it, --press select clicks
 simee xr XR recenter                         # Android XR head pose, options, pointer
 simee vehicle Car gear drive                 # a vehicle HAL property (Automotive only)
 simee console Pixel sensor get acceleration  # anything the emulator console speaks
@@ -307,6 +308,19 @@ and runs until the feed ends (the device stops) or Ctrl+C; a feed that restarted
 changes says so on stderr. `--json` prints each answer as the method gives it, and with
 `--follow` one change per line.
 
+
+## Traces
+
+```bash
+simee trace record booted --seconds 5 --template cpu --app com.example.app --open
+simee trace start booted [--template system] [--max-seconds 30]   # in the running `simee serve`
+simee trace list [device]
+simee trace stop <trace_id> [--open]
+```
+
+A system trace, kept in the performance store: Android's Perfetto, an iOS simulator's Instruments
+([api.md](api.md#system-traces-trace-trace_start-trace_stop-traces) has the templates and limits).
+`record` runs in this process, and a Ctrl-C discards the trace; the others need a running server.
 
 ## Streams
 

@@ -87,6 +87,16 @@ pub fn pressable<E: Elem>(node: &E) -> bool {
         || matches!(node.role(), Role::Button | Role::Link | Role::Switch | Role::Checkbox | Role::Radio | Role::Tab)
 }
 
+/// Whether `inner`, a node inside `outer`, is only the text of that switch, checkbox or radio: iOS 27.2
+/// lists a Settings switch as the whole row with a button of the same label over its text, and a
+/// press on that button changes nothing (#4855).
+pub fn is_text_of_toggle<E: Elem>(outer: &E, inner: &E) -> bool {
+    matches!(outer.role(), Role::Switch | Role::Checkbox | Role::Radio)
+        && boxed(outer)
+        && inner.role() == Role::Button
+        && inner.label().is_some_and(|l| !l.trim().is_empty() && outer.label() == Some(l))
+}
+
 /// Why a press goes to a node other than the one named.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
@@ -239,10 +249,19 @@ pub fn press_owner<E: Elem>(root: &E, at: usize) -> Option<(usize, Why)> {
 }
 
 fn owner_in<E: Elem>(items: &[Item<'_, E>], at: usize) -> Option<(usize, Why)> {
-    if at >= items.len() || pressable(items[at].node) {
+    if at >= items.len() {
         return None;
     }
     let mut up = items[at].parent;
+    if pressable(items[at].node) {
+        while let Some(i) = up {
+            if is_text_of_toggle(items[i].node, items[at].node) {
+                return Some((i, Why::Ancestor));
+            }
+            up = items[i].parent;
+        }
+        return None;
+    }
     while let Some(i) = up {
         if boxed(items[i].node) && pressable(items[i].node) {
             return Some((i, Why::Ancestor));

@@ -559,7 +559,7 @@ impl Context {
                 match select(&keys, query) {
                     Selection::One(i) => i,
                     Selection::None => return Err(Error::NotFound(query.to_owned())),
-                    Selection::Ambiguous => return Err(Error::Ambiguous(query.to_owned())),
+                    Selection::Ambiguous => return Err(Error::Ambiguous(sim_core::device::ambiguous(&keys, query, "a UDID"))),
                 }
             }
         };
@@ -917,11 +917,12 @@ mod launch_error_tests {
     }
 
     #[test]
-    fn any_other_refusal_keeps_the_services_own_message() {
+    fn any_other_refusal_keeps_the_services_own_message_and_its_reason() {
         let e = wrapped("NotFound", "Application info provider (FBSApplicationLibrary) returned nil for \"dev.simee.tiny\"");
         assert_eq!(
             message(&e),
-            "launch failed: Simulator device failed to launch dev.simee.tiny. (The request to open \"dev.simee.tiny\" failed.)"
+            "launch failed: Simulator device failed to launch dev.simee.tiny. (The request to open \"dev.simee.tiny\" failed.; \
+             The operation couldn’t be completed. Application info provider (FBSApplicationLibrary) returned nil for \"dev.simee.tiny\")"
         );
         assert_eq!(
             launch_error("dev.simee.tiny", ptr::null_mut()).to_string(),
@@ -1281,6 +1282,14 @@ impl Device {
     /// Sets the simulated location.
     pub fn set_location(&self, latitude: f64, longitude: f64) -> Result<()> {
         device_call!(self, "set location", setLocationWithLatitude: latitude, andLongitude: longitude)
+    }
+
+    /// Takes the simulated location away (`simctl location clear`).
+    pub fn clear_location(&self) -> Result<()> {
+        rt::require(&self.obj, sel!(clearSimulatedLocationWithError:))?;
+        // SAFETY: the method exists (checked) and takes NSError**, returning BOOL.
+        let done: std::result::Result<(), Retained<NSError>> = unsafe { msg_send![&*self.obj, clearSimulatedLocationWithError: _] };
+        done.map_err(|e| rt::service_error("clear location", &e))
     }
 
     /// Grants or revokes a privacy permission (`all`, `photos`, `camera`, ...) for an app.

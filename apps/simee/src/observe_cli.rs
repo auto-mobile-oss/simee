@@ -46,6 +46,10 @@ pub struct ObserveArgs {
     /// into it, coordinate-only (reads a dump, 1 to 2 s more, only when the frame is short).
     #[arg(long)]
     pub supplement: bool,
+    /// Android: how long a stock read's `uiautomator dump` may take, all its tries together (at most
+    /// 90000). uiautomator waits for a still screen: without this, a moving one fails after about 34 s.
+    #[arg(long, value_name = "MS")]
+    pub stock_timeout_ms: Option<u64>,
     /// Only one element and what is below it: its text, or a selector as JSON; `app` is the app in
     /// front, without the status bar, the keyboard and system windows.
     #[arg(long, value_parser = focus_arg)]
@@ -57,6 +61,10 @@ pub struct ObserveArgs {
     /// Only containers, named nodes and controls, with fewer fields.
     #[arg(long)]
     pub overview: bool,
+    /// Also this many of the likeliest actions on the screen (1 to 50), best first, each with the
+    /// method and parameters that do it.
+    #[arg(long)]
+    pub suggest: Option<u32>,
 }
 
 fn focus_arg(s: &str) -> Result<Value, String> {
@@ -300,10 +308,16 @@ pub fn observe(a: ObserveArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()
     if a.supplement {
         params["supplement"] = json!(true);
     }
+    if let Some(ms) = a.stock_timeout_ms {
+        params["stock_timeout_ms"] = json!(ms);
+    }
     for (key, part) in [("focus", a.focus), ("region", a.region), ("overview", a.overview.then_some(json!(true)))] {
         if let Some(part) = part {
             params["scope"][key] = part;
         }
+    }
+    if let Some(n) = a.suggest {
+        params["suggest"] = json!(n);
     }
     let frame = call("observe", params)?;
     writeln!(out, "{}", serde_json::to_string(&frame)?)?;
@@ -510,6 +524,33 @@ pub fn system_alert(a: SystemAlertArgs, call: Call<'_>, out: &mut dyn Write) -> 
     Ok(())
 }
 
+#[derive(clap::Args)]
+pub struct ShareSheetArgs {
+    device: String,
+    /// list, select or dismiss.
+    action: String,
+    /// select: the target's label or title, exactly.
+    #[arg(long)]
+    label: Option<String>,
+    /// select: the target's package (Android).
+    #[arg(long)]
+    bundle_id: Option<String>,
+    /// auto (default), native or stock.
+    #[arg(long)]
+    backend: Option<String>,
+}
+
+pub fn share_sheet(a: ShareSheetArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let mut params = json!({"device": a.device, "action": a.action});
+    for (k, v) in [("label", a.label), ("bundle_id", a.bundle_id), ("backend", a.backend)] {
+        if let Some(v) = v {
+            params[k] = v.into();
+        }
+    }
+    writeln!(out, "{}", serde_json::to_string(&call("share_sheet", params)?)?)?;
+    Ok(())
+}
+
 pub fn system_alert_policy(a: SystemAlertPolicyArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
     let mut params = json!({"device": a.device});
     if let Some(mode) = a.mode {
@@ -692,6 +733,9 @@ mod tests {
             s.calls.pop().expect("a call").1["scope"],
             json!({"focus": true, "region": {"x": 0, "y": 10, "width": 20, "height": 30}, "overview": true})
         );
+        let mut s = Script::new(vec![Ok(whole(1))]);
+        s.run(&["observe", "UDID", "--suggest", "5"]).expect("observe");
+        assert_eq!(s.calls[0].1, json!({"device": "UDID", "suggest": 5}));
         let mut s = Script::new(vec![Ok(whole(1))]);
         s.run(&["observe", "UDID", "--automation", "assert"]).expect("observe");
         assert_eq!(s.calls[0].1, json!({"device": "UDID", "automation": "assert"}));

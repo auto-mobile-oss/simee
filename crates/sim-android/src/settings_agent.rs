@@ -106,13 +106,14 @@ pub struct Call<'a> {
     pub value: Option<&'a str>,
 }
 
-/// The probe's shell line: the API level, whether this version's dex is on the device, and the
+/// The probe's shell line: the API level, whether this version's dex is on the device (one of 0 bytes
+/// was never written out before the guest stopped, so it isn't), and the
 /// pid file's pid when that process is an agent.
 fn probe_script() -> String {
     format!(
-        "echo api $(getprop ro.build.version.sdk); [ -f {DEVICE_TMP}/{dex} ] && echo pushed; \
+        "echo api $(getprop ro.build.version.sdk); [ -s {DEVICE_TMP}/{dex} ] && echo pushed; \
          if [ -f {PID_FILE} ]; then read p v < {PID_FILE}; \
-         tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q {CLASS} && echo pid $p; fi; true",
+         cat /proc/$p/cmdline 2>/dev/null | tr '\\0' ' ' | grep -q {CLASS} && echo pid $p; fi; true",
         dex = dex_name()
     )
 }
@@ -162,7 +163,7 @@ fn unique() -> String {
 fn install_dex_script(pushed: &str) -> String {
     let name = dex_name();
     format!(
-        "mv -f {pushed} {DEVICE_TMP}/{name} && {{ cd {DEVICE_TMP} && for f in simee-settings-*.dex; do [ \"$f\" = {name} ] || rm -f \"$f\"; done; true; }}"
+        "fsync {pushed} 2>/dev/null; mv -f {pushed} {DEVICE_TMP}/{name} && {{ cd {DEVICE_TMP} && for f in simee-settings-*.dex; do [ \"$f\" = {name} ] || rm -f \"$f\"; done; true; }}"
     )
 }
 
@@ -388,7 +389,10 @@ impl Adb {
             None => {
                 let probe = parse_probe(&self.shell(&probe_script(), query)?);
                 if let Some(pid) = probe.pid {
-                    self.shell(&format!("tr '\\0' ' ' < /proc/{pid}/cmdline 2>/dev/null | grep -q {CLASS} && kill {pid}; true"), query)?;
+                    self.shell(
+                        &format!("cat /proc/{pid}/cmdline 2>/dev/null | tr '\\0' ' ' | grep -q {CLASS} && kill {pid}; true"),
+                        query,
+                    )?;
                 }
                 probe.pid
             }
@@ -399,8 +403,10 @@ impl Adb {
         };
         let deadline = Instant::now() + STOP_LIMIT;
         while Instant::now() < deadline {
-            let alive = self
-                .shell(&format!("[ -d /proc/{pid} ] && tr '\\0' ' ' < /proc/{pid}/cmdline | grep -q {CLASS} && echo alive; true"), query)?;
+            let alive = self.shell(
+                &format!("[ -d /proc/{pid} ] && cat /proc/{pid}/cmdline 2>/dev/null | tr '\\0' ' ' | grep -q {CLASS} && echo alive; true"),
+                query,
+            )?;
             if !alive.contains("alive") {
                 let _ = self.shell(&format!("rm -f {PID_FILE}"), query);
                 return Ok(true);
@@ -441,7 +447,7 @@ mod tests {
             Command::Dnd { package: "p".into(), allow: false },
             Command::Permission { package: "p".into(), grant: true },
             Command::Permission { package: "p".into(), grant: false },
-            Command::Post { tag: "t".into(), title: Some("T".into()), text: "x".into() },
+            Command::Post { tag: "t".into(), title: Some("T".into()), text: "x".into(), picture: None },
         ];
         let served = SOURCE.split("static boolean served(").nth(1).and_then(|s| s.split("\n        }\n").next()).expect("served()");
         for c in &commands {
@@ -450,6 +456,15 @@ mod tests {
             let (service, verb) = (req["service"].as_str().expect("service"), req["args"][0].as_str().expect("verb"));
             assert!(served.contains(&format!("case \"{service}\":")), "{c:?}: no case for {service}");
             assert!(served.contains(&format!("args[0].equals(\"{verb}\")")), "{c:?}: `{service} {verb}` isn't served");
+        }
+        // `device_resources`' (#2519), whose lines are written out in sim-api.
+        let mut lines = vec![("activity", "get-current-user"), ("role", "get-role-holders"), ("package", "list"), ("package", "dump")];
+        // `intent`'s dry run (#4966).
+        lines.extend(["query-activities", "resolve-activity", "query-services", "query-receivers"].map(|verb| ("package", verb)));
+        lines.extend((0..=4).map(|n| ("package", sim_core::device_resources::enabled_verb(n))));
+        for (service, verb) in lines {
+            assert!(served.contains(&format!("case \"{service}\":")), "no case for {service}");
+            assert!(served.contains(&format!("args[0].equals(\"{verb}\")")), "`{service} {verb}` isn't served");
         }
     }
 
@@ -521,7 +536,7 @@ mod tests {
     /// sent again after a drop, and its error doesn't say nothing ran, so stock won't run it either.
     #[test]
     fn a_dropped_connection_is_not_retried_for_a_request_that_must_run_once() {
-        let post = sim_core::app_ops::Command::Post { tag: "t".into(), title: None, text: "x".into() };
+        let post = sim_core::app_ops::Command::Post { tag: "t".into(), title: None, text: "x".into(), picture: None };
         let repeatable = provider::agent_repeatable(&post.agent_request());
         assert!(!repeatable, "a post is not repeatable");
         let (out, sent, starts, stops) = script_for(vec![Some(DROP), Some(FINE)], false, repeatable);
@@ -593,7 +608,7 @@ mod tests {
     #[test]
     fn the_install_keeps_only_this_versions_dex() {
         let s = install_dex_script("/data/local/tmp/.x");
-        assert!(s.starts_with(&format!("mv -f /data/local/tmp/.x /data/local/tmp/{}", dex_name())), "{s}");
+        assert!(s.contains(&format!("; mv -f /data/local/tmp/.x /data/local/tmp/{}", dex_name())), "{s}");
         assert!(s.contains("simee-settings-*.dex"), "{s}");
     }
 

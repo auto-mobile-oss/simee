@@ -33,10 +33,43 @@ matters, add pf/dummynet on runners that allow sudo (hosted macOS runners do).
 (XCTest runners, simee) are untouched.
 
 - **Offline:** `connect`/`connectx` fail with `ENETUNREACH`; DNS lookups fail; datagram sends fail;
-  `nw_path_get_status` reports *unsatisfied* and `SCNetworkReachabilityGetFlags` reports not
-  reachable, so app code using `NWPathMonitor` sees no network (verified). URLSession itself reports
-  -1003/-1004 rather than airplane mode's -1009, because its internal path evaluation doesn't go
-  through the exported getter.
+  `SCNetworkReachabilityGetFlags` reports not reachable, and there is no network path (below).
+- **The network path (#5005):** `NWPathMonitor`, `NWConnection` and URLSession get their path inside
+  Network.framework. On a device it comes from the kernel's NECP; in a simulator (iOS 27.2) from a
+  routing socket: a `RTM_GET_SILENT` lookup of the destination, or of 0.0.0.0 and `::` for "any
+  network". While everything is offline the shaper refuses those lookups with `ESRCH`, so the path is
+  *unsatisfied* and URLSession fails with -1009, as in airplane mode. Loopback, and an app's own
+  servers, stay reachable.
+  An app looks again only when the Darwin notification
+  `com.apple.system.SystemConfiguration.nwi` is posted, so one that isn't told the network is back
+  stays offline for good. Hence: a lookup is refused only in a process that registered for that
+  notification and whose shaper thread runs, and that thread, not simee, posts it when the profile is
+  no longer offline, whether it was rewritten or deleted, and after a process was suspended meanwhile.
+  One post reaches every process of the device, so the shapers share the time of the last one, and a
+  process posts only when that is older than its own last refusal. `nw_path_get_status` and
+  `SCNetworkReachabilityGetFlags` follow the same rule: they say offline only while everything is, and
+  in a process that listens for the post, one follows. simee sets or clears the device proxy, which
+  offline points at a closed port, before it writes a profile that is online again.
+  simee posts it when it takes a device offline; every app's `NWPathMonitor` handler then runs again,
+  also in apps the profile leaves alone, which are told the path they already had.
+  A connection that starts its DNS lookup just as the path comes back can still use the old path,
+  which asks for local names only; the shaper widens that lookup for 10 s, without which a
+  `waitsForConnectivity` request often waited for good.
+  While a rule keeps a host online, the path stays *satisfied*: an app told there is none wouldn't
+  try that host. Seen on a simulator only: a monitor that requires the loopback interface is
+  *unsatisfied* too.
+- **Connections open when it goes offline (#4102):** a stream already open is shut down
+  (`shutdown(SHUT_RDWR)`), and every hooked call on it then fails with `ECONNRESET`. An idle app
+  makes no call that would notice, so one thread per process looks every 250 ms, only while the
+  process has a remote socket open (or, at the profile alone, was told there is no network path); the kernel's shutdown is what wakes a blocked `recv`, `send`,
+  `select`, `poll` or `kevent`. Each stream's peer is matched afresh against the rules in effect, by
+  the name the stream itself gave (TLS SNI or HTTP `Host`), else the one its address had when it
+  connected, so a rule for one of two hosts that share an address ends only its own streams. The
+  descriptor is held while it is looked at: a `close` or `dup2` of it waits those few system calls,
+  so a reused number is never shut down. The peer sees an ordinary close, which a real network loss
+  wouldn't send. Not ended: connections the app accepted, descriptors numbered 8192 and up, copies
+  made with `dup` or `dup2` (they aren't shaped at all), and HTTP/3 connections, whose datagram sends
+  fail instead while what arrives is still delivered.
 - **Latency:** TCP pays one round trip at connect (blocking or not) and one per request/response
   turnaround. UDP is a true delay line: each datagram is released at its kernel arrival time
   (`SO_TIMESTAMP`) plus the latency, so a burst arrives together and request/response pays exactly
@@ -51,6 +84,8 @@ matters, add pf/dummynet on runners that allow sudo (hosted macOS runners do).
   are learned from `getaddrinfo`, `DNSServiceGetAddrInfo(Ex)` (Network.framework and URLSession
   resolve through the `Ex` variant) and, as a fallback, the TLS SNI or HTTP `Host` of a socket's
   first bytes. Resolver names arrive as FQDNs (`example.com.`) and are normalized.
+  An address is learned under the name the app looked up, not the one a DNS alias (CNAME) leads to,
+  which is what `DNSServiceGetAddrInfo(Ex)` answers with (#5072).
 - **Source ports:** with `port_base`, shaped sockets bind to a fixed source-port range so pf can
   target exactly those flows.
 

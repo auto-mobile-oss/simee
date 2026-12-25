@@ -112,7 +112,7 @@ fn stores_and_reads_come_back_typed() {
     let one = ok(&mut s, "prefs_read", json!({"device": "pixel", "bundle_id": app, "store": "datastore/settings.preferences_pb"}));
     assert_eq!((one.as_array().map(Vec::len), one[0]["store"]["kind"].clone()), (Some(1), json!("datastore")));
     let err = api(&mut s, "prefs_read", &json!({"device": "pixel", "bundle_id": app, "store": 3})).expect_err("not a string");
-    assert_eq!(err, "`store` must be a string, not 3");
+    assert_eq!(err, "`store` must be a string, not 3 (write it as \"3\")");
     let err = api(&mut s, "prefs_read", &json!({"device": "pixel"})).expect_err("no app");
     assert!(err.starts_with("missing string parameter `bundle_id` (on Android, `bundle_id` is the package name"), "{err}");
     std::fs::remove_dir_all(root).ok();
@@ -259,9 +259,9 @@ fn a_batch_is_all_or_nothing() {
         (json!([{"key": "a", "delete": "yes"}]), "`ops[0].delete` must be true or false"),
         (json!([{"key": "a", "type": "int", "value": 1, "extra": 1}]), "`ops[0]` has `extra`"),
         (json!([{"key": "a", "type": "unsupported", "value": {}}]), "read-only"),
-        (json!(["a"]), "`ops[0]` must be"),
+        (json!(["a"]), "`ops` must be a list of objects"),
         (json!([]), "`ops` is empty"),
-        (json!({"key": "a"}), "`ops` must be an array"),
+        (json!({"key": "a"}), "`ops` must be a list of objects"),
     ];
     for (ops, want) in refused {
         let err = batch(&mut s, ops.clone()).expect_err(&ops.to_string());

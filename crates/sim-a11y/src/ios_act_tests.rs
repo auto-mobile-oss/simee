@@ -480,6 +480,20 @@ fn springboards_status_bar_and_island_cover_an_apps_node() {
     assert_eq!(press_point(&o, id, &rows[2], IPHONE_17, 0), Ok((603, 900)));
 }
 
+/// Once a keyboard has been up, SpringBoard keeps the view it stood in at the bottom of the screen
+/// (iOS 27.2: y 1638 to 2622, `inputView`), which draws nothing.
+#[test]
+fn the_place_a_keyboard_had_covers_nothing() {
+    let mut o = with_springboard(app(vec![row(0, 2300, 200)], false));
+    let place = &mut o.windows[2].root.children[0].children[0];
+    place.bounds = Some(Bounds { x: 0, y: 1638, width: 1206, height: 984 });
+    let id = crate::ios_wire::window_ids(&o).into_iter().find(|&(i, _)| o.windows[i].kind == WindowKind::Application).expect("app").1;
+    let at = |o: &Observation| press_point(o, id, &o.windows[0].root.children[0].children[0], IPHONE_17, 0);
+    assert_eq!(covered_by(at(&o)).kind, WindowKind::System, "any other view there does");
+    o.windows[2].root.children[0].children[0].native.insert("class".into(), "_UIRemoteKeyboardPlaceholderView".into());
+    assert_eq!(at(&o), Ok((603, 2400)));
+}
+
 #[test]
 fn springboards_own_nodes_are_not_covered_by_springboard() {
     // A SpringBoard node (the status bar's clock) counts only the windows above its own: the
@@ -986,4 +1000,22 @@ fn a_press_goes_to_the_apps_activation_point_unless_something_covers_it() {
     assert_eq!(at(0, Some((0.5, 0.5))), at(0, None), "the center is the ordinary press");
     // Its point is under the bar, so the press goes where the row shows, as without one.
     assert_eq!(at(1, Some((0.5, 1.0))), at(1, None));
+}
+
+/// Control Center open over an app (#4856): its window is above the app's, has the focus, and
+/// takes every touch, also where it draws nothing the reader lists.
+#[test]
+fn control_center_is_above_the_app_and_covers_it() {
+    let mut o = with_springboard(app(vec![row(0, 800, 200)], false));
+    let cc = o.windows.last().expect("a window").clone();
+    let power = boxed(Role::Button, "Power", "cc/power", (1005, 69, 87, 87), vec![]);
+    let root = boxed(Role::Group, "", "com.apple.springboard/SBControlCenterWindow[0]", (0, 0, 1206, 2622), vec![power]);
+    o.windows.push(Window { class: Some("SBControlCenterWindow".into()), root, ..cc });
+    let open = o.windows.len() - 1;
+    let order = crate::ios_wire::window_ids(&o);
+    assert_eq!(order[0].0, open, "topmost");
+    let id = order.iter().find(|&&(i, _)| o.windows[i].kind == WindowKind::Application).expect("app").1;
+    let c = covered_by(press_point(&o, id, &o.windows[0].root.children[0].children[0], IPHONE_17, 0));
+    assert_eq!(c.label.as_deref(), Some("Power"), "{c:?}");
+    assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(open));
 }

@@ -36,10 +36,10 @@ pub fn steady_tsc(cpuinfo: &str) -> bool {
 /// which these kernels lack, so they settle on the HPET: under TCG every clock read is then a device
 /// read, slower than a system call. `tsc=reliable` keeps the kernel's watchdog, which would compare
 /// it with a device the host may schedule away from, from giving it up. A clock source somebody else
-/// chose stays.
+/// chose stays; `tsc=noirqtime` isn't one (it is about counting interrupt time).
 fn tsc_cmdline(cmdline: &str) -> String {
     let mut words: Vec<&str> = cmdline.split(' ').filter(|w| *w != "clocksource=pit").collect();
-    if !words.iter().any(|w| w.starts_with("clocksource=") || w.starts_with("tsc=")) {
+    if !words.iter().any(|w| w.starts_with("clocksource=") || (w.starts_with("tsc=") && *w != "tsc=noirqtime")) {
         words.extend(["tsc=reliable", "clocksource=tsc"]);
         return words.join(" ");
     }
@@ -744,10 +744,7 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
     let features = features.as_str();
     let rflags = flags::USE_EGL | flags::USE_VK | flags::VULKAN_NATIVE_SWAPCHAIN | flags::USE_EXTERNAL_BLOB;
     r.init_with_features(spec.width, spec.height, rflags, Some(features), spec.verbose, on_fence)?;
-    let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| {
-        let hit = |h: &vfio_user::AreaHandle| h.get().and_then(|m| m.host_range(gpa, 1));
-        hit(&ram).or_else(|| hit(&area)).map_or(std::ptr::null_mut(), |h| h.as_ptr())
-    });
+    let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| devices::goldfish_as::dma_addr(ram.get(), area.get(), gpa));
     r.set_dma_translator(Some(translate))?;
     let reader = r.clone();
     spec.display.set_readback(Box::new(move |w, h, buf| reader.read_last_posted_to(w, h, buf).is_ok()));
@@ -930,6 +927,8 @@ mod tests {
         let tsc = line(Accel::Tcg, true, images);
         assert!(tsc.contains(&format!("-cpu {CPU},+invtsc ")), "{tsc}");
         assert!(tsc.contains("-append a=1 b tsc=reliable clocksource=tsc "), "{tsc}");
+        let counted = line(Accel::Tcg, true, "tsc=noirqtime clocksource=pit");
+        assert!(counted.contains("-append tsc=noirqtime tsc=reliable clocksource=tsc "), "no choice of clock: {counted}");
         for (accel, steady) in [(Accel::Tcg, false), (Accel::Kvm, true)] {
             let same = line(accel, steady, images);
             assert!(same.contains("-append a=1 clocksource=pit b ") && !same.contains("invtsc"), "{same}");

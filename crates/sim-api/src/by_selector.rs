@@ -508,11 +508,11 @@ pub(crate) fn ensure_checked(
     if knob.checked == Some(want) {
         return Ok(json!({"skipped": "already-checked", "checked": want, "target": seen.at}));
     }
-    // On iOS only the switch itself flips; Android's row and switch both do, and its press point is
-    // already clear of what covers it.
-    if let Some(b) = knob.bounds.filter(|_| seen.typed.platform == "ios") {
-        let (x, y) = b.center();
-        seen.point = (i64::from(x), i64::from(y));
+    // On iOS only the switch itself flips; Android's row and switch both do.
+    if seen.typed.platform == "ios" {
+        let (x, y) = lookup::press_point(&seen.typed, found.window, &knob.key)
+            .map_err(|e| format!("selector {}: its switch can't be pressed: {e}; nothing was sent", target.name))?;
+        seen.point = (x, y);
         seen.at["x"] = json!(x);
         seen.at["y"] = json!(y);
         call.entry("hold_ms").or_insert(json!(SWITCH_HOLD_MS));
@@ -569,11 +569,17 @@ pub(crate) fn pick<'a>(frame: &'a ObserveFrame, q: &Query, goal: Goal) -> Result
 
 fn type_into(io: &mut dyn Io, platform: Platform, call: Map<String, Value>, target: &Target, search_ms: u64) -> Result<Value, String> {
     let seen = look(io, target, search_ms, Goal::Field)?;
+    let mut alerts = None;
     let key = seen.at["key"].as_str().unwrap_or_default().to_owned();
     if !has_focus(&seen.typed, &key, seen.point) {
-        let keys: &[&str] = if platform == Platform::Android { &["device", "platform"] } else { &["device", "platform", "set", "repair"] };
+        let keys: &[&str] = if platform == Platform::Android {
+            &["device", "platform", "system_alerts"]
+        } else {
+            &["device", "platform", "system_alerts", "set", "repair"]
+        };
         let press: Map<String, Value> = keys.iter().filter_map(|k| call.get(*k).map(|v| ((*k).to_owned(), v.clone()))).collect();
-        tap(io, press, &seen)?;
+        // What the tap did about system alerts (#4785) is said beside what the typing did.
+        alerts = tap(io, press, &seen)?.get("system_alerts").cloned();
         let start = io.now_ms();
         // The field can move as the keyboard comes up, so it is found again in each read.
         while !io.observe().ok().and_then(|f| parsed(&f).ok()).is_some_and(|f| {
@@ -589,7 +595,11 @@ fn type_into(io: &mut dyn Io, platform: Platform, call: Map<String, Value>, targ
         }
     }
     let answer = io.send("type", Value::Object(call))?;
-    Ok(with_target(answer, seen.at))
+    let mut answer = with_target(answer, seen.at);
+    if let Some(alerts) = alerts {
+        answer["focus_system_alerts"] = alerts;
+    }
+    Ok(answer)
 }
 
 fn drag(io: &mut dyn Io, mut call: Map<String, Value>, from: End, to: End, search_ms: u64) -> Result<Value, String> {

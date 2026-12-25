@@ -378,3 +378,79 @@ fn a_vcpu_going_out_takes_its_deadline_with_it() {
     gate.out(0);
     assert_eq!(gate.deadlines(), vec![None, Some(50)]);
 }
+
+#[test]
+fn a_paired_clock_follows_the_counter_and_never_goes_back() {
+    const HZ: u64 = 2_500_000_000;
+    let mut c = PairedClock::default();
+    c.held(5 * HZ, 5 * SEC + 40);
+    assert_eq!(c.at(5 * HZ, HZ), 5 * SEC + 40, "frozen and resumed at once");
+    assert_eq!(c.at(3605 * HZ, HZ), 3605 * SEC + 40, "stepped an hour");
+    // Later holds read the clock a little off (it runs by the host's own rate): the pair they are
+    // computed from stays the first, so thousands of them add no drift.
+    for n in 1..=10_000u64 {
+        let ticks = 3605 * HZ + n * HZ / 100;
+        c.held(ticks, 3605 * SEC + 40 + n * 10 * MS - 300);
+        assert_eq!(c.at(ticks, HZ), 3605 * SEC + 40 + n * 10 * MS);
+    }
+    // A clock that ran ahead of the counter waits for it rather than going back.
+    c.held(4000 * HZ, 4001 * SEC);
+    assert_eq!(c.at(4000 * HZ, HZ), 4001 * SEC);
+    assert_eq!(c.at(4002 * HZ, HZ), 4002 * SEC + 40);
+}
+
+#[test]
+fn an_unbound_clock_leads_by_nothing_and_binds_again() {
+    let rig = Rig::new();
+    rig.clock.step(3600 * SEC).expect("step");
+    rig.clock.freeze().expect("freeze");
+    assert!(rig.clock.lead_ns() > 0 && rig.clock.is_frozen());
+    rig.clock.unbind();
+    assert!(!rig.clock.is_frozen() && rig.clock.is_plain());
+    let s = rig.clock.status();
+    assert!(!s.applied && s.lead_ns.unsigned_abs() < SEC, "{s:?}");
+    assert!(matches!(rig.clock.freeze(), Err(ClockError::NotApplied(_))));
+    let gate = rig.clock.bind(rig.host.clone(), 1);
+    assert_eq!(rig.clock.status().mode, Mode::Running(Rate::REAL));
+    assert!(rig.clock.status().applied && !gate.is_collecting());
+    // The rig's own vCPU waits at the gate it started with.
+    rig.gate.release(None);
+}
+
+#[test]
+fn a_vcpu_stopped_in_its_timer_interrupt_is_unarmed_even_after_it_settled() {
+    let gate = Gate::new(1, 0);
+    gate.collect(true);
+    let mut seen = Seen::default();
+    gate.pass(0, &mut seen, || None);
+    // It re-armed its timer, which then fired again before the hold: no deadline, but one to come.
+    gate.publish(0, Some(50));
+    gate.publish(0, Some(90));
+    assert!(gate.settled(60) && !gate.unarmed(60));
+    assert!(gate.settled(60) && gate.unarmed(95), "fired, and not taken yet");
+    // Held there: having nothing armed is not the same as having said so at a halt.
+    let hold = |gate: &Gate, seen: &mut Seen| {
+        std::thread::scope(|s| {
+            s.spawn(|| gate.pass(0, seen, || None));
+            gate.hold(|| {}, Duration::from_secs(5)).expect("hold");
+            let unarmed = gate.unarmed(60);
+            gate.release(None);
+            unarmed
+        })
+    };
+    gate.lock().held = true;
+    gate.held.store(true, Ordering::SeqCst);
+    assert!(hold(&gate, &mut seen));
+    // At a WFI with its timer off it has none to come, and still hasn't when it is held there.
+    gate.publish(0, None);
+    assert!(gate.settled(60) && !gate.unarmed(60));
+    gate.lock().held = true;
+    gate.held.store(true, Ordering::SeqCst);
+    assert!(!hold(&gate, &mut seen));
+    // It woke and ran on, so what it said there no longer holds.
+    gate.publish(0, None);
+    gate.pass(0, &mut seen, || None);
+    gate.lock().held = true;
+    gate.held.store(true, Ordering::SeqCst);
+    assert!(hold(&gate, &mut seen));
+}

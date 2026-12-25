@@ -120,7 +120,7 @@ pub fn inject_pcm(target: &Target, rate: u32, channels: u16, samples: &[f32]) ->
             audio
         })
         .collect();
-    run(target, format, &packets, PACKET)
+    run(target, format, &packets, PACKET, DRAIN)
 }
 
 /// Checks the input and turns it into stereo frames and the format that carries them.
@@ -167,7 +167,7 @@ impl Shared {
 
 const STREAM: u32 = 1;
 
-fn run(target: &Target, format: AudioFormat, packets: &[Vec<u8>], pace: Duration) -> Result<Injected, Error> {
+fn run(target: &Target, format: AudioFormat, packets: &[Vec<u8>], pace: Duration, drain: Duration) -> Result<Injected, Error> {
     let started = Instant::now();
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, target.port));
     let mut socket = TcpStream::connect_timeout(&addr, IO).map_err(io)?;
@@ -209,9 +209,9 @@ fn run(target: &Target, format: AudioFormat, packets: &[Vec<u8>], pace: Duration
         let (shared, writer) = (shared.clone(), writer.clone());
         std::thread::Builder::new().name("grpc-audio-reader".into()).spawn(move || read_loop(socket, &shared, &writer)).map_err(io)?
     };
-    let result = send_all(&shared, &writer, format, packets, pace);
+    let result = send_all(&shared, &writer, format, packets, pace, drain);
     // Closing our side ends the reader whichever way the call went.
-    let _ = writer.lock().unwrap_or_else(|e| e.into_inner()).shutdown(std::net::Shutdown::Both);
+    crate::end_connection(&writer.lock().unwrap_or_else(|e| e.into_inner()));
     let _ = reader.join();
     let (count, bytes) = result?;
     Ok(Injected { packets: count, bytes, duration_ms: started.elapsed().as_millis() as u64 })
@@ -236,6 +236,7 @@ fn send_all(
     format: AudioFormat,
     packets: &[Vec<u8>],
     pace: Duration,
+    drain: Duration,
 ) -> Result<(usize, usize), Error> {
     let begin = Instant::now();
     let mut total = 0;
@@ -258,7 +259,7 @@ fn send_all(
     }
     write(writer, &h2::frame(h2::DATA, h2::END_STREAM, STREAM, &[]))?;
     // The server lets what it queued play out before it answers.
-    let deadline = Instant::now() + DRAIN + pace;
+    let deadline = Instant::now() + drain + pace;
     let mut s = shared.lock();
     loop {
         match s.done.take() {
@@ -522,6 +523,23 @@ mod tests {
             assert!((f[0] - s).abs() < 1.0 / 16_000.0, "{f:?} vs {s}");
         }
         assert_eq!(sent.bytes, samples.len() * 2);
+    }
+
+    /// An emulator that takes the call and never answers, nor hangs up, fails the call at its deadline (#5045).
+    #[test]
+    fn grpc_audio_gives_up_on_an_emulator_that_never_answers() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let target = Target { port: listener.local_addr().unwrap().port(), token: None };
+        let format = AudioFormat { rate: 8_000, channels: 1, format: SampleFormat::S16, mode: Mode::Unspecified };
+        let call = std::thread::spawn(move || run(&target, format, &[vec![0; 320]], PACKET, Duration::from_millis(300)));
+        let (_silent, _) = listener.accept().unwrap();
+        let started = Instant::now();
+        while !call.is_finished() {
+            assert!(started.elapsed() < Duration::from_secs(5), "the call outlives its deadline");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let e = call.join().unwrap().unwrap_err();
+        assert!(matches!(&e, Error::Io(m) if m.contains("no answer")), "{e}");
     }
 
     #[test]

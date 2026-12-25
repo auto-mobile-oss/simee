@@ -33,7 +33,7 @@ fn text(out: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
-/// `-O1` compiles in 0.6 s against 1.0 s for `-O2` and the run (0.7 s, mostly pacing sleeps) is the same.
+/// `-O1` compiles in 0.6 s against 1.0 s for `-O2` and the run (4 s, mostly pacing sleeps and waits for the profile to be noticed) is the same.
 /// Both checks run the one binary, so a test run compiles the C program once (nextest gives each test
 /// its own process, which would compile it once per test). Each check names itself on failure.
 #[test]
@@ -95,6 +95,13 @@ fn agrees_with_the_proxy_on_each_hosts_profile(bin: &Path) {
         let want = format!("{host} {} {} {} {} {}", u8::from(p.offline), p.latency_ms, bps(p.down_kbps), bps(p.up_kbps), p.loss_pct);
         assert_eq!(*line, want, "shaper_and_proxy_agree_on_each_hosts_profile");
     }
+}
+
+/// simee posts the notification the shaper waits for its process to have registered for.
+#[test]
+fn the_network_change_notification_is_the_one_the_shaper_knows() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("native/netshape.c")).expect("netshape.c is readable");
+    assert!(src.contains(&format!("#define NWI_KEY \"{}\"", simee_netshape::NETWORK_CHANGED)));
 }
 
 /// A hook must not touch the thread-local `g_depth` before the constructor has run. Clang computes a

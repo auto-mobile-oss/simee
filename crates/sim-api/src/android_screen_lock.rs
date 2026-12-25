@@ -32,12 +32,13 @@ pub(crate) const METHODS: [&str; 1] = ["screen_lock"];
 /// A call's request, its parameters checked before the device is touched.
 pub(crate) fn parse(p: &Value) -> Result<Request, String> {
     // A wrong type is named by its field, never printed: it may be the credential.
-    for field in ["pin", "password", "old"] {
+    for field in ["pin", "password", "pattern", "old"] {
         if p.get(field).is_some_and(|v| !v.is_null() && !v.is_string()) {
             return Err(format!("`{field}` must be a string"));
         }
     }
-    Request::parse(str_param(p, "pin"), str_param(p, "password"), opt_bool(p, "none")?.unwrap_or(false), str_param(p, "old"))
+    let none = opt_bool(p, "none")?.unwrap_or(false);
+    Request::parse(str_param(p, "pin"), str_param(p, "password"), str_param(p, "pattern"), none, str_param(p, "old"))
 }
 
 /// The credential in force on one device, as `screen_lock` last set it.
@@ -63,6 +64,11 @@ fn with_store<T>(f: impl FnOnce(&mut HashMap<String, Remembered>) -> T) -> T {
 /// The credential remembered for the device, when it was set on this AVD.
 fn recall(serial: &str, udid: &str) -> Option<Lock> {
     with_store(|m| m.get(serial).filter(|r| r.udid == udid).map(|r| r.lock.clone()))
+}
+
+/// Whether this process set the lock in force on `udid`.
+pub(crate) fn remembers(udid: &str) -> bool {
+    with_store(|m| m.values().any(|r| r.udid == udid))
 }
 
 fn remember(serial: &str, udid: &str, lock: &Lock) {
@@ -97,7 +103,7 @@ fn recalled_pin(serial: &str, udid: &str) -> Option<Pin> {
 fn with_remembered_old(mut req: Request, serial: &str, udid: &str) -> Request {
     if req.old.is_none() {
         req.old = match recall(serial, udid) {
-            Some(Lock::Pin(c) | Lock::Password(c)) => Some(c),
+            Some(Lock::Pin(c) | Lock::Password(c) | Lock::Pattern(c)) => Some(c),
             _ => None,
         };
     }

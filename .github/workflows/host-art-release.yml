@@ -1,0 +1,77 @@
+name: host ART release
+
+# Builds Android's runtime for a Mac from the pinned sources (scripts/host-art/build), checks it, and
+# publishes the part a run loads as a release asset for `host_test` to install (#5102). Run it by
+# hand after a change to scripts/host-art/build that host_test should get, with the next release
+# name; its summary has the lines for the pin in crates/emu-sdk/src/hostart.rs.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The release tag, art-<Android tag>-<number>, such as art-16.0.0_r4-1. A published one is never replaced.
+        required: true
+      publish:
+        description: Publish the archive (else only build, check and keep it as an artifact)
+        type: boolean
+        default: false
+
+concurrency:
+  group: host-art-release-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    permissions:
+      contents: write # the release asset, when asked to publish
+    env:
+      RELEASE: ${{ inputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The release name is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          [[ $RELEASE =~ ^art-[0-9]+\.[0-9]+\.[0-9]+_r[0-9]+-[0-9]+$ ]] || { echo "not a release name: $RELEASE"; exit 1; }
+          if [[ $PUBLISH == true ]] && gh release view "$RELEASE" >/dev/null 2>&1; then
+            echo "$RELEASE is published already; use the next number"
+            exit 1
+          fi
+      - name: Build
+        run: |
+          export JAVA_HOME=$JAVA_HOME_21_arm64 PATH=$JAVA_HOME_21_arm64/bin:$PATH
+          command -v ninja >/dev/null || brew install --quiet ninja
+          scripts/host-art/build/build.sh "$RUNNER_TEMP/art"
+      - name: Check it
+        run: |
+          export JAVA_HOME=$JAVA_HOME_21_arm64 PATH=$JAVA_HOME_21_arm64/bin:$PATH
+          scripts/host-art/build/smoke/smoke.sh "$RUNNER_TEMP/art"
+      - name: Pack
+        run: |
+          scripts/host-art/build/package.sh "$RUNNER_TEMP/art" "$RELEASE" "$RUNNER_TEMP/dist" | tee "$RUNNER_TEMP/pin"
+          { echo '### Pin'; echo '```'; cat "$RUNNER_TEMP/pin"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+      - name: The packed one runs
+        run: |
+          mkdir "$RUNNER_TEMP/try"
+          tar -xzf "$RUNNER_TEMP"/dist/*.tar.gz -C "$RUNNER_TEMP/try"
+          rm -rf "$RUNNER_TEMP/art/out"
+          scripts/host-art/build/smoke/smoke.sh "$RUNNER_TEMP/art" "$RUNNER_TEMP/try/$RELEASE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.release }}
+          path: ${{ runner.temp }}/dist/
+          retention-days: 14
+      - name: Publish the release asset
+        if: ${{ inputs.publish }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$RELEASE" --latest=false --target "$GITHUB_SHA" --title "Host ART ${RELEASE#art-} (macOS arm64)" \
+            --notes "Android's runtime for Apple silicon Macs, built from Android's sources by .github/workflows/host-art-release.yml. \`simee host-test --install\` fetches it. Licenses and the list of sources are in the archive's LICENSES/." \
+            "$RUNNER_TEMP"/dist/*.tar.gz

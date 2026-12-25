@@ -215,7 +215,7 @@ pub fn boot(
     signals: std::sync::mpsc::Receiver<i32>,
     launched: std::time::Instant,
 ) -> Result<ExitCode> {
-    let mut avd = env.load(name)?;
+    let mut avd = opts.load(env, name)?;
     // The display this boot gives the guest, in this process's copy of the config only.
     let display = crate::profile::for_boot(&avd, opts.profile.as_deref(), opts.no_window);
     crate::profile::apply(&mut avd, &display);
@@ -282,6 +282,7 @@ pub fn boot(
         inst.console_port,
         console::ConsoleInfo {
             avd_name: avd.name.clone(),
+            instance_id: inst.instance_id.clone(),
             stop: stop.clone(),
             display: inst.display.clone(),
             inputs: inst.inputs.clone(),
@@ -300,6 +301,7 @@ pub fn boot(
             audio: inst.audio_tap.clone(),
             audio_tee: crate::console::audio_tee(&avd.dir, &inst.audio_tap),
             mic: std::sync::Arc::new(emu_vmm::audio::mic::Mic::new(inst.audio_inject.clone())),
+            ble: inst.ble.clone(),
             // Foldable postures aren't wired in software mode yet.
             fold: None,
             // Always `None` here (software mode has no balloon): `memory` reports the host's side,
@@ -308,11 +310,10 @@ pub fn boot(
             guest_ram_bytes: inst.plan(opts).ram_bytes,
             software_mode: true,
             rotation_unknown: instance::rotation_unknown(&avd),
-            // Neither board's guest clock is driven from here (QEMU keeps its own).
-            clock: Default::default(),
-            // No vCPUs to sample: QEMU runs them, and the native board has no profiler yet
-            // (#4825), so `profile start` says so.
-            profiler: Default::default(),
+            // The native board binds its vCPUs to both. QEMU keeps its own clock and its vCPUs can't be
+            // sampled, so `clock` and `profile start` say there.
+            clock: if matches!(board, Board::Native) { inst.clock.clone() } else { Default::default() },
+            profiler: if matches!(board, Board::Native) { inst.profiler.clone() } else { Default::default() },
             profile_dir: emu_avd::private::private_state_dir(&avd.dir).ok(),
         },
     )?;
@@ -323,8 +324,19 @@ pub fn boot(
     // The stop watcher holds `held` for the life of the process: an early return removes the
     // advertisement through the guard.
     let _advert_guard = crate::AdvertGuard(&held);
+    let grpc_lines = match board {
+        Board::Native => crate::start_grpc(&inst, opts),
+        Board::Qemu(..) => {
+            // No sound device there, so audio calls would hang or record nothing.
+            let asked = crate::grpc::wanted(opts.grpc, std::env::var(crate::grpc::GRPC_VAR).ok().as_deref());
+            if !matches!(asked, Ok(None)) {
+                eprintln!("emu: gRPC not started: the QEMU board doesn't have it; {BOARD_VAR}=native does");
+            }
+            String::new()
+        }
+    };
     *held.advert.lock().unwrap_or_else(|e| e.into_inner()) =
-        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), "");
+        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), &grpc_lines);
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{} (adb port {adb_port})", avd.name, inst.console_port);

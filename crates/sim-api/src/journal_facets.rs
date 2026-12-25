@@ -2,7 +2,7 @@
 //! `network_shape`, `privacy`, `system`, `display_profile` and `app_links`. Each is a group of
 //! facets, one journal entry a facet: [`read`] answers every facet of the group from one read of the
 //! device, `journal` compares a read before the setter with one after it and records the facets that
-//! moved, and [`write`] puts one back through the setter's own method. Values are text (JSON where a
+//! moved, and [`write()`] puts one back through the setter's own method. Values are text (JSON where a
 //! facet holds more than a word), so the journal compares them as it does a settings row.
 //!
 //! - iOS `privacy {service: all}` keeps one row that stands for every service without its own:
@@ -33,12 +33,23 @@ fn facet(kind: impl Into<String>, key: impl Into<String>, value: Option<String>)
 /// The prior of a facet that reads, though not all a setter replaces: a status bar an Android device
 /// shows in demo mode already, whose icons SystemUI never tells.
 pub(crate) fn lost(f: &Facet) -> Option<Prior> {
-    (f.key == DEMO && matches!(f.prior, Prior::Value(_)))
-        .then(|| Prior::Unobservable("the status bar was in demo mode already, and SystemUI doesn't say what it showed".into()))
+    let why = match (f.key.as_str(), &f.prior) {
+        (DEMO, Prior::Value(_)) => "the status bar was in demo mode already, and SystemUI doesn't say what it showed",
+        (CLOCK, Prior::Value(v)) if v != ON_HOST => "the clock was already off the host's time",
+        (SCREEN_LOCK, Prior::Value(v)) if v != NO_LOCK => "a screen lock was set already, and a credential is never written down",
+        _ => return None,
+    };
+    Some(Prior::Unobservable(why.into()))
 }
 
 /// The key of Android's status bar facet: whether SystemUI is in demo mode.
 const DEMO: &str = "demo_mode";
+/// The wall clock: [`ON_HOST`] within the tolerance `clock` reads back with, or not.
+const CLOCK: &str = "clock";
+const ON_HOST: &str = "host";
+/// The screen lock: [`NO_LOCK`], or one `screen_lock` set.
+const SCREEN_LOCK: &str = "screen_lock";
+const NO_LOCK: &str = "none";
 
 /// The target a setter changes: `base` (device, platform, set) with the group's name and what a
 /// read of it needs. `None` for a call that changes nothing.
@@ -77,6 +88,16 @@ pub(crate) fn target(method: &str, p: &Value, base: &Value) -> Option<Value> {
             }
             "app_links"
         }
+        "setprop" if !ios => {
+            t["key"] = json!(str_param(p, "key")?);
+            "property"
+        }
+        "clock" if !ios && ["time_s", "offset_s", "host"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null() && v != false)) => CLOCK,
+        "screen_lock" if !ios => {
+            // The caller says one is set that this process may not know of.
+            t["locked"] = json!(str_param(p, "old").is_some());
+            SCREEN_LOCK
+        }
         _ => return None,
     };
     t["group"] = json!(group);
@@ -89,6 +110,7 @@ fn request(target: &Value, extra: Value) -> Value {
     if let Some(o) = q.as_object_mut() {
         o.remove("group");
         o.remove("services");
+        o.remove("locked");
         o.extend(extra.as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.clone())));
     }
     q
@@ -175,6 +197,26 @@ pub(crate) fn read(s: &mut Session, target: &Value, path: Option<&str>) -> Resul
             };
             (vec![facet("app_links", key, Some(links_value(&got["links"]).to_string()))], used(&got))
         }
+        "property" => {
+            let key = target["key"].as_str().unwrap_or_default();
+            let mut q = on(path, target, json!({"keys": [key]}));
+            q.as_object_mut().map(|o| o.remove("key"));
+            let got = call(s, "getprop", q)?;
+            // An empty property and none at all are the same to every reader of one, and none can be deleted.
+            let value = got["properties"][key].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
+            (vec![facet(format!("property:{key}"), key, value)], used(&got))
+        }
+        CLOCK => {
+            let got = call(s, "clock", on(path, target, json!({})))?;
+            let skew = got["skew_s"].as_i64().ok_or("the clock didn't read")?;
+            let at = if skew.abs() <= sim_core::device_system::READ_BACK_TOLERANCE_S { ON_HOST } else { "set" };
+            (vec![facet(CLOCK, CLOCK, Some(at.to_owned()))], used(&got))
+        }
+        SCREEN_LOCK => {
+            let known = crate::android_screen_lock::remembers(target["device"].as_str().unwrap_or_default());
+            let lock = if known || target["locked"] == true { "set" } else { NO_LOCK };
+            (vec![facet(SCREEN_LOCK, SCREEN_LOCK, Some(lock.to_owned()))], None)
+        }
         other => return Err(format!("the journal has no `{other}` group")),
     })
 }
@@ -211,10 +253,11 @@ pub(crate) fn write(s: &mut Session, kind: &str, target: &Value, path: Option<&s
         "status_bar" => call(s, "clear_status_bar", request(target, json!({}))).map(|_| None),
         "network" => {
             let now = call(s, "network_state", request(target, json!({})))?;
-            for (method, extra) in network_calls(&network_value(&now, ios), &parsed, now["inspecting"] == true, ios) {
-                call(s, method, request(target, extra))?;
-            }
-            Ok(None)
+            let inspecting = now["inspecting"] == true;
+            let calls = network_calls(&network_value(&now, ios), &parsed, inspecting, ios);
+            // Another simee process's inspection is its own to end: `network_clear` would.
+            let app = parsed["profile"]["bundle_id"].as_str().filter(|_| now["inspected_by"].is_null());
+            put_network(calls, app, inspecting, |method, extra| call(s, method, request(target, extra)).map(|_| ())).map(|()| None)
         }
         "privacy" => {
             let mut done = None;
@@ -269,6 +312,9 @@ pub(crate) fn write(s: &mut Session, kind: &str, target: &Value, path: Option<&s
             }
             Ok(None)
         }
+        "property" => call(s, "setprop", on(path, target, json!({"value": back.unwrap_or_default()}))).map(|got| used(&got)),
+        CLOCK => call(s, "clock", on(path, target, json!({"host": true}))).map(|got| used(&got)),
+        SCREEN_LOCK => call(s, "screen_lock", on(path, target, json!({"none": true}))).map(|got| used(&got)),
         other => Err(format!("the journal has no `{other}` group")),
     }
 }
@@ -294,9 +340,13 @@ fn network_calls(now: &Value, back: &Value, inspecting: bool, ios: bool) -> Vec<
     let on = |v: &Value, key: &str| v[key] == true;
     let mut calls = Vec::new();
     let none = serde_json::to_value(sim_netshape::Profile::default()).unwrap_or_default();
+    // Whether `network_shape` starts from an empty profile, which has no `fail` to keep: after a
+    // clear, or when the one in force is for another app (#4969).
+    let mut emptied = now["profile"]["bundle_id"] != back["profile"]["bundle_id"];
     if ios && !inspecting {
         let leaves = |key: &str| on(now, key) && !on(back, key);
         if leaves("proxy") || leaves("injected") {
+            emptied = true;
             calls.push(("network_clear", json!({})));
             if !on(back, "proxy") && !on(back, "injected") && back["profile"] == none {
                 return calls;
@@ -304,7 +354,7 @@ fn network_calls(now: &Value, back: &Value, inspecting: bool, ios: bool) -> Vec<
         }
     }
     let mut shape = Map::new();
-    let keys = ["offline", "latency_ms", "down_kbps", "up_kbps", "loss_pct", "port_base", "port_count", "rules"];
+    let keys = ["offline", "latency_ms", "down_kbps", "up_kbps", "loss_pct", "port_base", "port_count", "rules", "bundle_id"];
     for key in &keys[..if ios { keys.len() } else { 5 }] {
         shape.insert((*key).into(), back["profile"][*key].clone());
     }
@@ -312,11 +362,39 @@ fn network_calls(now: &Value, back: &Value, inspecting: bool, ios: bool) -> Vec<
         shape.insert("proxy".into(), json!(inspecting || on(back, "proxy")));
         shape.insert("inject".into(), json!(on(back, "injected")));
     }
-    if now["fail"] != back["fail"] {
+    if now["fail"] != back["fail"] || (emptied && !back["fail"].is_null()) {
         shape.insert("fail".into(), if back["fail"].is_null() { json!({"kind": "none"}) } else { back["fail"].clone() });
     }
     calls.push(("network_shape", Value::Object(shape)));
     calls
+}
+
+/// How `network_shape` refuses a `bundle_id` the device doesn't have.
+pub(crate) const NOT_INSTALLED: &str = "isn't installed on this device";
+
+/// Makes `calls`. When a profile for `app` alone can't go back however often it is tried (the app
+/// was uninstalled, or an inspection is on, whose proxy can't tell apps apart), what is in force now
+/// ends all the same. Any other failure leaves it, for the journal's next try.
+fn put_network(
+    calls: Vec<(&'static str, Value)>,
+    app: Option<&str>,
+    inspecting: bool,
+    mut call: impl FnMut(&str, Value) -> Result<(), String>,
+) -> Result<(), String> {
+    let done = calls.into_iter().try_for_each(|(method, extra)| call(method, extra));
+    let (Some(app), Err(why)) = (app, &done) else { return done };
+    if !inspecting && !why.contains(NOT_INSTALLED) {
+        return done;
+    }
+    let ended = if inspecting {
+        call("network_shape", json!({"preset": "none", "rules": [], "fail": {"kind": "none"}, "proxy": true}))
+    } else {
+        call("network_clear", json!({}))
+    };
+    Err(match ended {
+        Ok(()) => format!("the network is no longer shaped, but `{app}`'s own shaping could not be put back: {why}"),
+        Err(e) => format!("`{app}`'s own shaping could not be put back: {why}; nor could the shaping in force be ended: {e}"),
+    })
 }
 
 /// One facet per service or permission `privacy {action: read, service: all}` lists; for an app

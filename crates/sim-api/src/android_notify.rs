@@ -7,8 +7,9 @@
 //!   or `bundle_id`'s. A broadcast has no state, so iOS's `state` is refused.
 //! - `biometric`: the fingerprint sensor through the console's `finger touch`: `match` touches an
 //!   enrolled finger (1, or `finger_id`), `nomatch` one that isn't; `enroll` drives Settings' flow
-//!   (`android_fingerprint.rs`, #2473). There is no face sensor and no shell command removes one
-//!   finger, so `unenroll` and `face` are refused with why.
+//!   (`android_fingerprint.rs`, #2473). `status` counts what is enrolled, and
+//!   `unenroll` removes every finger with the screen lock (no shell command removes one). There
+//!   is no face sensor, so `face` is refused with why.
 //!
 //! `reset_keychain` has no Android counterpart; the dispatcher refuses it with
 //! [`UNSUPPORTED_WHY`].
@@ -71,10 +72,13 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
                 "nomatch" => null(d.finger_touch(finger.unwrap_or(NOMATCH_FINGER))),
                 // Settings' enroll flow driven to one more fingerprint (#2473).
                 "enroll" => crate::android_fingerprint::enroll(android, d, p),
-                "unenroll" => Err("`biometric` `unenroll` is iOS's: Android removes a fingerprint in Settings, and no shell command \
-                                   removes one"
+                // No shell command removes one finger: they all go with the lock (#4785).
+                "unenroll" if finger.is_some() => Err("`unenroll` takes no `finger_id`: no shell command removes one fingerprint, \
+                                                       so it removes them all"
                     .into()),
-                other => Err(format!("unknown action `{other}` (match, nomatch, enroll or unenroll)")),
+                "unenroll" => crate::android_fingerprint::unenroll(android, d, p),
+                "status" => crate::android_fingerprint::status(android, d),
+                other => Err(format!("unknown action `{other}` (match, nomatch, enroll, unenroll or status)")),
             }
         }
     }
@@ -240,6 +244,7 @@ mod tests {
         assert_eq!(
             f.adb.calls(),
             [
+                "shell pm list packages com.example.app",
                 "shell am broadcast -a 'com.example.PING' -p com.example.app --ez 'b' false --ef 'f' 1.5 --ei 'i' 7 --el 'l' 5000000000 --esn 'n' --es 's' 'v'",
                 "shell am broadcast -a 'com.example.PING'",
                 "shell am broadcast -a 'android.intent.action.BOOT_COMPLETED'",
@@ -273,11 +278,12 @@ mod tests {
             (json!({}), "missing string parameter `action`"),
             (json!({"action": "match", "face": true}), "no face sensor"),
             (json!({"action": "match", "finger_id": 0}), "finger_id must be an integer, at least 1"),
-            (json!({"action": "match", "finger_id": "1"}), "finger_id must be an integer"),
+            (json!({"action": "match", "finger_id": "1"}), "`finger_id` must be a whole number"),
             // Enrollment confirms the screen lock first: its PIN is required, checked before adb runs.
             (json!({"action": "enroll"}), "`enroll` on Android needs `pin`"),
             (json!({"action": "enroll", "pin": "12"}), "`pin` must be 4 to 64 digits"),
-            (json!({"action": "unenroll"}), "`biometric` `unenroll` is iOS's"),
+            (json!({"action": "unenroll"}), "give `pin`"),
+            (json!({"action": "unenroll", "pin": "1234", "finger_id": 1}), "takes no `finger_id`"),
             (json!({"action": "wave"}), "unknown action `wave`"),
         ] {
             let err = run(&mut f, "biometric", p.clone()).expect_err(&p.to_string());

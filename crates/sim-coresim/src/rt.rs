@@ -396,17 +396,33 @@ pub(crate) fn service_error(op: &'static str, error: &NSError) -> Error {
     // The service's own description is generic ("failed to complete the requested operation"); the
     // runtime's reason, when there is one, is the underlying error ("Runtime does not support
     // userInterfaceStyle" on tvOS).
-    if let Some(underlying) = underlying_error(error) {
-        let reason = string_prop(&underlying, sel!(localizedDescription));
-        if !reason.is_empty() && reason != message {
-            message = format!("{message} ({reason})");
+    // Each error's own failure reason too: an install's cause ("missing its bundle executable") is
+    // one of those, some levels down (#4858).
+    let failure = |e: &AnyObject| string_prop(e, sel!(localizedFailureReason));
+    let mut reasons = vec![failure(error)];
+    let mut next = underlying_error(error);
+    for _ in 0..8 {
+        let Some(e) = next.take() else { break };
+        reasons.push(string_prop(&e, sel!(localizedDescription)));
+        reasons.push(failure(&e));
+        next = underlying_error(&e);
+    }
+    let mut said = message.clone();
+    let mut kept: Vec<String> = Vec::new();
+    for reason in reasons {
+        if !reason.trim().is_empty() && !said.contains(reason.trim()) {
+            said.push_str(&reason);
+            kept.push(reason);
         }
+    }
+    if !kept.is_empty() {
+        message = format!("{message} ({})", kept.join("; "));
     }
     Error::Service { op, message }
 }
 
 /// An error's `NSUnderlyingErrorKey` entry, when it is an error.
-fn underlying_error(error: &NSError) -> Option<Obj> {
+fn underlying_error(error: &AnyObject) -> Option<Obj> {
     let info = optional_prop(error, sel!(userInfo))?;
     if !responds(&info, sel!(objectForKey:)) {
         return None;

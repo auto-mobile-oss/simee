@@ -607,6 +607,7 @@ impl Debug {
             self.traffic.clear();
             self.containers.clear();
             self.log_view.logs.clear();
+            self.log_view.held = false;
             self.log_view.log_on = false;
             self.ios_log_next = None;
             self.ios_cursor = None;
@@ -1796,11 +1797,12 @@ impl Debug {
                         value
                     };
                     let lines: Vec<String> = parse(value);
-                    // A follow read of an iOS device's log adds to the lines shown.
-                    let lines = if tag == Tag::Tail && !self.android {
-                        crate::data::follow_log(&self.log_view.logs, lines, 300)
+                    // A follow read of an iOS device's log adds to the lines shown; so does an Android
+                    // one's window while the reader is scrolled up.
+                    let lines = if tag == Tag::Tail && (!self.android || self.log_view.held) {
+                        crate::data::follow_log(&self.log_view.logs, lines, self.log_view.keeps())
                     } else {
-                        let skip = lines.len().saturating_sub(300);
+                        let skip = lines.len().saturating_sub(crate::logs::LINES);
                         lines.into_iter().skip(skip).collect()
                     };
                     // The same lines again (a quiet device): no new rows and no redraw.
@@ -2108,7 +2110,10 @@ fn net_summary(v: &Value) -> String {
     if rules > 0 {
         parts.push(format!("{rules} host rules"));
     }
-    let profile = if parts.is_empty() { "unshaped".to_owned() } else { parts.join(", ") };
+    let mut profile = if parts.is_empty() { "unshaped".to_owned() } else { parts.join(", ") };
+    if let Some(app) = p["bundle_id"].as_str() {
+        profile.push_str(&format!(" for {app}"));
+    }
     let mut how = Vec::new();
     if v["boot_injected"] == true {
         how.push("all processes".to_owned());
@@ -2383,10 +2388,14 @@ fn processes_title(d: &Debug) -> String {
     format!("PROCESSES ({}{stale})", d.processes.len())
 }
 
+/// The most rows the Processes pane draws; past it, it says how many it left out. An iOS 27 simulator
+/// runs about 360 processes, and a process that starts while the pane shows is the list's last row.
+const PROC_ROWS: usize = 600;
+
 /// The Processes view: each with its pid, CPU and memory, and a terminate button.
 pub fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
     let mut c = col().key("panel-processes").w_full().gap(2.0).child(section(&processes_title(d), t));
-    for (i, p) in d.processes.iter().take(200).enumerate() {
+    for (i, p) in d.processes.iter().take(PROC_ROWS).enumerate() {
         let kill = icon_button(
             format!("kill-{i}"),
             &icons::CLOSE,
@@ -2404,6 +2413,10 @@ pub fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
             )
             .h(30.0),
         );
+    }
+    if d.processes.len() > PROC_ROWS {
+        let more = format!("{} more not shown", d.processes.len() - PROC_ROWS);
+        c = c.child(text(more).key("processes-more").font(type_::LABEL).color(t.text_secondary));
     }
     c
 }
@@ -2433,6 +2446,31 @@ pub fn view_trailing<S: Queue>(d: &Debug, t: Theme) -> Vec<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pane drew the first 200 of a simulator's 360 processes and nothing about the rest, so an
+    /// app launched while it showed (the last row) never appeared (#4020).
+    #[test]
+    fn a_simulators_newest_process_has_a_row_and_a_cut_list_says_so() {
+        let list = |n: usize| -> Vec<Process> {
+            let one = |pid| json!({"pid": pid, "ppid": 1, "cpu": 0.0, "rss_kb": 1, "elapsed": "00:01", "name": "p", "path": "/p"});
+            (0..n).map(|pid| serde_json::from_value(one(pid)).expect("a process")).collect()
+        };
+        let mut s = crate::init();
+        s.debug.processes = list(360);
+        let mut rt = rune::Runtime::new(
+            s,
+            |s: &State, _| processes_view::<State>(&s.debug, tok::theme(true)),
+            (300.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("process-359").is_some(), "the newest");
+        assert!(rt.find("processes-more").is_none());
+        rt.state.debug.processes = list(PROC_ROWS + 5);
+        rt.update(|_, _| {});
+        rt.frame(0.1);
+        assert!(rt.find("processes-more").is_some(), "what was left out is said");
+    }
 
     #[test]
     fn inspection_says_decrypting_only_when_the_device_trusts_the_ca() {

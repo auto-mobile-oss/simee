@@ -13,6 +13,7 @@ pub mod a11y;
 pub mod adb;
 pub mod apps;
 pub mod audio;
+mod ble;
 pub mod certs;
 mod clock;
 /// The clock hook, for tests of crates above this one (`clock::jump_when`).
@@ -35,6 +36,7 @@ pub mod guest_clock;
 pub mod host;
 pub mod inspect;
 pub mod install;
+pub mod keystore;
 pub mod listing;
 pub mod logcat;
 pub mod malloc_debug;
@@ -43,6 +45,7 @@ pub mod mem_wedge;
 pub mod method_trace;
 pub mod net;
 pub mod notify;
+pub mod perfetto;
 pub mod physical;
 pub mod procs;
 pub mod profile;
@@ -212,6 +215,16 @@ fn reap_when_done(mut child: std::process::Child) {
 
 /// How often a shutdown checks whether the emulator has gone.
 const SHUTDOWN_POLL: Duration = Duration::from_millis(25);
+
+/// Ends a connection from any thread: shuts the socket and wakes whoever is blocked reading it, through
+/// this clone or another. On unix `shutdown` does both; on Windows it leaves a blocked read waiting
+/// until the peer closes (#5045).
+pub(crate) fn end_connection(sock: &std::net::TcpStream) {
+    let _ = sock.shutdown(std::net::Shutdown::Both);
+    // Fails when nothing was waiting. After the shutdown, so a read that starts now ends at once.
+    #[cfg(windows)]
+    let _ = sim_winpipe::cancel_socket_io(std::os::windows::io::AsSocket::as_socket(sock));
+}
 
 /// Sends Ctrl+Break to the process group `pid` roots; whether it was sent. Only Windows has one.
 fn ctrl_break(pid: u32) -> bool {
@@ -602,7 +615,7 @@ impl Android {
             Selection::None => {
                 physical.then(|| self.physical_device(query)).flatten().ok_or_else(|| format!("no device matches `{query}`"))
             }
-            Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID")),
+            Selection::Ambiguous => Err(sim_core::device::ambiguous(&infos, query, "a UDID")),
         }
     }
 
@@ -2519,11 +2532,27 @@ impl Device {
     /// The focused field's text, from a `uiautomator dump` and the input method's EditorInfo
     /// ([`textedit::android_focused_text_command`], [`textedit::focused_text`]): about 2 s on API
     /// 33, which is why only a no-Ctrl `clear` reads it. The dump's file is this call's own.
+    ///
+    /// While simee's reader runs it holds the device's one UiAutomation connection and a dump is
+    /// killed (#4865), so a reader that answers is read instead.
     fn focused_text(adb: &apps::Adb) -> Result<String, String> {
+        if let Some(read) = Self::focused_text_by_reader(adb) {
+            return read;
+        }
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let file = format!("/data/local/tmp/simee-clear-{}-{n}.xml", std::process::id());
         textedit::focused_text(&adb.shell(&textedit::android_focused_text_command(&file), adb.deadlines.query)?)
+    }
+
+    /// The focused field's text from the UI server when one runs (none is started); `None` when none
+    /// does or its frame names no focused field.
+    fn focused_text_by_reader(adb: &apps::Adb) -> Option<Result<String, String>> {
+        if !adb.ui_running().unwrap_or(false) {
+            return None;
+        }
+        let frame = adb.ui_connect().and_then(|mut c| c.observe()).ok()?;
+        textedit::focused_text_in(&frame)
     }
 
     /// [`Self::clear_text`], finishing below API 34 with [`textedit::clear_rest`]'s bounded line
@@ -2719,6 +2748,14 @@ impl Device {
         self.console(&[format!("geo fix {longitude} {latitude}")]).map(drop)
     }
 
+    /// Takes the simulated location away: the receiver has no fix until the next one. simee's
+    /// emulator only (the stock console can set a fix, not forget it).
+    pub fn clear_location(&self) -> Result<(), String> {
+        self.console(&["geo clear".to_owned()])
+            .map(drop)
+            .map_err(|e| format!("the location can't be cleared here (simee's own emulator can, from this version on): {e}"))
+    }
+
     /// Rotates the device 90° clockwise (the virtual accelerometer) and reports what the guest
     /// did: its display's rotation once it turned, or after [`ROTATE_SETTLE`] without turning,
     /// with why it stayed (the app in front pins its orientation or keeps to one axis, auto-rotate
@@ -2834,13 +2871,30 @@ impl Device {
     }
 
     /// Moves a foldable's hinge to `posture` (the console's `posture <id>`, as stock's). Foldables
-    /// only; the emulator refuses a posture the AVD's hinge doesn't have. Under simee it returns
-    /// once the new layout is on screen (`Device::fold_shown`).
+    /// only; the emulator refuses a posture the AVD's hinge doesn't have, and under simee the error
+    /// names the ones it has. Under simee it returns once the new layout is on screen
+    /// (`Device::fold_shown`).
     pub fn posture(&self, posture: sim_core::fold::StockPosture) -> Result<(), String> {
         self.require(InputMethod::Hinge, "folding")?;
         let command = format!("posture {}", posture.id());
-        self.console(std::slice::from_ref(&command))?;
+        self.console(std::slice::from_ref(&command)).map_err(|e| self.posture_refused(posture, e))?;
         self.fold_shown(&command, FOLD_SETTLE)
+    }
+
+    /// The console's refusal `e` of `posture`, with the postures the hinge has instead of stock's
+    /// number for it (#3056). Any other error, and one from an emulator that doesn't list them,
+    /// stays as it is.
+    fn posture_refused(&self, posture: sim_core::fold::StockPosture, e: String) -> String {
+        if !e.contains("not supported") {
+            return e;
+        }
+        match self.fold_state() {
+            Ok(Some(s)) if !s.postures.is_empty() => {
+                let has = s.postures.iter().map(|p| p.name()).collect::<Vec<_>>().join(", ");
+                format!("{} has no `{}` posture (it has {has})", self.info.name, posture.name())
+            }
+            _ => e,
+        }
     }
 
     /// Folds a foldable to its folded screen (the console's `fold`: a fold-in shut, a dual-screen

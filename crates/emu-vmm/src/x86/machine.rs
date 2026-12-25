@@ -418,6 +418,7 @@ mod run {
     use emu_hvf::GuestRam;
 
     use super::{Board, Timers, load};
+    use crate::clock::GuestClock;
     use crate::hv::Hypervisor;
     use crate::vcpu::{Cpus, StopReason};
     use crate::x86::acpi::AcpiConfig;
@@ -441,6 +442,8 @@ mod run {
         pub acpi: Vec<Vec<u8>>,
         /// Where the guest's serial console (COM1) goes.
         pub console: Box<dyn std::io::Write + Send>,
+        /// The guest's clock, which drives the vCPUs (on KVM) and the board's timers.
+        pub clock: Arc<GuestClock>,
     }
 
     /// A machine whose vCPUs are running.
@@ -529,7 +532,7 @@ mod run {
     /// What a device needs of the machine it joins. On Windows nothing joins one yet.
     #[cfg_attr(hv_whpx, allow(dead_code))]
     pub(crate) struct Host<'a> {
-        pub(crate) hv: &'a Hypervisor,
+        pub(crate) hv: &'a Arc<Hypervisor>,
         pub(crate) ram: &'a Arc<GuestRam>,
         /// The PCI window above RAM ([`X86Config::high_window`]).
         pub(crate) high: Option<HighWindow>,
@@ -547,7 +550,11 @@ mod run {
             ram.write(c.gpa, &c.bytes).map_err(|e| anyhow::anyhow!("writing the {} at {:#x}: {e:?}", c.what, c.gpa))?;
         }
 
-        let time: Arc<dyn GuestNanos> = Arc::new(ClockNanos::host());
+        // Left behind by the machine before, after a reset: this one's timers start from real time.
+        cfg.clock.unbind();
+        #[cfg(hv_kvm_x86)]
+        hv.use_clock(&cfg.clock);
+        let time: Arc<dyn GuestNanos> = Arc::new(ClockNanos::new(cfg.clock));
         // Power-off and reset reach the vCPUs, which exist only once the buses are built.
         let stop_to: Arc<OnceLock<Weak<Cpus>>> = Arc::default();
         let power = {
@@ -665,6 +672,7 @@ mod tests {
                 high_window: false,
                 acpi: Vec::new(),
                 console: Box::new(Console(tx)),
+                clock: Default::default(),
             };
             let running = start(cfg).expect("start");
             assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(b'\n'), "the guest's byte on COM1");
@@ -729,8 +737,10 @@ mod tests {
             ];
             for (way, code, want) in ways {
                 let running = boot(4, &[&PRINT[..], &code, &PARK].concat());
-                assert!(held().len() > 4, "{way}: the machine's threads and descriptors are seen");
-                if want != Some(StopReason::Requested) {
+                if want == Some(StopReason::Requested) {
+                    // Only a guest that waits for the host surely runs still: the others may be gone by now.
+                    assert!(held().len() > 4, "{way}: the machine's threads and descriptors are seen");
+                } else {
                     assert!(running.wait_stop(Duration::from_secs(5)).is_some(), "{way}: still running");
                 }
                 let reason = stop(running);
@@ -739,7 +749,7 @@ mod tests {
                     // Told with where it was, not taken for a reboot, which would hide it in a boot loop.
                     None => assert!(matches!(&reason, StopReason::Fault(why) if why.contains("vcpu0: triple fault")), "{way}: {reason:?}"),
                 }
-                // The thread that kicks vCPUs out of the guest ends on its own, just after them.
+                // A joined thread can stay listed for a moment.
                 let since = Instant::now();
                 while !held().is_empty() {
                     assert!(since.elapsed() < Duration::from_secs(1), "{way}: left {:?}", held());

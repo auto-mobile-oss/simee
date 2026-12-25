@@ -1,5 +1,5 @@
-# The software Vulkan driver (lavapipe, from Mesa) simee releases from its gfxstream fork,
-# auto-mobile-oss/gfxstream (#4157, #4158): one tag and, per host, one archive pinned by size and
+# The software Vulkan driver (lavapipe, from Mesa) simee releases from its Mesa fork,
+# auto-mobile-oss/mesa (#4157, #4158): one tag and, per host, one archive pinned by size and
 # SHA-256. `emu -provision-renderer` installs it into the renderer overlay beside
 # `libgfxstream_backend` (crates/emu-sdk/src/fork.rs); the renderer is released under its own tag
 # (renderer-pin.txt), so a new lavapipe edits this file and nothing else.
@@ -11,9 +11,9 @@
 #   Each archive holds `lib64/vulkan/libvulkan_lvp.so`, `lib64/vulkan/lvp_icd.json`, `licenses/`
 #   and BUILD-INFO.json. The values are the release's own SHA256SUMS, cross-checked against
 #   `sha256sum` and the size of each downloaded asset
-#   (`gh release download --repo auto-mobile-oss/gfxstream <release>`).
-release=lavapipe-26.2.8-3
+#   (`gh release download --repo auto-mobile-oss/mesa <release>`).
+release=lavapipe-26.2.8-8
 mesa=26.2.8
 llvm=22.1.8
-asset=linux-x86_64 lavapipe-26.2.8-3-linux-x86_64.tar.gz 21050239 c50efbb0fdb6a1b3d5af576b9b1494fbe912395d21cfe0d60f5a67cdac199754
-asset=linux-arm64 lavapipe-26.2.8-3-linux-arm64.tar.gz 19730807 c2929d10863b922eb6815c0eab6bde14f63c8498fa166a74c4065fbe38a1df82
+asset=linux-x86_64 lavapipe-26.2.8-8-linux-x86_64.tar.gz 21075325 e814a2743a68cef309108e77d787bc1a014a886e2c0f45e84fb3f3e2119c1404
+asset=linux-arm64 lavapipe-26.2.8-8-linux-arm64.tar.gz 19752675 c5d375105cea4aa9314201cf4c40e69fd8376a8e1851952f4004507f23ba60fd

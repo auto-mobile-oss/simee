@@ -13,7 +13,7 @@
 //! - A window's `id` is derived from its own key (`<bundle>/<class>[n]`), so it is the same on
 //!   every read while the window lives, in every process: FNV-1a of the key, in 31 bits, the next
 //!   free id on a clash within the frame.
-//! - Windows are topmost first by kind: alerts, the keyboard, apps' windows, then SpringBoard's,
+//! - Windows are topmost first by kind: alerts, Control Center, the keyboard, apps' windows, then SpringBoard's,
 //!   each kind front to back (`ios_ax::AppOrder`); `layer` is that position (higher on top), not the window
 //!   level, which the helper doesn't read.
 //! - `keyboard` is the keyboard's state (`keyboard::of_frame`): shown, its layout and its return key.
@@ -104,12 +104,13 @@ pub fn kind(kind: WindowKind) -> &'static str {
 }
 
 /// Lower is nearer the top.
-fn stacking(kind: WindowKind) -> u8 {
-    match kind {
+fn stacking(w: &super::ios_ax::Window) -> u8 {
+    match w.kind {
         WindowKind::Alert => 0,
-        WindowKind::Keyboard => 1,
-        WindowKind::Application => 2,
-        WindowKind::System => 3,
+        WindowKind::System if super::ios_ax::covers_apps(w) => 1,
+        WindowKind::Keyboard => 2,
+        WindowKind::Application => 3,
+        WindowKind::System => 4,
     }
 }
 
@@ -121,7 +122,7 @@ pub fn window_id(key: &str) -> i64 {
 /// `o`'s windows topmost first, each as its index in `o.windows` and the `id` the frame gives it.
 pub(crate) fn window_ids(o: &Observation) -> Vec<(usize, i64)> {
     let mut order: Vec<usize> = (0..o.windows.len()).collect();
-    order.sort_by_key(|&i| stacking(o.windows[i].kind));
+    order.sort_by_key(|&i| stacking(&o.windows[i]));
     let mut ids: HashSet<i64> = HashSet::new();
     order
         .into_iter()
@@ -141,7 +142,17 @@ pub(crate) fn window_ids(o: &Observation) -> Vec<(usize, i64)> {
 /// window: what `act` acts on (#2429). Keys are given as [`observe_frame`] gives them, so a key
 /// suffixed `#n` there names the same node here. `None` when the window or the key is gone.
 pub fn locate<'a>(o: &'a Observation, window: i64, key: &str) -> Option<(&'a super::ios_ax::Window, &'a A11yNode)> {
-    let (i, _) = window_ids(o).into_iter().find(|&(_, id)| id == window)?;
+    locate_in(o, &window_ids(o), window, key)
+}
+
+/// [`locate`] with `o`'s windows and their ids given ([`window_ids`]).
+pub(super) fn locate_in<'a>(
+    o: &'a Observation,
+    order: &[(usize, i64)],
+    window: i64,
+    key: &str,
+) -> Option<(&'a super::ios_ax::Window, &'a A11yNode)> {
+    let (i, _) = order.iter().copied().find(|&(_, id)| id == window)?;
     let w = &o.windows[i];
     let mut keys = HashSet::new();
     find_keyed(&w.root, key, &mut keys).map(|n| (w, n))

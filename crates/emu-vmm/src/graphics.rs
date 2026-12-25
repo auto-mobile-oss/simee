@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use emu_hvf::GuestRam;
 
 use crate::config::GpuSpec;
+use crate::devices::goldfish_as::dma_addr;
 use crate::layout::slots;
 #[cfg(target_os = "macos")]
 use crate::pipe;
@@ -258,6 +259,10 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
         let frame = std::time::Duration::from_secs_f64(1.0 / f64::from(spec.vsync_hz.max(1)));
         crate::display::PostTicker::start_probed(spec.display.clone(), w, h, frame, POST_NOTICE_TAIL, probe)
     });
+    #[cfg(hv_kvm_x86)]
+    {
+        flags |= blob_flags(std::env::var_os("ANDROID_EMU_VK_ICD").as_deref());
+    }
     let fences = virtio::gpu::fence_handler();
     if let Some(t) = &ticker {
         let _ = TICKER.set(t.clone());
@@ -352,6 +357,40 @@ pub(crate) struct GpuPlace {
     pub(crate) page: u32,
 }
 
+/// How the renderer allocates the memory the guest maps, given the driver `ANDROID_EMU_VK_ICD` names
+/// (set before the renderer loads: `emu_gfxstream::configure_environment`). It always comes as
+/// descriptors, which [`blob_window`] maps.
+///
+/// On lavapipe it is shared memory the renderer allocates and the driver imports
+/// (`VK_EXT_external_memory_host`). Otherwise, where lavapipe can open `/dev/udmabuf`, the renderer
+/// asks it for a dma-buf per allocation, and the kernel pins the pages of those and by default
+/// refuses one over 64 MiB. Where it can't, the renderer picks shared memory by itself.
+///
+/// Every other driver allocates its own: the renderer doesn't check that a driver can import before
+/// it follows the flag, so on one that can't, every allocation the guest maps would fail.
+#[cfg(any(hv_kvm_x86, test))]
+fn blob_flags(icd: Option<&std::ffi::OsStr>) -> u64 {
+    use emu_gfxstream::flags::{USE_EXTERNAL_BLOB, USE_SYSTEM_BLOB};
+    if icd.is_some_and(|name| name == emu_gfxstream::Icd::Lavapipe.name()) {
+        USE_EXTERNAL_BLOB | USE_SYSTEM_BLOB
+    } else {
+        USE_EXTERNAL_BLOB
+    }
+}
+
+/// The GPU's host-visible region, with each blob mapped through its own descriptor
+/// ([`virtio::blob_window`]).
+#[cfg(hv_kvm_x86)]
+fn blob_window(place: GpuPlace, renderer: &Arc<emu_gfxstream::Renderer>) -> Arc<virtio::blob_window::BlobWindow> {
+    let renderer = renderer.clone();
+    let export = Box::new(move |id| renderer.export_blob(id).map(|(fd, _)| fd).map_err(|e| e.to_string()));
+    let slots = virtio::blob_window::Slots {
+        map: Box::new(|host, at| crate::hv::map_raw(host, at).map_err(|e| format!("KVM memory slot: {e}"))),
+        unmap: Box::new(|at, len| crate::hv::unmap_raw(at, len).map_err(|e| e.to_string())),
+    };
+    Arc::new(virtio::blob_window::BlobWindow::new(place.shm.0, place.page, export, slots))
+}
+
 /// What [`attach_gpu`] leaves the boot.
 #[derive(Default)]
 pub(crate) struct Renderers {
@@ -382,15 +421,11 @@ pub(crate) fn attach_gpu(
     let make: GpuMaker = {
         let (width, height, display, verbose) = (spec.width, spec.height, spec.display.clone(), spec.verbose);
         Box::new(move |renderer| {
-            virtio::gpu::Gpu::new(virtio::gpu::GpuConfig {
-                width,
-                height,
-                renderer,
-                shm: place.shm,
-                window: Arc::new(virtio::gpu::HvWindow { base: place.shm.0, page: place.page }),
-                display,
-                verbose,
-            })
+            #[cfg(hv_kvm_x86)]
+            let window = blob_window(place, &renderer);
+            #[cfg(not(hv_kvm_x86))]
+            let window = Arc::new(virtio::gpu::HvWindow { base: place.shm.0, page: place.page });
+            virtio::gpu::Gpu::new(virtio::gpu::GpuConfig { width, height, renderer, shm: place.shm, window, display, verbose })
         })
     };
     if !spec.pipe_gles && RENDERER.get().is_none() {
@@ -424,14 +459,15 @@ type GpuMaker = Box<dyn FnOnce(Arc<emu_gfxstream::Renderer>) -> virtio::gpu::Gpu
 /// Guest-physical → host for the renderer's DMA paths (gralloc CPU reads land in the goldfish
 /// address-space area; direct-mapped buffers may be anywhere in RAM). Returns the renderer when
 /// it took the translator, to remove at teardown.
+///
+/// What the renderer writes there isn't reported ([`GuestRam::wrote`]): it asks for an address without a
+/// length, from its own threads, and doesn't say whether it reads or writes.
 fn install_dma_translator(
     r: &Arc<emu_gfxstream::Renderer>,
     ram: Arc<GuestRam>,
     area: Option<Arc<GuestRam>>,
 ) -> Option<Arc<emu_gfxstream::Renderer>> {
-    let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| {
-        ram.host_range(gpa, 1).or_else(|| area.as_ref().and_then(|a| a.host_range(gpa, 1))).map_or(std::ptr::null_mut(), |h| h.as_ptr())
-    });
+    let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| dma_addr(Some(&ram), area.as_ref(), gpa));
     match r.set_dma_translator(Some(translate)) {
         Ok(()) => Some(r.clone()),
         Err(e) => {
@@ -727,6 +763,27 @@ mod tests {
     }
 
     #[test]
+    fn mapped_memory_is_the_renderers_own_only_on_lavapipe() {
+        use emu_gfxstream::flags::{USE_EXTERNAL_BLOB, USE_SYSTEM_BLOB};
+        use emu_gfxstream::{Icd, named_driver_environment};
+        let named = |manifest: &str| {
+            let env = named_driver_environment(std::path::Path::new(manifest));
+            env.into_iter().find(|(k, _)| *k == "ANDROID_EMU_VK_ICD").and_then(|(_, v)| v)
+        };
+        let ours = |icd: Icd| Some(std::ffi::OsString::from(icd.name()));
+        for (icd, system) in [
+            (ours(Icd::Lavapipe), true),
+            (named("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"), true),
+            (ours(Icd::SwiftShader), false),
+            (named("/usr/share/vulkan/icd.d/radeon_icd.json"), false),
+        ] {
+            let flags = blob_flags(icd.as_deref());
+            assert_ne!(flags & USE_EXTERNAL_BLOB, 0, "{icd:?}: always as descriptors");
+            assert_eq!(flags & USE_SYSTEM_BLOB != 0, system, "{icd:?}");
+        }
+    }
+
+    #[test]
     fn pipe_guests_get_no_virtio_gpu_extensions() {
         let has = |f: &str, want: &str| f.split(',').any(|x| x == want);
         let pipe = renderer_features(false, true, &[], None);
@@ -896,8 +953,7 @@ mod tests {
         .expect("caps thread");
         assert!(caps > 0, "no capability sets");
         let ram = Arc::new(GuestRam::new(RAM_BASE, 16 << 20).expect("ram"));
-        let translate: emu_gfxstream::DmaTranslator =
-            Box::new(move |gpa| ram.host_range(gpa, 1).map_or(std::ptr::null_mut(), |h| h.as_ptr()));
+        let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| dma_addr(Some(&ram), None, gpa));
         assert!(r.set_dma_translator(Some(translate)).is_ok());
         let _ = r.set_dma_translator(None);
         println!("vulkan ok: {}, capsets: {caps}", emu_gfxstream::vulkan_ok());

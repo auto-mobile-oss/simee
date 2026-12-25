@@ -18,15 +18,17 @@ mod display_server;
 #[cfg_attr(not(hv), allow(dead_code))]
 mod fold;
 mod golden;
-// Builds and tests everywhere; only a boot on the hypervisor serves it.
-#[cfg_attr(not(hv), allow(dead_code))]
+// Builds and tests everywhere; only a boot on emu's own board serves it.
+#[cfg_attr(not(boots), allow(dead_code))]
 mod grpc;
-// Builds and tests everywhere; only a boot on the hypervisor serves it.
-#[cfg_attr(not(hv), allow(dead_code))]
+// Builds and tests everywhere; only a boot on emu's own board serves it.
+#[cfg_attr(not(boots), allow(dead_code))]
 mod grpc_machine;
 #[cfg(windows)]
 mod host_windows;
 mod instance;
+#[cfg_attr(not(boots), allow(dead_code))]
+mod locale;
 #[cfg_attr(not(boots), allow(dead_code))]
 mod netsim;
 mod on_signal;
@@ -41,6 +43,7 @@ mod report_console;
 mod sdk_root;
 #[cfg(soft)]
 mod software;
+mod stock_console;
 #[cfg(hv_hvf)]
 mod vkprobe;
 
@@ -629,7 +632,7 @@ fn android_support(macos: Option<sim_core::support::Version>) -> std::result::Re
 /// `-avd NAME -dry-run`: prints the boot plan without booting (on any host), and fails if the
 /// image is missing files the boot reads.
 fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode> {
-    let avd = env.load(name)?;
+    let avd = opts.load(env, name)?;
     let renderer = if cfg!(boots) { instance::renderer(&avd) } else { None };
     let plan = instance::BootPlan::new(&avd, opts, renderer);
     print!("{plan}");
@@ -665,9 +668,34 @@ fn boot(_: &emu_avd::Env, name: &str, _: &args::Opts, _: std::sync::mpsc::Receiv
     anyhow::bail!("cannot boot {name}: {NO_BOOT}{INTEL_MAC}")
 }
 
+/// Starts the stock gRPC service (#1336) when it was asked for, `-grpc <port>` or
+/// `SIMEE_EMU_GRPC` (off otherwise, as stock), and returns its lines of the advertisement: empty
+/// when it isn't running. A failure to start is said on stderr and doesn't end the boot.
+#[cfg(boots)]
+fn start_grpc(inst: &instance::Instance, opts: &args::Opts) -> String {
+    let env = std::env::var(grpc::GRPC_VAR).ok();
+    let started = match grpc::wanted(opts.grpc, env.as_deref()) {
+        Ok(None) => return String::new(),
+        Ok(Some(port)) => grpc::start(port, grpc_services(inst, opts)).map_err(|e| e.to_string()),
+        Err(e) => Err(e),
+    };
+    match started {
+        Ok(server) => {
+            if opts.verbose {
+                eprintln!("emu: gRPC on 127.0.0.1:{}", server.port);
+            }
+            server.advertisement()
+        }
+        Err(e) => {
+            eprintln!("emu: gRPC not started: {e}");
+            String::new()
+        }
+    }
+}
+
 /// What the gRPC service reaches: the audio taps, and the unary methods' input devices, frame
 /// store and run state.
-#[cfg(hv)]
+#[cfg(boots)]
 fn grpc_services(inst: &instance::Instance, opts: &args::Opts) -> grpc::Services {
     let plan = inst.plan(opts);
     let mut services = grpc::Services::new(
@@ -765,7 +793,7 @@ fn boot(
         eprintln!("emu: {off}");
     }
     profile::hypervisor_boot(opts.profile.as_deref()).map_err(anyhow::Error::msg)?;
-    let avd = env.load(name)?;
+    let avd = opts.load(env, name)?;
     if let Some(why) = instance::wrong_arch(&avd) {
         anyhow::bail!(why);
     }
@@ -824,7 +852,7 @@ fn boot(
         })?;
     }
 
-    let avd = env.load(name)?;
+    let avd = opts.load(env, name)?;
     emu_vmm::launch::mark("AVD config parsed");
     let inst = instance::Instance::prepare(&avd, opts)?;
     emu_vmm::launch::mark("instance prepared (ports, display, devices' state)");
@@ -861,6 +889,7 @@ fn boot(
         inst.console_port,
         console::ConsoleInfo {
             avd_name: avd.name.clone(),
+            instance_id: inst.instance_id.clone(),
             stop: stop.clone(),
             display: inst.display.clone(),
             inputs: inst.inputs.clone(),
@@ -879,6 +908,7 @@ fn boot(
             audio: inst.audio_tap.clone(),
             audio_tee: console::audio_tee(&avd.dir, &inst.audio_tap),
             mic: std::sync::Arc::new(emu_vmm::audio::mic::Mic::new(inst.audio_inject.clone())),
+            ble: inst.ble.clone(),
             fold: fold.clone(),
             balloon: inst.balloon.clone(),
             guest_ram_bytes: inst.plan(opts).ram_bytes,
@@ -896,31 +926,7 @@ fn boot(
         report_console::report(spec, inst.console_port).map_err(anyhow::Error::msg)?;
     }
     let _advert_guard = AdvertGuard(&held);
-    // The stock gRPC service's audio methods (#1336), advertised beside the console port. Off
-    // unless asked for, as stock: `-grpc <port>` or SIMEE_EMU_GRPC.
-    let env = std::env::var(grpc::GRPC_VAR).ok();
-    let grpc_lines = match grpc::wanted(opts.grpc, env.as_deref()) {
-        Ok(None) => String::new(),
-        Ok(Some(port)) => {
-            let services = grpc_services(&inst, opts);
-            match grpc::start(port, services) {
-                Ok(server) => {
-                    if opts.verbose {
-                        eprintln!("emu: gRPC on 127.0.0.1:{}", server.port);
-                    }
-                    server.advertisement()
-                }
-                Err(e) => {
-                    eprintln!("emu: gRPC not started: {e}");
-                    String::new()
-                }
-            }
-        }
-        Err(e) => {
-            eprintln!("emu: gRPC not started: {e}");
-            String::new()
-        }
-    };
+    let grpc_lines = start_grpc(&inst, opts);
     *held.advert.lock().unwrap_or_else(|e| e.into_inner()) =
         console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), &grpc_lines);
     // Live display + input for the desktop app (<avd>/simee/display.sock).

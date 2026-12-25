@@ -20,7 +20,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::Role;
 use super::wire::{Node, ObserveFrame, Window};
 
 /// The largest request the server reads (its `MAX_REQUEST`): room for a long `set_text`.
@@ -405,8 +404,8 @@ pub struct Held {
 /// is passed over with its subtree; an iOS node's `flags` aren't that reader's (a secure field
 /// carries `password` alone, #4494), so none is passed over for them (#4508). An iOS element marked
 /// `native.duplicate_of`, a copy of another (#4453), is passed over too. `None` when no window's
-/// tree holds the pixel. In an iOS window what draws nothing and takes no touch (`Blank`) answers
-/// only where nothing else does (#4749).
+/// tree holds the pixel. In an iOS window a container that only lays out others answers only where
+/// nothing else does (#4749, #4852; `hit.rs`, the walk `a11y_element` shares).
 pub fn hit_test(frame: &ObserveFrame, display: i64, x: i32, y: i32) -> Option<(&Window, &Node)> {
     let mut windows: Vec<&Window> =
         frame.windows.iter().filter(|w| w.display == display && w.root.is_some() && w.bounds.contains(x, y)).collect();
@@ -415,35 +414,9 @@ pub fn hit_test(frame: &ObserveFrame, display: i64, x: i32, y: i32) -> Option<(&
     let ios = frame.platform == "ios";
     windows.into_iter().find_map(|w| {
         let root = w.root.as_ref()?;
-        let nothing = ios.then_some(Blank { window: w.bounds, under: false });
-        deepest(root, x, y, ios, nothing).or_else(|| deepest(root, x, y, ios, None)).map(|n| (w, n))
+        let path = if ios { crate::hit::path(root, x, y, &|_| true) } else { crate::hit::top(root, x, y, &visible) };
+        path.and_then(|p| p.last().copied()).map(|n| (w, n))
     })
-}
-
-/// The classes UIKit lays over an iOS app's content that hand on every touch not on their contents.
-const PASS_THROUGH: [&str; 2] = ["_UITouchPassthroughView", "_UIFloatingBarContainerView"];
-
-/// The groups with no actions that a hit test of an iOS window looks past: one as large as the window
-/// (a container, as `ios_act::press_point` has it), a pass-through view, and the unlabeled ones in
-/// one (iOS 27.2's Settings has a floating bar's container, labeled "Toolbar", over its whole list).
-#[derive(Clone, Copy)]
-struct Blank {
-    window: super::Bounds,
-    /// In a pass-through view.
-    under: bool,
-}
-
-impl Blank {
-    fn passes(node: &Node) -> bool {
-        node.native.get("class").and_then(Value::as_str).is_some_and(|c| PASS_THROUGH.contains(&c))
-    }
-
-    fn is(self, node: &Node) -> bool {
-        let unlabeled = node.label.as_deref().is_none_or(str::is_empty);
-        node.role == Role::Group
-            && node.actions.is_empty()
-            && (node.bounds == Some(self.window) || Blank::passes(node) || self.under && unlabeled)
-    }
 }
 
 /// Whether the pixel (`x`, `y`) is on `display`'s screen: an error naming the size when it is
@@ -462,32 +435,9 @@ pub fn check_point_on_display(frame: &ObserveFrame, display: i64, x: i32, y: i32
     }
 }
 
-fn visible(node: &Node, ios: bool) -> bool {
-    // A copy of another element (iOS lists some twice, #4453) doesn't answer: the original does.
-    if node.native.contains_key(super::ios_dupes::DUPLICATE_OF) {
-        return false;
-    }
-    match node.native.get("flags").and_then(Value::as_array) {
-        Some(flags) if !ios => flags.iter().any(|f| f == "visible_to_user"),
-        _ => true,
-    }
-}
-
-/// The deepest visible node of `node`'s tree holding the pixel, past what `skip` looks past.
-fn deepest(node: &Node, x: i32, y: i32, ios: bool, skip: Option<Blank>) -> Option<&Node> {
-    if !visible(node, ios) {
-        return None;
-    }
-    match node.bounds {
-        Some(b) if !b.contains(x, y) => return None,
-        _ => {}
-    }
-    let inner = skip.map(|b| Blank { under: b.under || Blank::passes(node), ..b });
-    if let Some(hit) = node.children.iter().rev().find_map(|c| deepest(c, x, y, ios, inner)) {
-        return Some(hit);
-    }
-    // A node without a box (a grouping container) is never the answer itself.
-    node.bounds.filter(|_| !skip.is_some_and(|b| b.is(node))).map(|_| node)
+/// Whether Android says `node` is visible to the user.
+fn visible(node: &Node) -> bool {
+    node.native.get("flags").and_then(Value::as_array).is_none_or(|flags| flags.iter().any(|f| f == "visible_to_user"))
 }
 
 #[cfg(test)]

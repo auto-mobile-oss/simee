@@ -7,4 +7,4 @@
 - **MCP toolsets:** `audio`
 - **Parameters:** `device, path?(.wav); iOS: mute?, set?`
 
-Capture this device's audio output; returns capture_id. iOS: a process tap (no driver); mute silences it on the host meanwhile. Android: emu's sound card's playback tap, the PCM the guest plays as it wrote it (a WAV at path, or a file of simee's that the stop measures and removes); one capture per device; simee's emu only
+Capture this device's audio output; returns capture_id. iOS: a process tap (no driver); mute silences it on the host meanwhile. Android: emu's sound card's playback tap, the PCM the guest plays as it wrote it (a WAV at path, or a file of simee's that the stop measures and removes); one capture per device; simee's emu only. iOS needs the System Audio Recording permission for the app that started simee; without it a tap starts and is silent, and macOS has no public way to read it, so `permission` {name, state: granted|likely_missing|unknown, note} is inferred: likely_missing (with a `warning` that says how to allow it) when the device played for 1 s and only digital silence came

@@ -573,6 +573,22 @@ pub fn select(devices: &[DeviceInfo], query: &str) -> Selection {
     }
 }
 
+/// The error for a `query` [`select`] found ambiguous among `devices`: what to give instead (`fix`)
+/// and the devices to choose between, by id, name, platform and state (#4785). Those are the ones
+/// `select` weighed: the booted devices for `booted`, else the devices of that name, narrowed to
+/// the booted ones when several are.
+pub fn ambiguous(devices: &[DeviceInfo], query: &str, fix: &str) -> String {
+    let any = query.eq_ignore_ascii_case("booted");
+    let named: Vec<&DeviceInfo> = devices.iter().filter(|d| any || d.name == query).collect();
+    let booted: Vec<&DeviceInfo> = named.iter().copied().filter(|d| d.state == DeviceState::Booted).collect();
+    let mut rows: Vec<String> = if any || booted.len() > 1 { booted } else { named }
+        .iter()
+        .map(|d| format!("{} ({}, {}, {})", d.udid, d.name, d.platform.label(), d.state.as_str()))
+        .collect();
+    rows.sort();
+    format!("`{query}` matches several devices; use {fix}: {}", rows.join("; "))
+}
+
 /// Whether `query` is an adb emulator serial, `emulator-<console port>` (case-insensitive, port
 /// digits only).
 pub fn is_emulator_serial(query: &str) -> bool {
@@ -1194,6 +1210,13 @@ mod tests {
         assert_eq!(select(&ds, "booted"), Selection::None);
         let both = [dev("A", "x", DeviceState::Booted), dev("B", "y", DeviceState::Booted)];
         assert_eq!(select(&both, "booted"), Selection::Ambiguous);
+        assert_eq!(
+            ambiguous(&both, "booted", "a UDID"),
+            format!(
+                "`booted` matches several devices; use a UDID: {}",
+                both.iter().map(|d| format!("{} ({}, iOS, Booted)", d.udid, d.name)).collect::<Vec<_>>().join("; ")
+            )
+        );
     }
 
     /// #1465: a device is found by any identifier it has: UDID, AVD name, display name, or the adb

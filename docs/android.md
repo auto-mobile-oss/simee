@@ -23,7 +23,7 @@ to use fewer resources.
 | Storage | virtio-blk with indirect descriptors, event-idx, and discard/write-zeroes (hole punching). System and vendor are copy-on-write in memory; userdata, cache and metadata persist per AVD. Userdata is created by a native ext4 formatter (no `mkfs.ext4`) |
 | Boot | Full Android boot to `sys.boot_completed`: 9.5 s cold, 3.5 s warm (stock: 22.9 s and 17.1 s; [benchmarks](benchmarks.md)); first boot formats and encrypts `/data`. System images from API 29 on; emu refuses older ones up front with the reason (`EMU_ALLOW_OLD_IMAGES=1` boots them anyway, to work on them). API 29 and 30 draw with the GLES encoder over the goldfish `opengles` pipe: each pipe gets a render channel of its own in the renderer, as stock gives it ([performance notes](#performance-notes)); API 30 `google_apis` first-boots in 18.0 s (stock 17.0 s), and both idle at 2.1–2.9% of a host core (stock 3.7–5.4%; [benchmarks](benchmarks.md#api-29-and-30-first-boots-and-idle-host-cpu)); the board has no virtio-gpu for them (their kernels oops on it, and stock gives them none). They also get adb over `qemud:adb` (a client that connects first waits for adbd's `accept`), the reference RIL's `qemud:gsm` modem, and `logcat -Q`'s `logcat` stream from stock's `qemu.cmdline` and `qemu.logcat` properties. API 29 `default` warm-boots in 4.8 s (stock 6.4 s) and first-boots in 3.7 s (stock 4.8 s); its first boot runs the host GLES on SwiftShader, since ANGLE on Metal faults there ([performance notes](#performance-notes)); API 29 `default` and API 30 `google_apis` pass the AutoMobile harness (40 of 41 on API 30, 35 of 41 on API 29; device snapshots and video recording fail, and rotation and dark theme on API 29 fail on stock too; since the touch screen became stock's `virtio_input_multi_touch_1` (#69), AutoMobile's injected taps, multi-touch and pinch are canceled on API 30, 2026-11-26). API 31 and 32 draw over the same pipe with no virtio-gpu (bootconfig `gltransport=pipe`, as stock gives every image): the gralloc mapper inside their `media.swcodec` opens the GLES transport to read color buffers, and their SELinux policy denies `mediaswcodec` the render node (`avc: denied { read write } ... name="renderD128" scontext=u:r:mediaswcodec:s0 tcontext=u:object_r:gpu_device:s0`) but not the goldfish pipe, so over virtio-gpu `screenrecord`'s encoder crashed ([#64](https://github.com/auto-mobile-oss/simee/issues/64)). API 33 guests set up address-space graphics with the protocol before the renderer's; the GPU translates it (`virtio/legacy_asg.rs`, [#39](https://github.com/auto-mobile-oss/simee/issues/39)). API 31 to 33's GLES is the encoder on a renderer with GL, as stock runs them, since their ANGLE finds SurfaceFlinger no EGL config. Images without `AndroidbootProps2` (API 30 and older, kernels without bootconfig) get stock's legacy kernel command line (`qemu.*` names) instead of bootconfig |
 | adb | virtio-vsock with a host bridge on `console port + 1`, announced to the adb server. `adb shell`/`root`/`push` work, and the device shows up about 8 s after launch on a warm boot. The host's key (`~/.android/adbkey.pub`) is pre-authorized through bootconfig (`androidboot.qemu.adb.pubkey`) on API 31 and newer. API 29 and 30 user-build images (`google_apis_playstore`) can't take it: their adbd reads no key property (only `/adb_keys` on the verity-checked system partition and `/data/misc/adb/adb_keys`), and their `/data` is metadata-encrypted with `/data/misc` under an FBE policy init sets itself, so the host can't seed the file either ([#2278](https://github.com/auto-mobile-oss/simee/issues/2278)). So emu authorizes the key on their first boot (no user data yet: a new AVD, or `-wipe-data`): that boot is a debug boot (`-debug-boot`'s ramdisk), and once it completes emu runs `adb root`, pushes the key to `/data/misc/adb/adb_keys` (`chown system:shell`, `chmod 640`, `restorecon`) with the SDK's adb, sets `persist.sys.usb.config=adb` so init stores it, and reboots the guest, which boots normally in the same process (the image says `none`; on a plain first boot system_server turns adb on near the end and init stores `adb`, but the debug boot already has adb on, so without the setprop nothing is stored and the normal boot starts no adbd and stays `offline`, [#3554](https://github.com/auto-mobile-oss/simee/issues/3554); an AVD first-booted before the fix needs `-wipe-data`); `emu: boot completed` is printed for that second boot, so `-create-avd` builds its golden on these images too ([#2295](https://github.com/auto-mobile-oss/simee/issues/2295)). Until the key is read back from the device, `<avd>/simee/authorize-pending` marks the AVD, so a start after an interrupted first boot (emu killed in the debug boot or the push) debug-boots and authorizes again. adb's directory is `ANDROID_USER_HOME` when set, else `~/.android`. With no `~/.android/adbkey.pub`, emu takes the key from `adbkey`, or makes the pair in adb's format first, as adb does on first use. It needs the `google_apis` image of the same level (for the debug boot's SELinux policy) and the SDK's adb: without either, emu warns (with the `emu -provision <api> -tag google_apis -abi <abi>` line), boots unauthorized as before, and tries again on the next first boot. `-read-only` and `-debug-boot` boots skip it. `google_apis` (userdebug) images of those levels don't check keys |
-| Apps | The API's `install`, `uninstall`, `launch`, `terminate`, `apps` and `open_url` run on Android devices through the host's `adb` (the SDK's platform-tools, else the PATH), so they work on a stock emulator's AVD too, with iOS's parameters and result shapes. `install` is `adb install -r` for an `.apk` (an `.aab` through `bundletool` when it is on the PATH, else an error that says so); `uninstall` is `pm uninstall`; `launch` starts the package's own first launcher activity (`cmd package query-activities --brief --components`, so an app with two, as a debug build with LeakCanary's "Leaks" alias has, never gets the system's chooser), runs `am start -W` (`-S` when `restart` is true, the default, as iOS terminates first) and returns the app's `pid` from `pidof`, polled for up to 3 s (null when no process is named for the package), with the `activity` it started; `terminate` is `am force-stop`; `apps` lists third-party packages (`all` adds the system's) as bare package names, without labels, which need `aapt` or a `dumpsys` per package; `open_url` is `am start -a android.intent.action.VIEW -d`. Package names and URLs are validated and quoted before they reach the guest's shell. Every adb call has a deadline (an install or `pm uninstall` 300 s, `am start` 30 s, the rest 10 s); one past it is killed and reported by its command line, and each `.aab` install builds in a scratch directory of its own. `launch`'s `args`, `env` and `shaped` are refused on Android. Tested against a fake adb; not yet timed on a booted device |
+| Apps | The API's `install`, `uninstall`, `launch`, `terminate`, `apps` and `open_url` run on Android devices through the host's `adb` (the SDK's platform-tools, else the PATH), so they work on a stock emulator's AVD too, with iOS's parameters and result shapes. `install` is `adb install -r` for an `.apk` (an `.aab` through `bundletool` when it is on the PATH, else an error that says so); `uninstall` is `pm uninstall`; `launch` starts the package's own first launcher activity (`cmd package query-activities --brief --components`, so an app with two, as a debug build with LeakCanary's "Leaks" alias has, never gets the system's chooser), runs `am start -W` (`-S` when `restart` is true, the default, as iOS terminates first) and returns the app's `pid` from `pidof`, polled for up to 3 s: the process named for the package, else the one the activity is declared in (null when neither shows up), with the `activity` it started; `terminate` is `am force-stop`; `apps` lists third-party packages (`all` adds the system's) as bare package names, without labels, which need `aapt` or a `dumpsys` per package; `open_url` is `am start -a android.intent.action.VIEW -d`. Package names and URLs are validated and quoted before they reach the guest's shell. Every adb call has a deadline (an install or `pm uninstall` 300 s, `am start` 30 s, the rest 10 s); one past it is killed and reported by its command line, and each `.aab` install builds in a scratch directory of its own. `launch`'s `args`, `env` and `shaped` are refused on Android. Tested against a fake adb; not yet timed on a booted device |
 | Console | `adb emu` / telnet console with token auth: `avd name`, `ping`, `kill`, `sensor set\|get\|status`, `event send\|text`, `geo fix`, `finger touch\|remove`, `power`, `rotate`, `sms send`, `gsm call\|accept\|busy\|cancel\|hold\|list\|voice\|data\|status\|signal` (`gsm data` in any state but home or roaming drops the guest's IP packets both ways at eth0's NAT until data is registered again. Wi-Fi is off by default (`EMU_VIRTIO_WIFI=1` turns it on), so on a default device that is all guest IP traffic, DNS included, and only adb, which doesn't cross the NAT, keeps working; with `EMU_VIRTIO_WIFI=1` Wi-Fi traffic is unaffected. Stock's console sets `android_net_disable` but doesn't stop traffic: on an API 36 google_apis AVD, stock's guest reports data out of service while HTTP still answers, and simee's guest keeps reporting data in service while no IP traffic passes (checked 2026-12-10, #160). The API 31+ radio HAL takes data registration from `+CREG` and only stores `+CGREG`/`+CEREG`, so `dumpsys telephony.registry` keeps data in service there and the guest sees its mobile network stop passing traffic; checked in an API 36 guest on 2026-12-10, #160), `screenshot` turned upright as the guest rotated its display (as `adb screencap` is), `network speed|delay|status` (stock's presets, numbers and report, seeded by `-netspeed`/`-netdelay`; applied live in the NAT, `crates/emu-vmm/src/net/shape.rs`: a token bucket per direction, 0 = unlimited, each direction holds about a second of its rate and drops past that, as a bottleneck does (except small control frames, ARP replies and payload-free TCP segments, which take a bounded reserve of 16 frames past it), with TCP held back by the download queue's room; unshaped devices take the plain path with no shaper; inbound frames are delayed by a latency between min and max, in order. Verified in unit tests over loopback only: not yet measured in a guest under `network speed edge`, and `network speed` doesn't change the radio's reported data type), simee's `network loss <percent>|<up>:<down>|none` (stock has no loss command: each direction drops that percent of the guest's TCP, UDP and ICMP packets at the NAT, never ARP and never adb, which doesn't cross the NAT; drawn from a random stream per direction seeded once per boot; `network status` adds a download and an upload loss line while either is set; unit-tested with fixed seeds, not yet measured in a guest), simee's `network flows` (`tcp <guest end> <remote> <unix ms>` a line: when each TCP connection the guest opened reached the NAT as a SYN, on the host's clock, kept after the flow closes until the same ends open again, the 4096 most recent; `connections {bytes:true}`' Android `opened`, since the guest kernel keeps no open time), simee's `network dns` (`dns <id> <asked ms|-> <answered ms|-> <type> <rcode|-> <name> [<TYPE>=<value>/<ttl>]...` a line: the last 512 DNS messages to or from port 53 that crossed the NAT, kept raw in reused buffers behind their own lock, apart from the TCP path's (the NAT never waits on it: a message that arrives while the console copies the log goes unlogged) and joined into lookups when asked; `connections`' Android `host` and its `dns` rows, #651), `redir add\|del\|list` (stock's syntax and replies; TCP and UDP, see Network), `avd snapshot` (answers as stock does without snapshot support: `save`/`load` are a `KO`, `list` is empty, `del` succeeds), plus simee's `touch`, `clipboard` (`get`/`set` join words with single spaces; `get-hex`/`set-hex <hex>` carry the exact UTF-8 bytes, and a bare `set-hex` clears; `status` answers `pending`, `delivered` or `no-guest`; a command line is at most `clipboard set-hex ` plus the hex of the 16 MiB clipboard the pipe takes from the guest, so a saved clipboard always fits back: a longer line gets `KO: line over <n> bytes` and the session ends, #1420; before authentication a line is at most 4096 bytes, stock's line buffer, and at most 16 sessions wait to authenticate (64 sessions in all): a newcomer past that takes the place of the oldest one still unauthenticated after 500 ms, or is told `KO: too many console connections` and closed, #1586), `frames` (and `frames stats [window_s]`: the always-on frame monitor's rate, intervals and long frames, every guest post stamped on the host, #665), `sms list`, `xr` (Android XR), `car` (Automotive), `clock` (guest time: freeze, resume, step, rate; [Guest clock](#guest-clock)) |
 | Discovery | `-list-avds`, `pid_<pid>.ini` running-instance file, `emulator-<port>` serial on stdout |
 | Graphics | Home screen and apps render. virtio-gpu with gfxstream contexts on the host GPU: the guest's GLES through ANGLE on its Vulkan and, on images that map it (API 36 and newer, `VulkanVirtualQueue`), its UI and SurfaceFlinger drawn with Skia on that Vulkan, as stock's `GuestAngle` mode does, so the renderer runs without a GL backend (see "Vulkan-only renderer" below) (only on ANGLE images; see "Which images get the Vulkan-only renderer"); Vulkan on MoltenVK (lavapipe fallback); Vulkan composition without GL, GL composition (as stock) when the renderer keeps GL for a guest on the GLES encoder (#1542). Host-visible memory via blob mapping; goldfish address space (PCIe, shared-slot allocator) and goldfish pipe (refcounted color buffers) for the ranchu gralloc; guest `screencap` and host screenshots both work |
@@ -98,16 +98,17 @@ emulator accepts it, that is a reason to file an issue (the fixture is then repl
 
 | Class | Flags | What emu does |
 |---|---|---|
-| Implemented | `-avd`/`@name`, `-port`, `-report-console`, `-quit-after-boot`, `-ports`, `-id`, `-android-serialno`, `-delay-adb`, `-shell`, `-shell-serial stdio`, `-cores`, `-memory`, `-read-only`, `-writable-system`, `-wipe-data`, `-show-kernel`, `-verbose`/`-debug-init`, `-logcat`, `-logcat-output`, `-no-boot-anim`, `-no-window`, `-no-audio`/`-noaudio`, `-audio none`, `-allow-host-audio`, `-gpu`, `-grpc`, `-netspeed`, `-netdelay`, `-netfast`, `-camera-back`, `-camera-front`, `-prop`, `-sysdir`, `-kernel`, `-ramdisk`, `-system`/`-image`, `-vendor`, `-data`, `-accel`/`-no-accel` (software mode only), `-accel-check`, `-list-avds`, `-version`, `-help` | acts on it |
+| Implemented | `-avd`/`@name`, `-port`, `-report-console`, `-quit-after-boot`, `-ports`, `-id`, `-android-serialno`, `-delay-adb`, `-shell`, `-shell-serial stdio`, `-cores`, `-memory`, `-read-only`, `-writable-system`, `-wipe-data`, `-show-kernel`, `-verbose`/`-debug-init`, `-logcat`, `-logcat-output`, `-no-boot-anim`, `-no-window`, `-no-audio`/`-noaudio`, `-audio none`, `-allow-host-audio`, `-gpu`, `-grpc`, `-netspeed`, `-netdelay`, `-netfast`, `-camera-back`, `-camera-front`, `-prop`, `-timezone`, `-change-locale`, `-change-language`, `-change-country`, `-selinux`, `-lowram`, `-append-userspace-opt`, `-bootchart`, `-dalvik-vm-checkjni`, `-feature` (the names below), `-phone-number`, `-no-sim`, `-sysdir`, `-kernel`, `-ramdisk`, `-system`/`-image`, `-vendor`, `-data`, `-accel`/`-no-accel` (software mode only), `-accel-check`, `-list-avds`, `-version`, `-help` | acts on it |
 | Harmless | `-skin`, `-skindir`, `-keyset`, `-scale`, `-dpi-device`, `-metrics-to-file`, `-metrics-collection`, `-idle-grpc-timeout`, `-grpc-tls-key`, `-grpc-tls-cert`, `-grpc-tls-ca`, `-grpc-allowlist`, `-engine`, `-debug`, `-charmap`, `-studio-params`, `-audio-in`, `-audio-out`, `-cpu-delay`, `-onion`, `-onion-alpha`, `-onion-rotation`, `-trace`, `-code-profile`, `-shared-net-id`, `-nand-limits`, `-gps`, `-waterfall`, `-stdouterr-file`, `-sim-access-rules-file`, `-rootcanal-default-commands-file`, `-rootcanal-controller-properties-file`, `-icc-profile`, `-help-keyset-file`, `-accel`, `-window-size`, `-lcd-scaling-factor`, `-display-modality`, `-crash-report-mode`, `-perf-stat`, `-google-maps-key`, `-adb-path`, `-monitor-adb`, `-vulkan-validation-exclude-filter`, `-vulkan-validation-include-filter`, `-qt-hide-window`, `-grpc-use-token`, `-grpc-use-jwt`, `-no-skin`, `-noskin`, `-no-jni`, `-nojni`, `-use-system-libs`, `-no-hidpi-scaling`, `-no-mouse-reposition`, `-no-location-ui`, `-no-metrics`, `-metrics-to-console`, `-restart-when-stalled`, `-ranchu`, `-no-cache`, `-nocache`, `-no-snapshot`, `-no-snapshot-load`, `-no-snapshot-save`, `-no-snapshot-update-time`, `-skip-adb-auth`, `-is-restart`, `-dynamic_skin`, `-enable-kvm`, `-raw-keys`, `-useaudio`, `-fixed-scale`, `-no-nested-warnings`, `-detect-image-hang`, `-no-accel`, `-log-detailed`, `-log-nofilter`, `-grpc-ui`, `-hands-in-space`, `-no-display-layout`, `-no-snapstorage`, `-use-keycode-forwarding`, `-vulkan-validation`, `-debug-<tag>`, `-debug-no-<tag>`, `-help-<option>` | no effect on the guest here; `emu: no effect here, ignored: ...` (`-no-snapshot*` and `-no-cache` match emu: every boot is a full boot) |
-| Unsupported | `-packet-streamer-endpoint`, `-feature`, `-virtualscene-poster`, `-dns-server`, `-http-proxy`, `-timezone`, `-snapshot`, `-snapstorage`, `-selinux`, `-radio`, `-cache-size`, `-gsm-modem`, `-phone-number`, `-change-language`, `-change-country`, `-change-locale`, `-wifi-client-port`, `-wifi-server-port`, `-wifi-tap`, `-wifi-tap-script-up`, `-wifi-tap-script-down`, `-wifi-user-mode-options`, `-tcpdump`, `-acpi-config`, `-bootchart`, `-screen`, `-check-snapshot-loadable`, `-camera-delay-adjust`, `-netsim-args`, `-record-session`, `-save-path`, `-ui-only`, `-systemui-renderer`, `-vsync-rate`, `-gnss-file-path`, `-gnss-grpc-port`, `-multidisplay`, `-append-userspace-opt`, `-avd-arch`, `-modem-simulator-port`, `-net-socket`, `-net-tap`, `-net-tap-script-up`, `-net-tap-script-down`, `-network-user-mode-options`, `-vmnet-bridged`, `-vmnet-end-address`, `-vmnet-start-address`, `-vmnet-subnet-mask`, `-virtio-console`, `-usb-passthrough`, `-unix-pipe`, `-wifi-mac-address`, `-wifi-socket`, `-qemu-top-dir`, `-snapshot-list`, `-no-passive-gps`, `-no-sim`, `-webcam-list`, `-force-snapshot-load`, `-netsim`, `-no-netsim`, `-lowram`, `-wait-for-debugger`, `-xts`, `-google`, `-fishtank`, `-hotplug-multi-display`, `-no-direct-adb`, `-camera-hq-edge`, `-dalvik-vm-checkjni`, `-legacy-fake-camera`, `-no-ethernet`, `-vmnet-isolated`, `-vmnet-shared`, `-qcow2-for-userdata`, `-share-vid`, `-qemu ...` | the guest or a client behaves differently from stock; `emu: not implemented, ignored: ...` |
+| Unsupported | `-packet-streamer-endpoint`, `-feature` (the names emu doesn't act on, below), `-virtualscene-poster`, `-dns-server`, `-http-proxy`, `-snapshot`, `-snapstorage`, `-radio`, `-cache-size`, `-gsm-modem`, `-wifi-client-port`, `-wifi-server-port`, `-wifi-tap`, `-wifi-tap-script-up`, `-wifi-tap-script-down`, `-wifi-user-mode-options`, `-tcpdump`, `-acpi-config`, `-screen`, `-check-snapshot-loadable`, `-camera-delay-adjust`, `-netsim-args`, `-record-session`, `-save-path`, `-ui-only`, `-systemui-renderer`, `-vsync-rate`, `-gnss-file-path`, `-gnss-grpc-port`, `-multidisplay`, `-avd-arch`, `-modem-simulator-port`, `-net-socket`, `-net-tap`, `-net-tap-script-up`, `-net-tap-script-down`, `-network-user-mode-options`, `-vmnet-bridged`, `-vmnet-end-address`, `-vmnet-start-address`, `-vmnet-subnet-mask`, `-virtio-console`, `-usb-passthrough`, `-unix-pipe`, `-wifi-mac-address`, `-wifi-socket`, `-qemu-top-dir`, `-snapshot-list`, `-no-passive-gps`, `-webcam-list`, `-force-snapshot-load`, `-netsim`, `-no-netsim`, `-wait-for-debugger`, `-xts`, `-google`, `-fishtank`, `-hotplug-multi-display`, `-no-direct-adb`, `-camera-hq-edge`, `-legacy-fake-camera`, `-no-ethernet`, `-vmnet-isolated`, `-vmnet-shared`, `-qcow2-for-userdata`, `-share-vid`, `-qemu ...` | the guest or a client behaves differently from stock; `emu: not implemented, ignored: ...` |
 | Boot-changing | `-initdata`, `-sdcard`, `-partition-size`, `-cache`, `-datadir`, `-encryption-key`, `-init-data`, `-fuchsia` | stock boots other images, disks or another OS with them, so ignoring one boots a different device; refused by default, and with `-simee-lenient-flags` a `emu: not implemented, ignored (stock boots something else with it): ...` line |
 | Unknown | any other name | refused as stock refuses it: `unknown option: -name` and `please use -help for a list of valid options` on stderr, exit status 1 |
 
 The Boot-changing row is an error by default (exit 1 and `refusing stock flags that change what boots`, naming each flag and `-simee-lenient-flags`); with `-simee-lenient-flags` it is a warning. `-strict-flags` turns the Harmless, Unsupported and Boot-changing rows into errors (exit 1, all offenders named), lenient or not. The
 gRPC service Android Studio's Running Devices talks to is partly there (`-grpc`: `streamAudio`,
 `injectAudio`, `getStatus`, `sendTouch`, `sendKey`, `getScreenshot` and `setVmState`); every other
-method answers UNIMPLEMENTED.
+method answers UNIMPLEMENTED. On x86_64 Linux only emu's own board (`EMU_X86_BOARD=native`) serves
+it; the QEMU board says it doesn't (#5050).
 
 `-report-console` and `-quit-after-boot` (#3594) follow stock 37.2.13 as measured on API 36 AVDs:
 the report is the bare decimal port (no newline) sent before the guest starts, with stock's error
@@ -179,6 +180,59 @@ AVDs (google_apis arm64) on 2026-12-12:
   mode shows the console but doesn't send it stdin, and x86 boards don't read it either.
 - `-shell-serial stdio` is `-shell`; stock's other character devices (`tcp::4444,server,nowait`,
   `fdpair:3:6`) are refused with an error naming `stdio`.
+
+### Guest configuration flags
+
+These flags (#3595) follow stock 37.2.13 as measured on google_apis arm64 AVDs of API 30 and API 36
+on 2026-12-25. "Bootconfig" is `/proc/bootconfig` on API 31 and later; older images get the same
+entries on the kernel command line, under the same name unless one is given. The parsing and the
+names are in `crates/sim-core/src/guest_flags.rs`.
+
+| Flag | What the guest gets |
+|---|---|
+| `-timezone Europe/Paris` | the boot property `qemu.timezone`, which the guest stores in `persist.sys.timezone`, and the zone in the modem's network time, which is where API 30 takes it from on a first boot. A name without a `/` (`CET`, `UTC`) isn't taken: the host's zone is used, as in stock, and emu says so |
+| `-change-locale fr-FR`, `-change-language fr`, `-change-country CA` | `persist.sys.locale` (`fr-FR`; `fr-CA` for the language and country together, `fr` for the language alone), with `persist.sys.language` and `persist.sys.country` for their flags, set through adb once the guest has booted, then a restart of the framework (`ctl.restart zygote`), so the screen goes back to the boot animation once. `-change-country` alone leaves the locale as it was, as in stock |
+| `-selinux permissive` | bootconfig `androidboot.selinux=permissive`; `disabled` is permissive too, with stock's notice. Any other mode is refused |
+| `-lowram` | the AVD's `hw.ramSize` with no memory added to it, `androidboot.dalvik.vm.heapsize` a quarter of it (576 MB at most), and with 512 MB or less the boot property `ro.config.low_ram=true`. The guest has to accept it: under SELinux enforcing the API 30 and 36 images refuse it from `qemu-props`, from stock and emu alike, so `ro.config.low_ram` stays unset there |
+| `-append-userspace-opt K=V` | bootconfig `K=V` as typed, no prefix added (repeatable; it replaces an entry of emu's own) |
+| `-bootchart N` | bootconfig `androidboot.bootchart=N`, 1 to 900 (0 is none). `/data/bootchart` stayed empty in stock's own API 36 boot: init records only when `/data/bootchart/enabled` exists |
+| `-dalvik-vm-checkjni` | bootconfig `androidboot.dalvik.vm.checkjni=1`; `android.checkjni=1` on API 30 and older |
+| `-phone-number 5551234567` | the SIM's own number (`EF_MSISDN`), which the guest shows as `+5551234567`, as in stock. Up to 15 digits |
+| `-no-sim` | no SIM card: `gsm.sim.state` is `ABSENT` and the phone is out of service |
+| `-feature Name`, `-feature -Name` | turns an image feature on or off for this launch, over the image's `advancedFeatures.ini`; several can be joined by commas. `ANDROID_EMULATOR_FEATURES` takes the same list, and the flag wins |
+
+Where emu differs from stock on purpose:
+
+- `-no-sim` works on every image. Stock 37.2.13 ignores it on API 36, whose modem is its modem
+  simulator (`gsm.sim.state` stayed `LOADED`); on API 30 the SIM is `ABSENT` in both. A phone with no
+  SIM has no mobile data, and emu gives images no Wi-Fi by default, so such a guest is offline
+  unless it joins emu's access point (`-feature VirtioWifi`, API 31 and later; then
+  `adb shell cmd wifi connect-network AndroidWifi open` if the guest doesn't by itself).
+- A guest that is already in the locale the flags name isn't restarted: the property persists, so only the first boot pays. Stock
+  restarts the framework on every boot with the flag.
+- A Play Store image has no `su`, so its guest may refuse the locale; emu then prints a warning.
+- `-append-userspace-opt` refuses a key the kernel's bootconfig parser can't read, which would lose
+  every other property.
+
+The `-feature` names emu acts on are `DeviceSkinOverlay`, `DeviceStateOnBoot`, `GuestAngle`,
+`VirtioDualModeMouse`, `VirtioSndCard`, `VirtioWifi`, `VulkanVirtualQueue`, `YUV420888toNV21` and
+`YUVCache`. `GuestAngle` takes effect on API 34 and later: emu draws older guests with the image's
+own GLES driver whatever it says. Every other name is ignored with a warning (`-strict-flags` refuses it), because emu has
+one fixed answer for what it switches:
+
+- the board: `VirtioInput`, `VirtioMouse`, `VirtioTablet`, `VirtioVsockPipe`, `VirtconsoleLogcat`,
+  `ModemSimulator`, `MultiDisplay`, `Uwb`, `CarVHalTable`, `HardwareDecoder`, `VirtioGpuNext`. Each device
+  is there because the image needs it, and emu has no second one to swap in. (Stock with
+  `-ModemSimulator` on API 36 has no working telephony at all);
+- how the guest is booted: `AndroidbootProps`, `AndroidbootProps2`, `DynamicPartition`, `SystemAsRoot`,
+  `EncryptUserData`, `KernelDeviceTreeBlobSupport`. They follow from the image, and another answer
+  doesn't boot it;
+- the renderer: `Vulkan` and the other `Vulkan*` names, `GLDirectMem`, `GLDMA`, `GLAsyncSwap`,
+  `HostComposition`, `RefCountPipe`, `Minigbm`. gfxstream gets its feature list from emu;
+  `EMU_RENDERER_FEATURES` changes it. `ForceSwiftshader`, `ForceLavapipe` and the like are `-gpu`'s modes;
+- the host: `HVF`, `KVM`, `HYPERV`, `WindowsHypervisorPlatform`, the snapshot, window, netsim and
+  camera names. emu has no such part, or one that isn't optional;
+- `Wifi`: older images' `virt_wifi`, which emu doesn't offer.
 
 ## Linux hosts with KVM
 
@@ -332,7 +386,9 @@ an avdmanager AVD; emu has no snapshots and ignores those keys. (Earlier builds 
 AVDs the stock emulator runs list as `Booted`. simee's `emu` advertises itself in a
 `pid_<pid>.ini` in `~/Library/Caches/TemporaryItems/avd/running` (the stock discovery directory,
 which macOS or a cache cleaner may empty: `emu` watches the directory (kqueue on macOS, inotify on
-Linux; no timer, #2722) and writes its file back, #832; on Windows it checks every 200 ms).
+Linux; no timer, #2722) and writes its file back, #832; on Windows it checks every 200 ms). On Linux it also writes it where
+stock does and other tools look: `$XDG_RUNTIME_DIR/avd/running`, or `/run/user/<uid>/avd/running`
+without that variable (#5050).
 A stock emulator run with `-grpc` empties that directory at its start and exit and keeps only
 entries whose process's executable path has `emulator` in it or is stock's qemu binary, so simee
 starts `<dir>/emu` as `<dir>/emulator/emu`, a hard link to it (#984): `sim-android` links it before
@@ -713,6 +769,14 @@ for the current Android SDK License). So an SDK set up by Android Studio or `sdk
 flag, a later simee run isn't asked again, and the stock tools see simee's acceptance. A revised
 license text has a new hash and asks again. `-dry-run` names the license and needs no acceptance.
 
+**A JDK, for Gradle projects (#4396).** simee itself needs none, and `emu -provision-package` installs
+Android packages only. Building an app with Gradle (`simee build-app`, `./gradlew assembleDebug`,
+`connectedDebugAndroidTest`) needs a JDK on the `PATH` or in `JAVA_HOME`: JDK 17, which the Android
+Gradle plugin has needed since 8.0. `sudo apt-get install -y openjdk-17-jdk-headless` on Debian and Ubuntu,
+`brew install --cask temurin@17` on a Mac, `winget install EclipseAdoptium.Temurin.17.JDK` on Windows. A
+newer one works up to what the project's Gradle supports. `build_app` puts that command first in `errors` when
+the build found no JDK, or one it can't run on. A project built with Bazel can download its own.
+
 **System images by short name (#3673).** `simee tooling images [list|install|remove] [NAME...]`
 (API method `tooling_images`) names an image as `API[/tag]`: `36`, `36/play`
 (`google_apis_playstore`), `34/aosp` (`default`), `37.0/google_apis_ps16k`. The ABI is always the
@@ -867,7 +931,7 @@ so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
 which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
 `libxshmfence`), released from
-the same fork under its own tag, `lavapipe-26.2.8-3`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-8`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -1002,7 +1066,11 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   qcow2 overlay in the boot's temporary directory with the SDK's image as its backing file
   (`emu_vmm::qcow2`, #4723). That covers `default` and `google_apis`. On any other API 35 image,
   `google_apis_playstore` included (its vendor partition isn't ext4), the renderer's YUV cache stays
-  off and the image's decoder crashes, since with it on the whole display would restart.
+  off and the image's decoder crashes, since with it on the whole display would restart. API 35's
+  `default` image gets a second fix the same way (#4726): its Vulkan driver works out the deadline
+  of a fence wait with no timeout wrongly, so a wait during which the guest's clock passed a whole
+  second never ended, and a boot could stay on its animation. `google_apis` ships the corrected
+  driver.
 
 - **CPU: QEMU's TCG, 11.1 or newer, one translator thread per vCPU.** It is the fastest
   translator available and is multi-threaded; a translator library (Unicorn) runs one thread
@@ -1076,6 +1144,12 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   vCPU can run the breakpoint after the patch finished: that was the `int3` panic in
   `__kmem_cache_alloc_node`, three CPUs at once. Turning it off cost nothing measurable
   ([benchmarks](benchmarks.md#software-mode-through-emu--avd)).
+- **Interrupt time counts against the thread it interrupts** (`tsc=noirqtime` on the x86 boards'
+  command line, #5009). Linux holds real-time threads to 95% of a CPU, but a kernel that trusts its time stamp counter
+  counts interrupt time apart, and a thread polling with sleeps shorter than arming its timer takes then stays under the
+  limit while nothing else runs. Beside such a thread (1 µs sleeps, API 36, KVM inside a VM), an ordinary one got 0% of the CPU
+  in 5 s on simee's own board, and 3.9% with this option, on the QEMU board or 2.4% on the stock emulator, whose guests use
+  kvm-clock. Without it, 1 of 48 first boots of the XR image stalled.
 - **Guest: the x86_64 images on x86_64 hosts**, with stock's x86 board (virtio-pci: `system.img`
   at `00:03.0`, so `androidboot.boot_devices=pci0000:00/0000:00:03.0`, and the fstab's metadata at
   `00:06.0`). They run guest code 1.8 to 2.0 times as fast as arm64 images, which take 13% longer to
@@ -1328,6 +1402,14 @@ rootcanal, as stock emulators on one host do (#435, #1454).
 - **Failure**: a group whose netsimd can't be started or reached prints why and boots with the
   built-in controller. A link that drops (netsimd restarted) reconnects every 500 ms and sends the
   device again; the guest's stack restarts its controller as it does on stock.
+- **A simulated BLE peripheral** (#2524): `ble_peripheral` (console `ble start|set|status|stop`) puts one
+  in the guest's radio range as one more device in the group, with a name, an address and GATT services of the
+  caller's (`emu_vmm::bt::ble`). Without a group there is no radio to put it in, and a start says so. The radio
+  is netsimd's, so every device in the group sees the peripheral and it can't be shown to one of them alone;
+  devices of other groups and stock emulators never see it. One runs per device, one central connects
+  at a time, and it doesn't advertise meanwhile. It has no pairing or encryption. It ends with `stop` or with the
+  emu process that runs it, not with the API session that started it, and it keeps the group's netsimd running
+  while it is there. Not yet checked with an app on a booted AVD.
 
 ### What stock does (evidence, 2026-12-01)
 
@@ -1693,7 +1775,7 @@ run state (`grpc::tests`). Every other method answers `UNIMPLEMENTED`.
   attaches to advertises no service.
 - Plaintext HTTP/2 on 127.0.0.1 only. Every call needs `authorization: Bearer <token>`. The
   port and a fresh 128-bit token are in the running-instance file
-  (`~/Library/Caches/TemporaryItems/avd/running/pid_<pid>.ini`: `grpc.port=`, `grpc.token=`),
+  (`~/Library/Caches/TemporaryItems/avd/running/pid_<pid>.ini`, on Linux also `$XDG_RUNTIME_DIR/avd/running/`: `grpc.port=`, `grpc.token=`),
   which emu writes 0600 (owner only; on Windows the per-user directory's access list). The
   token is compared in constant time.
 - Limits, since anything on the host can connect before it authenticates: 8 connections at
@@ -1734,17 +1816,25 @@ opens the playback stream (48 kHz stereo S16, 2176-byte periods in an 8704-byte 
 UI sound or a ringtone preview, and a minute of logcat after that has no audio HAL errors. The
 looping ringtone preview on the phones logs `AudioTrack: pauseAndWait: timeout expired` (a
 warning in the player's client, about every 3 s while it loops). Not yet booted with the card:
-Automotive, XR; capture from a real microphone.
+XR; capture from a real microphone.
 
 An I/O buffer may carry at most the stream's buffer and no more than its ring holds (1 s):
 longer chains complete as a bad message without being read, so a guest can't make the card
 copy, decode or allocate gigabytes.
 
-**Needs a real boot.** Whether the car image reaches the launcher with these two pieces; that
-the VHAL connects and `car get gear` answers; that the kernel's `virtio_snd` driver binds on
-virtio-mmio and `caremu` opens card 0 (its mixer has no controls, which its init loop
-tolerates); and the rest of the car stack (EVS, cluster display, rotary controller), which
-simee doesn't model.
+**Booted** (2026-12-25, `system-images;android-34-ext9;android-automotive;arm64-v8a` r6, an
+`automotive_1024p_landscape` AVD, headless): the image reaches the car launcher in 13 s. The VHAL connects: `car get
+gear` and `cmd car_service get-property-value` give the same gear, and a gear set with `vehicle` reads back in the car.
+The `virtio_snd` card binds (`/dev/snd/pcmC0D0p` and `pcmC0D0c`). `rotary` drives the car's own rotary service: in Settings, 1, 3 and -2 `ticks` moved
+the focus that many rows, `press: down` and `up` went to the navigation bar and back, and `select` opened the row
+(`uiautomator dump` restarts that service and loses the focus, so read the focus some other way).
+
+Sound plays through the car's audio HAL (`caremu`) on card 0 (2026-12-25, #5142): a 1000 Hz and a 440 Hz tone, played with `AudioTrack` as
+media and as navigation guidance, came back in `audio_capture_start`'s file at 999.98 and 440.05 Hz and at the level they were written
+(peak 0.25), and neither the HAL nor `audioserver` restarted. It isn't clean yet: on a busy Mac, 9 of 14 runs of 5 s had 1 to 8 slips of
+about 15 ms, and a phone image had none in 4 (#5168). The card's mixer has only the two channel maps.
+
+**Not checked:** the microphone in a car. EVS and the cluster display aren't modeled.
 
 **Checked offline** against `system-images;android-34-ext9;android-automotive;arm64-v8a` r5
 (`scripts/inspect-image.py`, `emu -avd Car34 -dry-run`): the image ships `build.prop` beside it,
@@ -1814,10 +1904,27 @@ the runtime):
   host's wall time. The wall time a guest reads at boot or after a suspend then agrees with its
   counter. While running, Linux's `CLOCK_REALTIME` follows the counter by itself.
 
-Where it applies: Hypervisor.framework (Apple silicon). On KVM and in software mode the clock
-stays unbound: `clock status` says `applied=no`, and a change is a `KO` that says nothing was
-applied and gives what the model would have done. KVM needs `ClockBackend` (the gate before
-each `KVM_RUN`, and `KVM_ARM_SET_COUNTER_OFFSET`). A reboot starts the clock over at real time.
+Where it applies: Hypervisor.framework (Apple silicon), and simee's own x86 board on KVM (#4824). On
+arm64 KVM and on QEMU the clock stays unbound: `clock status` says `applied=no`, and a change is a `KO`
+that says nothing was applied and gives what the model would have done. arm64 KVM needs `ClockBackend`
+(the gate before each `KVM_RUN`, and `KVM_ARM_SET_COUNTER_OFFSET`). A reboot starts the clock over at
+real time.
+
+On x86 (`hv/kvm_x86.rs`) the counter is the time stamp counter, and three clocks move together:
+
+- Each vCPU sets its own TSC offset (`KVM_VCPU_TSC_OFFSET`, Linux 5.16; `clock` is unbound below that)
+  on its thread, after the gate.
+- KVM works out when a local APIC timer fires as the guest arms it, from the offset of that moment. So
+  a held vCPU puts its deadline away, or it would fire into a frozen guest, and arms it again under the
+  new offset.
+- kvm-clock, which the guest may read instead of the TSC, is set to follow the counter
+  (`clock::PairedClock`), and each vCPU tells the guest it was paused, so its lockup detectors start
+  over.
+
+The PIT, RTC and HPET count the same guest time. A halted x86 vCPU waits in the kernel, so a step asks
+for its deadline with a kick. `clock vtimer` stays a `KO` there: the TSC isn't the host's monotonic
+clock, so a recording maps the guest's stamps by its adb pair. `scripts/ci/x86-native-clock.sh` checks
+all of this from inside a guest whose four CPUs are busy reading four clocks.
 
 Not yet verified on a device (#187's checks, which need a Mac):
 
@@ -2447,6 +2554,12 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   lowest load (18) still posted 328 frames with 15% janky. SurfaceFlinger kept one PID through every
   Vulkan run with nothing in the crash buffer. The glasses streaming repro can't run on r7 or
   r8: neither carries the `ai_glasses_compatible` tag nor the Glasses apps.
+- **The NAT acknowledges a guest's data at once.** smoltcp's default waits 10 ms before it
+  acknowledges less than a full segment. A guest socket with Nagle on holds its next small write
+  until then, so a request sent as headers and then a small body took 10 ms more. Two one-byte
+  writes 2 ms or so apart from the guest's `nc` reached the host 12.1 ms apart before and 3.4 ms
+  after (medians of 120, API 36, M3 Max, not a quiet host, 2026-12-25). Bulk transfers are as fast:
+  200 MB up at 793 and 812 MB/s, down at 2.79 and 2.80 GB/s, medians of 24 before and after (#3936).
 - **vsock without intermediate copies.** adb (and every qemud pipe) rides vsock. Host bytes were
   copied into the connection's queue, out of it into a packet `Vec`, and then into the guest's
   buffer; now the adb forwarder hands its buffer over, the worker takes it over when nothing is
@@ -2571,6 +2684,12 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   alerts and criticals print, and dmesg still has everything. Stock passes `console=0` then and
   prints nothing. Measured with `EMU_EXIT_PROFILE` (`scripts/farm-bench-android.sh`, details in
   docs/farm-android.md): exits to boot_completed 516k → 77–109k, idle 4.5k → 122–154 exits/s.
+- **adb's first connection.** The adb server connects before the guest's adbd listens, and a guest
+  refuses that vsock connection. emu asks again every 25 ms for the first 30 s, then every 500 ms
+  (one thread per waiting client), so adb has the device sooner after adbd starts: on a warm API 36
+  boot `adb get-state` says `device` 113 ms after init starts adbd instead of 210 ms (medians of
+  nine boots each, polled every 50 ms, M3 Max under other load, 2026-12-25). `sys.boot_completed`
+  doesn't move (#3933).
 - **goldfish-logcat.** `init.ranchu.rc` runs `logcat -f /dev/hvc1` all the time. hvc1 had no
   backend, so logcat restarted every ~5 s. The virtio-console's third port (unnamed, so a console
   port, which makes it hvc1) now backs it. Its output is discarded with filter `*:S` unless
@@ -2906,6 +3025,23 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   - Profile apps with `-e cpu-clock` (or `task-clock`) on both emulators. Perfetto's `linux.perf`
     callstack sampling needs the same: a `SW_CPU_CLOCK` timebase, not a hardware counter.
 
+### The GPU driver in first-stage init, x86 (#4983)
+
+On an x86_64 image whose kernel is 6.12 or later (API 37), the kernel's memory self-test
+(`test_meminit.ko`) holds `dlkm_loader` for 1.7 to 3.8 s, so `virtio-gpu.ko` loads after
+surfaceflinger first wants a GPU; it aborts (`Could not initialize Vulkan RenderEngine!`) and init
+restarts it 5 s later. emu now adds `virtio-gpu.ko` and its dependencies to the ramdisk archive
+`-balloon` uses (`emu_avd::balloon_driver::gpu`), so first-stage init loads it before surfaceflinger
+starts. The rule reads the image: the module must be in `system_dlkm`, `vendor_dlkm` or vendor's
+`/lib/modules`, and its vermagic must name a 6.12 or later kernel (API 36's 6.6 spends 0.1 s in the
+test and needs nothing). A missing module or dependency is one line on stderr and the boot goes on as
+before. arm64 is left alone until somebody has tried it on a Mac. Not done: blocking the test with
+`module_blacklist=test_meminit`, which makes `dlkm_loader` fail its last check and keeps
+`bt_vhci_forwarder` from starting.
+
+Measured in the issue (GitHub runner, KVM, 37.2 `default`, 4 CPUs, 4096 MB, arms taking turns, medians
+of 6): boot completed 18.0 s (17.7 to 18.1) before, 13.2 s (12.9 to 13.4) with the driver loaded early.
+
 ### Post-boot tail of a golden clone (#2720)
 
 What a clone of a settled golden does between `sys.boot_completed` and settled (the API's
@@ -3178,8 +3314,20 @@ isn't in `backend::DECLARED` until it is).
 - `trim_memory` at a level the process already has or is past answers `already: true`; `am` calls that repeat an error.
 - `memory_pressure {mb}` keeps a shell process holding `mb` MiB of random bytes (at most 8192, for an hour at most).
   Stock backend has no helper binary to build, so the holder is a shell variable; peak use while it fills is about twice `mb`.
-- `kill_profile {profile, bundle_id}` applies a bundle of the kinds above, as data in `sim_core::fault::PROFILES`. The
-  first three share an id with AutoMobile's `KillProfiles.ts` and keep only the steps `fault` can do: `samsung-sleeping`
-  (restricted standby bucket; no battery unplug), `samsung-auto-disable` (hibernation; no runtime-permission revoke),
-  `recents-swipe-kill` (`am kill`; the app isn't sent home first). `doze-restricted` is simee's own: Doze plus the
-  restricted bucket. `on: false` undoes the steps that can be undone, in reverse.
+- `kill_profile {profile, bundle_id}` does what a phone maker's battery manager does to an app: AutoMobile's 21 recipes
+  by the same ids (`samsung-deep-sleeping`, `xiaomi-autostart-off`, `huawei-powergenie`, …), as data in
+  `sim_core::kill_profile::PROFILES`, plus simee's own `doze-restricted`. `fault_state {profiles: true}` lists them with
+  their steps, what each leaves out, and how well it is grounded: most are inferred from community reports. They
+  reproduce what the app sees, not the vendor's firmware or its trigger.
+  - `on: false`, or `reset`, puts back the battery, buckets, app ops, permissions, hibernation and screen as they were
+    before the first step, in reverse. A force-stop can't be undone: open the app.
+  - An app op Android keeps at another mode is a `note` in that step's result, not an error: API 36 leaves
+    `SCHEDULE_EXACT_ALARM` at `default` for an app that never asked for it.
+  - `boot_receivers` predicts whether the app would hear a boot, from its receivers, permission and stopped state. Adb
+    isn't allowed to send `BOOT_COMPLETED`.
+  - `screen-off-stop` waits a minute with the screen off before it stops the app.
+- `integrity` is what the device shows an app's root and emulator checks: AutoMobile's 11 signals. `signals` or a
+  `preset` plants or hides an `su`, `Superuser.apk` and `otacerts.zip` as apps see them and sets SELinux's mode;
+  `reset` puts it back. The files are overlays in zygote's mount namespace, which each app started later copies, so the
+  AVD needs no `-writable-system`, nothing is written to the image, and adb keeps its own `su`. The overlays show in an
+  app's `/proc/self/mounts`. `ro.*` properties and `Build` fields are the image's own and stay as they are.

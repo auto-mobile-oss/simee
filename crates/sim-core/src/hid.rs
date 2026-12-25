@@ -120,6 +120,9 @@ impl Button {
         let source = match (self, form_factor) {
             (Self::Home, _) => 0x0,
             (Self::Lock, _) => 0x1,
+            // An iPhone's side button is the one that locks it. The watch's source (0xbb8) does
+            // nothing there (iOS 27.2, #4858), and dtuhidd has one usage for both.
+            (Self::Side, Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable)) => 0x1,
             (Self::Side, _) => 0xbb8,
             (Self::Siri, _) => 0x40_0002,
             (Self::ApplePay, _) => 0x1f4,
@@ -724,6 +727,15 @@ mod tests {
         let why =
             apple_legacy_refusal(Button::Siri, Some(FormFactor::Tablet), "com.apple.CoreSimulator.SimRuntime.iOS-27-2").expect("iPad");
         assert!(why.contains("iOS 27.2"), "names the runtime: {why}");
+    }
+
+    #[test]
+    fn an_iphones_side_button_is_its_lock_button() {
+        for f in [FormFactor::Phone, FormFactor::Tablet, FormFactor::Foldable] {
+            assert_eq!(Button::Side.apple_press(Some(f)), Button::Lock.apple_press(Some(f)), "{f:?}");
+        }
+        assert_eq!(crate::dtuhidd::button_usage(Button::Side), crate::dtuhidd::button_usage(Button::Lock));
+        assert_eq!(Button::Side.apple_press(Some(FormFactor::Watch)).map(|p| p.source), Some(0xbb8));
     }
 
     #[test]

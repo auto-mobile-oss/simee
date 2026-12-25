@@ -16,7 +16,8 @@
   on the aws-lc-rs provider, whose aws-lc-sys builds C (cmake or NASM on some targets). The Linux
   cross-clippy from macOS has no cross C compiler, so `scripts/check.sh` and `cargo xtask check` run
   it, the macOS one from Linux and the Windows one from any host, with `--no-default-features` and say so; CI's Linux and
-  Windows jobs build the default features. The macOS one from Linux also sets `simee_no_apple_sdk`
+  Windows jobs build the default features. The Linux and Windows ones also set `simee_no_cross_c`, which leaves out
+  the one test that needs aws-lc whatever the features (`sim-aap`'s fake phone), and the macOS one from Linux `simee_no_apple_sdk`
   ([Linting macOS code from Linux](#linting-macos-code-from-linux)).
 - On Linux the shared core, the API, the CLI and the desktop window build and test (CI runs them
   there); there are no devices to run, since both runtimes need macOS.
@@ -230,7 +231,7 @@ touches a Windows-only file or carries the `ci:windows` label (#4219).
 
 Check it from any host, without Windows: `rustup target add x86_64-pc-windows-msvc`, then
 `cargo install cargo-xwin` (it fetches the MSVC headers and libraries; no Visual Studio) and
-`cargo xwin clippy --workspace --no-default-features --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+`cargo xwin clippy --workspace --no-default-features --config 'target.x86_64-pc-windows-msvc.rustflags=["--cfg","simee_no_cross_c"]' --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
 `cargo check --target x86_64-pc-windows-msvc` alone stops at the C dependencies' build scripts,
 which need an MSVC-compatible compiler. Tests only run on Windows (CI): a runtime failure a
 cross-check can't see shows up there. `scripts/check.sh` and `cargo xtask check` run that clippy
@@ -244,12 +245,11 @@ Windows job runs, and what a Windows contributor runs before pushing. A test kee
 equal to the script's. In CI on Windows (`GITHUB_ACTIONS` set) it skips the desktop's clippy, rustdoc
 and tests with a note: the `desktop-windows` job runs them optimized and with a GPU, and a second cold,
 unoptimized run took 44 minutes of the `windows` job's 60 (#2921). A local Windows run keeps them.
-The `windows` job also sets `SIMEE_CHECK_NEUTRAL_ELSEWHERE=1`, which skips fmt and the desktop
-and website lockfile checks: they come out the same on every host, ci.yml's `checks` runs all three
-on every pull request, and they were about 14 s (fmt) and 50 s (the lockfiles) of the job's serial
-path. Skipping only the desktop's saves nothing: the first `cargo metadata` outside the root
-workspace fetches the crates rust-cache pruned, so the website's then costs the 47 s (it was 1 s
-after the desktop's). The job is two halves beside each other (docs/build.md "Windows
+The `windows` job also sets `SIMEE_CHECK_NEUTRAL_ELSEWHERE=1`, which skips fmt, the desktop, website and
+tear lockfile checks and `ci-scope.py check`: they come out the same on every host, and ci.yml's `checks` runs the same
+commands in every run (a test compares them). They were about 14 s (fmt) and 50 s (the lockfiles) of the job's serial
+path. Skipping only some of the lockfiles saves nothing: the first `cargo metadata` outside the root
+workspace fetches the crates rust-cache pruned, so the next one pays for it. The job is two halves beside each other (docs/build.md "Windows
 in two halves"). `rest` runs `cargo xtask check` with `SIMEE_CHECK_TESTS_ELSEWHERE`, which leaves out the tests of the packages
 it names, and `SIMEE_CHECK_CLIPPY_ELSEWHERE=1`, which skips the workspace's clippy and prints why. `big` tests those
 packages and runs `cargo clippy --locked --all-targets -- -D warnings`. `rest` still runs clippy in a run of main that
@@ -548,8 +548,8 @@ build-for-testing` (`AutoMobileTVTest`, `AutoMobileVisionTest` and `CtrlProxyWat
 test --package-path ondevice/ios/control-proxy`. To run the iPhone runner on a booted simulator:
 `TEST_RUNNER_CTRL_PROXY_IOS_PORT=8765 xcodebuild test-without-building -xctestrun <the ctrlproxy-iphone-xctestrun>
 -destination id=<udid> -only-testing:CtrlProxyUITests/CtrlProxyUITests/testRunService`, then
-`curl http://127.0.0.1:8765/health` (`TEST_RUNNER_CTRL_PROXY_IOS_TIMEOUT=<s>` ends it). Build output (`build/`,
-`.gradle/`, `OnDevice.xcodeproj`, `CtrlProxy.xcodeproj`, SwiftPM's `.build`, derived data) is not tracked.
+`curl http://127.0.0.1:8765/health` (`TEST_RUNNER_CTRL_PROXY_IOS_TIMEOUT=<s>` ends it). Build output (`ondevice/out`,
+`OnDevice.xcodeproj`, `CtrlProxy.xcodeproj`, SwiftPM's `.build`, derived data) is not tracked.
 
 On Android, CtrlProxy is the `control-proxy` module's APK (`control-proxy-debug.apk`). `simee ctrlproxy <device> install --apk
 ondevice/out/android/control-proxy-debug.apk` installs it, `enable` adds its accessibility service to
@@ -1198,10 +1198,9 @@ workflows: #4318 moves them). The cost of the gate is that Windows starts after 
 | Longest of the two workflows, what a merge waited for | about 12 min 48 s (`windows.yml`) |
 
 After the move a run's wall time is `linux` plus the Windows jobs, about 5 min 42 s + 12 min 48 s,
-so about 18 min 30 s for a change that reaches Windows, until measured. The after numbers
-(the same `pr-wall-time.py` run over `ci.yml`, whose `windows` job it lists, and the share of
-pull requests that never started a Windows runner because the core failed) are recorded here once
-about 30 runs of the new workflow exist; tracked in #4318. Since #4219 a pull request that touches only
+so about 18 min 30 s for a change that reaches Windows, until measured. Measured on 2026-12-24, 13:45Z to 23:10Z, after the gate was gone again (below): 61 successful runs, median
+3 min 57 s, p90 9 min 24 s; the 7 that reached Windows, median 11 min 13 s, with `windows (rest)` waiting 2 s for a
+runner. Of the latest 30, the 27 with no Windows job took a median of 19.7 runner minutes and the 3 with one 43 to 53. Since #4219 a pull request that touches only
 shared code starts no Windows runner at all, so its wall time to `ci-ok` is the Linux jobs'. Since 2026-12-23
 the two no longer wait for `linux`: the gate saved runner minutes only when the core failed.
 
@@ -1493,12 +1492,11 @@ dependencies (#1768). The rules:
   entry beside the old one; a toolchain or Chrome pin change does the same to the
   rust-toolchain action's `rustup-*` and the chrome action's `chrome-*` entries (macOS only: Linux downloads Chrome every time and
   `emu-release` builds cold, #1977). So does a change
-  to the on-device Gradle cache's key (`ondevice-gradle-<hash>`; 3.3 GB when it held all of `~/.gradle/caches`, now only `modules-2`, `jars-*` and the wrapper, sized by the job's "Size the Gradle caches" step), to the Windows system
-  image's (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`, 1.8 GB) and to QEMU's
+  to the Windows system image's (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`, 1.8 GB) and to QEMU's
   (`qemu-<version>-<arch>-<OS>-v<N>`).
   `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per family (`scripts/ci/cache-prefix.jq`:
   rust-cache's key without its two hashes, rustup's host, Chrome's OS and arch, the system image's
-  tag and ABI, QEMU's arch and OS, `ondevice-gradle` as one, on main's ref) it keeps the most
+  tag and ABI, QEMU's arch and OS, on main's ref) it keeps the most
   recently created entry. Golden images prune themselves and are left alone. The family is the key
   without what changes with its inputs, so images with a different tag or ABI never delete each
   other (two that differ only by API level are one family: the newer replaces the older). The
@@ -1507,11 +1505,11 @@ dependencies (#1768). The rules:
   the other's entry (`scripts/test-qemu-build.sh` checks `QEMU_VERSION`). Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
   the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
-  `cache-prune.yml` runs after each finished run on main of `windows-x86-boot.yml` (saves the system image), `software-mode.yml` and
+  `cache-prune.yml` runs after each finished run on main of `windows-x86-boot.yml` (saves the system image), `software-mode.yml`, `verify.yml` and
   the post-merge desktop workflows (`post-merge-desktop-linux.yml`, `post-merge-desktop-windows.yml`)
   and after CI's nightly and manual runs (no `cache-usage` there); a push's CI run and a canceled
-  run (a pending one a newer push replaced: it never started) start none, so a push gets two
-  prunes, not one per completion (nine for one commit on 2026-12-08). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
+  run (a pending one a newer push replaced: it never started) start none, so a push gets three
+  prunes (`ci.yml`'s `cache-prune-early`, once its shorter jobs have saved and before `linux` does, is the third), not one per completion (nine for one commit on 2026-12-08). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
   and every key that changed kept two entries between runs: 11.15 GB on 2026-12-05.) A workflow
   that starts saving an entry joins `cache-prune.yml`'s list, or `cache-usage`'s `needs` for a
   CI job. Jobs that set different
@@ -1538,7 +1536,7 @@ dependencies (#1768). The rules:
   caching it (#1977). `windows-x86-boot.yml` caches only the image's `kernel-ranchu` and
   `source.properties` (about 20 MB), not the 1.8 GB system image.
 - The `cache-usage` job of `ci.yml` runs on main's pushes once CI's saving jobs are done, with
-  `actions: write` (which only it and `cache-prune.yml` have): `scripts/ci/cache-prune.sh`, then
+  `actions: write` (which only it, `cache-prune-early` and `cache-prune.yml` have): `scripts/ci/cache-prune.sh`, then
   `scripts/ci/cache-usage.sh`, which prints the
   usage, the bytes per ref, the largest entries with their last use and main's bytes per family, and
   warns past 8 GB, naming the largest families and any holding two entries (it never fails on the size). Both
@@ -1779,8 +1777,8 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   mek has none it runs lock-rules itself, only on a pull request that changes a `Cargo.lock` (2026-12-20;
   it waited a minute for the check before, on every pull request). To give the job back, restore it in
   `ci.yml` and in `scripts/ci/ci-plan.sh`.
-- `ondevice-android`: mek's `bazel` job carries `report: "ondevice-android"` (tinkworks/mek#455), so mek
-  posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
+- `ondevice-android` (cut from the pipeline during the trial below): mek's `bazel` job carries `report: "ondevice-android"`
+  (tinkworks/mek#455), so mek posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
   When `MEK_JOBS` names the job and the change reaches it, the job's own `scope` step reads that check
   (`scripts/ci/job-scope.sh`, which holds the one map from a job to its check name, `report`): green skips the
   job's steps, red is red, and no finished check in `MEK_REPORT_WAIT` seconds (default 900: mek's whole
@@ -1790,23 +1788,22 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   APKs, while `ci-ok` is a small job that can only re-run a single-binary check like lock-rules. `ci-ok` takes mek's whole
   verdict only for a `MEK_JOBS` entry with no report (or `all`). With `MEK_JOBS` unset nothing here runs.
 
-The pipeline also runs the rest of `ci.yml`'s pull request jobs, so each job's `MEK_JOBS` switch can
-hand it over. What mek's machines can't run (Windows, `/dev/kvm`) mek starts on GitHub's runners with
-`actions()` at the merge, and takes the run's conclusion (owner's choice, 2026-12-19): `windows` and
-`windows-openh264` through `ci-dispatch.yml` when a Windows file changes or the `ci:windows` label is on,
-`kvm-arm64-smoke` the same way when `simee-emu-vmm` is reached, and `simee-emu-kvm`'s KVM tests through
-`mek-kvm.yml`. That needs the mek App's Actions write permission on this repository. `lint-test` (the
-Mac) and `ondevice-android` are their own pipelines' trials.
+From January 2027 the pipeline is a speed trial: `ci.yml`'s Linux Rust jobs as shadows, each cargo command on a
+warm slot of its own, and no other machine job, so the time of the `mek` check is the time of that set. Nothing
+waits for it. The jobs, for the `MEK_JOBS` switch:
 
-Which mek checks stand for which `ci.yml` job, for its `MEK_JOBS` switch:
-
-- `checks`: `features`, `check` (desktop, website, tear), `pythonTest`, `shellLint`, `textLint`, `shellTest`, `repoRules`.
 - `linux-lint`: `lint` and `docs` with profile `ci`, and `lint` with the codec features.
-- `linux`: the two `test` partitions. `linux-tls-off`: `test` on its five packages.
+- `linux`: the two `test` partitions. It leaves out `simee-emu-kvm`'s KVM tests, which need `/dev/kvm`.
+- `linux-tls-off`: `test` on its five packages.
 - `mac-cross-lint`: `lint` and `docs` for `aarch64-apple-darwin`, and the desktop's `lint`.
 - `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.
-- `kvm-arm64-smoke`: `lint` for `aarch64-unknown-linux-gnu` and its `actions` check.
-- `windows`, `windows-openh264` and the KVM tests: the `actions` checks.
+
+Cut while the trial runs, and in `mek/pull-request.js`'s history: `checks` (`format`, `features`, `check` for desktop,
+website and tear, `pythonTest`, `shellLint`, `textLint`, `shellTest`), `ondevice-android` (`bazel`), `kvm-arm64-smoke`, and
+`windows`, `windows-openh264` and the KVM tests, which mek started on GitHub's runners with `actions()`
+(owner's choice, 2026-12-19; `mek-kvm.yml` and `ci-dispatch.yml` stay). **Don't name one of these in `MEK_JOBS`, nor
+`all`:** `ci.yml` would skip the job, and `ci-ok` would take a verdict that never ran it. Only `ondevice-android` is safe:
+with no check of its name it runs on GitHub once mek's verdict is in.
 
 ## Fly runners
 

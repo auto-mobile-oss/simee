@@ -174,6 +174,7 @@ fn a_destructive_call_without_confirmation_is_refused_and_says_how_to_confirm() 
         ("kill", json!({"device": "ci-2", "pid": 123})),
         ("clear_container", json!({"device": "ci-2", "path": "Data/Application/x"})),
         ("reset_keychain", json!({"device": "ci-2"})),
+        ("keystore", json!({"device": "ci-2", "action": "reset", "bundle_id": "com.example", "all": true})),
         // Data nothing replaces.
         ("rm", json!({"device": "ci-2", "path": "Data/x"})),
         ("uninstall", json!({"device": "ci-2", "bundle_id": "com.example"})),
@@ -572,6 +573,18 @@ fn a_stream_is_judged_by_the_device_it_shows() {
 }
 
 #[test]
+fn a_trace_is_judged_by_the_device_it_records() {
+    let rig = rig(devices_only(&["ci-*"]));
+    rig.fake.answer("traces", Ok(json!({"traces": [{"trace_id": "t-1", "device": PROD}, {"trace_id": "t-2", "device": CI_2}]})));
+    let refused = call(&rig, "trace_stop", json!({"trace_id": "t-1"}));
+    assert!(is_error(&refused) && text(&refused).contains("may not touch"), "{refused}");
+    assert!(!is_error(&call(&rig, "trace_stop", json!({"trace_id": "t-2"}))));
+    assert_eq!(rig.fake.called("trace_stop"), [json!({"trace_id": "t-2"})]);
+    let refused = call(&rig, "traces", json!({}));
+    assert!(is_error(&refused) && text(&refused).contains("name a device"), "{refused}");
+}
+
+#[test]
 fn a_recording_is_judged_by_the_device_it_records() {
     let rig = rig(devices_only(&["ci-*"]));
     let id = "rec-20261130T121500-a3f9";
@@ -873,7 +886,9 @@ fn a_read_only_client_can_look_and_nothing_else() {
     let listed = rig.response(id);
     let tools = listed["result"]["tools"].as_array().expect("tools");
     assert!(tools.iter().any(|t| t["name"] == "devices") && tools.iter().any(|t| t["name"] == "screenshot"));
-    assert!(tools.iter().all(|t| t["annotations"]["readOnlyHint"] == true), "only read-only tools are listed");
+    // `set_tool_enabled` changes no device; what it turns on is held to the same rule.
+    let others = tools.iter().filter(|t| t["name"] != "set_tool_enabled");
+    assert!(others.into_iter().all(|t| t["annotations"]["readOnlyHint"] == true), "only read-only tools are listed");
     assert!(!tools.iter().any(|t| t["name"] == "tap"));
 
     // Calling one anyway is refused, and says how to allow it.

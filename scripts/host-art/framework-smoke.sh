@@ -6,7 +6,7 @@
 #
 # <host-art-dir>   an unpacked host ART (docs/research/host-art.md section 2), whose path must
 #                  contain /host/, or the out dir of scripts/host-art/build/build.sh (its own
-#                  core-all.jar, then the image's bouncycastle, apache-xml and conscrypt).
+#                  core-all.jar).
 # <framework-dir>  scripts/host-art/extract-framework.sh's output for the image.
 # <android.jar>    any jar with the image's API level's android.* classes, to compile the probe
 #                  (the SDK's platforms/android-36/android.jar, or Robolectric's android-all).
@@ -23,14 +23,17 @@
 # about a minute, kept in <out>/layoutlib-flags) and puts android.graphics.Graphics last, after
 # the classes its registration initializes. Environment:
 #   SIMEE_HOST_ART_FLAGS      extra runtime flags (-Dkey=value ...), replacing that search
-#   SIMEE_HOST_ART_PLAIN_JNI  class prefixes uncritical.py rewrites (default: the graphics list)
+#   SIMEE_HOST_ART_PLAIN_JNI  class prefixes uncritical.py rewrites (default: the ones layoutlib
+#                             builds as plain JNI, with Parcel's form found by trying both)
 #   SIMEE_HOST_ART_LIBCORE    host (default) or image: the image's ART module jars, no boot image
 #   SIMEE_HOST_ART_APK        an APK: also initialize every class of its dex (a release build's
 #                             R8 output) in its own class loader, the framework present
+#
+# Exits 1 when a call fails (each one's line says how).
 set -euo pipefail
 
 if [[ $# -lt 4 || $# -gt 5 ]]; then
-  sed -n '2,31p' "$0" >&2
+  sed -n '2,34p' "$0" >&2
   exit 2
 fi
 # shellcheck source=lib.sh
@@ -53,8 +56,13 @@ fi
 
 # Each API call in its own process, so a native crash only loses that one.
 calls=(uri textutils arraymap bundle log sparsearray rect color systemclock systemproperties looper
-  parcel matrix path bitmap canvas paint sqlite json spannable)
+  handlerthread parcel bundleparcel matrix path bitmap pixels canvas paint glyphs staticlayout
+  motionevent build sqlite json spannable)
+works=0
 for c in "${calls[@]}"; do
   line=$(vm --calls "$c" 2>>"$out/calls.log" | grep "^call ") || line="call $c CRASHED (calls.log)"
   echo "${line:0:240}" | tee -a "$out/summary.txt"
+  [[ $line == "call $c -> "* ]] && works=$((works + 1))
 done
+echo "$works of ${#calls[@]} calls work" | tee -a "$out/summary.txt"
+[[ $works == "${#calls[@]}" ]]

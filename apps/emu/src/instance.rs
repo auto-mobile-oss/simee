@@ -15,6 +15,7 @@ use anyhow::{Context, Result, bail};
 use emu_avd::{Avd, BootConfig};
 use emu_vmm::layout::slots;
 use emu_vmm::{DiskMode, DiskPatch, DiskSpec};
+use sim_core::guest_flags;
 use sim_core::platform::{AndroidOs, SubPlatform};
 
 use crate::args::Opts;
@@ -37,8 +38,13 @@ const BASE_CMDLINE: &str = "8250.nr_uarts=1 no_timer_check console=ttyAMA0,38400
 /// `int3` in `__kmem_cache_alloc_node`, three CPUs at once, and each flip also invalidates
 /// QEMU's translations of that code. With hardware virtualization the CPU keeps that coherent,
 /// so other boards keep KFENCE.
+///
+/// And `tsc=noirqtime` (#5009). A real-time guest thread that polls with sleeps shorter than it takes
+/// to arm the timer never leaves its CPU, and what it waits for may need that CPU. Linux holds
+/// real-time threads to 95% of a CPU for that case, but not while it counts interrupt time apart: a
+/// thread interrupted by its own timer all the time looks half idle.
 const X86_CMDLINE: &str = "8250.nr_uarts=1 no_timer_check console=ttyS0,38400 keep_bootcon ndns=2 loop.max_part=7 printk.devkmsg=on \
-                           bootconfig mac80211_hwsim.radios=0 kfence.sample_interval=0";
+                           bootconfig mac80211_hwsim.radios=0 kfence.sample_interval=0 tsc=noirqtime";
 
 /// Without `-show-kernel`, only messages below KERN_ERR reach the console (emergencies, alerts,
 /// criticals, so init's FATAL lines). The PL011 traps twice per byte, and booting printed 230 KB
@@ -136,6 +142,8 @@ pub struct Instance {
     /// The `bluetooth` port's link to its group's netsimd (#435), for the life of the process;
     /// `None`: the built-in controller.
     pub bt_netsim: Option<std::sync::Arc<emu_vmm::bt::netsim::Link>>,
+    /// The simulated BLE peripheral beside the guest on that netsimd (the console's `ble`, #2524).
+    pub ble: std::sync::Arc<emu_vmm::bt::ble::Ble>,
     /// What `network speed|delay` (and `-netspeed`/`-netdelay`) ask for: the console writes it,
     /// the guest's NAT shapes by it, and it survives a guest reset.
     pub network: std::sync::Arc<std::sync::Mutex<sim_core::network::Conditions>>,
@@ -183,9 +191,9 @@ pub struct Instance {
 
 /// The `bluetooth` port's netsimd link (#435), when the device is in a netsim group: joined (or
 /// started) and recorded in `<avd>/simee/netsim.json`. Any failure prints why and leaves the
-/// built-in controller.
+/// built-in controller. With the link, what a BLE peripheral joins the same netsimd by (#2524).
 #[cfg(boots)]
-fn join_netsim(avd: &Avd, opts: &Opts, state_dir: &Path) -> Option<std::sync::Arc<emu_vmm::bt::netsim::Link>> {
+fn join_netsim(avd: &Avd, opts: &Opts, state_dir: &Path) -> Option<(std::sync::Arc<emu_vmm::bt::netsim::Link>, emu_vmm::bt::ble::Radio)> {
     let _ = std::fs::remove_file(state_dir.join(sim_core::netsim::JOINED_FILE));
     let links = std::fs::read_to_string(state_dir.join("links.json")).ok();
     let (group, from) =
@@ -219,7 +227,7 @@ fn join_netsim(avd: &Avd, opts: &Opts, state_dir: &Path) -> Option<std::sync::Ar
             if let Err(e) = crate::netsim::record(state_dir, &joined) {
                 eprintln!("emu: bluetooth: {e:#}");
             }
-            Some(link)
+            Some((link, emu_vmm::bt::ble::Radio { addr: crate::netsim::addr(joined.tcp_port), group, device }))
         }
         Err(e) => {
             eprintln!("emu: bluetooth: not joining netsim group {group} ({e:#}); using the built-in controller");
@@ -443,7 +451,7 @@ impl Instance {
         let watch = display.clone().filter(|_| follows_rotation(avd));
         let logcat =
             logcat_sink(opts, watch).with_context(|| format!("opening -logcat-output {}", opts.logcat_output.as_deref().unwrap_or("")))?;
-        let bt_netsim = join_netsim(avd, opts, &dir);
+        let (bt_netsim, radio) = join_netsim(avd, opts, &dir).unzip();
         Ok(Instance {
             avd: avd.clone(),
             console_port,
@@ -459,8 +467,9 @@ impl Instance {
             battery: Default::default(),
             clock: Default::default(),
             profiler: Default::default(),
-            telephony: Default::default(),
+            telephony: std::sync::Arc::new(emu_vmm::telephony::Telephony::with_setup(modem_setup(opts))),
             bt_netsim,
+            ble: std::sync::Arc::new(emu_vmm::bt::ble::Ble::new(radio)),
             network: std::sync::Arc::new(std::sync::Mutex::new(opts.network)),
             nat_flows: std::sync::Arc::default(),
             redirects: std::sync::Arc::default(),
@@ -604,6 +613,7 @@ impl Instance {
                 let serial = format!("emulator-{}", self.console_port);
                 let booted = self.booted.clone();
                 let adb = self.delay_adb(opts);
+                let locale = crate::locale::AtBoot::new(&self.avd, &opts.guest.locale, self.console_port);
                 Some(std::sync::Arc::new(move |event: &str| {
                     if event == "bootcomplete" {
                         // `-delay-adb`: held clients go to adbd now (the first-boot key push
@@ -618,6 +628,9 @@ impl Instance {
                         booted.store(true, std::sync::atomic::Ordering::Release);
                         // On stdout, like the launch line: tools can watch for it.
                         println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
+                        if let Some(l) = &locale {
+                            l.change();
+                        }
                         // What the boot cost the vCPUs (scripts/android-bench.sh reads vcpu0's).
                         if let Some(exits) = emu_vmm::exit_counts().filter(|_| verbose) {
                             for line in crate::exit_lines(&exits) {
@@ -785,6 +798,7 @@ impl Instance {
         });
         let started = std::time::Instant::now();
         let adb = self.delay_adb(opts);
+        let locale = crate::locale::AtBoot::new(&self.avd, &opts.guest.locale, self.console_port);
         Ok(emu_vmm::soft::Config {
             qemu,
             // Short: unix socket paths are limited to 108 bytes.
@@ -806,6 +820,9 @@ impl Instance {
                     }
                     // On stdout, like the launch line: tools can watch for it.
                     println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
+                    if let Some(l) = &locale {
+                        l.change();
+                    }
                 }
             })),
             sensors: self.sensors.clone(),
@@ -1206,6 +1223,10 @@ pub struct BootPlan {
     /// first-stage init loads from an archive after the ramdisk, or why there is none (the boot
     /// goes on; only a root shell can load it then). None without `-balloon` or in software mode.
     pub balloon_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
+    /// The x86 GPU driver (#4983, `emu_avd::balloon_driver::gpu`), loaded by first-stage init with
+    /// the balloon's, or why the image has none (the boot goes on as it was). None on arm64 (not
+    /// tried on a Mac) and on a kernel that loads it in time.
+    pub gpu_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
     /// How many times longer Android's timeouts are for this boot (`emu_avd::slow_guest`): 1
     /// unless QEMU emulates the guest's CPU.
     pub timeout_multiplier: u32,
@@ -1255,6 +1276,7 @@ impl BootPlan {
             cmdline.push_str(&extra);
         }
         let (xr, car) = (is_xr(avd), avd.is_car());
+        let ram_bytes = guest_ram_bytes(avd, opts);
         let virtio_snd = sound(xr, car, avd.image_feature("VirtioSndCard").unwrap_or(false));
         let mut plan = BootPlan {
             avd: avd.name.clone(),
@@ -1263,7 +1285,7 @@ impl BootPlan {
             ramdisk: opts.images.ramdisk.clone().unwrap_or_else(|| avd.ramdisk()),
             cmdline,
             bootconfig: BootConfig::new(),
-            boot_props: boot_props(avd, &opts.props),
+            boot_props: boot_props(avd, opts, ram_bytes),
             disks: vec![
                 disk(slots::SYSTEM, system, image_mode, "system"),
                 disk(slots::CACHE, dir.join("cache.img"), user_mode, "cache"),
@@ -1272,7 +1294,7 @@ impl BootPlan {
                 disk(slots::VENDOR, vendor, image_mode, "vendor"),
             ],
             cpus: opts.cores.unwrap_or_else(|| avd.cpus()),
-            ram_bytes: opts.memory_mb.map_or_else(|| avd.ram_bytes(), |mb| mb << 20),
+            ram_bytes,
             screen: avd.lcd(),
             renderer_why: renderer.as_ref().and_then(|r| {
                 let c = avd.sdk_root.as_deref().and_then(emu_sdk::renderer::choose_lenient)?;
@@ -1300,6 +1322,7 @@ impl BootPlan {
             // Software mode (x86_64, QEMU's TCG) has no balloon device to drive.
             balloon_driver: (opts.balloon && !avd.is_x86_64())
                 .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
+            gpu_driver: avd.is_x86_64().then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string()).transpose()).flatten(),
             timeout_multiplier: 1,
         };
         if let Some(order) = plan.balloon_driver.as_ref().and_then(|d| d.as_ref().ok()).and_then(|d| d.reporting_order()) {
@@ -1352,7 +1375,13 @@ impl BootPlan {
                 bc.set(k, v);
             }
         }
+        for (k, v) in opts.guest.bootconfig() {
+            bc.set(k, v);
+        }
         if takes_bootconfig(avd) {
+            for (k, v) in &opts.guest.userspace_opts {
+                bc.set(k, v);
+            }
             plan.bootconfig = bc;
         } else {
             // API 30 and older: kernels without bootconfig (4.14, android11-5.4) take a bootconfig
@@ -1361,7 +1390,7 @@ impl BootPlan {
             // command line instead, under the older names.
             plan.cmdline = plan.cmdline.replace(" bootconfig", "");
             plan.cmdline.push(' ');
-            plan.cmdline.push_str(&legacy_cmdline(&bc, plan.renderer.is_some()));
+            plan.cmdline.push_str(&with_userspace_opts(&legacy_cmdline(&bc, plan.renderer.is_some()), &opts.guest.userspace_opts));
             let filter = logcat_filter(avd, opts);
             let line = logcat_pipe_cmdline(&filter);
             if !line.contains(&filter.split_whitespace().collect::<Vec<_>>().join(",")) {
@@ -1395,16 +1424,24 @@ impl BootPlan {
     pub fn initrd(&self) -> anyhow::Result<Vec<u8>> {
         use anyhow::Context as _;
         let mut initrd = std::fs::read(&self.ramdisk).with_context(|| format!("reading {}", self.ramdisk.display()))?;
-        let balloon = match &self.balloon_driver {
-            Some(Ok(driver)) => match driver.archive(&initrd) {
-                Ok(archive) => archive,
-                Err(why) => {
-                    eprintln!("emu: -balloon: the driver isn't loaded at boot: {why}; a root shell can load it (`memory`)");
-                    None
+        // One archive for every driver: a second one's module lists would replace the first's.
+        let mut drivers = None::<emu_avd::balloon_driver::Driver>;
+        for (what, driver) in [("-balloon", &self.balloon_driver), ("the GPU driver", &self.gpu_driver)] {
+            match driver {
+                Some(Ok(d)) => {
+                    drivers = Some(match drivers.take() {
+                        Some(first) => first.merge(d.clone()),
+                        None => d.clone(),
+                    })
                 }
-            },
+                Some(Err(why)) => eprintln!("emu: {what}: the driver isn't loaded at boot: {why}"),
+                None => {}
+            }
+        }
+        let balloon = match drivers.map(|d| d.archive(&initrd)) {
+            Some(Ok(archive)) => archive,
             Some(Err(why)) => {
-                eprintln!("emu: -balloon: the driver isn't loaded at boot: {why}; a root shell can load it (`memory`)");
+                eprintln!("emu: the drivers aren't loaded at boot: {why}");
                 None
             }
             None => None,
@@ -1541,6 +1578,14 @@ impl std::fmt::Display for BootPlan {
             }
             Some(Err(why)) => writeln!(f, "balloon   no driver at boot: {why}")?,
         }
+        match &self.gpu_driver {
+            None => {}
+            Some(Ok(d)) => {
+                let names: Vec<&str> = d.modules.iter().map(|(n, ..)| n.as_str()).collect();
+                writeln!(f, "gpu       {} from {}, loaded at first stage (+ ramdisk archive)", names.join(", "), d.partition)?
+            }
+            Some(Err(why)) => writeln!(f, "gpu       no driver at boot: {why}")?,
+        }
         if self.timeout_multiplier > 1 {
             writeln!(f, "timeouts  Android's stretched {} times (+ ramdisk archive)", self.timeout_multiplier)?;
         }
@@ -1585,13 +1630,13 @@ impl std::fmt::Display for BootPlan {
 /// Whether the guest gets Wi-Fi (#836): a virtio mac80211_hwsim radio, an open access point
 /// ("AndroidWifi") and its own NAT, as stock gives images that enable `VirtioWifi` (API 31 and
 /// later; older images' Wi-Fi is `virt_wifi` over the NIC, which simee doesn't offer). Off by
-/// default for now; `EMU_VIRTIO_WIFI=1` turns it on for such images, `0` keeps it off. Not in
-/// software mode, whose board is QEMU's.
+/// default for now; `-feature VirtioWifi` or `EMU_VIRTIO_WIFI=1` turns it on for such images, `0`
+/// keeps it off. Not in software mode, whose board is QEMU's.
 fn wifi(avd: &Avd) -> bool {
     let wanted = match std::env::var("EMU_VIRTIO_WIFI").as_deref() {
         Ok("1" | "on" | "yes") => true,
         Ok("0" | "off" | "no") => false,
-        _ => WIFI_BY_DEFAULT,
+        _ => WIFI_BY_DEFAULT || avd.feature_override("VirtioWifi") == Some(true),
     };
     wanted && !avd.is_x86_64() && takes_bootconfig(avd) && avd.image_feature("VirtioWifi").unwrap_or(false)
 }
@@ -1650,6 +1695,26 @@ fn intel_hda(avd: &Avd, virtio_snd: bool, hda_override: Option<&str>) -> bool {
     }
 }
 
+/// The modem of `-phone-number`, `-no-sim` and `-timezone`. The number is an international one
+/// whatever was typed, as stock writes it: `-phone-number 5551234567` shows as `+5551234567`.
+#[cfg_attr(not(boots), allow(dead_code))]
+fn modem_setup(opts: &Opts) -> emu_vmm::telephony::ModemSetup {
+    emu_vmm::telephony::ModemSetup {
+        number: opts.guest.phone_number.as_ref().map(|n| format!("+{n}")),
+        no_sim: opts.guest.no_sim,
+        zone: guest_zone(opts),
+    }
+}
+
+/// The guest's time zone: `-timezone`'s, else the host's.
+fn guest_zone(opts: &Opts) -> Option<String> {
+    let host = || {
+        let link = std::fs::read_link("/etc/localtime").ok()?;
+        Some(link.to_str()?.split("zoneinfo/").nth(1)?.to_string())
+    };
+    opts.guest.timezone.clone().or_else(host)
+}
+
 #[cfg(boots)]
 impl Instance {
     /// `-delay-adb`: holds adb clients from now (a boot starting) until the guest reports boot
@@ -1665,8 +1730,20 @@ impl Instance {
 /// The guest's `ro.serialno` unless `-android-serialno` says otherwise.
 const DEFAULT_SERIALNO: &str = "EMULATOR0EMURS0";
 
+/// The guest's memory: `-memory`, else the AVD's, which `-lowram` takes without the padding a small
+/// one gets.
+fn guest_ram_bytes(avd: &Avd, opts: &Opts) -> u64 {
+    match opts.memory_mb {
+        Some(mb) => mb << 20,
+        None if opts.guest.low_ram => avd.configured_ram_bytes(),
+        None => avd.ram_bytes(),
+    }
+}
+
 fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
     let (w, h, _density) = avd.lcd();
+    // `-lowram`: the heap stock sizes by the memory it leaves alone.
+    let heap = if opts.guest.low_ram { guest_flags::heap_mb(guest_ram_bytes(avd, opts) >> 20) } else { 576 };
     let mut bc = BootConfig::new();
     bc.set("androidboot.hardware", "ranchu")
         .set("androidboot.boot_devices", if avd.is_x86_64() { emu_vmm::layout::x86::BOOT_DEVICES } else { "a003600.virtio_mmio" })
@@ -1674,7 +1751,7 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
         .set("androidboot.qemu.avd_name", avd.name.as_str())
         .set("androidboot.serialno", opts.serialno.as_deref().unwrap_or(DEFAULT_SERIALNO))
         .set("androidboot.veritymode", "enforcing")
-        .set("androidboot.dalvik.vm.heapsize", "576m")
+        .set("androidboot.dalvik.vm.heapsize", format!("{heap}m"))
         .set("androidboot.logcat", logcat_filter(avd, opts))
         .set("androidboot.qemu.skin", format!("{w}x{h}"))
         .set("androidboot.qemu.vsync", avd.vsync_hz().to_string())
@@ -2117,6 +2194,7 @@ fn legacy_cmdline(bc: &BootConfig, graphics: bool) -> String {
         let key = match k.as_str() {
             "androidboot.qemu" => "qemu".to_string(),
             "androidboot.dalvik.vm.heapsize" => "qemu.dalvik.vm.heapsize".to_string(),
+            guest_flags::CHECK_JNI => guest_flags::CHECK_JNI_LEGACY.to_string(),
             "androidboot.opengles.version" => "qemu.opengles.version".to_string(),
             // These images' GLES encoder has no address-space graphics: stock gives them the
             // goldfish pipe.
@@ -2132,6 +2210,22 @@ fn legacy_cmdline(bc: &BootConfig, graphics: bool) -> String {
         out.push(format!("{key}={v}"));
     }
     out.join(" ")
+}
+
+/// `line`, a legacy command line, with `-append-userspace-opt`'s entries as they were typed: each
+/// replaces an earlier one of the same name, as in stock. One whose value has a space can't be
+/// carried and is left out, said on stderr.
+fn with_userspace_opts(line: &str, opts: &[(String, String)]) -> String {
+    let mut words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+    for (k, v) in opts {
+        if v.contains(char::is_whitespace) {
+            eprintln!("emu: -append-userspace-opt {k}: this image's command line can't carry a value with a space; left out");
+            continue;
+        }
+        words.retain(|w| w.split('=').next() != Some(k.as_str()));
+        words.push(format!("{k}={v}"));
+    }
+    words.join(" ")
 }
 
 /// `qemu.cmdline` for images without a logcat console (API 30 and older): their
@@ -2154,8 +2248,13 @@ const PROP_VALUE_MAX: usize = 91;
 /// The guest's GLES driver: `EMU_GUEST_EGL` if set, else [`default_egl`]. Under ANGLE no guest
 /// process uses the host's GL, so the renderer runs without it
 /// (`emu_vmm::GpuSpec::vulkan_only`).
+///
+/// `-feature -GuestAngle` takes a guest off ANGLE, as it does in stock.
 fn guest_egl(avd: &Avd) -> String {
-    std::env::var("EMU_GUEST_EGL").unwrap_or_else(|_| default_egl(avd.api_level(), AngleImage::of(avd)).into())
+    std::env::var("EMU_GUEST_EGL").unwrap_or_else(|_| match avd.feature_override("GuestAngle") {
+        Some(false) => "emulation".into(),
+        _ => default_egl(avd.api_level(), AngleImage::of(avd)).into(),
+    })
 }
 
 /// ANGLE on the guest's Vulkan, except where the image's ANGLE can't draw its UI there; those
@@ -2321,16 +2420,18 @@ fn system_is_ephemeral(plan: &BootPlan) -> bool {
     plan.disks.iter().any(|d| d.serial == "system" && d.mode == DiskMode::Ephemeral)
 }
 
-/// What the stock host hands `qemu-props` at boot, then `-prop`'s (`extra`): one of those
-/// replaces an earlier entry of the same name in place, so the guest sees each name once.
-fn boot_props(avd: &Avd, extra: &[(String, String)]) -> Vec<(String, String)> {
+/// What the stock host hands `qemu-props` at boot, then `-prop`'s: one of those replaces an
+/// earlier entry of the same name in place, so the guest sees each name once. The zone is
+/// `-timezone`'s, else the host's; a `-lowram` guest of `ram_bytes` small enough is told so.
+fn boot_props(avd: &Avd, opts: &Opts, ram_bytes: u64) -> Vec<(String, String)> {
     let mut props = avd.qemu_props();
-    if let Ok(tz) = std::fs::read_link("/etc/localtime")
-        && let Some(name) = tz.to_str().and_then(|s| s.split("zoneinfo/").nth(1))
-    {
-        props.push(("qemu.timezone".to_string(), name.to_string()));
+    if let Some(zone) = guest_zone(opts) {
+        props.push(("qemu.timezone".to_string(), zone));
     }
-    for (k, v) in extra {
+    if opts.guest.low_ram && ram_bytes >> 20 <= guest_flags::LOW_RAM_MAX_MB {
+        props.push(("ro.config.low_ram".to_string(), "true".to_string()));
+    }
+    for (k, v) in &opts.props {
         match props.iter_mut().find(|(name, _)| name == k) {
             Some(entry) => entry.1 = v.clone(),
             None => props.push((k.clone(), v.clone())),
@@ -2526,6 +2627,109 @@ mod tests {
         assert!(new.cmdline.split(' ').any(|w| w == "bootconfig") && !new.cmdline.contains("qemu.avd_name"), "{}", new.cmdline);
         let phone = plan(&s, "phone");
         assert_eq!(phone.bootconfig.get("androidboot.hardware"), Some("ranchu"), "no API level or flag: taken as new");
+    }
+
+    fn opts(line: &str) -> Opts {
+        crate::args::parse(line.split_whitespace().map(String::from)).expect("parse")
+    }
+
+    /// The flags that go to init (#3595), under the names stock 37.2.13 gives them on an image with
+    /// bootconfig and on one without.
+    #[test]
+    fn guest_flags_reach_init_by_bootconfig_or_the_legacy_command_line() {
+        let s = sdk("guest-flags");
+        add_image(&s, "new", 36, "AndroidbootProps2 = on\n");
+        add_image(&s, "old", 30, "");
+        for (flag, new, old) in [
+            ("-selinux permissive", "androidboot.selinux=permissive", "androidboot.selinux=permissive"),
+            ("-selinux disabled", "androidboot.selinux=permissive", "androidboot.selinux=permissive"),
+            ("-bootchart 10", "androidboot.bootchart=10", "androidboot.bootchart=10"),
+            ("-dalvik-vm-checkjni", "androidboot.dalvik.vm.checkjni=1", "android.checkjni=1"),
+            ("-append-userspace-opt androidboot.foo=a=b", "androidboot.foo=a=b", "androidboot.foo=a=b"),
+            ("-append-userspace-opt androidboot.qemu.foo=1", "androidboot.qemu.foo=1", "androidboot.qemu.foo=1"),
+        ] {
+            let has = |name: &str, line: &str, entry: &str| {
+                let p = BootPlan::new(&s.env.load(name).expect("load"), &opts(line), None);
+                let bootconfig = p.bootconfig.entries().iter().any(|(k, v)| format!("{k}={v}") == entry);
+                (bootconfig, p.cmdline.split(' ').any(|w| w == entry))
+            };
+            assert_eq!(has("new", flag, new), (true, false), "{flag}");
+            assert_eq!(has("old", flag, old), (false, true), "{flag}");
+            assert_eq!((has("new", "", new), has("old", "", old)), ((false, false), (false, false)), "{flag} is off by default");
+        }
+        let p = BootPlan::new(&s.env.load("new").expect("load"), &opts("-append-userspace-opt androidboot.qemu.vsync=30"), None);
+        assert_eq!(p.bootconfig.get("androidboot.qemu.vsync"), Some("30"), "an entry of emu's own is replaced");
+        let pairs = |all: &[(&str, &str)]| all.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect::<Vec<_>>();
+        assert_eq!(
+            with_userspace_opts(
+                "qemu=1 qemu.vsync=60",
+                &pairs(&[("foo", "1"), ("qemu.vsync", "30"), ("foo", "2"), ("bar", "x y"), ("e", "")])
+            ),
+            "qemu=1 qemu.vsync=30 foo=2 e="
+        );
+    }
+
+    #[test]
+    fn timezone_flag_wins_over_the_hosts_and_prop_over_both() {
+        let s = sdk("guest-zone");
+        let zone = |line: &str| {
+            let props = BootPlan::new(&s.env.load("phone").expect("load"), &opts(line), None).boot_props;
+            props.into_iter().filter(|(k, _)| k == "qemu.timezone").map(|(_, v)| v).collect::<Vec<_>>()
+        };
+        assert_eq!(zone("-timezone Europe/Paris"), ["Europe/Paris"]);
+        assert_eq!(zone("-timezone CET"), zone(""), "not a zoneinfo path: the host's");
+        assert_eq!(zone("-timezone Europe/Paris -prop qemu.timezone=Asia/Tokyo"), ["Asia/Tokyo"]);
+    }
+
+    #[test]
+    fn lowram_adds_no_memory_and_sizes_the_heap_by_what_there_is() {
+        let s = sdk("guest-lowram");
+        let small = NewAvd { ram_mb: 512, ..NewAvd::for_image("small", "system-images/android-36/google_apis/arm64-v8a") };
+        s.env.create_avd(&small).expect("create");
+        let of = |line: &str| {
+            let p = BootPlan::new(&s.env.load("small").expect("load"), &opts(line), None);
+            let low = p.boot_props.iter().any(|(k, v)| k == "ro.config.low_ram" && v == "true");
+            (p.ram_bytes >> 20, p.bootconfig.get("androidboot.dalvik.vm.heapsize").map(str::to_owned), low)
+        };
+        let heap = |mb: u32| Some(format!("{mb}m"));
+        assert_eq!(of(""), (1024, heap(576), false));
+        assert_eq!(of("-lowram"), (512, heap(128), true));
+        assert_eq!(of("-lowram -memory 1024"), (1024, heap(256), false));
+        assert_eq!(of("-memory 512"), (512, heap(576), false));
+    }
+
+    #[test]
+    fn features_of_the_launch_win_over_the_images() {
+        let s = sdk("guest-features");
+        add_image(&s, "t", 36, "AndroidbootProps2 = on\nVirtioSndCard = on\nVirtioWifi = on\nVulkanVirtualQueue = on\n");
+        let of = |line: &str| {
+            let o = opts(line);
+            let avd = o.load(&s.env, "t").expect("load");
+            (BootPlan::new(&avd, &o, None), avd)
+        };
+        assert!(of("").0.sound && !of("-feature -VirtioSndCard").0.sound);
+        // Software mode's board has no Wi-Fi radio; the plan is the same on every host.
+        if std::env::var_os("EMU_VIRTIO_WIFI").is_none() {
+            let radio = |line: &str| of(line).0.bootconfig.get("androidboot.qemu.virtiowifi").map(str::to_owned);
+            assert_eq!((radio(""), radio("-feature VirtioWifi").as_deref()), (None, Some("1")));
+        }
+        if std::env::var_os("EMU_GUEST_EGL").is_none() {
+            assert_eq!((guest_egl(&of("").1), guest_egl(&of("-feature -GuestAngle").1)), ("angle".into(), "emulation".into()));
+        }
+        assert!(!AngleImage::of(&of("-feature -VulkanVirtualQueue").1).virtual_queue);
+        assert!(AngleImage::of(&of("-feature -GuestAngle -feature GuestAngle").1).guest_angle, "the last one wins");
+    }
+
+    #[test]
+    fn the_modem_is_what_the_flags_say() {
+        let of = |line: &str| {
+            let m = modem_setup(&opts(line));
+            (m.number, m.no_sim, m.zone)
+        };
+        let host = guest_zone(&Opts::default());
+        assert_eq!(of(""), (None, false, host.clone()));
+        assert_eq!(of("-phone-number 5551234567 -timezone Europe/Paris"), (Some("+5551234567".into()), false, Some("Europe/Paris".into())));
+        assert_eq!(of("-no-sim"), (None, true, host));
     }
 
     /// API 29, 30 and 31 get Intel HDA as card 0, as on stock, so their HALs record from it
@@ -3145,6 +3349,60 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(!missing.cmdline.contains("page_reporting"));
         assert_eq!(missing.initrd().expect("boots").len(), normal.initrd().expect("initrd").len());
         assert!(missing.to_string().contains("balloon   no driver at boot"), "{missing}");
+    }
+
+    /// An x86_64 image on a 6.12 kernel gets its GPU driver from first-stage init (#4983), alone or
+    /// with the balloon's in one archive; arm64 and older kernels get nothing; a missing module is
+    /// a line on stderr and the boot goes on.
+    #[test]
+    fn x86_gpu_driver_is_appended_to_the_first_stage_module_list() {
+        const GPU: &[u8] = b"\x7fELF\0vermagic=6.12.81-android16-6-gabc SMP preempt mod_unload x86_64\0";
+        const BALLOON: &[u8] = b"\x7fELF\0vermagic=6.12.81-android16-6-gabc SMP preempt mod_unload x86_64\0";
+        let dep = b"/system_dlkm/lib/modules/virtio-gpu.ko: /system_dlkm/lib/modules/virtio_dma_buf.ko\n/system_dlkm/lib/modules/virtio_dma_buf.ko:\n";
+        let s = sdk("gpu-driver");
+        let dir = s.root.join("sdk/system-images/android-36/default/x86_64");
+        emu_avd::testing::system_img_dlkm(
+            &dir,
+            &[("virtio-gpu.ko", GPU), ("virtio_dma_buf.ko", b"dma"), ("virtio_balloon.ko", BALLOON), ("modules.dep", dep)],
+        );
+        let ramdisk = emu_avd::testing::ramdisk("virtio_mmio.ko\n", "/lib/modules/virtio_mmio.ko:\n");
+        std::fs::write(dir.join("ramdisk.img"), &ramdisk).expect("ramdisk");
+        // The initrd as the kernel sees it, less the bootconfig block at its end.
+        let modules_load = |plan: &BootPlan| {
+            let initrd = plan.initrd().expect("initrd");
+            let added = &initrd[ramdisk.len()..initrd.len() - plan.bootconfig.encode().len()];
+            let mut unpacked = emu_avd::debug_boot::unlz4_legacy(&ramdisk).expect("image");
+            unpacked.extend(emu_avd::debug_boot::unlz4_legacy(added).expect("added"));
+            let es = sim_core::initramfs::entries(&unpacked).expect("entries");
+            String::from_utf8(sim_core::initramfs::file(&es, "lib/modules/modules.load").expect("load").to_vec()).expect("utf8")
+        };
+        let plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), Some(PathBuf::from("/r/lib64")));
+        assert!(plan.to_string().contains("gpu       virtio_dma_buf.ko, virtio-gpu.ko from system_dlkm"), "{plan}");
+        assert_eq!(modules_load(&plan), "virtio_mmio.ko\nvirtio_dma_buf.ko\nvirtio-gpu.ko\n");
+
+        // With the balloon's driver: one archive holding both.
+        let mut both = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
+        both.balloon_driver = Some(emu_avd::balloon_driver::find(&dir).map_err(|e| e.to_string()));
+        assert_eq!(modules_load(&both), "virtio_mmio.ko\nvirtio_balloon.ko\nvirtio_dma_buf.ko\nvirtio-gpu.ko\n");
+
+        // arm64 is left alone until somebody has tried it on a Mac.
+        let arm = BootPlan::new(&s.env.load("phone").expect("load"), &Opts::default(), None);
+        assert!(arm.gpu_driver.is_none());
+
+        // A 6.6 kernel loads it in time.
+        let old = std::str::from_utf8(GPU).expect("utf8").replace("6.12.81", "6.6.66").into_bytes();
+        emu_avd::testing::system_img_dlkm(&dir, &[("virtio-gpu.ko", &old), ("modules.dep", b"")]);
+        let plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
+        assert!(plan.gpu_driver.is_none());
+        assert!(plan.initrd().expect("initrd").starts_with(&ramdisk));
+        assert_eq!(plan.initrd().expect("initrd").len(), ramdisk.len() + plan.bootconfig.encode().len());
+
+        // A module missing: the plan says so and the boot goes on with the image's ramdisk.
+        emu_avd::testing::system_img_dlkm(&dir, &[("modules.dep", b"")]);
+        let plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
+        assert!(matches!(plan.gpu_driver, Some(Err(_))));
+        assert!(plan.to_string().contains("gpu       no driver at boot"), "{plan}");
+        assert_eq!(plan.initrd().expect("boots").len(), ramdisk.len() + plan.bootconfig.encode().len());
     }
 
     #[test]
@@ -3929,6 +4187,8 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         // other vCPUs may be running.
         assert!(x86.cmdline.contains(" kfence.sample_interval=0"), "{}", x86.cmdline);
         assert!(!arm.cmdline.contains("kfence"), "only software mode needs it: {}", arm.cmdline);
+        // Interrupt time counts against the thread it interrupts, so real-time throttling works (#5009).
+        assert!(x86.cmdline.split(' ').any(|w| w == "tsc=noirqtime"), "{}", x86.cmdline);
         assert_eq!(boot_devices(&x86).as_deref(), Some(emu_vmm::layout::x86::BOOT_DEVICES));
         assert!(x86.devices().iter().any(|d| d.contains("QEMU")), "{:?}", x86.devices());
         assert!(x86.to_string().contains("userdata  pci 00:05.0 "), "{x86}");
