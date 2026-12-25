@@ -20,7 +20,7 @@ check() {
   fi
 }
 
-# 1. What the job ran before, one command per line (ci.yml before #3309).
+# 1. What the job ran before, one command per line (ci.yml before #3309), and what was added since.
 before=(
   'python3 scripts/ci-scope.py check'
   'python3 scripts/check-map.py'
@@ -41,6 +41,8 @@ before=(
   'cargo metadata --locked --format-version 1 --manifest-path tear/Cargo.toml > /dev/null'
   'scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint'
   'bash scripts/script-tests.sh'
+  # Added since.
+  'scripts/x86-coherence-mistakes.sh --check'
 )
 listed=$(bash "$script" --list | cut -f3)
 missing=""
