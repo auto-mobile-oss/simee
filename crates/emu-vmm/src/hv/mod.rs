@@ -22,7 +22,8 @@
 //! `new(cpus)`, `map_ram(&Arc<GuestRam>)`, `interrupt_controller() -> ApicInfo`, `injector()`
 //! (what the IOAPIC delivers through, [`crate::x86::inject::Inject`]), `guest_phys_bits()` and
 //! `start_vcpus(&Arc<Self>, &Arc<Cpus>, &LongModeState, eoi)`, also implementing `ForceExit`; the
-//! x86 machine (`crate::x86::machine`) is its consumer.
+//! x86 machine (`crate::x86::machine`) is its consumer. It goes through `x86::Hypervisor`, an enum of the
+//! backends the host has: which one runs a guest is chosen when its machine is built (#4830).
 //!
 //! The seam sits above the vCPU run loop, not at the raw vCPU calls: hypervisors differ in what
 //! they handle in the kernel (Hypervisor.framework leaves WFI wakeups and PSCI to the VMM and
@@ -46,12 +47,14 @@ pub use kvm_raw::slots_line;
 pub use kvm_raw::{map_raw, unmap_raw};
 #[cfg(hv_kvm_x86)]
 mod kvm_x86;
-#[cfg(hv_kvm_x86)]
-pub use kvm_x86::*;
+#[cfg(test)]
+mod stub;
 #[cfg(hv_whpx)]
 mod whpx;
-#[cfg(hv_whpx)]
-pub use whpx::*;
+#[cfg(any(hv_x86, test))]
+pub mod x86;
+#[cfg(hv_x86)]
+pub use x86::Hypervisor;
 
 use std::sync::Arc;
 
@@ -84,7 +87,7 @@ pub struct GicInfo {
 }
 
 /// What an x86 backend calls with the vector of a level-triggered interrupt the guest has EOI'd.
-#[cfg(hv_x86)]
+#[cfg(any(hv_x86, test))]
 pub type Eoi = Arc<dyn Fn(u8) + Send + Sync>;
 
 /// The x86 interrupt controller a backend provides: where the local APIC is and whether the

@@ -23,7 +23,7 @@ mod graphics;
 #[cfg(boots)]
 mod guest_devices;
 pub mod guest_ram;
-#[cfg(any(hv, hv_x86))]
+#[cfg(any(hv, hv_x86, test))]
 pub mod hv;
 pub mod irq;
 pub mod launch;
