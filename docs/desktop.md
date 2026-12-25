@@ -23,11 +23,10 @@ a `--features tooling` build in `desktop/target/release` survives it. The mark i
 activity indicator: it turns beside a running job and on the empty stage while a device boots, and
 each device in the list shows its state with it.
 
-The window, the 3D device view included, draws with Rune's native Metal backend.
-`SIMEE_GPU_BACKEND=wgpu` switches it to wgpu's Metal backend, and `metal` chooses the default. The
-window looks and behaves the same on both, but wgpu costs a little more:
-[benchmarks.md](benchmarks.md#desktop-runes-native-metal-backend-against-wgpu) and the
-[3D view's costs](#3d-device-view) below. Rune's own `RUNE_GPU_BACKEND` overrides it.
+The window, the 3D device view included, draws with Rune's native Metal backend, the only one on
+macOS: Rune retired wgpu, which `SIMEE_GPU_BACKEND=wgpu` used to choose and which now only logs
+that it is gone. What it cost against Metal is in
+[benchmarks.md](benchmarks.md#desktop-runes-native-metal-backend-against-wgpu).
 
 ## Install the desktop
 
@@ -41,13 +40,9 @@ after you agree, into simee's state directory ([cli.md](cli.md#desktop)).
 
 ⌘3, or the stage toolbar's cube, switches the screen to a 3D view: the device's body (`sim_body::body`: phones, tablets,
 foldables, watches, TVs, car head units and XR headsets and glasses) in perspective, with its live
-screen on the screen face. It is drawn with a depth buffer and 4x MSAA. `SIMEE_VIEW=3d` starts the window with it on. It draws on both
-backends: Rune's native Metal backend, the default, has had depth attachments and MSAA resolves
-since anomalyco/rune#2563 (#193), and wgpu's (`SIMEE_GPU_BACKEND=wgpu`) remains an option.
-Headless renders of every scene with a body in the 3/4, front, side, back and face-on views, and
-flat, are byte-identical on the two backends. Under live Rust editing (the `hot` feature) there is no
-compositor, so ⌘3 says it is unavailable there. With the 3D view off, the window is exactly the flat one:
-screenshots are byte-identical to the build without it on both backends.
+screen on the screen face. It is drawn with a depth buffer and 4x MSAA. `SIMEE_VIEW=3d` starts the
+window with it on. Under live Rust editing (the `hot` feature) there is no compositor, so ⌘3 says it is unavailable there. With the 3D view off, the window is exactly the flat one:
+screenshots are byte-identical to the build without it.
 
 The [demos page](https://simee.dev/demos/) shows every body in the 3D view, open, half-open
 and folded for the foldables; `scripts/media/demos.sh` renders those figures from headless scenes.
@@ -363,10 +358,10 @@ for 3D.
 The live screen on the body is the flat view's own picture, with no CPU copy. The flat screen
 stays laid out under an effect slot that asks Rune for a backdrop copy, and the compositor
 samples the screen's rect of that copy. That costs one GPU texture copy of the window per drawn
-frame. Rune can't yet hand a compositor a `NativeSurface`'s texture (anomalyco/rune#2546,
-#192). The window draws only when something changes, so a still 3D view costs nothing.
+frame. Rune can now hand a compositor a `NativeSurface`'s texture
+(`Frame::surface_texture`, anomalyco/rune#2546); the scene doesn't use it yet (#192). The window draws only when something changes, so a still 3D view costs nothing.
 
-What the 3D view costs on each backend, against the flat view (M3 Max, macOS 26.6.2, Rune
+What the 3D view cost on each backend while Rune still had wgpu's, against the flat view (M3 Max, macOS 26.6.2, Rune
 `e08594c`, 2026-11-27; headless, `--frames 300 --out <dir>`, median of 3 runs of each in a
 rotating order, a build with `--features tooling,rune/frame-profile`, 1-minute load average 7 to
 11). CPU is Rune's per-frame CPU; GPU is the process's `accumulatedGPUTime` per frame and includes
