@@ -1398,6 +1398,26 @@ pub fn running_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches/TemporaryItems/avd/running"))
 }
 
+/// Where the stock emulator advertises itself on Linux, which is where other tools look there
+/// (measured on 37.3.10, #5050): `avd/running` in `$XDG_RUNTIME_DIR`, or in `/run/user/<uid>` when
+/// that is unset or empty. A host with neither (a container) gets `/tmp/android-<user>`, where
+/// AutoMobile looks then. emu writes there as well as to [`running_dir`]: that one doesn't depend
+/// on a login session's variables, so simee finds an emu that a service or another session started.
+#[cfg(target_os = "linux")]
+pub fn linux_discovery_dir(var: &dyn Fn(&str) -> Option<PathBuf>, run_user: &Path) -> Option<PathBuf> {
+    let set = |name: &str| var(name).filter(|v| !v.as_os_str().is_empty());
+    let root = set("XDG_RUNTIME_DIR")
+        .or_else(|| run_user.is_dir().then(|| run_user.to_path_buf()))
+        .or_else(|| Some(Path::new("/tmp").join(format!("android-{}", set("USER")?.display()))))?;
+    Some(root.join("avd").join("running"))
+}
+
+/// This user's `/run/user/<uid>`, which a login session makes.
+#[cfg(target_os = "linux")]
+pub fn run_user_dir() -> PathBuf {
+    Path::new("/run/user").join(rustix::process::getuid().as_raw().to_string())
+}
+
 /// A running emulator, from its advertisement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Running {
@@ -1877,6 +1897,20 @@ mod tests {
         assert_eq!(cfg.get("tag.ids").map(String::as_str), Some("android-automotive,google_apis"));
         assert!(std::fs::read_to_string(tmp.join("avd/ext.ini")).expect("pointer").contains("target=android-34-ext9\n"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_tools_look_in_the_runtime_dir_then_in_tmp() {
+        let run_user = std::env::temp_dir();
+        let dir = |pairs: &[(&str, &str)], run_user: &Path| linux_discovery_dir(&vars(pairs), run_user);
+        let in_session = [("XDG_RUNTIME_DIR", "/run/user/1000"), ("USER", "u")];
+        assert_eq!(dir(&in_session, &run_user), Some(PathBuf::from("/run/user/1000/avd/running")));
+        assert_eq!(dir(&[("USER", "u")], &run_user), Some(run_user.join("avd/running")), "unset");
+        assert_eq!(dir(&[("XDG_RUNTIME_DIR", ""), ("USER", "u")], &run_user), Some(run_user.join("avd/running")), "empty is unset");
+        let none = Path::new("/nonexistent");
+        assert_eq!(dir(&[("USER", "u")], none), Some(PathBuf::from("/tmp/android-u/avd/running")));
+        assert_eq!(dir(&[], none), None);
     }
 
     #[test]

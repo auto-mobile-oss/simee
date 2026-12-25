@@ -37,7 +37,7 @@ under `launchd_sim`); for Android it's both forced and wanted:
 - A wedged or crashed guest can't take the window or the API server down.
 - Tools that already speak to the stock emulator (`adb`, `adb emu`, AutoMobile) keep working,
   because `emu` keeps the stock console and advertises itself where the SDK tools look
-  (`~/Library/Caches/TemporaryItems/avd/running/pid_<pid>.ini`).
+  (`~/Library/Caches/TemporaryItems/avd/running/pid_<pid>.ini`; Linux: android.md).
 
 The front ends drive an Android device the way any tool can: `sim-android` sends console commands
 (input events, sensors, location, rotation, the hinge, screenshots, `kill`) and streams frames and

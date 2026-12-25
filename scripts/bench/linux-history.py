@@ -46,7 +46,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import summarize  # noqa: E402
 
-COUNTS = ('frames rendered',)
+COUNTS = ('frames rendered', 'Compose scroll: frames rendered')
 # The pinned SDK emulator is a control, not simee: its medians are recorded and shown beside a
 # regression (the same runner slowing both arms points at the runner), never reported as one.
 CONTROL_ARMS = ('stock arm: SDK emulator',)
