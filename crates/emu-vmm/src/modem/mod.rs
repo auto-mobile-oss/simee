@@ -194,6 +194,8 @@ pub struct SentSms {
 // TS 27.007 +CME ERROR codes.
 const CME_NOT_ALLOWED: u16 = 3;
 const CME_NOT_SUPPORTED: u16 = 4;
+/// SIM not inserted.
+const CME_NO_SIM: u16 = 10;
 const CME_INVALID_INDEX: u16 = 21;
 const CME_NOT_FOUND: u16 = 22;
 const CME_NO_NETWORK: u16 = 30;
@@ -322,6 +324,8 @@ pub struct Modem {
 
     /// The guest is the legacy reference RIL (see the module docs), not the radio HAL.
     reference_ril: bool,
+    /// Whether the slot holds a SIM card ([`Modem::remove_sim`]).
+    sim_present: bool,
 }
 
 fn system_clock() -> u64 {
@@ -388,7 +392,18 @@ impl Modem {
             tz_name: String::new(),
             clock: system_clock,
             reference_ril: false,
+            sim_present: true,
         }
+    }
+
+    /// A phone with no SIM card (`-no-sim`): its status and whatever is read from it answer
+    /// TS 27.007's "SIM not inserted" (`+CME ERROR: 10`), which the radio HAL takes as an absent
+    /// card; the reference RIL gets the stock modem's `+CPIN: ABSENT`. No network takes the
+    /// phone, voice or data.
+    pub fn remove_sim(&mut self) {
+        self.sim_present = false;
+        self.voice = RegState::Unregistered;
+        self.data = RegState::Unregistered;
     }
 
     /// Bytes from the guest; returns bytes for the guest (responses, and unsolicited codes the
@@ -854,6 +869,13 @@ impl Modem {
             "+COPS" => self.cops(query, test, args),
             "+CSQ" => line(self.csq_line()),
 
+            // The stock modem's own answer, which the reference RIL reads (API 30's radio log).
+            "+CPIN" if !self.sim_present && self.reference_ril => line("+CPIN: ABSENT"),
+            "+CPIN" | "+CPINR" | "+CICCID" | "+CIMI" | "+CRSM" | "+CSIM" | "^MBAU" | "+CCHO" | "+CCHC" | "+CGLA" | "+CLCK"
+                if !self.sim_present =>
+            {
+                Err(Fail::Cme(CME_NO_SIM))
+            }
             "+CPIN" => {
                 if query {
                     line("+CPIN: READY")

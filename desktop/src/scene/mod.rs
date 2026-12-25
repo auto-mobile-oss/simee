@@ -1558,7 +1558,14 @@ mod tests {
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
         let dir = std::env::temp_dir();
-        let avd = sim_android::Avd { name: "pixel_9".into(), dir: dir.clone(), config: Arc::new(config), sysdir: dir, sdk_root: None };
+        let avd = sim_android::Avd {
+            name: "pixel_9".into(),
+            dir: dir.clone(),
+            config: Arc::new(config),
+            sysdir: dir,
+            sdk_root: None,
+            features: Default::default(),
+        };
         let off = crate::android_info("pixel_9", FormFactor::Phone, "android-36;google_apis", DeviceState::Shutdown);
         let on = sim_core::device::DeviceInfo { state: DeviceState::Booted, ..off.clone() };
         let held = sim_android::Device { info: off.clone(), avd: Some(avd), load_error: None, running: None };
