@@ -5,9 +5,10 @@
 //! `cmps` and `scas` are the exception: they change when the instruction ends, since a fault before
 //! that restores the ones from before it (SDM 2B, REP).
 //!
-//! In 64-bit code with 32-bit addresses a repeated one also clears the upper halves of the registers it
-//! counts and points with before anything else, so with a count of 0 and when its first element faults too:
-//! Intel's CPUs do (crates/emu-x86diff), and the model is one. AMD's write only what an iteration moves.
+//! In 64-bit code with 32-bit addresses a repeated one clears RCX's upper half before anything else, so with
+//! a count of 0 and when its first element faults too, and `movs` and `stos` clear those of their RSI and RDI. Intel's
+//! CPUs do exactly this (crates/emu-x86diff), and the model is one; AMD's write only what an iteration moves.
+//! `ins` and `outs` couldn't be compared, and are taken to do as `lods`.
 
 use emu_x86cpu::{CpuState, Exception, rflags, seg};
 use emu_x86dec::{Insn, Mem, Op, Operand};
@@ -84,7 +85,10 @@ fn run<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn, e: &Elements) -> Resu
         return Ok(Step::Next);
     }
     if e.width == 4 && s.is_64bit() {
-        advance(s, e, 0);
+        bump(s, e, RCX, 0);
+        if matches!(e.op, Op::Movsb | Op::Stosb) {
+            move_indexes(s, e, 0);
+        }
     }
     // With TF on, every iteration ends in a trap (SDM 20.3.1.4), which is the caller's to raise.
     let single = s.rflags & rflags::TF != 0;
