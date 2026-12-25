@@ -54,6 +54,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "state" if method == "app_links" => Doc,
         // An app's lifecycle (#2442): the state waited for and the crash's signal are names.
         "state" if method == "wait_for_app_state" => Str,
+        // The playback state waited for, and the stream a volume is of (#2520).
+        "state" if method == "media_session" => Str,
+        "stream" if method == "audio_volume" => Str,
         "signal" if method == "crash_app" => Str,
         // A number or a name (`TERM`, `SIGTERM`).
         "signal" => Doc,

@@ -1082,6 +1082,12 @@ class Methods:
         params.update(extra)
         return self.call("connectivity", {k: v for k, v in params.items() if v is not None})
 
+    def media_session(self, *, device: str, action: Optional[Literal["get", "play", "pause", "play-pause", "next", "previous", "stop", "fast-forward", "rewind"]] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, bundle_id: Optional[str] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, state: Optional[str] = None, timeout_ms: Optional[int] = None, **extra: Any) -> Any:
+        """Android's media sessions (#2520). get (the default) answers each session's package, tag, playback state, position, speed, actions and metadata, and which one media keys go to; bundle_id keeps one app's. With state (playing, paused, stopped, buffering, ...) it waits until a session reports it, for timeout_ms (default 10000), and answers matched. Any other action is a transport key, sent as a headset sends it to the media button session: the answer says who took it, its state before and after, and restore, the key that undoes it. With bundle_id a key that would go to another app is refused and not sent. Positions are what the session last reported. Volumes are audio_volume's Platforms: Android."""
+        params: Dict[str, Any] = {"device": device, "action": action, "backend": backend, "bundle_id": bundle_id, "package": package, "platform": platform, "state": state, "timeout_ms": timeout_ms}
+        params.update(extra)
+        return self.call("media_session", {k: v for k, v in params.items() if v is not None})
+
     def jobs(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, bundle_id: Optional[str] = None, force: Optional[bool] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, run: Optional[int] = None, **extra: Any) -> Any:
         """Android's scheduled jobs (#2513), from `dumpsys jobscheduler`: each job's id, user, package, service, whether WorkManager schedules it (the worker class isn't in the dump), periodic interval and flex, required and unsatisfied constraints, network type, and the time until it may first run and its deadline in ms (negative: already eligible or overdue), and whether it is pending or running. `bundle_id` limits the list to one app. With `run` (a job id; needs `bundle_id`) it starts that job now with `cmd jobscheduler run` and returns once it started, not finished; `cmd` exits 0 when it refuses, so the output is read: a job whose constraints aren't met is an error that names `force: true`, which runs it anyway (`-f`). Listing reads the dump the guest prints from API 29 on; older images may not parse. adb only so far (`backend: native`, the app_process server's JobScheduler reads, is refused). Not on iOS Platforms: Android."""
         params: Dict[str, Any] = {"device": device, "backend": backend, "bundle_id": bundle_id, "force": force, "package": package, "platform": platform, "run": run}
@@ -1742,9 +1748,9 @@ class Methods:
         params.update(extra)
         return self.call("audio_state", {k: v for k, v in params.items() if v is not None})
 
-    def audio_volume(self, *, device: str, level: int, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Device output volume. iOS: 100 = unity, for audio clients started afterwards. Android: the media stream's volume index, the level scaled to its range, live (`cmd media_session volume`, or `media volume` on older images; as root on API 34, whose shell is refused) Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "level": level, "platform": platform, "set": set}
+    def audio_volume(self, *, device: str, level: int, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, stream: Optional[Literal["music", "ring", "alarm"]] = None, **extra: Any) -> Any:
+        """Device output volume. iOS: 100 = unity, for audio clients started afterwards. Android: a stream's volume index (stream, default music, what apps play on), the level scaled to its range, live (`cmd media_session volume`, or `media volume` on older images; as root on API 34, whose shell is refused) Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "level": level, "platform": platform, "set": set, "stream": stream}
         params.update(extra)
         return self.call("audio_volume", {k: v for k, v in params.items() if v is not None})
 
@@ -2193,6 +2199,7 @@ METHOD_NAMES = (
     "clock",
     "ime",
     "connectivity",
+    "media_session",
     "jobs",
     "alarms",
     "push_file",
