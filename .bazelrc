@@ -21,13 +21,12 @@ common:ci --color=no
 common:ci --curses=no
 common:ci --noshow_progress
 # --- On-device Android (docs/bazel.md "On-device Android") ------------------------------------
-# JDK 21 runs the tools and tests, and Java and Kotlin compile to Java 21 bytecode
-# (build-java-target in ondevice/android/gradle/libs.versions.toml).
+# JDK 21 runs the tools and tests, and Java and Kotlin compile to Java 21 bytecode.
 common --java_runtime_version=remotejdk_21
 common --tool_java_runtime_version=remotejdk_21
 common --java_language_version=21
 common --tool_java_language_version=21
-# The Android SDK and compileSdk 37.1 (build-android-compileSdk), only with --config=android
+# The Android SDK and compileSdk 37.1, only with --config=android
 # (scripts/ondevice-build.sh passes it): @androidsdk downloads its pinned packages only when
 # SIMEE_ANDROID_SDK=pinned (bazel/android/sdk.bzl), and is empty otherwise, so other builds (the
 # Rust targets) don't fetch it; the api_level flag names a target that empty repository lacks.

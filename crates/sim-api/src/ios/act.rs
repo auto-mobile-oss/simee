@@ -15,6 +15,8 @@
 //! may make ([`sim_a11y::ios_act::global`]). `simctl` has no element actions, so `backend: stock` answers
 //! `unsupported`.
 
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 use sim_a11y::ios_act::{self, Global, IosAct, Plan};
 use sim_core::form_factor::FormFactor;
@@ -139,16 +141,24 @@ pub(crate) fn global(s: &mut Session, udid: &str, p: &Value) -> Result<Value, St
     let home_button = action == "quick_settings"
         && form == Some(FormFactor::Phone)
         && super::safe_area(s, &device)?.pointer("/insets/bottom").and_then(Value::as_f64) == Some(0.0);
+    let mut showing = None;
     match ios_act::global(action, home_button) {
         Some(Global::Home) => {
             input(s, "button", &json!({"device": udid, "button": "home"}))?;
         }
         // Home twice closes an App Switcher that is already up.
-        Some(Global::HomeTwice) if switcher_up(s, udid, form) => {}
+        Some(Global::HomeTwice) if switcher_up(s, udid, form) => showing = Some(true),
         Some(Global::HomeTwice) => {
             for _ in 0..2 {
                 input(s, "button", &json!({"device": udid, "button": "home"}))?;
             }
+            let until = Instant::now() + SWITCHER_LIMIT;
+            let mut up = switcher_up(s, udid, form);
+            while !up && Instant::now() < until {
+                std::thread::sleep(SWITCHER_POLL);
+                up = switcher_up(s, udid, form);
+            }
+            showing = Some(up);
         }
         Some(Global::Swipe { edge, from, to }) => {
             let (w, h) = super::screen_size(s, &device)?;
@@ -158,8 +168,22 @@ pub(crate) fn global(s: &mut Session, udid: &str, p: &Value) -> Result<Value, St
         }
         None => return Err(coded(code::UNSUPPORTED, format!("`{action}`: {NO_GLOBAL}"))),
     }
-    Ok(json!({"accepted": true, "action": action, "via": "hid"}))
+    let mut out = json!({"accepted": true, "action": action, "via": "hid"});
+    // `recents` alone is checked on the screen (#4752).
+    if let Some(showing) = showing {
+        out["showing"] = json!(showing);
+        if !showing {
+            out["warning"] = json!(NO_SWITCHER);
+        }
+    }
+    Ok(out)
 }
+
+/// How long the App Switcher gets to come up after Home was pressed twice.
+const SWITCHER_LIMIT: Duration = Duration::from_secs(4);
+const SWITCHER_POLL: Duration = Duration::from_millis(150);
+const NO_SWITCHER: &str =
+    "the App Switcher didn't show a card within 4 s: no app is open to list, or the press wasn't taken; read the screen before going on";
 
 /// Whether the App Switcher is on the screen; a failed read counts as not.
 fn switcher_up(s: &Session, udid: &str, form: Option<FormFactor>) -> bool {

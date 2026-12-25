@@ -59,7 +59,7 @@ recoverable from what was recorded, or they need something the repository doesn'
 | [iOS farm, default and slim](#ios-simee-against-simctl) | slim: 8 of 8 in 392 s, 1158 MB | simee default profile: 5 of 8, 2176 MB | M3 Max, 2026-11-24 | `scripts/bench/ios-farm.sh` |
 | [iOS settle, slim profile](#ios-simee-against-simctl) | 4 clones in 43 s | simee before: 229 s | M3 Max, 2026-11-26/27 | `scripts/bench/ios-settle.sh`, `ios-farm.sh` |
 | [iOS slim profile, 62 or 74 jobs](#ios-the-slim-profiles-jobs-62-against-74) | 20.1 s settled | simee, 62-job profile: 33.2 s | M3 Max, 2026-11-27 | `scripts/bench/ios-settle.sh --baseline …` |
-| [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms (60 ms hold, the old default; 12.6 ms in the next input row), screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
+| [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms (60 ms hold, the old default), screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
 | [Screenshot as a command](#ios-simee-against-simctl) | 36 ms via `simee serve` | `simctl io screenshot` 601 ms | M3 Max, 2026-11-26 | `scripts/bench/ios-command.sh` |
 | [Screenshot as a command, Android](#screenshot-as-a-command-android) | 20.1 ms via `simee serve`, 18.3 ms in its own process | SDK emulator `adb exec-out screencap` 562.7 ms | M3 Max, 2026-12-07 | `scripts/bench/android-command.sh --rounds 5 --calls 10` |
 | [Frame pacing, iOS](#frame-pacing-ios) | 7.5% janky (home-screen swipes, iPhone 17, iOS 27.2) | none: Xcode 27 ships no Simulator.app | M3 Max, 2026-12-07 | `scripts/bench/ios-frames.sh --rounds 5 --runs 3 --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-2` |
@@ -70,7 +70,7 @@ recoverable from what was recorded, or they need something the repository doesn'
 | [Android device resolution](#android-device-resolution) | exact name 0.14 ms, `booted` 0.39 ms (kept); one-shot call 6.7 ms | simee before: 0.25, 2.02 ms; 21 ms | 4-vCPU Xeon VM (Linux), 2026-11-28 | `scripts/bench/android-resolve.py --baseline …` |
 | [Introspection](#introspection-processes-connections-kill-network_state) | 2.5–3.5 ms | `ps`/`lsof`/`kill`: 126–191 ms | M3 Max, 2026-11-27 | `ios-api.py --suite introspection` |
 | [iPad pointer click](#ipad-pointer-click) | 408 ms later click | simee before: 3641 ms | M3 Max, 2026-11-27 | `ios-api.py --suite pointer` (timings) |
-| [iOS input defaults](#ios-input-defaults) | tap 12.6 ms, type 20 chars 121 ms | simee before: 64.5, 749 ms | M3 Max, 2026-11-27 | `ios-api.py --suite input` (timings) |
+| [iOS input defaults](#ios-input-defaults) | tap 12.6 ms (10 ms hold; the default is 40 ms since 2026-12-24, not timed again), type 20 chars 121 ms | simee before: 64.5, 749 ms | M3 Max, 2026-11-27 | `ios-api.py --suite input` (timings) |
 | [iOS app preferences](#ios-app-preferences) | read 0.11 ms | | M3 Max, 2026-11-27 | `ios-api.py --suite prefs` (reads) |
 | [iOS memory tools](#ios-memory-tools) | `mem_vmmap` 0.60 s … `mem_leaks` 2.30 s | | M3 Max, 2026-11-27 | `ios-api.py --suite mem` |
 | [Desktop: Metal against wgpu](#desktop-runes-native-metal-backend-against-wgpu) | | | M3 Max, 2026-11-27 | no script (below) |
@@ -904,7 +904,7 @@ host also held 48 AVDs and 100 simulators):
 
 | Measure | before | after |
 | --- | --- | --- |
-| tap (holds 60 ms, the default then; [iOS input defaults](#ios-input-defaults) has the current 12.6 ms) | 137.5 ms | 63.4 ms |
+| tap (holds 60 ms, the default then; [iOS input defaults](#ios-input-defaults) has the later ones) | 137.5 ms | 63.4 ms |
 | screenshot, PNG written to a file | 99.7 ms | 24.5 ms |
 | screenshot, base64 in the reply | 107.8 ms | 34.8 ms |
 | tap, then screenshot to a file | 241.2 ms | 88.9 ms |
@@ -1277,7 +1277,26 @@ booting):
 | `aaabbb` | 10/10 | 10/10 |
 | `Mississippi` | 10/10 | 10/10 |
 
-The defaults are now a 10 ms `tap` hold, a 10 ms hold for `button` `home` and `lock` on an iPhone
+A `UISwitch` was not in that app, and it ignores a touch that begins and ends within one display
+frame. Taps on a `UISwitch` in a UIKit test app that logs its touches and value changes (iPhone 17,
+iOS 27.2, 2026-12-24, M3 Max, macOS 26.6; two runs with the holds taken in turn, at 1-minute load
+256 and 221 from other work; the app is not in the repository, so no script):
+
+| Hold | switch flipped, first run | second run |
+| --- | --- | --- |
+| 0 ms | 0/25 | |
+| 10 ms (the default until then) | 14/25 | |
+| 17 ms | 21/25 | |
+| 20 ms | 20/25 | |
+| 25 ms | 23/25 | 60/60 |
+| 34 ms | 25/25 | 60/60 |
+| 40 ms | | 60/60 |
+| 50 ms | 25/25 | |
+
+So `tap` holds 40 ms by default since 2026-12-24, two frames and a margin; `hold_ms: 10` still
+gives the shorter tap. The timings below are from the 10 ms hold.
+
+The defaults chosen on 2026-11-27 were a 10 ms `tap` hold, a 10 ms hold for `button` `home` and `lock` on an iPhone
 or iPad (every other button, Apple TV and Apple Watch keep 80 ms: not measured), and a key report
 every 3 ms for `type` and `key`,
 sent against deadlines from the first. 10 ms and 3 ms leave a margin over the shortest holds and
@@ -1290,7 +1309,7 @@ target dir) and after against the same device back to back:
 
 | Call | before, quiet | after, quiet | before, loaded | after, loaded |
 | --- | --- | --- | --- | --- |
-| `tap` (default hold) | 64.5 ms | 12.6 ms | 65.0 ms | 12.9 ms |
+| `tap` (default hold, then 10 ms) | 64.5 ms | 12.6 ms | 65.0 ms | 12.9 ms |
 | `button home` (default hold) | 84.1 ms | 13.6 ms | 89.0 ms | 13.9 ms |
 | `key` | 37.0 ms | 6.9 ms | 38.3 ms | 8.0 ms |
 | `type`, 10 characters | 375.8 ms | 61.2 ms | 395.0 ms | 61.4 ms |
