@@ -1,0 +1,629 @@
+#!/usr/bin/env python3
+"""The benchmark in use of `.github/workflows/x86-use.yml`, whose header says how to start it: `x86-use.py <part>`.
+
+Boots every arm in turn, the order alternating, and does in each boot what the part says; one table after each round.
+"""
+
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path(os.environ["ANDROID_HOME"])
+ADB = str(HOME / "platform-tools/adb")
+AVDS = Path(os.environ["ANDROID_AVD_HOME"])
+SERIAL = "emulator-5554"
+OUT = Path("out").resolve()
+BIN = Path("bins").resolve()
+APKS = Path("apks").resolve()
+TICK = os.sysconf("SC_CLK_TCK")
+PLAYGROUND = "dev.jasonpearson.automobile.playground/.MainActivity"
+SETTINGS = "com.android.settings/.Settings"
+FIXTURE = "dev.jasonpearson.automobile.killprofilefixture"
+BOOT_LIMIT = 900
+# How each arm is started, whether it may open /dev/kvm, and the line in which emu says what runs the guest's CPU.
+ARMS = {
+    "qemu": ({"EMU_X86_BOARD": "qemu"}, ["-accel", "off"], False, r"guest CPU on TCG"),
+    "soft": ({"EMU_X86_BOARD": "soft"}, [], False, r"guest CPU in simee's own x86-64 CPU"),
+    "kvm": ({"EMU_X86_BOARD": "native"}, [], True, r"guest CPU on KVM"),
+}
+
+
+def say(text):
+    print(f"[{time.strftime('%H:%M:%S')}] {text}", flush=True)
+
+
+def adb(*args, timeout=600, check=True):
+    got = subprocess.run([ADB, "-s", SERIAL, *args], capture_output=True, text=True, errors="replace", timeout=timeout)
+    if check and got.returncode:
+        raise RuntimeError(f"adb {' '.join(args)[:120]}: exit {got.returncode}: {(got.stderr or got.stdout).strip()[-300:]}")
+    return got.stdout.replace("\r", "")
+
+
+def shell(command, **more):
+    return adb("shell", command, **more)
+
+
+def children(pid):
+    """A process and all below it."""
+    found, queue = [], [pid]
+    while queue:
+        at = queue.pop()
+        found.append(at)
+        for task in Path(f"/proc/{at}/task").glob("*/children"):
+            try:
+                queue += [int(p) for p in task.read_text().split()]
+            except OSError:
+                pass
+    return found
+
+
+def cpu_seconds(pid):
+    total = 0
+    for at in children(pid):
+        try:
+            fields = Path(f"/proc/{at}/stat").read_text().rpartition(")")[2].split()
+            total += int(fields[11]) + int(fields[12])
+        except OSError:
+            pass
+    return total / TICK
+
+
+def memory(pid):
+    """MB of all processes: proportional set size, and the sum of the resident sets' peaks."""
+    pss = peak = 0
+    for at in children(pid):
+        try:
+            pss += int(re.search(r"(?m)^Pss: +(\d+)", Path(f"/proc/{at}/smaps_rollup").read_text())[1])
+            peak += int(re.search(r"(?m)^VmHWM:\s+(\d+)", Path(f"/proc/{at}/status").read_text())[1])
+        except (OSError, TypeError):
+            pass
+    return pss / 1024, peak / 1024
+
+
+def steal():
+    fields = Path("/proc/stat").read_text().split("\n", 1)[0].split()
+    return int(fields[8]) / TICK
+
+
+def kvm(usable):
+    """Takes /dev/kvm's rights away, or gives them back, and says what an open of it answers."""
+    if Path("/dev/kvm").exists():
+        subprocess.run(["sudo", "chmod", "0666" if usable else "0000", "/dev/kvm"], check=True)
+    try:
+        os.close(os.open("/dev/kvm", os.O_RDWR))
+        answer = "opens"
+    except OSError as e:
+        answer = e.strerror
+    if (answer == "opens") != usable:
+        sys.exit(f"/dev/kvm: {answer}, wanted usable={usable}")
+    return answer
+
+
+class Api:
+    """One kept connection to `simee serve`."""
+
+    def __init__(self, simee):
+        self.path = f"{os.environ['RUNNER_TEMP']}/s.sock"
+        Path(self.path).unlink(missing_ok=True)
+        self.log = (OUT / "serve.log").open("ab")
+        self.serve = subprocess.Popen([simee, "serve"], env={**os.environ, "SIMEE_SOCKET": self.path}, stdout=self.log, stderr=self.log)
+        for _ in range(200):
+            if Path(self.path).exists():
+                break
+            time.sleep(0.05)
+        self.socket = socket.socket(socket.AF_UNIX)
+        self.socket.settimeout(300)
+        self.socket.connect(self.path)
+        self.lines = self.socket.makefile("rb", buffering=1 << 20)
+        self.n = 0
+
+    def __call__(self, method, **params):
+        self.n += 1
+        self.socket.sendall((json.dumps({"id": self.n, "method": method, "params": {"device": "bench", **params}}) + "\n").encode())
+        while True:
+            line = self.lines.readline()
+            if not line:
+                raise RuntimeError(f"{method}: the server hung up")
+            got = json.loads(line)
+            if got.get("id") == self.n and "ok" in got:
+                break
+        if not got["ok"]:
+            raise RuntimeError(f"{method}: {json.dumps(got)[:300]}")
+        return got["result"]
+
+    def close(self):
+        self.socket.close()
+        self.serve.send_signal(signal.SIGINT)
+        try:
+            self.serve.wait(20)
+        except subprocess.TimeoutExpired:
+            self.serve.kill()
+            self.serve.wait()
+
+
+class Use:
+    def __init__(self, part):
+        self.part = part
+        self.set = json.loads(os.environ["SETTINGS"])
+        self.arms = self.set["arms"].split()
+        self.rounds = int(self.set["rounds"])
+        self.samples, self.notes, self.broken = [], {}, []
+        self.round = 0
+        OUT.mkdir(exist_ok=True)
+
+    # What was measured.
+
+    def add(self, arm, what, value):
+        self.samples.append((self.round, arm, what, value))
+        with (OUT / "samples.tsv").open("a") as to:
+            to.write(f"{self.round}\t{arm}\t{what}\t{value}\n")
+        say(f"{self.round} {arm} | {what} = {value if isinstance(value, str) else format(value, '.4g')}")
+
+    def note(self, arm, what, text):
+        self.notes.setdefault(what, {}).setdefault(arm, {}).setdefault(text, 0)
+        self.notes[what][arm][text] += 1
+
+    def trying(self, arm, what, step):
+        """A step that fails is a finding, and the next one still runs."""
+        try:
+            return step()
+        except Exception as e:  # noqa: BLE001
+            text = f"{type(e).__name__}: {str(e)[:300]}"
+            self.broken.append((self.round, arm, what, text))
+            say(f"BROKEN {self.round} {arm} {what}: {text}")
+            return None
+
+    def times(self, arm, what, n, step):
+        """The median of n calls in ms, after one that isn't counted."""
+
+        def all_of_them():
+            each = []
+            for i in range(n + 1):
+                began = time.perf_counter()
+                step()
+                if i:
+                    each.append((time.perf_counter() - began) * 1000)
+            self.add(arm, what, statistics.median(each))
+
+        self.trying(arm, what, all_of_them)
+
+    def table(self):
+        text = [f"## {self.part}, {self.round} rounds, on {cpu_model()}, {os.cpu_count()} CPUs", ""]
+        text += ["Median, and in parentheses each round. `soft` is simee's own CPU, `qemu` patched QEMU without KVM.", ""]
+        text += ["| | " + " | ".join(self.arms) + " | soft / qemu | |", "|---" * (len(self.arms) + 3) + "|"]
+        rows = dict.fromkeys(w for _, _, w, _ in self.samples)
+        for what in rows:
+            got = {a: [v for _, arm, w, v in self.samples if arm == a and w == what] for a in self.arms}
+            mid = {a: statistics.median(v) for a, v in got.items() if v}
+            cells = [f"{mid[a]:.4g} ({', '.join(f'{v:.4g}' for v in got[a])})" if a in mid else "none" for a in self.arms]
+            ratio, spread = "", ""
+            if mid.get("qemu") and "soft" in mid:
+                ratio = f"{mid['soft'] / mid['qemu']:.2f}"
+                apart = min(got["soft"]) > max(got["qemu"]) or max(got["soft"]) < min(got["qemu"])
+                spread = "" if apart else "overlaps"
+            text.append(f"| {what} | " + " | ".join(cells) + f" | {ratio} | {spread} |")
+        for what, arms in self.notes.items():
+            text += ["", f"**{what}**", ""]
+            text += [f"- {a}: " + "; ".join(f"{t} (x{n})" if n > 1 else t for t, n in found.items()) for a, found in arms.items()]
+        text += ["", "**What didn't work**", ""]
+        text += [f"- round {r}, {a}, {w}: {t}" for r, a, w, t in self.broken] or ["- nothing"]
+        (OUT / "table.md").write_text("\n".join(text) + "\n")
+        print("\n=== TABLE", *text, "=== END", sep="\n", flush=True)
+        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+            Path(summary).write_text("\n".join(text) + "\n")
+
+    # Boots.
+
+    def disk(self, kept):
+        shutil.rmtree(AVDS / "bench.avd", ignore_errors=True)
+        subprocess.run(["cp", "-a", "--sparse=always", AVDS / f"bench.{kept}", AVDS / "bench.avd"], check=True)
+        # What the last boot left to write back isn't this one's to pay for.
+        subprocess.run(["sync"], check=True)
+
+    def boot(self, name, arm, more=()):
+        """Starts `emu` and waits for a completed boot; seconds from its start, or None."""
+        env, args, usable, says = ARMS[arm]
+        answer = kvm(usable)
+        self.log, self.logcat = OUT / f"{name}.log", OUT / f"{name}.logcat"
+        cmd = [str(BIN / "emu"), "-avd", "bench", "-port", "5554", *args, *more, "-no-window", "-no-audio", "-no-boot-anim"]
+        cmd += ["-no-snapshot-save", "-profile", "full", "-verbose", "-show-kernel", "-logcat-output", str(self.logcat)]
+        self.cpu_began, self.steal_began = None, steal()
+        with self.log.open("wb") as to:
+            self.began = time.monotonic()
+            self.emu = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, **env})
+        self.completed = None
+        while time.monotonic() - self.began < BOOT_LIMIT and self.emu.poll() is None:
+            if b"emu: boot completed in" in self.log.read_bytes():
+                self.completed = time.monotonic()
+                break
+            time.sleep(0.05)
+        text = self.log.read_text(errors="replace")
+        line = next((x.strip() for x in text.splitlines() if "guest CPU" in x), "no line about the CPU")
+        held = []
+        for pid in children(self.emu.pid) if self.emu.poll() is None else ():
+            for fd in Path(f"/proc/{pid}/fd").glob("*"):
+                try:
+                    held.append(os.readlink(fd))
+                except OSError:
+                    pass
+        opened = sum("kvm" in h for h in held)
+        say(f"{name}: CPU: {line} | open of /dev/kvm: {answer} | KVM files the processes hold: {opened}")
+        if not re.search(says, line) or bool(opened) != usable:
+            sys.exit(f"{name}: this isn't the CPU that {arm} is about")
+        self.note(arm, "The guest's CPU, as emu says", f"{line}; /dev/kvm: {answer}, {opened} KVM files held")
+        if self.completed is None:
+            say("\n".join(x[:300] for x in text.splitlines()[-40:]))
+            self.broken.append((self.round, arm, f"{name}: boot", "not completed"))
+            return None
+        return self.completed - self.began
+
+    def until(self, pattern, limit):
+        """Seconds from emu's start to a line of logcat, as the host sees it."""
+        end = time.monotonic() + limit
+        while time.monotonic() < end and self.emu.poll() is None:
+            if self.logcat.exists() and re.search(pattern, self.logcat.read_bytes()):
+                return time.monotonic() - self.began
+            time.sleep(0.1)
+        return None
+
+    def cores(self, seconds):
+        before, at = cpu_seconds(self.emu.pid), time.monotonic()
+        time.sleep(seconds)
+        return (cpu_seconds(self.emu.pid) - before) / (time.monotonic() - at)
+
+    def quiet(self, arm, limit=300):
+        """Waits until all processes together used less than a core for 15 s, and says how long after a completed boot that began."""
+        calm = 0
+        while time.monotonic() - self.completed < limit:
+            calm = calm + 1 if self.cores(5) < 1.0 else 0
+            if calm == 3:
+                break
+        self.add(arm, "from a completed boot until it uses less than a core, s", time.monotonic() - self.completed - 15 * (calm == 3))
+
+    def stop(self, arm):
+        began = time.monotonic()
+        if self.emu.poll() is None:
+            subprocess.run([ADB, "-s", SERIAL, "emu", "kill"], capture_output=True, timeout=30)
+        for sig in (None, signal.SIGINT, signal.SIGKILL):
+            if sig and self.emu.poll() is None:
+                self.emu.send_signal(sig)
+            try:
+                self.emu.wait(45)
+                break
+            except subprocess.TimeoutExpired:
+                self.broken.append((self.round, arm, "stop", f"still there 45 s after {sig.name if sig else 'emu kill'}"))
+        self.add(arm, "to stop, s", time.monotonic() - began)
+        text, said = self.log.read_text(errors="replace"), self.logcat.read_text(errors="replace") if self.logcat.exists() else ""
+        for what, pattern, where in (
+            ("ANRs", r"ActivityManager: ANR in (\S+)", said),
+            ("Crashes", r"(?:FATAL EXCEPTION.*|Fatal signal \d+ \(\w+\).*?\(([^()]*)\)$|>>> (\S+) <<<)", said),
+            ("The kernel's trouble", r"(?m)^.*?\] ?(.*(?:unstable|soft lockup|rcu.*stall|Oops|BUG:|hung task|blocked for more).*)$", text),
+            ("emu's trouble", r"(?m)^(emu: .*(?:fault|panick|overr|failed|error|unsupported|isn't available).*)$", text),
+        ):
+            for m in re.finditer(pattern, where):
+                self.note(arm, what, re.sub(r"\d{3,}", "#", next((g for g in m.groups() if g), m[0])).strip()[:160])
+        if ours := re.search(r"simee's own x86-64 CPU: vcpu0.*", text):
+            (OUT / f"{self.log.stem}.counters").write_text(ours[0] + "\n")
+
+    def about(self, arm):
+        """What the guest itself sees, once each boot."""
+
+        def ask():
+            self.note(arm, "Guest: clock source", shell("cat /sys/devices/system/clocksource/clocksource0/current_clocksource").strip())
+            self.note(arm, "Guest: ro.hw_timeout_multiplier", shell("getprop ro.hw_timeout_multiplier").strip() or "unset")
+            self.note(arm, "Guest: CPU flags", shell("grep -m1 flags /proc/cpuinfo | cut -d: -f2").strip())
+            self.note(arm, "Guest: CPUs, memory", shell("nproc; grep MemTotal /proc/meminfo").replace("\n", " ").strip())
+            self.note(arm, "Guest: renderer", shell("dumpsys SurfaceFlinger | grep -m1 -i 'GLES:'").strip()[:200])
+            host, guest = time.monotonic(), float(shell("cut -d' ' -f1 /proc/uptime"))
+            self.clock = (host, guest)
+
+        self.trying(arm, "asking the guest", ask)
+
+    def drift(self, arm):
+        def ask():
+            host, guest = time.monotonic(), float(shell("cut -d' ' -f1 /proc/uptime"))
+            self.add(arm, "the guest's clock against the host's, %", 100 * (guest - self.clock[1]) / (host - self.clock[0]))
+
+        self.trying(arm, "the guest's clock", ask)
+
+    def screen(self, arm, name):
+        """The screen is drawn: a PNG of one color is small."""
+
+        def shot():
+            png = OUT / f"{name}.png"
+            subprocess.run([str(BIN / "simee"), "screenshot", "bench", str(png)], check=True, capture_output=True, timeout=60)
+            if png.stat().st_size < 20000:
+                raise RuntimeError(f"a screenshot of {png.stat().st_size} bytes")
+
+        self.trying(arm, "a drawn screen", shot)
+
+    # The parts.
+
+    def prepare(self):
+        """The disk of all second boots: KVM's first boot, with the apps installed."""
+        self.disk("virgin")
+        if self.boot("prepare", "kvm") is None:
+            sys.exit("KVM's boot, which makes the disk, failed")
+        time.sleep(60)
+        for apk in ("playground-app-debug", "killprofile-fixture-debug"):
+            adb("install", "-r", "-g", str(APKS / f"{apk}.apk"))
+        shell("svc power stayon true; settings put system screen_off_timeout 1800000; settings put secure immersive_mode_confirmations confirmed")
+        for file in ("load", "libfresh.so", "load.dex"):
+            adb("push", str(BIN / file), f"/data/local/tmp/{file}")
+        shell("chmod 755 /data/local/tmp/load")
+        # Each app once, so that what an app does only the first time is on the disk.
+        for activity in (PLAYGROUND, SETTINGS):
+            shell(f"am start -W -n {activity}")
+            time.sleep(10)
+        shell("input keyevent KEYCODE_HOME; sync")
+        time.sleep(30)
+        shell("sync; reboot -p", check=False)
+        try:
+            self.emu.wait(60)
+        except subprocess.TimeoutExpired:
+            pass
+        self.stop("kvm")
+        self.samples.clear(), self.notes.clear(), self.broken.clear()
+        (OUT / "samples.tsv").unlink(missing_ok=True)
+        (AVDS / "bench.avd").rename(AVDS / "bench.kept")
+
+    def part_boot(self, arm, name):
+        self.disk("virgin")
+        took = self.boot(f"{name}-first", arm)
+        if took is not None:
+            self.add(arm, "first boot, s", took)
+            self.add(arm, "first boot, host CPU seconds", cpu_seconds(self.emu.pid))
+            if shown := self.until(rb"Displayed com\.android\.launcher3|Displayed .*[Ll]auncher", 120):
+                self.add(arm, "first boot, to the launcher, s", shown)
+        self.stop(arm)
+        self.disk("kept")
+        took = self.boot(f"{name}-second", arm)
+        if took is None:
+            return self.stop(arm)
+        self.add(arm, "second boot, s", took)
+        self.add(arm, "second boot, host CPU seconds", cpu_seconds(self.emu.pid))
+        if shown := self.until(rb"Displayed com\.android\.launcher3|Displayed .*[Ll]auncher", 60):
+            self.add(arm, "second boot, to the launcher, s", shown)
+        for start, what in ((60, "host CPU 60 to 120 s after a boot, cores"), (240, "idle: host CPU 240 to 300 s after a boot, cores")):
+            time.sleep(max(0, self.completed + start - time.monotonic()))
+            self.add(arm, what, self.cores(60))
+        pss, peak = memory(self.emu.pid)
+        self.add(arm, "memory: proportional set of all processes, MB", pss)
+        self.add(arm, "memory: sum of the peaks of the resident sets, MB", peak)
+        self.about(arm)
+        self.screen(arm, f"{name}-second")
+        self.add(arm, "the host's own other guests took, s of CPU", steal() - self.steal_began)
+        self.stop(arm)
+
+    def used(self, arm, name, what):
+        """A second boot that has settled, for `what`."""
+        self.disk("kept")
+        if self.boot(name, arm) is None:
+            return self.stop(arm)
+        self.quiet(arm)
+        self.about(arm)
+        self.screen(arm, name)
+        what(arm)
+        self.drift(arm)
+        self.add(arm, "the host's own other guests took, s of CPU", steal() - self.steal_began)
+        self.stop(arm)
+
+    def starts(self, arm, name, activity, n):
+        package = activity.split("/")[0]
+
+        def start(what):
+            began = time.monotonic()
+            said = shell(f"am start -W -n {activity}")
+            wall = (time.monotonic() - began) * 1000
+            total = re.search(r"TotalTime: (\d+)", said)
+            state = re.search(r"LaunchState: (\w+)", said)
+            if not total:
+                raise RuntimeError(f"no TotalTime: {said.strip()[-200:]}")
+            return wall, int(total[1]), state[1] if state else "?"
+
+        def cold():
+            each = []
+            for i in range(n + 1):
+                shell(f"am force-stop {package}; input keyevent KEYCODE_HOME")
+                time.sleep(3)
+                each.append(start("cold"))
+            self.add(arm, f"{name}, the boot's first start, ms", each[0][1])
+            self.add(arm, f"{name}, cold start, ms", statistics.median(e[1] for e in each[1:]))
+            self.note(arm, f"{name}: cold starts' LaunchState", " ".join(e[2] for e in each))
+
+        def warm():
+            each = []
+            for i in range(n + 1):
+                shell("input keyevent KEYCODE_HOME")
+                time.sleep(2)
+                each.append(start("warm"))
+            self.add(arm, f"{name}, start from the background, ms", statistics.median(e[1] for e in each[1:]))
+            self.add(arm, f"{name}, start from the background, `am start -W` by adb, ms", statistics.median(e[0] for e in each[1:]))
+
+        self.trying(arm, f"{name}: cold start", cold)
+        self.trying(arm, f"{name}: start from the background", warm)
+
+    def swipes(self, arm, what, package):
+        """Twenty swipes through emu's display socket on a fixed schedule of 1.3 s each: nothing starts in the guest for them."""
+
+        def run():
+            shell(f"dumpsys gfxinfo {package} reset")
+            before, began = cpu_seconds(self.emu.pid), time.monotonic()
+            for i in range(20):
+                low, high = (1000, 400) if i % 2 == 0 else (400, 1000)
+                self.api("swipe", x1=360, y1=low, x2=360, y2=high, duration_ms=300)
+                time.sleep(max(0, began + 1.3 * (i + 1) - time.monotonic()))
+            took, used = time.monotonic() - began, cpu_seconds(self.emu.pid) - before
+            said = shell(f"dumpsys gfxinfo {package}")
+            frames = int(re.search(r"Total frames rendered: (\d+)", said)[1])
+            self.add(arm, f"{what}: frames a second", frames / took)
+            if frames:
+                for p in ("50", "90", "99"):
+                    self.add(arm, f"{what}: frame time p{p}, ms", int(re.search(rf"{p}th percentile: (\d+)ms", said)[1]))
+                self.add(arm, f"{what}: janky frames, %", float(re.search(r"Janky frames: \d+ \(([\d.]+)%", said)[1]))
+            self.add(arm, f"{what}: host CPU, cores", used / took)
+
+        self.trying(arm, what, run)
+
+    def part_ui(self, arm, name):
+        def use(arm):
+            self.api = Api(str(BIN / "simee"))
+            try:
+                self.ui(arm, name)
+            finally:
+                self.api.close()
+
+        self.used(arm, name, use)
+
+    def ui(self, arm, name):
+        api, png = self.api, str(OUT / "step.png")
+        shell("input keyevent KEYCODE_HOME")
+        time.sleep(3)
+        self.times(arm, "API: tap, ms", 20, lambda: api("tap", x=360, y=600))
+        self.times(arm, "API: screenshot to a file, ms", 20, lambda: api("screenshot", path=png))
+        self.times(arm, "API: tap, then a screenshot, ms", 20, lambda: (api("tap", x=360, y=600), api("screenshot", path=png)))
+        kept = {}
+        self.times(arm, "API: observe, ms", 15, lambda: kept.update(api("observe")))
+        self.note(arm, "observe came from", str({k: kept.get(k) for k in ("source", "via", "backend_used", "fallback_reason") if k in kept})[:300])
+        self.times(arm, "API: observe after a tap, ms", 10, lambda: (api("tap", x=360, y=600), api("observe")))
+        self.times(arm, "API: observe with the stock tool, ms", 3, lambda: api("observe", backend="stock"))
+        self.times(arm, "API: launch Settings, ms", 5, lambda: api("launch", bundle_id="com.android.settings", wait_foreground=True))
+        shell("input keyevent KEYCODE_HOME")
+        self.trying(arm, "tap to frame", lambda: self.latency(arm, name))
+        self.starts(arm, "Settings", SETTINGS, 5)
+        self.starts(arm, "the playground app (Compose)", PLAYGROUND, 4)
+        shell("input keyevent KEYCODE_HOME")
+        time.sleep(5)
+        for run in ("first", "second"):
+            self.swipes(arm, f"launcher swipes, {run} run", "com.android.launcher3")
+            time.sleep(3)
+        shell(f"am force-stop com.android.settings; am start -W -n {SETTINGS}")
+        time.sleep(5)
+        for run in ("first", "second"):
+            self.swipes(arm, f"scrolling Settings, {run} run", "com.android.settings")
+            time.sleep(3)
+        self.trying(arm, "android-jank.sh", lambda: self.jank(arm))
+
+    def jank(self, arm):
+        """The swipes of docs/benchmarks.md, over adb."""
+        said = subprocess.run(["scripts/android-jank.sh", SERIAL, str(self.emu.pid)], capture_output=True, text=True, timeout=600)
+        if said.returncode:
+            raise RuntimeError(said.stderr.strip()[-300:])
+        got = dict(re.findall(r"(\w+)=(\S*)", said.stdout))
+        for key, what in (("p50", "frame time p50, ms"), ("p90", "frame time p90, ms"), ("frames", "frames in 20 swipes"), ("janky_pct", "janky frames, %")):
+            self.add(arm, f"android-jank.sh on the launcher: {what}", float(got[key]))
+
+    def latency(self, arm, name):
+        shell("settings put system pointer_location 1")
+        time.sleep(5)
+        cmd = [str(BIN / "input_latency"), "--socket", self.api.path, "--device", "bench", "--avd-dir", str(AVDS / "bench.avd")]
+        cmd += ["--x", "500", "--y", "700", "--taps", "30", "--csv", str(OUT / f"{name}-latency.csv"), "--adb", ADB, "--serial", SERIAL]
+        try:
+            got = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            if got.returncode:
+                raise RuntimeError(got.stderr.strip()[-300:])
+            found = json.loads(got.stdout)
+            for stage in found["stages"]:
+                if stage["median_ms"] is not None:
+                    self.add(arm, f"tap to frame: {stage['stage']}, median ms", stage["median_ms"])
+                    if "changed frame" in stage["stage"]:
+                        self.add(arm, f"tap to frame: {stage['stage']}, p90 ms", stage["p90_ms"])
+            self.add(arm, "tap to frame: taps without a frame", found["missed"])
+        finally:
+            shell("settings put system pointer_location 0", check=False)
+
+    def part_work(self, arm, name):
+        self.used(arm, name, self.work)
+
+    def transfer(self, arm, what, *args):
+        def run():
+            began = time.monotonic()
+            adb(*args)
+            return 64 / (time.monotonic() - began)
+
+        self.trying(arm, what, lambda: self.add(arm, what, statistics.median(run() for _ in range(3))))
+
+    def lines(self, arm, what, command, unit):
+        def run():
+            began = time.monotonic()
+            said = shell(command)
+            took = (time.monotonic() - began) * 1000
+            for line in said.splitlines():
+                key, tab, value = line.partition("\t")
+                if tab and key == "clock":
+                    self.note(arm, "the load's clock against the host's", f"{float(value) / took:.2f}")
+                elif tab:
+                    self.add(arm, f"{key}, ms" if key.startswith("java") else f"{key}{unit}", float(value))
+
+        self.trying(arm, what, run)
+
+    def work(self, arm):
+        self.times(arm, "adb shell echo, ms", 10, lambda: shell("echo hi"))
+        self.times(arm, "adb shell getprop, ms", 10, lambda: shell("getprop ro.build.version.sdk"))
+        self.times(arm, "adb shell pm list packages, ms", 5, lambda: shell("pm list packages"))
+        self.times(arm, "adb shell am start, ms", 5, lambda: shell(f"am start -n {SETTINGS}"))
+        self.times(arm, "adb shell dumpsys activity, ms", 3, lambda: shell("dumpsys activity activities"))
+        shell("input keyevent KEYCODE_HOME")
+        data = Path(os.environ["RUNNER_TEMP"]) / "64m"
+        if not data.exists():
+            data.write_bytes(os.urandom(64 << 20))
+        self.transfer(arm, "adb push, MiB/s", "push", str(data), "/data/local/tmp/64m")
+        self.transfer(arm, "adb pull, MiB/s", "pull", "/data/local/tmp/64m", str(data) + ".back")
+
+        def same():
+            if data.read_bytes() != Path(str(data) + ".back").read_bytes():
+                raise RuntimeError("what came back differs from what was sent")
+
+        self.trying(arm, "adb push and pull", same)
+        self.times(arm, "a shell loop of 100,000, ms", 3, lambda: shell("i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done"))
+        md5 = "for j in 1 2 3 4; do (dd if=/dev/zero bs=1048576 count=64 2>/dev/null | md5sum >/dev/null) & done; wait"
+        self.times(arm, "4 md5 of 64 MiB at once, ms", 3, lambda: shell(md5))
+        self.lines(arm, "the C load", "/data/local/tmp/load", ", ns")
+        for _ in range(3):
+            self.lines(arm, "new code", "/data/local/tmp/load fresh /data/local/tmp/libfresh.so", ", ns")
+        self.lines(arm, "the Java load", "CLASSPATH=/data/local/tmp/load.dex app_process /data/local/tmp Load", "")
+
+        def install(what, apk, n):
+            each = []
+            for _ in range(n):
+                began = time.monotonic()
+                adb("install", "-r", "-g", str(APKS / f"{apk}.apk"))
+                each.append(time.monotonic() - began)
+            self.add(arm, what, statistics.median(each))
+
+        self.trying(arm, "install", lambda: install("adb install of a 4 MB app, s", "killprofile-fixture-debug", 3))
+        self.trying(arm, "install", lambda: install("adb install of a 39 MB app, s", "playground-app-debug", 2))
+
+        def compile(what, mode, package):
+            began = time.monotonic()
+            said = shell(f"cmd package compile -m {mode} -f {package}", timeout=900)
+            if "Success" not in said:
+                raise RuntimeError(said.strip()[-200:])
+            self.add(arm, what, time.monotonic() - began)
+
+        self.trying(arm, "dex2oat", lambda: compile("dex2oat: 11 MB of dex to `speed`, s", "speed", FIXTURE))
+        self.trying(arm, "dex2oat", lambda: compile("dex2oat: the launcher to `speed`, s", "speed", "com.android.launcher3"))
+
+    def run(self):
+        self.prepare()
+        for self.round in range(1, self.rounds + 1):
+            for arm in self.arms if self.round % 2 else reversed(self.arms):
+                getattr(self, f"part_{self.part}")(arm, f"{self.part}-{arm}-{self.round}")
+            self.table()
+
+
+def cpu_model():
+    said = subprocess.run(["lscpu"], capture_output=True, text=True).stdout
+    return (re.search(r"Model name:\s*(.*)", said) or ["", "an unnamed CPU"])[1]
+
+
+if __name__ == "__main__":
+    Use(sys.argv[1]).run()
