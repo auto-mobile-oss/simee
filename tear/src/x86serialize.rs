@@ -12,7 +12,7 @@
 //!
 //! **Only modelled**, as it builds on x86-64 Linux alone, each in a few lines:
 //! - `CodeMemory::{write_block, patch, serialize, entering, left}` and `Mark` (`crates/emu-x86run/src/code.rs`): [`Machine::write_block`],
-//!   [`HIT`], [`Machine::test`], [`Mark`]. The test is taken apart, each load and the instruction a step of its own;
+//!   [`Stage`], [`Machine::test`], [`Mark`]. The test is taken apart, each load and the instruction a step of its own;
 //! - `Area::{obey, set_jump, jump, reset_returns}` (`area.rs`), and `Area::{run, run_known, go}` (`enter.rs`): [`Machine::obey`],
 //!   [`Act::Known`], [`Machine::step`];
 //! - `Vcpu::{translated, link}` (`crates/emu-x86soft/src/translate.rs`): [`Act::Find`];
@@ -27,12 +27,12 @@
 //! `publish`, `store`, `retire` or `link` too ([`Gap`]). Not covered: memory orderings; a kernel that returns from interrupts with ERETU (FRED);
 //! that Intel promises nothing for a displacement that is patched while others run it; write tags, which `x86-first-translation` has.
 //!
-//! Invariants: `unserialized`, above; `freed`: no vCPU gets to a block that isn't there any more, by an old link either; `stale`: once a store
-//! to code has waited for grace, no vCPU gets to a block from before it.
+//! Invariants: `unserialized`, above; `freed`: no vCPU gets to a block that isn't there any more, by an old link either; `stale`: once a vCPU
+//! has polled or come in after a store to code, it gets to no block from before that.
 //!
 //! `../x86-serialize.py` tries every order of steps, in a smaller form of the same rules.
 //!
-//! `--plant-bug`: each test has its own, and `--bug-name` plants any of them in any test. See [`BUGS`].
+//! `--plant-bug`: each test has its own, and `--bug-name` plants any of them in any test. See [`PLANS`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,28 +75,88 @@ const BACK: &str = "handler-goes-back";
 /// Who takes an order to forget goes on to the block it had, whose calls put it on the stack of return addresses again.
 const GOES_ON: &str = "goes-on-after-order";
 
-/// Each planted bug's test: its name after `x86-serialize-`, its host, and the bug.
-const BUGS: [(&str, Kind, &str); 14] = [
-    ("amd", Kind::Amd, UNNOTED),
-    ("intel", Kind::Intel, COUNTED_LATE),
-    ("links", Kind::Intel, TOO_NEW),
-    ("count", Kind::Amd, COUNT_FIRST),
-    ("order", Kind::Intel, EARLY),
-    ("cpu", Kind::Amd, NO_CPU),
-    ("cpu-order", Kind::Intel, CPU_FIRST),
-    ("forget", Kind::Amd, NO_ORDER),
-    ("forget-order", Kind::Intel, LATE_ORDER),
-    ("fresh", Kind::Amd, FRESH),
-    ("leave", Kind::Amd, NOTED_LATE),
-    ("fault", Kind::Amd, FAULT),
-    ("handler", Kind::Intel, BACK),
-    ("again", Kind::Intel, GOES_ON),
+/// What a test does most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Focus {
+    All,
+    /// New blocks, links to them, and threads that move: nothing is forgotten.
+    Links,
+    /// Stores to code, blocks that are retired, evictions.
+    Forget,
+}
+
+/// A test: its name after `x86-serialize-`, its host, the bug it plants, and where it begins.
+struct Plan {
+    name: &'static str,
+    kind: Kind,
+    bug: &'static str,
+    focus: Focus,
+    vcpus: usize,
+    opening: &'static [Act],
+}
+
+const fn plan(name: &'static str, kind: Kind, bug: &'static str, focus: Focus, opening: &'static [Act]) -> Plan {
+    Plan { name, kind, bug, focus, vcpus: 2, opening }
+}
+
+/// vCPU 0 is in block 1, and 1 has come from there and will translate the next.
+const IN_CODE: &[Act] = &[
+    Act::Enter { v: 0 },
+    Act::Find { v: 0, line: 1 },
+    Act::Run { v: 0 },
+    Act::Enter { v: 1 },
+    Act::Find { v: 1, line: 1 },
+    Act::Run { v: 1 },
+    Act::Follow { v: 1, old: 0 },
+    Act::Run { v: 1 },
+    Act::Find { v: 1, line: 2 },
+    Act::Leave { v: 1 },
+];
+/// vCPU 0 has found block 1, and 1 has read the bytes of the next.
+const ON_THE_WAY: &[Act] = &[Act::Enter { v: 0 }, Act::Find { v: 0, line: 1 }, Act::Translate { v: 1, line: 2 }];
+/// vCPU 0 has a link in its list, to block 2. 1 is in that block, and 2 has come from there and will translate the next.
+const IN_NEW_CODE: &[Act] = &[
+    Act::Enter { v: 0 },
+    Act::Find { v: 0, line: 1 },
+    Act::Run { v: 0 },
+    Act::Follow { v: 0, old: 0 },
+    Act::Run { v: 0 },
+    Act::Translate { v: 1, line: 2 },
+    Act::Step { v: 1, gap: None },
+    Act::Find { v: 0, line: 2 },
+    Act::Enter { v: 1 },
+    Act::Find { v: 1, line: 2 },
+    Act::Run { v: 1 },
+    Act::Enter { v: 2 },
+    Act::Find { v: 2, line: 2 },
+    Act::Run { v: 2 },
+    Act::Follow { v: 2, old: 0 },
+    Act::Run { v: 2 },
+    Act::Find { v: 2, line: 3 },
+    Act::Leave { v: 2 },
 ];
 
-const VCPUS: usize = 2;
-const CPUS: usize = 3;
+const PLANS: [Plan; 14] = [
+    plan("amd", Kind::Amd, NO_CPU, Focus::All, &[]),
+    plan("intel", Kind::Intel, BACK, Focus::All, &[]),
+    plan("moved", Kind::Amd, UNNOTED, Focus::Links, IN_CODE),
+    plan("leave", Kind::Amd, NOTED_LATE, Focus::Links, IN_CODE),
+    plan("fault", Kind::Amd, FAULT, Focus::Links, IN_CODE),
+    plan("barrier", Kind::Intel, COUNTED_LATE, Focus::Links, IN_CODE),
+    Plan { vcpus: 3, ..plan("links", Kind::Intel, TOO_NEW, Focus::Links, IN_NEW_CODE) },
+    plan("count", Kind::Amd, COUNT_FIRST, Focus::Links, ON_THE_WAY),
+    plan("order", Kind::Intel, EARLY, Focus::Links, ON_THE_WAY),
+    plan("cpu-order", Kind::Intel, CPU_FIRST, Focus::Links, ON_THE_WAY),
+    plan("fresh", Kind::Amd, FRESH, Focus::Links, ON_THE_WAY),
+    plan("forget", Kind::Amd, NO_ORDER, Focus::Forget, &[]),
+    plan("forget-order", Kind::Intel, LATE_ORDER, Focus::Forget, &[]),
+    plan("again", Kind::Intel, GOES_ON, Focus::Forget, &[]),
+];
+
+/// The most vCPUs of a test. There is one more host CPU than it has.
+const VCPUS: usize = 3;
 /// Lines of guest code, all in one page. The block of each jumps to the next.
-const LINES: usize = 3;
+const LINES: usize = 4;
 /// How many have a block at the start, each linked to the next.
 const WARM: usize = 2;
 const FRAME: u64 = 4096;
@@ -333,11 +393,6 @@ enum Stage {
     Link,
 }
 
-const HIT: [Stage; CPUS] = [Stage::Hit(0), Stage::Hit(1), Stage::Hit(2)];
-const LINK_ALL: [Stage; CPUS + 3] = [Stage::Newest, Stage::Raise, HIT[0], HIT[1], HIT[2], Stage::Link];
-const LINK_LATE: [Stage; CPUS + 3] = [Stage::Newest, HIT[0], HIT[1], HIT[2], Stage::Raise, Stage::Link];
-const LINK_TOO_NEW: [Stage; CPUS + 3] = [Stage::Raise, HIT[0], HIT[1], HIT[2], Stage::Newest, Stage::Link];
-
 /// What a vCPU is doing. From `Runtime` on it is inside `Grace`.
 enum Doing {
     Outside,
@@ -373,8 +428,9 @@ struct Vcpu {
     wants: Option<(usize, bool)>,
     /// `Ahead::links`.
     links: Vec<(BlockId, BlockId)>,
-    /// The number of its own last store to each line.
-    own: [u64; LINES],
+    /// For each line the last store when it last polled or came in, or its own: it may run nothing from before that. (Before then it
+    /// may, though the store is over: nobody waits for who is in a block that was retired.)
+    floor: [u64; LINES],
 }
 
 impl Vcpu {
@@ -386,6 +442,8 @@ impl Vcpu {
 
 pub struct Machine {
     kind: Kind,
+    /// The steps of `Cache::link_all`.
+    link_all: Vec<Stage>,
     bug: Option<String>,
     cache: Cache,
     grace: &'static Grace,
@@ -410,8 +468,6 @@ pub struct Machine {
     /// What went wrong inside a call into the cache.
     breach: RefCell<Option<Failure>>,
     ram: [Cell<u64>; LINES],
-    /// The last store to each line whose removal has waited for grace.
-    settled: [Cell<u64>; LINES],
     filled: Cell<u64>,
     /// Where the last block ends, and a bit for each region that was emptied.
     end: Cell<u32>,
@@ -460,7 +516,14 @@ impl Code for Machine {
 }
 
 impl Machine {
-    fn new(kind: Kind, bug: Option<String>) -> Result<Machine, Failure> {
+    fn new(plan: &Plan, bug: Option<String>) -> Result<Machine, Failure> {
+        let (before, after): (&[Stage], &[Stage]) = match bug.as_deref() {
+            Some(COUNTED_LATE) => (&[Stage::Newest], &[Stage::Raise, Stage::Link]),
+            Some(TOO_NEW) => (&[Stage::Raise], &[Stage::Newest, Stage::Link]),
+            _ => (&[Stage::Newest, Stage::Raise], &[Stage::Link]),
+        };
+        let hits = (0..=plan.vcpus).map(Stage::Hit);
+        let link_all = before.iter().copied().chain(hits).chain(after.iter().copied()).collect();
         let vcpu = |v| Vcpu {
             inside: None,
             doing: Doing::Outside,
@@ -472,16 +535,17 @@ impl Machine {
             from: None,
             wants: None,
             links: Vec::new(),
-            own: [0; LINES],
+            floor: [1; LINES],
         };
         let m = Machine {
-            kind,
+            kind: plan.kind,
+            link_all,
             bug,
-            cache: Cache::new(CACHE, 1024, VCPUS).expect("64 KiB"),
+            cache: Cache::new(CACHE, 1024, plan.vcpus).expect("64 KiB"),
             // Never freed: what waits for it is kept beside it, and a run makes one or two.
-            grace: Box::leak(Box::new(Grace::new(VCPUS))),
-            cpus: RefCell::new(vec![Cpu::default(); CPUS]),
-            vcpus: (0..VCPUS).map(|v| RefCell::new(vcpu(v))).collect(),
+            grace: Box::leak(Box::new(Grace::new(plan.vcpus))),
+            cpus: RefCell::new(vec![Cpu::default(); plan.vcpus + 1]),
+            vcpus: (0..plan.vcpus).map(|v| RefCell::new(vcpu(v))).collect(),
             forget: Default::default(),
             poked: Default::default(),
             now: Cell::new(0),
@@ -495,14 +559,14 @@ impl Machine {
             gap: Cell::new(None),
             breach: RefCell::new(None),
             ram: [const { Cell::new(1) }; LINES],
-            settled: Default::default(),
             filled: Cell::new(0),
             end: Cell::new(0),
             reused: Cell::new(0),
             reached: RefCell::default(),
         };
         for line in 0..WARM {
-            m.publish(&m.source(FRAME, 1 << line)?, &key(line), Some((line, 1)), &unit(line))?;
+            m.publish(&m.source(FRAME, 1 << line)?, &key(line), Some((line, 1)), &unit(line))?
+                .map_err(|e| fail("model", format!("no block for line {line}: {e:?}")))?;
         }
         // Region 0 has those blocks and will be evicted first. The last one holds nothing yet.
         for _ in 0..REGIONS - 1 {
@@ -514,6 +578,9 @@ impl Machine {
             m.link(BlockId(line as u32 - 1), BlockId(line as u32));
         }
         m.reached.borrow_mut().clear();
+        for act in plan.opening {
+            m.act(act.clone())?;
+        }
         Ok(m)
     }
 
@@ -575,7 +642,7 @@ impl Machine {
         for _ in 0..gap.n {
             let needs_lock = match &self.vcpus[gap.w].borrow().doing {
                 Doing::Runtime(Some(_)) | Doing::Obeying(_) | Doing::Testing(..) | Doing::Left(_) => false,
-                Doing::Linking(at, ..) => matches!(self.link_all()[*at], Stage::Newest | Stage::Link),
+                Doing::Linking(at, ..) => matches!(self.link_all[*at], Stage::Newest | Stage::Link),
                 _ => true,
             };
             if needs_lock {
@@ -624,7 +691,7 @@ impl Machine {
             cpu.shown.insert(id.0);
         }
         let Some((line, value)) = image.of else { return Err(fail("model", "a block that nobody finds")) };
-        let floor = self.settled[line].get().max(self.vcpus[v].borrow().own[line]);
+        let floor = self.vcpus[v].borrow().floor[line];
         if value < floor {
             return Err(fail("stale", format!("vCPU {v} goes to a block of line {line} from store {value}, after store {floor}")));
         }
@@ -682,14 +749,6 @@ impl Machine {
         Ok(())
     }
 
-    fn link_all(&self) -> &'static [Stage; CPUS + 3] {
-        match () {
-            () if self.planted(COUNTED_LATE) => &LINK_LATE,
-            () if self.planted(TOO_NEW) => &LINK_TOO_NEW,
-            () => &LINK_ALL,
-        }
-    }
-
     /// `Cache::link`. False when it has to wait for a barrier. The cache has every link to a new block wait. On an AMD host none has to,
     /// and on an Intel one [`Machine::link_step`] has been through the barrier, so the cache's own does nothing here.
     fn link(&self, from: BlockId, to: BlockId) -> bool {
@@ -711,7 +770,7 @@ impl Machine {
 
     /// A step of `Cache::link_all`.
     fn link_step(&self, v: usize, at: usize, mut newest: u32, then: Option<Block>) {
-        let steps = self.link_all();
+        let steps = &self.link_all;
         match steps[at] {
             // Under the lock, so no block is half published.
             Stage::Newest => newest = self.next.get(),
@@ -749,7 +808,6 @@ impl Machine {
             },
             Doing::Removing(mut waiting, line, value) => {
                 if waiting.done() {
-                    self.settled[line].set(self.settled[line].get().max(value));
                     Doing::Outside
                 } else {
                     Doing::Removing(waiting, line, value)
@@ -946,6 +1004,7 @@ impl Machine {
             (Act::Enter { .. }, (true, ..)) => {
                 if let Some(inside) = self.grace.enter(v) {
                     cpu.inside = Some(inside);
+                    cpu.floor = self.ram.each_ref().map(Cell::get);
                     cpu.doing = Doing::Runtime(None);
                 }
             }
@@ -961,13 +1020,14 @@ impl Machine {
                 let waiting = removed.start(self.grace, Some(v));
                 waiting.left().for_each(|c| self.poke(c));
                 let mut cpu = self.vcpus[v].borrow_mut();
-                cpu.own[line] = value;
+                cpu.floor[line] = value;
                 cpu.doing = Doing::Removing(waiting, line, value);
             }
             (Act::Evict { .. }, (true, ..)) => cpu.doing = Doing::Claiming(self.grace.start_claim(Some(v)), self.cache.evictions()),
             (Act::Leave { .. }, (_, true, _)) => (cpu.inside, cpu.doing) = (None, Doing::Outside),
             (Act::Answer { .. }, (_, true, _)) => {
                 if self.poked[v].take() {
+                    cpu.floor = self.ram.each_ref().map(Cell::get);
                     let leaves = cpu.inside.as_ref().is_some_and(|i| i.point() == Polled::Leave);
                     cpu.doing = if leaves { Doing::Outside } else { Doing::Runtime(None) };
                     if leaves {
@@ -1088,7 +1148,7 @@ impl Act {
 }
 
 pub struct MachineHost {
-    kind: Kind,
+    plan: &'static Plan,
 }
 
 impl Host for MachineHost {
@@ -1098,7 +1158,7 @@ impl Host for MachineHost {
     type Snap = Value;
 
     fn open(&self, ctx: &HostCtx) -> Result<Machine, Failure> {
-        Machine::new(self.kind, ctx.bug.clone())
+        Machine::new(self.plan, ctx.bug.clone())
     }
 
     fn act(&self, m: &mut Machine, action: Act, _ctx: &HostCtx) -> Result<Value, Failure> {
@@ -1112,7 +1172,7 @@ impl Host for MachineHost {
         if ctx.bug.is_none()
             && let Ok(dir) = std::env::var("X86_REACHED")
         {
-            let name = format!("{dir}/reached-{:?}-{}", self.kind, std::process::id());
+            let name = format!("{dir}/reached-{}-{}", self.plan.name, std::process::id());
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(name).expect("a file");
             writeln!(f, "{}", json!(*m.reached.borrow())).expect("room");
         }
@@ -1130,7 +1190,7 @@ impl Host for MachineHost {
                 Doing::Runtime(to) => format!("in the runtime, next {:?}", to.map(|b| b.id.0)),
                 Doing::Obeying(to) => format!("obeying, next {}", to.id.0),
                 Doing::Testing(to, read) => format!("on its way to {}: {read:?}", to.id.0),
-                Doing::Linking(at, newest, _) => format!("{:?} for links to blocks before {newest}", m.link_all()[*at]),
+                Doing::Linking(at, newest, _) => format!("{:?} for links to blocks before {newest}", m.link_all[*at]),
                 Doing::Code(at) => format!("in block {}", at.id.0),
                 Doing::Left(to) => format!("just left, next {:?}", to.map(|b| b.id.0)),
             };
@@ -1148,11 +1208,11 @@ impl Host for MachineHost {
     }
 }
 
-/// `x86-serialize-*`: one for each of [`BUGS`].
-pub struct SerializeTest(usize);
+/// `x86-serialize-*`: one for each of [`PLANS`].
+pub struct SerializeTest(&'static Plan);
 
 pub fn tests() -> impl Iterator<Item = SerializeTest> {
-    (0..BUGS.len()).map(SerializeTest)
+    PLANS.iter().map(SerializeTest)
 }
 
 impl Test for SerializeTest {
@@ -1160,11 +1220,11 @@ impl Test for SerializeTest {
     type Action = Act;
 
     fn info(&self) -> TestInfo {
-        let (name, kind, bug) = BUGS[self.0];
+        let Plan { name, kind, bug, focus, .. } = *self.0;
         TestInfo {
             id: format!("x86-serialize-{name}"),
             description: Some(format!("emu_x86cache::Cache: no {kind:?} CPU runs stale code, when each vCPU serializes on its way in")),
-            max_steps: Some(80),
+            max_steps: Some(if focus == Focus::Links { 50 } else { 80 }),
             bug: Some(bug.into()),
             hosts: vec!["machine".into()],
             ..TestInfo::default()
@@ -1172,7 +1232,7 @@ impl Test for SerializeTest {
     }
 
     fn hosts(&self) -> Hosts {
-        Hosts::new().host("machine", MachineHost { kind: BUGS[self.0].1 })
+        Hosts::new().host("machine", MachineHost { plan: self.0 })
     }
 
     fn state(&self) {}
@@ -1186,14 +1246,18 @@ impl Test for SerializeTest {
                 c.push(Choice::exact(a).weight(weight));
             }
         };
-        let free: Vec<usize> = (0..CPUS).filter(|&c| m.is_free(c)).collect();
+        let focus = self.0.focus;
+        let (links, forgets) = (u32::from(focus == Focus::Links), u32::from(focus == Focus::Forget));
+        // What stores to code or takes blocks away.
+        let away = if focus == Focus::Links { 0 } else { 1 + forgets };
+        let free: Vec<usize> = (0..m.cpus.borrow().len()).filter(|&c| m.is_free(c)).collect();
         // Who could take a step inside another's call into the cache.
         let between = |v: Option<usize>| {
             let ready = |w: &usize| {
                 let w = m.vcpus[*w].borrow();
                 w.on.is_some() && matches!(w.doing, Doing::Runtime(Some(_)) | Doing::Testing(..) | Doing::Left(_) | Doing::Linking(..))
             };
-            (0..VCPUS).filter(move |&w| Some(w) != v).filter(ready).collect::<Vec<_>>()
+            (0..m.vcpus.len()).filter(move |&w| Some(w) != v).filter(ready).collect::<Vec<_>>()
         };
         for (v, vcpu) in m.vcpus.iter().enumerate() {
             let vcpu = vcpu.borrow();
@@ -1203,22 +1267,22 @@ impl Test for SerializeTest {
             };
             let poked = m.poked[v].get();
             if m.may_sleep(&vcpu) {
-                free.iter().for_each(|&to| add(2, Act::Switch { v, to }));
+                free.iter().for_each(|&to| add(2 + 4 * links, Act::Switch { v, to }));
                 add(2, Act::Sleep { v });
             } else {
-                free.iter().for_each(|&to| add(3, Act::Interrupt { v, to }));
+                free.iter().for_each(|&to| add(3 + 5 * links, Act::Interrupt { v, to }));
                 add(1, Act::Preempt { v });
             }
             match &vcpu.doing {
                 Doing::Outside => {
                     add(12, Act::Enter { v });
-                    add(1, Act::Evict { v });
+                    add(away, Act::Evict { v });
                     for line in 0..LINES {
                         add(if vcpu.wants == Some((line, true)) { 24 } else { 2 }, Act::Translate { v, line });
-                        add(2, Act::Store { v, line, gap: None });
+                        add(2 * away, Act::Store { v, line, gap: None });
                         for w in between(Some(v)) {
                             for after in [After::Patch, After::Forget] {
-                                add(1, Act::Store { v, line, gap: Some(Gap { after, w, n: 3 }) });
+                                add(away, Act::Store { v, line, gap: Some(Gap { after, w, n: 3 }) });
                             }
                         }
                     }
@@ -1256,7 +1320,13 @@ impl Test for SerializeTest {
                 }
                 Doing::Code(at) => {
                     for (old, (_, to)) in m.exits(*at, on).iter().enumerate() {
-                        add(if old == 0 { 14 } else { 6 * u32::from(to.is_some()) }, Act::Follow { v, old });
+                        let weight = match (old, to) {
+                            (0, None) => 14 - 10 * links,
+                            (0, _) => 14,
+                            (_, None) => 0,
+                            _ => 10,
+                        };
+                        add(weight, Act::Follow { v, old });
                     }
                     for line in 0..LINES {
                         add(if vcpu.jumps[line].is_some() { 2 } else { 0 }, Act::Jump { v, line });
@@ -1271,12 +1341,12 @@ impl Test for SerializeTest {
                 }
             }
         }
-        add(1, Act::Fill);
+        add(away, Act::Fill);
         // The cache does nothing before its last region is half full.
         if m.end.get() % REGION == 0 {
-            add(2, Act::Retire { n: 1, gap: None });
+            add(2 * away, Act::Retire { n: 1, gap: None });
             for w in between(None) {
-                add(1, Act::Retire { n: 2, gap: Some(Gap { after: After::Patch, w, n: 3 }) });
+                add(away, Act::Retire { n: 2, gap: Some(Gap { after: After::Patch, w, n: 3 }) });
             }
         }
         c
