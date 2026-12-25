@@ -71,10 +71,9 @@ fn capture_params(device: Option<&str>, set: Option<&str>) -> Value {
 impl Capture for Live<'_> {
     fn shot(&mut self, device: Option<&str>) -> Result<Frame, String> {
         let p = self.params(device);
-        let out = crate::params::inline_bytes(|| crate::methods::call(self.session, "screenshot", &p))?;
-        let png = out["png"].as_str().ok_or("the screenshot has no PNG")?;
-        let png = base64::engine::general_purpose::STANDARD.decode(png).map_err(|e| format!("the screenshot's PNG: {e}"))?;
-        decode_capped(&png)
+        let (_, frame) = crate::params::shot_frame(|| crate::methods::call(self.session, "screenshot", &p))?;
+        small_enough(frame.width, frame.height)?;
+        Ok(frame)
     }
 
     fn observe(&mut self, device: Option<&str>) -> Result<ObserveFrame, String> {
@@ -164,10 +163,15 @@ fn read_file(path: &str) -> Result<Vec<u8>, String> {
 /// the whole image, and a few bytes of header can claim gigabytes.
 fn decode_capped(png: &[u8]) -> Result<Frame, String> {
     let (width, height) = png_size(png).ok_or("not a PNG")?;
+    small_enough(width, height)?;
+    decode_png(png)
+}
+
+fn small_enough(width: u32, height: u32) -> Result<(), String> {
     if u64::from(width) * u64::from(height) > MAX_PIXELS {
         return Err(format!("the PNG is {width}x{height}: at most {MAX_PIXELS} pixels are compared"));
     }
-    decode_png(png)
+    Ok(())
 }
 
 fn image(name: &str, source: &Source, capture: &mut dyn Capture) -> Result<Frame, String> {

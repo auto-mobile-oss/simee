@@ -61,6 +61,9 @@ emu-proto = { workspace = true, features = ["testing"] }
 [features]
 # The fake emulator in `testing`, for other crates' tests.
 testing = ["emu-proto/testing"]
+# `synthetic_display`, for simee-api's recording tests and simee-whep-tests. Not part of `testing`:
+# simee-whep-tests is a normal member, so what it turns on is on in every build of the workspace.
+synthetic-display = []
 
 [lints]
 workspace = true

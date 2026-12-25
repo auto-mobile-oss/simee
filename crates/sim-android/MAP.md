@@ -48,6 +48,7 @@ the Android backend's client: AVDs as labeled devices, system images as runtimes
 - `settle.rs` (one adb probe of the guest's uptime, boot state and per-process CPU time, for a settle wait)
 - `state.rs` (device state in the shapes of iOS's methods (#418): erasing user data, demo-mode status bar, contrast, the on-screen keyboard and a trim-memory signal)
 - `tasks.rs` (the stock reads and runs behind `tasks` and `window_mode`, #2483: `dumpsys activity activities`, and a shell command whose `Error:` output counts as failure; parsing and commands in `sim_core::tasks` and `sim_core::window_mode`)
+- `synthetic_display.rs` (a synthetic device's display socket serving a screen the test controls: a color, a moving bar or stillness; for the recording tests in `sim-api` and the WHEP tests; feature `synthetic-display`)
 - `testing.rs` (stand-ins for tests here and in crates that drive Android devices, feature `testing`: the fake emulator (console, display socket, advertisement, held adb port), the fake `adb` scripts and their guests, `write_script`, and the re-exported fake adbd)
 - `testing_adbd.rs` (a fake adbd on a loopback port for other crates' tests of the native path: no `AUTH`, `shell,v2`, `exec:`, a push's or a pull's `sync:`, shell lines answered by a test's handler; `testing.rs` re-exports it)
 - `testing_perfetto.rs` (a fake guest whose `perfetto` records in the background and stops on a signal, reached through the fake `adb` binary or the fake adbd, for tests of `perfetto.rs` and `sim-api`'s traces; `testing.rs` re-exports it)

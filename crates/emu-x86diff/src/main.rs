@@ -4,6 +4,7 @@
 //! x86-diff run [--with kvm|interpreter] [--cases N] [--seconds N] [--groups integer,sse] [--modes 64,32,16]
 //!              [--only FORM] [--seed N] [--shard K/N] [--threads N] [--failures N]
 //! x86-diff case '64 user code=4801c8 rax=1'
+//! x86-diff cases FILE
 //! x86-diff exits [--groups ...] [--modes ...]
 //! ```
 
@@ -16,13 +17,11 @@ use simee_emu_x86diff::campaign::Plan;
 use simee_emu_x86diff::forms::Group;
 
 fn main() -> ExitCode {
-    // An instruction the interpreter doesn't have yet is counted in the report, not told each time. Of real panics the
-    // first few are enough: each is a difference in the report too.
+    // The first few panics are enough: each is a difference in the report too.
     let usual = std::panic::take_hook();
     let told = AtomicUsize::new(0);
     std::panic::set_hook(Box::new(move |panic| {
-        let text = panic.payload().downcast_ref::<String>();
-        if !text.is_some_and(|t| t.starts_with("not implemented: ")) && told.fetch_add(1, Ordering::Relaxed) < 20 {
+        if told.fetch_add(1, Ordering::Relaxed) < 20 {
             usual(panic);
         }
     }));
@@ -33,6 +32,7 @@ fn main() -> ExitCode {
         "run" => options(&rest).and_then(|(plan, with)| real::run(&plan, &with)),
         "exits" => options(&rest).and_then(|(plan, _)| real::exits(&plan)),
         "case" => real::case(&rest.join(" ")),
+        "cases" => cases(&rest),
         _ => Err("x86-diff run | case '...' | exits: src/main.rs has the options".into()),
     };
     match result {
@@ -43,6 +43,19 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Every line of a file that is neither empty nor a comment.
+fn cases(files: &[String]) -> Result<bool, String> {
+    let mut same = true;
+    for file in files {
+        let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+        for line in text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            println!("{line}");
+            same &= real::case(line).map_err(|e| format!("{line}: {e}"))?;
+        }
+    }
+    Ok(same)
 }
 
 fn options(args: &[String]) -> Result<(Plan, String), String> {
@@ -127,7 +140,10 @@ mod real {
         let mut kvm = kvm()?;
         let mut interpreter = Interpreter::new(kvm.physical_bits).on_amd(is_amd());
         print!("{}", listing(&case));
-        let (real, counters) = kvm.alone(&case);
+        // The host may not have run the vCPU in the time it had.
+        let runs = (0..5).map(|_| kvm.alone(&case));
+        let last = runs.reduce(|a, b| if a.0.end == End::Hang { b } else { a });
+        let (real, counters) = last.ok_or("no run")?;
         println!("{}: {real}", kvm.name());
         if let Some(c) = counters {
             println!("  {} exits, {} instructions emulated by KVM", c.exits, c.emulated);
@@ -136,7 +152,15 @@ mod real {
         println!("{}: {ours}", interpreter.name());
         let differences = compare(&case, &real, &ours);
         differences.iter().for_each(|d| println!("  {d}"));
-        Ok(differences.is_empty())
+        if real.emulated && !real.is_undefined() {
+            println!("  KVM ran an instruction of it: this isn't the CPU's answer");
+            return Ok(true);
+        }
+        let known = if is_amd() { on_amd(&case, &real, &ours, &differences) } else { leeway(&case, &real, &ours, &differences) };
+        if let Some(why) = known.as_ref().filter(|_| !differences.is_empty()) {
+            println!("  known: {why}");
+        }
+        Ok(differences.is_empty() || known.is_some())
     }
 
     /// Which forms leave the guest, and which of those KVM runs in software.
