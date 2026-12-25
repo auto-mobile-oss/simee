@@ -146,8 +146,9 @@ impl Seen<'_> {
         if insn.op() == Op::Hlt && real.end == End::Halt && real.rip == ours.rip {
             return Some("KVM stops at HLT before its single step");
         }
-        // It ended one instruction later: by that one's own trap, or at the fill.
-        let later = (1..=15).contains(&real.rip.wrapping_sub(ours.rip)) && matches!(vector(real), Some(DB | 3));
+        // It ended one instruction later: by that one's own fault or trap, or at the fill.
+        let on = real.rip.wrapping_sub(ours.rip);
+        let later = if on == 0 { vector(real) != Some(DB) } else { on <= 15 && matches!(vector(real), Some(DB | 3)) };
         let port = matches!(insn.op(), Op::In | Op::Out);
         if later && port && self.met_a_breakpoint(ours) {
             return Some("KVM does ports in software, without their breakpoints");
@@ -266,29 +267,32 @@ impl Seen<'_> {
                 return Some("no SYSENTER in long mode");
             }
         }
-        let insn = self.at(ours)?;
-        let first = accesses(case, insn, ours);
+        // Where the first of them stopped, with the registers as they were before it.
+        let stops = [ours, real].into_iter().filter_map(|o| Some((self.at(o)?, o)));
+        let (insn, before) = stops.min_by_key(|(i, _)| i.pc())?;
+        let here = ours.rip == insn.pc();
+        let refused = here && refused(ours);
         match insn.op() {
-            Op::Syscall | Op::Sysret if case.mode != Mode::Bits64 && b == Some(UD) => Some("SYSCALL and SYSRET outside 64-bit mode"),
-            Op::Sysretq if refused(ours) && !emu_x86walk::is_canonical(ours.gpr[1], false) => {
+            Op::Syscall | Op::Sysret if case.mode != Mode::Bits64 && here && b == Some(UD) => {
+                Some("SYSCALL and SYSRET outside 64-bit mode")
+            }
+            Op::Sysretq if refused && !emu_x86walk::is_canonical(ours.gpr[1], false) => {
                 Some("SYSRET leaves an address that isn't canonical to the next fetch")
             }
-            Op::Wrmsr
-                if refused(ours) && matches!(ours.gpr[1] as u32, 0x175 | 0x176) && !emu_x86walk::is_canonical(written(ours), false) =>
-            {
+            Op::Wrmsr if refused && matches!(ours.gpr[1] as u32, 0x175 | 0x176) && !emu_x86walk::is_canonical(written(ours), false) => {
                 Some("KVM asks nothing of SYSENTER's addresses")
             }
             Op::Lar | Op::Lsl => self.reads_a_whole_descriptor(insn).then_some("LAR and LSL read 16 bytes of every system descriptor"),
-            Op::Iret | Op::Iretd | Op::Iretq | Op::Retf => self.returns_otherwise(insn),
-            Op::Mov | Op::Pop | Op::Lss if register(insn, 0) == Some(Reg::SS) && refused(ours) && self.differs_at(insn) => {
+            Op::Iret | Op::Iretd | Op::Iretq | Op::Retf => self.returns_otherwise(insn, before),
+            Op::Mov | Op::Pop | Op::Lss if register(insn, 0) == Some(Reg::SS) && refused && self.differs_at(insn) => {
                 (case.kernel && self.selector(insn, ours).is_some_and(is_null_with_rpl)).then_some("a null SS may have any RPL")
             }
-            Op::Lds | Op::Les | Op::Lfs | Op::Lgs | Op::Lss | Op::Mov if real.rip == ours.rip => {
+            Op::Lds | Op::Les | Op::Lfs | Op::Lgs | Op::Lss | Op::Mov if here && real.rip == ours.rip => {
                 let of = |o: &Outcome| {
                     if let End::Vector { vector: PF, code, address: Some(at) } = o.end { Some((code, at & !7, at)) } else { None }
                 };
                 let same = of(real).zip(of(ours)).is_some_and(|(x, y)| (x.0, x.1) == (y.0, y.1) && x.2 != y.2);
-                let named = first.iter().any(|a| a.faults(case, ours).contains(&ours.end));
+                let named = accesses(case, insn, ours).iter().any(|a| a.faults(case, ours).contains(&ours.end));
                 (same && !named).then_some("the accessed bit is set in one byte of a descriptor")
             }
             _ => None,
@@ -333,15 +337,15 @@ impl Seen<'_> {
     }
 
     /// AMD's far returns: which slots of the frame are read and when, how much of an offset counts, and a null SS.
-    fn returns_otherwise(&self, insn: &Insn) -> Option<&'static str> {
+    fn returns_otherwise(&self, insn: &Insn, before: &Outcome) -> Option<&'static str> {
         let (case, real, ours) = (self.case, self.real, self.ours);
-        let (frame, needed) = self.frame(insn, ours);
-        let raised = |of: &[Access], end: &End| of.iter().any(|a| a.faults(case, ours).contains(end));
+        let (frame, needed) = self.frame(insn, before);
+        let raised = |of: &[Access], end: &End| of.iter().any(|a| a.faults(case, before).contains(end));
         let there = real.rip == insn.pc();
-        let value = |n: usize| accesses::value(case, ours, &frame[n]);
+        let value = |n: usize| accesses::value(case, before, &frame[n]);
         if there && real.end != ours.end && matches!(vector(real), Some(PF | SS)) {
             // The other engine met another fault of the frame first, or a selector's before the outer stack was read.
-            if raised(&frame, &real.end) && raised(&frame, &ours.end) {
+            if ours.rip == insn.pc() && raised(&frame, &real.end) && raised(&frame, &ours.end) {
                 return Some("which slot of a far return's frame is read first");
             }
             if raised(&frame[needed..], &real.end) && !raised(&frame[..needed], &real.end) {
@@ -353,7 +357,7 @@ impl Seen<'_> {
             return Some("all 64 bits of an offset count in a far return to 32-bit code");
         }
         let stack = value(frame.len() - 1).map(|n| n as u16);
-        let null = case.kernel && refused(ours) && self.differs_at(insn) && stack.is_some_and(is_null_with_rpl);
+        let null = case.kernel && ours.rip == insn.pc() && refused(ours) && self.differs_at(insn) && stack.is_some_and(is_null_with_rpl);
         null.then_some("a null SS may have any RPL")
     }
 }
@@ -374,4 +378,162 @@ pub fn leeway(case: &Case, real: &Outcome, ours: &Outcome, differences: &[Differ
 /// The same for what only AMD's CPUs do.
 pub fn on_amd(case: &Case, real: &Outcome, ours: &Outcome, differences: &[Difference]) -> Option<&'static str> {
     seen(case, real, ours, differences).on_amd()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compare::compare;
+    use crate::engine::Engine;
+    use crate::interpreter::Interpreter;
+
+    /// Why the CPU may have ended `case` as `change` makes of the model's own outcome, on Intel's CPUs and on AMD's.
+    fn both(case: &str, change: impl Fn(&mut Outcome)) -> (Option<&'static str>, Option<&'static str>) {
+        let case: Case = case.parse().expect("a case");
+        let ours = Interpreter::new(40).run_one(&case);
+        let mut real = ours.clone();
+        change(&mut real);
+        let differences = compare(&case, &real, &ours);
+        assert!(!differences.is_empty(), "{case}: {ours}");
+        (leeway(&case, &real, &ours, &differences), on_amd(&case, &real, &ours, &differences))
+    }
+
+    fn any(case: &str, change: impl Fn(&mut Outcome)) -> bool {
+        both(case, change).0.is_some()
+    }
+
+    /// Only on AMD's.
+    fn amd(case: &str, change: impl Fn(&mut Outcome)) -> bool {
+        let (any, amd) = both(case, change);
+        assert_eq!(any, None, "{case}");
+        amd.is_some()
+    }
+
+    const RAN: End = End::Vector { vector: 3, code: None, address: None };
+
+    fn fault(vector: u8) -> End {
+        End::Vector { vector, code: Some(0), address: None }
+    }
+
+    fn page(code: u32, address: u64) -> End {
+        End::Vector { vector: PF, code: Some(code), address: Some(address) }
+    }
+
+    /// It ran on to the fill at `rip`.
+    fn ran(rip: u64) -> impl Fn(&mut Outcome) {
+        move |o| (o.end, o.rip) = (RAN, rip + 1)
+    }
+
+    fn ends(end: End) -> impl Fn(&mut Outcome) {
+        move |o| o.end = end.clone()
+    }
+
+    #[test]
+    fn only_what_57_bits_make_canonical_may_be_taken() {
+        // lgdt [rax]; wrmsr to LSTAR; invpcid rcx, [rax]
+        let table = |base: &str| format!("64 kernel code=0f0110 rax=4000 mem=4000:c700{base}");
+        assert!(any(&table("000000000000ff00"), ran(0x1403)) && !any(&table("000000000000000f"), ran(0x1403)));
+        let msr = |ecx: &str, edx: &str| format!("64 kernel code=0f30 rcx={ecx} rdx={edx}");
+        assert!(any(&msr("c0000082", "ff0000"), ran(0x1402)) && !any(&msr("c0000082", "f000000"), ran(0x1402)));
+        assert!(!any(&msr("277", "ff0000"), ran(0x1402)), "not an address");
+        let entry = |at: &str| format!("64 kernel code=660f388208 rax=4000 rcx=0 mem=4000:0000000000000000{at}");
+        assert!(any(&entry("000000000000ff00"), ran(0x1405)) && !any(&entry("000000000000000f"), ran(0x1405)));
+    }
+
+    #[test]
+    fn a_register_kvm_keeps_may_take_more() {
+        // wrmsr to FMASK, STAR and CSTAR; rdmsr of 1 and 3
+        assert!(any("64 kernel code=0f30 rcx=c0000084 rdx=1", ran(0x1402)));
+        assert!(any("64 kernel code=0f30 rcx=c0000081 rax=1", ran(0x1402)));
+        assert!(any("64 kernel code=0f32 rcx=1", ran(0x1402)) && !any("64 kernel code=0f32 rcx=3", ran(0x1402)));
+        // mov cr8, rax; mov cr4, rax with UMIP, and with a bit nothing has
+        assert!(any("64 kernel code=440f22c0 rax=10", ran(0x1404)));
+        assert!(any("64 kernel code=0f22e0 rax=10e28", ran(0x1403)) && !any("64 kernel code=0f22e0 rax=80010628", ran(0x1403)));
+    }
+
+    #[test]
+    fn the_monitor_and_kvm_are_excused_where_they_stand_in_the_way() {
+        // mov cr0, rax with TS, and without; then with PG off
+        assert!(any("64 kernel code=0f22c0 rax=8005003b", ends(End::Hang)) && !any("64 kernel code=0f22c0 rax=80050033", ends(End::Hang)));
+        assert!(!any("64 kernel code=0f22c0 rax=80050033", ends(End::Shutdown)));
+        // rdmsr and a nop with TF: the trap comes one instruction later, but not after the nop.
+        let later = |o: &mut Outcome| o.rip += 1;
+        assert!(any("64 kernel code=0f3290 rcx=c0000080 flags=302", later) && !any("64 kernel code=9090 flags=302", later));
+        assert!(!any("64 kernel code=0f3290 rcx=c0000080 flags=302", |o| o.rip += 0x100));
+        // rdmsr and an instruction that faults
+        assert!(any("64 kernel code=0f320f0b rcx=c0000080 flags=302", ends(End::Vector { vector: UD, code: None, address: None })));
+        // hlt with TF
+        assert!(any("64 kernel code=f490 flags=302", ends(End::Halt)));
+        // out 80h, al under a breakpoint on the port, and with TF off and none
+        assert!(any("64 kernel code=0f23c00f23f9e68090 rax=80 rcx=20401", ran(0x1409)));
+        // wrmsr that is refused, without RF; and a flag more
+        let refuse = "64 kernel code=0f30 rcx=277 rax=2";
+        assert!(any(refuse, |o| o.rflags &= !rflags::RF) && !any(refuse, |o| o.rflags = o.rflags & !rflags::RF | 1));
+        // int 14
+        assert!(any("64 kernel code=cd0e", ends(End::Vector { vector: PF, code: None, address: Some(0x1234) })));
+    }
+
+    #[test]
+    fn upper_halves_of_rsp_are_nobodys_after_a_change_of_mode() {
+        // retfq to 32-bit code; then to 64-bit code
+        let to = |cs: &str| format!("64 user code=48cb rsp=5000 mem=5000:8011000000000000{cs}00000000000000");
+        let upper = |o: &mut Outcome| o.gpr[4] |= 1 << 40;
+        assert!(any(&to("23"), upper) && !any(&to("33"), upper) && !any(&to("23"), |o| o.gpr[4] ^= 1));
+        // call 9b:0, the gate, from 32-bit code: the upper half of the RSP it pushed, and the byte below.
+        let gate = "32 user code=9a000000009b00";
+        let wrote = |at: u64| {
+            move |o: &mut Outcome| {
+                let byte = o.byte(&gate.parse().expect("a case"), at).expect("the stack");
+                o.writes.push((at, vec![!byte]));
+            }
+        };
+        assert!(any(gate, wrote(RSP0 - 12)) && any(gate, wrote(RSP0 - 9)));
+        assert!(!any(gate, wrote(RSP0 - 13)) && !any(gate, wrote(RSP0 - 8)));
+    }
+
+    #[test]
+    fn an_iret_that_loads_ac_from_a_misaligned_frame_may_fault_on_it() {
+        let frame = |rsp: &str, flags: &str| {
+            format!(
+                "64 user code=48cf rsp={rsp} mem={rsp}:80110000000000003300000000000000{flags}00000000000580000000000002b00000000000000"
+            )
+        };
+        let check = |o: &mut Outcome| (o.end, o.rip, o.gpr[4]) = (fault(AC), 0x1400, 0x4227);
+        let frame = |rsp: &str, ac: bool| frame(rsp, if ac { "02020400000" } else { "02020000000" });
+        assert!(any(&frame("4227", true), check) && !any(&frame("4227", false), check));
+        assert!(any(&frame("4227", true), ends(End::Hang)) && !any(&frame("4228", true), ends(End::Hang)));
+    }
+
+    #[test]
+    fn amds_far_returns_differ_in_named_slots_only() {
+        // iretd in 32-bit code to the same level takes three slots; the fourth is on a page that isn't there.
+        let short = "32 user code=cf rsp=6ff4 mem=6ff4:801100002300000002020000";
+        let stops = |end: End| move |o: &mut Outcome| (o.end, o.rip, o.gpr[4]) = (end.clone(), 0x1400, 0x6ff4);
+        assert!(amd(short, stops(page(4, 0x7000))));
+        assert!(!amd(short, stops(page(4, 0x7008))) && !amd(short, stops(page(4, 0x6ff4))));
+        // retfq to 32-bit code with something in the offset's upper half, and with nothing there
+        let offset = |upper: &str| format!("64 user code=48cb rsp=5000 mem=5000:80110000{upper}2300000000000000");
+        let refuses = |o: &mut Outcome| (o.end, o.rip, o.gpr[4]) = (fault(GP), 0x1400, 0x5000);
+        assert!(amd(&offset("01000000"), refuses) && !amd(&offset("00000000"), refuses));
+        // iretq within CPL 0 with a null SS of RPL 3, and with a data segment of RPL 3, which nobody takes
+        let stack = |ss: &str| {
+            format!(
+                "64 kernel code=48cf rsp=5000 mem=5000:80110000000000000800000000000000020200000000000000580000000000{ss}00000000000000"
+            )
+        };
+        assert!(amd(&stack("0003"), ran(0x1180)) && !amd(&stack("0013"), ran(0x1180)));
+    }
+
+    #[test]
+    fn amds_segment_loads_differ_in_named_ways_only() {
+        // mov ss, eax with a null selector of RPL 3, and with one that isn't null
+        assert!(amd("64 kernel code=8ed0 rax=3", ran(0x1402)) && !amd("64 kernel code=8ed0 rax=13", ran(0x1402)));
+        // lar eax, ecx of a descriptor whose second half isn't there
+        let lar = "64 kernel code=0f02c190 rcx=6ffc mem=6ff8:0f00004800860000";
+        let stops = |at: u64| move |o: &mut Outcome| (o.end, o.rip) = (page(0, at), 0x1400);
+        assert!(amd(lar, stops(0x7000)) && !amd(lar, stops(0x7008)) && !amd(lar, stops(0x6ff8)));
+        // syscall in 32-bit code; sysretq to an address that isn't canonical, and to one that is but isn't there
+        assert!(amd("32 user code=0f05", ran(0x5000)) && !amd("32 user code=0f0b", ran(0x5000)));
+        assert!(amd("64 kernel code=480f07 rcx=800000000000", ran(0x5000)) && !amd("64 user code=480f07 rcx=1180", ran(0x5000)));
+    }
 }

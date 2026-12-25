@@ -132,6 +132,8 @@ pub fn linear(case: &Case, now: &Outcome, a: &Access) -> u64 {
 fn only_reads(op: Op) -> bool {
     use Op::*;
     matches!(op, Cmp | Test | Bt | Push | Call | Jmp | Mul | Imul | Div | Idiv | Bound | Xlatb)
+        // ARPL writes only what it could read.
+        || matches!(op, Verr | Verw | Arpl | Lldt | Ltr | Lmsw | Lgdt | Lidt)
         || matches!(op, Cmpsb | Cmpsw | Cmpsd | Cmpsq | Lodsb | Lodsw | Lodsd | Lodsq | Outsb | Outsw | Outsd)
 }
 

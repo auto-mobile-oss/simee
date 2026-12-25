@@ -470,6 +470,10 @@ fn operands(case: &mut Case, insn: &Insn, chosen: &mut Chosen, rng: &mut Rng) {
         case.gpr[1] = if rng.chance(60) { rng.pick(&list) } else { rng.pick(&more) };
     }
     if which == Group::System && rng.chance(75) && system_operands(case, insn, rng) {
+        if case.mode == Mode::Bits16 {
+            // As in `registers`.
+            case.gpr[4] &= 0xffff;
+        }
         return;
     }
     let near = |o: Option<Operand>| matches!(o, Some(Operand::Reg(_) | Operand::Mem(_)));

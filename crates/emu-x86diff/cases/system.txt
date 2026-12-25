@@ -54,6 +54,14 @@
 64 kernel code=0f23c00f23f98e10cd80 rax=4000 rcx=70401 mem=4000:1000
 64 kernel code=0f23c00f23f98e10cc rax=4000 rcx=70401 mem=4000:1000
 64 kernel code=0f23c00f23f98e108e109090 rax=4000 rcx=70401 mem=4000:1000
+# the same, then int1, into, and faults that KVM leaves to the CPU: #DE, #GP from a selector, #PF, #NP
+64 kernel code=0f23c00f23f98e10f1 rax=4000 rcx=70401 mem=4000:1000
+32 kernel code=0f23c00f23f98e10ce rax=4000 rcx=70401 flags=a02 mem=4000:1000
+64 kernel code=0f23c00f23f98e10f7f2 rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e108ee9 rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e108b18 rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e108b042500700000 rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e108edb rax=4000 rcx=70401 rbx=80 mem=4000:1000
 64 kernel code=0f23c00f23f98e100f05 rax=4000 rcx=70401 mem=4000:1000
 64 kernel code=0f23c00f23f98e10f3aa90 rax=4000 rcx=70402 rdi=5000 mem=4000:1000
 # pop fs and pop gs beside a breakpoint: how much they read
