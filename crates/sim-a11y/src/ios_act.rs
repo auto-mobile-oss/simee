@@ -543,9 +543,9 @@ impl Blocked {
 ///
 /// On top means, in this read: no window above the node's (`ios_wire`'s order: alerts, the
 /// keyboard, then apps' windows; over an app's node, SpringBoard's windows too) draws there, and in
-/// the node's window no later overlapping element holds the point. An alert window draws everywhere
-/// it spans, and the keyboard's and SpringBoard's windows wherever an element smaller than the
-/// window is (SpringBoard's status bar, Dynamic Island, banners and Control Center). In an app's window, an element whose box spans
+/// the node's window no later overlapping element holds the point. An alert window and Control Center draw everywhere
+/// they span, and the keyboard's and SpringBoard's windows wherever an element smaller than the
+/// window is (SpringBoard's status bar, Dynamic Island, and banners). In an app's window, an element whose box spans
 /// the whole window (a window's root and the containers UIKit stacks over it), and an unlabeled
 /// group with no actions whose box holds the node's whole box (a floating bar's host view laid over
 /// the content), draw nothing of their own and cover nothing.
@@ -592,7 +592,7 @@ pub fn press_point_at(
     let mut first_cover = None;
     let whole = target.bounds.unwrap_or(visible);
     // SpringBoard's windows are stacked under apps' in a frame, but some draw over an app: the
-    // status bar, the Dynamic Island, banners, Control Center. Over an app's node they count as
+    // status bar, the Dynamic Island, banners. Over an app's node they count as
     // above it wherever they draw (an element smaller than the window).
     let springboard: Vec<(usize, i64)> = if own.kind == WindowKind::Application {
         order[place + 1..].iter().copied().filter(|&(i, _)| o.windows[i].kind == WindowKind::System).collect()
@@ -781,7 +781,7 @@ fn cover(w: &super::ios_ax::Window, id: i64, n: &A11yNode, at: (i32, i32)) -> Co
 }
 
 /// What the window `i` of `o` (`id`), above the node's (whose box is `node`), draws at (`x`, `y`). An
-/// alert window draws everywhere it spans once it shows anything (what's under it takes no
+/// alert window, or Control Center, draws everywhere it spans once it shows anything (what's under it takes no
 /// touches), named by its first labeled element; the keyboard is opaque wherever an element
 /// smaller than its window is. Another app's window that isn't the whole screen (iPadOS, #4451) is
 /// opaque, but under the window menu SpringBoard's switcher draws; the frame that window has around
@@ -810,7 +810,7 @@ fn above(
     if top(&w.root, x, y, &passes, &mut path) {
         return path.last().map(|n| cover(w, id, n, (x, y)));
     }
-    if windowed && w.pid != own.pid || w.kind == WindowKind::Alert && draws(&w.root, whole) {
+    if windowed && w.pid != own.pid || (w.kind == WindowKind::Alert || super::ios_ax::covers_apps(w)) && draws(&w.root, whole) {
         return Some(cover(w, id, first_labeled(&w.root).unwrap_or(&w.root), (x, y)));
     }
     None

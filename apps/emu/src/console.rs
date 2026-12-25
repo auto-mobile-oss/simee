@@ -492,8 +492,12 @@ fn screenshot(info: &ConsoleInfo, path: Option<&str>) -> String {
 }
 
 /// `geo fix <longitude> <latitude> [<altitude> [<satellites> [<velocity>]]]` (stock syntax;
-/// velocity in knots).
+/// velocity in knots), or `geo clear`, simee's own: the receiver has no fix again.
 fn geo(info: &ConsoleInfo, words: &[&str]) -> String {
+    if words == ["clear"] {
+        info.gps.clear_fix();
+        return "OK".into();
+    }
     let ["fix", rest @ ..] = words else {
         return "KO: usage: geo fix <longitude> <latitude> [<altitude> [<satellites> [<velocity>]]]".into();
     };
@@ -3098,6 +3102,8 @@ mod tests {
     fn phone_services_answer_in_stock_format() {
         let info = console(FormFactor::Phone);
         assert_eq!(run(&info, "geo fix -122.08 37.42 10"), "OK");
+        assert!(info.gps.fix().is_some());
+        assert_eq!((run(&info, "geo clear"), info.gps.fix()), ("OK".to_owned(), None));
         assert_eq!(run(&info, "geo fix 200 0"), "KO: bad geo fix arguments (longitude -180..180, latitude -90..90)");
         assert_eq!(run(&info, "power capacity 42"), "OK");
         assert_eq!(run(&info, "power ac off"), "OK");

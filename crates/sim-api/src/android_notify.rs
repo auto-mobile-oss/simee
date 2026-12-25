@@ -273,7 +273,7 @@ mod tests {
             (json!({}), "missing string parameter `action`"),
             (json!({"action": "match", "face": true}), "no face sensor"),
             (json!({"action": "match", "finger_id": 0}), "finger_id must be an integer, at least 1"),
-            (json!({"action": "match", "finger_id": "1"}), "finger_id must be an integer"),
+            (json!({"action": "match", "finger_id": "1"}), "`finger_id` must be a whole number"),
             // Enrollment confirms the screen lock first: its PIN is required, checked before adb runs.
             (json!({"action": "enroll"}), "`enroll` on Android needs `pin`"),
             (json!({"action": "enroll", "pin": "12"}), "`pin` must be 4 to 64 digits"),
