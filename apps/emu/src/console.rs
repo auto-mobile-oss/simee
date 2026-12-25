@@ -2427,17 +2427,20 @@ mod tests {
         assert_eq!(run(&info, "frobnicate"), "KO: unknown command, try 'help'");
     }
 
+    /// The sockets that hold a probed port: its TCP one and, when asked for, its UDP one.
+    type Held = (TcpListener, Option<std::net::UdpSocket>);
+
     /// A loopback port nobody holds now, with the sockets that held it: one TCP and one UDP, the
     /// UDP only when `udp` (the OS gave the TCP port, so the UDP port of that number may be taken:
     /// then the error, and the TCP socket to hold on to).
-    fn probe_port(udp: bool) -> Result<(u16, Vec<Box<dyn std::any::Any>>), (String, TcpListener)> {
+    fn probe_port(udp: bool) -> Result<(u16, Held), (String, TcpListener)> {
         let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let port = tcp.local_addr().expect("addr").port();
         if !udp {
-            return Ok((port, vec![Box::new(tcp)]));
+            return Ok((port, (tcp, None)));
         }
         match std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)) {
-            Ok(udp) => Ok((port, vec![Box::new(tcp), Box::new(udp)])),
+            Ok(udp) => Ok((port, (tcp, Some(udp)))),
             Err(e) => Err((format!("udp:{port} probe: {e}"), tcp)),
         }
     }
