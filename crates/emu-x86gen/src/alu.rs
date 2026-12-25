@@ -1,1 +1,851 @@
-//! Integer arithmetic, logic, shifts, multiply and divide. Not built yet: piece 5 writes it.
+//! Integer instructions: the guest's own opcode, emitted again with operands where this translator keeps
+//! them. What an instruction does is then the host CPU's business; what has to be known here is which
+//! operands it reads and writes ([`Shape`]), and what becomes of the flags.
+
+use emu_x86dec::{Insn, Op};
+use emu_x86math::Term;
+
+use crate::emit::{Address, Bytes, Opcode, Rm};
+use crate::flags::{ARITHMETIC, Flags, Source};
+use crate::flow::Flow;
+use crate::mem::{Access, Place};
+use crate::regs::{Home, RAX, RBP, RCX, RDX, RSP, SCRATCH, SCRATCH2, STACK, bit, home};
+use crate::{Gen, area};
+
+pub(crate) const READ: Access = Access { write: false, size: 8, locked: false };
+pub(crate) const WRITE: Access = Access { write: true, size: 8, locked: false };
+/// Where a push goes.
+pub(crate) const TOP: Place = Place::Stack(-8);
+/// The generator's own word in the area, for a value across a second check.
+pub(crate) const SPILL: Rm = Rm::area(area::SPILL);
+
+/// An instruction's bytes, taken apart (SDM 2A chapter 2). The decoder has said that they are one.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Raw {
+    pub opcode: Opcode,
+    pub rex: u8,
+    /// ModRM, or 0 where there is none.
+    pub modrm: u8,
+    /// The last 8 bytes, a constant's place.
+    tail: [u8; 8],
+}
+
+impl Raw {
+    pub fn new(bytes: &[u8]) -> Raw {
+        let mut opcode = Opcode { lock: false, osize: false, rep: 0, w: false, map: 0, byte: 0 };
+        let mut at = 0;
+        loop {
+            match bytes[at] {
+                0x66 => opcode.osize = true,
+                b @ (0xf2 | 0xf3) => opcode.rep = b,
+                0xf0 => opcode.lock = true,
+                0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x67 => {}
+                _ => break,
+            }
+            at += 1;
+        }
+        let mut rex = 0;
+        if bytes[at] & 0xf0 == 0x40 {
+            rex = bytes[at];
+            at += 1;
+        }
+        opcode.w = rex & 8 != 0;
+        // REX.W wins over 66 where that is the operand size, and it is in every map used here.
+        opcode.osize &= !opcode.w;
+        if bytes[at] == 0x0f {
+            (opcode.map, at) = match bytes[at + 1] {
+                0x38 => (2, at + 2),
+                0x3a => (3, at + 2),
+                _ => (1, at + 1),
+            };
+        }
+        opcode.byte = bytes[at];
+        let mut tail = [0; 8];
+        let n = bytes.len().min(8);
+        tail[8 - n..].copy_from_slice(&bytes[bytes.len() - n..]);
+        Raw { opcode, rex, modrm: bytes.get(at + 1).copied().unwrap_or(0), tail }
+    }
+
+    /// The operand size without a byte-sized opcode: 2, 4 or 8.
+    fn size(&self) -> u8 {
+        if self.opcode.w {
+            8
+        } else if self.opcode.osize {
+            2
+        } else {
+            4
+        }
+    }
+
+    fn reg(&self) -> u8 {
+        self.modrm >> 3 & 7 | (self.rex & 4) << 1
+    }
+
+    /// ModRM's low bits, or the opcode's, as a register.
+    fn low(&self, bits: u8) -> u8 {
+        bits & 7 | (self.rex & 1) << 3
+    }
+
+    fn is_memory(&self) -> bool {
+        self.modrm < 0xc0
+    }
+
+    /// The constant that ends the instruction, `len` bytes of it.
+    fn imm(&self, len: u8) -> &[u8] {
+        &self.tail[8 - usize::from(len)..]
+    }
+
+    /// The same, sign-extended.
+    pub fn value(&self, len: u8) -> i64 {
+        if len == 0 {
+            return 0;
+        }
+        i64::from_le_bytes(self.tail) >> (64 - 8 * u32::from(len))
+    }
+}
+
+/// What an instruction does with an operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Use {
+    None,
+    Read,
+    Write,
+    /// Reads and writes, or writes only sometimes.
+    Update,
+}
+
+impl Use {
+    fn writes(self) -> bool {
+        matches!(self, Use::Write | Use::Update)
+    }
+}
+
+/// A register operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Operand {
+    pub how: Use,
+    /// Bytes: 1, 2, 4 or 8 (16 in memory).
+    pub size: u8,
+}
+
+const NONE: Operand = Operand { how: Use::None, size: 0 };
+
+fn read(size: u8) -> Operand {
+    Operand { how: Use::Read, size }
+}
+
+fn write(size: u8) -> Operand {
+    Operand { how: Use::Write, size }
+}
+
+fn update(size: u8) -> Operand {
+    Operand { how: Use::Update, size }
+}
+
+/// How an instruction is translated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Its own opcode, with a ModRM byte.
+    Modrm,
+    /// Its own opcode and constant, on registers that are where the guest has them.
+    Fixed,
+    /// Nothing to do.
+    Nop,
+    /// A constant to a register.
+    Constant(u64),
+    Lea,
+    /// The value is a register, a constant, or the memory operand.
+    Push(Option<i32>),
+    Pop,
+    Leave,
+    Flow(Flow),
+}
+
+/// What the generator has to know about an instruction to emit it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shape {
+    pub kind: Kind,
+    pub opcode: Opcode,
+    /// ModRM's register: a guest register, or the opcode's digit when its use is `None`.
+    pub reg: u8,
+    pub reg_is: Operand,
+    /// ModRM's other operand when it is a register; memory is [`Shape::memory`].
+    pub rm: u8,
+    pub rm_is: Operand,
+    pub memory: Option<(Place, Access)>,
+    /// Bytes of constant at the end.
+    pub imm: u8,
+    /// Registers it writes without naming them.
+    pub implicit: u16,
+    /// It can raise a host fault that is the guest's, with its operands checked.
+    pub traps: bool,
+    pub flags: Effect,
+    /// It reads some of the arithmetic flags.
+    pub reads_flags: bool,
+}
+
+/// What an instruction does to the guest's arithmetic flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Effect {
+    /// Neither reads nor writes them.
+    None,
+    /// Reads some, or writes only some: the others have to be in place before.
+    Part,
+    /// Reads some, writes none.
+    Read,
+    /// Writes all of them, whatever they were.
+    Full,
+}
+
+/// An instruction on its way through the generator.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Decoded {
+    pub insn: Insn,
+    pub raw: Raw,
+    pub shape: Shape,
+    /// Whether somebody may look at the flags it leaves before they are all overwritten.
+    pub flags_wanted: bool,
+}
+
+impl Shape {
+    /// `None` for an instruction that is left to the interpreter.
+    pub fn new(insn: &Insn, raw: &Raw) -> Option<Shape> {
+        let mut s = Shape::of_opcode(insn, raw)?;
+        (s.flags, s.reads_flags) = effect(insn, raw, &s);
+        // What isn't a string or a branch has no use for F2 and F3 but as part of the opcode, where they
+        // are kept. `pause` is one of those.
+        if s.reg_is.how == Use::None && s.opcode.byte == raw.opcode.byte {
+            s.reg = raw.modrm >> 3 & 7;
+        }
+        let registers = s.kind == Kind::Modrm && raw.opcode.byte == s.opcode.byte && insn.op() != Op::Bswap && !raw.is_memory();
+        if s.rm_is != NONE
+            && !registers
+            && let Some(m) = insn.mem()
+        {
+            // `xchg` with memory is locked, prefix or not (SDM 3A 11.1.2.1).
+            let locked = s.opcode.lock || insn.op() == Op::Xchg;
+            let access = Access { write: s.rm_is.how.writes(), size: s.rm_is.size.into(), locked };
+            s.memory = Some((Place::new(&m).filter(|p| p.fits(access))?, access));
+        }
+        s.encodes(raw).then_some(s)
+    }
+
+    fn of_opcode(insn: &Insn, raw: &Raw) -> Option<Shape> {
+        let size = raw.size();
+        let mut s = Shape {
+            kind: Kind::Modrm,
+            opcode: raw.opcode,
+            reg: raw.reg(),
+            reg_is: NONE,
+            rm: raw.low(raw.modrm),
+            rm_is: NONE,
+            memory: None,
+            imm: 0,
+            implicit: 0,
+            traps: false,
+            flags: Effect::None,
+            reads_flags: false,
+        };
+        // An F2 or F3 that means nothing: only the opcodes below that need one get it back.
+        s.opcode.rep = 0;
+        // Constants of the operand's size, but at most 4 bytes.
+        let word = size.min(4);
+        match raw.opcode.map {
+            0 => s.one_byte(insn, raw, size, word)?,
+            1 => s.two_bytes(insn, raw, size)?,
+            2 => {
+                // crc32: F2 0F 38 F0 and F1.
+                if insn.op() != Op::Crc32 {
+                    return None;
+                }
+                s.opcode.rep = 0xf2;
+                s.reg_is = update(if raw.opcode.w { 8 } else { 4 });
+                s.rm_is = read(if raw.opcode.byte == 0xf0 { 1 } else { size });
+            }
+            _ => return None,
+        }
+        Some(s)
+    }
+
+    /// Volume 2D, table A-2.
+    fn one_byte(&mut self, insn: &Insn, raw: &Raw, size: u8, word: u8) -> Option<()> {
+        let byte = raw.opcode.byte;
+        // Most opcodes come in pairs, the even one for bytes.
+        let sized = if byte & 1 == 0 { 1 } else { size };
+        match byte {
+            0..=0x3f if byte & 7 < 6 => {
+                let to = if byte >> 3 == 7 { read } else { update };
+                match byte & 7 {
+                    0 | 1 => (self.reg_is, self.rm_is) = (read(sized), to(sized)),
+                    2 | 3 => (self.reg_is, self.rm_is) = (to(sized), read(sized)),
+                    // The accumulator and a constant: the same as 80 and 81, a byte longer.
+                    _ => self.accumulator(0x80 | byte & 1, byte >> 3, to(sized), sized.min(word)),
+                }
+            }
+            0x50..=0x57 if size != 2 => {
+                (self.kind, self.rm, self.rm_is) = (Kind::Push(None), raw.low(byte), read(8));
+                self.implicit = bit(RSP);
+            }
+            0x58..=0x5f if size != 2 => {
+                (self.kind, self.rm, self.rm_is) = (Kind::Pop, raw.low(byte), write(8));
+                self.implicit = bit(RSP);
+            }
+            0x63 if size != 2 => (self.reg_is, self.rm_is) = (write(size), read(4)),
+            0x68 | 0x6a if size != 2 => {
+                self.kind = Kind::Push(Some(raw.value(if byte == 0x68 { 4 } else { 1 }) as i32));
+                self.implicit = bit(RSP);
+            }
+            0x69 => (self.reg_is, self.rm_is, self.imm) = (write(size), read(size), word),
+            0x6b => (self.reg_is, self.rm_is, self.imm) = (write(size), read(size), 1),
+            0x80 | 0x81 | 0x83 => {
+                self.rm_is = if raw.modrm >> 3 & 7 == 7 { read(sized) } else { update(sized) };
+                self.imm = if byte == 0x81 { word } else { 1 };
+            }
+            0x84 | 0x85 => (self.reg_is, self.rm_is) = (read(sized), read(sized)),
+            // xchg is atomic with memory, lock prefix or not.
+            0x86 | 0x87 => (self.reg_is, self.rm_is) = (update(sized), update(sized)),
+            0x88 | 0x89 => (self.reg_is, self.rm_is) = (read(sized), write(sized)),
+            0x8a | 0x8b => (self.reg_is, self.rm_is) = (write(sized), read(sized)),
+            0x8d => {
+                self.kind = Kind::Lea;
+                self.reg_is = write(size);
+                self.memory = Some((Place::new(&insn.mem()?)?, Access { write: false, size: 0, locked: false }));
+            }
+            // pop to a register, in its long form.
+            0x8f if size != 2 && !raw.is_memory() => {
+                (self.kind, self.rm_is, self.implicit) = (Kind::Pop, write(8), bit(RSP));
+            }
+            0x90 if raw.rex & 1 == 0 || insn.op() == Op::Pause => {
+                if insn.op() == Op::Pause {
+                    (self.kind, self.opcode.rep) = (Kind::Fixed, 0xf3);
+                } else {
+                    self.kind = Kind::Nop;
+                }
+            }
+            // xchg with the accumulator, as 87.
+            0x90..=0x97 => {
+                self.opcode.byte = 0x87;
+                (self.reg, self.reg_is) = (RAX, update(size));
+                (self.rm, self.rm_is) = (raw.low(byte), update(size));
+            }
+            0x98 => (self.kind, self.implicit) = (Kind::Fixed, bit(RAX)),
+            0x99 => (self.kind, self.implicit) = (Kind::Fixed, bit(RDX)),
+            // sahf; lahf; cmc, clc and stc.
+            0x9e | 0xf5 | 0xf8 | 0xf9 => self.kind = Kind::Fixed,
+            0x9f => (self.kind, self.implicit) = (Kind::Fixed, bit(RAX)),
+            0xa8 | 0xa9 => self.accumulator(0xf6 | byte & 1, 0, read(sized), sized.min(word)),
+            0xb0..=0xb7 => {
+                (self.kind, self.rm, self.rm_is) = (Kind::Constant(raw.value(1) as u64), raw.low(byte), write(1));
+            }
+            0xb8..=0xbf => {
+                (self.kind, self.rm, self.rm_is) = (Kind::Constant(raw.value(size) as u64), raw.low(byte), write(size));
+            }
+            0xc0 | 0xc1 | 0xd0..=0xd3 => {
+                self.rm_is = update(sized);
+                self.imm = u8::from(byte < 0xd0);
+            }
+            0xc6 | 0xc7 if raw.modrm >> 3 & 7 == 0 => {
+                self.imm = sized.min(word);
+                self.rm_is = write(sized);
+                if !raw.is_memory() {
+                    (self.kind, self.imm) = (Kind::Constant(raw.value(self.imm) as u64), 0);
+                }
+            }
+            0xc9 if size != 2 => (self.kind, self.implicit) = (Kind::Leave, bit(RSP) | bit(RBP)),
+            0xf6 | 0xf7 => match raw.modrm >> 3 & 7 {
+                0 | 1 => (self.rm_is, self.imm) = (read(sized), sized.min(word)),
+                2 | 3 => self.rm_is = update(sized),
+                n => {
+                    self.rm_is = read(sized);
+                    self.implicit = if sized == 1 { bit(RAX) } else { bit(RAX) | bit(RDX) };
+                    self.traps = n >= 6;
+                }
+            },
+            0xfe | 0xff if raw.modrm >> 3 & 7 < 2 => self.rm_is = update(sized),
+            0xff if raw.modrm >> 3 & 7 == 6 && size != 2 => {
+                (self.kind, self.rm_is, self.implicit) = (Kind::Push(None), read(8), bit(RSP));
+            }
+            _ => return self.flow(insn, raw),
+        }
+        Some(())
+    }
+
+    /// Volume 2D, table A-3.
+    fn two_bytes(&mut self, insn: &Insn, raw: &Raw, size: u8) -> Option<()> {
+        let byte = raw.opcode.byte;
+        let sized = if byte & 1 == 0 { 1 } else { size };
+        // A mandatory prefix, or a feature the model lacks, makes these other instructions: go by the name.
+        match insn.op() {
+            // endbr64 without CET, the long nops and the prefetches.
+            Op::Nop | Op::Reservednop | Op::Prefetchnta | Op::Prefetcht0 | Op::Prefetcht1 | Op::Prefetcht2 | Op::Prefetchw => {
+                self.kind = Kind::Nop
+            }
+            Op::Lfence | Op::Mfence | Op::Sfence => {}
+            Op::Bsf | Op::Bsr => (self.reg_is, self.rm_is) = (update(size), read(size)),
+            Op::Popcnt => {
+                self.opcode.rep = 0xf3;
+                (self.reg_is, self.rm_is) = (write(size), read(size));
+            }
+            Op::Movnti => (self.reg_is, self.rm_is) = (read(size), write(size)),
+            Op::Bswap if size != 2 => {
+                (self.kind, self.rm, self.rm_is) = (Kind::Modrm, raw.low(byte), update(size));
+            }
+            Op::Bt | Op::Bts | Op::Btr | Op::Btc => {
+                self.rm_is = if insn.op() == Op::Bt { read(size) } else { update(size) };
+                if byte == 0xba {
+                    self.imm = 1;
+                } else if raw.is_memory() {
+                    // The register is a distance from the operand, which it may be far away from.
+                    return None;
+                } else {
+                    self.reg_is = read(size);
+                }
+            }
+            Op::Shld | Op::Shrd => {
+                (self.reg_is, self.rm_is) = (read(size), update(size));
+                self.imm = u8::from(byte & 1 == 0);
+            }
+            Op::Imul => (self.reg_is, self.rm_is) = (update(size), read(size)),
+            Op::Cmpxchg => {
+                (self.reg_is, self.rm_is, self.implicit) = (read(sized), update(sized), bit(RAX));
+            }
+            Op::Xadd => (self.reg_is, self.rm_is) = (update(sized), update(sized)),
+            Op::Cmpxchg8b | Op::Cmpxchg16b => {
+                (self.rm_is, self.implicit) = (update(if raw.opcode.w { 16 } else { 8 }), bit(RAX) | bit(RDX));
+                // A misaligned 16-byte operand.
+                self.traps = raw.opcode.w;
+            }
+            Op::Movzx | Op::Movsx => {
+                (self.reg_is, self.rm_is) = (write(size), read(if byte & 1 == 0 { 1 } else { 2 }));
+            }
+            _ => match byte {
+                0x40..=0x4f => (self.reg_is, self.rm_is) = (update(size), read(size)),
+                0x90..=0x9f => self.rm_is = write(1),
+                _ => return self.flow(insn, raw),
+            },
+        }
+        Some(())
+    }
+
+    /// An accumulator form as the one with a ModRM byte.
+    fn accumulator(&mut self, byte: u8, digit: u8, how: Operand, imm: u8) {
+        self.opcode.byte = byte;
+        (self.reg, self.rm, self.rm_is, self.imm) = (digit, RAX, how, imm);
+    }
+
+    fn flow(&mut self, insn: &Insn, raw: &Raw) -> Option<()> {
+        let (flow, implicit) = Flow::new(insn, raw)?;
+        self.kind = Kind::Flow(flow);
+        self.implicit = implicit;
+        if let Flow::Indirect { .. } = flow {
+            self.rm_is = read(8);
+        }
+        Some(())
+    }
+
+    /// Whether the operands' places on the host can go together in one instruction.
+    fn encodes(&self, raw: &Raw) -> bool {
+        let high = |o: Operand, r: u8| o.how != Use::None && o.size == 1 && raw.rex == 0 && (4..8).contains(&r);
+        let reg_high = high(self.reg_is, self.reg);
+        let rm_high = self.memory.is_none() && high(self.rm_is, self.rm);
+        // A REX prefix, which ah to bh don't allow, for the one register below 8 that lives above it.
+        let rsp = |o: Operand, r: u8| o.how != Use::None && o.size != 1 && r == RSP;
+        // Memory is addressed through r10, and the way around that changes al or its like for a moment.
+        let accumulator = self.implicit != 0;
+        // An access through the kept entry can fault, and finds every register where it belongs.
+        let stack = matches!(self.memory, Some((Place::Stack(_), _)));
+        !(rm_high && rsp(self.reg_is, self.reg) || reg_high && self.memory.is_some() && (accumulator || stack))
+    }
+
+    /// Whether it may fault or leave the block, and show the flags it found.
+    pub fn shows_flags(&self) -> bool {
+        match self.kind {
+            Kind::Push(_) | Kind::Pop | Kind::Leave | Kind::Flow(_) => true,
+            Kind::Modrm => self.memory.is_some() || self.traps,
+            Kind::Fixed | Kind::Nop | Kind::Constant(_) | Kind::Lea => false,
+        }
+    }
+
+    /// The guest registers it writes.
+    pub fn writes(&self, raw: &Raw) -> u16 {
+        let of = |o: Operand, r: u8| {
+            if !o.how.writes() {
+                0
+            } else if o.size == 1 && raw.rex == 0 && (4..8).contains(&r) {
+                bit(r - 4)
+            } else {
+                bit(r)
+            }
+        };
+        self.implicit | of(self.reg_is, self.reg) | if self.memory.is_none() { of(self.rm_is, self.rm) } else { 0 }
+    }
+}
+
+/// Also whether it reads some.
+fn effect(insn: &Insn, raw: &Raw, s: &Shape) -> (Effect, bool) {
+    known_effect(insn, raw, s).unwrap_or_else(|| effect_by_tables(insn, raw, s))
+}
+
+/// The answer of [`effect_by_tables`] for most of what runs: asking the tables takes as long as decoding. A
+/// test compares the two.
+pub(crate) fn known_effect(insn: &Insn, raw: &Raw, s: &Shape) -> Option<(Effect, bool)> {
+    // add, or, adc, sbb, and, sub, xor, cmp
+    let alu = |digit: u8| if matches!(digit, 2 | 3) { (Effect::Part, true) } else { (Effect::Full, false) };
+    Some(match (raw.opcode.map, raw.opcode.byte) {
+        _ if insn.op() == Op::Mov => (Effect::None, false),
+        _ if matches!(s.kind, Kind::Nop | Kind::Constant(_) | Kind::Lea | Kind::Push(_) | Kind::Pop | Kind::Leave) => (Effect::None, false),
+        (0, b @ 0..=0x3f) => alu(b >> 3),
+        (0, 0x80 | 0x81 | 0x83) => alu(raw.modrm >> 3 & 7),
+        (0, 0x84 | 0x85 | 0xa8 | 0xa9) => (Effect::Full, false),
+        (0, 0x70..=0x7f) | (1, 0x40..=0x4f | 0x80..=0x9f) => (Effect::Read, true),
+        (0, 0x63 | 0xc2 | 0xc3 | 0xe8 | 0xe9 | 0xeb) | (1, 0xb6 | 0xb7 | 0xbe | 0xbf) => (Effect::None, false),
+        _ => return None,
+    })
+}
+
+/// From what the decoder's tables say, which is about the encoding. A shift by nothing leaves the flags,
+/// so one whose count is in CL, or masked to 0, may write none (SDM 2B, SAL/SAR/SHL/SHR).
+pub(crate) fn effect_by_tables(insn: &Insn, raw: &Raw, s: &Shape) -> (Effect, bool) {
+    let shift = |mask: u8| if s.imm == 1 { raw.tail[7] & mask != 0 } else { matches!(raw.opcode.byte, 0xd0 | 0xd1) };
+    let maybe_none = match insn.op() {
+        Op::Shl | Op::Sal | Op::Shr | Op::Sar | Op::Rol | Op::Ror | Op::Rcl | Op::Rcr | Op::Shld | Op::Shrd => {
+            !shift(if raw.opcode.w { 63 } else { 31 })
+        }
+        _ => false,
+    };
+    let f = insn.flags();
+    let writes = (f.written | f.cleared | f.set | f.undefined) & ARITHMETIC;
+    let reads = f.read & ARITHMETIC != 0;
+    let effect = match writes {
+        _ if maybe_none => Effect::Part,
+        0 if reads => Effect::Read,
+        0 => Effect::None,
+        ARITHMETIC if !reads => Effect::Full,
+        _ => Effect::Part,
+    };
+    (effect, reads)
+}
+
+/// How the flags of an instruction can be had again after it, if from registers.
+fn source(insn: &Insn, raw: &Raw, s: &Shape) -> Option<Source> {
+    if s.memory.is_some() || s.kind != Kind::Modrm {
+        return None;
+    }
+    let size = s.rm_is.size;
+    // ah to bh have no number in a source.
+    let named = |o: Operand, r: u8| o.how == Use::None || !(o.size == 1 && raw.rex == 0 && (4..8).contains(&r));
+    if !named(s.reg_is, s.reg) || !named(s.rm_is, s.rm) {
+        return None;
+    }
+    // The register written, or the first of a compare, and the other operand.
+    let (to, other) = if s.reg_is.how == Use::None {
+        (s.rm, Term::Imm(raw.value(s.imm) as i32))
+    } else if s.reg_is.how.writes() || matches!(insn.op(), Op::Cmp) && raw.opcode.byte & 2 != 0 {
+        (s.reg, Term::Reg(s.rm))
+    } else {
+        (s.rm, Term::Reg(s.reg))
+    };
+    let same = other == Term::Reg(to);
+    match insn.op() {
+        Op::Cmp => Some(Source::Compare { a: to, b: other, size }),
+        Op::Test => Some(Source::Test { a: to, b: other, size }),
+        Op::And | Op::Or | Op::Xor => Some(Source::Logic { result: to, size }),
+        // A register added to itself is gone.
+        Op::Add if !same => Some(Source::Add { result: to, b: other, size }),
+        Op::Sub if !same => Some(Source::Sub { result: to, b: other, size }),
+        _ => None,
+    }
+}
+
+impl Gen<'_> {
+    /// Emits an instruction that isn't a branch.
+    pub fn instruction(&mut self, d: &Decoded) {
+        self.kept = false;
+        match d.shape.kind {
+            Kind::Nop | Kind::Flow(_) => {}
+            Kind::Constant(value) => {
+                self.before(d);
+                self.constant(d, value);
+                self.after(d, None);
+            }
+            Kind::Lea => {
+                self.before(d);
+                self.lea(d);
+                self.after(d, None);
+            }
+            Kind::Push(value) => self.push(d, value),
+            Kind::Pop => self.pop(d),
+            Kind::Leave => {
+                // The frame's end is where rbp points, and rsp goes above what is popped there.
+                let from = self.check(Place::FRAME, READ);
+                self.before(d);
+                self.asm.lea(STACK, Address { base: Some(RBP), index: None, disp: 8 }, 8);
+                self.asm.load(RBP, from, 8);
+                self.after(d, None);
+            }
+            Kind::Fixed => {
+                self.before(d);
+                let o = d.shape.opcode;
+                let prefixes = [(o.osize, 0x66), (o.rep != 0, o.rep), (o.w, 0x48), (true, o.byte)];
+                for (_, b) in prefixes.into_iter().filter(|(on, _)| *on) {
+                    self.asm.bytes(&[b]);
+                }
+                self.after(d, None);
+            }
+            Kind::Modrm => self.modrm(d),
+        }
+    }
+
+    /// After an instruction's checks, before anything else of it: the flags it needs go to the host's, and
+    /// so do the ones whose operands it overwrites. Changes [`SCRATCH2`].
+    fn before(&mut self, d: &Decoded) {
+        let s = &d.shape;
+        let reads = s.reads_flags;
+        if reads || s.flags == Effect::Part && d.flags_wanted {
+            self.flags.bring_back(&mut self.asm, self.counts);
+        }
+        // One that overwrites all the flags ends any interest in the ones before it.
+        let wanted = s.flags != Effect::Full && d.flags_wanted;
+        self.flags.before_change(s.writes(&d.raw), wanted, &mut self.asm, self.counts);
+        if s.traps {
+            self.flags.recorded(&mut self.asm, self.counts);
+        }
+    }
+
+    /// The instruction is done.
+    fn after(&mut self, d: &Decoded, source: Option<Source>) {
+        if matches!(d.shape.flags, Effect::Full | Effect::Part) {
+            self.flags = Flags { host: true, saved: false, source };
+        } else {
+            self.flags.after_change(d.shape.writes(&d.raw));
+        }
+    }
+
+    /// An instruction with a ModRM byte.
+    fn modrm(&mut self, d: &Decoded) {
+        let s = &d.shape;
+        let source = source(&d.insn, &d.raw, s);
+        // A compare of registers does nothing but set the flags: it can wait until they are read.
+        if let Some(put_off @ (Source::Compare { .. } | Source::Test { .. })) = source {
+            self.counts.deferred += 1;
+            self.flags = Flags { host: false, saved: false, source: Some(put_off) };
+            return;
+        }
+        let memory = s.memory.map(|(place, access)| self.check(place, access));
+        self.before(d);
+
+        let opcode = s.opcode;
+        let no_rex = d.raw.rex == 0;
+        let is_high = |o: Operand, r: u8| o.how != Use::None && o.size == 1 && no_rex && (4..8).contains(&r);
+        let mut store = [None; 2];
+
+        // The other operand first: with memory it takes r10, and otherwise one of the scratch registers.
+        let (rm, rm_high) = match memory {
+            Some(m) => (m, false),
+            None if s.rm_is.how == Use::None => (Rm::Reg(s.rm), false),
+            None if is_high(s.rm_is, s.rm) => (Rm::Reg(s.rm), true),
+            None => match home(s.rm) {
+                Home::Host(r) => (Rm::Reg(r), false),
+                // As memory where that is the same: a 32-bit result has to clear the other half, and `bswap`
+                // has no such form. `xchg` with memory is atomic, which costs, and a bit's number isn't
+                // masked there.
+                Home::Area(m) if self.works_in_the_area(d) => (m, false),
+                Home::Area(m) => {
+                    if s.rm_is.how != Use::Write || s.rm_is.size < 4 {
+                        self.asm.load(SCRATCH, m, 8);
+                    }
+                    if s.rm_is.how.writes() {
+                        store[0] = Some((m, SCRATCH));
+                    }
+                    (Rm::Reg(SCRATCH), false)
+                }
+            },
+        };
+        let mut swapped = None;
+        let (reg, reg_high) = if s.reg_is.how == Use::None {
+            (s.reg, false)
+        } else if is_high(s.reg_is, s.reg) {
+            if memory.is_some() {
+                // ah to bh don't go with r10: `xchg al, ah` around the instruction, which has no flags.
+                swapped = Some(s.reg - 4);
+                (s.reg - 4, false)
+            } else {
+                (s.reg, true)
+            }
+        } else {
+            match home(s.reg) {
+                Home::Host(r) => (r, false),
+                Home::Area(m) => {
+                    if s.reg_is.how != Use::Write || s.reg_is.size < 4 {
+                        self.asm.load(SCRATCH2, m, 8);
+                    }
+                    if s.reg_is.how.writes() {
+                        store[1] = Some((m, SCRATCH2));
+                    }
+                    (SCRATCH2, false)
+                }
+            }
+        };
+        let low = |o: Operand, r: u8, high: bool| o.how != Use::None && o.size == 1 && !high && (4..8).contains(&r);
+        let rm_low = if let Rm::Reg(r) = rm { low(s.rm_is, r, rm_high) } else { false };
+        let bytes = if rm_high || reg_high {
+            Bytes::High
+        } else if rm_low || low(s.reg_is, reg, reg_high) {
+            Bytes::Low
+        } else {
+            Bytes::None
+        };
+        // The register is in the opcode.
+        if opcode.map == 1 && opcode.byte >= 0xc8 {
+            let Rm::Reg(r) = rm else { unreachable!("bswap has a register") };
+            self.asm.bytes(&[0x40 | u8::from(opcode.w) << 3 | r >> 3, 0x0f, 0xc8 | r & 7]);
+        } else {
+            if let Some(r) = swapped {
+                self.asm.bytes(&[0x86, 0xe0 | r << 3 | r]);
+            }
+            if s.traps {
+                self.point();
+            } else {
+                self.touch();
+            }
+            self.asm.modrm(opcode, reg, rm, bytes, d.raw.imm(s.imm));
+            if let Some(r) = swapped {
+                self.asm.bytes(&[0x86, 0xe0 | r << 3 | r]);
+            }
+        }
+        // `xadd` of a register to itself leaves the sum, which goes to the other operand.
+        for (to, from) in store.into_iter().rev().flatten() {
+            self.asm.store(to, from);
+        }
+        self.after(d, source);
+    }
+
+    /// Whether the register operand can be used in the area, where the guest register lives.
+    fn works_in_the_area(&self, d: &Decoded) -> bool {
+        let s = &d.shape;
+        let narrow = s.rm_is.how.writes() && s.rm_is.size == 4;
+        !narrow && !matches!(d.insn.op(), Op::Bswap | Op::Xchg | Op::Cmpxchg | Op::Xadd | Op::Bt | Op::Bts | Op::Btr | Op::Btc)
+    }
+
+    fn constant(&mut self, d: &Decoded, value: u64) {
+        let s = &d.shape;
+        let bytes = value.to_le_bytes();
+        let high = s.rm_is.size == 1 && d.raw.rex == 0 && (4..8).contains(&s.rm);
+        let place = if high { Home::Host(s.rm) } else { home(s.rm) };
+        match (s.rm_is.size, place) {
+            (4 | 8, place) => {
+                let value = if s.rm_is.size == 4 { value & 0xffff_ffff } else { value };
+                match (place, i32::try_from(value as i64)) {
+                    (Home::Host(r), _) => self.asm.constant(r, value),
+                    (Home::Area(m), Ok(v)) => {
+                        self.asm.modrm(Opcode::sized(0xc7, 8), 0, m, Bytes::None, &v.to_le_bytes());
+                    }
+                    (Home::Area(m), Err(_)) => {
+                        self.asm.constant(SCRATCH2, value);
+                        self.asm.store(m, SCRATCH2);
+                    }
+                }
+            }
+            (size, place) => {
+                let (rm, kind) = match place {
+                    Home::Host(r) if high => (Rm::Reg(r), Bytes::High),
+                    Home::Host(r) if size == 1 && (4..8).contains(&r) => (Rm::Reg(r), Bytes::Low),
+                    Home::Host(r) => (Rm::Reg(r), Bytes::None),
+                    Home::Area(m) => (m, Bytes::None),
+                };
+                self.asm.modrm(Opcode::sized(0xc5 + size, size), 0, rm, kind, &bytes[..usize::from(size)]);
+            }
+        }
+    }
+
+    fn lea(&mut self, d: &Decoded) {
+        let s = &d.shape;
+        let Some((place, _)) = s.memory else { return };
+        match (home(s.reg), s.reg_is.size) {
+            // The rest of the register stays.
+            (to, 2) => {
+                place.offset(&mut self.asm, SCRATCH, 8);
+                let rm = match to {
+                    Home::Host(r) => Rm::Reg(r),
+                    Home::Area(m) => m,
+                };
+                self.asm.modrm(Opcode::sized(0x89, 2), SCRATCH, rm, Bytes::None, &[]);
+            }
+            (Home::Host(r), size) => place.offset(&mut self.asm, r, size),
+            (Home::Area(m), size) => {
+                place.offset(&mut self.asm, SCRATCH, size);
+                self.asm.store(m, SCRATCH);
+            }
+        }
+    }
+
+    /// The value is stored first and rsp moves after: nothing after the store can fail.
+    fn push(&mut self, d: &Decoded, value: Option<i32>) {
+        let s = &d.shape;
+        if let Some((place, access)) = s.memory {
+            // The second check may go out to Rust, which keeps nothing in the scratch registers.
+            let from = self.check(place, access);
+            self.touch();
+            self.asm.load(SCRATCH2, from, 8);
+            self.asm.store(SPILL, SCRATCH2);
+        }
+        let to = self.check(TOP, WRITE);
+        self.before(d);
+        match value {
+            Some(v) => {
+                self.touch();
+                self.asm.modrm(Opcode::sized(0xc7, 8), 0, to, Bytes::None, &v.to_le_bytes());
+            }
+            None => {
+                let from = match home(s.rm) {
+                    _ if s.memory.is_some() => {
+                        self.asm.load(SCRATCH2, SPILL, 8);
+                        SCRATCH2
+                    }
+                    Home::Host(r) => r,
+                    Home::Area(m) => {
+                        self.asm.load(SCRATCH2, m, 8);
+                        SCRATCH2
+                    }
+                };
+                self.touch();
+                self.asm.store(to, from);
+            }
+        }
+        self.move_stack(-8);
+        self.after(d, None);
+    }
+
+    pub fn move_stack(&mut self, by: i32) {
+        self.asm.lea(STACK, Address { base: Some(STACK), index: None, disp: by }, 8);
+    }
+
+    fn pop(&mut self, d: &Decoded) {
+        let from = self.check(Place::Stack(0), READ);
+        self.before(d);
+        self.touch();
+        match home(d.shape.rm) {
+            // The popped value is what stays in rsp.
+            Home::Host(STACK) => self.asm.load(STACK, from, 8),
+            Home::Host(r) => {
+                self.asm.load(r, from, 8);
+                self.move_stack(8);
+            }
+            Home::Area(m) => {
+                self.asm.load(SCRATCH2, from, 8);
+                self.asm.store(m, SCRATCH2);
+                self.move_stack(8);
+            }
+        }
+        self.after(d, None);
+    }
+}
+
+/// Registers that an instruction names nowhere and that are the host's own of the same number.
+const _: () = {
+    assert!(matches!(home(RAX), Home::Host(RAX)));
+    assert!(matches!(home(RCX), Home::Host(RCX)));
+    assert!(matches!(home(RDX), Home::Host(RDX)));
+    // rbx, for cmpxchg16b.
+    assert!(matches!(home(3), Home::Host(3)));
+};
