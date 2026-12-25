@@ -106,6 +106,10 @@ fn main() -> std::process::ExitCode {
         }
     };
     let exits = running.exits();
+    #[cfg(hv_kvm_x86)]
+    if let Some(line) = running.summary() {
+        eprintln!("x86_boot: {line}");
+    }
     let reason = running.stop(StopReason::Requested);
     for (i, e) in exits.iter().enumerate() {
         let counts: Vec<String> = e.iter().filter(|(_, n)| *n > 0).map(|(k, n)| format!("{k}={n}")).collect();
