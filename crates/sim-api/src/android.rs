@@ -399,12 +399,19 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         }
         "startup_time" => {
             let (package, kind, runs) = startup_request(p)?;
-            let t = d.adb(android)?.startup_time(package, kind, runs)?;
+            let setup = crate::startup::android_setup(p, kind)?;
+            let t = d.adb(android)?.startup_time(package, kind, runs, setup)?;
             let samples: Vec<f64> = t.runs.iter().map(|ms| *ms as f64).collect();
             let mut answer = crate::startup::report(kind, "am start -W TotalTime (the logcat Displayed time)", &samples)?;
             answer["activity"] = json!(t.activity);
             if !t.discarded.is_empty() {
                 answer["discarded"] = json!(t.discarded);
+            }
+            if setup.fully_drawn.is_some() {
+                answer["fully_drawn"] = crate::startup::fully_drawn(&t.fully_drawn);
+            }
+            if let Some(compiled) = t.compiled {
+                answer["compiled"] = json!(compiled);
             }
             Ok(answer)
         }
@@ -560,6 +567,7 @@ const MAX_EXEC_TIMEOUT_S: u64 = 86_400;
 fn startup_request(p: &Value) -> Result<(&str, sim_core::startup::Kind, usize), String> {
     let request = crate::startup::options(p)?;
     reject_ios_params("startup_time", p, IOS_STARTUP_PARAMS)?;
+    crate::startup::android_setup(p, request.1)?;
     Ok(request)
 }
 
@@ -1534,6 +1542,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("drag_path", |p| crate::params::drag_path_request(p).map(drop)),
     ("drag_and_drop", |p| crate::params::drag_and_drop_request(p).map(drop)),
     ("touch", |p| touch_sample(p).map(drop)),
+    ("keystore", |p| crate::android_keystore::parse(p).map(drop)),
     // `clear` is read after the device's own check (`d.check_type`), so only this reads it early.
     ("type", |p| type_request(p).and_then(|_| opt_bool(p, "clear")).map(drop)),
     ("key", |p| match crate::params::android_key(p)? {
@@ -2317,6 +2326,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_screen_lock::METHODS.contains(&m) => crate::android_screen_lock::call(&android, &d, p),
         // Vibrations apps asked for (#2954): `dumpsys vibrator_manager` over simee's adb client or the `adb` binary.
         m if crate::android_haptics::METHODS.contains(&m) => crate::android_haptics::call(&android, &d, p),
+        // An app's KeyStore keys and an attestation chain (#2517): `keystore_cli_v2` as the app's uid, and CtrlProxy.
+        m if crate::android_keystore::METHODS.contains(&m) => crate::android_keystore::call(&android, &d, p),
         // A prototype shown, patched and read over CtrlProxy's WebSocket (#3330).
         m if crate::android_prototype::METHODS.contains(&m) => crate::android_prototype::call(&android, &d, p),
         // Audio focus taken and given back (#2953): the guest agent's AudioService calls.
@@ -2956,6 +2967,7 @@ mod tests {
             "connectivity" | "display_profile" | "wake_and_unlock" => json!({}),
             "screen_lock" => json!({"none": true}),
             "haptics" => json!({"action": "read"}),
+            "keystore" => json!({"action": "list", "bundle_id": "com.example.app"}),
             "push_file" | "pull_file" => json!({"host_path": "/tmp/x", "device_path": "/sdcard/x"}),
             "app_compat" => json!({"action": "list"}),
             "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
@@ -2966,6 +2978,7 @@ mod tests {
             "install" => json!({"existing": "com.example.app"}),
             "app_state" | "background_app" | "crash_app" => json!({"bundle_id": "com.example.app"}),
             "wait_for" => json!({"for": "stable"}),
+            "navigate_to" => json!({"screen": "Home"}),
             "share_sheet" => json!({"action": "list"}),
             "set_ui_state" => json!({"fields": [{"selector": {"text": "Name"}, "value": "Ada"}]}),
             "wait_for_app_state" => json!({"bundle_id": "com.example.app", "state": "running", "timeout_ms": 0}),
@@ -3206,6 +3219,8 @@ mod tests {
                         | "display_profile"
                         | "screen_lock"
                         | "haptics"
+                        // Runs `keystore_cli_v2` in the guest, which the shared fake lacks: `android_keystore.rs` drives both paths.
+                        | "keystore"
                         // Needs a directory of APKs: `android_car_prepare.rs` runs it on a fake phone and through the fake adb.
                         | "car_prepare"
                         // Native only, over CtrlProxy's WebSocket: `android_prototype/tests.rs` drives it on a fake CtrlProxy.
@@ -3239,7 +3254,7 @@ mod tests {
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
-                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert" | "wait_for" | "set_ui_state" | "share_sheet")
+                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert" | "wait_for" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "share_sheet")
                 // Reads the host's SDK channel, which no fake emulator opens: `sdk_events/tests.rs` runs it on a fake SDK.
                 || crate::sdk_events::is_method(method)
                 || crate::app_state::METHODS.contains(method)
@@ -3787,6 +3802,36 @@ mod tests {
         assert!(!adb.calls().iter().any(|c| c.contains("reboot")), "{e}");
         let e = run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "run": "7"})).expect_err("not an id");
         assert!(e.contains("whole number"), "{e}");
+        // An app's WorkManager answers through the log; its job is run in its namespace.
+        std::fs::write(
+            tools.join("dumpsys.jobscheduler"),
+            "  Registered 1 jobs:\n  JOB androidx.work.systemjobscheduler:u0a123/7: 9404f21 @androidx.work.systemjobscheduler@com.example.app/androidx.work.impl.background.systemjob.SystemJobService\n    Source: uid=u0a123 user=0 pkg=com.example.app\n",
+        )
+        .expect("jobs dump");
+        std::fs::write(
+            tools.join("logcat.work"),
+            "I/WM-DiagnosticsWrkr(10123: 70): a6f58c17-cc65-4c13-87c1-b9dab378dca6\t com.example.SyncWorker\t 7\t ENQUEUED\t null\t sync\t\n",
+        )
+        .expect("log");
+        let named = run(&mut s, "jobs", json!({"bundle_id": "com.example.app"})).expect("list");
+        assert_eq!(named["jobs"][0]["worker_class"], "com.example.SyncWorker", "{named}");
+        let workers = run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "workers": true})).expect("workers");
+        assert_eq!((&workers["count"], &workers["workers"][0]["job_id"]), (&json!(1), &json!(7)), "{workers}");
+        let ran =
+            run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "run_worker": "SyncWorker", "force": true})).expect("run worker");
+        assert_eq!((&ran["job_id"], &ran["worker"]["state"], &ran["forced"]), (&json!(7), &json!("ENQUEUED"), &json!(true)), "{ran}");
+        let calls = adb.calls();
+        let want = "shell cmd jobscheduler run -f -n 'androidx.work.systemjobscheduler' com.example.app 7";
+        assert!(calls.iter().any(|c| c == want), "{calls:?}");
+        for (p, says) in [
+            (json!({"workers": true}), "bundle_id"),
+            (json!({"bundle_id": "com.example.app", "run": 7, "run_worker": "a"}), "not both"),
+            (json!({"bundle_id": "com.example.app", "namespace": "a"}), "go with"),
+            (json!({"bundle_id": "com.example.app", "run_worker": "Nope"}), "no WorkManager work named"),
+        ] {
+            let e = run(&mut s, "jobs", p).expect_err(says);
+            assert!(e.contains(says), "{e}");
+        }
         let e = run(&mut s, "alarms", json!({"fire": true})).expect_err("no fire");
         assert!(e.contains("can't be fired"), "{e}");
         for method in ["jobs", "alarms"] {

@@ -1081,6 +1081,12 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   vCPU can run the breakpoint after the patch finished: that was the `int3` panic in
   `__kmem_cache_alloc_node`, three CPUs at once. Turning it off cost nothing measurable
   ([benchmarks](benchmarks.md#software-mode-through-emu--avd)).
+- **Interrupt time counts against the thread it interrupts** (`tsc=noirqtime` on the x86 boards'
+  command line, #5009). Linux holds real-time threads to 95% of a CPU, but a kernel that trusts its time stamp counter
+  counts interrupt time apart, and a thread polling with sleeps shorter than arming its timer takes then stays under the
+  limit while nothing else runs. Beside such a thread (1 µs sleeps, API 36, KVM inside a VM), an ordinary one got 0% of the CPU
+  in 5 s on simee's own board, and 3.9% with this option, on the QEMU board or 2.4% on the stock emulator, whose guests use
+  kvm-clock. Without it, 1 of 48 first boots of the XR image stalled.
 - **Guest: the x86_64 images on x86_64 hosts**, with stock's x86 board (virtio-pci: `system.img`
   at `00:03.0`, so `androidboot.boot_devices=pci0000:00/0000:00:03.0`, and the fstab's metadata at
   `00:06.0`). They run guest code 1.8 to 2.0 times as fast as arm64 images, which take 13% longer to

@@ -43,6 +43,7 @@ mod android_hang;
 mod android_haptics;
 mod android_ime;
 mod android_intent;
+mod android_keystore;
 mod android_locale;
 mod android_logs;
 mod android_media;
@@ -247,6 +248,7 @@ mod wear;
 // The iOS navigation reader (#4086): only the iOS backend launches with it; its report reads everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod nav_reader;
+mod navigation;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

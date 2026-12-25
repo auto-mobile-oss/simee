@@ -292,6 +292,10 @@ impl HeaderHold {
     }
 }
 
+/// Held while a Brotli body is decoded. Its decoder may allocate a window of up to 16 MiB whatever
+/// the body's size, outside the proxy's budget: one at a time, all bodies together take one.
+static BROTLI: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Undoes gzip, deflate (zlib, or raw as some servers send it) or Brotli on what was kept, to at most
 /// `limit` bytes: the bytes and whether the limit (or a body cut short) stopped it. `None` when
 /// nothing decodes.
@@ -317,7 +321,10 @@ fn inflate(data: &[u8], encoding: &str, limit: usize) -> Option<(Vec<u8>, bool)>
     }
     match encoding {
         "deflate" => run(flate2::read::ZlibDecoder::new(data), limit).or_else(|| run(flate2::read::DeflateDecoder::new(data), limit)),
-        "br" => run(brotli_decompressor::Decompressor::new(data, 4096), limit),
+        "br" => {
+            let _alone = BROTLI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            run(brotli_decompressor::Decompressor::new(data, 4096), limit)
+        }
         _ => run(flate2::read::MultiGzDecoder::new(data), limit),
     }
 }
@@ -985,6 +992,27 @@ mod tests {
         // Not really Brotli: kept as received.
         let body = br(b"plain", 100);
         assert_eq!((body.data.as_str(), body.decoded), ("plain", None));
+    }
+
+    /// A Brotli body is decoded one at a time, for its window (#4973), and costs the log nothing
+    /// more than its own bytes.
+    #[test]
+    fn a_brotli_body_decodes_alone_and_within_a_full_budget() {
+        let json = br#"{"ok":true,"items":[1,2,3]}"#;
+        let packed = [&[0x0b, 0x0d, 0x80][..], json, &[0x03]].concat();
+        let budget = Budget::new(256);
+        let read = move || {
+            let mut b = BodyBuf::budgeted(1024, Some(Arc::clone(&budget)));
+            b.push(&packed);
+            b.finish(&[("content-encoding".into(), "br".into())]).expect("body")
+        };
+        let held = BROTLI.lock().expect("nobody decodes");
+        let other = std::thread::spawn(read);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!other.is_finished(), "waits for the one being decoded");
+        drop(held);
+        let body = other.join().expect("read");
+        assert_eq!((body.data.as_bytes(), body.truncated), (&json[..], false), "a 4 MiB window, 256 bytes of budget");
     }
 
     #[test]

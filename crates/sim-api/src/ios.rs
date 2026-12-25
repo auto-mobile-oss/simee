@@ -135,6 +135,14 @@ fn device_proxy(device: &Device, args: &[&str]) -> Result<(), String> {
     }
 }
 
+/// Whether the device's proxy is one simee set, by this process or another (one that exited leaves
+/// it): apps then connect to it, not to their servers.
+fn simee_proxy_set(device: &Device) -> Result<bool, String> {
+    let tool = sim_netshape::scproxy_tool(shaper_sdk(device)?)?;
+    let out = device.exec(&tool.display().to_string(), &["get".to_owned()], &[]).map_err(err)?;
+    Ok(sim_netshape::is_simee_proxy(&out.stdout))
+}
+
 /// The device's trust store, where trustd keeps the roots a user (or `simctl keychain
 /// add-root-cert`) added: one row per certificate, keyed by its SHA-256.
 fn trust_store(device: &Device) -> std::path::PathBuf {
@@ -159,6 +167,12 @@ fn inspect_on(d: &Device, p: &Value) -> Result<Value, String> {
             return Err("boot the device first: inspection changes its trust store and proxy live".into());
         }
         let udid = d.info().udid;
+        if let Some(app) = sim_netshape::read_profile(&udid).bundle_id {
+            return Err(format!(
+                "the network is shaped for one app (`{app}`), which network_inspect would undo: apps connect to its proxy, not to \
+                 their servers. Call network_clear first"
+            ));
+        }
         let ca = crate::inspect::ca()?;
         let path = match sim_netshape::profile_path(&udid) {
             p if p.is_file() => p,
@@ -475,6 +489,16 @@ fn launchd_injected(device: &Device) -> bool {
     )
 }
 
+/// Whether launchd gives new processes this build's shaper: an older one ignores a profile for one
+/// app (#4969).
+fn launchd_injected_current(device: &Device) -> bool {
+    let Ok(dylib) = shaper_sdk(device).and_then(sim_netshape::dylib) else { return false };
+    // The whole value: the service cuts a long one short.
+    let args = ["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()];
+    crate::launchctl_helper::run(device, &args, &[], crate::launchd_env::TIMEOUT)
+        .is_ok_and(|(libraries, _)| libraries.trim().split(':').any(|l| Path::new(l) == dylib))
+}
+
 /// The device's injection as it is now; `removal_asked` when the call wanted it gone.
 fn injection_of(device: &Device, removal_asked: bool) -> sim_core::device_getenv::Injection {
     sim_core::device_getenv::injection(launchd_injected(device), boot_injected(device), removal_asked)
@@ -693,6 +717,7 @@ fn refuse_being_updated(d: &Device, bundle: &str) -> Result<(), String> {
 fn launch_app(d: &Device, bundle: &str, args: &[String], env: &[(String, String)], restart: bool) -> Result<i32, String> {
     refuse_being_updated(d, bundle)?;
     let udid = d.udid();
+    settle_home_press(&udid);
     let boot = || sim_coresim::procs::launchd_sim(&udid);
     d.launch_with(bundle, args, env, restart)
         .inspect(|&pid| crate::observe_ios::launched(&udid, pid))
@@ -1216,6 +1241,35 @@ const LOCK_LIMIT: Duration = Duration::from_secs(5);
 const LOCK_POLL: Duration = Duration::from_millis(50);
 /// A press at least this long asks for something else (Siri, the power-off slider).
 const LONG_PRESS: Duration = Duration::from_millis(400);
+
+/// How long after a home press a launch or an opened link waits. SpringBoard acts on a press while the home screen is
+/// in front (back to its first page) some time after it, and an app launched before then ends up
+/// behind it: lost 6 of 6 times up to 0.1 s after the press, 1 of 3 at 0.2 s, never from 0.35 s on
+/// (iOS 27.2, #4978). Over an app the press is not late, but telling costs as much as the wait.
+const HOME_SETTLE: Duration = Duration::from_millis(500);
+/// When each device's home button was last pressed by this process.
+static HOME_PRESSES: std::sync::Mutex<std::collections::BTreeMap<String, Instant>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// What is left at `now` of the wait after a home press at `pressed`.
+fn home_settle_left(pressed: Option<Instant>, now: Instant) -> Duration {
+    pressed.map_or(Duration::ZERO, |at| HOME_SETTLE.saturating_sub(now.saturating_duration_since(at)))
+}
+
+/// Waits until SpringBoard has acted on this process's last home press on `udid`. The press stays
+/// on record, so calls at the same time all wait.
+fn settle_home_press(udid: &str) {
+    let pressed = HOME_PRESSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(udid).copied();
+    std::thread::sleep(home_settle_left(pressed, Instant::now()));
+}
+
+/// The wait after a call that pressed Home, in a process that ends with it: the next call's won't
+/// know of the press. Not part of the press, or the two of `recents` would be too far apart.
+fn settle_one_shot_home(udid: &str) {
+    if !crate::holds_across_calls() {
+        settle_home_press(udid);
+    }
+}
 
 /// Whether pressing `button` for `hold` locks an unlocked device.
 fn locks_screen(button: Button, hold: Option<Duration>) -> bool {
@@ -2437,6 +2491,7 @@ fn open_url(s: &mut Session, p: &Value) -> Result<Value, String> {
         }
     }
     let read = |s: &mut Session| foreground(s, &d).ok().and_then(|f| f["bundle_id"].as_str().map(str::to_owned));
+    settle_home_press(&d.udid());
     d.open_url(url).map_err(err)?;
     // Only `route: app` knows which app to wait for; `auto` answers `app: null` at once.
     let wait_for = if let Route::App(bundle) = route { Some(bundle) } else { None };
@@ -3316,6 +3371,9 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                 while lock_state(input, udid) == Some(0) && Instant::now() < until {
                     sleep(LOCK_POLL);
                 }
+            }
+            if button == Button::Home && result.is_ok() {
+                HOME_PRESSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(udid.to_owned(), Instant::now());
             }
             null(result.map(|_| ()))
         }
@@ -6329,6 +6387,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             (|_| Ok(()), |s, ()| audit(s, p, A11yReader::Helper)),
             (|_| Ok(()), |s, ()| audit(s, p, A11yReader::Translator)),
         ),
+        "button" => {
+            let out = input(s, method, p)?;
+            settle_one_shot_home(&s.udid(p)?);
+            Ok(out)
+        }
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => {
             crate::params::refuse_android_rotate_params(p)?;
@@ -6891,12 +6954,19 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "network_shape" => {
             let d = s.device(p)?;
             let udid = d.info().udid;
-            let mut profile = crate::params::shape_profile(p, sim_netshape::read_profile(&udid))?;
+            let mut profile = crate::params::app_shape_profile(p, sim_netshape::read_profile(&udid))?;
+            if let Some(app) = &profile.bundle_id
+                && d.installed_apps().is_ok_and(|apps| !apps.contains(app))
+            {
+                return Err(format!("`{app}` isn't installed on this device"));
+            }
             let fail = crate::params::network_fail(p)?;
             let failing = fail.as_ref().is_some_and(Option::is_some);
             let keeps_failing = failing || (fail.is_none() && profile.fail.is_some());
-            // Calls fail in the injected shaper; through a proxy, apps would see only the proxy's.
-            let use_proxy = p.get("proxy").and_then(Value::as_bool).unwrap_or(!keeps_failing && fail.is_none());
+            // Calls fail in the injected shaper; through a proxy, apps would see only the proxy's. One
+            // app's profile is the shaper's too: the proxy can't tell apps apart (#4969).
+            let for_app = p.get("bundle_id").is_some_and(|v| !v.is_null());
+            let use_proxy = p.get("proxy").and_then(Value::as_bool).unwrap_or(!keeps_failing && fail.is_none() && !for_app);
             // inject: false | true (launchd setenv: new processes) | "boot" (reboot: every process).
             let inject_mode = match p.get("inject") {
                 Some(Value::Bool(true)) => "launchd",
@@ -6905,20 +6975,27 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 None | Some(Value::Bool(false)) => "none",
                 Some(other) => return Err(format!("inject must be true, false, \"launchd\" or \"boot\", not {other}")),
             };
-            if failing {
+            if failing || for_app {
+                let what = if failing { "`fail`" } else { "`bundle_id`" };
                 if crate::inspect::state(&udid).0 {
-                    return Err(crate::inspect::FAIL_INSPECTED.into());
+                    let why = "`bundle_id` can't shape one app while network_inspect is on: apps connect to its proxy, not to their servers. Turn it off";
+                    return Err(if failing { crate::inspect::FAIL_INSPECTED } else { why }.into());
                 }
-                if use_proxy || with_proxies(|m| m.contains_key(&udid)) {
-                    return Err("`fail` needs the shaping proxy off (apps would connect to it, not to their servers): \
-                        call network_clear, then network_shape with `inject`"
-                        .into());
+                let booted = d.state() == DeviceState::Booted;
+                if use_proxy || with_proxies(|m| m.contains_key(&udid)) || (booted && simee_proxy_set(&d)?) {
+                    return Err(format!(
+                        "{what} needs the shaping proxy off (apps would connect to it, not to their servers): \
+                         call network_clear, then network_shape with `inject`"
+                    ));
                 }
                 let now = injection_of(&d, false);
-                if inject_mode == "none" && !now.injected && !now.boot_injected {
-                    return Err("`fail` needs the shaper in the device's processes: pass `inject: true` (apps started from \
-                        now on) or \"boot\""
-                        .into());
+                let shapes = failing || profile.bundle_id.is_some();
+                let current = now.boot_injected || (now.injected && (!for_app || launchd_injected_current(&d)));
+                if inject_mode == "none" && shapes && !current {
+                    return Err(format!(
+                        "{what} needs the shaper in the device's processes: pass `inject: true` (apps started from \
+                         now on) or \"boot\""
+                    ));
                 }
             }
             if let Some(fail) = fail {
@@ -6948,6 +7025,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                         crate::inspect::set_owned(&udid, false);
                         port = Some(started);
                     }
+                    // Every process has the shaper already, and launchd doesn't take it a second time.
+                    ShapeStep::Inject if boot_injected(&d) => {}
                     ShapeStep::Inject if inject_mode == "boot" => boot_inject(&d)?,
                     ShapeStep::Inject => device_inject(&d, true)?,
                 }
@@ -7801,6 +7880,24 @@ mod tests {
         assert!(super::BUTTON_HOLD <= Duration::from_millis(20));
     }
 
+    /// A launch or a link right after a home press waits for what is left of the settle, once (#4978).
+    #[test]
+    fn a_launch_waits_out_a_home_press_and_nothing_else() {
+        let now = std::time::Instant::now();
+        let ago = |ms| now.checked_sub(Duration::from_millis(ms));
+        assert_eq!(super::home_settle_left(None, now), Duration::ZERO, "no press");
+        assert_eq!(super::home_settle_left(Some(now), now), super::HOME_SETTLE);
+        assert_eq!(super::home_settle_left(ago(100), now), super::HOME_SETTLE - Duration::from_millis(100));
+        assert_eq!(super::home_settle_left(ago(3000), now), Duration::ZERO, "long done");
+        let udid = "a-launch-waits-out-a-home-press";
+        super::HOME_PRESSES.lock().expect("presses").insert(udid.to_owned(), now);
+        super::settle_home_press(udid);
+        assert!(now.elapsed() >= super::HOME_SETTLE);
+        let again = Instant::now();
+        super::settle_home_press(udid);
+        assert!(again.elapsed() < super::HOME_SETTLE, "waited for once");
+    }
+
     /// A `UISwitch` ignores a touch that begins and ends within one display frame.
     #[test]
     fn a_tap_holds_for_two_display_frames() {
@@ -7964,6 +8061,9 @@ mod tests {
                     p["for"] = json!("stable");
                     p.as_object_mut().map(|o| (o.remove("text"), o.remove("selector")));
                 }
+                "navigate_to" => p["screen"] = json!("Home"),
+                "nav_graph" => p["action"] = json!("read"),
+                "explore" => p["mode"] = json!("hybrid"),
                 // It names a target or lists them all: this sweep lists.
                 "share_sheet" => {
                     p["action"] = json!("list");

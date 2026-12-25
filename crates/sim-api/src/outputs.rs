@@ -170,7 +170,7 @@ const DEFS: &[(&str, &str)] = &[
     ),
     (
         "shape",
-        "{offline: boolean, latency_ms: number, down_kbps: number, up_kbps: number, loss_pct: number, port_base: number,
+        "{bundle_id?: string, offline: boolean, latency_ms: number, down_kbps: number, up_kbps: number, loss_pct: number, port_base: number,
             port_count: number, rules: [{pattern: string, offline: boolean|null, latency_ms: number|null, down_kbps: number|null,
             up_kbps: number|null, loss_pct: number|null}]}",
     ),
@@ -758,7 +758,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "startup_time",
-        "{kind: string, method: string, runs: number, median_ms: number, p90_ms: number, min_ms: number, max_ms: number, samples_ms: [number], discarded?: [string], activity?: string, os_transition_median_ms?: number}",
+        "{kind: string, method: string, runs: number, median_ms: number, p90_ms: number, min_ms: number, max_ms: number, samples_ms: [number], discarded?: [string], activity?: string, compiled?: string, \
+         fully_drawn?: {median_ms: number|null, p90_ms: number|null, samples_ms: [number|null], missing: number}, os_transition_median_ms?: number}",
     ),
     (
         "wear",
@@ -868,11 +869,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "jobs",
         r#"{package: string|null, backend_used: "native"|"stock", fallback_reason?: string, count?: number,
-            jobs?: [{job_id: number, user_id: number, package: string, service: string, work_manager: boolean,
+            jobs?: [{job_id: number, namespace?: string, user_id: number, package: string, service: string, work_manager: boolean, worker_class?: string,
             periodic: boolean, interval_ms?: number, flex_ms?: number, required_constraints: [string],
             unsatisfied_constraints: [string], network_type?: string, earliest_run_in_ms?: number,
             latest_run_in_ms?: number, pending: boolean, running: boolean}],
-            ran?: boolean, job_id?: number, forced?: boolean, output?: string}"#,
+            workers?: [{work_id: string, worker: string, job_id?: number, state: string, unique_name?: string, tags: [string]}],
+            ran?: boolean, job_id?: number, namespace?: string, forced?: boolean, output?: string,
+            worker?: {work_id: string, worker: string, job_id?: number, state: string, unique_name?: string, tags: [string]}}"#,
     ),
     (
         "alarms",
@@ -890,6 +893,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "screen_lock",
         r#"{lock: "pin"|"password"|"pattern"|"none", commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "keystore",
+        r#"{bundle_id?: string, aliases?: [string], deleted?: [string], certificates?: [string],
+            attestation?: {attestation_version: number, attestation_security_level: string, keymaster_version: number,
+            keymaster_security_level: string, challenge: string,
+            app: {packages: [{name: string, version: number}], signature_digests: [string]}|null,
+            root_of_trust: {verified_boot_key: string, device_locked: boolean, verified_boot_state: string,
+            verified_boot_hash: string|null}|null, chain: [{subject: string, issuer: string}]},
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "haptics",
@@ -970,7 +983,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "accessibility",
         "{fields: {*: {supported: boolean|string, needs_relaunch: boolean, rendered_in_captures: boolean|null, note: string|null, \
-         value?: string|boolean|number|null}}, commands: [string]}",
+         value?: string|boolean|number|null}}, commands: [string], \
+         blocking_prompt?: {package: string, activity: string}}",
     ),
     (
         "accessibility_reset",
@@ -1167,6 +1181,25 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{for: "appear"|"disappear"|"clickable"|"focused"|"text_equals"|"count_stable"|"stable", matched: boolean, waited_ms: number,
             polls: number, target?: object, count?: number, reason?: string, on_screen?: [string],
             backend_used?: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "nav_graph",
+        r#"{app: string, current: string|null, start: string|null, recording: boolean,
+            screens: [{id: string, source: string, activity: string|null, visits: number, first_seen_ms: number, last_seen_ms: number}],
+            transitions: [{id: number, from: string, to: string, method: string, params: object, replayable: boolean, count: number,
+            failures: number, last_seen_ms: number}]}"#,
+    ),
+    (
+        "navigate_to",
+        r#"{reached: boolean, screen: string, current: string|null, path: [string], steps: number, duration_ms: number, error?: string}"#,
+    ),
+    (
+        "explore",
+        r#"{app: string, stopped?: string, interactions?: number, screens?: [string], new_screens?: [string], new_transitions?: number,
+            coverage?: {pressed: number, found: number, percent: number}, current?: string|null, duration_ms?: number,
+            holds?: number, transitions?: [{id: number, from: string, to: string, holds: boolean, ended: string|null, error?: string}],
+            dry_run?: boolean, found?: number,
+            plan?: [{method: string, params: object, label: string|null, score: number, leads_to: string|null}]}"#,
     ),
     (
         "share_sheet",

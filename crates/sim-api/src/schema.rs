@@ -68,6 +68,13 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "for" if method == "wait_for" => Str,
         // A form (#4776): each field is {selector, value} or {selector, selected}.
         "fields" if method == "set_ui_state" => Objects,
+        // An app's screens (#4035).
+        "screen" if method == "navigate_to" => Str,
+        "via" if method == "navigate_to" => Int,
+        "max_interactions" | "reset_every" => Int,
+        "strategy" => Str,
+        "mode" if method == "explore" => Str,
+        "reset" | "dry_run" if method == "explore" => Bool,
         "poll_ms" if method == "wait_for" => Int,
         "selector" | "container" | "look_for" if crate::by_selector::METHODS.contains(&method) => Obj,
         "search" if method == "apps" => Str,
@@ -403,6 +410,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // open_url on iOS (#3052): where a universal link goes (auto, app).
         "route" => Str,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
+        "user" if method == "jobs" => Int,
         "user" if method == "install" => Doc,
         "reset_data" | "allow_destructive_recovery" if method == "install" => Bool,
         "bundle" if method == "install" => Obj,
@@ -415,6 +423,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "data" | "wifi" | "bluetooth" | "nfc" | "airplane" | "location" if method == "connectivity" => Bool,
         // jobs (#2513): the id of the job to run now.
         "run" if method == "jobs" => Int,
+        "run_worker" | "namespace" if method == "jobs" => Str,
+        "workers" if method == "jobs" => Bool,
         // push_file and pull_file (#2475): host and device paths, and the APK switch.
         "host_path" | "device_path" => Str,
         "apks" if method == "pull_file" => Bool,
@@ -426,6 +436,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "pin" if matches!(method, "wake_and_unlock" | "screen_lock" | "biometric") => Str,
         "password" | "old" | "pattern" if method == "screen_lock" => Str,
         "none" if method == "screen_lock" => Bool,
+        // keystore (#2517): the KeyStore alias to delete.
+        "alias" if method == "keystore" => Str,
         "lock" if method == "rotate" => Bool,
         "user_rotation" => Int,
         "quality" => Int,
@@ -454,6 +466,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "invert"
         | "magnification"
         | "extra_dim"
+        | "talkback"
         | "voiceover" => Bool,
         "headless" => Bool,
         "scope" if method == "observe" => Obj,
@@ -521,6 +534,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "wait_alive_ms" => Int,
         // startup_time (#166): starts to time (iOS also takes settle_ms and timeout_ms).
         "runs" => Int,
+        "compilation" => Str,
+        "drop_caches" | "fully_drawn" => Bool,
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
         "body_limit" | "since" | "seq" | "frames_after" => Int,
         // network_replay (#648): the seq of the flow to send again.
@@ -1552,7 +1567,11 @@ mod tests {
                     crate::ios::startup_options(p).map(|(settle, timeout)| (kind.name(), runs, settle, timeout))
                 }))
             }
-            (_, "startup_time") => text(crate::startup::options(&with_app(p)).map(|(_, kind, runs)| (kind.name(), runs))),
+            (_, "startup_time") => {
+                text(crate::startup::options(&with_app(p)).and_then(|(_, kind, runs)| {
+                    crate::startup::android_setup(p, kind).map(|setup| (kind.name(), runs, format!("{setup:?}")))
+                }))
+            }
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]
@@ -1579,6 +1598,14 @@ mod tests {
                 p.as_object_mut().and_then(|o| o.remove("text"));
                 p["for"] = json!("stable");
                 text(crate::wait_for::Request::parse(&p))
+            }
+            (_, "nav_graph" | "explore") => text(crate::navigation::Request::parse(method, p)),
+            (_, "navigate_to") => {
+                let mut p = p.clone();
+                if p.get("via").is_none() && p.get("screen").is_none() {
+                    p["screen"] = json!("Home");
+                }
+                text(crate::navigation::Request::parse(method, &p))
             }
             (_, "share_sheet") => text(crate::share_sheet::Request::parse(p)),
             (_, "set_ui_state") => {
