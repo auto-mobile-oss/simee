@@ -256,7 +256,7 @@ impl Interpreter {
         Interpreter { machine, slot: Slot::new(0) }
     }
 
-    /// The same model on AMD's CPUs, which do otherwise what [`as_amd`] and [`Machine::advance`] say. The guest's CPU is
+    /// The same model on AMD's CPUs, which do otherwise what `as_amd` and `Machine::advance` say. The guest's CPU is
     /// one of Intel's: this is only for the comparison, so that it needs no excuse there.
     pub fn on_amd(mut self, amd: bool) -> Interpreter {
         self.machine.amd = amd;
