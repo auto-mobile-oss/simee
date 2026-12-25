@@ -33,6 +33,9 @@ impl CodeMemory {
     pub fn write_block(&self, _id: BlockId, _at: u32, _code: &[u8]) {
         match self.never {}
     }
+    pub fn read(&self, _at: u32, _into: &mut [u8]) {
+        match self.0 {}
+    }
 
     pub fn patch(&self, _p: Patch) {
         match self.never {}
