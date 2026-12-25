@@ -15,7 +15,7 @@ pub enum Wait {
     Parked,
     /// The lock of the [`Cache`](crate::Cache).
     Lock,
-    /// [`Host::serialize`](crate::Host::serialize): the host's to time, with [`Timed`]. It has the lock meanwhile.
+    /// [`Host::serialize`](crate::Host::serialize): the host's to time, with [`Timed`].
     Serialize,
 }
 
@@ -93,7 +93,7 @@ mod tests {
     use emu_x86gen::Key;
 
     use super::*;
-    use crate::{Cache, Grace, Host, Patch, Polled};
+    use crate::{BlockId, Cache, Grace, Host, Patch, Polled};
 
     const HELD: Duration = Duration::from_millis(200);
     const NOBODY: &dyn Fn(usize) = &|c| panic!("vCPU {c} was poked");
@@ -168,13 +168,16 @@ mod tests {
     struct Slow(mpsc::Sender<()>);
 
     impl Host for Slow {
-        fn write(&self, _: u32, _: &[u8]) {}
+        fn write(&self, _: BlockId, _: u32, _: &[u8]) {}
         fn patch(&self, _: Patch) {}
-        fn serialize(&self) {
+        fn serialize(&self) {}
+        fn forget(&self, cpu: usize) {
+            if cpu != 0 {
+                return;
+            }
             self.0.send(()).expect("it listens");
             sleep(HELD);
         }
-        fn forget(&self, _: usize) {}
         fn clear_write_tags(&self, _: usize, _: u64) {}
         fn poke(&self, _: usize) {}
     }

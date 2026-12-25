@@ -4,13 +4,13 @@ use std::io;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use emu_x86cache::Patch;
+use emu_x86cache::{BlockId, Patch};
 use emu_x86math::{REGIONS, Regions};
 
 use crate::Error;
 use crate::area::Pages;
 use crate::ram::new_stamp;
-use crate::sys::{Mapping, PAGE, membarrier, memfd};
+use crate::sys::{self, Mapping, PAGE, membarrier, memfd};
 
 /// The code cache's memory: written through one mapping, run through another. No page is ever both.
 #[derive(Debug)]
@@ -21,8 +21,37 @@ pub struct CodeMemory {
     /// How often each region was begun: code that was in it before is gone.
     begun: [AtomicU32; REGIONS as usize],
     barrier: Barrier,
+    /// The code of the blocks before this one is stored.
+    stored: AtomicU32,
+    /// How often [`CodeMemory::serialize`] was called. Raised before it does anything.
+    serialized: AtomicU32,
     /// Another number for each. Its address could be a dropped one's.
     stamp: u64,
+}
+
+/// What a vCPU's last serializing instruction was good for. Its own thread's.
+#[derive(Debug)]
+pub(crate) struct Mark {
+    /// The code of the blocks before this one.
+    stored: BlockId,
+    /// `CodeMemory::serialized` by then.
+    serialized: u32,
+    /// The CPU that has done it, if that can be told.
+    cpu: Option<u32>,
+    /// There is another reason to do it again.
+    pub wanted: bool,
+}
+
+impl Mark {
+    /// Good for nothing yet.
+    pub fn new() -> Mark {
+        Mark { stored: BlockId(0), serialized: 0, cpu: None, wanted: true }
+    }
+
+    /// The vCPU may run `block` next, or later on.
+    pub fn found(&mut self, block: BlockId) {
+        self.wanted |= !self.stored.is_after(block);
+    }
 }
 
 /// How [`CodeMemory::serialize`] reaches the threads that run code.
@@ -36,8 +65,6 @@ enum Barrier {
 
 #[derive(Debug, Default)]
 struct Asked {
-    /// How many times it was called.
-    wanted: AtomicU32,
     vcpus: Mutex<Vec<Weak<Pages>>>,
 }
 
@@ -76,7 +103,16 @@ impl CodeMemory {
         let mut runnable = Mapping::reserve(len)?;
         runnable.place(0, &file, 0, len, libc::PROT_READ | libc::PROT_EXEC).map_err(refused)?;
         let barrier = if sync_core { Barrier::SyncCore } else { Barrier::Ask(Asked::default()) };
-        Ok(CodeMemory { writable, runnable, regions, begun: Default::default(), barrier, stamp: new_stamp() })
+        Ok(CodeMemory {
+            writable,
+            runnable,
+            regions,
+            begun: Default::default(),
+            barrier,
+            stored: AtomicU32::new(0),
+            serialized: AtomicU32::new(0),
+            stamp: new_stamp(),
+        })
     }
 
     /// Stores a block's code at `at`, where no thread can be.
@@ -95,6 +131,13 @@ impl CodeMemory {
         unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), self.writable.ptr().add(start), code.len()) };
     }
 
+    /// [`CodeMemory::write`] for a block that others will find. The code of every block before `id` is stored by now, too.
+    pub fn write_block(&self, id: BlockId, at: u32, code: &[u8]) {
+        self.write(at, code);
+        // Release, and after the bytes: a vCPU that reads this and then serializes gets them.
+        self.stored.store(id.0.wrapping_add(1), Ordering::Release);
+    }
+
     /// Points the jump whose displacement is at `p.at` to `p.to`, while threads may be running it. That `p` came from the
     /// cache for a block that was written here is the caller's promise, as in [`CodeMemory::write`].
     ///
@@ -108,14 +151,18 @@ impl CodeMemory {
         unsafe { AtomicI32::from_ptr(self.writable.ptr().add(p.at as usize).cast()).store(displacement, Ordering::Release) };
     }
 
-    /// Returns when no thread can still run what was patched before: every CPU that is running translated code has
-    /// executed a serializing instruction since (SDM volume 3A, 11.1.3, "Handling Self- and Cross-Modifying Code").
+    /// Returns when no thread can run what was there before the last [`CodeMemory::write`] or [`CodeMemory::patch`]: every CPU that is
+    /// running translated code has executed a serializing instruction since (SDM volume 3A, 11.1.3, "Handling Self- and Cross-Modifying
+    /// Code"), and a vCPU that is outside does so on its way in.
     pub fn serialize(&self) {
+        // First: `membarrier(2)` promises something of the threads that are running, and nothing of one that sleeps. If that one, awake
+        // again, goes in without seeing this number, it looked before the call below, and was running then or has been interrupted since.
+        let wanted = self.serialized.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         match &self.barrier {
             Barrier::SyncCore => {
                 assert!(membarrier(libc::MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE), "membarrier: {}", io::Error::last_os_error());
             }
-            Barrier::Ask(asked) => asked.serialize(self.stamp),
+            Barrier::Ask(asked) => asked.serialize(self.stamp, wanted),
         }
     }
 
@@ -156,22 +203,34 @@ impl CodeMemory {
             vcpus.retain(|v| v.strong_count() > 0 && !std::ptr::eq(v.as_ptr(), Arc::as_ptr(pages)));
             vcpus.push(Arc::downgrade(pages));
             // What it has done for another code memory says nothing here: older than any `wanted` to come, and not the current one.
-            pages.serialized.store(asked.wanted.load(Ordering::SeqCst).wrapping_sub(1), Ordering::SeqCst);
+            pages.serialized.store(self.serialized.load(Ordering::SeqCst).wrapping_sub(1), Ordering::SeqCst);
         }
     }
 
-    /// The vCPU goes into translated code.
-    pub(crate) fn entering(&self, pages: &Pages) {
-        if let Barrier::Ask(asked) = &self.barrier {
+    /// The vCPU goes into translated code: the last thing it does before that. Its CPU serializes if it may have old bytes of what is there.
+    ///
+    /// From here to the way out there is no system call, so the thread gets to another CPU only by an interrupt or a fault, and comes back from
+    /// that by IRET, which serializes. (A kernel that uses FRED returns by ERETU, which orders no more than SYSRET does, SDM volume 3A,
+    /// 8.4.2.4: on such a host it is an assumption that a CPU has nothing of the code from before a switch between threads.)
+    pub(crate) fn entering(&self, pages: &Pages, mark: &mut Mark) {
+        let asks = matches!(self.barrier, Barrier::Ask(_));
+        if asks {
             // Dekker's pattern with `Asked::serialize`, all of it SeqCst: either it sees `running` here, and
             // waits for the vCPU, or this sees its `wanted`.
             pages.running.store(self.stamp, Ordering::SeqCst);
-            let wanted = asked.wanted.load(Ordering::SeqCst);
-            if pages.serialized.load(Ordering::Relaxed) != wanted {
-                // CPUID is a serializing instruction (SDM volume 3A, 11.3).
-                std::hint::black_box(std::arch::x86_64::__cpuid(0));
-                pages.serialized.store(wanted, Ordering::SeqCst);
-            }
+        }
+        let serialized = self.serialized.load(Ordering::SeqCst);
+        if !mark.wanted && serialized == mark.serialized && mark.cpu.is_some() && sys::cpu_number() == mark.cpu {
+            return;
+        }
+        // Acquire, and before the instruction: it is good for what was stored by then.
+        let stored = BlockId(self.stored.load(Ordering::Acquire));
+        sys::serialize();
+        // Only now: a thread that is moved after the instruction comes to the other CPU by IRET, so that one has serialized too. The number
+        // from before could be of a CPU that hasn't, and the thread may wake there later.
+        *mark = Mark { stored, serialized, cpu: sys::cpu_number(), wanted: false };
+        if asks {
+            pages.serialized.store(serialized, Ordering::SeqCst);
         }
     }
 
@@ -184,10 +243,9 @@ impl CodeMemory {
 }
 
 impl Asked {
-    /// A vCPU outside the translated code of `code` runs CPUID before it goes in again; one inside is made to come out. It
+    /// A vCPU outside the translated code of `code` serializes before it goes in again; one inside is made to come out. It
     /// polls at least every 4,096 guest instructions, and needs no lock to get from there to `left`.
-    fn serialize(&self, code: u64) {
-        let wanted = self.wanted.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    fn serialize(&self, code: u64, wanted: u32) {
         let vcpus: Vec<_> = self.vcpus.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
         for v in vcpus {
             let inside =

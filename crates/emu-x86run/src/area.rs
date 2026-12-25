@@ -16,6 +16,7 @@ use emu_x86math::{empty_tag, tlb_offset};
 use emu_x86walk::physical;
 use emu_x86walk::tlb::{Entry, Flush};
 
+use crate::code::Mark;
 use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
 use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, enter, fault};
@@ -287,6 +288,7 @@ pub struct Area {
     pub(crate) here: Box<fault::Here>,
     /// The stamp of the [`CodeMemory`](crate::CodeMemory) it ran from last, or 0.
     pub(crate) code: u64,
+    pub(crate) mark: Mark,
 }
 
 // SAFETY: the raw pointers in `here` are to memory `pages` and `returns` own, which moves with the area. Only the
@@ -345,6 +347,7 @@ impl Area {
             calls: None,
             here: Box::new(here),
             code: 0,
+            mark: Mark::new(),
         };
         // SAFETY: the state's place in the area, which nothing refers to yet.
         unsafe { area.base().add(area::STATE).cast::<CpuState>().write(CpuState::reset(true)) };
@@ -493,6 +496,8 @@ impl Area {
             if orders.forget {
                 self.clear_jumps();
                 self.reset_returns();
+                // Links were taken away, which the CPU may have fetched. After the order was taken: it is stored after they were.
+                self.mark.wanted = true;
             }
         }
         self.adopt(memory.stamp());
@@ -871,6 +876,7 @@ impl Area {
             return;
         }
         self.code_pages(table).jumps = true;
+        self.mark.found(block.id);
         let (view, _, jumps) = self.code_tables(table);
         let at = jumps + area::jump_offset(key.pc);
         self.put_in(view, at, key.pc);
