@@ -9,8 +9,38 @@ use crate::modem::{Modem, ModemError, RegState};
 use crate::pipe::{HostMsg, PipeCtx};
 use crate::virtio::console::{PortBackend, PortHandle};
 
+/// What every guest boot's modem starts with (`-phone-number`, `-no-sim`, `-timezone`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModemSetup {
+    /// The SIM's own number; None is the modem's default.
+    pub number: Option<String>,
+    /// No SIM card in the slot.
+    pub no_sim: bool,
+    /// The zone the network reports (NITZ), a zoneinfo name. API 30's framework takes its zone
+    /// from here on a first boot, not from the boot properties.
+    pub zone: Option<String>,
+}
+
+impl ModemSetup {
+    fn modem(&self) -> Modem {
+        let mut m = Modem::new();
+        if let Some(n) = &self.number {
+            m.set_phone_number(n);
+        }
+        if self.no_sim {
+            m.remove_sim();
+        }
+        if let Some(zone) = &self.zone {
+            // The framework takes the named zone and leaves the offset, so none is worked out.
+            m.set_timezone(0, false, zone);
+        }
+        m
+    }
+}
+
 #[derive(Default)]
 pub struct Telephony {
+    setup: ModemSetup,
     modem: Mutex<Modem>,
     port: Mutex<Option<Out>>,
     /// Set while `gsm data` is neither home nor roaming: the cellular NAT (eth0's) drops the
@@ -27,6 +57,11 @@ enum Out {
 }
 
 impl Telephony {
+    /// A modem that starts as `setup` says, on every guest boot.
+    pub fn with_setup(setup: ModemSetup) -> Telephony {
+        Telephony { modem: Mutex::new(setup.modem()), setup, ..Telephony::default() }
+    }
+
     fn with<T>(&self, f: impl FnOnce(&mut Modem) -> T) -> T {
         f(&mut self.modem.lock().unwrap_or_else(|e| e.into_inner()))
     }
@@ -46,7 +81,7 @@ impl Telephony {
 
     /// A new guest boot: fresh modem state (data registered), new port.
     pub fn attach(&self, port: PortHandle) {
-        self.with(|m| *m = Modem::new());
+        self.with(|m| *m = self.setup.modem());
         self.data_off.store(false, Ordering::Relaxed);
         *self.port.lock().unwrap_or_else(|e| e.into_inner()) = Some(Out::Console(port));
     }
@@ -212,6 +247,28 @@ mod tests {
         t.attach(handles[0].clone());
         assert!(!gate.load(Ordering::Relaxed), "a new boot registers data again");
         assert_eq!(t.states().1, RegState::Home);
+    }
+
+    #[test]
+    fn every_boot_gets_the_modem_of_the_launch() {
+        let (_console, handles) = Console::new(vec![PortSpec { name: "modem".into(), backend: Box::new(Sink) }]);
+        let ask = |t: &Telephony, at: &str| String::from_utf8_lossy(&t.guest_input(at.as_bytes())).into_owned();
+        let numbered = Telephony::with_setup(ModemSetup {
+            number: Some("+5551234567".into()),
+            zone: Some("Europe/Paris".into()),
+            ..Default::default()
+        });
+        let bare = Telephony::with_setup(ModemSetup { no_sim: true, ..Default::default() });
+        for _ in 0..2 {
+            // EF_MSISDN, record 1: an international number (0x91) in swapped digits.
+            assert!(ask(&numbered, "AT+CRSM=178,28480,1,4,32\r").contains("06915515325476FF"));
+            assert!(ask(&numbered, "AT+CPIN?\r").contains("READY"));
+            // The end of the radio's init brings the network's time, with '!' for the zone's '/'.
+            assert!(ask(&numbered, "AT+CMGF=0\r").contains(":Europe!Paris"));
+            assert!(ask(&bare, "AT+CPIN?\r").contains("+CME ERROR: 10"));
+            numbered.attach(handles[0].clone());
+            bare.attach(handles[0].clone());
+        }
     }
 
     /// The guest end of a one-port console, enough to see what the host sends the port.

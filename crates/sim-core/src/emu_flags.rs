@@ -49,7 +49,7 @@ pub fn flag_error_line(output: &str) -> Option<&str> {
 pub enum Class {
     /// The flag affects the host's window, metrics or caches; nothing the guest sees changes.
     Harmless,
-    /// The guest or a client sees different behavior (snapshots, DNS, proxy, time zone, ...).
+    /// The guest or a client sees different behavior (snapshots, DNS, proxy, ...).
     Unsupported,
     /// Stock would boot other images or disks: ignoring it boots a different device, so the
     /// warning says so.
@@ -154,21 +154,16 @@ pub const HARMLESS_SWITCH: &[&str] = &[
 
 pub const UNSUPPORTED_VALUE: &[&str] = &[
     "packet-streamer-endpoint",
+    // Its features outside `guest_flags::FEATURES`.
     "feature",
     "virtualscene-poster",
     "dns-server",
     "http-proxy",
-    "timezone",
     "snapshot",
     "snapstorage",
-    "selinux",
     "radio",
     "cache-size",
     "gsm-modem",
-    "phone-number",
-    "change-language",
-    "change-country",
-    "change-locale",
     "wifi-client-port",
     "wifi-server-port",
     "wifi-tap",
@@ -177,7 +172,6 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
     "wifi-user-mode-options",
     "tcpdump",
     "acpi-config",
-    "bootchart",
     "screen",
     "check-snapshot-loadable",
     "camera-delay-adjust",
@@ -190,7 +184,6 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
     "gnss-file-path",
     "gnss-grpc-port",
     "multidisplay",
-    "append-userspace-opt",
     "avd-arch",
     "modem-simulator-port",
     "net-socket",
@@ -213,12 +206,10 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
 pub const UNSUPPORTED_SWITCH: &[&str] = &[
     "snapshot-list",
     "no-passive-gps",
-    "no-sim",
     "webcam-list",
     "force-snapshot-load",
     "netsim",
     "no-netsim",
-    "lowram",
     "wait-for-debugger",
     "xts",
     "google",
@@ -226,7 +217,6 @@ pub const UNSUPPORTED_SWITCH: &[&str] = &[
     "hotplug-multi-display",
     "no-direct-adb",
     "camera-hq-edge",
-    "dalvik-vm-checkjni",
     "legacy-fake-camera",
     "no-ethernet",
     "vmnet-isolated",
@@ -411,7 +401,7 @@ mod tests {
 
     #[test]
     fn entries_are_classified_by_their_flag() {
-        assert_eq!(class_of_entry("-timezone Europe/Paris"), Class::Unsupported);
+        assert_eq!(class_of_entry("-dns-server 8.8.8.8"), Class::Unsupported);
         assert_eq!(class_of_entry("-no-skin"), Class::Harmless);
         assert_eq!(class_of_entry("-sdcard /k"), Class::Boot);
         assert_eq!(class_of_entry("-qemu -m 2048"), Class::Unsupported);
