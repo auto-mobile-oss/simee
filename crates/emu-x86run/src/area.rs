@@ -878,11 +878,13 @@ impl Area {
         self.code_pages(table).jumps = true;
         self.mark.found(block.id);
         let (view, _, jumps) = self.code_tables(table);
-        let at = jumps + area::jump_offset(key.pc);
+        let set = area::jump_offset(key.pc);
+        let at = jumps + set;
         let new = [key.pc, u64::from(key.mode.0) | u64::from(block.entry) << 32];
         // The first way has the newest, and the second the one before it.
         let first = self.jump_entry(view, at);
-        if first[0] != key.pc || first[1] as u32 != key.mode.0 {
+        // An empty one pushes nothing out.
+        if first[0] != empty_jump(set) && (first[0] != key.pc || first[1] as u32 != key.mode.0) {
             self.put_in(view, at + 16, first[0]);
             self.put_in(view, at + 24, first[1]);
         }
