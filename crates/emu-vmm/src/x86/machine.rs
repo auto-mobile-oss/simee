@@ -427,7 +427,7 @@ mod run {
     use crate::x86::acpi::AcpiConfig;
     use crate::x86::boot::ram_regions;
     use crate::x86::layout::HighWindow;
-    use crate::x86::pio::{ClockNanos, GuestNanos, PioBus};
+    use crate::x86::pio::PioBus;
 
     /// What to boot.
     pub struct X86Config {
@@ -574,7 +574,7 @@ mod run {
         cfg.clock.unbind();
         #[cfg(hv_kvm_x86)]
         hv.use_clock(&cfg.clock);
-        let time: Arc<dyn GuestNanos> = Arc::new(ClockNanos::new(cfg.clock));
+        let time = hv.board_time(cfg.clock);
         // Power-off and reset reach the vCPUs, which exist only once the buses are built.
         let stop_to: Arc<OnceLock<Weak<Cpus>>> = Arc::default();
         let power = {
@@ -838,6 +838,16 @@ mod tests {
 
         /// Boots a kernel with each of `parts` at its offset in the payload.
         fn boot_with(hv: Hypervisor, parts: &[(usize, &[u8])], attach: impl FnOnce(&mut Board, &Host)) -> (Running, Receiver<u8>) {
+            boot_cpus(hv, 1, parts, attach)
+        }
+
+        /// [`boot_with`] on a backend with `cpus` CPUs. Only the first runs until the guest starts the others.
+        fn boot_cpus(
+            hv: Hypervisor,
+            cpus: u32,
+            parts: &[(usize, &[u8])],
+            attach: impl FnOnce(&mut Board, &Host),
+        ) -> (Running, Receiver<u8>) {
             let mut kernel = bzimage(0x1000);
             for (at, bytes) in parts {
                 kernel[512 * 32 + at..][..bytes.len()].copy_from_slice(bytes);
@@ -848,7 +858,7 @@ mod tests {
                 initrd: None,
                 cmdline: String::new(),
                 ram: 64 << 20,
-                cpus: 1,
+                cpus,
                 high_window: false,
                 acpi: Vec::new(),
                 console: Box::new(Bytes(tx)),
@@ -961,8 +971,8 @@ mod tests {
             use std::io::Write as _;
             use std::os::unix::fs::FileExt;
 
-            use crate::hv::x86::{map_on, unmap_on};
-            use crate::virtio::blob_window::{BlobWindow, Slots};
+            use crate::hv::x86::{map_on, map_pages_on, unmap_on};
+            use crate::virtio::blob_window::{BlobWindow, HvWindow, Slots};
             use crate::virtio::gpu::ShmWindow;
 
             const WINDOW: u64 = 0xd000_0000;
@@ -981,7 +991,7 @@ mod tests {
             ];
             for (i, hv) in soft().into_iter().enumerate() {
                 let Hypervisor::Soft(cpu) = &hv else { panic!("ours") };
-                let (cpu, on_unmap) = (cpu.clone(), cpu.clone());
+                let (cpu, on_pages, on_unmap) = (cpu.clone(), cpu.clone(), cpu.clone());
                 let (running, said) = boot_to_say(hv, &[(ENTRY, &code)], |_, _| ());
                 let path = std::env::temp_dir().join(format!("emu-window-{}-{i}", std::process::id()));
                 let mut blob = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).expect("file");
@@ -989,18 +999,27 @@ mod tests {
                 blob.write_all(&[b'x'; LEN]).expect("fill");
                 let exported = blob.try_clone().expect("a descriptor");
                 let kvm = |_, _| -> Result<(), String> { panic!("KVM was asked") };
+                let slots = Slots {
+                    map: Box::new(move |host, at| map_on(cpu.running(), host, at, kvm).map_err(|e| e.to_string())),
+                    pages: Box::new(move |host, at| map_pages_on(on_pages.running(), host, at, kvm).map_err(|e| e.to_string())),
+                    unmap: Box::new(move |at, len| {
+                        unmap_on(on_unmap.running(), at, len, |_, _| -> Result<(), String> { panic!("KVM was asked") })
+                            .map_err(|e| e.to_string())
+                    }),
+                };
+                // Blob 8 has no descriptor, and the renderer's pages of it are some RAM.
+                let ram = emu_hvf::GuestRam::new(0, LEN as u64).expect("ram");
+                let renderers = ram.host_range(0, LEN).expect("all of it");
                 let window = BlobWindow::new(
-                    WINDOW,
-                    4096,
-                    Box::new(move |_| exported.try_clone().map(Into::into).map_err(|e| e.to_string())),
-                    Slots {
-                        map: Box::new(move |host, at| map_on(cpu.running(), host, at, kvm).map_err(|e| e.to_string())),
-                        unmap: Box::new(move |at, len| {
-                            unmap_on(on_unmap.running(), at, len, |_, _| -> Result<(), String> { panic!("KVM was asked") })
-                                .map_err(|e| e.to_string())
-                        }),
-                    },
+                    HvWindow::new(WINDOW, 4096, slots),
+                    Box::new(move |id| match id {
+                        7 => exported.try_clone().map(Into::into).map_err(|e| e.to_string()),
+                        _ => Err("no blob to export".into()),
+                    }),
+                    Box::new(move |_| Ok(renderers)),
                 );
+                let said_no = window.map(8, None, 0, LEN).expect_err("nobody keeps the renderer's pages");
+                assert!(said_no.contains("simee's own CPU"), "{said_no}");
                 for letter in *b"xyz" {
                     blob.write_all_at(&[letter, 0], 0).expect("fill");
                     window.map(7, None, 0, LEN).expect("mapped");
@@ -1072,6 +1091,94 @@ mod tests {
                     Some(want) => assert_eq!(reason, want, "{way}"),
                     None => assert!(matches!(&reason, StopReason::Fault(why) if why.contains("vcpu0: triple fault")), "{way}: {reason:?}"),
                 }
+            }
+        }
+
+        /// The second CPU's first instructions are 16-bit ones in the page its startup IPI names (SDM 3A, 11.4.4).
+        #[test]
+        fn a_guest_starts_its_second_cpu() {
+            use crate::hv::soft_x86::{Engine, Hypervisor as Soft};
+            const PAGE: u32 = 0x8000;
+            // mov dx, 0x3f8; mov al, "2"; out dx, al; mov al, "\n"; out dx, al; hlt; jmp to the hlt
+            let second = [0xba, 0xf8, 0x03, 0xb0, b'2', 0xee, 0xb0, b'\n', 0xee, 0xf4, 0xeb, 0xfd];
+            // mov dword [at], value
+            let store = |at: u32, value: [u8; 4]| [&[0xc7, 0x04, 0x25][..], &at.to_le_bytes(), &value].concat();
+            // mov eax, the local APIC; mov dword [rax + register], value
+            let apic = |register: u32, value: u32| {
+                [&[0xb8, 0, 0, 0xe0, 0xfe, 0xc7, 0x80][..], &register.to_le_bytes(), &value.to_le_bytes()].concat()
+            };
+            let mut code: Vec<u8> = Vec::new();
+            for (at, word) in (PAGE..).step_by(4).zip(second.as_chunks().0) {
+                code.extend(store(at, *word));
+            }
+            // To the APIC with number 1: an INIT, then a startup IPI.
+            for (register, value) in [(0xf0, 0x1ff), (0x310, 1 << 24), (0x300, 0x4500), (0x300, 0x4600 | PAGE >> 12)] {
+                code.extend(apic(register, value));
+            }
+            code.extend([0xf4, 0xeb, 0xfd]);
+
+            let mut engines = vec![Engine::Interpret];
+            if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                engines.push(Engine::Translate);
+            }
+            for engine in engines {
+                let (running, console) = boot_cpus(Hypervisor::Soft(Arc::new(Soft::new(2, engine))), 2, &[(ENTRY, &code)], |_, _| ());
+                assert_eq!(console.recv_timeout(Duration::from_secs(10)), Ok(b'2'), "{engine:?}");
+                assert_eq!(running.exits().len(), 2, "{engine:?}");
+                assert_eq!(running.stop(StopReason::Requested), StopReason::Requested, "{engine:?}");
+            }
+        }
+
+        /// The counter behind the guest's TSC, moved by hand.
+        #[derive(Default)]
+        struct Counter(std::sync::atomic::AtomicU64);
+
+        impl emu_x86soft::Clock for Counter {
+            fn now(&self) -> Option<u64> {
+                Some(self.0.load(Ordering::SeqCst))
+            }
+        }
+
+        /// Linux compares the two about twice a second, and does without the TSC once they disagree by a fraction of a
+        /// millisecond (#4830).
+        #[test]
+        fn a_guest_sees_its_hpet_and_its_tsc_go_at_one_rate() {
+            // mov eax, 0xfed00000; mov dword [rax + 0x10], 1: the HPET counts.
+            let enable = [0xb8, 0, 0, 0xd0, 0xfe, 0xc7, 0x40, 0x10, 1, 0, 0, 0];
+            // mov ebx, [rax + 0xf0]; rdtsc; mov ecx, eax. Then for EBX and for ECX, its four bytes to COM1's console:
+            // mov dx, 0x3f8; mov eax, reg; (out dx, al; shr eax, 8) x 4
+            let read = [0xb8, 0, 0, 0xd0, 0xfe, 0x8b, 0x98, 0xf0, 0, 0, 0, 0x0f, 0x31, 0x89, 0xc1, 0x66, 0xba, 0xf8, 0x03];
+            let say = |mov: [u8; 2]| [&mov[..], &[0xee, 0xc1, 0xe8, 8].repeat(4)].concat();
+            // Waits for a 1 in COM1's scratch register: in al, dx; cmp al, 1; jne to the in
+            let wait = [&in8(COM1 + 7)[..], &[0x3c, 1, 0x75, 0xfb]].concat();
+            let look = [&read[..], &say([0x89, 0xd8]), &say([0x89, 0xc8]), &out8(COM1, b'\n')].concat();
+            let code = [&enable[..], &look, &wait, &look, &[0xf4, 0xeb, 0xfd]].concat();
+
+            use crate::hv::soft_x86::{Engine, Hypervisor as Soft};
+            // Translated code needs the host it was made for.
+            let translate = cfg!(all(target_os = "linux", target_arch = "x86_64")).then_some(Engine::Translate);
+            for (engine, cpus) in [Engine::Interpret].into_iter().chain(translate).flat_map(|e| [(e, 1), (e, 4)]) {
+                let counter = Arc::new(Counter::default());
+                let soft = Soft::with_clock(cpus, engine, counter.clone());
+                let (running, console) = boot_cpus(Hypervisor::Soft(Arc::new(soft)), cpus, &[(ENTRY, &code)], |_, _| ());
+                let word = || {
+                    let bytes = [(); 4].map(|()| console.recv_timeout(Duration::from_secs(10)).expect("a byte"));
+                    u64::from(u32::from_le_bytes(bytes))
+                };
+                let look = || {
+                    let read = (word(), word());
+                    assert_eq!(console.recv_timeout(Duration::from_secs(10)), Ok(b'\n'));
+                    read
+                };
+                let before = look();
+                let hz = emu_x86soft::tsc_hz();
+                counter.0.fetch_add(hz / 2, Ordering::SeqCst);
+                running.uart.write(COM1 + 7, &[1]);
+                let after = look();
+                assert_eq!(after.1 - before.1, hz / 2, "{engine:?}, {cpus}: the TSC counted half a second");
+                let off = (after.0 - before.0).abs_diff(50_000_000);
+                assert!(off <= 1, "{engine:?}, {cpus}: and the HPET {off} ticks of 10 ns more or less");
+                running.stop(StopReason::Requested);
             }
         }
     }

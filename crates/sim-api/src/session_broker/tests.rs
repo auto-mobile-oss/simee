@@ -4,7 +4,11 @@ use std::rc::Rc;
 
 use sim_core::platform::Platform as DevicePlatform;
 
+use sim_core::broker::liveness::IDLE_MS;
+
 use super::*;
+
+mod liveness;
 
 /// A table with a few devices, a farm, leases and a log of the calls it was made.
 struct Fake {
@@ -240,10 +244,6 @@ fn session_open_refuses_what_no_device_matches() {
         let err = open(&mut t, &dir, &json!({"requirements": {"platform": "android"}, "timeout_s": timeout}), 1).expect_err("bad timeout");
         assert!(err.starts_with("invalid_requirement:") && err.contains("timeout_s must be 1-3600"), "{timeout}: {err}");
     }
-    for ttl in [json!(0), json!(7200), json!(1.5), json!("9")] {
-        let err = open(&mut t, &dir, &json!({"requirements": {"platform": "android"}, "ttl_s": ttl}), 1).expect_err("bad ttl");
-        assert!(err.starts_with("invalid_requirement:") && err.contains("ttl_s must be 1-3600"), "{ttl}: {err}");
-    }
 }
 
 #[test]
@@ -345,18 +345,6 @@ fn session_open_has_one_deadline_and_gives_the_device_back_when_it_passes() {
     assert!(err.starts_with("not_ready:") && err.contains("(boot)"), "{err}");
     assert!(t.devices.is_empty() && t.leases.is_empty(), "{:?}", t.devices);
     assert!(list(&mut t, &dir, &json!({"all": true}), 40_000).expect("lists")["sessions"].as_array().expect("s").is_empty());
-}
-
-/// The lease runs its whole `ttl_s` from the ready device, however long the boot took.
-#[test]
-fn the_ttl_starts_when_the_device_is_ready() {
-    let dir = state_dir("ttl-ready");
-    let mut t = Fake::new(&[("Pixel", "Shutdown")]);
-    t.boot_ms = 40_000;
-    let out = t.open(&dir, &json!({"requirements": {"platform": "android"}, "ttl_s": 20})).expect("opens");
-    assert_eq!(out["lease"]["expires_at_ms"], 1_000 + 40_000 + 20_000);
-    let leases: Vec<_> = t.called("device_lease").iter().filter(|p| p["action"] != "status").map(|p| (&p["action"], &p["ttl_s"])).collect();
-    assert_eq!(format!("{leases:?}"), r#"[(String("acquire"), Number(660)), (String("renew"), Number(20))]"#);
 }
 
 #[test]
@@ -478,28 +466,12 @@ fn session_recovery_reattaches_a_live_device_and_releases_a_missing_one() {
 }
 
 #[test]
-fn session_recovery_closes_a_session_whose_lease_lapsed() {
-    let dir = state_dir("lapsed");
-    let mut t = Fake::new(&[("a", "Booted")]);
-    let id = open(&mut t, &dir, &json!({"requirements": {"platform": "android"}, "ttl_s": 10}), 1_000).expect("opens")["session"]
-        .as_str()
-        .expect("s")
-        .to_owned();
-    let out = list(&mut t, &dir, &json!({}), 20_000).expect("lists");
-    assert!(out["sessions"].as_array().expect("sessions").is_empty(), "{out}");
-    let all = list(&mut t, &dir, &json!({"all": true}), 20_001).expect("all");
-    assert_eq!(all["sessions"][0]["state"], "closed");
-    assert_eq!(all["sessions"][0]["session"], id.as_str());
-    assert_eq!(t.called("reset").len(), 1);
-}
-
-#[test]
 fn session_recovery_fails_a_lapsed_session_whose_device_is_gone_without_a_reset() {
     let dir = state_dir("lapsed-gone");
     let mut t = Fake::new(&[("a", "Booted")]);
-    open(&mut t, &dir, &json!({"requirements": {"platform": "android"}, "ttl_s": 10}), 1_000).expect("opens");
+    open(&mut t, &dir, &want(), 1_000).expect("opens");
     let mut after = Fake::new(&[]);
-    let all = list(&mut after, &dir, &json!({"all": true}), 20_000).expect("lists");
+    let all = list(&mut after, &dir, &json!({"all": true}), 1_000 + IDLE_MS).expect("lists");
     assert_eq!(all["sessions"][0]["state"], "failed", "{all}");
     assert_eq!(all["sessions"][0]["receipt"]["release"]["outcome"], "destroyed");
     assert_eq!(all["sessions"][0]["receipt"]["release"]["fallback_reason"], "device_lost");
@@ -702,10 +674,8 @@ fn a_lapsed_hosted_session_is_released_to_its_provider() {
     let dir = state_dir("remote-lapsed");
     let (w, mut providers) = world();
     let mut t = Fake::new(&[]);
-    let mut p = hosted();
-    p["ttl_s"] = json!(10);
-    open_with(&mut t, &dir, &mut providers, &p, 1_000).expect("opens");
-    let all = list_with(&mut t, &dir, &mut providers, &json!({"all": true}), 20_000).expect("lists");
+    open_with(&mut t, &dir, &mut providers, &hosted(), 1_000).expect("opens");
+    let all = list_with(&mut t, &dir, &mut providers, &json!({"all": true}), 1_000 + IDLE_MS).expect("lists");
     assert_eq!(all["sessions"][0]["state"], "closed");
     assert_eq!(w.borrow().released, ["vm-1"]);
 }

@@ -3790,6 +3790,7 @@ dependencies = [
  "simee-emu-vsockcredit",
  "simee-emu-whpx",
  "simee-emu-x86cpu",
+ "simee-emu-x86run",
  "simee-emu-x86soft",
  "simee-emu-x86walk",
  "simee-hostclock",
@@ -3850,6 +3851,7 @@ dependencies = [
  "simee-emu-x86interp",
  "simee-emu-x86run",
  "simee-emu-x86walk",
+ "vmm-sys-util",
 ]
 
 [[package]]

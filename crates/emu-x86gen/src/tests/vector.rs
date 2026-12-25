@@ -125,7 +125,7 @@ fn what_may_leave_the_flags_keeps_the_ones_before() {
     let mut held = BTreeSet::new();
     every(|bytes, insn| {
         if insn.may_keep_flags() {
-            let shape = vector::shape(user().mode, insn, &alu::Raw::new(bytes)).expect("a shape");
+            let shape = vector::shape(user().mode, insn, &alu::Raw::new(insn)).expect("a shape");
             assert_eq!(shape.flags, alu::Effect::Part, "{bytes:02x?}");
             held.insert(format!("{:?}", insn.op()));
         }
