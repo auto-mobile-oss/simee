@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: x86-links-miss-lab-${{ github.ref }}
+  group: x86-links-miss-lab-${{ github.sha }}
   cancel-in-progress: true
 
 env:
