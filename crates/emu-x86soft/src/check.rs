@@ -120,12 +120,14 @@ struct Aside<'a, 'b> {
     /// The last of `writes` to each address.
     last: HashMap<u64, u8>,
     cut: bool,
+    /// The page that the block is in: its linear address by 4 KiB, and its frame.
+    code: Option<(u64, u64)>,
 }
 
 impl Trace {
     pub fn new(s: &CpuState, bus: &mut Bus<'_>) -> Trace {
         let mut s = s.clone();
-        let mut aside = Aside { bus, writes: Vec::new(), last: HashMap::new(), cut: false };
+        let mut aside = Aside { bus, writes: Vec::new(), last: HashMap::new(), cut: false, code: None };
         let mut images = vec![s.fpu.clone()];
         let mut states = vec![At::new(&s, 0, 0, 0)];
         let mut path = Vec::new();
@@ -269,8 +271,18 @@ impl Aside<'_, '_> {
 }
 
 impl Env for Aside<'_, '_> {
+    /// A block comes from one page. If the guest gave that address to another one, the block's own store there may be the first to find it.
     fn fetch(&mut self, s: &CpuState, at: u64, into: &mut [u8; 15]) -> Result<usize, Exception> {
-        self.bus.fetch(s, at, into)
+        let (number, offset) = (at >> 12, at & 0xfff);
+        let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
+        if self.code.is_none() {
+            self.code = Some((number, self.bus.translate(s, at, Access { kind: Operation::Fetch, by })? & !0xfff));
+        }
+        let len = into.len().min(0x1000 - offset as usize);
+        match self.code {
+            Some((page, frame)) if page == number && self.bus.memory.read(frame + offset, &mut into[..len]) => Ok(len),
+            _ => self.bus.fetch(s, at, into),
+        }
     }
     fn read(&mut self, s: &CpuState, at: u64, by: By, into: &mut [u8]) -> Result<(), Exception> {
         self.get(s, at, Access { kind: Operation::Read, by }, into).map(|_| ())

@@ -443,7 +443,12 @@ impl Vcpu<'_> {
     /// Runs `block`, and says whether it did what the interpreter does, if that is to be checked. `None` when it wasn't run, as it may
     /// be gone.
     fn compared(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block, check: bool) -> Option<(Left, Option<Verdict>)> {
+        if check {
+            self.bus.limit_known();
+        }
         let trace = check.then(|| Trace::new(self.regs.get(), &mut self.bus));
+        // It may have found that a page is another one by now.
+        self.pass_on();
         if self.bus.has_unsettled() {
             return None;
         }
@@ -650,6 +655,9 @@ mod tests {
         cpu.bus.inside = Some(inside);
         assert!(r.inner.memory.write(entry_at, &[0; 8]));
         assert_eq!(run(&mut cpu, DATA), (0, 7));
+        // It would have lost the page to others that need its slot.
+        cpu.bus.tlb.flush(Flush::All);
+        assert_eq!(run(&mut cpu, DATA), (0, 7));
 
         // An `invlpg` that generated code's TLB never hears of.
         let s = cpu.regs.get_mut().clone();
@@ -658,6 +666,48 @@ mod tests {
         let missed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu, DATA)));
         let said = missed.expect_err("a page that was dropped is used");
         assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("went where the interpreter didn't")), "{said:?}");
+    }
+
+    /// The same for the block's own page, which the store in the block is the first to find changed.
+    #[test]
+    fn a_checked_block_stays_in_its_page() {
+        const AT: u64 = 0x8_0000;
+        const OTHER: u64 = 0x8_8000;
+        let mut r = Rig::new(1);
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
+        // inc dword [rip + 0xfa]; mov eax, 1 or 2; ret
+        let code_of = |n: u8| [0xff, 0x05, 0xfa, 0, 0, 0, 0xb8, n, 0, 0, 0, 0xc3];
+        assert!(r.inner.memory.write(AT, &code_of(1)) && r.inner.memory.write(OTHER, &code_of(2)));
+        let entry_at = TABLE + (AT >> 12) * 8;
+        let set = |frame: u64| assert!(r.inner.memory.write(entry_at, &(frame | PRESENT | WRITABLE | USER | ACCESSED).to_le_bytes()));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        let run = |cpu: &mut Vcpu<'_>| {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[0], s.gpr[4]) = (AT, 0, 0x9_0800);
+            for _ in 0..8 {
+                assert!(cpu.translated(code).is_ok());
+                if cpu.regs.get_mut().rip == 0 {
+                    return cpu.regs.get_mut().gpr[0];
+                }
+            }
+            panic!("it stays at {:#x}", cpu.regs.get_mut().rip);
+        };
+        for _ in 0..4 {
+            assert_eq!(run(&mut cpu), 1);
+        }
+        let s = cpu.regs.get_mut().clone();
+        // Known without its dirty bit, so that the store walks.
+        set(AT);
+        Env::flush(&mut cpu.bus, &s, Flush::All);
+        cpu.pass_on();
+        cpu.regs.get_mut().rip = AT;
+        assert!(cpu.place().is_some());
+        set(OTHER);
+        assert_eq!(run(&mut cpu), 1);
+        assert_eq!(run(&mut cpu), 2, "the store has found the other page");
     }
 
     /// `xor` leaves AF open (SDM volume 2, XOR), and `syscall` has it in R11.

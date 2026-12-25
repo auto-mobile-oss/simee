@@ -25,11 +25,17 @@ use crate::time::Source;
 use crate::translate::Code;
 use crate::{Board, Counters, Inner};
 
+mod known;
+
+use known::Known;
+
 const PAGE: usize = 4096;
 /// As the guest's CPUID says, and as every x86-64 host has them.
 const CACHE_LINE: u64 = 64;
 /// No page begins there.
 const NOWHERE: u64 = 1;
+/// How many pages [`Known`] holds before all go: a guest that never drops one would fill memory.
+const KNOWN: usize = 1 << 17;
 /// How many 4 KiB pieces the interpreter's TLB holds: one way, by the low bits of the page number.
 const SLOTS: usize = 1024;
 
@@ -274,6 +280,8 @@ pub(crate) struct Bus<'a> {
     pub code: Option<Code<'a>>,
     pub irq: Irq,
     pub tlb: Tlb,
+    /// While blocks are checked.
+    known: Option<Box<Known>>,
     /// What has left `tlb` and has to leave the area's TLB too, when there is one.
     pub flushes: Vec<Flush>,
     pub counters: Counters,
@@ -313,6 +321,7 @@ impl<'a> Bus<'a> {
             code: inner.code(),
             irq,
             tlb: Tlb::new(),
+            known: inner.code().filter(|c| c.translator.check != 0).map(|_| Box::default()),
             flushes: Vec::new(),
             counters: Counters::default(),
             offset: 0,
@@ -372,9 +381,15 @@ impl<'a> Bus<'a> {
             return Ok(Some(page));
         }
         self.counters.tlb_misses += 1;
+        if let Some(page) = self.known.as_ref().and_then(|k| k.find(va, pcid))
+            && usable(&paging, page, access)
+        {
+            self.tlb.insert(va, pcid, page);
+            return Ok(Some(page));
+        }
         if let Some(page) = self.shortcuts.find(self.memory, &paging, va, access) {
             self.counters.walks += 1;
-            self.tlb.insert(va, pcid, page);
+            self.learn(va, pcid, page);
             return Ok(Some(page));
         }
         loop {
@@ -387,7 +402,7 @@ impl<'a> Bus<'a> {
             }
             return match outcome {
                 Outcome::Mapped(page) => {
-                    self.tlb.insert(va, pcid, page);
+                    self.learn(va, pcid, page);
                     Ok(Some(page))
                 }
                 Outcome::NotCanonical => Err(Exception::protection(0)),
@@ -401,13 +416,33 @@ impl<'a> Bus<'a> {
         }
     }
 
+    /// Puts a page in the TLB that a walk has found.
+    fn learn(&mut self, va: u64, pcid: u16, page: Page) {
+        if self.known.as_mut().is_some_and(|k| k.insert(va, pcid, page)) {
+            // The guest changed the entry and hasn't said so yet. Everybody goes on with the new one, or a block and its check could
+            // each have another.
+            let what = if page.global { Flush::All } else { Flush::Page { va, pcid } };
+            self.tlb.flush(what);
+            self.here = None;
+            self.flushes.push(what);
+        }
+        self.tlb.insert(va, pcid, page);
+    }
+
+    /// Before a block is checked.
+    pub fn limit_known(&mut self) {
+        if let Some(known) = self.known.as_mut().filter(|k| k.len() > KNOWN) {
+            known.flush(Flush::All);
+            self.tlb.flush(Flush::All);
+            self.here = None;
+            self.flushes.push(Flush::All);
+        }
+    }
+
     /// [`Bus::page`] for the TLB of translated code, which has asked its own tables: the interpreter's TLB is left alone where a shortcut will do.
-    ///
-    /// But not while blocks are checked. A page may be used until its `invlpg`, also when another vCPU has changed its entry in memory by
-    /// then (SDM 5.10.4.4). If generated code alone knew the page, only the interpreter would find that change.
+    /// But not while blocks are checked ([`Known`]).
     pub fn page_for_area(&mut self, s: &CpuState, va: u64, access: Access) -> Option<Page> {
-        let checked = self.code.is_some_and(|c| c.translator.check != 0);
-        if !checked
+        if self.known.is_none()
             && s.cr0 & cr0::PG != 0
             && let Some(page) = self.shortcuts.find(self.memory, &self.paging(s), va, access)
         {
@@ -765,6 +800,9 @@ impl Env for Bus<'_> {
             self.unsupported = Some("paging outside long mode");
         }
         self.tlb.flush(what);
+        if let Some(known) = &mut self.known {
+            known.flush(what);
+        }
         self.shortcuts.forget();
         self.here = None;
         if self.code.is_some() && what != Flush::Nothing {

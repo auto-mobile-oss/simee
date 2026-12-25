@@ -13,6 +13,7 @@ A machine of software x86-64 CPUs (#4827, docs/design/x86-translator.md sections
 - `link.rs` (finding the next block and linking to it)
 - `mailbox.rs` (what others leave for a vCPU, without locks: `Mail`, its `Address`, and the `Bell` with the request word and the sleep on it)
 - `mmu.rs` (`Bus`, all an instruction reaches: the interpreter's TLB, page walks, RAM, the board and the APIC's registers)
+- `mmu/known.rs` (`EMU_X86_CHECK`: every page a vCPU has found and no instruction dropped, for both engines)
 - `smc.rs` (code that changes: stores beside code and to it, and device writes)
 - `smp.rs` (`Orders`: NMI, INIT and startup IPIs in their order, and what they do to the registers)
 - `spent.rs` (`Spent`: where a vCPU's time goes, by `Part`; the hot parts only with `EMU_X86_COUNT=1`)
