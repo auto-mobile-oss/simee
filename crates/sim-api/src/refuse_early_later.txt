@@ -63,6 +63,7 @@ dynamic_island
 environment
 export
 fault
+fault_state
 fold  # iOS half: duo.rs reads its parameters (macOS only)
 frame_stats
 frames

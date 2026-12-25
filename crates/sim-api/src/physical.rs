@@ -364,6 +364,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "network_clear",
     "port_reverse",
     "fault",
+    "integrity",
     "app_ops",
     "notification_policy",
     "notifications",

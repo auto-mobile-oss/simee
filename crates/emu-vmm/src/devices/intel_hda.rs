@@ -788,6 +788,7 @@ impl MmioDevice for IntelHda {
 mod tests {
     use super::*;
     use crate::devices::hda_codec::{NID_AFG, NID_DAC};
+    use crate::ram_reports::Reports;
 
     const RAM: u64 = 0x4000_0000;
     const CORB: u64 = RAM + 0x1000;
@@ -817,7 +818,7 @@ mod tests {
 
     struct Rig {
         s: State,
-        mem: GuestRam,
+        mem: Arc<GuestRam>,
         t0: Instant,
         log: Log,
         tap: Arc<Tap>,
@@ -829,7 +830,7 @@ mod tests {
             let log = Log::default();
             let tap = Arc::new(Tap::default());
             let s = State::new(opts, Some(Box::new(log.clone())), tap.clone(), Arc::default(), t0);
-            Rig { s, mem: GuestRam::new(RAM, 1 << 20).expect("ram"), t0, log, tap }
+            Rig { s, mem: Arc::new(GuestRam::new(RAM, 1 << 20).expect("ram")), t0, log, tap }
         }
 
         fn w(&mut self, at: usize, width: usize, v: u32) -> bool {
@@ -919,9 +920,11 @@ mod tests {
         let mut r = Rig::new(Options::default());
         r.init();
         assert!(!r.s.level(), "nothing pending after init");
+        let reports = Reports::watch(&r.mem, &[]);
         // Root vendor ID, the AFG's node count, an unknown verb, a verb to codec address 2.
         let got = r.send(&[verb(0, 0xf00, 0x00), verb(NID_AFG, 0xf00, 0x04), verb(NID_AFG, 0xf7f, 0), 2 << 28 | verb(0, 0xf00, 0)]);
         assert_eq!(got, [(0x1af4_0022, 0), (0x0002_0004, 0), (0, 0)], "no codec at address 2: no response");
+        reports.wrote(&[RIRB + 8, RIRB + 16]);
         assert_eq!(r.r(CORBRP, 2), 4, "the read pointer caught up");
         assert_eq!(r.r(RIRBSTS, 1) & 1, 1, "RINTFL");
         assert_eq!(r.r(INTSTS, 4), INT_GIE | INT_CIE);
@@ -1027,7 +1030,9 @@ mod tests {
         assert_eq!(r.s.service(&r.mem, ms(1)), Some(ms(5)), "the first period ends at 5 ms");
         assert_eq!(r.r(base + SD_LPIB, 4), 0);
         assert!(!r.s.level());
+        let reports = Reports::watch(&r.mem, &[]);
         assert_eq!(r.s.service(&r.mem, ms(5)), Some(ms(10)));
+        reports.wrote(&[POSBUF + 4 * 8]);
         assert_eq!(r.r(base + SD_LPIB, 4), 960, "on the period boundary");
         assert_eq!(r.mem.read_u32(POSBUF + 4 * 8).expect("guest ram"), 960, "and in the position buffer");
         assert_eq!(r.r(base + SD_STS, 1) & SD_STS_BCIS as u32, SD_STS_BCIS as u32);
@@ -1096,7 +1101,9 @@ mod tests {
         // 16 kHz stereo S16 (48 kHz / 3), as API 29's HAL records: 640 bytes = 10 ms.
         r.w(base + SD_FMT, 2, 0x0211);
         r.w(base + SD_CTL, 4, 2 << 20 | 1 << 2 | SD_CTL_RUN);
+        let reports = Reports::watch(&r.mem, &[]);
         assert_eq!(r.s.service(&r.mem, r.t0 + Duration::from_millis(10)), Some(r.t0 + Duration::from_millis(20)));
+        reports.wrote(&[BUF]);
         let mut buf = [0xffu8; 640];
         r.mem.read(BUF, &mut buf).expect("guest ram");
         assert!(buf.iter().all(|&b| b == 0), "silence");

@@ -528,6 +528,7 @@ impl Drop for ProcessPipe {
 mod tests {
     use super::*;
     use crate::irq::{CountLine, TestLine};
+    use crate::ram_reports::Reports;
 
     const RAM: u64 = 0x4000_0000;
 
@@ -577,6 +578,7 @@ mod tests {
         mem.write(open_buf, &cb.to_le_bytes()).expect("w");
         assert_eq!(run(&d, &mem, 3, cb, CMD_OPEN, None).0, 0);
 
+        let reports = Reports::watch(&mem, &[cb + CB_STATUS]);
         let data = RAM + 0x8000;
         mem.write(data, b"pipe:GLProcessPipe\0").expect("w");
         assert_eq!(run(&d, &mem, 3, cb, CMD_WRITE, Some((data, 19))), (19, 19));
@@ -586,11 +588,13 @@ mod tests {
         assert_eq!(run(&d, &mem, 3, cb, CMD_WRITE, Some((data, 4))), (4, 4));
         assert!(line.level(), "reader woken");
         assert_eq!(rd(&d, REG_GET_SIGNALLED), 1);
+        reports.wrote(&[sig_buf]);
         assert_eq!(mem.read_u32(sig_buf).expect("id"), 3);
         assert_eq!(mem.read_u32(sig_buf + 4).expect("flags"), WAKE_READ);
         assert!(!line.level(), "drained");
         assert_eq!(run(&d, &mem, 3, cb, CMD_READ, Some((data + 0x100, 8))), (8, 8));
         assert_eq!(mem.read_u64(data + 0x100).expect("puid"), 1);
+        reports.completed(5, &[data + 0x100, cb + CB_STATUS]);
         assert_eq!(run(&d, &mem, 3, cb, CMD_POLL, None).0, POLL_OUT);
         assert_eq!(run(&d, &mem, 3, cb, CMD_CLOSE, None).0, 0);
         assert_eq!(run(&d, &mem, 3, cb, CMD_POLL, None).0, ERR_INVAL, "closed");
