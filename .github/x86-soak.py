@@ -19,9 +19,13 @@ Settings, a line each:
 For a soak:
   minutes: 20              or `boots: 200`: how much each arm does in all
   controls: 100            percent of that for each of KVM and QEMU
+                           or `tries: 30`: the app's WebView page alone, so often on each arm, 15 a job, on one boot each;
+                           `kvm@10` brakes the vCPUs then, after the boot, and `kvm@10all` all of emu to as much in all
   shard: 240               minutes that one job may take, which runs every arm on its one host; more than that in all is
                            several jobs, each on a host of its own
   image: 36:default        <api>:<tag>; several take turns, a job each, and one that is there twice gets twice as many
+  crash: 0                 jobs, the first ones, whose app crashes once more than it owns up to: they have to fail, and stop
+                           those that haven't started
   stop: 2                  once so many jobs have failed, those that haven't started yet don't; 0 for never
 
 For images:
@@ -44,6 +48,8 @@ DEFAULTS = {
     "jobs": "3",
     "minutes": "",
     "boots": "",
+    "tries": "",
+    "crash": "0",
     "shard": "240",
     "controls": "100",
     "image": "36:default",
@@ -57,7 +63,7 @@ DEFAULTS = {
     " 36.1:android-automotive 34:google-xr 37.0:android-desktop"
     " 34:default,34:google_apis,34:android-wear,33:android-automotive",
 }
-ARM = re.compile(r"soft|interpreter|check|qemu|kvm(@[1-9]\d?)?")
+ARM = re.compile(r"soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?")
 IMAGE = re.compile(r"\d+(\.\d+)?(-ext\d+)?:[a-z][a-z0-9_-]*")
 # A boot of the translator and its stop, with room: no shard may end by the runner's clock.
 BOOT_MINUTES = {"kvm": 1.5, "slow": 6}
@@ -86,9 +92,11 @@ def settings(message):
         sys.exit("arms: soft, interpreter, check, qemu, kvm or kvm@<percent>")
     if found["what"] == "images" and "@" in found["arms"]:
         sys.exit("kvm@<percent> is for a soak")
-    if found["minutes"] and found["boots"]:
-        sys.exit("minutes or boots, not both")
-    if not found["boots"]:
+    if sum(bool(found[u]) for u in ("minutes", "boots", "tries")) > 1:
+        sys.exit("one of minutes, boots and tries")
+    if found["tries"]:
+        number("tries", 1, 300)
+    elif not found["boots"]:
         found["minutes"] = found["minutes"] or "20"
         number("minutes", 5, 6000)
     else:
@@ -100,6 +108,7 @@ def settings(message):
     number("controls", 1, 100)
     number("limit", 60, 15000)
     number("stop", 0, 256)
+    number("crash", 0, 256)
     if not found["image"].split():
         sys.exit("image: <api>:<tag>")
     for image in [*found["image"].split(), *found["images"].replace(",", " ").split()]:
@@ -128,13 +137,21 @@ def runs(found):
     unit = "boots" if found["boots"] else "minutes"
     weight = sum(p * (BOOT_MINUTES["kvm" if a == "kvm" else "slow"] if found["boots"] else 1) for a, p in part.items())
     images, out = found["image"].split(), []
+    if found["tries"]:
+        # As long as each may take for all of them to end within a job.
+        most = 320 // len(arms)
+        for n, much in enumerate(shares(found["tries"], 15), 1):
+            parts = [{"arm": a, "tries": much, "most": most} for a in arms]
+            shape = {"cores": found["cores"], "memory": found["memory"], "stop": found["stop"], "crash": False}
+            out.append({"name": f"host-{n}", "shard": n, "parts": parts, "image": images[(n - 1) % len(images)], **shape})
+        return out
     for n, much in enumerate(shares(found[unit], max(int(found["shard"] / weight), 1)), 1):
         # Another arm first each time: a host's first hour isn't its last.
         first = (n - 1 + (n - 1) // len(images)) % len(arms)
         turn = arms[first:] + arms[:first]
         parts = [{"arm": a, unit: max(round(much * part[a]), 1 if found["boots"] else 5)} for a in turn]
         image = images[(n - 1) % len(images)]
-        out.append({"name": f"host-{n}", "shard": n, "parts": parts, "image": image, "stop": found["stop"], "cores": found["cores"], "memory": found["memory"]})
+        out.append({"name": f"host-{n}", "shard": n, "parts": parts, "image": image, "stop": found["stop"], "crash": n <= found["crash"], "cores": found["cores"], "memory": found["memory"]})
     return out
 
 
@@ -155,12 +172,14 @@ def commands(run):
         return [["scripts/ci/x86-image-boots.sh", "bin/emu", "out", *specs]], env
     out = []
     for part in run["parts"]:
-        much = next([f"--{unit}", str(part[unit])] for unit in ("minutes", "boots") if unit in part)
+        much = next([f"--{unit}", str(part[unit])] for unit in ("minutes", "boots", "tries") if unit in part)
+        much += ["--most", str(part["most"])] if "most" in part else []
+        much += ["--crash"] if run.get("crash") and part["arm"] == "soft" else []
         args = ["--arm", part["arm"], "--out", f"out/{part['arm'].replace('@', '-')}", *much]
         args += [x for key in ("image", "cores", "memory", "shard") for x in (f"--{key}", str(run[key]))]
         out.append([sys.executable, "-I", "scripts/ci/x86-soak.py", "--emu", "bin/emu", "--app", "bin/soak.apk", *args])
     # Its own verdict is the job's: what `stop` counts.
-    out.append(["bash", "-c", 'python3 -I scripts/ci/x86-soak-check.py soak out/* | tee -a "$GITHUB_STEP_SUMMARY"; exit "${PIPESTATUS[0]}"'])
+    out.append(["bash", "-c", f'mkdir -p logs && ln -sfn ../out logs/logs-{run["name"]} && python3 -I scripts/ci/x86-soak-check.py soak --runs "[$RUN]" logs/* | tee -a "$GITHUB_STEP_SUMMARY"; exit "${{PIPESTATUS[0]}}"'])
     return out, {}
 
 

@@ -136,6 +136,7 @@ public class Main extends Activity {
         @JavascriptInterface
         public void beat(int frames, boolean worked) {
             beat = "frame " + frames + (worked ? ", work done" : ", work not done") + ", " + SystemClock.uptimeMillis() + " ms up";
+            Log.i("simee-soak-beat", "#" + id + " " + beat);
         }
 
         @JavascriptInterface

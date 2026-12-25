@@ -394,6 +394,9 @@ ORDER = list(RULES)
 # Known from other runs to be the image's own, whether or not this run's control shows it.
 KNOWN = {"bootanimation-mutex": "QEMU has, in other runs"}
 STRETCH = 10
+# API 37.2's /vendor/build.prop sets this, over emu's own. Its soak keeps it, so what runs out of time there is told apart.
+IMAGES_OWN_STRETCH = 3
+TIMED = ("anr", "service-timeout")
 # As scripts/ci/x86-native-soak.sh allows. The translator's code cache, which fills, is a column of its own (code_mib).
 SLACK = {"memory": ("other_mib", 64, " MiB"), "threads": ("threads", 8, ""), "held-files": ("files", 25, "")}
 # A renderer and an allocator warm up for longer than that: in 20 minutes KVM's own memory grew by 78 MiB.
@@ -445,6 +448,8 @@ def shard(path):
         s.bad("much", f"{label(path)}: {(ended - began) / 60:.0f} of {asked['minutes']} minutes")
     if "boots" in asked and (s.run.get("boots") or 0) < asked["boots"]:
         s.bad("much", f"{label(path)}: {s.run.get('boots') or 0} of {asked['boots']} boots")
+    if "tries" in asked and (s.run.get("rounds") or 0) < asked["tries"]:
+        s.bad("much", f"{label(path)}: {s.run.get('rounds') or 0} of {asked['tries']} tries")
     if "minutes" in asked and not s.run.get("rounds") and "@" not in s.arm:
         s.bad("much", f"{label(path)}: not one round")
     try:
@@ -557,6 +562,10 @@ def held(shards, column, unit):
     return said + (f", the most of {len(told)} jobs" if len(told) > 1 else ""), most
 
 
+def uptime(s):
+    return max((s.run.get("ended") or 0) - (s.run.get("began") or 0), 0) / 3600
+
+
 def maker(s):
     return next((m for m in ("Intel", "AMD") if m.lower() in s.run.get("host_cpu", "").lower()), "")
 
@@ -583,6 +592,42 @@ def oftener(mine, theirs):
         return False
     ways = sum(math.comb(n, i) * math.comb(m, a + b - i) for i in range(a, min(n, a + b) + 1))
     return ways / math.comb(n + m, a + b) < 0.01
+
+
+def hides(tried, seen_by=0.05):
+    """The rate up to which failures can stay unseen in so many tries, with 95% certainty."""
+    return 1 - seen_by ** (1 / tried)
+
+
+def power(arms, tries, hours, boots):
+    """How large a difference this run could have found: a pass says no more than that."""
+    ours = [a for a in arms if not is_control(a) and a != "?"]
+    rows = [["step", "arm", "failed, of tries", "what a failure there could have been", *(f"against {a}'s" for a in ("kvm", "qemu") if a in arms)]]
+    for rule in STEPS:
+        for arm in ours:
+            failed, tried = tries(rule, arm)
+            if not tried:
+                continue
+            row = [rule, cell(arm), f"{failed} of {tried}", f"up to {hides(tried):.0%} of tries, unseen" if not failed else "seen"]
+            for control in ("kvm", "qemu"):
+                if control in arms:
+                    theirs = tries(rule, control)
+                    least = next((n for n in range(1, tried + 1) if oftener((n, tried), theirs)), None)
+                    if not theirs[1]:
+                        said = "it has no try"
+                    elif not theirs[0]:
+                        said = f"none of {theirs[1]}: any failure fails"
+                    else:
+                        said = f"{theirs[0]} of {theirs[1]}: " + (f"fails from {least} of {tried}" if least else "**could not fail**")
+                    row.append(said)
+            rows.append(row)
+    out = ["", "### How large a difference this run could have found", "", *table(rows)] if len(rows) > 1 else []
+    for arm in ours:
+        if hours.get(arm):
+            most = 3 / hours[arm]
+            out += ["", f"{cell(arm)}, {hours[arm]:.1f} hours and {boots[arm]} boots: a crash, ANR or kernel warning that isn't listed can still come {most:.1f} times an hour"
+                    + (f", or in {hides(boots[arm]):.0%} of boots." if boots[arm] else ".")]
+    return out
 
 
 def soak(paths, runs):
@@ -621,6 +666,11 @@ def soak(paths, runs):
     def twins(e):
         return [k for k in control if same(e, k) and e.rule not in SLACK]
 
+    stretch = {s.name: s.run.get("timeouts") for s in shards}
+
+    def apart(e):
+        return e.rule in TIMED and stretch.get(e.shard) == IMAGES_OWN_STRETCH
+
     def tries(rule, arm):
         """(failed, tried) of a step. What is no step has no number of tries."""
         oks = [e["ok"] for s in of.get(arm, ()) for e in s.steps if rule in STEPS and WHATS.get(e["what"]) == rule and e["ok"] is not None]
@@ -629,6 +679,8 @@ def soak(paths, runs):
     def fails(e):
         if e.rule == "complete" or is_control(e.arm):
             return e.rule == "complete"
+        if apart(e):
+            return False
         same_too = {k.arm for k in twins(e) if excuses(k.arm)}
         return e.rule not in KNOWN and all(oftener(tries(e.rule, e.arm), tries(e.rule, a)) for a in same_too)
 
@@ -666,7 +718,7 @@ def soak(paths, runs):
             if any(map(fails, mine)):
                 said += " **FAIL**"
             elif mine and not is_control(arm):
-                said += ", the image's own"
+                said += ", told apart below" if any(map(apart, mine)) else ", the image's own"
             elif not mine and said not in ("too short to tell", "not tried") and not said.startswith("can't"):
                 said += " ok"
             row.append(said)
@@ -675,6 +727,14 @@ def soak(paths, runs):
     failed = [e for e in events if fails(e)]
     first = next((s.run for s in shards if s.run), {})
     out = [f"## Android's soak on simee's own CPU: {'FAIL' if failed else 'pass'}", ""]
+    # What a slower control excuses, KVM's rate doesn't.
+    for rule in STEPS:
+        for arm in arms:
+            (a, n), (b, m) = tries(rule, arm), tries(rule, "kvm")
+            if not is_control(arm) and n and m and a / n > b / m:
+                sure = "more than chance explains" if oftener((a, n), (b, m)) else "chance could do that"
+                slow = f", QEMU {tries(rule, 'qemu')[0]} of {tries(rule, 'qemu')[1]}" if tries(rule, "qemu")[1] else ""
+                out += [f"**{rule} fails more often on {cell(arm)} than on KVM**: {a} of {n}, KVM {b} of {m}{slow}; {sure}.", ""]
     shape = f"{first.get('image', '?')}, {first.get('cores', '?')} vCPU, {first.get('memory', '?')} MiB"
     out += [f"{cell(shape)}, emu at {code(first.get('emu', '?'), 80)}", ""]
     out += table([["job", "host", "asked", "rounds", "boots: median, s", "reboots: median, s", "timeouts", "failures"], *map(hosted, shards)])
@@ -683,8 +743,19 @@ def soak(paths, runs):
         out += ["", f"All of it on {makers.pop()}'s CPUs: nothing is known of another maker's."]
     out.append("")
     out += table(rows)
-    if short := [s.name for s in shards if s.run.get("timeouts") not in (None, STRETCH)]:
+    if short := [s.name for s in shards if s.run.get("timeouts") not in (None, STRETCH, IMAGES_OWN_STRETCH) and not is_control(s.arm)]:
         out += ["", f"Without Android's timeouts stretched {STRETCH} times, any slow guest has ANRs and service timeouts: {cell(', '.join(short))}."]
+    if [s for s in shards if s.arm == "kvm" and s.run.get("timeouts") == 1]:
+        out += ["", f"KVM ran without Android's timeouts stretched: emu asks for that only where its CPU is slow. An ANR there is one of {STRETCH} times less patience."]
+    if own := [s for s in shards if s.run.get("timeouts") == IMAGES_OWN_STRETCH]:
+        out += ["", f"This image sets its timeouts itself, {IMAGES_OWN_STRETCH} times as long and not {STRETCH}, for every arm. What ran out of time is told here and fails nothing:", ""]
+        for arm in arms:
+            mine = [e for e in events if e.arm == arm and apart(e)]
+            if any(s.arm == arm for s in own):
+                hours = sum(uptime(s) for s in own if s.arm == arm)
+                kinds = ", ".join(f"{n} {r} of {cell(w)}" for (r, w), n in Counter((e.rule, base(e.who)) for e in mine).items())
+                out.append(f"- {cell(arm)}, {hours:.1f} hours: {kinds or 'none'}")
+    out += power(arms, tries, {a: sum(map(uptime, of[a])) for a in arms}, {a: sum(e["what"] in ("boot", "reboot") and bool(e["ok"]) for s in of[a] for e in s.steps) for a in arms})
     if unsure:
         out += ["", f"Neither passed nor failed, for want of something to go by: {cell(', '.join(unsure))}."]
     # Each once, the translator's own first.
@@ -706,7 +777,7 @@ def soak(paths, runs):
             if too == "no" and (others := sorted({base(k.who) for k in control if (k.rule, k.why) == (e.rule, e.why)})):
                 too = f"no, but for the same reason in {cell(', '.join(others))}"
             where = " ".join(str(x) for x in (e.shard, "" if e.boot in ("-", None) else f"boot {e.boot}", e.when) if x)
-            rows.append(["**FAIL**" if fails(e) else "seen", e.rule, cell(e.arm), f"{len(g)}{among(e.rule, e.arm)}", cell(where), code(e.line), too])
+            rows.append(["**FAIL**" if fails(e) else "apart" if apart(e) else "seen", e.rule, cell(e.arm), f"{len(g)}{among(e.rule, e.arm)}", cell(where), code(e.line), too])
         out += ["", "### What went wrong", "", *table(rows)]
     if notes := [n for s in shards for n in s.notes]:
         out += ["", *(f"- {cell(n)}" for n in notes[:20])]
