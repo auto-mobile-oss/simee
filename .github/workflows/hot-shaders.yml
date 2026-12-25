@@ -18,9 +18,10 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  BUILDS: masklog=51718916328
-  MODE: --profile
-  ROUNDS: "1"
+  # The first is what the others are compared with: v4 is the released lavapipe-26.2.8-4.
+  BUILDS: v4=51712732909 masks=51723601162
+  MODE: ""
+  ROUNDS: "3"
 
 jobs:
   driver:
@@ -46,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [0, 1]
+        replica: [0, 1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -99,8 +100,6 @@ jobs:
           lib64=$overlay/lib64
           test -f "$lib64/vulkan/libvulkan_lvp.so"
           args=()
-          # The pinned driver is an arm of its own, except when profiling: its functions have no names.
-          [ "$MODE" = --profile ] || args+=(--lib64 "pinned=$lib64")
           for b in $BUILDS; do
             n=${b%%=*}
             mkdir -p "$RUNNER_TEMP/arms/$n" "$RUNNER_TEMP/un/$n"
