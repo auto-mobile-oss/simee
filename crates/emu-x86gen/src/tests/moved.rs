@@ -305,7 +305,7 @@ fn a_block_stays_out_of_where_constants_are_shorter() {
     ] {
         for edge in [first, last] {
             assert!(goes(HERE & !4095, edge, [Some(7); 2], source));
-            assert!(goes(HERE | 4095 - 11, edge | 4095 - 11, [Some(7); 2], source));
+            assert!(goes(HERE | 0xff4, edge | 0xff4, [Some(7); 2], source));
         }
     }
     // Not to another place in the page.

@@ -111,8 +111,9 @@ pub fn moved(code: &[u8], moves: &Moves, from: u64, to: u64, page: u32, out: &mu
             What::Low => change(field, |v| u32::from_le_bytes(v).wrapping_add(by as u32).to_le_bytes())?,
             What::Entry => change(field, |v| in_table(u32::from_le_bytes(v), (by >> INDEX_SHIFT) as u32, MASK).to_le_bytes())?,
             What::PageSlot => {
+                // 4 bytes for each 4096.
                 let mask = (area::PAGES as u32 - 1) * 4;
-                change(field, |v| in_table(u32::from_le_bytes(v), (by / PAGE) as u32 * 4, mask).to_le_bytes())?;
+                change(field, |v| in_table(u32::from_le_bytes(v), (by >> 10) as u32, mask).to_le_bytes())?;
             }
             What::Number if short.is_err() => change(field, |_| number.to_le_bytes())?,
             What::ShortNumber if page != 0 => {
