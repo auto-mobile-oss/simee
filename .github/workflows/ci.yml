@@ -549,6 +549,9 @@ jobs:
         env:
           CARGO_INCREMENTAL: ${{ startsWith(runner.name, 'simee-fly') && '1' || '0' }}
           TEST_THREADS: ${{ (startsWith(runner.name, 'simee-fly') || startsWith(runner.name, 'nsc-')) && '16' || '8' }}
+          # simee-whep-tests' `mcp_view` tests fail, not skip, without Chromium (#4588): the hosted and
+          # Namespace images have it, the Fly image doesn't.
+          SIMEE_REQUIRE_CHROME: ${{ startsWith(runner.name, 'simee-fly') && '' || '1' }}
         # `--tests`: the targets with `test = true` (libraries, binaries, integration tests). Without it
         # cargo also builds and links every example (28 of 96 links), none of which a test runs
         # (docs/build.md "The linux job on Fly: the build"); `linux-lint` still compiles them.
