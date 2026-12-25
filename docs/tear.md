@@ -58,7 +58,7 @@ dependency) says how to refresh it.
 
 Exit codes are Tear's: 0 pass, 1 a failure, 2 inconclusive, 3 a build or usage error.
 
-`--seed` fixes the sequence of trials, so a run can be repeated exactly. `--time 25m` stops
+`--seed` fixes the sequence of trials, so a run can be repeated exactly. `--time 75m` stops
 starting trials after that long. `--keep-going` collects distinct failures instead of stopping at
 the first.
 
@@ -111,8 +111,9 @@ Tear stays out of pull request CI (owner decision, 2026-12-11, #3362). Run the m
 request that changes modeled code, and say so in its description. `.github/workflows/tear-nightly.yml`
 runs every night on Linux:
 
-1. `scripts/tear.sh test --runs 2000 --seed 1 --time 25m --keep-going`. The seed is fixed, so a
-   night's failure repeats with the same command.
+1. `scripts/tear.sh test --runs 2000 --seed 1 --time 75m --keep-going`. The seed is fixed, so a
+   night's failure repeats with the same command. The 70 models took 42 minutes for all their runs (2026-12-25, `ubuntu-latest`), and a busy
+   runner takes longer. The summary says "time budget reached" for a model that was cut short: raise `--time` then, and the job's `timeout-minutes`.
 2. `scripts/tear.sh plant --runs 2000`: every model's planted bug must still fail. Each stops at its first failure, so only a bug
    that isn't found takes them all.
 3. The job summary lists each model's result, with the failed assertion and the replay command.
