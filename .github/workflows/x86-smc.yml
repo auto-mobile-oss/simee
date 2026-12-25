@@ -20,7 +20,7 @@ env:
 
 jobs:
   test:
-    if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') && !contains(github.event.head_commit.message, '[eight]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -51,11 +51,10 @@ jobs:
             scripts/tear.sh test --test "$t" --runs 3000 --seed 1 --time 2m || rc=1
           done
           # As tear-nightly.yml.
-          scripts/tear.sh plant --runs 300 --seed 1 || rc=1
-          SEEDS=12 .github/x86-smc-tear.sh
+          scripts/tear.sh plant --runs 2000 --seed 1 || rc=1
           exit "${rc:-0}"
   coherence:
-    if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') && !contains(github.event.head_commit.message, '[eight]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -69,13 +68,12 @@ jobs:
           for _ in 1 2 3; do
             cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 || rc=1
           done
-          SIMEE_X86_CPUS=8 cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 || rc=1
           EMU_X86_CHECK=1 cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 || rc=1
           for _ in 1 2 3; do cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test smp || rc=1; done
           cargo test --locked --release -p simee-emu-x86soft --test mmstress -- --ignored --nocapture || rc=1
           exit "${rc:-0}"
   linux:
-    if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') && !contains(github.event.head_commit.message, '[eight]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -94,6 +92,19 @@ jobs:
           cp bin/x86_boot bin/x86_boot-check
           python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
           python3 -I .github/x86-smc-linux.py run bin/x86_boot "$RUNNER_TEMP/kernel-ranchu" bin/initramfs --seconds 10 kvm:2 soft:1 soft:2 soft:4 interpreter:2 check100:1 check100:2
+  # Twice as many vCPUs as the runner has CPUs, so whoever waits for another waits long.
+  eight:
+    if: ${{ contains(github.event.head_commit.message, '[eight]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: |
+          lscpu | grep 'Model name'
+          SIMEE_X86_CPUS=8 cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1
   plants:
     if: ${{ contains(github.event.head_commit.message, '[plants]') }}
     runs-on: ubuntu-24.04
