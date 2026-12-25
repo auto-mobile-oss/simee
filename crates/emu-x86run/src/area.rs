@@ -274,11 +274,100 @@ pub(crate) mod gone {
     }
 }
 
+/// TEMPORARY: what views were handed over, and what other ways to choose one would have done with the same changes of process.
+#[derive(Debug)]
+pub(crate) struct Handed {
+    /// Of an owner that has no space any more, of one that has while a dead or unused view was there, and of one while none was.
+    kinds: [[u64; 4]; 4],
+    /// What a live process's lost view held, by its space.
+    lost: std::collections::HashMap<u16, [u64; 4]>,
+    /// Those whose process ran again under the same space.
+    back: [u64; 4],
+    others: [Shadow; 4],
+}
+
+#[derive(Debug)]
+struct Shadow {
+    owners: Vec<u16>,
+    used: Vec<u64>,
+    dead_first: bool,
+    view: usize,
+    clock: u64,
+    handed: u64,
+    live: u64,
+    had: std::collections::HashSet<u16>,
+    back: u64,
+}
+
+impl Shadow {
+    fn new(views: usize, dead_first: bool) -> Shadow {
+        let had = std::collections::HashSet::new();
+        Shadow { owners: vec![0; views], used: vec![0; views], dead_first, view: 0, clock: 0, handed: 0, live: 0, had, back: 0 }
+    }
+
+    fn select(&mut self, space: u16, spaces: &[u16]) {
+        self.clock += 1;
+        let view = self.owners.iter().position(|o| *o == space).unwrap_or_else(|| {
+            let live = |view: usize| self.owners[view] != 0 && spaces.contains(&self.owners[view]);
+            let view = (0..self.owners.len()).min_by_key(|v| (self.dead_first && live(*v), self.used[*v])).expect("views");
+            self.handed += 1;
+            self.live += u64::from(live(view));
+            self.back += u64::from(self.had.contains(&space));
+            self.owners[view] = space;
+            view
+        });
+        self.had.insert(space);
+        self.view = view;
+        self.used[view] = self.clock;
+    }
+
+    /// The view of `old`, the current one, is `new`'s now.
+    fn renew(&mut self, old: u16, new: u16) {
+        self.clock += 1;
+        if let Some(view) = self.owners.iter().position(|o| *o == old) {
+            self.owners[view] = new;
+            self.used[view] = self.clock;
+        }
+        self.had.insert(new);
+    }
+
+    fn clear(&mut self, space: u16) {
+        self.owners.fill(0);
+        self.had.clear();
+        self.clock += 1;
+        self.owners[self.view] = space;
+        self.used[self.view] = self.clock;
+        self.had.insert(space);
+    }
+}
+
+impl Handed {
+    fn new() -> Handed {
+        let others = [Shadow::new(VIEWS, false), Shadow::new(VIEWS, true), Shadow::new(16, false), Shadow::new(16, true)];
+        Handed { kinds: [[0; 4]; 4], lost: std::collections::HashMap::new(), back: [0; 4], others }
+    }
+
+    fn print(&self) {
+        for (k, name) in ["never used", "dead", "live, a dead or unused one was there", "live, none was dead"].iter().enumerate() {
+            let [n, jumps, tlb, both] = self.kinds[k];
+            eprintln!("emu: handed: {n:>8} views {jumps:>9} jumps {tlb:>9} user entries {both:>9} of both: {name}");
+        }
+        let [n, jumps, tlb, both] = self.back;
+        eprintln!("emu: handed: {n:>8} views {jumps:>9} jumps {tlb:>9} user entries {both:>9} of both: live, and it ran again");
+        for s in &self.others {
+            let way = if s.dead_first { "dead first" } else { "oldest first" };
+            let (n, handed, live, back) = (s.owners.len(), s.handed, s.live, s.back);
+            eprintln!("emu: handed: replayed: {n:>2} views, {way}: {handed} handed over, {live} live, {back} ran again without");
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Area {
     cause: u8,
     jump_of: [u64; VIEWS],
     fate: std::collections::HashMap<(u64, u64), u8>,
+    handed: Handed,
     pub(crate) pages: Arc<Pages>,
     second: Second,
     /// The return stack with its guard pages: `here` has the addresses.
@@ -353,6 +442,7 @@ impl Area {
             cause: 0,
             jump_of: [0; VIEWS],
             fate: std::collections::HashMap::new(),
+            handed: Handed::new(),
             view: 0,
             clock: 0,
             spaces: Box::new([0; 4096]),
@@ -544,12 +634,14 @@ impl Area {
             _ => {
                 let (oldest, _) = self.views.iter().enumerate().min_by_key(|(_, v)| v.used).expect("eight views");
                 self.because(4);
+                self.count_handed(oldest, space);
                 self.clear_view(oldest);
                 self.owners.0[oldest] = space;
                 oldest
             }
         };
         self.views[view].used = self.clock;
+        self.handed.others.iter_mut().for_each(|s| s.select(space, &self.spaces[..]));
         // For the view it is about.
         self.views_with_both();
         self.view = view;
@@ -660,6 +752,45 @@ impl Area {
         }
     }
 
+    /// TEMPORARY: `view` goes to `space` from whoever had it.
+    fn count_handed(&mut self, view: usize, space: u16) {
+        let live = |own: u16| own != 0 && self.spaces.contains(&own);
+        let own = self.owners.0[view];
+        let kind = match (own, live(own)) {
+            (0, _) => 0,
+            (_, false) => 1,
+            _ if self.owners.0.iter().any(|o| !live(*o)) => 2,
+            _ => 3,
+        };
+        let first = |table: usize| {
+            let entry = emu_x86math::ENTRY as usize;
+            let holds = |i: &usize| {
+                // SAFETY: an entry's read tag, in a view of the area that only this thread uses.
+                let tag = unsafe { self.pages.view(view).add(table + i * entry).cast::<u64>().read() };
+                tlb_offset(tag, TLB_MASK) as usize == i * entry
+            };
+            (0..area::TLB_ENTRIES as usize).filter(holds).count() as u64
+        };
+        let both = if self.both >> view & 1 != 0 { first(area::BOTH_TLB) } else { 0 };
+        let jumps = (0..area::JUMPS).filter(|i| {
+            // SAFETY: as above, an entry's address in the view's jump cache.
+            let va = unsafe { self.pages.view(view).add(area::USER_JUMPS + i * 16).cast::<u64>().read() };
+            area::jump_offset(va) == i * 16
+        });
+        let held = [1, jumps.count() as u64, first(area::USER_TLB), both];
+        let add = |to: &mut [u64; 4], held: [u64; 4]| to.iter_mut().zip(held).for_each(|(to, n)| *to += n);
+        add(&mut self.handed.kinds[kind], held);
+        if kind > 1 {
+            self.handed.lost.insert(own, held);
+        }
+        if let Some(held) = self.handed.lost.remove(&space) {
+            add(&mut self.handed.back, held);
+        }
+        if self.handed.others[0].handed.is_multiple_of(1024) {
+            self.handed.print();
+        }
+    }
+
     fn put_space(&mut self, space: u16) {
         self.put(own::SPACE, space.into());
         self.put(own::TURN, (turn_of(space) * WAYS * 32) as u64);
@@ -669,6 +800,11 @@ impl Area {
     fn renew_view(&mut self) {
         let space = self.space(self.pcid);
         self.put_space(space);
+        let old = self.owners.0[self.view];
+        if old == 0 {
+            self.handed.lost.clear();
+        }
+        self.handed.others.iter_mut().for_each(|s| if old == 0 { s.clear(space) } else { s.renew(old, space) });
         self.clear_view(self.view);
         self.clock += 1;
         self.owners.0[self.view] = space;
