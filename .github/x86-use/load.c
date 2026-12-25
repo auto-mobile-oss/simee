@@ -374,10 +374,10 @@ static int fresh(const char *path) {
     sink += x;
   }
   printf("new code: dlopen, ms\t%.3f\n", (double)opened / 1e6);
-  printf("new code: first run, a function\t%.1f\n", each[0]);
-  printf("new code: second run\t%.1f\n", each[1]);
+  printf("new code: first run, a function, ns\t%.1f\n", each[0]);
+  printf("new code: second run, ns\t%.1f\n", each[1]);
   qsort(each + 10, 10, sizeof each[0], by_double);
-  printf("new code: later runs\t%.1f\n", each[15]);
+  printf("new code: later runs, ns\t%.1f\n", each[15]);
   return 0;
 }
 

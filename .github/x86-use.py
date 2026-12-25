@@ -318,13 +318,13 @@ class Use:
         """What the guest itself sees, once each boot."""
 
         def ask():
-            self.note(arm, "Guest: clock source", shell("cat /sys/devices/system/clocksource/clocksource0/current_clocksource").strip())
+            host, guest = time.monotonic(), float(shell("cut -d' ' -f1 /proc/uptime"))
+            self.clock = (host, guest)
+            self.note(arm, "Guest: clock source", shell("su 0 cat /sys/devices/system/clocksource/clocksource0/current_clocksource").strip())
             self.note(arm, "Guest: ro.hw_timeout_multiplier", shell("getprop ro.hw_timeout_multiplier").strip() or "unset")
             self.note(arm, "Guest: CPU flags", shell("grep -m1 flags /proc/cpuinfo | cut -d: -f2").strip())
             self.note(arm, "Guest: CPUs, memory", shell("nproc; grep MemTotal /proc/meminfo").replace("\n", " ").strip())
             self.note(arm, "Guest: renderer", shell("dumpsys SurfaceFlinger | grep -m1 -i 'GLES:'").strip()[:200])
-            host, guest = time.monotonic(), float(shell("cut -d' ' -f1 /proc/uptime"))
-            self.clock = (host, guest)
 
         self.trying(arm, "asking the guest", ask)
 
@@ -589,7 +589,7 @@ class Use:
         self.times(arm, "4 md5 of 64 MiB at once, ms", 3, lambda: shell(md5))
         self.lines(arm, "the C load", "/data/local/tmp/load", ", ns")
         for _ in range(3):
-            self.lines(arm, "new code", "/data/local/tmp/load fresh /data/local/tmp/libfresh.so", ", ns")
+            self.lines(arm, "new code", "/data/local/tmp/load fresh /data/local/tmp/libfresh.so", "")
         self.lines(arm, "the Java load", "CLASSPATH=/data/local/tmp/load.dex app_process /data/local/tmp Load", "")
 
         def install(what, apk, n):
@@ -605,12 +605,15 @@ class Use:
 
         def compile(what, mode, package):
             began = time.monotonic()
-            said = shell(f"cmd package compile -m {mode} -f {package}", timeout=900)
+            said = shell(f"cmd package compile -v -m {mode} -f {package}", timeout=900)
+            took = time.monotonic() - began
+            self.add(arm, what, took)
+            # What dex2oat itself says of each file it compiled.
+            say(f"{arm} {package}: {' '.join(said.split())[:900]}")
             if "Success" not in said:
                 raise RuntimeError(said.strip()[-200:])
-            self.add(arm, what, time.monotonic() - began)
 
-        self.trying(arm, "dex2oat", lambda: compile("dex2oat: 11 MB of dex to `speed`, s", "speed", FIXTURE))
+        self.trying(arm, "dex2oat", lambda: compile("dex2oat: an app with 11 MB of dex to `speed`, s", "speed", FIXTURE))
         self.trying(arm, "dex2oat", lambda: compile("dex2oat: the launcher to `speed`, s", "speed", "com.android.launcher3"))
 
     # Where the time goes.
