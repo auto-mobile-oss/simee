@@ -1009,10 +1009,19 @@ impl Area {
     /// Works out what SYSCALL and SYSRET do, when a register that decides it has changed (SDM 2B, SYSCALL and SYSRET).
     pub(crate) fn learn_calls(&mut self) {
         let s = self.registers();
-        let from = [s.msr.efer, s.msr.star, s.msr.lstar, s.msr.sfmask, s.cr0, s.cr4];
-        if self.calls == Some(from) {
+        // On every way into translated code. Word by word, and without a copy first: reading several words at once that were just
+        // written one by one waits for the stores.
+        if let Some([efer, star, lstar, sfmask, cr0, cr4]) = self.calls
+            && efer == s.msr.efer
+            && star == s.msr.star
+            && lstar == s.msr.lstar
+            && sfmask == s.msr.sfmask
+            && cr0 == s.cr0
+            && cr4 == s.cr4
+        {
             return;
         }
+        let from = [s.msr.efer, s.msr.star, s.msr.lstar, s.msr.sfmask, s.cr0, s.cr4];
         let there = s.in_long_mode() && s.msr.efer & efer::SCE != 0;
         // The mode is the one without RFLAGS.AC. SYSRET looks for that itself.
         let enters = there && s.msr.sfmask & rflags::AC != 0 && (s.msr.lstar as i64) << 16 >> 16 == s.msr.lstar as i64;
@@ -1151,6 +1160,28 @@ mod tests {
             assert!(matches!(start(&Model::ANDROID_SHA_AES, Some(f)), Err(Error::Unavailable(_))), "{f:?}");
         }
         assert!(start(&Model::ANDROID_SHA_AES, None).is_ok());
+    }
+
+    /// Each register that decides what SYSCALL and SYSRET do, changed alone.
+    #[test]
+    fn calls_are_worked_out_again_when_one_register_changes() {
+        let mut area = Area::new(&Model::ANDROID).expect("an area");
+        area.learn_calls();
+        let changes: [fn(&mut CpuState); 6] = [
+            |s| s.msr.efer ^= efer::SCE,
+            |s| s.msr.star ^= 1 << 40,
+            |s| s.msr.lstar ^= 1 << 12,
+            |s| s.msr.sfmask ^= rflags::AC,
+            |s| s.cr0 ^= 1 << 16,
+            |s| s.cr4 ^= 1 << 7,
+        ];
+        for (n, change) in changes.iter().enumerate() {
+            let before = area.calls;
+            change(area.registers_mut());
+            area.learn_calls();
+            let differ = before.expect("worked out").iter().zip(area.calls.expect("again")).map(|(a, b)| *a != b);
+            assert_eq!(differ.collect::<Vec<_>>(), (0..6).map(|i| i == n).collect::<Vec<_>>());
+        }
     }
 
     /// Of a vCPU that never runs.
