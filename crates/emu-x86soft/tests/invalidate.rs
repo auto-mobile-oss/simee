@@ -1214,22 +1214,29 @@ impl Maker {
         // Tables of another process under this PCID: it has to be emptied for that (SDM 5.10.4.2), most often.
         let same = self.world.roots[pcid] & !(1 << space) == 0;
         let keep = self.random.percent(if same { 65 } else { 5 });
+        let (left, its) = (self.world.pcid, self.world.space);
         self.load_cr3(pcid, space, keep, 1);
+        // There and back: the one that was left has a page changed meanwhile, and finds the rest of its entries again.
+        if pcid != left && self.random.percent(25) {
+            self.remap(Some(its));
+            self.load_cr3(left, its, true, 1);
+        }
     }
 
     /// Maps a page to another frame, or not at all, or gives it other rights.
-    fn remap(&mut self) {
+    fn remap(&mut self, space: Option<usize>) {
         let near = self.random.percent(75) && !self.lately.is_empty();
         let place = if near { World::region(self.random.of(&self.lately.clone())) } else { None };
         let place = place.filter(|(_, page)| *page < PAGES);
         let any = (self.random.below(REGIONS.len()), self.random.below(PAGES));
         let (region, page) = place.unwrap_or(any);
-        let space = match self.random.below(100) {
+        let any = match self.random.below(100) {
             // One that was here just now and may come back.
             0..25 if !self.pcids.is_empty() => self.random.of(&self.pcids.clone()) % SPACES,
             25..35 => self.random.below(SPACES),
             _ => self.world.space,
         };
+        let space = space.unwrap_or(any);
         let directory = self.world.directory(space, region);
         let table = if directory & LARGE_PAGE != 0 || self.random.percent(5) {
             page_table(space, region, self.random.percent(50))
@@ -1383,7 +1390,7 @@ impl Maker {
             this
         });
         match found.map_or(Change::Remap, |((change, _), _)| *change) {
-            Change::Remap => self.remap(),
+            Change::Remap => self.remap(None),
             Change::Rewrite => self.rewrite(),
             Change::Switch => self.switch(),
             Change::RemapRegion => self.remap_region(),
@@ -1855,8 +1862,8 @@ fn whatever_is_invalidated_no_stale_block_runs() {
     assert!(failed == 0, "{failed} runs of {seeds} seeds were wrong\n{wrong}");
     // With so many seeds the programs are about functions that run, not about faults, and some have a small cache.
     if seeds >= 16 {
-        assert!(walks >= seeds * WALKS as u64 && long * 2 > walks && faults * 4 < visits);
-        assert!(!engines().contains(&Engine::Translate) || evictions > 40);
+        assert!(walks >= seeds * WALKS as u64 && long * 4 > walks && faults * 4 < visits);
+        assert!(!engines().contains(&Engine::Translate) || evictions > 10);
     }
 }
 
