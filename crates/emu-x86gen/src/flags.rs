@@ -61,26 +61,26 @@ impl Source {
         }
     }
 
-    /// Emits it. Changes the flags and [`SCRATCH2`].
-    pub fn emit(self, asm: &mut Asm) {
+    /// Emits it. Changes the flags and `temp`.
+    pub fn emit(self, asm: &mut Asm, temp: u8) {
         match self {
-            Source::Compare { a, b, size } => operate(asm, Operation::Alu(Alu::Cmp), a, b, size),
-            Source::Test { a, b, size } => operate(asm, Operation::Test, a, b, size),
+            Source::Compare { a, b, size } => operate(asm, temp, Operation::Alu(Alu::Cmp), a, b, size),
+            Source::Test { a, b, size } => operate(asm, temp, Operation::Test, a, b, size),
             // Against 0 a compare gives a logic operation's flags: CF and OF are 0, and AF is one the
             // manual leaves undefined (SDM 2A, AND).
             Source::Logic { result, size } => match home(result) {
-                Home::Host(_) => operate(asm, Operation::Test, result, Term::Reg(result), size),
-                Home::Area(_) => operate(asm, Operation::Alu(Alu::Cmp), result, Term::Imm(0), size),
+                Home::Host(_) => operate(asm, temp, Operation::Test, result, Term::Reg(result), size),
+                Home::Area(_) => operate(asm, temp, Operation::Alu(Alu::Cmp), result, Term::Imm(0), size),
             },
             Source::Add { result, b, size } => {
-                copy(asm, result);
-                scratch(asm, Alu::Sub, b, size);
-                scratch(asm, Alu::Add, b, size);
+                copy(asm, temp, result);
+                scratch(asm, temp, Alu::Sub, b, size);
+                scratch(asm, temp, Alu::Add, b, size);
             }
             Source::Sub { result, b, size } => {
-                copy(asm, result);
-                scratch(asm, Alu::Add, b, size);
-                scratch(asm, Alu::Cmp, b, size);
+                copy(asm, temp, result);
+                scratch(asm, temp, Alu::Add, b, size);
+                scratch(asm, temp, Alu::Cmp, b, size);
             }
         }
     }
@@ -107,7 +107,7 @@ fn low_byte(size: u8, regs: &[u8]) -> Bytes {
 }
 
 /// `o a, b` on operands wherever they are.
-fn on(asm: &mut Asm, o: Operation, a: Rm, b: Term, size: u8) {
+fn on(asm: &mut Asm, temp: u8, o: Operation, a: Rm, b: Term, size: u8) {
     let (by_reg, by_imm, digit) = o.opcodes();
     let narrow = u8::from(size == 1);
     let a_reg = if let Rm::Reg(r) = a { r } else { 0 };
@@ -117,8 +117,8 @@ fn on(asm: &mut Asm, o: Operation, a: Rm, b: Term, size: u8) {
             let b = match (home(b), a) {
                 (Home::Host(b), _) => b,
                 (Home::Area(b), _) => {
-                    asm.load(SCRATCH2, b, 8);
-                    SCRATCH2
+                    asm.load(temp, b, 8);
+                    temp
                 }
             };
             asm.modrm(Opcode::sized(by_reg - narrow, size), b, a, low_byte(size, &[a_reg, b]), &[]);
@@ -137,24 +137,24 @@ fn on(asm: &mut Asm, o: Operation, a: Rm, b: Term, size: u8) {
     }
 }
 
-fn operate(asm: &mut Asm, o: Operation, a: u8, b: Term, size: u8) {
+fn operate(asm: &mut Asm, temp: u8, o: Operation, a: u8, b: Term, size: u8) {
     let a = match home(a) {
         Home::Host(r) => Rm::Reg(r),
         Home::Area(m) => m,
     };
-    on(asm, o, a, b, size);
+    on(asm, temp, o, a, b, size);
 }
 
-/// The scratch register takes a guest register's value.
-fn copy(asm: &mut Asm, guest: u8) {
+/// `temp` takes a guest register's value.
+fn copy(asm: &mut Asm, temp: u8, guest: u8) {
     match home(guest) {
-        Home::Host(r) => asm.mov(SCRATCH2, r),
-        Home::Area(m) => asm.load(SCRATCH2, m, 8),
+        Home::Host(r) => asm.mov(temp, r),
+        Home::Area(m) => asm.load(temp, m, 8),
     }
 }
 
-/// `op r11, b`, where `b` may be in the area and there is no other scratch register.
-fn scratch(asm: &mut Asm, op: Alu, b: Term, size: u8) {
+/// `op temp, b`, where `b` may be in the area.
+fn scratch(asm: &mut Asm, temp: u8, op: Alu, b: Term, size: u8) {
     match b {
         Term::Reg(b) => {
             let b = match home(b) {
@@ -162,9 +162,9 @@ fn scratch(asm: &mut Asm, op: Alu, b: Term, size: u8) {
                 Home::Area(m) => m,
             };
             let from = if let Rm::Reg(r) = b { r } else { 0 };
-            asm.modrm(Opcode::sized(((op as u8) << 3 | 3) - u8::from(size == 1), size), SCRATCH2, b, low_byte(size, &[from]), &[]);
+            asm.modrm(Opcode::sized(((op as u8) << 3 | 3) - u8::from(size == 1), size), temp, b, low_byte(size, &[from]), &[]);
         }
-        Term::Imm(_) => on(asm, Operation::Alu(op), Rm::Reg(SCRATCH2), b, size),
+        Term::Imm(_) => on(asm, temp, Operation::Alu(op), Rm::Reg(temp), b, size),
     }
 }
 
@@ -238,16 +238,21 @@ impl Flags {
 
     /// Brings them into the host's flags. Changes [`SCRATCH2`].
     pub fn bring_back(&mut self, asm: &mut Asm, counts: &mut Counts) {
+        self.bring_back_with(SCRATCH2, asm, counts);
+    }
+
+    /// The same, changing `temp`.
+    pub fn bring_back_with(&mut self, temp: u8, asm: &mut Asm, counts: &mut Counts) {
         if self.host {
             return;
         }
         if let Some(source) = self.source {
             counts.recomputed += 1;
-            source.emit(asm);
+            source.emit(asm, temp);
         } else {
             debug_assert!(self.saved, "flags that were given up are read");
             counts.restored += 1;
-            restore(asm);
+            restore(asm, temp);
         }
         self.host = true;
     }
@@ -286,12 +291,12 @@ pub(crate) fn save(asm: &mut Asm) {
     asm.mov(RAX, SCRATCH2);
 }
 
-/// The way back. Changes [`SCRATCH2`].
-pub(crate) fn restore(asm: &mut Asm) {
-    asm.mov(SCRATCH2, RAX);
+/// The way back. Changes `temp`.
+pub(crate) fn restore(asm: &mut Asm, temp: u8) {
+    asm.mov(temp, RAX);
     // movzx eax, word ptr gs:[SAVED_FLAGS]
     asm.modrm(Opcode { map: 1, ..Opcode::sized(0xb7, 4) }, RAX, Rm::area(area::SAVED_FLAGS), Bytes::None, &[]);
     // add al, 7fh gives OF for 1 and not for 0; sahf sets the others and leaves OF.
     asm.bytes(&[0x04, 0x7f, 0x9e]);
-    asm.mov(RAX, SCRATCH2);
+    asm.mov(RAX, temp);
 }

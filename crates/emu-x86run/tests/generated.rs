@@ -623,6 +623,26 @@ fn programs_with_jumps_do_what_the_interpreter_does() {
     assert!(seen.linked > 10_000, "{seen:?}");
 }
 
+/// Instructions that may write no flags at all, between a compare and what reads its flags.
+#[test]
+fn a_shift_by_nothing_keeps_the_flags_before_it() {
+    let (mut cpu, mut other) = (Cpu::new(), World { ram: ram(), user: true });
+    let mut r = Random(4);
+    // eax, dword ptr [rsi], and shld eax, edx: by cl.
+    let shifts: [&[u8]; 4] = [&[0xd3, 0xe0], &[0xd3, 0x3e], &[0xd3, 0xd0], &[0x0f, 0xa5, 0xd0]];
+    for shift in shifts {
+        for count in [0, 1, 32, 33, 64] {
+            for (a, b) in [(1, 1), (1, 2), (2, 1), (1 << 31, 1)] {
+                let mut s = state(&mut r);
+                (s.gpr[0], s.gpr[1], s.gpr[2], s.gpr[3], s.gpr[6]) = (a, count, 5, b, DATA);
+                // cmp eax, ebx; the shift; jz over mov edi, 1
+                let parts = [vec![0x39, 0xd8], shift.to_vec(), vec![0x74, 5], vec![0xbf, 1, 0, 0, 0]];
+                compare(&mut cpu, &mut other, &parts, &s, 1, &mut r);
+            }
+        }
+    }
+}
+
 /// Pages for the measurements: 16 of them in a row, all there.
 const WIDE: u64 = 0x7f00_0010_0000;
 

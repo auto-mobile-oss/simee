@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use emu_x86dec::{Mode, Model, decode};
 
 use super::{block, kernel, user};
+use crate::alu::{Effect, Raw, Shape, effect_by_tables, known_effect};
 
 /// `shl rdx, 3`: flags that are nowhere but in the host's.
 const HOST_ONLY: &[u8] = &[0x48, 0xc1, 0xe2, 3];
@@ -51,6 +52,12 @@ fn every_block_keeps_the_rules() {
         let key = user();
         let Ok(insn) = decode(&Model::ANDROID, Mode::Bits64, bytes, key.pc) else { return };
         let own = &bytes[..insn.len()];
+        if let Some(shape) = Shape::new(&insn, &Raw::new(own)) {
+            assert!(!insn.may_keep_flags() || shape.flags == Effect::Part, "{own:02x?} may leave the flags as they were");
+            if let Some(known) = known_effect(&insn, &Raw::new(own), &shape) {
+                assert_eq!(known, effect_by_tables(&insn, &Raw::new(own), &shape), "{own:02x?}");
+            }
+        }
         for before in [HOST_ONLY, PUT_OFF, NAMELESS] {
             let source = [before, own, READS].concat();
             for key in [user(), kernel()] {

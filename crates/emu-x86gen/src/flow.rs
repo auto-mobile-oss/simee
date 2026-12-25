@@ -4,7 +4,7 @@
 use emu_x86dec::{Insn, Op, Operand};
 
 use crate::alu::{Decoded, READ, Raw, SPILL, TOP, WRITE};
-use crate::emit::{Bytes, Opcode, Rm};
+use crate::emit::{A, Alu, Bytes, Opcode, Rm};
 use crate::flags::Flags;
 use crate::link::Go;
 use crate::mem::{Miss, Place};
@@ -37,6 +37,10 @@ impl Flow {
             return None;
         }
         let target = if let Some(Operand::Near(to)) = insn.operand(0) { to } else { 0 };
+        // Going there is #GP (SDM 2A, JMP).
+        if (target as i64) << 16 >> 16 != target as i64 {
+            return None;
+        }
         Some(match (raw.opcode.map, raw.opcode.byte, raw.modrm >> 3 & 7) {
             (0, 0xe9 | 0xeb, _) => (Flow::Jump(target), 0),
             (0, 0x70..=0x7f, _) | (1, 0x80..=0x8f, _) => (Flow::Branch(raw.opcode.byte & 15, target), 0),
@@ -65,6 +69,8 @@ pub(crate) enum Cold {
     },
     /// Asks for the exit's link.
     Landing(u16),
+    /// The instruction is the interpreter's after all. `at` is as for a poll.
+    Interpret(u32),
     /// Where the `call` whose displacement is at this offset goes, for an address in [`SCRATCH2`].
     Indirect(u32),
 }
@@ -108,6 +114,10 @@ impl Gen<'_> {
                     self.asm.constant(SCRATCH2, exit.target);
                     self.asm.constant(SCRATCH, number.into());
                     self.call(area::stub::EXIT);
+                }
+                Cold::Interpret(at) => {
+                    self.asm.land(at);
+                    self.interpret();
                 }
                 Cold::Indirect(at) => {
                     self.asm.land(at);
@@ -182,47 +192,64 @@ impl Gen<'_> {
             Flow::Return(drop) => {
                 self.poll(true);
                 let from = self.check(Place::Stack(0), READ);
-                self.bring_back();
                 self.touch();
                 self.asm.load(SCRATCH2, from, 8);
+                self.canonical();
+                self.flags.bring_back_with(SCRATCH, &mut self.asm, self.counts);
                 self.move_stack(8 + i32::from(drop));
                 self.constant_mode();
                 self.asm.bytes(&[0xc3]);
             }
             Flow::Indirect { call } => {
-                if let Some((place, access)) = d.shape.memory {
+                let memory = d.shape.memory;
+                if let Some((place, access)) = memory {
                     let from = self.check(place, access);
-                    if !call {
-                        self.bring_back();
-                    }
                     self.touch();
                     self.asm.load(SCRATCH2, from, 8);
-                    if call {
-                        self.asm.store(SPILL, SCRATCH2);
-                        self.push_return(next);
-                        self.asm.load(SCRATCH2, SPILL, 8);
-                    }
                 } else {
-                    if call {
-                        self.push_return(next);
-                    } else {
-                        self.bring_back();
-                    }
-                    match home(d.shape.rm) {
-                        Home::Host(r) => self.asm.mov(SCRATCH2, r),
-                        Home::Area(m) => self.asm.load(SCRATCH2, m, 8),
-                    }
+                    self.flags.clobber(false, &mut self.asm, self.counts);
+                    self.register_target(d);
                 }
-                if call {
-                    // A `call` for the host's stack, whatever the guest calls.
-                    self.asm.bytes(&[0xe8, 0, 0, 0, 0]);
-                    self.out_of_line(Cold::Indirect(self.asm.here() - 4));
-                    self.returned(next);
-                } else {
+                self.canonical();
+                if !call {
+                    self.flags.bring_back_with(SCRATCH, &mut self.asm, self.counts);
                     self.indirect();
+                    return;
                 }
+                if memory.is_some() {
+                    self.asm.store(SPILL, SCRATCH2);
+                    self.push_return(next);
+                    self.asm.load(SCRATCH2, SPILL, 8);
+                } else {
+                    self.push_return(next);
+                    self.register_target(d);
+                }
+                // A `call` for the host's stack, whatever the guest calls.
+                self.asm.bytes(&[0xe8, 0, 0, 0, 0]);
+                self.out_of_line(Cold::Indirect(self.asm.here() - 4));
+                self.returned(next);
             }
         }
+    }
+
+    /// The register an indirect branch names, to [`SCRATCH2`].
+    fn register_target(&mut self, d: &Decoded) {
+        match home(d.shape.rm) {
+            Home::Host(r) => self.asm.mov(SCRATCH2, r),
+            Home::Area(m) => self.asm.load(SCRATCH2, m, 8),
+        }
+    }
+
+    /// Goes on if the address in [`SCRATCH2`] is canonical. Going to another is #GP at the branch, before it
+    /// changes anything (SDM 2B, RET; APM 3, RET). The host's flags are lost, and [`SCRATCH`].
+    fn canonical(&mut self) {
+        self.asm.mov(SCRATCH, SCRATCH2);
+        // sar r10, 47; inc r10: 0 or 1 for a canonical one.
+        self.asm.modrm(Opcode::sized(0xc1, 8), 7, Rm::Reg(SCRATCH), Bytes::None, &[47]);
+        self.asm.modrm(Opcode::sized(0xff, 8), 0, Rm::Reg(SCRATCH), Bytes::None, &[]);
+        self.asm.alu_imm(Alu::Cmp, Rm::Reg(SCRATCH), 1, 8);
+        let at = self.asm.jcc(A);
+        self.out_of_line(Cold::Interpret(at));
     }
 
     /// A call's push, with the flags in the host's after it.

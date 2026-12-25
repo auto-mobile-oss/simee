@@ -256,3 +256,16 @@ fn registers_that_live_in_the_area() {
         ],
     );
 }
+
+/// A shift by CL leaves every flag alone when CL is 0, whatever the decoder's tables say it writes.
+#[test]
+fn a_shift_by_cl_needs_the_flags_before_it() {
+    // cmp edi, esi; shl eax, cl; je +0x10
+    let (unit, _) = block(&user(), &[0x39, 0xf7, 0xd3, 0xe0, 0x74, 0x10]).expect("a block");
+    let code = listing(&unit.code);
+    let at = |bytes: &str| code.iter().position(|i| i == bytes);
+    assert!(at("39f7").is_some() && at("39f7") < at("d3e0"), "{code:#?}");
+    // shl eax, 1 writes them all: nobody asks for the compare's.
+    let (unit, _) = block(&user(), &[0x39, 0xf7, 0xd1, 0xe0, 0x74, 0x10]).expect("a block");
+    assert!(!listing(&unit.code).contains(&"39f7".into()));
+}

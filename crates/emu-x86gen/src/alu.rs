@@ -217,7 +217,9 @@ impl Shape {
         if s.reg_is.how == Use::None && s.opcode.byte == raw.opcode.byte {
             s.reg = raw.modrm >> 3 & 7;
         }
+        let registers = s.kind == Kind::Modrm && raw.opcode.byte == s.opcode.byte && insn.op() != Op::Bswap && !raw.is_memory();
         if s.rm_is != NONE
+            && !registers
             && let Some(m) = insn.mem()
         {
             let size = u16::from(s.rm_is.size);
@@ -478,13 +480,31 @@ impl Shape {
     }
 }
 
+/// Also whether it reads some.
+fn effect(insn: &Insn, raw: &Raw, s: &Shape) -> (Effect, bool) {
+    known_effect(insn, raw, s).unwrap_or_else(|| effect_by_tables(insn, raw, s))
+}
+
+/// The answer of [`effect_by_tables`] for most of what runs: asking the tables takes as long as decoding. A
+/// test compares the two.
+pub(crate) fn known_effect(insn: &Insn, raw: &Raw, s: &Shape) -> Option<(Effect, bool)> {
+    // add, or, adc, sbb, and, sub, xor, cmp
+    let alu = |digit: u8| if matches!(digit, 2 | 3) { (Effect::Part, true) } else { (Effect::Full, false) };
+    Some(match (raw.opcode.map, raw.opcode.byte) {
+        _ if insn.op() == Op::Mov => (Effect::None, false),
+        _ if matches!(s.kind, Kind::Nop | Kind::Constant(_) | Kind::Lea | Kind::Push(_) | Kind::Pop | Kind::Leave) => (Effect::None, false),
+        (0, b @ 0..=0x3f) => alu(b >> 3),
+        (0, 0x80 | 0x81 | 0x83) => alu(raw.modrm >> 3 & 7),
+        (0, 0x84 | 0x85 | 0xa8 | 0xa9) => (Effect::Full, false),
+        (0, 0x70..=0x7f) | (1, 0x40..=0x4f | 0x80..=0x9f) => (Effect::Read, true),
+        (0, 0x63 | 0xc2 | 0xc3 | 0xe8 | 0xe9 | 0xeb) | (1, 0xb6 | 0xb7 | 0xbe | 0xbf) => (Effect::None, false),
+        _ => return None,
+    })
+}
+
 /// From what the decoder's tables say, which is about the encoding. A shift by nothing leaves the flags,
 /// so one whose count is in CL, or masked to 0, may write none (SDM 2B, SAL/SAR/SHL/SHR).
-fn effect(insn: &Insn, raw: &Raw, s: &Shape) -> (Effect, bool) {
-    // Most of what runs has nothing to do with flags, and asking the tables takes time.
-    if matches!(s.kind, Kind::Nop | Kind::Constant(_) | Kind::Lea | Kind::Push(_) | Kind::Pop | Kind::Leave) || insn.op() == Op::Mov {
-        return (Effect::None, false);
-    }
+pub(crate) fn effect_by_tables(insn: &Insn, raw: &Raw, s: &Shape) -> (Effect, bool) {
     let shift = |mask: u8| if s.imm == 1 { raw.tail[7] & mask != 0 } else { matches!(raw.opcode.byte, 0xd0 | 0xd1) };
     let maybe_none = match insn.op() {
         Op::Shl | Op::Sal | Op::Shr | Op::Sar | Op::Rol | Op::Ror | Op::Rcl | Op::Rcr | Op::Shld | Op::Shrd => {

@@ -105,6 +105,28 @@ fn speed_translate() {
         best[1] / n
     );
 
+    // What the goal is about.
+    let mut ten = Vec::new();
+    blocks(code, |key, page| {
+        let mut one = Counts::default();
+        if generate_counting(HostCpu::default(), &Model::ANDROID, key, Some(7), page, &mut unit, &mut one).is_err() {
+            return past(key, page);
+        }
+        if one.instructions == 10 {
+            ten.push((*key, page.to_vec()));
+        }
+        unit.source_len.into()
+    });
+    let mut least = f64::MAX;
+    for _ in 0..9 {
+        let start = Instant::now();
+        for (key, page) in &ten {
+            std::hint::black_box(generate(HostCpu::default(), &Model::ANDROID, key, Some(7), page, &mut unit)).expect("a block");
+        }
+        least = least.min(start.elapsed().as_nanos() as f64);
+    }
+    println!("{:.0} ns for a block of 10 instructions, over {} of them", least / ten.len() as f64, ten.len());
+
     // What iced-x86's encoder alone would take for the same host code, for emit.rs to be worth having.
     let mut all = Vec::new();
     let mut translated = 0;
