@@ -100,7 +100,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `DEBUG_SURFACE` broadcast for tiles, complications and watch faces. Native, the guest agent, is missing.
     ("wear", Platform::Android, Support::Missing, Support::All),
     // A still screen (#2448). Native: emu's count of the frames the guest posts (console `frames`).
-    // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
+    // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). `criterion:
+    // jank`'s native path is the guest agent's `gfxinfo` dump (#4556), from API 30. iOS has
     // one path (the display's frame callback) and refuses `backend`.
     ("wait_idle", Platform::Android, Support::All, Support::All),
     // `app_compat` (#2589), from API 30. Native: `cmd activity compat` through simee's own adb
@@ -457,7 +458,7 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "screenshot" => &["png", "jpeg", "raw", "path"],
         // How long each waited and how many changes it saw: the paths poll at different rates and
         // count different frames (every window vs the app's). Which app stock counted is its own.
-        "wait_idle" => &["waited_ms", "frames", "bundle_id", "first_frame_ms"],
+        "wait_idle" => &["waited_ms", "frames", "polls", "bundle_id", "first_frame_ms"],
         // What each path ran: `am`'s or `pm`'s command lines, or the agent's binder calls.
         "intent" => &["command"],
         // Which process the app got: each path starts it anew.

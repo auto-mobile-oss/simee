@@ -23,7 +23,8 @@
 //! services' own shell commands and dumps, as `appops`, `cmd notification`, `pm` and `dumpsys` run
 //! them (`sim_core::app_ops::Command`'s request). And `system` and `clock`'s (#2661): `cmd
 //! notification set_dnd` and `cmd alarm set-time` the same way, and `{"op": "clock"}`, the guest's
-//! wall clock and zone.
+//! wall clock and zone. And `wait_idle`'s jank criterion (#4556): the activity service's dump for
+//! the app in front, and the app's `gfxinfo` report and its reset.
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
@@ -457,6 +458,8 @@ mod tests {
             assert!(served.contains(&format!("case \"{service}\":")), "{c:?}: no case for {service}");
             assert!(served.contains(&format!("args[0].equals(\"{verb}\")")), "{c:?}: `{service} {verb}` isn't served");
         }
+        // `wait_idle`'s jank criterion (#4556).
+        assert!(served.contains("service.equals(\"gfxinfo\")") && served.contains("args[1].equals(\"reset\")"));
         // `device_resources`' (#2519), whose lines are written out in sim-api.
         let mut lines = vec![("activity", "get-current-user"), ("role", "get-role-holders"), ("package", "list"), ("package", "dump")];
         // `intent`'s dry run (#4966).

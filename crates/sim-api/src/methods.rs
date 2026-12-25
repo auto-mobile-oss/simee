@@ -1051,11 +1051,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          so another process's animation (the launcher's, System UI's) isn't seen; auto prefers native. Within 500 ms of an \
          input simee sent the device (tap, swipe, scroll, key, button, type, ...), it also waits for a change after it, the \
          input's first frame, at most until 500 ms after the input, so the old screen isn't answered as still; after_input=false \
-         skips that. criterion jank (Android, stock only; #4477, native: #4556) swaps that for AutoMobile's reading of the app's \
+         skips that. criterion jank (Android) swaps that for AutoMobile's reading of the app's \
          `dumpsys gfxinfo` (bundle_id or the app in front), zeroed first and read every 17 ms: still when no new missed vsync, slow UI \
          thread or missed deadline has come, and p50 and p90 are under 100 ms and p95 under 200 ms (once 5 frames are drawn and new \
-         ones came), for quiet_ms (60 by default); it answers waited_ms, polls, criterion and bundle_id, ignores after_input, and \
-         refuses backend native. Returns waited_ms and frames (changes seen), first_frame_ms after an input (ms from it to its first \
+         ones came), for quiet_ms (60 by default); native reads the report through simee's guest agent (Android 11 and later), \
+         stock with an adb shell a read; it answers waited_ms, polls, criterion and bundle_id, and ignores after_input. Returns waited_ms and frames (changes seen), first_frame_ms after an input (ms from it to its first \
          frame; null when none came), on Android backend_used, fallback_reason after a fallback and bundle_id on the stock path, and \
          with screenshot the still screen as screenshot returns it (path, else base64 in `png`)",
     ),

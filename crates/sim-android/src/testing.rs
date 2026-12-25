@@ -2053,6 +2053,7 @@ case "$2" in
       echo "  topResumedActivity=ActivityRecord{6d5b2c1 u0 $pkg/.MainActivity t12}";;
     # The foreground app's frame report (#665's Tier B).
     "dumpsys gfxinfo com.example.app") printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
+    "dumpsys gfxinfo com.example.app reset") ;;
     # wait_idle's stock count (#2448): a still app, two processes.
     "dumpsys gfxinfo com.example.app | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 120\n  Total frames rendered: 4\n';;
     "dumpsys gfxinfo com.example.other | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 9\n';;
@@ -3807,6 +3808,7 @@ impl FakeSettingsAgent {
             ("dump", "notification", args) => format!("dumpsys notification {}", args.join(" ")),
             ("dump", "package", args) => format!("dumpsys package {}", quoted(args)),
             ("dump", "activity", ["activities"]) => "dumpsys activity activities".to_owned(),
+            ("dump", "gfxinfo", [package] | [package, "reset"]) if !package.is_empty() => format!("dumpsys gfxinfo {}", args.join(" ")),
             _ => return json!({"ok": false, "code": "bad", "error": format!("this agent doesn't serve `{label}`")}),
         };
         // The alarm service's `set-time` (#2661) moves the fake guest's clock, as its `cmd` shim does.

@@ -99,7 +99,7 @@ fn said_failed(what: &str, out: &str) -> Result<(), String> {
 /// The package of the first resumed activity in `dumpsys activity activities`' lines
 /// (`topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}`; before
 /// API 29, `mResumedActivity: ...`).
-fn foreground_package(out: &str) -> Option<String> {
+pub fn foreground_package(out: &str) -> Option<String> {
     out.lines()
         .filter(|l| l.contains("topResumedActivity=") || l.contains("mResumedActivity:"))
         .find_map(|l| l.split_whitespace().find_map(|w| w.split_once('/').map(|(p, _)| p)).and_then(|p| package_name(p).ok()))
