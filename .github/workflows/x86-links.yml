@@ -1,0 +1,64 @@
+name: x86 links
+
+# This lane's branches only, and few jobs, as they share the runners with everybody: the tests on each, a kernel's boots on work/x86-links, and
+# on work/x86-links-compare the same guests on this commit and on BEFORE, by turns on one runner. Dropped before a pull request.
+on:
+  push:
+    branches: [work/x86-links-stack2]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-links-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DIST_DEBUG: line-tables-only
+  CARGO_NET_RETRY: 10
+  # What work/x86-links began with, or another.
+  BEFORE: d34c4613debfc13414752f6d714eaa93600a11b0
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      - run: lscpu | grep 'Model name'
+      - env:
+          # Without KVM the comparison with the CPU fails, not passes.
+          EMU_X86DIFF_NEEDS_KVM: 1
+        run: |
+          mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
+          cargo test --locked --no-fail-fast "${p[@]}" --all-targets
+      - if: ${{ !cancelled() }}
+        run: EMU_X86_CHECK=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
+      - if: ${{ !cancelled() }}
+        run: EMU_X86_COUNT=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
+      - if: ${{ !cancelled() }}
+        run: cargo fmt --all --check
+      - name: Clippy as linux-lint has it, for these crates and those above them
+        if: ${{ !cancelled() }}
+        run: |
+          mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
+          cargo clippy --locked "${p[@]}" -p simee-emu-vmm --all-targets -- -D warnings
+      - run: python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
+      - run: cargo test --locked --profile dist -p simee-emu-x86soft --test kernel --no-run
+      - name: To the first program, translated
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: env SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" cargo test --locked --profile dist -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_runs
+      - name: To the first program, counted
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: env EMU_X86_COUNT=1 SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" cargo test --locked --profile dist -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_runs
+      - name: To the first program, checked
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: env EMU_X86_CHECK=100 SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" cargo test --locked --profile dist -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_runs
