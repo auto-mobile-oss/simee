@@ -308,12 +308,13 @@ fn interrupts_from_another_thread_wake_it() {
 fn code_that_changes_itself() {
     let ran = run(|a| {
         let (mut again, mut patch) = (a.create_label(), a.create_label());
+        a.lea(rcx, qword_ptr(patch))?;
         a.xor(edi, edi)?;
         a.xor(ebx, ebx)?;
         a.set_label(&mut again)?;
         a.inc(edi)?;
         // Over the immediate of the instruction right behind it.
-        a.mov(dword_ptr(patch) + 1, edi)?;
+        a.mov(dword_ptr(rcx + 1), edi)?;
         a.set_label(&mut patch)?;
         a.mov(eax, 0x1000_0000)?;
         a.add(ebx, eax)?;

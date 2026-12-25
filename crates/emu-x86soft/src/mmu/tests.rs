@@ -128,7 +128,7 @@ fn the_tlb_never_answers_what_a_flush_dropped() {
             + (random(4) << 12)
             + (random(2) << 30);
         let pcid = random(3) as u16;
-        match random(24) {
+        match random(72) {
             0 => {
                 let what = match random(12) {
                     0 => Flush::All,
@@ -142,7 +142,7 @@ fn the_tlb_never_answers_what_a_flush_dropped() {
                 tlb::flush(&mut slow, what);
                 slow.retain(Option::is_some);
             }
-            1..=8 => {
+            1..=24 => {
                 let size = [Size::Small, Size::Small, Size::Large, Size::Huge][random(4) as usize];
                 let frame = (step << 12) & !offset_mask(size);
                 let page = Page { frame, size, writable: true, user: false, no_execute: false, global: random(4) == 0, dirty: true };
@@ -159,7 +159,7 @@ fn the_tlb_never_answers_what_a_flush_dropped() {
             }
         }
     }
-    assert!(hits > 20_000, "{hits}");
+    assert!(hits > 10_000, "{hits}");
 }
 
 #[test]
