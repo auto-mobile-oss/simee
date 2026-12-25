@@ -1,0 +1,13 @@
+Found by: guests a_page_of_user_code_at_three_addresses
+
+--- a/crates/emu-x86cache/src/books.rs
++++ b/crates/emu-x86cache/src/books.rs
+@@ -373,7 +373,7 @@ impl Books {
+             ExitKind::SamePage if from.key.page() == to.key.page() => {
+                 // A shared block's start sets the page's address, which `from` has.
+                 let shared = to.key.mode() & u64::from(CodeMode::SHARED) != 0;
+-                Some(to.entry + if shared { emu_x86gen::SHARED_INNER } else { 0 })
++                Some(to.entry + if shared { 0 } else { 0 })
+             }
+             // No exit changes the mode: the interpreter does that.
+             ExitKind::OtherPage if from.key.mode() == to.key.mode() => to.outer,

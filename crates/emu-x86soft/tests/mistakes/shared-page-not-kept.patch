@@ -1,0 +1,13 @@
+Found by: guests a_page_of_user_code_at_three_addresses
+
+--- a/crates/emu-x86gen/src/link.rs
++++ b/crates/emu-x86gen/src/link.rs
+@@ -144,7 +144,7 @@ impl Gen<'_> {
+         // lea r11, [r11 - offset]; mov gs:[PAGE_BASE], r11
+         let base = area::PAGE_BASE as u32;
+         self.asm
+-            .template([0x4d, 0x8d, 0x9b, 0, 0, 0, 0, 0x65, 0x4c, 0x89, 0x1c, 0x25, 0, 0, 0, 0], [(3, offset.wrapping_neg()), (12, base)]);
++            .template([0x4d, 0x8d, 0x9b, 0, 0, 0, 0, 0x65, 0x4c, 0x8b, 0x1c, 0x25, 0, 0, 0, 0], [(3, offset.wrapping_neg()), (12, base)]);
+         debug_assert_eq!(self.asm.here(), SHARED_INNER);
+         let left = Rm::area(area::SHARED_LEFT);
+         self.asm.mov(SCRATCH2, RCX);
