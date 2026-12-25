@@ -516,7 +516,7 @@ impl Area {
     }
 
     /// Whether to make the access that missed again. Not when it was the last to be filled too: what was inserted doesn't
-    /// allow it, or it goes over the end of a page.
+    /// allow it.
     fn filled(&mut self, blocks: &dyn Blocks, last: &mut Option<(u64, Access)>) -> bool {
         let (va, access) = self.missed();
         last.replace((va, access)) != Some((va, access)) && blocks.fill(self, va, access)

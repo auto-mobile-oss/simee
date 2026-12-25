@@ -183,22 +183,19 @@ fn a_miss_is_filled_on_the_spot() {
         (VA + 0x18, None, false, 1, miss(VA + 0x18)),
         // It said yes and inserted nothing: once is enough.
         (VA + 0x18, None, true, 1, miss(VA + 0x18)),
-        // Over the end of the page, the next of which isn't there.
-        (VA + 0xffc, page, true, 1, miss(VA + 0xffc)),
+        // Over the end of the page: the interpreter's at once.
+        (VA + 0xffc, page, true, 0, Left::Interpret),
         (VA + 0x18, page, true, 1, Left::Interpret),
         // It is there now.
         (VA + 0x18, None, false, 0, Left::Interpret),
     ] {
-        if asks == 1 {
-            rig.area.flush(Flush::All);
-        }
         let mut expect = fill(&mut rig.area, rflags::ZF);
         rig.area.state().gpr[1] = va;
         expect.gpr[1] = va;
         let blocks = Filling { rig: &rig.blocks, with, answer, asked: Mutex::default() };
         assert_eq!(rig.area.run(&rig.code, &rig.memory, &blocks, block), end, "{va:#x}");
         assert_eq!(blocks.asked.into_inner().expect("no panic"), vec![(va, access); asks]);
-        if end == Left::Interpret {
+        if end == Left::Interpret && va == VA + 0x18 {
             (expect.gpr[0], expect.rip) = ((77 << 16) | 3, PC + 3);
         } else {
             expect.rip = PC;
