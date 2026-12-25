@@ -197,6 +197,28 @@ SH
     echo $?
   )"
   git -C "$fixture" checkout -q -- .shellcheckrc docs/a.md
+
+  # A local shfmt other than CI's pin judges only the changed scripts. The pin is read from the real
+  # lint-tools action, given a version nobody has: the check fails when the pin moves elsewhere.
+  mkdir -p "$fixture/.github/actions/lint-tools"
+  sed 's/shfmt@[0-9.]*/shfmt@0.0.1/' "$repo/.github/actions/lint-tools/action.yml" >"$fixture/.github/actions/lint-tools/action.yml"
+  printf '%s' $'#!/usr/bin/env bash\nif true; then\n        echo hi\nfi\n' >"$fixture/scripts/old-ugly.sh"
+  git -C "$fixture" add -A
+  git -C "$fixture" -c user.name=test -c user.email=test@example.com commit -q -m ugly
+  git -C "$fixture" update-ref refs/remotes/origin/main HEAD
+  check "lint.sh finds the shfmt version CI pins" "$(
+    says "CI pins 0.0.1" shfmt
+    echo $?
+  )"
+  check "shfmt at another version leaves an unchanged script" "$(
+    ok lint shfmt
+    echo $?
+  )"
+  printf '# edited\n' >>"$fixture/scripts/old-ugly.sh"
+  check "shfmt at another version still fails a changed script" "$(
+    not lint shfmt
+    echo $?
+  )"
 fi
 
 check "lint.sh refuses a linter it doesn't know" "$(
