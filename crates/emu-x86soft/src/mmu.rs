@@ -17,6 +17,7 @@ use emu_x86walk::{
 
 use crate::irq::{self, Irq, Mail};
 use crate::time::Source;
+use crate::translate::Code;
 use crate::{Board, Counters, Inner};
 
 const PAGE: usize = 4096;
@@ -132,15 +133,6 @@ impl Tlb {
     }
 }
 
-/// Who has to know about a store before the guest can learn of it: the code cache, whose blocks were translated from RAM.
-pub(crate) trait Watch {
-    /// Runs `write`, which stores `len` bytes at the physical address `at`. True when there were blocks made from what was there:
-    /// then [`Watch::settle`] has to follow, outside the guest.
-    fn store(&self, at: u64, len: u64, write: &mut dyn FnMut()) -> bool;
-    /// Returns once no vCPU runs a block that `cpu` took away.
-    fn settle(&self, cpu: usize);
-}
-
 /// Everything a vCPU's instructions reach outside its registers.
 pub(crate) struct Bus<'a> {
     pub cpu: usize,
@@ -153,7 +145,7 @@ pub(crate) struct Bus<'a> {
     /// While the vCPU runs guest instructions, in either engine: it may be using any page of guest memory.
     pub inside: Option<Inside<'a>>,
     /// With translated code only.
-    pub code: Option<&'a dyn Watch>,
+    pub code: Option<Code<'a>>,
     pub irq: Irq,
     pub tlb: Tlb,
     /// What has left `tlb` and has to leave the area's TLB too, when there is one.
@@ -178,7 +170,7 @@ impl<'a> Bus<'a> {
             mail: &inner.mail,
             grace: &inner.grace,
             inside: None,
-            code: None,
+            code: inner.code(),
             irq,
             tlb: Tlb::new(),
             flushes: Vec::new(),
@@ -199,7 +191,7 @@ impl<'a> Bus<'a> {
     }
 
     /// Does what may take long, or wait for this very vCPU to be out of the guest.
-    fn outside<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+    pub fn outside<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let was_inside = self.inside.take().is_some();
         let result = f(self);
         if was_inside {
@@ -270,9 +262,11 @@ impl<'a> Bus<'a> {
     /// Runs `write`, a store to physical memory, and has the blocks made from those bytes taken away.
     fn watched(&mut self, at: u64, len: usize, write: &mut dyn FnMut()) {
         let Some(code) = self.code else { return write() };
-        if code.store(at, len as u64, write) {
+        let removed = code.store(at, len as u64, write);
+        if !removed.gone().is_empty() {
             self.counters.watched_writes += 1;
-            self.outside(|b| code.settle(b.cpu));
+            self.counters.invalidated += removed.gone().len() as u64;
+            self.outside(|b| code.settle(&removed, Some(b.cpu)));
         }
     }
 

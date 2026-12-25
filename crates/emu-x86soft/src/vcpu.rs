@@ -10,11 +10,12 @@ use emu_x86interp::{Env, Flush, Shutdown, deliver, step, turn};
 use crate::irq::{Irq, Start, request};
 use crate::mmu::Bus;
 use crate::time::NEVER;
-use crate::{Board, End, Inner};
+use crate::translate::Ahead;
+use crate::{Board, End, Inner, Registers};
 
 /// What the interpreter decoded last at each place, by the low bits of the address. The bytes are compared each time, so
 /// nothing has to be dropped when the guest changes its code.
-struct Decoded {
+pub(crate) struct Decoded {
     at: Box<[Option<Known>]>,
 }
 
@@ -23,6 +24,8 @@ struct Known {
     pc: u64,
     mode: CodeSize,
     len: usize,
+    /// No block begins with it.
+    refused: bool,
     bytes: [u8; MAX_LEN],
     insn: Insn,
 }
@@ -35,8 +38,8 @@ impl Decoded {
         Decoded { at: vec![None; KNOWN].into() }
     }
 
-    /// The instruction at RIP, if it is all in one page and nothing is wrong with it. [`turn`] finds out about the others.
-    fn next(&mut self, s: &CpuState, bus: &mut Bus<'_>) -> Option<Insn> {
+    /// What is known of the instruction at RIP, if it is all in one page and nothing is wrong with it. [`turn`] finds out about the others.
+    fn next(&mut self, s: &CpuState, bus: &mut Bus<'_>) -> Option<&mut Known> {
         let mode = s.code_size();
         // Outside 64-bit mode CS has a base and a limit.
         let at = if mode == CodeSize::Bits64 { s.rip } else { s.seg[seg::CS].base.wrapping_add(s.rip) & 0xffff_ffff };
@@ -53,23 +56,35 @@ impl Decoded {
                     CodeSize::Bits64 => Mode::Bits64,
                 };
                 let insn = decode(&Model::ANDROID, size, &bytes[..have], s.rip).ok()?;
-                slot.insert(Known { pc: s.rip, mode, len: insn.next_pc().wrapping_sub(s.rip) as usize, bytes, insn })
+                slot.insert(Known { pc: s.rip, mode, len: insn.next_pc().wrapping_sub(s.rip) as usize, refused: false, bytes, insn })
             }
         };
         let fits = mode == CodeSize::Bits64 || s.rip + known.len as u64 - 1 <= u64::from(s.seg[seg::CS].limit);
-        fits.then_some(known.insn)
+        fits.then_some(known)
+    }
+
+    /// Notes that no block begins with the instruction at RIP.
+    pub fn refuse(&mut self, s: &CpuState, bus: &mut Bus<'_>) {
+        if let Some(known) = self.next(s, bus) {
+            known.refused = true;
+        }
+    }
+
+    pub fn is_refused(&mut self, s: &CpuState, bus: &mut Bus<'_>) -> bool {
+        self.next(s, bus).is_some_and(|known| known.refused)
     }
 }
 
 /// DR7's bits that turn a breakpoint on (SDM 20.2.4).
-const DR7_ENABLED: u64 = 0xff;
+pub(crate) const DR7_ENABLED: u64 = 0xff;
 
 pub(crate) struct Vcpu<'a> {
     inner: &'a Inner,
     cpu: usize,
-    s: CpuState,
-    bus: Bus<'a>,
-    decoded: Decoded,
+    pub regs: Registers,
+    pub bus: Bus<'a>,
+    pub decoded: Decoded,
+    pub ahead: Ahead,
     /// The timer as `deadline` was worked out from it: what the APIC said, and the TSC's offset.
     timer: (Option<Wake>, u64),
     /// The counter's value when it is due.
@@ -83,7 +98,14 @@ impl<'a> Vcpu<'a> {
         let irq = Irq::new(Lapic::new(cpu as u32, cpu == 0));
         let mut bus = Bus::new(inner, cpu, board, irq);
         bus.offset = s.msr.tsc_offset;
-        Vcpu { inner, cpu, s, bus, decoded: Decoded::new(), timer: (None, 0), deadline: NEVER, armed: NEVER }
+        let regs = match inner.translator.as_ref().and_then(|t| t.take_area(cpu)) {
+            Some(mut area) => {
+                *area.state() = s;
+                Registers::Area(area)
+            }
+            None => Registers::Own(Box::new(s)),
+        };
+        Vcpu { inner, cpu, regs, bus, decoded: Decoded::new(), ahead: Ahead::default(), timer: (None, 0), deadline: NEVER, armed: NEVER }
     }
 
     pub fn run(mut self) -> End {
@@ -102,28 +124,39 @@ impl<'a> Vcpu<'a> {
         *self.inner.counters(self.cpu) = self.bus.counters;
     }
 
+    fn is_rung(&self) -> bool {
+        match &self.regs {
+            Registers::Own(_) => self.inner.mail[self.cpu].bell.is_rung(),
+            Registers::Area(area) => area.has_requests(),
+        }
+    }
+
     /// What there is to do before the next instruction, and then that.
     fn once(&mut self) -> Option<End> {
-        if self.inner.mail[self.cpu].bell.is_rung()
+        if self.is_rung()
             && let Some(end) = self.requests()
         {
             return Some(end);
         }
-        if self.bus.irq.lapic.next_timer() != self.timer.0 || self.s.msr.tsc_offset != self.timer.1 {
+        if self.bus.irq.lapic.next_timer() != self.timer.0 || self.regs.get().msr.tsc_offset != self.timer.1 {
             self.set_timer();
         }
         // One that waits for a startup IPI takes nothing else (SDM table 11-1, note 1).
-        if self.s.activity != Activity::WaitForSipi
-            && let Some(event) = self.bus.irq.take(&self.s)
-            && let Err(Shutdown) = deliver(&mut self.s, &mut self.bus, event)
+        if self.regs.get().activity != Activity::WaitForSipi
+            && let Some(event) = self.bus.irq.take(self.regs.get())
+            && let Err(Shutdown) = deliver(self.regs.get_mut(), &mut self.bus, event)
         {
             return Some(self.shutdown("a fault while delivering a double fault"));
         }
-        if self.s.activity != Activity::Running {
+        if self.regs.get().activity != Activity::Running {
             self.wait();
             return None;
         }
-        if self.instruction().is_err() {
+        let ran = match self.bus.code {
+            Some(code) => self.translated(code),
+            None => self.instruction(),
+        };
+        if ran.is_err() {
             return Some(self.shutdown("a fault while delivering a double fault"));
         }
         self.bus.unsupported.map(|what| self.shutdown(what))
@@ -132,7 +165,10 @@ impl<'a> Vcpu<'a> {
     #[cold]
     fn requests(&mut self) -> Option<End> {
         let mail = &self.inner.mail[self.cpu];
-        let bits = mail.bell.take();
+        let bits = match &mut self.regs {
+            Registers::Own(_) => mail.bell.take(),
+            Registers::Area(area) => area.take_requests(),
+        };
         if let Some(inside) = &self.bus.inside {
             inside.point();
         }
@@ -151,12 +187,13 @@ impl<'a> Vcpu<'a> {
             match self.bus.irq.collect(mail) {
                 Some(Start::Init) => self.init(),
                 // Only a CPU that waits for it takes one (SDM 10.4.4.1).
-                Some(Start::At(page)) if self.s.activity == Activity::WaitForSipi => {
-                    let cs = &mut self.s.seg[seg::CS];
+                Some(Start::At(page)) if self.regs.get().activity == Activity::WaitForSipi => {
+                    let s = self.regs.get_mut();
+                    let cs = &mut s.seg[seg::CS];
                     cs.selector = u16::from(page) << 8;
                     cs.base = u64::from(page) << 12;
-                    self.s.rip = 0;
-                    self.s.activity = Activity::Running;
+                    s.rip = 0;
+                    s.activity = Activity::Running;
                 }
                 _ => {}
             }
@@ -166,7 +203,7 @@ impl<'a> Vcpu<'a> {
 
     /// INIT: as after a reset, but for what SDM table 11-1 says it keeps.
     fn init(&mut self) {
-        let old = &self.s;
+        let old = self.regs.all();
         let mut s = CpuState::reset(self.cpu == 0);
         s.fpu = old.fpu.clone();
         // CD and NW stay as they were.
@@ -174,14 +211,14 @@ impl<'a> Vcpu<'a> {
         s.cr0 = s.cr0 & !CACHES | old.cr0 & CACHES;
         // The MSRs stay, but for EFER.
         s.msr = emu_x86cpu::Msrs { efer: s.msr.efer, ..old.msr };
-        self.s = s;
-        self.bus.flush(&self.s, Flush::All);
+        *old = s;
+        self.bus.flush(old, Flush::All);
     }
 
     /// Brings the local APIC's timer up to now.
     fn expire(&mut self) {
         let source = &self.inner.source;
-        let now = source.at(source.now(), self.s.msr.tsc_offset);
+        let now = source.at(source.now(), self.regs.get().msr.tsc_offset);
         self.bus.irq.change().advance(now);
     }
 
@@ -190,8 +227,8 @@ impl<'a> Vcpu<'a> {
     fn set_timer(&mut self) {
         let source = &self.inner.source;
         loop {
-            self.bus.offset = self.s.msr.tsc_offset;
-            self.timer = (self.bus.irq.lapic.next_timer(), self.s.msr.tsc_offset);
+            self.bus.offset = self.regs.get().msr.tsc_offset;
+            self.timer = (self.bus.irq.lapic.next_timer(), self.regs.get().msr.tsc_offset);
             let now = source.now();
             self.deadline = source.when(self.timer.0, now, self.timer.1);
             if self.deadline > now {
@@ -216,7 +253,11 @@ impl<'a> Vcpu<'a> {
         // This thread keeps the time itself, which saves waking the other one.
         self.arm(NEVER);
         self.bus.inside = None;
-        self.inner.mail[self.cpu].bell.wait(self.inner.source.moment(self.deadline));
+        let until = self.inner.source.moment(self.deadline);
+        match &mut self.regs {
+            Registers::Own(_) => self.inner.mail[self.cpu].bell.wait(until),
+            Registers::Area(area) => area.wait(until),
+        }
         self.bus.enter();
         if self.inner.source.now() >= self.deadline {
             self.expire();
@@ -229,25 +270,27 @@ impl<'a> Vcpu<'a> {
     }
 
     /// Runs the instruction at RIP, or enters the handler of the exception it raises.
-    fn instruction(&mut self) -> Result<(), Shutdown> {
+    pub fn instruction(&mut self) -> Result<(), Shutdown> {
         self.bus.counters.interpreted += 1;
-        let (s, bus) = (&mut self.s, &mut self.bus);
+        let bus = &mut self.bus;
+        let s = self.regs.get();
         // Nothing but the instruction itself: no trap after it, and no breakpoints.
         if s.rflags & rflags::TF == 0
             && s.dr[7] & DR7_ENABLED == 0
-            && let Some(insn) = self.decoded.next(s, bus)
+            && let Some(insn) = self.decoded.next(s, bus).map(|known| known.insn)
         {
+            let s = self.regs.all();
             return match step(s, bus, &insn) {
                 Ok(_) => Ok(()),
                 Err(e) => deliver(s, bus, Event::Exception(e)),
             };
         }
-        turn(s, bus, &Model::ANDROID).map(|_| ())
+        turn(self.regs.all(), bus, &Model::ANDROID).map(|_| ())
     }
 
     /// Why the vCPU stopped, with what somebody needs who wants to know how it came to that.
     fn shutdown(&self, why: &str) -> End {
-        let s = &self.s;
+        let s = self.regs.get();
         let mut text = format!("{why}: rip {:x} rflags {:x} cpl {}\n", s.rip, s.rflags, s.cpl());
         for (name, value) in "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split(' ').zip(s.gpr) {
             let _ = write!(text, "{name} {value:x} ");

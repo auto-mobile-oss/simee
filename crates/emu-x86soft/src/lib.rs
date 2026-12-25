@@ -13,6 +13,7 @@ mod mmu;
 mod smc;
 mod smp;
 mod time;
+mod translate;
 mod vcpu;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,10 +25,11 @@ use emu_lapic::Lapic;
 use emu_x86cache::Grace;
 use emu_x86cpu::{Activity, CpuModel, CpuState};
 pub use emu_x86run::Error;
-use emu_x86run::{Counter, Memory};
+use emu_x86run::{Area, Counter, Memory};
 
 use crate::irq::{Mail, request};
 use crate::time::{Alarm, Source};
+use crate::translate::{Code, Translator};
 use crate::vcpu::Vcpu;
 
 /// The machine around the CPUs. Called on a vCPU's thread, which counts as out of the guest meanwhile.
@@ -108,6 +110,41 @@ struct Inner {
     /// Who is in the guest.
     grace: Grace,
     boot: Mutex<CpuState>,
+    /// With [`Engine::Translate`].
+    translator: Option<Translator>,
+}
+
+/// Where a vCPU's registers are.
+enum Registers {
+    /// For the interpreter alone.
+    Own(Box<CpuState>),
+    /// Where translated code has them.
+    Area(Box<Area>),
+}
+
+impl Registers {
+    fn get(&self) -> &CpuState {
+        match self {
+            Registers::Own(s) => s,
+            Registers::Area(area) => area.registers(),
+        }
+    }
+
+    /// To change, but for the x87's and MMX's: what is written there is lost.
+    fn get_mut(&mut self) -> &mut CpuState {
+        match self {
+            Registers::Own(s) => s,
+            Registers::Area(area) => area.registers_mut(),
+        }
+    }
+
+    /// All of them. Dearer after translated code: the x87's have to be fetched from the CPU.
+    fn all(&mut self) -> &mut CpuState {
+        match self {
+            Registers::Own(s) => s,
+            Registers::Area(area) => area.state(),
+        }
+    }
 }
 
 impl Inner {
@@ -123,7 +160,12 @@ impl Inner {
             alarm: Alarm::new(cpus),
             grace: Grace::new(cpus),
             boot: Mutex::new(CpuState::reset(true)),
+            translator: None,
         }
+    }
+
+    fn code(&self) -> Option<Code<'_>> {
+        self.translator.as_ref().map(|translator| Code { inner: self, translator })
     }
 
     fn counters(&self, cpu: usize) -> MutexGuard<'_, Counters> {
@@ -143,14 +185,21 @@ fn unavailable(what: &str) -> Error {
 
 impl Machine {
     pub fn new(config: Config) -> Result<Arc<Machine>, Error> {
-        let Config { cpus, ram, model, engine, clock, .. } = config;
+        let Config { cpus, ram, model, engine, code_cache, clock } = config;
         if cpus != 1 {
             return Err(unavailable("simee's own x86-64 CPU has one vCPU so far (#4840)"));
         }
+        let ram_pages = ram.regions().map(|(at, len)| (at + len).div_ceil(4096)).max().unwrap_or(0) as usize;
+        let mut inner = Inner::new(cpus, ram, model, clock);
         if engine == Engine::Translate {
-            return Err(unavailable("translated code isn't joined to the machine yet (#4838)"));
+            let translator = Translator::new(code_cache, ram_pages, cpus)?;
+            // Before anybody can send a vCPU something: its requests go to the area from the start.
+            for (cpu, mail) in inner.mail.iter().enumerate() {
+                mail.bell.set_area(translator.area(cpu));
+            }
+            inner.translator = Some(translator);
         }
-        let inner = Arc::new(Inner::new(cpus, ram, model, clock));
+        let inner = Arc::new(inner);
         // CPUID would tell the guest a rate that its clock doesn't keep.
         if inner.source.error() > 1000 {
             return Err(unavailable("the CPU model's TSC doesn't go at the host's rate: see tsc_hz()"));
@@ -191,8 +240,12 @@ impl Machine {
     }
 
     /// A device wrote guest RAM. Before the guest can learn that it did.
-    pub fn ram_written(&self, _at: u64, _len: u64) {
-        // The interpreter compares an instruction's bytes each time it runs it.
+    pub fn ram_written(&self, at: u64, len: u64) {
+        // The interpreter needs no word of it: it compares an instruction's bytes each time.
+        if let Some(code) = self.inner.code() {
+            let removed = code.store(at, len, || ());
+            code.settle(&removed, None);
+        }
     }
 
     pub fn map_host(&self, range: HostRange, at: u64) -> Result<(), Error> {
