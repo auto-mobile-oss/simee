@@ -91,13 +91,14 @@ pub trait ShmWindow: Send + Sync {
     /// capset tells the guest to allocate in it (`emu_gfxstream::capset::for_guest`, #1260).
     /// Required: a default would let a window that maps a coarser granule advertise 4096.
     fn page(&self) -> u32;
-    /// Removes the mapping at `offset` (`len` bytes) that [`ShmWindow::map`] made.
-    fn unmap(&self, offset: u64, len: usize);
+    /// Removes the mapping at `offset` (`len` bytes) that [`ShmWindow::map`] made. An error means the
+    /// guest may still reach the blob's host memory, which must then not be freed.
+    fn unmap(&self, offset: u64, len: usize) -> Result<(), String>;
     /// [`ShmWindow::unmap`] while the device is being stopped. A frontend may be the one stopping
     /// it and wait for that to finish before it reads anything else, so a window that would ask
     /// the frontend to unmap defers it (to before its next map) instead of waiting on an answer.
-    fn unmap_stopping(&self, offset: u64, len: usize) {
-        self.unmap(offset, len);
+    fn unmap_stopping(&self, offset: u64, len: usize) -> Result<(), String> {
+        self.unmap(offset, len)
     }
     /// Blob `id` is gone: anything kept to map it again can go.
     fn forget(&self, _id: u32) {}
@@ -120,8 +121,8 @@ impl ShmWindow for HvWindow {
             .map_err(|e| format!("{}: {e}", if cfg!(target_os = "linux") { "KVM memory slot" } else { "hv_vm_map" }))
     }
 
-    fn unmap(&self, offset: u64, len: usize) {
-        let _ = crate::hv::unmap_raw(self.base + offset, len);
+    fn unmap(&self, offset: u64, len: usize) -> Result<(), String> {
+        crate::hv::unmap_raw(self.base + offset, len).map_err(|e| e.to_string())
     }
 
     fn page(&self) -> u32 {
@@ -440,6 +441,38 @@ fn complete(pending: &mut Vec<Pending>, ids: &FenceIds, f: &Fence) -> Vec<Pendin
     if ids.stale(f) { Vec::new() } else { retire(pending, f) }
 }
 
+/// Removes `res`'s mapping from the guest, if it has one: whether it had. On an error the mapping
+/// stays recorded, and the caller keeps the renderer's memory: the guest can still reach it.
+fn unmap_from_guest(window: &dyn ShmWindow, id: u32, res: &mut Resource) -> Result<bool, u32> {
+    let Some((offset, len)) = res.mapped else { return Ok(false) };
+    if let Err(e) = window.unmap(offset, len) {
+        eprintln!("emu: gpu: blob {id} stays mapped at +{offset:#x} ({len:#x} bytes), so its memory is kept: {e}");
+        return Err(cmd::ERR_UNSPEC);
+    }
+    res.mapped = None;
+    Ok(true)
+}
+
+/// Has `unmap` remove each of `mappings` (resource, offset, length) from the guest, and `unmapped`
+/// told of each resource it did. Returns the ones the guest still has.
+fn unmap_all(
+    mut mappings: Vec<(u32, u64, usize)>,
+    unmap: impl Fn(u64, usize) -> Result<(), String>,
+    mut unmapped: impl FnMut(u32),
+) -> Vec<(u32, u64, usize)> {
+    mappings.retain(|&(id, offset, len)| match unmap(offset, len) {
+        Ok(()) => {
+            unmapped(id);
+            false
+        }
+        Err(e) => {
+            eprintln!("emu: gpu reset: blob {id} stays mapped at +{offset:#x} ({len:#x} bytes), so its memory is kept: {e}");
+            true
+        }
+    });
+    mappings
+}
+
 /// What a reset gives back to the renderer, in the order it does. The guest's mappings of blobs
 /// (resource, guest physical address, length) go at once, so the guest never reaches memory the
 /// renderer frees. The rest waits for the device's next activation ([`Leftovers`]): the
@@ -461,23 +494,40 @@ struct Release {
 /// then exits while that thread is still destroying them, racing the renderer's static
 /// destructors (a SIGSEGV at exit, in one of four stops). A reset is followed by an activation; a
 /// shutdown never is.
-static LEFTOVERS: Mutex<Leftovers> = Mutex::new(Leftovers { resources: Vec::new(), contexts: Vec::new() });
+static LEFTOVERS: Mutex<Leftovers> = Mutex::new(Leftovers { mapped: Vec::new(), resources: Vec::new(), contexts: Vec::new() });
 
 #[derive(Debug, Default, PartialEq)]
 struct Leftovers {
+    /// Mappings the reset couldn't remove from the guest (resource, offset, length): tried again
+    /// before anything is released.
+    mapped: Vec<(u32, u64, usize)>,
     resources: Vec<u32>,
     contexts: Vec<u32>,
 }
 
 impl Leftovers {
-    /// Keeps `r`'s resources and contexts (its mappings are gone already) for the next release.
+    /// Keeps `r`'s resources and contexts, and the mappings that wouldn't go, for the next release.
     fn keep(&mut self, r: Release) {
+        self.mapped.extend(r.unmap);
         self.resources.extend(r.resources);
         self.contexts.extend(r.contexts);
         for v in [&mut self.resources, &mut self.contexts] {
             v.sort_unstable();
             v.dedup();
         }
+    }
+
+    /// Takes out what must outlive this release because the guest still has `mapped`: the
+    /// resources, and every context, since a context's end frees the memory of the blobs made in it.
+    /// The contexts stay here for the release after; the resources are returned as live ones, so the
+    /// guest can't create over their ids and its next unref or reset tries the unmap again.
+    fn hold(&mut self, mapped: &[(u32, u64, usize)]) -> (Leftovers, Vec<(u32, Resource)>) {
+        if mapped.is_empty() {
+            return Default::default();
+        }
+        self.resources.retain(|id| mapped.iter().all(|m| m.0 != *id));
+        let live = mapped.iter().map(|&(id, offset, len)| (id, Resource { mapped: Some((offset, len)), ..Default::default() }));
+        (Leftovers { contexts: std::mem::take(&mut self.contexts), ..Default::default() }, live.collect())
     }
 }
 
@@ -703,19 +753,18 @@ impl Worker {
         self.pending.clear();
         self.scanout = None;
         let r = &self.cfg.renderer;
-        let release = release_all(&mut self.resources, &mut self.contexts);
+        let mut release = release_all(&mut self.resources, &mut self.contexts);
         self.legacy_asg.clear();
-        for &(id, offset, len) in &release.unmap {
-            self.cfg.window.unmap_stopping(offset, len);
-            let _ = r.unmap(id);
-        }
+        let mappings = release.unmap.len();
+        let unmap = |offset, len| self.cfg.window.unmap_stopping(offset, len);
+        release.unmap = unmap_all(release.unmap, unmap, |id| drop(r.unmap(id)));
         for &id in &release.resources {
             self.cfg.window.forget(id);
         }
         if self.cfg.verbose || trace() || unsignaled > 0 {
             eprintln!(
                 "emu: gpu reset: {} mappings removed in {} ms, {} contexts and {} resources left for the next boot; {unsignaled} of {waited} fences never signaled",
-                release.unmap.len(),
+                mappings - release.unmap.len(),
                 t.elapsed().as_millis(),
                 release.contexts.len(),
                 release.resources.len(),
@@ -726,10 +775,15 @@ impl Worker {
 
     /// Releases what the last reset left in the renderer ([`Leftovers`]), before the guest's
     /// first command.
-    fn release_leftovers(&self) {
-        let left = std::mem::take(&mut *leftovers());
+    fn release_leftovers(&mut self) {
+        let mut left = std::mem::take(&mut *leftovers());
         let r = &self.cfg.renderer;
         let t = Instant::now();
+        let unmap = |offset, len| self.cfg.window.unmap(offset, len);
+        let mapped = unmap_all(std::mem::take(&mut left.mapped), unmap, |id| drop(r.unmap(id)));
+        let (kept, live) = left.hold(&mapped);
+        *leftovers() = kept;
+        self.resources.extend(live);
         for &id in &left.resources {
             r.resource_unref(id);
         }
@@ -981,12 +1035,15 @@ impl Worker {
             }
             cmd::RESOURCE_UNREF => {
                 let id = le32(req, 24);
-                self.legacy_asg.unref(id);
-                if let Some(res) = self.resources.remove(&id) {
-                    if let Some((offset, len)) = res.mapped {
-                        self.cfg.window.unmap(offset, len);
-                        let _ = r.unmap(id);
+                if let Some(res) = self.resources.get_mut(&id) {
+                    match unmap_from_guest(&*self.cfg.window, id, res) {
+                        Ok(true) => drop(r.unmap(id)),
+                        Ok(false) => {}
+                        Err(refused) => return refused,
                     }
+                }
+                self.legacy_asg.unref(id);
+                if self.resources.remove(&id).is_some() {
                     self.cfg.window.forget(id);
                     if self.scanout.is_some_and(|s| s.resource == id) {
                         self.scanout = None;
@@ -1081,9 +1138,10 @@ impl Worker {
             cmd::RESOURCE_MAP_BLOB => self.map_blob(le32(req, 24), le64(req, 32), body),
             cmd::RESOURCE_UNMAP_BLOB => {
                 let id = le32(req, 24);
-                if let Some((offset, len)) = self.resources.get_mut(&id).and_then(|res| res.mapped.take()) {
-                    self.cfg.window.unmap(offset, len);
-                    let _ = r.unmap(id);
+                match self.resources.get_mut(&id).map(|res| unmap_from_guest(&*self.cfg.window, id, res)) {
+                    Some(Ok(true)) => drop(r.unmap(id)),
+                    Some(Err(refused)) => return refused,
+                    Some(Ok(false)) | None => {}
                 }
                 ok
             }
@@ -1340,6 +1398,59 @@ mod tests {
         assert_eq!(release_all(&mut resources, &mut contexts), Release::default(), "a second reset has nothing to give back");
     }
 
+    /// A window whose hypervisor refuses to unmap while `.0`.
+    struct Refusing(std::sync::atomic::AtomicBool);
+
+    impl ShmWindow for Refusing {
+        fn map(&self, _id: u32, _host: Option<HostRange>, _offset: u64, _len: usize) -> Result<(), String> {
+            Ok(())
+        }
+        fn page(&self) -> u32 {
+            4096
+        }
+        fn unmap(&self, _offset: u64, _len: usize) -> Result<(), String> {
+            if self.0.load(Ordering::Relaxed) { Err("no memory".into()) } else { Ok(()) }
+        }
+    }
+
+    #[test]
+    fn a_blob_the_guest_still_reaches_stays_recorded() {
+        let window = Refusing(true.into());
+        let mut res = Resource { mapped: Some((0x1_0000, 0x4000)), ..Default::default() };
+        assert_eq!(unmap_from_guest(&window, 3, &mut res), Err(cmd::ERR_UNSPEC));
+        assert_eq!(res.mapped, Some((0x1_0000, 0x4000)), "still mapped, so its memory stays");
+        window.0.store(false, Ordering::Relaxed);
+        assert_eq!(unmap_from_guest(&window, 3, &mut res), Ok(true), "the guest's second try");
+        assert_eq!((res.mapped, unmap_from_guest(&window, 3, &mut res)), (None, Ok(false)), "nothing left to unmap");
+    }
+
+    #[test]
+    fn a_reset_keeps_what_the_guest_still_reaches() {
+        let refuse_first = |offset: u64, _: usize| if offset == 0x1000 { Err("no memory".to_owned()) } else { Ok(()) };
+        let mut unmapped = Vec::new();
+        let still = unmap_all(vec![(3, 0x1000, 0x4000), (9, 0x8000, 0x1000)], refuse_first, |id| unmapped.push(id));
+        assert_eq!((still.as_slice(), unmapped.as_slice()), (&[(3, 0x1000, 0x4000)][..], &[9][..]));
+
+        let mut left = Leftovers::default();
+        left.keep(Release { unmap: still, resources: vec![1, 3, 9], contexts: vec![2, 4] });
+        assert_eq!(left.mapped, [(3, 0x1000, 0x4000)], "tried again at the next activation");
+        // Refused again: its resource is live in the next boot, and no context ends.
+        let mapped = std::mem::take(&mut left.mapped);
+        let (kept, live) = left.hold(&mapped);
+        assert_eq!(left, Leftovers { resources: vec![1, 9], ..Default::default() }, "what can go");
+        assert_eq!(kept, Leftovers { contexts: vec![2, 4], ..Default::default() });
+        let table: HashMap<u32, Resource> = live.into_iter().collect();
+        assert_eq!(table[&3].mapped, Some((0x1000, 0x4000)));
+        let mut create = [0u8; 80];
+        create[24] = 3;
+        assert!(creates_over(cmd::RESOURCE_CREATE_BLOB, &create, &table), "the next boot can't create over it");
+        // Gone the second time: everything is released.
+        let mut left = Leftovers { resources: vec![1, 3], contexts: vec![2], ..Default::default() };
+        let (kept, live) = left.hold(&[]);
+        assert_eq!((kept, live.len()), (Leftovers::default(), 0));
+        assert_eq!(left, Leftovers { resources: vec![1, 3], contexts: vec![2], ..Default::default() });
+    }
+
     #[test]
     fn a_create_never_replaces_a_live_resource() {
         let creates = [cmd::RESOURCE_CREATE_2D, cmd::RESOURCE_CREATE_3D, cmd::RESOURCE_CREATE_BLOB];
@@ -1385,11 +1496,11 @@ mod tests {
     #[test]
     fn leftovers_wait_for_the_next_activation_and_are_released_once() {
         let mut left = Leftovers::default();
-        left.keep(Release { unmap: vec![(3, 0x2_0000_0000, 0x4000)], resources: vec![1, 3], contexts: vec![2] });
+        left.keep(Release { unmap: vec![], resources: vec![1, 3], contexts: vec![2] });
         // A second reset before any activation (a driver reset, then the machine's): kept too,
         // each id once.
         left.keep(Release { unmap: vec![], resources: vec![3, 5], contexts: vec![4, 2] });
-        assert_eq!(left, Leftovers { resources: vec![1, 3, 5], contexts: vec![2, 4] });
+        assert_eq!(left, Leftovers { resources: vec![1, 3, 5], contexts: vec![2, 4], ..Default::default() });
         // The activation takes them all; the one after has nothing to release.
         assert_eq!(std::mem::take(&mut left).contexts, [2, 4]);
         assert_eq!(left, Leftovers::default());

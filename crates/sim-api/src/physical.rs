@@ -110,6 +110,8 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
 pub(crate) const SUPPORTED: &[&str] = &[
     // Runs a module's tests on the host; names no device (#4486).
     "host_test",
+    // Builds a project's app on the host; names no device (#4784).
+    "build_app",
     "prototype",
     "help",
     "identity",
@@ -319,6 +321,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "hit_test",
     "wait_for",
     "set_ui_state",
+    "share_sheet",
     "foreground",
     "wake_and_unlock",
     "keyboard",
@@ -589,6 +592,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "pool_delete",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
+    "build_app",
     "demo_render",
     "session_open",
     "session_close",
@@ -640,6 +644,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "hit_test",
     "wait_for",
     "set_ui_state",
+    "share_sheet",
     "foreground",
     "wake_and_unlock",
     "keyboard",
