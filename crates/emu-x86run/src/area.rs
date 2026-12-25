@@ -215,17 +215,29 @@ struct CodePages {
     /// The page, with its [`flag`]s in the low bits, or 0. The first page of memory has some flag set too.
     page: Box<[u64; area::PAGES]>,
     any: bool,
-    /// The size of the largest guest page that some are pieces of.
+    /// The size of the largest guest page that some are pieces of, and the first and the last address of all that are larger than
+    /// 4 KiB: a kernel's text, most often. An invalidation of another address has one place to look at.
     largest: emu_x86walk::Size,
+    large: std::ops::RangeInclusive<u64>,
     /// Some aren't global.
     local: bool,
     /// The jump cache has entries.
     jumps: bool,
 }
 
+/// [`CodePages::large`] of none.
+const NO_LARGE: std::ops::RangeInclusive<u64> = std::ops::RangeInclusive::new(u64::MAX, 0);
+
 impl CodePages {
     fn new() -> CodePages {
-        CodePages { page: Box::new([0; area::PAGES]), any: false, largest: emu_x86walk::Size::Small, local: false, jumps: false }
+        CodePages {
+            page: Box::new([0; area::PAGES]),
+            any: false,
+            largest: emu_x86walk::Size::Small,
+            large: NO_LARGE,
+            local: false,
+            jumps: false,
+        }
     }
 }
 
@@ -842,6 +854,10 @@ impl Area {
             (emu_x86walk::Size::Large, _) => emu_x86walk::Size::Large,
             (emu_x86walk::Size::Small, largest) => largest,
         };
+        if piece_of(flags) != emu_x86walk::Size::Small {
+            let mask = emu_x86walk::offset_mask(piece_of(flags));
+            code.large = (page & !mask).min(*code.large.start())..=(page | mask).max(*code.large.end());
+        }
         code.local |= flags & flag::GLOBAL == 0;
         self.put_page_number(table, slot, id.0);
     }
@@ -919,7 +935,8 @@ impl Area {
             return;
         }
         // Neighbors are side by side, so the pieces of a page are too.
-        let pieces = ((emu_x86walk::offset_mask(code.largest) >> 12) as usize + 1).min(area::PAGES);
+        let size = if code.large.contains(&va) { code.largest } else { emu_x86walk::Size::Small };
+        let pieces = ((emu_x86walk::offset_mask(size) >> 12) as usize + 1).min(area::PAGES);
         let first = (area::page_offset(va) / 4) & !(pieces - 1);
         let range = first..first + pieces;
         for slot in range {
@@ -990,7 +1007,7 @@ impl Area {
         self.zero(view, pages, area::PAGES * 4);
         let code = self.code_pages(table);
         code.page.fill(0);
-        (code.any, code.largest, code.local) = (false, emu_x86walk::Size::Small, false);
+        (code.any, code.largest, code.large, code.local) = (false, emu_x86walk::Size::Small, NO_LARGE, false);
     }
 
     /// Empties the stack of return addresses: a `ret` then looks its target up.

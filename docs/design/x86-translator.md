@@ -186,6 +186,8 @@ tags before piece 13: the cache keeps marks only for the pages of RAM, so each s
 - **Dropping entries** follows `emu_x86walk::tlb::drops` for every slot, in both tables. An entry remembers the size of the guest page
   it came from, so `invlpg` in a 2 MiB page drops all of its 4 KiB pieces, and the jump cache's entries for them. Stock QEMU
   missed that ([tcg-performance.md](../research/tcg-performance.md) section 3).
+  Pieces can be anywhere in the second table, so it counts them by a hash of the large page's number, and an `invlpg` goes through all
+  4,096 slots only where the count isn't zero. The page numbers for code remember the range their large pages lie in.
 - **CR0.WP and CR4.SMAP drop nothing**, because `emu_x86walk` reads both at every access, so `Env::flush` brings a change of either as
   `Flush::Nothing`. The inline tables need nothing either: only a page that its entries let everyone write who may read it gets
   a write tag, so with WP off the interpreter makes the kernel's writes to read-only pages; and a change of SMAP changes the
