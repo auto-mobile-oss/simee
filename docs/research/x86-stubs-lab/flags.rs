@@ -62,6 +62,11 @@ mod lab {
             "mov r11, rax\n seto byte ptr gs:[0x808]\n lahf\n mov gs:[0x809], ah\n mov rax, r11\n"
         };
     }
+    macro_rules! restore_bytes {
+        () => {
+            "mov r11, rax\n mov al, gs:[0x808]\n add al, 0x7f\n mov ah, gs:[0x809]\n sahf\n mov rax, r11\n"
+        };
+    }
     macro_rules! save_xmm {
         () => {
             "mov r11, rax\n lahf\n seto al\n vmovd xmm16, eax\n mov rax, r11\n"
@@ -174,6 +179,7 @@ mod lab {
     live!(live_wrong, "", table!(), "");
     live!(live_save, save!(), table!(), restore!());
     live!(live_bytes, save_bytes!(), table!(), restore!());
+    live!(live_bytes_both, save_bytes!(), table!(), restore_bytes!());
     live!(live_xmm, save_xmm!(), table!(), restore_xmm!());
     live!(live_zero, "setz byte ptr gs:[0x808]\n", table!(), "cmp byte ptr gs:[0x808], 1\n");
     live!(live_again, "", table!(), "test rdx, rdx\n");
@@ -206,17 +212,17 @@ mod lab {
     poll!(poll_pointer, "mov r11, gs:[0x480]\n mov r11d, [r11]\n");
     poll!(poll_page, "mov r11d, gs:[0x488]\n");
 
-    // A jump to another page's block, whose number is compared there.
+    // A jump to another page's block, whose number is compared there. Each block ends in a jump of its own.
     macro_rules! outer {
         ($name:ident, $arrive:expr) => {
-            code!($name, "mov rax, [rbx + \\d]\n lea rsi, [rsi + rax]\n add rdx, rcx\n jz 8f\n", $arrive, "lea rdi, [rdi + rdx]\n");
+            code!($name, "mov rax, [rbx + \\d]\n lea rsi, [rsi + rax]\n add rdx, rcx\n jz 8f\n", $arrive);
         };
     }
-    outer!(outer_direct, "jmp 6f\n .p2align 4\n 6:\n");
-    outer!(outer_now, "jmp 5f\n .p2align 4\n 6:\n jmp 9f\n 5:\n mov r11, rcx\n mov ecx, gs:[0x9000 + \\d]\n lea ecx, [rcx - 7]\n jrcxz 7f\n mov rcx, r11\n jmp 8f\n 7:\n mov rcx, r11\n jmp 6b\n 9:\n");
-    outer!(outer_before, "jmp 5f\n .p2align 4\n 5:\n mov r11, rcx\n mov ecx, gs:[0x9000 + \\d]\n lea ecx, [rcx - 7]\n jrcxz 7f\n mov rcx, r11\n jmp 8f\n 7:\n mov rcx, r11\n");
-    outer!(outer_cmp, "jmp 5f\n .p2align 4\n 6:\n jmp 9f\n 5:\n cmp dword ptr gs:[0x9000 + \\d], 7\n jne 8f\n jmp 6b\n 9:\n");
-    outer!(outer_cmp_before, "jmp 5f\n .p2align 4\n 5:\n cmp dword ptr gs:[0x9000 + \\d], 7\n jne 8f\n");
+    outer!(outer_direct, "jmp 6f\n .p2align 4\n 6:\n lea rdi, [rdi + rdx]\n jmp 9f\n .p2align 4\n 9:\n");
+    outer!(outer_now, "jmp 5f\n .p2align 4\n 6:\n lea rdi, [rdi + rdx]\n jmp 9f\n 5:\n mov r11, rcx\n mov ecx, gs:[0x9000 + \\d]\n lea ecx, [rcx - 7]\n jrcxz 7f\n mov rcx, r11\n jmp 8f\n 7:\n mov rcx, r11\n jmp 6b\n .p2align 4\n 9:\n");
+    outer!(outer_before, "jmp 5f\n .p2align 4\n 4:\n mov rcx, r11\n jmp 8f\n .p2align 4\n 5:\n mov r11, rcx\n mov ecx, gs:[0x9000 + \\d]\n lea ecx, [rcx - 7]\n jrcxz 7f\n jmp 4b\n 7:\n mov rcx, r11\n lea rdi, [rdi + rdx]\n jmp 9f\n .p2align 4\n 9:\n");
+    outer!(outer_cmp, "jmp 5f\n .p2align 4\n 6:\n lea rdi, [rdi + rdx]\n jmp 9f\n 5:\n cmp dword ptr gs:[0x9000 + \\d], 7\n jne 8f\n jmp 6b\n .p2align 4\n 9:\n");
+    outer!(outer_cmp_before, "jmp 5f\n .p2align 4\n 5:\n cmp dword ptr gs:[0x9000 + \\d], 7\n jne 8f\n lea rdi, [rdi + rdx]\n jmp 9f\n .p2align 4\n 9:\n");
 
     type Code = unsafe extern "sysv64" fn(u64, *mut u8, *mut [u64; 7]);
 
@@ -342,6 +348,7 @@ mod lab {
             ("check moved up", true, live_up),
             ("save now, check, sahf", true, live_save),
             ("save as two bytes, check, sahf", true, live_bytes),
+            ("save as two bytes, check, back as two bytes", true, live_bytes_both),
             ("save to xmm16, check, sahf", wide, live_xmm),
             ("setz to memory, check, cmp", true, live_zero),
             ("check, test of the result", true, live_again),

@@ -174,8 +174,7 @@ const HOWS: [&str; 3] = ["sahf", "put-off", "again"];
 const READERS: [&str; 5] = ["instruction", "branch", "end", "record", "change"];
 const ENTRIES: [&str; 4] = ["read", "unread, saved", "unread, never touched", "through"];
 
-/// The first word of these, behind [`Tally`]'s.
-const FIRST: usize = 64;
+const FIRST: usize = 0;
 const SAVES: usize = FIRST;
 const SAVED_READ: usize = SAVES + SITES.len() * ORIGINS.len() * FATES.len();
 const FREE: usize = SAVED_READ + MASKS.len();
@@ -191,13 +190,13 @@ const END: usize = OUTER + ENTRIES.len();
 /// that give them.
 const PENDING: usize = 508;
 const SOURCE: usize = 510;
-const _: () = assert!(END <= PENDING && Tally::ALL.len() <= FIRST);
+const _: () = assert!(END <= PENDING);
 
-/// What word `n` of [`area::TALLY`] counts, of the ones about flags.
+/// What word `n` of [`area::FLAG_TALLY`] counts.
 pub fn flags_tally(n: usize) -> Option<String> {
     let at = |from: usize| n - from;
     Some(match n {
-        _ if n < FIRST || n >= END => return None,
+        _ if n >= END => return None,
         _ if n < SAVED_READ => {
             let n = at(SAVES);
             format!("save | {} | {} | {}", SITES[n / 30], ORIGINS[n / 3 % 10], FATES[n % 3])
@@ -220,7 +219,7 @@ pub fn flags_tally(n: usize) -> Option<String> {
 pub const WORDS: usize = END;
 
 fn word(n: usize) -> Rm {
-    Rm::area(area::TALLY + 8 * n)
+    Rm::area(area::FLAG_TALLY + 8 * n)
 }
 
 fn origin(d: &Decoded) -> Origin {

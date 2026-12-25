@@ -511,7 +511,7 @@ pub mod area {
     pub const RUNTIME: usize = 0x8f0;
 
     /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
-    pub const TALLY: usize = 0x1_9000;
+    pub const TALLY: usize = 0xe80;
 
     /// 512 TLB entries of 32 bytes.
     pub const KERNEL_TLB: usize = 0x1000;
@@ -523,14 +523,16 @@ pub mod area {
     pub const KERNEL_JUMPS: usize = 0x9000;
     /// The current process's part, which has the same three tables. What comes before it is mapped again
     /// in front of every process's.
-    pub const USER: usize = 0x1_a000;
+    pub const USER: usize = 0x1_9000;
     pub const USER_TLB: usize = USER;
     pub const USER_PAGES: usize = USER + 0x4000;
     pub const USER_JUMPS: usize = USER + 0x8000;
     /// The TLB of kernel code that may touch user pages ([`emu_x86cpu::CodeMode::USER_PAGES`]), as large as the others. It has pages of both
     /// kinds, so no other code may look in it.
     pub const BOTH_TLB: usize = USER + 0x1_8000;
-    pub const LEN: usize = USER + 0x1_c000;
+    /// The counts about flags, each process's part its own.
+    pub const FLAG_TALLY: usize = USER + 0x1_c000;
+    pub const LEN: usize = USER + 0x1_d000;
 
     /// How many page numbers each table has, and how many jumps each jump cache.
     pub const PAGES: usize = 4096;

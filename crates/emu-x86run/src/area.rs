@@ -1042,11 +1042,14 @@ impl Area {
 
     /// What blocks counted of `what` (`emu_x86gen::HostCpu::count`).
     pub fn tally(&self, what: Tally) -> u64 {
-        self.tally_at(what as usize)
+        self.get(area::TALLY + 8 * what as usize)
     }
 
+    /// Word `n` of [`area::FLAG_TALLY`], over all views.
     pub fn tally_at(&self, n: usize) -> u64 {
-        self.get(area::TALLY + 8 * n)
+        assert!(n < 512);
+        // SAFETY: a word inside each view, which only this vCPU's thread writes.
+        (0..VIEWS).map(|v| unsafe { self.pages.view(v).add(area::FLAG_TALLY + 8 * n).cast::<u64>().read() }).sum()
     }
 
     /// Pushes a return address on the return stack, as a `call` in translated code would.
@@ -1098,7 +1101,7 @@ fn flags_of(entry: Entry) -> u64 {
     whose | size | if page.global { flag::GLOBAL } else { 0 }
 }
 
-const _: () = assert!(own::X87_INITIAL + own::X87_SIZE <= area::KERNEL_TLB && area::TALLY + 8 * Tally::ALL.len() <= area::USER);
+const _: () = assert!(own::X87_INITIAL + own::X87_SIZE <= area::TALLY && area::TALLY + 8 * Tally::ALL.len() <= area::KERNEL_TLB);
 const _: () = assert!(own::X87_IMAGE.is_multiple_of(64) && offset::FPU.is_multiple_of(16));
 
 #[cfg(test)]
