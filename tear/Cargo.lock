@@ -2172,6 +2172,7 @@ dependencies = [
  "simee-emu-virtq",
  "simee-emu-vsockcredit",
  "simee-emu-whpx",
+ "simee-emu-x86walk",
  "simee-hostclock",
  "simee-trace",
  "smoltcp",
@@ -2190,6 +2191,10 @@ dependencies = [
  "thiserror 2.0.21",
  "windows-sys",
 ]
+
+[[package]]
+name = "simee-emu-x86walk"
+version = "0.5.1"
 
 [[package]]
 name = "simee-encode"
