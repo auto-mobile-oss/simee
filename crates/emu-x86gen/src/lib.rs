@@ -212,12 +212,14 @@ mod flow;
 mod group;
 mod link;
 mod mem;
+mod moved;
 mod regs;
 mod vector;
 
 pub use count::Tally;
 pub use emu_x86math::{FlagsAt, Point, Term};
 pub use flags::Counts;
+pub use moved::{Moves, Spot, What, move_to, moved};
 
 use std::cell::Cell;
 
@@ -304,6 +306,33 @@ pub fn generate_counting(
     out: &mut Unit,
     counts: &mut Counts,
 ) -> Result<(), Interpret> {
+    translate(host, model, key, page, source, out, counts, None)
+}
+
+/// [`generate`], listing in `moves` what [`moved`] has to know to copy the block to another address.
+pub fn generate_movable(
+    host: HostCpu,
+    model: &Model,
+    key: &Key,
+    page: Option<u32>,
+    source: &[u8],
+    out: &mut Unit,
+    moves: &mut Moves,
+) -> Result<(), Interpret> {
+    translate(host, model, key, page, source, out, &mut Counts::default(), Some(moves))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn translate(
+    host: HostCpu,
+    model: &Model,
+    key: &Key,
+    page: Option<u32>,
+    source: &[u8],
+    out: &mut Unit,
+    counts: &mut Counts,
+    mut moves: Option<&mut Moves>,
+) -> Result<(), Interpret> {
     if key.mode.size() != CodeSize::Bits64 || key.mode.has(CodeMode::ALIGN) {
         return Err(Interpret);
     }
@@ -317,11 +346,14 @@ pub fn generate_counting(
     out.code.clear();
     out.exits.clear();
     out.points.clear();
+    if let Some(m) = &mut moves {
+        m.begin(model, key, page, &block, unknown, source);
+    }
     counts.blocks += 1;
     counts.instructions += block.len() as u64;
     let mut g = Gen {
         host,
-        asm: Asm { code: &mut out.code },
+        asm: Asm { code: &mut out.code, moves: moves.filter(|m| !m.pinned) },
         exits: &mut out.exits,
         points: &mut out.points,
         counts,

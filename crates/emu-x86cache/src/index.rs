@@ -149,6 +149,17 @@ impl Found<'_> {
         self.record.alive.load(Relaxed)
     }
 
+    /// Adds its points to `to`, as they were given.
+    pub fn points(&self, to: &mut Vec<u8>) -> Option<()> {
+        let (at, bytes) = (self.record.points_at.load(Relaxed) as usize, self.record.points.load(Relaxed) as usize);
+        let end = to.len() + bytes;
+        for i in 0..bytes.div_ceil(8) {
+            to.extend_from_slice(&self.region.points.get(at + i)?.load(Relaxed).to_le_bytes());
+        }
+        to.truncate(end);
+        Some(())
+    }
+
     /// The guest instruction and flags at a host offset in it.
     pub fn point(&self, host: u32) -> Option<Point> {
         let (at, bytes) = (self.record.points_at.load(Relaxed) as usize, self.record.points.load(Relaxed) as usize);

@@ -9,7 +9,7 @@ use super::user;
 use crate::*;
 
 /// The bytes of a 64-bit ELF file's executable segment (System V ABI, "Program Header").
-fn text(file: &[u8]) -> &[u8] {
+pub(super) fn text(file: &[u8]) -> &[u8] {
     let word = |at: usize| u64::from_le_bytes(file[at..at + 8].try_into().expect("8 bytes")) as usize;
     let half = |at: usize| usize::from(u16::from_le_bytes([file[at], file[at + 1]]));
     let (headers, size, count) = (word(32), half(54), half(56));
@@ -18,7 +18,7 @@ fn text(file: &[u8]) -> &[u8] {
 }
 
 /// Each block of `code`, as a key and the rest of its page.
-fn blocks(code: &[u8], mut f: impl FnMut(&Key, &[u8]) -> usize) {
+pub(super) fn blocks(code: &[u8], mut f: impl FnMut(&Key, &[u8]) -> usize) {
     let mut at = 0;
     while at < code.len() {
         let page = &code[at..code.len().min((at & !4095) + 4096)];

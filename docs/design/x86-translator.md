@@ -285,6 +285,38 @@ entered by the jump cache when that has it.
 - **What is only read takes no lock**: a block by its key (a table), and by a host offset its number, its points, whether it is still there, and its
   page's number (`Index`). That one is only added to, for each region: records and points in segments of `OnceLock`, and a count that is stored
   last. A removed block's record stays, marked dead before `removals` changes and before a mark goes. A region is emptied only when nobody is inside.
+- **Copies**: a library's code is at another address in each process, and 68 to 78% of the user blocks made on the way to zygote are the same
+  code (page of RAM, offset, mode) as a block that lives at another address (counted). `Cache::copy` makes those from that block's bytes:
+  the generator lists the fields that depend on the address (`generate_movable`), and the copy gets them for its own, or is refused and
+  generated where an encoding would have another length. The result is byte for byte what the generator makes. Nothing is waited for and no guest
+  byte is read, since a living block is up to date: its lines are marked as long as it lives, and a store takes the lock and removes it first.
+  The block is found and its code read without the lock, as its region isn't emptied while the vCPU is inside; under the lock the vCPU looks
+  whether it still lives, moves the code and publishes it. A model in Tear lets others in between, and plants a version that doesn't look.
+  Boots of API 36 with and without copies, 3 of each in turn on one hosted runner (AMD EPYC 9V74), 2026-12-25, the median and all three in seconds:
+
+  | | without | with |
+  |---|---|---|
+  | zygote, 1 vCPU | 25.8 (25.8 25.8 26.9) | 24.4 (24.1 24.4 25.4) |
+  | zygote, 4 vCPUs | 19.7 (19.7 19.5 20.8) | 19.1 (19.1 19.2 18.1) |
+  | `sys.boot_completed`, 1 vCPU | 85.1 (84.9 85.1 88.4) | 83.0 (83.0 82.2 87.4) |
+  | `sys.boot_completed`, 4 vCPUs | 52.8 (52.8 52.6 53.9) | 52.1 (52.1 51.5 52.2) |
+
+  About half of the blocks made until then are copies. Doing all of a copy under the lock boots as fast, but 4 vCPUs then wait 13% longer for the
+  lock: 12.7 s against 11.2 s, all vCPUs together, means of 6 boots of each (Intel Xeon 6973P-C, 2026-12-25).
+- **One block for all addresses is for later.** It would address its page relative to a register, and save a boot more than copies do, but cost
+  each run of a user block 0.2 to 1.8 cycles (small mixes, Xeon 8573C and EPYC 7763). Derived from counts of blocks and runs on a Xeon 6975P-C and
+  times per block on an EPYC 9V74 and 7763, not booted:
+
+  | | zygote (47.8 s) | second boot's end | first boot's end |
+  |---|---|---|---|
+  | user blocks at another address | 1.19 million | 2.03 million | 3.51 million |
+  | runs of user blocks | 0.87 billion | 4.8 billion | 11.8 billion |
+  | sharing saves | 2.3 to 2.5 s | 3.9 to 4.2 s | 6.8 to 7.3 s |
+  | sharing costs | 0.06 to 0.5 s | 0.3 to 2.9 s | 0.8 to 7.1 s |
+  | it stops paying at | 8 cycles | 2.5 cycles | 1.8 cycles |
+  | copies save, by the same estimate | 1.6 s | 2.7 s | 4.7 s |
+
+  The cost goes on after the boot and the gain doesn't, so sharing needs a way to give hot blocks today's form first.
 - **New code, and links taken away**: a CPU may have old bytes of the code cache, fetched ahead, until it executes a serializing instruction
   (SDM volume 3A, 11.1.3; APM volume 2, 7.6.1). Section 4.1 is how every way to new code has one.
 - **Translate at first execution.** Interpreting first would need to win back more than a translation costs, and how
@@ -494,7 +526,8 @@ launch without the two and 0.37 s with them, and init starts zygote at 13.64 and
   and compares them. It finds what random states don't reach. In any build: it takes a kernel to use it on, and a debug
   build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.
   Of one repeated string instruction it checks the first pages only, or a long one would take minutes. It stops before what no two
-  runs agree on, a clock or a random number. At the end it says how
+  runs agree on, a clock or a random number, and before a block's first access to host memory that is mapped for the guest, which
+  the renderer writes to as well. At the end it says how
   many runs it compared only in part, and why.
 - `EMU_X86_COUNT=1` has blocks count how they end and what they check, and the machine what it interprets and why:
   `Machine::profile`. "Counted" above means by this, in boots of API 36 to zygote on one vCPU with piece 14's branch merged in.
@@ -727,6 +760,8 @@ pub struct Patch { pub at: u32, pub to: u32 }
 /// The code's memory and the vCPUs' tables. `write`, `patch` and `forget` are called with the cache's lock held, which keeps them in order.
 pub trait Host {
     fn write(&self, id: BlockId, at: u32, code: &[u8]);
+    /// Without the lock, beside `patch`.
+    fn read(&self, at: u32, into: &mut [u8]);
     fn patch(&self, patch: Patch);
     /// Every CPU that runs code. Without the lock.
     fn serialize(&self);
@@ -746,6 +781,13 @@ pub enum Refused {
     /// Interpret.
     Broken,
 }
+pub enum Copied {
+    Block(Block),
+    /// No such block, or no room: translate.
+    Nothing,
+    /// Its code has another form at this address: translate.
+    Unfit,
+}
 /// Which blocks exist, where, and what links to what. Holds no code and touches none. Every method may be called
 /// from any thread.
 pub struct Cache { /* private */ }
@@ -757,8 +799,10 @@ impl Cache {
     /// A translation: `watch(..).clear(..).wait(..)` gives the `Source` that `publish` asks for. Read the bytes once there is one.
     /// Panics without a line, or when `frame` isn't a page's address.
     pub fn watch(&self, frame: u64, lines: u64) -> Watched;
-    /// `page` is the number that `unit` compares at its outer entry.
-    pub fn publish(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, host: &dyn Host) -> Result<BlockId, Refused>;
+    /// `page` is the number that `unit` compares at its outer entry. With `moves` it can be copied to other addresses.
+    pub fn publish(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, moves: Option<&Moves>, host: &dyn Host) -> Result<BlockId, Refused>;
+    /// Copies a living block of the same guest code from another virtual address to `key`'s.
+    pub fn copy(&self, inside: &Inside<'_>, key: &Key, host: &dyn Host) -> Copied;
     /// The lines of the page that hold code.
     pub fn watched(&self, frame: u64) -> u64;
     /// `insert` gives a TLB entry a write tag. False: the page holds code, take the tag away again. A tag is checked and used only

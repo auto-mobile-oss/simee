@@ -367,9 +367,13 @@ impl Drop for Machine {
 pub struct Counters {
     pub tlb_misses: u64,
     pub walks: u64,
+    /// Made, those in `copied` included.
     pub blocks: u64,
     /// How often it asked for a block at an instruction that none begins with. Each such place should be asked about once.
     pub refused: u64,
+    /// From a living block of the same code at another address, and how often there was one that couldn't be copied.
+    pub copied: u64,
+    pub unfit: u64,
     pub lookups: u64,
     /// How often it went into translated code, from the loop or after a miss.
     pub entries: u64,
