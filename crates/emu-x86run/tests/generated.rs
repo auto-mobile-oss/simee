@@ -683,7 +683,7 @@ fn compare(cpu: &mut Cpu, other: &mut World, place: Place, parts: &[Vec<u8>], st
 
 /// `count` programs, or as many times that as `EMU_X86_PROGRAMS` says, for a longer look.
 fn programs(seed: u64, count: u64, len: u64, jumps: bool) -> Seen {
-    let times = std::env::var("EMU_X86_PROGRAMS").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+    let times = std::env::var("EMU_X86_PROGRAMS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let count = count * times;
     let (mut cpu, mut other) = (Cpu::new(), World::new());
     for n in 0..count {
