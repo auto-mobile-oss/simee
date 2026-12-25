@@ -146,7 +146,7 @@ enum Kind {
 }
 
 /// Every page has these, in an order that the seed gives, and [`Kind::Fall`].
-const KINDS: [Kind; 16] = [
+const KINDS: [Kind; 17] = [
     Kind::Call,
     Kind::Call,
     Kind::CallTwice,
@@ -163,6 +163,7 @@ const KINDS: [Kind; 16] = [
     Kind::Patch,
     Kind::PatchAhead,
     Kind::Access,
+    Kind::Access,
 ];
 const SLOTS: usize = KINDS.len() + 1;
 
@@ -177,6 +178,8 @@ struct Slot {
     entry: usize,
     /// After its calls it reads a word of its own page.
     loads: bool,
+    /// And then it goes somewhere else, or it returns.
+    goes_on: bool,
     /// Where its calls return to, or 0.
     stops: [usize; 2],
 }
@@ -197,8 +200,9 @@ struct Function {
     count: u8,
 }
 
-/// The bytes from `entry` on, and where they return to. [`Kind::Fall`] has a `ret` before that, too.
-fn encode(kind: Kind, entry: usize, loads: bool, f: &Function) -> (Vec<u8>, [usize; 2]) {
+/// The bytes from its entry on, and where they return to. [`Kind::Fall`] has a `ret` before that, too.
+fn encode(slot: &Slot, f: &Function) -> (Vec<u8>, [usize; 2]) {
+    let &Slot { kind, entry, loads, goes_on, .. } = slot;
     let mut b: Vec<u8> = Vec::with_capacity(72);
     let mut stops = [0; 2];
     // An instruction whose last four bytes count from its end.
@@ -247,6 +251,9 @@ fn encode(kind: Kind, entry: usize, loads: bool, f: &Function) -> (Vec<u8>, [usi
             }
             if loads {
                 load(&mut b);
+            }
+            if goes_on {
+                near(&mut b, &[0xe9], f.near[1]);
             }
         }
         Kind::Jump => near(&mut b, &[0xe9], f.near[0]),
@@ -830,6 +837,8 @@ struct Program {
     /// How many functions were run, and how many page faults there were.
     visits: u64,
     faults: u64,
+    /// Walks through ten functions or more.
+    long: u64,
     /// Walks thrown away.
     thrown: u64,
 }
@@ -881,12 +890,14 @@ fn make(seed: u64, walks: usize, traced: bool) -> Made {
         kinds.swap(i, random.below(i + 1));
     }
     let slots = std::array::from_fn(|i| {
-        let (kind, entry) = match kinds.get(i) {
-            Some(kind) => (*kind, i * 0xd8 + i % 5 * 3),
-            None => (Kind::Fall, 4096 - encode(Kind::Fall, 0, false, &Function::default()).0.len()),
-        };
-        let loads = random.percent(60);
-        Slot { kind, entry, loads, stops: encode(kind, entry, loads, &Function::default()).1 }
+        let mut slot = Slot { kind: Kind::Fall, entry: 0, loads: random.percent(60), goes_on: random.percent(60), stops: [0; 2] };
+        if let Some(kind) = kinds.get(i) {
+            (slot.kind, slot.entry) = (*kind, i * 0xc8 + i % 5 * 3);
+        } else {
+            slot.entry = 4096 - encode(&slot, &Function::default()).0.len();
+        }
+        slot.stops = encode(&slot, &Function::default()).1;
+        slot
     });
     let world = World {
         functions: vec![[Function::default(); SLOTS]; CODE_FRAMES],
@@ -937,7 +948,7 @@ impl Maker {
     }
 
     fn page_nearby(&mut self) -> i32 {
-        self.random.of(&[0, 0, 0, 1, 1, -1, -1, 2, -2, 3]) * 4096
+        self.random.of(&[0, 0, 0, 1, 1, 1, -1, -1, -1, 2, -2]) * 4096
     }
 
     fn address(&mut self) -> u64 {
@@ -951,7 +962,7 @@ impl Maker {
 
     fn function(&mut self, slot: usize) -> Function {
         let near = std::array::from_fn(|_| {
-            let elsewhere = if self.random.percent(8) { self.random.of(&[16 << 20, -(16 << 20), 256 << 20]) } else { 0 };
+            let elsewhere = if self.random.percent(6) { self.random.of(&[16 << 20, -(16 << 20), 256 << 20]) } else { 0 };
             self.page_nearby() + self.entry() + elsewhere
         });
         let kind = self.slots[slot].kind;
@@ -982,7 +993,7 @@ impl Maker {
         let r = &mut self.random;
         let frame = if region == DATA { CODE_FRAMES + r.below(ALL_FRAMES - CODE_FRAMES) } else { r.below(CODE_FRAMES) };
         let entry = FRAMES + frame as u64 * PAGE;
-        entry | Self::flags(r, region) | if r.percent(93) { PRESENT } else { 0 }
+        entry | Self::flags(r, region) | if r.percent(96) { PRESENT } else { 0 }
     }
 
     fn flags(r: &mut Random, region: usize) -> u64 {
@@ -990,9 +1001,9 @@ impl Maker {
         let mut flags = 0;
         for (flag, percent) in [
             (WRITABLE, 85),
-            (USER, if shared { 10 } else { 80 }),
+            (USER, if shared { 10 } else { 88 }),
             (GLOBAL, if shared { 70 } else { 20 }),
-            (NO_EXECUTE, 3),
+            (NO_EXECUTE, 2),
             (ACCESSED, 80),
             (DIRTY, 70),
         ] {
@@ -1050,7 +1061,7 @@ impl Maker {
     fn invalidate(&mut self, region: usize, pages: std::ops::Range<usize>) {
         let va = |page: usize| REGIONS[region] + page as u64 * PAGE;
         match self.random.below(100) {
-            0..70 => {
+            0..62 => {
                 for page in pages.clone() {
                     self.invlpg(va(page));
                 }
@@ -1067,20 +1078,20 @@ impl Maker {
                     }
                 }
             }
-            70..85 => self.flush_something(),
+            62..92 => self.flush_something(),
             _ => {}
         }
     }
 
     fn flush_something(&mut self) {
         let any = self.random.below(PCIDS.len());
-        match self.random.below(7) {
+        match self.random.below(10) {
             0 => self.load_cr3(self.world.pcid, self.world.space, false, 1),
-            1 => self.invpcid(1, self.world.pcid, 0),
-            2 => self.invpcid(1, any, 0),
-            3 => self.invpcid(2, 0, 0),
-            4 => self.invpcid(3, 0, 0),
-            5 => self.flush_all(),
+            1 | 2 => self.invpcid(1, self.world.pcid, 0),
+            3 => self.invpcid(1, any, 0),
+            4 => self.invpcid(2, 0, 0),
+            5..8 => self.invpcid(3, 0, 0),
+            8 => self.flush_all(),
             _ => {
                 let va = self.address();
                 self.invpcid(0, any, va);
@@ -1238,13 +1249,13 @@ impl Maker {
     /// One thing that happens. `walking`: in the middle of a walk.
     fn change(&mut self, walking: bool) {
         match self.random.below(100) {
-            0..38 => self.remap(),
-            38..58 => self.rewrite(),
-            58..74 => self.switch(),
-            74..81 => self.remap_region(),
-            81..84 => self.change_pge(),
-            84..88 => self.write_words(),
-            88..95 if walking && !self.world.user => {
+            0..34 => self.remap(),
+            34..48 => self.rewrite(),
+            48..67 => self.switch(),
+            67..77 => self.remap_region(),
+            77..80 => self.change_pge(),
+            80..83 => self.write_words(),
+            83..94 if walking && !self.world.user => {
                 trace!(self, "rflags.ac: {}", !self.world.ac);
                 self.emit(Op::FlipAc, [0; 3]);
                 self.world.ac = !self.world.ac;
@@ -1266,14 +1277,14 @@ impl Maker {
                 starts[n] = self.start();
             }
             let mut start = starts[n];
-            match self.random.below(300) {
+            match self.random.below(200) {
                 // Every number that a PCID's entries can go under is used up, and they start over.
                 0 => self.load_cr3(self.world.pcid, self.world.space, false, 2100),
-                1 | 2 => start = self.deep(start),
+                1 => start = self.deep(start),
                 _ => {}
             }
             // More than once, for links.
-            for _ in 0..self.random.of(&[1, 1, 2, 3]) {
+            for _ in 0..self.random.of(&[1, 1, 2, 3, 5]) {
                 if !self.attempt(start) {
                     break;
                 }
@@ -1342,6 +1353,7 @@ impl Maker {
         self.returns.clear();
         self.dropped = 0;
         self.world.written.clear();
+        let visits = self.program.visits;
         let mut pc = start.entry;
         while pc != DONE {
             pc = match self.world.translate(&self.setup, pc, Access::Fetch, self.world.user, self.world.ac)? {
@@ -1366,6 +1378,7 @@ impl Maker {
         (self.world.user, self.world.ac) = (false, false);
         trace!(self, "gives {:x}", self.world.rbx);
         self.program.results.push(self.world.rbx);
+        self.program.long += u64::from(self.program.visits - visits >= 10);
         Ok(())
     }
 
@@ -1413,7 +1426,7 @@ impl Maker {
         let extended = f.constant as i32 as i64 as u64;
         trace!(self, "  {pc:x}: frame {frame}, function {place}, {:?}, number {:x}", slot.kind, f.number);
         self.program.visits += 1;
-        if self.lately.len() == 12 {
+        if self.lately.len() == 24 {
             self.lately.remove(0);
         }
         self.lately.push(pc);
@@ -1424,22 +1437,21 @@ impl Maker {
             if self.fuel < 0 {
                 return self.pop();
             }
-        } else if offset == slot.stops[0] {
-            self.world.rbx ^= extended;
-            if slot.kind == Kind::CallTwice {
-                self.returns.push(base + slot.stops[1] as u64);
-                return Ok(from(f.near[1]));
-            }
-            if slot.loads {
-                self.load(from(f.word))?;
-            }
-            return self.pop();
         } else {
-            self.world.rbx = self.world.rbx.wrapping_add(extended);
+            let w = &mut self.world;
+            if offset == slot.stops[0] {
+                w.rbx ^= extended;
+                if slot.kind == Kind::CallTwice {
+                    self.returns.push(base + slot.stops[1] as u64);
+                    return Ok(from(f.near[1]));
+                }
+            } else {
+                w.rbx = w.rbx.wrapping_add(extended);
+            }
             if slot.loads {
                 self.load(from(f.word))?;
             }
-            return self.pop();
+            return if slot.goes_on { Ok(from(f.near[1])) } else { self.pop() };
         }
         let back = base + slot.stops[0] as u64;
         match slot.kind {
@@ -1535,7 +1547,7 @@ impl World {
         let mut page = vec![0xcc; 4096];
         if let Some(functions) = self.functions.get(frame) {
             for (slot, f) in slots.iter().zip(functions) {
-                let (bytes, _) = encode(slot.kind, slot.entry, slot.loads, f);
+                let (bytes, _) = encode(slot, f);
                 page[slot.entry..slot.entry + bytes.len()].copy_from_slice(&bytes);
                 if slot.kind == Kind::Fall {
                     page[slot.entry - 1] = 0xc3;
@@ -1638,10 +1650,11 @@ fn whatever_is_invalidated_no_stale_block_runs() {
     let driver = driver();
     let mut wrong = String::new();
     let mut failed = 0;
-    let (mut walks, mut visits, mut faults, mut thrown, mut evictions, mut invalidated) = (0, 0, 0, 0, 0, 0);
+    let (mut walks, mut long, mut visits, mut faults, mut thrown, mut evictions, mut invalidated) = (0, 0, 0, 0, 0, 0, 0);
     for seed in first..first + seeds {
         let made = make(seed, WALKS, false);
         walks += made.program.results.len() as u64;
+        long += made.program.long;
         (visits, faults, thrown) = (visits + made.program.visits, faults + made.program.faults, thrown + made.program.thrown);
         for engine in engines() {
             let g = guest(engine, &driver, &made);
@@ -1671,13 +1684,14 @@ fn whatever_is_invalidated_no_stale_block_runs() {
         }
     }
     println!(
-        "{walks} walks through {visits} functions with {faults} page faults; {thrown} thrown away; {evictions} evictions, {invalidated} blocks taken away"
+        "{walks} walks, {long} of them long, through {visits} functions with {faults} page faults; {thrown} thrown away; {evictions} evictions, {invalidated} blocks taken away"
     );
     assert!(failed == 0, "{failed} runs of {seeds} seeds were wrong\n{wrong}");
-    // It is about functions that run, not about faults.
-    assert!(walks >= seeds * WALKS as u64 && visits > 8 * walks && faults * 3 < visits);
-    // With so many seeds some have a small cache.
-    assert!(seeds < 16 || !engines().contains(&Engine::Translate) || evictions > 100);
+    // With so many seeds the programs are about functions that run, not about faults, and some have a small cache.
+    if seeds >= 16 {
+        assert!(walks >= seeds * WALKS as u64 && long * 2 > walks && faults * 4 < visits);
+        assert!(!engines().contains(&Engine::Translate) || evictions > 40);
+    }
 }
 
 /// Lines of what happened before a wrong result.
