@@ -8,7 +8,7 @@
 //! Metal 4 queue, so once 2,048 events were alive on the Mac its next fence never signaled and the
 //! device's screen froze.
 //!
-//! [`install`] replaces the device's `newSharedEvent` in this process. The first event of each page is tried
+//! `install` (macOS) replaces the device's `newSharedEvent` in this process. The first event of each page is tried
 //! on a Metal 4 queue; the events of a page that failed are kept, unused, so the next one comes from
 //! elsewhere. [`Pages`] has that logic over a [`Source`], tested with a fake; `imp` is Metal's.
 
