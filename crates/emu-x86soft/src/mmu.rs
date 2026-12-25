@@ -58,7 +58,7 @@ impl emu_x86walk::Memory for Tables<'_, '_> {
             None => write(),
             Some(code) => {
                 let removed = code.store(at, 8, write);
-                if !removed.gone().is_empty() {
+                if removed.has_told() {
                     self.unsettled.push(removed);
                 }
             }
@@ -312,7 +312,7 @@ impl<'a> Bus<'a> {
         // Blocks come from RAM alone (`Vcpu::make`).
         let Some(code) = self.code.filter(|_| self.memory.is_ram(at)) else { return write() };
         let removed = code.store(at, len as u64, write);
-        if !removed.gone().is_empty() {
+        if removed.has_told() {
             self.taken_away(&removed);
         } else if code.translator.cache.watched(at & !(PAGE as u64 - 1)) != 0 {
             self.counters.beside_code += 1;
