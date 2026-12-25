@@ -131,7 +131,13 @@ impl Adb {
                 break;
             }
         }
-        Err(format!("uiautomator couldn't dump the screen ({last})"))
+        // Each such dump waits 10 s for the screen to be still.
+        let moving = if last.contains(TRANSIENT[1]) {
+            ": something on it keeps moving. The native backend (`backend: auto` or `native`) reads a moving screen"
+        } else {
+            ""
+        };
+        Err(format!("uiautomator couldn't dump the screen ({last}){moving}"))
     }
 
     /// Runs a stock action's `input` lines (`uiautomator_wire::StockInput::script`) off the
@@ -207,6 +213,16 @@ cat "$d/answer-$n"
 
     fn calls(dir: &std::path::Path) -> Vec<String> {
         std::fs::read_to_string(dir.join("calls")).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_stock_read_of_a_moving_screen_says_so() {
+        let (dir, adb) =
+            rig("moving", &["611.19 2076.66\nPhysical size: 720x1280\nPhysical density: 320\nERROR: could not get idle state.\n"]);
+        let err = adb.stock_read().expect_err("no dump");
+        assert!(err.contains("(ERROR: could not get idle state.): something on it keeps moving"), "{err}");
+        assert_eq!(std::fs::read_to_string(dir.join("calls")).expect("calls").lines().count(), ATTEMPTS, "each try is made");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
