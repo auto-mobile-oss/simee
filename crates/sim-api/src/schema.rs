@@ -397,7 +397,6 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // open_url on iOS (#3052): where a universal link goes (auto, app).
         "route" => Str,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
-        "user" if method == "install" => Str,
         "user" if method == "jobs" => Int,
         "user" if method == "install" => Doc,
         "reset_data" | "allow_destructive_recovery" if method == "install" => Bool,
