@@ -189,7 +189,9 @@ up and clears it below 33 and when the AVD's level is unknown (`guest_id_aa64pfr
 `crates/emu-vmm/src/vcpu.rs`). Below 33 it stays hidden because API 31's bionic maps BTI-marked
 libraries with `PROT_BTI`, which WebView 91's renderer sandbox kills (#2178). Every other field
 is the host's. Decided 2026-12-07 (#2271). Minor releases count as their major level: 36.1 and 37.x
-images see BTI from #5199 on. The API 30/33/36/37 boots are not yet checked on a device.
+images see BTI from #5199 on. On an
+M3 Max, API 33 (google_apis) and 37.0 (Wear) boot with `bti` in `/proc/cpuinfo` (2026-12-25); the API 30 and 36
+boots are not yet checked.
 
 ## The x86_64 board, seen from the guest
 
