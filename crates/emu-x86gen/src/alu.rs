@@ -353,6 +353,10 @@ impl Shape {
                 let mut m = insn.mem()?;
                 if m.base.is_some_and(|r| r.is_gpr() && r.number() == usize::from(RSP)) {
                     m.disp = m.disp.wrapping_add(8);
+                    // A 32-bit address is cut after the sum. In a 64-bit one that displacement has to be one still.
+                    if m.addr_size == 8 && i32::try_from(m.disp as i64).is_err() {
+                        return None;
+                    }
                 }
                 let access = Access { write: true, size: 8, locked: false };
                 (self.kind, self.implicit) = (Kind::PopTo, bit(RSP));

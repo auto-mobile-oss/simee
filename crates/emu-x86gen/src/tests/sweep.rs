@@ -137,3 +137,15 @@ fn flags_without_a_name_are_saved_before_a_bits_address() {
     };
     assert_eq!((made(&[0x49, 0x0f, 0xb3, 0x07]), made(&[0x49, 0x89, 0x07])), (1, 0));
 }
+
+/// `pop` to memory that rsp points near counts 8 more, and those have to fit too.
+#[test]
+fn a_pop_whose_displacement_wraps_is_the_interpreters() {
+    let known = |form: &[u8], d: u32| block(&kernel(), &[form, &d.to_le_bytes(), &[0xf4]].concat()).is_some();
+    // pop [rsp + d]; pop [rsp + rax + d]
+    for form in [&[0x8f, 0x84, 0x24][..], &[0x8f, 0x84, 0x04]] {
+        assert_eq!([0x7fff_fff7, 0x7fff_fff8, 0x7fff_ffff, 0x8000_0000].map(|d| known(form, d)), [true, false, false, true]);
+    }
+    // A 32-bit address wraps by itself: pop [esp + d]. One without rsp in it counts nothing more: pop [rcx + d].
+    assert!(known(&[0x67, 0x8f, 0x84, 0x24], 0x7fff_ffff) && known(&[0x8f, 0x81], 0x7fff_ffff));
+}
