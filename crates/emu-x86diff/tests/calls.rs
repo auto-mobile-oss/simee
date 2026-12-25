@@ -1,6 +1,9 @@
 //! What the manuals leave open or CPUs do otherwise about SYSCALL and SYSRET: when the #DB comes for RFLAGS.TF, and which selectors
-//! they load. The guest's CPU is one of Intel's, and so the interpreter does as those do, on every host. A real CPU is asked on x86-64
-//! Linux with `/dev/kvm`; where there is none that test says so and passes, unless `EMU_X86DIFF_NEEDS_KVM` is set.
+//! they load. The guest's CPU is one of Intel's, and so the interpreter does as those should, on every host. A real CPU is asked on
+//! x86-64 Linux with `/dev/kvm`; where there is none that test says so and passes, unless `EMU_X86DIFF_NEEDS_KVM` is set.
+//!
+//! EPYC 7763 and 9V74 did all that is here for AMD's. None of Intel's had been asked when this was written: their selectors are from
+//! the manual, and their steps are taken to be as AMD's.
 //!
 //! LSTAR is 1100H, where a case may have code; `int3` is all around it, and ends a case behind itself.
 #![allow(clippy::expect_used, clippy::panic)]
@@ -15,7 +18,7 @@ type Stop = (u8, u64);
 /// The RIP and the flags that an `iretq` at the start loads.
 type Frame = Option<(u64, u64)>;
 
-/// What each step comes to on Intel's CPUs and AMD's. An IRET or a POPF that loads TF has its trap after the next instruction (SDM 3B
+/// What each step comes to. An IRET or a POPF that loads TF has its trap after the next instruction (SDM 3B
 /// 20.3.1.4: "The processor will not generate this exception after the instruction that sets the TF flag"). A SYSRET has it at once,
 /// of which neither that section nor its own page (SDM 2B) says anything.
 const STEPS: [(&str, &str, Frame, Stop); 12] = [
@@ -95,7 +98,7 @@ fn asks(amd: bool, bs: bool, mut run: impl FnMut(&Case) -> Outcome) {
 }
 
 #[test]
-fn the_interpreter_does_as_intels_cpus_do() {
+fn the_interpreter_does_what_an_intel_cpu_should() {
     let mut interpreter = simee_emu_x86diff::interpreter::Interpreter::new(40);
     // Its DR6 is the interpreter's own tests' to look at.
     asks(false, false, |case| interpreter.run_from(case, |_| {}));
