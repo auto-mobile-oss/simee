@@ -154,8 +154,12 @@ impl Gen<'_> {
                     let exit = self.exits[usize::from(number)];
                     self.asm.land(exit.at);
                     self.asm.own_address(SCRATCH2, exit.target);
-                    let shared = if self.asm.shared { SHARED_EXIT } else { 0 };
-                    self.asm.constant(SCRATCH, u64::from(number) | u64::from(shared));
+                    let whose = match self.key.mode {
+                        _ if self.asm.shared => SHARED_EXIT,
+                        user if user.cpl() == 3 => user.0 << 16,
+                        _ => 0,
+                    };
+                    self.asm.constant(SCRATCH, u64::from(u32::from(number) | whose));
                     self.call(area::stub::EXIT);
                 }
                 Cold::Interpret(at) => {

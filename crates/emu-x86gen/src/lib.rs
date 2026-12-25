@@ -44,7 +44,7 @@
 //! | [`MISS`](area::stub::MISS) | `call` | linear address | [`area::access`] | with the host address |
 //! | [`POLL`](area::stub::POLL) | `call` | | | with everything as it was |
 //! | [`INTERPRET`](area::stub::INTERPRET) | `call` | | | never |
-//! | [`EXIT`](area::stub::EXIT) | `call` | the exit's number | guest address to go to | never |
+//! | [`EXIT`](area::stub::EXIT) | `call` | the exit's number, and [`SHARED_EXIT`] | guest address to go to | never |
 //! | [`X87`](area::stub::X87) | `call` | | | with everything as it was |
 //! | [`STRING`](area::stub::STRING) | `call` | the offset of the TLB | the access word of an element | see below |
 //! | [`COMPARE`](area::stub::COMPARE) | `call` | the offset of the TLB | the access word of an element | see below |
@@ -254,7 +254,8 @@ pub struct Key {
 pub const SHARED_PAGE: u64 = 1 << 40;
 /// Where links lead to in a shared block. Its start is for who comes from elsewhere, with the block's address in r11.
 pub const SHARED_INNER: u32 = 16;
-/// With the exit's number in r10: a shared block's.
+/// With the exit's number in r10: a shared block's. One of today's form that is user code has its mode in bits 28:16 instead, for the
+/// jump cache: a shared block is reached by that alone.
 pub const SHARED_EXIT: u32 = 1 << 31;
 
 /// The key of the block that has `key`'s code at every address. `None` where there can't be one: it is for user code, away from the end of
@@ -262,7 +263,8 @@ pub const SHARED_EXIT: u32 = 1 << 31;
 pub fn shared_key(key: &Key) -> Option<Key> {
     const REACH: u64 = (1 << 31) + 2 * emu_x86math::PAGE;
     let is = key.mode.cpl() == 3 && key.mode.size() == CodeSize::Bits64 && key.pc < (1 << 47) - REACH;
-    is.then(|| Key { pc: SHARED_PAGE | key.pc % emu_x86math::PAGE, frame: key.frame, mode: CodeMode(key.mode.0 | CodeMode::SHARED) })
+    let pc = SHARED_PAGE + key.pc % emu_x86math::PAGE;
+    is.then_some(Key { pc, frame: key.frame, mode: CodeMode(key.mode.0 | CodeMode::SHARED) })
 }
 
 /// Host instructions the generator may use besides x86-64-v2, and what else is one choice for all blocks.

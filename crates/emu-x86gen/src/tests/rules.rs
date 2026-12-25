@@ -47,6 +47,7 @@ pub fn check(unit: &Unit, key: &Key) {
     }
     rule!(all.iter().all(|i| !i.is_invalid()), "an instruction that isn't one");
 
+    let user = if key.mode.cpl() == 3 { key.mode.0 } else { 0 };
     // Exits: a displacement that can be patched, and a landing that asks for the exit's link.
     for (n, exit) in unit.exits.iter().enumerate() {
         rule!(exit.at % 4 == 0, "exit {n} can't be patched");
@@ -56,7 +57,7 @@ pub fn check(unit: &Unit, key: &Key) {
         rule!(landing + 2 < all.len(), "exit {n} has no landing");
         let (target, number, call) = (&all[landing], &all[landing + 1], &all[landing + 2]);
         rule!(target.op0_register().full_register() == Register::R11 && target.immediate(1) == exit.target, "exit {n}'s target");
-        rule!(number.op0_register() == Register::R10D && number.immediate(1) == n as u64, "exit {n}'s number");
+        rule!(number.op0_register() == Register::R10D && number.immediate(1) == n as u64 + (u64::from(user) << 16), "exit {n}'s number");
         rule!(call.mnemonic() == Mnemonic::Call && area_word(call) == Some(area::stub::EXIT), "exit {n}'s call");
         let same = exit.target & !4095 == key.pc & !4095;
         rule!(same || exit.kind == ExitKind::OtherPage, "exit {n} leaves the page");

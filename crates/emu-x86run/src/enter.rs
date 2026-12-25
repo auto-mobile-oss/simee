@@ -316,6 +316,52 @@ std::arch::global_asm!(
     "mov dword ptr gs:[{REASON}], {INTERPRET}",
     "jmp 90f",
     "simee_x86run_exit:",
+    "mov gs:[{GPR}], rax",
+    "lahf",
+    "seto al",
+    "mov gs:[{FLAGS}], ax",
+    // Of a user's block that isn't shared: does the jump cache have a shared one? There will be no link to that.
+    "mov eax, r10d",
+    "shr eax, 16",
+    "dec eax",
+    "cmp eax, 0x7ffe",
+    "ja 92f",
+    "cmp dword ptr gs:[{REQUEST}], 0",
+    "jne 92f",
+    "mov gs:[{SAVE} + 8], rcx",
+    "mov rax, r11",
+    "shr rax, 12",
+    "xor eax, r11d",
+    "and eax, {JUMPS_MASK}",
+    "cmp gs:[rax + {USER_JUMPS}], r11",
+    "jne 91f",
+    "mov rcx, gs:[rax + {USER_JUMPS} + 8]",
+    "mov eax, r10d",
+    "shr eax, 16",
+    "cmp ecx, eax",
+    "jne 91f",
+    "shr rcx, 32",
+    "add rcx, gs:[{CODE_BASE}]",
+    // How they begin, and no other.
+    "mov eax, [rcx]",
+    "and eax, 0xffffff",
+    "cmp eax, {SHARED_START}",
+    "jne 91f",
+    // Instead of the landing's call, which the CPU's own list of returns has.
+    "mov [rsp], rcx",
+    "mov rcx, gs:[{SAVE} + 8]",
+    "movzx eax, word ptr gs:[{FLAGS}]",
+    "add al, 0x7f",
+    "sahf",
+    "mov rax, gs:[{GPR}]",
+    "ret",
+    "91:",
+    "mov rcx, gs:[{SAVE} + 8]",
+    "92:",
+    "movzx eax, word ptr gs:[{FLAGS}]",
+    "add al, 0x7f",
+    "sahf",
+    "mov rax, gs:[{GPR}]",
     "mov dword ptr gs:[{REASON}], {EXIT}",
     "90:",
     // The block's call stays in the CPU's own list of returns until a `ret` takes it out: this one does, and is the only one
@@ -809,6 +855,8 @@ std::arch::global_asm!(
     JUMPS_MASK = const (area::JUMPS - 1) << 4,
     KERNEL_JUMPS = const area::KERNEL_JUMPS,
     USER_JUMPS = const area::USER_JUMPS,
+    // lea r11, [r11 + disp32]
+    SHARED_START = const 0x9b_8d4d,
     STACK_KERNEL = const area::STACK_ENTRY[0],
     STACK_USER = const area::STACK_ENTRY[1],
     TLB_MASK = const (area::TLB_ENTRIES - 1) * emu_x86math::ENTRY,
@@ -1057,7 +1105,7 @@ impl Area {
         let x87 = self.used_x87();
         // A shared block's key doesn't say where it is.
         let shared = key.mode.has(emu_x86cpu::CodeMode::SHARED);
-        let pc = if shared { self.get(area::PAGE_BASE) | key.pc % sys::PAGE as u64 } else { key.pc };
+        let pc = if shared { self.get(area::PAGE_BASE) + key.pc % sys::PAGE as u64 } else { key.pc };
         let s = self.registers_mut();
         s.rip = pc.wrapping_add(point.guest.into());
         s.rflags = (s.rflags & !rflags::ARITHMETIC) | flags::at(point.flags, host, saved, &s.gpr);

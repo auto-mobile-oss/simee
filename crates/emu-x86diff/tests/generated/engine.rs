@@ -372,7 +372,12 @@ impl Engine for Generated {
             let own = self.one(c);
             self.shared = true;
             let shared = self.one(c);
-            assert_eq!(own, shared, "a block for every address differs: {:02x?}", c.instructions().iter().map(Insn::bytes).collect::<Vec<_>>());
+            assert_eq!(
+                own,
+                shared,
+                "a block for every address differs: {:02x?}",
+                c.instructions().iter().map(Insn::bytes).collect::<Vec<_>>()
+            );
             own
         };
         let all = cases.iter().map(one).collect();

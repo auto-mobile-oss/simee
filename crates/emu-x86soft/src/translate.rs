@@ -779,7 +779,7 @@ mod tests {
             assert!(r.inner.memory.write(at, &[0xeb, 0x0e]));
             cpu.regs.get_mut().rip = at;
             let place = cpu.place().expect("mapped");
-            cpu.find(code, &place, false).ok().expect("a block").id
+            cpu.find(code, &place, false, false, false).ok().expect("a block").0.id
         });
         let links = [0, 1].map(|i| Link { from: ids[i], exit: 0, to: ids[i + 1] });
         for l in links {
@@ -809,7 +809,7 @@ mod tests {
         let [mine, other] = [MINE, OTHER].map(|rip| {
             cpu.regs.get_mut().rip = rip;
             let place = cpu.place().expect("mapped");
-            cpu.find(code, &place, false).ok().expect("a block").entry
+            cpu.find(code, &place, false, false, false).ok().expect("a block").0.entry
         });
         let inside = cpu.bus.inside.take().expect("it went in");
         let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
@@ -869,7 +869,7 @@ mod tests {
         let code = r.inner.code().expect("a translator");
         cpu.regs.get_mut().rip = CODE;
         let place = cpu.place().expect("mapped");
-        let block = cpu.find(code, &place, false).ok().expect("a block").entry;
+        let block = cpu.find(code, &place, false, false, false).ok().expect("a block").0.entry;
         let marked = code.translator.cache.watched(CODE);
         assert_eq!(marked, 0xffff, "what the translator may have read");
 
@@ -1133,11 +1133,11 @@ mod tests {
         cpu.regs.get_mut().rip = WINDOW;
         let place = cpu.place().expect("mapped");
         assert!(matches!(cpu.make(code, &place.key), Made::NotNow));
-        assert!(cpu.find(code, &place, true).is_err() && cpu.bus.counters.blocks == 0);
+        assert!(cpu.find(code, &place, true, false, false).is_err() && cpu.bus.counters.blocks == 0);
         assert!(cpu.decoded.refused(cpu.regs.get(), &mut cpu.bus).is_none(), "in RAM a block could begin so");
         cpu.regs.get_mut().rip = CODE;
         let place = cpu.place().expect("mapped");
-        let block = cpu.find(code, &place, false).ok().expect("a block").entry;
+        let block = cpu.find(code, &place, false, false, false).ok().expect("a block").0.entry;
 
         let inside = cpu.bus.inside.take().expect("it went in");
         let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
@@ -1166,14 +1166,14 @@ mod tests {
         let code = r.inner.code().expect("a translator");
         cpu.regs.get_mut().rip = AT;
         let place = cpu.place().expect("mapped");
-        assert!(matches!(cpu.find(code, &place, true), Err(None)), "no block, and nothing known of it");
+        assert!(matches!(cpu.find(code, &place, true, false, false), Err(None)), "no block, and nothing known of it");
         for last in [1, 2] {
             // In the second page alone.
             assert!(r.inner.memory.write(AT + 2, &[last]));
             let s = cpu.regs.get_mut();
             (s.rip, s.gpr[4]) = (AT, 0x9_0800);
             if last == 1 {
-                let Err(Some(plain)) = cpu.find(code, &place, true) else { panic!("it is known") };
+                let Err(Some(plain)) = cpu.find(code, &place, true, false, false) else { panic!("it is known") };
                 cpu.plain(plain).expect("it runs");
             } else {
                 assert!(cpu.decoded.refused(cpu.regs.get(), &mut cpu.bus).is_none(), "other bytes");
@@ -1192,7 +1192,7 @@ mod tests {
         // nop; ret
         assert!(r.inner.memory.write(AT, &[0x90, 0xc3]));
         cpu.regs.get_mut().rip = AT;
-        assert!(cpu.find(code, &place, true).is_ok(), "all in the first page");
+        assert!(cpu.find(code, &place, true, false, false).is_ok(), "all in the first page");
         assert_eq!((cpu.bus.counters.refused, cpu.bus.counters.blocks), (1, 1));
     }
 }
