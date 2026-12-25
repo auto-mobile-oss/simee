@@ -356,6 +356,18 @@ impl Cache {
         let (key, entry, points) = books.at_host(host)?;
         Some((key, find_point(points, host - entry).ok()??))
     }
+
+    /// The block whose code holds a host offset: whose exit it is that a vCPU left through. `inside` as for [`Cache::point`].
+    /// It may have been forgotten since; [`Cache::link`] then does nothing.
+    pub fn block_at(&self, _inside: &Inside<'_>, host: u32) -> Option<BlockId> {
+        self.books().id_at(host)
+    }
+
+    /// Whether [`Cache::find`] still has the block whose code holds a host offset: whether a vCPU that is in it may go on after a
+    /// store of its own or a new write tag ([`Cache::store`]). `inside` as for [`Cache::point`].
+    pub fn still_has(&self, _inside: &Inside<'_>, host: u32) -> bool {
+        self.books().is_alive_at(host)
+    }
 }
 
 impl Watched {
