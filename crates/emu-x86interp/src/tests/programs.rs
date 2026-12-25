@@ -181,7 +181,7 @@ fn a_sort() {
 #[test]
 fn a_128_bit_multiply() {
     let n: Vec<u64> = numbers(2).take(400).collect();
-    for n in n.chunks_exact(4) {
+    for n in n.as_chunks::<4>().0 {
         let (s, count) = call(&MULTIPLY, [n[0], n[1], 0, n[2], n[3]], &mut Ram::default());
         let wide = |hi: u64, lo: u64| u128::from(hi) << 64 | u128::from(lo);
         assert_eq!(wide(s.gpr[2], s.gpr[0]), wide(n[0], n[1]).wrapping_mul(wide(n[2], n[3])));
@@ -222,7 +222,7 @@ fn a_copy() {
 #[test]
 fn a_long_division() {
     let n: Vec<u64> = numbers(3).take(150).collect();
-    for n in n.chunks_exact(3) {
+    for n in n.as_chunks::<3>().0 {
         // The quotient fits when the upper half is less than the divisor.
         let (divisor, upper, lower) = (n[0] | 1 << 63, n[1] >> 1, n[2]);
         let (s, _) = call(&DIVIDE, [lower, upper, divisor, 0, 0], &mut Ram::default());

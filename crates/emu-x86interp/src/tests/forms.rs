@@ -56,10 +56,12 @@ fn others(insn: &Insn) -> bool {
         | Sysretq | Verr | Verw | Wbinvd | Wrfsbase | Wrgsbase | Wrmsr => true,
         _ => false,
     };
-    let vector = insn.form().cpuid_features().iter().any(|f| {
-        use Feature as F;
-        matches!(f, F::FPU | F::FPU287 | F::FPU387 | F::MMX | F::FXSR | F::SSE | F::SSE2 | F::SSE3 | F::SSSE3 | F::SSE4_1 | F::SSE4_2)
-    });
+    // `wait` is older than the x87's feature.
+    let vector = insn.op() == Wait
+        || insn.form().cpuid_features().iter().any(|f| {
+            use Feature as F;
+            matches!(f, F::FPU | F::FPU287 | F::FPU387 | F::MMX | F::FXSR | F::SSE | F::SSE2 | F::SSE3 | F::SSSE3 | F::SSE4_1 | F::SSE4_2)
+        });
     system || vector
 }
 
