@@ -6,7 +6,7 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-android",
     crate_name = "sim_android",
-    crate_features = ["testing"],
+    crate_features = ["synthetic-display", "testing"],
     deps = [
         "//crates/emu-avd:simee-emu-avd",
         "//crates/emu-hvf:simee-emu-hvf",
