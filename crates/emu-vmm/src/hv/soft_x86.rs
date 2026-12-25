@@ -238,12 +238,10 @@ impl emu_x86soft::Board for Board {
 struct Messages(Weak<Machine>);
 
 impl Inject for Messages {
-    fn inject(&self, irq: Interrupt) {
-        if let Some(machine) = self.0.upgrade() {
-            let Interrupt { vector, dest, logical, delivery, level } = irq;
-            // Whether a CPU took it goes nowhere, as on KVM: the IOAPIC waits for an EOI that then doesn't come.
-            let _taken = machine.interrupt(Message { vector, dest, logical, delivery: delivery.bits(), level });
-        }
+    fn inject(&self, irq: Interrupt) -> bool {
+        let Interrupt { vector, dest, logical, delivery, level } = irq;
+        let message = Message { vector, dest, logical, delivery: delivery.bits(), level };
+        self.0.upgrade().is_some_and(|machine| machine.interrupt(message))
     }
 }
 
