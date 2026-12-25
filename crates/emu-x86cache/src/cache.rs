@@ -6,9 +6,9 @@
 //! by [`Host`] under the same lock, so it happens in the order the cache decided it.
 
 use std::ops::Range;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU8, AtomicU64};
 use std::sync::atomic::Ordering::{Acquire, Release};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 
 use emu_x86gen::{Key, Point, Unit};
 use emu_x86math::{BLOCK_ALIGN, Placement, Previous, Regions, START, encode_point, line_mask, page_piece};
@@ -18,6 +18,7 @@ use crate::index::{Found, Index};
 use crate::lines::Lines;
 use crate::once::Once;
 use crate::table::Table;
+use crate::who::{Held, waited};
 use crate::{Exclusive, Grace, Host, Inside, Timed, Wait, Waiting};
 
 /// The number of a (virtual page, physical page, mode) that holds code. Never 0, never reused.
@@ -130,6 +131,7 @@ pub struct Cache {
     table: Table,
     lines: Lines,
     books: Mutex<Books>,
+    holder: AtomicU8,
     /// The one that `books` adds to.
     index: Arc<Index>,
     /// See [`Cache::removals`].
@@ -181,6 +183,7 @@ impl Cache {
             table,
             lines: Lines::new(ram_pages),
             books: Mutex::new(books),
+            holder: AtomicU8::new(0),
             index,
             removals: AtomicU64::new(0),
             cpus,
@@ -188,28 +191,31 @@ impl Cache {
         })
     }
 
-    fn books(&self) -> MutexGuard<'_, Books> {
-        match self.books.try_lock() {
+    fn books(&self, who: u8) -> Held<'_> {
+        let books = match self.books.try_lock() {
             Ok(books) => books,
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
             Err(TryLockError::WouldBlock) => {
                 let _waits = Timed::begun(Wait::Lock);
-                self.books.lock().unwrap_or_else(PoisonError::into_inner)
+                let mut got = None;
+                waited(&self.holder, who, || got = Some(self.books.lock().unwrap_or_else(PoisonError::into_inner)));
+                got.expect("it waited")
             }
-        }
+        };
+        Held::new(books, &self.holder, who)
     }
 
     /// The number of `key`'s page, a new one the first time, and when it lost its old one ([`PageId`]). `None` once 2^32 - 1
     /// have been given out: such a page's blocks have no [`Unit::outer`], and no other page links to them.
     pub fn page(&self, key: &Key) -> Option<PageId> {
-        self.books().page(pack(key)?)
+        self.books(0).page(pack(key)?)
     }
 
     /// [`Cache::page`] for the page of a block that was just found, without the lock if the block compares the number. If it is gone by now,
     /// that may be the page's last one ([`PageId`]).
     pub fn page_of(&self, _inside: &Inside<'_>, block: Block) -> Option<PageId> {
         let found = self.index.of(block)?;
-        found.page().or_else(|| self.books().page(found.packed()))
+        found.page().or_else(|| self.books(1).page(found.packed()))
     }
 
     /// Takes no lock.
@@ -224,12 +230,12 @@ impl Cache {
     /// When `lines` is empty or `frame` isn't a page's address. Without a mark nothing keeps vCPUs from setting new write tags,
     /// so the page would be taken for settled when it isn't.
     pub fn watch(&self, frame: u64, lines: u64) -> Watched {
-        self.watch_in(&mut self.books(), frame, lines)
+        self.watch_in(&mut self.books(2), frame, lines)
     }
 
     /// [`Cache::watch`] for the page of a block that is to be translated, and [`Cache::page`], in one hold of the lock.
     pub fn watch_for(&self, key: &Key, lines: u64) -> (Watched, Option<PageId>) {
-        let mut books = self.books();
+        let mut books = self.books(3);
         let page = pack(key).and_then(|k| books.page(k));
         (self.watch_in(&mut books, key.frame, lines), page)
     }
@@ -290,7 +296,7 @@ impl Cache {
             return Err(Refused::Broken);
         }
 
-        let mut books = self.books();
+        let mut books = self.books(4);
         if books.frames.get(&key.frame).is_none_or(|f| f.changed > source.changes) {
             return Err(Refused::Changed);
         }
@@ -338,15 +344,15 @@ impl Cache {
     /// ([`Host::write`]). So all have to, between the store and the link. One [`Host::serialize`] does for every block from before it, and
     /// that is why links to newer ones wait until there are some.
     pub fn link(&self, link: Link, host: &dyn Host) -> Linked {
-        self.books().link(link, host)
+        self.books(5).link(link, host)
     }
 
     /// The links that had to wait: has every CPU serialize, and then makes those that still can be. How many it made.
     pub fn link_all(&self, links: &[Link], host: &dyn Host) -> usize {
-        let stored = self.books().newest();
+        let stored = self.books(6).newest();
         // Without the lock. It takes the time of a few translations.
         host.serialize();
-        let mut books = self.books();
+        let mut books = self.books(7);
         books.may_be_linked(stored);
         links.iter().filter(|&&link| books.link(link, host) == Linked::Done).count()
     }
@@ -357,7 +363,7 @@ impl Cache {
     /// translated code. [`Removed::start`] waits for those that are running now.
     pub fn written(&self, frame: u64, lines: u64, host: &dyn Host) -> Removed {
         assert!(frame.is_multiple_of(4096), "{frame:#x} isn't a page");
-        let mut books = self.books();
+        let mut books = self.books(8);
         if !books.frames.contains_key(&frame) {
             return Removed::default();
         }
@@ -396,7 +402,7 @@ impl Cache {
 
     #[cfg(test)]
     pub(crate) fn tell_now(&self, host: &dyn Host) {
-        self.tell(&mut self.books(), host);
+        self.tell(&mut self.books(9), host);
     }
 
     /// Another number after each time that blocks were forgotten. While it is the one from before a [`Cache::find`], a vCPU that ran
@@ -462,7 +468,7 @@ impl Cache {
     }
 
     fn retire_and_tell(&self, most: usize, tell: usize, host: &dyn Host) -> usize {
-        let mut books = self.books();
+        let mut books = self.books(9);
         // Those from before, so that this hold does only so much of each.
         self.unwatch(&mut books, most);
         if !books.is_crowded() {
@@ -487,7 +493,7 @@ impl Cache {
 
     /// How many evictions there have been, for an [`Cache::evict`] that no [`Refused::Full`] asks for.
     pub fn evictions(&self) -> Evictions {
-        Evictions(self.books().evictions)
+        Evictions(self.books(10).evictions)
     }
 
     /// Empties the oldest region, unless there was another eviction since `seen`: of the vCPUs that found the cache full at
@@ -496,7 +502,7 @@ impl Cache {
     /// Nobody is in translated code, nobody has a block (it is found and run inside), and whoever enters next
     /// forgets its tables first. So nobody can get to the region's old code when new code is written there.
     pub fn evict(&self, _stopped: &Exclusive<'_>, seen: Evictions, host: &dyn Host) -> Removed {
-        let mut books = self.books();
+        let mut books = self.books(11);
         if books.evictions != seen.0 {
             return Removed::default();
         }
@@ -512,7 +518,7 @@ impl Cache {
     fn at_host(&self, host: u32) -> Option<Found<'_>> {
         // It may have come by a link and see nothing yet of what was stored before that. Who had the lock last saw to it.
         self.index.at_host(host).or_else(|| {
-            let _books = self.books();
+            let _books = self.books(12);
             self.index.at_host(host)
         })
     }
@@ -549,12 +555,12 @@ impl Cache {
 
     /// The bug `store-without-order`, after a retirement: a store to a page of its blocks gives no order.
     pub fn forgo_orders(&self) {
-        self.books().forgo_orders();
+        self.books(9).forgo_orders();
     }
 
     /// The bug `marks-before-order`, after a retirement: the pages that have no block left lose their marks before the vCPUs are told.
     pub fn unmark_early(&self) {
-        let mut books = self.books();
+        let mut books = self.books(9);
         for frame in books.take_waiting() {
             if books.frames.contains_key(&frame) && !books.has_blocks(frame) {
                 books.changes += 1;
@@ -616,7 +622,7 @@ impl<'a> Settling<'a> {
     }
 
     fn settled(self, cache: &Cache) -> Source {
-        let books = cache.books();
+        let books = cache.books(13);
         // Unless marks were taken away meanwhile, and with them what kept vCPUs from setting new tags.
         if books.frames.get(&self.source.frame).is_some_and(|f| f.changed <= self.source.changes) {
             cache.lines.untagged(self.source.frame);
