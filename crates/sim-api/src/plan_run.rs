@@ -550,6 +550,7 @@ pub(crate) fn execute_on(
         pair: None,
         first_tap_end: None,
         target: None,
+        screen: None,
     };
     let mut ports = Ports { default: &mut port, devices: Default::default() };
     let mut clock = WatchedClock { inner: SystemClock(Instant::now()), watch: &watch };
@@ -705,6 +706,9 @@ struct Port<'a> {
     /// The screen the element about to be tapped was found in (#4649), until the tap takes it: the one
     /// `retry_if_no_change` judges against, as AutoMobile does, instead of a read just before the tap.
     target: Option<Found>,
+    /// The screen's width, height and pixels per point, once this step read them for a `tapAt` or
+    /// `swipeAt` (#4783).
+    screen: Option<(i64, i64, f64)>,
 }
 
 /// The calls of one step that went out: sure (answered) and unsure (failed in a way that leaves it
@@ -896,6 +900,7 @@ impl StepPort for Port<'_> {
         self.pair = None;
         self.first_tap_end = None;
         self.target = None;
+        self.screen = None;
         self.sent = Sent::default();
     }
 
@@ -970,6 +975,29 @@ impl StepPort for Port<'_> {
                 shape
                     .ok_or_else(|| PortError::Failed("the call has no shape to fill".into()))?
                     .insert("bounds".into(), json!({"x": b.x, "y": b.y, "width": b.width, "height": b.height}));
+                Ok(())
+            }
+            Resolve::Points { space } => {
+                // A double tap's second point is the first's: another read would miss the pair's window.
+                let (w, h, scale) = match self.screen {
+                    Some(size) => size,
+                    None => {
+                        let frame = self.observe_within(None, "reading the screen's size")?;
+                        let (_, _, w, h) =
+                            screen_of(&frame).ok_or_else(|| PortError::Failed("the observe frame has no display size".into()))?;
+                        // AutoMobile's native unit is the pixel on Android and the point on iOS.
+                        let points = self.dispatch.platform() != Some(PlanPlatform::Android);
+                        let scale = frame["displays"][0]["scale"].as_f64().filter(|s| points && *s > 0.0).unwrap_or(1.0);
+                        *self.screen.insert((w, h, scale))
+                    }
+                };
+                for (key, side) in [("x", w), ("y", h), ("x1", w), ("y1", h), ("x2", w), ("y2", h)] {
+                    let Some(v) = args.get_mut(key) else { continue };
+                    // A placeholder's value is text.
+                    let n = v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()).filter(|n: &f64| n.is_finite());
+                    let n = n.ok_or_else(|| PortError::Failed(format!("`{key}` is a number, not {v}")))?;
+                    *v = json!(space.pixel(n, side, scale));
+                }
                 Ok(())
             }
             Resolve::Gesture { direction, container, .. } => {
