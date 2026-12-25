@@ -764,6 +764,12 @@ impl Env for Bus<'_> {
 }
 
 #[cfg(test)]
+mod leaf;
+#[cfg(test)]
 mod replay;
 #[cfg(test)]
+mod shortcuts;
+#[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod tlb;
