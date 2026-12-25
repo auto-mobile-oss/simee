@@ -15,7 +15,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: 10
-  TESTS: amd intel moved leave fault barrier links count order cpu-order fresh forget forget-order again
+  TESTS: amd intel moved leave fault barrier links count order cpu-order fresh forget forget-order dead-exit evict
   SEEDS: 1 2
   RUNS: 1500
 
@@ -47,6 +47,16 @@ jobs:
             scripts/tear.sh plant --test x86-serialize-$t --runs 3000 --seed $seed --time 60s > plant-$t-$seed.log 2>&1 || true
             echo "$t seed $seed: $(grep -hoE '[0-9]+/[0-9]+ passed' plant-$t-$seed.log | head -1) $(grep -h 'failed: ' plant-$t-$seed.log | sort -u | tr '\n' ' ')"
           done; done
+      - name: The same steps without the bug
+        if: ${{ !cancelled() }}
+        shell: bash --noprofile --norc {0}
+        run: |
+          for t in $TESTS; do
+            token="$(grep -hoE 'tpbt1_[A-Za-z0-9_-]+' plant-$t-1.log | head -1)"
+            [[ -n $token ]] || { echo "$t: no token"; continue; }
+            scripts/tear.sh test --test x86-serialize-$t --replay "$token" > replay.log 2>&1; rc=$?
+            echo "$t: exit $rc $(grep -E '^(PASS|FAIL) test x86|failed: ' replay.log | tr '\n' ' ')"
+          done
       - name: Traces
         if: ${{ !cancelled() }}
         run: |
