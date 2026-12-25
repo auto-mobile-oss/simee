@@ -74,7 +74,7 @@ jobs:
       - run: |
           lscpu | grep 'Model name'
           cargo test --locked --release -p simee-emu-x86cache
-          for i in 1 2 3 4 5; do cargo test -q --locked --release -p simee-emu-x86cache at_once; cargo test -q --locked --release -p simee-emu-x86cache no_vcpu; done
+          for _ in 1 2 3 4 5; do cargo test -q --locked --release -p simee-emu-x86cache at_once; cargo test -q --locked --release -p simee-emu-x86cache no_vcpu; done
   tear:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -111,7 +111,11 @@ jobs:
           cargo clippy --locked --manifest-path tear/Cargo.toml 2>&1 | tee clippy.log
           ! grep -A3 -E '^(warning|error)' clippy.log | grep 'src/x86cache.rs'
   mutants:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
