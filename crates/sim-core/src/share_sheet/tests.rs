@@ -361,3 +361,21 @@ fn an_ios_sheet_closes_by_a_tap_the_sheet_does_not_cover() {
     assert_eq!(outside(b(0, 0, 100, 200), b(0, 80, 100, 120)), Some((50, 40)), "above the sheet");
     assert_eq!(outside(b(0, 0, 100, 200), b(0, 0, 100, 200)), None, "all of it covered");
 }
+
+#[test]
+fn a_target_with_two_activities_asks_which() {
+    let node = |key: &str, id: &str, label: Option<&str>, children: serde_json::Value| serde_json::json!({"key": key, "role": "group", "identifier": id, "label": label, "children": children});
+    let row = |key: &str, says: &str| node(key, "android:id/text", Some(says), serde_json::json!([]));
+    // API 36, Gmail chosen for a shared text.
+    let list = node("list", "android:id/listContainer", None, serde_json::json!([row("a", "Chat"), row("b", "Gmail")]));
+    let title = node("title", "android:id/title", Some("Gmail"), serde_json::json!([]));
+    let mut f = ios("ios27-activityviewcontroller-observe.json");
+    assert!(activity_choices(&f).is_empty());
+    f.windows.truncate(1);
+    f.windows[0].app = Some("com.android.intentresolver".into());
+    f.windows[0].root = Some(
+        serde_json::from_value(node("d", "com.android.intentresolver:id/chooser_dialog_content", None, serde_json::json!([title, list])))
+            .unwrap(),
+    );
+    assert_eq!(activity_choices(&f), ["Chat", "Gmail"]);
+}

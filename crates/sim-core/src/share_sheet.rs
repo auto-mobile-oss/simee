@@ -22,6 +22,7 @@ use crate::a11y::wire::{Node, ObserveFrame, Window};
 
 const INTENT_RESOLVER: &str = "com.android.intentresolver";
 const SUGGESTED_APPS: &str = "com.android.intentresolver:id/suggested_apps_container";
+const ACTIVITY_LIST: &str = "com.android.intentresolver:id/chooser_dialog_content";
 const ACTION_IDS: [&str; 3] =
     ["android:id/chooser_copy_button", "com.android.intentresolver:id/copy", "com.android.intentresolver:id/reselection_action"];
 /// Windows whose package never names the app a row stands for.
@@ -171,6 +172,14 @@ pub fn detect_sheet(frame: &ObserveFrame) -> Option<Sheet> {
         "ios" => ios_sheet(w),
         _ => android_sheet(w),
     })
+}
+
+/// What Android asks after a target with more than one activity (Gmail's Chat and Gmail) is tapped:
+/// the names in the small list the chooser opens over the sheet. Empty when it asks nothing.
+pub fn activity_choices(frame: &ObserveFrame) -> Vec<String> {
+    let roots = frame.windows.iter().filter(|w| w.app.as_deref() == Some(INTENT_RESOLVER)).filter_map(|w| w.root.as_ref());
+    let Some(asks) = roots.flat_map(Node::walk).find(|n| id(n) == Some(ACTIVITY_LIST)) else { return Vec::new() };
+    asks.walk().into_iter().filter(|n| id(n) == Some("android:id/text")).filter_map(|n| n.label.clone()).collect()
 }
 
 // ---- Node accessors -----------------------------------------------------------------------------

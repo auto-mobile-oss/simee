@@ -9,7 +9,7 @@
 
 use serde_json::{Map, Value, json};
 use sim_core::platform::Platform;
-use sim_core::share_sheet::{By, ShareTarget, Sheet, detect_sheet, without_repeats};
+use sim_core::share_sheet::{By, ShareTarget, Sheet, activity_choices, detect_sheet, without_repeats};
 
 use crate::by_selector::{Io, SHOWN, parsed};
 use crate::params::str_param;
@@ -60,6 +60,8 @@ struct Device<'a> {
     base: Map<String, Value>,
     /// The path that read the screen.
     path: Map<String, Value>,
+    /// The activities the chooser asks to pick from, over the sheet, at the last look.
+    choices: Vec<String>,
 }
 
 impl Device<'_> {
@@ -73,11 +75,17 @@ impl Device<'_> {
                 self.path.insert(k.into(), v.clone());
             }
         }
-        Ok(detect_sheet(&parsed(&frame)?))
+        let frame = parsed(&frame)?;
+        self.choices = activity_choices(&frame);
+        Ok(detect_sheet(&frame))
     }
 
     fn sheet(&mut self) -> Result<Sheet, String> {
-        self.look()?.ok_or_else(|| "no share sheet is open: share something from the app first".to_owned())
+        let sheet = self.look()?;
+        sheet.ok_or_else(|| match self.choices.join("`, `") {
+            c if c.is_empty() => "no share sheet is open: share something from the app first".to_owned(),
+            c => format!("the share sheet asks which one to open (`{c}`): tap it, or dismiss"),
+        })
     }
 
     fn send(&mut self, method: &str, args: Value) -> Result<Value, String> {
@@ -186,14 +194,15 @@ impl Device<'_> {
         self.send("tap", json!({"x": x, "y": y})).map(drop)
     }
 
-    /// Whether the sheet goes away within [`CLOSE_MS`].
+    /// Whether the sheet goes away within [`CLOSE_MS`]; it doesn't when it asks which activity to open.
     fn closes(&mut self) -> Result<bool, String> {
         let end = self.io.now_ms() + CLOSE_MS;
         loop {
-            if self.look()?.is_none() {
+            let gone = self.look()?.is_none();
+            if gone && self.choices.is_empty() {
                 return Ok(true);
             }
-            if self.io.now_ms() >= end {
+            if gone || self.io.now_ms() >= end {
                 return Ok(false);
             }
             self.io.sleep_ms(POLL_MS);
@@ -243,7 +252,7 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, p: &Value, req: &Request)
     }
     let keys: &[&str] = if platform == Platform::Android { &["device", "platform", "backend"] } else { &["device", "platform", "set"] };
     let base = keys.iter().filter_map(|k| p.get(*k).filter(|v| !v.is_null()).map(|v| ((*k).to_owned(), v.clone()))).collect();
-    let mut d = Device { io, platform, base, path: Map::new() };
+    let mut d = Device { io, platform, base, path: Map::new(), choices: Vec::new() };
     let mut out = match req {
         Request::List => {
             let s = d.sheet()?;
@@ -251,9 +260,19 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, p: &Value, req: &Request)
         }
         Request::Select(by) => {
             let selected = if d.platform == Platform::Ios { d.select_ios(by)? } else { d.select_android(by)? };
-            json!({"selected": selected, "closed": d.closes()?})
+            let closed = d.closes()?;
+            let mut out = json!({"selected": selected, "closed": closed});
+            if !d.choices.is_empty() {
+                out["choices"] = json!(d.choices);
+            }
+            out
         }
         Request::Dismiss => {
+            if d.look()?.is_none() && !d.choices.is_empty() {
+                // The list of activities is over the sheet, which is there again under it.
+                d.send("global_action", json!({"action": "back"}))?;
+                d.io.sleep_ms(SETTLE_MS);
+            }
             let s = d.sheet()?;
             match (d.platform, s.outside) {
                 (Platform::Ios, Some(at)) => d.tap(at)?,

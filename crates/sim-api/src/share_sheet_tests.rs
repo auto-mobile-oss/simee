@@ -10,6 +10,9 @@ struct Chooser {
     /// Rows carry their list index (API 31 and newer).
     indexed: bool,
     stuck: bool,
+    /// A target asks which of its activities to open; whether it asks now.
+    asks: bool,
+    asking: bool,
     sent: Vec<(String, Value)>,
     now: u64,
 }
@@ -18,7 +21,18 @@ const PAGE: usize = 4;
 
 impl Chooser {
     fn new(apps: &[(&'static str, &'static str)]) -> Chooser {
-        Chooser { apps: apps.to_vec(), collapsed: false, top: 0, open: true, indexed: true, stuck: false, sent: Vec::new(), now: 0 }
+        Chooser {
+            apps: apps.to_vec(),
+            collapsed: false,
+            top: 0,
+            open: true,
+            indexed: true,
+            stuck: false,
+            asks: false,
+            asking: false,
+            sent: Vec::new(),
+            now: 0,
+        }
     }
 
     fn sheet(&self) -> Value {
@@ -55,7 +69,12 @@ impl Chooser {
 impl Io for Chooser {
     fn observe(&mut self) -> Result<Value, String> {
         let mut frame = screen(if self.open { vec![self.sheet()] } else { vec![] });
-        if self.open {
+        if self.asking {
+            let row = |key: &str, says: &str| node(key, "text", says, [0, 1000, 900, 90], json!({"identifier": "android:id/text"}));
+            let id = json!({"identifier": "com.android.intentresolver:id/chooser_dialog_content", "children": [row("a", "Chat"), row("b", "Mail")]});
+            frame = screen(vec![node("d", "group", "", [0, 900, 900, 300], id)]);
+        }
+        if self.open || self.asking {
             frame["windows"][0]["app"] = json!("com.android.intentresolver");
         }
         frame["backend_used"] = json!("native");
@@ -67,6 +86,8 @@ impl Io for Chooser {
             "swipe" if self.collapsed => self.collapsed = false,
             "swipe" if call["y1"].as_i64() > call["y2"].as_i64() => self.top = (self.top + 2).min(last),
             "swipe" => self.top = self.top.saturating_sub(2),
+            "tap" if self.asks => (self.open, self.asking) = (false, true),
+            "global_action" if self.asking => (self.open, self.asking) = (true, false),
             "tap" | "global_action" => self.open = self.stuck,
             "apps" if call["type"] == "all" => {
                 let label = if call["search"] == "com.nameless" { Value::Null } else { json!("Playground") };
@@ -271,4 +292,17 @@ fn a_call_that_asks_for_nothing_whole_is_refused() {
         let e = Request::parse(&p).expect_err(says);
         assert!(e.contains(says), "{p}: {e}");
     }
+}
+
+#[test]
+fn a_target_that_asks_which_activity_has_not_closed_the_sheet() {
+    let mut c = Chooser::new(&[("Mail", "com.mail")]);
+    c.asks = true;
+    let p = json!({"device": "d", "action": "select", "label": "Mail"});
+    let out = run(&mut c, Platform::Android, &p, &Request::parse(&p).expect("a request")).expect("selected");
+    assert_eq!((&out["closed"], &out["choices"]), (&json!(false), &json!(["Chat", "Mail"])), "{out}");
+    let e = run(&mut c, Platform::Android, &p, &Request::List).expect_err("asks");
+    assert!(e.contains("`Chat`, `Mail`"), "{e}");
+    let out = run(&mut c, Platform::Android, &p, &Request::Dismiss).expect("dismissed");
+    assert_eq!((&out["closed"], c.open, c.asking), (&json!(true), false, false), "{out}");
 }
