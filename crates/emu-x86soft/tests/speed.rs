@@ -235,7 +235,13 @@ fn speed_of_an_ipi() {
             meet(a, word(0), 2)?;
             a.set_label(&mut again)?;
             // It is back in its loop, or asleep, by then.
-            delay(a, if halted { 200_000 } else { 5_000 })?;
+            let mut turn = a.create_label();
+            now(a)?;
+            a.lea(rcx, qword_ptr(rax + if halted { 200_000 } else { 5_000 }))?;
+            a.set_label(&mut turn)?;
+            now(a)?;
+            a.cmp(rax, rcx)?;
+            a.jb(turn)?;
             if x2 {
                 now(a)?;
                 a.mov(qword_ptr(sent), rax)?;
@@ -283,7 +289,6 @@ fn speed_of_an_ipi() {
 fn wait_for_register(a: &mut CodeAssembler, at: u64) -> Result<(), IcedError> {
     let mut wait = a.create_label();
     a.set_label(&mut wait)?;
-    a.pause()?;
     a.cmp(dword_ptr(at), r14d)?;
     a.jne(wait)
 }
