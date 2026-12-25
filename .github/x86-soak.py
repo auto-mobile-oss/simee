@@ -12,7 +12,8 @@ Settings, a line each:
   arms: soft kvm           `soft` is the translator; also `interpreter`, `check` (every block compared with the
                            interpreter), `qemu`, the patched one without KVM, the control that is as slow, and `kvm@12`,
                            KVM with 12% of a CPU for each vCPU: harsher than the translator, for the guest's kernel stalls
-                           `+1cpu` after one gives its guest so many CPUs, and `+ref2` takes the emu of the second of `refs`
+                           `+1cpu` after one gives its guest so many CPUs, `+noseq` (after that) has the renderer
+                           take Vulkan commands without one order for the whole process, and `+ref2` takes the emu of the second of `refs`
   refs:                    further branches or commits to build, for arms with `+ref2`, `+ref3` and so on
   cores: 1                 the guest's CPUs
   memory: 4096             its RAM in MiB; with `qemu`, 2048: API 36 had no display there in the one run with 4096
@@ -69,7 +70,7 @@ DEFAULTS = {
     " 36.1:android-automotive 34:google-xr 37.0:android-desktop"
     " 34:default,34:google_apis,34:android-wear,33:android-automotive",
 }
-ARM = re.compile(r"(soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?)(\+[1-8]cpu)?(\+ref([2-9]))?")
+ARM = re.compile(r"(soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?)(\+[1-8]cpu)?(\+noseq)?(\+ref([2-9]))?")
 IMAGE = re.compile(r"\d+(\.\d+)?(-ext\d+)?:[a-z][a-z0-9_-]*")
 # A boot of the translator and its stop, with room: no shard may end by the runner's clock.
 BOOT_MINUTES = {"kvm": 1.5, "slow": 6}
@@ -97,12 +98,12 @@ def settings(message):
     refs = found["refs"].split()
     if len(refs) > 8 or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", r) and ".." not in r for r in refs):
         sys.exit("refs: branches or whole commits, eight at most")
-    if any((m := ARM.fullmatch(a)) and m[6] and int(m[6]) > len(refs) + 1 for a in found["arms"].split()):
+    if any((m := ARM.fullmatch(a)) and m[7] and int(m[7]) > len(refs) + 1 for a in found["arms"].split()):
         sys.exit("arms: a +ref that isn't in refs")
     if not found["arms"].split() or not all(ARM.fullmatch(a) for a in found["arms"].split()):
         sys.exit("arms: soft, interpreter, check, qemu, kvm or kvm@<percent>")
     if found["what"] == "images" and re.search("[@+]", found["arms"]):
-        sys.exit("kvm@<percent>, +1cpu and +ref2 are for a soak")
+        sys.exit("kvm@<percent>, +1cpu, +noseq and +ref2 are for a soak")
     if sum(bool(found[u]) for u in ("minutes", "boots", "tries")) > 1:
         sys.exit("one of minutes, boots and tries")
     if found["tries"]:
