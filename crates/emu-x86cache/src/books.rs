@@ -540,6 +540,18 @@ impl Books {
         self.told.append(&mut self.waiting);
     }
 
+    /// The bug `store-without-order`: no page owes an order for what was removed until now, though none was given.
+    #[cfg(feature = "tear")]
+    pub fn forgo_orders(&mut self) {
+        self.orders += 1;
+    }
+
+    /// The bug `marks-before-order`: takes the pages of removed blocks whose marks were to stay until the order.
+    #[cfg(feature = "tear")]
+    pub fn take_waiting(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.waiting)
+    }
+
     /// Up to `most` pages that lost blocks to [`Books::clear_out`], all of which the vCPUs were told of.
     pub fn take_told(&mut self, most: usize) -> Vec<u64> {
         self.told.split_off(self.told.len().saturating_sub(most))
@@ -569,8 +581,7 @@ impl Books {
         let r = self.regions.oldest() as usize;
         let going = stopped.then_some(r);
         let from = self.cleared;
-        self.cleared = self.region[r].blocks.len().min(from.saturating_add(most));
-        for i in from..self.cleared {
+        for i in from..self.region[r].blocks.len().min(from.saturating_add(most)) {
             let Record { exits_at, exits, .. } = self.region[r].blocks[i];
             let b = self.indexed(At::new(r, i));
             let (key, alive) = (b.packed(), b.is_alive());
@@ -590,6 +601,8 @@ impl Books {
                     }
                 }
             }
+            // One that made the host panic comes again.
+            self.cleared = i + 1;
         }
         self.untold += self.cleared - from;
         self.cleared - from

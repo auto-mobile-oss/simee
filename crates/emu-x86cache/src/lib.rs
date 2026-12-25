@@ -18,8 +18,8 @@
 //!     None => {
 //!         // `cache.copy` may have it already, from another address; else:
 //!         drop(inside);
-//!         let page = cache.page(&key);
-//!         let source = cache.watch(frame, lines).clear(&cache, &grace, Some(cpu), host).wait(&cache, host);
+//!         let (watched, page) = cache.watch_for(&key, lines);
+//!         let source = watched.clear(&cache, &grace, Some(cpu), host).wait(&cache, host);
 //!         // read the bytes, generate, with the page's number
 //!         match cache.publish(&source, &key, page, &unit, moves, host) {
 //!             Ok(_) => // once more

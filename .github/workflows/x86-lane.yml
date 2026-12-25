@@ -122,13 +122,13 @@ jobs:
       - if: steps.cli.outputs.cache-hit != 'true'
         run: scripts/tear.sh install
       - run: |
-          for t in x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset x86-grace x86-smp; do
+          for t in x86-blocks x86-first-translation x86-retire x86-retired-marks x86-tag-inside x86-host-offset x86-grace x86-smp; do
             scripts/tear.sh test --test "$t" --runs 5000 --seed 1 --time 4m || rc=1
           done
           exit "${rc:-0}"
       - if: ${{ !cancelled() }}
         run: |
-          for t in x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset x86-grace x86-smp; do
+          for t in x86-blocks x86-first-translation x86-retire x86-retired-marks x86-tag-inside x86-host-offset x86-grace x86-smp; do
             scripts/tear.sh plant --test "$t" --runs 1000 --seed 1 || rc=1
           done
           exit "${rc:-0}"
