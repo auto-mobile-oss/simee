@@ -59,6 +59,8 @@ enum Fence {
     /// Serializing instructions (SDM 9.3): a kernel counts on the load of CR3.
     Cr3,
     Cpuid,
+    /// To the next instruction. Generated code runs it itself.
+    Iretq,
 }
 
 /// The store itself.
@@ -99,6 +101,19 @@ fn fence(a: &mut CodeAssembler, fence: Fence) -> Asm {
             a.xor(eax, eax)?;
             a.cpuid()?;
             a.pop(rbx)
+        }
+        Fence::Iretq => {
+            let mut behind = a.create_label();
+            a.lea(rcx, qword_ptr(behind))?;
+            a.mov(rax, rsp)?;
+            a.push(KDATA as i32)?;
+            a.push(rax)?;
+            a.pushfq()?;
+            a.push(KCODE as i32)?;
+            a.push(rcx)?;
+            a.iretq()?;
+            a.set_label(&mut behind)?;
+            a.nop()
         }
     }
 }
@@ -247,6 +262,20 @@ fn store_buffering(how: Store, between: Fence, place: Place) -> Vec<(Mode, usize
         place,
         body: &|a, cpu| {
             let (mine, other) = if cpu == 0 { (x, y) } else { (y, x) };
+            if matches!(between, Fence::Iretq) {
+                // What SYSCALL loads is what generated code returns to without the interpreter. Once is enough.
+                let mut known = a.create_label();
+                a.cmp(r14d, 2)?;
+                a.ja(known)?;
+                wrmsr(a, 0xc000_0081, u64::from(KCODE) << 32)?;
+                wrmsr(a, 0xc000_0084, 1 << 18)?;
+                a.mov(ecx, 0xc000_0080u32)?;
+                a.rdmsr()?;
+                a.or(eax, 1)?;
+                a.wrmsr()?;
+                a.set_label(&mut known)?;
+                a.nop()?;
+            }
             store(a, how, mine, NEW)?;
             fence(a, between)?;
             a.mov(rdx, qword_ptr(rbx + other))?;
@@ -288,7 +317,7 @@ fn store_buffering_with_locked_stores() {
 
 #[test]
 fn store_buffering_with_serializing_instructions() {
-    for between in [Fence::Cr3, Fence::Cpuid, Fence::Split] {
+    for between in [Fence::Cr3, Fence::Cpuid, Fence::Split, Fence::Iretq] {
         store_buffering(Store::Mov, between, Place::Line);
         store_buffering(Store::Movnti, between, Place::Line);
     }

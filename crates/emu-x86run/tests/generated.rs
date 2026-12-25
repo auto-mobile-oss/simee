@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId, PageId, Patch};
-use emu_x86cpu::{CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
+use emu_x86cpu::{CodeSize, CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
 use emu_x86dec::{Feature, Insn, Mode, Model, Op, decode};
 use emu_x86gen::{ExitKind, HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{By, Env, Flush, undefined_flags_in, undefined_result};
@@ -75,11 +75,13 @@ struct World {
     place: Place,
     user: bool,
     vector: Vector,
+    /// What a program finds in its data, by the distance from the first page. `compare` makes the rest up.
+    given: Vec<(u64, Vec<u8>)>,
 }
 
 impl World {
     fn new() -> World {
-        World { ram: ram(), place: LOW, user: true, vector: Vector::new(&offered()).expect("stub memory") }
+        World { ram: ram(), place: LOW, user: true, vector: Vector::new(&offered()).expect("stub memory"), given: Vec::new() }
     }
 
     /// Who may use a data page, by its number. `None` where there is none.
@@ -317,7 +319,7 @@ struct Seen {
     full: u64,
     /// Returns to a call whose block is for another mode.
     another_mode: u64,
-    /// `syscall` and `sysretq` that the interpreter ran without a fault.
+    /// `syscall`, `sysretq` and `iretq` that the interpreter ran without a fault.
     calls_interpreted: u64,
     /// Blocks run by way of the jump cache alone.
     known: u64,
@@ -423,7 +425,8 @@ impl Cpu {
                 Some(b) => *b,
                 None => {
                     let Some(block) = self.translate(key, &program.bytes[(rip - program.order[0]) as usize..]) else {
-                        assert!(refused(mode.cpl(), &program.insns[&rip]), "the generator takes {:?}", program.insns[&rip]);
+                        let other = mode.size() != CodeSize::Bits64;
+                        assert!(other || refused(mode.cpl(), &program.insns[&rip]), "the generator takes {:?}", program.insns[&rip]);
                         from = None;
                         if let Some(e) = self.interpret(program, None) {
                             return e;
@@ -456,15 +459,19 @@ impl Cpu {
             if random.one_in(8) {
                 self.area.remote().request(1);
             }
-            self.area.hold_interrupt(random.one_in(8));
+            let waits = random.one_in(8);
+            self.area.hold_interrupt(waits);
+            // As a machine does too: the next instruction turns it off.
+            self.area.state().rflags &= !rflags::RF;
             let calls = self.area.returns_left();
+            let off = !self.area.registers().rflags & (rflags::TF | if waits { rflags::IF } else { 0 });
             let known = if random.one_in(2) { self.area.run_known(&self.code, &self.memory, &self.table) } else { None };
             self.seen.known += u64::from(known.is_some());
             let mut left = known.unwrap_or_else(|| self.area.run(&self.code, &self.memory, &self.table, block));
             while let Left::Miss { va, access } = left {
                 self.seen.misses += 1;
                 let by_user = access.by == By::User;
-                let both = self.area.registers().rflags & rflags::AC != 0;
+                let both = !by_user && self.area.registers().rflags & rflags::AC != 0;
                 let ok = |p: &Page| (access.kind != Operation::Write || p.writable) && (p.user == by_user || both);
                 let Some(p) = self.world.page(va).filter(ok) else { break };
                 let e: Entry = entry(va, 0, p);
@@ -472,6 +479,8 @@ impl Cpu {
                 self.area.insert(va, e, host, p.writable);
                 left = self.area.resume(&self.code, &self.memory, &self.table).expect("where the miss was");
             }
+            let on = self.area.registers().rflags & off;
+            assert!(on == 0, "flags {on:#x}, which only the interpreter turns on\n{program:x?}");
             match left {
                 Left::NoBlock { from: exit } => {
                     // It came out behind a call of its own, which wasn't for this mode or address.
@@ -517,7 +526,7 @@ impl Cpu {
             Ok(_) => {
                 let fine = matches!(left, None | Some(Left::Interpret)) || held_back(&s, insn);
                 assert!(fine, "{left:?} for {insn:?}, which doesn't fault");
-                self.seen.calls_interpreted += u64::from(matches!(insn.op(), Op::Syscall | Op::Sysretq));
+                self.seen.calls_interpreted += u64::from(matches!(insn.op(), Op::Syscall | Op::Sysretq | Op::Iretq));
                 *self.area.state() = s;
                 None
             }
@@ -543,7 +552,7 @@ fn refused(cpl: u8, insn: &Insn) -> bool {
         far || crosses(m.disp, size, 4096) || locked && crosses(m.disp, size, 64)
     };
     crosses(insn.pc(), insn.len() as u64, 4096)
-        || matches!(insn.op(), Op::Stac | Op::Clac | Op::Swapgs | Op::Sysretq | Op::Cli | Op::Sti) && cpl != 0
+        || matches!(insn.op(), Op::Stac | Op::Clac | Op::Swapgs | Op::Sysretq | Op::Iretq | Op::Cli | Op::Sti) && cpl != 0
         || insn.mem().filter(|m| m.base.is_none() && m.index.is_none()).is_some_and(known)
         || matches!(insn.opcode().1, [0x0f, 0xa3 | 0xab | 0xb3 | 0xbb, ..])
             && insn.mem().is_some_and(|m| {
@@ -773,6 +782,9 @@ fn compare(
             _ => r.next(),
         };
         memory.extend(v.to_le_bytes());
+    }
+    for (at, bytes) in &other.given {
+        memory[*at as usize..][..bytes.len()].copy_from_slice(bytes);
     }
     other.user = start.cpl() == 3;
     let mut parts = parts;
@@ -1073,14 +1085,118 @@ fn system_calls_do_what_the_interpreter_does() {
     assert!(cpu.seen.calls_interpreted < 10_000 && cpu.seen.faults > 100, "{:?}", cpu.seen);
 }
 
+/// `iretq` from CPL 0, to a program and to the kernel itself, with a frame and a table of descriptors that are as a kernel has them, or not
+/// quite.
+#[test]
+fn interrupt_returns_do_what_the_interpreter_does() {
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
+    let mut r = Random(16);
+    let null = |base: u64| Segment { base, ..Segment::default() };
+    // cmp rax, rbx; sub ax, 101h; shl eax, 3; mov rcx, [rsp], after which the frame's first page is in the TLB; nothing
+    let before: [&[u8]; 5] = [&[0x48, 0x39, 0xd8], &[0x66, 0x2d, 1, 1], &[0xc1, 0xe0, 3], &[0x48, 0x8b, 0x0c, 0x24], &[]];
+    let mut returns = 0;
+    for _ in 0..30_000 {
+        let place = PLACES[r.below(PLACES.len() as u64) as usize];
+        let mut s = state(&mut r, place);
+        // Of CPL 0 always, and seldom with AC.
+        s.rflags = s.rflags & !rflags::AC | if r.one_in(16) { rflags::AC } else { 0 };
+        for n in [seg::CS, seg::SS] {
+            s.seg[n].attrs &= !(3 << 5);
+        }
+        for n in [seg::ES, seg::DS, seg::FS, seg::GS] {
+            let base = s.seg[n].base;
+            s.seg[n] = if r.one_in(32) { Segment { attrs: 0xc093 | (r.below(4) as u16) << 5, ..s.seg[n] } } else { null(base) };
+        }
+        s.msr.efer |= if r.one_in(32) { 0 } else { efer::SCE };
+        s.msr.lstar = place.code;
+        s.msr.sfmask = rflags::AC | rflags::TF;
+        // One with an RPL in it: SYSCALL loads that into SS, and nothing that returns to CPL 0 may have it there.
+        let loose = r.one_in(16);
+        s.msr.star = if loose {
+            0x23_0013 << 32
+        } else if r.one_in(32) {
+            r.next()
+        } else {
+            0x23_0010 << 32
+        };
+        s.rflags |= if r.one_in(32) { rflags::NT } else { 0 };
+        s.rflags &= if r.one_in(2) { !rflags::IF } else { !0 };
+        s.blocked.nmi = r.one_in(32);
+
+        // The table: code and data for the kernel at 10h and 18h, a program's data at 28h and its code at 30h.
+        let mut table = [0u64; 8];
+        (table[2], table[3], table[5], table[6]) =
+            (0x00af_9b00_0000_ffff, 0x00cf_9300_0000_ffff, 0x00cf_f300_0000_ffff, 0x00af_fb00_0000_ffff);
+        if r.one_in(8) {
+            // Any bit, or the ones that say whose it is, that it is there and that it was used.
+            let bit = if r.one_in(2) { r.below(64) } else { [40, 41, 45, 46, 47, 53, 54][r.below(7) as usize] };
+            table[[2, 3, 5, 6][r.below(4) as usize]] ^= 1 << bit;
+        }
+        // In the kernel's pages, the program's, one that isn't there, or over the end of one.
+        let gdt = match r.below(32) {
+            0 => 0x4000 + 8 * r.below(400),
+            1 => 0x2000,
+            2 => 0x1000 - 8 * r.below(8) - r.below(8),
+            _ => [0, 0x1000, 0x3000][r.below(3) as usize] + 8 * r.below(400),
+        };
+        s.gdt = emu_x86cpu::Table { base: place.data + gdt, limit: if r.one_in(16) { 0x10 + r.below(0x30) as u16 } else { 0x3f } };
+
+        let user = r.one_in(2);
+        let odd = [0, 3, 4, 0x10, 0x13, 0x14, 0x18, 0x1b, 0x2b, 0x28, 0x30, 0x33, 0x37, 0x11, 0x43, 0xfff8];
+        let mut cs = if user { 0x33 } else { 0x10 };
+        let mut ss = if user { 0x2b } else { [0, 0x18][r.below(2) as usize] };
+        if r.one_in(16) {
+            cs = odd[r.below(16) as usize];
+        }
+        if r.one_in(16) {
+            ss = odd[r.below(16) as usize];
+        } else if loose && !user {
+            ss = 0x18 + r.below(4);
+        }
+        let mut flags = r.next() & rflags::DEFINED;
+        if !r.one_in(16) {
+            flags &= !(rflags::TF | rflags::AC);
+        }
+        let mut parts: Vec<Vec<u8>> = vec![before[r.below(5) as usize].to_vec()];
+        parts.extend([vec![0x48, 0xcf], vec![0x0f, 0x90, 0xc0], vec![0x11, 0xdb], vec![0x9c], vec![0x48, 0x01, 0xd8]]);
+        parts.retain(|p| !p.is_empty());
+        parts.truncate(parts.len() - r.below(5) as usize);
+        // Right behind it, or a little further.
+        let iret = parts.iter().position(|p| p[..] == [0x48, 0xcf]).expect("not cut");
+        let to = parts[..(iret + 1 + r.below(2) as usize).min(parts.len())].iter().map(|p| p.len() as u64).sum::<u64>();
+        let rip = if r.one_in(16) { [1 << 47, r.next()][r.below(2) as usize] } else { place.code + to };
+        // The upper bits of the selectors' words are anything.
+        let frame = [rip, r.next() << 16 | cs, flags | (r.next() << 32), place.data + 0x1000 + 8 * r.below(400), r.next() << 16 | ss];
+        let at = match r.below(16) {
+            0 => 0x1000 - 8 * r.below(6),
+            1 => 0x4000 + 8 * r.below(400),
+            // The page after this one isn't there.
+            2 => 0x2000 - 8 * r.below(6),
+            3 => 0x1000 - 40,
+            _ => [0, 0x1000][r.below(2) as usize] + 8 * r.below(400),
+        };
+        s.gpr[4] = place.data + at;
+        // Where they overlap, the table has a frame in it.
+        let bytes = |words: &[u64]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        other.given = vec![(gdt, bytes(&table)), (at, bytes(&frame))];
+        let fill = r.next();
+        returns += u64::from(compare(&mut cpu, &mut other, place, &parts, &s, fill, &mut r).is_none());
+    }
+    println!("{returns} returned, {:?}", cpu.seen);
+    // An interrupt waits for one in eight, half of which turn IF on, and much else is wrong with others: most are generated code's.
+    assert!(returns > 15_000 && cpu.seen.calls_interpreted < returns / 2, "{returns} returned, {:?}", cpu.seen);
+}
+
 /// What a kernel does around what must not be interrupted. The interpreter has few of them, and none of the pushes and pops.
 #[test]
 fn flags_saved_and_restored_around_cli_and_sti() {
     // pushfq; pop rbx; pop [rsp + 8]; pop [rsi]; cli; sti; sti; nop; sti and adc eax, ebx, which reads the flags; sti; hlt's place has a
     // load, which may leave; cmp rax, rbx; sub ax, 101h; shl eax, 3; popfq; sti before a pop, a jump and a return to where rbx says;
-    // stac and clac, and both around a load
-    let all: [&[u8]; 19] = [
+    // cld and std; stac and clac, and both around a load
+    let all: [&[u8]; 21] = [
         &[0x9d],
+        &[0xfc],
+        &[0xfd],
         &[0xfb, 0x5b],
         &[0xfb, 0x75, 0],
         &[0xfb, 0x53, 0xc3],
@@ -1123,10 +1239,13 @@ fn flags_saved_and_restored_around_cli_and_sti() {
 }
 
 /// `rep movs` and `rep stos`: over the ends of pages, onto themselves, from and to pages that aren't there or may not be written, up and
-/// down. And `bt` and its kind on memory by a register, near and far on both sides, and `mov` from a segment register.
+/// down, as `cld` and `std` say. And `bt` and its kind on memory by a register, near and far on both sides, and `mov` from a segment register.
 #[test]
 fn string_and_bit_instructions_do_what_the_interpreter_does() {
-    let all: [&[u8]; 17] = [
+    let all: [&[u8]; 19] = [
+        // cld; std
+        &[0xfc],
+        &[0xfd],
         &[0xf3, 0xa4],
         &[0xf3, 0x66, 0xa5],
         &[0xf3, 0xa5],
@@ -1319,14 +1438,87 @@ fn a_locked_access_across_a_cache_line_is_the_interpreters() {
 /// Pages for the measurements: 16 of them in a row, all there.
 const WIDE: u64 = 0x7f00_0010_0000;
 
-/// Runs `source` in ring 3 until it asks for the interpreter, linked and with every page there. Nanoseconds.
-fn speed(source: &[u8], gpr: &[(usize, u64)]) -> f64 {
+/// What `iretq` looks at, in the last of those pages.
+fn segments(cpu: &mut Cpu, s: &mut CpuState) {
+    (s.msr.efer, s.msr.star, s.msr.sfmask) = (s.msr.efer | efer::SCE, 0x23_0010 << 32, rflags::AC);
+    s.gdt = emu_x86cpu::Table { base: WIDE + 0xf000, limit: 0x1f };
+    let table = [0x00af_9b00_0000_ffffu64, 0x00cf_9300_0000_ffff].map(u64::to_le_bytes).concat();
+    cpu.world.ram.write((47 << 12) + 0x10, &table).expect("in RAM");
+    cpu.area.hold_interrupt(false);
+}
+
+/// The one after it turns RF off, also when the jump there had to wait for what another thread wants done to the tables.
+#[test]
+fn an_order_that_comes_during_an_iretq_leaves_no_rf_behind() {
     let mut cpu = Cpu::new();
     let mut r = Random(1);
     let mut s = state(&mut r, LOW);
-    while s.cpl() != 3 {
+    while s.cpl() != 0 {
         s = state(&mut r, LOW);
     }
+    s.rflags &= !rflags::AC;
+    segments(&mut cpu, &mut s);
+    s.gpr[4] = WIDE + 2048;
+    let frame = [CODE + 2, 0x10, rflags::ONE | rflags::RF, WIDE + 2048, 0x18].map(u64::to_le_bytes).concat();
+    cpu.world.ram.write((32 << 12) + 2048, &frame).expect("in RAM");
+    // iretq; nop; hlt
+    let source = [0x48, 0xcf, 0x90, 0xf4];
+    let code = Page { frame: CODE, size: Size::Small, writable: false, user: false, no_execute: false, global: false, dirty: false };
+    let [first, then] = [0u64, 2].map(|at| Key { pc: CODE + at, frame: CODE, mode: s.code_mode() });
+    let block = cpu.translate(first, &source).expect("a block");
+    let next = cpu.translate(then, &source[2..]).expect("a block");
+    // The jump cache is for the code memory it runs from, so once without.
+    *cpu.area.state() = s.clone();
+    cpu.area.run(&cpu.code, &cpu.memory, &cpu.table, block);
+    cpu.area.set_page(&then, entry(then.pc, 0, code), PageId(NUMBER));
+    cpu.area.set_jump(&then, next);
+    let (remote, done) = (cpu.area.remote(), std::sync::atomic::AtomicBool::new(false));
+    let mut waited = 0;
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                remote.clear_write_tags(20 << 12);
+                std::hint::spin_loop();
+            }
+        });
+        let mut wrong = None;
+        for _ in 0..300_000 {
+            *cpu.area.state() = s.clone();
+            let mut left = cpu.area.run(&cpu.code, &cpu.memory, &cpu.table, block);
+            while let Left::Miss { va, .. } = left {
+                let frame = (((va - WIDE) >> 12) + 32) << 12;
+                let p = Page { frame, size: Size::Small, writable: true, user: false, no_execute: true, global: false, dirty: true };
+                cpu.area.insert(va, entry(va, 0, p), cpu.memory.page(frame).expect("RAM"), true);
+                left = cpu.area.resume(&cpu.code, &cpu.memory, &cpu.table).expect("where the miss was");
+            }
+            let s = cpu.area.registers();
+            let good = match left {
+                Left::Request => (s.rip, s.rflags & rflags::RF) == (CODE + 2, rflags::RF),
+                Left::Interpret => (s.rip, s.rflags & rflags::RF) == (CODE + 3, 0),
+                _ => false,
+            };
+            waited += u64::from(left == Left::Request);
+            if !good {
+                wrong = Some((left, s.rip, s.rflags));
+                break;
+            }
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(wrong, None);
+    });
+    assert!(waited > 0, "no order came at the right time");
+}
+
+/// Runs `source` in ring `cpl` until it asks for the interpreter, linked and with every page there. Nanoseconds.
+fn speed(cpl: u8, source: &[u8], gpr: &[(usize, u64)]) -> f64 {
+    let mut cpu = Cpu::new();
+    let mut r = Random(1);
+    let mut s = state(&mut r, LOW);
+    while s.cpl() != cpl {
+        s = state(&mut r, LOW);
+    }
+    s.rflags &= !rflags::AC;
+    segments(&mut cpu, &mut s);
     for &(n, v) in gpr {
         s.gpr[n] = v;
     }
@@ -1344,7 +1536,7 @@ fn speed(source: &[u8], gpr: &[(usize, u64)]) -> f64 {
     }
     let mode = s.code_mode();
     let mut found: HashMap<u64, Block> = HashMap::new();
-    let code = Page { frame: CODE, size: Size::Small, writable: false, user: true, no_execute: false, global: false, dirty: false };
+    let code = Page { frame: CODE, size: Size::Small, writable: false, user: cpl == 3, no_execute: false, global: false, dirty: false };
     let mut best = f64::MAX;
     for _ in 0..12 {
         cpu.area.reset_returns();
@@ -1366,7 +1558,7 @@ fn speed(source: &[u8], gpr: &[(usize, u64)]) -> f64 {
             let mut left = cpu.area.run(&cpu.code, &cpu.memory, &cpu.table, block);
             while let Left::Miss { va, .. } = left {
                 let frame = (((va - WIDE) >> 12) + 32) << 12;
-                let p = Page { frame, size: Size::Small, writable: true, user: true, no_execute: true, global: false, dirty: true };
+                let p = Page { frame, size: Size::Small, writable: true, user: cpl == 3, no_execute: true, global: false, dirty: true };
                 cpu.area.insert(va, entry(va, 0, p), cpu.memory.page(frame).expect("RAM"), true);
                 left = cpu.area.resume(&cpu.code, &cpu.memory, &cpu.table).expect("where the miss was");
             }
@@ -1403,14 +1595,15 @@ fn speed_of_generated_code() {
     println!("{name}, {:.3} ns a cycle", cycle());
     const TURNS: u64 = 100_000;
     // What it does each turn, how many of them, then sub rbp, 1; jne; hlt.
-    let looped = |what: &str, body: &[u8], many: u64, unit: &str| {
+    let looped_in = |cpl: u8, what: &str, body: &[u8], many: u64, unit: &str| {
         let mut code = body.to_vec();
         code.extend([0x48, 0x83, 0xed, 1, 0x0f, 0x85]);
         code.extend((-(code.len() as i32 + 4)).to_le_bytes());
         code.push(0xf4);
-        let ns = speed(&code, &[(5, TURNS), (0, WIDE), (6, WIDE), (3, 0), (4, WIDE + 2048)]) / (TURNS * many) as f64;
+        let ns = speed(cpl, &code, &[(5, TURNS), (0, WIDE), (6, WIDE), (3, 0), (4, WIDE + 2048)]) / (TURNS * many) as f64;
         println!("{what}\t{ns:.2} ns\t{:.1} cycles {unit}", ns / cycle());
     };
+    let looped = |what: &str, body: &[u8], many: u64, unit: &str| looped_in(3, what, body, many, unit);
     let load = |reg: u8, slot: u8| [0x48, 0x8b, 0x44 | reg << 3, 0x1e, slot * 8];
     looped("an empty loop: subtract, poll, branch", &[], 1, "a turn");
     looped("dependent loads", &[0x48, 0x8b, 0x00].repeat(16), 16, "a load");
@@ -1486,4 +1679,7 @@ fn speed_of_generated_code() {
     }
     // call the ret behind the jump over it
     looped("call and ret", &[0xeb, 1, 0xc3, 0xe8, 0xfa, 0xff, 0xff, 0xff], 1, "a turn");
+    // lea rbx, [behind it all]; mov rax, rsp; push 18h; push rax; pushfq; push 10h; push rbx; iretq
+    let one = [0x48, 0x8d, 0x1d, 12, 0, 0, 0, 0x48, 0x89, 0xe0, 0x6a, 0x18, 0x50, 0x9c, 0x6a, 0x10, 0x53, 0x48, 0xcf];
+    looped_in(0, "iretq to where it is, with its frame", &one, 1, "a turn");
 }
