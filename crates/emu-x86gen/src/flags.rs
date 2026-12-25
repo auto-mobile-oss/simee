@@ -206,6 +206,13 @@ impl Flags {
     /// At a block's entry.
     pub const HOST: Flags = Flags { host: true, saved: false, source: None };
 
+    /// The translator's own code changes the host's flags between an instruction's checks and its last step. They are
+    /// elsewhere too: a check before it saw to that, and may have brought them back for its record.
+    pub fn lose(&mut self) {
+        debug_assert!(!self.only_host(), "flags lost that are nowhere else");
+        self.host = false;
+    }
+
     /// Whether the host's flags are the only place.
     pub fn only_host(self) -> bool {
         self.host && !self.saved && self.source.is_none()
@@ -244,6 +251,7 @@ impl Flags {
     /// The same, changing `temp`.
     pub fn bring_back_with(&mut self, temp: u8, asm: &mut Asm, counts: &mut Counts) {
         if self.host {
+            needed(asm);
             return;
         }
         if let Some(source) = self.source {
@@ -254,6 +262,7 @@ impl Flags {
             counts.restored += 1;
             restore(asm, temp);
         }
+        given(asm);
         self.host = true;
     }
 
@@ -281,6 +290,21 @@ impl Flags {
     }
 }
 
+/// The host's flags are the guest's from here on: something has just put them there. For `tests/rules.rs`, which follows them
+/// through the code, and doesn't take this module's word for it when they get lost.
+pub(crate) fn given(asm: &Asm) {
+    #[cfg(test)]
+    trace::TRACE.with_borrow_mut(|t| t.given.insert(asm.here().into()));
+    let _ = asm;
+}
+
+/// And here they have to be, for what comes next.
+pub(crate) fn needed(asm: &Asm) {
+    #[cfg(test)]
+    trace::TRACE.with_borrow_mut(|t| t.needed.insert(asm.here().into()));
+    let _ = asm;
+}
+
 /// Puts the host's flags in the area: AH as `lahf` has it (SF ZF 0 AF 0 PF 1 CF), and OF in AL. Changes
 /// [`SCRATCH2`]. `pushf` would do it in one, but `popf` costs over 20 cycles.
 pub(crate) fn save(asm: &mut Asm) {
@@ -299,4 +323,22 @@ pub(crate) fn restore(asm: &mut Asm, temp: u8) {
     // add al, 7fh gives OF for 1 and not for 0; sahf sets the others and leaves OF.
     asm.bytes(&[0x04, 0x7f, 0x9e]);
     asm.mov(RAX, temp);
+}
+
+#[cfg(test)]
+pub(crate) mod trace {
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+
+    /// Offsets in the block's code.
+    #[derive(Debug, Default)]
+    pub struct Trace {
+        pub given: BTreeSet<u64>,
+        pub needed: BTreeSet<u64>,
+    }
+
+    thread_local! {
+        /// Of the block this thread generated last. `tests::block` empties it before.
+        pub static TRACE: RefCell<Trace> = RefCell::default();
+    }
 }

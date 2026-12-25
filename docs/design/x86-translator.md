@@ -711,7 +711,8 @@ impl Remote {
     pub fn clear_write_tags(&self, frame: u64);
 }
 impl Area {
-    pub fn new() -> Result<Area, Error>;
+    /// For blocks generated for this model. An error where the host lacks some of it.
+    pub fn new(offered: &Model) -> Result<Area, Error>;
     pub fn remote(&self) -> Remote;
     pub fn state(&mut self) -> &mut CpuState;
     /// Makes `pcid`'s view current.
@@ -732,7 +733,8 @@ pub struct HostPage(usize);
 /// Why generated code stopped. RIP is the instruction to go on with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Left {
-    /// No TLB entry allows this access, by the instruction at RIP.
+    /// No TLB entry allows this access, by the instruction at RIP. If the page tables don't either, the interpreter runs the
+    /// instruction: something else may be its first fault.
     Miss { va: u64, access: Access },
     /// RIP has no block yet, or this exit isn't linked to it.
     NoBlock { from: Option<(BlockId, u16)> },

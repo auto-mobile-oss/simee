@@ -6,7 +6,7 @@ use emu_x86dec::{Insn, Op};
 use emu_x86math::Term;
 
 use crate::emit::{Address, Bytes, Opcode, Rm};
-use crate::flags::{ARITHMETIC, Flags, Source};
+use crate::flags::{ARITHMETIC, Flags, Source, given, needed};
 use crate::flow::Flow;
 use crate::mem::{Access, Place};
 use crate::regs::{Home, RAX, RBP, RCX, RDX, RSP, SCRATCH, SCRATCH2, STACK, bit, home};
@@ -620,11 +620,15 @@ impl Gen<'_> {
         if s.traps {
             self.flags.recorded(&mut self.asm, self.counts);
         }
+        if reads || s.flags == Effect::Part && d.flags_wanted {
+            needed(&self.asm);
+        }
     }
 
     /// The instruction is done.
     pub fn after(&mut self, d: &Decoded, source: Option<Source>) {
         if matches!(d.shape.flags, Effect::Full | Effect::Part) {
+            given(&self.asm);
             self.flags = Flags { host: true, saved: false, source };
         } else {
             self.flags.after_change(d.shape.writes(&d.raw));

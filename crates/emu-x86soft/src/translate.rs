@@ -10,6 +10,7 @@ use std::sync::{Mutex, PoisonError};
 
 use emu_x86cache::{Block, BlockId, Cache, Host, Inside, PageId, Patch, Refused, Removed};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
+use emu_x86dec::Model;
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{Stop, deliver};
 use emu_x86run::{Area, Blocks, CodeMemory, Error, Left, Remote};
@@ -47,7 +48,8 @@ pub(crate) struct Translator {
 }
 
 impl Translator {
-    pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Result<Translator, Error> {
+    /// For a guest that is offered `offered`: an error where the host lacks some of it.
+    pub fn new(offered: &Model, bytes: u32, ram_pages: usize, cpus: usize) -> Result<Translator, Error> {
         let code = CodeMemory::new(bytes)?;
         let check = match std::env::var("EMU_X86_CHECK").as_deref() {
             Ok("1") => u32::MAX,
@@ -55,7 +57,7 @@ impl Translator {
             Err(_) => 0,
         };
         let cache = Cache::new(bytes, ram_pages, cpus).ok_or_else(|| Error::Unavailable("too small a code cache".into()))?;
-        let area = |_| Area::new().map(|a| Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) });
+        let area = |_| Area::new(offered).map(|a| Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) });
         Ok(Translator { cache, code, areas: (0..cpus).map(area).collect::<Result<_, _>>()?, cpu: HostCpu::default(), check })
     }
 
@@ -400,7 +402,7 @@ mod tests {
         const MINE: u64 = 0x8_0000;
         const OTHER: u64 = 0x8_1000;
         let mut r = Rig::new(2);
-        r.inner.translator = Some(Translator::new(1 << 20, 256, 2).expect("a translator"));
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
         for at in [MINE, OTHER] {
             // nop; ret
             assert!(r.inner.memory.write(at, &[0x90, 0xc3]));

@@ -207,7 +207,7 @@ impl Machine {
         let ram_pages = ram.regions().map(|(at, len)| (at + len).div_ceil(4096)).max().unwrap_or(0) as usize;
         let mut inner = Inner::new(cpus, ram, model, clock);
         if engine == Engine::Translate {
-            let translator = Translator::new(code_cache, ram_pages, cpus)?;
+            let translator = Translator::new(inner.decodes, code_cache, ram_pages, cpus)?;
             // Before anybody can send a vCPU something: its requests go to the area from the start.
             for (cpu, mail) in inner.mail.iter().enumerate() {
                 mail.bell.set_area(translator.area(cpu));
