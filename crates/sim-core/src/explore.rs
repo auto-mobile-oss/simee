@@ -72,7 +72,8 @@ impl Mode {
 /// An element an exploring run may press or scroll.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Candidate {
-    /// What tells it from the others on any screen: its id and text.
+    /// What tells it from the others on any screen: its id and text, and its place among those of a
+    /// screen that share them.
     #[serde(skip)]
     pub key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -114,6 +115,8 @@ pub fn candidates(frame: &ObserveFrame) -> Vec<Candidate> {
     let Some(root) = window.root.as_ref() else { return Vec::new() };
     let screen = window.bounds;
     let mut out: Vec<Candidate> = Vec::new();
+    // Each candidate's id and text, with its center.
+    let mut places: Vec<(String, (i32, i32))> = Vec::new();
     let mut open = vec![(root, 0u32)];
     while let Some((n, depth)) = open.pop() {
         open.extend(n.children.iter().rev().map(|c| (c, depth + 1)));
@@ -136,15 +139,22 @@ pub fn candidates(frame: &ObserveFrame) -> Vec<Candidate> {
         let scrolls = scrolls && !taps;
         let label = if scrolls { n.label.clone().filter(|l| !l.is_empty()) } else { label_of(n).map(str::to_owned) };
         let id = n.identifier.clone().filter(|i| !i.is_empty());
-        let key = match (&id, &label) {
+        let name = match (&id, &label) {
             (None, None) => format!("at {},{} {}x{}", b.x, b.y, b.width, b.height),
             _ => format!("{}|{}|{scrolls}", id.as_deref().unwrap_or_default(), label.as_deref().unwrap_or_default()),
         };
         // iOS nests a button's box in its row's: one press covers both.
-        if out.iter().any(|c| c.key == key && c.bounds.center() == b.center()) {
+        let place = (name, b.center());
+        if places.contains(&place) {
             continue;
         }
-        out.push(Candidate { key, label, selector: if scrolls { None } else { selector_for(frame, n) }, bounds: b, scrolls, depth });
+        let selector = if scrolls { None } else { selector_for(frame, n) };
+        // The "Open" of each of ten cards is an element of its own (#5140). The first keeps the plain
+        // name, as the only one on another screen has.
+        let nth = selector.as_ref().and_then(|s| s["index"].as_u64()).filter(|&i| i > 0);
+        let key = nth.map_or_else(|| place.0.clone(), |i| format!("{}#{i}", place.0));
+        places.push(place);
+        out.push(Candidate { key, label, selector, bounds: b, scrolls, depth });
     }
     out
 }
@@ -276,5 +286,25 @@ mod tests {
         tried.pressed("Home", &all[2], false);
         assert!(tried.spent("Home", &all[2]), "a press that changes nothing isn't repeated");
         assert_eq!(tried.coverage(), (2, 3));
+    }
+
+    #[test]
+    fn elements_with_one_id_and_text_are_pressed_and_counted_one_by_one() {
+        // #5140: the "Open" of each of three cards.
+        let open = |i: i32| {
+            let mut n = node(&format!("k{i}"), "button", "Open", i * 200, json!(["clickable", "visible_to_user"]), json!([]));
+            n["identifier"] = json!("a.b:id/open");
+            n
+        };
+        let all = candidates(&frame(json!([open(0), open(1), open(2)])));
+        let mut tried = Tried::default();
+        tried.saw(&all);
+        tried.pressed("Home", &all[0], true);
+        tried.pressed("Home", &all[0], true);
+        let left = |t: &Tried| t.rank("Home", &all, Strategy::Weighted, Mode::Hybrid).len();
+        assert_eq!((left(&tried), tried.coverage()), (2, (1, 3)));
+        // The only one on another screen is the first of these.
+        let alone = candidates(&frame(json!([open(0)])));
+        assert_eq!(alone[0].key, all[0].key);
     }
 }

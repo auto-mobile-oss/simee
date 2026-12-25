@@ -34,7 +34,10 @@
 //!   `index`, nor hide a match that only contains the text; a tap whose text only a key has is an
 //!   [`Error::OnlyKey`]. On iOS, as in AutoMobile, a key is found when nothing in the app is. An id or a `testTag`
 //!   still names an element of the keyboard, and so does anything under a `container` in it.
-//! - `container` confines the search to what is under the node it selects.
+//! - `container` confines the search to what is under the node it selects; of iOS views nested in one
+//!   another under one identifier, that is the outermost (#5136).
+//! - **One display**: only the main display's elements are looked at, as a gesture goes there (#5112). A tap
+//!   that names an element of another one is an [`Error::OtherDisplay`].
 //! - `sibling` acts beside the node it selects, in the same row (`sibling.rs`, #4456).
 //!
 //! - **The old lookup** ([`Matching::legacy`]): the first node in reading order whose text, id or
@@ -165,6 +168,8 @@ pub enum Error {
     NotSearched(Cover),
     /// A tap's text is on a key of the soft keyboard (its text) and nowhere in the app (#5106).
     OnlyKey(String),
+    /// A tap's selector names an element of another display (its id) and none of the main one (#5112).
+    OtherDisplay(i64),
 }
 
 impl fmt::Display for Error {
@@ -186,6 +191,11 @@ impl fmt::Display for Error {
                 f,
                 "no element of the app matches, only the soft keyboard's key {text:?}: `type` types and `key` presses a key, \
                  or close the keyboard and observe again"
+            ),
+            Error::OtherDisplay(id) => write!(
+                f,
+                "no element of the main display matches, only one on display {id}: a selector is looked for on the main display, \
+                 where its gesture goes"
             ),
         }
     }
@@ -641,7 +651,18 @@ pub(super) struct Hit {
 /// The flat indexes a query selects before ranking, in reading order, with the tier that matched.
 /// `scope` limits the search to the nodes under flat index `scope` (`None`: the whole frame).
 pub(super) fn matched(flat: &[Flat<'_>], q: &Query, ios: bool, scope: Option<usize>) -> Result<(Vec<usize>, Mode), Error> {
-    matched_in(flat, (visible(flat, scope), scope), q, ios, true)
+    matched_in(flat, (visible(flat, scope), scope), q, ios, Hints::Last)
+}
+
+/// When a text is compared with an input's hint.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Hints {
+    /// Never.
+    No,
+    /// When it matches no node's text or description.
+    Last,
+    /// With nothing else.
+    Only,
 }
 
 /// The nodes a person can see under `scope` (`None`: in the whole frame), in reading order.
@@ -653,13 +674,13 @@ pub(super) fn visible(flat: &[Flat<'_>], scope: Option<usize>) -> Vec<usize> {
     under.filter(|&i| flat[i].on_screen).collect()
 }
 
-/// [`matched`] over the nodes of `pool` alone, all of them under `scope`; `hints: false` never tries an input's hint.
+/// [`matched`] over the nodes of `pool` alone, all of them under `scope`.
 pub(super) fn matched_in(
     flat: &[Flat<'_>],
     (mut pool, scope): (Vec<usize>, Option<usize>),
     q: &Query,
     ios: bool,
-    hints: bool,
+    hints: Hints,
 ) -> Result<(Vec<usize>, Mode), Error> {
     let mut mode = Mode::Exact;
     if let Some(id) = &q.element_id {
@@ -685,8 +706,10 @@ pub(super) fn matched_in(
             // Each text is a lookup of its own, in order: the first that finds anything decides.
             for query in queries {
                 let one = std::slice::from_ref(query);
-                (found, mode) = tier(flat, &pool, one, &fields, q.matching)?;
-                if found.is_empty() && !description_only && hints {
+                if hints != Hints::Only {
+                    (found, mode) = tier(flat, &pool, one, &fields, q.matching)?;
+                }
+                if found.is_empty() && !description_only && hints != Hints::No {
                     (found, mode) = tier(flat, &pool, one, &hint, q.matching)?;
                 }
                 if !found.is_empty() {
@@ -799,8 +822,22 @@ pub(super) fn scope_of(flat: &[Flat<'_>], q: &Query, ios: bool, base: Option<usi
         c.strategy = Strategy::Unique;
     }
     let outer = scope_of(flat, &c, ios, base, parent_unique)?;
-    let (ranked, _) = hits(flat, &c, ios, Intent::Inspect, outer)?;
+    let (mut ranked, _) = hits(flat, &c, ios, Intent::Inspect, outer)?;
+    if ios && c.index.is_none() && by_id_alone(&c) {
+        // iOS repeats an element's identifier on a view inside it: a cell and its content view, a
+        // SwiftUI container and what it draws. The outermost holds all that either does (#5136).
+        let all: Vec<usize> = ranked.iter().map(|h| h.source).collect();
+        ranked.retain(|h| {
+            !all.iter().any(|&o| o < h.source && h.source < flat[o].end && element_id(flat[o].node) == element_id(flat[h.source].node))
+        });
+    }
     Ok(Some(pick(flat, &c, &ranked, ios)?.source))
+}
+
+/// Whether the query names its node by an identifier and nothing else. A text's container is the
+/// innermost node that has the text.
+fn by_id_alone(q: &Query) -> bool {
+    (q.element_id.is_some() || q.test_tag.is_some()) && q.text_clause().is_none() && q.class_name.is_none() && q.sibling.is_none()
 }
 
 pub(super) fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit], ios: bool) -> Result<&'h Hit, Error> {
@@ -862,6 +899,7 @@ fn legacy_hits(flat: &[Flat<'_>], q: &Query, ios: bool) -> Vec<usize> {
         same(&[n.label.as_deref(), n.value.as_deref().filter(|_| !masked), native_str_raw(n, "text").filter(|_| !masked)], t)
     };
     let mut pool: Vec<usize> = (0..flat.len())
+        .filter(|&i| flat[i].here)
         .filter(|&i| {
             let n = flat[i].node;
             n.bounds.is_some_and(|b| b.width > 0 && b.height > 0)
@@ -930,6 +968,7 @@ pub fn resolve<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Result
             Err(covered::covering(frame, q)
                 .map(Error::Covered)
                 .or_else(|| only_key(frame, q).map(Error::OnlyKey))
+                .or_else(|| other_display(frame, q).map(Error::OtherDisplay))
                 .or_else(|| covered::only_on_top(frame).map(Error::NotSearched))
                 .unwrap_or(Error::NotFound))
         }
@@ -949,6 +988,44 @@ fn only_key(frame: &ObserveFrame, q: &Query) -> Option<String> {
     let (ranked, _) = hits(&flat, q, ios, Intent::Tap, scope).ok()?;
     let key = flat[ranked.first()?.source].node;
     text_fields(key, ios, false).first().map(|t| (*t).to_owned())
+}
+
+/// The display that has what `q` names, for a query the main one has nothing for.
+fn other_display(frame: &ObserveFrame, q: &Query) -> Option<i64> {
+    let ios = frame.platform == "ios";
+    let main = super::main_display(frame);
+    frame.displays.iter().map(|d| d.id).filter(|&id| id != main).find(|&id| {
+        let flat = super::flatten_on(frame, id);
+        if q.matching.legacy {
+            return !legacy_hits(&flat, q, ios).is_empty();
+        }
+        let found = scope_of(&flat, q, ios, None, false).and_then(|scope| hits(&flat, q, ios, Intent::Tap, scope));
+        found.is_ok_and(|(ranked, _)| !ranked.is_empty())
+    })
+}
+
+/// The input field `q` names, for text that is to be typed (#5113). A text is looked for among the
+/// fields' hints as well when what it matched is no field: a caption beside a field often says what
+/// the field's hint does. `None` when `q` asks for a certain match (`index`, `unique`) or names no
+/// field; [`resolve`] then says what it names.
+pub fn resolve_field<'a>(frame: &'a ObserveFrame, q: &Query) -> Option<Resolved<'a>> {
+    if q.index.is_some() || q.strategy != Strategy::First {
+        return None;
+    }
+    let is_field = |r: &Resolved<'_>| r.node.role == Role::TextField || r.matched.role == Role::TextField;
+    if let Some(r) = resolve_all(frame, q, Intent::Tap).ok()?.into_iter().find(is_field) {
+        return Some(r);
+    }
+    if q.matching.legacy || q.sibling.is_some() || q.text_clause().is_none() {
+        return None;
+    }
+    let flat = flatten(frame);
+    let ios = frame.platform == "ios";
+    let scope = scope_of(&flat, q, ios, None, false).ok()?;
+    let (mut found, mode) = matched_in(&flat, (visible(&flat, scope), scope), q, ios, Hints::Only).ok()?;
+    rank(&flat, &mut found, Intent::Tap, ios);
+    let best = *found.first()?;
+    resolved(&flat, frame, Hit { target: best, source: best }, mode)
 }
 
 fn resolve_visible<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Result<Resolved<'a>, Error> {

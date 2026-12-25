@@ -297,3 +297,23 @@ fn an_ios_switch_under_the_keyboard_is_not_tapped() {
     let e = run(&mut f, Platform::Ios, "tap", &ask).expect_err("covered");
     assert!(f.sent.is_empty(), "{e}");
 }
+
+#[test]
+fn type_finds_a_field_by_its_hint_beside_a_caption_of_the_same_text() {
+    // #5113: the caption's text matches first, and typing needs the field.
+    let caption = || node("c", "text", "Phone", [0, 100, 90, 50], json!({"actions": [], "native": {"flags": ["visible_to_user"]}}));
+    let field = |value: &Value, focused: bool| {
+        let native = json!({"flags": ["visible_to_user", "clickable"], "hint": "Phone"});
+        let extra = json!({"label": null, "value": value, "hint": "Phone", "focused": focused, "focusable": true, "native": native});
+        node("f", "text_field", "", [100, 300, 800, 100], extra)
+    };
+    for value in [Value::Null, json!("123")] {
+        let mut f = Fake::showing([screen(vec![caption(), field(&value, false)]), screen(vec![caption(), field(&value, true)])]);
+        f.call("type", json!({"device": "d", "text": "555", "selector": {"text": "Phone"}, "mode": "keys"})).expect("typed");
+        assert_eq!((&f.sent[0].1["y"], f.sent[1].0.as_str()), (&json!(350), "type"), "{value}: {:?}", f.sent);
+    }
+    // A tap by the same text is still the caption's.
+    let mut f = Fake::showing([screen(vec![caption(), field(&Value::Null, false)])]);
+    f.call("tap", json!({"device": "d", "selector": {"text": "Phone"}})).expect("tapped");
+    assert_eq!(f.sent[0].1["y"], json!(125));
+}

@@ -884,8 +884,8 @@ fn filled(r: &Resolve, params: &BTreeMap<String, String>) -> Resolve {
         _ => unreachable!("an object stays one"),
     };
     match r {
-        Resolve::Element { selector, stable, retry, checked } => {
-            Resolve::Element { selector: map(selector), stable: *stable, retry: *retry, checked: *checked }
+        Resolve::Element { selector, stable, retry, checked, field } => {
+            Resolve::Element { selector: map(selector), stable: *stable, retry: *retry, checked: *checked, field: *field }
         }
         Resolve::Wait { selector, timeout_ms, gone } => Resolve::Wait { selector: map(selector), timeout_ms: *timeout_ms, gone: *gone },
         Resolve::ShapeBounds { selector } => Resolve::ShapeBounds { selector: map(selector) },

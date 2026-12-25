@@ -558,11 +558,10 @@ pub(crate) enum Goal {
 }
 
 pub(crate) fn pick<'a>(frame: &'a ObserveFrame, q: &Query, goal: Goal) -> Result<Resolved<'a>, lookup::Error> {
-    if goal == Goal::Field && q.index.is_none() && q.strategy == Strategy::First {
-        let is_field = |r: &Resolved<'_>| r.node.role == Role::TextField || r.matched.role == Role::TextField;
-        if let Some(r) = lookup::resolve_all(frame, q, Intent::Tap).ok().and_then(|all| all.into_iter().find(is_field)) {
-            return Ok(r);
-        }
+    if goal == Goal::Field
+        && let Some(field) = lookup::resolve_field(frame, q)
+    {
+        return Ok(field);
     }
     lookup::resolve(frame, q, if goal == Goal::Inspect { Intent::Inspect } else { Intent::Tap })
 }
