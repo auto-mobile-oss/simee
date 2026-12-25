@@ -16,7 +16,6 @@
 use emu_x86walk::{Size, offset_mask};
 
 use crate::Error;
-use crate::held::{Pieces, Slots, page_size};
 use crate::sys::Mapping;
 
 pub(crate) const SETS: usize = 1024;
@@ -39,10 +38,12 @@ pub(crate) struct Second {
     slots: Mapping,
     /// Each slot's physical page number. The low 32 bits: guest RAM ends below 16 TiB.
     frames: Box<[u32; SLOTS]>,
-    pieces: Pieces,
-    /// The entries for supervisor pages that aren't global, and how many.
-    pub locals: Slots,
-    pub local: u32,
+    /// How many 4 KiB pieces of 2 MiB and 1 GiB pages are cached, by a few bits of the page's number.
+    /// `invlpg` looks for pieces only where there can be some.
+    large: [u16; 64],
+    huge: [u16; 64],
+    /// Entries for supervisor pages that aren't global.
+    pub kernel_local: u32,
     /// Global entries in the lower half, which may be in any space's set.
     scattered: u32,
     turn: usize,
@@ -71,7 +72,13 @@ impl Slot {
     }
 
     pub fn size(&self) -> Size {
-        page_size(self.host)
+        if self.has(flag::HUGE) {
+            Size::Huge
+        } else if self.has(flag::LARGE) {
+            Size::Large
+        } else {
+            Size::Small
+        }
     }
 
     /// `emu_x86walk::tlb::answers`, for a page of any size of which this is a piece.
@@ -112,8 +119,8 @@ fn lower(va: u64) -> bool {
 impl Second {
     pub fn new() -> Result<Second, Error> {
         let slots = Mapping::zeroed(SLOTS * size_of::<[u64; 4]>())?;
-        let frames = Box::new([0; SLOTS]);
-        let mut second = Second { slots, frames, pieces: Pieces::NONE, locals: Slots::NONE, local: 0, scattered: 0, turn: 0 };
+        let mut second =
+            Second { slots, frames: Box::new([0; SLOTS]), large: [0; 64], huge: [0; 64], kernel_local: 0, scattered: 0, turn: 0 };
         second.clear();
         Ok(second)
     }
@@ -162,26 +169,27 @@ impl Second {
         let slot = Slot { read, write, host: host | flags, mask };
         self.store(i, slot);
         self.frames[i] = (frame >> 12) as u32;
-        self.count(i, slot, 1);
+        self.count(slot, 1);
     }
 
     pub fn remove(&mut self, i: usize) {
         if let Some(slot) = self.get(i) {
-            self.count(i, slot, -1);
+            self.count(slot, -1);
             self.store(i, EMPTY);
         }
     }
 
-    fn count(&mut self, i: usize, s: Slot, by: i16) {
-        self.pieces.count(s.va(), s.size(), by);
+    fn count(&mut self, s: Slot, by: i16) {
+        if s.has(flag::LARGE) {
+            let n = &mut self.large[(s.va() >> 21) as usize % 64];
+            *n = n.wrapping_add_signed(by);
+        }
+        if s.has(flag::HUGE) {
+            let n = &mut self.huge[(s.va() >> 30) as usize % 64];
+            *n = n.wrapping_add_signed(by);
+        }
         if s.has(flag::KERNEL) && !s.has(flag::GLOBAL) {
-            self.local = self.local.wrapping_add_signed(by.into());
-            if by > 0 && crate::held::planted(24) { /* forgotten */
-            } else if by > 0 {
-                self.locals.add(i)
-            } else {
-                self.locals.remove(i)
-            }
+            self.kernel_local = self.kernel_local.wrapping_add_signed(by.into());
         }
         if s.has(flag::GLOBAL) && lower(s.va()) {
             self.scattered = self.scattered.wrapping_add_signed(by.into());
@@ -191,7 +199,8 @@ impl Second {
     /// The slots that can hold an entry for the page `va` is in under `space`: its set, or all when there may be pieces of a
     /// larger page or entries of other spaces.
     pub fn candidates(&self, va: u64, space: u16) -> std::ops::Range<usize> {
-        if self.pieces.near(va) || lower(va) && self.scattered != 0 {
+        let pieces = self.large[(va >> 21) as usize % 64] != 0 || self.huge[(va >> 30) as usize % 64] != 0;
+        if pieces || lower(va) && self.scattered != 0 {
             return 0..SLOTS;
         }
         let first = set_of(va, space) * WAYS;
@@ -237,8 +246,9 @@ impl Second {
         for i in 0..SLOTS {
             self.store(i, EMPTY);
         }
-        self.pieces = Pieces::NONE;
-        (self.locals, self.local) = (Slots::NONE, 0);
+        self.large = [0; 64];
+        self.huge = [0; 64];
+        self.kernel_local = 0;
         self.scattered = 0;
     }
 }
