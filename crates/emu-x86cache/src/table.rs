@@ -172,9 +172,16 @@ impl Table {
     }
 
     pub fn find(&self, key: Packed) -> Option<Block> {
+        self.find_with(key, |_| ())
+    }
+
+    /// `at` is what a test does in the middle of it: 0 before a bucket is read, 1 between it and its spill buckets.
+    #[inline(always)]
+    fn find_with(&self, key: Packed, mut at: impl FnMut(u8)) -> Option<Block> {
         let hash = key.hash();
         loop {
             let buckets = self.buckets.load(Acquire);
+            at(0);
             let home = self.home.get(Self::index(hash, buckets))?;
             let head = home.head.load(Acquire);
             if head >> 32 & 1 == 1 {
@@ -182,6 +189,7 @@ impl Table {
                 continue;
             }
             let mut found = home.find(key);
+            at(1);
             let mut next = (head as u32 as usize).checked_sub(1);
             while let (None, Some(i)) = (found, next) {
                 let Some(b) = self.spill.get(i) else { break };
@@ -329,6 +337,51 @@ mod tests {
         t.insert(&mut w, key(1), block(7));
         t.remove(&mut w, key(1), BlockId(8));
         assert_eq!((t.find(key(1)), w.blocks), (Some(block(7)), 1));
+    }
+
+    /// Keys that belong to bucket `now` among 1024, and to `then` among 1025.
+    fn keys(now: usize, then: usize) -> impl Iterator<Item = u64> {
+        (0..).filter(move |&n| Table::index(key(n).hash(), 1024) == now && Table::index(key(n).hash(), 1025) == then)
+    }
+
+    #[test]
+    fn a_block_that_moves_to_a_new_bucket_during_a_lookup_is_found() {
+        let (t, mut w) = (Table::new(100_000), Writer::default());
+        let moves = keys(0, 1024).next().expect("endless");
+        t.insert(&mut w, key(moves), block(1));
+        let mut others = keys(5, 5);
+        for n in others.by_ref().take(SEGMENT * LOAD - 1) {
+            t.insert(&mut w, key(n), block(2));
+        }
+        let mut last = others.next();
+        let found = t.find_with(key(moves), |step| {
+            if step == 0
+                && let Some(n) = last.take()
+            {
+                t.insert(&mut w, key(n), block(3));
+                assert_eq!(t.buckets.load(Relaxed), 1025);
+            }
+        });
+        assert_eq!(found, Some(block(1)));
+    }
+
+    #[test]
+    fn a_block_whose_spill_bucket_is_taken_during_a_lookup_is_found() {
+        let (t, mut w) = (Table::new(100_000), Writer::default());
+        let (here, there): (Vec<u64>, Vec<u64>) = (keys(5, 5).take(SLOTS + 1).collect(), keys(6, 6).take(SLOTS + 1).collect());
+        for (i, &n) in here.iter().enumerate() {
+            t.insert(&mut w, key(n), block(i as u32));
+        }
+        let mut before = true;
+        let found = t.find_with(key(here[SLOTS]), |step| {
+            if step == 1 && std::mem::take(&mut before) {
+                // The last block takes the place of the first, and its spill bucket goes to another bucket.
+                t.remove(&mut w, key(here[0]), BlockId(0));
+                there.iter().for_each(|&n| t.insert(&mut w, key(n), block(100)));
+                assert_eq!(w.spilled, 1);
+            }
+        });
+        assert_eq!(found, Some(block(SLOTS as u32)));
     }
 
     /// Readers never miss a block that stays, or get one that belongs to another key, while the table grows and

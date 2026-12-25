@@ -28,7 +28,7 @@ thiserror.workspace = true
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 libc.workspace = true
 
-[dev-dependencies]
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dev-dependencies]
 emu-x86interp.workspace = true
 
 # The translator's unsafe boundary: every block carries a SAFETY comment.

@@ -3,9 +3,9 @@
 //! block and the runtime to find the guest instruction behind a fault. It emits bytes and runs none, so
 //! it builds and is tested on every host.
 //!
-//! Not built yet: these are the signatures the pieces of the design's section 9 fill in, so that they
-//! can be written at once. [`generate`] translates nothing: it answers [`Interpret`], which is always a right
-//! answer.
+//! [`generate`] translates 64-bit integer code. A block ends before an instruction it doesn't know, with a call
+//! of [`area::stub::INTERPRET`]. Not built yet: vector and x87 instructions (`vector.rs`), and one check for
+//! several accesses (`group.rs`).
 //!
 //! # The contract with the runtime
 //!
@@ -177,9 +177,14 @@ mod regs;
 mod vector;
 
 pub use emu_x86math::{FlagsAt, Point, Term};
+pub use flags::Counts;
 
-use emu_x86cpu::CodeMode;
-use emu_x86dec::Model;
+use alu::{Decoded, Effect, Kind, Raw, Shape};
+use emit::Asm;
+use emu_x86cpu::{CodeMode, CodeSize};
+use emu_x86dec::{Mode, Model};
+use flags::Flags;
+use flow::OutOfLine;
 
 /// What a block is found by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -234,11 +239,125 @@ pub enum ExitKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interpret;
 
-/// Translates from `key.pc`, whose bytes up to the end of the page are `source`.
-///
-/// Not built yet: every block is for the interpreter.
-pub fn generate(_: HostCpu, _: &Model, _: &Key, _: &[u8], _: &mut Unit) -> Result<(), Interpret> {
-    Err(Interpret)
+/// The most guest instructions in a block.
+pub const MAX_INSTRUCTIONS: usize = 64;
+
+/// Translates from `key.pc`, whose bytes up to the end of the page are `source`. `page` is the number of
+/// its page, for [`Unit::outer`].
+pub fn generate(host: HostCpu, model: &Model, key: &Key, page: Option<u32>, source: &[u8], out: &mut Unit) -> Result<(), Interpret> {
+    generate_counting(host, model, key, page, source, out, &mut Counts::default())
+}
+
+/// [`generate`], adding to `counts` how it kept the guest's flags.
+pub fn generate_counting(
+    _: HostCpu,
+    model: &Model,
+    key: &Key,
+    page: Option<u32>,
+    source: &[u8],
+    out: &mut Unit,
+    counts: &mut Counts,
+) -> Result<(), Interpret> {
+    if key.mode.size() != CodeSize::Bits64 || key.mode.has(CodeMode::ALIGN) {
+        return Err(Interpret);
+    }
+    let (block, unknown) = decode(model, key, source);
+    if block.is_empty() {
+        return Err(Interpret);
+    }
+    out.code.clear();
+    out.exits.clear();
+    out.points.clear();
+    counts.blocks += 1;
+    counts.instructions += block.len() as u64;
+    let mut g = Gen {
+        asm: Asm { code: &mut out.code },
+        exits: &mut out.exits,
+        points: &mut out.points,
+        counts,
+        key,
+        flags: Flags::HOST,
+        guest: 0,
+        kept: false,
+        cold: Vec::with_capacity(16),
+    };
+    let mut ended = false;
+    for d in &block {
+        if let Kind::Flow(flow) = d.shape.kind {
+            g.branch(d, flow);
+            ended = true;
+        } else {
+            g.instruction(d);
+        }
+        g.guest += d.insn.len() as u16;
+    }
+    out.source_len = g.guest;
+    if unknown {
+        g.interpret();
+    } else if !ended {
+        g.fall_through(key.pc.wrapping_add(g.guest.into()));
+    }
+    g.counts.hot += u64::from(g.asm.here());
+    let outer = page.map(|number| g.outer(number));
+    g.finish();
+    out.outer = outer;
+    Ok(())
+}
+
+/// The block's instructions, and whether it ends before one that is the interpreter's.
+fn decode(model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
+    let mut block: Vec<Decoded> = Vec::with_capacity(16);
+    let mut at = 0;
+    let mut unknown = false;
+    while at < source.len() && block.len() < MAX_INSTRUCTIONS {
+        let bytes = &source[at..];
+        let decoded = emu_x86dec::decode(model, Mode::Bits64, bytes, key.pc.wrapping_add(at as u64)).ok().and_then(|insn| {
+            let raw = Raw::new(&bytes[..insn.len()]);
+            Some(Decoded { insn, raw, shape: Shape::new(&insn, &raw)?, flags_wanted: true })
+        });
+        let Some(d) = decoded else {
+            unknown = true;
+            break;
+        };
+        at += d.insn.len();
+        block.push(d);
+        if let Kind::Flow(_) = d.shape.kind {
+            break;
+        }
+    }
+    // Backward: are the flags after an instruction seen by anything before all of them are overwritten?
+    // Whatever can fault or leave sees them, and so does the next block.
+    let mut wanted = true;
+    for d in block.iter_mut().rev() {
+        d.flags_wanted = wanted;
+        wanted = d.shape.shows_flags() || d.shape.reads_flags || wanted && d.shape.flags != Effect::Full;
+    }
+    (block, unknown)
+}
+
+/// A block being translated.
+struct Gen<'a> {
+    asm: Asm<'a>,
+    exits: &'a mut Vec<Exit>,
+    points: &'a mut Vec<Point>,
+    counts: &'a mut Counts,
+    key: &'a Key,
+    /// Where the guest's flags are.
+    flags: Flags,
+    /// The offset of the guest instruction being translated.
+    guest: u16,
+    /// Its last check used the entry kept for the stack.
+    kept: bool,
+    cold: Vec<OutOfLine>,
+}
+
+impl Gen<'_> {
+    /// From here on, a fault belongs to this guest instruction, with the flags where they are now.
+    fn point(&mut self) {
+        let flags = self.flags.record();
+        debug_assert!(flags.is_some(), "a point without a record of the flags");
+        self.points.push(Point { host: self.asm.here(), guest: self.guest, flags: flags.unwrap_or(FlagsAt::Host) });
+    }
 }
 
 /// Offsets in a vCPU's area that generated code uses, and the words it passes there. The crate's
@@ -336,31 +455,4 @@ pub mod area {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_areas_parts_do_not_overlap() {
-        const { assert!(area::STATE + size_of::<emu_x86cpu::CpuState>() <= area::REQUEST) };
-        let (tlb, jumps) = (512 * 32, 1024 * 16);
-        assert_eq!(area::KERNEL_TLB + tlb, area::KERNEL_PAGES);
-        assert_eq!(area::KERNEL_JUMPS + jumps, area::USER);
-        assert_eq!(area::USER_TLB + tlb, area::USER_PAGES);
-        assert_eq!(area::USER_JUMPS + jumps, area::LEN);
-        const { assert!(area::REQUEST + 4 <= area::SAVED_FLAGS && area::SAVED_FLAGS + 2 <= area::SPILL) };
-        assert_eq!(area::SPILL + 8 * area::SPILL_WORDS, area::STACK_ENTRY[0]);
-        const { assert!(area::STACK_ENTRY[1] + 32 <= area::stub::MISS && area::CODE_BASE + 8 <= area::RUNTIME) };
-        assert_eq!(area::TLB_ENTRIES as usize * emu_x86math::ENTRY as usize, tlb);
-        assert_eq!(area::USER % 4096, 0, "views are mapped by the page");
-        assert_eq!(area::page_offset(u64::MAX), 4092);
-        assert_eq!(area::jump_offset(0x3fff) + 16, jumps);
-    }
-
-    #[test]
-    fn an_access_names_the_pages_its_code_may_touch() {
-        let mode = |cpl: u32, more: u32| CodeMode(2 | cpl << 2 | more);
-        assert_eq!(area::access(mode(3, 0), 8, true, false), 8 | area::ACCESS_WRITE | area::ACCESS_USER);
-        assert_eq!(area::access(mode(0, 0), 1, false, true), 1 | area::ACCESS_KERNEL | area::ACCESS_KEPT);
-        assert_eq!(area::access(mode(0, CodeMode::USER_PAGES), 16, false, false), 16 | area::ACCESS_KERNEL | area::ACCESS_USER);
-    }
-}
+mod tests;

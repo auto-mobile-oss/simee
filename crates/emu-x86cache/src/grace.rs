@@ -362,6 +362,7 @@ impl<'a> Claim<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{ROUNDS, both_missed};
     use std::sync::atomic::AtomicU32;
 
     const NOBODY: &dyn Fn(usize) = &|c| panic!("vCPU {c} was poked");
@@ -422,6 +423,38 @@ mod tests {
         // Its own debt holds nobody up.
         g.cpus[0].owed.store(true, Relaxed);
         assert!(g.claim(Some(0)).take(&g.lock(), true));
+    }
+
+    /// Somebody takes a thing away and waits for who may use it, while a vCPU enters and looks for the thing.
+    #[test]
+    fn who_is_not_waited_for_sees_what_came_before_the_wait() {
+        let g = Grace::new(1);
+        let gone: Vec<AtomicBool> = (0..ROUNDS).map(|_| AtomicBool::new(false)).collect();
+        let vcpu = |i: usize| {
+            let inside = g.enter(0).expect("no step");
+            (gone[i].load(Relaxed), inside)
+        };
+        let waiter = |i: usize| {
+            gone[i].store(true, Relaxed);
+            (g.start(None).left().next().is_some(), ())
+        };
+        assert_eq!(both_missed(vcpu, waiter), 0, "vCPUs used it after the wait");
+    }
+
+    #[test]
+    fn who_enters_during_an_exclusive_step_is_seen_or_kept_out() {
+        let g = Grace::new(1);
+        let vcpu = |_| {
+            let inside = g.enter(0);
+            (inside.is_none(), inside)
+        };
+        let alone = |_| {
+            let mut c = g.claim(None);
+            assert!(c.take(&g.lock(), false));
+            c.look();
+            (!c.left.is_empty(), c)
+        };
+        assert_eq!(both_missed(vcpu, alone), 0, "vCPUs were inside during an exclusive step");
     }
 
     /// vCPUs that wait for each other, take exclusive steps, and use a tag that others take away. A lost wake or a
