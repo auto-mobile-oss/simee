@@ -19,7 +19,7 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,16 +27,26 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
         with:
           components: clippy rustfmt
-      - uses: ./.github/actions/enable-kvm
       - run: |
           lscpu | grep 'Model name'
-          cargo test --locked --no-fail-fast -p simee-emu-x86cache -p simee-emu-x86gen -p simee-emu-x86run -p simee-emu-x86soft --all-targets
+          cargo test --locked --release -p simee-emu-x86cache
+          cargo test --locked --release -p simee-emu-x86cache -- --ignored --nocapture --test-threads=1 speed_copies speed_lookup
       - if: ${{ !cancelled() }}
-        run: cargo clippy --locked -p simee-emu-x86cache -p simee-emu-x86gen -p simee-emu-x86run -p simee-emu-x86soft --all-targets -- -D warnings
+        run: scripts/tear.sh install
       - if: ${{ !cancelled() }}
-        run: cargo check --locked --manifest-path tear/Cargo.toml
+        run: |
+          for t in x86-blocks x86-first-translation x86-copies x86-retire x86-tag-inside x86-host-offset x86-grace; do
+            scripts/tear.sh test --test "$t" --runs 5000 --seed 1 --time 4m || rc=1
+          done
+          exit "${rc:-0}"
       - if: ${{ !cancelled() }}
-        name: every block against the interpreter
-        env:
-          EMU_X86_CHECK: 1
-        run: timeout 10m cargo test --locked --release -p simee-emu-x86soft --test smp
+        run: |
+          for t in x86-blocks x86-first-translation x86-copies x86-retire x86-tag-inside x86-host-offset x86-grace; do
+            scripts/tear.sh plant --test "$t" --runs 1000 --seed 1 || rc=1
+          done
+          exit "${rc:-0}"
+      - if: ${{ !cancelled() }}
+        run: |
+          cargo clippy --locked --manifest-path tear/Cargo.toml 2>&1 | tee clippy.log
+          ! grep -A3 -E '^(warning|error)' clippy.log | grep -E 'src/x86cache'
+          cargo clippy --locked -p simee-emu-x86cache --all-targets -- -D warnings

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::{Duration, Instant};
 
 use emu_x86cpu::CodeMode;
-use emu_x86gen::{Exit, ExitKind, FlagsAt, Key, Point, Unit};
+use emu_x86gen::{Exit, ExitKind, FlagsAt, Key, Moves, Point, Spot, Unit, What};
 
 use super::tests::Mixer;
 use super::*;
@@ -90,6 +90,49 @@ fn speed_lookup() {
             });
             per(&format!("lookup at random among {blocks}, {threads} threads, each"), N, started);
         }
+    }
+}
+
+/// How long [`Cache::copy`] takes, and with that how long it holds the lock: all but the packing of the key is under it. In order, as
+/// code is found again in another process, and at random, where nothing is in the CPU's caches.
+#[test]
+#[ignore = "a measurement"]
+fn speed_copies() {
+    const N: u64 = 200_000;
+    // 272 bytes, with five fields that depend on the address: about a mean block.
+    let made = |k: &Key, n: u64| {
+        let mut u = unit(n + 1);
+        u.code.resize(272, 0);
+        u.code[40..48].copy_from_slice(&k.pc.to_le_bytes());
+        let spots = [(40, What::Address), (56, What::Low), (72, What::Entry), (88, What::Low), (104, What::Number)];
+        (u, Moves { spots: spots.map(|(at, what)| Spot { at, what }).to_vec(), pinned: false })
+    };
+    let grace = Grace::new(1);
+    let memory = Memory { code: (0..SIZE / 8).map(|_| AtomicU64::new(1)).collect(), asked: Default::default() };
+    let cache = Cache::new(SIZE, PAGES as usize, 1).expect("room");
+    for n in 0..N {
+        let (k, (u, moves)) = (key(n), made(&key(n), n));
+        let source = cache.watch(k.frame, !0).clear(&cache, &grace, None, &memory).wait(&cache, &memory);
+        cache.publish(&source, &k, cache.page(&k), &u, Some(&moves), &memory).expect("room");
+    }
+    let inside = grace.enter(0).expect("nobody stops it");
+    let (mut x, mut each) = (Mixer(0), [const { Vec::new() }; 2]);
+    for (round, (what, random)) in [("in order", false), ("at random", true)].into_iter().enumerate() {
+        let mut keys: Vec<Key> = (0..N).map(key).map(|k| Key { pc: k.pc + ((round as u64 + 1) << 36), ..k }).collect();
+        if random {
+            keys.sort_by_cached_key(|_| x.below(u64::MAX));
+        }
+        let (started, mut copied) = (Instant::now(), 0);
+        for k in &keys {
+            let began = Instant::now();
+            copied += u64::from(matches!(cache.copy(&inside, k, &memory), Copied::Block(_)));
+            each[round].push(began.elapsed());
+        }
+        per(&format!("a copy {what}, the clock included, {copied} of {N} done"), N, started);
+        each[round].sort_unstable();
+        let at = |part: f64| each[round][(N as f64 * part) as usize].as_nanos();
+        println!("  half in {} ns, 99% in {} ns, 99.99% in {} ns, all in {} ns", at(0.5), at(0.99), at(0.9999), at(0.999_999));
+        assert!(copied == N, "{copied}");
     }
 }
 
@@ -255,7 +298,11 @@ impl Host for Memory {
             word.store(u64::from_le_bytes(*bytes), Relaxed);
         }
     }
-    fn read(&self, _: u32, _: &mut [u8]) {}
+    fn read(&self, at: u32, into: &mut [u8]) {
+        for (word, bytes) in self.code[at as usize / 8..].iter().zip(into.as_chunks_mut().0) {
+            *bytes = word.load(Relaxed).to_le_bytes();
+        }
+    }
     fn patch(&self, p: Patch) {
         self.code[p.at as usize / 8].fetch_xor(p.to.into(), Relaxed);
     }
