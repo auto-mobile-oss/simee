@@ -1426,7 +1426,7 @@ case "$1" in
         if [ -f "$D/proberr.$n" ]; then echo "error: device offline" >&2; exit 1; fi
         if [ -f "$D/probe.$n" ]; then cat "$D/probe.$n"; else cat "$D/probe"; fi ;;
       *"setsid app_process"*) cat "$D/launched" 2>/dev/null ;;
-      "tr "*)
+      "cat /proc/"*)
         n=$(( $(cat "$D/alives" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/alives"
         if [ "$(cat "$D/alive.$n" 2>/dev/null)" = ERR ]; then exit 1; fi
         cat "$D/alive" 2>/dev/null ;;
@@ -1643,6 +1643,23 @@ fn a_push_goes_to_a_temporary_name_and_spares_this_version() {
     assert!(!calls.iter().any(|c| c.contains("rm -f /data/local/tmp/simee-ui-*.dex")), "{calls:?}");
 }
 
+/// A guest stopped before it wrote the pushed dex out keeps its name with 0 bytes: every start then
+/// failed for good, as the probe called it pushed. The probe on a real shell.
+#[cfg(unix)]
+#[test]
+fn an_empty_dex_is_pushed_again() {
+    let dir = std::env::temp_dir().join(format!("simee-ui-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let script = probe_script().replace(DEVICE_TMP, &dir.to_string_lossy());
+    for (bytes, pushed) in [(&b""[..], false), (b"dex", true)] {
+        std::fs::write(dir.join(dex_name()), bytes).expect("dex");
+        let out = Command::new("/bin/sh").arg("-c").arg(&script).output().expect("sh");
+        assert_eq!(parse_probe(&String::from_utf8_lossy(&out.stdout)).pushed, pushed, "{} bytes", bytes.len());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The install step on a real shell: the pushed file takes this version's name in one rename, and
 /// only other versions' dexes go.
 #[cfg(unix)]
@@ -1698,6 +1715,16 @@ fn a_server_that_outlives_the_stop_says_so() {
     let err = d.adb.ui_stop().expect_err("still running");
     assert_eq!(err, format!("the UI server (pid 812) didn't exit within {STOP_LIMIT:?}"));
     assert_eq!(d.calls().iter().filter(|c| c.starts_with("shell i=0; while ")).count(), 1, "{:?}", d.calls());
+}
+
+/// #4864: Android 11's `tr` never ends when its input can't be read, as an exiting process's
+/// `cmdline` can't, so no script gives it one: `cat` reads, and `tr` sees the end.
+#[test]
+fn no_script_lets_tr_read_a_process_file() {
+    for script in [probe_script(), kill_script(812), stop_wait_script(812, STOP_POLLS)] {
+        assert!(script.contains("/cmdline 2>/dev/null | tr "), "{script}");
+        assert!(!script.contains("' < /proc"), "{script}");
+    }
 }
 
 /// The wait on a real shell, with `/proc` and the pid file in a directory of the test's own:

@@ -51,7 +51,7 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         "write" => &["text", "base64"],
         "defaults_write" | "prefs_write" => &["value"],
         // Android's settings provider takes any text: a Wi-Fi password, a custom keyboard's word list (#4625).
-        "settings" => &["value"],
+        "settings" | "setprop" => &["value"],
         // A notification's title and text are a message's content (#4625).
         "notification_post" => &["text", "title"],
         // What is spoken into the WAV, and later into the microphone (#4625).
@@ -85,7 +85,7 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         "set_ui_state" => &["fields"],
         // The screen lock credential and the one it replaces (#2473). `pin` isn't a secret key:
         // it would match `pinch` and `pinned`.
-        "screen_lock" => &["pin", "password", "old"],
+        "screen_lock" => &["pin", "password", "pattern", "old"],
         // The screen lock PIN wake_and_unlock types (#2450).
         "wake_and_unlock" => &["pin"],
         // The screen lock PIN biometric's Android enroll confirms in Settings (#2473).
@@ -109,6 +109,7 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("focus_navigate", "label", "the text of the element to focus: what the screen shows, not what is typed"),
     ("focus_navigate", "text", "the text of the element to focus: what the screen shows, not what is typed"),
     ("recording", "label", "a name that picks a recording"),
+    ("share_sheet", "label", "the target to pick: what the sheet shows, not what is typed"),
     ("recording_events", "q", "a search term over events that are redacted where they are read (docs/design/record-playback.md)"),
     ("plan_runs", "plan", "the name of the plan whose runs to list, not a plan's text"),
     ("gym_check", "answer", "an agent's answer to a gym task, not text typed on a device"),
