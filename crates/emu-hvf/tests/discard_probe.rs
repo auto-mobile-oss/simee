@@ -353,11 +353,11 @@ fn guest_ram_discard_in_a_vm() {
 /// guest's identity map.
 const BLOB: u64 = DATA + (128 << 20);
 
-/// Fresh anonymous host memory, at `at` if given.
-fn anonymous(at: Option<*mut u8>, len: usize) -> HostRange {
-    let (addr, fixed) = at.map_or((std::ptr::null_mut(), 0), |p| (p, libc::MAP_FIXED));
-    // SAFETY: a new mapping, or one over a range the caller mapped itself and is done with.
-    let p = unsafe { libc::mmap(addr.cast(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON | fixed, -1, 0) };
+/// Fresh anonymous host memory, at `near` if given and nothing has taken that address since.
+fn anonymous(near: Option<*mut u8>, len: usize) -> HostRange {
+    let addr = near.unwrap_or(std::ptr::null_mut());
+    // SAFETY: a new mapping; without MAP_FIXED the address is a hint, and nothing is replaced.
+    let p = unsafe { libc::mmap(addr.cast(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0) };
     assert_ne!(p, libc::MAP_FAILED);
     // SAFETY: just mapped; each test says when it goes.
     unsafe { HostRange::from_raw(p.cast(), len) }
@@ -392,7 +392,8 @@ fn probe_host_pages_unmapped() {
     println!("after munmap: guest reads {:?}", guest_reads(&g, N));
     let other = anonymous(Some(host.as_ptr()), N);
     tag(other, 0xbb);
-    println!("after other memory took the address: guest reads {:?}", guest_reads(&g, N));
+    let same = other.as_ptr() == host.as_ptr();
+    println!("after other memory was made (at the same address: {same}): guest reads {:?}", guest_reads(&g, N));
     println!("unmap: {:?}, again: {:?}", Vm::unmap_raw(BLOB, N), Vm::unmap_raw(BLOB, N));
     println!("after the unmap: guest reads {:?}", guest_reads(&g, N));
 }

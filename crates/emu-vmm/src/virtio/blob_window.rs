@@ -127,8 +127,10 @@ impl HvWindow {
         if let Err(e) = (self.slots.map)(host, at) {
             // What it mapped before it failed: nothing else is there. A hypervisor that maps all or
             // nothing (KVM) has nothing to unmap and says so.
-            let _ = (self.slots.unmap)(at, len);
-            return Err(e);
+            return Err(match (self.slots.unmap)(at, len) {
+                Err(undo) if cfg!(target_os = "macos") => format!("{e} (undoing it: {undo})"),
+                _ => e,
+            });
         }
         mapped.insert(offset, Mapped { len, memory });
         Ok(())
@@ -168,8 +170,8 @@ impl Drop for HvWindow {
 
 /// Blobs mapped into the VM at `base + offset`, each through emu's own mapping of its descriptor.
 ///
-/// A renderer that exports none (its `ExternalBlob` feature is off) maps them for the caller
-/// instead, and then they go in as [`HvWindow`] has them. It does one or the other, never both.
+/// A blob the renderer doesn't export it maps for the caller instead, and it goes in as [`HvWindow`]
+/// has it. With its `ExternalBlob` feature off that is every blob but a color buffer's.
 pub struct BlobWindow {
     window: HvWindow,
     fds: BlobFds,
