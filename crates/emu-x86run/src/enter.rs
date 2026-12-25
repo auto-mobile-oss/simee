@@ -793,7 +793,7 @@ impl Area {
                 unsafe { enter() }
             });
             enter = simee_x86run_enter;
-            code.left(&self.pages);
+            code.left(&self.pages, &mut self.mark);
             x87 = self.used_x87();
             if x87 {
                 self.x87_out();

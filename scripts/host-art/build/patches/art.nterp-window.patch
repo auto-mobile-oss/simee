@@ -1,0 +1,939 @@
+diff --git a/libartbase/base/casts.h b/libartbase/base/casts.h
+index 3e7a1d85d..839323566 100644
+--- a/libartbase/base/casts.h
++++ b/libartbase/base/casts.h
+@@ -47,6 +47,11 @@ inline uintptr_t HeapWindowBase() {
+ #endif
+ }
+ 
++// simee: where MemMap::Init puts the window when that range is free: bits 32-47 of the base, so
++// nterp's assembly adds the base with one `movk`. Elsewhere only the switch interpreter runs.
++static constexpr uint32_t kHeapWindowHigh = ART_HEAP_WINDOW ? 0x200u : 0u;
++static constexpr uintptr_t kHeapWindowFixedBase = static_cast<uintptr_t>(kHeapWindowHigh) << 32;
++
+ // Use implicit_cast as a safe version of static_cast or const_cast
+ // for upcasting in the type hierarchy (i.e. casting a pointer to Foo
+ // to a pointer to SuperclassOfFoo or casting a pointer to Foo to
+@@ -200,6 +205,16 @@ inline Dest reinterpret_cast32(Source* ptr) {
+   return static_cast<Dest>(dchecked_integral_cast<uint32_t>(reinterpret_cast<uintptr_t>(ptr)));
+ }
+ 
++// simee: a reference argument from quick code. Registers hold references as 32 bits, so with
++// ART_HEAP_WINDOW the base may be missing. A full address stays the same.
++template <typename T>
++inline T* QuickRefArg(T* ref) {
++  if (ART_HEAP_WINDOW) {
++    return reinterpret_cast32<T*>(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ref)));
++  }
++  return ref;
++}
++
+ }  // namespace art
+ 
+ #endif  // ART_LIBARTBASE_BASE_CASTS_H_
+diff --git a/libartbase/base/mem_map.cc b/libartbase/base/mem_map.cc
+index b36b91a35..4ce12ab09 100644
+--- a/libartbase/base/mem_map.cc
++++ b/libartbase/base/mem_map.cc
+@@ -158,12 +158,22 @@ uintptr_t MemMap::next_mem_pos_;
+ #if ART_HEAP_WINDOW
+ uintptr_t art_heap_window_base = 0u;
+ 
+-// Picks a free 4 GB-aligned 4 GB range for the heap window: reserve 8 GB anywhere, keep its
+-// aligned half's address, give it all back. Before any other thread maps memory.
++// Picks a free 4 GB-aligned 4 GB range for the heap window: kHeapWindowFixedBase if it is free,
++// else reserve 8 GB anywhere, keep its aligned half's address, give it all back. Before any other
++// thread maps memory.
+ static void InitHeapWindow() {
+   if (art_heap_window_base != 0u) {
+     return;
+   }
++  void* fixed = reinterpret_cast<void*>(kHeapWindowFixedBase);
++  void* f = mmap(fixed, 4 * GB, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++  if (f != MAP_FAILED) {
++    munmap(f, 4 * GB);
++    if (f == fixed) {
++      art_heap_window_base = kHeapWindowFixedBase;
++      return;
++    }
++  }
+   void* r = mmap(nullptr, 8 * GB, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+   CHECK(r != MAP_FAILED) << "heap window: can't reserve 8 GB";
+   art_heap_window_base = RoundUp(reinterpret_cast<uintptr_t>(r), 4 * GB);
+diff --git a/runtime/arch/arm64/asm_support_arm64.S b/runtime/arch/arm64/asm_support_arm64.S
+index 7b89707b1..43611918e 100644
+--- a/runtime/arch/arm64/asm_support_arm64.S
++++ b/runtime/arch/arm64/asm_support_arm64.S
+@@ -42,6 +42,15 @@
+ // Implicit suspend check register.
+ #define xSUSPEND x21
+ 
++// simee: turns the non-null 32-bit reference in `xreg` into its address. With ART_HEAP_WINDOW
++// (base/casts.h) it is an offset into the window at HEAP_WINDOW_HIGH << 32. An address stays the
++// same, and so does everything without the window.
++.macro WINDOW_REF xreg
++#if HEAP_WINDOW_HIGH != 0
++    movk \xreg, #HEAP_WINDOW_HIGH, lsl #32
++#endif
++.endm
++
+ .macro LOAD_PC_REL_ADDRESS reg, symbol
+     adr \reg, \symbol
+ .endm
+@@ -466,6 +475,7 @@
+     .if \can_be_null
+         BRANCH_SYMBOL_CBZ \obj, \slow_lock
+     .endif
++    WINDOW_REF \obj
+                                       // Exclusive load/store has no immediate anymore.
+     add    x8, \obj, #MIRROR_OBJECT_LOCK_WORD_OFFSET
+ 1:
+@@ -500,6 +510,7 @@
+     .if \can_be_null
+         BRANCH_SYMBOL_CBZ \obj, \slow_unlock
+     .endif
++    WINDOW_REF \obj
+                                       // Exclusive load/store has no immediate anymore.
+     add    x8, \obj, #MIRROR_OBJECT_LOCK_WORD_OFFSET
+ 1:
+diff --git a/runtime/arch/arm64/fault_handler_arm64.cc b/runtime/arch/arm64/fault_handler_arm64.cc
+index 2a1ed96ab..53c1368bb 100644
+--- a/runtime/arch/arm64/fault_handler_arm64.cc
++++ b/runtime/arch/arm64/fault_handler_arm64.cc
+@@ -20,6 +20,7 @@
+ 
+ #include "arch/instruction_set.h"
+ #include "art_method.h"
++#include "base/casts.h"
+ #include "base/hex_dump.h"
+ #include "base/logging.h"  // For VLOG.
+ #include "base/macros.h"
+@@ -77,7 +78,8 @@ uintptr_t FaultManager::GetFaultSp(void* context) {
+ }
+ 
+ bool NullPointerHandler::Action([[maybe_unused]] int sig, siginfo_t* info, void* context) {
+-  uintptr_t fault_address = reinterpret_cast<uintptr_t>(info->si_addr);
++  // simee: with ART_HEAP_WINDOW a null reference reads at the window's base plus the offset.
++  uintptr_t fault_address = reinterpret_cast<uintptr_t>(info->si_addr) - HeapWindowBase();
+   if (!IsValidFaultAddress(fault_address)) {
+     return false;
+   }
+diff --git a/runtime/arch/arm64/quick_entrypoints_arm64.S b/runtime/arch/arm64/quick_entrypoints_arm64.S
+index 9fbb9f4b3..460005617 100644
+--- a/runtime/arch/arm64/quick_entrypoints_arm64.S
++++ b/runtime/arch/arm64/quick_entrypoints_arm64.S
+@@ -1029,17 +1029,20 @@ END art_quick_check_instance_of
+ #endif  // USE_READ_BARRIER
+ 
+ ENTRY art_quick_aput_obj
++    WINDOW_REF x0
+     cbz x2, .Laput_obj_null
+ #if defined(USE_READ_BARRIER) && !defined(USE_BAKER_READ_BARRIER)
+     READ_BARRIER_SLOW x3, w3, x0, MIRROR_OBJECT_CLASS_OFFSET
+     READ_BARRIER_SLOW x3, w3, x3, MIRROR_CLASS_COMPONENT_TYPE_OFFSET
+     READ_BARRIER_SLOW x4, w4, x2, MIRROR_OBJECT_CLASS_OFFSET
+ #else  // !defined(USE_READ_BARRIER) || defined(USE_BAKER_READ_BARRIER)
++    WINDOW_REF x2
+ #ifdef USE_READ_BARRIER
+     cbnz wMR, .Laput_obj_gc_marking
+ #endif  // USE_READ_BARRIER
+     ldr w3, [x0, #MIRROR_OBJECT_CLASS_OFFSET]          // Heap reference = 32b; zero-extends to x3.
+     UNPOISON_HEAP_REF w3
++    WINDOW_REF x3
+     ldr w3, [x3, #MIRROR_CLASS_COMPONENT_TYPE_OFFSET]  // Heap reference = 32b; zero-extends to x3.
+     UNPOISON_HEAP_REF w3
+     ldr w4, [x2, #MIRROR_OBJECT_CLASS_OFFSET]          // Heap reference = 32b; zero-extends to x4.
+@@ -1108,6 +1111,7 @@ ENTRY art_quick_aput_obj
+     BAKER_RB_CHECK_GRAY_BIT_AND_LOAD \
+         w3, x0, MIRROR_OBJECT_CLASS_OFFSET, .Laput_obj_mark_array_class
+ .Laput_obj_mark_array_class_continue:
++    WINDOW_REF x3
+     BAKER_RB_CHECK_GRAY_BIT_AND_LOAD \
+         w3, x3, MIRROR_CLASS_COMPONENT_TYPE_OFFSET, .Laput_obj_mark_array_element
+ .Laput_obj_mark_array_element_continue:
+@@ -1284,6 +1288,7 @@ ENTRY \c_name
+     ldr    x4, [xSELF, #THREAD_LOCAL_ALLOC_STACK_END_OFFSET]
+     cmp    x3, x4
+     bhs    .Lslow_path\c_name
++    WINDOW_REF x0
+     ldr    w3, [x0, #MIRROR_CLASS_OBJECT_SIZE_ALLOC_FAST_PATH_OFFSET]  // Load the object size (x3)
+     cmp    x3, #ROSALLOC_MAX_THREAD_LOCAL_BRACKET_SIZE        // Check if the size is for a thread
+                                                               // local allocation.
+@@ -1382,6 +1387,7 @@ ART_QUICK_ALLOC_OBJECT_ROSALLOC art_quick_alloc_object_initialized_rosalloc, \
+ .macro ALLOC_OBJECT_TLAB_FAST_PATH_RESOLVED slowPathLabel isInitialized
+     ldr    x4, [xSELF, #THREAD_LOCAL_POS_OFFSET]
+     ldr    x5, [xSELF, #THREAD_LOCAL_END_OFFSET]
++    WINDOW_REF x0
+     ldr    w7, [x0, #MIRROR_CLASS_OBJECT_SIZE_ALLOC_FAST_PATH_OFFSET]  // Load the object size (x7).
+     add    x6, x4, x7                                         // Add object size to tlab pos.
+     cmp    x6, x5                                             // Check if it fits, overflow works
+@@ -1505,8 +1511,10 @@ END \name
+ .macro COMPUTE_ARRAY_SIZE_UNKNOWN \
+         xClass, wClass, xCount, wCount, xTemp0, wTemp0, xTemp1, wTemp1, xTemp2, wTemp2
+     // Array classes are never finalizable or uninitialized, no need to check.
++    WINDOW_REF \xClass
+     ldr    \wTemp0, [\xClass, #MIRROR_CLASS_COMPONENT_TYPE_OFFSET] // Load component type
+     UNPOISON_HEAP_REF \wTemp0
++    WINDOW_REF \xTemp0
+     ldr    \wTemp0, [\xTemp0, #MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET]
+     lsr    \xTemp0, \xTemp0, #PRIMITIVE_TYPE_SIZE_SHIFT_SHIFT // Component size shift is in high 16
+                                                               // bits.
+@@ -2078,7 +2086,13 @@ ENTRY \name
+     // Reference is null, no work to do at all.
+     cbz \wreg, .Lret_rb_\name
+     // Use wIP0 as temp and check the mark bit of the reference. wIP0 is not used by the compiler.
++#if HEAP_WINDOW_HIGH != 0
++    mov   wIP0, \wreg
++    WINDOW_REF xIP0
++    ldr   wIP0, [xIP0, #MIRROR_OBJECT_LOCK_WORD_OFFSET]
++#else
+     ldr   wIP0, [\xreg, #MIRROR_OBJECT_LOCK_WORD_OFFSET]
++#endif
+     tbz   wIP0, #LOCK_WORD_MARK_BIT_SHIFT, .Lnot_marked_rb_\name
+ .Lret_rb_\name:
+     ret
+diff --git a/runtime/entrypoints/quick/quick_alloc_entrypoints.cc b/runtime/entrypoints/quick/quick_alloc_entrypoints.cc
+index 1b0a7337a..ad1fc0b3c 100644
+--- a/runtime/entrypoints/quick/quick_alloc_entrypoints.cc
++++ b/runtime/entrypoints/quick/quick_alloc_entrypoints.cc
+@@ -74,23 +74,23 @@ static ALWAYS_INLINE inline mirror::Object* artAllocObjectFromCode(
+ extern "C" mirror::Object* artAllocObjectFromCodeWithChecks##suffix##suffix2( \
+     mirror::Class* klass, Thread* self) \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
+-  return artAllocObjectFromCode<false, true, instrumented_bool, allocator_type>(klass, self); \
++  return artAllocObjectFromCode<false, true, instrumented_bool, allocator_type>(QuickRefArg(klass), self); \
+ } \
+ extern "C" mirror::Object* artAllocObjectFromCodeResolved##suffix##suffix2( \
+     mirror::Class* klass, Thread* self) \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
+-  return artAllocObjectFromCode<false, false, instrumented_bool, allocator_type>(klass, self); \
++  return artAllocObjectFromCode<false, false, instrumented_bool, allocator_type>(QuickRefArg(klass), self); \
+ } \
+ extern "C" mirror::Object* artAllocObjectFromCodeInitialized##suffix##suffix2( \
+     mirror::Class* klass, Thread* self) \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
+-  return artAllocObjectFromCode<true, false, instrumented_bool, allocator_type>(klass, self); \
++  return artAllocObjectFromCode<true, false, instrumented_bool, allocator_type>(QuickRefArg(klass), self); \
+ } \
+ extern "C" mirror::String* artAllocStringObject##suffix##suffix2( \
+     mirror::Class* klass, Thread* self) \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
+   /* The klass arg is so it matches the ABI of the other object alloc callbacks. */ \
+-  DCHECK(klass->IsStringClass()) << klass->PrettyClass(); \
++  DCHECK(QuickRefArg(klass)->IsStringClass()); \
+   return mirror::String::AllocEmptyString<instrumented_bool>(self, allocator_type).Ptr(); \
+ } \
+ extern "C" mirror::Array* artAllocArrayFromCodeResolved##suffix##suffix2( \
+@@ -98,7 +98,7 @@ extern "C" mirror::Array* artAllocArrayFromCodeResolved##suffix##suffix2( \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
+   ScopedQuickEntrypointChecks sqec(self); \
+   return AllocArrayFromCodeResolved<instrumented_bool>( \
+-      klass, component_count, self, allocator_type).Ptr(); \
++      QuickRefArg(klass), component_count, self, allocator_type).Ptr(); \
+ } \
+ extern "C" mirror::String* artAllocStringFromBytesFromCode##suffix##suffix2( \
+     mirror::ByteArray* byte_array, int32_t high, int32_t offset, int32_t byte_count, \
+@@ -106,7 +106,7 @@ extern "C" mirror::String* artAllocStringFromBytesFromCode##suffix##suffix2( \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
+   ScopedQuickEntrypointChecks sqec(self); \
+   StackHandleScope<1> hs(self); \
+-  Handle<mirror::ByteArray> handle_array(hs.NewHandle(byte_array)); \
++  Handle<mirror::ByteArray> handle_array(hs.NewHandle(QuickRefArg(byte_array))); \
+   return mirror::String::AllocFromByteArray<instrumented_bool>( \
+       self, byte_count, handle_array, offset, high, allocator_type).Ptr(); \
+ } \
+@@ -114,7 +114,7 @@ extern "C" mirror::String* artAllocStringFromCharsFromCode##suffix##suffix2( \
+     int32_t offset, int32_t char_count, mirror::CharArray* char_array, Thread* self) \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
+   StackHandleScope<1> hs(self); \
+-  Handle<mirror::CharArray> handle_array(hs.NewHandle(char_array)); \
++  Handle<mirror::CharArray> handle_array(hs.NewHandle(QuickRefArg(char_array))); \
+   return mirror::String::AllocFromCharArray<instrumented_bool>( \
+       self, char_count, handle_array, offset, allocator_type).Ptr(); \
+ } \
+@@ -122,7 +122,7 @@ extern "C" mirror::String* artAllocStringFromStringFromCode##suffix##suffix2( /*
+     mirror::String* string, Thread* self) \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
+   StackHandleScope<1> hs(self); \
+-  Handle<mirror::String> handle_string(hs.NewHandle(string)); \
++  Handle<mirror::String> handle_string(hs.NewHandle(QuickRefArg(string))); \
+   return mirror::String::AllocFromString<instrumented_bool>( \
+     self, handle_string->GetLength(), handle_string, 0, allocator_type).Ptr(); \
+ }
+diff --git a/runtime/entrypoints/quick/quick_cast_entrypoints.cc b/runtime/entrypoints/quick/quick_cast_entrypoints.cc
+index a32c48343..5e6fbd5b2 100644
+--- a/runtime/entrypoints/quick/quick_cast_entrypoints.cc
++++ b/runtime/entrypoints/quick/quick_cast_entrypoints.cc
+@@ -22,6 +22,8 @@ namespace art HIDDEN {
+ // Assignable test for code, won't throw.  Null and equality tests already performed
+ extern "C" size_t artIsAssignableFromCode(mirror::Class* klass, mirror::Class* ref_class)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  klass = QuickRefArg(klass);
++  ref_class = QuickRefArg(ref_class);
+   DCHECK(klass != nullptr);
+   DCHECK(ref_class != nullptr);
+   return klass->IsAssignableFrom(ref_class) ? 1 : 0;
+@@ -30,6 +32,8 @@ extern "C" size_t artIsAssignableFromCode(mirror::Class* klass, mirror::Class* r
+ // Is assignable test for code, won't throw.  Null and equality test already performed.
+ extern "C" size_t artInstanceOfFromCode(mirror::Object* obj, mirror::Class* ref_class)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  obj = QuickRefArg(obj);
++  ref_class = QuickRefArg(ref_class);
+   DCHECK(obj != nullptr);
+   DCHECK(ref_class != nullptr);
+   return obj->InstanceOf(ref_class) ? 1 : 0;
+diff --git a/runtime/entrypoints/quick/quick_dexcache_entrypoints.cc b/runtime/entrypoints/quick/quick_dexcache_entrypoints.cc
+index 32c709c72..883f743ef 100644
+--- a/runtime/entrypoints/quick/quick_dexcache_entrypoints.cc
++++ b/runtime/entrypoints/quick/quick_dexcache_entrypoints.cc
+@@ -216,7 +216,7 @@ extern "C" mirror::Class* artInitializeStaticStorageFromCode(mirror::Class* klas
+   DCHECK(klass != nullptr);
+   ClassLinker* class_linker = Runtime::Current()->GetClassLinker();
+   StackHandleScope<1> hs(self);
+-  Handle<mirror::Class> h_klass = hs.NewHandle(klass);
++  Handle<mirror::Class> h_klass = hs.NewHandle(QuickRefArg(klass));
+   bool success = class_linker->EnsureInitialized(
+       self, h_klass, /* can_init_fields= */ true, /* can_init_parents= */ true);
+   if (UNLIKELY(!success)) {
+diff --git a/runtime/entrypoints/quick/quick_field_entrypoints.cc b/runtime/entrypoints/quick/quick_field_entrypoints.cc
+index 1666e7d06..43d7ba858 100644
+--- a/runtime/entrypoints/quick/quick_field_entrypoints.cc
++++ b/runtime/entrypoints/quick/quick_field_entrypoints.cc
+@@ -437,7 +437,7 @@ extern "C" int artSet16InstanceFromCode(uint32_t field_idx,
+ extern "C" mirror::Object* artReadBarrierMark(mirror::Object* obj)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+   DCHECK(gUseReadBarrier);
+-  return ReadBarrier::Mark(obj);
++  return ReadBarrier::Mark(QuickRefArg(obj));
+ }
+ 
+ // Read barrier entrypoint for heap references.
+@@ -449,6 +449,7 @@ extern "C" mirror::Object* artReadBarrierSlow([[maybe_unused]] mirror::Object* r
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+   // Used only in connection with non-volatile loads.
+   DCHECK(gUseReadBarrier);
++  obj = QuickRefArg(obj);
+   uint8_t* raw_addr = reinterpret_cast<uint8_t*>(obj) + offset;
+   mirror::HeapReference<mirror::Object>* ref_addr =
+      reinterpret_cast<mirror::HeapReference<mirror::Object>*>(raw_addr);
+diff --git a/runtime/entrypoints/quick/quick_fillarray_entrypoints.cc b/runtime/entrypoints/quick/quick_fillarray_entrypoints.cc
+index b87d81501..c3fbf696e 100644
+--- a/runtime/entrypoints/quick/quick_fillarray_entrypoints.cc
++++ b/runtime/entrypoints/quick/quick_fillarray_entrypoints.cc
+@@ -29,7 +29,7 @@ extern "C" int artHandleFillArrayDataFromCode(const Instruction::ArrayDataPayloa
+                                               Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+   ScopedQuickEntrypointChecks sqec(self);
+-  bool success = FillArrayData(array, payload);
++  bool success = FillArrayData(QuickRefArg(array), payload);
+   return success ? 0 : -1;
+ }
+ 
+diff --git a/runtime/entrypoints/quick/quick_jni_entrypoints.cc b/runtime/entrypoints/quick/quick_jni_entrypoints.cc
+index a110c95af..0dfbcc25f 100644
+--- a/runtime/entrypoints/quick/quick_jni_entrypoints.cc
++++ b/runtime/entrypoints/quick/quick_jni_entrypoints.cc
+@@ -96,7 +96,7 @@ artJniUnlockObject(mirror::Object* locked, Thread* self) NO_THREAD_SAFETY_ANALYS
+     self->ClearException();
+   }
+   // Decode locked object and unlock, before popping local references.
+-  locked->MonitorExit(self);
++  QuickRefArg(locked)->MonitorExit(self);
+   if (UNLIKELY(self->IsExceptionPending())) {
+     LOG(FATAL) << "Exception during implicit MonitorExit for synchronized native method:\n"
+         << self->GetException()->Dump()
+diff --git a/runtime/entrypoints/quick/quick_lock_entrypoints.cc b/runtime/entrypoints/quick/quick_lock_entrypoints.cc
+index 402f8f613..f9bde51bc 100644
+--- a/runtime/entrypoints/quick/quick_lock_entrypoints.cc
++++ b/runtime/entrypoints/quick/quick_lock_entrypoints.cc
+@@ -25,6 +25,7 @@ extern "C" int artLockObjectFromCode(mirror::Object* obj, Thread* self)
+     REQUIRES(!Roles::uninterruptible_)
+     REQUIRES_SHARED(Locks::mutator_lock_) /* EXCLUSIVE_LOCK_FUNCTION(Monitor::monitor_lock_) */ {
+   ScopedQuickEntrypointChecks sqec(self);
++  obj = QuickRefArg(obj);
+   if (UNLIKELY(obj == nullptr)) {
+     ThrowNullPointerException("Null reference used for synchronization (monitor-enter)");
+     return -1;  // Failure.
+@@ -53,6 +54,7 @@ extern "C" int artUnlockObjectFromCode(mirror::Object* obj, Thread* self)
+     REQUIRES(!Roles::uninterruptible_)
+     REQUIRES_SHARED(Locks::mutator_lock_) /* UNLOCK_FUNCTION(Monitor::monitor_lock_) */ {
+   ScopedQuickEntrypointChecks sqec(self);
++  obj = QuickRefArg(obj);
+   if (UNLIKELY(obj == nullptr)) {
+     ThrowNullPointerException("Null reference used for synchronization (monitor-exit)");
+     return -1;  // Failure.
+diff --git a/runtime/entrypoints/quick/quick_throw_entrypoints.cc b/runtime/entrypoints/quick/quick_throw_entrypoints.cc
+index a3ac28723..e0189061c 100644
+--- a/runtime/entrypoints/quick/quick_throw_entrypoints.cc
++++ b/runtime/entrypoints/quick/quick_throw_entrypoints.cc
+@@ -50,6 +50,7 @@ extern "C" Context* artInvokeObsoleteMethod(ArtMethod* method, Thread* self)
+ // Called by generated code to throw an exception.
+ extern "C" Context* artDeliverExceptionFromCode(mirror::Throwable* exception, Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  exception = QuickRefArg(exception);
+   /*
+    * exception may be null, in which case this routine should
+    * throw NPE.  NOTE: this is a convenience for generated code,
+@@ -137,6 +138,8 @@ extern "C" Context* artThrowClassCastException(mirror::Class* dest_type,
+                                                Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+   ScopedQuickEntrypointChecks sqec(self);
++  dest_type = QuickRefArg(dest_type);
++  src_type = QuickRefArg(src_type);
+   if (dest_type == nullptr) {
+     // Find the target class for check cast using the bitstring check (dest_type == null).
+     NthCallerVisitor visitor(self, 0u);
+@@ -169,7 +172,7 @@ extern "C" Context* artThrowClassCastExceptionForObject(mirror::Object* obj,
+                                                         Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+   DCHECK(obj != nullptr);
+-  return artThrowClassCastException(dest_type, obj->GetClass(), self);
++  return artThrowClassCastException(dest_type, QuickRefArg(obj)->GetClass(), self);
+ }
+ 
+ extern "C" Context* artThrowArrayStoreException(mirror::Object* array,
+@@ -177,7 +180,7 @@ extern "C" Context* artThrowArrayStoreException(mirror::Object* array,
+                                                 Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+   ScopedQuickEntrypointChecks sqec(self);
+-  ThrowArrayStoreException(value->GetClass(), array->GetClass());
++  ThrowArrayStoreException(QuickRefArg(value)->GetClass(), QuickRefArg(array)->GetClass());
+   std::unique_ptr<Context> context = self->QuickDeliverException();
+   DCHECK(context != nullptr);
+   return context.release();
+diff --git a/runtime/entrypoints/quick/quick_trampoline_entrypoints.cc b/runtime/entrypoints/quick/quick_trampoline_entrypoints.cc
+index 7d9d765c6..992dce197 100644
+--- a/runtime/entrypoints/quick/quick_trampoline_entrypoints.cc
++++ b/runtime/entrypoints/quick/quick_trampoline_entrypoints.cc
+@@ -905,6 +905,7 @@ void BuildQuickArgumentVisitor::Visit() {
+ extern "C" uint64_t artQuickProxyInvokeHandler(
+     ArtMethod* proxy_method, mirror::Object* receiver, Thread* self, ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  receiver = QuickRefArg(receiver);
+   DCHECK(proxy_method->IsProxyMethod()) << proxy_method->PrettyMethod();
+   DCHECK(receiver->GetClass()->IsProxyClass()) << proxy_method->PrettyMethod();
+   // Ensure we don't get thread suspension until the object arguments are safely in jobjects.
+@@ -1209,6 +1210,7 @@ static void DumpB74410240DebugData(ArtMethod** sp) REQUIRES_SHARED(Locks::mutato
+ extern "C" const void* artQuickResolutionTrampoline(
+     ArtMethod* called, mirror::Object* receiver, Thread* self, ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  receiver = QuickRefArg(receiver);
+   // The resolution trampoline stashes the resolved method into the callee-save frame to transport
+   // it. Thus, when exiting, the stack cannot be verified (as the resolved method most likely
+   // does not have the same stack layout as the callee-save method).
+@@ -2300,13 +2302,13 @@ EXPLICIT_INVOKE_COMMON_TEMPLATE_DECL(kSuper);
+ extern "C" TwoWordReturn artInvokeInterfaceTrampolineWithAccessCheck(
+     uint32_t method_idx, mirror::Object* this_object, Thread* self, ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+-  return artInvokeCommon<kInterface>(method_idx, this_object, self, sp);
++  return artInvokeCommon<kInterface>(method_idx, QuickRefArg(this_object), self, sp);
+ }
+ 
+ extern "C" TwoWordReturn artInvokeDirectTrampolineWithAccessCheck(
+     uint32_t method_idx, mirror::Object* this_object, Thread* self, ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+-  return artInvokeCommon<kDirect>(method_idx, this_object, self, sp);
++  return artInvokeCommon<kDirect>(method_idx, QuickRefArg(this_object), self, sp);
+ }
+ 
+ extern "C" TwoWordReturn artInvokeStaticTrampolineWithAccessCheck(
+@@ -2320,13 +2322,13 @@ extern "C" TwoWordReturn artInvokeStaticTrampolineWithAccessCheck(
+ extern "C" TwoWordReturn artInvokeSuperTrampolineWithAccessCheck(
+     uint32_t method_idx, mirror::Object* this_object, Thread* self, ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+-  return artInvokeCommon<kSuper>(method_idx, this_object, self, sp);
++  return artInvokeCommon<kSuper>(method_idx, QuickRefArg(this_object), self, sp);
+ }
+ 
+ extern "C" TwoWordReturn artInvokeVirtualTrampolineWithAccessCheck(
+     uint32_t method_idx, mirror::Object* this_object, Thread* self, ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+-  return artInvokeCommon<kVirtual>(method_idx, this_object, self, sp);
++  return artInvokeCommon<kVirtual>(method_idx, QuickRefArg(this_object), self, sp);
+ }
+ 
+ // Determine target of interface dispatch. The interface method and this object are known non-null.
+@@ -2336,6 +2338,7 @@ extern "C" TwoWordReturn artInvokeInterfaceTrampoline(ArtMethod* interface_metho
+                                                       Thread* self,
+                                                       ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  raw_this_object = QuickRefArg(raw_this_object);
+   ScopedQuickEntrypointChecks sqec(self);
+ 
+   Runtime* runtime = Runtime::Current();
+@@ -2453,6 +2456,7 @@ extern "C" TwoWordReturn artInvokeInterfaceTrampoline(ArtMethod* interface_metho
+ // Returns uint64_t representing raw bits from JValue.
+ extern "C" uint64_t artInvokePolymorphic(mirror::Object* raw_receiver, Thread* self, ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  raw_receiver = QuickRefArg(raw_receiver);
+   ScopedQuickEntrypointChecks sqec(self);
+   DCHECK(raw_receiver != nullptr);
+   DCHECK_EQ(*sp, Runtime::Current()->GetCalleeSaveMethod(CalleeSaveType::kSaveRefsAndArgs));
+@@ -2578,6 +2582,7 @@ extern "C" uint64_t artInvokePolymorphicWithHiddenReceiver(mirror::Object* raw_r
+                                                            Thread* self,
+                                                            ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  raw_receiver = QuickRefArg(raw_receiver);
+   ScopedQuickEntrypointChecks sqec(self);
+   DCHECK(raw_receiver != nullptr);
+   DCHECK(raw_receiver->InstanceOf(WellKnownClasses::java_lang_invoke_MethodHandle.Get()));
+diff --git a/runtime/fault_handler.cc b/runtime/fault_handler.cc
+index 3f257c1d5..6c0841fb6 100644
+--- a/runtime/fault_handler.cc
++++ b/runtime/fault_handler.cc
+@@ -155,6 +155,11 @@ void FaultManager::Init(bool use_sig_chain) {
+     };
+ 
+     AddSpecialSignalHandlerFn(SIGSEGV, &sa);
++#if defined(__APPLE__)
++    // simee: macOS sends SIGBUS for memory that is mapped without access, as a stack's guard
++    // pages are, which nterp touches to find a stack overflow.
++    AddSpecialSignalHandlerFn(SIGBUS, &sa);
++#endif
+     if (gUseUserfaultfd) {
+       sa.sc_sigaction = art_sigbus_handler;
+       AddSpecialSignalHandlerFn(SIGBUS, &sa);
+@@ -219,6 +224,9 @@ void FaultManager::Init(bool use_sig_chain) {
+ void FaultManager::Release() {
+   if (initialized_) {
+     RemoveSpecialSignalHandlerFn(SIGSEGV, art_sigsegv_handler);
++#if defined(__APPLE__)
++    RemoveSpecialSignalHandlerFn(SIGBUS, art_sigsegv_handler);
++#endif
+     if (gUseUserfaultfd) {
+       RemoveSpecialSignalHandlerFn(SIGBUS, art_sigbus_handler);
+       RemoveSpecialSignalHandlerFn(SIGSYS, art_sigsys_handler);
+diff --git a/runtime/interpreter/interpreter.cc b/runtime/interpreter/interpreter.cc
+index f96998f6f..340ab057a 100644
+--- a/runtime/interpreter/interpreter.cc
++++ b/runtime/interpreter/interpreter.cc
+@@ -42,7 +42,7 @@ namespace interpreter {
+ 
+ ALWAYS_INLINE static ObjPtr<mirror::Object> ObjArg(uint32_t arg)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+-  return reinterpret_cast<mirror::Object*>(arg);
++  return reinterpret_cast32<mirror::Object*>(arg);
+ }
+ 
+ static void InterpreterJni(Thread* self,
+diff --git a/runtime/interpreter/mterp/arm64ng/array.S b/runtime/interpreter/mterp/arm64ng/array.S
+index a08fbe147..a784d2515 100644
+--- a/runtime/interpreter/mterp/arm64ng/array.S
++++ b/runtime/interpreter/mterp/arm64ng/array.S
+@@ -11,6 +11,7 @@
+     GET_VREG w0, w2                     // w0<- vBB (array object)
+     GET_VREG w1, w3                     // w1<- vCC (requested index)
+     cbz     x0, common_errNullObject    // bail if null array object.
++    WINDOW_REF x0
+     ldr     w3, [x0, #MIRROR_ARRAY_LENGTH_OFFSET]    // w3<- arrayObj->length
+     add     x0, x0, w1, uxtw #$shift    // w0<- arrayObj + index*width
+     cmp     w1, w3                      // compare unsigned index, length
+@@ -68,6 +69,7 @@
+     GET_VREG w0, w2                     // w0<- vBB (array object)
+     GET_VREG w1, w3                     // w1<- vCC (requested index)
+     cbz     w0, common_errNullObject    // bail if null
++    WINDOW_REF x0
+     ldr     w3, [x0, #MIRROR_ARRAY_LENGTH_OFFSET]     // w3<- arrayObj->length
+     .if !$is_object
+     add     x0, x0, w1, uxtw #$shift    // w0<- arrayObj + index*width
+@@ -119,6 +121,7 @@
+     ubfx    w2, wINST, #8, #4           // w2<- A
+     GET_VREG w0, w1                     // w0<- vB (object ref)
+     cbz     w0, common_errNullObject    // bail if null
++    WINDOW_REF x0
+     FETCH_ADVANCE_INST 1                // advance rPC, load rINST
+     ldr     w3, [x0, #MIRROR_ARRAY_LENGTH_OFFSET]    // w3<- array length
+     GET_INST_OPCODE ip                  // extract opcode from rINST
+diff --git a/runtime/interpreter/mterp/arm64ng/invoke.S b/runtime/interpreter/mterp/arm64ng/invoke.S
+index cf92c2ded..24f69e7aa 100644
+--- a/runtime/interpreter/mterp/arm64ng/invoke.S
++++ b/runtime/interpreter/mterp/arm64ng/invoke.S
+@@ -83,8 +83,11 @@
+    .endif
+    GET_VREG w1, w1
+    // Note: if w1 is null, this will be handled by our SIGSEGV handler.
+-   ldr w2, [x1, #MIRROR_OBJECT_CLASS_OFFSET]
++   mov w2, w1
++   WINDOW_REF x2
++   ldr w2, [x2, #MIRROR_OBJECT_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w2
++   WINDOW_REF x2
+    // Test the first two bits of the fetched ArtMethod:
+    // - If the first bit is set, this is a method on j.l.Object
+    // - If the second bit is set, this is a default method.
+@@ -107,7 +110,7 @@
+    b 1b
+ 3:
+    lsr w26, w26, #16
+-   add w2, w2, #MIRROR_CLASS_VTABLE_OFFSET_64
++   add x2, x2, #MIRROR_CLASS_VTABLE_OFFSET_64
+    ldr x0, [x2, w26, uxtw #3]
+    .if $range
+    b NterpCommonInvokeInstanceRange
+@@ -160,9 +163,12 @@
+    .endif
+    GET_VREG w1, w1
+    // Note: if w1 is null, this will be handled by our SIGSEGV handler.
+-   ldr w0, [x1, #MIRROR_OBJECT_CLASS_OFFSET]
++   mov w0, w1
++   WINDOW_REF x0
++   ldr w0, [x0, #MIRROR_OBJECT_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w0
+-   add w0, w0, #MIRROR_CLASS_VTABLE_OFFSET_64
++   WINDOW_REF x0
++   add x0, x0, #MIRROR_CLASS_VTABLE_OFFSET_64
+    ldr x0, [x0, w2, uxtw #3]
+    b $helper
+ 2:
+diff --git a/runtime/interpreter/mterp/arm64ng/main.S b/runtime/interpreter/mterp/arm64ng/main.S
+index c8ca7e399..737b047b8 100644
+--- a/runtime/interpreter/mterp/arm64ng/main.S
++++ b/runtime/interpreter/mterp/arm64ng/main.S
+@@ -1386,7 +1386,7 @@ END \name
+    .if \is_object
+    cbz     \value, \label
+    ldr     ip, [xSELF, #THREAD_CARD_TABLE_OFFSET]
+-   lsr     wip2, \holder, #CARD_TABLE_CARD_SHIFT
++   lsr     ip2, \holder, #CARD_TABLE_CARD_SHIFT  // `holder` is the full address.
+    strb    wip, [ip, ip2]
+ \label:
+    .endif
+@@ -1578,6 +1578,7 @@ OAT_ENTRY ExecuteNterpWithClinitImpl
+     // on art_quick_resolution_trampoline to always have a suspend point before
+     // calling back here.
+     ldr wip, [x0, #ART_METHOD_DECLARING_CLASS_OFFSET]
++    WINDOW_REF ip
+     ldr wip2, [ip, #MIRROR_CLASS_STATUS_OFFSET]
+     lsr wip2, wip2, #MIRROR_CLASS_STATUS_SHIFT
+     cmp wip2, #MIRROR_CLASS_STATUS_VISIBLY_INITIALIZED
+diff --git a/runtime/interpreter/mterp/arm64ng/object.S b/runtime/interpreter/mterp/arm64ng/object.S
+index 941974e33..b0ab6a2b2 100644
+--- a/runtime/interpreter/mterp/arm64ng/object.S
++++ b/runtime/interpreter/mterp/arm64ng/object.S
+@@ -6,6 +6,7 @@
+    lsr     w2, wINST, #8               // w2<- A
+    GET_VREG w0, w2                     // w0<- vA (object)
+    cbz     w0, .L${opcode}_resume
++   WINDOW_REF x0
+    ldr     w2, [x0, #MIRROR_OBJECT_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w2
+    // Fast path: do a comparison without read barrier.
+@@ -36,6 +37,7 @@
+    UNPOISON_HEAP_REF w3
+    cbnz    w3, 5f
+ 1:
++   WINDOW_REF x2
+    ldr     w2, [x2, #MIRROR_CLASS_SUPER_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w2
+    cmp     w1, w2
+@@ -52,10 +54,12 @@
+    b       3b
+ 5:
+    // Class in w1 is an array, w3 is the component type.
++   WINDOW_REF x2
+    ldr     w2, [x2, #MIRROR_CLASS_COMPONENT_TYPE_OFFSET]
+    UNPOISON_HEAP_REF w2
+    // Check if object is an array.
+    cbz     w2, 2b
++   WINDOW_REF x3
+    ldr     w4, [x3, #MIRROR_CLASS_SUPER_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w4
+    // If the super class of the component type is not null, go slow path.
+@@ -64,6 +68,7 @@
+    // If the component type is primitive, go slow path.
+    cbnz    w3, 2b
+    // Check if the object is a primitive array.
++   WINDOW_REF x2
+    ldrh    w2, [x2, #MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET]
+    cbz     w2, .L${opcode}_resume
+    // Go slow path for throwing the exception.
+@@ -78,6 +83,7 @@
+    lsr     w2, wINST, #12              // w2<- B
+    GET_VREG w0, w2                     // w0<- vB (object)
+    cbz     w0, .L${opcode}_resume
++   WINDOW_REF x0
+    ldr     w2, [x0, #MIRROR_OBJECT_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w2
+    // Fast path: do a comparison without read barrier.
+@@ -110,6 +116,7 @@
+    UNPOISON_HEAP_REF w3
+    cbnz    w3, 3f
+ 1:
++   WINDOW_REF x2
+    ldr     w2, [x2, #MIRROR_CLASS_SUPER_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w2
+    cmp     w1, w2
+@@ -120,11 +127,13 @@
+    b       .L${opcode}_resume
+ 3:
+    // Class in x1 is an array, x3 is the component type of x1, and x2 is the class of the object.
++   WINDOW_REF x2
+    ldr     w2, [x2, #MIRROR_CLASS_COMPONENT_TYPE_OFFSET]
+    UNPOISON_HEAP_REF w2
+    // Check if object is an array.
+    cbz     w2, 2b
+    // Check of x1 is Object[]
++   WINDOW_REF x3
+    ldr     w4, [x3, #MIRROR_CLASS_SUPER_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w4
+    // If the super class is not Object, go to slow path.
+@@ -134,6 +143,7 @@
+    // If x1 is a primitive array class, we know the check is false.
+    cbnz    w3, 2b
+    // Check if x2 is a primitive array class.
++   WINDOW_REF x2
+    ldrh    w2, [x2, #MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET]
+    cmp     w2, #0
+    cset    w0, eq
+@@ -166,6 +176,7 @@
+    GET_VREG w3, w2                     // w3<- object we're operating on
+    ubfx    w2, wINST, #8, #4           // w2<- A
+    cbz     w3, common_errNullObject    // object was null
++   WINDOW_REF x3
+    .if $wide
+    $load   x0, [x3, x0]
+    SET_VREG_WIDE x0, w2                // fp[A] <- value
+@@ -215,6 +226,7 @@
+    GET_VREG w3, w2                     // w3<- object we're operating on
+    ubfx    w2, wINST, #8, #4           // w2<- A
+    cbz     w3, common_errNullObject    // object was null
++   WINDOW_REF x3
+    add     x3, x3, x0
+    .if $wide
+    $volatile_load x0, [x3]
+@@ -265,12 +277,13 @@
+    lsr     w2, wINST, #12              // w2<- B
+    GET_VREG w2, w2                     // vB (object we're operating on)
+    cbz w2, common_errNullObject
++   WINDOW_REF x2
+    .if $wide
+    $store  x26, [x2, x0]
+    .else
+    POISON_HEAP_REF_IF_OBJECT $is_object, w26
+    $store  w26, [x2, x0]
+-   WRITE_BARRIER_IF_OBJECT $is_object, w26, w2, .L${opcode}_skip_write_barrier
++   WRITE_BARRIER_IF_OBJECT $is_object, w26, x2, .L${opcode}_skip_write_barrier
+    .endif
+    FETCH_ADVANCE_INST 2
+    GET_INST_OPCODE ip
+@@ -311,13 +324,14 @@
+    lsr     w2, wINST, #12              // w2<- B
+    GET_VREG w2, w2                     // vB (object we're operating on)
+    cbz     w2, common_errNullObject
++   WINDOW_REF x2
+    add     x3, x2, x0
+    .if $wide
+    $volatile_store x26, [x3]
+    .else
+    POISON_HEAP_REF_IF_OBJECT $is_object, w26
+    $volatile_store w26, [x3]
+-   WRITE_BARRIER_IF_OBJECT $is_object, w26, w2, .L${opcode}_slow_path_skip_write_barrier
++   WRITE_BARRIER_IF_OBJECT $is_object, w26, x2, .L${opcode}_slow_path_skip_write_barrier
+    .endif
+    FETCH_ADVANCE_INST 2
+    GET_INST_OPCODE ip
+@@ -351,6 +365,7 @@
+    ldr     w0, [x0, #ART_FIELD_DECLARING_CLASS_OFFSET]
+    TEST_IF_MARKING .L${opcode}_read_barrier
+ .L${opcode}_resume_after_read_barrier:
++   WINDOW_REF x0
+    .if $wide
+    ldr     x0, [x0, x1]
+    SET_VREG_WIDE x0, w2                // fp[A] <- value
+@@ -370,6 +385,7 @@
+ .L${opcode}_read_barrier:
+    bl      art_quick_read_barrier_mark_reg00
+    .if $is_object
++   WINDOW_REF x0
+    $load   w0, [x0, x1]
+    UNPOISON_HEAP_REF w0
+ .L${opcode}_mark_after_load:
+@@ -404,6 +420,7 @@
+    ldr     w0, [x0, #ART_FIELD_DECLARING_CLASS_OFFSET]
+    TEST_IF_MARKING .L${opcode}_slow_path_read_barrier
+ .L${opcode}_slow_path_resume_after_read_barrier:
++   WINDOW_REF x0
+    add     x0, x0, x1
+    .if $wide
+    ldar    x0, [x0]
+@@ -458,12 +475,13 @@
+    ldr     w0, [x0, #ART_FIELD_DECLARING_CLASS_OFFSET]
+    TEST_IF_MARKING .L${opcode}_read_barrier
+ .L${opcode}_resume_after_read_barrier:
++   WINDOW_REF x0
+    .if $wide
+    $store  x26, [x0, x1]
+    .else
+    POISON_HEAP_REF_IF_OBJECT $is_object, w26
+    $store  w26, [x0, x1]
+-   WRITE_BARRIER_IF_OBJECT $is_object, w26, w0, .L${opcode}_skip_write_barrier
++   WRITE_BARRIER_IF_OBJECT $is_object, w26, x0, .L${opcode}_skip_write_barrier
+    .endif
+    FETCH_ADVANCE_INST 2
+    GET_INST_OPCODE ip
+@@ -508,13 +526,14 @@
+    ldr     w0, [x0, #ART_FIELD_DECLARING_CLASS_OFFSET]
+    TEST_IF_MARKING .L${opcode}_slow_path_read_barrier
+ .L${opcode}_slow_path_resume_after_read_barrier:
++   WINDOW_REF x0
+    add     x1, x0, x1
+    .if $wide
+    $volatile_store    x26, [x1]
+    .else
+    POISON_HEAP_REF_IF_OBJECT $is_object, w26
+    $volatile_store    w26, [x1]
+-   WRITE_BARRIER_IF_OBJECT $is_object, w26, w0, .L${opcode}_slow_path_skip_write_barrier
++   WRITE_BARRIER_IF_OBJECT $is_object, w26, x0, .L${opcode}_slow_path_skip_write_barrier
+    .endif
+    FETCH_ADVANCE_INST 2
+    GET_INST_OPCODE ip
+diff --git a/runtime/interpreter/mterp/nterp.cc b/runtime/interpreter/mterp/nterp.cc
+index 339da34db..b15b04ab1 100644
+--- a/runtime/interpreter/mterp/nterp.cc
++++ b/runtime/interpreter/mterp/nterp.cc
+@@ -35,9 +35,8 @@ namespace art HIDDEN {
+ namespace interpreter {
+ 
+ bool IsNterpSupported() {
+-#if ART_HEAP_WINDOW
+-  // simee: nterp's assembly reads 32-bit references as addresses; the heap window needs the
+-  // switch interpreter until nterp adds the window base.
++#if ART_HEAP_WINDOW && !defined(__aarch64__)
++  // simee: only arm64's nterp adds the heap window's base to references.
+   return false;
+ #elif defined(ART_USE_RESTRICTED_MODE)
+   // TODO(Simulator): Support Nterp.
+@@ -45,6 +44,11 @@ bool IsNterpSupported() {
+   // for the simulator mode. We should use switch interpreter only for now.
+   return false;
+ #else
++  // simee: nterp has the window's base in its code (base/casts.h). 0 is before MemMap::Init, where
++  // static initializers ask.
++  if (HeapWindowBase() != kHeapWindowFixedBase && HeapWindowBase() != 0u) {
++    return false;
++  }
+   switch (kRuntimeQuickCodeISA) {
+     case InstructionSet::kArm:
+     case InstructionSet::kThumb2:
+@@ -689,6 +693,7 @@ static size_t NterpGetLocalStaticFieldInternal(mirror::Class* cls, const uint16_
+ FLATTEN
+ extern "C" size_t NterpGetLocalStaticField(mirror::Class* cls, const uint16_t* dex_pc_ptr)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  cls = QuickRefArg(cls);
+   ScopedAssertNoThreadSuspension sants("In nterp");
+   return NterpGetLocalStaticFieldInternal(cls, dex_pc_ptr);
+ }
+@@ -698,6 +703,7 @@ FLATTEN
+ extern "C" size_t NterpGetLocalStaticFieldForSPutObject(mirror::Class* cls,
+                                                         const uint16_t* dex_pc_ptr)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  cls = QuickRefArg(cls);
+   ScopedAssertNoThreadSuspension sants("In nterp");
+   // For object store in methods that may have type check failures, we need to
+   // resolve the type of the field. In such a case, go to slow path.
+@@ -726,6 +732,7 @@ static size_t NterpGetLocalInstanceFieldInternal(mirror::Class* cls, const uint1
+ FLATTEN
+ extern "C" size_t NterpGetLocalInstanceField(mirror::Class* cls, const uint16_t* dex_pc_ptr)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  cls = QuickRefArg(cls);
+   return NterpGetLocalInstanceFieldInternal(cls, dex_pc_ptr);
+ }
+ 
+@@ -733,6 +740,7 @@ FLATTEN
+ extern "C" size_t NterpGetLocalInstanceFieldForIPutObject(mirror::Class* cls,
+                                                           const uint16_t* dex_pc_ptr)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  cls = QuickRefArg(cls);
+   if (cls->HasTypeChecksFailure()) {
+     return -1;
+   }
+@@ -963,7 +971,7 @@ static mirror::Object* DoFilledNewArray(Thread* self,
+       new_array->AsIntArray()->SetWithoutChecks</* kTransactionActive= */ false>(i, regs[src_reg]);
+     } else {
+       new_array->AsObjectArray<mirror::Object>()->SetWithoutChecks</* kTransactionActive= */ false>(
+-          i, reinterpret_cast<mirror::Object*>(regs[src_reg]));
++          i, reinterpret_cast32<mirror::Object*>(regs[src_reg]));
+     }
+   }
+   return new_array.Ptr();
+diff --git a/runtime/parsed_options.cc b/runtime/parsed_options.cc
+index d2c52cf62..b4d821c6e 100644
+--- a/runtime/parsed_options.cc
++++ b/runtime/parsed_options.cc
+@@ -699,8 +699,8 @@ bool ParsedOptions::DoParse(const RuntimeOptions& options,
+   }
+ 
+ #if ART_HEAP_WINDOW
+-  // simee: compiled code (JIT, nterp) doesn't know the heap window yet: interpret only.
+-  args.Set(M::Interpret, true);
++  // simee: compiled code doesn't know the heap window yet: no JIT.
++  args.Set(M::UseJitCompilation, false);
+ #endif
+   if (args.GetOrDefault(M::Interpret)) {
+     if (args.Exists(M::UseJitCompilation) && *args.Get(M::UseJitCompilation)) {
+diff --git a/runtime/quick_exception_handler.cc b/runtime/quick_exception_handler.cc
+index 8180d0a5b..ea8813101 100644
+--- a/runtime/quick_exception_handler.cc
++++ b/runtime/quick_exception_handler.cc
+@@ -660,7 +660,7 @@ class DeoptimizeStackVisitor final : public StackVisitor {
+         }
+       }
+       if (is_reference) {
+-        new_frame->SetVRegReference(vreg, reinterpret_cast<mirror::Object*>(value));
++        new_frame->SetVRegReference(vreg, reinterpret_cast32<mirror::Object*>(value));
+       } else {
+         new_frame->SetVReg(vreg, value);
+       }
+diff --git a/runtime/runtime.cc b/runtime/runtime.cc
+index 65621b36f..9dc4772a5 100644
+--- a/runtime/runtime.cc
++++ b/runtime/runtime.cc
+@@ -93,6 +93,7 @@
+ #include "instrumentation.h"
+ #include "intern_table-inl.h"
+ #include "interpreter/interpreter.h"
++#include "interpreter/mterp/nterp.h"
+ #include "jit/jit.h"
+ #include "jit/jit_code_cache.h"
+ #include "jit/profile_saver.h"
+@@ -1775,7 +1776,10 @@ bool Runtime::Init(RuntimeArgumentMap&& runtime_options_in) {
+ 
+   fingerprint_ = runtime_options.ReleaseOrDefault(Opt::Fingerprint);
+ 
+-  if (runtime_options.GetOrDefault(Opt::Interpret)) {
++  // simee: the heap window's base isn't where nterp's code has it (base/casts.h): the switch
++  // interpreter.
++  const bool no_nterp = ART_HEAP_WINDOW && !interpreter::IsNterpSupported();
++  if (runtime_options.GetOrDefault(Opt::Interpret) || no_nterp) {
+     GetInstrumentation()->ForceInterpretOnly();
+   }
+ 
+diff --git a/runtime/stack.cc b/runtime/stack.cc
+index 784535b57..c0acc8358 100644
+--- a/runtime/stack.cc
++++ b/runtime/stack.cc
+@@ -281,9 +281,9 @@ bool StackVisitor::GetVReg(ArtMethod* m,
+     }
+     if (kind == kReferenceVReg) {
+       // Perform a read barrier in case we are in a different thread and GC is ongoing.
+-      mirror::Object* out = reinterpret_cast<mirror::Object*>(static_cast<uintptr_t>(*val));
++      mirror::Object* out = reinterpret_cast32<mirror::Object*>(*val);
+       uintptr_t ptr_out = reinterpret_cast<uintptr_t>(GcRoot<mirror::Object>(out).Read());
+-      DCHECK_LT(ptr_out, std::numeric_limits<uint32_t>::max());
++      DCHECK_LT(ptr_out - HeapWindowBase(), std::numeric_limits<uint32_t>::max());
+       *val = static_cast<uint32_t>(ptr_out);
+     }
+     return result;
+diff --git a/tools/cpp-define-generator/globals.def b/tools/cpp-define-generator/globals.def
+index 8ed2752a3..cd08ba5b1 100644
+--- a/tools/cpp-define-generator/globals.def
++++ b/tools/cpp-define-generator/globals.def
+@@ -56,6 +56,8 @@ ASM_DEFINE(COMPRESSED_REFERENCE_SIZE,
+            sizeof(art::mirror::CompressedReference<art::mirror::Object>))
+ ASM_DEFINE(COMPRESSED_REFERENCE_SIZE_SHIFT,
+            art::WhichPowerOf2(sizeof(art::mirror::CompressedReference<art::mirror::Object>)))
++ASM_DEFINE(HEAP_WINDOW_HIGH,
++           art::kHeapWindowHigh)
+ ASM_DEFINE(JIT_CHECK_OSR,
+            art::jit::kJitCheckForOSR)
+ ASM_DEFINE(JIT_HOTNESS_DISABLE,
