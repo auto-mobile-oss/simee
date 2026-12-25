@@ -1299,16 +1299,18 @@ fn in_a_loop(rounds: u32) {
 }
 
 /// A block writes its next instruction while others write a byte of it that says nothing. Theirs may have it forgotten just before its own
-/// store, which then finds a page that nobody watches.
+/// store, which then finds a page that nobody watches. `-beside`: or, with another function in the page, only a line.
 fn forgotten(rounds: u32) {
     const ENTRY: u64 = LOOP;
     const CONSTANT: i32 = 0x1357;
+    const OTHER: u64 = ENTRY + 0xc00;
     // Enough of them to be in there for a while. Then `mov r10d, CONSTANT`: two bytes and the operand.
     let slow = |a: &mut CodeAssembler| (0..40).try_for_each(|_| a.imul_2(r11, r11));
     let constant = ENTRY + assemble(64, 0, slow).len() as u64 + 2;
     // `mov [patch + 1], ebp` is seven bytes.
     let patch = constant + 4 + 7;
-    for how in ways(&[2, 4]).into_iter().filter(|h| h.lead == 0) {
+    let ways = ways(&[2, 4]).into_iter().filter(|h| h.lead == 0);
+    for (how, beside) in ways.flat_map(|h| [(h, false), (h, true)]) {
         let peer = |a: &mut CodeAssembler, _: &Calls| {
             let (mut again, mut wait) = (a.create_label(), a.create_label());
             a.xor(r13d, r13d)?;
@@ -1329,6 +1331,9 @@ fn forgotten(rounds: u32) {
             a.xor(r12d, r12d)?;
             repeat(a, rounds, |a| {
                 next(a)?;
+                if beside {
+                    a.call(OTHER)?;
+                }
                 a.call(ENTRY)?;
                 judge(a, c.wrong, 1, true)?;
                 a.mov(eax, r10d)?;
@@ -1348,7 +1353,8 @@ fn forgotten(rounds: u32) {
         });
         assert_eq!(code[(patch - ENTRY) as usize], 0xb8);
         g.ram.write(ENTRY, &code).expect("in RAM");
-        drive("smc-forgotten", &how, g, rounds, alone);
+        g.ram.write(OTHER, &[0xc3]).expect("in RAM");
+        drive(if beside { "smc-forgotten-beside" } else { "smc-forgotten" }, &how, g, rounds, alone);
     }
 }
 
@@ -1468,16 +1474,20 @@ fn random(a: &mut CodeAssembler) -> Asm {
 
 /// The lead stores to a function at the moment that the others run it for the first time. Until then its page was data, for which it has a
 /// write tag. There is no poll between the start and the store: the lead gets there through a slope of up to 1,360 divisions.
+///
+/// `-beside`: the page has code in another line, which stays. So there is no tag, and the store is let through once.
 fn first_translations(rounds: u32) {
     const PAGES: u32 = 8;
     const STEPS: i32 = 85;
+    /// Further on than a translator that begins at [`FUNCTION`] marks.
+    const OTHER: u64 = 0xc00;
     let page = |a: &mut CodeAssembler, number: AsmRegister32| {
         a.mov(edi, number)?;
         a.and(edi, PAGES as i32 - 1)?;
         a.shl(edi, 12)?;
         a.add(edi, VA as i32)
     };
-    for how in ways(&[2, 4]) {
+    for (how, beside) in ways(&[2, 4]).into_iter().flat_map(|h| [(h, false), (h, true)]) {
         let peer = |a: &mut CodeAssembler, c: &Calls| {
             let (mut again, mut wait, mut go) = (a.create_label(), a.create_label(), a.create_label());
             let (mut not_yet, mut end) = (a.create_label(), a.create_label());
@@ -1520,6 +1530,10 @@ fn first_translations(rounds: u32) {
                 page(a, r12d)?;
                 fill(a, rdi.into(), ebp)?;
                 a.mov(dword_ptr(rdi + 0x800), ebp)?;
+                if beside {
+                    a.lea(rax, qword_ptr(rdi + OTHER as i32))?;
+                    a.call(rax)?;
+                }
                 a.inc(ebp)?;
                 random(a)?;
                 a.mov(rax, r13)?;
@@ -1552,8 +1566,9 @@ fn first_translations(rounds: u32) {
         g.ram.write(SLED, &sled).expect("in RAM");
         for n in 0..u64::from(PAGES) {
             g.word(PTES + 8 * n, frame(n) | 7);
+            g.ram.write(frame(n) + OTHER, &[0xc3]).expect("in RAM");
         }
-        drive("first-translation", &how, g, rounds, alone);
+        drive(if beside { "first-translation-beside" } else { "first-translation" }, &how, g, rounds, alone);
     }
 }
 
