@@ -1404,7 +1404,7 @@ aren't `auth`. A query value that is a JWT is redacted whatever its name.
 Bodies are left out. `reveal: true` returns the headers as sent and, with `seq` (one flow) or
 `bodies: true` (a listing; refused without `reveal`), the bodies (`request_body`, `response_body`:
 `content_type`, `size`, `truncated`, `encoding` `utf8` or `base64`, `data`, and `decoded` when a
-gzip or deflate `Content-Encoding` was undone). Only `reveal: true` shows URLs as sent.
+gzip, deflate or Brotli `Content-Encoding` was undone). Only `reveal: true` shows URLs as sent.
 In MCP a `reveal` call isn't a read: a read-only client is refused it and any other confirms it
 ([mcp-safety.md](mcp-safety.md)). The desktop passes it: the person at it sees their own app's.
 
@@ -1432,7 +1432,7 @@ inspection decoded is an entry with every field HAR 1.2 requires: `startedDateTi
 `started_ms`), `time` and `timings` (`wait` up to the response head, `receive` the rest, `send` 0,
 so `time` is the flow's `millis`; `blocked`, `dns`, `connect` and `ssl` are `-1`, not known),
 method, URL, `httpVersion` (`HTTP/1.1`, `HTTP/2`), headers, query, cookies (with `reveal`), status
-and reason, `content` (`size` decoded where a gzip or deflate body was kept whole, `compression`
+and reason, `content` (`size` decoded where a gzip, deflate or Brotli body was kept whole, `compression`
 what it saved, `mimeType`), `bodySize` from the body sizes, and `-1` for header sizes. A failed
 exchange is status 0 with `_error` (its outcome). Tunnels, which have no request, are left out and
 counted. The file is as safe as a listing by default: credential headers and secret query values
@@ -1457,7 +1457,7 @@ the simee CA as well as the public roots). It always speaks HTTP/1.1: an HTTP/2 
 pseudo-headers become the request line and `Host`; hop-by-hop headers (`Connection`, `Keep-Alive`,
 `TE`, `Transfer-Encoding`, `Upgrade`, `Proxy-*`) and the captured `Content-Length` go; the body is
 sent whole with its own `Content-Length` and `Connection: close`, decoded (without its
-`Content-Encoding`) when inspection undid a gzip or deflate. Only a request captured whole can be
+`Content-Encoding`) when inspection undid a gzip, deflate or Brotli. Only a request captured whole can be
 sent: a tunnel inspection didn't decode, a body cut at `body_limit` (raise it with
 `network_inspect`), or a body or headers the log freed past its budget is refused with the reason.
 
@@ -1465,7 +1465,7 @@ The answer: `status` and `status_text`, `outcome` (`ok`, or `failed: ...` with `
 and `ttfb_ms` from the host, `response_headers` (credentials and secret query values in `url`
 `[redacted]` unless `reveal: true`), `content_type`, `response_body_size` and, only with
 `reveal: true` (as `network_flows` keeps bodies), `response_body` (cut at `body_limit`, default 1
-MiB, its gzip or deflate undone; the same shape as a flow's body). HTTP/2 cookies split across
+MiB, its gzip, deflate or Brotli undone; the same shape as a flow's body). HTTP/2 cookies split across
 fields go out as one `Cookie` line joined with `; ` (RFC 9113 §8.2.3); trailers the original sent
 after its body are left out and counted (`trailers_dropped`), and a gRPC call is refused (it needs
 HTTP/2).
@@ -3407,6 +3407,18 @@ and no APK (`sim_android::ui`); iOS's is simee's accessibility helper in the sim
   `simee global-action <device> <action>` and `simee hit-test <device> <x> <y>`
   ([observe.md "Actions"](observe.md#actions)). `tap`, `swipe` and `type` keep working on
   coordinates.
+
+## Share sheet (`share_sheet`)
+
+`share_sheet {device, action, label?, bundle_id?, backend?}` works the share sheet an app has open, on Android (API 30 and newer) and iOS (#4100).
+
+- `action: list` answers the targets that show: `{label, title, kind, app_id?, bounds}`. `kind` is `app`, `direct` (Android's people and conversations) or `action` (Copy, Print, More).
+- `action: select` taps one: by `label`, which is a target's label or title exactly, or on Android by `bundle_id`. A collapsed Android sheet is opened and its whole list looked through first, so a name two targets have is refused before anything is tapped. An iOS target out of sight is scrolled to. `closed` says whether the sheet went away: Copy closes it, More doesn't.
+- `action: dismiss` closes the sheet (Back on Android, a tap beside the sheet on iOS) and answers once it is gone.
+
+```bash
+simee share-sheet emulator-5554 select --bundle-id com.google.android.apps.messaging
+```
 
 ## System alerts (`system_alert`)
 

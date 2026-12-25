@@ -233,6 +233,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `wait_for` (#4768) reads by `observe`.
     ("wait_for", Platform::Android, Support::All, Support::All),
     ("wait_for", Platform::Ios, Support::All, Support::Missing),
+    // `share_sheet` (#4100) reads by `observe`, and works the sheet by `tap`, `swipe` and `global_action`.
+    ("share_sheet", Platform::Android, Support::All, Support::All),
+    ("share_sheet", Platform::Ios, Support::All, Support::Missing),
     // `set_ui_state` (#4776) reads by `observe`, and sets by `act` and `tap`.
     ("set_ui_state", Platform::Android, Support::All, Support::All),
     ("set_ui_state", Platform::Ios, Support::All, Support::Missing),
@@ -590,6 +593,9 @@ mod tests {
             }
             // Each read is an `observe` call with the caller's `backend`, which picks the path (#4768).
             if matches!(*m, "wait_for" | "set_ui_state" | "notification") || (*m, *platform) == ("notifications", Platform::Ios) {
+                continue;
+            }
+            if matches!(*m, "wait_for" | "set_ui_state" | "share_sheet") {
                 continue;
             }
             // The arm itself, or a call in it or in a module at any depth (`wait_idle` runs its
