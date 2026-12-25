@@ -148,6 +148,24 @@ pub struct Guest {
     pub patience: Duration,
 }
 
+/// Where the boot CPU begins: 64-bit code at [`CODE`], in ring 0.
+pub fn boot_state() -> CpuState {
+    let mut s = CpuState::reset(true);
+    s.rip = CODE;
+    s.gpr = [0; 16];
+    s.gpr[4] = CODE;
+    s.seg = [segment(KDATA, 0xc093); 6];
+    s.seg[seg::CS] = segment(KCODE, 0xa09b);
+    s.tr = Segment { selector: TASK, attrs: 0x8b, limit: 0x67, base: TSS };
+    s.gdt = Table { base: GDT, limit: 0x3f };
+    s.idt = Table { base: IDT, limit: 0xfff };
+    s.cr0 = cr0::PE | cr0::PG | cr0::WP | cr0::ET | cr0::NE | cr0::MP;
+    s.cr3 = ROOT;
+    s.cr4 = cr4::PAE | cr4::PGE | cr4::OSFXSR | cr4::OSXMMEXCPT;
+    s.msr.efer = efer::LME | efer::LMA | efer::NXE | efer::SCE;
+    s
+}
+
 /// How large a guest is.
 #[derive(Clone, Copy, Debug)]
 pub struct Size {
@@ -251,20 +269,7 @@ impl Guest {
             g.word(GDT + 8 * i as u64, *entry);
         }
         g.word(TSS + 4, KERNEL_STACK);
-        let mut s = CpuState::reset(true);
-        s.rip = CODE;
-        s.gpr = [0; 16];
-        s.gpr[4] = CODE;
-        s.seg = [segment(KDATA, 0xc093); 6];
-        s.seg[seg::CS] = segment(KCODE, 0xa09b);
-        s.tr = Segment { selector: TASK, attrs: 0x8b, limit: 0x67, base: TSS };
-        s.gdt = Table { base: GDT, limit: 0x3f };
-        s.idt = Table { base: IDT, limit: 0xfff };
-        s.cr0 = cr0::PE | cr0::PG | cr0::WP | cr0::ET | cr0::NE | cr0::MP;
-        s.cr3 = ROOT;
-        s.cr4 = cr4::PAE | cr4::PGE | cr4::OSFXSR | cr4::OSXMMEXCPT;
-        s.msr.efer = efer::LME | efer::LMA | efer::NXE | efer::SCE;
-        g.machine.set_boot_state(s).expect("before it runs");
+        g.machine.set_boot_state(boot_state()).expect("before it runs");
         g.write_start();
         g
     }

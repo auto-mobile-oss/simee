@@ -2329,6 +2329,10 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   4. *Teardown.* A stop takes 0.2–0.6 s; releasing the userdata disk took 0.3 s once (its
      worker's last writes). `-verbose` prints every teardown step over 250 ms, and a stop that
      overruns 5 s says which step it was waiting for and prints the exit counts before exiting.
+     That limit is a signal's. Any other stop (console `kill`, `-quit-after-boot`, the guest's
+     power-off, reset or fault) gives each step 10 s, then does the same and exits 1 (#5170). A
+     disk's release, which writes out what the guest wrote, has no limit there and comes before
+     the other devices'; nor do emu's own last writes once the machine is down.
      Once the machine is down, emu flushes stdout, stderr and `console.log`, drops the
      running-instance advertisement and the display socket, then calls `_exit` with the same code
      (#829): the renderer's C++ static destructors no longer run beside threads the guest started
