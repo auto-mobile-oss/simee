@@ -52,6 +52,9 @@ const ALL_FRAMES: usize = 32;
 /// Where return addresses run out, and how many there are of that: a function may drop a few.
 const DONE: u64 = u64::MAX;
 const DONES: u64 = 8;
+/// Below those are as many copies of the address of one more function: when all calls have returned, or were dropped, it goes on there,
+/// so a walk goes the same way several times while the world changes.
+const AGAIN: u64 = 4;
 
 // ---- the addresses that change. A region is 2 MiB, so one entry of a page directory, with some pages at its start.
 
@@ -129,6 +132,8 @@ enum Kind {
     JumpIndirect,
     /// `push` and `ret`: a return without a call.
     ReturnTo,
+    /// To where it was called from.
+    Return,
     /// Drops return addresses, as `longjmp` does.
     Drop,
     /// Has the world changed: `int 80h`.
@@ -137,7 +142,8 @@ enum Kind {
     Store,
     /// Writes the number in another function.
     Patch,
-    /// Writes a constant of its own that comes next.
+    /// Writes a constant of its own that comes next. The manual wants a jump in between, as for [`Kind::Patch`]. Some have none: the interpreter
+    /// and translated code both promise more than the manual, that a store is seen by the next instruction (`Cache::still_has`).
     PatchAhead,
     /// `stac` or `clac`.
     Access,
@@ -146,7 +152,7 @@ enum Kind {
 }
 
 /// Every page has these, in an order that the seed gives, and [`Kind::Fall`].
-const KINDS: [Kind; 17] = [
+const KINDS: [Kind; 19] = [
     Kind::Call,
     Kind::Call,
     Kind::CallTwice,
@@ -155,10 +161,12 @@ const KINDS: [Kind; 17] = [
     Kind::CallIndirect,
     Kind::JumpIndirect,
     Kind::ReturnTo,
+    Kind::Return,
     Kind::Drop,
     Kind::Hook,
     Kind::Hook,
     Kind::Load,
+    Kind::Store,
     Kind::Store,
     Kind::Patch,
     Kind::PatchAhead,
@@ -176,7 +184,7 @@ struct Slot {
     kind: Kind,
     /// Its first instruction's offset in the page.
     entry: usize,
-    /// After its calls it reads a word of its own page.
+    /// After its calls it reads a word of its own page. [`Kind::PatchAhead`] has a jump behind its write.
     loads: bool,
     /// And then it goes somewhere else, or it returns.
     goes_on: bool,
@@ -271,6 +279,7 @@ fn encode(slot: &Slot, f: &Function) -> (Vec<u8>, [usize; 2]) {
             far(&mut b);
             b.push(0x50);
         }
+        Kind::Return => mix(&mut b),
         // add rsp, 8 * count
         Kind::Drop => b.extend_from_slice(&[0x48, 0x83, 0xc4, 8 * f.count]),
         Kind::Load => {
@@ -295,7 +304,8 @@ fn encode(slot: &Slot, f: &Function) -> (Vec<u8>, [usize; 2]) {
         Kind::PatchAhead => {
             let behind = entry + b.len() + 7 + 2;
             near(&mut b, &[0x40, 0x89, 0x1d], behind as i32 + 3);
-            b.extend_from_slice(&[0xeb, 0]);
+            // jmp to the next one, or a nop
+            b.extend_from_slice(if loads { &[0xeb, 0] } else { &[0x66, 0x90] });
             mix(&mut b);
             near(&mut b, &[0xe9], f.near[0]);
         }
@@ -337,7 +347,7 @@ enum Op {
     Device,
     /// Changes RFLAGS.AC of the walk.
     FlipAc,
-    /// Walks: the first function and the fuel. In the kernel without and with RFLAGS.AC, in user mode by `iretq` and by `sysretq`.
+    /// Walks: the first function, the fuel, and the function for [`AGAIN`]. In the kernel without and with RFLAGS.AC, in user mode by `iretq` and by `sysretq`.
     Kernel,
     KernelAc,
     UserByIret,
@@ -449,6 +459,9 @@ fn driver() -> Vec<u8> {
             for _ in 0..DONES {
                 a.push(rax)?;
             }
+            for _ in 0..AGAIN {
+                a.push(qword_ptr(rsi + 24))?;
+            }
             a.mov(ebp, dword_ptr(rsi + 16))?;
             if ac {
                 a.stac()?;
@@ -470,12 +483,16 @@ fn driver() -> Vec<u8> {
             for i in 1..=DONES {
                 a.mov(qword_ptr(USER_STACK - 8 * i), rax)?;
             }
+            a.mov(rax, qword_ptr(rsi + 24))?;
+            for i in DONES + 1..=DONES + AGAIN {
+                a.mov(qword_ptr(USER_STACK - 8 * i), rax)?;
+            }
             a.clac()?;
             a.mov(ebp, dword_ptr(rsi + 16))?;
             if op == Op::UserByIret {
                 a.mov(rsp, KERNEL_STACK)?;
                 a.push(i32::from(UDATA))?;
-                a.push((USER_STACK - 8 * DONES) as i32)?;
+                a.push((USER_STACK - 8 * (DONES + AGAIN)) as i32)?;
                 a.push(2)?;
                 a.push(i32::from(UCODE))?;
                 a.push(qword_ptr(rsi + 8))?;
@@ -483,7 +500,7 @@ fn driver() -> Vec<u8> {
             } else {
                 a.mov(rcx, qword_ptr(rsi + 8))?;
                 a.mov(r11d, 2)?;
-                a.mov(rsp, USER_STACK - 8 * DONES)?;
+                a.mov(rsp, USER_STACK - 8 * (DONES + AGAIN))?;
                 a.sysretq()?;
             }
         }
@@ -593,6 +610,8 @@ struct Setup {
     smap: bool,
     /// The kernel's own pages are global.
     global: bool,
+    /// Of a hundred pages, how many are the user's.
+    user: usize,
     code_cache: u32,
 }
 
@@ -822,6 +841,7 @@ fn add(to: &mut Vec<u64>, entry: u64) {
 #[derive(Clone, Copy, Debug)]
 struct Start {
     entry: u64,
+    again: u64,
     fuel: u32,
     op: Op,
 }
@@ -856,6 +876,10 @@ struct Maker {
     dropped: u64,
     fuel: i32,
     lately: Vec<u64>,
+    /// The PCIDs before this one.
+    pcids: Vec<usize>,
+    /// The frame that was written last.
+    wrote: Option<usize>,
 }
 
 macro_rules! trace {
@@ -878,8 +902,11 @@ struct Made {
 
 fn make(seed: u64, walks: usize, traced: bool) -> Made {
     let mut random = Random(seed.wrapping_mul(0x2545_f491_4f6c_dd1d));
+    let smep = random.percent(20);
     let setup = Setup {
-        smep: random.percent(25),
+        smep,
+        // With SMEP the kernel runs none of those.
+        user: random.of(if smep { &[50, 50, 80] } else { &[60, 80, 95, 95] }),
         smap: random.percent(65),
         global: random.percent(50),
         // 64 KiB is the smallest there is: 16 regions of 4 KiB.
@@ -892,7 +919,7 @@ fn make(seed: u64, walks: usize, traced: bool) -> Made {
     let slots = std::array::from_fn(|i| {
         let mut slot = Slot { kind: Kind::Fall, entry: 0, loads: random.percent(60), goes_on: random.percent(60), stops: [0; 2] };
         if let Some(kind) = kinds.get(i) {
-            (slot.kind, slot.entry) = (*kind, i * 0xc8 + i % 5 * 3);
+            (slot.kind, slot.entry) = (*kind, i * 0xb8 + i % 5 * 3);
         } else {
             slot.entry = 4096 - encode(&slot, &Function::default()).0.len();
         }
@@ -916,7 +943,20 @@ fn make(seed: u64, walks: usize, traced: bool) -> Made {
         written: Vec::new(),
     };
     let program = Program::default();
-    let mut m = Maker { random, setup, slots, world, program, traced, returns: Vec::new(), dropped: 0, fuel: 0, lately: Vec::new() };
+    let mut m = Maker {
+        random,
+        setup,
+        slots,
+        world,
+        program,
+        traced,
+        returns: Vec::new(),
+        dropped: 0,
+        fuel: 0,
+        lately: Vec::new(),
+        pcids: Vec::new(),
+        wrote: None,
+    };
     for frame in 0..CODE_FRAMES {
         for slot in 0..SLOTS {
             m.world.functions[frame][slot] = m.function(slot);
@@ -926,7 +966,10 @@ fn make(seed: u64, walks: usize, traced: bool) -> Made {
         for region in 0..REGIONS.len() {
             for other in [false, true] {
                 for page in 0..PAGES {
-                    m.world.tables[page_table(space, region, other)][page] = m.page_entry(region);
+                    // Processes have most pages in common, as forked ones do: they run the same blocks, which go on to others.
+                    let first = m.world.tables[page_table(0, region, other)][page];
+                    let same = space != 0 && m.random.percent(75);
+                    m.world.tables[page_table(space, region, other)][page] = if same { first } else { m.page_entry(region) };
                 }
             }
             m.world.directories[space][region] = m.directory_entry(space, region);
@@ -993,15 +1036,15 @@ impl Maker {
         let r = &mut self.random;
         let frame = if region == DATA { CODE_FRAMES + r.below(ALL_FRAMES - CODE_FRAMES) } else { r.below(CODE_FRAMES) };
         let entry = FRAMES + frame as u64 * PAGE;
-        entry | Self::flags(r, region) | if r.percent(96) { PRESENT } else { 0 }
+        entry | Self::flags(r, self.setup.user, region) | if r.percent(96) { PRESENT } else { 0 }
     }
 
-    fn flags(r: &mut Random, region: usize) -> u64 {
+    fn flags(r: &mut Random, user: usize, region: usize) -> u64 {
         let shared = region == SHARED;
         let mut flags = 0;
         for (flag, percent) in [
             (WRITABLE, 85),
-            (USER, if shared { 10 } else { 88 }),
+            (USER, if shared { user / 3 } else { user }),
             (GLOBAL, if shared { 70 } else { 20 }),
             (NO_EXECUTE, 2),
             (ACCESSED, 80),
@@ -1014,8 +1057,8 @@ impl Maker {
 
     /// A page directory's: one of the region's two tables, or a large page.
     fn directory_entry(&mut self, space: usize, region: usize) -> u64 {
-        if region == LARGE && self.random.percent(50) {
-            return FRAMES | LARGE_PAGE | PRESENT | Self::flags(&mut self.random, region);
+        if matches!(region, LARGE | DATA) && self.random.percent(50) {
+            return FRAMES | LARGE_PAGE | PRESENT | Self::flags(&mut self.random, self.setup.user, region);
         }
         let table = page_table(space, region, self.random.percent(50));
         // Accessed or not: a walk may write here too.
@@ -1101,7 +1144,14 @@ impl Maker {
 
     /// Another process, often one whose PCID still has entries.
     fn switch(&mut self) {
-        let pcid = self.random.below(PCIDS.len());
+        // Often back to one of the last ones, whose entries are still there.
+        let back = self.random.percent(50) && !self.pcids.is_empty();
+        let pcid = if back { self.random.of(&self.pcids.clone()) } else { self.random.below(PCIDS.len()) };
+        self.pcids.retain(|p| *p != self.world.pcid);
+        self.pcids.push(self.world.pcid);
+        if self.pcids.len() > 3 {
+            self.pcids.remove(0);
+        }
         let home = pcid % SPACES;
         let space = if self.random.percent(90) { home } else { self.random.below(SPACES) };
         // Tables of another process under this PCID: it has to be emptied for that (SDM 5.10.4.2), most often.
@@ -1126,9 +1176,15 @@ impl Maker {
         };
         let old = self.world.tables[table][page];
         let mut entry = self.page_entry(region);
-        if self.random.percent(10) {
+        match self.random.below(100) {
             // The same frame, with other rights.
-            entry = entry & !FRAME | old & FRAME;
+            0..10 => entry = entry & !FRAME | old & FRAME,
+            // What another process has there.
+            10..40 => {
+                let other = self.random.below(SPACES);
+                entry = self.world.tables[page_table(other, region, table % 2 == 1)][page];
+            }
+            _ => {}
         }
         trace!(self, "process {space}: {:x} from {old:x} to {entry:x}, table {table}", REGIONS[region] + page as u64 * PAGE);
         self.emit(Op::Store8, [table_page(LEAVES + table) + 8 * page as u64, entry, 0]);
@@ -1142,7 +1198,7 @@ impl Maker {
 
     /// Another page table for a whole region, or a large page in its place.
     fn remap_region(&mut self) {
-        let region = if self.random.percent(50) { LARGE } else { self.random.below(REGIONS.len()) };
+        let region = if self.random.percent(70) { self.random.of(&[LARGE, DATA]) } else { self.random.below(REGIONS.len()) };
         let space = if region == SHARED { 0 } else { self.world.space };
         let old = self.world.directory(space, region);
         let entry = self.directory_entry(space, region);
@@ -1160,10 +1216,14 @@ impl Maker {
         let near = self.random.percent(75) && !self.lately.is_empty();
         let place = if near { Some(self.random.of(&self.lately.clone())) } else { None };
         let place = place.and_then(|va| self.world.translate(&self.setup, va, Access::Read, false, true).ok());
-        let frame = match place {
-            Some(Found::Frame(n)) if n < CODE_FRAMES => n,
+        // The one that was written last, often: it had no code then, perhaps, and by now it has.
+        let again = if self.random.percent(35) { self.wrote } else { None };
+        let frame = match (again, place) {
+            (Some(n), _) => n,
+            (_, Some(Found::Frame(n))) if n < CODE_FRAMES => n,
             _ => self.random.below(CODE_FRAMES),
         };
+        self.wrote = Some(frame);
         if self.random.percent(15) && frame + 1 < CODE_FRAMES {
             return self.rewrite_over_the_end(frame);
         }
@@ -1278,9 +1338,13 @@ impl Maker {
             }
             let mut start = starts[n];
             match self.random.below(200) {
-                // Every number that a PCID's entries can go under is used up, and they start over.
-                0 => self.load_cr3(self.world.pcid, self.world.space, false, 2100),
-                1 => start = self.deep(start),
+                // Every number that a PCID's entries can go under is used up (there are 2,047), and they start over: a few less than
+                // all, to come back to one that had entries.
+                0..4 => {
+                    let times = 2047 - self.random.below(100) as u64;
+                    self.load_cr3(self.world.pcid, self.world.space, false, times);
+                }
+                4 => start = self.deep(start),
                 _ => {}
             }
             // More than once, for links.
@@ -1294,13 +1358,23 @@ impl Maker {
     }
 
     fn start(&mut self) -> Start {
-        let op = self.random.of(&[Op::Kernel, Op::Kernel, Op::KernelAc, Op::UserByIret, Op::UserBySysret]);
-        let mut entry = self.address();
-        // One in the shared region is the kernel's.
-        while matches!(op, Op::UserByIret | Op::UserBySysret) && entry >> 63 != 0 {
-            entry = self.address();
+        let op = self.random.of(&[Op::Kernel, Op::Kernel, Op::KernelAc, Op::UserByIret, Op::UserByIret, Op::UserBySysret]);
+        let user = matches!(op, Op::UserByIret | Op::UserBySysret);
+        let mut places = [0; 2];
+        for place in &mut places {
+            // One that can be fetched, if that is soon found.
+            for _ in 0..20 {
+                *place = self.address();
+                if matches!(self.world.translate(&self.setup, *place, Access::Fetch, user, false), Ok(Found::Frame(_))) {
+                    break;
+                }
+            }
         }
-        Start { entry, fuel: self.random.of(&[5, 10, 20, 40, 60]), op }
+        // `sysretq` to an address that isn't the user's isn't what this is about.
+        if user && places[0] >> 63 != 0 {
+            places[0] = REGIONS[0] + places[0] % (PAGES as u64 * PAGE);
+        }
+        Start { entry: places[0], again: places[1], fuel: self.random.of(&[10, 20, 30, 45, 60]), op }
     }
 
     /// A function that calls itself more often than the host's stack holds return addresses (8,192).
@@ -1346,11 +1420,12 @@ impl Maker {
 
     fn walk(&mut self, start: Start) -> Result<(), Unclear> {
         trace!(self, "walk {start:x?}");
-        self.emit(start.op, [start.entry, start.fuel.into(), 0]);
+        self.emit(start.op, [start.entry, start.fuel.into(), start.again]);
         self.world.user = matches!(start.op, Op::UserByIret | Op::UserBySysret);
         self.world.ac = start.op == Op::KernelAc;
         self.fuel = start.fuel as i32;
         self.returns.clear();
+        self.returns.extend([start.again; AGAIN as usize]);
         self.dropped = 0;
         self.world.written.clear();
         let visits = self.program.visits;
@@ -1466,6 +1541,10 @@ impl Maker {
             Kind::Jump => Ok(from(f.near[0])),
             Kind::Branch => Ok(from(f.near[usize::from(self.world.rbx & 0x10 == 0)])),
             Kind::JumpIndirect | Kind::ReturnTo => Ok(f.far),
+            Kind::Return => {
+                self.world.rbx ^= extended;
+                self.pop()
+            }
             Kind::Drop => {
                 for _ in 0..f.count {
                     self.pop()?;

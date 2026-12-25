@@ -51,6 +51,9 @@ impl Clock for Hosts {
     }
 }
 
+/// What a device writes, and where.
+pub type Write = (u64, Vec<u8>);
+
 /// The devices.
 #[derive(Default)]
 pub struct Ports {
@@ -63,7 +66,7 @@ pub struct Ports {
     /// What the test has to say to the guest. Not in memory: a run that is checked must find that as it was.
     pub told: AtomicU8,
     /// Where a device writes what, and the memory it does that to.
-    pub writes: OnceLock<(Arc<GuestRam>, Vec<(u64, Vec<u8>)>)>,
+    pub writes: OnceLock<(Arc<GuestRam>, Vec<Write>)>,
     machine: OnceLock<Weak<Machine>>,
     asked: AtomicU64,
 }
