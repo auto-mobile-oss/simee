@@ -402,6 +402,13 @@ impl IovStore {
         }
     }
 
+    /// The memory attached to `res`, which a transfer from it writes.
+    fn attached(&self, res: u32) -> Vec<HostRange> {
+        let ranges = self.attached.get(&res).into_iter().flatten();
+        // SAFETY: each entry was made from a `HostRange`, and means the same memory.
+        ranges.map(|v| unsafe { HostRange::from_raw(v.base.cast(), v.len) }).collect()
+    }
+
     /// Drops everything kept for `res` (after its unref); returns how many arrays that was.
     fn release(&mut self, res: u32) -> usize {
         usize::from(self.attached.remove(&res).is_some()) + usize::from(self.blobs.remove(&res).is_some())
@@ -742,6 +749,11 @@ impl Renderer {
         // SAFETY: out-pointers reference live locals.
         unsafe { (self.api.detach_iov)(id as c_int, &mut p, &mut n) }
         drop(self.iov_store().detach(id));
+    }
+
+    /// The memory attached to resource `id`: what [`Renderer::transfer_read`] without a `dst` may have written.
+    pub fn attached(&self, id: u32) -> Vec<HostRange> {
+        self.iov_store().attached(id)
     }
 
     pub fn ctx_attach_resource(&self, ctx: u32, res: u32) {
@@ -2303,6 +2315,30 @@ mod tests {
         assert!(s.attach(5, arr(1)).is_none());
         s.blob(5, arr(1));
         assert_eq!(s.release(5), 2, "unref frees attached and blob arrays");
+    }
+
+    /// What the GPU device does after a transfer from the host, with the renderer's writes made here.
+    #[test]
+    fn what_a_transfer_writes_can_be_reported_from_the_attached_memory() {
+        const BASE: u64 = 0x4000_0000;
+        let mem = emu_hvf::GuestRam::new(BASE, 64 * 4096).expect("ram");
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let to = reports.clone();
+        mem.on_write(Box::new(move |at, len| to.lock().expect("reports").push((at, len)))).expect("listener");
+        let mut s = IovStore::default();
+        s.attach(1, backing(&mem, 9).0.into_boxed_slice());
+        let pieces = [(BASE + 0x3010, 100), (BASE + 0x8000, 4096)];
+        let mut b = Backing::default();
+        pieces.iter().for_each(|&(at, len)| b.push(mem.host_range(at, len as usize).expect("range")));
+        s.attach(1, b.0.into_boxed_slice());
+        for v in &s.attached[&1] {
+            // SAFETY: a range of `mem`, which nothing else uses.
+            unsafe { std::ptr::write_bytes(v.base.cast::<u8>(), 0xaa, v.len) };
+        }
+        s.attached(1).into_iter().for_each(|range| mem.wrote_host(range));
+        assert_eq!(*reports.lock().expect("reports"), pieces, "the memory attached last, all of it and no more");
+        s.detach(1);
+        assert!(s.attached(1).is_empty() && s.attached(2).is_empty());
     }
 
     /// Building a 16K-entry backing list (a 64 MiB resource in 4 KiB pages): host ranges, then

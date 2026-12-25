@@ -1082,7 +1082,12 @@ impl Worker {
                 let res = if h.typ == cmd::TRANSFER_TO_HOST_3D {
                     r.transfer_write(id, h.ctx_id, level, stride, layer_stride, b, offset)
                 } else {
-                    r.transfer_read(id, h.ctx_id, level, stride, layer_stride, b, offset, &[])
+                    let read = r.transfer_read(id, h.ctx_id, level, stride, layer_stride, b, offset, &[]);
+                    // The renderer wrote the resource's guest memory itself, also when it failed halfway.
+                    if self.mem.reports_writes() {
+                        r.attached(id).into_iter().for_each(|range| self.mem.wrote_host(range));
+                    }
+                    read
                 };
                 or(res, cmd::ERR_INVALID_RESOURCE_ID)
             }
@@ -1561,7 +1566,10 @@ mod tests {
         let page = guest_entries(&req, 8, 2);
         assert_eq!(page, [(RAM_BASE + 0x5000, 12), (RAM_BASE + 0x9000, 4096)]);
         let words: Vec<u32> = (1..=10).collect();
+        let mem = Arc::new(mem);
+        let reports = crate::ram_reports::Reports::watch(&mem, &[]);
         assert!(write_words(&mem, &page, &words));
+        reports.wrote(&[RAM_BASE + 0x5000, RAM_BASE + 0x9000]);
         let mut got = [0u8; 40];
         mem.read(RAM_BASE + 0x5000, &mut got[..12]).expect("first");
         mem.read(RAM_BASE + 0x9000, &mut got[12..]).expect("second");
