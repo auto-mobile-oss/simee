@@ -169,12 +169,14 @@ fn what_comes_before_an_instruction_is_the_cpus() {
     let mut wrong: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let (mut ran, mut ends) = (0, BTreeMap::<String, u32>::new());
     for (form, encodings) in forms(Mode::Bits64) {
-        let Some(code) = encodings.iter().find_map(encode) else { continue };
-        let insn = decode_alike(Mode::Bits64, &code, AT).unwrap();
-        if !matches!(group(&insn), Group::Mmx | Group::X87 | Group::Sse) {
-            continue;
-        }
-        for way in &WAYS {
+        // With an operand in memory and with registers only: `cvtpi2pd` checks less with the first.
+        let one = |memory: bool| encodings.iter().filter(|e| matches!(e.modrm, ModRm::Memory(_)) == memory).find_map(encode);
+        let codes = [one(true), one(false)].into_iter().flatten();
+        for (code, way) in codes.flat_map(|code| WAYS.iter().map(move |way| (code.clone(), way))) {
+            let insn = decode_alike(Mode::Bits64, &code, AT).unwrap();
+            if !matches!(group(&insn), Group::Mmx | Group::X87 | Group::Sse) {
+                break;
+            }
             let case = case(way, code.clone());
             let own = interpreter.run_from(&case, |s| (s.cr0, s.cr4) = (way.cr0, way.cr4));
             let mut real = kvm.alone(&Case { at: CODE, code: surrounded(&case.code), ..case.clone() }).0;
@@ -190,6 +192,9 @@ fn what_comes_before_an_instruction_is_the_cpus() {
             (real.gpr[4], real.rflags, real.system) = (own.gpr[4], own.rflags, None);
             real.gpr[13..].fill(0);
             real.writes.retain(|w| !(STACK - 0x100..STACK).contains(&w.0));
+            if way.name == "waits" && matches!(insn.op(), Op::Cvtpi2ps | Op::Cvtpi2pd) {
+                println!("{:?} with an exception that waits: {:?} on the CPU, {:?} here", insn.bytes(), real.end, own.end);
+            }
             ran += 1;
             *ends.entry(format!("{}: {:?}", way.name, real.end)).or_default() += 1;
             // Whether fxsave has the XMM registers without CR4.OSFXSR is the CPU's choice (SDM 2A, FXSAVE).
@@ -214,5 +219,5 @@ fn what_comes_before_an_instruction_is_the_cpus() {
     for (why, forms) in &wrong {
         println!("{why}\n    {} forms: {}", forms.len(), forms.join(" "));
     }
-    assert!(ran > 5000 && wrong.is_empty(), "{} kinds of difference", wrong.len());
+    assert!(ran > 7000 && wrong.is_empty(), "{} kinds of difference", wrong.len());
 }

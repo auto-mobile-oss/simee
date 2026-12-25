@@ -20,6 +20,7 @@ use simee_emu_x86diff::campaign::{self, Plan};
 use simee_emu_x86diff::case::Case;
 use simee_emu_x86diff::engine::Engine;
 use simee_emu_x86diff::forms::{Group, cpu_model, offered};
+use simee_emu_x86diff::interpreter::Interpreter;
 use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
 use simee_emu_x86diff::layout::{self, PAGE, Ram};
 use simee_emu_x86diff::leeway;
@@ -194,10 +195,10 @@ impl Generated {
         let mut memory = Physical(ram.clone());
         layout::build(&mut memory, 1);
         Generated {
-            area: Area::new().expect("an area"),
+            area: Area::new(&offered()).expect("an area"),
             code: CodeMemory::new(CODE).expect("code memory"),
             memory: Memory::new(ram),
-            machine: Machine { memory, model: cpu_model(40), vector: Vector::new().expect("stub memory") },
+            machine: Machine { memory, model: cpu_model(40), vector: Vector::new(&offered()).expect("stub memory") },
             slot: Slot::new(0),
             table: Table::default(),
             next: 0,
@@ -383,6 +384,48 @@ fn f3_90_with_rex_b_is_a_pause_as_on_intel() {
         let ours = Generated::new().run_one(&case);
         assert_eq!((ours.end, ours.gpr[0], ours.gpr[8]), (real.end, 1, 2), "{code}");
     }
+}
+
+/// An x87 exception that waits is raised by the MMX instructions, one that uses XMM registers as well among them. Whether by
+/// a conversion from memory, which touches no MM register, is what the manual says of `cvtpi2pd` alone (SDM 2A); and what
+/// comes first of it, an operand that isn't aligned and a page that is missing.
+#[test]
+fn an_x87_exception_that_waits_is_raised_where_the_cpu_raises_it() {
+    let Ok(mut kvm) = Kvm::new() else { return assert!(std::env::var_os("EMU_X86DIFF_NEEDS_KVM").is_none(), "no KVM") };
+    println!("{}", host_cpu());
+    let (mut generated, mut interpreter) = (Generated::new(), Interpreter::new(40));
+    let codes = [
+        ("cvtpi2ps xmm0, [rbx]", "0f2a03"),
+        ("cvtpi2pd xmm0, [rbx]", "660f2a03"),
+        ("cvtpi2ps xmm0, mm1", "0f2ac1"),
+        ("cvtpi2pd xmm0, mm1", "660f2ac1"),
+        ("cvtps2pi mm0, [rbx]", "0f2d03"),
+        ("movq mm0, [rbx]", "0f6f03"),
+        ("movq2dq xmm0, mm1", "f30fd6c1"),
+        ("movdq2q mm0, xmm1", "f20fd6c1"),
+        ("movaps xmm0, [rbx]", "0f2803"),
+        ("fld dword ptr [rbx]", "d903"),
+    ];
+    let mut wrong = Vec::new();
+    for (name, code) in codes {
+        // Data, not aligned, and where nothing is.
+        for at in ["4000", "4004", "40000000", "40000004"] {
+            for waits in ["", " fcw=7b03 fsw=8480"] {
+                let case: Case =
+                    format!("64 user code={code} rbx={at} mem=4000:0100000002000000030000000400000005000000{waits}").parse().unwrap();
+                let real = kvm.run_one(&case);
+                let own = [generated.run_one(&case), interpreter.run_one(&case)];
+                println!("{name} at {at}{waits}: {:?}", real.end);
+                for (engine, own) in ["generated code", "the interpreter"].iter().zip(own) {
+                    let tag = |o: &Outcome| (o.end.clone(), o.fpu.0[..5].to_vec(), o.fpu.0[160..176].to_vec());
+                    if tag(&own) != tag(&real) {
+                        wrong.push(format!("{name} at {at}{waits}: {:x?} by {engine}, not {:x?}", tag(&own), tag(&real)));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]

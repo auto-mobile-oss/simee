@@ -20,7 +20,7 @@ struct Guest {
 
 impl Guest {
     fn new() -> Guest {
-        Guest { memory: vec![0; 0x4000], vector: Vector::new().expect("stub memory") }
+        Guest { memory: vec![0; 0x4000], vector: Vector::new(&offered()).expect("stub memory") }
     }
 
     fn run(&mut self, s: &mut CpuState, bytes: &[u8]) -> Result<(), Exception> {

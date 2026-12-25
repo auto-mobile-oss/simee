@@ -187,7 +187,7 @@ impl Interpreter {
             model: cpu_model(physical_bits),
             ports: Vec::new(),
             cr8: 0,
-            vector: Vector::new(),
+            vector: Vector::new(&offered()),
             unsupported: None,
         };
         Interpreter { machine, slot: Slot::new(0) }

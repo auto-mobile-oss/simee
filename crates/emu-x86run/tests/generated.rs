@@ -79,7 +79,7 @@ struct World {
 
 impl World {
     fn new() -> World {
-        World { ram: ram(), place: LOW, user: true, vector: Vector::new().expect("stub memory") }
+        World { ram: ram(), place: LOW, user: true, vector: Vector::new(&offered()).expect("stub memory") }
     }
 
     /// Who may use a data page, by its number. `None` where there is none.
@@ -331,7 +331,7 @@ impl Cpu {
     fn new() -> Cpu {
         let world = World::new();
         Cpu {
-            area: Area::new().expect("an area"),
+            area: Area::new(&offered()).expect("an area"),
             code: CodeMemory::new(CACHE).expect("code memory"),
             memory: Memory::new(world.ram.clone()),
             world,
@@ -510,6 +510,13 @@ fn refused(insn: &Insn) -> bool {
 
 /// An instruction the generator takes.
 fn instruction(r: &mut Random) -> Vec<u8> {
+    if r.one_in(40) {
+        // ldmxcsr and stmxcsr, off RSP or another register: one opcode of a great many, and the translator's own code for the
+        // first takes the host's flags. `compare` has values for it in memory.
+        let (to, reg) = ([0x44, 0x46][r.below(2) as usize], [0x10, 0x18][r.below(2) as usize]);
+        let (sib, disp) = ((to & 7 == 4).then_some(0x24), 8 * r.below(8) as u8);
+        return [0x0f, 0xae, to | reg].into_iter().chain(sib).chain([disp]).collect();
+    }
     loop {
         let mut b = Vec::new();
         match r.below(20) {
@@ -683,17 +690,26 @@ fn data(ram: &GuestRam) -> Vec<u8> {
     all
 }
 
-/// Runs one program both ways and compares.
-fn compare(cpu: &mut Cpu, other: &mut World, place: Place, parts: &[Vec<u8>], start: &CpuState, fill: u64, random: &mut Random) {
+/// Runs one program both ways and compares. The fault it ended with, if any.
+fn compare(
+    cpu: &mut Cpu,
+    other: &mut World,
+    place: Place,
+    parts: &[Vec<u8>],
+    start: &CpuState,
+    fill: u64,
+    random: &mut Random,
+) -> Option<Exception> {
     (cpu.world.place, other.place) = (place, place);
     let mut memory = Vec::new();
     let mut r = Random(fill);
-    // Data that is often an address or small, like the registers.
+    // Data that is often an address or small, like the registers, or two values for MXCSR.
     while memory.len() < (PAGES as usize) << 12 {
-        let v = match r.below(4) {
+        let v = match r.below(5) {
             0 => place.data + r.below(PAGES * 4096),
             1 => r.below(256),
             2 => place.code,
+            3 => 0x1f80_0000_1f80 | r.next() & 0xe07f_0000_e07f,
             _ => r.next(),
         };
         memory.extend(v.to_le_bytes());
@@ -705,7 +721,7 @@ fn compare(cpu: &mut Cpu, other: &mut World, place: Place, parts: &[Vec<u8>], st
         let program = Program::new(parts, start.rip);
         match interpret(other, &program, start.clone()) {
             Ok((end, undefined)) => break (program, end, undefined),
-            Err(0) => return,
+            Err(0) => return None,
             // As many parts as are whole.
             Err(n) => {
                 let end = program.order[n] - start.rip;
@@ -746,6 +762,7 @@ fn compare(cpu: &mut Cpu, other: &mut World, place: Place, parts: &[Vec<u8>], st
     let (a, b) = (data(&cpu.world.ram), data(&other.ram));
     let wrong: BTreeSet<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
     assert!(wrong.is_empty(), "memory at {wrong:x?}\n{}", show());
+    got.fault
 }
 
 /// `count` programs, or as many times that as `EMU_X86_PROGRAMS` says, for a longer look.
@@ -810,6 +827,67 @@ fn a_shift_by_nothing_keeps_the_flags_before_it() {
     }
 }
 
+/// `ldmxcsr` looks at the value with the host's flags. Those of a `sub` or an `add` that nothing has stored are put back there
+/// for its record just before, when it uses the page that the last access did.
+#[test]
+fn ldmxcsr_leaves_the_flags_before_it() {
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
+    let mut r = Random(9);
+    let mut faults = 0;
+    // sub rax, 8; add rax, rcx
+    for maker in [vec![0x48, 0x83, 0xe8, 8], vec![0x48, 0x01, 0xc8]] {
+        for a in [1, 8, 9, u64::MAX, 1 << 63] {
+            for mxcsr in [0x1f80u32, 0x1_0000] {
+                let mut s = state(&mut r, LOW);
+                s.fpu.0[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
+                (s.gpr[0], s.gpr[1], s.gpr[3], s.gpr[4]) = (a, 1, LOW.data, LOW.data + 0x1800);
+                // mov dword ptr [rsp - 8], mxcsr; the maker; mov rdx, [rbx]; ldmxcsr [rsp - 8]; setz cl
+                let put = [&[0xc7, 0x44, 0x24, 0xf8][..], &mxcsr.to_le_bytes()].concat();
+                let load = [vec![0x48, 0x8b, 0x13], vec![0x0f, 0xae, 0x54, 0x24, 0xf8], vec![0x0f, 0x94, 0xc1]];
+                let parts = [vec![put, maker.clone()], load.to_vec()].concat();
+                let fault = compare(&mut cpu, &mut other, LOW, &parts, &s, 1, &mut r);
+                assert_eq!(fault, (mxcsr > 0xffff).then(|| Exception::protection(0)), "{mxcsr:#x}");
+                faults += u32::from(fault.is_some());
+            }
+        }
+    }
+    assert_eq!(faults, 10);
+}
+
+/// Generated code looks for the page first, and leaves for it. What the CPU looks at before that is the fault all the same:
+/// an operand that isn't aligned, and an x87 exception that waits.
+#[test]
+fn a_page_that_is_missing_is_not_the_first_fault() {
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
+    let mut r = Random(10);
+    let (missing, waits) = (LOW.data + 0x2000, 0x8084);
+    let page = |at| Exception::page_fault(if at { 4 } else { 0 }, missing);
+    for _ in 0..20 {
+        // movaps xmm0, [rbx]; addps xmm0, [rbx]; movups xmm0, [rbx]; movq mm0, [rbx]; paddb mm0, [rbx]; fld dword ptr [rbx]
+        let cases: [(&[u8], u64, u16, Option<Exception>); 9] = [
+            (&[0x0f, 0x28, 0x03], 4, 0, Some(Exception::protection(0))),
+            (&[0x0f, 0x58, 0x03], 4, 0, Some(Exception::protection(0))),
+            (&[0x0f, 0x28, 0x03], 0, 0, None),
+            (&[0x0f, 0x28, 0x03], 0, waits, None),
+            (&[0x0f, 0x10, 0x03], 0, 0, None),
+            (&[0x0f, 0x6f, 0x03], 0, 0, None),
+            (&[0x0f, 0x6f, 0x03], 0, waits, Some(Exception::x87())),
+            (&[0x0f, 0xfc, 0x03], 0, waits, Some(Exception::x87())),
+            (&[0xd9, 0x03], 0, waits, Some(Exception::x87())),
+        ];
+        for (code, off, status, expect) in cases {
+            let mut s = state(&mut r, LOW);
+            s.gpr[3] = missing + off;
+            // Division by zero, unmasked.
+            s.fpu.0[..2].copy_from_slice(&0x37bu16.to_le_bytes());
+            s.fpu.0[2..4].copy_from_slice(&status.to_le_bytes());
+            let fault = compare(&mut cpu, &mut other, LOW, &[code.to_vec()], &s, 1, &mut r);
+            assert_eq!(fault, Some(expect.unwrap_or_else(|| page(s.cpl() == 3))), "{code:02x?} at {off} with {status:#x}");
+        }
+    }
+    assert!(cpu.seen.misses >= 180, "{:?}", cpu.seen);
+}
+
 /// Every way flags are made, with up to two instructions that keep them or lose what they could be had from, and
 /// every way out of a block, where they are the host's again. Random programs seldom have the three together.
 #[test]
@@ -833,8 +911,8 @@ fn flags_get_to_the_end_of_a_block() {
         &[0x4d, 0x29, 0xda],
     ];
     // Nothing; mov edi, [rsi]; mov [rsi], edi; mov edi, [rsp + 8]; push rdi; pop rdi; mov eax, edi; lea rbx, [rbx + 1];
-    // cmovz edi, ebx
-    let between: [&[u8]; 9] = [
+    // cmovz edi, ebx; ldmxcsr [rsp - 8], which faults on some values; paddb mm0, mm1
+    let between: [&[u8]; 11] = [
         &[],
         &[0x8b, 0x3e],
         &[0x89, 0x3e],
@@ -844,6 +922,8 @@ fn flags_get_to_the_end_of_a_block() {
         &[0x89, 0xf8],
         &[0x48, 0x8d, 0x5b, 1],
         &[0x0f, 0x44, 0xfb],
+        &[0x0f, 0xae, 0x54, 0x24, 0xf8],
+        &[0x0f, 0xfc, 0xc1],
     ];
     // ret; ret 8; jmp [rsi + 16]; call [rsi + 16]; jmp rbp; call rbp; call, jmp and jz to what follows; mov [rdx], edi,
     // which faults
