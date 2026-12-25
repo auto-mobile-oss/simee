@@ -53,6 +53,7 @@ pub(crate) struct Translator {
     pub cpu: HostCpu,
     /// `EMU_X86_CHECK`: how many of a block's runs are checked. 0: that is off.
     pub check: u32,
+    copying: bool,
 }
 
 impl Translator {
@@ -72,6 +73,7 @@ impl Translator {
             areas: (0..cpus).map(area).collect::<Result<_, _>>()?,
             cpu: HostCpu { count: wanted(), ..HostCpu::default() },
             check,
+            copying: std::env::var("EMU_X86_COPY").as_deref() != Ok("0"),
         })
     }
 
@@ -518,7 +520,8 @@ impl Vcpu<'_> {
             return Err(Some(plain));
         }
         let before = self.bus.counters.spent.enter(Part::Translating);
-        let copied = self.bus.inside.as_ref().map_or(Copied::Nothing, |i| cache.copy(i, &place.key, &code));
+        let inside = self.bus.inside.as_ref().filter(|_| code.translator.copying);
+        let copied = inside.map_or(Copied::Nothing, |i| cache.copy(i, &place.key, &code));
         if let Copied::Block(block) = copied {
             let counters = &mut self.bus.counters;
             (counters.copied, counters.blocks) = (counters.copied + 1, counters.blocks + 1);
