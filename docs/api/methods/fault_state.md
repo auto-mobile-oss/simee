@@ -5,6 +5,6 @@
 - **Platforms:** Android
 - **Physical devices:** yes
 - **MCP toolsets:** `settings`
-- **Parameters:** `device`
+- **Parameters:** `device, profiles?`
 
-Which faults are active (active, by kind) and what the device reports for each, null where it can't say: doze (deep idle forced) and idle_state, battery_saver, data_saver, thermal_override and thermal_status, always_finish_activities, storage (/data's total_bytes and free_bytes), ballast_bytes (null without a ballast) and packages: each app simee set a bucket on or made inactive, its bucket now, bucket_before, inactive, disabled, hidden and hibernated; plus selinux (enforcing, permissive or disabled), data_readonly and memory_pressure_mb (null without a holder)
+Which faults are active (active, by kind) and what the device reports for each, null where it can't say: doze (deep idle forced) and idle_state, battery_saver, data_saver, thermal_override and thermal_status, always_finish_activities, storage (/data's total_bytes and free_bytes), ballast_bytes (null without a ballast) and packages: each app simee set a bucket on or made inactive, its bucket now, bucket_before, inactive, disabled, hidden, hibernated, and the app ops (ops_before) and permissions (revoked) a kill profile took; plus selinux (enforcing, permissive or disabled), data_readonly and memory_pressure_mb (null without a holder). profiles: true adds `profiles`, the kill profiles {id, description, steps, gaps, evidence (vendor_documented, cdd_derived or inferred), source}, and not_reproduced, what none of them can do
