@@ -2,7 +2,7 @@ name: x86 coherence nightly
 
 # All of crates/emu-x86soft/tests/coherence.rs (#4838): whether a guest of simee's own x86-64 CPU ever runs or reads what a page used to
 # hold; and of the others with several vCPUs. A pull request runs a part of their rounds (docs/development.md). Not in `ci-ok`; nothing
-# waits for it.
+# waits for it. And random invalidations (invalidate.rs and invalidate_smp.rs, #4837), from other seeds each night.
 # Then the mistakes that it is known to find, one after another: a test that can't fail shows nothing.
 #   gh workflow run x86-coherence-nightly.yml --ref "$BRANCH"
 on:
@@ -61,6 +61,15 @@ jobs:
             cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test litmus --test mmstress --test smp --test unmap -- --test-threads=1 || rc=$?
           fi
           exit "$rc"
+      - name: Random invalidations
+        if: ${{ !cancelled() && matrix.vcpus != '8' }}
+        env:
+          NIGHT: ${{ github.run_number }}
+        run: |
+          # Each run has 10,000 seeds of its own, of which it takes the first. One that is started again has the same.
+          export SIMEE_X86_INVALIDATE_SEED=$((NIGHT * 10000)) SIMEE_X86_INVALIDATE_SEEDS=3000
+          echo "Random invalidations: $SIMEE_X86_INVALIDATE_SEEDS seeds from $SIMEE_X86_INVALIDATE_SEED" | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test invalidate --test invalidate_smp -- --nocapture
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -13,6 +13,17 @@ fn filters(p: Value) -> Result<Filters, String> {
 }
 
 #[test]
+fn a_clear_before_android_12_says_what_it_can_leave() {
+    let q = |p: Value| query(&p).expect("query");
+    let clear = q(json!({"clear": true, "buffer": "main"}));
+    for api in [29, 30] {
+        assert!(clear_warning(&clear, api).is_some_and(|w| w.contains("last 3 seconds") && w.contains("`since`")), "{api}");
+    }
+    assert_eq!(clear_warning(&clear, 31), None);
+    assert_eq!(clear_warning(&q(json!({"buffer": "main"})), 30), None);
+}
+
+#[test]
 fn no_filter_is_the_unfiltered_answer_and_each_filter_is_read() {
     let none = filters(json!({})).expect("none");
     assert_eq!(none, Filters { app: None, tags: vec![], min_level: 'I' });
