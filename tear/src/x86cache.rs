@@ -1,12 +1,13 @@
-//! `x86-blocks`, `x86-first-translation` and `x86-grace`: the bookkeeping of simee's own x86-64 CPU
+//! `x86-blocks`, `x86-first-translation`, `x86-beside-code` and `x86-grace`: the bookkeeping of simee's own x86-64 CPU
 //! translator (`emu_x86cache::{Cache, Grace}`, `crates/emu-x86cache/src/`; #4837, #4838).
 //!
-//! `x86-blocks` and `x86-first-translation` run three vCPUs over the real cache, each a step at a time: look a block
+//! The first three run three vCPUs over the real cache, each a step at a time: look a block
 //! up, follow its exit, link it, translate, store to code through the slow path or through a write tag, poll,
 //! evict. An answer to a request is three steps, so that others get between them: the vCPU takes the bits and does what they
 //! ask, says `Inside::point`, and looks at the word again. The code's memory is a fake that knows where each block is and where its exit leads. A line of
 //! guest code is a number that counts its stores, and a block carries the number it was translated from.
-//! The first has more links, stores and evictions, the second more translations and tags.
+//! The first has more links, stores and evictions, the second more translations and tags, the third more single stores that are let
+//! through beside code (`Cache::allow_store`) while their line is translated.
 //!
 //! `x86-grace` runs three vCPUs and a thread that isn't one over `Grace` alone: enter, poll, leave, waits and exclusive
 //! steps, any number at once. Each wait pokes a vCPU once.
@@ -19,11 +20,11 @@
 //! `--plant-bug`: `patch-after-unlock` stores a link's displacement one action after the cache made the link, as a
 //! caller would who gets a list of patches. `watched-means-settled` doesn't wait for grace when the page
 //! was watched already, as docs/design/x86-translator.md first had it. `enter-unasked` enters without a look at the
-//! exclusive step.
+//! exclusive step. `over-too-early` says that a single store is over before it has landed.
 //!
 //! Invariants: `freed`: no vCPU arrives where there is no block, none is in a block whose bytes are written, and nothing
 //! is patched there; `stale`: once a store to code has waited for grace, no vCPU enters a block from before it,
-//! and the vCPU that stored doesn't as soon as its store returns; `unseen`: no store through a tag hits a line
+//! and the vCPU that stored doesn't as soon as its store returns; `unseen`: no store through a tag, or let through once, hits a line
 //! that has a block, or had its bytes read for one that is published; `alone`: nobody is inside during an exclusive
 //! step; `twice`: vCPUs that found the cache full at the same time evict one region between them; `grace`: a wait is over
 //! exactly when all that were inside have polled or left; `stuck`: when vCPUs answer their pokes, and do no more than that,
@@ -44,6 +45,7 @@ use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, Wor
 const LATE_PATCH: &str = "patch-after-unlock";
 const TRUST: &str = "watched-means-settled";
 const UNASKED: &str = "enter-unasked";
+const EARLY: &str = "over-too-early";
 const CPUS: usize = 3;
 /// Lines of guest code, two in each of two pages. The block of each jumps to the next.
 const LINES: usize = 4;
@@ -125,6 +127,11 @@ pub enum Act {
     },
     /// Translated code checks its tag for `line`, and stores later.
     Check {
+        v: usize,
+        line: usize,
+    },
+    /// It asks to store to `line` once without a tag, and does so later if it may.
+    Allow {
         v: usize,
         line: usize,
     },
@@ -426,6 +433,7 @@ impl Machine {
             | Act::StoreAcross { v, .. }
             | Act::Tag { v, .. }
             | Act::Check { v, .. }
+            | Act::Allow { v, .. }
             | Act::Land { v }
             | Act::Evict { v } => v,
         };
@@ -489,20 +497,23 @@ impl Machine {
                     self.ram[line] += 1;
                     self.cpus[v].own[line] = self.ram[line];
                     if self.find(&inside, line).is_some() {
-                        return Err(fail("unseen", format!("vCPU {v} stores to line {line} through a tag, and the line has a block")));
+                        return Err(fail("unseen", format!("vCPU {v} stores to line {line} without a word, and the line has a block")));
                     }
                 }
             }
             _ if landing.is_some() => {}
-            Act::Point { .. } if answer == Answer::Taken => match inside.point() {
-                Polled::GoOn => self.cpus[v].answer = Answer::Pointed,
-                Polled::Leave => {
-                    self.cpus[v].answer = Answer::Done;
-                    self.cpus[v].jump = None;
-                    drop(inside);
-                    return Ok(());
+            Act::Point { .. } if answer == Answer::Taken => {
+                self.cache.store_is_over(v);
+                match inside.point() {
+                    Polled::GoOn => self.cpus[v].answer = Answer::Pointed,
+                    Polled::Leave => {
+                        self.cpus[v].answer = Answer::Done;
+                        self.cpus[v].jump = None;
+                        drop(inside);
+                        return Ok(());
+                    }
                 }
-            },
+            }
             // The stores that the vCPU knows of now are those it may not miss, so nothing gets between this look and the jump.
             Act::Again { .. } if answer == Answer::Pointed => {
                 if self.look(v)
@@ -514,6 +525,7 @@ impl Machine {
             _ if answer != Answer::Done => {}
             Act::Leave { .. } => {
                 self.memory.at[v].set(None);
+                self.cache.store_is_over(v);
                 drop(inside);
                 return Ok(());
             }
@@ -526,6 +538,14 @@ impl Machine {
             Act::Check { line, .. } => {
                 if self.memory.tags[v][line / 2].get() {
                     self.cpus[v].landing = Some(line);
+                }
+            }
+            Act::Allow { line, .. } => {
+                if self.cache.allow_store(&inside, v, key(line).frame + line as u64 % 2 * 64, 8) {
+                    self.cpus[v].landing = Some(line);
+                    if self.planted(EARLY) {
+                        self.cache.store_is_over(v);
+                    }
                 }
             }
             Act::Find { line, .. } => {
@@ -691,9 +711,10 @@ impl Host for MachineHost {
     }
 }
 
-/// `x86-blocks`, or `x86-first-translation` with `first`.
+/// `x86-blocks`, or `x86-first-translation` with `first`, and `x86-beside-code` with `once` too.
 pub struct BlocksTest {
     pub first: bool,
+    pub once: bool,
 }
 
 impl Test for BlocksTest {
@@ -701,7 +722,9 @@ impl Test for BlocksTest {
     type Action = Act;
 
     fn info(&self) -> TestInfo {
-        let (id, what, bug) = if self.first {
+        let (id, what, bug) = if self.once {
+            ("x86-beside-code", "single stores beside code against its translation", EARLY)
+        } else if self.first {
             ("x86-first-translation", "a store against the first translation of its page", TRUST)
         } else {
             ("x86-blocks", "links against stores to code against evictions", LATE_PATCH)
@@ -732,6 +755,7 @@ impl Test for BlocksTest {
             }
         };
         let first = u32::from(self.first);
+        let once = u32::from(self.once);
         let blocks = 1 - first;
         // One page is enough for the race, and is hit more often.
         let lines = if self.first { 2 } else { LINES };
@@ -742,7 +766,7 @@ impl Test for BlocksTest {
                     add(10, Act::Enter { v });
                     add(blocks, Act::Evict { v });
                     for page in 0..lines / 2 {
-                        add(1 + 8 * first, Act::Tag { v, page });
+                        add(1 + 8 * (first - once), Act::Tag { v, page });
                     }
                     for line in 0..lines {
                         add(3, Act::Translate { v, line });
@@ -768,7 +792,8 @@ impl Test for BlocksTest {
                     }
                     for line in 0..lines {
                         add(2, Act::Find { v, line });
-                        add(1 + 5 * first, Act::Check { v, line });
+                        add(1 + 5 * (first - once), Act::Check { v, line });
+                        add(1 + 8 * once, Act::Allow { v, line });
                     }
                 }
                 _ => add(12, Act::Step { v }),
