@@ -685,6 +685,25 @@ Dispatched twice on main and twice on the branch at the same time (2026-12-24 23
 The longer half went from 548 and 560 s to 470 and 381 s. `windows-openh264` took 391 to 490 s in the same four runs, so it is now
 about as long.
 
+### Lints beside the tests on Windows
+
+`windows-openh264` ran `cargo check --workspace`, clippy and the tests one after another (a median of 69, 100 and 218 s in
+16 runs of main, 2026-12-24 and 2026-12-25). Each is mostly a chain of a few long crates that leaves CPUs idle, but cargo locks a target directory
+for a whole build, so they can't share one. `scripts/ci/lint-beside-tests.sh` copies the restored target directory (1.1 GB,
+2 to 3 s) and runs the lints in the copy while the tests build and run. Dispatched twice on main and twice on the branch
+(2026-12-25 01:10Z), the same 1,609 tests:
+
+| | main, 51699546871 and 51699556620 | branch, 51699542130 and 51699551631 |
+|---|---|---|
+| `windows-openh264` | 527 s, 479 s | 369 s, 388 s |
+
+Tried and not adopted:
+
+- The same for `windows (big)`: 482 and 332 s, against 434 and 497 s on main. It builds many crates that don't wait for each
+  other, so its CPUs are already busy; two runs each don't show a gain.
+- `rust-lld` instead of MSVC's linker for `windows-openh264`: 483 s in its one run, against 355 s for a run without it.
+- `--test-threads 16` for `linux-coverage`: 190 s for the tests in its one run, inside the 163 to 226 s of six runs at 8.
+
 Measured and not adopted (run 51500346667, two runners each, one after another on each runner: the workspace's test
 build with no dependency cache, then its tests):
 
