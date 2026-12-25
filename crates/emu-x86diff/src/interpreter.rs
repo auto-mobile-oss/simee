@@ -64,6 +64,11 @@ impl Machine {
             }
             assert!(part <= PAGE as usize, "an access longer than a page");
             out[n] = match walk(&mut self.memory, &s.paging(&self.model), from, access) {
+                // The monitor's view goes on past what this engine has, where the real one has more slots.
+                Walk::Mapped(page) if physical(page, from) + part as u64 > self.memory.0.len() as u64 => {
+                    self.unsupported = Some(NO_TABLES.into());
+                    return Err(Exception::protection(0));
+                }
                 Walk::Mapped(page) => (physical(page, from), part),
                 Walk::NotCanonical => return Err(Exception::protection(0)),
                 Walk::Fault(code) => return Err(Exception::page_fault(code, from)),
@@ -212,8 +217,14 @@ fn check_slot(s: &CpuState, at: u64, size: usize) -> Result<(), Exception> {
     let inside = if s.code_size() == CodeSize::Bits64 {
         [at, at.wrapping_add(more)].iter().all(|&a| is_canonical(a, false))
     } else {
-        // The stacks here all grow down from their limit.
-        (at.wrapping_sub(stack.base) & 0xffff_ffff) + more <= stack.limit.into()
+        let from = at.wrapping_sub(stack.base) & 0xffff_ffff;
+        let bit = |n: u32| stack.attrs & 1 << n != 0;
+        // An expand-down segment is what its limit leaves out.
+        if bit(2) {
+            from > stack.limit.into() && from + more <= if bit(14) { 0xffff_ffff } else { 0xffff }
+        } else {
+            from + more <= stack.limit.into()
+        }
     };
     if !inside {
         return Err(Exception::stack(0));
@@ -521,10 +532,12 @@ mod tests {
         // push es on a slot around 4 GiB, and with SP around 64 KiB; pop fs at the end of the canonical addresses
         assert_eq!(both("32 user code=06 rsp=1").0, fault(vector::SS));
         assert_eq!(both("16 user code=6606 rsp=1").0, fault(vector::SS));
+        // pop ss with an expand-down segment, then push es in it
+        assert_eq!(both("32 user code=1706 rsp=50e0 mem=50e0:7300000000000000").0, ran);
         assert_eq!(both("64 user code=0fa1 rsp=7ffffffffffa").0, fault(vector::SS));
         // pop es, pop gs and retf, misaligned for 4 or 8 bytes and not for 2, with AC
         assert_eq!(both("32 user code=07 rsp=4716 flags=40202"), (fault(vector::AC), ran.clone()));
-        assert_eq!(both("64 user code=0fa9 rsp=41c2 flags=40202"), (fault(vector::AC), ran));
+        assert_eq!(both("64 user code=0fa9 rsp=41c2 flags=40202"), (fault(vector::AC), ran.clone()));
         // pop gs with 66 and REX.W, whose slot goes on to a page that isn't there; the same with the CS of a retf
         assert_eq!(both("64 kernel code=66480fa9 rsp=fffe").0, page(0, 0x10000));
         assert_eq!(both("32 kernel code=cb rsp=fffa").0, page(0, 0x10000));

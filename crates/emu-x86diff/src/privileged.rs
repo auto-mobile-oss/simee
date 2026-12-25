@@ -183,9 +183,10 @@ impl Seen<'_> {
             Op::Wrmsr if matches!(msr, 0x175 | 0x176) && !emu_x86walk::is_canonical(value, false) => {
                 Some("KVM asks nothing of SYSENTER's addresses")
             }
-            // The variable ranges, the fixed ones and the default type, with which the engine's machine has nothing to do.
-            Op::Rdmsr | Op::Wrmsr if matches!(msr, 0xfe | 0x200..=0x20f | 0x250 | 0x258 | 0x259 | 0x268..=0x26f | 0x2ff) => {
-                Some("KVM has MTRRs")
+            // MTRRs: the variable ranges, the fixed ones and the default type. The banks are 32 of 4 registers. The engine's
+            // machine has neither.
+            Op::Rdmsr | Op::Wrmsr if matches!(msr, 0xfe | 0x200..=0x20f | 0x250 | 0x258 | 0x259 | 0x268..=0x26f | 0x2ff | 0x400..=0x47f) => {
+                Some("KVM has MTRRs and machine check banks")
             }
             Op::Wrmsr if msr == 0xc000_0084 && value >> 32 != 0 => Some("KVM takes any FMASK"),
             Op::Wrmsr if msr == 0xc000_0081 && value as u32 != 0 => {
@@ -209,14 +210,16 @@ impl Seen<'_> {
             return Some("a data breakpoint in a repeat comes after a group of iterations");
         }
         let (Some(a), Some(b)) = (&real.system, &ours.system) else { return None };
-        let held = |i: &[Insn]| matches!(i[0].op(), Op::Mov | Op::Pop) && register(&i[0], 0) == Some(Reg::SS) && i[1].op() == Op::Syscall;
+        let held = |i: &[Insn]| {
+            matches!(i[0].op(), Op::Mov | Op::Pop) && register(&i[0], 0) == Some(Reg::SS) && matches!(i[1].op(), Op::Syscall | Op::Int1)
+        };
         let same = {
             let mut s = a.clone();
             s.dr[4] = s.dr[4] & !HITS | b.dr[4] & HITS;
             s == *b
         };
         (self.insns.windows(2).any(held) && self.only("system registers") && same)
-            .then_some("which breakpoints DR6 has after mov ss, syscall")
+            .then_some("which breakpoints DR6 has after mov ss, then syscall or int1")
     }
 
     /// An IRET that loads RFLAGS.AC from a misaligned frame, from CPL 3 to CPL 3. The manual doesn't say whether the new
@@ -343,6 +346,9 @@ impl Seen<'_> {
             return (at & LOW == 0 && (1..15).contains(&at.wrapping_sub(insn.pc()))).then_some("KVM fetches 15 bytes for an LMSW");
         }
         let from = accesses::linear(self.case, self.ours, accesses(self.case, insn, self.ours).first()?);
+        if at == from && !emu_x86walk::is_canonical(from, false) && self.ours.rip == insn.pc() && self.ours.end != self.real.end {
+            return Some("KVM doesn't ask whether the address of LMSW's operand is canonical");
+        }
         (from & LOW == LOW && at == from.wrapping_add(1) | LOW).then_some("where KVM says the second page of LMSW's operand is")
     }
 
@@ -507,6 +513,7 @@ mod tests {
         assert!(any("64 kernel code=0f30 rcx=c0000081 rax=1", ran(0x1402)));
         // An MTRR; SYSENTER_EIP and what isn't an address, whatever fault comes after it
         assert!(any("64 kernel code=0f32 rcx=200", ran(0x1402)) && !any("64 kernel code=0f32 rcx=210", ran(0x1402)));
+        assert!(any("64 kernel code=0f32 rcx=400", ran(0x1402)) && !any("64 kernel code=0f32 rcx=480", ran(0x1402)));
         assert!(any("64 kernel code=0f30 rcx=176 rdx=1f000000", ran(0x1402)));
         assert!(any("64 kernel code=0f300f0b rcx=176 rdx=1f000000", |o| o.rip = 0x1402));
         assert!(any("64 kernel code=0f32 rcx=1", ran(0x1402)) && !any("64 kernel code=0f32 rcx=3", ran(0x1402)));
@@ -617,6 +624,8 @@ mod tests {
         let operand = "32 kernel code=0f0133 rbx=6fff";
         let at = |code: u32, address: u64| move |o: &mut Outcome| (o.end, o.rip) = (page(code, address), 0x1400);
         assert!(amd(operand, at(0, 0x7fff)) && !amd(operand, at(0, 0x7ffe)));
+        let wide = "64 kernel code=410f0132 r10=ff000000000000";
+        assert!(amd(wide, at(0, 0xff_0000_0000_0000)) && !amd(wide, at(0, 0xff_0000_0000_1000)));
         let last = "32 kernel at=2ffb code=0f01f0";
         let fetch = |address: u64| move |o: &mut Outcome| (o.end, o.rip) = (page(0x10, address), 0x2ffb);
         assert!(amd(last, fetch(0x3000)) && !amd(last, fetch(0x4000)));
