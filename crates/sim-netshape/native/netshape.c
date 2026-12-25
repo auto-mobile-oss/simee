@@ -23,6 +23,8 @@
 // that would notice, so one thread per process, started by its first remote connect and asleep while
 // no remote socket is open, looks every 250 ms and shuts the matching streams down (sweep). It also
 // matches the open sockets again after new rules, which can give a rule's index to another host (#4979).
+// The same thread tells an app that was told it has no network path that it has one again (path_back,
+// #5005), so it also looks, at the profile alone, for as long as such an app is offline.
 //
 // NETSHAPE_HOST_TEST builds the portable core into a host program (native/netshape_test.c): no
 // interposing and none of the Apple-only hooks.
@@ -32,6 +34,9 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#if defined(__APPLE__) && !defined(NETSHAPE_HOST_TEST)
+#include <notify.h>
+#endif
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -369,6 +374,14 @@ static void reload(void) {
     pthread_mutex_unlock(&g_reload_lock);
 }
 
+/// Picks up a profile change now, however recently the file was checked.
+static void reload_now(void) {
+    pthread_mutex_lock(&g_reload_lock);
+    check_profile();
+    atomic_store_explicit(&g_loaded, 1, memory_order_release);
+    pthread_mutex_unlock(&g_reload_lock);
+}
+
 /// The profile in effect under `rule` (index + 1, 0 = none): the base profile with that rule applied.
 static profile_t effective(int rule) {
     reload();
@@ -568,6 +581,7 @@ enum {
     FD_HELD = 1u << 16,  // sweep is looking at the socket: the number mustn't be closed or reused
     FD_NAMED = 1u << 17, // g_stream_name has its host: the one learned for its address when it
                          // connected, then (TCP) the one its first bytes gave
+    FD_ROUTE = 1u << 18, // a routing socket (PF_ROUTE): its lookups can find no route
 };
 static _Atomic uint32_t g_fd[MAX_FD];
 static char g_stream_name[MAX_FD][128]; // only the pages of numbers that are used are ever resident
@@ -1077,9 +1091,92 @@ static int sweep(void) {
     return shaped;
 }
 
+// ---- The network path (#5005) ----
+//
+// NWPathMonitor, NWConnection and URLSession ask Network.framework for a path. In a simulator it
+// looks the destination up on a routing socket (RTM_GET_SILENT; 0.0.0.0 and :: for "any network"),
+// and "no route" is an unsatisfied path: airplane mode. It looks again only when told the network
+// changed (NWI_KEY), so an app told there is no path must be told when it is back, or it stays offline
+// for good. So a lookup is refused only in a process that has registered for NWI_KEY and whose watch
+// thread runs, and that thread posts NWI_KEY once the profile is no longer offline, whoever changed
+// it and however. simee posts it when it takes a device offline; if nobody does, an app that is
+// already running keeps the path it had.
+
+#define NWI_KEY "com.apple.system.SystemConfiguration.nwi"
+#ifdef NETSHAPE_INJECTED
+// This notification's state is when a shaper in the device last posted NWI_KEY (now_ns).
+#define SAID_KEY "dev.simee.netshape.path-back"
+#define NETSHAPE_SAID() said_back(0)
+#define NETSHAPE_SAY() said_back(1)
+/// When a shaper last said the path is back, 0 when none did or that can't be told. With `say`, says it,
+/// and returns 0 when that failed. Only the watch thread calls it.
+static int64_t said_back(int say) {
+    static int token = -1;
+    if (token == -1 && notify_register_check(SAID_KEY, &token) != NOTIFY_STATUS_OK) token = -1;
+    uint64_t at = (uint64_t)now_ns();
+    if (say) {
+        if (notify_post(NWI_KEY) != NOTIFY_STATUS_OK) return 0;
+        if (token != -1) notify_set_state(token, at); // after the post: it tells the others not to
+        return 1;
+    }
+    return token != -1 && notify_get_state(token, &at) == NOTIFY_STATUS_OK ? (int64_t)at : 0;
+}
+#endif
+
+static _Atomic int g_hears_nwi; // this process registered for NWI_KEY
+static _Atomic int g_told_off;  // a lookup was refused since the thread last posted NWI_KEY
+static _Atomic int64_t g_refused; // when a lookup was last refused (now_ns)
+static _Atomic int64_t g_back;  // when the thread last looked whether the path is back (now_ns)
+
+/// Whether nothing at all is reachable: the profile is offline and no rule keeps a host online (an
+/// app that is told there is no path doesn't try that host either).
+static int all_offline(void) {
+    if (!effective(0).offline) return 0;
+    for (int rule = atomic_load_explicit(&g_nrules_hint, memory_order_relaxed); rule > 0; rule--)
+        if (!effective(rule).offline) return 0;
+    return 1;
+}
+
+/// The watch thread's look at the path: posts NWI_KEY when a process told it has none has one again.
+/// Twice, a tick apart: a lookup under way at the first may not hear it. Every process of a device that
+/// was offline comes here at about the same time, and a post reaches them all, so one made since this
+/// process's last refusal (then, since its first look) will do. Returns whether to look again.
+static int path_back(void) {
+    static int posts; // the thread's own
+    static int64_t since;
+    if (posts > 0 || atomic_load(&g_told_off)) atomic_store(&g_back, now_ns()); // dns_scope reads one or the other
+    // Taken before the profile is read: a lookup refused from here on sets it again.
+    if (atomic_exchange(&g_told_off, 0)) {
+        if (all_offline()) atomic_store(&g_told_off, 1);
+        else posts = 2, since = atomic_load(&g_refused);
+    }
+    // One that failed is tried again at the next tick.
+    if (posts > 0 && (NETSHAPE_SAID() > since || NETSHAPE_SAY())) {
+        posts--;
+        since = now_ns() + CHECK_NS / 2; // the second is for what the first came too early for
+    }
+    return posts > 0 || atomic_load(&g_told_off);
+}
+
+// kDNSServiceInterfaceIndexLocalOnly: with no network path, Network.framework asks only for the names
+// this machine registered. That never reaches the network and finds nothing for a remote name, as on an
+// offline device, so it isn't failed (the caller then reports -1009, not -1003).
+#define LOCAL_ONLY ((uint32_t)-1)
+
+/// The interface to look a name up on. As the path comes back, a connection can still start its lookup
+/// with the path from before. Local only, it would find nothing, and then wait for a change of path that
+/// already happened: for good. So for a while after the path is back, such a lookup asks every interface.
+static uint32_t dns_scope(uint32_t ifi) {
+    if (ifi != LOCAL_ONLY) return ifi;
+    int64_t back = atomic_load(&g_back);
+    if (!atomic_load(&g_told_off) && (!back || now_ns() - back > 10000000000LL)) return ifi;
+    reload_now();
+    return all_offline() ? ifi : 0;
+}
+
 static pthread_mutex_t g_watch_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_watch_wake = PTHREAD_COND_INITIALIZER;
-static int g_watch_more; // a socket connected since the thread last went to sleep
+static int g_watch_more; // a socket connected, or a lookup was refused, since the thread last went to sleep
 
 static void *watch(void *arg) {
 #ifdef __APPLE__
@@ -1090,10 +1187,17 @@ static void *watch(void *arg) {
         while (!g_watch_more) pthread_cond_wait(&g_watch_wake, &g_watch_lock);
         g_watch_more = 0;
         pthread_mutex_unlock(&g_watch_lock);
+        int open = 1, back; // no sockets to look at while only the path is waited for
         do {
             sleep_ns(CHECK_NS);
             reload();
-        } while (sweep());
+            pthread_mutex_lock(&g_watch_lock);
+            open |= g_watch_more;
+            g_watch_more = 0;
+            pthread_mutex_unlock(&g_watch_lock);
+            if (open) open = sweep() > 0;
+            back = path_back();
+        } while (open || back);
     }
     return arg;
 }
@@ -1105,14 +1209,17 @@ static void after_fork(void) {
     pthread_mutex_init(&g_names_lock, NULL);
     pthread_mutex_init(&g_watch_lock, NULL);
     pthread_cond_init(&g_watch_wake, NULL);
+    // The parent's registration for NWI_KEY isn't the child's.
+    atomic_store(&g_hears_nwi, 0);
+    atomic_store(&g_told_off, 0);
     for (int fd = 0; fd < MAX_FD; fd++)
         if (fd_get(fd) & FD_HELD) fd_release(fd);
 }
 
-/// After a connect: has the thread sweep while `fd` is a shaped socket. Keeps errno.
-static void watch_open(int fd) {
-    if (!(fd_get(fd) & FD_SHAPED) || !atomic_load_explicit(&g_ready, memory_order_acquire)) return;
-    int err = errno;
+/// Has the thread look now and for as long as there is something to look at, starting it if need be.
+/// Returns whether it runs. Keeps errno.
+static int watch_wake(void) {
+    int err = errno, runs = 1;
     pthread_mutex_lock(&g_watch_lock);
     g_watch_more = 1;
     if (atomic_load_explicit(&g_watch_pid, memory_order_relaxed) == getpid()) {
@@ -1126,11 +1233,56 @@ static void watch_open(int fd) {
         if (pthread_create(&t, NULL, watch, NULL) == 0) {
             pthread_detach(t);
             atomic_store_explicit(&g_watch_pid, getpid(), memory_order_relaxed);
+        } else {
+            runs = 0;
         }
         pthread_sigmask(SIG_SETMASK, &old, NULL);
     }
     pthread_mutex_unlock(&g_watch_lock);
     errno = err;
+    return runs;
+}
+
+/// After a connect: has the thread sweep while `fd` is a shaped socket. Keeps errno.
+static void watch_open(int fd) {
+    if ((fd_get(fd) & FD_SHAPED) && atomic_load_explicit(&g_ready, memory_order_acquire)) watch_wake();
+}
+
+/// Notes that this process is told there is no path. Returns 0 when nothing would tell it that the path
+/// is back: it must not be told then.
+static int tell_offline(void) {
+    atomic_store(&g_refused, now_ns());
+    atomic_store(&g_told_off, 1); // before the thread is woken, so it finds it
+    return watch_wake();
+}
+
+/// Whether to answer "offline" to code that asks for the state itself. A process that hears of changes
+/// may ask only then, so it is told of the next one; any other has to ask again anyway.
+static int answers_offline(void) {
+    return atomic_load_explicit(&g_ready, memory_order_acquire) && all_offline() && (!atomic_load(&g_hears_nwi) || tell_offline());
+}
+
+/// Whether the message `b` written to a routing socket is a lookup that finds no route now (errno set).
+static int route_refused(const void *b, size_t n) {
+    // The start of an rt_msghdr (92 bytes; not in the simulator SDKs), which the destination follows.
+    enum { HEADER = 92, VERSION = 5, GET = 4, GET_SILENT = 0x11, HAS_DST = 1 };
+    struct {
+        uint16_t len;
+        uint8_t version, type;
+        uint16_t index;
+        int32_t flags, addrs;
+    } m;
+    struct sockaddr_storage dst;
+    if (n < HEADER + sizeof(struct sockaddr_in) || !atomic_load(&g_hears_nwi) || !atomic_load_explicit(&g_ready, memory_order_acquire)) return 0;
+    memcpy(&m, b, sizeof m);
+    if (m.version != VERSION || (m.type != GET && m.type != GET_SILENT) || !(m.addrs & HAS_DST)) return 0;
+    memset(&dst, 0, sizeof dst);
+    memcpy(&dst, (const char *)b + HEADER, n - HEADER < sizeof dst ? n - HEADER : sizeof dst);
+    if (!is_remote((const struct sockaddr *)&dst)) return 0;
+    reload_now(); // this lookup may answer the one notice that the profile changed
+    if (!all_offline() || !tell_offline()) return 0;
+    errno = ESRCH;
+    return 1;
 }
 
 // ---- Interposed calls ----
@@ -1225,7 +1377,9 @@ DYLD_INTERPOSE(my_recvmsg, recvmsg)
 
 static ssize_t my_write(int fd, const void *b, size_t n) {
     ssize_t _r;
-    if (shaping_idle() && inspect_first(fd, fd_get(fd), b, n) < 0) return -1;
+    uint32_t st = fd_get(fd);
+    if ((st & FD_ROUTE) && route_refused(b, n)) return -1;
+    if (shaping_idle() && inspect_first(fd, st, b, n) < 0) return -1;
     if (OUTER(write(fd, b, n))) pace(fd, _r, 1);
     return or_cut(fd, _r);
 }
@@ -1266,6 +1420,7 @@ DYLD_INTERPOSE(my_close, close)
 static int my_socket(int domain, int type, int protocol) {
     int fd = socket(domain, type, protocol);
     fd_reset(fd);
+    if (domain == PF_ROUTE) fd_update(fd, 0, FD_ROUTE);
     return fd;
 }
 DYLD_INTERPOSE(my_socket, socket)
@@ -1315,6 +1470,38 @@ static int my_getaddrinfo(const char *node, const char *service, const struct ad
     return r;
 }
 DYLD_INTERPOSE(my_getaddrinfo, getaddrinfo)
+
+// DNSServiceGetAddrInfo (dns_sd), used by CFNetwork/Network.framework resolvers in some paths.
+typedef void *DNSServiceRef;
+typedef void (*DNSServiceGetAddrInfoReply)(DNSServiceRef, uint32_t, uint32_t, int32_t, const char *, const struct sockaddr *, uint32_t, void *);
+typedef struct {
+    DNSServiceGetAddrInfoReply reply;
+    void *context;
+    double delay; // seconds to hold the first answer (one round trip)
+    char asked[]; // the name looked up, "" when there was none
+} dns_ctx_t;
+/// What dns_reply needs of a lookup of `host`, or NULL. Lives as long as the query; small and rare.
+static dns_ctx_t *dns_ask(const char *host, DNSServiceGetAddrInfoReply reply, void *context, double delay) {
+    size_t len = host ? strlen(host) : 0;
+    dns_ctx_t *c = reply ? malloc(sizeof *c + len + 1) : NULL;
+    if (!c) return NULL;
+    c->reply = reply;
+    c->context = context;
+    c->delay = delay;
+    memcpy(c->asked, host ? host : "", len + 1);
+    return c;
+}
+/// `host` is the name the address belongs to: for an alias (CNAME) the one it leads to, not the one the
+/// app asked for, which is what rules name (#5072).
+static void dns_reply(DNSServiceRef ref, uint32_t flags, uint32_t ifi, int32_t err, const char *host, const struct sockaddr *addr, uint32_t ttl, void *ctx) {
+    dns_ctx_t *c = ctx;
+    if (c->delay > 0) {
+        sleep_s(c->delay);
+        c->delay = 0;
+    }
+    if (err == 0) learn(*c->asked ? c->asked : host, addr);
+    c->reply(ref, flags, ifi, err, host, addr, ttl, c->context);
+}
 
 #ifdef NETSHAPE_INJECTED
 
@@ -1405,24 +1592,7 @@ static ssize_t my_recvmsg_x(int fd, const struct msghdr_x *m, unsigned int cnt, 
 }
 DYLD_INTERPOSE(my_recvmsg_x, recvmsg_x)
 
-// DNSServiceGetAddrInfo (dns_sd), used by CFNetwork/Network.framework resolvers in some paths.
-typedef void *DNSServiceRef;
-typedef void (*DNSServiceGetAddrInfoReply)(DNSServiceRef, uint32_t, uint32_t, int32_t, const char *, const struct sockaddr *, uint32_t, void *);
 extern int32_t DNSServiceGetAddrInfo(DNSServiceRef *, uint32_t, uint32_t, uint32_t, const char *, DNSServiceGetAddrInfoReply, void *);
-typedef struct {
-    DNSServiceGetAddrInfoReply reply;
-    void *context;
-    double delay; // seconds to hold the first answer (one round trip)
-} dns_ctx_t;
-static void dns_reply(DNSServiceRef ref, uint32_t flags, uint32_t ifi, int32_t err, const char *host, const struct sockaddr *addr, uint32_t ttl, void *ctx) {
-    dns_ctx_t *c = ctx;
-    if (c->delay > 0) {
-        sleep_s(c->delay);
-        c->delay = 0;
-    }
-    if (err == 0) learn(host, addr);
-    c->reply(ref, flags, ifi, err, host, addr, ttl, c->context);
-}
 #define kDNSServiceErr_NoSuchName (-65538)
 /// Offline or failing (for this name): the query fails up front, as with no network.
 static int dns_blocked(const char *host, uint32_t proto, double *delay) {
@@ -1434,12 +1604,10 @@ static int dns_blocked(const char *host, uint32_t proto, double *delay) {
 }
 static int32_t my_DNSServiceGetAddrInfo(DNSServiceRef *ref, uint32_t flags, uint32_t ifi, uint32_t proto, const char *host, DNSServiceGetAddrInfoReply reply, void *ctx) {
     double delay = 0;
-    if (host && dns_blocked(host, proto, &delay)) return kDNSServiceErr_NoSuchName;
-    dns_ctx_t *c = malloc(sizeof *c); // lives as long as the query; small and rare
-    if (!c || !reply) return DNSServiceGetAddrInfo(ref, flags, ifi, proto, host, reply, ctx);
-    c->reply = reply;
-    c->context = ctx;
-    c->delay = delay;
+    ifi = dns_scope(ifi);
+    if (host && ifi != LOCAL_ONLY && dns_blocked(host, proto, &delay)) return kDNSServiceErr_NoSuchName;
+    dns_ctx_t *c = dns_ask(host, reply, ctx, delay);
+    if (!c) return DNSServiceGetAddrInfo(ref, flags, ifi, proto, host, reply, ctx);
     return DNSServiceGetAddrInfo(ref, flags, ifi, proto, host, dns_reply, c);
 }
 DYLD_INTERPOSE(my_DNSServiceGetAddrInfo, DNSServiceGetAddrInfo)
@@ -1448,25 +1616,29 @@ DYLD_INTERPOSE(my_DNSServiceGetAddrInfo, DNSServiceGetAddrInfo)
 extern int32_t DNSServiceGetAddrInfoEx(DNSServiceRef *, uint32_t, uint32_t, uint32_t, const char *, const void *, DNSServiceGetAddrInfoReply, void *);
 static int32_t my_DNSServiceGetAddrInfoEx(DNSServiceRef *ref, uint32_t flags, uint32_t ifi, uint32_t proto, const char *host, const void *attr, DNSServiceGetAddrInfoReply reply, void *ctx) {
     double delay = 0;
-    if (host && dns_blocked(host, proto, &delay)) return kDNSServiceErr_NoSuchName;
-    dns_ctx_t *c = malloc(sizeof *c);
-    if (!c || !reply) return DNSServiceGetAddrInfoEx(ref, flags, ifi, proto, host, attr, reply, ctx);
-    c->reply = reply;
-    c->context = ctx;
-    c->delay = delay;
+    ifi = dns_scope(ifi);
+    if (host && ifi != LOCAL_ONLY && dns_blocked(host, proto, &delay)) return kDNSServiceErr_NoSuchName;
+    dns_ctx_t *c = dns_ask(host, reply, ctx, delay);
+    if (!c) return DNSServiceGetAddrInfoEx(ref, flags, ifi, proto, host, attr, reply, ctx);
     return DNSServiceGetAddrInfoEx(ref, flags, ifi, proto, host, attr, dns_reply, c);
 }
 DYLD_INTERPOSE(my_DNSServiceGetAddrInfoEx, DNSServiceGetAddrInfoEx)
 
 // ---- Path status: while the whole profile is offline, the device has no network path ----
 // Code that calls nw_path_get_status or SCNetworkReachabilityGetFlags then reads "offline", as in
-// airplane mode. Network.framework's own checks don't call them: Swift's NWPathMonitor still says
-// satisfied and URLSession fails with -1004 or -1003, not -1009 (#5005).
+// airplane mode. Network.framework's own checks don't call them: they look up a route (route_refused).
+static uint32_t my_notify_register_dispatch(const char *name, int *token, dispatch_queue_t queue, notify_handler_t handler) {
+    uint32_t status = notify_register_dispatch(name, token, queue, handler);
+    if (status == NOTIFY_STATUS_OK && name && !strcmp(name, NWI_KEY)) atomic_store(&g_hears_nwi, 1);
+    return status;
+}
+DYLD_INTERPOSE(my_notify_register_dispatch, notify_register_dispatch)
+
 typedef void *nw_path_t;
 extern int nw_path_get_status(nw_path_t);
 static int my_nw_path_get_status(nw_path_t path) {
     int status = nw_path_get_status(path);
-    return effective(0).offline && status == 1 /* satisfied */ ? 2 /* unsatisfied */ : status;
+    return status == 1 /* satisfied */ && answers_offline() ? 2 /* unsatisfied */ : status;
 }
 DYLD_INTERPOSE(my_nw_path_get_status, nw_path_get_status)
 
@@ -1474,7 +1646,7 @@ typedef const void *SCNetworkReachabilityRef;
 extern unsigned char SCNetworkReachabilityGetFlags(SCNetworkReachabilityRef, uint32_t *);
 static unsigned char my_SCNetworkReachabilityGetFlags(SCNetworkReachabilityRef target, uint32_t *flags) {
     unsigned char ok = SCNetworkReachabilityGetFlags(target, flags);
-    if (ok && flags && effective(0).offline) *flags = 0;
+    if (ok && flags && *flags && answers_offline()) *flags = 0;
     return ok;
 }
 DYLD_INTERPOSE(my_SCNetworkReachabilityGetFlags, SCNetworkReachabilityGetFlags)

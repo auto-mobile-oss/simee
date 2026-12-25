@@ -1,0 +1,25 @@
+--- a/luni/src/main/native/libcore_io_Linux.cpp
++++ b/luni/src/main/native/libcore_io_Linux.cpp
+@@ -1597,6 +1597,22 @@
+     int fd = jniGetFDFromFileDescriptor(env, javaFd);
+     jint result = 0;
+     socklen_t size = sizeof(result);
++#if defined(__APPLE__)
++    // simee: BlockGuardOs asks every accepted or closed socket for SO_DOMAIN and SO_PROTOCOL, which
++    // macOS lacks (OsConstants keeps Linux's numbers, no option here). The socket's own address
++    // has the domain, and its type the protocol.
++    constexpr jint kSoProtocol = 38, kSoDomain = 39;
++    if (level == SOL_SOCKET && option == kSoDomain) {
++        sockaddr_storage address = {};
++        socklen_t length = sizeof(address);
++        throwIfMinusOne(env, "getsockname", getsockname(fd, reinterpret_cast<sockaddr*>(&address), &length));
++        return address.ss_family;
++    }
++    if (level == SOL_SOCKET && option == kSoProtocol) {
++        throwIfMinusOne(env, "getsockopt", getsockopt(fd, SOL_SOCKET, SO_TYPE, &result, &size));
++        return result == SOCK_DGRAM ? IPPROTO_UDP : result == SOCK_STREAM ? IPPROTO_TCP : 0;
++    }
++#endif
+     throwIfMinusOne(env, "getsockopt", TEMP_FAILURE_RETRY(getsockopt(fd, level, option, &result, &size)));
+     return result;
+ }

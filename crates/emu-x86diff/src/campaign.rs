@@ -502,9 +502,12 @@ mod tests {
 
     #[test]
     fn an_answer_nobody_gives_fails_the_run_unless_it_is_listed() {
-        // The interpreter has no SSE of its own.
-        let sse = Plan { groups: vec![Group::Sse], cases: 4, ..plan("Addps") };
-        let report = run(&sse, &model, &model, &all).expect("both engines");
+        let none = |insn: &Insn, _: &Case, after: &mut Outcome| {
+            if insn.op() == Op::Bswap {
+                *after = Outcome::only(End::Unsupported("nobody knows".into()));
+            }
+        };
+        let report = against(&Plan { cases: 4, ..plan("Bswap_r64") }, none);
         assert!(!report.passed() && !report.unanswered.is_empty() && !report.missed.is_empty(), "{report}");
         // What only names a counter or ends every case is listed, and is nothing by itself.
         let int3 = Plan { groups: vec![Group::System, Group::Integer], ..plan("Int3") };

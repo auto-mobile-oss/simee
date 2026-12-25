@@ -6,7 +6,7 @@ use emu_x86math::page_tag;
 
 use crate::alu::{Decoded, READ, Raw, SPILL, TOP, WRITE};
 use crate::emit::{A, Alu, Bytes, Opcode, Rm};
-use crate::flags::Flags;
+use crate::flags::{Flags, needed};
 use crate::link::Go;
 use crate::mem::{Miss, Place};
 use crate::regs::{Home, RCX, RSP, SCRATCH, SCRATCH2, bit, home};
@@ -209,6 +209,7 @@ impl Gen<'_> {
                 self.flags.bring_back_with(SCRATCH, &mut self.asm, self.counts);
                 self.move_stack(8 + i32::from(drop));
                 self.constant_mode();
+                needed(&self.asm);
                 self.asm.bytes(&[0xc3]);
             }
             Flow::Indirect { call } => {
@@ -254,10 +255,8 @@ impl Gen<'_> {
     /// Goes on if the address in [`SCRATCH2`] is canonical. Going to another is #GP at the branch, before it
     /// changes anything (SDM 2B, RET; APM 3, RET). The host's flags are lost, and [`SCRATCH`].
     fn canonical(&mut self) {
-        // A check through the kept entry can have brought them back for its record. They are elsewhere too, so nothing
-        // is saved here, which would change the address.
-        debug_assert!(!self.flags.only_host(), "flags lost before a branch");
-        self.flags.host = false;
+        // Nothing is saved here, which would change the address.
+        self.flags.lose();
         self.asm.mov(SCRATCH, SCRATCH2);
         // sar r10, 47; inc r10: 0 or 1 for a canonical one.
         self.asm.modrm(Opcode::sized(0xc1, 8), 7, Rm::Reg(SCRATCH), Bytes::None, &[47]);

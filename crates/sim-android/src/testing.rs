@@ -749,7 +749,8 @@ fn wait_for_within(lines: &Mutex<Vec<String>>, n: usize, limit: Duration) -> Vec
 /// third-party), `com.missing.app` isn't, `broken.apk` fails to install, `com.example.crash`
 /// has an activity that doesn't start, `com.example.svc` launches but never has a process (its
 /// `pidof` exits 1, as toybox's does), `com.example.late`'s process shows up on the third
-/// `pidof`, `com.example.leaky` has two launcher activities (LeakCanary's alias second), and
+/// `pidof`, `com.example.remote`'s activity runs in its `:ui` process, `com.example.leaky` has two
+/// launcher activities (LeakCanary's alias second), and
 /// `am force-stop com.example.hang` never returns (it writes its PID to `hang.pid` beside the
 /// script first). `ps` lists a guest's processes (init, zygote, system_server, the native daemons,
 /// apps); `kill` succeeds (logged only: no host process is signaled) except on pids 520
@@ -1769,10 +1770,14 @@ case "$2" in
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.app") echo 'com.example.app/.MainActivity';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.crash") echo 'com.example.crash/.Gone';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.svc") echo 'com.example.svc/.Main';;
+    "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.remote") echo 'com.example.remote/.MainActivity';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.late") echo 'com.example.late/.Main';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.leaky")
       printf 'com.example.leaky/.MainActivity\ncom.example.leaky/leakcanary.internal.activity.LeakLauncherActivity\n';;
     "cmd package query-activities"*) echo "No activities found";;
+    "cmd package resolve-activity -n 'com.example.remote/.MainActivity'")
+      printf 'ActivityInfo:\n  packageName=com.example.remote\n  processName=com.example.remote:ui\n  ApplicationInfo:\n    processName=com.example.remote\n';;
+    "cmd package resolve-activity"*) echo "No activity found";;
     # sim_android::malloc_debug: `setprop wrap.<pkg>` as root (`noroot` beside the script: no `su`),
     # the Android 12 fix's property (`zygote-loop`), `pidof` of every process, and the malloc_debug lines
     # of the log (`malloc.logcat`); `getprop wrap.` reads `wrap.stale` and fails with `wrap.unreadable`.
@@ -3218,6 +3223,7 @@ case "$2" in
       cat "$d/malloc.maps" 2>/dev/null || echo "7a1c000000-7a1c200000 r-xp 00000000 fd:05 1234  /apex/com.android.runtime/lib64/bionic/libc.so";;
     "logcat -d -v threadtime -s malloc_debug:I") cat "$d/malloc.logcat" 2>/dev/null; true;;
     "pidof -s com.example.app") echo "4321";;
+    "pidof -s com.example.remote:ui") echo "5151";;
     "pidof -s com.example.late")
       probes="${0%/*}/late.probes"
       echo x >> "$probes"

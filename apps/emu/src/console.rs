@@ -17,6 +17,8 @@ use sim_core::frame::encode_rgba;
 
 pub struct ConsoleInfo {
     pub avd_name: String,
+    /// `-id`'s value, which `avd id` answers; the AVD's name without one, as stock.
+    pub instance_id: Option<String>,
     pub stop: Arc<AtomicBool>,
     pub display: Option<Arc<emu_vmm::display::FrameStore>>,
     pub inputs: Arc<std::sync::Mutex<Option<emu_vmm::Inputs>>>,
@@ -1481,7 +1483,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "avd" => match words.get(1).copied() {
             Some("name") => format!("{}\r\nOK", info.avd_name),
             Some("status") => "virtual device is running\r\nOK".to_string(),
-            Some("id") => format!("{}\r\nOK", info.avd_name),
+            Some("id") => format!("{}\r\nOK", info.instance_id.as_ref().unwrap_or(&info.avd_name)),
             Some("snapshot") => avd_snapshot(&words[2..]),
             _ => "KO: unsupported 'avd' subcommand in simee".to_string(),
         },
@@ -1740,6 +1742,7 @@ mod tests {
             .then(|| Arc::new(crate::fold::Foldable::new(sim_core::fold::pixel_fold().hinge, (2208, 1840), sensors.clone(), true)));
         ConsoleInfo {
             avd_name: "Test_AVD".into(),
+            instance_id: None,
             stop: Arc::default(),
             display: None,
             inputs: Arc::default(),
@@ -2362,6 +2365,9 @@ mod tests {
         assert_eq!(run(&info, "proxy set"), "KO: Argument missing");
         assert_eq!(run(&info, "ping"), "I am alive!\r\nOK");
         assert_eq!(run(&info, "avd name"), "Test_AVD\r\nOK");
+        assert_eq!(run(&info, "avd id"), "Test_AVD\r\nOK", "no -id");
+        let named = ConsoleInfo { instance_id: Some("farm-7".into()), ..console(FormFactor::Phone) };
+        assert_eq!((run(&named, "avd id"), run(&named, "avd name")), ("farm-7\r\nOK".into(), "Test_AVD\r\nOK".into()));
         assert_eq!(run(&info, "cdma ssource nv"), "KO: 'cdma' is not implemented in simee yet");
         // A name that is no console command at all is the stock console's "unknown command" (#4205).
         assert_eq!(run(&info, "frobnicate"), "KO: unknown command, try 'help'");

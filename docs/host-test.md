@@ -153,10 +153,31 @@ simee host-test --tests /tmp/demos/tests.jar --classpath /tmp/demos/classpath.ja
     --cwd ondevice/android/playground/demos
 ```
 
-D8 refuses a class with a name a dex can't hold: a Kotlin test called `` `invalid, unsorted and
-duplicate requires are rejected` `` has a comma. The rest of the module runs, and each refused test
-class is an error of the run with D8's reason (`protocol` of `ondevice/android` had 20 of 121 classes
-like that when it was measured). The list travels in `tests.jar` as `META-INF/simee/rejected.json`.
+**Names a dex can't hold** (#4694). D8 refuses a class with a name outside the dex format's: a Kotlin test
+called `` `invalid, unsorted and duplicate requires are rejected` `` has a comma (`protocol` of
+`ondevice/android` had 20 of 121 classes like that when it was measured). So both dexers first change such
+names in the class files: each character c a dex refuses becomes U+F000 + c, a private-use character
+for all of ASCII, in the names of methods, fields and classes (a Kotlin object or coroutine in a test is a
+class named for the test) and wherever a class file refers to one. A class with no such name is passed to D8 as it is.
+The runner turns the names back, so results, the frames of a stack and `filter` have the source's:
+
+```bash
+simee host-test --project ondevice/android --module :test-plan-validation \
+    --filter "*.CoordinationParamsParityTest#shared fixture cases reach the daemon's verdicts and messages"
+```
+
+What D8 refuses was measured, the same in 8.6.2, 9.2.4 and 9.6.3: ASCII but letters, digits, `$`, `-`, `_` and,
+from `--min-api 30`, the space; U+007F to U+009F, U+200B to U+200F (an emoji's joiner), U+2028 to U+202E, U+FEFF and
+U+FFF0 to U+FFFF; and below 30 every other kind of space.
+
+Code in a test that asks for such a name at run time gets the dex's: `Method.getName()`, JUnit 4's
+`TestName`, Jupiter's `TestInfo`, `KFunction.name`. A class looked up by a string with such a name isn't found. The
+names in Kotlin's `@Metadata` are changed with the members they stand for, since kotlin-reflect, and
+through it JUnit 6 for a `suspend` test, finds a function by them; `javaMethod` of a reference to such a
+function (`` ::`a, b` ``) still fails, as the reference holds the name as a string.
+
+**A class D8 refuses all the same** (a class file newer than D8 reads, say) is left out. The rest of the module runs, and each refused test
+class is an error of the run with D8's reason. The list travels in `tests.jar` as `META-INF/simee/rejected.json`.
 That is `backend: native`; `auto` runs a module with such a test class in stock, whole, unless `filter` leaves
 the class out.
 
@@ -164,7 +185,7 @@ the class out.
 (Jupiter, and the vintage engine for JUnit 3 and 4 when it is there), static nested classes included.
 JUnit 3 and 4 classes run even with no vintage engine, where Gradle's `useJUnitPlatform()` passes over them
 and says nothing: `protocol` has 6 such classes with 16 tests, which only native reports.
-The runner is `crates/emu-hostart/runner/SimeeRunner.java`, checked in as a 28 KB dex built by `runner/build.sh`
+The runner is `crates/emu-hostart/runner/SimeeRunner.java`, checked in as a 30 KB dex built by `runner/build.sh`
 (a test fails while the two disagree). `filter` is `Class`, `Class#method` or `pkg.*`, with `*` for
 any run of characters. `cwd` is where the tests run: a module's own directory, as Gradle runs them,
 for tests that read `../../test/fixtures`.
@@ -234,6 +255,8 @@ No speed is claimed here: what was measured so far is smoke runs on two kinds of
   puts them in other processes.
 - API 36 and later: needs a host ART built from an Android 16 branch.
 - A test whose NDK libraries need bionic: host ART links glibc.
+- `SystemProperties.find`: layoutlib's library has no property handles off a device and ends the runtime. Reads by
+  name (`get`, `getInt`) work.
 - Native dexes a module with no Bazel `tests` target from Gradle's build.
 - macOS and Windows hosts answer `unsupported` for `native`. In stock with Gradle on Windows, a timeout or a cancel ends
   `gradlew.bat` and not the Java processes it started: Gradle's daemon, and the tests it runs, go on until they end.

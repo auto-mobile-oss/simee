@@ -22,6 +22,7 @@ import bp as B  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILEGROUPS = ["core_oj_java_files", "core_libart_java_files", "okhttp_impl_files"]
 CONSCRYPT = "external/conscrypt"
+OS_CONSTANTS = "libcore/luni/src/main/java/android/system/OsConstants.java"
 EXTRA_DIRS = [  # (dir, glob root) compiled in like Soong's srcs from other repos
     "external/icu/android_icu4j/src/main/java",
     "external/icu/android_icu4j/libcore_bridge/src/java",
@@ -112,6 +113,33 @@ def conscrypt_java(tree, gen, cxx):
     return out
 
 
+OS_HEADERS = ("arpa/inet.h errno.h fcntl.h ifaddrs.h net/if.h netdb.h netinet/in.h netinet/tcp.h netinet/udp.h poll.h "
+              "signal.h sys/ioctl.h sys/mman.h sys/resource.h sys/socket.h sys/stat.h sys/un.h sys/wait.h sys/xattr.h unistd.h")
+
+
+def os_constants_java(tree, gen, cxx):
+    """OsConstants.java with macOS's numbers. libcore writes out the constants that are the same on
+    every Linux (O_CREAT, AF_INET6, EAGAIN) and asks C only for the others (OsConstantsHolder), but
+    the C library here takes and returns macOS's. A name macOS lacks keeps Linux's number."""
+    with open(os.path.join(tree, OS_CONSTANTS), encoding="utf-8") as f:
+        text = f.read()
+    assigned = re.compile(r"^( {8})(\w+)( = )(-?\w+)(;)$", re.M)
+    names = [m.group(2) for m in assigned.finditer(text)]
+    src = os.path.join(gen, "os_constants.cc")
+    with open(src, "w") as f:
+        f.write("".join(f"#include <{h}>\n" for h in OS_HEADERS.split()) + "#include <stdio.h>\nint main() {\n")
+        f.write("".join(f'#ifdef {n}\n  printf("{n} %d\\n", static_cast<int>({n}));\n#endif\n' for n in names) + "}\n")
+    tool = os.path.join(gen, "os_constants")
+    subprocess.run([cxx, "-std=c++17", src, "-o", tool], check=True)
+    printed = subprocess.run([tool], check=True, stdout=subprocess.PIPE, text=True).stdout
+    here = dict(line.split() for line in printed.splitlines())
+    path = os.path.join(gen, "android", "system", "OsConstants.java")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(assigned.sub(lambda m: "".join(m.group(1, 2, 3)) + here.get(m.group(2), m.group(4)) + ";", text))
+    return path
+
+
 def java_files(root):
     found = []
     for base, _, files in os.walk(root):
@@ -145,6 +173,8 @@ def main():
     srcs.append(os.path.join(tree, "libcore/luni/src/module/java/module-info.java"))
     srcs += flags_java(tree, os.path.join(work, "gen"))
     srcs += conscrypt_java(tree, os.path.join(work, "gen"), a.cxx)
+    if sys.platform == "darwin":
+        srcs[srcs.index(os.path.join(tree, OS_CONSTANTS))] = os_constants_java(tree, os.path.join(work, "gen"), a.cxx)
     missing = [s for s in srcs if not os.path.isfile(s)]
     if missing:
         sys.exit(f"java.py: {len(missing)} sources missing, first {missing[0]}")
