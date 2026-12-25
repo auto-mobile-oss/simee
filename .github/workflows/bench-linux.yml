@@ -2,7 +2,8 @@ name: Bench Linux KVM
 
 # Linux with KVM numbers from GitHub's x86_64 Ubuntu runner: boot (cold and warm), memory, idle
 # CPU, screenshot latency and frame pacing, scripts/bench/linux-kvm.sh. Nightly and on demand, never
-# on a push or a pull request: a run takes about 25 minutes. A hosted runner is a shared VM, so the
+# on a push or a pull request: a run takes about 40 minutes. emu runs twice a round, with QEMU running
+# the CPU and on its own x86 board (#4812), their order alternating. A hosted runner is a shared VM, so the
 # run records its profile and load, passes --no-quiet-gate, and its numbers are labeled "GitHub
 # runner" (docs/research/linux-kvm-bench.md). The result is one JSON file, an artifact, and a table
 # in the job summary. The stock emulator boots on the same runner in the same job (the stock arm).
@@ -121,7 +122,7 @@ jobs:
           ROUNDS: ${{ github.event.inputs.rounds || '5' }}
         run: |
           case "$ROUNDS" in '' | *[!0-9]*) echo "rounds must be a number"; exit 2 ;; *) ;; esac
-          scripts/bench/linux-kvm.sh --rounds "$ROUNDS" --port 5700 --no-quiet-gate --out bench/results
+          scripts/bench/linux-kvm.sh --arms "native emu" --rounds "$ROUNDS" --port 5700 --no-quiet-gate --out bench/results
           cat bench/results/linux-kvm-summary.md >> "$GITHUB_STEP_SUMMARY"
       # The stock arm: emu against the SDK emulator on this runner, in this job, cold and warm boots
       # of a new AVD per round (scripts/bench/android-boot.sh, the arms' order alternating), after
