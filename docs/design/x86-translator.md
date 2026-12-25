@@ -310,11 +310,10 @@ smaller one, so the block isn't from before it.
 - **The instruction** is SERIALIZE where the CPU has it, or an IRETQ to the next instruction. CPUID would leave a VM.
 - **An assumption**: a kernel that uses FRED returns by ERETU, which orders no more than SYSRET does (SDM volume 3A, 8.4.2.4). On such a host nothing says
   that a thread that is moved inside translated code serializes.
-- **A signal's handler** returns by a system call. SYSRET takes RIP from RCX and RFLAGS from R11, so a kernel that restores every register of translated code
-  has to use IRET. With FRED it is ERETU again, and the same assumption. A handler that changed RIP leads to a stub that leaves, where the CPU's number is
-  looked at.
 - **Another assumption**: where the host is a VM, its hypervisor may move a virtual CPU to another physical one. No number in the guest tells. We take it that
   the physical CPU then has nothing old of the code: that the way into a guest serializes, or the hypervisor sees to it.
+- **A signal's handler** returns by a system call, maybe on another CPU. So it never goes back into translated code: a fault leaves through a stub, as does a `call` that
+  found the return stack full, which then goes in again through the test above.
 
 ### Code that changes
 

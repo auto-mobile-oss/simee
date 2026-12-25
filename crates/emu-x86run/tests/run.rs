@@ -1048,7 +1048,14 @@ fn calls_and_returns_use_the_hosts_and_survive_a_full_stack() {
         rig.area.reset_returns();
         let s = rig.area.state();
         (s.gpr[1], s.gpr[3]) = (depth, 0);
+        // Starting over leaves through a stub: everything else is as it was.
+        for n in [0, 2, 5, 6, 7, 8, 9, 12, 14, 15] {
+            s.gpr[n] = depth << 32 | n as u64;
+        }
         assert_eq!(rig.run(block), Left::Interpret);
+        for n in [0, 2, 5, 6, 7, 8, 9, 12, 14, 15] {
+            assert_eq!(rig.area.registers().gpr[n], depth << 32 | n as u64, "register {n}");
+        }
         let left = rig.area.returns_left() as u64;
         // The stub's own call may be the one that starts the stack over.
         assert!(left <= 8_191 && (depth > 8_180 || left == depth), "{left} of {depth}");
