@@ -1229,7 +1229,7 @@ the merge, so on a pull request such a file is linted by `mac-cross-lint` and te
 WHEP tests) is true for the crates the tests are about (`sim-encode`, `sim-rtc`,
 `sim-whep-tests`), for the modules of the other crates in their closure that the tests name
 (`ci-scope.py` reads them from the test crate's sources: `sim_api::video`, `sim_mcp::http`,
-`sim_core::stream`), for code only macOS compiles there, for `tests/mediamtx/`, the MediaMTX and
+and `sim_core::stream` from the synthetic display in `sim-android`), for code only macOS compiles there, for `tests/mediamtx/`, the MediaMTX and
 Chrome scripts and the lockfile; the Linux `mediamtx` job, which followed the wider `streaming`,
 now runs after every merge (`post-merge-mediamtx.yml`).
 The desktop's tests run under nextest with the `ci` profile (`desktop/.config/nextest.toml`, its
