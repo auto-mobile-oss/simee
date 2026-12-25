@@ -1,0 +1,257 @@
+//! A decoded instruction: what it is, its operands, and what it does to control flow and flags.
+
+use iced_x86::{Instruction, OpKind};
+
+use crate::{Flow, Form, Op, Reg};
+
+/// One decoded instruction, 40 bytes and `Copy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Insn(Instruction);
+
+/// RFLAGS bits by what an instruction does with them, each a mask in RFLAGS' own layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Flags {
+    /// Read before anything is written.
+    pub read: u64,
+    /// Written with a value that depends on the operands.
+    pub written: u64,
+    /// Always 0 afterwards.
+    pub cleared: u64,
+    /// Always 1 afterwards.
+    pub set: u64,
+    /// Left with a value the manuals don't define.
+    pub undefined: u64,
+}
+
+/// An explicit operand. What an instruction uses without naming it in its encoding (`push`'s stack
+/// slot, `mul`'s RDX:RAX) isn't listed: that is part of what its form means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operand {
+    Reg(Reg),
+    Mem(Mem),
+    /// Sign-extended where the instruction does so, to its operand size and no further.
+    Imm(u64),
+    /// A near branch's target, relative ones resolved.
+    Near(u64),
+    /// A far branch's target.
+    Far {
+        selector: u16,
+        offset: u32,
+    },
+}
+
+/// A memory operand: `seg:[base + index * scale + disp]`, in arithmetic modulo the address size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mem {
+    /// The segment after any override; in 64-bit mode only FS and GS have a base.
+    pub seg: Reg,
+    pub base: Option<Reg>,
+    /// A general register; an XMM or YMM register in AVX2's gathers.
+    pub index: Option<Reg>,
+    /// 1, 2, 4 or 8.
+    pub scale: u8,
+    /// Sign-extended to the address size. The whole address when [`Mem::rip_relative`].
+    pub disp: u64,
+    /// The encoding was RIP-relative: `disp` is the address, `base` and `index` are `None`.
+    pub rip_relative: bool,
+    /// 2, 4 or 8 bytes: the width the address wraps at.
+    pub addr_size: u8,
+    /// Bytes read or written; 0 where the instruction accesses none (`lea`, `invlpg`, `prefetch`) or
+    /// a size only the CPU's state gives (`xsave`).
+    pub size: u16,
+}
+
+impl Mem {
+    /// The offset in [`Mem::seg`], given the registers' values (whole registers or not: they are cut to
+    /// the address size). The caller adds the segment's base.
+    pub fn offset(&self, mut value: impl FnMut(Reg) -> u64) -> u64 {
+        let mask = match self.addr_size {
+            2 => 0xffff,
+            4 => 0xffff_ffff,
+            _ => u64::MAX,
+        };
+        let base = self.base.map_or(0, &mut value);
+        let index = self.index.map_or(0, &mut value);
+        base.wrapping_add(index.wrapping_mul(u64::from(self.scale))).wrapping_add(self.disp) & mask
+    }
+}
+
+/// The explicit operands of an instruction, in Intel's order (the destination first).
+#[derive(Debug, Clone)]
+pub struct Operands<'a> {
+    insn: &'a Insn,
+    next: u32,
+}
+
+impl Iterator for Operands<'_> {
+    type Item = Operand;
+
+    fn next(&mut self) -> Option<Operand> {
+        let operand = self.insn.operand(self.next)?;
+        self.next += 1;
+        Some(operand)
+    }
+}
+
+impl Insn {
+    pub(crate) const fn new(insn: Instruction) -> Self {
+        Self(insn)
+    }
+
+    /// The instruction form, `Mov_r64_rm64`: the encoding and its operand sizes.
+    pub const fn form(&self) -> Form {
+        self.0.code()
+    }
+
+    /// The operation, `Mov`, whatever its operands.
+    pub fn op(&self) -> Op {
+        self.0.mnemonic()
+    }
+
+    /// The bytes it takes, 1 to 15.
+    #[allow(clippy::len_without_is_empty)]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Where it is.
+    pub const fn pc(&self) -> u64 {
+        self.0.ip()
+    }
+
+    /// Where the next one is.
+    pub const fn next_pc(&self) -> u64 {
+        self.0.next_ip()
+    }
+
+    /// Operand `n`, or `None` past the last.
+    pub fn operand(&self, n: u32) -> Option<Operand> {
+        let i = &self.0;
+        if n >= i.op_count() {
+            return None;
+        }
+        Some(match i.op_kind(n) {
+            OpKind::Register => Operand::Reg(i.op_register(n)),
+            OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64 => Operand::Near(i.near_branch_target()),
+            OpKind::FarBranch16 => Operand::Far { selector: i.far_branch_selector(), offset: i.far_branch16().into() },
+            OpKind::FarBranch32 => Operand::Far { selector: i.far_branch_selector(), offset: i.far_branch32() },
+            OpKind::Memory => Operand::Mem(self.modrm_mem()),
+            OpKind::MemorySegSI => Operand::Mem(self.string_mem(i.memory_segment(), Reg::SI)),
+            OpKind::MemorySegESI => Operand::Mem(self.string_mem(i.memory_segment(), Reg::ESI)),
+            OpKind::MemorySegRSI => Operand::Mem(self.string_mem(i.memory_segment(), Reg::RSI)),
+            OpKind::MemorySegDI => Operand::Mem(self.string_mem(i.memory_segment(), Reg::DI)),
+            OpKind::MemorySegEDI => Operand::Mem(self.string_mem(i.memory_segment(), Reg::EDI)),
+            OpKind::MemorySegRDI => Operand::Mem(self.string_mem(i.memory_segment(), Reg::RDI)),
+            // A string instruction's destination: always ES, whatever the prefixes.
+            OpKind::MemoryESDI => Operand::Mem(self.string_mem(Reg::ES, Reg::DI)),
+            OpKind::MemoryESEDI => Operand::Mem(self.string_mem(Reg::ES, Reg::EDI)),
+            OpKind::MemoryESRDI => Operand::Mem(self.string_mem(Reg::ES, Reg::RDI)),
+            OpKind::Immediate8to16 => Operand::Imm((i.immediate8to16() as u16).into()),
+            OpKind::Immediate8to32 => Operand::Imm((i.immediate8to32() as u32).into()),
+            _ => Operand::Imm(i.immediate(n)),
+        })
+    }
+
+    /// Every explicit operand.
+    pub const fn operands(&self) -> Operands<'_> {
+        Operands { insn: self, next: 0 }
+    }
+
+    /// The memory operand, if it has one (`movs` and `cmps` have two: see [`Insn::operands`]).
+    pub fn mem(&self) -> Option<Mem> {
+        self.operands().find_map(|o| if let Operand::Mem(m) = o { Some(m) } else { None })
+    }
+
+    /// The bytes the memory operand takes.
+    fn mem_size(&self) -> u16 {
+        u16::try_from(self.0.memory_size().size()).unwrap_or(0)
+    }
+
+    fn string_mem(&self, seg: Reg, base: Reg) -> Mem {
+        let addr_size = base.size() as u8;
+        Mem { seg, base: Some(base), index: None, scale: 1, disp: 0, rip_relative: false, addr_size, size: self.mem_size() }
+    }
+
+    fn modrm_mem(&self) -> Mem {
+        let i = &self.0;
+        let some = |r: Reg| (r != Reg::None).then_some(r);
+        let (base, index) = (some(i.memory_base()), some(i.memory_index()));
+        let rip_relative = i.is_ip_rel_memory_operand();
+        let addr_size = match base.or(index.filter(|r| r.is_gpr())) {
+            Some(r) => r.size() as u8,
+            // No register: the displacement's own size is the address size.
+            None => i.memory_displ_size() as u8,
+        };
+        Mem {
+            seg: i.memory_segment(),
+            base: base.filter(|_| !rip_relative),
+            index,
+            scale: i.memory_index_scale() as u8,
+            disp: i.memory_displacement64(),
+            rip_relative,
+            addr_size,
+            size: self.mem_size(),
+        }
+    }
+
+    /// LOCK: the read and the write of the memory operand are one atomic step. `xchg` with memory is
+    /// atomic without it.
+    pub const fn lock(&self) -> bool {
+        self.0.has_lock_prefix()
+    }
+
+    /// REP on a string instruction, REPE on `cmps` and `scas`. False on others, where the byte is
+    /// ignored (`rep ret`).
+    pub const fn rep(&self) -> bool {
+        self.0.is_string_instruction() && self.0.has_rep_prefix()
+    }
+
+    /// REPNE on a string instruction.
+    pub const fn repne(&self) -> bool {
+        self.0.is_string_instruction() && self.0.has_repne_prefix()
+    }
+
+    /// Where control goes next.
+    pub fn flow(&self) -> Flow {
+        self.0.flow_control()
+    }
+
+    /// Whether a translated block has to end here: a branch, a trap, or no instruction at all.
+    pub fn ends_block(&self) -> bool {
+        self.flow() != Flow::Next
+    }
+
+    /// Whether it raises #GP outside ring 0. Those that depend on more than the ring (`in` and `cli`
+    /// on IOPL, `rdtsc` on CR4.TSD) are for the caller to judge.
+    pub fn privileged(&self) -> bool {
+        self.0.is_privileged()
+    }
+
+    /// What it does to RFLAGS.
+    pub fn flags(&self) -> Flags {
+        Flags {
+            read: rflags(self.0.rflags_read()),
+            written: rflags(self.0.rflags_written()),
+            cleared: rflags(self.0.rflags_cleared()),
+            set: rflags(self.0.rflags_set()),
+            undefined: rflags(self.0.rflags_undefined()),
+        }
+    }
+}
+
+/// iced's flag bits as RFLAGS' own.
+fn rflags(bits: u32) -> u64 {
+    use iced_x86::RflagsBits as B;
+    const MAP: [(u32, u64); 9] = [
+        (B::CF, 1),
+        (B::PF, 1 << 2),
+        (B::AF, 1 << 4),
+        (B::ZF, 1 << 6),
+        (B::SF, 1 << 7),
+        (B::IF, 1 << 9),
+        (B::DF, 1 << 10),
+        (B::OF, 1 << 11),
+        (B::AC, 1 << 18),
+    ];
+    MAP.iter().filter(|(b, _)| bits & b != 0).fold(0, |all, (_, f)| all | f)
+}
