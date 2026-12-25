@@ -106,11 +106,15 @@ jobs:
           name: use-bins
           path: bins/
           retention-days: 7
+      # The translator's comparison with the real CPU needs it.
+      - if: steps.plan.outputs.tests
+        uses: ./.github/actions/enable-kvm
       - name: Other branches' emu
         if: steps.plan.outputs.emus
         env:
           EMUS: ${{ steps.plan.outputs.emus }}
           TESTS: ${{ steps.plan.outputs.tests }}
+          EMU_X86DIFF_NEEDS_KVM: 1
         run: |
           mkdir -p more
           cp bins/load bins/libfresh.so bins/load.dex more/
@@ -121,7 +125,7 @@ jobs:
             git fetch -q --depth 1 origin "$branch"
             git checkout -qf FETCH_HEAD
             echo "$name: $branch $(git rev-parse HEAD)" | tee -a more/emus
-            for package in $TESTS; do cargo test --locked --release -p "$package"; done
+            for package in $TESTS; do cargo test --locked --release -p "$package" -- --nocapture; done
             cargo build --locked --profile dist -p simee-emu
             cp target/dist/emu "more/emu-$name"
             if grep -q '"EMU_X86_BOARD=qemu runs"' apps/emu/src/software.rs; then echo soft; else echo native; fi > "more/emu-$name.board"
