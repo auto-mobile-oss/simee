@@ -40,6 +40,9 @@ jobs:
       - name: Several vCPUs, long enough for what is rare
         if: ${{ !cancelled() }}
         run: for _ in $(seq 10); do timeout 5m cargo test --locked --release -p simee-emu-x86soft --test smp || exit 1; done
+      - name: What serializing costs here
+        if: ${{ !cancelled() }}
+        run: timeout 5m cargo test --locked --release -p simee-emu-x86run --test speed -- --ignored --nocapture speed_of_serializing
       - name: Memory order
         if: ${{ !cancelled() }}
         run: for _ in 1 2 3; do timeout 8m cargo test --locked --release -p simee-emu-x86soft --test litmus || exit 1; done
