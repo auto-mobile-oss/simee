@@ -2,7 +2,7 @@
 //! With several vCPUs all of them run the same code ([`Guest::with`], [`bring_up`]).
 #![allow(dead_code)]
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
@@ -54,6 +54,8 @@ pub const SAY: u32 = 0x3f8;
 pub const EXIT: u32 = 0xf4;
 /// A read sends the message the test left in [`Port::answer`].
 pub const ASK: u32 = 0x60;
+/// Reading a byte here gives [`Ports::told`].
+pub const TOLD: u32 = 0x61;
 
 struct Hosts;
 
@@ -72,6 +74,8 @@ pub struct Ports {
     pub mmio: Mutex<Vec<(u64, Vec<u8>)>>,
     /// What the machine said of each message: whether somebody took it.
     pub taken: Mutex<Vec<bool>>,
+    /// What the test has to say to the guest. Not in memory: a run that is checked must find that as it was.
+    pub told: AtomicU8,
     machine: OnceLock<Weak<Machine>>,
     asked: AtomicU64,
 }
@@ -91,6 +95,9 @@ impl Board for Ports {
     }
     fn port_read(&self, _: usize, port: u16, into: &mut [u8]) {
         into.fill(0);
+        if u32::from(port) == TOLD {
+            into[0] = self.told.load(Ordering::SeqCst);
+        }
         if u32::from(port) == ASK {
             into[0] = self.asked.fetch_add(1, Ordering::Relaxed) as u8;
             if let Some(message) = *self.answer.lock().expect("no panic") {

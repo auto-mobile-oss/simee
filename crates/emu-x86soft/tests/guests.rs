@@ -284,7 +284,6 @@ fn a_timer_too_fast_to_follow_leaves_time_for_the_guest() {
 #[test]
 fn code_in_host_memory_goes_with_it() {
     const WINDOW: u64 = 0x1000_0000;
-    const FLAG: u64 = 0x18_0000;
     let code = assemble(64, CODE, |a| {
         let (mut again, mut wait) = (a.create_label(), a.create_label());
         a.xor(ebx, ebx)?;
@@ -294,7 +293,8 @@ fn code_in_host_memory_goes_with_it() {
         say(a, eax)?;
         a.inc(ebx)?;
         a.set_label(&mut wait)?;
-        a.cmp(dword_ptr(FLAG), ebx)?;
+        a.in_(al, TOLD as i32)?;
+        a.cmp(al, bl)?;
         a.jb(wait)?;
         a.cmp(ebx, 3)?;
         a.jb(again)?;
@@ -316,7 +316,7 @@ fn code_in_host_memory_goes_with_it() {
                 }
                 g.machine.unmap_host(WINDOW, 1 << 16).expect("mapped");
                 g.machine.map_host(window(n), WINDOW).expect("nothing is there");
-                g.word(FLAG, n.into());
+                g.ports.told.store(n, Ordering::SeqCst);
             }
         });
         assert_eq!((ran.end, ran.said), (End::Stopped, vec![0, 1, 2]), "{engine:?}");
