@@ -331,7 +331,8 @@ fn fields(mut b: &[u8]) -> Option<Vec<(u64, Wire<'_>)>> {
         let value = match tag & 7 {
             0 => Wire::Varint(varint(&mut b)?),
             2 => {
-                let (value, rest) = b.split_at_checked(usize::try_from(varint(&mut b)?).ok()?)?;
+                let len = usize::try_from(varint(&mut b)?).ok()?;
+                let (value, rest) = b.split_at_checked(len)?;
                 b = rest;
                 Wire::Bytes(value)
             }
