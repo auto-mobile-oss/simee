@@ -43,6 +43,8 @@ pub struct Moving {
     lax: bool,
     /// Make them where the program is, for once.
     pub plain: bool,
+    /// The area knows the code memory, without which it keeps no jumps. It does after its first run.
+    knows: bool,
     /// Every block has one spot of this kind missing in its list.
     leave_out: Option<What>,
     left_out: u64,
@@ -112,6 +114,7 @@ impl Cpu {
             first: 0,
             lax: false,
             plain: false,
+            knows: false,
             leave_out: None,
             left_out: 0,
             moves: Moves::default(),
@@ -174,23 +177,45 @@ impl Cpu {
         Way { seen: self.seen, misses: self.area.misses(), tallies: Tally::ALL.iter().map(|t| self.area.tally(*t)).collect() }
     }
 
-    /// Forgets what the program before left behind, where the way is looked at.
+    /// Before a program whose way is looked at: nothing depends on the one before it.
     pub fn settle(&mut self) {
-        if self.moving.is_some() {
-            self.area.take_requests();
+        let Some(m) = &mut self.moving else { return };
+        if self.next > CACHE - (2 << 20) {
+            (self.code, self.table, self.next) = (CodeMemory::new(CACHE).expect("code memory"), Table::default(), 0);
+            m.knows = false;
         }
+        if !std::mem::replace(&mut m.knows, true) {
+            let seen = self.seen;
+            let block = self.put(key(HERE), made(HERE, 7, &[0xe9, 0xfb, 0, 0, 0]).expect("a block").0);
+            assert_eq!(leaves_to(self, HERE, block), HERE + 0x100);
+            self.seen = seen;
+        }
+        self.area.take_requests();
     }
 
-    /// Runs the program again with blocks made where it is, and says what was counted otherwise. `before`: what had been when it ran first.
-    pub fn same_way(&mut self, before: Way, program: &Program, state: &CpuState, mut random: Random) -> Result<(), String> {
+    /// Runs the program again with blocks made where it is, and says what was counted otherwise. `before`: what had been when it ran first,
+    /// and `got` how that ended, but for the `undefined` flags.
+    pub fn same_way(
+        &mut self,
+        before: Way,
+        program: &Program,
+        state: &CpuState,
+        mut random: Random,
+        got: &End,
+        undefined: u64,
+    ) -> Result<(), String> {
         let first = self.way();
         self.seen = before.seen;
         self.settle();
         self.moving.as_mut().expect("moving").plain = true;
-        self.run(program, state, &mut random);
+        let end = self.run(program, state, &mut random);
         self.moving.as_mut().expect("moving").plain = false;
         let second = self.way();
         self.seen = first.seen;
+        let of = |e: &End| (e.fault, e.state.rip, e.state.gpr, e.state.rflags & !undefined);
+        if of(&end) != of(got) {
+            return Err(format!("the end is {:x?}, not {:x?}", of(got), of(&end)));
+        }
         let plain = Seen { moved: first.seen.moved, moved_long: first.seen.moved_long, refused: first.seen.refused, ..second.seen };
         if plain != first.seen {
             return Err(format!("{:?}\nnot {plain:?}", first.seen));
@@ -664,9 +689,13 @@ fn a_number_forced_into_a_field_of_another_length() {
 }
 
 /// Where a block at `pc` that ends in a jump leaves to.
-fn leaves_to(pc: u64, unit: &Unit) -> u64 {
+fn jumps_to(pc: u64, unit: &Unit) -> u64 {
     let mut cpu = Cpu::new();
     let block = cpu.put(key(pc), unit.clone());
+    leaves_to(&mut cpu, pc, block)
+}
+
+fn leaves_to(cpu: &mut Cpu, pc: u64, block: Block) -> u64 {
     *cpu.area.state() = CpuState { rip: pc, ..user_state() };
     let left = cpu.area.run(&cpu.code, &cpu.memory, &cpu.table, block);
     assert_eq!(left, Left::NoBlock { from: Some((block.id, 0)) });
@@ -681,14 +710,14 @@ fn an_address_forced_into_a_field_of_another_length() {
     let source = [0xe9, 0xfb, 0, 0, 0];
     let block = made(LOW, 7, &source).expect("a block");
     assert!(move_to(&block, [LOW, HERE], 7).is_none());
-    assert_eq!(leaves_to(LOW, &block.0), LOW + 0x100);
+    assert_eq!(jumps_to(LOW, &block.0), LOW + 0x100);
     // mov r11d, the target
     let mut forced = block.0;
     let field = [&[0x41, 0xbb][..], &(LOW as u32 + 0x100).to_le_bytes()].concat();
     let at = forced.code.windows(6).position(|w| w == field).expect("the target") + 2;
     forced.code[at..at + 4].copy_from_slice(&(HERE as u32 + 0x100).to_le_bytes());
-    assert_eq!(leaves_to(HERE, &forced), u64::from(HERE as u32 + 0x100));
-    assert_eq!(leaves_to(HERE, &made(HERE, 7, &source).expect("a block").0), HERE + 0x100);
+    assert_eq!(jumps_to(HERE, &forced), u64::from(HERE as u32 + 0x100));
+    assert_eq!(jumps_to(HERE, &made(HERE, 7, &source).expect("a block").0), HERE + 0x100);
 }
 
 /// Where a jump leads out of the canonical addresses there is no block at all: it faults.
@@ -703,13 +732,13 @@ fn a_block_forced_to_where_there_is_none() {
     // To where it can go, a multiple of 4096 pages before, and the addresses alone from there.
     let near = EDGE - (1 << 32);
     let mut forced = move_to(&block, [THERE, near], 7).expect("it moves");
-    assert_eq!(leaves_to(near, &forced), target(near));
+    assert_eq!(jumps_to(near, &forced), target(near));
     for s in block.1.spots.iter().filter(|s| s.what == What::Address) {
         let field = &mut forced.code[s.at as usize..][..8];
         let old = u64::from_le_bytes(field.try_into().expect("8 bytes"));
         field.copy_from_slice(&(old + (1 << 32)).to_le_bytes());
     }
-    assert_eq!(leaves_to(EDGE, &forced), target(EDGE));
+    assert_eq!(jumps_to(EDGE, &forced), target(EDGE));
     let insn = decode(&offered(), Mode::Bits64, &source, EDGE).expect("a jump");
     let mut s = CpuState { rip: EDGE, ..user_state() };
     assert_eq!(step(&mut s, &mut World::new(), &insn), Err(Exception::protection(0)));

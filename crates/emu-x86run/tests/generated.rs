@@ -247,8 +247,11 @@ fn interpret(world: &mut World, program: &Program, mut s: CpuState) -> Result<(E
 /// The state after an instruction that faulted: as before it, but #XM leaves MXCSR's flags of it, and a repeated string instruction the
 /// registers of its last whole iteration.
 fn failed(insn: &Insn, after: CpuState, before: CpuState) -> CpuState {
-    let repeated = (insn.rep() || insn.repne()) && matches!(insn.opcode().1[0], 0xa4..=0xa7 | 0xaa..=0xaf);
-    if repeated { after } else { CpuState { fpu: after.fpu, ..before } }
+    if is_repeated(insn) { after } else { CpuState { fpu: after.fpu, ..before } }
+}
+
+fn is_repeated(insn: &Insn) -> bool {
+    (insn.rep() || insn.repne()) && matches!(insn.opcode().1[0], 0xa4..=0xa7 | 0xaa..=0xaf)
 }
 
 /// Whether the result itself is undefined.
@@ -841,9 +844,14 @@ fn differs(
         }
     };
     cpu.world.ram.write(16 << 12, &memory).expect("in RAM");
-    let (before, again) = (cpu.way(), Random(random.0));
     cpu.settle();
+    let (before, again) = (cpu.way(), Random(random.0));
     let got = cpu.run(&program, start, random);
+    // RF is on in the middle of a repeated string instruction, after a step of the interpreter's that did as much as it does in one.
+    // Generated code has no such steps. With moved blocks it does such instructions here, and the interpreter in the other tests once
+    // somebody wants the vCPU, which no poll of theirs takes back. That moved blocks leave RF as others do is looked at below.
+    let in_the_middle = expect.fault.is_some() && program.insns.get(&expect.state.rip).is_some_and(is_repeated);
+    let (all_undefined, undefined) = (undefined, undefined | if cpu.moving.is_some() && in_the_middle { rflags::RF } else { 0 });
     let known = |s: &CpuState| {
         let mut s = CpuState { rflags: s.rflags & !undefined, ..s.clone() };
         // The x87's pointers to its last instruction and operand, which translated code has none of.
@@ -877,7 +885,7 @@ fn differs(
     }
     if cpu.moving.is_some() {
         cpu.world.ram.write(16 << 12, &memory).expect("in RAM");
-        if let Err(way) = cpu.same_way(before, &program, start, again) {
+        if let Err(way) = cpu.same_way(before, &program, start, again, &got, all_undefined) {
             return Err(Wrong::Way(format!("{way}\n{}\n{}", show(), cpu.origin())));
         }
     }
