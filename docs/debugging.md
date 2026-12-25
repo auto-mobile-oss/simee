@@ -77,6 +77,10 @@ simee call audio_mute  '{"device":"…","on":true}'                             
 simee call audio_route '{"device":"…","scope":"output","uid":"BlackHole2ch_UID"}'       # any host device
 ```
 
+The app that started simee needs the System Audio Recording permission: setting it up on a headless
+Mac, and what a capture says without it, is in
+[ios.md](ios.md#audio-capture-on-a-headless-mac).
+
 Microphone injection still needs a loopback device. Details: [docs/research/audio-camera.md](research/audio-camera.md).
 
 On Android, `audio_state`, `audio_volume` and `audio_mute` act on the guest's media stream over adb
