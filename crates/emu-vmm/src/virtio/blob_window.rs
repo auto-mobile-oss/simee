@@ -17,9 +17,9 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::sync::{Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 
-use emu_hvf::{GuestRam, HostRange};
+use emu_hvf::{GuestRam, HostMemory, HostRange, RamRange};
 
 use super::gpu::ShmWindow;
 
@@ -81,17 +81,25 @@ fn check_size(fd: BorrowedFd<'_>, len: u64) -> Result<(), String> {
     }
 }
 
-/// How the VM maps a host range at a guest address, and unmaps an address and length.
+type Map = Box<dyn Fn(Arc<dyn HostMemory>, u64) -> Result<(), String> + Send + Sync>;
+type MapPages = Box<dyn Fn(HostRange, u64) -> Result<(), String> + Send + Sync>;
+type Unmap = Box<dyn Fn(u64, usize) -> Result<(), String> + Send + Sync>;
+
+/// How the VM maps host memory at a guest address, and unmaps an address and length.
 pub struct Slots {
-    pub map: Box<dyn Fn(HostRange, u64) -> Result<(), String> + Send + Sync>,
-    pub unmap: Box<dyn Fn(u64, usize) -> Result<(), String> + Send + Sync>,
+    /// Maps memory that stays as long as its owner. A VM may keep that; the window keeps the memory
+    /// in any case until `unmap` has succeeded.
+    pub map: Map,
+    /// Maps the renderer's own pages, which nobody here can keep. A VM that needs an owner refuses.
+    pub pages: MapPages,
+    pub unmap: Unmap,
 }
 
 /// A blob the VM has.
 struct Mapped {
     len: usize,
     /// Emu's own mapping of its memory; none where the VM has the renderer's pages.
-    memory: Option<GuestRam>,
+    memory: Option<Arc<GuestRam>>,
 }
 
 /// Blobs mapped into the VM at `base + offset`, each from the renderer's own pages.
@@ -114,9 +122,15 @@ impl HvWindow {
         HvWindow { base, page, slots, mapped: Mutex::default() }
     }
 
-    /// Maps `host` at `offset`, all of it or nothing, and keeps `memory` until the VM has let go of it.
-    fn put(&self, offset: u64, host: HostRange, memory: Option<GuestRam>) -> Result<(), String> {
-        let len = host.len();
+    /// Has `map` map `len` bytes at the guest address of `offset`, all of them or nothing, and keeps
+    /// `memory` until the VM has let go of it.
+    fn put(
+        &self,
+        offset: u64,
+        len: usize,
+        memory: Option<Arc<GuestRam>>,
+        map: impl FnOnce(u64) -> Result<(), String>,
+    ) -> Result<(), String> {
         let end = offset.checked_add(len as u64).ok_or("past the end of the address space")?;
         let mut mapped = held(&self.mapped);
         // The last one that starts before `end` reaches furthest, since none overlap.
@@ -124,7 +138,7 @@ impl HvWindow {
             return Err("another blob is mapped there".into());
         }
         let at = self.base + offset;
-        if let Err(e) = (self.slots.map)(host, at) {
+        if let Err(e) = map(at) {
             // What it mapped before it failed: nothing else is there. A hypervisor that maps all or
             // nothing (KVM) has nothing to unmap and says so.
             return Err(match (self.slots.unmap)(at, len) {
@@ -135,11 +149,16 @@ impl HvWindow {
         mapped.insert(offset, Mapped { len, memory });
         Ok(())
     }
+
+    /// Maps the renderer's own pages at `offset`.
+    fn put_pages(&self, offset: u64, host: HostRange) -> Result<(), String> {
+        self.put(offset, host.len(), None, |at| (self.slots.pages)(host, at))
+    }
 }
 
 impl ShmWindow for HvWindow {
     fn map(&self, _id: u32, host: Option<HostRange>, offset: u64, _len: usize) -> Result<(), String> {
-        self.put(offset, host.ok_or("no host mapping")?, None)
+        self.put_pages(offset, host.ok_or("no host mapping")?)
     }
 
     fn page(&self) -> u32 {
@@ -171,7 +190,8 @@ impl Drop for HvWindow {
 /// Blobs mapped into the VM at `base + offset`, each through emu's own mapping of its descriptor.
 ///
 /// A blob the renderer doesn't export it maps for the caller instead, and it goes in as [`HvWindow`]
-/// has it. With its `ExternalBlob` feature off that is every blob but a color buffer's.
+/// has it. With its `ExternalBlob` feature off that is every blob but a color buffer's. simee's own
+/// CPU refuses those: it keeps the owner of what it maps, and the renderer's pages have none.
 pub struct BlobWindow {
     window: HvWindow,
     fds: BlobFds,
@@ -190,8 +210,9 @@ impl BlobWindow {
         if host.len() != len {
             return Err(format!("the renderer has {:#x} bytes mapped", host.len()));
         }
+        self.window.put_pages(offset, host).map_err(|e| format!("{why}; and {e}"))?;
         self.told.call_once(|| eprintln!("emu: gpu: the renderer exports no blobs ({why}): the guest gets its own pages of them"));
-        self.window.put(offset, host, None)
+        Ok(())
     }
 }
 
@@ -205,9 +226,9 @@ impl ShmWindow for BlobWindow {
             return self.map_pages(id, offset, len, &why);
         }
         let at = self.window.base + offset;
-        let memory = self.fds.map(id, len, |fd| GuestRam::map_shared(at, len as u64, fd, 0).map_err(|e| e.to_string()))?;
-        let host = memory.host_range(at, len).ok_or("no host mapping")?;
-        self.window.put(offset, host, Some(memory))
+        let memory = Arc::new(self.fds.map(id, len, |fd| GuestRam::map_shared(at, len as u64, fd, 0).map_err(|e| e.to_string()))?);
+        let host = Arc::new(RamRange::new(memory.clone(), at, len).ok_or("no host mapping")?);
+        self.window.put(offset, len, Some(memory), |at| (self.window.slots.map)(host, at))
     }
 
     fn page(&self) -> u32 {
@@ -226,7 +247,6 @@ impl ShmWindow for BlobWindow {
 #[cfg(test)]
 mod tests {
     use std::io::Write;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     use super::*;
@@ -255,6 +275,7 @@ mod tests {
         });
         let slots = Slots {
             map: Box::new(|_, _| Ok(())),
+            pages: Box::new(|_, _| panic!("each has a descriptor")),
             unmap: Box::new(move |_, _| if refusing.load(Ordering::Relaxed) { Err("no memory".into()) } else { Ok(()) }),
         };
         let pages: HostPages = Box::new(|_| Err("external blob enabled".into()));
@@ -274,17 +295,20 @@ mod tests {
             Arc::new(Vm { pages: Mutex::default(), room: u32::MAX.into() })
         }
 
+        fn map(&self, host: HostRange, at: u64) -> Result<(), String> {
+            for i in (0..host.len()).step_by(PAGE) {
+                let room = self.room.load(Ordering::Relaxed);
+                self.room.store(room.checked_sub(1).ok_or("no memory")?, Ordering::Relaxed);
+                held(&self.pages).insert(at + i as u64, host.as_ptr() as usize + i);
+            }
+            Ok(())
+        }
+
         fn slots(self: &Arc<Vm>) -> Slots {
-            let (map, unmap) = (self.clone(), self.clone());
+            let (map, pages, unmap) = (self.clone(), self.clone(), self.clone());
             Slots {
-                map: Box::new(move |host, at| {
-                    for i in (0..host.len()).step_by(PAGE) {
-                        let room = map.room.load(Ordering::Relaxed);
-                        map.room.store(room.checked_sub(1).ok_or("no memory")?, Ordering::Relaxed);
-                        held(&map.pages).insert(at + i as u64, host.as_ptr() as usize + i);
-                    }
-                    Ok(())
-                }),
+                map: Box::new(move |host, at| map.map(host.range(), at)),
+                pages: Box::new(move |host, at| pages.map(host, at)),
                 unmap: Box::new(move |at, len| {
                     let mut pages = held(&unmap.pages);
                     let before = pages.len();
@@ -336,6 +360,28 @@ mod tests {
         refuse.store(false, Ordering::Relaxed);
         w.unmap(0x8000, LEN).expect("unmapped");
         assert_eq!(first_byte(&w, 0x8000), None);
+    }
+
+    /// A VM that keeps the memory's owner lets go of it when it unmaps, and then nobody has it.
+    #[test]
+    fn a_vm_that_keeps_the_memory_is_given_its_owner() {
+        let kept = Arc::new(Mutex::new(None::<Arc<dyn HostMemory>>));
+        let (mut w, _, _) = window();
+        let (at_map, at_unmap) = (kept.clone(), kept.clone());
+        w.window.slots.map = Box::new(move |host, at| {
+            assert_eq!((at, host.range().len()), (BASE + 0x8000, LEN));
+            *held(&at_map) = Some(host);
+            Ok(())
+        });
+        w.window.slots.unmap = Box::new(move |_, _| {
+            *held(&at_unmap) = None;
+            Ok(())
+        });
+        w.map(7, None, 0x8000, LEN).expect("mapped");
+        let memory = Arc::downgrade(held(&w.window.mapped)[&0x8000].memory.as_ref().expect("its own mapping"));
+        assert_eq!(memory.strong_count(), 2, "the window's and the VM's");
+        w.unmap(0x8000, LEN).expect("unmapped");
+        assert_eq!(memory.strong_count(), 0);
     }
 
     #[test]
@@ -458,6 +504,13 @@ mod tests {
         assert_eq!(vm.at(0x8000), Some(host.as_ptr() as usize));
         w.unmap(0x8000, LEN).expect("unmapped");
         assert_eq!(vm.len(), 0);
+        // A VM that keeps the owner of what it maps: these pages have none.
+        let mut w = BlobWindow::new(vm.window(), Box::new(|_| Err("no blob to export".into())), Box::new(move |_| Ok(host)));
+        w.window.slots.map = Box::new(|_, _| panic!("nobody owns the renderer's pages"));
+        w.window.slots.pages = Box::new(|_, _| Err("no owner".into()));
+        let said = w.map(7, None, 0x8000, LEN).expect_err("refused");
+        assert!(said.starts_with("no blob to export; and no owner"), "{said}");
+        assert!(held(&w.window.mapped).is_empty());
         // Neither: the reasons are both told.
         let (mut w, _, _) = window();
         w.fds = BlobFds::new(Box::new(|_| Err("no descriptor".into())));

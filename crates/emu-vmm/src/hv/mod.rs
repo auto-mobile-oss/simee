@@ -13,8 +13,9 @@
 //!   `start_vcpus(&Arc<Self>, &Arc<Cpus>, entry, dtb)`, which runs the vCPU threads until the
 //!   machine stops. It implements [`crate::vcpu::ForceExit`], which [`crate::vcpu::Cpus`] uses to
 //!   stop them.
-//! - `map_raw(HostRange, ipa)` / `unmap_raw(ipa, len)`: host memory the VMM doesn't own (the GPU
-//!   renderer's host-visible blobs) mapped into the guest from any thread.
+//! - `map_raw(HostRange, ipa)` / `unmap_raw(ipa, len)`: host memory that isn't the guest's RAM (the
+//!   GPU's host-visible blobs) mapped into the guest from any thread. Every target that boots Android
+//!   has `map_memory` (memory with an owner), `map_pages` (without one) and `unmap_memory` over them.
 //! - `Error` and `HostRange`.
 //!
 //! The x86 backends (`hv_whpx`, the Windows Hypervisor Platform; `hv_kvm_x86`, KVM on x86_64
@@ -22,7 +23,8 @@
 //! `new(cpus)`, `map_ram(&Arc<GuestRam>)`, `interrupt_controller() -> ApicInfo`, `injector()`
 //! (what the IOAPIC delivers through, [`crate::x86::inject::Inject`]), `guest_phys_bits()` and
 //! `start_vcpus(&Arc<Self>, &Arc<Cpus>, &LongModeState, eoi)`, also implementing `ForceExit`; the
-//! x86 machine (`crate::x86::machine`) is its consumer.
+//! x86 machine (`crate::x86::machine`) is its consumer. It goes through `x86::Hypervisor`, an enum of the
+//! backends the host has: which one runs a guest is chosen when its machine is built (#4830).
 //!
 //! The seam sits above the vCPU run loop, not at the raw vCPU calls: hypervisors differ in what
 //! they handle in the kernel (Hypervisor.framework leaves WFI wakeups and PSCI to the VMM and
@@ -40,20 +42,45 @@ pub use kvm::*;
 mod kvm_notify;
 #[cfg(any(hv_kvm, hv_kvm_x86))]
 mod kvm_raw;
-#[cfg(hv_kvm_x86)]
-pub use kvm_raw::slots_line;
+// On x86-64 these are KVM's alone: `map_memory`, `map_pages` and `unmap_memory` ask the CPU that runs the guest.
 #[cfg(any(hv_kvm, hv_kvm_x86))]
 pub use kvm_raw::{map_raw, unmap_raw};
 #[cfg(hv_kvm_x86)]
 mod kvm_x86;
-#[cfg(hv_kvm_x86)]
-pub use kvm_x86::*;
+#[cfg(any(hv_kvm_x86, test))]
+pub(crate) mod soft_x86;
+#[cfg(test)]
+mod stub;
 #[cfg(hv_whpx)]
 mod whpx;
-#[cfg(hv_whpx)]
-pub use whpx::*;
+#[cfg(any(hv_x86, test))]
+pub mod x86;
+#[cfg(hv_x86)]
+pub use x86::Hypervisor;
+#[cfg(hv_kvm_x86)]
+pub use x86::{map_memory, map_pages, unmap_memory};
 
 use std::sync::Arc;
+
+/// Maps host memory that isn't the guest's RAM (a GPU blob's) at `ipa` of the running guest. Callable from any thread.
+/// The hypervisor keeps no owner: the caller has `host`'s memory stay until [`unmap_memory`].
+#[cfg(hv)]
+pub fn map_memory(host: Arc<dyn emu_hvf::HostMemory>, ipa: u64) -> anyhow::Result<()> {
+    map_pages(host.range(), ipa)
+}
+
+/// [`map_memory`] for pages without an owner: the renderer's own, which it may free while they are mapped.
+#[cfg(hv)]
+pub fn map_pages(host: HostRange, ipa: u64) -> anyhow::Result<()> {
+    let call = if cfg!(hv_kvm) { "KVM memory slot" } else { "hv_vm_map" };
+    map_raw(host, ipa).map_err(|e| anyhow::anyhow!("{call}: {e}"))
+}
+
+/// Takes away what [`map_memory`] or [`map_pages`] mapped.
+#[cfg(hv)]
+pub fn unmap_memory(ipa: u64, len: usize) -> anyhow::Result<()> {
+    Ok(unmap_raw(ipa, len)?)
+}
 
 /// A guest store the hypervisor may complete in the kernel: `value` (4 bytes) to `addr`, or any
 /// store there with `None`, after which `on` runs on a host thread. A virtio-mmio QueueNotify is
@@ -84,7 +111,7 @@ pub struct GicInfo {
 }
 
 /// What an x86 backend calls with the vector of a level-triggered interrupt the guest has EOI'd.
-#[cfg(hv_x86)]
+#[cfg(any(hv_x86, test))]
 pub type Eoi = Arc<dyn Fn(u8) + Send + Sync>;
 
 /// The x86 interrupt controller a backend provides: where the local APIC is and whether the
