@@ -22,9 +22,9 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 3
       matrix:
-        n: [1, 2]
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,8 +36,24 @@ jobs:
           cat /sys/devices/system/clocksource/clocksource0/current_clocksource
           sudo dmesg | grep -i 'tsc\|clocksource\|hyper-v' | head -40
           grep -m1 ^flags /proc/cpuinfo | tr ' ' '\n' | grep tsc | tr '\n' ' '
+      - id: model
+        run: grep -q 8573C /proc/cpuinfo && echo wanted=1 >> "$GITHUB_OUTPUT" || true
+      - run: python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
+      - name: Kernels
+        env:
+          TIMES: ${{ steps.model.outputs.wanted && '150' || '25' }}
+        run: |
+          export SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" SIMEE_X86_CPUS=4
+          cargo test --locked --release -p simee-emu-x86soft --test kernel --no-run
+          for n in $(seq "$TIMES"); do
+            SIMEE_X86_TIMES=1 timeout 2m cargo test --locked --release -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_runs > "$RUNNER_TEMP/k$n" 2>&1 || echo "boot $n failed"
+          done
+          echo "warps: $(cat "$RUNNER_TEMP"/k* | grep -c 'TSC warp')"
+          grep -h -B2 -A2 'TSC warp' "$RUNNER_TEMP"/k* || true
+          grep -ho 'TIME .*' "$RUNNER_TEMP/k1" | sort | uniq -c | head -80
       - name: The host's CPUs
+        if: steps.model.outputs.wanted
         run: timeout 10m cargo test --locked --release -p simee-emu-x86run --test tsc -- --ignored --nocapture
       - name: The guest's
-        if: ${{ !cancelled() }}
+        if: steps.model.outputs.wanted
         run: EMU_TEST_TSC_ROUNDS=3000000 timeout 15m cargo test --locked --release -p simee-emu-x86soft --test tsc -- --nocapture

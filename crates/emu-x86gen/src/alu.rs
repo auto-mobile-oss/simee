@@ -434,6 +434,9 @@ impl Shape {
     fn two_bytes(&mut self, insn: &Insn, raw: &Raw, size: u8) -> Option<()> {
         let byte = raw.opcode.byte;
         let sized = if byte & 1 == 0 { 1 } else { size };
+        if matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Lfence) {
+            eprintln!("TIME {:?} at {:x}", insn.op(), insn.pc());
+        }
         // A mandatory prefix, or a feature the model lacks, makes these other instructions: go by the name.
         match insn.op() {
             // endbr64 without CET, the long nops and the prefetches.
