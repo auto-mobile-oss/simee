@@ -166,7 +166,7 @@ Three kinds of operand, chosen when the block is translated:
    Estimated at 20 to 30 cycles.
 2. Then Rust walks with `emu_x86walk::walk`, which sets the accessed and dirty bits and names the fault. At least 6 to 9
    ns for the walk and 7 to 11 for the call (measured, tables in cache).
-3. The entry goes in both tables and the instruction runs again. An access that crosses a page is interpreted.
+3. The entry goes in the first and the second table and the instruction runs again. An access that crosses a page is interpreted.
 
 **The write tag is set only if** the page is writable, its dirty bit is set, and it holds no translated code. So the first
 write to a clean page walks and sets the bit, as the manuals require.
@@ -178,8 +178,8 @@ tags before piece 13: the cache keeps marks only for the pages of RAM, so each s
 ### Processes, kernel and user
 
 - **The kernel's table and each process's are separate**, and the generator knows which to use: user code has only user pages, and
-  kernel code touches user pages only between `stac` and `clac`, because the guest is offered SMAP. Inside those it tries
-  the user table, and the stub tries the other on a miss. While CR4.SMAP is off, all kernel code runs in that mode.
+  kernel code touches user pages only between `stac` and `clac`, because the guest is offered SMAP. Between those it is code of
+  another mode, with a third table that has pages of both kinds. While CR4.SMAP is off, all kernel code runs in that mode.
 - **A PCID gets a view**: the area's pages (state, kernel table, kernel jump cache) mapped at one more address, followed
   by that process's own table and jump cache. Changing process is one `wrgsbase`, and every offset stays the same. Eight
   views a vCPU, reused oldest first; Linux keeps six PCIDs a CPU.
@@ -240,7 +240,11 @@ stop-the-world request is seen**. A string instruction polls every page. Estimat
 under 1 ms when each of 4,096 instructions takes the slow path. A signal would cost 2.5 to 4.8 µs and could land between any two
 host instructions; a poll reaches a running thread in 52 to 158 ns (measured).
 
-With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `iret` raise it again.
+With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `iret` raise it again. `cli`, `sti`, `pushfq` and
+`popfq` run in generated code; an `sti` or `popfq` that would let a waiting interrupt in leaves for the interpreter instead.
+
+**An instruction for the interpreter** leaves by a stub that takes its address, so no point is looked up, and what follows it is
+entered by the jump cache when that has it.
 
 ## 4. The code cache
 
@@ -371,6 +375,7 @@ SHA and AES run as they are. PCLMULQDQ, MOVBE and BMI would too, but offering th
 - `EMU_X86_CHECK=1` runs every block twice, interpreted, on a copy of the state with its stores kept aside, and generated,
   and compares them. It finds what random states don't reach. In any build: it takes a kernel to use it on, and a debug
   build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.
+  Of one repeated string instruction it checks the first pages only, or a long one would take minutes.
 
 ## 8. The crates
 
