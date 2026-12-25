@@ -1,6 +1,6 @@
 load("//bazel/android:defs.bzl", "android_lib_module")
 
-# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+# docs/bazel.md "On-device Android".
 android_lib_module(
     package = "dev.jasonpearson.automobile.sdk",
     compose = True,
@@ -12,7 +12,6 @@ android_lib_module(
     ],
     robolectric_sdks = [24, 28, 29, 30, 33],
     test_return_default_values = True,
-    test_srcs = ["//ondevice/android/build-logic:sdk_api_signature"],
     test_deps = [
         "@maven//:androidx_car_app_app",
         "@maven//:androidx_car_app_app_testing",

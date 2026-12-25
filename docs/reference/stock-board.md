@@ -190,6 +190,22 @@ up and clears it below 33 and when the AVD's level is unknown (`guest_id_aa64pfr
 libraries with `PROT_BTI`, which WebView 91's renderer sandbox kills (#2178). Every other field
 is the host's. Decided 2026-12-07 (#2271); the API 30/33/36 boots are not yet checked on a device.
 
+## The x86_64 board, seen from the guest
+
+`scripts/ci/x86-guest-compare.sh` boots API 36 `default` x86_64 on simee's own board, on QEMU and on
+stock (emulator 37.3.10), and `scripts/ci/x86-guest-differences.toml` lists every difference with its
+reason (#4822; first run 2026-12-25). From stock's tables and sysfs there:
+
+- The DSDT's COM1 (#2301): `_HID` `PNP0501`, `_UID` 1 and a `_CRS` (I/O `0x3f8`, 8 ports, IRQ 4)
+  byte for byte the same as emu's. Stock writes `_UID` as `OneOp` where emu writes a byte constant, the
+  same number to the guest. Its `_STA` reads the port's enable bit from the PIIX and answers 0x0f; emu
+  has none, which ACPI defines as 0x0f. Stock's sits under `\_SB.PCI0.ISA`, emu's under `\_SB`. Both
+  guests bind `ttyS0` to it.
+- The goldfish devices are ACPI devices at fixed addresses: the battery `GFSH0001` at `0xff010000`
+  (interrupt 16), the pipe `GFSH0003` (interrupt 18), `goldfish_sync` `GFSH0006` (interrupt 21).
+- The guest's clock source is kvm-clock and its CPU a model of stock's own ("Android virtual
+  processor", no AVX, no TSC deadline timer).
+
 ## Facts that cost time to find
 
 - Fresh userdata is a qcow2 image that already contains an **empty ext4 filesystem**. The

@@ -344,20 +344,13 @@ class NavigationTest {
 ## Building from Source
 
 ```bash
-cd android
-./gradlew :auto-mobile-sdk:build
+bazel build --config=android //ondevice/android/auto-mobile-sdk
 ```
 
 ## Running Tests
 
 ```bash
-./gradlew :auto-mobile-sdk:test
-```
-
-## Publishing
-
-```bash
-./gradlew :auto-mobile-sdk:publishToMavenCentral
+bazel test --config=android //ondevice/android/auto-mobile-sdk:tests
 ```
 
 ## License

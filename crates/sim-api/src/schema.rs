@@ -54,7 +54,12 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "state" if method == "app_links" => Doc,
         // An app's lifecycle (#2442): the state waited for and the crash's signal are names.
         "state" if method == "wait_for_app_state" => Str,
+        // The playback state waited for, and the stream a volume is of (#2520).
+        "state" if method == "media_session" => Str,
+        "stream" if method == "audio_volume" => Str,
         "signal" if method == "crash_app" => Str,
+        // A number or a name (`TERM`, `SIGTERM`).
+        "signal" => Doc,
         "kill" if method == "background_app" => Bool,
         // pinch, multi_touch and drag_path (#1176): drag_path's points are {x, y, duration_ms?}.
         "points" if method == "drag_path" => Objects,
@@ -372,7 +377,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "animation_scale" | "time_s" | "offset_s" => Num,
         "screen_timeout_ms" => Int,
         // settings (#2444): an Android user id or `current` (a number is taken too).
-        "user" if method == "settings" || method == "content" => Str,
+        "user" if method == "settings" || method == "content" => Doc,
         // content (#2476): the provider's URI, its query's columns, selection and order, a call's
         // method and argument, and an insert or update's column values.
         "uri" | "where" | "sort" | "method" | "arg" => Str,
@@ -380,7 +385,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "values" if method == "content" => Obj,
         // key on Android (#2437): a KEYCODE_* name or number, or a `+`-joined combination; the
         // modifiers held first; whether to hold it as a long press.
-        "android_keycode" => Str,
+        "android_keycode" => Doc,
         // intent and app_links on Android (#2440): the intent's parts; the user and flags take a name or a number;
         // app_links' state is a name or a code.
         "component" => Str,
@@ -392,7 +397,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // open_url on iOS (#3052): where a universal link goes (auto, app).
         "route" => Str,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
-        "user" if method == "install" => Str,
+        "user" if method == "install" => Doc,
         "reset_data" | "allow_destructive_recovery" if method == "install" => Bool,
         "bundle" if method == "install" => Obj,
         "keep_data" if method == "uninstall" => Bool,
@@ -481,7 +486,6 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "first_port"
         | "usage"
         | "pid"
-        | "signal"
         | "ticks"
         | "pressure"
         | "level"
@@ -934,8 +938,73 @@ const OWN_REFUSAL: &[(&str, &[&str])] = &[
 /// every flag they have, set or not. A method not in [`METHODS`] is left to its own
 /// dispatcher, and a call whose params aren't an object has none to check.
 pub fn check_known(method: &str, p: &Value) -> Result<(), String> {
-    let Some(given) = p.as_object() else { return Ok(()) };
+    match input_schema(method) {
+        Some(schema) => check_names(method, &schema, p),
+        None => Ok(()),
+    }
+}
+
+/// [`check_known`], then that each parameter given has the type the schema publishes: a value of
+/// another type was read as if it were absent, and the call ran with the default (#4846).
+pub fn check_params(method: &str, p: &Value) -> Result<(), String> {
     let Some(schema) = input_schema(method) else { return Ok(()) };
+    check_names(method, &schema, p)?;
+    let Some(given) = p.as_object() else { return Ok(()) };
+    for (key, value) in given.iter().filter(|(_, v)| !v.is_null()) {
+        if let Some(want) = schema["properties"].get(key).and_then(|prop| mistyped(prop, value)) {
+            let quoted = if value.is_number() && want == "a string" { format!(" (write it as \"{value}\")") } else { String::new() };
+            return Err(format!("`{key}` must be {want}, not {value}{quoted}"));
+        }
+    }
+    Ok(())
+}
+
+/// What `value` should have been, when its type isn't one that `prop` (a parameter's schema) takes.
+fn mistyped(prop: &Value, value: &Value) -> Option<String> {
+    let types: Vec<&str> = match &prop["type"] {
+        Value::String(t) => vec![t],
+        Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
+        _ => return None,
+    };
+    if !types.iter().any(|t| is_a(value, t)) {
+        return Some(types.iter().map(|t| type_words(t, prop)).collect::<Vec<_>>().join(" or "));
+    }
+    let item = prop["items"]["type"].as_str()?;
+    value.as_array()?.iter().any(|v| !is_a(v, item)).then(|| type_words("array", prop))
+}
+
+fn is_a(v: &Value, ty: &str) -> bool {
+    match ty {
+        "string" => v.is_string(),
+        "number" => v.is_number(),
+        "integer" => v.is_i64() || v.is_u64(),
+        "boolean" => v.is_boolean(),
+        "array" => v.is_array(),
+        "object" => v.is_object(),
+        _ => true,
+    }
+}
+
+fn type_words(ty: &str, prop: &Value) -> String {
+    let range = match (&prop["minimum"], &prop["maximum"]) {
+        (Value::Number(min), Value::Number(max)) => format!(" from {min} to {max}"),
+        _ => String::new(),
+    };
+    match ty {
+        "string" => "a string".into(),
+        "number" => format!("a number{range}"),
+        "integer" => format!("a whole number{range}"),
+        "boolean" => "true or false".into(),
+        "array" => match prop["items"]["type"].as_str() {
+            Some(item) => format!("a list of {item}s"),
+            None => "a list".into(),
+        },
+        _ => "an object".into(),
+    }
+}
+
+fn check_names(method: &str, schema: &Value, p: &Value) -> Result<(), String> {
+    let Some(given) = p.as_object() else { return Ok(()) };
     let known = &schema["properties"];
     let unknown: Vec<&String> = given
         .iter()
@@ -1069,7 +1138,9 @@ fn property(method: &str, param: &Param) -> Value {
         // An intent's flags and user take a name or a number (flags a list of them too): no example
         // (the rule lines below are a budget's).
         Some(Ty::Doc) if param.name == "flags" => json!({"type": ["string", "integer", "array"]}),
-        Some(Ty::Doc) if param.name == "user" => json!({"type": ["string", "integer"]}),
+        Some(Ty::Doc) if matches!(param.name.as_str(), "user" | "signal" | "android_keycode" | "state") => {
+            json!({"type": ["string", "integer"]})
+        }
         // `wait_settled` (#4465): a switch, or the wait's settings.
         Some(Ty::Doc) if param.name == "wait_settled" => json!({"type": ["boolean", "object"]}),
         // observe's and watch's display: an id from the frame's displays, `active` or `all` (#4476).
@@ -1146,6 +1217,29 @@ mod tests {
 
     use super::*;
     use sim_core::platform::Platform;
+
+    /// Every typed parameter of every method refuses a value of another type, by its name (#4846).
+    #[test]
+    fn a_value_of_the_wrong_type_is_refused_on_every_method() {
+        let mut checked = 0;
+        for (method, ..) in METHODS {
+            let schema = input_schema(method).expect("a schema");
+            for (name, prop) in schema["properties"].as_object().expect("properties") {
+                let Some(ty) = prop["type"].as_str() else { continue };
+                let wrong = if ty == "string" { json!(26.5) } else { json!("banana") };
+                let err = check_params(method, &json!({name.as_str(): wrong})).expect_err("the wrong type");
+                assert!(err.starts_with(&format!("`{name}` must be ")), "{method}: {err}");
+                assert_eq!(sim_core::error_detail::classify(&err).code, "bad_request", "{method}: {err}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 1000, "{checked}");
+        let said = |method: &str, p: Value| check_params(method, &p).expect_err("refused");
+        assert_eq!(said("create", json!({"runtime": 26.5})), "`runtime` must be a string, not 26.5 (write it as \"26.5\")");
+        assert!(said("wait_idle", json!({"timeout_ms": "banana"})).contains("number"));
+        assert!(said("exec", json!({"program": "id", "args": [1]})).contains("a list of strings"));
+        assert_eq!(check_params("wait_idle", &json!({"timeout_ms": null})), Ok(()));
+    }
 
     fn schema(method: &str) -> Value {
         input_schema(method).unwrap_or_else(|| panic!("{method} is a method"))
