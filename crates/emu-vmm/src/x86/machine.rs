@@ -408,7 +408,8 @@ pub(crate) use run::{Host, start_with};
 pub use run::{Running, X86Config, start};
 
 /// The machine on a hypervisor backend.
-#[cfg(hv_x86)]
+#[cfg(any(hv_x86, test))]
+#[cfg_attr(not(hv_x86), allow(dead_code))]
 mod run {
     use std::sync::{Arc, OnceLock, Weak};
     use std::thread::JoinHandle;
@@ -419,7 +420,7 @@ mod run {
 
     use super::{Board, Timers, load};
     use crate::clock::GuestClock;
-    use crate::hv::Hypervisor;
+    use crate::hv::x86::Hypervisor;
     use crate::vcpu::{Cpus, StopReason};
     use crate::x86::acpi::AcpiConfig;
     use crate::x86::boot::ram_regions;
@@ -525,6 +526,7 @@ mod run {
     }
 
     /// Builds the machine `cfg` describes and starts its vCPUs.
+    #[cfg(hv_x86)]
     pub fn start(cfg: X86Config) -> anyhow::Result<Running> {
         start_with(cfg, |_, _| Ok(()))
     }
@@ -539,8 +541,18 @@ mod run {
     }
 
     /// [`start`], with `attach` adding devices to the board before the vCPUs run.
+    #[cfg(hv_x86)]
     pub(crate) fn start_with(cfg: X86Config, attach: impl FnOnce(&mut Board, &Host) -> anyhow::Result<()>) -> anyhow::Result<Running> {
-        let hv = Arc::new(Hypervisor::new(cfg.cpus)?);
+        start_on(Hypervisor::new(cfg.cpus)?, cfg, attach)
+    }
+
+    /// [`start_with`], on `hv`.
+    pub(crate) fn start_on(
+        hv: Hypervisor,
+        cfg: X86Config,
+        attach: impl FnOnce(&mut Board, &Host) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Running> {
+        let hv = Arc::new(hv);
         let high = cfg.high_window.then(|| HighWindow::above(cfg.ram, hv.guest_phys_bits())).transpose()?;
         let ram = Arc::new(guest_ram(cfg.ram)?);
         hv.map_ram(&ram).context("mapping guest RAM")?;
@@ -754,6 +766,102 @@ mod tests {
                 while !held().is_empty() {
                     assert!(since.elapsed() < Duration::from_secs(1), "{way}: left {:?}", held());
                     std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+    }
+
+    /// The machine from start to stop with a guest of a few instructions, on a backend that needs nothing of the host.
+    mod on_any_host {
+        use std::sync::mpsc::{Receiver, channel};
+
+        use super::super::run::{Running, X86Config, start_on};
+        use super::*;
+        use crate::hv::x86::Hypervisor;
+        use crate::vcpu::StopReason;
+        use crate::x86::layout::SLP_TYP_S5;
+        use crate::x86::pm::{SLP_EN, SLP_TYP_SHIFT};
+
+        struct Bytes(std::sync::mpsc::Sender<u8>);
+
+        impl Write for Bytes {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                for byte in b {
+                    let _ = self.0.send(*byte);
+                }
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        fn boot(hv: Hypervisor, code: &[u8]) -> (Running, Receiver<u8>) {
+            let mut kernel = bzimage(0x1000);
+            let entry = 512 * 32 + 0x200;
+            kernel[entry..entry + code.len()].copy_from_slice(code);
+            let (tx, rx) = channel();
+            let cfg = X86Config {
+                kernel,
+                initrd: None,
+                cmdline: String::new(),
+                ram: 64 << 20,
+                cpus: 1,
+                high_window: false,
+                acpi: Vec::new(),
+                console: Box::new(Bytes(tx)),
+                clock: Default::default(),
+            };
+            (start_on(hv, cfg, |_, _| Ok(())).expect("start"), rx)
+        }
+
+        /// mov dx, `port`; mov al, `value`; out dx, al
+        fn out8(port: u16, value: u8) -> Vec<u8> {
+            let [low, high] = port.to_le_bytes();
+            vec![0x66, 0xba, low, high, 0xb0, value, 0xee]
+        }
+
+        /// mov dx, `port`; in al, dx
+        fn in8(port: u16) -> Vec<u8> {
+            let [low, high] = port.to_le_bytes();
+            vec![0x66, 0xba, low, high, 0xec]
+        }
+
+        /// Says "k" on COM1, which it has from the UART's scratch register, and stops by `end`.
+        fn guest(end: &[u8]) -> Vec<u8> {
+            // The scratch register reads as it was written, with AL changed in between.
+            let echo = [out8(COM1 + 7, b'k'), vec![0xb0, 0], in8(COM1 + 7), vec![0x66, 0xba, 0xf8, 0x03, 0xee]].concat();
+            // hlt; jmp to the hlt
+            [&echo[..], &out8(COM1, b'\n'), end, &[0xf4, 0xeb, 0xfd]].concat()
+        }
+
+        #[test]
+        fn a_guest_uses_the_port_bus_and_each_way_it_ends_is_told() {
+            let s5 = (SLP_EN | u16::from(SLP_TYP_S5) << SLP_TYP_SHIFT).to_le_bytes();
+            let [low, high] = PM1A_CNT.to_le_bytes();
+            let ways: [(&str, Vec<u8>, Option<StopReason>); 4] = [
+                // mov dx, PM1A_CNT; mov ax, s5; out dx, ax
+                ("ACPI S5", vec![0x66, 0xba, low, high, 0x66, 0xb8, s5[0], s5[1], 0x66, 0xef], Some(StopReason::PowerOff)),
+                ("the reset port", out8(RESET_PORT, 6), Some(StopReason::Reset)),
+                ("a triple fault", vec![0x0f, 0x0b], None),
+                ("a stop from the host", Vec::new(), Some(StopReason::Requested)),
+            ];
+            for (way, end, want) in ways {
+                let (running, console) = boot(Hypervisor::Stub(Default::default()), &guest(&end));
+                let said: Vec<u8> = (0..2).map(|_| console.recv_timeout(Duration::from_secs(10)).expect(way)).collect();
+                assert_eq!(said, b"k\n", "{way}");
+                if want != Some(StopReason::Requested) {
+                    assert!(running.wait_stop(Duration::from_secs(10)).is_some(), "{way}: still running");
+                }
+                let exits = running.exits();
+                let count = |name: &str| exits[0].iter().find(|(n, _)| *n == name).map(|(_, count)| *count);
+                assert!(count("pio_write") >= Some(3) && count("pio_read") == Some(1), "{way}: {exits:?}");
+                let asked = Instant::now();
+                let reason = running.stop(StopReason::Requested);
+                assert!(asked.elapsed() < Duration::from_secs(5), "{way}: took {:?} to stop", asked.elapsed());
+                match want {
+                    Some(want) => assert_eq!(reason, want, "{way}"),
+                    None => assert!(matches!(&reason, StopReason::Fault(why) if why.contains("vcpu0: triple fault")), "{way}: {reason:?}"),
                 }
             }
         }
