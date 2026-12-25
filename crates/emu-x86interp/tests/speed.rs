@@ -64,6 +64,7 @@ impl Env for Flat {
     fn tsc(&mut self) -> u64 {
         0
     }
+    fn set_tsc_offset(&mut self, _: u64) {}
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
         [0; 4]
     }

@@ -3,16 +3,17 @@
 //! The CPU itself reads descriptors, whatever the CPL. One that passes its checks gets its accessed bit
 //! at once, so an instruction that fails later may leave the bit set in memory, and nothing else.
 //!
-//! Not built: task switches, which panic. Long mode has none.
+//! Not built: task switches, which long mode doesn't have. [`switch_task`] makes the checks before one.
 
 use emu_x86cpu::{CpuState, Exception, Segment, Table, cr0, cr4, rflags, seg};
 use emu_x86dec::{Form, Insn, Op, Operand};
 
 use crate::access::{
-    RSP, Stack, address, canonical, finish, first, get, load, mask, next_rip, pair, read, read_system, segment, set, store, write,
+    RSP, Stack, address, canonical, finish, first, get, load, mask, next_rip, pair, read, read_system, segment, set, store, update_system,
+    write,
 };
 use crate::msr::kernel;
-use crate::{By, Env, Ran, Step};
+use crate::{Env, Ran, Refusal, moved};
 
 /// Bits of a descriptor: a segment's accessed bit, and a TSS's busy one (SDM 3.4.5.1, 9.2.2).
 const ACCESSED: u64 = 1 << 40;
@@ -35,8 +36,8 @@ pub(crate) fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
         Lgs => far_load(s, env, seg::GS, insn),
         Lss => far_load(s, env, seg::SS, insn),
         // `flow` has taken the near ones. These move RIP themselves.
-        Jmp | Call => return Some(transfer(s, env, insn).map(|()| Step::Next)),
-        Retf => return Some(return_far(s, env, insn).map(|()| Step::Next)),
+        Jmp | Call => return moved(transfer(s, env, insn)),
+        Retf => return moved(return_far(s, env, insn)),
         Lgdt | Lidt => load_table(s, env, insn),
         Sgdt => store_table(s, env, insn, s.gdt),
         Sidt => store_table(s, env, insn, s.idt),
@@ -118,7 +119,7 @@ fn find<E: Env>(s: &CpuState, env: &mut E, selector: u16, size: u32) -> Result<O
     if offset + size - 1 > limit {
         return Ok(None);
     }
-    let at = base.wrapping_add(offset.into());
+    let at = base.wrapping_add(offset.into()) & if s.in_long_mode() { u64::MAX } else { mask(4) };
     Ok(Some(Descriptor { at, raw: u64::from_le_bytes(read_system(s, env, at)?) }))
 }
 
@@ -135,7 +136,7 @@ fn mark<E: Env>(s: &CpuState, env: &mut E, d: Descriptor, bit: u64) -> Result<bo
         return Ok(true);
     }
     let mut same = false;
-    env.update(s, d.at, By::Implicit, 8, true, &mut |now| {
+    update_system(s, env, d.at, &mut |now| {
         same = now == u128::from(d.raw);
         same.then_some(now | u128::from(bit))
     })?;
@@ -397,6 +398,42 @@ pub(crate) fn switch_stack<E: Env>(s: &mut CpuState, env: &mut E, level: u8, ext
     Ok(())
 }
 
+/// A task switch to the TSS that `selector` names: what a CPU has against it before anything has changed (SDM table
+/// 9-1), and if that is nothing, [`Refusal::Unsupported`]. `back` is for IRET, whose task is one that waits.
+pub(crate) fn switch_task<E: Env>(s: &CpuState, env: &mut E, selector: u16, back: bool, ext: u32) -> Refusal {
+    let check = |env: &mut E| {
+        let named = code(selector) | ext;
+        let (bad, busy) = if back { (Exception::invalid_tss(named), 2) } else { (Exception::protection(named), 0) };
+        // Only the GDT has them.
+        let found = if selector & 4 == 0 { find(s, env, selector, 8)? } else { None };
+        let tss = found.ok_or(bad)?.segment(selector);
+        // The least limits of a 16-bit TSS and a 32-bit one (SDM table 7-6).
+        let least = match tss.kind() ^ busy {
+            1 => 0x2c,
+            9 => 0x67,
+            _ => return Err(bad),
+        };
+        if tss.code_or_data() {
+            Err(bad)
+        } else if !tss.present() {
+            Err(Exception::not_present(named))
+        } else if tss.limit < least {
+            Err(Exception::invalid_tss(named))
+        } else {
+            Ok(())
+        }
+    };
+    check(env).map_or_else(Refusal::Fault, |()| Refusal::Unsupported)
+}
+
+/// IRET with NT set, outside long mode: a return to the task whose TSS the current one links to (SDM 9.4).
+pub(crate) fn return_task<E: Env>(s: &CpuState, env: &mut E) -> Refusal {
+    match task(s, env, 0, 0) {
+        Ok(link) => switch_task(s, env, u16::from_le_bytes(link), true, 0),
+        Err(e) => Refusal::Fault(e),
+    }
+}
+
 /// Pushes on the stack `s` has. On a stack it was just switched to, #SS names the new selector.
 pub(crate) fn push_frame<E: Env>(
     s: &mut CpuState,
@@ -425,7 +462,7 @@ fn go<E: Env>(s: &mut CpuState, env: &mut E, cs: Segment, rip: u64, size: usize,
 }
 
 /// Far JMP and CALL (SDM 2A, each).
-fn transfer<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
+fn transfer<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Refusal> {
     let (selector, offset, size) = pointer(s, env, &first(insn), insn.form())?;
     let call = insn.op() == Op::Call;
     let back = [u64::from(s.seg[seg::CS].selector), next_rip(s, insn)];
@@ -434,7 +471,7 @@ fn transfer<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Ex
     let cs = if unprotected(s) {
         plain_code(s, selector)
     } else if null(selector) {
-        return Err(bad);
+        return Err(bad.into());
     } else {
         let d = find(s, env, selector, 8)?.ok_or(bad)?;
         if !d.segment(selector).code_or_data() {
@@ -447,11 +484,11 @@ fn transfer<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Ex
         Segment { selector: selector & !3 | u16::from(cpl), ..cs }
     };
     let rip = target(s, &cs, offset, 0)?;
-    go(s, env, cs, rip, size, call.then_some(back))
+    Ok(go(s, env, cs, rip, size, call.then_some(back))?)
 }
 
-/// A far JMP or CALL to a system descriptor: a call gate (SDM 6.8.4), or a task switch, which isn't built.
-fn through<E: Env>(s: &mut CpuState, env: &mut E, d: Descriptor, selector: u16, call: bool, back: [u64; 2]) -> Result<(), Exception> {
+/// A far JMP or CALL to a system descriptor: a call gate (SDM 6.8.4), or a task switch.
+fn through<E: Env>(s: &mut CpuState, env: &mut E, d: Descriptor, selector: u16, call: bool, back: [u64; 2]) -> Result<(), Refusal> {
     let bad = Exception::protection(code(selector));
     let (gate, long, cpl) = (d.segment(selector), s.in_long_mode(), s.cpl());
     let size = match gate.kind() {
@@ -460,16 +497,17 @@ fn through<E: Env>(s: &mut CpuState, env: &mut E, d: Descriptor, selector: u16, 
         0xc if !long => 4,
         // An available TSS and a task gate.
         1 | 5 | 9 if !long => 0,
-        _ => return Err(bad),
+        _ => return Err(bad.into()),
     };
     if gate.dpl() < cpl || gate.dpl() < rpl(selector) {
-        return Err(bad);
+        return Err(bad.into());
     }
     if !gate.present() {
-        return Err(Exception::not_present(code(selector)));
+        return Err(Exception::not_present(code(selector)).into());
     }
     if size == 0 {
-        unimplemented!("a task switch to selector {selector:x}: simee's x86 CPU has none");
+        let tss = if gate.kind() == 5 { (d.raw >> 16) as u16 } else { selector };
+        return Err(switch_task(s, env, tss, false, 0));
     }
     let mut offset = d.raw & 0xffff | d.raw >> 32 & 0xffff_0000;
     if long {
@@ -480,7 +518,7 @@ fn through<E: Env>(s: &mut CpuState, env: &mut E, d: Descriptor, selector: u16, 
     let rip = target(s, &cs, offset & mask(size), 0)?;
     let level = rpl(cs.selector);
     if level == cpl {
-        return go(s, env, cs, rip, size, call.then_some(back));
+        return Ok(go(s, env, cs, rip, size, call.then_some(back))?);
     }
     // The old stack's pointer, up to 31 parameters copied from it, and the way back.
     let mut old = Stack::of(s);

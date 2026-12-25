@@ -1,14 +1,14 @@
 //! Exceptions and interrupts through the IDT. Written by piece 8.
 //!
-//! Not built: task gates, which panic. Long mode has none.
+//! Not built: what is behind a task gate, which long mode doesn't have.
 
 use emu_x86cpu::{Activity, CpuState, Event, Exception, Segment, cr0, rflags, seg, vector};
 use emu_x86walk::tlb;
 
-use crate::access::{RSP, canonical, mask, read_system};
-use crate::segment::{enter, gate_code, null_stack, plain_code, push_frame, rpl, switch_stack, target, task_stack};
+use crate::access::{RSP, canonical, mask, read_system, write_system};
+use crate::segment::{enter, gate_code, null_stack, plain_code, push_frame, rpl, switch_stack, switch_task, target, task_stack};
 use crate::system::DR7_GD;
-use crate::{By, Env, Shutdown};
+use crate::{By, Env, Refusal, Stop};
 
 /// Delivers `event` through the IDT, turning faults on the way into the exceptions the manual names.
 ///
@@ -26,8 +26,10 @@ use crate::{By, Env, Shutdown};
 /// - DR7.GD, off for the handler of a #DB. DR6 is the caller's, before;
 /// - the activity: a halted CPU runs again.
 ///
-/// After [`Shutdown`] the activity is [`Activity::Shutdown`], and all else as it was at the third fault.
-pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<(), Shutdown> {
+/// After [`Stop::Shutdown`] the activity is [`Activity::Shutdown`], and all else as it was at the third fault. After
+/// [`Stop::Unsupported`], which only a task gate brings, no handler has been entered: the hold, the activity and DR7 are
+/// as they were.
+pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<(), Stop> {
     let mut event = event;
     s.blocked.nmi |= event == Event::Nmi;
     if let Event::Exception(e) = event {
@@ -40,14 +42,18 @@ pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<()
             Event::Interrupt(vector) => Entry::interrupt(s, vector),
             Event::Nmi => Entry::interrupt(s, vector::NMI),
         };
-        let Err(second) = enter_handler(s, env, &entry) else { return Ok(()) };
+        let second = match enter_handler(s, env, &entry) {
+            Ok(()) => return Ok(()),
+            Err(Refusal::Fault(e)) => e,
+            Err(Refusal::Unsupported) => return Err(Stop::Unsupported),
+        };
         note(s, env, second);
         let first = if let Event::Exception(e) = event { Some(e.vector) } else { None };
         match together(first, second) {
             Some(e) => event = Event::Exception(e),
             None => {
                 s.activity = Activity::Shutdown;
-                return Err(Shutdown);
+                return Err(Stop::Shutdown);
             }
         }
     }
@@ -96,8 +102,9 @@ impl Entry {
     }
 
     fn exception(s: &CpuState, e: Exception) -> Entry {
-        // A #DB is a trap, or an instruction breakpoint, which leaves RF to its handler. A #DF has it too: the manual
-        // speaks only of faults, but Intel's CPUs and AMD's agree.
+        // A #DB is a trap, or an instruction breakpoint, which leaves RF to its handler. The third kind, general detect, is
+        // a fault that the manual gives RF like any other; but a Xeon 6975P-C and 8573C and an EPYC 7763 and 9V74 push it
+        // off (crates/emu-x86diff). A #DF has it: the manual speaks only of faults, and Intel's CPUs and AMD's agree.
         let fault = e.vector != vector::DB;
         let flags = s.rflags | if fault { rflags::RF } else { 0 };
         Entry { code: e.code, flags, ..Entry::interrupt(s, e.vector) }
@@ -116,7 +123,7 @@ impl Entry {
 }
 
 /// Enters the handler for `e`, or says what is in the way and changes nothing.
-pub(crate) fn enter_handler<E: Env>(s: &mut CpuState, env: &mut E, e: &Entry) -> Result<(), Exception> {
+pub(crate) fn enter_handler<E: Env>(s: &mut CpuState, env: &mut E, e: &Entry) -> Result<(), Refusal> {
     if s.cr0 & cr0::PE == 0 {
         through_vector(s, env, e)?;
     } else if s.in_long_mode() {
@@ -209,7 +216,7 @@ fn through_long_gate<E: Env>(s: &mut CpuState, env: &mut E, e: &Entry) -> Result
         return Err(Exception::stack(e.ext));
     }
     let by = if level == 3 { By::User } else { By::Supervisor };
-    if let Err(any) = env.write(s, at, by, &frame[..len]) {
+    if let Err(any) = write_system(s, env, at, by, &frame[..len]) {
         // The first push that can't be made names the fault, and they go down from `sp`.
         for n in 1..=pushed.len() as u64 {
             env.update(s, sp.wrapping_sub(8 * n), by, 8, false, &mut |_| None)?;
@@ -227,16 +234,16 @@ fn through_long_gate<E: Env>(s: &mut CpuState, env: &mut E, e: &Entry) -> Result
 }
 
 /// Protected mode's 8-byte gates, from virtual-8086 mode too (SDM 7.12.1, 22.3.1).
-fn through_gate<E: Env>(s: &mut CpuState, env: &mut E, e: &Entry) -> Result<(), Exception> {
+fn through_gate<E: Env>(s: &mut CpuState, env: &mut E, e: &Entry) -> Result<(), Refusal> {
     let at = u64::from(e.vector) * 8;
     if at + 7 > s.idt.limit.into() {
-        return Err(Exception::protection(e.named()));
+        return Err(Exception::protection(e.named()).into());
     }
     let raw = u64::from_le_bytes(read_system(s, env, s.idt.base.wrapping_add(at))?);
     let gate = gate(raw);
     check_gate(s, e, &gate, matches!(gate.kind, 5..=7 | 0xe | 0xf))?;
     let size = match gate.kind {
-        5 => unimplemented!("a task gate for vector {}: simee's x86 CPU has no task switches", e.vector),
+        5 => return Err(switch_task(s, env, (raw >> 16) as u16, false, e.ext)),
         6 | 7 => 2,
         _ => 4,
     };

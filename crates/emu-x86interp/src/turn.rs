@@ -7,7 +7,7 @@ use emu_x86walk::By;
 
 use crate::access::canonical;
 use crate::system::DR6_BS;
-use crate::{Env, Flush, Shutdown, Step, deliver, step};
+use crate::{Env, Flush, Step, Stop, deliver, step};
 
 /// DR7's L0 to G3 (SDM 20.2.4).
 pub(crate) const DR7_ENABLED: u64 = 0xff;
@@ -47,7 +47,9 @@ const ACCESS: u8 = 3;
 /// A trap after `mov ss` or `pop ss` waits for the next instruction (SDM 7.8.3). When the load of SS met a
 /// data breakpoint, this turn runs that instruction too: nothing may come between the two. If it faults or
 /// is an `int n`, the breakpoint is lost, as on a Xeon 6975P-C and on EPYCs.
-pub fn turn<E: Env>(s: &mut CpuState, env: &mut E, model: &Model) -> Result<Step, Shutdown> {
+///
+/// It never answers [`Step::Unsupported`]: that is [`Stop::Unsupported`] here, as from [`deliver`].
+pub fn turn<E: Env>(s: &mut CpuState, env: &mut E, model: &Model) -> Result<Step, Stop> {
     let mut held = 0;
     loop {
         let before = s.rflags;
@@ -64,6 +66,7 @@ pub fn turn<E: Env>(s: &mut CpuState, env: &mut E, model: &Model) -> Result<Step
             (ran, watch.hits | if enters { 0 } else { watch.unstored })
         };
         let (step, op) = match ran {
+            Ok((Step::Unsupported, _)) => return Err(Stop::Unsupported),
             Ok(ran) => ran,
             Err(e) => {
                 deliver(s, env, Event::Exception(e))?;
@@ -263,6 +266,9 @@ impl Env for Watch<'_> {
     }
     fn tsc(&mut self) -> u64 {
         self.env.tsc()
+    }
+    fn set_tsc_offset(&mut self, offset: u64) {
+        self.env.set_tsc_offset(offset);
     }
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         self.env.cpuid(leaf, subleaf)
