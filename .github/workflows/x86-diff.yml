@@ -6,7 +6,7 @@ name: x86 diff
 # the CPU and the seed; `x86-diff case '<line>'` runs one printed case again.
 on:
   push:
-    branches: [main, work/x86-*, "!work/x86-links", "!work/x86-links-*", "!work/x86-next", "!work/x86-next-*", "!work/x86-lock2"]
+    branches: [main, work/x86-*, "!work/x86-links", "!work/x86-links-*", "!work/x86-next", "!work/x86-next-*", "!work/x86-lock2", "!work/x86-lock2-*"]
     paths:
       - crates/emu-x86*/**
       - crates/emu-kvm/**

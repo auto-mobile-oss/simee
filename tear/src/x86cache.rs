@@ -32,9 +32,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+pub mod reads;
+
 use emu_x86cache::{
-    BlockId, Cache, Claim, Evictions, Exclusive, Grace, Host as Code, Inside, Link, Linked, PageId, Patch, Polled, Refused, Settling,
-    Source, Waiting,
+    Block, BlockId, Cache, Claim, Evictions, Exclusive, Grace, Host as Code, Inside, Link, Linked, PageId, Patch, Polled, Refused,
+    Retiring, Settling, Source, Waiting,
 };
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{Exit, ExitKind, Key, Unit};
@@ -144,6 +146,25 @@ pub enum Act {
     Retire {
         n: usize,
     },
+    /// vCPU `v` begins to do that a block at a time, and then a page at a time.
+    Slices {
+        v: usize,
+        n: usize,
+    },
+    /// The block it is in stores to `page`, misses, and gets a write tag if it can have one.
+    Write {
+        v: usize,
+        page: usize,
+    },
+    /// The walk for a miss of the block it is in stores to `line`.
+    Walk {
+        v: usize,
+        line: usize,
+    },
+    /// It asks which block and which guest instruction are at a host offset that it was at.
+    Ask {
+        v: usize,
+    },
 }
 
 fn key(line: usize) -> Key {
@@ -160,7 +181,7 @@ fn unit(line: usize) -> Unit {
     code[EXIT as usize] = (STUB - EXIT - 4) as u8;
     let kind = if line.is_multiple_of(2) { ExitKind::SamePage } else { ExitKind::OtherPage };
     let exits = vec![Exit { at: EXIT, kind, target: key(next(line)).pc }];
-    Unit { code, source_len: 64, exits, points: Vec::new(), outer: Some(4) }
+    Unit { code, source_len: 64, exits, points: reads::points(line), outer: Some(4) }
 }
 
 #[derive(Clone, Debug)]
@@ -215,6 +236,8 @@ struct Memory {
     keep: Slot<bool>,
     kept: Slot<Option<Patch>>,
     breach: Slot<Option<String>>,
+    /// Which block is where, to compare the cache's answers with.
+    truth: reads::Truth,
 }
 
 impl Memory {
@@ -232,8 +255,10 @@ impl Memory {
 }
 
 impl Code for Memory {
-    fn write(&self, _: BlockId, at: u32, code: &[u8]) {
+    fn write(&self, id: BlockId, at: u32, code: &[u8]) {
         let len = code.len() as u32;
+        self.truth.look(true);
+        self.truth.written(id, at, len);
         let mut images = self.images.borrow();
         let over: Vec<u32> = images.iter().filter(|(e, i)| **e < at + len && at < **e + i.len).map(|(e, _)| *e).collect();
         for e in over {
@@ -247,12 +272,17 @@ impl Code for Memory {
     }
 
     fn patch(&self, p: Patch) {
+        self.truth.look(false);
         if self.keep.get() { self.kept.set(Some(p)) } else { self.store(p) }
     }
 
     fn serialize(&self) {}
 
     fn forget(&self, cpu: usize) {
+        // Nothing is removed between the first vCPU's order and the last one's.
+        if cpu == 0 {
+            self.truth.look(true);
+        }
         self.forget[cpu].set(true);
     }
 
@@ -276,6 +306,8 @@ enum Doing {
     Removing(Waiting<'static>, usize, u64),
     /// To evict. With the evictions there had been when it was refused a place, and the model's count of them then.
     Claiming(Claim<'static>, Option<(Evictions, u32)>),
+    /// Blocks go in slices.
+    Retiring(Retiring),
 }
 
 /// How far it is with its answer to a request.
@@ -302,6 +334,9 @@ struct Vcpu {
     landing: Option<usize>,
     /// A patch it hasn't stored yet (planted).
     late: Option<Patch>,
+    /// [`Cache::removals`] before it last looked up a block that it then went to.
+    removals: u64,
+    kept: Option<reads::Kept>,
 }
 
 pub struct Machine {
@@ -315,6 +350,8 @@ pub struct Machine {
     filled: u64,
     evictions: u32,
     bug: Option<String>,
+    /// Whose removed blocks are still alive in the index (planted).
+    burier: Option<usize>,
 }
 
 type Outcome = Result<(), Failure>;
@@ -331,6 +368,8 @@ impl Machine {
             from: None,
             landing: None,
             late: None,
+            removals: 0,
+            kept: None,
         };
         let mut m = Machine {
             cache: Arc::new(Cache::new(CACHE, 1024, CPUS).expect("64 KiB")),
@@ -342,7 +381,10 @@ impl Machine {
             filled: 0,
             evictions: 0,
             bug,
+            burier: None,
         };
+        m.memory.truth.start(&m.cache, m.bug.is_some());
+        m.bury();
         for line in 0..if warm { LINES } else { 0 } {
             m.act(Act::Translate { v: 0, line })?;
             m.step(0)?;
@@ -369,7 +411,14 @@ impl Machine {
 
     /// The jump cache first, as translated code does, and the exit it came from is linked.
     fn jump(&mut self, v: usize, inside: &Inside<'_>, line: usize) -> Outcome {
+        let removals = self.cache.removals();
         let found = self.find(inside, line);
+        if let Some((id, entry)) = found {
+            self.ask_page(v, inside, Block { id, entry })?;
+        }
+        if self.cpus[v].jumps[line].is_none() {
+            self.cpus[v].removals = removals;
+        }
         if let Some(entry) = self.cpus[v].jumps[line].or(found.map(|f| f.1)) {
             self.cpus[v].jumps[line] = Some(entry);
             self.arrive(v, line, entry)?;
@@ -401,6 +450,7 @@ impl Machine {
             return Err(fail("stale", format!("vCPU {v} enters a block of line {line} from store {value}, after store {floor}")));
         }
         self.memory.at[v].set(Some(entry));
+        self.keep_place(v, entry);
         Ok(())
     }
 
@@ -414,6 +464,7 @@ impl Machine {
             Act::Fill { n } => return self.fill(n),
             Act::Retire { n } => {
                 self.cache.retire(n, &*self.memory);
+                self.removed_by(None);
                 return Ok(());
             }
             Act::Enter { v }
@@ -431,8 +482,13 @@ impl Machine {
             | Act::Tag { v, .. }
             | Act::Check { v, .. }
             | Act::Land { v }
-            | Act::Evict { v } => v,
+            | Act::Evict { v }
+            | Act::Slices { v, .. }
+            | Act::Write { v, .. }
+            | Act::Walk { v, .. }
+            | Act::Ask { v } => v,
         };
+        self.begins(v);
         if let Some(p) = self.cpus[v].late.take() {
             self.memory.store(p);
         }
@@ -444,6 +500,7 @@ impl Machine {
             }
             Act::Enter { .. } if outside => {
                 if let Some(inside) = self.grace.enter(v) {
+                    self.drop_place(v);
                     self.look(v);
                     self.cpus[v].doing = Doing::Inside(inside);
                 }
@@ -473,6 +530,10 @@ impl Machine {
             }
             Act::Evict { .. } if outside => {
                 self.cpus[v].doing = Doing::Claiming(self.grace.start_claim(Some(v)), None);
+                Ok(())
+            }
+            Act::Slices { n, .. } if outside => {
+                self.begin_retiring(v, n);
                 Ok(())
             }
             Act::Step { .. } => self.step(v),
@@ -548,13 +609,19 @@ impl Machine {
                         return Err(fail("freed", format!("vCPU {v} is at {at:#x}, where there is no block of code")));
                     };
                     if goes == at + STUB {
-                        self.cpus[v].from = self.find(&inside, line).filter(|f| f.1 == at).map(|f| (f.0, next(line)));
+                        self.cpus[v].from = self.left_through(v, &inside, at)?.map(|id| (id, next(line)));
                         self.memory.at[v].set(None);
                     } else {
                         // Another page's block is entered one word in.
                         self.arrive(v, next(line), goes / 16 * 16)?;
                     }
                 }
+            }
+            Act::Write { .. } | Act::Walk { .. } | Act::Ask { .. } => {
+                if let Some(inside) = self.ask(v, inside, &action)? {
+                    self.cpus[v].doing = Doing::Inside(inside);
+                }
+                return Ok(());
             }
             _ => {}
         }
@@ -570,6 +637,7 @@ impl Machine {
             },
             Doing::Generated(line, page, source, value) => {
                 self.memory.publishing.set(Some((line, value)));
+                self.memory.truth.publishing(key(line), page, reads::points(line));
                 match self.cache.publish(&source, &key(line), page, &unit(line), &*self.memory) {
                     Ok(_) if value != self.ram[line] => {
                         let msg = format!("line {line} was read at store {value} and published after store {}", self.ram[line]);
@@ -600,6 +668,7 @@ impl Machine {
                     Err(claim) => Doing::Claiming(claim, full),
                 }
             }
+            Doing::Retiring(r) => self.retire_step(v, r),
             other => other,
         };
         Ok(())
@@ -610,7 +679,9 @@ impl Machine {
             return Err(fail("alone", format!("vCPU {v} is inside during an exclusive step")));
         }
         let (seen, then) = full.unwrap_or_else(|| (self.cache.evictions(), self.evictions));
+        self.bury();
         let removed = self.cache.evict(stopped, seen, &*self.memory);
+        self.removed_by(None);
         match (then == self.evictions, removed.gone().is_empty()) {
             (false, false) => return Err(fail("twice", "a region is evicted for want of room, after another one was")),
             (true, true) => return Err(fail("twice", "nothing is evicted, and nobody made room")),
@@ -618,6 +689,7 @@ impl Machine {
         }
         for gone in removed.gone() {
             self.memory.images.borrow().retain(|e, _| !gone.contains(e));
+            self.memory.truth.evicted(gone);
         }
         Ok(())
     }
@@ -631,6 +703,7 @@ impl Machine {
             let after = across.filter(|a| !a.1).map_or(Ok(()), |(w, _)| self.step(w));
             before.and(after)
         });
+        self.removed_by(Some(v));
         stepped?;
         self.cpus[v].own[line] = self.ram[line];
         let waiting = removed.start(grace, Some(v));
@@ -647,6 +720,7 @@ impl Machine {
             let settling = self.cache.watch(k.frame, !0).clear(&self.cache, self.grace, None, &*self.memory);
             let Ok(source) = settling.done(&self.cache) else { return Err(fail("model", "nobody has a tag for this page")) };
             self.memory.publishing.set(None);
+            self.memory.truth.publishing(k, None, Vec::new());
             match self.cache.publish(&source, &k, None, &unit, &*self.memory) {
                 Ok(_) => self.filled += 1,
                 Err(Refused::Full(_)) => break,
@@ -659,6 +733,8 @@ impl Machine {
 
 pub struct MachineHost {
     warm: bool,
+    /// Every region holds code from the start.
+    full: bool,
 }
 
 impl Host for MachineHost {
@@ -668,14 +744,18 @@ impl Host for MachineHost {
     type Snap = Value;
 
     fn open(&self, ctx: &HostCtx) -> Result<Machine, Failure> {
-        Machine::new(ctx.bug.clone(), self.warm)
+        let mut m = Machine::new(ctx.bug.clone(), self.warm)?;
+        if self.full {
+            m.act(Act::Fill { n: 15 })?;
+        }
+        Ok(m)
     }
 
     fn act(&self, m: &mut Machine, action: Act, _ctx: &HostCtx) -> Result<Value, Failure> {
         m.act(action)?;
         match m.memory.breach.take() {
             Some(msg) => Err(fail("freed", msg)),
-            None => Ok(json!({ "stores": m.ram })),
+            None => m.look_on().map(|()| json!({ "stores": m.ram })),
         }
     }
 
@@ -689,6 +769,7 @@ impl Host for MachineHost {
             Doing::Generated(l, _, _, value) => format!("generated line {l} from store {value}"),
             Doing::Removing(_, l, value) => format!("waiting after store {value} to line {l}"),
             Doing::Claiming(..) => "claiming".to_string(),
+            Doing::Retiring(r) => format!("{r:?}"),
         };
         let blocks: Vec<_> = m.memory.images.borrow().iter().filter_map(|(e, i)| i.of.map(|of| (*e, of, i.goes))).collect();
         Some(json!({ "cpus": m.cpus.iter().map(doing).collect::<Vec<_>>(), "blocks": blocks, "ram": m.ram, "settled": m.settled }))
@@ -721,14 +802,28 @@ impl Test for BlocksTest {
     }
 
     fn hosts(&self) -> Hosts {
-        Hosts::new().host("machine", MachineHost { warm: !self.first })
+        Hosts::new().host("machine", MachineHost { warm: !self.first, full: false })
     }
 
     fn state(&self) {}
 
-    /// Only what the vCPUs can do from where they are: most of a random mix would do nothing.
     fn choices(&self, w: &World<'_, ()>) -> Vec<Choice<Act>> {
-        let m = w.app::<Machine>("machine");
+        self.offers(w.app::<Machine>("machine"), None)
+    }
+
+    fn act(&self, w: &mut World<'_, ()>, action: Act) -> Result<(), Failure> {
+        w.send("machine", action);
+        Ok(())
+    }
+
+    fn reply(&self, _w: &mut World<'_, ()>, _sent: &Sent, _reply: Value) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+impl BlocksTest {
+    /// Only what the vCPUs can do from where they are: most of a random mix would do nothing.
+    fn offers(&self, m: &Machine, focus: Option<reads::Focus>) -> Vec<Choice<Act>> {
         let mut c = Vec::new();
         let mut add = |weight: u32, a: Act| {
             if weight > 0 {
@@ -739,6 +834,8 @@ impl Test for BlocksTest {
         let blocks = 1 - first;
         // One page is enough for the race, and is hit more often.
         let lines = if self.first { 2 } else { LINES };
+        // Only the planted bug has a patch that waits. What it breaks is a block that goes before it is stored.
+        let late = m.cpus.iter().any(|c| c.late.is_some());
         let busy = |v: usize| !matches!(m.cpus[v].doing, Doing::Outside | Doing::Inside(_));
         for (v, cpu) in m.cpus.iter().enumerate() {
             match &cpu.doing {
@@ -750,7 +847,7 @@ impl Test for BlocksTest {
                     }
                     for line in 0..lines {
                         add(3, Act::Translate { v, line });
-                        add(2, Act::Store { v, line });
+                        add(if late { 12 } else { 2 }, Act::Store { v, line });
                         for w in (0..CPUS).filter(|&w| w != v && busy(w)) {
                             add(1, Act::StoreAcross { v, line, w, before: true });
                             add(1, Act::StoreAcross { v, line, w, before: false });
@@ -775,6 +872,9 @@ impl Test for BlocksTest {
                         add(1 + 5 * first, Act::Check { v, line });
                     }
                 }
+                // What comes between two slices, and between a removal and its vCPU's next step, is what two of the tests are about.
+                Doing::Retiring(_) if focus == Some(reads::Focus::Retire) => add(2, Act::Step { v }),
+                Doing::Removing(..) if focus == Some(reads::Focus::TagInside) => add(4, Act::Step { v }),
                 _ => add(12, Act::Step { v }),
             }
         }
@@ -782,18 +882,14 @@ impl Test for BlocksTest {
             add(blocks, Act::Fill { n });
         }
         for n in [1, 9] {
-            add(blocks, Act::Retire { n });
+            // Where slices are to do it, this leaves them nothing.
+            add(if focus == Some(reads::Focus::Retire) { 0 } else { blocks }, Act::Retire { n });
+        }
+        // The bugs of the two tests without a focus are about other steps, and more kinds of them only make the bugs rarer.
+        if focus.is_some() || m.bug.is_none() {
+            c.extend(reads::choices(m, lines, focus));
         }
         c
-    }
-
-    fn act(&self, w: &mut World<'_, ()>, action: Act) -> Result<(), Failure> {
-        w.send("machine", action);
-        Ok(())
-    }
-
-    fn reply(&self, _w: &mut World<'_, ()>, _sent: &Sent, _reply: Value) -> Result<(), Failure> {
-        Ok(())
     }
 }
 
