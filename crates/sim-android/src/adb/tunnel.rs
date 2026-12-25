@@ -18,8 +18,9 @@ use crate::apps::Adb;
 
 /// One read of the device's side; a stream may be silent for as long as it likes.
 const SILENCE: Duration = Duration::from_secs(3600);
-/// How long one message may take to be written to the device, and how long the device may then leave it
-/// unacknowledged, before the tunnel gives up: a guest that hangs there never says the caller hung up.
+/// How long one message may take to be written to the device, and how long the next one waits for
+/// the device to acknowledge it, before the tunnel gives up. A caller that writes must also read: the `OKAY`
+/// comes behind the device's own bytes.
 const SEND: Duration = Duration::from_secs(30);
 
 /// The caller's end of a tunnel, and the threads that carry it.
@@ -74,7 +75,8 @@ fn pair() -> std::io::Result<(TcpStream, TcpStream)> {
 impl NativeAdb {
     /// A connection to the guest socket `service` (`localabstract:<name>`), opened by `limit`.
     /// `None` when adbd refused it: nothing listens there. It closes when the caller drops the
-    /// stream (every clone of it) or the guest closes its end.
+    /// stream (every clone of it), the guest closes its end, or a write waits 30 seconds for the guest to
+    /// acknowledge the last one.
     pub fn tunnel(&self, service: &str, limit: Duration) -> Result<Option<TcpStream>, OpError> {
         Ok(self.tunnel_threads(service, limit, SEND)?.map(|(ours, _)| ours))
     }

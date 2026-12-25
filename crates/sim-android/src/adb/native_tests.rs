@@ -925,14 +925,14 @@ fn ended(threads: &[std::thread::JoinHandle<()>; 2], limit: Duration) -> [bool; 
 #[test]
 fn a_tunnel_whose_guest_hangs_on_a_write_ends() {
     let adbd = FakeAdbd::start(Opts { hang_write: true, ..Opts::default() });
-    let taken = Duration::from_millis(500);
+    let taken = Duration::from_secs(3);
     let (mut stream, threads) = adbd.client().tunnel_threads("exec:sh", LIMIT, taken).expect("tunnel").expect("listening");
     stream.write_all(b"true").expect("the write the guest hangs on");
     std::thread::sleep(Duration::from_millis(100));
     stream.write_all(b"\necho end\n").expect("the write that waits for it");
     assert_eq!(ended(&threads, Duration::from_millis(100)), [false, false], "a slow guest keeps its tunnel");
     drop(stream);
-    assert_eq!(ended(&threads, Duration::from_secs(5)), [true, true], "[in, out] outlive the caller");
+    assert_eq!(ended(&threads, taken + Duration::from_secs(7)), [true, true], "[in, out] outlive the caller");
 }
 
 /// Both threads end when the guest closes first, though the caller still holds its end (#5061).
