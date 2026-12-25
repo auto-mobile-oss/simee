@@ -20,6 +20,7 @@ def change(path, *pairs):
 
 change(
     ".github/workflows/x86-bench.yml",
+    ("      max-parallel: 3\n", "      max-parallel: 2\n"),
     (
         "          cp ../target/dist/emu ../bin/timed\n",
         "          cp ../target/dist/emu ../bin/timed\n"

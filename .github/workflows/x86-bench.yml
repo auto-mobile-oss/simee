@@ -70,7 +70,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
-      max-parallel: 3
+      max-parallel: 2
       matrix:
         arm: ${{ fromJSON(needs.plan.outputs.arms) }}
     env:
