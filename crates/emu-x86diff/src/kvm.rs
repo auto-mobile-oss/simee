@@ -179,7 +179,7 @@ impl Kvm {
         // Memory types and fast strings as firmware leaves them.
         vcpu.set_firmware_state()?;
         let ready = ready();
-        vcpu.set_registers(&ready)?;
+        vcpu.set_all_registers(&ready)?;
         let counters = vcpu.counters()?;
         let (watch, watcher) = Watch::start()?;
         let slots = (0..SLOTS).map(Slot::new).collect();
@@ -213,7 +213,7 @@ impl Kvm {
         // What it was in the middle of may end in one more exit, a shutdown's say, before there is nothing left. None of it
         // matters: every register is set next.
         let _ = (0..4).any(|_| self.vcpu.complete().is_ok());
-        self.vcpu.set_registers(&self.ready)
+        self.vcpu.set_all_registers(&self.ready)
     }
 
     /// Writes the whole image again.
@@ -287,7 +287,7 @@ impl Kvm {
     }
 
     fn system(&self) -> Result<Box<System>> {
-        let r = self.vcpu.registers()?;
+        let r = self.vcpu.all_registers()?;
         let table = |t: emu_kvm::Table| emu_x86cpu::Table { base: t.base, limit: t.limit };
         Ok(Box::new(System {
             cr0: r.cr0,
@@ -305,7 +305,7 @@ impl Kvm {
 
     /// The state after `hlt`, which the monitor never saw.
     fn halted(&self) -> Result<Outcome> {
-        let r = self.vcpu.registers()?;
+        let r = self.vcpu.all_registers()?;
         Ok(Outcome {
             gpr: r.gpr,
             rip: r.rip,
@@ -321,7 +321,7 @@ impl Kvm {
 
     /// The registers, for a message.
     pub fn describe(&self) -> String {
-        match self.vcpu.registers() {
+        match self.vcpu.all_registers() {
             Ok(r) => {
                 let gpr: Vec<String> = NAMES.iter().zip(r.gpr).map(|(n, v)| format!("{n}={v:x}")).collect();
                 format!("rip={:x} cs={:x} cr2={:x} {}", r.rip, r.seg[1].selector, r.cr2, gpr.join(" "))

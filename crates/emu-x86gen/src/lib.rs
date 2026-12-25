@@ -150,6 +150,8 @@
 //!   on the stack below what the landing pushes, and is there when the callee returns.
 //! - An exit goes to a block **for the same `CodeMode`**. After an instruction that changes the mode (`stac`,
 //!   `clac`), go on through `INDIRECT` with the new mode.
+//! - **An indirect target is canonical** when it gets to `INDIRECT` or a host `ret`: generated code looks, and leaves
+//!   the instruction to the interpreter otherwise. Going to one that isn't is #GP at the branch, with rsp as it was.
 //! - `INDIRECT` looks in the jump cache for the address and the mode, and polls: the code before it needs no
 //!   poll. Code that looks for itself has to poll.
 //! - A guest's `ret` polls, reads the guest's return address into r11, moves r13, puts its `CodeMode` bits in r10d

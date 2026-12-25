@@ -180,7 +180,7 @@ impl Vcpu {
         self.fd.set_cpuid2(&list).map_err(kvm_err("KVM_SET_CPUID2"))
     }
 
-    pub fn registers(&self) -> Result<Registers> {
+    pub fn all_registers(&self) -> Result<Registers> {
         let r = self.fd.get_regs().map_err(kvm_err("KVM_GET_REGS"))?;
         let s = self.fd.get_sregs().map_err(kvm_err("KVM_GET_SREGS"))?;
         let d = self.fd.get_debug_regs().map_err(kvm_err("KVM_GET_DEBUGREGS"))?;
@@ -218,7 +218,7 @@ impl Vcpu {
     ///
     /// After an exit that KVM completes on the next run (a port or device access), call
     /// [`Vcpu::complete`] first: the completion would otherwise land in the new state.
-    pub fn set_registers(&self, r: &Registers) -> Result<()> {
+    pub fn set_all_registers(&self, r: &Registers) -> Result<()> {
         let mut s = self.fd.get_sregs().map_err(kvm_err("KVM_GET_SREGS"))?;
         [s.es, s.cs, s.ss, s.ds, s.fs, s.gs] = r.seg.map(to_kvm);
         (s.ldt, s.tr) = (to_kvm(r.ldt), to_kvm(r.tr));
