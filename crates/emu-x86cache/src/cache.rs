@@ -304,6 +304,36 @@ impl Cache {
         moves: Option<&Moves>,
         host: &dyn Host,
     ) -> Result<BlockId, Refused> {
+        self.publish_any(source, key, page, None, unit, moves, host)
+    }
+
+    /// [`Cache::publish`] for a block that compares the next page's number each time it runs. The page keeps the number as long as the
+    /// block is there: with another one the block would never do its work again.
+    ///
+    /// It is never copied: at another address another page may come next, and nobody watches the next page's bytes for it.
+    pub fn publish_across(
+        &self,
+        source: &Source,
+        key: &Key,
+        page: Option<PageId>,
+        (next, id): (&Key, PageId),
+        unit: &Unit,
+        host: &dyn Host,
+    ) -> Result<BlockId, Refused> {
+        self.publish_any(source, key, page, Some((pack(next).ok_or(Refused::Broken)?, id)), unit, None, host)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn publish_any(
+        &self,
+        source: &Source,
+        key: &Key,
+        page: Option<PageId>,
+        beyond: Option<(Packed, PageId)>,
+        unit: &Unit,
+        moves: Option<&Moves>,
+        host: &dyn Host,
+    ) -> Result<BlockId, Refused> {
         let packed = pack(key).ok_or(Refused::Broken)?;
         let lines = line_mask(key.pc, unit.source_len.into());
         let whole = page_piece(key.pc, unit.source_len.into()) == u64::from(unit.source_len);
@@ -336,6 +366,13 @@ impl Cache {
         if unit.outer.is_some() && !page.is_some_and(|p| books.keep_number(packed, p)) {
             return Err(Refused::Changed);
         }
+        if let Some((next, number)) = beyond {
+            // One can take the other's away, if both pages are without blocks. There is room for both then.
+            let own = unit.outer.and(page).is_none_or(|p| books.keep_number(next, number) && books.keep_number(packed, p));
+            if !own || !books.keep_number(next, number) {
+                return Err(Refused::Changed);
+            }
+        }
         let entry = match books.regions.place(len) {
             Placement::At(at) => at,
             Placement::Full => return Err(Refused::Full(Evictions(books.evictions))),
@@ -347,7 +384,8 @@ impl Cache {
         }
         let outer = unit.outer.map(|o| entry + o);
         let source_len = unit.source_len;
-        let new = New { key: packed, entry, len, outer, page, source_len, exits: &[], points: &points, spots: spots.as_deref() };
+        let (beyond, spots) = (beyond.map(|(next, _)| next), spots.as_deref());
+        let new = New { key: packed, entry, len, outer, page, beyond, source_len, exits: &[], points: &points, spots };
         Ok(self.add(&mut books, new, &mut exits, &unit.code, host))
     }
 
@@ -413,7 +451,8 @@ impl Cache {
         }
         let outer = Some(entry + copy.outer);
         let Copy { exits, source_len, spots, .. } = copy;
-        let new = New { key, entry, len, outer, page: Some(page), source_len: *source_len, exits: &[], points, spots: Some(spots) };
+        let (page, source_len) = (Some(page), *source_len);
+        let new = New { key, entry, len, outer, page, beyond: None, source_len, exits: &[], points, spots: Some(spots) };
         let id = self.add(books, new, exits, code, host);
         Copied::Block(Block { id, entry })
     }

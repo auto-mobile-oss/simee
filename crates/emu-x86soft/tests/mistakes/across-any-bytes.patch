@@ -1,0 +1,13 @@
+Found by: coherence smc_in_both_pages
+Found by: coherence smc_over_two_pages
+
+--- a/crates/emu-x86gen/src/link.rs
++++ b/crates/emu-x86gen/src/link.rs
+@@ -157,7 +157,6 @@
+                 1 => self.asm.modrm(Opcode::sized(0x80, 1), Alu::Cmp as u8, from, Bytes::None, bytes),
+                 _ => self.asm.modrm(Opcode::sized(0x81, size as u8), Alu::Cmp as u8, from, Bytes::None, bytes),
+             }
+-            self.interpret_if_not_equal();
+             at += size;
+         }
+     }
