@@ -44,15 +44,35 @@ jobs:
         run: |
           python3 -I - <<'P' >> "$GITHUB_OUTPUT"
           import json, os, re
-          found = {"arms": "soft-1x1 soft-4", "rounds": "2", "qemu-rounds": "2", "tries": "[1, 2, 3]", "events": "turns", "shared": ""}
+          found = {"arms": "soft-1x1 soft-4", "rounds": "2", "qemu-rounds": "2", "tries": "[1, 2, 3]", "events": "turns", "shared": "", "ours": "", "anyway": "0"}
           for line in os.environ["MESSAGE"].splitlines():
               key, colon, value = line.partition(":")
               if colon and key in found and re.fullmatch(r"[a-z0-9 ,\[\]-]+", value.strip()):
                   found[key] = value.strip()
           print("settings=" + json.dumps(found))
-          print("shared=" + (found["shared"] if re.fullmatch(r"[0-9a-f]{40}", found["shared"]) else ""))
+          for key in ("shared", "ours"):
+              print(key + "=" + (found[key] if re.fullmatch(r"[0-9a-f]{40}", found[key]) else ""))
           P
+      - name: The tracer runs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends bpftrace > /dev/null
+          python3 -I .github/x86-split.py tracer
+      # `ours` is a commit to measure in place of the logging branch's parent.
+      - name: Build ours
+        if: steps.settings.outputs.ours != ''
+        working-directory: src
+        env:
+          OURS: ${{ steps.settings.outputs.ours }}
+        run: |
+          mkdir -p ../bins/a
+          git fetch -q origin "$OURS"
+          git checkout -q "$OURS"
+          git log -1 --format=%H
+          cargo build --locked --profile dist -p simee-emu
+          cp ../target/dist/emu ../bins/a/timed
       - name: Build
+        if: steps.settings.outputs.ours == ''
         working-directory: src
         run: |
           mkdir -p ../bins/a ../bins/log
@@ -111,15 +131,19 @@ jobs:
       - name: Packages
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 linux-tools-common "linux-tools-$(uname -r)" > /dev/null
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 bpftrace linux-tools-common "linux-tools-$(uname -r)" > /dev/null
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
       - id: probe
         name: What this host counts
+        env:
+          ANYWAY: ${{ fromJSON(needs.build.outputs.settings).anyway }}
+          TRY: ${{ matrix.try }}
         run: |
           rc=0
           python3 -I .github/x86-split.py probe || rc=$?
           [ "$rc" = 0 ] || [ "$rc" = 3 ] || exit "$rc"
-          echo "counts=$([ "$rc" = 0 ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+          # The try `anyway` boots on any host: seconds, sleeps and moves need no counters.
+          echo "counts=$([ "$rc" = 0 ] || [ "$ANYWAY" = "$TRY" ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/enable-kvm
         if: steps.probe.outputs.counts == 'yes'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
