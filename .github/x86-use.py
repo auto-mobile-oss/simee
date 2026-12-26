@@ -857,6 +857,20 @@ class Use:
 
     part_amd1 = part_epyc1
 
+    each = {}
+
+    def compared(self):
+        """All boots together, by the rule of 2026-12-26: a median at most 5% under the first arm's, and of those under 70% of that one's median
+        at most 5 points more."""
+        for what in "push", "pull":
+            first = self.each.get((what, self.arms[0]))
+            for arm in self.arms if first else ():
+                if x := self.each.get((what, arm)):
+                    limit = 0.7 * statistics.median(first)
+                    low = 100 * sum(v < limit for v in x) / len(x)
+                    say(f"COMPARED {what} {arm}: {len(x)}, median {statistics.median(x):.1f} MiB/s, {statistics.median(x) / statistics.median(first):.3f} of "
+                        f"the first arm's; {low:.1f}% under {limit:.0f}")
+
     def part_pulls(self, arm, name):
         """Transfers with 1 vCPU, 40 of each in one second boot: `ab` has three, which can all be slow ones."""
         self.cpus = 1
@@ -872,10 +886,9 @@ class Use:
                     adb(what, *args)
                     each.append(64 / (time.monotonic() - began))
                 say(f"{arm} {self.round} {what}: {' '.join(str(round(x)) for x in each)}")
-                self.add(arm, f"adb {what}, MiB/s, median of 40", statistics.median(each))
-                self.add(arm, f"adb {what}, MiB/s, fourth lowest of 40", sorted(each)[3])
-                self.add(arm, f"adb {what}, of 40 under 220 MiB/s" if what == "pull" else "adb push, of 40 under 130 MiB/s",
-                         sum(x < (220 if what == "pull" else 130) for x in each))
+                self.add(arm, f"adb {what}, MiB/s, median of 40 in a boot", statistics.median(each))
+                self.each.setdefault((what, arm), []).extend(each)
+            self.compared()
 
         self.used(arm, name, use)
 
@@ -1004,7 +1017,7 @@ class Use:
                 self.window(arm, f"load-{self.round}", name.strip(), lambda name=name: self.lines(arm, "load", f"/data/local/tmp/load '{name.strip()}'", ", ns"))
 
     def run(self):
-        if (vendor := {"intel": "GenuineIntel", "amd": "AuthenticAMD", "epyc1": "EPYC 9V74", "amd1": "AuthenticAMD"}.get(self.part)) and vendor not in Path("/proc/cpuinfo").read_text():
+        if (vendor := {"intel": "GenuineIntel", "amd": "AuthenticAMD", "epyc1": "EPYC 9V74", "amd1": "AuthenticAMD", "pulls": "AuthenticAMD"}.get(self.part)) and vendor not in Path("/proc/cpuinfo").read_text():
             sys.exit(f"this host has {cpu_model()}: run the job again for another one")
         self.prepare()
         for self.round in range(1, self.rounds + 1):
