@@ -2123,6 +2123,8 @@ fn guest_ram_bytes(avd: &Avd, opts: &Opts) -> u64 {
     }
 }
 
+const CAMERA_HQ_EDGE: &str = "androidboot.qemu.camera_hq_edge_processing";
+
 fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
     let (w, h, _density) = avd.lcd();
     // `-lowram`: the heap stock sizes by the memory it leaves alone.
@@ -2140,6 +2142,10 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
         .set("androidboot.qemu.vsync", avd.vsync_hz().to_string())
         .set("androidboot.qemu.settings.system.screen_off_timeout", "2147483647")
         .set("androidboot.opengles.version", "196609");
+    if !opts.camera_hq_edge {
+        // Stock turns the camera HAL's high quality edge processing off unless asked for it.
+        bc.set(CAMERA_HQ_EDGE, "0");
+    }
     if opts.shell {
         // `-shell`: init starts its `console` service on this tty (stock 37.2.13 sets the same).
         bc.set("androidboot.console", if avd.is_x86_64() { "ttyS0" } else { "ttyAMA0" });
@@ -3107,6 +3113,7 @@ mod tests {
             "qemu.dalvik.vm.heapsize=576m",
             "qemu.opengles.version=196609",
             "qemu.vsync=60",
+            "qemu.camera_hq_edge_processing=0",
             "qemu.settings.system.screen_off_timeout=2147483647",
         ] {
             assert!(words.contains(&w), "{w} missing from {}", q.cmdline);
@@ -3131,6 +3138,9 @@ mod tests {
         assert!(new.cmdline.split(' ').any(|w| w == "bootconfig") && !new.cmdline.contains("qemu.avd_name"), "{}", new.cmdline);
         let phone = plan(&s, "phone");
         assert_eq!(phone.bootconfig.get("androidboot.hardware"), Some("ranchu"), "no API level or flag: taken as new");
+        assert_eq!(new.bootconfig.get(CAMERA_HQ_EDGE), Some("0"));
+        let hq = BootPlan::new(&s.env.load("s").expect("load"), &opts("-camera-hq-edge"), None);
+        assert_eq!(hq.bootconfig.get(CAMERA_HQ_EDGE), None, "stock leaves it out with the flag");
     }
 
     fn opts(line: &str) -> Opts {
