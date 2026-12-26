@@ -188,7 +188,7 @@ impl Cache {
         })
     }
 
-    fn books(&self) -> MutexGuard<'_, Books> {
+    pub(crate) fn books(&self) -> MutexGuard<'_, Books> {
         match self.books.try_lock() {
             Ok(books) => books,
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
@@ -210,11 +210,6 @@ impl Cache {
     pub fn page_of(&self, _inside: &Inside<'_>, block: Block) -> Option<PageId> {
         let found = self.index.of(block)?;
         found.page().or_else(|| self.books().page(found.packed()))
-    }
-
-    /// Whether the user code of `key`'s page of RAM was last translated for another virtual address.
-    pub(crate) fn is_elsewhere(&self, key: &Key) -> bool {
-        pack(key).is_some_and(|k| self.books().is_elsewhere(k))
     }
 
     /// Takes no lock.
@@ -239,7 +234,7 @@ impl Cache {
         (self.watch_in(&mut books, key.frame, lines), page)
     }
 
-    fn watch_in(&self, books: &mut Books, frame: u64, lines: u64) -> Watched {
+    pub(crate) fn watch_in(&self, books: &mut Books, frame: u64, lines: u64) -> Watched {
         assert!(lines != 0 && frame.is_multiple_of(4096), "watching lines {lines:#x} of {frame:#x}");
         books.frame(frame);
         self.lines.mark(frame, lines);

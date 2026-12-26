@@ -175,18 +175,20 @@ fn code_gets_a_shared_block_at_its_second_address_and_one_of_its_own_when_it_ask
     let inside = || r.grace.enter(0).expect("nobody stops it");
     let form = |key: &Key, own| r.cache.find_form(&inside(), key, own).map(|f| (f.block.id, f.shared));
     let publish = |key: &Key| r.publish(key, &unit(16, 0, 8, &[])).expect("room");
+    // The shared one's key, if the block to make is to be shared.
+    let to_share = |key: &Key, own| Some(r.cache.watch_form(key, own, 2).2).filter(|to| to != key);
     let first = key(1, 0x40);
     let [second, third] = [5, 9].map(|page| at_page(&first, page));
 
-    assert_eq!((form(&first, false), r.cache.shared_form(&first, false)), (None, None), "at one address alone");
+    assert_eq!((form(&first, false), to_share(&first, false)), (None, None), "at one address alone");
     let own = publish(&first);
     assert_eq!(form(&first, false), Some((own, false)));
     // Other code of the same page too.
     let beside = Key { pc: first.pc + 0x80, ..first };
-    assert_eq!(r.cache.shared_form(&beside, false), None);
+    assert_eq!(to_share(&beside, false), None);
 
-    let key_of_all = r.cache.shared_form(&second, false).expect("it is elsewhere");
-    assert_eq!(r.cache.shared_form(&second, true), None, "it asked for its own");
+    let key_of_all = to_share(&second, false).expect("it is elsewhere");
+    assert_eq!(to_share(&second, true), None, "it asked for its own");
     assert_eq!(shared_key(&third), Some(key_of_all));
     let shared = publish(&key_of_all);
     for key in [&second, &third] {
@@ -198,7 +200,7 @@ fn code_gets_a_shared_block_at_its_second_address_and_one_of_its_own_when_it_ask
     assert_eq!((form(&third, false), form(&third, true)), (Some((promoted, false)), Some((promoted, false))));
     assert_eq!(form(&second, false), Some((shared, true)));
     // Now that is where the page's code is.
-    assert!(r.cache.shared_form(&first, false).is_some() && r.cache.shared_form(&third, false).is_none());
+    assert!(to_share(&first, false).is_some() && to_share(&third, false).is_none());
 
     // A store takes all of them.
     assert_eq!(r.store(first.frame + 0x40, 1), 3);

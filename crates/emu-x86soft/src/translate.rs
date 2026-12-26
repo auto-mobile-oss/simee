@@ -271,7 +271,8 @@ struct Place {
 }
 
 enum Made {
-    Block,
+    /// `shared`: for every address of its page.
+    Block { shared: bool },
     /// The instruction there is one for the interpreter.
     Never,
     /// Its bytes changed meanwhile, or aren't in memory.
@@ -606,15 +607,14 @@ impl Vcpu<'_> {
             return Err(Some(plain));
         }
         let before = self.bus.counters.spent.enter(Part::Translating);
-        let mut made = cache.shared_form(&place.key, alone).map_or(Made::Never, |key| self.make(code, &key));
-        self.bus.counters.shared += u64::from(matches!(made, Made::Block));
-        if let Made::Never = made {
-            made = self.make(code, &place.key);
-            self.bus.counters.promoted += u64::from(own && matches!(made, Made::Block));
+        let made = self.make(code, &place.key, alone);
+        if let Made::Block { shared } = made {
+            self.bus.counters.shared += u64::from(shared);
+            self.bus.counters.promoted += u64::from(own && !shared);
         }
         self.bus.counters.spent.leave(before);
         match made {
-            Made::Block => {}
+            Made::Block { .. } => {}
             Made::Never => {
                 self.bus.counters.refused += 1;
                 self.decoded.refuse(self.regs.get(), &mut self.bus);
@@ -627,9 +627,10 @@ impl Vcpu<'_> {
         self.bus.inside.as_ref().and_then(|i| cache.find_form(i, &place.key, alone)).ok_or(None)
     }
 
-    /// Translates the block at `key`, if that is in RAM. Code in mapped host memory is the interpreter's: whoever else has that memory,
-    /// as the renderer does, writes there without telling anyone, and so vCPUs' stores there needn't be watched either.
-    fn make(&mut self, code: Code<'_>, key: &Key) -> Made {
+    /// Translates the block at `key`, if that is in RAM. `alone`: for that address, whatever others there are. Code in mapped host memory
+    /// is the interpreter's: whoever else has that memory, as the renderer does, writes there without telling anyone, and so vCPUs' stores
+    /// there needn't be watched either.
+    fn make(&mut self, code: Code<'_>, key: &Key, mut alone: bool) -> Made {
         if !self.bus.memory.is_ram(key.frame) {
             // Not `Never`, which is about the instruction: RAM may be at this address next.
             return Made::NotNow;
@@ -638,30 +639,36 @@ impl Vcpu<'_> {
         let from = key.pc & (PAGE - 1);
         let most = SOURCE.min((PAGE - from) as usize);
         let mut len = FIRST.min(most);
-        // An instruction that goes on in the next page has another one at each address, so a shared block never has one.
-        let beyond = if key.mode.has(CodeMode::SHARED) { None } else { self.beyond(code, key, most) };
+        let beyond = self.beyond(code, key, most);
         let ahead = &mut self.ahead;
         self.bus.outside(|bus| {
             let cpu = Some(bus.cpu);
-            loop {
+            let shared = loop {
                 let (first, last) = (from >> 6, (from + len as u64 - 1) >> 6);
                 let lines = u64::MAX >> (63 - (last - first)) << first;
-                let (watched, page) = cache.watch_for(key, lines);
+                let (watched, page, to) = cache.watch_form(key, alone, lines);
+                let shared = to.mode.has(CodeMode::SHARED);
                 let source = watched.clear(cache, grace, cpu, &code).wait(cache, &code);
                 let bytes = &mut ahead.source.0[..len];
                 if !bus.memory.read(key.frame + from, bytes) {
                     return Made::NotNow;
                 }
                 let (host_cpu, number) = (code.translator.cpu, page.map(|id| id.0));
-                let made = generate(host_cpu, code.inner.decodes, key, number, bytes, &mut ahead.unit);
-                let across = beyond.as_ref().filter(|_| made.is_err());
+                let made = generate(host_cpu, code.inner.decodes, &to, number, bytes, &mut ahead.unit);
+                // An instruction that goes on in the next page has another one at each address, so a shared block never has one.
+                let across = beyond.as_ref().filter(|_| made.is_err() && !shared);
                 let made = match across {
                     Some((_, page, host, next)) => {
                         let beyond = Beyond { number: page.0, host: *host, bytes: next };
-                        generate_across(host_cpu, code.inner.decodes, key, number, bytes, beyond, &mut ahead.unit)
+                        generate_across(host_cpu, code.inner.decodes, &to, number, bytes, beyond, &mut ahead.unit)
                     }
                     None => made,
                 };
+                if made.is_err() && shared {
+                    // Not for all, but maybe for the address.
+                    alone = true;
+                    continue;
+                }
                 // The first instruction, which it couldn't translate, was all there.
                 if made.is_err() {
                     return Made::Never;
@@ -671,8 +678,8 @@ impl Vcpu<'_> {
                     len = most;
                     continue;
                 }
-                match cache.publish_across(&source, key, page, across.map(|(next, page, ..)| (next, *page)), &ahead.unit, &code) {
-                    Ok(_) => break,
+                match cache.publish_across(&source, &to, page, across.map(|(next, page, ..)| (next, *page)), &ahead.unit, &code) {
+                    Ok(_) => break shared,
                     Err(Refused::Full(seen)) => {
                         // Nobody is in there, and whoever comes back forgets the way first. Of several vCPUs that found
                         // it full, one makes room.
@@ -681,13 +688,13 @@ impl Vcpu<'_> {
                     }
                     Err(_) => return Made::NotNow,
                 }
-            }
+            };
             bus.counters.blocks += 1;
             ahead.made += 1;
             if ahead.made.is_multiple_of(RETIRE_EVERY) {
                 cache.retire(RETIRE, &code);
             }
-            Made::Block
+            Made::Block { shared }
         })
     }
 
@@ -1457,7 +1464,7 @@ mod tests {
         let code = r.inner.code().expect("a translator");
         cpu.regs.get_mut().rip = WINDOW;
         let place = cpu.place().expect("mapped");
-        assert!(matches!(cpu.make(code, &place.key), Made::NotNow));
+        assert!(matches!(cpu.make(code, &place.key, true), Made::NotNow));
         assert!(cpu.find(code, &place, true, false).is_err() && cpu.bus.counters.blocks == 0);
         assert!(cpu.decoded.refused(cpu.regs.get(), &mut cpu.bus).is_none(), "in RAM a block could begin so");
         cpu.regs.get_mut().rip = CODE;

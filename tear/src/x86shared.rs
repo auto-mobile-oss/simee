@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use emu_x86cache::{BlockId, Cache, Form, Grace, Host as Code, Link, Linked, Patch, Refused};
+use emu_x86cache::{BlockId, Cache, Form, Grace, Host as Code, Link, Linked, PageId, Patch, Refused, Watched};
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{Exit, ExitKind, FlagsAt, Key, Point, SHARED_INNER, Unit, shared_key};
 use serde::{Deserialize, Serialize};
@@ -203,28 +203,46 @@ impl Machine {
         }
     }
 
-    fn make(&mut self, key: &Key, to: To, frame: usize) -> Outcome {
+    /// `Vcpu::make`: a block for `key`, or a shared one unless `alone`, as the cache says in the hold that marks the line.
+    fn make(&mut self, key: &Key, alone: bool, to: To, frame: usize) -> Outcome {
+        for _ in 0..2 {
+            let (watched, page, key) = self.cache.watch_form(key, alone, 1 << to.line);
+            let (unit, value) = self.unit(&key, to, frame);
+            if self.publish_from(watched, page, &key, &unit, Some((key, value)))? {
+                return Ok(());
+            }
+        }
+        Err(fail("model", "no room after an eviction"))
+    }
+
+    fn unit(&self, key: &Key, to: To, frame: usize) -> (Unit, u64) {
         let value = self.ram[frame][to.line];
         let mut code = vec![0; LEN as usize];
         code[EXIT as usize] = (STUB - EXIT - 4) as u8;
         let exits = vec![Exit { at: EXIT, kind: ExitKind::SamePage, target: key.pc ^ 64 }];
         let points = vec![Point { host: 0, guest: 0, flags: FlagsAt::Host }];
-        self.publish(key, Unit { code, source_len: 64, exits, points, outer: Some(4) }, 1 << to.line, Some((*key, value)))
+        (Unit { code, source_len: 64, exits, points, outer: Some(4) }, value)
     }
 
-    fn publish(&mut self, key: &Key, unit: Unit, lines: u64, of: Option<(Key, u64)>) -> Outcome {
-        for _ in 0..2 {
-            let page = unit.outer.and_then(|_| self.cache.page(key));
-            let source =
-                self.cache.watch(key.frame, lines).clear(&self.cache, &self.grace, None, &self.memory).wait(&self.cache, &self.memory);
-            *lock(&self.memory.publishing) = of;
-            match self.cache.publish(&source, key, page, &unit, &self.memory) {
-                Ok(_) => return Ok(()),
-                Err(Refused::Full(_)) => self.evict(),
-                Err(e) => return Err(fail("model", format!("{key:x?}: {e:?}"))),
+    /// False: it was full, and is no longer.
+    fn publish_from(
+        &mut self,
+        watched: Watched,
+        page: Option<PageId>,
+        key: &Key,
+        unit: &Unit,
+        of: Option<(Key, u64)>,
+    ) -> Result<bool, Failure> {
+        let source = watched.clear(&self.cache, &self.grace, None, &self.memory).wait(&self.cache, &self.memory);
+        *lock(&self.memory.publishing) = of;
+        match self.cache.publish(&source, key, page, unit, &self.memory) {
+            Ok(_) => Ok(true),
+            Err(Refused::Full(_)) => {
+                self.evict();
+                Ok(false)
             }
+            Err(e) => Err(fail("model", format!("{key:x?}: {e:?}"))),
         }
-        Err(fail("model", "no room after an eviction"))
     }
 
     fn evict(&mut self) {
@@ -246,8 +264,7 @@ impl Machine {
         let (key, frame) = (self.key(v, to), self.cpus[v].map[to.page]);
         let alone = own && !self.planted(VAIN);
         if self.found(v, &key, alone).is_none() {
-            let shared = self.cache.shared_form(&key, alone);
-            self.make(&shared.unwrap_or(key), to, frame)?;
+            self.make(&key, alone, to, frame)?;
         }
         let form = self.found(v, &key, alone).ok_or_else(|| fail("model", format!("no block for {key:x?}, which was just made")))?;
         // By the table alone, without the rules.
@@ -401,7 +418,13 @@ impl Machine {
                         ..key(To { page: 0, line: 0 }, 0)
                     };
                     let unit = Unit { code: vec![0; REGION as usize], source_len: 64, exits: Vec::new(), points: Vec::new(), outer: None };
-                    self.publish(&k, unit, !0, None)?;
+                    let mut there = false;
+                    for _ in 0..2 {
+                        there = there || self.publish_from(self.cache.watch(k.frame, !0), None, &k, &unit, None)?;
+                    }
+                    if !there {
+                        return Err(fail("model", "no room after an eviction"));
+                    }
                     self.filled += 1;
                 }
                 Ok(())

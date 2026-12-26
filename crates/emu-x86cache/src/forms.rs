@@ -10,7 +10,8 @@
 
 use emu_x86gen::{Key, shared_key};
 
-use crate::{Block, Cache, Inside};
+use crate::books::pack;
+use crate::{Block, Cache, Inside, PageId, Watched};
 
 /// A block that was found for an address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,8 +28,12 @@ impl Cache {
         find(key, false).or_else(|| shared_key(key).filter(|_| !own).and_then(|key| find(&key, true)))
     }
 
-    /// The key of the shared block to make for `key`, where [`Cache::find_form`] found nothing. `None`: it is to be one for its address.
-    pub fn shared_form(&self, key: &Key, own: bool) -> Option<Key> {
-        shared_key(key).filter(|_| !own && self.is_elsewhere(key))
+    /// [`Cache::watch_for`] where [`Cache::find_form`] found nothing for `key`, and the key of the block to make: a shared one's or, always with
+    /// `own`, the same. All in one hold of the lock.
+    pub fn watch_form(&self, key: &Key, own: bool, lines: u64) -> (Watched, Option<PageId>, Key) {
+        let mut books = self.books();
+        let to = shared_key(key).filter(|_| !own && pack(key).is_some_and(|k| books.is_elsewhere(k))).unwrap_or(*key);
+        let page = pack(&to).and_then(|k| books.page(k));
+        (self.watch_in(&mut books, key.frame, lines), page, to)
     }
 }
