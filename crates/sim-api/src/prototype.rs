@@ -38,8 +38,10 @@ use sim_prototype::{ValidationOptions, validate_spec, validate_value};
 
 use crate::params::{need_str, str_param};
 
+mod host;
 mod link;
 
+use host::Host;
 use link::{Link, LinkError};
 
 /// How long `await_event` waits when `timeout_ms` doesn't say.
@@ -50,6 +52,10 @@ const AWAIT_MAX: Duration = Duration::from_secs(300);
 /// How long a wait holds the device's state before it lets another call in: an event to await often
 /// follows a patch made from a second call.
 const AWAIT_SLICE: Duration = Duration::from_millis(200);
+/// How long a read holds the device's state while a call or a channel made for a prototype is under
+/// way, and while none is: what a server sent waits that long for the device.
+const HOST_SLICE: Duration = Duration::from_millis(20);
+const HOST_IDLE_SLICE: Duration = Duration::from_millis(50);
 /// How long the state is free between two slices, so a waiting call gets it.
 const AWAIT_YIELD: Duration = Duration::from_millis(5);
 
@@ -148,9 +154,33 @@ pub(crate) struct State {
     events: sim_prototype::events::EventBuffers,
     shown: HashMap<String, BTreeSet<String>>,
     clients: HashMap<String, Link>,
+    /// The shown prototypes whose spec asks the host to make calls or keep channels.
+    hosted: BTreeSet<String>,
+    /// What is done for them, on the open connection.
+    host: Option<Host>,
 }
 
 impl State {
+    /// Whether a prototype shown on `device` may ask the host for something.
+    fn wants_host(&self, device: &str) -> bool {
+        self.shown.get(device).is_some_and(|ids| ids.iter().any(|id| self.hosted.contains(id)))
+    }
+
+    /// Takes note of what `id`'s spec, now on `device`, asks of the host, and stops what prototypes
+    /// it took the place of had started.
+    fn note_host(&mut self, device: &str, id: &str, spec: &Value) {
+        if sim_prototype::host::uses_host(spec) {
+            self.hosted.insert(id.to_owned());
+            self.host.get_or_insert_default();
+        } else {
+            self.hosted.remove(id);
+        }
+        if let Some(host) = self.host.as_mut() {
+            let shown = self.shown.get(device);
+            host.cancel(|prototype| shown.is_none_or(|ids| !ids.contains(prototype)));
+        }
+    }
+
     /// Keeps `client` as `device`'s connection: a test's, or one a caller opened itself.
     #[cfg(test)]
     pub(crate) fn adopt(&mut self, device: &str, client: impl Into<Link>) {
@@ -197,6 +227,7 @@ pub(crate) fn launched(udid: &str, app: Launched) {
     let mut state = lock(&shared);
     state.clients.remove(udid);
     state.shown.remove(udid);
+    state.host = None;
 }
 
 /// `prototype` on an iOS simulator.
@@ -481,9 +512,16 @@ fn event_key(device: &str, id: &str) -> EventKey {
 
 /// [`run`] on state other calls use too. A wait takes it in slices, so a `patch`, a `status` or a
 /// `dismiss` from another call runs while it waits.
-fn run_shared(shared: &Mutex<State>, device: &str, plan: &Plan, connect: impl Fn() -> Result<Link, String>) -> Result<Value, String> {
+fn run_shared(shared: &Arc<Mutex<State>>, device: &str, plan: &Plan, connect: impl Fn() -> Result<Link, String>) -> Result<Value, String> {
     if plan.action != Action::AwaitEvent {
-        return run(&mut lock(shared), device, plan.clone(), connect, now_ms());
+        let mut state = lock(shared);
+        let answer = run(&mut state, device, plan.clone(), connect, now_ms());
+        if let Some(host) = state.host.as_mut().filter(|h| !h.pumped) {
+            host.pumped = true;
+            let (shared, device, serial) = (shared.clone(), device.to_owned(), host.serial);
+            std::thread::spawn(move || pump(&shared, &device, serial));
+        }
+        return answer;
     }
     let started = Instant::now();
     loop {
@@ -495,6 +533,69 @@ fn run_shared(shared: &Mutex<State>, device: &str, plan: &Plan, connect: impl Fn
             return Ok(answer);
         }
         std::thread::sleep(AWAIT_YIELD);
+    }
+}
+
+/// Serves the prototypes on `device` between calls: reads what they ask of the host and sends what
+/// came of it, until none asks for anything or the connection `serial` names is gone.
+fn pump(shared: &Mutex<State>, device: &str, serial: u64) {
+    loop {
+        {
+            let mut state = lock(shared);
+            let Some(host) = state.host.as_ref().filter(|h| h.serial == serial) else { return };
+            let slice = if host.busy() { HOST_SLICE } else { HOST_IDLE_SLICE };
+            if !host.busy() && !state.wants_host(device) {
+                state.host = None;
+                return;
+            }
+            serve(&mut state, device, slice);
+        }
+        std::thread::sleep(AWAIT_YIELD);
+    }
+}
+
+/// One round of [`pump`]: a wait of up to `slice` for the device, and every frame that is ready.
+fn serve(state: &mut State, device: &str, slice: Duration) {
+    let Some(mut client) = state.clients.remove(device) else {
+        state.host = None;
+        return;
+    };
+    let mut wait = slice;
+    for _ in 0..PENDING_FRAMES {
+        match client.next_event(wait) {
+            Ok(None) | Err(LinkError::Failed(_)) => break,
+            Ok(Some(frame)) => on_frame(state, device, frame),
+            Err(LinkError::Dead(_)) => {
+                state.host = None;
+                return;
+            }
+        }
+        wait = PENDING_WAIT;
+    }
+    if answer_host(state, &mut client) {
+        state.clients.insert(device.to_owned(), client);
+    }
+}
+
+/// Sends the device what its prototypes' calls and channels gave. False when the connection is gone.
+fn answer_host(state: &mut State, client: &mut Link) -> bool {
+    let frames = state.host.as_mut().map(Host::frames).unwrap_or_default();
+    for frame in frames {
+        if let Err(LinkError::Dead(_)) = client.push(&frame) {
+            state.host = None;
+            return false;
+        }
+    }
+    true
+}
+
+/// A frame the device sent unasked: a prototype's event is kept, what it asks of the host is done.
+fn on_frame(state: &mut State, device: &str, frame: Incoming) {
+    let Incoming::Message { kind, body, .. } = frame else { return };
+    if kind == "prototype_event" {
+        record_event(state, device, &body);
+    } else if sim_prototype::host::is_for_host(&kind) {
+        state.host.get_or_insert_default().handle(&kind, &body);
     }
 }
 
@@ -625,9 +726,11 @@ fn live(state: &mut State, device: &str) -> Option<Link> {
     for _ in 0..PENDING_FRAMES {
         match client.next_event(PENDING_WAIT) {
             Ok(None) => return Some(client),
-            Ok(Some(Incoming::Message { kind, body, .. })) if kind == "prototype_event" => record_event(state, device, &body),
-            Ok(Some(_)) => {}
-            Err(LinkError::Dead(_)) => return None,
+            Ok(Some(frame)) => on_frame(state, device, frame),
+            Err(LinkError::Dead(_)) => {
+                state.host = None;
+                return None;
+            }
             Err(_) => return Some(client),
         }
     }
@@ -649,6 +752,9 @@ fn open(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Link, 
         && let Some(ids) = state.shown.get_mut(device)
     {
         ids.retain(|id| there.iter().any(|p| p["id"] == id.as_str()));
+    }
+    if state.wants_host(device) {
+        state.host.get_or_insert_default();
     }
     Ok(client)
 }
@@ -719,6 +825,7 @@ fn show(
         shown.clear();
     }
     shown.insert(id.clone());
+    state.note_host(device, &id, &spec);
     let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
     let mut out = json!({"id": id, "revision": revision, "device": Value::Object(reply.body)});
     if !uploaded.is_empty() {
@@ -814,6 +921,7 @@ fn patch(
         (known, _) => known,
     };
     state.revisions.record_patch(&key, &patched, Patched { platform: shown_on(state, device), device_revision, session: None }, now_ms);
+    state.note_host(device, &id, &patched);
     let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
     Ok(json!({"id": id, "revision": revision, "device_revision": landed}))
 }
@@ -872,6 +980,10 @@ fn dismiss(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -
     };
     for id in &gone {
         state.events.release(&event_key(device, id));
+        state.hosted.remove(id);
+        if let Some(host) = state.host.as_mut() {
+            host.cancel(|prototype| prototype == id);
+        }
     }
     Ok(json!({"dismissed": gone}))
 }
@@ -909,12 +1021,19 @@ fn await_event(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce
                 continue;
             }
         };
-        match reading.next_event(left) {
-            Ok(Some(Incoming::Message { kind, body, .. })) if kind == "prototype_event" => record_event(state, device, &body),
-            Ok(_) => {}
+        // What a server sends a channel goes on to the device while this waits.
+        let slice = if state.host.is_some() { left.min(HOST_SLICE) } else { left };
+        match reading.next_event(slice) {
+            Ok(frame) => {
+                if let Some(frame) = frame {
+                    on_frame(state, device, frame);
+                }
+                answer_host(state, reading);
+            }
             Err(e @ LinkError::Dead(_)) => {
                 // Dead: dropped with the local, never put back, so the next call connects afresh.
                 client = None;
+                state.host = None;
                 break Err(lost(&e));
             }
             Err(e) => {
@@ -989,15 +1108,14 @@ fn answer(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Link
         return Err(format!("prototype: {why}"));
     }
     let outcome = client.answer(request);
-    for event in client.take_events() {
-        if let Incoming::Message { kind, body, .. } = event
-            && kind == "prototype_event"
-        {
-            record_event(state, device, &body);
-        }
+    for frame in client.take_events() {
+        on_frame(state, device, frame);
     }
     match outcome {
-        Err(e @ LinkError::Dead(_)) => Err(lost(&e)),
+        Err(e @ LinkError::Dead(_)) => {
+            state.host = None;
+            Err(lost(&e))
+        }
         Err(e) => {
             state.clients.insert(device.to_owned(), client);
             Err(format!("prototype: {e}"))
