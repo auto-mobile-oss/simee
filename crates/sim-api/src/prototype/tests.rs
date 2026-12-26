@@ -632,6 +632,62 @@ fn calls_on_other_threads_share_the_prototype_and_a_wait_lets_a_patch_in() {
     seen.join().unwrap();
 }
 
+/// #2532: what a prototype asks of its host is done with no call under way, and stops with it.
+#[test]
+fn what_a_prototype_asks_of_the_host_is_answered_between_calls() {
+    const DEVICE: &str = "emulator-2532";
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let at = server.local_addr().unwrap();
+    thread::spawn(move || {
+        for mut c in server.incoming().flatten() {
+            // The whole request is one small write.
+            let _ = std::io::Read::read(&mut c, &mut [0; 4096]);
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"cats\":[1]}");
+        }
+    });
+    let (tell, told) = std::sync::mpsc::channel();
+    let (client, seen) = fake(vec![], move |request| {
+        Some(match request["type"].as_str().unwrap() {
+            "show_prototype" => vec![
+                result(request, json!({})),
+                json!({"type": "prototype_request", "requestId": "a1", "prototypeId": "home", "method": "GET", "url": "http://api.test/"}),
+                json!({"type": "prototype_channel_open", "connectionId": "c1", "prototypeId": "home", "channel": "x", "kind": "websocket",
+                       "url": "ws://127.0.0.1/"}),
+            ],
+            "prototype_response" | "prototype_channel_closed" => {
+                tell.send(request.clone()).unwrap();
+                vec![]
+            }
+            _ => vec![result(request, json!({}))],
+        })
+    });
+    let shared = device_state(DEVICE);
+    {
+        let mut state = lock(&shared);
+        state.adopt(DEVICE, client);
+        state.host = Some(Host::knowing("api.test", at));
+    }
+    let on = |p: Value| run_shared(&shared, DEVICE, &parse(&p).unwrap(), || Err("no CtrlProxy to connect to".into()));
+    let mut asking = spec("one");
+    let load = json!([{"type": "request", "method": "GET", "url": "http://api.test/", "into": "/data/cats"}]);
+    asking["root"] = json!({"type": "button", "label": "Load", "onTap": load});
+    on(json!({"action": "show", "spec": asking})).unwrap();
+    let mut answers: Vec<Value> = (0..2).map(|_| told.recv_timeout(Duration::from_secs(10)).unwrap()).collect();
+    answers.sort_by_key(|a| a["type"].to_string());
+    assert_eq!((&answers[0]["connectionId"], &answers[0]["error"]["code"]), (&json!("c1"), &json!("blocked_destination")));
+    assert_eq!((&answers[1]["requestId"], &answers[1]["body"]), (&json!("a1"), &json!({"cats": [1]})));
+
+    on(json!({"action": "dismiss", "id": "home"})).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while lock(&shared).host.is_some() {
+        assert!(Instant::now() < end, "still serving a prototype that is gone");
+        thread::sleep(Duration::from_millis(10));
+    }
+    lock(&DEVICES).remove(DEVICE);
+    drop(shared);
+    seen.join().unwrap();
+}
+
 /// A fake prototype agent: takes one connection's `hello`, then answers each line from `reply`
 /// (nothing closes the socket).
 fn fake_agent(mut reply: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static) -> (link::Agent, Seen) {

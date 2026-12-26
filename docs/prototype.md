@@ -31,6 +31,23 @@ device, and `prototype_export` writes it as Compose or SwiftUI code.
 Both dismiss what they show when the server's connection closes, so run a `simee serve` (or
 `simee mcp`) for as long as the prototype should stay.
 
+### Requests and channels through the host
+
+A `request` action and a channel are made by the host unless the spec says `via: "device"`. simee makes
+them on both platforms, from the server that showed the prototype, while it is shown:
+
+- **HTTP** with the spec's method, headers and body, up to 5 redirects (another origin gets none of the
+  spec's headers, and `https` never leads to `http`), 256 KiB of response, 10 s unless `timeoutMs` says
+  otherwise (30 s at most), 4 at a time per device. A JSON response arrives as JSON, anything else as text.
+- **Channels**: WebSocket and server-sent events, 8 open per device, messages up to 64 KiB. A WebSocket is
+  pinged every 25 s. The device opens a lost channel again, resuming an event stream with `Last-Event-ID`.
+- **Destinations**: public addresses, and private ones except the ports of AutoMobile's daemon and
+  CtrlProxy. `localhost`, loopback and link-local addresses are refused (`blocked_destination`), so a
+  server on this Mac is reached by its address on the local network. A name is resolved once, and every
+  address it gives must be allowed.
+
+Mock backends (`https://<id>.mock.automobile.invalid`) are not served yet (#2532).
+
 ## Input and errors
 
 `validate_spec` takes JSON text and decodes it strictly: no duplicate member names, no lone
