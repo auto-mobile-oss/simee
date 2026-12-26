@@ -886,7 +886,7 @@ impl Instance {
             height: h,
             display: display.clone(),
             image_features: software_renderer_features(&self.avd, software_vendor_fixed(&plan)),
-            features_off: qemu_renderer_features_off(&self.avd),
+            features_off: image_renderer_features_off(&self.avd),
             pages: guest_pages(&self.avd),
             verbose: opts.verbose,
         });
@@ -2576,6 +2576,20 @@ pub fn no_gl_for(avd: &Avd) -> Option<&'static str> {
     host_gl_missing(avd).then(|| own_angle_fault(avd.api_level(), AngleImage::of(avd)))
 }
 
+/// What a guest with graphics needs that the QEMU board doesn't give it ([`not_in_qemu`]).
+#[cfg(soft)]
+pub fn missing_in_qemu(avd: &Avd, opts: &Opts) -> Option<&'static str> {
+    not_in_qemu(avd.api_level(), AngleImage::of(avd)).filter(|_| !opts.no_renderer)
+}
+
+/// What an API 34 image lacks on the QEMU board: Automotive's gralloc gets no memory from its shared
+/// slots there ("hostMalloc failed", though the board has the goldfish address space) and SurfaceFlinger aborts,
+/// again and again. The phones have the same gralloc; google-xr has its own.
+#[cfg(any(soft, test))]
+fn not_in_qemu(api: Option<u32>, image: AngleImage) -> Option<&'static str> {
+    (api == Some(34) && !image.guest_angle).then_some("the graphics memory this API 34 image asks for")
+}
+
 /// What is wrong when an image that [`default_egl`] keeps off its own ANGLE draws on it.
 fn own_angle_fault(api: Option<u32>, image: AngleImage) -> &'static str {
     match api {
@@ -2722,15 +2736,6 @@ fn software_renderer_features(avd: &Avd, fixed: bool) -> Vec<&'static str> {
         features.retain(|&f| f != "YuvCache");
     }
     features
-}
-
-/// The renderer features turned off for a guest in QEMU: the image's, and for API 34 the one that has it
-/// map Vulkan memory where the renderer can't put it (#5317), as `emu_vmm::VulkanMaps` does on emu's own board.
-#[cfg_attr(not(soft), allow(dead_code))]
-fn qemu_renderer_features_off(avd: &Avd) -> Vec<&'static str> {
-    let mut off = image_renderer_features_off(avd);
-    off.extend((avd.api_level() == Some(34)).then_some("GlDirectMem"));
-    off
 }
 
 /// Whether software mode's boot of `plan` fixes the image's allocator, which the YUV cache needs.
@@ -3440,13 +3445,14 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_in_qemu_never_maps_memory_the_renderer_cant_share_on_api_34() {
-        let s = sdk("qemu-direct-mem");
-        add_image(&s, "u", 34, "VulkanQueueSubmitWithCommands = off\n");
-        add_image(&s, "v", 35, "VulkanQueueSubmitWithCommands = off\n");
-        let off = |name: &str| qemu_renderer_features_off(&s.env.load(name).expect("load"));
-        assert_eq!(off("u"), ["VulkanQueueSubmitWithCommands", "GlDirectMem"]);
-        assert_eq!(off("v"), ["VulkanQueueSubmitWithCommands"]);
+    fn api_34_images_stay_off_the_qemu_board_unless_they_ask_for_angle() {
+        let plain = AngleImage::default();
+        let xr = AngleImage { guest_angle: true, ..plain };
+        let car = AngleImage { car: true, ..plain };
+        assert!(not_in_qemu(Some(34), plain).is_some() && not_in_qemu(Some(34), car).is_some());
+        for (api, image) in [(Some(34), xr), (Some(35), car), (Some(36), plain), (None, plain)] {
+            assert_eq!(not_in_qemu(api, image), None, "{api:?}");
+        }
     }
 
     #[test]

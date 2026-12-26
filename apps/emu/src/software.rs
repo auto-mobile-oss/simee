@@ -126,13 +126,17 @@ pub fn why_no_qemu(accel: Option<bool>) -> Option<String> {
 }
 
 /// What a boot with `-accel` would put the guest on, for `-dry-run`, and what that boot still needs:
-/// a QEMU that isn't there yet doesn't end a dry run. The error is the boot's own.
-pub fn x86_board(accel: Option<bool>) -> std::result::Result<(instance::X86Board, Option<String>), String> {
+/// a QEMU that isn't there yet doesn't end a dry run. The error is the boot's own. `not_in_qemu`: what
+/// the guest needs that the QEMU board lacks ([`instance::missing_in_qemu`]).
+pub fn x86_board(accel: Option<bool>, not_in_qemu: Option<&str>) -> std::result::Result<(instance::X86Board, Option<String>), String> {
     let why = match board_here(accel)? {
         Pick::Native => return Ok((instance::X86Board::Native, None)),
         Pick::Soft(_) => return Ok((instance::X86Board::Soft, None)),
         Pick::Qemu(why) => why,
     };
+    if let Some(what) = not_in_qemu {
+        return Err(not_on_qemu(what, &why));
+    }
     let qemu = usable_qemu(&why);
     let usable = match &qemu {
         _ if accel == Some(false) => Ok(()),
@@ -438,6 +442,9 @@ pub fn boot(
     instance::refuse_without_renderer(&avd, opts)?;
     let pick = board_here(opts.accel).map_err(anyhow::Error::msg)?;
     if let Pick::Qemu(why) = &pick {
+        if let Some(what) = instance::missing_in_qemu(&avd, opts) {
+            anyhow::bail!(not_on_qemu(what, why));
+        }
         if opts.net_segment.is_some() {
             anyhow::bail!(not_on_qemu("-net-segment (#539)", why));
         }

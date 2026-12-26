@@ -3228,6 +3228,9 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
   Vulkan driver then takes the V plane for U, so yellow shows as cyan in the guest's screenshots. Both
   could be fixed in the image's vendor files, as Automotive's allocator is.
 - `EMU_GUEST_EGL=angle` boots a refused image as it is.
+- **Not on the QEMU board** (`-accel off`, or no KVM without `EMU_X86_CPU=soft`): Automotive's graphics
+  allocator gets no memory there (`hostMalloc failed`) and SurfaceFlinger restarts forever, so `emu` refuses it.
+  Why it gets none isn't known; API 35 boots on that board.
 
 ### Post-boot tail of a golden clone (#2720)
 

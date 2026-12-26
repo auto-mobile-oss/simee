@@ -716,7 +716,7 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     let mut no_board = None::<String>;
     #[cfg(soft)]
     if let Some(board) = &mut plan.x86_board {
-        match software::x86_board(opts.accel) {
+        match software::x86_board(opts.accel, instance::missing_in_qemu(&avd, opts)) {
             Ok((picked, needs)) => {
                 *board = picked;
                 if let Some(needs) = needs {
