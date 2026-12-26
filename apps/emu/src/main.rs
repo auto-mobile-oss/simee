@@ -271,7 +271,7 @@ struct Held {
     advert: std::sync::Mutex<Option<console::Advertisement>>,
     /// The instance's logcat spool, once it has one (a forced exit drains it).
     logcat: std::sync::OnceLock<emu_vmm::virtio::console::Spool>,
-    /// Software mode's QEMU pid while it runs, 0 otherwise: a forced exit kills it.
+    /// The pid of the QEMU that runs the guest (`EMU_X86_BOARD=qemu`), 0 without one: a forced exit kills it.
     #[cfg(soft)]
     qemu_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
@@ -608,6 +608,10 @@ fn real_main() -> Result<ExitCode> {
         }
         return Ok(ExitCode::SUCCESS);
     }
+    if opts.webcam_list {
+        print!("{}", args::webcam_list(&emu_vmm::pipe::camera::host_cameras()?));
+        return Ok(ExitCode::SUCCESS);
+    }
     if opts.list_images {
         provision::list_images(&env, &opts)?;
         return Ok(ExitCode::SUCCESS);
@@ -649,7 +653,7 @@ fn real_main() -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if opts.accel_check {
-        let (ok, what) = accel_check();
+        let (ok, what) = accel_check(opts.accel);
         println!("accel:\n{}\n{what}\naccel", if ok { 0 } else { 1 });
         return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
@@ -664,7 +668,8 @@ fn real_main() -> Result<ExitCode> {
 
 /// `-accel-check`: whether this host can boot a guest, and what runs it or what's missing (stock
 /// prints the same `accel:` block).
-fn accel_check() -> (bool, String) {
+#[cfg_attr(not(soft), allow(unused_variables))]
+fn accel_check(accel: Option<bool>) -> (bool, String) {
     #[cfg(hv_hvf)]
     return match android_support(host_macos()) {
         Ok(off) => {
@@ -683,7 +688,7 @@ fn accel_check() -> (bool, String) {
         Err(e) => (false, e.to_string()),
     };
     #[cfg(soft)]
-    return software::accel_check();
+    return software::accel_check(accel);
     #[cfg(not(boots))]
     (false, format!("{NO_BOOT}{INTEL_MAC}"))
 }
@@ -716,7 +721,7 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     let mut no_board = None::<String>;
     #[cfg(soft)]
     if let Some(board) = &mut plan.x86_board {
-        match software::x86_board(opts.accel) {
+        match software::x86_board(opts.accel, instance::missing_in_qemu(&avd, opts)) {
             Ok((picked, needs)) => {
                 *board = picked;
                 if let Some(needs) = needs {
@@ -742,9 +747,9 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     }
     // The boot itself would refuse the image, or a renderer that isn't the one asked for by name;
     // `-no-renderer` boots it short of the home screen.
-    let no_gl = (instance::host_gl_missing(&avd) && !opts.no_renderer)
-        .then(|| emu_avd::gpu::renderer_gap(true, true, avd.sdk_root.as_deref()))
-        .flatten()
+    let no_gl = instance::no_gl_for(&avd)
+        .filter(|_| !opts.no_renderer)
+        .and_then(|no_gl| emu_avd::gpu::renderer_gap(true, Some(no_gl), avd.sdk_root.as_deref()))
         .or_else(|| instance::named_source_refusal(&avd, opts).filter(|_| cfg!(boots)));
     if let Some(why) = &no_gl {
         eprintln!("emu: {why}");
@@ -755,8 +760,7 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
 
 /// What can boot a guest, for the hosts that can't.
 #[cfg(not(boots))]
-const NO_BOOT: &str =
-    "simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or x86_64 Linux (with KVM, or in QEMU without it)";
+const NO_BOOT: &str = "simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or x86_64 Linux (with KVM or without)";
 /// Intel Macs build and run everything but the VMM: say why this one can't boot (#240).
 #[cfg(all(not(boots), target_os = "macos"))]
 const INTEL_MAC: &str = " (this Intel Mac is not supported yet: the hypervisor backend is Apple silicon only)";
@@ -823,7 +827,7 @@ fn grpc_services(inst: &instance::Instance, opts: &args::Opts) -> grpc::Services
     services
 }
 
-/// Software mode (#55): x86_64 AVDs on QEMU's TCG with emu's devices.
+/// x86_64 AVDs on Linux, on KVM, on simee's own x86-64 CPU or in QEMU (`software`).
 #[cfg(soft)]
 fn boot(
     env: &emu_avd::Env,

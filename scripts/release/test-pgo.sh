@@ -14,7 +14,7 @@ fail() {
 mkdir -p "$tmp/tree/scripts/release" "$tmp/bin" "$tmp/sysroot/lib/rustlib/x/bin"
 cp "$here/pgo.sh" "$here/profile-dropped.py" "$tmp/tree/scripts/release/"
 pgo=$tmp/tree/scripts/release/pgo.sh
-export FAKE=$tmp PATH="$tmp/bin:$PATH" PGO_TARGET=t ANDROID_HOME=$tmp/sdk ANDROID_AVD_HOME=$tmp/avd PGO_BOOT_LIMIT=2
+export EMU_X86_BOARD=qemu EMU_X86_CPU=kvm FAKE=$tmp PATH="$tmp/bin:$PATH" PGO_TARGET=t ANDROID_HOME=$tmp/sdk ANDROID_AVD_HOME=$tmp/avd PGO_BOOT_LIMIT=2
 cat >"$tmp/bin/rustc" <<'FAKE'
 #!/bin/sh
 case "$1" in --print) echo "$FAKE/sysroot" ;; *) echo "host: x" ;; esac
@@ -37,7 +37,7 @@ cat >"$tmp/emu" <<'FAKE'
 #!/bin/bash
 echo "$*" >>"$FAKE/emu.log"
 [ "$1" = -avd ] || exit 0
-[ "$EMU_X86_CPU" = soft ] || exit 1
+case "${EMU_X86_BOARD-unset}${EMU_X86_CPU-unset} $*" in "unsetunset "*" -accel off "*) ;; *) exit 1 ;; esac
 echo "emu: guest CPU $(cat "$FAKE/cpu")"
 trap 'echo "emu: profile $(cat "$FAKE/wrote")"; mkdir -p "$(dirname "$LLVM_PROFILE_FILE")"; echo data >"${LLVM_PROFILE_FILE/\%p-%m/1}"; exit 143' TERM
 [ -e "$FAKE/hangs" ] || echo "emu: boot completed in 1.0s"

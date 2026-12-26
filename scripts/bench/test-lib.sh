@@ -240,17 +240,31 @@ printf '#!/bin/sh\ncase "$*" in *get-state*) echo device ;; *getprop*) echo 1 ;;
 BENCH_EMU="$work/emu"
 BENCH_SDK="$work"
 # shellcheck disable=SC2016 # the fake's variable expands when it runs
-printf '#!/bin/sh\necho "source=$SIMEE_RENDERER_SOURCE"\ncat "%s"\nexec sleep 30\n' "$work/says" >"$BENCH_EMU"
+printf '#!/bin/sh\necho "source=$SIMEE_RENDERER_SOURCE board=$EMU_X86_BOARD qemu=$EMU_QEMU"\ncat "%s"\nexec sleep 30\n' "$work/says" >"$BENCH_EMU"
 chmod +x "$BENCH_EMU"
 BENCH_TRACK_WAIT=2
-boot_once() ( # its status, in a subshell: bench_die exits
+boot_once() ( # [arm]: its status, in a subshell: bench_die exits
   BENCH_PIDS=()
   trap 'kill "$BOOT_PID" 2>/dev/null' EXIT
-  SIMEE_RENDERER_SOURCE=fork BOOT_TIMEOUT=20 android_boot emu avd 5700 "$work/boot.log" 2>"$work/boot.err"
+  SIMEE_RENDERER_SOURCE=fork BOOT_TIMEOUT=20 android_boot "${1:-emu}" avd 5700 "$work/boot.log" 2>"$work/boot.err"
 )
 echo "emu: boot completed in 9.1s" >"$work/says"
 check "android_boot: a boot on simee's renderer counts" "$(yes_if boot_once)"
-check "and emu gets SIMEE_RENDERER_SOURCE" "$(grep -qx source=fork "$work/boot.log" && echo ok)"
+check "and emu gets SIMEE_RENDERER_SOURCE" "$(grep -q '^source=fork ' "$work/boot.log" && echo ok)"
+EMU_X86_BOARD=qemu EMU_QEMU=/q boot_once
+check "and EMU_X86_BOARD and EMU_QEMU" "$(grep -qx 'source=fork board=qemu qemu=/q' "$work/boot.log" && echo ok)"
+EMU_X86_BOARD=qemu EMU_QEMU=/q boot_once emu:EMU_X86_BOARD=
+check "but an arm's own settings win" "$(grep -qx 'source=fork board= qemu=/q' "$work/boot.log" && echo ok)"
+cpu_said() { # emu's line, what guest_cpu makes of it
+  printf 'emu: booting\n%s\nemu: boot completed in 9.1s\n' "$1" >"$work/cpu.log"
+  [ "$(guest_cpu "$work/cpu.log")" = "$2" ] && echo ok
+}
+check "guest_cpu: KVM" "$(cpu_said "emu: guest CPU on KVM, on simee's own x86 board" "guest CPU on KVM, on simee's own x86 board")"
+check "guest_cpu: simee's own CPU" "$(
+  cpu_said "emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board" "guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board"
+)"
+check "guest_cpu: QEMU" "$(cpu_said "emu: software mode: QEMU 11.1 at /a, b/q, guest CPU on TCG (-accel off)" "guest CPU on TCG (-accel off)")"
+check "guest_cpu: a Mac's log says none" "$(cpu_said "emu: hello" "")"
 echo "emu: running Google's gfxstream renderer from /g (r1), because simee's own didn't load: x" >"$work/says"
 boot_once
 check "android_boot: one on Google's in its place ends the run" "$([ $? = 2 ] && grep -q "didn't run simee's renderer" "$work/boot.err" && echo ok)"

@@ -106,6 +106,13 @@ pub const BLOCK: u64 = emu_blockmath::BLOCK;
 /// and a run this short frees little.
 pub const MIN_RUN_BLOCKS: u64 = emu_blockmath::MIN_RUN_BLOCKS;
 
+/// Whether every byte of `data` is zero. Looks at 64 bytes at a time, a loop the compiler turns into
+/// vector instructions, and stops at the first that aren't: data usually shows in the first.
+pub fn is_zero(data: &[u8]) -> bool {
+    let (chunks, rest) = data.as_chunks::<64>();
+    chunks.iter().all(|c| c.iter().fold(0, |any, &b| any | b) == 0) && rest.iter().all(|&b| b == 0)
+}
+
 /// What [`compact`] found in a file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Scan {
@@ -144,7 +151,7 @@ pub fn zero_runs<R: io::Read>(mut src: R, mut on_run: impl FnMut(u64, u64) -> io
             }
         }
         for (i, block) in buf[..filled].as_chunks::<{ BLOCK as usize }>().0.iter().enumerate() {
-            let (run, p) = scan_block(run_start, offset + i as u64 * BLOCK, block.iter().all(|&b| b == 0));
+            let (run, p) = scan_block(run_start, offset + i as u64 * BLOCK, is_zero(block));
             run_start = run;
             punch(p, &mut zero_bytes)?;
         }
@@ -214,6 +221,20 @@ mod tests {
         assert!(back[..4096].iter().all(|&b| b == 0xab));
         assert!(back[4096..8192].iter().all(|&b| b == 0), "hole reads as zeroes");
         assert!(back[8192..].iter().all(|&b| b == 0xab));
+    }
+
+    #[test]
+    fn is_zero_sees_a_set_bit_anywhere() {
+        assert!(is_zero(&[]));
+        for len in [1, 63, 64, 65, 200, 4096] {
+            let mut data = vec![0u8; len];
+            assert!(is_zero(&data), "{len} zeros");
+            for at in 0..len {
+                data[at] = 1 << (at % 8);
+                assert!(!is_zero(&data), "byte {at} of {len}");
+                data[at] = 0;
+            }
+        }
     }
 
     fn runs_of(data: &[u8]) -> (Vec<(u64, u64)>, Scan) {

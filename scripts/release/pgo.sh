@@ -48,8 +48,9 @@ boot() {
   "$plain" -create-avd train -sysdir system-images/android-36/default/x86_64 -no-golden
   rm -rf "$work/raw" "$profile"
   began=$SECONDS
-  EMU_X86_BOARD=native EMU_X86_CPU=soft EMU_TIMEOUT_MULTIPLIER=10 LLVM_PROFILE_FILE="$work/raw/%p-%m.profraw" \
-    "$counting" -avd train -cores 4 -no-audio -verbose -show-kernel >"$log" 2>&1 &
+  # What a user without KVM gets: simee's own CPU, by `-accel off` also where the host has KVM.
+  env -u EMU_X86_BOARD -u EMU_X86_CPU EMU_TIMEOUT_MULTIPLIER=10 LLVM_PROFILE_FILE="$work/raw/%p-%m.profraw" \
+    "$counting" -avd train -accel off -cores 4 -no-audio -verbose -show-kernel >"$log" 2>&1 &
   pid=$!
   until grep -q '^emu: boot completed in' "$log"; do
     if ! kill -0 "$pid" 2>/dev/null || [ $((SECONDS - began)) -ge "$limit" ]; then

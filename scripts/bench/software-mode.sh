@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Android software mode (Linux without KVM): emu's devices under QEMU TCG against the SDK
-# emulator's `-accel off`, boot to sys.boot_completed, idle host CPU and peak memory.
+# emulator's `-accel off`, boot to sys.boot_completed, idle host CPU and peak memory. It starts QEMU itself
+# (scripts/tcg-bench.py): not what `emu -avd` runs without KVM, simee's own x86-64 CPU, which soft-host.sh measures.
 #
 #   scripts/bench/software-mode.sh --qemu QEMU (or EMU_QEMU) [--sysdir DIR] [--lib64 DIR] [--icd swiftshader]
 #                                  [--arms "emu stock"] [--budget S] [--rounds N] [--quick] [--out DIR]

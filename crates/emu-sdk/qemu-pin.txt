@@ -1,4 +1,4 @@
-# The prebuilt, patched QEMU that software mode runs the guest's CPU in (#4397): what
+# The prebuilt, patched QEMU that `EMU_X86_BOARD=qemu` runs the guest in (#4397): what
 # `scripts/qemu-build.sh` builds, published as one archive per host and pinned by size and SHA-256.
 # crates/emu-sdk/src/qemu.rs reads this file; a new release edits it and nothing else.
 #
@@ -8,7 +8,7 @@
 # auto-mobile-oss/qemu`). Without an asset for a host a fetch says so; build with
 # scripts/qemu-build.sh (scripts/qemu-deps.sh checks the host first).
 #
-# Software mode compiles only on x86_64 Linux (apps/emu/build.rs), so only the linux-x86_64 archive
+# emu runs QEMU only on x86_64 Linux (apps/emu/build.rs), so only the linux-x86_64 archive
 # is used today; linux-arm64 is pinned for the day arm64 Linux hosts run it, and nothing fetches it
 # now (emu-sdk's `Host` says linux/aarch64, but `emu -provision` fetches QEMU only in a `soft` build).
 # The binaries need glibc 2.35 or newer (checked before use).

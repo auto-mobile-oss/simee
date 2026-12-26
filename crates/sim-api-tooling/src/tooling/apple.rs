@@ -459,10 +459,11 @@ mod mac {
         let out = pipe(child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>));
         let err = pipe(child.stderr.take().map(|o| Box::new(o) as Box<dyn Read + Send>));
         let deadline = Instant::now() + limit;
+        let pace = sim_core::child_wait::Pace::new(Duration::from_millis(20));
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                Ok(None) if Instant::now() < deadline => pace.rest(),
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
