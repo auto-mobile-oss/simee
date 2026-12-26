@@ -458,7 +458,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("scene_set", "{...@scene_fields, fold?: object, fold_error?: string}"),
     (
         "scene_describe",
-        r#"{device: string, platform: "ios"|"android", scene_revision: number,
+        r#"{device: string|null, platform: "ios"|"android", scene_revision: number,
             body: {id: string, name: string, source: "published"|"generic", note: string, size_mm: [number], foldable: boolean,
                 hinge_range: [number]|null},
             finish: {choice: string, frame: string, frame_color: string, back: string, back_color: string, note?: string},
@@ -474,7 +474,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "scene_render",
-        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, renderer: string, renderer_note?: string, handed_off?: string, scene_revision: number, progress?: number}",
+        "{width: number, height: number, png?: string, path?: string, device: string|null, body: string, frame: boolean, frame_error?: string, renderer: string, renderer_note?: string, handed_off?: string, scene_revision: number, progress?: number}",
     ),
     (
         "scene_play",
