@@ -88,7 +88,7 @@ filegroup(
         "docs/development.md",
         "ondevice/test/fixtures/ios-contract/runner-responses.json",
         "scripts/hypervisor.entitlements",
-    ] + glob(["ondevice/out/ios/**"]) + glob(["ondevice/test/fixtures/*"]) + glob(["ondevice/test/fixtures/shareSheet/*"]),
+    ] + glob(["ondevice/test/fixtures/*"]) + glob(["ondevice/test/fixtures/shareSheet/*"]),
     visibility = ["//crates/sim-core:__pkg__"],
 )
 
