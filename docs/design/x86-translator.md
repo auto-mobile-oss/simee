@@ -491,7 +491,8 @@ both, so one of them sees the other. A line written between 4 and publishing the
 reused for a disk read. `Machine::ram_written` does the same for them, and has to be called before the guest is told
 that a transfer finished. `GuestRam::on_write` calls it (section 10). The device's store comes first and the look at the
 page's bits second, so `ram_written` starts with a fence, as a slow store has one, and then tests the bits: nearly every call
-is a ring entry on a page without code.
+is a ring entry on a page without code. It may find none because another store has just removed the blocks, and still waits for a vCPU that
+is in one. So it waits for every removal that nobody has waited for yet (`Cache::settle`), not only for its own.
 
 **What the manuals ask.** Intel wants a jump or a serializing instruction before a CPU runs what it stored itself, and a serializing one
 when it stored through another linear address or another CPU stored (SDM volume 3A, 9.1.3 and 12.6). AMD needs nothing for a CPU's own stores, through
