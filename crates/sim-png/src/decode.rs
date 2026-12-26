@@ -1,4 +1,4 @@
-//! A PNG that [`crate::encode`] wrote, back to pixels.
+//! A PNG that [`crate::encode()`] wrote, back to pixels.
 
 use crate::strips::{each, threads};
 use crate::{FINAL_BLOCK, SIGNATURE, STRIPS, STRIPS_VERSION, ZLIB_HEADER};
