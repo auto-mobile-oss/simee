@@ -368,7 +368,9 @@ pub fn check(unit: &Unit, key: &Key) -> u32 {
         match i.mnemonic() {
             Mnemonic::Xor if r10 && word.is_some() => limit = 0x1_0000 | if kept || entry == Some(8) { 1 << 32 } else { 0 },
             Mnemonic::Cmp if r10 && word.is_none() && i.op1_kind() != OpKind::Register => limit |= i.immediate(1),
-            Mnemonic::Cmp if word.is_some_and(|w| w >= area::KERNEL_TLB) => limit = if entry == Some(8) { 1 << 32 } else { 0 },
+            Mnemonic::Cmp if word.is_some_and(|w| !(area::SHARED..area::KERNEL_TLB).contains(&w)) => {
+                limit = if entry == Some(8) { 1 << 32 } else { 0 }
+            }
             Mnemonic::Add if r10 && entry == Some(16) => {
                 let a = Allowed { write: limit >> 32 != 0, size: 4096 - (limit & 0xffff), page: false };
                 rule!(limit & 0x1_0000 != 0 && a.size >= 1, "a check without its compare at {:#x}", i.ip());

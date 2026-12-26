@@ -80,7 +80,7 @@ pub(crate) mod own {
     pub const KEEP: usize = RUNTIME + 0xc8;
     const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= X87_IMAGE);
     /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
-    pub const X87_IMAGE: usize = 0xa00;
+    pub const X87_IMAGE: usize = RUNTIME + 0x100;
     pub const X87_INITIAL: usize = X87_IMAGE + X87_SIZE;
     pub const X87_SIZE: usize = 576;
 }
@@ -178,13 +178,13 @@ impl Remote {
 impl Pages {
     pub(crate) fn new() -> Result<Pages, Error> {
         let os = |e| Error::Os("mapping a vCPU's area", e);
-        let own = area::LEN - area::USER;
-        let file = memfd(c"simee-vcpu", 0, area::USER + VIEWS * own).map_err(os)?;
+        let shared = area::LEN - area::SHARED;
+        let file = memfd(c"simee-vcpu", 0, VIEWS * area::SHARED + shared).map_err(os)?;
         let mut space = Mapping::reserve(VIEWS * area::LEN)?;
         let rw = libc::PROT_READ | libc::PROT_WRITE;
         for view in 0..VIEWS {
-            space.place(view * area::LEN, &file, 0, area::USER, rw).map_err(os)?;
-            space.place(view * area::LEN + area::USER, &file, area::USER + view * own, own, rw).map_err(os)?;
+            space.place(view * area::LEN, &file, view * area::SHARED, area::SHARED, rw).map_err(os)?;
+            space.place(view * area::LEN + area::SHARED, &file, VIEWS * area::SHARED, shared, rw).map_err(os)?;
         }
         space.not_for_children();
         Ok(Pages {
@@ -833,7 +833,7 @@ impl Area {
     }
 
     fn zero(&mut self, view: usize, at: usize, len: usize) {
-        assert!(at >= area::KERNEL_TLB && at + len <= area::LEN);
+        assert!(at + len <= area::SHARED || at >= area::KERNEL_TLB && at + len <= area::LEN);
         // SAFETY: one of the tables, which only this thread uses.
         unsafe { std::ptr::write_bytes(self.pages.view(view).add(at), 0, len) }
     }

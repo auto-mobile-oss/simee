@@ -8,17 +8,17 @@ fn the_areas_parts_do_not_overlap() {
     let (tlb, pages, jumps) = (512 * 32, 4 * area::PAGES, 16 * area::JUMPS);
     assert_eq!(area::KERNEL_TLB + tlb, area::KERNEL_PAGES);
     assert_eq!(area::KERNEL_PAGES + pages, area::KERNEL_JUMPS);
-    assert_eq!(area::KERNEL_JUMPS + jumps, area::USER);
+    assert_eq!(area::KERNEL_JUMPS + jumps, area::LEN);
     assert_eq!(area::USER_TLB + tlb, area::USER_PAGES);
     assert_eq!(area::USER_PAGES + pages, area::USER_JUMPS);
     assert_eq!(area::USER_JUMPS + jumps, area::BOTH_TLB);
-    assert_eq!(area::BOTH_TLB + tlb, area::LEN);
+    assert_eq!(area::BOTH_TLB + tlb, area::SHARED);
     const { assert!(area::REQUEST + 128 <= area::SAVED_FLAGS && area::SAVED_FLAGS + 2 <= area::SPILL) };
     assert_eq!(area::SPILL + 8 * area::SPILL_WORDS, area::GROUP);
     assert_eq!(area::GROUP + 8 * area::GROUPS, area::STACK_ENTRY[0]);
     const { assert!(area::STACK_ENTRY[1] + 32 <= area::stub::MISS && area::stub::COMPARE + 8 <= area::RUNTIME) };
     assert_eq!(area::TLB_ENTRIES as usize * emu_x86math::ENTRY as usize, tlb);
-    assert_eq!(area::USER % 4096, 0, "views are mapped by the page");
+    assert_eq!((area::USER % 4096, area::SHARED % 4096), (0, 0), "views are mapped by the page");
     assert_eq!(area::page_offset(u64::MAX) + 4, pages);
     assert_eq!((0..jumps as u64).map(area::jump_offset).max(), Some(jumps - 16));
 }

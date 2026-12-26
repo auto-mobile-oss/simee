@@ -348,6 +348,20 @@ impl Gen<'_> {
         // mov r11, r10; shr r11, INDEX_SHIFT; and r11d, MASK; xor r10, gs:[r11 + tag]; cmp r10, limit; ja;
         // add r10, gs:[r11 + page]
         const SHIFT: u8 = INDEX_SHIFT as u8;
+        if table == area::USER_TLB {
+            // In one byte each.
+            const { assert!(area::USER_TLB == 0) };
+            const FROM: u8 = HOST_PAGE as u8;
+            let tag = tag as u8;
+            self.asm.template(
+                [
+                    0x4d, 0x89, 0xd3, 0x49, 0xc1, 0xeb, SHIFT, 0x41, 0x81, 0xe3, 0, 0, 0, 0, 0x65, 0x4d, 0x33, 0x53, tag, 0x49, 0x81, 0xfa,
+                    0, 0, 0, 0, 0x0f, 0x87, 0, 0, 0, 0, 0x65, 0x4d, 0x03, 0x53, FROM,
+                ],
+                [(10, MASK), (22, limit)],
+            );
+            return self.asm.here() - 9;
+        }
         self.asm.template(
             [
                 0x4d, 0x89, 0xd3, 0x49, 0xc1, 0xeb, SHIFT, 0x41, 0x81, 0xe3, 0, 0, 0, 0, 0x65, 0x4d, 0x33, 0x93, 0, 0, 0, 0, 0x49, 0x81,

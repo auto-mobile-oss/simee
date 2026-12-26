@@ -566,86 +566,92 @@ impl Gen<'_> {
 /// Everything before [`USER`](area::USER) is mapped again in front of each process's part, so these offsets
 /// hold in every view.
 pub mod area {
+    /// The current process's part: a TLB, page numbers and a jump cache. It comes first, where an instruction names the fields of the first entry of
+    /// its TLB in one byte: what programs do most is look there. What comes behind it is mapped again behind every process's.
+    pub const USER: usize = 0;
+    /// 512 TLB entries of 32 bytes.
+    pub const USER_TLB: usize = USER;
+    /// The 32-bit numbers of the pages that hold code, [`PAGES`] of them: [`page_offset`].
+    pub const USER_PAGES: usize = USER + 0x4000;
+    /// The jump cache, [`JUMPS`] entries of 16 bytes: the guest address, then the low 32 bits
+    /// [`emu_x86cpu::CodeMode`] and the high 32 the host offset from [`CODE_BASE`]. [`jump_offset`]
+    /// says which entry an address has.
+    pub const USER_JUMPS: usize = USER + 0x8000;
+    /// The TLB of kernel code that may touch user pages ([`emu_x86cpu::CodeMode::USER_PAGES`]), as large as the others. It has pages of both
+    /// kinds, so no other code may look in it.
+    pub const BOTH_TLB: usize = USER + 0x1_8000;
+
+    /// What all processes share, up to [`LEN`].
+    pub const SHARED: usize = USER + 0x1_c000;
     /// The [`emu_x86cpu::CpuState`]; [`emu_x86cpu::offset`] has its fields.
-    pub const STATE: usize = 0;
+    pub const STATE: usize = SHARED;
     /// The 32-bit word a poll reads: not 0 when somebody wants the vCPU. Nothing else is in its two cache lines, which other
     /// threads take away by writing to it: CPUs fetch lines by the pair (Intel's optimization manual, "spatial prefetcher").
-    pub const REQUEST: usize = 0x400;
+    pub const REQUEST: usize = SHARED + 0x400;
     /// 16 bits: the flags as `lahf` and `seto al` leave them in AX.
-    pub const SAVED_FLAGS: usize = 0x808;
+    pub const SAVED_FLAGS: usize = SHARED + 0x808;
     /// Two words of 8 bytes for the generator's own use inside a block.
-    pub const SPILL: usize = 0x810;
+    pub const SPILL: usize = SHARED + 0x810;
     pub const SPILL_WORDS: usize = 2;
     /// The host's address less the guest's, for the accesses that an earlier one of their block has checked for: a word for each of up to
     /// [`GROUPS`] registers at a time. The block fills one before it reads it. The runtime puts [`NOWHERE`] there when the page's entry goes.
-    pub const GROUP: usize = 0x820;
+    pub const GROUP: usize = SHARED + 0x820;
     pub const GROUPS: usize = 4;
     /// Added to any canonical address this gives one that isn't, so that the access faults on the host.
     pub const NOWHERE: u64 = 1 << 62;
     /// The kept TLB entry for the stack: the kernel's and the user's. The tag is at 0, the host
     /// page at 16, and at 24 what [`GROUP`] is for the others.
-    pub const STACK_ENTRY: [usize; 2] = [0x840, 0x860];
+    pub const STACK_ENTRY: [usize; 2] = [SHARED + 0x840, SHARED + 0x860];
     /// The tag of a kept entry that holds nothing.
     pub const KEPT_EMPTY: u64 = 1 << 63;
 
     /// Where the stubs' addresses are.
     pub mod stub {
+        use super::SHARED;
+
         /// A TLB check failed.
-        pub const MISS: usize = 0x880;
+        pub const MISS: usize = SHARED + 0x880;
         /// [`super::REQUEST`] isn't 0.
-        pub const POLL: usize = 0x888;
+        pub const POLL: usize = SHARED + 0x888;
         /// The instruction at the point is for the interpreter. [`LEAVE`] says the same without a point, which takes time to look up.
-        pub const INTERPRET: usize = 0x890;
+        pub const INTERPRET: usize = SHARED + 0x890;
         /// An exit that isn't linked.
-        pub const EXIT: usize = 0x898;
+        pub const EXIT: usize = SHARED + 0x898;
         /// A jump to an address in r11.
-        pub const INDIRECT: usize = 0x8a0;
+        pub const INDIRECT: usize = SHARED + 0x8a0;
         /// The guest's x87 registers have to be in the CPU.
-        pub const X87: usize = 0x8b0;
+        pub const X87: usize = SHARED + 0x8b0;
         /// A guest's `syscall`, and its `sysretq`.
-        pub const SYSCALL: usize = 0x8b8;
-        pub const SYSRET: usize = 0x8c0;
+        pub const SYSCALL: usize = SHARED + 0x8b8;
+        pub const SYSRET: usize = SHARED + 0x8c0;
         /// `rep movs` and `rep stos`.
-        pub const STRING: usize = 0x8e0;
+        pub const STRING: usize = SHARED + 0x8e0;
         /// The instruction at the address in r11 is for the interpreter.
-        pub const LEAVE: usize = 0x8e8;
+        pub const LEAVE: usize = SHARED + 0x8e8;
         /// `repe cmps` and `repne scas`.
-        pub const COMPARE: usize = 0x8f0;
+        pub const COMPARE: usize = SHARED + 0x8f0;
     }
 
     /// A 64-bit word each: the `CodeMode` that `syscall` and `sysretq` lead to, or 0.
-    pub const SYSCALL_MODE: usize = 0x8c8;
-    pub const SYSRET_MODE: usize = 0x8d0;
+    pub const SYSCALL_MODE: usize = SHARED + 0x8c8;
+    pub const SYSRET_MODE: usize = SHARED + 0x8d0;
     /// The flags that only the interpreter turns on: TF for a single step, AC for another mode, and IF while an interrupt
     /// waits for that.
-    pub const HELD_FLAGS: usize = 0x8d8;
+    pub const HELD_FLAGS: usize = SHARED + 0x8d8;
 
     /// The host address of the code cache's first byte. A jump cache entry's host offset counts from it.
-    pub const CODE_BASE: usize = 0x8a8;
+    pub const CODE_BASE: usize = SHARED + 0x8a8;
     /// From here to the kernel's TLB is the runtime's own.
-    pub const RUNTIME: usize = 0x900;
+    pub const RUNTIME: usize = SHARED + 0x900;
 
     /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
-    pub const TALLY: usize = 0xe80;
+    pub const TALLY: usize = SHARED + 0xe80;
 
-    /// 512 TLB entries of 32 bytes.
-    pub const KERNEL_TLB: usize = 0x1000;
-    /// The 32-bit numbers of the pages that hold code, [`PAGES`] of them: [`page_offset`].
-    pub const KERNEL_PAGES: usize = 0x5000;
-    /// The jump cache, [`JUMPS`] entries of 16 bytes: the guest address, then the low 32 bits
-    /// [`emu_x86cpu::CodeMode`] and the high 32 the host offset from [`CODE_BASE`]. [`jump_offset`]
-    /// says which entry an address has.
-    pub const KERNEL_JUMPS: usize = 0x9000;
-    /// The current process's part, which has the same three tables. What comes before it is mapped again
-    /// in front of every process's.
-    pub const USER: usize = 0x1_9000;
-    pub const USER_TLB: usize = USER;
-    pub const USER_PAGES: usize = USER + 0x4000;
-    pub const USER_JUMPS: usize = USER + 0x8000;
-    /// The TLB of kernel code that may touch user pages ([`emu_x86cpu::CodeMode::USER_PAGES`]), as large as the others. It has pages of both
-    /// kinds, so no other code may look in it.
-    pub const BOTH_TLB: usize = USER + 0x1_8000;
-    pub const LEN: usize = USER + 0x1_c000;
+    /// The kernel's tables, the same three.
+    pub const KERNEL_TLB: usize = SHARED + 0x1000;
+    pub const KERNEL_PAGES: usize = SHARED + 0x5000;
+    pub const KERNEL_JUMPS: usize = SHARED + 0x9000;
+    pub const LEN: usize = SHARED + 0x1_9000;
 
     /// How many page numbers each table has, and how many jumps each jump cache.
     pub const PAGES: usize = 4096;

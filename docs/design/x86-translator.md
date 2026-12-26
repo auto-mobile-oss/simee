@@ -195,6 +195,7 @@ translation (c), the rights (h) and the register (g). What could go wrong, one b
   not written, it has code, or no entry can hold it), the block leaves at this instruction, which has done nothing yet, for a **block without groups**
   at the same address (below). A range that crosses a page goes there at once, without `MISS`. There each access has its own check, and so its own fault, at its own instruction. A covered access can't fault for the guest:
   same page, same direction, and nothing between has changed the translation, or (c) has taken the difference away.
+  Where `MISS` finds no page, the interpreter runs the instruction, and the fault is what it raises.
 - **(b) Reads and writes.** One write makes the first check one for a write, also when the first access is a read. That needs the page's dirty bit
   set, which only a write may do: the slow path asks `MISS` for a read, so nothing is set too early. The second check then fails, and the block
   without groups makes the write, which sets the bit. The next run finds the write tag. An access that reads and writes counts as a write.
@@ -894,22 +895,25 @@ pub struct Interpret;
 pub fn generate(host: HostCpu, model: &emu_x86dec::Model, key: &Key, page: Option<u32>, source: &[u8], out: &mut Unit) -> Result<(), Interpret>;
 /// Offsets in a vCPU's area that generated code uses.
 pub mod area {
-    pub const STATE: usize = 0;
-    pub const REQUEST: usize = 0x400;
-    pub const SAVED_FLAGS: usize = 0x808;
-    pub const GROUP: usize = 0x820;
-    pub const GROUPS: usize = 4;
-    pub const NOWHERE: u64 = 1 << 62;
-    pub const STACK_ENTRY: [usize; 2] = [0x840, 0x860];
-    pub const KERNEL_TLB: usize = 0x1000;
-    pub const KERNEL_PAGES: usize = 0x5000;
-    pub const KERNEL_JUMPS: usize = 0x9000;
-    pub const USER: usize = 0x1_9000;
+    /// The current process's part, first: an instruction names the fields of its TLB's first entry in one byte.
+    pub const USER: usize = 0;
     pub const USER_TLB: usize = USER;
     pub const USER_PAGES: usize = USER + 0x4000;
     pub const USER_JUMPS: usize = USER + 0x8000;
     pub const BOTH_TLB: usize = USER + 0x1_8000;
-    pub const LEN: usize = USER + 0x1_c000;
+    /// What all processes share.
+    pub const SHARED: usize = USER + 0x1_c000;
+    pub const STATE: usize = SHARED;
+    pub const REQUEST: usize = SHARED + 0x400;
+    pub const SAVED_FLAGS: usize = SHARED + 0x808;
+    pub const GROUP: usize = SHARED + 0x820;
+    pub const GROUPS: usize = 4;
+    pub const NOWHERE: u64 = 1 << 62;
+    pub const STACK_ENTRY: [usize; 2] = [SHARED + 0x840, SHARED + 0x860];
+    pub const KERNEL_TLB: usize = SHARED + 0x1000;
+    pub const KERNEL_PAGES: usize = SHARED + 0x5000;
+    pub const KERNEL_JUMPS: usize = SHARED + 0x9000;
+    pub const LEN: usize = SHARED + 0x1_9000;
 }
 ```
 
