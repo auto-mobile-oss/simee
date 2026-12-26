@@ -319,6 +319,11 @@ fun services(app: App, config: Configuration): Map<String, Map<String, Answer>> 
       mapOf(
         "getDisplayInfo" to { _ -> DisplayInfo(display) },
         "getDisplayIds" to { _ -> intArrayOf(Display.DEFAULT_DISPLAY) },
+        "getOverlaySupport" to
+          { _ ->
+            val made = Class.forName("android.hardware.OverlayProperties").declaredConstructors.first { it.parameterTypes.contentEquals(arrayOf(java.lang.Long.TYPE)) }
+            made.apply { isAccessible = true }.newInstance(0L)
+          },
         "getStableDisplaySize" to { _ -> Point(WIDTH, HEIGHT) },
       ),
     "window" to
@@ -410,17 +415,63 @@ class Dump(root: View) {
   override fun toString() = out.toString()
 }
 
+/** Android's renderer over a buffer. Kept for the process: destroying it with a ripple on screen crashed layoutlib 16.0.1. */
+class OffScreen(private val w: Int, private val h: Int) {
+  private val reader = android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 1)
+  private val node = android.graphics.RenderNode("host").apply { setPosition(0, 0, w, h) }
+  private val renderer = android.graphics.HardwareRenderer().apply {
+    setSurface(reader.surface)
+    setContentRoot(node)
+  }
+
+  fun draw(v: View, to: Bitmap) {
+    v.draw(node.beginRecording(w, h))
+    node.endRecording()
+    val did = renderer.createRenderRequest().syncAndDraw()
+    val image = checkNotNull(reader.acquireNextImage()) { "no image, syncAndDraw said $did" }
+    val plane = image.planes[0]
+    val row = IntArray(w)
+    // The host's renderer writes BGRA whatever format was asked for, which is a little-endian ARGB int.
+    val pixels = plane.buffer.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    for (y in 0 until h) {
+      pixels.position(y * plane.rowStride)
+      pixels.asIntBuffer().get(row)
+      to.setPixels(row, 0, w, 0, y, w, 1)
+    }
+    image.close()
+  }
+}
+
 class Screen(private val activity: Activity, private val out: File) {
   private val root = WindowManagerGlobal.getInstance().get("mRoots").let { (it as List<*>).last()!! }
   private var shots = 0
 
   fun save(): Dump {
     val decor = activity.window.decorView
-    val b = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-    decor.draw(Canvas(b))
+    val b = rendered(decor)
     val n = shots++
     File(out, "screen$n.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
     return Dump(decor).also { File(out, "screen$n.xml").writeText(it.toString()) }
+  }
+
+  private var renderer: OffScreen? = null
+
+  /** What the app's own render thread would draw, into an off-screen buffer: a software canvas has no RuntimeShader. */
+  private fun rendered(v: View): Bitmap {
+    val (w, h) = v.width to v.height
+    val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    try {
+      val r = renderer ?: OffScreen(w, h).also { renderer = it }
+      r.draw(v, b)
+      println("drawn by HardwareRenderer")
+      return b
+    } catch (t: Throwable) {
+      println("HardwareRenderer: $t")
+      t.stackTrace.take(6).forEach { println("\tat $it") }
+    }
+    b.eraseColor(0)
+    v.draw(Canvas(b))
+    return b
   }
 
   /** A finger down and up at a point, through the window's own input stages. */
@@ -524,7 +575,7 @@ object ActivityProof {
     val main = Thread.currentThread()
     Thread {
         repeat(2) {
-          Thread.sleep(if (it == 0) 6_000 else 1_000)
+          Thread.sleep(if (it == 0) 45_000 else 1_000)
           println("still running; the main thread:")
           main.stackTrace.take(40).forEach { at -> println("\tat $at") }
         }

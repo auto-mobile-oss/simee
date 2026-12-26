@@ -30,7 +30,7 @@ java_home=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.ho
 cc -shared -fPIC -O1 -I"$java_home/include" -I"$java_home/include/linux" -o "$cache/libnoop.so" "$me/noop.c"
 # Framework classes load small JNI libraries of their own; their natives are stubbed too, so any library will do.
 mkdir -p "$cache/jni"
-for name in stats_jni framework-connectivity-jni framework-connectivity-tiramisu-jni; do
+for name in stats_jni framework-connectivity-jni framework-connectivity-tiramisu-jni media_jni; do
   cp "$cache/libnoop.so" "$cache/jni/lib$name.so"
 done
 export HART_JNI=$cache/jni

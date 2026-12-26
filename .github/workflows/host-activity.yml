@@ -43,7 +43,17 @@ jobs:
             grep -vE "oat_file_manager|mmap dex" "out/$a.err" | tail -c 5000
           }
           one AppCompatProbeActivity --tap "AppCompat tap" --tap "AppCompat tap"
-          one MainActivity --tap Next
+          one MainActivity --tap Next --tap Skip --tap "Continue as Guest"
+      - name: Where a crash was
+        if: always()
+        run: |
+          so=$(find ~/.cache/simee/host-art/layoutlib-15.0.1 -name libandroid_runtime.so)
+          { file "$so"; readelf -lW "$so" | grep LOAD
+          for at in $(grep -hoE '#0[0-9] pc [0-9a-f]+  [^ ]*libandroid_runtime' out/*.err | awk '{print $3}' | sort -u) 005c8378 005c7504; do
+            echo "== $at"; objdump -dC --no-show-raw-insn --start-address=$((0x$at - 160)) --stop-address=$((0x$at + 24)) "$so" | tail -50
+            nm -DC --defined-only "$so" | sort | awk -v a="$(printf %016x $((0x$at)))" '$1 <= a {l=$0} END {print "nearest export: " l}'
+          done
+          objdump -s --start-address=0x2ad880 --stop-address=0x2ad8c0 "$so" | tail -5; objdump -s --start-address=0x2b6124 --stop-address=0x2b6160 "$so" | tail -5; } | tee out/crash.txt
       - name: simee's reader over the dumps
         run: |
           HOST_ART_DUMPS=$(ls "$PWD"/out/*/screen*.xml | paste -sd: -) cargo test -q -p simee-a11y --test host_art_dump -- --nocapture 2>&1 | tee out/observe.txt
