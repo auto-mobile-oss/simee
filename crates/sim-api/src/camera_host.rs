@@ -48,13 +48,13 @@ impl Process for ApiProcess {
         Some(Box::new(Server(client)))
     }
 
-    fn surfaces(&self, udid: &str) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>> {
+    fn surfaces(&self, udid: &str, data_dir: &Path) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>> {
         #[cfg(unix)]
-        return crate::ios::camera_surfaces(udid);
+        return crate::ios::camera_surfaces(udid, data_dir);
         // No feeds without Unix sockets.
         #[cfg(not(unix))]
         return {
-            let _ = udid;
+            let _ = (udid, data_dir);
             None
         };
     }

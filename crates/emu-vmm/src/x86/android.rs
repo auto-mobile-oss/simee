@@ -129,7 +129,7 @@ fn boot_and_run(cpu: Cpu, mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Resu
     // The devices are gone, but the renderer's threads outlive the boot: from here they get no address
     // in guest memory, and one still using an address keeps that memory until it is done.
     for r in renderers.dma.into_iter().chain(late_dma) {
-        let _ = r.set_dma_translator(None);
+        graphics::forget_guest(&r);
     }
     let refused = graphics::dma_refusals();
     if verbose && refused > 0 {

@@ -349,6 +349,114 @@ fn guest_ram_discard_in_a_vm() {
     assert!(released >= 32 << 20, "released only {released} bytes");
 }
 
+/// `GuestRam::cover` on part of VM-mapped RAM, while a vCPU reads there: the guest sees the other
+/// memory there and nowhere else, both ways, and this RAM again afterwards (#5317).
+#[test]
+#[ignore = "needs Apple silicon and the hypervisor entitlement"]
+fn guest_ram_cover_in_a_vm() {
+    const AT: u64 = DATA + (16 << 20);
+    const N: usize = 1 << 20;
+    let (_vm, ram, g) = setup();
+    for a in (DATA..DATA + LEN).step_by(PAGE as usize) {
+        ram.write(a, &HOST_TAG.to_le_bytes()).unwrap();
+    }
+    let theirs = anonymous(None, N);
+    tag(theirs, 0xbb);
+    assert_eq!(ram.cover(AT, theirs).unwrap(), N as u64);
+    assert_eq!([AT - PAGE, AT, AT + N as u64 - PAGE, AT + N as u64].map(|a| g.load(a)), [HOST_TAG, 0xbb, 0xbb, HOST_TAG]);
+    g.store(AT + 8, 0x1234);
+    // SAFETY: inside the live mapping.
+    assert_eq!(unsafe { theirs.as_ptr().add(8).cast::<u64>().read_volatile() }, 0x1234);
+    assert_eq!(host_word(&ram, AT), HOST_TAG, "the host still reaches the RAM");
+    // Part of a page: the rest of it comes too.
+    let other = anonymous(None, N);
+    tag(other, 0xcc);
+    // SAFETY: the start of a live mapping.
+    let short = unsafe { HostRange::from_raw(other.as_ptr(), 10) };
+    assert_eq!(ram.cover(AT, short).unwrap(), ram.granule());
+    assert_eq!([AT, AT + ram.granule()].map(|a| g.load(a)), [0xcc, 0xbb]);
+    // SAFETY: as above.
+    let askew = unsafe { HostRange::from_raw(other.as_ptr().add(0x800), 0x1000) };
+    assert!(ram.cover(AT, askew).is_err() && ram.cover(AT + 0x800, short).is_err() && ram.cover(DATA + LEN, short).is_err());
+    ram.uncover(AT, N).unwrap();
+    assert_eq!([AT, AT + ram.granule(), AT + N as u64 - PAGE].map(|a| g.load(a)), [HOST_TAG; 3]);
+    // While it changes, a vCPU finds one, the other or nothing, and then it may try again.
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let mut missed = 0;
+    let t = std::time::Instant::now();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for _ in 0..2000 {
+                ram.cover(AT, theirs).unwrap();
+                ram.uncover(AT, N).unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::Release);
+        });
+        while !done.load(std::sync::atomic::Ordering::Acquire) {
+            match g.try_run(LOAD, &[(0, AT)]) {
+                Ok(v) => assert!(v == HOST_TAG || v == 0xbb, "{v:#x}"),
+                Err((esr, _)) => {
+                    assert_eq!(esr & 0x3c, 0x04, "a translation fault: {esr:#x}");
+                    assert!(ram.guest_reaches(AT));
+                    missed += 1;
+                }
+            }
+        }
+    });
+    println!("GuestRam::cover and uncover: {:?} for {} MiB; {missed} loads found nothing", t.elapsed() / 2000, N >> 20);
+    // Metal's memory, which the renderer has.
+    // SAFETY: no preconditions.
+    let device = unsafe { MTLCreateSystemDefaultDevice() };
+    let (buffer, host) = metal_buffer(device, N);
+    tag(host, 0xdd);
+    ram.cover(AT, host).unwrap();
+    assert_eq!(g.load(AT), 0xdd);
+    metal_release(buffer);
+    assert_eq!(g.load(AT), 0xdd, "its pages stay while the guest has them");
+    ram.uncover(AT, N).unwrap();
+    assert_eq!(g.load(AT), HOST_TAG);
+}
+
+/// Why `GuestRam::cover` isn't for memory from `malloc`: after the free, the guest sees what the next
+/// owner of the same address writes.
+#[test]
+#[ignore = "needs Apple silicon and the hypervisor entitlement"]
+fn guest_ram_cover_with_malloc_memory_in_a_vm() {
+    const AT: u64 = DATA + (16 << 20);
+    const N: usize = 256 << 10;
+    let (_vm, ram, g) = setup();
+    ram.write(AT, &HOST_TAG.to_le_bytes()).unwrap();
+    let take = || {
+        let mut p = std::ptr::null_mut();
+        // SAFETY: a valid out pointer, a power of two and a size that is a multiple of it.
+        assert_eq!(unsafe { libc::posix_memalign(&mut p, 0x4000, N) }, 0);
+        p
+    };
+    let first = take();
+    // SAFETY: the allocation just made, of N bytes.
+    let host = unsafe { HostRange::from_raw(first.cast(), N) };
+    tag(host, 0xaa);
+    ram.cover(AT, host).unwrap();
+    assert_eq!(g.load(AT), 0xaa);
+    // SAFETY: allocated above and freed once.
+    unsafe { libc::free(first) };
+    let mut others = Vec::new();
+    let again = (0..256).any(|_| {
+        others.push(take());
+        others.last() == Some(&first)
+    });
+    assert!(again, "malloc gave out another address each time, so this run shows nothing");
+    // SAFETY: a live allocation of N bytes.
+    tag(unsafe { HostRange::from_raw(first.cast(), N) }, 0xee);
+    assert_eq!(g.load(AT), 0xee, "the guest has the next owner's memory");
+    ram.uncover(AT, N).unwrap();
+    assert_eq!(g.load(AT), HOST_TAG);
+    for p in others {
+        // SAFETY: each allocated above and freed once.
+        unsafe { libc::free(p) };
+    }
+}
+
 /// Where the `probe_host_pages` tests map memory that isn't the VM's own: past `DATA`'s, in the
 /// guest's identity map.
 const BLOB: u64 = DATA + (128 << 20);
@@ -484,6 +592,48 @@ fn probe_host_pages_of_a_metal_buffer() {
         );
         Vm::unmap_raw(BLOB, len).unwrap();
         others.into_iter().for_each(|(b, _)| metal_release(b));
+    }
+}
+
+/// #5219: how a software Vulkan driver's memory reaches the guest. The renderer makes shared memory, the
+/// VM gets another mapping of it, and the renderer's own goes: the guest has the old contents still, whatever
+/// is made next, up to the page its blob ends in and nothing past the unmap.
+#[test]
+#[ignore = "needs Apple silicon and the hypervisor entitlement"]
+fn shared_memory_stays_the_guests_until_the_unmap() {
+    use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+    let (vm, _ram, g) = setup();
+    let make = |len: usize, v: u64| {
+        let name = c"/simee-test-5219";
+        // SAFETY: a NUL-terminated name, gone again at once; the descriptor is this test's.
+        let fd = unsafe {
+            let fd = libc::shm_open(name.as_ptr(), libc::O_CREAT | libc::O_EXCL | libc::O_RDWR, 0o600 as libc::c_uint);
+            assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+            libc::shm_unlink(name.as_ptr());
+            OwnedFd::from_raw_fd(fd)
+        };
+        // SAFETY: a size for the test's own descriptor.
+        assert_eq!(unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) }, 0);
+        let theirs = GuestRam::map_shared(0, len as u64, fd.as_fd(), 0).unwrap();
+        tag(theirs.host_range(0, len).unwrap(), v);
+        (fd, theirs)
+    };
+    let granule = (vm.granule_kib() as usize) << 10;
+    for len in [16 << 10, 1 << 20, 16 << 20] {
+        let (fd, theirs) = make(len, 0xaa);
+        let ours = GuestRam::map_shared(0, len as u64, fd.as_fd(), 0).unwrap();
+        // The blob ends a granule before its memory does.
+        let blob = if len > granule { len - granule } else { len };
+        Vm::map_raw(ours.host_range(0, blob).unwrap(), BLOB).unwrap();
+        drop((fd, theirs));
+        let others: Vec<_> = (0..32).map(|_| make(len, 0xbb)).collect();
+        assert_eq!(guest_reads(&g, blob), ["0xaa".to_string()].into(), "{len:#x}");
+        let end = BLOB + blob as u64;
+        assert!(g.try_run(LOAD, &[(0, end)]).is_err(), "{len:#x}: past its end");
+        drop(others);
+        Vm::unmap_raw(BLOB, blob).unwrap();
+        drop(ours);
+        assert!(g.try_run(LOAD, &[(0, BLOB)]).is_err(), "{len:#x}: after the unmap");
     }
 }
 

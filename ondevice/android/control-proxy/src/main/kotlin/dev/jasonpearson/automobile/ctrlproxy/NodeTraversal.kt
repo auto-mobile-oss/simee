@@ -94,16 +94,17 @@ internal fun isSameNode(
 internal fun findNodeBySelector(
   root: AccessibilityNodeInfo?,
   selector: NodeSelector,
+  testTags: TestTagReader = TestTagReader(),
 ): AccessibilityNodeInfo? {
   if (root == null) return null
 
-  if (matchesSelector(root, selector)) {
+  if (matchesSelector(root, selector, testTags)) {
     return root
   }
 
   for (i in 0 until root.childCount) {
     val child = root.getChild(i) ?: continue
-    val found = findNodeBySelector(child, selector)
+    val found = findNodeBySelector(child, selector, testTags)
     if (found != null) {
       if (found != child) {
         child.recycle()
@@ -119,12 +120,15 @@ internal fun findNodeBySelector(
 internal fun matchesSelector(
   node: AccessibilityNodeInfo,
   selector: NodeSelector,
+  testTags: TestTagReader = TestTagReader(),
 ): Boolean =
   nodeSelectorMatches(
     selector,
     NodeSelectorFields(
       resourceId = node.viewIdResourceName,
-      testTag = extractTestTag(node),
+      // Compose is asked for a tag only when the selector names one.
+      testTag =
+        if (selector.testTag != null) extractTestTag(node) ?: testTags.read(node, null) else null,
       uniqueId = if (Build.VERSION.SDK_INT >= 33) node.uniqueId else null,
       // Only read the collection info a selector asks for; most selectors never do.
       collectionRow =

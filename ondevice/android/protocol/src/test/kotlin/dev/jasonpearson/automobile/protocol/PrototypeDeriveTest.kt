@@ -239,7 +239,7 @@ class PrototypeDeriveTest {
     for ((name, message) in
       listOf(
         "absent" to "Unknown derived value \"absent\"",
-        "total" to "Repeat derived items must name a collection without reduce",
+        "total" to "Repeat derived items must name a collection without reduce, or with op first",
       )) {
       val root =
         Json.parseToJsonElement(

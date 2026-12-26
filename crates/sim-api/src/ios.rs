@@ -28,7 +28,7 @@ use sim_core::shot::{Lookup, ShotCache};
 use sim_core::stylus::PenPhase;
 use sim_core::vision::{self, VisionCommand, VisionState};
 use sim_core::worker::Workers;
-use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientation, StateWatch, StatusBar, WatchGesture};
+use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientation, StateWatch, WatchGesture};
 
 use crate::ios_logs::{LogPipe, LogSource, LogStreams};
 use crate::params::{
@@ -38,9 +38,8 @@ use crate::params::{
 };
 use crate::pointer_mark::{self, PointerMark};
 use crate::refuse_early::{
-    Route, TypeRequest, bundle_id, ca_debug_request, carplay_edge, content_size_request, exec_request, gesture_screen, key_usage,
-    launch_flags, location_request, no_stock_keys, open_url_route, opt_panel, push_request, select_request, status_bar_values,
-    type_request, vision_command,
+    Route, TypeRequest, ca_debug_request, carplay_edge, exec_request, gesture_screen, key_usage, no_stock_keys, open_url_route, opt_panel,
+    select_request, type_request, vision_command,
 };
 // The settle rule, its options and a result's load figures: shared with Android's `settle`.
 pub(crate) use crate::settle::options as settle_options;
@@ -53,6 +52,7 @@ mod ctrlproxy;
 mod golden;
 mod hardware_kb;
 pub(crate) mod helpers;
+mod keychain;
 mod park;
 mod paste;
 mod privacy;
@@ -62,6 +62,9 @@ mod resources;
 mod rows;
 mod shake;
 mod siri;
+mod stock_apps;
+mod stock_lifecycle;
+mod stock_settings;
 mod stock_tools;
 mod text;
 mod trust_store;
@@ -1126,7 +1129,7 @@ fn boot_inject(device: &Device) -> Result<(), String> {
             sleep(Duration::from_millis(200));
         }
     }
-    boot(device, &sim_coresim::BootOptions { env: &env, jobs: &[] }, Budget::new(Instant::now(), Duration::from_secs(600)))
+    boot(device, &sim_coresim::BootOptions { env: &env, jobs: &[] }, false, Budget::new(Instant::now(), Duration::from_secs(600)))
 }
 
 /// Runs one program with the shaper injected first (the device must be booted). A shaper the
@@ -2220,6 +2223,15 @@ pub(crate) fn interface_orientation(device: &Device) -> Orientation {
     interface
 }
 
+/// [`interface_orientation`]'s first answer from `display`, `udid`'s main screen that the caller keeps
+/// open: one property read, where opening the display costs a walk over the device's ports. `None`
+/// where the screen doesn't say.
+pub(crate) fn interface_of(udid: &str, display: &Display) -> Option<Orientation> {
+    let ui = display.ui_orientation()?;
+    remember_interface(udid, ui);
+    Some(ui)
+}
+
 /// An iPhone Duo's inner screen while it is the one in use (only it lit, [`duo::active`]), for
 /// `observe` (#2998): its panel as stored, its pixels per point (the device type's main screen,
 /// the helper's, is the outer one) and the turn that shows it upright ([`upright_turn`], the one
@@ -2618,9 +2630,9 @@ const ASKS_FIRST: &str =
 /// unless approved already), so the link reaches the app as a universal link with no
 /// `apple-app-site-association` fetch. `app` is the app in the foreground once that app is in front
 /// (`route: app`), and `null` for `auto`, whose receiving app isn't known (#3135).
-fn open_url(s: &mut Session, p: &Value) -> Result<Value, String> {
+/// `open` hands the URL to the device: by CoreSimulator or `simctl` (`stock_settings.rs`).
+fn open_url(s: &mut Session, d: &Device, p: &Value, open: impl FnOnce(&Device, &str) -> Result<(), String>) -> Result<Value, String> {
     let url = need_str(p, "url")?;
-    let d = s.device(p)?;
     let route = open_url_route(p)?;
     let mut links = Value::Null;
     match route {
@@ -2633,13 +2645,13 @@ fn open_url(s: &mut Session, p: &Value) -> Result<Value, String> {
                 let set = sim_core::app_links::Call::parse(
                     &json!({"bundle_id": bundle, "action": "set", "domains": [domain], "state": "verified"}),
                 )?;
-                links = app_links(&d, &set)?;
+                links = app_links(d, &set)?;
             }
         }
     }
-    let read = |s: &mut Session| foreground(s, &d).ok().and_then(|f| f["bundle_id"].as_str().map(str::to_owned));
+    let read = |s: &mut Session| foreground(s, d).ok().and_then(|f| f["bundle_id"].as_str().map(str::to_owned));
     settle_home_press(&d.udid());
-    d.open_url(url).map_err(err)?;
+    open(d, url)?;
     // Only `route: app` knows which app to wait for; `auto` answers `app: null` at once.
     let wait_for = if let Route::App(bundle) = route { Some(bundle) } else { None };
     let deadline = Instant::now() + OPEN_URL_SETTLE;
@@ -3239,14 +3251,23 @@ fn camera_target(d: &Device) -> crate::camera::IosTarget {
 /// How a simulator's camera feed hands frames to a shim of protocol 2 (#679): the shim checks a
 /// Mach name in to the device's launchd_sim, found here through the simulator service, and each
 /// frame goes across as an IOSurface from a ring the shim's buffers keep in use until it lets go.
-/// Devices of the default set only: another set's device gets bytes, as does a host where the
-/// lookup is missing (`Error::Unavailable`).
-pub(crate) fn camera_surfaces(udid: &str) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>> {
-    Some(Arc::new(CameraSurfaces { udid: udid.to_owned() }))
+/// `data_dir`, the device's, says which device set to find it in (#3279). A host where the lookup is
+/// missing (`Error::Unavailable`) sends bytes.
+pub(crate) fn camera_surfaces(udid: &str, data_dir: &Path) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    Some(Arc::new(CameraSurfaces { udid: udid.to_owned(), set: camera_set(data_dir, home.as_deref()) }))
+}
+
+/// The device set (`<set>/<udid>/data`) of the simulator whose data directory is `data_dir`; `None`:
+/// the default one.
+fn camera_set(data_dir: &Path, home: Option<&Path>) -> Option<String> {
+    let set = data_dir.parent()?.parent()?;
+    (!sim_core::device::is_default_device_set(set, home)).then(|| set.to_str().map(str::to_owned)).flatten()
 }
 
 struct CameraSurfaces {
     udid: String,
+    set: Option<String>,
 }
 
 /// Surfaces a shim may hold at once before frames are dropped: the newest it keeps, the one it
@@ -3256,7 +3277,7 @@ const CAMERA_SURFACES: usize = 8;
 impl sim_camera::feed::SurfaceLink for CameraSurfaces {
     fn open(&self, name: &str) -> sim_camera::Result<Box<dyn sim_camera::feed::SurfaceSink>> {
         let unavailable = |e: sim_coresim::Error| sim_camera::Error::Missing(format!("camera surfaces for {}: {e}", self.udid));
-        let ctx = Context::open(None).map_err(unavailable)?;
+        let ctx = Context::open(self.set.as_deref()).map_err(unavailable)?;
         let port = ctx.device(&self.udid).and_then(|d| d.look_up_port(name)).map_err(unavailable)?;
         Ok(Box::new(CameraSink {
             outbox: sim_coresim::SurfaceOutbox::from_send_right(port),
@@ -4133,6 +4154,61 @@ pub fn shutdown_device(device: &Device) -> Result<(), String> {
     device.shutdown().map_err(err)
 }
 
+/// `shutdown` around `down`, which stops the device. A device that is off is already shut down
+/// (#4205): nothing to stop, nothing to journal. The cleanups still run: a device stopped behind
+/// simee's back (or by a failed call) can have left a hinge, camera feed or vision head behind.
+fn stop(d: &Device, down: impl FnOnce(&Device) -> Result<Value, String>) -> Result<Value, String> {
+    let udid = d.udid();
+    if stock_lifecycle::is_off(d) {
+        return Ok(already_off(&udid));
+    }
+    end_hinge(&udid);
+    let done = down(d)?;
+    after_stop(&udid);
+    Ok(done)
+}
+
+/// `erase` around `wipe`, which takes `<data>/` and the device's `links.json` with it: the links are
+/// kept (docs/design/device-links.md, "Persistence").
+fn erase(d: &Device, wipe: impl FnOnce(&Device) -> Result<(), String>) -> Result<Value, String> {
+    let udid = d.udid();
+    let links_dir = std::path::PathBuf::from(d.data_path()).join("simee");
+    let links_file = crate::links::records::LINKS_FILE;
+    let kept = std::fs::read_to_string(links_dir.join(links_file)).ok();
+    end_hinge(&udid);
+    let done = wipe(d);
+    if let Some(text) = kept {
+        sim_android::StateLock::take(&links_dir, links_file)
+            .and_then(|_lock| sim_android::write_state_file(&links_dir, links_file, Some(&text)))
+            .map_err(|e| format!("{} was erased but its links weren't kept: {e}", d.info().name))?;
+    }
+    done?;
+    after_stop(&udid);
+    Ok(Value::Null)
+}
+
+/// `delete` around `remove`, which deletes the device: what simee kept for it goes too.
+fn delete(d: &Device, remove: impl FnOnce(&Device) -> Result<(), String>) -> Result<Value, String> {
+    let udid = d.udid();
+    end_hinge(&udid);
+    remove(d)?;
+    // The shaper's profile goes with its device.
+    let _ = sim_netshape::remove_profile(&udid);
+    crate::camera::ios_stopped(&udid);
+    forget_vision(&udid);
+    // The service leaves launchd_sim's directory (its log, ~1-3 MB, and the disables)
+    // behind, and the one it wrote a boot's `disabled_jobs` to (launchd's own on iOS
+    // 18.0); both are keyed by the UDID, so nothing reads them again.
+    if !udid.is_empty() {
+        for plist in [sim_core::launchd::disabled_plist_path(&udid), sim_core::launchd::boot_plist_path(&udid)] {
+            if let Some(dir) = plist.parent() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+    Ok(Value::Null)
+}
+
 /// How advice names `device` in a command: its UDID, plus `--set <set>` when it isn't in the
 /// default set (#2381).
 fn device_arg(device: &Device) -> String {
@@ -4997,7 +5073,7 @@ fn boot_look(device: &Device) -> boot_watch::Sample {
 /// with the time left, the wait gets what remains after it, each stage reached is a `call_step`,
 /// and a boot that runs out of time says how far it got. A boot call abandoned at the deadline is
 /// followed by a bounded shutdown, so the device doesn't boot on with no caller.
-fn boot(device: &Device, opts: &sim_coresim::BootOptions<'_>, budget: Budget) -> Result<(), String> {
+fn boot(device: &Device, opts: &sim_coresim::BootOptions<'_>, stock: bool, budget: Budget) -> Result<(), String> {
     let udid = device.udid();
     // A device stuck between states gets a way out, not the service's "current state" error (#2381).
     match sim_core::device_stuck::boot_start(&device.info().name, &device_arg(device), device.state()) {
@@ -5012,6 +5088,11 @@ fn boot(device: &Device, opts: &sim_coresim::BootOptions<'_>, budget: Budget) ->
     }
     if device.state() != DeviceState::Booted {
         boot_step(Stage::BootRequested, &udid);
+        if stock {
+            stock_lifecycle::request_boot(device, opts, budget.left())?;
+        }
+    }
+    if !stock && device.state() != DeviceState::Booted {
         match device.boot_within(opts, budget.left()) {
             Ok(()) => {}
             Err(sim_coresim::Error::TimedOut { after, .. }) => {
@@ -5060,6 +5141,8 @@ struct BootPlan {
     settle_trace: bool,
     /// Daemons to turn off once booted (a named profile).
     profile: Option<&'static Profile>,
+    /// Ask `simctl` for the boot, not CoreSimulator in this process (`boot`'s stock path, #2451).
+    stock: bool,
 }
 
 /// A named set of in-device launchd jobs a farm device runs without.
@@ -5069,6 +5152,9 @@ pub struct Profile {
     /// launchd labels (in the device's `system` domain) disabled and stopped: the labels of the
     /// profile's table in `sim_trace::launchd_profiles`, in order.
     pub disabled: &'static [&'static str],
+    /// PosterBoard stays on for the wallpaper: stop the poster extensions it leaves running once
+    /// the device is settled ([`stop_poster_extensions`]).
+    pub stops_posters: bool,
 }
 
 /// Profiles `boot {profile}` applies. Each job is disabled in the device's own launchd database
@@ -5095,10 +5181,21 @@ pub struct Profile {
 /// `automobile` is the set AutoMobile turns off in every simulator it creates (wallpaper, widgets
 /// and Live Activities; docs/research/automobile-ios-defaults.md): `create {profile}` writes it
 /// before the first boot, as AutoMobile does, and `boot {profile}` or `profile {name}` as above.
-pub const PROFILES: &[Profile] = &[Profile { name: "slim", disabled: &SLIM }, Profile { name: "automobile", disabled: &AUTOMOBILE }];
+///
+/// `slim-wallpaper` is `slim` with PosterBoard on (#2736), for a device whose screen should look
+/// like a person's.
+pub const PROFILES: &[Profile] = &[
+    Profile { name: "slim", disabled: &SLIM, stops_posters: false },
+    Profile { name: "slim-wallpaper", disabled: &SLIM_WALLPAPER, stops_posters: true },
+    Profile { name: "automobile", disabled: &AUTOMOBILE, stops_posters: false },
+];
 
 /// The `slim` profile's labels, from its table.
 const SLIM: [&str; sim_trace::launchd_profiles::SLIM.len()] = sim_trace::launchd_profiles::labels(sim_trace::launchd_profiles::SLIM);
+
+/// The `slim-wallpaper` profile's labels, from its table.
+const SLIM_WALLPAPER: [&str; sim_trace::launchd_profiles::SLIM_WALLPAPER.len()] =
+    sim_trace::launchd_profiles::labels(sim_trace::launchd_profiles::SLIM_WALLPAPER);
 
 /// The `automobile` profile's labels, from its table.
 const AUTOMOBILE: [&str; sim_trace::launchd_profiles::AUTOMOBILE.len()] =
@@ -5212,6 +5309,7 @@ fn boot_plan(
             .map_or_else(|| crate::settle::default_settle_timeout(concurrent), Duration::from_secs),
         settle_trace: opt_bool(p, "settle_trace")?.unwrap_or(false),
         profile: profile_param(p)?,
+        stock: false,
     })
 }
 
@@ -5270,7 +5368,7 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
     // A device booted (by another caller) since `was_booted` was read gets no options: it only
     // waits.
     let opts = if was_booted { sim_coresim::BootOptions::default() } else { sim_coresim::BootOptions { env: &env, jobs: &jobs } };
-    boot(device, &opts, Budget::charged(start, plan.timeout, plan.charged))?;
+    boot(device, &opts, plan.stock, Budget::charged(start, plan.timeout, plan.charged))?;
     let boot_s = start.elapsed().as_secs_f64();
     let mut result = json!({"device": udid, "boot_s": round(boot_s), "was_booted": was_booted});
     if let Some(profile) = plan.profile {
@@ -5304,6 +5402,9 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
             // From the start of the boot call, the profile included.
             result["settled"] = json!(true);
             result["settle_s"] = json!(round(at));
+            if plan.profile.is_some_and(|p| p.stops_posters) {
+                result["profile"]["posters_stopped"] = json!(stop_poster_extensions(&udid));
+            }
         } else {
             result["settled"] = json!(false);
             result["settle_error"] = json!(not_settled(&settler, rule, plan.settle_timeout));
@@ -5546,6 +5647,20 @@ impl Launchctl for DeviceLaunchctl<'_> {
             })
             .collect()
     }
+}
+
+/// Stops the wallpaper gallery's poster extensions on the booted `udid` (SIGTERM) and returns how
+/// many. PosterBoard starts one per kind of wallpaper to draw its gallery and leaves them running,
+/// about 14 MB each; the one the current wallpaper needs starts again by itself. Only for a settled
+/// device: while the gallery is being drawn PosterBoard starts each again (135 times in 90 s,
+/// iOS 27.2). PosterBoard itself stays: started again, it draws the whole gallery again (#2736).
+fn stop_poster_extensions(udid: &str) -> usize {
+    use sim_coresim::procs;
+    let Some(root) = procs::launchd_sim(udid) else { return 0 };
+    let posters = procs::children(root)
+        .into_iter()
+        .filter(|&pid| procs::path(pid).is_some_and(|p| sim_trace::launchd_profiles::is_poster_extension(&p)));
+    posters.filter(|&pid| procs::terminate(pid).is_ok()).count()
 }
 
 /// [`apply_profile`] over `run`, with the ledger at `ledger`: read before, written after.
@@ -6211,87 +6326,29 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     (found.identifier.clone(), Some(found.name.clone()))
                 }
             };
-            let runtime = runtime.as_str();
             // The service's own refusal ("Incompatible device") names neither: say which runtime.
-            let d = s.ctx()?.create(need_str(p, "name")?, device_type, runtime).map_err(|e| match e {
-                sim_coresim::Error::Service { .. } => {
-                    let name = runtimes.iter().find(|r| r.identifier == runtime).map_or("", |r| r.name.as_str());
-                    format!("{} (`{device_type}` on {name} {runtime})", err(e))
+            let refused = |e: String| {
+                let name = runtimes.iter().find(|r| r.identifier == runtime).map_or("", |r| r.name.as_str());
+                format!("{e} (`{device_type}` on {name} {runtime})")
+            };
+            let answer = |d: &Device| {
+                let mut v = serde_json::to_value(d.info()).map_err(err)?;
+                if let Some(name) = &picked {
+                    v["runtime_picked"] = json!(format!(
+                        "{name} (the call's `runtime` {})",
+                        if str_param(p, "runtime").is_some() { "matched it" } else { "was omitted: the newest usable one" }
+                    ));
                 }
-                e => err(e),
-            })?;
-            let mut v = serde_json::to_value(d.info()).map_err(err)?;
-            if let Some(name) = picked {
-                v["runtime_picked"] = json!(format!(
-                    "{name} (the call's `runtime` {})",
-                    if str_param(p, "runtime").is_some() { "matched it" } else { "was omitted: the newest usable one" }
-                ));
-            }
-            if let Some(profile) = profile {
-                v["profile"] = created_profile(&d.info(), profile);
-            }
-            Ok(v)
-        }
-        "delete" => {
-            let d = s.device(p)?;
-            // It must be shut down first, as Android's `delete` demands; a stuck state names a way out (#2381).
-            let info = d.info();
-            if let Some(why) = sim_core::device_stuck::delete_refusal(&info.name, &device_arg(&d), d.state()) {
-                return Err(why);
-            }
-            let udid = info.udid;
-            end_hinge(&udid);
-            s.ctx()?.delete(&d).map_err(err)?;
-            // The shaper's profile goes with its device.
-            let _ = sim_netshape::remove_profile(&udid);
-            crate::camera::ios_stopped(&udid);
-            forget_vision(&udid);
-            // The service leaves launchd_sim's directory (its log, ~1-3 MB, and the disables)
-            // behind, and the one it wrote a boot's `disabled_jobs` to (launchd's own on iOS
-            // 18.0); both are keyed by the UDID, so nothing reads them again.
-            if !udid.is_empty() {
-                for plist in [sim_core::launchd::disabled_plist_path(&udid), sim_core::launchd::boot_plist_path(&udid)] {
-                    if let Some(dir) = plist.parent() {
-                        let _ = std::fs::remove_dir_all(dir);
-                    }
+                if let Some(profile) = profile {
+                    v["profile"] = created_profile(&d.info(), profile);
                 }
-            }
-            Ok(Value::Null)
+                Ok(v)
+            };
+            let new = stock_lifecycle::New { name: need_str(p, "name")?, device_type: type_id.unwrap_or(device_type), runtime: &runtime };
+            stock_lifecycle::create(s, p, &new, &refused, &answer)
         }
-        "boot" => {
-            crate::android::reject_android_hw("boot", p)?;
-            // One deadline for the connect, the boot call and the wait (#2380).
-            let called = Instant::now();
-            let ready = ready::ready_param(p)?;
-            boot_connect(&Budget::new(called, boot_timeout(p)))?;
-            let d = s.device(p)?;
-            if ready == sim_core::boot_ready::Ready::Ui {
-                ready::supported(&d)?;
-            }
-            let mut plan = boot_plan(p, 1, false, || build_shapers(&[d.info().runtime_id]))?;
-            plan.charged = called.elapsed();
-            let mut timed = boot_device(&d, &plan, &crate::progress::launching)?;
-            // The device's saved camera links (#323): its feed and the device-wide injection.
-            crate::camera::ios_booted(&mut crate::camera_host::Backend(s), &crate::camera_host::PROCESS, &d.info().udid);
-            // `ready: "ui"` (#2485): then SpringBoard's screen readable, before the boot's deadline
-            // (after the settle wait, when there is one): `settle {ready: "ui"}`'s wait, on `auto`
-            // (`boot` takes no `backend`). A UI that isn't readable in time leaves the boot's
-            // result and adds `ui_ready: false`, `ui_error` (as `settle` answers `settled: false`).
-            if ready == sim_core::boot_ready::Ready::Ui {
-                let deadline = called + boot_timeout(p);
-                let (set, udid) = (s.set()?, d.info().udid);
-                let ui = ready::run_ui(
-                    p,
-                    (|| ready::native_check(&d), || ready::native(set, &udid, deadline, called)),
-                    (|| ready::stock_check(&d), || ready::stock(&d, deadline, called)),
-                )
-                .map_err(|e| format!("{} booted, but {e}", d.info().name))?;
-                ready::merge(&mut timed, ui);
-                return Ok(timed);
-            }
-            // Without settle or a profile, `boot` answers as it always has.
-            Ok(if plan.settle.is_some() || plan.profile.is_some() { timed } else { Value::Null })
-        }
+        "delete" => stock_lifecycle::delete(s, p),
+        "boot" => stock_lifecycle::boot(s, p),
         "boot_many" => boot_many_hooked(s, p, &crate::progress::Unwatched),
         "golden_ensure" => golden::ensure(s, p),
         "golden_list" => golden::list(s),
@@ -6352,6 +6409,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
             let mut r = apply_profile(&d, profile, undo)?.to_json(undo);
             r["name"] = json!(profile.name);
+            if profile.stops_posters && !undo {
+                r["posters_stopped"] = json!(stop_poster_extensions(&d.info().udid));
+            }
             Ok(r)
         }
         "clone" => {
@@ -6359,10 +6419,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if template.state() != DeviceState::Shutdown {
                 return Err(format!("{} must be shut down to clone it", template.info().name));
             }
-            let (d, relocated) = clone_isolation::clone(s.ctx()?, &template, crate::refuse_early::clone_name(p)?)?;
-            let mut out = serde_json::to_value(d.info()).map_err(err)?;
-            out["relocated"] = relocated;
-            Ok(out)
+            stock_lifecycle::clone(s, p, &template, crate::refuse_early::clone_name(p)?)
         }
         "device_resources" => resources::call(s, p),
         "rename" => {
@@ -6431,39 +6488,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             ),
         ),
         // A device that stops (or is erased, which removes its socket) takes its camera feed with it.
-        "shutdown" | "erase" => {
-            let d = s.device(p)?;
-            // A device that is off is already shut down (#4205): nothing to stop, nothing to journal.
-            // The cleanups still run: a device stopped behind simee's back (or by a failed call) can
-            // have left a hinge, camera feed or vision head behind.
-            if method == "shutdown" && d.state() == DeviceState::Shutdown {
-                return Ok(already_off(&d.info().udid));
-            }
-            // Erasing wipes `<data>/`, the device's `links.json` with it: keep the links
-            // (docs/design/device-links.md, "Persistence").
-            let links_dir = std::path::PathBuf::from(d.data_path()).join("simee");
-            let links_file = crate::links::records::LINKS_FILE;
-            let kept = if method == "erase" { std::fs::read_to_string(links_dir.join(links_file)).ok() } else { None };
-            end_hinge(&d.info().udid);
-            let done = if method == "shutdown" {
-                if opt_bool(p, "force")?.unwrap_or(false) {
-                    force_shutdown(&d)
-                } else {
-                    sim_core::already::settle(shutdown_device(&d).map(|()| Value::Null), sim_core::already::already_shut_down)
-                        .map_err(|e| with_way_out(&d, e))
-                }
-            } else {
-                ok(d.erase())
-            };
-            if let Some(text) = kept {
-                sim_android::StateLock::take(&links_dir, links_file)
-                    .and_then(|_lock| sim_android::write_state_file(&links_dir, links_file, Some(&text)))
-                    .map_err(|e| format!("{} was erased but its links weren't kept: {e}", d.info().name))?;
-            }
-            let done = done?;
-            after_stop(&d.info().udid);
-            Ok(done)
-        }
+        "shutdown" => stock_lifecycle::shutdown(s, p),
+        "erase" => stock_lifecycle::erase(s, p),
         "screen" => {
             let (w, h) = screen_size(s, p)?;
             Ok(json!({"width": w, "height": h}))
@@ -6614,7 +6640,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(json!({"display": "carplay", "width": size.width, "height": size.height}))
         }
         // Universal links (#3052): `route: "app"` approves the app's domain in swcd first.
-        "open_url" => open_url(s, p),
+        "open_url" => stock_settings::open_url(s, p),
         // One path (#3052): swcd's database in process; simctl has no associated-domains command.
         "app_links" => crate::backend::run(
             "app_links",
@@ -6633,91 +6659,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 },
             ),
         ),
-        "install" => {
-            crate::backend::refuse_on_bypass("install", p, "on iOS")?;
-            for key in
-                ["paths", "downgrade", "grant_all", "test", "user", "existing", "bundle", "signing_sha256", "allow_destructive_recovery"]
-            {
-                if p.get(key).is_some_and(|v| !v.is_null() && *v != json!(false) && *v != json!([])) {
-                    return Err(format!("`install` takes `{key}` for Android devices only (an iOS device installs one .app: `path`)"));
-                }
-            }
-            let path = need_str(p, "path")?;
-            let d = s.device(p)?;
-            // `if_changed` and `reset_data` (#3051): skip an identical build, clear the app's data.
-            let Some(mut check) = crate::install_check::Ios::read(p, Path::new(path))? else { return ok(d.install(path)) };
-            let data = d.data_path();
-            let terminate = |id: &str| {
-                // Not running is nothing to stop.
-                let _ = d.terminate(id);
-            };
-            if let Some(skipped) = check.skip(Path::new(&data), terminate)? {
-                return Ok(skipped);
-            }
-            d.install(path).map_err(err)?;
-            check.after(Path::new(&data), terminate)
-        }
-        "uninstall" => {
-            let d = s.device(p)?;
-            let bundle = bundle_id(p)?;
-            for key in ["keep_data", "signing_sha256"] {
-                if p.get(key).is_some_and(|v| !v.is_null() && *v != json!(false)) {
-                    return Err(format!("`uninstall` takes `{key}` for Android devices only"));
-                }
-            }
-            // An app that isn't installed is already uninstalled (#4205); a list that can't be read decides nothing.
-            if d.installed_apps().is_ok_and(|apps| !apps.iter().any(|a| a == bundle)) {
-                return Ok(sim_core::already::answer());
-            }
-            ok(d.uninstall(bundle))
-        }
-        "launch" => {
-            let d = s.device(p)?;
-            let bundle = bundle_id(p)?;
-            refuse_being_updated(&d, bundle)?;
-            let launch = launch_flags(p)?;
-            let mut env = pairs(p, "env");
-            if launch.shaped {
-                env.extend(shaper_env(&d)?);
-            }
-            if launch.malloc_stack_logging {
-                env.push(("MallocStackLogging".into(), "1".into()));
-            }
-            if launch.ui_trace {
-                insert_library(&mut env, &ui_tracer(&d)?)?;
-            }
-            let nav_reader = launch.nav_reader;
-            if nav_reader {
-                insert_library(&mut env, &nav_reader_lib(&d)?)?;
-            }
-            add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), bundle), || app_shim(&d))?;
-            let wait_alive = launch.wait_alive_ms;
-            let pid = launch_app(&d, bundle, &strings(p, "args"), &env, launch.restart)
-                .map_err(|e| sim_core::ios_error_text::launch_failed(bundle, &e, || is_installed(&d, bundle)))?;
-            // An app that dies at once still gets a pid from the service (#4203): watch it.
-            let alive = || u32::try_from(pid).is_ok_and(crate::process_alive);
-            let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
-            if let Some(after) = sim_core::launch::watch_alive(wait_alive, alive, pause) {
-                return Err(sim_core::launch::exited_message(bundle, pid, after));
-            }
-            if !nav_reader {
-                return Ok(json!({"pid": pid}));
-            }
-            // Where the reader writes: the app's own TMPDIR, read off the process.
-            let tmpdir = match sim_coresim::procs::procargs(pid) {
-                None => Err("the app's arguments couldn't be read (it may have exited)"),
-                Some(buf) => match sim_debug::process::ProcArgs::parse(&buf) {
-                    None => Err("the app's arguments couldn't be parsed"),
-                    Some(a) => a.var("TMPDIR").map(str::to_owned).ok_or("the app has no TMPDIR"),
-                },
-            };
-            Ok(match tmpdir {
-                Ok(t) => json!({"pid": pid, "nav_report": crate::nav_reader::report_path(&t, pid).display().to_string()}),
-                Err(why) => json!({"pid": pid, "nav_report": null, "nav_report_error": why}),
-            })
-        }
+        "install" => stock_apps::install(s, p),
+        "uninstall" => stock_apps::uninstall(s, p),
+        "launch" => stock_apps::launch(s, p),
         // An app that isn't running is already stopped (#4205).
-        "terminate" => sim_core::already::settle(ok(s.device(p)?.terminate(bundle_id(p)?)), terminate_found_nothing),
+        "terminate" => stock_apps::terminate(s, p),
         // The user's apps; `all` adds the runtime's system apps (#4207).
         "apps" if crate::app_list::wanted(p) => crate::backend::run(
             "apps",
@@ -6751,32 +6697,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
             serde_json::to_value(apps).map_err(err)
         }
-        "appearance" => {
-            // No mode: a read of the mode in force (#4207).
-            let Some(mode) = str_param(p, "mode") else {
-                return Ok(json!({"mode": appearance_now(s, p)?, "backend_used": "native"}));
-            };
-            let mode = match mode {
-                "light" => Appearance::Light,
-                "dark" => Appearance::Dark,
-                other => return Err(format!("unknown mode `{other}` (light or dark)")),
-            };
-            ok(s.device(p)?.set_appearance(mode))
-        }
+        "appearance" => stock_settings::appearance(s, p),
         // A simulator never locks itself (`sim_core::awake`): nothing to change, nothing to put back.
         "screen_awake" => {
             s.device(p)?;
             Ok(json!({"on": true, "changed": false, "prior": null, "backend_used": "native",
                 "note": "a simulator never locks itself: SpringBoard's idle timer doesn't run on one, so it stays awake already"}))
         }
-        "location" => {
-            let at = location_request(p)?;
-            let d = s.device(p)?;
-            ok(match at {
-                Some((latitude, longitude)) => d.set_location(latitude, longitude),
-                None => d.clear_location(),
-            })
-        }
+        "location" => stock_settings::location(s, p),
         // Two backends (#2428): native is CoreSimulator's privacy calls, stock is `simctl privacy`;
         // both read back from the device's TCC.db and locationd's plist.
         "privacy" => crate::backend::run(
@@ -6795,50 +6723,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 |_: &mut Session, d: Device| privacy::call_stock(&d, p),
             ),
         ),
-        "push" => {
-            let (payload, bundle) = push_request(p)?;
-            let d = s.device(p)?;
-            ok(d.push(bundle, &payload.to_string()))
-                .map_err(|e| sim_core::ios_error_text::push_failed(bundle, &e, || is_installed(&d, bundle)))
-        }
-        "status_bar" => {
-            let read = crate::refuse_early::status_bar_read(p)?;
-            let device = s.device(p)?;
-            let now = device.status_bar().map_err(err)?;
-            let held = crate::refuse_early::StatusBarValues {
-                data_network: now.data_network,
-                wifi: now.wifi,
-                cellular: now.cellular,
-                operator: now.operator,
-                battery: now.battery,
-            };
-            if read {
-                return Ok(crate::refuse_early::status_bar_answer(now.time.as_deref(), &held));
-            }
-            let values = status_bar_values(p, &held)?;
-            let overrides = StatusBar {
-                time: str_param(p, "time").map(str::to_owned),
-                data_network: values.data_network,
-                wifi: values.wifi,
-                cellular: values.cellular,
-                operator: values.operator,
-                battery: values.battery,
-            };
-            device.override_status_bar(&overrides).map_err(err)?;
-            Ok(applied_answer(p, &crate::refuse_early::STATUS_BAR_KEYS))
-        }
-        "clear_status_bar" => ok(s.device(p)?.clear_status_bar()),
-        "content_size" => {
-            let asked = content_size_request(p)?;
-            let d = s.device(p)?;
-            // No size: a read of the one in force.
-            let category = match asked {
-                Some(category) => d.set_content_size(category).map(|()| Some(category)),
-                None => d.content_size(),
-            };
-            let size = category.map_err(err)?.and_then(|i| debug::CONTENT_SIZES.get(usize::try_from(i).ok()?));
-            Ok(json!({"size": size, "backend_used": "native"}))
-        }
+        "push" => stock_settings::push(s, p),
+        "status_bar" => stock_settings::status_bar(s, p),
+        "clear_status_bar" => stock_settings::clear_status_bar(s, p),
+        "content_size" => stock_settings::content_size(s, p),
         // The pasteboard's plain text (#162), through the simctl helpers `type` pastes with. The
         // device is looked up first, so one the set lacks is named as every other method names it.
         "clipboard_get" => clipboard(s, method, p, &|board| clipboard_get(board)),
@@ -6975,6 +6863,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "shake" => shake::call(s, p),
         // A typed Siri request (#2486): simee's in-device tool asks assistantd; stock has none.
         "siri" => siri::call(s, p),
+        "keychain_items" => keychain::call(s, p),
         // AutoMobile's prototype agent inserted at launch (#2528): native only, stock `unsupported`.
         "prototype_launch" => {
             let d = s.device(p)?;
@@ -6996,11 +6885,19 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     |_: &mut Session, ready| {
                         // The in-app shim as `launch` inserts it (a mic source, #2948), then the agent.
                         add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), &bundle), || app_shim(&d))?;
-                        prototype::launch(ready, &mut env, prototype::CONNECT_WITHIN, |env| launch_app(&d, &bundle, &args, env, true))
+                        let out =
+                            prototype::launch(ready, &mut env, prototype::CONNECT_WITHIN, |env| launch_app(&d, &bundle, &args, env, true))?;
+                        prototype::remember(&d.info().udid, &bundle, &out);
+                        Ok(out)
                     },
                 ),
                 (|_: &mut Session| Err::<(), _>(prototype::no_stock()), |_: &mut Session, ()| Err(prototype::no_stock())),
             )
+        }
+        // A prototype in the app `prototype_launch` started (#2529): native only, stock `unsupported`.
+        "prototype" => {
+            let udid = s.device(p)?.info().udid;
+            crate::prototype::call_ios(&udid, p)
         }
         // CtrlProxy's XCTest runner (#2458): native installs through CoreSimulator, stock `simctl install`;
         // both start it with `xcodebuild test-without-building`.
@@ -8214,6 +8111,15 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_feed_finds_its_simulator_in_the_set_its_data_is_in() {
+        let home = Path::new("/Users/me");
+        let data = |set: &str| Path::new(set).join("0A0B/data");
+        assert_eq!(camera_set(&data("/Users/me/Library/Developer/CoreSimulator/Devices"), Some(home)), None);
+        assert_eq!(camera_set(&data("/farm/sims"), Some(home)).as_deref(), Some("/farm/sims"));
+        assert_eq!(camera_set(Path::new("/"), Some(home)), None);
+    }
+
+    #[test]
     fn the_clipboard_round_trips_unicode_and_a_garbled_set_is_an_error() {
         let board = Board { text: Default::default(), garble: false };
         let text = "\u{e9}t\u{e9} \u{65e5}\u{672c}\u{8a9e} \u{1f44b}\u{1f3fd}\ntwo  spaces";
@@ -8302,6 +8208,7 @@ mod tests {
                 }
                 "navigate_to" => p["screen"] = json!("Home"),
                 "nav_graph" => p["action"] = json!("read"),
+                "keychain_items" => p["action"] = json!("list"),
                 "explore" => p["mode"] = json!("hybrid"),
                 // It names a target or lists them all: this sweep lists.
                 "share_sheet" => {
@@ -9192,7 +9099,7 @@ mod tests {
         ] {
             assert!(!slim.disabled.contains(&kept), "{kept} is needed");
         }
-        assert_eq!(profile("tiny").expect_err("unknown"), "unknown profile `tiny` (slim, automobile)");
+        assert_eq!(profile("tiny").expect_err("unknown"), "unknown profile `tiny` (slim, slim-wallpaper, automobile)");
     }
 
     /// The in-device jobs simee's own methods reach (launchd labels of the iOS 27.2 runtime's
@@ -9215,6 +9122,7 @@ mod tests {
         ("notify", &["com.apple.notifyd"]),
         ("memory_warning", &["com.apple.notifyd"]),
         ("reset_keychain", &["com.apple.securityd"]),
+        ("keychain_items", &["com.apple.securityd"]),
         ("defaults_read", &["com.apple.cfprefsd.xpc.daemon"]),
         ("defaults_write", &["com.apple.cfprefsd.xpc.daemon"]),
         ("install", &["com.apple.mobile.installd", "com.apple.lsd"]),
@@ -9679,8 +9587,12 @@ mod tests {
         assert!(boot_plan(&json!({}), 1, false, none).expect("boot").profile.is_none(), "no profile unless named");
         assert_eq!(
             boot_plan(&json!({"profile": "lean"}), 1, false, none).expect_err("unknown"),
-            "unknown profile `lean` (slim, automobile)"
+            "unknown profile `lean` (slim, slim-wallpaper, automobile)"
         );
+        // #2736: the wallpaper's profile is slim's with PosterBoard on, and the only one that stops the gallery's extensions.
+        let wallpaper = boot_plan(&json!({"profile": "slim-wallpaper"}), 1, false, none).expect("boot").profile.expect("a profile");
+        assert_eq!(wallpaper.disabled, &slim.disabled[1..]);
+        assert_eq!(PROFILES.iter().filter(|p| p.stops_posters).map(|p| p.name).collect::<Vec<_>>(), ["slim-wallpaper"]);
         // #871: AutoMobile's defaults are their own profile, booted the same way.
         let automobile = boot_plan(&json!({"profile": "automobile"}), 1, false, none).expect("boot").profile.expect("a profile");
         assert_eq!(automobile.name, "automobile");

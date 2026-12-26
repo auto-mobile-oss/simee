@@ -52,6 +52,7 @@ fn main() -> std::process::ExitCode {
         redirects: Arc::default(),
         sdk_socket: None,
         net_segment: None,
+        ethernet: true,
         wifi: false,
         car: None,
         sound: None,

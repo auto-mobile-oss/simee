@@ -14,11 +14,13 @@
 //! wholesale: every module the image loaded still loads, in its order, and the balloon after them.
 //! Nothing in the image or the AVD changes.
 //!
-//! The same archive carries the x86 GPU driver (#4983, [`gpu`]): on a 6.12 kernel the kernel's
-//! memory self-test (`test_meminit`) holds up `dlkm_loader` for seconds, so `virtio-gpu.ko` loads
-//! after surfaceflinger first wants a GPU, which aborts and restarts 5 s later. Loaded by first-stage
-//! init, the driver is there before surfaceflinger starts. Several drivers share one archive
-//! ([`Driver::merge`]): a second archive would replace the first's module lists.
+//! The same archive carries the x86 GPU driver ([`gpu`]). The image's `dlkm_loader` loads
+//! `virtio-gpu.ko` in the background while init starts the services that need it, and on a busy host
+//! (#5423), or behind a 6.12 kernel's memory self-test (#4983), it comes too late. The graphics
+//! allocator opens the GPU once, when it starts: without one it crashes at its first allocation, the
+//! composer never recovers and the boot never ends. surfaceflinger aborts and restarts 5 s later.
+//! Loaded by first-stage init, the driver is there before any service starts. Several drivers share
+//! one archive ([`Driver::merge`]): a second archive would replace the first's module lists.
 
 use std::fs::File;
 use std::path::Path;
@@ -31,11 +33,6 @@ pub const MODULE: &str = "virtio_balloon.ko";
 
 /// The GPU's module (the hyphen is how the kernel builds it).
 pub const GPU_MODULE: &str = "virtio-gpu.ko";
-
-/// The first kernel release (major, minor) whose self-test delays `dlkm_loader` enough that the GPU
-/// driver comes after surfaceflinger wants it (#4983): API 37's 6.12 spends 1.7 to 3.8 s in
-/// `test_meminit`, API 36's 6.6 spends 0.1 s. Older kernels load the driver in time already.
-const GPU_LATE_KERNEL: (u32, u32) = (6, 12);
 
 /// Where each place keeps its modules: a partition of the system image (logical, in super), or of
 /// the vendor image, and the directory in its filesystem.
@@ -126,19 +123,10 @@ pub fn find(sysdir: &Path) -> Result<Driver> {
     find_module(sysdir, MODULE)
 }
 
-/// The x86 GPU driver (#4983) when this image needs it loaded early: `virtio-gpu.ko` and what it
-/// needs, from the same places as the balloon's, when its vermagic names a kernel of 6.12 or later.
-/// `Ok(None)` for an older kernel, which loads it in time, or one whose vermagic can't be read (it
-/// is then left alone). An error when the module or a dependency is missing.
-pub fn gpu(sysdir: &Path) -> Result<Option<Driver>> {
-    let driver = find_module(sysdir, GPU_MODULE)?;
-    Ok(driver.release.as_deref().and_then(kernel).filter(|k| *k >= GPU_LATE_KERNEL).map(|_| driver))
-}
-
-/// A release's (major, minor): `6.12.81-android16-6-...` is (6, 12).
-fn kernel(release: &str) -> Option<(u32, u32)> {
-    let mut v = release.split(|c: char| !c.is_ascii_digit());
-    Some((v.next()?.parse().ok()?, v.next()?.parse().ok()?))
+/// The x86 GPU driver (#4983, #5423): `virtio-gpu.ko` and what it needs, from the same places as the
+/// balloon's. An error when the module or a dependency is missing.
+pub fn gpu(sysdir: &Path) -> Result<Driver> {
+    find_module(sysdir, GPU_MODULE)
 }
 
 /// `module` in the image at `sysdir`, with the modules it needs (see [`find`]).
@@ -246,20 +234,16 @@ mod tests {
     const GPU_DEP: &[u8] = b"/system_dlkm/lib/modules/virtio-gpu.ko: /system_dlkm/lib/modules/virtio_dma_buf.ko\n/system_dlkm/lib/modules/virtio_dma_buf.ko:\n";
 
     #[test]
-    fn the_gpu_driver_comes_with_its_dependencies_first_on_a_6_12_kernel() {
+    fn the_gpu_driver_comes_with_its_dependencies_first() {
         let dir = sysdir("gpu", &[(GPU_MODULE, GPU_KO), ("virtio_dma_buf.ko", b"dma"), ("modules.dep", GPU_DEP)]);
-        let d = gpu(&dir).expect("found").expect("6.12 needs it");
+        let d = gpu(&dir).expect("found");
         let names: Vec<&str> = d.modules.iter().map(|(n, ..)| n.as_str()).collect();
         assert_eq!(names, ["virtio_dma_buf.ko", GPU_MODULE]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn an_older_kernel_gets_no_gpu_driver_and_a_missing_one_is_an_error() {
-        let old = String::from_utf8(GPU_KO.to_vec()).expect("utf8").replace("6.12.81", "6.6.66").into_bytes();
-        let dir = sysdir("gpu-old", &[(GPU_MODULE, &old), ("modules.dep", b"")]);
-        assert_eq!(gpu(&dir).expect("found"), None);
-        let _ = std::fs::remove_dir_all(dir);
+    fn a_missing_gpu_driver_or_dependency_is_an_error() {
         let dir = sysdir("gpu-none", &[("modules.dep", b"")]);
         assert!(gpu(&dir).expect_err("none").to_string().contains(GPU_MODULE));
         let _ = std::fs::remove_dir_all(dir);
@@ -267,14 +251,6 @@ mod tests {
         let dir = sysdir("gpu-dep", &[(GPU_MODULE, GPU_KO), ("modules.dep", GPU_DEP)]);
         assert!(gpu(&dir).expect_err("dep").to_string().contains("virtio_dma_buf.ko"));
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn kernel_releases_compare_by_major_and_minor() {
-        assert_eq!(kernel("6.12.81-android16-6-g4f69"), Some((6, 12)));
-        assert!(kernel("6.6.66-x") < Some(GPU_LATE_KERNEL));
-        assert!(kernel("6.9.0") < Some(GPU_LATE_KERNEL) && kernel("6.18.1") >= Some(GPU_LATE_KERNEL));
-        assert_eq!(kernel("android"), None);
     }
 
     #[test]

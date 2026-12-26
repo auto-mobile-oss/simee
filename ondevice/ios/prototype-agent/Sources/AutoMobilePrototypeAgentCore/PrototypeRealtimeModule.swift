@@ -18,6 +18,8 @@ final class PrototypeRealtimeModule: PrototypePlatformModule {
     private(set) var pendingCalls = 0
     private var owner = 0
     private var prototypeID: String?
+    /// The declared channel ids, so `simulate` can refuse an unknown one at once.
+    private var declared: Set<String> = []
     var onError: (Error) -> Void = { error in
         NSLog("Prototype realtime action failed: %@", String(describing: error))
     }
@@ -39,9 +41,9 @@ final class PrototypeRealtimeModule: PrototypePlatformModule {
         let parent = sink
         let scoped = PrototypeChannelSink(
             exclusively: parent.exclusively,
-            isCurrent: { [weak self] channel in
+            isCurrent: { [weak self] effect in
                 self?.owner == generation && self?.controller?.closing == false &&
-                    parent.isCurrent(channel)
+                    parent.isCurrent(effect)
             },
             apply: parent.apply
         )
@@ -55,6 +57,7 @@ final class PrototypeRealtimeModule: PrototypePlatformModule {
 
     func update(_ channels: [String: JSONValue]) {
         guard let controller else { return }
+        declared = Set(channels.keys)
         post { try await controller.update(channels) }
     }
 
@@ -67,6 +70,25 @@ final class PrototypeRealtimeModule: PrototypePlatformModule {
         guard let controller else { return }
         controller.beginClose()
         post { controller.close() }
+    }
+
+    var supportsSimulation: Bool { true }
+
+    /// `realtime.frame {channel, data, event?, id?}` as if the server had sent it: a string `data` is the
+    /// frame's text and any other JSON its compact text, so the channel decodes and routes it as usual.
+    /// The controller delivers it, so the caller doesn't. `realtime.status` is refused: it would put the
+    /// channel out of step with its real connection.
+    func simulate(_ event: PlatformEvent) -> Bool {
+        guard event.event == "realtime.frame", let controller, !controller.closing,
+              let fields = event.data.objectFields, let channel = fields["channel"]?.stringValue,
+              declared.contains(channel), let data = fields["data"] else { return false }
+        let text = data.stringValue ?? PrototypeJSONText.string(data)
+        post {
+            try await controller.simulateFrame(
+                channel, text: text, event: fields["event"]?.stringValue, id: fields["id"]?.stringValue
+            )
+        }
+        return true
     }
 
     private func post(_ work: @escaping @MainActor () async throws -> Void) {
@@ -89,9 +111,8 @@ final class PrototypeRealtimeModule: PrototypePlatformModule {
             // waits for the inbox. Check here, not just before enqueueing.
             guard !Task.isCancelled else { return PlatformCallResult.failure(.cancelled, "Call cancelled") }
             do {
-                let result = try await controller.call(call)
-                guard !Task.isCancelled else { return .failure(.cancelled, "Call cancelled") }
-                return result
+                // What it did stands, so it is the answer even when the caller has stopped waiting.
+                return try await controller.call(call)
             } catch {
                 self?.onError(error)
                 return .failure(.platformError, String(describing: error))

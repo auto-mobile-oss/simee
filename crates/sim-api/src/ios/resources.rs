@@ -55,6 +55,11 @@ struct Jobs<'a, L> {
     settle: Duration,
 }
 
+/// What `r` turns off, as the ledger records a profile: jobs alone.
+fn jobs_of(r: &'static Resource) -> Profile {
+    Profile { name: r.name, disabled: labels(r), stops_posters: false }
+}
+
 impl<L: Launchctl> Jobs<'_, L> {
     fn read(&mut self) -> Result<Launchd, String> {
         let mut text = |args: &[&str]| -> Result<String, String> {
@@ -89,12 +94,12 @@ impl<L: Launchctl> Jobs<'_, L> {
     }
 
     fn turn_off(&mut self, r: &'static Resource) -> Result<(), String> {
-        apply_recorded(self.ledger, &Profile { name: r.name, disabled: labels(r) }, false, &mut self.ctl).map(drop)
+        apply_recorded(self.ledger, &jobs_of(r), false, &mut self.ctl).map(drop)
     }
 
     /// On whatever turned it off: a caller who names it means it.
     fn turn_on(&mut self, r: &'static Resource) -> Result<(), String> {
-        apply_recorded(self.ledger, &Profile { name: r.name, disabled: labels(r) }, true, &mut self.ctl)?;
+        apply_recorded(self.ledger, &jobs_of(r), true, &mut self.ctl)?;
         let now = self.read()?;
         for label in labels(r).iter().filter(|l| now.disabled(l)) {
             self.ctl.run(&["enable", &format!("system/{label}")])?;
@@ -129,7 +134,7 @@ impl<L: Launchctl> Jobs<'_, L> {
         let now = if req.restore {
             let applied = super::read_ledger(self.ledger)?.applied;
             for r in res::IOS.iter().filter(|r| applied.iter().any(|a| a == r.name)) {
-                apply_recorded(self.ledger, &Profile { name: r.name, disabled: labels(r) }, true, &mut self.ctl)?;
+                apply_recorded(self.ledger, &jobs_of(r), true, &mut self.ctl)?;
                 self.start(r)?;
                 restored.push(r);
             }

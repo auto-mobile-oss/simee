@@ -105,6 +105,7 @@ class PrototypeClipboardModule(private val clipboard: PrototypeClipboard) :
   PrototypePlatformModule {
   override val name = "clipboard"
   override val capability = "prototype_platform_clipboard_v1"
+  override val supportsSimulation = true
   override val events = emptyFlow<PlatformEvent>()
   override val state = MutableStateFlow(JsonObject(emptyMap())).asStateFlow()
 

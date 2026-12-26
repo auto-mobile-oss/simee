@@ -20,6 +20,7 @@ pub mod gpu;
 mod ini;
 pub mod init_wait;
 pub mod private;
+pub mod ramdisk_props;
 pub mod sdk_device;
 pub mod slow_guest;
 pub mod stock_scan;
@@ -28,6 +29,7 @@ pub mod system_ca;
 pub mod testing;
 pub mod unmodified;
 pub mod vendor_fix;
+pub mod watch_adb;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -757,7 +759,7 @@ impl Avd {
     /// outside 1..=240. The guest's composer paces vsync by it. Under software mode's TCG, every
     /// vsync callback is translated work: 30 Hz settled 0.12 cores lower than 60 (docs/benchmarks.md).
     pub fn vsync_hz(&self) -> u32 {
-        self.get("hw.lcd.vsync").and_then(|v| v.parse().ok()).filter(|hz| (1..=240).contains(hz)).unwrap_or(60)
+        self.get("hw.lcd.vsync").and_then(|v| v.parse().ok()).filter(|hz| VSYNC_HZ.contains(hz)).unwrap_or(60)
     }
 
     /// Whether the AVD is a phone (a screen simee may shrink; [`check_profile`]).
@@ -958,6 +960,9 @@ pub const PROFILES: [&str; 1] = ["software-lite"];
 
 /// The software-lite profile's screen: 540x960 at 240 dpi, 56% of the default 720x1280's pixels.
 pub const SOFTWARE_LITE_LCD: (u32, u32, u32) = (540, 960, 240);
+
+/// The refresh rates (`hw.lcd.vsync`, `-vsync-rate`) a display takes, in Hz.
+pub const VSYNC_HZ: std::ops::RangeInclusive<u32> = 1..=240;
 
 /// The software-lite profile's refresh rate, `hw.lcd.vsync`.
 pub const SOFTWARE_LITE_VSYNC_HZ: u32 = 30;

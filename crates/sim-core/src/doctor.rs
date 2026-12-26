@@ -218,6 +218,9 @@ fn features(facts: &Facts) -> Vec<Finding> {
         .map(|s| {
             let id = s.id;
             let finding = format!("{}: {}", s.name, s.reason);
+            if s.on && id == "android" && support::no_kvm(host.kvm).is_some() {
+                return row("host", id, Level::Warn, finding, feature_fix(id, os, facts));
+            }
             if s.on {
                 return row("host", id, Level::Ok, finding, None);
             }

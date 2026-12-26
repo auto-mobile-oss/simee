@@ -45,6 +45,8 @@ internal object PrototypeBundleCapabilities {
     val entries = (spec["derive"] as? JsonObject).orEmpty().values.mapNotNull { it as? JsonObject }
     if (entries.any { "collection" !in it || "format" in it }) caps.add("prototype_format_v1")
     if (entries.any { "collection" in it }) caps.add("prototype_derive_v1")
+    if (entries.any { PrototypeCollection.readsFirst(it["reduce"] as? JsonObject) })
+      caps.add("prototype_derive_first_v1")
   }
 
   /** Window and theme level presentation: namespaces, motion, backdrop, design and mode colours. */

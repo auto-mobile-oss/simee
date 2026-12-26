@@ -330,6 +330,10 @@ table at compile time and rejects an entry that isn't an Apple launchd label (`c
 name), one listed twice, one on the keep list, and one with no `why` or no `breaks`. The profile's
 labels are the table's, in order; `sim-api` reads them from it.
 
+`slim-wallpaper` is `slim` with PosterBoard left on (#2736): the home and lock screens keep their
+wallpaper, and simee stops the wallpaper gallery's idle extensions once the device settles
+([farm.md](farm.md#a-slim-device-with-its-wallpaper)).
+
 A second table, `AUTOMOBILE`, is what AutoMobile turns off in every simulator it creates
 (PosterBoard, chronod and liveactivitiesd: wallpaper, widgets and Live Activities), copied with
 AutoMobile's own measurements rather than measured here. `create {profile: "automobile"}` writes it

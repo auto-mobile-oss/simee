@@ -181,6 +181,19 @@ fn speed_of_the_runtime() {
         assert_eq!(rig.run(jump), Left::Interpret);
     });
     println!("an indirect jump through the stub\t{:.1} cycles", hops / 1000.0);
+    // The same behind others in its line.
+    for place in 1..4 {
+        rig.area.flush(Flush::Page { va: 0x6000, pcid: 0 });
+        rig.area.set_page(&key(0x6000, USER), entry, emu_x86cache::PageId(1));
+        (0..place).for_each(|i| rig.area.set_jump(&key(0x6001 + i, USER), hop));
+        rig.area.set_jump(&key(0x6000, USER), hop);
+        let hops = measure("1,000 jumps to an address in another place of its line", 200, || {
+            let s = rig.area.registers_mut();
+            (s.gpr[1], s.gpr[3]) = (0x6000, 1000);
+            assert_eq!(rig.run(jump), Left::Interpret);
+        });
+        println!("an indirect jump to the address in place {}\t{:.1} cycles", place + 1, hops / 1000.0);
+    }
 
     let faulting = rig.simple(USER, code!("xor ecx, ecx", "div rcx"));
     measure("a division that faults", 5_000, || {

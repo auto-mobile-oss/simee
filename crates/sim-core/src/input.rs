@@ -46,6 +46,11 @@ pub fn swipe_command(from: (f64, f64), to: (f64, f64), duration: Duration) -> Re
     Ok(format!("input touchscreen swipe {x1} {y1} {x2} {y2} {}", millis(duration)?))
 }
 
+/// `command` (a touch from [`tap_command`] or [`swipe_command`]) sent to the logical display `id`.
+pub fn on_display(command: &str, id: u32) -> String {
+    command.replacen("input touchscreen ", &format!("input touchscreen -d {id} "), 1)
+}
+
 /// The `KeyEvent` code of a hardware button, if Android has it (`KEYCODE_HOME` is 3, `APP_SWITCH`
 /// 187, `DPAD_CENTER` 23); the buttons only Apple devices have are `None`.
 pub fn button_keycode(button: Button) -> Option<u16> {

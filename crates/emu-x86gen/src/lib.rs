@@ -575,7 +575,7 @@ pub mod area {
     pub const USER_PAGES: usize = USER + 0x4000;
     /// The jump cache, [`JUMPS`] entries of 16 bytes: the guest address, then the low 32 bits
     /// [`emu_x86cpu::CodeMode`] and the high 32 the host offset from [`CODE_BASE`]. [`jump_offset`]
-    /// says which entry an address has.
+    /// says which entry an address has first. If that is another's, it may have any of the four in the same 64 bytes.
     pub const USER_JUMPS: usize = USER + 0x8000;
     /// The TLB of kernel code that may touch user pages ([`emu_x86cpu::CodeMode::USER_PAGES`]), as large as the others. It has pages of both
     /// kinds, so no other code may look in it.
@@ -691,7 +691,7 @@ pub mod area {
         (va >> 12) as usize % PAGES * 4
     }
 
-    /// Where `va`'s entry is, from [`KERNEL_JUMPS`] or, for CPL 3, [`USER_JUMPS`]. What a page's addresses have in common changes the same
+    /// Where `va`'s entry is first, from [`KERNEL_JUMPS`] or, for CPL 3, [`USER_JUMPS`]. What a page's addresses have in common changes the same
     /// bits in each, so that they have [`JUMPS_IN_PAGE`] entries between them.
     pub const fn jump_offset(va: u64) -> usize {
         (va ^ va >> 12) as usize & (JUMPS - 1) << 4

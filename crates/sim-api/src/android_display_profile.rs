@@ -240,7 +240,11 @@ pub(crate) fn rotation_request(p: &Value) -> Result<Option<RotationAsk>, String>
     Ok((lock.is_some() || user.is_some()).then_some((lock, user)))
 }
 
-/// Sets the lock and side, reads both back: `{locked, user_rotation, commands}`.
+/// What a side set while auto-rotate is on does: nothing the screen shows.
+const SIDE_WITHOUT_LOCK: &str =
+    "auto-rotate is on, so the screen follows the sensor and not `user_rotation`: `lock: true` with it turns the screen to that side";
+
+/// Sets the lock and side, reads both back: `{locked, user_rotation, note?}`.
 pub(crate) fn rotation(sh: &impl Shell, lock: Option<bool>, user: Option<u8>) -> Result<Value, String> {
     let mut ran = Vec::new();
     for argv in dp::rotation_commands(lock, user) {
@@ -258,7 +262,11 @@ pub(crate) fn rotation(sh: &impl Shell, lock: Option<bool>, user: Option<u8>) ->
     {
         return Err(format!("user_rotation reads {side:?} after setting it {want}"));
     }
-    Ok(json!({"locked": locked, "user_rotation": side}))
+    let mut out = json!({"locked": locked, "user_rotation": side});
+    if user.is_some() && locked == Some(false) {
+        out["note"] = json!(SIDE_WITHOUT_LOCK);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -471,6 +479,16 @@ mod tests {
         assert_eq!(g.log.borrow().clone(), ["settings put system user_rotation 1", "settings put system accelerometer_rotation 0"]);
         let r = rotation(&g, Some(false), None).expect("unlock");
         assert_eq!((&r["locked"], &r["user_rotation"]), (&json!(false), &json!(1)));
+        assert!(r.get("note").is_none(), "an unlock alone asks for no side: {r}");
+    }
+
+    #[test]
+    fn a_side_set_while_auto_rotate_is_on_says_it_turns_nothing() {
+        let g = Guest::new();
+        assert!(rotation(&g, Some(true), Some(1)).expect("locked").get("note").is_none());
+        let r = rotation(&g, Some(false), Some(3)).expect("side alone");
+        assert_eq!((&r["locked"], &r["user_rotation"]), (&json!(false), &json!(3)));
+        assert!(r["note"].as_str().is_some_and(|n| n.contains("`lock: true`")), "{r}");
     }
 
     #[test]

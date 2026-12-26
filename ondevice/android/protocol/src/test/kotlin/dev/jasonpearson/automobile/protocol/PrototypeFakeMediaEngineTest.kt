@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -51,6 +52,18 @@ class PrototypeFakeMediaEngineTest {
         null
       }
       "release" -> engine.release(player)
+      "loadQueue" -> {
+        engine.loadQueue(player, items(step))
+        null
+      }
+      "syncQueue" -> engine.syncQueue(player, items(step))
+      "setRate" -> engine.setRate(player, step.getValue("rate").jsonPrimitive.double)
+      "next",
+      "previous",
+      "skipTo",
+      "setShuffle",
+      "setRepeat",
+      "setSleepTimer" -> engine.queue(player, queueOp(step))
       else -> {
         val data = step.getValue("data").jsonObject
         engine.simulate(
@@ -65,6 +78,25 @@ class PrototypeFakeMediaEngineTest {
       }
     }
   }
+
+  private fun items(step: JsonObject): List<PrototypeFakeMediaEngine.Item> =
+    step.getValue("items").jsonArray.map {
+      PrototypeFakeMediaEngine.Item(
+        it.jsonObject.text("id")!!,
+        it.jsonObject.number("durationMs")!!,
+      )
+    }
+
+  private fun queueOp(step: JsonObject): PrototypeQueue.Op =
+    when (step.text("op")) {
+      "next" -> PrototypeQueue.Op.Next
+      "previous" -> PrototypeQueue.Op.Previous
+      "skipTo" -> PrototypeQueue.Op.SkipTo(step.text("itemId")!!)
+      "setShuffle" -> PrototypeQueue.Op.SetShuffle(step.getValue("shuffle").jsonPrimitive.boolean)
+      "setRepeat" ->
+        PrototypeQueue.Op.SetRepeat(PrototypeQueue.Repeat.fromWire(step.text("repeat")!!)!!)
+      else -> PrototypeQueue.Op.SetSleepTimer(step.number("ms") ?: 0, "endOfItem" in step)
+    }
 
   private fun value(element: JsonElement): Any {
     val primitive = element as JsonPrimitive
@@ -89,6 +121,17 @@ class PrototypeFakeMediaEngineTest {
       buffering = json.getValue("buffering").jsonPrimitive.boolean,
       status = json.text("status")!!,
       error = json.text("error"),
+      rate = json["rate"]?.jsonPrimitive?.double ?: 1.0,
+      queue =
+        json.text("currentItemId")?.let {
+          PrototypeFakeMediaEngine.Queue(
+            currentItemId = it,
+            currentIndex = json.number("currentIndex")!!.toInt(),
+            shuffle = json.getValue("shuffle").jsonPrimitive.boolean,
+            repeat = json.text("repeat")!!,
+            sleepRemainingMs = json.number("sleepRemainingMs"),
+          )
+        },
     )
 
   @Test
@@ -114,6 +157,19 @@ class PrototypeFakeMediaEngineTest {
         engine.snapshot(),
       )
     }
+  }
+
+  @Test
+  fun `a repeating queue of empty items stops instead of holding the clock`() {
+    val engine = PrototypeFakeMediaEngine()
+    engine.loadQueue("main", listOf("a", "b").map { PrototypeFakeMediaEngine.Item(it, 0) })
+    engine.queue("main", PrototypeQueue.Op.SetRepeat(PrototypeQueue.Repeat.ALL))
+    engine.play("main")
+    engine.advance(1_000)
+    assertEquals(
+      PrototypeFakeMediaEngine.MAX_ENDS_PER_ADVANCE,
+      engine.events.count { it.name == "media.itemChanged" },
+    )
   }
 
   @Test

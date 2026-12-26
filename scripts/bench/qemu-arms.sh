@@ -11,8 +11,8 @@
 # CPU flag or a guest kernel argument is measured like a patch. One AVD (4 vCPUs, --memory MB,
 # 720x1280@320) serves every arm; its first boot is uncounted (--golden starts it from the image's
 # golden user data). Each round boots every arm once, and the order rotates by one each round
-# (--shift N starts N places on, for parallel jobs). Always `-accel off`, so a host with /dev/kvm
-# measures TCG too.
+# (--shift N starts N places on, for parallel jobs). Always `EMU_X86_BOARD=qemu` and
+# `-accel off`, so every host measures QEMU's TCG.
 #
 # Per boot (qemu_measure.py): seconds to sys.boot_completed and the CPU seconds they took; after
 # --settle s (120), host cores over --window s (60) idle, split into the vCPU threads, the rest of
@@ -115,6 +115,8 @@ gcc -O2 -static -o "$tools/tcg-coherence" "$BENCH_REPO/scripts/qemu/tcg-coherenc
 # On this CPU itself first: a wrong answer here is the test's fault, not a translator's.
 "$tools/tcg-coherence" 0.3 >"$BENCH_OUT/logs/coherence-host.txt" || bench_die "tcg-coherence fails on the host: $(cat "$BENCH_OUT/logs/coherence-host.txt")"
 
+# QEMU for every boot, the golden's too, which `emu -create-avd` makes itself (on the first arm's, as built).
+export EMU_X86_BOARD=qemu EMU_QEMU="${arms[0]%%;*}"
 avd="bench-qemu-$$"
 avd_create "$avd" "$IMAGE_DIR" -cores 4 -memory "$memory" -lcd 720x1280@320
 BENCH_ROUND=0
@@ -127,7 +129,7 @@ csv=$(
   IFS=,
   echo "${names[*]}"
 )
-note="Image: $IMAGE_DIR, AVD 4 vCPUs, $memory MB, 720x1280, -accel off; idle over ${window} s after ${settle} s; compare arms within this run only."
+note="Image: $IMAGE_DIR, AVD 4 vCPUs, $memory MB, 720x1280, EMU_X86_BOARD=qemu -accel off; idle over ${window} s after ${settle} s; compare arms within this run only."
 for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
   for ((k = 0; k < n; k++)); do
     i=$(((k + BENCH_ROUND - 1 + shift_by) % n))

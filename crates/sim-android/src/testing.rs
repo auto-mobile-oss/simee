@@ -2015,6 +2015,9 @@ case "$2" in
     # script (empty when absent); a job run prints what AOSP does: started, or why not.
     "dumpsys jobscheduler"*) if [ -e "$d/dumpsys.jobscheduler" ]; then cat "$d/dumpsys.jobscheduler"; fi;;
     "dumpsys alarm") if [ -e "$d/dumpsys.alarm" ]; then cat "$d/dumpsys.alarm"; fi;;
+    # The displays an app made (#4101): `dumpsys.display` and `dumpsys.sf-displays` beside the script.
+    "dumpsys display") if [ -e "$d/dumpsys.display" ]; then cat "$d/dumpsys.display"; fi;;
+    "dumpsys SurfaceFlinger --displays") if [ -e "$d/dumpsys.sf-displays" ]; then cat "$d/dumpsys.sf-displays"; fi;;
     # WorkManager's work (#2513): the broadcast it answers, and `logcat.work`, what it logged.
     # Home-screen widgets (#3050): no provider installed, nothing bound.
     "dumpsys appwidget") printf 'Providers:\n \nWidgets:\n \nHosts:\n \nGrants:\n';;
@@ -3237,9 +3240,11 @@ proc_memory() {
 stat() { echo "$1 ($2) S $3 1 1 0 -1 4194560 100 0 0 0 $4 $5 0 0 20 0 1 0 100 0 0"; }
 installed() { printf 'package:android\npackage:com.android.systemui\npackage:com.google.android.apps.turbo\npackage:com.google.android.apps.wellbeing\npackage:com.google.android.partnersetup\n'; }
 case "$2" in
+    # The fake package dump's lastUpdateTime (`app_info`) in Unix seconds, the device six hours behind UTC.
+    "date -d '2026-12-02 11:30:00' +%s 2>/dev/null || echo -") echo 1796232600;;
     # The crash log since a start: `crash.log` beside the script.
     "logcat -b crash -d -v raw -T "*) cat "$d/crash.log" 2>/dev/null; true;;
-    "logcat -d -v epoch -t 500 "*) cat "$d/fully.drawn" 2>/dev/null; true;;
+    "logcat -d -v epoch -T 1798142250.250 -s "*) cat "$d/fully.drawn" 2>/dev/null; true;;
     "date +%s.%N") echo 1798142250.250000000;;
     "id") echo "uid=2000(shell) gid=2000(shell)";;
     "logcat -d -v brief -v uid"*) if [ -e "$d/logcat.work" ]; then cat "$d/logcat.work"; fi;;
@@ -3890,6 +3895,14 @@ impl FakeSettingsAgent {
             "links" => Self::links(req),
             "content" => Self::content(req, rows, user),
             "ime" => Self::ime(req, rows, user),
+            "motion" => json!({"ok": true, "sent": req["events"].as_array().map_or(0, Vec::len)}),
+            // A display's picture (#4101): the 2x1 one the fake adb's `screencap` prints too.
+            "capture" => {
+                use base64::Engine;
+                let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
+                let png = base64::engine::general_purpose::STANDARD.encode(sim_core::frame::encode_png(&frame).expect("png"));
+                json!({"ok": true, "width": 2, "height": 1, "png": png})
+            }
             // `users`' native path (#2474): the same two users the fake adb's `pm list users` lists.
             "users" => json!({"ok": true, "current": 0, "users": [
                 {"id": 0, "name": "Owner", "flags": 0xc13, "running": true},

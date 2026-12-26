@@ -2,8 +2,8 @@
 
 `crates/sim-prototype` is a pure-Rust port of AutoMobile's prototype spec host logic
 (`src/features/prototype/*`), so simee can validate, patch and track a spec without a Node
-process. It has no device code and no FFI; it is below `sim-api` and has no API method yet (#2526,
-part of #2427).
+process. It has no device code and no FFI; `sim-api`'s `prototype` method shows what it accepts on a
+device, and `prototype_export` writes it as Compose or SwiftUI code.
 
 | Piece | Module | What it does |
 | --- | --- | --- |
@@ -14,6 +14,41 @@ part of #2427).
 | Revisions | `revisions` | The specs the host saw land, per id: the first show is 1, each show or landed patch adds one, 20 kept per id, 32 MiB overall, session filters. |
 | Conflicts | `conflict` | A host `/data` patch after a device data write needs a `baseRevision`, and conflicts when a newer write touched an overlapping path (`DataPatchGuard`); `parse_patch_reply` keeps the well-formed fields of a device's answer. |
 | Events | `events` | One bounded buffer (64) per session, device and prototype; the high-water sequence drops duplicates and late arrivals; delivery is destructive and filtered. |
+
+## Showing one on a device
+
+`prototype` has the same actions and answers on both platforms; what draws the spec differs:
+
+| | Android | iOS simulator |
+| --- | --- | --- |
+| Drawn by | the CtrlProxy app, over any app | the prototype agent, in a window over the app it was inserted into |
+| Start with | `ctrlproxy {action: install}`, then `enable` | `prototype_launch {bundle_id}` on your own app, from the same server |
+| Reached over | CtrlProxy's WebSocket, forwarded by `adb` | a loopback socket with a token per launch |
+| At a time | several | one: a new one takes its place |
+| `save`, `list_saved`, `delete_saved` | yes | no: nothing keeps a prototype without the app |
+| `assets` | images, fonts, shaders, video, audio, captions | images |
+
+Both dismiss what they show when the server's connection closes, so run a `simee serve` (or
+`simee mcp`) for as long as the prototype should stay.
+
+## Simulating what the device reports
+
+`prototype {action: simulate}` gives a shown prototype what a device would, without changing the
+device. It works the same way on Android and on iOS simulators:
+
+| `simulate` | Effect |
+| --- | --- |
+| `event: battery.changed`, `power.changed`, `audio.changed`, `connectivity.changed` with some of the module's values | `/platform/<module>` shows them, over the device's own, and the handler runs |
+| `event: location.updated` with `latitude` and `longitude` (and any of the fix's other fields) | `/platform/location` shows the fix, `location.request` answers with it, permission or not; the event carries only `accuracyM` and `approximate`, as a real one does |
+| any of these with `data: {}` | back to the device's own readings |
+| `event: sensors.shake`, `biometric.attemptFailed` with `data: {}` | the handler runs |
+| `event: realtime.frame` with `channel` and `data` | the frame arrives on that channel |
+| `call` with `outcome: {result}` or `{error}` | the next such call gets that answer |
+
+A simulated value holds over later readings of the device, in that prototype alone, until `{}` or the
+next `show`. `status` reports the module's mode as `simulated`, and events and call results made
+this way carry `simulated: true`. A value the module doesn't have, or one out of range, is refused and
+changes nothing.
 
 ## Input and errors
 
@@ -29,10 +64,37 @@ A patch addresses `/data/<pointer>`, `/state/<key>` or a node by id (`replaceNod
 `validate_value` before showing it. A spec patched on `/state` needs a `baseRevision`
 (`patch_touches_state`); `patch_data_paths` lists the paths for `data_patch_guard`.
 
+## One data source for a list and its detail screen
+
+A `derive` entry over a `collection` can end in `reduce: {"op": "first", "field": "title"}`: that
+field of the first row left after `where`, `sort` and `limit`, as it is in the data.
+
+```json
+"derive": {
+  "title": {
+    "collection": {
+      "of": { "data": "/orders" },
+      "where": [{ "field": "id", "op": "eq", "value": { "state": "selected" } }]
+    },
+    "reduce": { "op": "first", "field": "title" }
+  }
+}
+```
+
+- `{derived:title}` reads it in text, `{"derived": "title"}` in conditions, event context and
+  request values, and `format` applies.
+- A field that is an array of rows can be a repeat's source: `"items": {"derived": "lines"}`.
+- No matching row, or a row without the field, gives no value: empty text, no rows, and
+  `{"derived": "title", "empty": true}` holds.
+- It needs `prototype_derive_first_v1` (and `prototype_derive_v1`).
+
+`testdata/prototype-spec/valid/derive-first-detail.json` is a whole example.
+
 ## The corpus
 
-`crates/sim-prototype/testdata/prototype-spec/` is AutoMobile's shared corpus, copied unchanged
-at commit `c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (`NOTICE.md` has the license): 496 valid
+`crates/sim-prototype/testdata/prototype-spec/` is AutoMobile's shared corpus, copied at commit
+`c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (`NOTICE.md` has the license), plus simee's own `derive-first-*`; `ondevice/`
+links to it and to the contract, so both sides read one copy (#4056). It holds 496 valid
 specs, 2189 invalid ones with the path (and for some, the message) each must be rejected at, 118
 patch cases and the revision case. AutoMobile's TypeScript, Kotlin and Swift validators all run
 it; this crate runs it in `tests/corpus.rs` and `tests/patch.rs`.
@@ -49,6 +111,12 @@ this crate accepts because the check that rejects them is not ported yet.
 `testdata/corpus-baseline.txt` lists them. It only shrinks: `tests/corpus.rs` fails on a new
 mismatch and on a fixture that now matches but is still listed
 (`PROTOTYPE_CORPUS_REPORT=1 cargo test -p simee-prototype --test corpus` rewrites it).
+
+## The on-device models
+
+After changing the contract, run `cargo xtask prototype-models`: it rewrites the Kotlin and Swift models
+`ondevice/` commits (`PrototypeSpecModels.generated.kt` and `.swift`), and a test in `xtask` fails when
+either is stale. `xtask/src/prototype_models/selection.rs` says which definitions become models.
 
 ## Not yet
 

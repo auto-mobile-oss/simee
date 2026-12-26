@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `core`, `apps`
-- **Parameters:** `device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?, backend?(auto|native|stock)`
+- **Parameters:** `device, bundle_id, restart?, malloc_stack_logging?, backend?(auto|native|stock); iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?`
 
 Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). wait_foreground: 30 s. nav_reader: native only (#4139)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One command for a cloud agent's VM (a Claude cloud session, a Hive worker, a CI runner): what the
-# host is, and what simee's software mode does on it. #454, docs/research/cloud-hosts.md.
+# host is, and what simee does on it with no KVM. #454, docs/research/cloud-hosts.md.
 #
 #   scripts/bench/cloud-host.sh [--kind NAME] [--skip-boot] [--skip-encode] [--plan]
 #                               [--rounds N] [--quick] [--no-quiet-gate] [--out DIR]
@@ -16,15 +16,15 @@
 #   profile.json     scripts/bench/host-profile.sh at the start (and profile-end.json at the end):
 #                    the host record plus CPU flags, disk, /dev/kvm, GPU, cgroup limits, steal and
 #                    the container backend's prerequisites (#210).
-#   soft-host-*.json scripts/bench/soft-host.sh --build-qemu: the release build, QEMU from its pinned
-#                    tarball, the image (`emu -provision`: Google's repository, SHA-1 checked), cold
-#                    and warm software-mode boots, peak and settled RSS, idle CPU, screenshot and
-#                    tap latency. Options after `--` go to it (--memory, --image, --port, ...).
+#   soft-host-*.json scripts/bench/soft-host.sh: the release build, the image (`emu -provision`: Google's repository, SHA-1 checked), cold
+#                    and warm boots on simee's own x86-64 CPU, peak and settled RSS, idle CPU, screenshot and
+#                    tap latency. Options after `--` go to it (--memory, --image, --port, ...;
+#                    --build-qemu or --qemu BIN boots in QEMU, as runs before #4841 did).
 #   encode-linux-*.json  scripts/bench/encode-linux.sh: the OpenH264 encoder `stream_start` runs on
 #                    Linux (#390, #263), on synthetic screens. --skip-encode leaves it out.
 #   summary.md       the fingerprint as a table, each benchmark's table, and
 #                    `summarize.py check`'s verdict per result: paste it into a PR or an issue.
-# --rounds, --quick and --no-quiet-gate go to both benchmarks. --skip-boot builds only (no QEMU, no
+# --rounds, --quick and --no-quiet-gate go to both benchmarks. --skip-boot builds only (no
 # image, no boot). --plan prints the kind and the commands, and runs nothing.
 #
 # The VM's load is the agent's own: start this as one background command and do nothing else in
@@ -32,7 +32,7 @@
 # before every phase and exits 4 when the host stays busy; this script then stops and exits 4.
 # It exits 1 when a result is not publishable (docs/research/bench-protocol.md), 3 when soft-host.sh
 # skips (it says why; nothing was measured), soft-host.sh's or encode-linux.sh's own code when one
-# fails (2: usage or a build, boot or provisioning error, and a QEMU that is missing or won't build:
+# fails (2: usage or a build, boot or provisioning error, and, with --build-qemu, a QEMU that won't build:
 # its build dependencies are checked first, before any build round), else 0. The Network row of summary.md is
 # one ungated download: it says the host reaches the network, and is not a publishable number.
 # A full run (3 rounds) takes about two hours on 4 vCPUs and needs about 20 GB free.
@@ -124,15 +124,18 @@ esac
 stamp=$(date -u +%Y%m%d-%H%M%S)
 run="$out/cloud-host-$kind-$stamp"
 # QEMU's build dependencies, checked before the first of the cargo build rounds (about 25 minutes),
-# not after (#4388). Not needed when boot is skipped or a QEMU is given.
-need_qemu=1
+# not after (#4388). Needed only when soft-host.sh is to build one: not when boot is skipped or a QEMU is given.
+need_qemu=0
+for a in ${soft[@]+"${soft[@]}"}; do
+  if [ "$a" = --build-qemu ]; then need_qemu=1; fi
+done
 [ -n "${EMU_QEMU:-}" ] && need_qemu=0
 # soft-host.sh reuses the QEMU an earlier run built in its cache.
 [ -x "${SIMEE_BENCH_CACHE:-${HOME:-${TMPDIR:-/tmp}}/.cache/simee-bench}/qemu/bin/qemu-system-x86_64" ] && need_qemu=0
 for a in ${soft[@]+"${soft[@]}"}; do
   case $a in --skip-boot | --qemu) need_qemu=0 ;; *) ;; esac
 done
-soft_cmd=("$dir/soft-host.sh" --build-qemu --out "$run" ${pass[@]+"${pass[@]}"} ${soft[@]+"${soft[@]}"})
+soft_cmd=("$dir/soft-host.sh" --out "$run" ${pass[@]+"${pass[@]}"} ${soft[@]+"${soft[@]}"})
 enc_cmd=("$dir/encode-linux.sh" --out "$run" ${pass[@]+"${pass[@]}"})
 if [ "$plan" = 1 ]; then
   echo "kind: $kind"
@@ -149,7 +152,7 @@ if [ "$(uname -s)" != Linux ]; then
 fi
 if [ "$need_qemu" = 1 ]; then
   "${SIMEE_QEMU_DEPS:-$dir/../qemu-deps.sh}" --for bench || {
-    echo "cloud-host.sh: QEMU cannot be built here, so nothing was run (install what is listed above, or --skip-boot for the build alone)" >&2
+    echo "cloud-host.sh: QEMU cannot be built here, so nothing was run (install what is listed above, or leave out --build-qemu to boot on simee's own CPU)" >&2
     exit 2
   }
 fi
@@ -265,7 +268,7 @@ log "summary: $run/summary.md"
 if [ "$rc_soft" = 4 ] || [ "${rc_enc:-0}" = 4 ]; then exit 4; fi
 # A skipped (3) or failed (2, ...) benchmark is not a clean run, whatever the other one wrote.
 if [ "$rc_soft" = 3 ]; then
-  log "exit 3: soft-host.sh skipped, no software-mode result"
+  log "exit 3: soft-host.sh skipped, no result of its own"
   exit 3
 fi
 if [ "$rc_soft" != 0 ] && [ "$rc_soft" != 1 ]; then exit "$rc_soft"; fi

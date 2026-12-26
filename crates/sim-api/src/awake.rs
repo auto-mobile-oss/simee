@@ -172,11 +172,15 @@ fn appearance(s: &mut Session, platform: Platform, id: &str, key: &str, owner: O
 /// `appearance` with neither `mode` nor `follow_host`: the mode in force, `light` or `dark` (Android
 /// also `auto`, or the night mode's own word for a schedule set in Settings).
 fn read_appearance(s: &mut Session, platform: Platform, id: &str, p: &Value) -> Result<Value, String> {
-    let mode = match platform {
+    match platform {
         Platform::Ios => {
             let mut q = p.clone();
             q["device"] = json!(id);
-            crate::ios::appearance_now(&mut s.ios, &q)?.to_owned()
+            if let Some(o) = q.as_object_mut() {
+                o.remove("mode");
+                o.remove("follow_host");
+            }
+            crate::ios::call(&mut s.ios, "appearance", &q)
         }
         // The settings module's own read, which says the path it ran (adb, so `stock`).
         Platform::Android => {
@@ -185,10 +189,9 @@ fn read_appearance(s: &mut Session, platform: Platform, id: &str, p: &Value) -> 
                 o.remove("mode");
                 o.remove("follow_host");
             }
-            return crate::android::call(&mut s.android, "appearance", &q, id);
+            crate::android::call(&mut s.android, "appearance", &q, id)
         }
-    };
-    Ok(json!({"mode": mode, "backend_used": "native"}))
+    }
 }
 
 /// The platform's `appearance` with `mode`.

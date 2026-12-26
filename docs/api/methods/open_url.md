@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `core`, `apps`
-- **Parameters:** `device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, set?`
+- **Parameters:** `device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, backend?(auto|native|stock), set?`
 
 Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers "Open in ...?"

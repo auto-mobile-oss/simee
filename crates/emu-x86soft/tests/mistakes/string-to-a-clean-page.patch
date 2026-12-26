@@ -1,0 +1,13 @@
+Found by: reclaim no_store_is_lost_when_memory_is_reclaimed
+
+--- a/crates/emu-x86run/src/enter.rs
++++ b/crates/emu-x86run/src/enter.rs
+@@ -504,7 +504,7 @@ std::arch::global_asm!(
+     "shr r8d, 7",
+     "and r8d, {TLB_MASK}",
+     "add r8d, r10d",
+-    "xor rax, gs:[r8 + 8]",
++    "xor rax, gs:[r8]",
+     "cmp rax, 0x1000",
+     "jae 46f",
+     "mov edx, 0x1000",

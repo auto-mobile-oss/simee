@@ -97,7 +97,7 @@ impl Mirror {
             .env("ANDROID_HOME", self.root.join("sdk"))
             .env("ANDROID_AVD_HOME", self.root.join("avd"))
             .env("HOME", self.root.join("home"))
-            // A prebuilt QEMU is fetched from here on a software-mode host: nowhere, never github.com.
+            // A prebuilt QEMU, where one is asked for (x86_64 Linux), is fetched from here: nowhere, never github.com.
             .env("SIMEE_QEMU_BASE_URL", format!("file://{}/no-qemu-release", self.root.display()))
             .env_remove("ANDROID_SDK_ROOT")
             .env_remove("SIMEE_ACCEPT_ANDROID_SDK_LICENSE")
@@ -187,7 +187,7 @@ fn a_dry_run_names_what_a_boot_would_miss() {
 }
 
 /// A QEMU that can't be fetched is a warning, not a failed provision: the image is installed and
-/// the AVD created (software-mode hosts only; elsewhere there is no QEMU step).
+/// the AVD created (x86_64 Linux only; elsewhere there is no QEMU step).
 #[cfg(soft)]
 #[test]
 fn a_failed_qemu_download_warns_and_still_creates_the_avd() {
@@ -197,9 +197,8 @@ fn a_failed_qemu_download_warns_and_still_creates_the_avd() {
     let m = mirror("noqemu");
     let out = Command::new(env!("CARGO_BIN_EXE_emu"))
         .args(["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-create-avd", "TV", "-accept-licenses"])
-        // Asks for QEMU whether or not this host has a usable KVM, which needs none.
-        .args(["-accel", "off"])
-        .env_remove("EMU_X86_BOARD")
+        // Asks for QEMU, which no guest needs otherwise.
+        .env("EMU_X86_BOARD", "qemu")
         .env_remove("EMU_X86_CPU")
         .env("SDK_TEST_BASE_URL", format!("file://{}/repo", m.root.display()))
         .env("SIMEE_QEMU_BASE_URL", format!("file://{}/no-qemu-release", m.root.display()))
@@ -217,8 +216,45 @@ fn a_failed_qemu_download_warns_and_still_creates_the_avd() {
     }
     assert!(out.status.success(), "provisioning goes on:\n{stdout}{stderr}");
     assert!(stdout.contains("created TV"), "{stdout}");
-    for want in ["QEMU wasn't installed", "emu -provision 34", "-accel off", "scripts/qemu-build.sh"] {
+    for want in ["QEMU wasn't installed", "EMU_X86_BOARD=qemu emu -provision 34", "scripts/qemu-build.sh"] {
         assert!(stderr.contains(want), "{want} missing from {stderr}");
     }
     assert_eq!(m.ok(&["-list-avds"]).trim(), "TV");
+}
+
+/// Nobody who doesn't name QEMU gets one: with KVM or without, and with `-accel off`, guests run on simee's own board.
+#[cfg(soft)]
+#[test]
+fn no_qemu_is_fetched_unless_it_is_named() {
+    if !have_tools("no_qemu_is_fetched_unless_it_is_named", PROVISION_TOOLS) {
+        return;
+    }
+    let m = mirror("ownboard");
+    // The last two are settings with which no guest starts, KVM or not.
+    let not_a_board = "note: no guest starts with these settings, so no QEMU is fetched: ";
+    for (accel, board, said) in [
+        (None, None, "no QEMU needed: "),
+        (Some("off"), None, "no QEMU needed: "),
+        (Some("off"), Some("native"), not_a_board),
+        (None, Some("qemuu"), not_a_board),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_emu"))
+            .args(["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-accept-licenses"])
+            .args(accel.iter().flat_map(|a| ["-accel", a]))
+            .env("EMU_X86_BOARD", board.unwrap_or_default())
+            .env_remove("EMU_X86_CPU")
+            .env_remove("EMU_QEMU")
+            .env("SDK_TEST_BASE_URL", format!("file://{}/repo", m.root.display()))
+            .env("SIMEE_QEMU_BASE_URL", format!("file://{}/no-qemu-release", m.root.display()))
+            .env("ANDROID_HOME", m.root.join("sdk"))
+            .env("ANDROID_AVD_HOME", m.root.join("avd"))
+            .env("HOME", m.root.join("home"))
+            .env_remove("ANDROID_SDK_ROOT")
+            .output()
+            .expect("emu runs");
+        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{accel:?} {board:?}:\n{stdout}{stderr}");
+        assert!(stdout.contains(said), "{accel:?} {board:?}: {stdout}");
+        assert!(!stderr.contains("QEMU"), "{accel:?} {board:?}: {stderr}");
+    }
 }

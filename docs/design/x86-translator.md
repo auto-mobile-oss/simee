@@ -2,8 +2,13 @@
 
 Design for epic [#4827](https://github.com/auto-mobile-oss/simee/issues/4827): a CPU in Rust that runs an Android x86_64
 guest on an x86_64 Linux host without KVM, in place of QEMU's. It plugs into the board of
-[x86-machine-model.md](x86-machine-model.md). Built so far: pieces 1 to 12 but for the group checks of section 2: a machine with
-one or several vCPUs on which an Android kernel boots to its first program. `emu` doesn't use it yet.
+[x86-machine-model.md](x86-machine-model.md).
+
+**Status (2026-12-26).** `emu` runs x86_64 guests on it by default on x86_64 Linux without a usable KVM, and with `-accel off`
+([section 10](#10-choosing-between-kvm-and-the-translator)). That is the owner's decision in
+[#4841](https://github.com/auto-mobile-oss/simee/issues/4841), taken before all of that issue's goals were met: some work is slower than in
+patched QEMU, and three crashes are unexplained ([where it stands](#where-it-stands)). QEMU stays behind an option for one release. Pieces 1 to
+14 of section 9 are built, but for the group checks of section 2; piece 15 is still open.
 
 Each claim is one of:
 
@@ -362,6 +367,16 @@ many in its time: a boot to completed ran 12 to 15 million (interpreted instruct
   executes an invalidation, which ends its block.
 - **The jump cache** is 4,096 entries of (guest address, host address) in each view, and one for the kernel.
   With 1,024, finding blocks took 8% of the vCPU's time in a boot to zygote, with 4,096 it takes 6% (EPYC 7763, one job).
+  The entry for an address follows from its bits 15:4, with bits 27:16 mixed in. If that place is another address's, it has another of the
+  four in the same 64 bytes, and never two. The first place is looked at first. A page keeps note of its lines, not of its entries, so what
+  drops a page's jumps looks at all four. In a full line the new address gets its first place, and one of the four that were there goes, by
+  chance: four addresses that run then all find places in the end, whatever was there before.
+- **What the four places gained.** Two functions in the same 16 bytes, called in turns through a register: 13.3 ns a call in place of 115. A hit in
+  any place and a miss cost what they did. Five addresses or more in one line still put each other out, about as often as before (Xeon 6973P-C,
+  `speed_of_calls_into_one_line`, run 51898288344). API 36 with 4 vCPUs, four alternated rounds, 2026-12-26: a first boot looked for 31.5
+  million blocks in place of 42.4 million and took 71.1 s (70.1 to 71.9) in place of 74.0 (73.1 to 74.7) on an EPYC 9V74 (run 51899397298), and on
+  a Xeon 6975P-C 63.4 (62.2 to 65.1) in place of 65.5 (62.8 to 67.5), inside the spread (run 51899392832). `dex2oat` of the launcher took 11.7 s
+  in place of 12.1, and 10.9 in place of 11.5, both outside it. Second boots, and boots with 1 vCPU, stayed inside the spread.
 - **What no link takes** in such a boot, beside 508 million arrivals from another page: 3.6 million first arrivals at an exit, 6.1
   million jumps that the smaller jump cache lacked, and 0.3 million misses (counted, Xeon 8573C). So blocks aren't joined into larger
   units: that would save little.
@@ -439,6 +454,10 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   of API 36 with 4 vCPUs (3.88 million blocks, EPYC 7763, run 51891635028, 2026-12-25), 90% of the fetches come from 402,000 cache lines. They still
   need 402,000 if the entry for other pages stays in line, and 335,000 (17% fewer) if it moves away too. A model of the caches gives 0 to 1% fewer L1I
   misses and 0 to 4% fewer L2 misses. The cache's records, point tables and removal would have to take a block as two ranges.
+- **Each vCPU's thread on a hardware thread of its own:** nothing gained, nothing built. API 36 with 4 vCPUs takes 36.1 s free and 36.4 s pinned on
+  a Xeon 6975P-C, and 52.3 s and 53.0 s on an EPYC 7763 (means of seven alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10`, run 51906745775,
+  2026-12-26). Translated code misses the L2 as often (3.17 and 3.16 billion, run 51902678521): a boot moves a vCPU to another hardware thread only
+  about 3,800 times.
 - **MXCSR always loaded at an entry**, not only when it isn't there already: neither built nor measured in a boot.
 
 ### Interrupts
@@ -589,7 +608,8 @@ both, so one of them sees the other. A line written between 4 and publishing the
 reused for a disk read. `Machine::ram_written` does the same for them, and has to be called before the guest is told
 that a transfer finished. `GuestRam::on_write` calls it (section 10). The device's store comes first and the look at the
 page's bits second, so `ram_written` starts with a fence, as a slow store has one, and then tests the bits: nearly every call
-is a ring entry on a page without code.
+is a ring entry on a page without code. It may find none because another store has just removed the blocks, and still waits for a vCPU that
+is in one. So it waits for every removal that nobody has waited for yet (`Cache::settle`), not only for its own.
 
 **What the manuals ask.** Intel wants a jump or a serializing instruction before a CPU runs what it stored itself, and a serializing one
 when it stored through another linear address or another CPU stored (SDM volume 3A, 9.1.3 and 12.6). AMD needs nothing for a CPU's own stores, through
@@ -1241,17 +1261,61 @@ QEMU's and uemulator's columns are measured, in one job. "Aim" is a goal, not an
 took 31% of vCPU time, so removing half of finding blocks, address translation and other work gives 1.5 times
 the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of patched QEMU at zygote, stop and profile before piece 15.
 
+### Where it stands
+
+Against patched QEMU on GitHub's hosted runners, 2026-12-25 and 26, 4 vCPUs, medians of 3 rounds. These runners are never quiet, so none of this is a row in
+[benchmarks.md](../benchmarks.md), and most of the runs had blocks that are copied, a change that isn't merged.
+
+- **Boots.** API 36 on an EPYC 7763, first and second boot to `sys.boot_completed`: 113 and 57.7 s, against QEMU's 158 and 83.4 s
+  ([run 51850924050](https://github.com/auto-mobile-oss/simee/actions/runs/51850924050)).
+- **Also faster:** frames while scrolling, file transfers, installs, `dex2oat`. Memory and idle CPU are lower.
+- **Slower:** starting programs from `adb shell` (`echo`, `getprop`, `pm`, `am`, `dumpsys`) and the stock path of `observe`, which starts one each
+  time; the first run of new code; random memory loads and setting memory; page faults and `mprotect`; some Java work (maps, sorting, first runs).
+- **Crashes:** three in 345 rounds of soak on the API 36 Play Store image, in WebView, in ART's garbage collector in the Google app and in Google Maps, all
+  unexplained; none in 401 rounds on KVM beside it ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). The soaks of API 36 `default` and Google TV had none.
+  The one in WebView may be the image's own fault: its Vulkan driver refuses some valid binds on KVM too, and refusing one there on purpose
+  gives the same crash ([run 51961094469](https://github.com/auto-mobile-oss/simee/actions/runs/51961094469)). The one in Maps
+  ([run 51943141327](https://github.com/auto-mobile-oss/simee/actions/runs/51943141327)) followed a failed `eglInitialize`; the guest driver's list of device
+  extensions comes out short when two threads start Vulkan at once, on Hypervisor.framework too. API 35 `google_apis_ps16k` loses
+  `system_server` in 1 of 18 first boots, and on KVM in 3 of 18, with crashes of the same kind in other programs, so that isn't particular to this CPU
+  ([run 51962252818](https://github.com/auto-mobile-oss/simee/actions/runs/51962252818)).
+- **Images:** every image of `x86-images.yml` that `emu` accepted on 2026-12-26 boots twice in a row and draws, but for `google_atd`, which draws nothing on KVM either
+  ([the table](../android.md#images-tried-on-simees-own-cpu)). On a slow host the car and audio services of Automotive API 34 and 35 can miss time
+  limits that `emu` can't change; KVM with its vCPUs slowed misses them too ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)).
+
+So #4841's "faster on every row" and "no crash" are not reached. A quiet host has to repeat the comparison ([what is owed](../benchmarks-pending.md)).
+
+### A release with a profile
+
+The release's `emu` for Linux x86_64 is compiled with a profile of one first boot of API 36 on this CPU, made anew for each release
+(`scripts/release/pgo.sh`, [release.yml](../../.github/workflows/release.yml)). API 36 to completed on a hosted runner with a Xeon 6975P-C, one commit with
+and without the profile, second boots, six alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51958854562, 2026-12-26), median (range):
+
+| vCPUs | Without | With | vCPU threads' CPU time, mean |
+|---|---|---|---|
+| 4 | 35.5 s (35.4 to 35.8) | 33.5 s (32.9 to 34.0) | 97.8 s to 92.0 |
+| 1 | 60.7 s (58.3 to 64.2) | 55.4 s (54.3 to 58.1) | 60.5 s to 55.2 |
+
+On KVM, where the translator doesn't run, nothing changes: the same two builds take 7.4 s each with 4 vCPUs (7.2 to 7.7 s without the profile, 7.3 to 7.5 with
+it), also in six alternated rounds, on a hosted runner with an EPYC 9V45 (run 51984405716, 2026-12-26).
+
+The profile came from the image that was booted, so what another image gains isn't known. `cargo install` builds without one. What didn't run in that boot
+(30,054 of 32,947 functions) is compiled as code that seldom runs.
+
 ## 10. Choosing between KVM and the translator
 
 - `hv/` picks a backend when emu is built, but on x86_64 Linux it has two. There `Hypervisor` is an enum (`hv/x86.rs`),
   `Kvm(kvm_x86::Hypervisor)` or `Soft(soft_x86::Hypervisor)`, with the methods the machine calls. The machine,
   the board and `Cpus` are the same on both.
-- **Until `-accel` chooses, `EMU_X86_CPU` does**, for `emu` (`apps/emu/src/software.rs`) and the `x86_boot` example: `soft` is the
-  translator, `interpreter` its interpreter alone, and nobody gets either without asking. Unset or `kvm`, emu picks its board as
-  it did, KVM or else QEMU. Neither CPU falls back to the other. The caller names the CPU to the machine, `x86::android::run_on`
+- **`-accel` chooses** (`apps/emu/src/software.rs`, #4841): `on` is KVM or an error, `off` is the translator, and `auto` is KVM when
+  `/dev/kvm` is usable and the translator when it isn't. emu says which, and why it isn't KVM.
+- **QEMU stays behind `EMU_X86_BOARD=qemu` for one release**, on KVM or in TCG as `-accel` says. `EMU_X86_BOARD=native` is KVM or an error. `emu -provision`
+  fetches a QEMU only for who sets that variable, and for a host that can't run the translator (`emu_x86soft::usable`: its CPU lacks an
+  instruction that the guest is offered, or the system won't let a process make code). There emu falls back to QEMU and says why.
+- **`EMU_X86_CPU`** names the CPU for `emu` and the `x86_boot` example, whether or not KVM is usable: `soft` is the
+  translator, `interpreter` its interpreter alone. Both contradict `-accel on` and `EMU_X86_BOARD=qemu`, which end the start. `kvm` is KVM or an error.
+- A guest that has started never moves to another CPU. The caller names the CPU to the machine, `x86::android::run_on`
   or `x86::machine::start_with`; `Hypervisor::new` is KVM.
-- Then `-accel on` is KVM or an error, `-accel off` is the translator, and `auto` is KVM when `/dev/kvm` opens. emu says which
-  and why, as it does for QEMU. QEMU stays behind an option for one release.
 
 | The seam's | On the translator |
 |---|---|
@@ -1263,7 +1327,7 @@ the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of 
 | `serve_notifies` | a lookup of the address before the bus, ringing the bell on the vCPU's thread |
 | `map_memory`, `unmap_memory` | `map_host`, `unmap_host`, with an owner that keeps the memory: a blob's is `BlobWindow`'s own mapping of its descriptor, which goes once `unmap_host` has returned |
 | `map_pages` | refused with an error: the renderer's own pages, for a blob it doesn't export, have no owner that keeps them mapped |
-| `use_clock`, `use_profiler` | nothing yet: the guest's time is the host's, and nobody samples its CPUs |
+| `use_clock`, `use_profiler` | nothing yet: the guest's time is the host's, and nobody samples its CPUs. The console's `clock` changes and `profile start` answer `KO` |
 | `ForceExit` | `Machine::stop`: every vCPU sees it at its next poll |
 
 **One addition the seam needs**: devices have to report what they wrote to RAM. `GuestRam` does it, not

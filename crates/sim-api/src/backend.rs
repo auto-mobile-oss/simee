@@ -156,6 +156,7 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `keyboard_profiles` (#2516): CtrlProxy's input method, so native only.
     ("keyboard_profiles", Platform::Android, Support::All, Support::Missing),
     ("prototype", Platform::Android, Support::All, Support::Missing),
+    ("prototype", Platform::Ios, Support::All, Support::Missing),
     // `intent` and `app_links` (#2440). Native (#2617): simee's guest agent (the settings agent):
     // the intent's binder calls (`am`'s own: startActivityAsUser, broadcastIntent, startService)
     // from API 30, the agent's floor; `DomainVerificationManager` from API 31, where it starts
@@ -197,8 +198,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `settle {ready: "ui"}` (#2485): how SpringBoard's screen is waited for on a booted device
     // (the quiet wait has one path). Native: reads through observe's accessibility helper until
     // SpringBoard's tree holds a labeled button. Stock: `simctl bootstatus -b`, then `simctl io
-    // screenshot` until one gives a PNG. `boot {ready: "ui"}` runs the same wait on `auto` (its
-    // core tool takes no `backend`, for the core tools/list's size budget).
+    // screenshot` until one gives a PNG. `boot {ready: "ui"}` runs the same wait
+    // on the path its own `backend` picks for the boot.
     ("settle", Platform::Ios, Support::All, Support::All),
     // `wake_and_unlock` (#2450). Android: native over simee's own adb client (no `adb` binary or
     // server; devices simee's emu runs), stock through the `adb` binary; both run `input keyevent
@@ -315,6 +316,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // (`startUIRequestWithText:`, XCUISiriService's) to assistantd. Stock: none; simctl has no Siri
     // button or assistant command, so `backend: stock` answers `unsupported`.
     ("siri", Platform::Ios, Support::All, Support::Missing),
+    // `keychain_items` (#2518): simee's in-device tool, built with the app's own access groups, asks securityd. Native
+    // starts it through CoreSimulator, stock with `simctl spawn`: `simctl keychain` itself only empties the whole keychain.
+    ("keychain_items", Platform::Ios, Support::All, Support::All),
     // `prototype_launch` (#2528): AutoMobile's prototype agent inserted through CoreSimulator's
     // launch (`DYLD_INSERT_LIBRARIES`) and its handshake checked. Stock: none; no stock tool
     // builds, inserts or talks to the agent, so `backend: stock` answers `unsupported`.
@@ -345,6 +349,33 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("clipboard_set", Platform::Ios, Support::All, Support::All),
     ("add_media", Platform::Ios, Support::All, Support::All),
     ("cert_install", Platform::Ios, Support::All, Support::All),
+    // `location`, `appearance`, `content_size` and `push` on iOS (#2451). Native: CoreSimulator in
+    // process. Stock: `simctl location`, `ui appearance`, `ui content_size` and `push`. Android's
+    // have one path and refuse `backend`. `location`, `push` and `appearance` with a mode answer
+    // null, which the report can't stamp.
+    ("location", Platform::Ios, Support::All, Support::All),
+    ("appearance", Platform::Ios, Support::All, Support::All),
+    ("content_size", Platform::Ios, Support::All, Support::All),
+    ("push", Platform::Ios, Support::All, Support::All),
+    // The rest of the one-shot device calls: `simctl openurl` and `status_bar override|list|clear`.
+    // `clear_status_bar` answers null.
+    ("open_url", Platform::Ios, Support::All, Support::All),
+    ("status_bar", Platform::Ios, Support::All, Support::All),
+    ("clear_status_bar", Platform::Ios, Support::All, Support::All),
+    // An app's install, uninstall, launch and terminate on iOS (#2451): `simctl`'s of the same names.
+    ("install", Platform::Ios, Support::All, Support::All),
+    ("uninstall", Platform::Ios, Support::All, Support::All),
+    ("terminate", Platform::Ios, Support::All, Support::All),
+    ("launch", Platform::Ios, Support::All, Support::All),
+    // A simulator made, copied, booted, shut down, erased and deleted (#2451): `simctl`'s of the same names.
+    // Both paths pick the type and runtime, and relocate a copy, the same way. `erase` and
+    // `delete` answer null, as a plain `shutdown` does; `shutdown {force}` is native only.
+    ("create", Platform::Ios, Support::All, Support::All),
+    ("clone", Platform::Ios, Support::All, Support::All),
+    ("boot", Platform::Ios, Support::All, Support::All),
+    ("shutdown", Platform::Ios, Support::All, Support::All),
+    ("erase", Platform::Ios, Support::All, Support::All),
+    ("delete", Platform::Ios, Support::All, Support::All),
     // `add_files` (#3047). Android: both push over adb and run `add_media`'s scan and media store
     // read; native asks simee's guest agent (the provider's `scan_file` call and a query as shell,
     // from API 30, the agent's floor), stock runs the guest's `content` command. iOS: native copies
@@ -354,8 +385,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("add_files", Platform::Ios, Support::All, Support::Missing),
     // `widgets` (#3050). Native: simee's guest agent from API 30 (the appwidget service's dump,
     // and bind and delete as its own host) and observe's frame for `read`. Stock: `dumpsys
-    // appwidget` and `uiautomator dump` for `list` and `read`; no shell command binds or deletes a
-    // widget, so stock refuses `bind` and `remove` in its check. `list` and `read` never fall back
+    // appwidget` and `uiautomator dump` for `list` and `read`; no shell command binds, places or
+    // deletes a widget, so stock refuses `bind`, `place` and `remove` in its check. `list` and `read` never fall back
     // after a native failure (`widgets` is classed as acting): only a failed native check, such as
     // no agent on this host, runs stock; a failed dump or observe frame is the error.
     ("widgets", Platform::Android, Support::Since(30), Support::All),
@@ -574,12 +605,17 @@ mod tests {
                         include_str!("ios/shake.rs"),
                         include_str!("ios/siri.rs"),
                         include_str!("ios/ctrlproxy.rs"),
+                        include_str!("ios/keychain.rs"),
+                        include_str!("ios/stock_apps.rs"),
+                        include_str!("ios/stock_lifecycle.rs"),
+                        include_str!("ios/stock_settings.rs"),
                         include_str!("ios/stock_tools.rs"),
                         include_str!("observe.rs"),
                         include_str!("focus_navigate.rs"),
                         include_str!("sdk_events.rs"),
                         include_str!("system_alert_ios.rs"),
-                        include_str!("ios/resources.rs")
+                        include_str!("ios/resources.rs"),
+                        include_str!("prototype.rs")
                     )
                 }
                 Platform::Android => {
@@ -597,7 +633,7 @@ mod tests {
                         include_str!("android_ctrlproxy.rs"),
                         include_str!("android_haptics.rs"),
                         include_str!("android_keystore.rs"),
-                        include_str!("android_prototype.rs"),
+                        include_str!("prototype.rs"),
                         include_str!("ble_peripheral.rs"),
                         include_str!("android_transfer.rs"),
                         include_str!("android_wake_unlock.rs"),

@@ -3,7 +3,7 @@
 
     python3 -I scripts/bench/summarize.py host                       # this host, as JSON
     python3 -I scripts/bench/summarize.py finish --name NAME --samples FILE --host-start FILE
-        --host-end FILE --out FILE [--args TEXT] [--arms a,b] [--note TEXT]
+        --host-end FILE --out FILE [--args TEXT] [--arms a,b] [--note TEXT] [--renderers FILE]
 
     python3 -I scripts/bench/summarize.py check FILE...    # is each result publishable?
 
@@ -26,7 +26,9 @@ version, rounds, commit, machine, load, thermal state and power at the start and
 quiet gate's outcome) and whether the run is publishable: it passed the gate, ran three or more
 rounds, has no noisy measure, and the host was not under thermal pressure or on battery at the
 end. A run with `--load` (lib.sh: a busy host on purpose, BENCH_LOAD) records the load and is
-never publishable. Only publishable results go into the published tables; `check` says which are.
+never publishable. `--renderers` names a file of `arm<tab>renderer` lines, one per boot
+(lib.sh's bench_renderer): the record keeps each arm's, and an arm that ran on more than one is not
+publishable. Only publishable results go into the published tables; `check` says which are.
 
 Benchmarks written in Python load this file with importlib (python3 -I leaves the script's own
 directory off sys.path), so there is one copy of the format.
@@ -329,7 +331,18 @@ def write_json(path, data):
             os.unlink(tmp)
 
 
-def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''):
+def read_renderers(path):
+    """{arm: the renderers its boots ran, each once}, from lines of `arm<tab>renderer`."""
+    by_arm = {}
+    with open(path) as f:
+        for line in f:
+            arm, sep, renderer = line.rstrip('\n').partition('\t')
+            if sep and renderer not in by_arm.setdefault(arm, []):
+                by_arm[arm].append(renderer)
+    return by_arm
+
+
+def finish(name, samples, host_start, host_end, out, args='', arms=None, note='', renderers=None):
     """Writes the JSON result to `out` and returns the Markdown table. `samples` are dicts with
     round, arm, metric, value (a number or a word) and load1."""
     order_arms, order_metrics = [], []
@@ -362,6 +375,11 @@ def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''
                  os.environ.get('BENCH_SCRIPT') or sys.argv[0], noisy, failed,
                  load_spec(os.environ.get('BENCH_LOAD', '')))
     rec['noisy'] = noisy
+    if renderers:
+        rec['renderers'] = renderers
+        mixed = [f'{arm} ran on more than one renderer: {"; ".join(rs)}' for arm, rs in renderers.items() if len(rs) > 1]
+        rec['not_publishable'] += mixed
+        rec['publishable'] = not rec['not_publishable']
     result = {'benchmark': name, 'args': args, 'note': note, 'host_start': host_start, 'host_end': host_end,
               'record': rec, 'arms': order_arms, 'medians': medians, 'spread': spread_by_arm, 'samples': samples}
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
@@ -388,6 +406,8 @@ def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''
                  f"JSON: {out}")
     if note:
         lines.append(note)
+    if renderers:
+        lines.append('Renderers: ' + '; '.join(f'{arm}: {" / ".join(rs)}' for arm, rs in renderers.items()) + '.')
     lines.append(f"Quiet gate: {rec['quiet_gate']}; thermal {rec['thermal_start']}, power {rec['power_start']}.")
     if rec['load'] is not None:
         ms, me = rec['memory_start'] or {}, rec['memory_end'] or {}
@@ -464,7 +484,8 @@ def main():
     hs = json.load(open(opts['host-start']))
     he = json.load(open(opts['host-end'])) if os.path.exists(opts.get('host-end', '')) else hs
     arms = [a for a in opts.get('arms', '').split(',') if a]
-    print(finish(opts['name'], samples, hs, he, opts['out'], opts.get('args', ''), arms, opts.get('note', '')))
+    print(finish(opts['name'], samples, hs, he, opts['out'], opts.get('args', ''), arms, opts.get('note', ''),
+                 read_renderers(opts['renderers']) if 'renderers' in opts else None))
     return 0
 
 

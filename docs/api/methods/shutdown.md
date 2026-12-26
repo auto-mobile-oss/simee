@@ -6,6 +6,6 @@
 - **Physical devices:** no: a physical device isn't an AVD: simee creates, boots and manages only its own emulator images
 - **MCP toolsets:** `core`, `lifecycle`
 - **MCP task:** yes (a Tasks client gets a task, not a blocked call)
-- **Parameters:** `device; iOS: set?, force?`
+- **Parameters:** `device; iOS: backend?(auto|native|stock), set?, force?`
 
-Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops what's left of its launchd_sim tree, re-parented ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL)
+Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how many), killed (of those, by SIGKILL)

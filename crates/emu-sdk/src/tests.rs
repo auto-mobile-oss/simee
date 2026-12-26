@@ -692,6 +692,60 @@ fn write_sparse_skips_zero_blocks_and_keeps_contents() {
     assert_eq!((len, written), (0, 0));
 }
 
+/// A source that fails part way, or a file that can't be written, ends the copy with its error.
+#[test]
+fn write_sparse_ends_on_either_sides_error() {
+    struct Fails(usize);
+    impl std::io::Read for Fails {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0 == 0 {
+                return Err(std::io::Error::other("source gone"));
+            }
+            let n = buf.len().min(self.0);
+            buf[..n].fill(1);
+            self.0 -= n;
+            Ok(n)
+        }
+    }
+    let dir = scratch("sparse-errors");
+    let path = dir.join("a.img");
+    let file = std::fs::File::create(&path).expect("create");
+    let e = write_sparse(Fails(9 << 20), &file).expect_err("the source fails");
+    assert_eq!(e.to_string(), "source gone");
+    // Opened for reading: the first write fails, with far more to read than the buffers hold.
+    let read_only = std::fs::File::open(&path).expect("open");
+    let e = write_sparse(std::io::Read::take(std::io::repeat(1), 64 << 20), &read_only).expect_err("the file fails");
+    assert_ne!(e.to_string(), "source gone");
+}
+
+/// The three costs of installing `SIMEE_BENCH_ZIP` (its largest member), one at a time and together.
+#[test]
+#[ignore = "benchmark"]
+fn install_costs() {
+    let zip = PathBuf::from(std::env::var_os("SIMEE_BENCH_ZIP").expect("SIMEE_BENCH_ZIP=an archive"));
+    let dir = scratch("install-costs");
+    let mut a = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(&zip).expect("open"))).expect("zip");
+    let big = (0..a.len()).max_by_key(|&i| a.by_index(i).expect("member").size()).expect("a member");
+    for round in 0..4 {
+        let t = std::time::Instant::now();
+        let sha = sha1_file(&zip).expect("sha1");
+        let hashed = t.elapsed();
+        let t = std::time::Instant::now();
+        let len = std::io::copy(&mut a.by_index(big).expect("member"), &mut std::io::sink()).expect("inflate");
+        let inflated = t.elapsed();
+        let out = dir.join("out.img");
+        let file = std::fs::File::create(&out).expect("create");
+        let t = std::time::Instant::now();
+        let wrote = write_sparse(a.by_index(big).expect("member"), &file).expect("write");
+        println!(
+            "round {round}: sha1 {hashed:.2?} ({}), inflate {len} bytes {inflated:.2?}, write_sparse {:.2?} {wrote:?}",
+            &sha[..8],
+            t.elapsed()
+        );
+        std::fs::remove_file(&out).expect("rm");
+    }
+}
+
 /// A system image installs with its disk images sparse and everything else unpacked as is.
 #[test]
 fn installs_system_images_with_sparse_disks() {

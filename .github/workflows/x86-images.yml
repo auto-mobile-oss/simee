@@ -99,7 +99,7 @@ jobs:
             {"n": 4, "images": "36:google_apis 36:google_apis:2x2048 37.2:google_apis 36:google_atd"},
             {"n": 5, "images": "33:google_apis_playstore 35:google_apis_playstore 36:google_apis_playstore 37.2:google_apis_playstore"},
             {"n": 6, "images": "36:google_apis_ps16k 37.2:google_apis_ps16k 36:android-tv 36:google-tv"},
-            {"n": 7, "images": "34:android-wear 36:android-wear-signed 37.2:android-wear-signed 33:android-automotive"},
+            {"n": 7, "images": "34:android-wear 36:android-wear-signed 37.2:android-wear-signed 33:android-automotive 34-ext9:android-automotive"},
             {"n": 8, "images": "35-ext15:android-automotive 36.1:android-automotive 34:google-xr 37.0:android-desktop"}
           ]') }}
     env:

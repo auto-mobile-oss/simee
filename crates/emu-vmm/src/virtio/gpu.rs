@@ -650,9 +650,9 @@ impl Hdr {
     }
 }
 
-/// `EMU_GPU_TRACE=1` logs every command, fence creation and fence signal, and each blob mapping,
+/// `EMU_GPU_TRACE=1` logs every command, fence creation and fence signal, and each blob or direct mapping,
 /// to stderr.
-fn trace() -> bool {
+pub(crate) fn trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("EMU_GPU_TRACE").is_some())
 }

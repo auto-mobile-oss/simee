@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build simee's patched QEMU for software mode (x86_64 Linux, no KVM): the pinned upstream release,
+# Build simee's patched QEMU, which `emu` runs a guest in with EMU_X86_BOARD=qemu (x86_64 Linux): the pinned upstream release,
 # checked against its SHA-256, plus the patches in scripts/qemu/patches/, as qemu-system-x86_64
 # with -O3 and LTO (docs/research/tcg-performance.md has what each is worth).
 #

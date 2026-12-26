@@ -162,7 +162,7 @@ pub(crate) fn recorded(method: &str, device: impl FnOnce() -> Option<String>) ->
 /// Sends the call and keeps where it led. A read that fails loses the record, never the call.
 pub(crate) fn send_recorded(io: &mut dyn Io, platform: Platform, store: Store, method: &str, p: &Value) -> Result<Value, String> {
     let _inside = Inside::enter();
-    let mut nav = Nav { io, platform, params: p.clone(), store };
+    let mut nav = Nav { io, platform, params: p.clone(), store, keys: None };
     let before = nav.look().ok();
     let answer = nav.io.send(method, p.clone())?;
     if let Err(e) = nav.led_to(before.as_ref(), method, p) {
@@ -179,6 +179,8 @@ struct Nav<'a> {
     /// The caller's, for the device every call names.
     params: Value,
     store: Store,
+    /// The top of the keyboard in the last read, if one was shown.
+    keys: Option<i64>,
 }
 
 /// The files' clock is the host's: a call's own time says nothing to the next one.
@@ -190,11 +192,26 @@ fn wall_now() -> u64 {
 struct Seen {
     frame: ObserveFrame,
     at: Option<Sighting>,
+    /// The top of a keyboard over it.
+    keys: Option<i64>,
 }
 
 impl Seen {
     fn app(&self) -> &str {
         self.at.as_ref().map_or("", |s| &s.app)
+    }
+
+    /// What can be pressed or scrolled without touching the keyboard.
+    fn candidates(&self) -> Vec<Candidate> {
+        let mut all = candidates(&self.frame);
+        let Some(top) = self.keys.and_then(|top| i32::try_from(top).ok()) else { return all };
+        all.retain_mut(|c| {
+            if c.scrolls {
+                c.bounds.height = c.bounds.height.min(top - c.bounds.y);
+            }
+            c.bounds.height > 0 && c.bounds.center().1 < top
+        });
+        all
     }
 }
 
@@ -213,7 +230,9 @@ impl Nav<'_> {
     /// Reads the screen. Android's activity is the one `foreground` names: a frame's own is the last
     /// window event's, which is gone once the keyboard or the system UI has had one.
     fn look(&mut self) -> Result<ObserveFrame, String> {
-        let mut frame = parsed(&self.io.observe()?)?;
+        let raw = self.io.observe()?;
+        self.keys = sim_a11y::keyboard::top(&raw);
+        let mut frame = parsed(&raw)?;
         if self.platform == Platform::Android
             && let Ok(front) = self.send("foreground", &Map::new())
         {
@@ -233,7 +252,7 @@ impl Nav<'_> {
             let at = sight(&frame);
             let still = at.is_some() && at == last;
             if still || self.io.now_ms().saturating_sub(start) >= SETTLE_MS {
-                return Ok(Seen { frame, at });
+                return Ok(Seen { frame, at, keys: self.keys });
             }
             last = at;
             self.io.sleep_ms(POLL_MS);
@@ -444,7 +463,7 @@ impl Request {
 /// Runs the call. `device` is the device's key, which a recording is filed under.
 pub(crate) fn run(io: &mut dyn Io, platform: Platform, store: Store, device: &str, p: &Value, req: Request) -> Result<Value, String> {
     let _inside = Inside::enter();
-    let mut nav = Nav { io, platform, params: p.clone(), store };
+    let mut nav = Nav { io, platform, params: p.clone(), store, keys: None };
     match req {
         Request::Graph { action, app } => nav_graph(&mut nav, device, action, app),
         Request::To { screen, via, app, timeout_ms } => navigate_to(&mut nav, screen, via, app, timeout_ms),
@@ -640,6 +659,8 @@ fn explore(nav: &mut Nav<'_>, e: &Explore) -> Result<Value, String> {
     let mut path: Vec<String> = Vec::new();
     let (mut done, mut failed, mut backs, mut outside, mut since_reset) = (0u64, 0u32, 0u32, 0u32, 0u64);
     let mut alerts = 0u32;
+    // A keyboard that was told to go and stayed isn't told again.
+    let mut keyboard_stays = false;
     let stop = loop {
         if nav.io.canceled() {
             break "canceled".to_owned();
@@ -678,6 +699,17 @@ fn explore(nav: &mut Nav<'_>, e: &Explore) -> Result<Value, String> {
             };
             continue;
         }
+        // It covers what is under it, so it is put away first. Android's only: iOS's goes by connecting a
+        // hardware keyboard, which would stay connected.
+        if seen.keys.is_none() {
+            keyboard_stays = false;
+        } else if nav.platform == Platform::Android && !keyboard_stays {
+            keyboard_stays = true;
+            if nav.send("keyboard", json!({"hide": true}).as_object().unwrap_or(&Map::new())).is_ok() {
+                seen = nav.settled()?;
+                continue;
+            }
+        }
         let Some(at) = seen.at.clone() else { continue };
         let now = wall_now();
         let here = nav.store.change(nav.platform, &app, |g| g.see(&at, false, now))?;
@@ -692,7 +724,7 @@ fn explore(nav: &mut Nav<'_>, e: &Explore) -> Result<Value, String> {
             };
             continue;
         }
-        let all = candidates(&seen.frame);
+        let all = seen.candidates();
         tried.saw(&all);
         let Some(pick) = tried.rank(&here, &all, e.strategy, e.mode).first().map(|(c, _)| (*c).clone()) else {
             // Nothing left here: back the way it came, unless this is where the app starts.
@@ -715,7 +747,7 @@ fn explore(nav: &mut Nav<'_>, e: &Explore) -> Result<Value, String> {
         match nav.send(&method, &params) {
             Ok(_) => {
                 let (after, _) = nav.led_to(Some(&seen.frame), &method, &json!(params))?;
-                let changed = after.app() != app || after.at != seen.at || pick.scrolls && candidates(&after.frame) != all;
+                let changed = after.app() != app || after.at != seen.at || pick.scrolls && after.candidates() != all;
                 tried.pressed(&here, &pick, changed);
                 (failed, backs, done, since_reset) = (0, 0, done + 1, since_reset + 1);
                 if after.app() == app {
@@ -762,7 +794,7 @@ fn dry_run(nav: &mut Nav<'_>, e: &Explore, app: &str, seen: &Seen) -> Result<Val
     }
     let g = nav.store.read(nav.platform, app)?;
     let here = seen.at.as_ref().and_then(|s| g.find(s).map(str::to_owned));
-    let all = candidates(&seen.frame);
+    let all = seen.candidates();
     let tried = Tried::default();
     let plan: Vec<Value> = tried
         .rank("", &all, e.strategy, e.mode)

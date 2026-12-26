@@ -392,7 +392,8 @@ fn first(g: &mut Guest, new: &Is) {
     swap(g, &nothing(), new);
 }
 
-fn cameras() -> (Arc<Cameras>, CameraService, Arc<GuestRam>) {
+/// The device comes last: the guest's buffer lasts as long as it does.
+fn cameras() -> (Arc<Cameras>, CameraService, Arc<GuestRam>, GoldfishAddressSpace) {
     let cameras = Arc::new(Cameras::default());
     let area = Arc::new(GuestRam::new(AREA_BASE, 4 << 20).expect("the address-space area"));
     let ram = Arc::new(GuestRam::new(0x4000_0000, 0x4000).expect("ram"));
@@ -401,7 +402,7 @@ fn cameras() -> (Arc<Cameras>, CameraService, Arc<GuestRam>) {
     device.write(12, &(4u32 << 20).to_le_bytes());
     device.write(0, &1u32.to_le_bytes());
     let svc = CameraService::with(cameras.clone(), Some(area.clone()));
-    (cameras, svc, area)
+    (cameras, svc, area, device)
 }
 
 fn link(c: &Cameras, facing: Facing, source: &str) {
@@ -410,7 +411,7 @@ fn link(c: &Cameras, facing: Facing, source: &str) {
 
 #[test]
 fn testcard_counter_advances_on_both_cameras() {
-    let (c, svc, area) = cameras();
+    let (c, svc, area, _device) = cameras();
     link(&c, Facing::Back, "pattern:testcard");
     link(&c, Facing::Front, "pattern:testcard");
     for (conn, facing) in [(1, Facing::Back), (2, Facing::Front)] {
@@ -424,7 +425,7 @@ fn qr_and_image_reach_both_cameras_exactly() {
     let png = png_fixture("still");
     let qr = SourceSpec::Qr("simee-e2e-327".into());
     let image = SourceSpec::Image(png.0.clone());
-    let (c, svc, area) = cameras();
+    let (c, svc, area, _device) = cameras();
     for (conn, facing) in [(1, Facing::Back), (2, Facing::Front)] {
         c.link(facing, Some(qr.clone()));
         let mut g = Guest::open(&svc, facing, area.clone(), conn);
@@ -436,7 +437,7 @@ fn qr_and_image_reach_both_cameras_exactly() {
 
 #[test]
 fn a_device_screen_reaches_both_cameras_through_the_server_feed() {
-    let (c, svc, area) = cameras();
+    let (c, svc, area, _device) = cameras();
     let back = serve("dev-back", "device:A");
     let front = serve("dev-front", "device:B");
     c.link(Facing::Back, Some(feed_link(&back)));
@@ -456,7 +457,7 @@ fn a_relink_mid_stream_changes_the_source_and_only_on_that_camera() {
     let qr = SourceSpec::Qr("relinked".into());
     let image = SourceSpec::Image(png.0.clone());
     let blue = SourceSpec::parse("solid:blue").expect("blue");
-    let (c, svc, area) = cameras();
+    let (c, svc, area, _device) = cameras();
     link(&c, Facing::Back, "pattern:testcard");
     c.link(Facing::Front, Some(blue.clone()));
     let mut b = Guest::open(&svc, Facing::Back, area.clone(), 1);
@@ -495,7 +496,7 @@ fn a_host_camera_reaches_both_cameras() {
         return;
     };
     let webcam = format!("webcam:{id}");
-    let (c, svc, area) = cameras();
+    let (c, svc, area, _device) = cameras();
     link(&c, Facing::Back, &webcam);
     link(&c, Facing::Front, &webcam);
     // A camera's picture may hold still: one frame of it is enough.
@@ -518,7 +519,7 @@ fn a_host_camera_reaches_both_cameras() {
 #[test]
 fn a_video_file_plays_and_loops_on_both_cameras() {
     let clip = mov::write("emu-e2e-video");
-    let (c, svc, area) = cameras();
+    let (c, svc, area, _device) = cameras();
     for (conn, facing) in [(1, Facing::Back), (2, Facing::Front)] {
         c.link(facing, Some(SourceSpec::Video(clip.0.clone())));
         let mut g = Guest::open(&svc, facing, area.clone(), conn);

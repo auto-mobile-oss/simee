@@ -37,7 +37,7 @@ const INSTRUCTIONS: &str = "simee drives iOS simulators and Android emulators. C
 Resources under simee://devices carry each device's info, screen (shrunk for you), logs and processes: subscribe to be told when one changes instead of polling; \
 `device_view` opens a live, clickable view of a device. \
 The tools listed are the toolsets this server was started with (SIMEE_MCP_TOOLSETS, default `core`); calling one that isn't listed \
-says which toolset has it. `processes`, `logs`, `connections` and `devices_usage` page with `limit` and `cursor`.";
+says which toolset has it. `backend` is `auto` unless given: native, or the stock tool where native can't run. `processes`, `logs`, `connections` and `devices_usage` page with `limit` and `cursor`.";
 
 /// What [`INSTRUCTIONS`] adds for a client that may pick its own tools.
 const CHOOSING: &str = " `set_tool_enabled` turns tools or toolsets on for you without a restart.";

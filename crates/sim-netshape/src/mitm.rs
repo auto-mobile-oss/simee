@@ -193,11 +193,7 @@ pub(crate) fn intercept(
     let mocking = mocking.as_ref().map(|m| (m, &*app));
     let (up, down) = relay(s, &host, Connection::Server(conn), client, Connection::Client(up_conn), up_tcp, &watch, mocking);
     let now = Instant::now();
-    if watch.finish(s, now) > 0 {
-        ins.forgive(&host);
-        return;
-    }
-    if watch.stale(s) {
+    if watch.finish(s, now) > 0 || watch.stale(s) {
         return;
     }
     let mut flow = flow;
@@ -1245,6 +1241,34 @@ mod tests {
         }
         assert_eq!(settle(&r.proxy, 6).len(), 6);
         assert!(r.proxy.pinned().is_empty());
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    #[test]
+    fn a_request_on_a_connection_still_open_clears_the_strikes() {
+        let r = rig("keepalive", 1024, true);
+        let port = serve(&r.origin, &[b"http/1.1"]);
+        let preconnect = || drop(tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("handshake"));
+        for n in 1..=2 {
+            preconnect();
+            settle(&r.proxy, n);
+        }
+        // A request is answered and its connection stays open, as a browser keeps it.
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("tls");
+        tls.write_all(b"GET /kept HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("request");
+        let mut got = Vec::new();
+        let mut b = [0u8; 1024];
+        while !got.ends_with(b"\"}") {
+            let n = tls.read(&mut b).expect("response");
+            got.extend_from_slice(&b[..n]);
+        }
+        assert_eq!(settle(&r.proxy, 3).len(), 3);
+        for n in 4..=5 {
+            preconnect();
+            assert_eq!(settle(&r.proxy, n).len(), n);
+        }
+        assert!(r.proxy.pinned().is_empty(), "two closes since a decrypted request: {:?}", r.proxy.pinned());
+        drop(tls);
         std::fs::remove_dir_all(&r.dir).ok();
     }
 

@@ -43,8 +43,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use emu_hvf::GuestRam;
-pub use sim_camera::SourceSpec;
 use sim_camera::{CameraFrame, FrameSpec, HostOpener, Hub, Subscription};
+pub use sim_camera::{CameraKind, Format, HostCamera, SourceSpec, host_cameras};
 use sim_core::yuv::{self, CameraFormat};
 
 use super::{HostMsg, PipeCtx, PipeHandler, PipeService};

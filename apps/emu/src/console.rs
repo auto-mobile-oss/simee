@@ -99,6 +99,7 @@ fn network(info: &ConsoleInfo, words: &[&str]) -> String {
         ("status", "dump network status"),
         ("speed", "change network speed"),
         ("delay", "change network latency"),
+        ("capture", "dump network packets to file"),
         ("loss", "change network packet loss (simee)"),
         ("fail", "refuse connections or fail DNS lookups (simee)"),
         ("flows", "list when each TCP connection through the NAT started (simee)"),
@@ -142,6 +143,7 @@ fn network(info: &ConsoleInfo, words: &[&str]) -> String {
         ["delay"] => "KO: missing <delay> argument, see 'help network delay'".into(),
         ["delay", arg @ ..] if conditions.set_latency(&arg.join(" ")) => "OK".into(),
         ["delay", ..] => "KO: invalid <delay> argument, see 'help network delay' for valid values".into(),
+        ["capture", words @ ..] => network_capture(info, words),
         ["loss"] => "KO: missing <loss> argument: network loss <percent> or <up>:<down>, each 0 to 100 (none: no loss)".into(),
         ["loss", arg @ ..] => match conditions.set_loss(&arg.join(" ")) {
             Ok(()) => "OK".into(),
@@ -149,6 +151,43 @@ fn network(info: &ConsoleInfo, words: &[&str]) -> String {
         },
         _ => sub_help(ABOUT, SUBCOMMANDS, "KO:  bad sub-command"),
     }
+}
+
+/// `network capture start <file>|stop` (stock's command, #3596): the guest's packets on every
+/// interface, in libpcap's format. Stock overwrites any file; this one only an earlier capture.
+fn network_capture(info: &ConsoleInfo, words: &[&str]) -> String {
+    const SUBCOMMANDS: &[(&str, &str)] = &[("start", "start network capture"), ("stop", "stop network capture")];
+    const ABOUT: &str = "allows to start/stop capture of network packets to a file for later analysis";
+    let capture = info.nat_flows.lock().unwrap_or_else(|e| e.into_inner()).capture.clone();
+    match words {
+        [] => sub_help(ABOUT, SUBCOMMANDS, "KO: missing sub-command"),
+        ["start"] => "KO: missing <file> argument, see 'help network capture start'".into(),
+        ["start", path @ ..] => {
+            let path = path.join(" ");
+            match sim_core::pcap::create(std::path::Path::new(&path)).and_then(|f| capture.start(Box::new(f))) {
+                Ok(()) => "OK".into(),
+                Err(e) => format!("KO: could not start capture: {e}"),
+            }
+        }
+        // Stopping none is OK on stock too.
+        ["stop", ..] => {
+            capture.stop();
+            "OK".into()
+        }
+        _ => sub_help(ABOUT, SUBCOMMANDS, "KO:  bad sub-command"),
+    }
+}
+
+/// `proxy set <url>` and `proxy clear` (stock's): the HTTP proxy of the guest's next TCP connections.
+/// The rest of the command is [`crate::stock_console`]'s.
+fn proxy(info: &ConsoleInfo, url: Option<&str>) -> String {
+    let proxy = match url.map(|u| sim_core::http_proxy::Proxy::parse(u, crate::instance::resolve)) {
+        Some(Err(_)) => return "KO: Failed to set proxy".into(),
+        Some(Ok(p)) => Some(p),
+        None => None,
+    };
+    info.nat_flows.lock().unwrap_or_else(|e| e.into_inner()).proxy = proxy;
+    "OK".into()
 }
 
 /// `redir list|add|del` (stock syntax and replies; parsing in [`sim_core::redir`]). Stock reads
@@ -890,6 +929,7 @@ const HELP: &[(&str, &str)] = &[
     ("gsm", "GSM related commands"),
     ("network", "manage network settings"),
     ("redir", "manage port redirections"),
+    ("proxy", "manage network proxy server settings"),
     (
         "audio",
         "capture what the guest plays: capture start|stop|status, tee start|stop|status; feed its microphone: mic off|silence|tone|file|status (simee)",
@@ -1383,6 +1423,8 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "xr" => xr(info, &words[1..]),
         "car" => car(info, &words[1..]),
         "network" => network(info, &words[1..]),
+        "proxy" if matches!(words, [_, "clear", ..]) => proxy(info, None),
+        "proxy" if matches!(words, [_, "set", _, ..]) => proxy(info, Some(words[2])),
         "redir" => redir(info, &words[1..]),
         "clock" => clock(&info.clock, &words[1..]),
         "profile" => profile(info, &words[1..]),
@@ -2791,6 +2833,40 @@ mod tests {
         assert!(missing.contains("\r\navailable sub-commands:\r\n    status           dump network status\r\n"), "{missing}");
         assert!(missing.ends_with("\r\n\r\nKO: missing sub-command"), "{missing}");
         assert!(run(&info, "network warp").ends_with("\r\nKO:  bad sub-command"));
+    }
+
+    #[test]
+    fn proxy_sets_and_clears_the_nats_proxy() {
+        let info = console(FormFactor::Phone);
+        let at = || info.nat_flows.lock().expect("flows").proxy.as_ref().map(|p| p.addr.to_string());
+        assert_eq!(run(&info, "proxy set http://127.0.0.1:8888"), "OK");
+        assert_eq!(at().as_deref(), Some("127.0.0.1:8888"));
+        assert_eq!(run(&info, "proxy set nonsense"), "KO: Failed to set proxy");
+        assert_eq!(at().as_deref(), Some("127.0.0.1:8888"), "a refused one changes nothing");
+        assert_eq!(run(&info, "proxy set"), "KO: Argument missing");
+        assert_eq!(run(&info, "proxy clear"), "OK");
+        assert_eq!(at(), None);
+        assert!(run(&info, "proxy").ends_with("KO: missing sub-command"));
+    }
+
+    #[test]
+    fn network_capture_starts_and_stops_a_pcap_file() {
+        let info = console(FormFactor::Phone);
+        let dir = std::env::temp_dir().join(format!("simee-console-pcap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("a file.pcap");
+        assert_eq!(run(&info, &format!("network capture start {}", path.display())), "OK");
+        info.nat_flows.lock().expect("flows").capture.frame(b"frame");
+        assert_eq!(run(&info, "network capture stop"), "OK");
+        assert_eq!(run(&info, "network capture stop"), "OK", "none runs: OK, as on stock");
+        assert_eq!(std::fs::read(&path).expect("file").len(), 24 + 16 + 5);
+        std::fs::write(&path, b"notes").expect("write");
+        let refused = run(&info, &format!("network capture start {}", path.display()));
+        assert!(refused.starts_with("KO: could not start capture: ") && refused.contains("not a capture"), "{refused}");
+        std::fs::remove_dir_all(&dir).expect("clean");
+        assert!(run(&info, "network capture start").starts_with("KO: missing <file> argument"));
+        assert!(run(&info, "network capture").ends_with("\r\n\r\nKO: missing sub-command"));
+        assert!(run(&info, "network capture warp").ends_with("\r\nKO:  bad sub-command"));
     }
 
     /// simee's `network flows`: the NAT's TCP connection starts, a line each, then OK; none is OK.

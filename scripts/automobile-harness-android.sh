@@ -195,7 +195,8 @@ tools=(
   "pressButton --button home"
   "swipeOn --direction up"
   "pressButton --button home"
-  # AutoMobile refuses a coordinate tap on a stale frame context: observe the home screen first.
+  # AutoMobile refuses a coordinate tap on a stale frame context: observe the home screen first
+  # (am_run_tools tries once more when the launcher changed since).
   "observe"
   "tapAt --x $tap_x --y $tap_y"
   "launchApp --appId $settings_app"
@@ -232,7 +233,7 @@ tools=(
   "pinchOn --direction in"
   "videoRecording --action start"
   # Something to record: a stop right after the start can come before the encoder's first
-  # frame, which under software mode's TCG takes over half a second, and leaves an empty file.
+  # frame, which on an emulated CPU takes over half a second, and leaves an empty file.
   "swipeOn --direction up"
   "videoRecording --action stop"
   "captureAudio --seconds 1"

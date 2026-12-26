@@ -85,9 +85,13 @@ pub struct Ports {
     pub told: AtomicU8,
     /// What a device writes, and the memory it does that to.
     pub writes: OnceLock<(Arc<GuestRam>, Vec<Write>)>,
+    /// What the test does itself at every other port: the port and the value.
+    pub hook: OnceLock<Hook>,
     machine: OnceLock<Weak<Machine>>,
     asked: AtomicU64,
 }
+
+pub type Hook = Box<dyn Fn(u32, u32) + Send + Sync>;
 
 impl Ports {
     pub fn machine(&self) -> Arc<Machine> {
@@ -130,7 +134,11 @@ impl Board for Ports {
                     self.machine().ram_written(*at, bytes.len() as u64);
                 }
             }
-            _ => {}
+            port => {
+                if let Some(hook) = self.hook.get() {
+                    hook(port, from.iter().rev().fold(0, |all, b| all << 8 | u32::from(*b)));
+                }
+            }
         }
     }
     fn eoi(&self, vector: u8) {
@@ -144,9 +152,9 @@ pub struct Guest {
     pub machine: Arc<Machine>,
     /// The vCPUs that get a thread, the first of which comes first: all, unless the test says otherwise.
     pub runs: Vec<usize>,
-    /// How long it may take.
+    /// How long it may take; with [`Guest::rounds`], how long one round may.
     pub patience: Duration,
-    /// Where the guest counts its rounds, for the message about one that took longer.
+    /// Where the guest counts its rounds. A slow host then doesn't look like a guest that hangs.
     pub rounds: Option<u64>,
 }
 
@@ -339,7 +347,7 @@ impl Guest {
         u64::from_le_bytes(word)
     }
 
-    /// Runs it to its end. One that takes over [`Guest::patience`] is stopped, and fails the test.
+    /// Runs it to its end. One that takes over [`Guest::patience`], or up to twice that for a round, is stopped, and fails the test.
     pub fn run(&self) -> Ran {
         self.run_beside(|| ())
     }
@@ -348,8 +356,7 @@ impl Guest {
     pub fn run_beside(&self, other: impl FnOnce() + Send) -> Ran {
         let (ran, late) = self.run_or_stop(other);
         let others: Vec<_> = self.runs[1..].iter().map(|&cpu| self.machine.counters(cpu)).collect();
-        let rounds = self.rounds.map_or(String::new(), |at| format!(" after {} rounds", self.peek(at)));
-        assert!(!late, "the guest hangs{rounds}: {ran:x?}, the others' {others:x?}");
+        assert!(!late, "the guest hangs: {ran:x?}, the others' {others:x?}");
         ran
     }
 
@@ -359,11 +366,17 @@ impl Guest {
         let (done, wait) = std::sync::mpsc::channel::<()>();
         let (ends, late) = std::thread::scope(|scope| {
             let watchdog = scope.spawn(move || {
-                let late = wait.recv_timeout(self.patience) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
-                if late {
-                    self.machine.stop();
+                let rounds = || self.rounds.map(|at| self.peek(at));
+                let mut before = rounds();
+                while wait.recv_timeout(self.patience) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    let now = rounds();
+                    if now == before {
+                        self.machine.stop();
+                        return true;
+                    }
+                    before = now;
                 }
-                late
+                false
             });
             scope.spawn(other);
             let run = |cpu| self.machine.run(cpu, &*self.ports).expect("it runs once");

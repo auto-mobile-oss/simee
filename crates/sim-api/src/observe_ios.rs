@@ -51,8 +51,8 @@ use sim_a11y::wire::Frame;
 use sim_core::device::DeviceState;
 use sim_core::ui_events::UiEvent;
 use sim_coresim::{
-    AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Prefs, PrefsError, ScreenWatch, Watch,
-    axserver,
+    AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Display, Error, Prefs, PrefsError, ScreenWatch,
+    TurnReader, Watch, axserver,
 };
 
 use crate::observe::{Automation, Change, Conns, IosActed, Reader, Stream, code, coded};
@@ -147,15 +147,22 @@ impl Helper {
     }
 
     /// The interface's clockwise quarter turns from portrait now (`Orientation::wire_rotation`): the
-    /// screen's own orientation through CoreSimulator ([`read_rotation`]), read at every frame (a
-    /// rotation by anyone, the desktop or Simulator.app included, shows in the next one). Where the
+    /// screen's own orientation through CoreSimulator, read at every frame (a rotation by anyone,
+    /// the desktop or Simulator.app included, shows in the next one). `o`'s turn is that read, made
+    /// as its windows had been ([`TurnLook`]); only without one, or on an iPhone Duo, whose panel
+    /// it doesn't give, is the screen asked here ([`read_rotation`]). Where the
     /// device can't be opened, the last rotation read (0 before any, `ios_wire::kept_rotation`),
     /// with why (#2824): the frame's `errors` say it rather than a silent portrait. On an iPhone
     /// Duo showing its inner screen, that screen's panel and its turn instead (#2998).
     ///
     /// `o`'s own turn goes before the one now: its boxes are in that one's space (#4455).
     fn interface_rotation(&self, o: &Observation) -> Shown {
-        let read = read_rotation(self.set.as_deref(), &self.udid).map(|(rotation, panel)| {
+        let one_screen = self.device_type.as_deref().is_some_and(|t| !sim_core::duo::folds(t));
+        let read = match o.turn {
+            Some(turn) if one_screen => Ok((turn.now(), None)),
+            _ => read_rotation(self.set.as_deref(), &self.udid),
+        };
+        let read = read.map(|(rotation, panel)| {
             let rotation = o.turn.map_or(rotation, Turn::now);
             (rotation, panel.map(|p| Panel { turn: rotation, ..p }))
         });
@@ -264,15 +271,76 @@ impl Shown {
 /// `udid`'s interface rotation in the device set `set` now (`Orientation::wire_rotation`), with
 /// an iPhone Duo's inner screen while it is the one in use (`crate::ios::inner_panel`, whose turn
 /// is then the rotation), or why the device couldn't be opened
-/// (`crate::ios::interface_orientation` itself always answers). Costs
-/// a service connection per call: 5.5 ms p50 on an iOS 27.2 iPhone 17 Pro, 0.5% of a warm `observe`
-/// on a loaded host (#2824, `tests::orientation_read_cost`), so it is read per frame, uncached.
+/// (`crate::ios::interface_orientation` itself always answers). Opens the device and finds its main
+/// display among its ports at each call, all calls to the simulator service, which a busy host makes
+/// slow (`tests::orientation_read_cost`): the looks around each read go through [`TurnLook`] instead.
 fn read_rotation(set: Option<&str>, udid: &str) -> Result<(u8, Option<Panel>), String> {
     let device = Context::open(set).and_then(|ctx| ctx.device(udid)).map_err(|e| e.to_string())?;
     if let Some(panel) = crate::ios::inner_panel(&device) {
         return Ok((panel.turn, Some(panel)));
     }
     Ok((crate::ios::interface_orientation(&device).wire_rotation(), None))
+}
+
+/// A device's main display, kept open by the thread that opened it.
+#[derive(Default)]
+struct TurnLook {
+    /// `None` before the first look, and where `unkept`.
+    kept: Option<Display>,
+    /// Keeping a display is no use on this device: it is an iPhone Duo, whose screen in use may
+    /// change, or its display doesn't say how the interface is turned. Each look then opens it.
+    unkept: bool,
+}
+
+impl TurnLook {
+    /// `udid`'s interface rotation now, as [`read_rotation`] gives it: from the kept display where
+    /// it answers, else from one opened now.
+    fn look(&mut self, set: Option<&str>, udid: &str) -> Option<u8> {
+        let ask = |kept: &Option<Display>| Some(crate::ios::interface_of(udid, kept.as_ref()?)?.wire_rotation());
+        if let Some(turn) = ask(&self.kept) {
+            return Some(turn);
+        }
+        self.kept = None;
+        if !self.unkept {
+            let device = Context::open(set).and_then(|ctx| ctx.device(udid)).ok()?;
+            if sim_core::duo::folds(&device.info().device_type_id) {
+                self.unkept = true;
+            } else if let Ok(display) = device.display() {
+                self.kept = Some(display);
+                if let Some(turn) = ask(&self.kept) {
+                    return Some(turn);
+                }
+                self.kept = None;
+                self.unkept = true;
+            }
+        }
+        read_rotation(set, udid).ok().map(|(turn, _)| turn)
+    }
+
+    /// The looks [`AxServer::observe`] makes around each read of `udid`. They run on a thread of
+    /// their own, which keeps the display while the answer lives: reads come from any thread, and a
+    /// service object stays on the one that made it. The answer goes with its helper, so a device
+    /// that boots again gets a new one. Without the thread each look opens the display.
+    fn reader(set: Option<String>, udid: String) -> TurnReader {
+        let (ask, asked) = std::sync::mpsc::channel::<std::sync::mpsc::Sender<Option<u8>>>();
+        let (of, within) = (udid.clone(), set.clone());
+        let looks = move || {
+            let mut look = TurnLook::default();
+            while let Ok(answer) = asked.recv() {
+                let turn = sim_coresim::autoreleasepool(|| look.look(within.as_deref(), &of));
+                // Nobody waits for it any more: the next look is another's.
+                let _ = answer.send(turn);
+            }
+        };
+        let _ = std::thread::Builder::new().name("simee-turns".into()).spawn(looks);
+        Box::new(move || {
+            let (answer, answered) = std::sync::mpsc::channel();
+            match ask.send(answer) {
+                Ok(()) => answered.recv().ok().flatten(),
+                Err(_) => read_rotation(set.as_deref(), &udid).ok().map(|(turn, _)| turn),
+            }
+        })
+    }
 }
 
 /// Pokes `udid`'s watchers at each rotation of its main screen until the answer drops. `None` where
@@ -384,8 +452,7 @@ impl IosReader {
         let program = program(&device)?;
         let mode = if automation == Automation::Assert { AutomationMode::Assert } else { AutomationMode::Report };
         let mut server = AxServer::start_with(&device, &program, mode).map_err(ios_error)?;
-        let (set, of) = (self.set.clone(), udid.to_owned());
-        server.read_turns_with(Box::new(move || read_rotation(set.as_deref(), &of).ok().map(|(turn, _)| turn)));
+        server.read_turns_with(TurnLook::reader(self.set.clone(), udid.to_owned()));
         if automation != Automation::Default {
             return Ok((server, Yield::No));
         }
@@ -947,6 +1014,17 @@ mod tests {
             turns += usize::from(last.is_some_and(|l| l != r));
             last = Some(r);
         }
+        // The looks around each read, over the display they keep, say the same.
+        let mut look = super::TurnLook::reader(None, udid.clone());
+        assert_eq!(look(), last, "the first look opens the display");
+        let mut looks = Vec::with_capacity(n);
+        for _ in 0..n {
+            let t = std::time::Instant::now();
+            assert_eq!(look(), last);
+            looks.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        let (look_p50, look_p90) = median(looks);
+        println!("look at the kept display: p50 {look_p50:.3} ms p90 {look_p90:.3} ms");
         let mut reader = super::IosReader::default();
         reader.observe(&udid, Automation::Default).expect("first observe");
         let mut frames = Vec::with_capacity(n);
