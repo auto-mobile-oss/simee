@@ -329,7 +329,7 @@ impl Vcpu<'_> {
         if own && self.bus.counters.blocks == blocks {
             // It had its own already, and came to the shared one by a link from another. So that one runs as often, and the next asks: a loop
             // whose length divides the count would have the same one ask each time, and the others never.
-            area.count_shared(1);
+            area.count_shared(code.translator.shared);
         }
         let missed = std::mem::take(&mut self.ahead.missed) || first;
         if shared {
