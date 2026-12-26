@@ -26,7 +26,7 @@ struct PrototypeTransportWriter: Sendable {
         case frame(Int, PrototypeTransportJSON)
         case broadcast(PrototypeTransportJSON)
         case toHost(String, PrototypeTransportJSON)
-        case hostCancel(String, PrototypeTransportJSON)
+        case toOwner(String, PrototypeTransportJSON)
         case hostFinished(String)
         case removed(Int)
         case flush(CheckedContinuation<Void, Never>)
@@ -83,7 +83,7 @@ struct PrototypeTransportWriter: Sendable {
             } else {
                 onHostRequestsLost([requestId])
             }
-        case let .hostCancel(requestId, json):
+        case let .toOwner(requestId, json):
             // Only to the connection that owns the request; nothing if it is gone.
             if let id = routing.owner(of: requestId) { await write(json, to: sinks[id]) }
         case let .hostFinished(requestId): routing.finish(requestId)
@@ -117,9 +117,9 @@ struct PrototypeTransportWriter: Sendable {
         continuation.yield(.toHost(requestId, PrototypeTransportJSON(object: message)))
     }
 
-    /// A `prototype_request_cancel` for a pending host request, to its owning connection only.
-    func cancelHostRequest(_ message: [String: Any], requestId: String) {
-        continuation.yield(.hostCancel(requestId, PrototypeTransportJSON(object: message)))
+    /// Another frame about a host request (its cancel, or a channel's send), to its owning connection only.
+    func sendToOwner(_ message: [String: Any], requestId: String) {
+        continuation.yield(.toOwner(requestId, PrototypeTransportJSON(object: message)))
     }
 
     /// The host request ended; its owner is forgotten.
@@ -354,8 +354,8 @@ final class PrototypeTransportDelivery {
 
     func hostRequestFinished(_ requestId: String) { writer.hostRequestFinished(requestId) }
 
-    func cancelHostRequest(_ message: [String: Any], requestId: String) {
-        writer.cancelHostRequest(message, requestId: requestId)
+    func sendToOwner(_ message: [String: Any], requestId: String) {
+        writer.sendToOwner(message, requestId: requestId)
     }
 
     deinit { consumer?.cancel() }

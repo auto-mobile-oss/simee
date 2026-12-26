@@ -143,9 +143,10 @@ class PrototypeLocationModule(
   private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
   scope: CoroutineScope? = null,
   private val warn: (String) -> Unit = { Log.w("PrototypeLocation", it) },
-) : PrototypePlatformModule {
+) : PrototypePlatformModule, PrototypeSimulatedModule {
   companion object {
     const val CAPABILITY = "prototype_platform_location_v1"
+    private const val UPDATED = "location.updated"
   }
 
   private val moduleScope by lazy {
@@ -163,6 +164,13 @@ class PrototypeLocationModule(
   private var subscribedGrant: PrototypeLocationGrant? = null
   private val resubscribes = MutableStateFlow(0)
   override val events = mutableEvents.asSharedFlow()
+  // A fix from the host stands in for the device's, permission and services included (#4049).
+  @Volatile private var simulated: LocationFix? = null
+  private var lastReal: JsonObject? = null
+  override val supportsSimulation = true
+  override val simulating: Boolean
+    get() = simulated != null
+
   override val state: StateFlow<JsonObject>
     get() {
       if (!closed && servicesJob == null) {
@@ -182,6 +190,10 @@ class PrototypeLocationModule(
     if (call.call != "location.request")
       return failure(PlatformErrorCode.UNSUPPORTED, "Unknown location call")
     if (closed) return failure(PlatformErrorCode.UNAVAILABLE, "Location source closed")
+    simulated?.let {
+      val accuracy = PrototypeLocationConfig.accuracy(call.args["accuracy"])
+      return PlatformCallResult.Success(normalize(it, accuracy).json())
+    }
     if (source.grant == PrototypeLocationGrant.NONE) return denied()
     if (!source.servicesEnabled.value) return disabled()
     val accuracy = effectiveAccuracy(PrototypeLocationConfig.accuracy(call.args["accuracy"]))
@@ -200,9 +212,36 @@ class PrototypeLocationModule(
     if (fix == null) return failure(PlatformErrorCode.TIMEOUT, "No current location fix")
     if (!fix.valid()) return failure(PlatformErrorCode.PLATFORM_ERROR, "Invalid location fix")
     val value = normalize(fix, accuracy).json()
+    lastReal = value
     publishFix(value)
     return PlatformCallResult.Success(value)
   }
+
+  /**
+   * `location.updated` with a fix's fields as the event's data, of which only `latitude` and
+   * `longitude` are needed. It holds until one with no data, which goes back to the device's own.
+   */
+  override suspend fun simulate(event: PlatformEvent): Boolean {
+    if (event.name != UPDATED || closed) return false
+    state
+    if (event.data.isEmpty()) {
+      simulated = null
+      val real = lastReal
+      if (real != null) publishFix(real) else mutableState.update { JsonObject(it - "current") }
+      return true
+    }
+    val fix = simulatedFix(event.data)
+    simulated = fix
+    publishFix(shown(fix).json())
+    return true
+  }
+
+  override fun delivered(event: PlatformEvent): JsonObject? = simulated?.let {
+    PrototypeLocationEventSummary.of(shown(it).json())
+  }
+
+  private fun shown(fix: LocationFix) =
+    normalize(fix, config?.accuracy ?: PrototypeLocationAccuracy.PRECISE)
 
   /** Pending reads end with `disabled` as soon as services turn off, not at the call timeout. */
   private suspend fun currentUnlessDisabled(
@@ -262,6 +301,7 @@ class PrototypeLocationModule(
     try {
       source.updates(accuracy, config.minIntervalMs, config.minDistanceM).collect { fix ->
         if (!fix.valid() || source.grant == PrototypeLocationGrant.NONE) return@collect
+        if (simulated != null) return@collect
         val value = normalize(fix, accuracy)
         val now = clock()
         val previous = delivered
@@ -274,9 +314,10 @@ class PrototypeLocationModule(
         delivered = value
         deliveredAt = now
         val json = value.json()
+        lastReal = json
         publishFix(json)
         mutableEvents.emit(
-          PlatformEvent("location.updated", checkNotNull(PrototypeLocationEventSummary.of(json))),
+          PlatformEvent(UPDATED, checkNotNull(PrototypeLocationEventSummary.of(json))),
         )
       }
     } catch (error: SecurityException) {
@@ -342,4 +383,53 @@ class PrototypeLocationModule(
     val arc = lat + cos(a.latitude * radians) * cos(b.latitude * radians) * lon
     return 6_371_000 * 2 * asin(sqrt(arc.coerceIn(0.0, 1.0)))
   }
+}
+
+private val FIX_KEYS =
+  setOf(
+    "latitude",
+    "longitude",
+    "accuracyM",
+    "timestampMs",
+    "approximate",
+    "altitudeM",
+    "speedMps",
+    "bearingDeg",
+  )
+
+/** A host's fix, checked as a provider's is; what it leaves out gets an ordinary value. */
+private fun simulatedFix(data: JsonObject): LocationFix {
+  val unknown = data.keys - FIX_KEYS
+  require(unknown.isEmpty()) {
+    "invalid_args: location.updated has no ${unknown.joinToString()}; it takes ${FIX_KEYS.joinToString()}"
+  }
+  fun number(key: String): Double? =
+    data[key]?.let {
+      requireNotNull((it as? JsonPrimitive)?.takeUnless { value -> value.isString }?.doubleOrNull) {
+        "invalid_args: $key must be a number"
+      }
+    }
+  fun needed(key: String) =
+    requireNotNull(number(key)) { "invalid_args: a simulated location needs $key" }
+  val approximate =
+    data["approximate"]?.let {
+      requireNotNull(
+        (it as? JsonPrimitive)?.takeUnless { value -> value.isString }?.booleanOrNull,
+      ) {
+        "invalid_args: approximate must be true or false"
+      }
+    }
+  val fix =
+    LocationFix(
+      needed("latitude"),
+      needed("longitude"),
+      number("accuracyM") ?: 5.0,
+      number("timestampMs")?.toLong() ?: System.currentTimeMillis(),
+      approximate ?: false,
+      number("altitudeM"),
+      number("speedMps"),
+      number("bearingDeg"),
+    )
+  require(fix.valid()) { "invalid_args: a value of the simulated location is out of range" }
+  return fix
 }

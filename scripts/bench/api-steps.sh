@@ -17,7 +17,9 @@
 # Defaults: --device-type "iPhone 17", --runtime the newest iOS runtime; --android: --image
 # system-images/android-36/google_apis/arm64-v8a, --port 5720. --quick: one round, 5 calls.
 # Reproduces docs/benchmarks.md "iOS: simee against simctl" (time per automation step) and
-# "Software mode through emu -avd" (tap and screenshot, --android on Linux without KVM).
+# "Software mode through emu -avd" (tap and screenshot, --android on Linux without KVM). That table ran
+# in QEMU, which now takes EMU_X86_BOARD=qemu in the environment (with EMU_QEMU, or a QEMU emu finds);
+# without it a host with no KVM measures simee's own x86-64 CPU. The result's note says which.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 type="iPhone 17"
@@ -88,7 +90,8 @@ if [ "$android" = 1 ]; then
   android_boot emu "$device" "$port" "$BENCH_WORK/boot.log" || bench_die "the AVD didn't boot; see $BENCH_WORK/boot.log"
   sleep "$([ "$BENCH_QUICK" = 1 ] && echo 20 || echo 60)"
   xy=(360 600)
-  what="$device (emu, $IMAGE_DIR, AVD created ${AVD_MODE:-fresh})"
+  cpu=$(guest_cpu "$BENCH_WORK/boot.log")
+  what="$device (emu, $IMAGE_DIR, AVD created ${AVD_MODE:-fresh}${cpu:+, $cpu})"
 else
   ios_create "simee-bench-steps-$$" "$type" "$runtime"
   device=$IOS_UDID

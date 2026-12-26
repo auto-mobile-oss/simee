@@ -12,14 +12,14 @@
 //!   boundaries fall anywhere inside an entry, so the cpio reader is a streaming state machine.
 //!
 //! [`expand`] reads the chunks in order, decodes them on worker threads (xz dominates the time)
-//! and hands the results to the cpio writer in order, so files land in archive order with a
-//! bounded number of chunks in flight. It does not check the signature (`pkgutil`'s job, run
-//! before expanding) or the table of contents' checksum.
+//! and hands the results to the cpio writer in order, so files are created in archive order with a
+//! bounded number of chunks in flight; a few more threads fill the small ones. It does not check
+//! the signature (`pkgutil`'s job, run before expanding) or the table of contents' checksum.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -451,7 +451,10 @@ struct OdcHeader {
 }
 
 enum Sink {
-    File(BufWriter<File>, u64),
+    /// A file written as its bytes come, and how many did.
+    File(File, u64),
+    /// A file of at most [`SMALL`] bytes, collected here and written by a helper thread.
+    Small(File, Vec<u8>),
     Link(Vec<u8>),
     Skip,
 }
@@ -461,6 +464,89 @@ struct Entry {
     mode: u32,
     mtime: u64,
     sink: Sink,
+}
+
+/// The largest file a helper thread writes. Xcode's 126,000 files are nearly all smaller, and most of
+/// the time one takes is system calls, not bytes.
+const SMALL: u64 = 1 << 20;
+/// Helper threads, and the files that may wait for them (an open descriptor and up to [`SMALL`] bytes each).
+const HELPERS: usize = 4;
+const WAITING: usize = 32;
+
+/// A created, empty file and what goes in it.
+struct Filling {
+    file: File,
+    data: Vec<u8>,
+    mode: u32,
+    mtime: u64,
+}
+
+impl Filling {
+    fn write(mut self) -> io::Result<()> {
+        self.file.write_all(&self.data)?;
+        seal(&self.file, self.mode, self.mtime)
+    }
+}
+
+/// Sets a written file's mode and time.
+fn seal(file: &File, mode: u32, mtime: u64) -> io::Result<()> {
+    set_file_mode(file, mode)?;
+    let _ = file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime));
+    Ok(())
+}
+
+/// Threads that fill small files. The files are created in archive order before they get here, so
+/// what exists at a path never depends on how far the helpers are.
+struct Helpers {
+    /// None once [`Helpers::finish`] ran.
+    work: Option<mpsc::SyncSender<Filling>>,
+    threads: Vec<std::thread::JoinHandle<io::Result<()>>>,
+}
+
+impl Helpers {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::sync_channel::<Filling>(WAITING);
+        let rx = Arc::new(Mutex::new(rx));
+        let threads = (0..HELPERS).map(|_| {
+            let rx = Arc::clone(&rx);
+            std::thread::spawn(move || {
+                let mut result = Ok(());
+                loop {
+                    let next = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
+                    let Ok(filling) = next else { return result };
+                    // After an error the rest is taken and dropped, so the sender never waits for good.
+                    if result.is_ok() {
+                        result = filling.write();
+                    }
+                }
+            })
+        });
+        Helpers { work: Some(tx), threads: threads.collect() }
+    }
+
+    fn fill(&self, filling: Filling) -> io::Result<()> {
+        match &self.work {
+            Some(work) => work.send(filling).map_err(|_| io::Error::other("the threads that write files are gone")),
+            None => filling.write(),
+        }
+    }
+
+    /// Waits until every file is written; the first error, if one failed.
+    fn finish(&mut self) -> io::Result<()> {
+        self.work = None;
+        let mut all = Ok(());
+        for t in self.threads.drain(..) {
+            all = all.and(t.join().unwrap_or_else(|_| Err(io::Error::other("a thread that writes files panicked"))));
+        }
+        all
+    }
+}
+
+/// An expansion that failed leaves no thread writing into a directory its caller may remove.
+impl Drop for Helpers {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
 }
 
 /// The streaming odc reader and writer.
@@ -476,6 +562,7 @@ struct CpioWriter {
     dir_modes: Vec<(PathBuf, u32)>,
     /// The last parent directory checked for symlinks.
     checked_parent: Option<PathBuf>,
+    helpers: Helpers,
 }
 
 impl CpioWriter {
@@ -488,6 +575,7 @@ impl CpioWriter {
             links: HashMap::new(),
             dir_modes: Vec::new(),
             checked_parent: None,
+            helpers: Helpers::new(),
         }
     }
 
@@ -522,7 +610,7 @@ impl CpioWriter {
                             w.write_all(&data[..take])?;
                             *written += take as u64;
                         }
-                        Sink::Link(target) => target.extend_from_slice(&data[..take]),
+                        Sink::Small(_, bytes) | Sink::Link(bytes) => bytes.extend_from_slice(&data[..take]),
                         Sink::Skip => {}
                     }
                     *left -= take as u64;
@@ -590,7 +678,7 @@ impl CpioWriter {
                         self.replace(&path)?;
                         fs::hard_link(&first, &path)?;
                         self.stats.files += 1;
-                        Sink::File(BufWriter::with_capacity(1 << 20, open_existing(&path)?), 0)
+                        Sink::File(open_existing(&path)?, 0)
                     }
                     None => {
                         self.replace(&path)?;
@@ -598,7 +686,13 @@ impl CpioWriter {
                             self.links.insert(key, path.clone());
                         }
                         self.stats.files += 1;
-                        Sink::File(BufWriter::with_capacity(1 << 20, fs::OpenOptions::new().write(true).create_new(true).open(&path)?), 0)
+                        let file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+                        // One with more names may be opened again under the next: it is written here, in order.
+                        if h.size <= SMALL && h.nlink <= 1 {
+                            Sink::Small(file, Vec::with_capacity(h.size as usize))
+                        } else {
+                            Sink::File(file, 0)
+                        }
                     }
                 }
             }
@@ -616,12 +710,13 @@ impl CpioWriter {
 
     fn end_entry(&mut self, entry: Entry) -> Result<(), XipError> {
         match entry.sink {
-            Sink::File(mut w, written) => {
-                w.flush()?;
+            Sink::File(file, written) => {
                 self.stats.bytes += written;
-                let file = w.into_inner().map_err(|e| XipError::Io(e.into_error()))?;
-                set_file_mode(&file, entry.mode)?;
-                let _ = file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(entry.mtime));
+                seal(&file, entry.mode, entry.mtime)?;
+            }
+            Sink::Small(file, data) => {
+                self.stats.bytes += data.len() as u64;
+                self.helpers.fill(Filling { file, data, mode: entry.mode, mtime: entry.mtime })?;
             }
             Sink::Link(target) => {
                 let target = String::from_utf8(target).map_err(|_| XipError::Cpio("a symlink target is not UTF-8".into()))?;
@@ -684,6 +779,7 @@ impl CpioWriter {
             Phase::Header if self.buf.is_empty() => return Err(XipError::Cpio("no `TRAILER!!!` entry".into())),
             _ => return Err(XipError::Cpio("the archive ends inside an entry".into())),
         }
+        self.helpers.finish()?;
         // Children before parents, so a read-only directory is sealed last.
         while let Some((path, mode)) = self.dir_modes.pop() {
             if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {

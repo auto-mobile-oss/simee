@@ -29,6 +29,7 @@ internal fun prototypeRuntimePlatform(
           },
         ) +
         PrototypeLocationModule(AndroidLocationSource(context)) +
+        PrototypeNotificationsModule(AndroidNotificationSource(context)) +
         PrototypeSensorsModule(AndroidSensorSource(context)) +
         PrototypeConnectivityModule(AndroidConnectivitySource(context)) +
         PrototypeDeviceStatusModule(DeviceStatusKind.BATTERY, AndroidBatteryStatusSource(context)) +

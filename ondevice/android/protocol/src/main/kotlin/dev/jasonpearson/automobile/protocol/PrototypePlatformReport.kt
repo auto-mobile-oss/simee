@@ -4,6 +4,7 @@ import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 /** Presentation-local platform runtime state, mirrored by the host as `platformRuntime`. */
 @OptIn(ExperimentalSerializationApi::class)
@@ -21,6 +22,8 @@ data class PrototypePlatformReport(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val mode: Mode? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val reason: Reason? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val inFlight: Int? = null,
+    /** Only the notifications module's (#14277): what it has posted. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val report: JsonObject? = null,
   ) {
     init {
       require(inFlight == null || inFlight >= 0) { "inFlight must be nonnegative" }

@@ -15,8 +15,9 @@
 # Arms: emu, stock, or emu:K=V[,K=V] (an A/B arm of emu with environment settings).
 # Defaults: --image system-images/android-36/google_apis/arm64-v8a, --port 5720.
 # --quick: one round, --settle 20.
-# Reproduces docs/benchmarks.md "Frame pacing". On Linux without KVM, emu boots the AVD in
-# software mode (an x86_64 image) and this reproduces "Software mode through emu -avd"'s swipes.
+# Reproduces docs/benchmarks.md "Frame pacing". On Linux without KVM, emu runs the
+# AVD (an x86_64 image) on simee's own x86-64 CPU. "Software mode through emu -avd"'s swipes ran in
+# QEMU: EMU_X86_BOARD=qemu in the environment, or an arm emu:EMU_X86_BOARD=qemu. The note says which.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 device=phone
@@ -80,9 +81,12 @@ field() { printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
 avd="bench-frames-$$"
 avd_create "$avd" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd "$lcd"
 BENCH_ROUND=0
+cpus=""
 for arm in "${arm_list[@]}"; do
   # shellcheck disable=SC2046
   android_boot "$arm" "$avd" "$port" "$BENCH_WORK/first-${arm%%:*}.log" $(extra "$arm") && bench_log "$arm first boot ${BOOT_S}s (not counted)"
+  cpu=$(guest_cpu "$BENCH_WORK/first-${arm%%:*}.log")
+  [ -z "$cpu" ] || cpus+=" $(label "$arm"): $cpu."
   android_stop "$BOOT_PID" "$port"
 done
 
@@ -114,4 +118,4 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     android_stop "$BOOT_PID" "$port"
   done
 done
-bench_finish "emu,SDK emulator" "Device: $device ($lcd), image $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), warm boots, ${settle} s settle, scripts/android-jank.sh."
+bench_finish "emu,SDK emulator" "Device: $device ($lcd), image $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), warm boots, ${settle} s settle, scripts/android-jank.sh.$cpus"
