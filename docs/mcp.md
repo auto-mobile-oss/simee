@@ -48,7 +48,11 @@ Logs: `simee mcp` (and `simee serve`) take `--log-format text|json`, `--log-sink
 `--log-level` (a level or `RUST_LOG`-style directives such as `warn,sim_mcp=debug`) and `--log-dir`,
 or `SIMEE_LOG_FORMAT`, `SIMEE_LOG_SINK`, `SIMEE_LOG_LEVEL` and `SIMEE_LOG_DIR`. The default is the
 text on stderr it always was. With `json`, every line on stderr is one object with `time`, `level`,
-`target` and `message`. Nothing is ever logged to stdout. The file is `simee-mcp.log` in the log
+`target` and `message`, a panic and the error the server ends with included. An API call that fails
+is logged as a warning, and one that works at `debug`, from `sim_api::call` (`--log-level
+info,sim_api::call=off` drops them) with `method`, `device` as the call gave it, `session` or `lease`
+when the call names its `owner`, `code` (the error's, [api.md](api.md)) and `elapsed_ms`; never a
+parameter's value or the error's text, which can hold what was typed. Nothing is ever logged to stdout. The file is `simee-mcp.log` in the log
 directory (default `<state dir>/serve`).
 
 A test or smoke run sets `SIMEE_STATE_DIR` (or `SIMEE_MCP_AUDIT_DIR`, or passes `--no-audit-log`) so
