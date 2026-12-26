@@ -1,12 +1,12 @@
+# The images of x86-images.yml that haven't run.
+soft 36:default:4x2048
+soft 35:default
+soft 37.0:default
+soft 35:google_apis
+soft 35:google_apis_playstore
+soft 36:google_apis_playstore
+soft 34:default 34:google_apis 34:android-wear 33:android-automotive 33:google_apis_playstore
 # First boots, 18 on each CPU.
 soft 35:google_apis_ps16k*9
 kvm 35:google_apis_ps16k*18
 soft 35:google_apis_ps16k*9
-# The images of x86-images.yml that haven't run.
-soft 36:default:4x2048
-soft 36:google_apis_playstore
-soft 37.0:default
-soft 35:default
-soft 35:google_apis_playstore
-soft 35:google_apis
-soft 34:default 34:google_apis 34:android-wear 33:android-automotive 33:google_apis_playstore
