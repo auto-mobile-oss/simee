@@ -15,7 +15,7 @@ cat >"$work/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 n=$(($(cat "$STUB/reads" 2>/dev/null || echo 0) + 1))
 echo "$n" >"$STUB/reads"
-[[ -e $STUB/down ]] && exit 1
+[[ -e $STUB/down ]] && { echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; }
 f=$STUB/answer.$n
 [[ -e $f ]] || f=$STUB/answer
 printf '{"check_runs":[%s]}' "$(paste -sd, "$f")"
@@ -126,7 +126,7 @@ route wasm,windows-cross-lint
 want "waits, then each job by its own answer" 0 ,wasm, "windows-cross-lint: mek has no answer"
 reset
 route wasm
-want "mek posts nothing: the jobs run here after the short wait" 0 , "posted nothing in 1 s"
+want "mek posts nothing: the jobs run here after the short wait" 0 , "No check from mek in 1 s"
 reset
 c "mek / repo-rules" success | answer
 route wasm
@@ -134,7 +134,7 @@ want "mek is at work but late: the jobs run here after the long wait" 0 , "didn'
 reset
 touch "$work/s/down"
 route wasm
-want "GitHub's API refuses: the jobs run here" 0 , "posted nothing"
+want "GitHub's API refuses: the jobs run here, and it says so" 0 , "refused the last read of mek's checks (gh: API rate limit exceeded"
 
 # ci-ok's check of the skips.
 verify() { # wasm's result, mek-route's result, its done list
