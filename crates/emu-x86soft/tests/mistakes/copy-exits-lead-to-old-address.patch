@@ -1,5 +1,4 @@
-Found by: invalidate whatever_is_invalidated_no_stale_block_runs
-Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
+Found by: x86cache tests::a_copy_is_the_block_as_it_was_published_at_the_other_address
 
 --- a/crates/emu-x86cache/src/books.rs
 +++ b/crates/emu-x86cache/src/books.rs

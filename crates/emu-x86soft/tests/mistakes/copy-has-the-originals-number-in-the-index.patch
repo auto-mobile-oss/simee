@@ -1,9 +1,8 @@
-Found by: invalidate whatever_is_invalidated_no_stale_block_runs
-Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
+Found by: x86cache tests::a_copy_is_the_block_as_it_was_published_at_the_other_address
 
 --- a/crates/emu-x86cache/src/cache.rs
 +++ b/crates/emu-x86cache/src/cache.rs
-@@ -451,7 +451,8 @@
+@@ -451,7 +451,8 @@ impl Cache {
          }
          let outer = Some(entry + copy.outer);
          let Copy { exits, source_len, spots, .. } = copy;
@@ -12,4 +11,4 @@ Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
 +        let (page, source_len) = (from.at.found(&self.index).and_then(|f| f.page()), *source_len);
          let new = New { key, entry, len, outer, page, beyond: None, source_len, exits: &[], points, spots: Some(spots) };
          let id = self.add(books, new, exits, code, host);
-         Copied::Block(Block { id, entry })
+         if let Some(from) = from.at.found(&self.index) {

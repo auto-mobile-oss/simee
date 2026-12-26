@@ -1,4 +1,5 @@
-Found by: coherence copies
+Found by: copies a_copy_of_a_linked_block_goes_to_its_own_next_one
+Found by: x86cache tests::a_copy_is_the_block_as_it_was_published_at_the_other_address
 
 --- a/crates/emu-x86cache/src/books.rs
 +++ b/crates/emu-x86cache/src/books.rs

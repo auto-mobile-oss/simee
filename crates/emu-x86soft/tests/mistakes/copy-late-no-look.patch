@@ -1,4 +1,4 @@
-Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
+Found by: x86cache tests::a_block_is_copied_as_it_is_when_the_lock_is_held
 
 --- a/crates/emu-x86cache/src/cache.rs
 +++ b/crates/emu-x86cache/src/cache.rs
