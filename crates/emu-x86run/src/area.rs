@@ -843,6 +843,7 @@ impl Area {
         let flags = flags_of(entry);
         let old = self.code_pages(table).at(slot).page;
         if old == page | flags && self.page_number(table, slot) == id.0 {
+            debug_assert_eq!(self.code_pages(table).at(slot).frame, key.frame, "a number is one page of RAM's");
             return;
         }
         if old != 0 {

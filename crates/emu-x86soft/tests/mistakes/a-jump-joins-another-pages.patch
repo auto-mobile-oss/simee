@@ -13,7 +13,7 @@ Found by: x86run/run a_jump_needs_the_number_of_its_own_page_of_ram
          }
 --- a/crates/emu-x86run/src/area.rs
 +++ b/crates/emu-x86run/src/area.rs
-@@ -859,7 +859,7 @@ impl Area {
+@@ -860,7 +860,7 @@ impl Area {
          let table = self.table_for(key.mode);
          let code = table.map_or(&self.kernel, |view| &self.views[view].code);
          let there = code.at(area::page_offset(key.pc) / 4);

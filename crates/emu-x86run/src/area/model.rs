@@ -203,10 +203,15 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
             10..=14 => {
                 let page = page(&mut r, va, globals);
                 let user = r.one_in(2);
-                let key = Key { pc: va, frame: physical(page, va) & PAGE_MASK, mode: CodeMode(if user { 12 } else { 0 }) };
+                let mut key = Key { pc: va, frame: physical(page, va) & PAGE_MASK, mode: CodeMode(if user { 12 } else { 0 }) };
                 assert_eq!(key.mode.cpl() == 3, user);
-                let id = 1 + r.next(3) as u32;
                 let table = area.table_for(key.mode);
+                // A page of RAM may get another number, and no two have the same. Often it is the one that is there.
+                let there = area.code_pages(table).at(area::page_offset(va) / 4);
+                if there.page != 0 && r.one_in(2) {
+                    key.frame = there.frame;
+                }
+                let id = (key.frame >> 12) as u32 * 4 + 1 + r.next(3) as u32;
                 let entry = Entry { base: va & !offset_mask(page.size), pcid: current, page };
                 area.set_page(&key, entry, PageId(id));
                 let new = (va & PAGE_MASK | flags_of(entry), id);
