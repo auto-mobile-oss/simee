@@ -23,4 +23,5 @@
 - `stock_scan.rs` (when a stock-emulator lookup reuses its last host-wide process scan: a TTL and the AVDs' lock files (#256))
 - `system_ca.rs` (the CAs declared for an AVD's image in `<avd>/simee/system-ca/` and the patch a boot lays over the system disk: the files in the system ext4 or EROFS (#2279), vbmeta's `HASHTREE_DISABLED`; what `network_inspect` checks first (#713))
 - `testing.rs` (fixture system images (`testing` feature))
+- `unmodified.rs` (`-unmodified-image` and `simee.image=unmodified`: a boot of the Android image as shipped, and what is refused beside it)
 - `vendor_fix.rs` (the `sim_core::vendor_fix` fixes for an AVD's image as writes over the system disk's in-memory copy: the file found in super's ext4 `vendor`, rewritten in place at its extents (#1542))

@@ -8,7 +8,9 @@
 # `method@stock` also requires that path ran), then what the step runs, in order. A call is a
 # `simee` command line with `{device}` for the step's serial, or `expect <regex>`, which the
 # previous call's output must match (grep -E, one line). Words split on spaces, so a JSON argument
-# has none. A step that changes the device puts it back in the same row.
+# has none. `{settings}`, `{settings_activity}` and `{user}` are the device's Settings app, its main
+# activity and the current user: com.android.settings, .Settings and 0 unless the harness was told the
+# form factor (HARNESS_FORM_FACTOR). A step that changes the device puts it back in the same row.
 #
 # A step passes when every call succeeds, every `expect` matches, the gate log
 # (scripts/automobile-gate.sh) gained no line while it ran, and simee's call trace
@@ -21,15 +23,24 @@ method_steps=(
   'key|key {device} KEYCODE_VOLUME_DOWN --long-press ;; expect "long_press": true'
   # current, then list marks that same IME as the default with `*`.
   'ime|ime {device} current ;; expect ^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$ ;; ime {device} list ;; expect ^\* '
-  'launch,foreground|launch {device} com.android.settings --activity .Settings --extras {"simee_harness":"1"} --flag FLAG_ACTIVITY_NEW_TASK --wait-foreground ;; foreground {device} ;; expect ^bundle_id: com.android.settings$'
+  'launch,foreground|launch {device} {settings} --activity {settings_activity} --extras {"simee_harness":"1"} --flag FLAG_ACTIVITY_NEW_TASK --wait-foreground ;; foreground {device} ;; expect ^bundle_id: {settings}$'
   'settings|settings {device} put system simee_harness 1 ;; settings {device} get system simee_harness ;; expect ^1$ ;; settings {device} delete system simee_harness ;; settings {device} get system simee_harness ;; expect ^null$'
   # Set, read back, then back to `default`, the mode a fresh image has.
-  'app_ops,notification_policy|app-ops {device} com.android.settings --op SCHEDULE_EXACT_ALARM --mode deny ;; expect "mode": "deny" ;; app-ops {device} com.android.settings --op SCHEDULE_EXACT_ALARM --mode default ;; expect "mode": "default" ;; notification-policy {device} ;; expect "dnd_access"'
+  'app_ops,notification_policy|app-ops {device} {settings} --op SCHEDULE_EXACT_ALARM --mode deny ;; expect "mode": "deny" ;; app-ops {device} {settings} --op SCHEDULE_EXACT_ALARM --mode default ;; expect "mode": "default" ;; notification-policy {device} ;; expect "dnd_access"'
   # `users` lists (it creates none), and launch runs as the user it names.
-  'users,launch|users {device} ;; expect "current": 0 ;; launch {device} com.android.settings --user 0 ;; expect ^[0-9]+$'
+  'users,launch|users {device} ;; expect "current": {user} ;; launch {device} {settings} --user {user} ;; expect ^[0-9]+$'
   'content|content {device} query content://settings/system --projection name ;; expect ^name=font_scale$'
   # A throwaway PIN, set and cleared in one step, so the device is left with no lock.
   'screen_lock,foreground|screen-lock {device} --pin 7391 ;; foreground {device} ;; expect ^secure: true$ ;; screen-lock {device} --none --old 7391 ;; foreground {device} ;; expect ^secure: false$'
+)
+
+# Only on a foldable (HARNESS_FORM_FACTOR=foldable). The guest's own answers, not simee's: the device state
+# the window manager committed, and the size the display is laid out at (docs/form-factors.md "Foldables").
+# shellcheck disable=SC2034 # read by the harness that sources this
+foldable_method_steps=(
+  "fold,exec|fold {device} closed ;; exec {device} /system/bin/dumpsys device_state ;; expect CommittedState=.*CLOSED ;; exec {device} /system/bin/wm size ;; expect 1080x2092$ ;; fold {device} half-opened ;; exec {device} /system/bin/dumpsys device_state ;; expect CommittedState=.*HALF_OPENED ;; fold {device} opened ;; exec {device} /system/bin/dumpsys device_state ;; expect CommittedState=.*[^_]OPENED"
+  # The hinge sensor alone, which is what the guest folds by.
+  'sensor,exec|call sensor {"device":"{device}","name":"hinge-angle0","values":[0]} ;; exec {device} /system/bin/sleep 2 ;; exec {device} /system/bin/dumpsys device_state ;; expect CommittedState=.*CLOSED ;; call sensor {"device":"{device}","name":"hinge-angle0","values":[90]} ;; exec {device} /system/bin/sleep 2 ;; exec {device} /system/bin/dumpsys device_state ;; expect CommittedState=.*HALF_OPENED ;; call sensor {"device":"{device}","name":"hinge-angle0","values":[180]} ;; exec {device} /system/bin/sleep 2 ;; exec {device} /system/bin/dumpsys device_state ;; expect CommittedState=.*[^_]OPENED'
 )
 
 # Whether the previous call's output matches an `expect` line's regex.

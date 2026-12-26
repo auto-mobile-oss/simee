@@ -1,4 +1,6 @@
 Found by: coherence remap
+Found by: invalidate whatever_is_invalidated_no_stale_block_runs
+Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
 
 --- a/crates/emu-x86run/src/area.rs
 +++ b/crates/emu-x86run/src/area.rs

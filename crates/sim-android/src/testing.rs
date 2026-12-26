@@ -466,6 +466,13 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                             });
                             ran.map_or_else(|e| format!("KO: {e}"), |()| format!("{}\r\nOK", ble.line()))
                         }
+                        ["screenshot", path, format, size, quality] => {
+                            let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
+                            let shape = sim_core::screenshot::Shape::from_words([format, size, quality]).expect("shape");
+                            let (w, h, bytes) = shape.render(&frame).expect("encoded");
+                            std::fs::write(path, bytes).expect("write picture");
+                            format!("{path} (2x1, frame 3, image {w}x{h})\r\nOK")
+                        }
                         ["screenshot", path] => {
                             let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
                             std::fs::write(path, sim_core::frame::encode_png(&frame).expect("png")).expect("write png");

@@ -1,4 +1,6 @@
 Found by: smp after_a_shootdown_nobody_uses_the_old_page
+Found by: invalidate whatever_is_invalidated_no_stale_block_runs
+Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
 
 --- a/crates/emu-x86soft/src/mmu.rs
 +++ b/crates/emu-x86soft/src/mmu.rs
