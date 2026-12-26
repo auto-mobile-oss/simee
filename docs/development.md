@@ -709,7 +709,9 @@ crate ships the Apache-2.0 text through a `LICENSE` symlink to the root one. The
    `aarch64-apple-darwin` (`emu` ad-hoc signed with `scripts/hypervisor.entitlements`), `x86_64-apple-darwin` and Linux
    x86_64 and aarch64, `cargo package --workspace` on macOS (each crate built from its `.crate`),
    `scripts/publish.sh` with a crates.io token from trusted publishing, then the `v0.2.0` tag and
-   GitHub release with the archives and the CHANGELOG section as notes.
+   GitHub release with the archives and the CHANGELOG section as notes. Linux x86_64's `emu` is compiled
+   with a profile of an API 36 boot that the job makes (`scripts/release/pgo.sh`,
+   [why](design/x86-translator.md#a-release-with-a-profile)); a warning on the run says when it ships without one.
 
 Every step can be rerun: `scripts/publish.sh` skips crates whose version is already on crates.io,
 and an existing release gets its assets replaced. Dry runs: `scripts/publish.sh --dry-run`

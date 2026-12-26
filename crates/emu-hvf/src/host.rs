@@ -551,6 +551,8 @@ pub fn qos() -> Option<Qos> {
 /// Flush what must reach a file before calling it. Windows: `std::process::exit` (emu boots no
 /// guest there).
 pub fn exit_now(code: i32) -> ! {
+    #[cfg(all(unix, simee_profile_training))]
+    write_profile();
     #[cfg(unix)]
     // SAFETY: `_exit` takes a plain integer and never returns; it touches no Rust-owned memory,
     // and skipping destructors and exit handlers is its documented purpose.
@@ -559,6 +561,19 @@ pub fn exit_now(code: i32) -> ! {
     }
     #[cfg(not(unix))]
     std::process::exit(code)
+}
+
+/// Writes the counters of a build with `-Cprofile-generate` to `LLVM_PROFILE_FILE`. The profiler does that in an exit handler,
+/// which [`exit_now`] skips. Only the build that trains a release has this (`scripts/release/pgo.sh`); without
+/// `-Cprofile-generate` it doesn't link.
+#[cfg(all(unix, simee_profile_training))]
+fn write_profile() {
+    unsafe extern "C" {
+        fn __llvm_profile_write_file() -> std::ffi::c_int;
+    }
+    // SAFETY: the profiler's runtime, linked in by `-Cprofile-generate`: it takes nothing, and reads only its own counters.
+    let failed = unsafe { __llvm_profile_write_file() };
+    eprintln!("emu: profile {}", if failed == 0 { "written" } else { "not written" });
 }
 
 /// Whether process `pid` exists and hasn't exited.

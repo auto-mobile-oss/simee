@@ -341,6 +341,10 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   of API 36 with 4 vCPUs (3.88 million blocks, EPYC 7763, run 51891635028, 2026-12-25), 90% of the fetches come from 402,000 cache lines. They still
   need 402,000 if the entry for other pages stays in line, and 335,000 (17% fewer) if it moves away too. A model of the caches gives 0 to 1% fewer L1I
   misses and 0 to 4% fewer L2 misses. The cache's records, point tables and removal would have to take a block as two ranges.
+- **Each vCPU's thread on a hardware thread of its own:** nothing gained, nothing built. API 36 with 4 vCPUs takes 36.1 s free and 36.4 s pinned on
+  a Xeon 6975P-C, and 52.3 s and 53.0 s on an EPYC 7763 (means of seven alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10`, run 51906745775,
+  2026-12-26). Translated code misses the L2 as often (3.17 and 3.16 billion, run 51902678521): a boot moves a vCPU to another hardware thread only
+  about 3,800 times.
 - **MXCSR always loaded at an entry**, not only when it isn't there already: neither built nor measured in a boot.
 
 ### Interrupts
@@ -1132,6 +1136,20 @@ decodes bytes. 6 and 7 need only piece 1, or nothing, and can start as soon as t
 QEMU's and uemulator's columns are measured, in one job. "Aim" is a goal, not an estimate. The best estimate there is: in QEMU's boot the guest's own code
 took 31% of vCPU time, so removing half of finding blocks, address translation and other work gives 1.5 times
 the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of patched QEMU at zygote, stop and profile before piece 15.
+
+### A release with a profile
+
+The release's `emu` for Linux x86_64 is compiled with a profile of one first boot of API 36 on this CPU, made anew for each release
+(`scripts/release/pgo.sh`, [release.yml](../../.github/workflows/release.yml)). API 36 to completed on a hosted runner with a Xeon 6975P-C, one commit with
+and without the profile, second boots, six alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51958854562, 2026-12-26), median (range):
+
+| vCPUs | Without | With | vCPU threads' CPU time, mean |
+|---|---|---|---|
+| 4 | 35.5 s (35.4 to 35.8) | 33.5 s (32.9 to 34.0) | 97.8 s to 92.0 |
+| 1 | 60.7 s (58.3 to 64.2) | 55.4 s (54.3 to 58.1) | 60.5 s to 55.2 |
+
+The profile came from the image that was booted, so what another image gains isn't known. `cargo install` builds without one. What didn't run in that boot
+(30,054 of 32,947 functions) is compiled as code that seldom runs.
 
 ## 10. Choosing between KVM and the translator
 
