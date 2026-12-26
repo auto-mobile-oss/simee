@@ -314,6 +314,7 @@ pub mod signpost;
 pub mod signposts;
 pub mod simctl_failure;
 pub mod soft_keyboard;
+pub mod stand_ins;
 pub mod startup;
 pub mod state_dir;
 pub mod stopping;

@@ -1765,6 +1765,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("window_mode", |p| unless_native(p, || crate::tasks::request(p).map(drop))),
     ("failures_watch", crate::android_crash::failures_watch_request),
     ("logs_watch", |p| crate::android_logs::watch_request(p).map(drop)),
+    ("stand_ins", |p| crate::android_stand_ins::app(p).map(drop)),
     ("port_reverse", |p| crate::android_net::reverse_request(p).map(drop)),
     ("cert_install", |p| crate::certs::android_request("cert_install", p).map(drop)),
     ("cert_remove", |p| crate::certs::android_request("cert_remove", p).map(drop)),
@@ -2495,6 +2496,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "crash_reports" => crate::android_crash::crash_reports(&android, &d, p),
         "failures_watch" => crate::android_crash::failures_watch(&android, &d, p),
         "logs_watch" => crate::android_logs::logs_watch(&android, &d, p),
+        "stand_ins" => crate::android_stand_ins::stand_ins(&android, &d, p),
         // An app's lifecycle (#2442): its state, a wait for one, Home and a kill, a crash.
         m if crate::app_state::METHODS.contains(&m) => crate::android_app_state::call(&android, &d, m, p),
         "audio_state" | "audio_volume" | "audio_mute" => audio(&android, &d, method, p),
@@ -3441,6 +3443,8 @@ mod tests {
                         // `android_users.rs` drives it on a fake guest.
                         | "setprop"
                         | "logs"
+                        // Reads the same log, by the same paths: `stand_ins_lists_each_use_once_and_ordinary_apps_never`.
+                        | "stand_ins"
                         | "display_profile"
                         | "screen_lock"
                         | "haptics"
@@ -5586,6 +5590,38 @@ mod tests {
     /// The `lines` of an unrouted `logs` answer, which is the routed shape too.
     fn lines_of(answer: Result<Value, String>) -> Result<Value, String> {
         answer.map(|a| a["lines"].clone())
+    }
+
+    #[test]
+    fn stand_ins_lists_each_use_once_and_ordinary_apps_never() {
+        let (mut s, root, adb, _emulator) = session("standins");
+        let start = |pid: u32, app: &str| {
+            format!(
+                "12-26 21:50:47.865   640   671 I ActivityManager: Start proc {pid}:{app}/u0a150 for next-top-activity {{{app}/{app}.MainActivity}}"
+            )
+        };
+        let asks = |ms: u32| {
+            format!(
+                "12-26 21:50:49.{ms:03}  2414  2440 W GooglePlayServicesUtil: com.example.maps requires Google Play services, but they are missing."
+            )
+        };
+        let lines = [start(2414, "com.example.maps"), start(2500, "com.example.plain"), asks(1), asks(2)];
+        adb.guest_logcat(&lines.each_ref().map(String::as_str));
+        let all = run(&mut s, "stand_ins", json!({"backend": "stock"})).expect("stand_ins");
+        assert_eq!(all["backend_used"], "stock", "{all}");
+        assert!(all.get("lines").is_none(), "{all}");
+        let list = all["stand_ins"].as_array().expect("list");
+        assert_eq!(list.len(), 1, "{all}");
+        assert_eq!((&list[0]["app"], &list[0]["feature"]), (&json!("com.example.maps"), &json!("Google Play services")));
+        assert_eq!(list[0]["evidence"], json!(lines[2]));
+        assert!(list[0]["at"].as_str().is_some_and(|at| at.ends_with("12-26 21:50:49.001")), "{all}");
+        let one = |s: &mut Session, app: &str| {
+            run(s, "stand_ins", json!({"backend": "stock", "bundle_id": app})).expect("one")["stand_ins"].clone()
+        };
+        assert_eq!(one(&mut s, "com.example.maps").as_array().map(Vec::len), Some(1));
+        assert_eq!(one(&mut s, "com.example.plain"), json!([]));
+        assert!(run(&mut s, "stand_ins", json!({"bundle_id": "not a package"})).expect_err("bad").contains("package"));
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

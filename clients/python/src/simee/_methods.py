@@ -1689,10 +1689,16 @@ class Methods:
         return self.call("db_exec", {k: v for k, v in params.items() if v is not None})
 
     def crash_reports(self, *, device: str, bundle_id: Optional[str] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's Platforms: Android, iOS."""
+        """Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's. A report whose app had used something the device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line for each (`stand_ins`) Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "bundle_id": bundle_id, "package": package, "platform": platform, "set": set}
         params.update(extra)
         return self.call("crash_reports", {k: v for k, v in params.items() if v is not None})
+
+    def stand_ins(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, bundle_id: Optional[str] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> Any:
+        """What the apps of an Android device used that it only stands in for or lacks (#5473), so a failure that isn't the app's own says so: one entry per app and feature since the device booted, however often the app asked, oldest first. Each is {app, feature, instead (what the device does instead), evidence (the log line), at (the guest's time)}; an ordinary app has none. Seen: Google Play services or the Play Store missing, as the app's own Play services library logs it; a system service the device doesn't run (`getSystemService` answers null); an emulator's camera. Read from the log the device still holds, so a use whose line has left the log is gone, and sensors, keystore hardware and what an app checks without a log line can't be seen. `crash_reports` repeats a crashed app's. Not on iOS: a simulator's frameworks answer that a feature is missing inside the app's own process, and no log line known to simee names the app Platforms: Android."""
+        params: Dict[str, Any] = {"device": device, "backend": backend, "bundle_id": bundle_id, "package": package, "platform": platform}
+        params.update(extra)
+        return self.call("stand_ins", {k: v for k, v in params.items() if v is not None})
 
     def failures_watch(self, *, device: str, bundle_id: Optional[str] = None, cursor: Optional[str] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, wait_ms: Optional[int] = None, **extra: Any) -> Any:
         """Failures as a feed, a long poll like observe's `watch` that keeps no state on the host: without a cursor it answers {cursor, failures: []} (where the feed stands now; `crash_reports` has the past); with the cursor, the failures filed after it (Android: the crashes, ANRs and native crashes of the device's DropBox; iOS: the crash reports the host keeps for the simulator, those `crash_reports` lists), oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor. Each failure is {at, kind(crash|anr|native_crash; iOS: crash|watchdog), tag (iOS: the report's bug_type), process, pid, package, summary, report (its text), iOS: path}; bundle_id keeps one app's; missed_possible: true says the cursor is older than every entry DropBox still holds, or every report the host does, so some may have rotated out unread; incomplete says a tag's dump was cut (as in crash_reports) and its newest failures may be missing: read `logs` for them. One path on each platform, as crash_reports. macOS files a report seconds after the crash (20 s measured), so wait_ms on iOS should allow for that Platforms: Android, iOS."""
@@ -2433,6 +2439,7 @@ METHOD_NAMES = (
     "db_query",
     "db_exec",
     "crash_reports",
+    "stand_ins",
     "failures_watch",
     "logs_watch",
     "info",

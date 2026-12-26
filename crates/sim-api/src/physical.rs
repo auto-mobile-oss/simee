@@ -354,6 +354,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "crash_reports",
     "failures_watch",
     "logs_watch",
+    "stand_ins",
     "info",
     "network_state",
     "network_flows",

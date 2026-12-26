@@ -3167,7 +3167,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's \
          runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: \
          the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, \
-         after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's",
+         after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's. A report whose app had used something the \
+         device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line \
+         for each (`stand_ins`)",
+    ),
+    (
+        "stand_ins",
+        "device, bundle_id?, backend?(auto|native|stock)",
+        "What the apps of an Android device used that it only stands in for or lacks (#5473), so a failure that isn't the app's own \
+         says so: one entry per app and feature since the device booted, however often the app asked, oldest first. Each is {app, \
+         feature, instead (what the device does instead), evidence (the log line), at (the guest's time)}; an ordinary app has none. \
+         Seen: Google Play services or the Play Store missing, as the app's own Play services library logs it; a system service the \
+         device doesn't run (`getSystemService` answers null); an emulator's camera. Read from the log the device still holds, so a \
+         use whose line has left the log is gone, and sensors, keystore hardware and what an app checks without a log line can't \
+         be seen. `crash_reports` repeats a crashed app's. Not on iOS: a simulator's frameworks answer that a feature is missing \
+         inside the app's own process, and no log line known to simee names the app",
     ),
     (
         "failures_watch",
@@ -4477,6 +4491,8 @@ const ANDROID_ONLY: &[&str] = &[
     "ble_peripheral",
     // An app's KeyStore keys and an attestation chain (#2517); iOS has the device's keychain (`reset_keychain`).
     "keystore",
+    // What an app used that the device only stands in for, from its log (#5473).
+    "stand_ins",
     "keyboard_profiles",
     // Audio focus changes and interruptions (#2953); iOS comes with the in-process shim (#2948).
     "audio_event",
@@ -4771,6 +4787,7 @@ fn not_on_platform(platform: Platform, m: &str) -> String {
         Platform::Ios => match m {
             "touch_latency" => Some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
             "audio_event" => Some(sim_core::audio_event::IOS_UNSUPPORTED_WHY),
+            "stand_ins" => Some(sim_core::stand_ins::IOS_UNSUPPORTED_WHY),
             "ble_peripheral" => Some("a simulator has no Bluetooth radio"),
             "keystore" => Some("an iOS app's keychain items are `keychain_items`, and simulators attest no keys"),
             _ => None,
@@ -7221,6 +7238,13 @@ pub(crate) mod tests {
         let err = not_on_platform(Platform::Ios, "audio_event");
         assert!(err.starts_with("`audio_event` isn't available on iOS devices (it works on Android): "), "{err}");
         assert!(err.contains("#2948"), "{err}");
+    }
+
+    #[test]
+    fn an_ios_stand_ins_says_why_it_cant_be_seen() {
+        let err = not_on_platform(Platform::Ios, "stand_ins");
+        assert!(err.starts_with("`stand_ins` isn't available on iOS devices (it works on Android): an iOS simulator"), "{err}");
+        assert_eq!(platforms("stand_ins"), &[Platform::Android]);
     }
 
     #[test]
@@ -10776,6 +10800,10 @@ pub(crate) mod tests {
         (
             "failures_watch",
             "runs `dumpsys dropbox` in the guest, which the shared fake adb's host sh lacks: android_crash.rs runs it on a fake guest",
+        ),
+        (
+            "stand_ins",
+            "every parameter is optional, and it runs `logcat` in the guest, which the shared fake adb's host sh lacks: android.rs runs it on a fake log",
         ),
         (
             "logs_watch",
