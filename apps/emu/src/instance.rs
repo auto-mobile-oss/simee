@@ -1358,6 +1358,8 @@ pub struct BootPlan {
     pub timeouts: Option<Timeouts>,
     /// Whether the ramdisk's properties count (Android 12 and later, [`takes_bootconfig`]).
     ramdisk_props: bool,
+    /// The system image that patches are computed from: the disk the boot reads, or what a writable boot's copy will be made of.
+    patch_source: PathBuf,
 }
 
 /// How a boot stretches Android's timeouts (`emu_avd::slow_guest`).
@@ -1500,6 +1502,7 @@ impl BootPlan {
             init: None,
             timeouts: None,
             ramdisk_props: takes_bootconfig(avd),
+            patch_source,
         };
         if !as_shipped {
             plan.init = first_stage_init(avd, &plan.ramdisk, std::env::var(emu_avd::init_wait::ENV).ok().as_deref());
@@ -1759,7 +1762,7 @@ impl BootPlan {
             // QEMU gets the writes as an overlay, which only a disk whose writes are discarded can have.
             let takes_writes = !matches!(self.x86_board, Some(X86Board::Qemu { .. })) || system_is_ephemeral(self);
             if let Some(system) = self.disks.iter_mut().find(|d| d.serial == "system") {
-                own = emu_avd::slow_guest::own_lines(&system.path);
+                own = emu_avd::slow_guest::own_lines(&self.patch_source);
                 if let Ok(own) = &mut own
                     && !own.writes.is_empty()
                 {
@@ -3774,16 +3777,17 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
             (p.to_string(), patch.map(|w| w.to_vec()), p.initrd().expect("initrd").len())
         };
         let turned_off = Some(vec![(line as u64, b"#".to_vec())]);
+        let (plan, patch, plain) = stretched(&avd, &Opts::default(), 1, None);
+        assert!(patch.is_none() && !plan.contains("\ntimeouts"), "{plan}");
         for board in [X86Board::Native, X86Board::Soft, X86Board::Qemu { kvm: true }, X86Board::Qemu { kvm: false }] {
-            let (plan, patch, _) = stretched(&avd, &Opts::default(), 10, Some(board));
+            let (plan, patch, initrd) = stretched(&avd, &Opts::default(), 10, Some(board));
             assert_eq!(patch, turned_off, "{plan}");
+            assert!(initrd > plain, "with the ramdisk's archive");
             assert!(plan.contains("stretched 10 times (+ ramdisk archive; turned off in memory: /vendor/build.prop's 3)"), "{plan}");
         }
-        let (plan, patch, plain) = stretched(&avd, &Opts::default(), 1, None);
-        assert!(patch.is_none() && !plan.contains("timeouts"), "{plan}");
         let as_shipped = Opts { unmodified_image: true, ..Opts::default() };
         let (plan, patch, _) = stretched(&avd, &as_shipped, 10, None);
-        assert!(patch.is_none() && !plan.contains("timeouts"), "{plan}");
+        assert!(patch.is_none() && !plan.contains("\ntimeouts"), "{plan}");
 
         // What the guest writes to its own copy of the disk stays there, so QEMU gets no overlay; simee's boards read over it.
         let writable = Opts { writable_system: true, ..Opts::default() };
@@ -3796,7 +3800,6 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         std::fs::write(dir.join("ramdisk.img"), b"\x1f\x8b gzip").expect("ramdisk");
         let (plan, patch, _) = stretched(&avd, &Opts::default(), 10, None);
         assert!(patch.is_none() && plan.contains("timeouts  Android's stay as the image has them"), "{plan}");
-        assert!(plain > 0);
     }
 
     /// Everything that emu changes by itself is there in the first plan and gone from the second, with the flag or the AVD's setting.

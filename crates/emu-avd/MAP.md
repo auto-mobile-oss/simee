@@ -19,7 +19,7 @@
 - `init_wait.rs` (the x86_64 images' first-stage `/init` without its 2 s wait for a `/dev/block/by-name/system` that never comes (#4826): the ramdisk archive with their own `/init`, two bytes changed; `EMU_INIT_WAIT=stock` or `simee.init.wait=stock` in `config.ini` boots it as shipped)
 - `private.rs` (the modes of simee's own state beside an AVD (#1553): `<avd>/simee/` at 0700 and its screen-bearing files at 0600, an access list on Windows)
 - `sdk_device.rs` (the SDK's device definitions for new AVDs of each form factor and the `config.ini` keys avdmanager writes for them)
-- `slow_guest.rs` (`ro.hw_timeout_multiplier` for a guest whose CPU is emulated (#4490): the ramdisk archive with the `build.prop` init reads it from)
+- `slow_guest.rs` (`ro.hw_timeout_multiplier` for a guest whose CPU is emulated (#4490): the ramdisk archive with the `build.prop` init reads it from, and the image's own lines for it, API 37.2's in `vendor` (#5297), made comments over the system disk's in-memory copy)
 - `stock_scan.rs` (when a stock-emulator lookup reuses its last host-wide process scan: a TTL and the AVDs' lock files (#256))
 - `system_ca.rs` (the CAs declared for an AVD's image in `<avd>/simee/system-ca/` and the patch a boot lays over the system disk: the files in the system ext4 or EROFS (#2279), vbmeta's `HASHTREE_DISABLED`; what `network_inspect` checks first (#713))
 - `testing.rs` (fixture system images (`testing` feature))
