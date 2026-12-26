@@ -18,12 +18,12 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: one build; where the guest's CPUs are, on the CPU models where QEMU costs most
-  BUILDS: combo=51840822150
+  # The first is what the others are compared with: one build; 2 MiB pages under the guest, and a host that never sleeps
+  BUILDS: base=51840822150 huge=51840822150 awake=51840822150
   # Runs of simee-release.yml in auto-mobile-oss/gfxstream, for the builds that do not use the pinned one.
   RENDERERS: ""
   MODE: ""
-  ROUNDS: "1"
+  ROUNDS: "3"
 
 jobs:
   driver:
@@ -57,13 +57,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
-      # Only the CPU models where QEMU costs most, and four of any kind to compare with.
+      # Only the CPU models where QEMU costs most, and six of any kind to compare with.
       - name: CPU model
         env:
           REPLICA: ${{ matrix.replica }}
         run: |
           lscpu | grep 'Model name'
-          if [ "$REPLICA" -gt 3 ] && ! grep -qE '8573C|6973P' /proc/cpuinfo; then echo "SKIP=1" >> "$GITHUB_ENV"; fi
+          if [ "$REPLICA" -gt 5 ] && ! grep -qE '8573C|6973P' /proc/cpuinfo; then echo "SKIP=1" >> "$GITHUB_ENV"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

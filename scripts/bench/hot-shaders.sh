@@ -149,6 +149,16 @@ exits() {
     sudo rm -f "$d" "$d.clock"
   done
 }
+# host_arm ARM: the host as that arm wants it: `huge` allows 2 MiB pages in shared memory (the guest's RAM is a memfd),
+# `awake` keeps every CPU busy at idle priority.
+host_arm() {
+  local v=never i
+  case $1 in huge*) v=always ;; esac
+  echo "$v" | sudo tee /sys/kernel/mm/transparent_hugepage/shmem_enabled >/dev/null
+  pkill -f simee-bench-awake 2>/dev/null
+  case $1 in awake*) for i in $(seq "$(nproc)"); do chrt -i 0 bash -c 'while :; do :; done' simee-bench-awake & done ;; esac
+  echo "$BENCH_ROUND $1 shmem_enabled $(cat /sys/kernel/mm/transparent_hugepage/shmem_enabled) awake $(pgrep -fc simee-bench-awake)" >>"$evidence/facts.txt"
+}
 # arm_flags ARM: how that arm boots.
 arm_flags() {
   local i
@@ -161,6 +171,7 @@ measure() {
   local avd="$avd_base-$1" log="$evidence/$BENCH_ROUND-$1-emu.log" lib want t0 out
   jitlog="$BENCH_WORK/jit-$BENCH_ROUND-$1"
   arm_flags "$ARM"
+  host_arm "$ARM"
   t0=$(now)
   if ! BOOT_TIMEOUT=$limit android_boot "$mode" "$avd" "$port" "$log" "${flags[@]}"; then
     problem "no boot"
@@ -210,9 +221,12 @@ measure() {
   bench_sample "$ARM" "launcher swipes: frame time p50, ms" "$(jank_field p50 "$out")"
   bench_sample "$ARM" "launcher swipes: frame time p90, ms" "$(jank_field p90 "$out")"
   bench_sample "$ARM" "memory: RSS of the process tree, MB" "$(rss_mb "$BOOT_PID")"
-  exits
+  { kvm_counts | grep -E 'pages_|^exits|tlb'; grep -E 'Shmem|MemAvail' /proc/meminfo; } >"$evidence/$BENCH_ROUND-$ARM-pages.txt"
+  bench_sample "$ARM" "2 MiB pages mapped" "$(kvm_counts | sed -n 's/^pages_2m://p')"
+  bench_sample "$ARM" "host shared memory, MB" "$(awk '/^Shmem:/ { print int($2 / 1024) }' /proc/meminfo)"
   with_timeout "$BENCH_ADB" -s "$serial" logcat -d -b crash >"$evidence/$BENCH_ROUND-$ARM-crash.txt" 2>/dev/null
   bench_sample "$ARM" "guest crashes logged" "$(grep -cE 'FATAL EXCEPTION|Fatal signal' "$evidence/$BENCH_ROUND-$ARM-crash.txt")"
+  pkill -f simee-bench-awake 2>/dev/null
   bench_sample "$ARM" "ANRs logged" "$(sh_ logcat -d -b events | grep -c am_anr)"
   kill -0 "$BOOT_PID" 2>/dev/null || problem "emu died"
   # Does the host's frame follow the screen (#4714)?
