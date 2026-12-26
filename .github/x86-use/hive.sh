@@ -11,7 +11,9 @@
 # .github/workflows/x86-use-github.yml runs boot, ui and work on GitHub's runners: one job builds, and each part has a job of its own.
 #
 # PART is boot, ui, work (each: QEMU, simee's own CPU as shipped, and with copied blocks; 3 rounds) or pulls (transfers with 1 vCPU,
-# without QEMU; 8 rounds). Three more are about something else:
+# without QEMU; 8 rounds). Four more are about something else:
+#   transfers   what copied blocks do to transfers, as `pulls`, but with builds that differ by them alone, and with main built twice; 8 rounds,
+#           and then what emu counts in the pulls. answer.md has the answer
 #   check   what work/4837-check-links gains in a first boot whose blocks' first 3 runs are compared with the interpreter
 #           (EMU_X86_CHECK=3), against the commit it starts from; 3 rounds
 #   unpatched   QEMU 11.1.3 as its release is against the same with simee's patches, both built here by scripts/qemu-build.sh: both boots, idle,
@@ -19,7 +21,7 @@
 #   stock   the SDK emulator's own `-accel off` beside QEMU and simee's own CPU, both boots; 3 rounds
 #
 # One at a time on a machine. A second start goes on where the first one stopped: steps that are done and rounds that are finished stay.
-# boot, ui, work, stock and unpatched run an arm's round again in which the host's other guests took too much, up to 6 times and after pauses
+# boot, ui, work, stock, unpatched and transfers run an arm's round again in which the host's other guests took too much, up to 6 times and after pauses
 # of 10 to 30 minutes. `HIVE DONE 3`: one had all 6, so the host is too noisy, and another start changes nothing.
 #
 # Everything is below $X86_HIVE_DIR (~/x86-hive): progress-PART.log, whose last line is `HIVE DONE <exit code>`, and out-steal/PART (out/PART for pulls and check) with
@@ -35,6 +37,7 @@ set -euo pipefail
 # What is compared. `soft` is also the build that starts QEMU.
 SOFT=a6bcd51aa656abdc0f31546b9cd8162cb3f66b28   # work/4841-soft-default: the switch, what users get
 COPIES=8e9917b36b86864af40f7126645dbec59caa2483 # work/4837-copies, which work/4837-check-links starts from
+MAIN=4e7f11803dab7886ab4a7c044688aff9ee85abfd   # main as it was merged into COPIES: they differ by the copied blocks alone
 LINKS=e1d094382222d6a7fded0c8a483ea89495746d6a  # work/4837-check-links
 # The guest's load programs (run 51953754805, `use-more`) and the apps (run 51797311094, `ondevice-android-apks`).
 FILES=refs/x86-hive/files
@@ -50,6 +53,7 @@ esac
 case $part in
   boot | ui | work) arms="qemu soft soft-copies" rounds=3 ;;
   pulls) arms="soft soft-copies" rounds=8 ;;
+  transfers) arms="soft-main soft-copies soft-again" rounds=8 maker=soft-main ;;
   check) arms="soft-base soft-links" rounds=3 ;;
   stock) arms="stock qemu soft" rounds=3 ;;
   unpatched) arms="qemu-unpatched qemu-built" rounds=3 ;;
@@ -180,6 +184,7 @@ build() {
     cp "$work/target/dist/emu" "$work/target/dist/simee" "$work/target/dist/examples/input_latency" "$work/bins/"
   else
     cp "$work/target/dist/emu" "$work/bins/emu-$name"
+    if [ -e "$work/target/dist/simee" ]; then cp "$work/target/dist/simee" "$work/bins/"; fi
     # Which name this tree's emu has for simee's own board.
     if grep -q 'Pick::Soft' "$tree/apps/emu/src/software.rs"; then
       echo native
@@ -206,6 +211,12 @@ provision() {
   mv "$ANDROID_AVD_HOME/bench.avd" "$ANDROID_AVD_HOME/bench.virgin"
 }
 
+# The image and AVD for `transfers`, whose second boots start from a disk that its first arm makes, not one of another part's.
+transfers() {
+  rm -rf "$ANDROID_AVD_HOME/bench.kept" "$ANDROID_AVD_HOME/bench.kept.by"
+  provision "$work/bins/emu-main" "$work/bins/emu-copies" "$work/bins/emu-again"
+}
+
 # The SDK emulator from Google's repository, checked against its manifest, in an SDK of its own beside the images and adb that all arms use.
 stock() {
   local sdk=$work/stock-sdk
@@ -229,7 +240,7 @@ qemus() {
   } >>"$work/bins/builds"
 }
 
-SETTINGS=$(printf '{"arms": "%s", "rounds": "%s", "windows": "", "loads": "", "gate": "yes", "prepare": "soft", "check": "3"}' "${ARMS:-$arms}" "${ROUNDS:-$rounds}")
+SETTINGS=$(printf '{"arms": "%s", "rounds": "%s", "windows": "", "loads": "", "gate": "yes", "prepare": "%s", "check": "3"}' "${ARMS:-$arms}" "${ROUNDS:-$rounds}" "${maker:-soft}")
 export SETTINGS
 # A guest whose blocks are compared is up to 100 times slower, and gives up on itself without this, as the soak found.
 if [ "$part" = check ]; then export EMU_TIMEOUT_MULTIPLIER=100; fi
@@ -246,6 +257,15 @@ if [ "$part" = check ]; then
   step build-base build base "$COPIES" -p simee-emu
   step build-links build links "$LINKS" -p simee-emu
   step provision-check provision "$work/bins/emu-base" "$work/bins/emu-links"
+elif [ "$part" = transfers ]; then
+  step files files
+  # simee itself takes one screenshot in each boot: any build of it will do.
+  more=()
+  [ -e "$work/bins/simee" ] || more=(-p simee)
+  step build-main build main "$MAIN" -p simee-emu ${more[@]+"${more[@]}"}
+  step build-copies build copies "$COPIES" -p simee-emu
+  step build-again build again "$MAIN" -p simee-emu
+  step provision-transfers transfers
 elif [ "$part" = stock ]; then
   step build-soft build soft "$SOFT" -p simee-emu -p simee
   # Another part may have done it here.

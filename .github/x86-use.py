@@ -15,7 +15,7 @@ Fixed on 2026-12-26, before the first run under the quiet gate:
 - A boot during which the host's memory changed (Hive adds some while a machine runs), or that left less than 1 GB of it available, makes the row
   unfit to publish too. boots.tsv has both for each boot. Without its file in cells/ a round's arm runs again at the next start.
 - A boot in which the host's own other guests took more than 1 % of its CPU time (steal) makes the row unfit to publish.
-- `boot`, `ui`, `work`, `stock` and `unpatched` repeat for steal; written on 2026-12-26 before any run used it. One arm in one round is a cell. A cell
+- `boot`, `ui`, `work`, `stock` and `unpatched`, and `transfers` since, repeat for steal; written on 2026-12-26 before any run used it. One arm in one round is a cell. A cell
   with any boot over that 1 % is thrown away whole and run again, after a pause of 10 minutes, then 20, then 30 each time. Nothing but the
   steal decides that: no result is looked at. A cell gets at most 6 tries, those before a restart included. After the sixth the part ends as "host too noisy", and none of
   its rows is claimed or published. Every cell thrown away stays in thrown/ with its results and its steal, and table.md says how many each arm lost.
@@ -40,6 +40,15 @@ Fixed on 2026-12-26, before the first run under the quiet gate:
   with the CPU's name and a link to the run (#453). Where a complete run has rows that can't be published, it is said which and why.
 - `pulls`: copies pass if the median of all pulls, and that of all pushes, is at most 5 % below the first arm's, and the share
   of transfers under 70 % of the first arm's median is at most 5 percentage points above the first arm's.
+- `transfers`, written on 2026-12-26 before its first run: `pulls` again with builds that differ by the copies alone, main 4e7f11803 as `soft-main` and
+  8e9917b36 as `soft-copies`, 8 rounds, and with `soft-again`, which is 4e7f11803 built a second time. The run of `pulls` at 1e3f31597 is void: its first
+  arm had later changes of main too. The rule and its limits are those of `pulls`, for the pulls and the pushes of all 8 rounds, and there is no answer
+  before the last. If `soft-again` passes, the answer is that of `soft-copies`. If it fails, equal builds fail by this rule, and the answer
+  is "not decided" whatever `soft-copies` did: that takes more transfers, not a softer limit. Shown beside it, and deciding nothing: how often
+  the rule fails when the 16 boots of the two equal builds are divided 8 and 8 in every way.
+  It repeats for steal as `boot` does. Of the 40 pushes and the 40 pulls each it has the CPU time of the vCPU's thread and of the other ones, and how
+  long the vCPU's waited for a CPU. After the answer, 12 boots that count for nothing above say what emu counts in the pulls alone: these builds print
+  their counters only when they end, so each arm has two boots with 200 pulls and two that idle for as long instead.
 - `stock`: the SDK emulator's own `-accel off` beside `qemu` and `soft`. For every arm alike a boot is over when `getprop sys.boot_completed` answers
   1 over adb, asked every 2 s, and the second boot is of the disk that the arm's own first boot of the round left. A boot that takes longer than
   3600 s, or whose emulator ends by itself, is a result of its own. One over the limit counts as 3600 s, in favor of the slower arm. Where the
@@ -54,6 +63,7 @@ Fixed on 2026-12-26, before the first run under the quiet gate:
 """
 
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -73,7 +83,7 @@ AVDS = Path(os.environ["ANDROID_AVD_HOME"])
 SERIAL = "emulator-5554"
 WORK = Path(os.environ.get("USE_DIR", ".")).resolve()
 # These run a cell again that lost too much to the host's other guests, by the rule at the top.
-REPEATING = sys.argv[-1] in ("boot", "ui", "work", "stock", "unpatched")
+REPEATING = sys.argv[-1] in ("boot", "ui", "work", "stock", "unpatched", "transfers")
 OUT = WORK / ("out-steal" if REPEATING else "out") / sys.argv[-1]
 BIN = WORK / "bins"
 APKS = WORK / "apks"
@@ -100,6 +110,8 @@ ARMS = {
 }
 # What each arm is compared with, and the rows that count: see the top.
 AGAINST = {"soft": "qemu", "soft-copies": "soft", "soft-links": "soft-base", "qemu-built": "qemu-unpatched"}
+if sys.argv[-1] == "transfers":
+    AGAINST = {"soft-copies": "soft-main", "soft-again": "soft-main"}
 if sys.argv[-1] == "stock":
     AGAINST = {"soft": "stock", "qemu": "stock"}
 # An SDK of the stock emulator's own, so that nothing else finds its libraries there.
@@ -172,6 +184,7 @@ java: hash maps and strings, later passes, ms""",
     "pulls": """adb push, MiB/s, median of 40 in a boot
 adb pull, MiB/s, median of 40 in a boot""",
 }
+COUNT["transfers"] = COUNT["pulls"]
 MORE_IS_BETTER = ("MiB/s", "frames a second")
 HIDDEN = "avx avx2 fma f16c bmi1 bmi2 movbe abm rdrand rdseed adx vaes pclmulqdq sse4a xsave xsaveopt".split()
 
@@ -257,6 +270,25 @@ def cpu_seconds(pid):
         except OSError:
             pass
     return total / TICK
+
+
+def threads(pid):
+    """Seconds so far of the threads of a process and all below it: the vCPUs' in user and in system mode and their wait for a CPU, and
+    all other threads' CPU time."""
+    vcpu_user = vcpu_system = waited = others = 0.0
+    for at in children(pid):
+        for task in Path(f"/proc/{at}/task").glob("[0-9]*"):
+            try:
+                name, _, rest = (task / "stat").read_text().partition("(")[2].rpartition(")")
+                user, system = (int(x) / TICK for x in rest.split()[11:13])
+                if not name.startswith("vcpu"):
+                    others += user + system
+                    continue
+                vcpu_user, vcpu_system = vcpu_user + user, vcpu_system + system
+                waited += int((task / "schedstat").read_text().split()[1]) / 1e9
+            except (OSError, IndexError):
+                pass
+    return {"the vCPU's thread, user": vcpu_user, "the vCPU's thread, system": vcpu_system, "all other threads": others, "the vCPU's thread waited for a CPU": waited}
 
 
 def memory(pid):
@@ -1440,43 +1472,131 @@ class Use:
 
     each = {}
 
+    @staticmethod
+    def rule(what, first, other):
+        """The rule of `pulls`: whether `other` passes against `first`, and the figures."""
+        limit = 0.7 * statistics.median(first)
+        low, base = (100 * sum(v < limit for v in x) / len(x) for x in (other, first))
+        ratio = statistics.median(other) / statistics.median(first)
+        return ratio >= 0.95 and low - base <= 5, (f"{what}: {len(other)}, median {statistics.median(other):.1f} MiB/s, {ratio:.3f} of "
+                                                  f"the first arm's; {low:.1f}% under {limit:.0f} MiB/s, the first arm {base:.1f}%")
+
     def compared(self):
         """All boots together, by the rule at the top."""
         self.each = {}
         for _, arm, what, value in self.samples:
             if what.startswith("each adb "):
                 self.each.setdefault((what.split(",")[0][9:], arm), []).append(value)
+        early = self.part == "transfers" and self.round < self.rounds
         for what in "push", "pull":
             first = self.each.get((what, self.arms[0]))
             for arm in self.arms if first else ():
                 if x := self.each.get((what, arm)):
-                    limit = 0.7 * statistics.median(first)
-                    low, base = (100 * sum(v < limit for v in y) / len(y) for y in (x, first))
-                    ratio = statistics.median(x) / statistics.median(first)
-                    passes = "" if arm == self.arms[0] else ": PASSES" if ratio >= 0.95 and low - base <= 5 else ": FAILS"
-                    say(f"COMPARED {what} {arm}: {len(x)}, median {statistics.median(x):.1f} MiB/s, {ratio:.3f} of "
-                        f"the first arm's; {low:.1f}% under {limit:.0f} MiB/s, the first arm {base:.1f}%{passes}")
+                    passes, said = self.rule(f"{what} {arm}", first, x)
+                    passes = "" if arm == self.arms[0] else ": no answer yet" if early else ": PASSES" if passes else ": FAILS"
+                    say(f"COMPARED {said}{passes}")
+
+    def answer_transfers(self):
+        """By the rule at the top, once all rounds are there."""
+        boots = {}
+        for r, arm, what, value in self.samples:
+            if what.startswith("each adb "):
+                boots.setdefault(arm, {}).setdefault(r, {}).setdefault(what.split(",")[0][9:], []).append(value)
+        if self.too_noisy() or any(len(boots.get(a, {})) < self.rounds or any(len(b.get(w, [])) != 40 for b in boots[a].values() for w in ("push", "pull")) for a in self.arms):
+            return say("ANSWER: none, as not every arm has 40 pushes and 40 pulls of every round")
+        joined = lambda some, what: [v for b in some for v in b[what]]  # noqa: E731
+        first, passes, text = list(boots[self.arms[0]].values()), {}, []
+        for arm in self.arms[1:]:
+            each = [self.rule(f"{w} {arm}", joined(first, w), joined(boots[arm].values(), w)) for w in ("push", "pull")]
+            passes[arm] = all(ok for ok, _ in each)
+            text += [f"- {said}: {'passes' if ok else 'fails'}" for ok, said in each]
+        equal, failed, ways = first + list(boots["soft-again"].values()), 0, 0
+        for chosen in itertools.combinations(range(len(equal)), len(first)):
+            one, other = [equal[i] for i in chosen], [equal[i] for i in range(len(equal)) if i not in chosen]
+            ways += 1
+            failed += not all(self.rule("", joined(one, w), joined(other, w))[0] for w in ("push", "pull"))
+        text.append(f"- the boots of the two equal builds, divided in half in all {ways} ways: the rule fails in {100 * failed / ways:.1f} % of them")
+        said = "NOT DECIDED: equal builds fail by this rule" if not passes["soft-again"] else "the copies PASS" if passes["soft-copies"] else "the copies FAIL"
+        (OUT / "answer.md").write_text("\n".join([f"**{said}**, on {cpu_model()}, {self.rounds} rounds", "", *text]) + "\n")
+        print("\n=== ANSWER", said, *text, "=== END", sep="\n", flush=True)
+
+    def data(self):
+        data = Path(os.environ["RUNNER_TEMP"]) / "64m"
+        if not data.exists():
+            data.write_bytes(os.urandom(64 << 20))
+        return str(data)
 
     def part_pulls(self, arm, name):
         """Transfers with 1 vCPU, 40 of each in one second boot: `ab` has three, which can all be slow ones."""
         self.cpus = 1
 
         def use(arm):
-            data = Path(os.environ["RUNNER_TEMP"]) / "64m"
-            if not data.exists():
-                data.write_bytes(os.urandom(64 << 20))
-            for what, args in ("push", (str(data), "/data/local/tmp/64m")), ("pull", ("/data/local/tmp/64m", str(data) + ".back")):
+            data = self.data()
+            for what, args in ("push", (data, "/data/local/tmp/64m")), ("pull", ("/data/local/tmp/64m", data + ".back")):
                 each = []
+                before, stolen, start = threads(self.emu.pid), steal(), time.monotonic()
                 for _ in range(40):
                     began = time.monotonic()
                     adb(what, *args)
                     each.append(64 / (time.monotonic() - began))
+                took, stolen, after = time.monotonic() - start, steal() - stolen, threads(self.emu.pid)
                 say(f"{arm} {self.round} {what}: {' '.join(str(round(x)) for x in each)}")
                 self.add(arm, f"adb {what}, MiB/s, median of 40 in a boot", statistics.median(each))
+                self.add(arm, f"40 of adb {what}: seconds", took)
+                self.add(arm, f"40 of adb {what}: the host's other guests took, s", stolen)
+                for who in after:
+                    self.add(arm, f"40 of adb {what}: {who}, s", after[who] - before[who])
                 for one in each:
                     self.samples.append((self.round, arm, f"each adb {what}, MiB/s", one))
 
         self.used(arm, name, use)
+
+    part_transfers = part_pulls
+
+    def counting(self):
+        """What emu counts in the pulls alone: boots with 200 of them, less boots that idle for as long. Nothing here is compared by time."""
+        folder, pulls = OUT / "counting", 200
+        folder.mkdir(exist_ok=True)
+        self.cpus = 1
+        for n in 1, 2:
+            for arm in self.arms[n - 1:] + self.arms[: n - 1]:
+                for kind in "pulls", "idle":
+                    to = folder / f"{n}-{arm}-{kind}.json"
+                    if to.exists():
+                        continue
+                    got = {}
+
+                    def use(arm, kind=kind, got=got, n=n):
+                        data = self.data()
+                        adb("push", data, "/data/local/tmp/64m")
+                        began = time.monotonic()
+                        if kind == "pulls":
+                            for _ in range(pulls):
+                                adb("pull", "/data/local/tmp/64m", data + ".back")
+                        else:
+                            time.sleep(json.loads((folder / f"{n}-{arm}-pulls.json").read_text())["took"])
+                        got["took"] = time.monotonic() - began
+
+                    kept = self.samples, self.notes, self.broken, self.boots
+                    self.samples, self.notes, self.broken, self.boots = [], {}, [], []
+                    self.used(arm, f"count-{arm}-{n}-{kind}", use)
+                    broken = self.broken
+                    self.samples, self.notes, self.broken, self.boots = kept
+                    said = re.search(r"vcpu0 Counters {([^{}\[]*)", self.log.read_text(errors="replace"))
+                    if "took" not in got or not said:
+                        return say(f"no counts of the pulls alone: {self.log.name} has none; {broken}")
+                    got["counters"] = {k: int(v) for k, v in re.findall(r"(\w+): (\d+)", said[1]) if k != "spent"}
+                    to.write_text(json.dumps(got))
+        found = {(a, k): [json.loads((folder / f"{n}-{a}-{k}.json").read_text()) for n in (1, 2)] for a in self.arms for k in ("pulls", "idle")}
+        text = ["What emu counts in one pull of 64 MiB: of each of two boots with 200 pulls, less the same arm's boot that idled for as long.", "",
+                "| | " + " | ".join(self.arms) + " |", "|---" * (len(self.arms) + 1) + "|"]
+        for what in found[self.arms[0], "pulls"][0]["counters"]:
+            each = {a: [(p["counters"][what] - i["counters"][what]) / pulls for p, i in zip(found[a, "pulls"], found[a, "idle"])] for a in self.arms if what in found[a, "pulls"][0]["counters"]}
+            if any(any(v) for v in each.values()):
+                text.append(f"| {what} | " + " | ".join(", ".join(f"{v:.4g}" for v in each[a]) if a in each else "" for a in self.arms) + " |")
+        text.append("| seconds a pull | " + " | ".join(", ".join(f"{p['took'] / pulls:.3f}" for p in found[a, "pulls"]) for a in self.arms) + " |")
+        (OUT / "counting.md").write_text("\n".join(text) + "\n")
+        print("\n=== COUNTED", *text, "=== END", sep="\n", flush=True)
 
     def part_profile(self, arm, name):
         def use(arm):
@@ -1617,6 +1737,8 @@ class Use:
             if self.gated:
                 self.warm_up()
             self.all_rounds()
+            if self.part == "transfers":
+                self.counting()
         finally:
             # A step that ended the run may have left its device.
             if getattr(self, "emu", None) and self.emu.poll() is None:
@@ -1723,7 +1845,11 @@ class Use:
         by, builds = AVDS / "bench.kept.by", BIN / "builds"
         for what, file in ("The disk of the second boots", by), ("The builds", builds):
             if file.exists():
-                self.notes[what] = {"all": {" ".join(file.read_text().split()): 1}}
+                lines = file.read_text().splitlines()
+                if self.part == "transfers" and file == builds:
+                    # A machine that ran another part has more.
+                    lines = [x for x in lines if f"soft-{x.split(' ')[0]}" in self.arms]
+                self.notes[what] = {"all": {" ".join(" ".join(lines).split()): 1}}
         # Those of an earlier start too, which `add` didn't write now.
         (OUT / "samples.tsv").write_text("".join("\t".join(map(str, x)) + "\n" for x in self.samples))
         shown = self.samples
@@ -1734,6 +1860,8 @@ class Use:
         self.compared()
         if self.part == "check":
             self.answer_check()
+        if self.part == "transfers" and self.round == self.rounds:
+            self.answer_transfers()
 
 
 def cpu_model():
