@@ -355,7 +355,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "create",
-        "name, platform?(ios|android), form_factor?, boot?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime?(default: the newest installed runtime of the device type's OS; `26.5` and `iOS 26` match), profile?(slim|automobile), set?; Android: lcd?(WxH[@DPI]), ram_mb?, heap_mb?, cores?, disk_mb?, system_image?(default: the newest installed image that fits the form factor, the host ABI first; an API level such as `36` takes the default tag and the host ABI; giving one implies platform android), install?, confirm?, accept_android_sdk_license?, device?(pixel_fold|surface_duo)",
+        "name, platform?(ios|android), form_factor?, boot?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime?(default: the newest installed runtime of the device type's OS; `26.5` and `iOS 26` match), profile?(slim|automobile), backend?(auto|native|stock), set?; Android: lcd?(WxH[@DPI]), ram_mb?, heap_mb?, cores?, disk_mb?, system_image?(default: the newest installed image that fits the form factor, the host ABI first; an API level such as `36` takes the default tag and the host ABI; giving one implies platform android), install?, confirm?, accept_android_sdk_license?, device?(pixel_fold|surface_duo)",
         "Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. \
          iOS: profile writes that set of daemons off before the first boot (`automobile`: wallpaper, widgets and Live Activities, \
          as AutoMobile provisions a simulator; returned as `profile` with `applied` and `reason` on every runtime: `true` on iOS 18.6 and newer (measured to read the file), \
@@ -381,7 +381,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "delete",
-        "device; iOS: set?",
+        "device; iOS: backend?(auto|native|stock), set?",
         "Delete a device. Every link it is in goes first (each peer's copy, CoreSimulator's pair), so none is left broken: \
          returns null, or `unlinked` (the link ids) and `teardown` as `unlink` returns them when it had links; \
          an unlink that fails leaves the device in place",
@@ -687,7 +687,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "clone",
-        "device, name, admission?(ignore|refuse), created_by?; iOS: set?",
+        "device, name, admission?(ignore|refuse), created_by?; iOS: backend?(auto|native|stock), set?",
         "Create a device as a copy of a shut-down one. iOS: a simulator (data, settings, apps; APFS clones of its files); Android: an AVD \
          from a golden that has booted under simee (copy-on-write clones of its disks). A booted-once template's copies skip the \
          first-boot work. iOS: the copy is then relocated (#3278): the template's UDID in its data (the LaunchServices store, \
@@ -791,14 +791,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "shutdown",
-        "device; iOS: set?, force?",
+        "device; iOS: backend?(auto|native|stock), set?, force?",
         "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: \
-         true asks the service whatever the state, then stops what's left of its launchd_sim tree, re-parented \
-         ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL)",
+         true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how \
+         many), killed (of those, by SIGKILL)",
     ),
     (
         "erase",
-        "device; iOS: set?",
+        "device; iOS: backend?(auto|native|stock), set?",
         "Erase content and settings (shut down first). Android: simee's user data (the userdata, cache and metadata disks in \
          `<avd>/simee/`) is removed and cloned again from the image's golden when one has the AVD's shape, so the next boot is \
          warm; without one the next boot is a first boot. The AVD keeps its name and config, and the stock emulator's own files \
@@ -1000,7 +1000,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screen",
-        "device, display?(main|outer|inner|carplay|car); iOS: set?, panel?",
+        "device, display?(main|outer|inner|carplay|car|<key>); iOS: set?, panel?",
         "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned)",
     ),
     (
@@ -1016,8 +1016,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screenshot",
-        "device, path?, display?(main|outer|inner|carplay|car), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
-        "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG \
+        "device, path?, display?(main|outer|inner|carplay|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
+        "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start; <key>: a display `observe` lists (Android). For an agent, a scaled JPEG \
          (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) \
          shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; format hash answers only `hash`, text that changes when the pixels do, for a caller that polls: compare it with another from the same device, shape and backend; a resized image adds \
          image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take \
@@ -1591,14 +1591,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tap",
-        "device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
+        "device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car|<key>), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
         "Tap at pixels (coordinate_space normalized: 0-1 of the screen, percent: 0-100), or on the element `selector` names, held hold_ms (default: iOS 10, Android 8). A selector is {text, elementId, \
          testTag, contentDescription or className, plus match?, index?, container?} (docs/api.md), looked for search_ms (default 0) in a fresh \
          observe; no match sends nothing. ensure_checked taps a switch or checkbox only when it isn't in that state, and checks that it flipped",
     ),
     (
         "swipe",
-        "device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
+        "device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car|<key>), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
         "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the \
          screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher \
          and Control Center; on iOS edge also goes with pixels. return: true comes back to the start in the same touch, after return_pause_ms \
@@ -1680,30 +1680,34 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "open_url",
-        "device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, set?",
+        "device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, backend?(auto|native|stock), set?",
         "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\"",
     ),
     (
         "install",
-        "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, \
-         allow_destructive_recovery?, backend?(auto|native|stock); iOS: set?",
+        "device, path | existing, if_changed?, reset_data?, backend?(auto|native|stock); Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, \
+         allow_destructive_recovery?; iOS: set?",
         "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build \
          ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. \
          allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer",
     ),
     (
         "uninstall",
-        "device, bundle_id; Android: user?, keep_data?, signing_sha256?; iOS: set?",
+        "device, bundle_id; Android: user?, keep_data?, signing_sha256?; iOS: backend?(auto|native|stock), set?",
         "Uninstall an app (Android: the package name; `pm uninstall`). keep_data: `-k`; signing_sha256: the certificates it must have",
     ),
     (
         "launch",
-        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, \
-         flags?, user?, wait_foreground?, backend?(auto|native|stock)",
+        "device, bundle_id, restart?, malloc_stack_logging?, backend?(auto|native|stock); iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, \
+         flags?, user?, wait_foreground?",
         "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). \
          wait_foreground: 30 s. nav_reader: native only (#4139)",
     ),
-    ("terminate", "device, bundle_id; Android: user?; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
+    (
+        "terminate",
+        "device, bundle_id; Android: user?; iOS: backend?(auto|native|stock), set?",
+        "Terminate an app (Android: `am force-stop`)",
+    ),
     // An app's lifecycle (#2442): AutoMobile's AppStateWaiter, LaunchForegroundWait, AppLifecycle and CrashApp.
     (
         "app_state",
@@ -1796,7 +1800,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "appearance",
-        "device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: set?",
+        "device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: backend?(auto|native|stock), set?",
         "Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end \
          puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used}",
     ),
@@ -1817,7 +1821,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "location",
-        "device, latitude | clear, longitude?; iOS: set?",
+        "device, latitude | clear, longitude?; iOS: backend?(auto|native|stock), set?",
         "Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one \
          (simee's emulator; the stock console can't), and an app can still read the last known one",
     ),
@@ -1857,7 +1861,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "push",
-        "device, bundle_id, payload; iOS: set?",
+        "device, bundle_id, payload; iOS: backend?(auto|native|stock), set?",
         "Deliver a push to an app. iOS: an APNs payload (object). Android: an FCM message, {data, notification}: delivered to the \
          app's Firebase receiver (com.google.android.c2dm.intent.RECEIVE) as Google Play services delivers one, as root (adbd's or \
          `su 0`, which google_apis images have); data values are sent as strings, and notification's fields (FCM v1's names: title, \
@@ -1866,7 +1870,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "status_bar",
-        "device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?, read?; iOS: set?; Android: hide_notifications?:bool",
+        "device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?, read?; iOS: backend?(auto|native|stock), set?; Android: hide_notifications?:bool",
         "Override status bar. read: true sets nothing and answers {overridden, overrides}: on iOS the overrides in place, by the \
          parameters that set them; on Android whether demo mode is on, with overrides null, since SystemUI doesn't say what its \
          demo mode shows. Android: SystemUI's demo mode, which replaces the whole status bar: time as a time of day (HH:MM); \
@@ -1874,10 +1878,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Android's 0-4; searching and failed show no bars; charging and charged show the battery plugged in; no operator (the \
          demo status bar has no carrier name); hide_notifications hides the notification icons (false shows them)",
     ),
-    ("clear_status_bar", "device; iOS: set?", "Remove status bar overrides (Android: leaves demo mode)"),
+    ("clear_status_bar", "device; iOS: backend?(auto|native|stock), set?", "Remove status bar overrides (Android: leaves demo mode)"),
     (
         "content_size",
-        "device, size?; iOS: set?",
+        "device, size?; iOS: backend?(auto|native|stock), set?",
         "Dynamic Type size (name or 0-11); without size it only reads the one in force. Android: `settings put system font_scale` at the size's scale (large 1.0, \
          extra-large 1.15, extra-extra-large 1.3, up to 2.0; docs/api.md \"Android settings\"), or size reset (Android only) to \
          delete it; returns {size, font_scale, commands} as read back",

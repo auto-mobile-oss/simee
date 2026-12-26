@@ -12,6 +12,7 @@ use sim_core::boot_watch::{IfStuck, Overran, SERVICE, WATCHDOG, Watchdog, boot_c
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{apple_kind, apple_type_form_factor};
 use sim_core::hid::Orientation;
+use sim_core::ios_status_bar::StatusBar;
 use sim_core::platform::Platform;
 
 use crate::display::Display;
@@ -244,20 +245,6 @@ mod developer_dir_tests {
         assert!(msg.contains("/nonexistent/Xcode.app/Contents/SharedFrameworks/"), "{msg}");
         assert!(msg.contains("/nonexistent/Xcode.app/Contents/Developer/Library/PrivateFrameworks/"), "{msg}");
     }
-}
-
-/// Status bar overrides. Raw values follow the service's enums: data network 0 = hidden, 1 = Wi-Fi,
-/// 2 = 3G, 3 = 4G, 4 = LTE, 5 = LTE-A, 6 = LTE+, 7 = 5G, 8 = 5G+, 9 = 5G UWB, 10 = 5G UC; Wi-Fi and
-/// cellular modes 0 = not supported, 1 = searching, 2 = failed, 3 = active; battery state
-/// 0 = charging, 1 = charged, 2 = discharging.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StatusBar {
-    pub time: Option<String>,
-    pub data_network: Option<u64>,
-    pub wifi: Option<(u64, u64)>,
-    pub cellular: Option<(u64, u64)>,
-    pub operator: Option<String>,
-    pub battery: Option<(u64, u64)>,
 }
 
 /// Output of a process run inside the device.
@@ -680,6 +667,21 @@ impl Context {
         done.map_err(|e| rt::service_error("rename", &e))
     }
 
+    /// Whether this CoreSimulator has what [`Context::create`] calls.
+    pub fn can_create(&self) -> Result<()> {
+        rt::require(&self.set, sel!(createDeviceWithType:runtime:name:error:))
+    }
+
+    /// Whether this CoreSimulator has what [`Context::clone_device`] calls.
+    pub fn can_clone(&self) -> Result<()> {
+        rt::require(&self.set, sel!(cloneDevice:name:error:))
+    }
+
+    /// Whether this CoreSimulator has what [`Context::delete`] calls.
+    pub fn can_delete(&self) -> Result<()> {
+        rt::require(&self.set, sel!(deleteDevice:error:))
+    }
+
     /// Deletes a device and its data.
     pub fn delete(&self, device: &Device) -> Result<()> {
         rt::require(&self.set, sel!(deleteDevice:error:))?;
@@ -958,6 +960,53 @@ unsafe extern "C" {
 }
 
 /// Runs a `BOOL`-returning, `NSError**`-taking device method by name.
+/// A CoreSimulator call behind a method that also has a `simctl` path, for [`Device::offers`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SimCall {
+    Location,
+    ClearLocation,
+    Appearance,
+    ContentSize,
+    ReadContentSize,
+    Push,
+    OpenUrl,
+    StatusBar,
+    ReadStatusBar,
+    ClearStatusBar,
+    Install,
+    Uninstall,
+    Terminate,
+    Launch,
+    Shutdown,
+    Erase,
+}
+
+impl SimCall {
+    fn selector(self) -> Sel {
+        match self {
+            SimCall::Location => sel!(setLocationWithLatitude:andLongitude:error:),
+            SimCall::ClearLocation => sel!(clearSimulatedLocationWithError:),
+            SimCall::Appearance => sel!(setUIInterfaceStyle:error:),
+            SimCall::ContentSize => sel!(setContentSizeCategory:error:),
+            SimCall::ReadContentSize => sel!(currentContentSizeCategory),
+            SimCall::Push => sel!(sendPushNotificationForBundleID:jsonPayload:error:),
+            SimCall::OpenUrl => sel!(openURL:error:),
+            // One of five that came together.
+            SimCall::StatusBar => sel!(overrideStatusBarTimeString:error:),
+            SimCall::ReadStatusBar => {
+                sel!(currentStatusBarOverridesForTimeString:dataNetworkType:wiFiMode:wiFiBars:cellularMode:operatorName:cellularBars:batteryState:batteryLevel:showNotCharging:error:)
+            }
+            SimCall::ClearStatusBar => sel!(clearStatusBarOverrides:error:),
+            SimCall::Install => sel!(installApplication:withOptions:error:),
+            SimCall::Uninstall => sel!(uninstallApplication:withOptions:error:),
+            SimCall::Terminate => sel!(terminateApplicationWithID:error:),
+            SimCall::Launch => sel!(launchApplicationWithID:options:error:),
+            SimCall::Shutdown => sel!(shutdownWithError:),
+            SimCall::Erase => sel!(eraseContentsAndSettingsWithError:),
+        }
+    }
+}
+
 macro_rules! device_call {
     ($self:ident, $op:literal, $($sel:ident : $arg:expr),+) => {{
         rt::require(&$self.obj, sel!($($sel:)+ error:))?;
@@ -1277,6 +1326,12 @@ impl Device {
             Appearance::Dark => 2,
         };
         device_call!(self, "set appearance", setUIInterfaceStyle: style)
+    }
+
+    /// Whether the CoreSimulator in use has `call`: [`Error::Unavailable`], naming it, when it doesn't.
+    /// Nothing reaches the device.
+    pub fn offers(&self, call: SimCall) -> Result<()> {
+        rt::require(&self.obj, call.selector())
     }
 
     /// Sets the simulated location.

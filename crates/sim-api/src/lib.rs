@@ -36,6 +36,7 @@ mod android_controls;
 mod android_crash;
 mod android_ctrlproxy;
 mod android_display_profile;
+mod android_displays;
 mod android_fault;
 mod android_files;
 mod android_fingerprint;

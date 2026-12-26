@@ -1251,10 +1251,6 @@ fn property(method: &str, param: &Param) -> Value {
     if param.name == "frame" && matches!(method, "tap" | "swipe") {
         notes.push("observe's epoch:seq; a stale one is refused".to_owned());
     }
-    // Two backends (#2428): one note for every method that takes it.
-    if param.name == "backend" {
-        notes.push(sim_core::backend::Requested::NOTE.to_owned());
-    }
     if let Some(only) = param.only {
         notes.push(format!("{only} only"));
     }
@@ -1376,7 +1372,10 @@ mod tests {
         assert_eq!(tap["required"], json!(["device"]), "a point or a selector");
         assert_eq!(tap["properties"]["x"]["type"], "number");
         assert_eq!(tap["properties"]["hold_ms"]["type"], "integer");
-        assert_eq!(tap["properties"]["display"]["enum"], json!(["main", "outer", "inner", "carplay", "car"]));
+        // Android's app-created displays have keys of their own (#4101): the names, but no closed list.
+        assert_eq!(tap["properties"]["display"]["type"], "string");
+        assert_eq!(tap["properties"]["display"]["description"], "main|outer|inner|carplay|car|<key>");
+        assert_eq!(schema("scroll")["properties"]["display"]["enum"][0], "main");
         assert_eq!(tap["properties"]["device"]["description"], "UDID, name or `booted`");
         assert_eq!(schema("devices").get("required"), None, "every parameter is optional");
         assert_eq!(schema("help"), json!({"type": "object", "properties": {}}));
