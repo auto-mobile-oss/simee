@@ -21,7 +21,7 @@ PORT = "5554"
 SOFT_LINE = "guest CPU is simee's own x86-64 CPU"
 LATE = 90
 LIMIT = {"soft": 1200, "kvm": 300}
-FIELDS = "image shape cpu try boot result boot_s emu_s drawn settings late renderer kernels system_servers ages crashes tombstones dropped anrs faults fatal mib note".split()
+FIELDS = "image shape cpu try boot result boot_s emu_s drawn settings late renderer kernels system_servers ages crashes tombstones dropped aborts anrs faults fatal mib note".split()
 
 
 def plan():
@@ -68,6 +68,11 @@ def boot(emu, cpu, avd, once, d):
     start = time.monotonic()
     with open(log, "wb") as f:
         p = subprocess.Popen(cmd, stdout=f, stderr=f)
+    # `-logcat-output` stays empty on a user build (TV, Wear, Play Store): adb's own logcat has those too.
+    adb_cat = d / "adb-logcat"
+    follow = f'while :; do timeout 1800 "$ANDROID_HOME/platform-tools/adb" -s emulator-{PORT} logcat -b all -v threadtime; sleep 2; done'
+    with open(adb_cat, "wb") as f:
+        reader = subprocess.Popen(["bash", "-c", follow], stdout=f, stderr=subprocess.DEVNULL, start_new_session=True)
     while True:
         took = time.monotonic() - start
         if m := re.search(r"emu: boot completed in ([\d.]+)s", text(log)):
@@ -117,12 +122,15 @@ def boot(emu, cpu, avd, once, d):
             adb("shell", "uptime; getprop; ps -A -o PID,PPID,ETIME,TIME,NAME; ls -l /data/anr; dmesg | tail -300", limit=90)
         )
         (d / "dropbox.txt").write_text(adb("shell", "dumpsys dropbox", limit=60))
+        (d / "crashed.txt").write_text(adb("shell", "dumpsys dropbox --print SYSTEM_TOMBSTONE", limit=60))
         # A user build has no su: its crashes are in the logcat and in the drop box alone.
         (d / "tombstones.txt").write_text(adb("shell", "su 0 sh -c 'ls -l /data/tombstones; cat /data/tombstones/tombstone_0?'", limit=120))
         host = subprocess.run(f"cat /proc/loadavg; free -m; df -h /; top -H -b -n1 -p {p.pid} | head -60", shell=True, capture_output=True)
         (d / "host.txt").write_bytes(host.stdout)
         if m := re.search(r"VmHWM:\s+(\d+)", Path(f"/proc/{p.pid}/status").read_text() if p.poll() is None else ""):
             row["mib"] = int(m[1]) // 1024
+    os.killpg(reader.pid, signal.SIGKILL)
+    reader.wait()
     if p.poll() is None:
         p.send_signal(signal.SIGINT)
         try:
@@ -133,7 +141,10 @@ def boot(emu, cpu, avd, once, d):
             row["note"] += " didn't stop on SIGINT"
     elif alive:
         row["note"] += f" emu ended on its own with {p.returncode}"
-    said, cat = text(log), text(logcat)
+    said, cat = text(log), text(adb_cat)
+    if cat.count("\n") < 1000:
+        row["note"] += f" adb logcat has {cat.count(chr(10))} lines"
+        cat += text(logcat)
     count = lambda pattern, where: len(re.findall(pattern, where))
     row["kernels"] = count(r"Linux version \d", said)
     row["sf_starts"] = count(r"SurfaceFlinger is starting", cat)
@@ -142,11 +153,12 @@ def boot(emu, cpu, avd, once, d):
     row["system_servers"] = m[1] if m else "-"
     ages = {l.split()[4]: l.split()[2] for l in text(d / "state.txt").splitlines() if re.search(r"^ *\d+ .* (init|surfaceflinger|zygote64|system_server)$", l)}
     row["ages"] = " ".join(f"{k}={v}" for k, v in ages.items())
-    crashed = Counter(re.findall(r">>> (\S+) <<<", cat))
+    crashed = Counter(n for _, n in set(re.findall(r"pid: (\d+), tid: \d+, name: .*>>> (\S+) <<<", cat)))
     row["crashes"] = ", ".join(f"{k} x{n}" for k, n in crashed.items()) or "none"
     row["tombstones"] = len(re.findall(r" tombstone_\d+$", text(d / "tombstones.txt"), re.M))
     row["dropped"] = len(re.findall(r"_TOMBSTONE\b", text(d / "dropbox.txt")))
-    anrs = Counter(re.findall(r"ActivityManager: ANR in (\S+)", cat))
+    row["aborts"] = str(dict(Counter(re.findall(r"Service '([^']+)' \(pid \d+\) received SIG(?:ABRT|SEGV|BUS|ILL|TRAP|FPE)", said))))
+    anrs = Counter(n for _, n in set(re.findall(r"(\d\d:\d\d:\d\d\.\d+) .*ActivityManager: ANR in (\S+)", cat)))
     row["anrs"] = ", ".join(f"{k} x{n}" for k, n in anrs.items()) or "none"
     fatal = Counter(re.findall(r"FATAL EXCEPTION: (.+)", cat))
     row["fatal"] = ", ".join(f"{k.strip()} x{n}" for k, n in fatal.items()) or "none"
