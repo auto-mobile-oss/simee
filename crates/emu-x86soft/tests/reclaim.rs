@@ -329,6 +329,10 @@ fn program(a: &mut CodeAssembler, again: &mut CodeLabel) -> Asm {
     a.mov(ebp, r15d)?;
     a.shl(ebp, OWN.trailing_zeros())?;
     a.add(rbp, rdi)?;
+    // Its word or its string, never both: the second of two stores would find the page dirty.
+    let [mut string, mut whole, mut same, mut rewrite] = std::array::from_fn(|_| a.create_label());
+    a.test(r9d, 0x30_0000)?;
+    a.jz(string)?;
     a.mov(rax, qword_ptr(rbp))?;
     expect(a, rax, LAST, MAY, 2)?;
     a.lea(rcx, qword_ptr(rax + 1))?;
@@ -352,10 +356,10 @@ fn program(a: &mut CodeAssembler, again: &mut CodeLabel) -> Asm {
     a.set_label(&mut written)?;
     a.mov(qword_ptr(r12 + rbx * 8 + LAST), rcx)?;
 
-    // Now and then the string: read by `rep movs`, compared with that by `repe cmps`, and written anew by `rep stos`.
-    let [mut whole, mut same, mut rewrite] = std::array::from_fn(|_| a.create_label());
-    a.test(r9d, 0x70_0000)?;
-    a.jnz(*again)?;
+    a.jmp(*again)?;
+
+    // Read by `rep movs`, compared with that by `repe cmps`, and written anew by `rep stos`.
+    a.set_label(&mut string)?;
     a.lea(rsi, qword_ptr(rbp + STRING))?;
     a.lea(rdi, qword_ptr(r12 + BUFFER))?;
     a.mov(ecx, STRING_WORDS)?;
