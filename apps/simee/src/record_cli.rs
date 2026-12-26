@@ -199,8 +199,8 @@ pub struct ExportArgs {
 #[derive(clap::Args, Debug)]
 pub struct EventsArgs {
     id: String,
-    /// events, logs, network or perf.
-    #[arg(long, value_parser = ["events", "logs", "network", "perf"])]
+    /// events, logs, network, perf or signposts.
+    #[arg(long, value_parser = ["events", "logs", "network", "perf", "signposts"])]
     track: String,
     /// The log file, when the recording has several (logs only).
     #[arg(long)]

@@ -25,7 +25,6 @@ use emu_x86math::{ENTRY, INDEX_SHIFT, PAGE, page_tag, tlb_offset};
 
 use crate::emit::{A, Address, Alu, Asm, Bytes, NE, Opcode, Rm};
 use crate::flow::Cold;
-use crate::moved::What;
 use crate::regs::{Home, RBP, RSP, SCRATCH, SCRATCH2, STACK, home};
 use crate::{Gen, Tally, area};
 
@@ -56,11 +55,8 @@ const LINE: u16 = 64;
 pub(crate) enum Place {
     /// rsp and a constant.
     Stack(i32),
-    /// Known when the block is translated: absolute, or relative to RIP.
-    Fixed {
-        va: u64,
-        relative: bool,
-    },
+    /// Known when the block is translated: relative to RIP, or absolute.
+    Fixed(u64),
     Other(Sum),
     /// The 4 or 8 bytes with the bit that a register numbers, from a sum on.
     Bit(Sum, u8, u8),
@@ -100,7 +96,7 @@ impl Place {
         }
         let (base, index) = (base.flatten(), index.flatten());
         match (base, index, segment) {
-            (None, None, None) => return Some(Place::Fixed { va: m.disp, relative: m.rip_relative }),
+            (None, None, None) => return Some(Place::Fixed(m.disp)),
             (Some(RSP), None, None) if !narrow => return Some(Place::Stack(m.disp as i32)),
             // Relative to RIP and to a segment: the sum doesn't fit a displacement. Compilers don't write it.
             (None, None, Some(_)) if i32::try_from(m.disp as i64).is_err() => return None,
@@ -114,7 +110,7 @@ impl Place {
     /// locked one that crosses a line.
     pub fn fits(self, access: Access) -> bool {
         let within = if access.locked { LINE.into() } else { PAGE };
-        if let Place::Fixed { va, .. } = self { va % within + u64::from(access.size) <= within } else { true }
+        if let Place::Fixed(va) = self { va % within + u64::from(access.size) <= within } else { true }
     }
 
     /// Where bit `number` is, a register's value, counted from here in words of `size` bytes. `None` where this doesn't know a form.
@@ -122,7 +118,7 @@ impl Place {
         let sum = |base| Sum { base, index: None, disp: 0, segment: None, narrow: false };
         Some(match self {
             Place::Stack(disp) => Place::Bit(Sum { disp, ..sum(Some(RSP)) }, number, size),
-            Place::Fixed { va, .. } => Place::Bit(Sum { disp: i32::try_from(va as i64).ok()?, ..sum(None) }, number, size),
+            Place::Fixed(va) => Place::Bit(Sum { disp: i32::try_from(va as i64).ok()?, ..sum(None) }, number, size),
             Place::Other(s) => Place::Bit(s, number, size),
             Place::Bit(..) => return None,
         })
@@ -132,8 +128,7 @@ impl Place {
     pub fn address(self, asm: &mut Asm) {
         match self {
             Place::Stack(disp) => add_constant(asm, STACK, disp),
-            Place::Fixed { va, relative: true } => asm.own_address(SCRATCH, va),
-            Place::Fixed { va, .. } => asm.constant(SCRATCH, va),
+            Place::Fixed(va) => asm.constant(SCRATCH, va),
             Place::Other(s) => s.address(asm),
             Place::Bit(s, number, size) => {
                 s.address(asm);
@@ -147,14 +142,7 @@ impl Place {
     pub fn offset(self, asm: &mut Asm, to: u8, size: u8) {
         match self {
             Place::Stack(disp) => asm.lea(to, Address { base: Some(STACK), index: None, disp }, size),
-            Place::Fixed { va, relative } if size == 4 => {
-                asm.constant(to, va & 0xffff_ffff);
-                if relative {
-                    asm.moves(4, What::Low);
-                }
-            }
-            Place::Fixed { va, relative: true } => asm.own_address(to, va),
-            Place::Fixed { va, .. } => asm.constant(to, va),
+            Place::Fixed(va) => asm.constant(to, if size == 4 { va & 0xffff_ffff } else { va }),
             Place::Other(s) | Place::Bit(s, ..) => {
                 let sum = s.registers(asm);
                 asm.lea(to, sum, if s.narrow { 4 } else { size });
@@ -243,7 +231,7 @@ impl Gen<'_> {
         self.tally(
             match place {
                 Place::Stack(_) => Tally::Stack,
-                Place::Fixed { .. } => Tally::Fixed,
+                Place::Fixed(_) => Tally::Fixed,
                 Place::Other(_) | Place::Bit(..) => Tally::Table,
             },
             1,
@@ -272,9 +260,9 @@ impl Gen<'_> {
                 );
                 (self.asm.here() - 13, Rm::at(SCRATCH, 0))
             }
-            Place::Fixed { va, relative } => {
+            Place::Fixed(va) => {
                 self.counts.fixed += 1;
-                (self.fixed(va, relative, tag), Rm::at(SCRATCH, (va % PAGE) as i32))
+                (self.fixed(va, tag), Rm::at(SCRATCH, (va % PAGE) as i32))
             }
             Place::Other(_) | Place::Bit(..) => {
                 self.counts.table += 1;
@@ -388,26 +376,17 @@ impl Gen<'_> {
 
     /// The check of an address known now, whose access stays in its page: the tag is a constant, and so
     /// is the slot. Leaves the host page in [`SCRATCH`].
-    fn fixed(&mut self, va: u64, relative: bool, tag: usize) -> u32 {
+    fn fixed(&mut self, va: u64, tag: usize) -> u32 {
         let slot = self.table() + tlb_offset(va, MASK) as usize;
         let page = page_tag(va);
         if let Ok(short) = i32::try_from(page as i64) {
             self.asm.alu_imm(Alu::Cmp, Rm::area(slot + tag), short, 8);
         } else {
             self.asm.constant(SCRATCH, page);
-            if relative {
-                self.asm.moves(8, What::Address);
-            }
             self.asm.alu(Alu::Cmp, SCRATCH, Rm::area(slot + tag), 8);
-            if relative {
-                self.asm.moves(4, What::Entry);
-            }
         }
         let slow = self.asm.jcc(NE);
         self.asm.load(SCRATCH, Rm::area(slot + HOST_PAGE), 8);
-        if relative {
-            self.asm.moves(4, What::Entry);
-        }
         slow
     }
 
@@ -419,7 +398,7 @@ impl Gen<'_> {
         let word = area::access(self.mode, m.access.size.into(), m.access.write, kept);
         self.asm.constant(SCRATCH2, word.into());
         self.call(area::stub::MISS);
-        if let Place::Fixed { .. } = m.place {
+        if let Place::Fixed(_) = m.place {
             self.asm.mov(SCRATCH, SCRATCH2);
         } else {
             self.asm.lea(SCRATCH, Address { base: Some(SCRATCH), index: Some((SCRATCH2, 0)), disp: 0 }, 8);

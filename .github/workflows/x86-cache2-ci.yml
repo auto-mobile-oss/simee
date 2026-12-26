@@ -34,17 +34,20 @@ jobs:
       - if: ${{ !cancelled() }}
         run: |
           cargo clippy --locked -p simee-emu-x86cache -p simee-emu-x86gen -p simee-emu-x86run -p simee-emu-x86soft --all-targets -- -D warnings
+          RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps -p simee-emu-x86cache
+          RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --document-private-items -p simee-emu-x86cache
+          scripts/x86-coherence-mistakes.sh --check
+          scripts/x86-coherence-mistakes.sh link-no-second-look
           python3 -I scripts/check-map.py
           scripts/repo-rules.sh
       - if: ${{ !cancelled() }}
         run: |
-          cargo test --locked --release -p simee-emu-x86cache -- --ignored --nocapture --test-threads=1 speed_copies
           cargo test --locked --release -p simee-emu-x86cache no_vcpu_enters_an_old_block
       - if: ${{ !cancelled() }}
         run: scripts/tear.sh install
       - if: ${{ !cancelled() }}
         run: |
-          for t in x86-blocks x86-first-translation x86-beside-code x86-copies x86-retire x86-retired-marks x86-tag-inside x86-host-offset x86-grace; do
+          for t in x86-blocks x86-first-translation x86-beside-code x86-retire x86-retired-marks x86-tag-inside x86-host-offset x86-grace; do
             scripts/tear.sh test --test "$t" --runs 5000 --seed 1 --time 4m || rc=1
           done
           for t in amd intel moved leave fault barrier links count order cpu-order cpu-call fresh forget forget-order dead-exit evict; do
@@ -53,7 +56,7 @@ jobs:
           exit "${rc:-0}"
       - if: ${{ !cancelled() }}
         run: |
-          for t in x86-blocks x86-first-translation x86-beside-code x86-copies x86-retire x86-retired-marks x86-tag-inside x86-host-offset x86-grace; do
+          for t in x86-blocks x86-first-translation x86-beside-code x86-retire x86-retired-marks x86-tag-inside x86-host-offset x86-grace; do
             scripts/tear.sh plant --test "$t" --runs 1000 --seed 1 || rc=1
           done
           for t in amd intel moved leave fault barrier links count order cpu-order cpu-call fresh forget forget-order dead-exit evict; do

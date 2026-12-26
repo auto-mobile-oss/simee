@@ -224,14 +224,12 @@ mod flow;
 mod group;
 mod link;
 mod mem;
-mod moved;
 mod regs;
 mod vector;
 
 pub use count::Tally;
 pub use emu_x86math::{FlagsAt, Point, Term};
 pub use flags::Counts;
-pub use moved::{Moves, Spot, What, move_to, moved};
 
 use std::cell::Cell;
 
@@ -330,9 +328,6 @@ pub struct Beyond<'a> {
 ///
 /// Nobody watches the second page for this block, so the block looks each time it runs: the page has to have its number, which it loses with
 /// its mapping, and the instruction's bytes there have to be these. If not, the instruction is the interpreter's this time.
-///
-/// So it is for these two pages alone, and `moves`, which is what an earlier block left there, says that this one can't be moved.
-#[allow(clippy::too_many_arguments)]
 pub fn generate_across(
     host: HostCpu,
     model: &Model,
@@ -341,10 +336,8 @@ pub fn generate_across(
     source: &[u8],
     beyond: Beyond<'_>,
     out: &mut Unit,
-    moves: &mut Moves,
 ) -> Result<(), Interpret> {
-    moves.pin();
-    generate_any(host, model, key, page, source, Some(beyond), out, &mut Counts::default(), None)
+    generate_any(host, model, key, page, source, Some(beyond), out, &mut Counts::default())
 }
 
 /// [`generate`], adding to `counts` how it kept the guest's flags.
@@ -357,20 +350,7 @@ pub fn generate_counting(
     out: &mut Unit,
     counts: &mut Counts,
 ) -> Result<(), Interpret> {
-    generate_any(host, model, key, page, source, None, out, counts, None)
-}
-
-/// [`generate`], listing in `moves` what [`moved`] has to know to copy the block to another address.
-pub fn generate_movable(
-    host: HostCpu,
-    model: &Model,
-    key: &Key,
-    page: Option<u32>,
-    source: &[u8],
-    out: &mut Unit,
-    moves: &mut Moves,
-) -> Result<(), Interpret> {
-    generate_any(host, model, key, page, source, None, out, &mut Counts::default(), Some(moves))
+    generate_any(host, model, key, page, source, None, out, counts)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -383,7 +363,6 @@ fn generate_any(
     beyond: Option<Beyond<'_>>,
     out: &mut Unit,
     counts: &mut Counts,
-    mut moves: Option<&mut Moves>,
 ) -> Result<(), Interpret> {
     if key.mode.size() != CodeSize::Bits64 || key.mode.has(CodeMode::ALIGN) {
         return Err(Interpret);
@@ -406,14 +385,11 @@ fn generate_any(
     out.code.clear();
     out.exits.clear();
     out.points.clear();
-    if let Some(m) = &mut moves {
-        m.begin(model, key, page, &block, unknown, source);
-    }
     counts.blocks += 1;
     counts.instructions += block.len() as u64;
     let mut g = Gen {
         host,
-        asm: Asm { code: &mut out.code, moves: moves.filter(|m| !m.pinned) },
+        asm: Asm { code: &mut out.code },
         exits: &mut out.exits,
         points: &mut out.points,
         counts,

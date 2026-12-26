@@ -600,11 +600,6 @@ impl Code for Machine {
         self.write_block(id, at, code);
     }
 
-    /// Only for a copy, and no block here can be copied.
-    fn read(&self, at: u32, _: &mut [u8]) {
-        self.breach(fail("model", format!("the cache reads the code at {at:#x}")));
-    }
-
     fn patch(&self, p: Patch) {
         let now = self.tick();
         let mut images = self.images.borrow_mut();
@@ -1015,7 +1010,7 @@ impl Machine {
     fn publish(&self, source: &Source, key: &Key, of: Option<(usize, u64)>, unit: &Unit) -> Result<Result<(), Refused>, Failure> {
         self.publishing.set(of);
         let id = self.next.get();
-        match self.cache.publish(source, key, None, unit, None, self) {
+        match self.cache.publish(source, key, None, unit, self) {
             Ok(b) if b.0 == id => {
                 self.next.set(id + 1);
                 Ok(Ok(()))

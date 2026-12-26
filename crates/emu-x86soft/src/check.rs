@@ -33,9 +33,6 @@ pub(crate) enum Short {
     Rep,
     /// Past an instruction that reaches more than registers and RAM, or reads a clock or a random number.
     Reach,
-    /// Past an access to host memory that is mapped for the guest. Others write there, the renderer say, and nobody tells: what the
-    /// interpreter read needn't be there any more, nor what generated code wrote.
-    Window,
     /// Past [`MOST`] instructions.
     Long,
 }
@@ -72,7 +69,6 @@ impl Checks {
                 match why {
                     Short::Rep => "a repeated instruction stopped elsewhere",
                     Short::Reach => "past what only the machine can do",
-                    Short::Window => "past memory that others have too",
                     Short::Long => "past the last instruction followed",
                 }
             );
@@ -92,8 +88,6 @@ pub(crate) struct Trace {
     writes: Vec<(u64, u8)>,
     /// Why it ends before the block may.
     cut: Option<Short>,
-    /// Generated code doesn't stop there.
-    goes_on: bool,
     /// The last access that the interpreter got no page for.
     fault: Option<(u64, Exception)>,
 }
@@ -128,8 +122,6 @@ struct Aside<'a, 'b> {
     /// The last of `writes` to each address.
     last: HashMap<u64, u8>,
     cut: bool,
-    /// It was cut at mapped host memory. Generated code goes on there, unlike at a device.
-    window: bool,
     /// The page that the block is in: its linear address by 4 KiB, and its frame.
     code: Option<(u64, u64)>,
     fault: Option<(u64, Exception)>,
@@ -138,11 +130,11 @@ struct Aside<'a, 'b> {
 impl Trace {
     pub fn new(s: &CpuState, bus: &mut Bus<'_>) -> Trace {
         let mut s = s.clone();
-        let mut aside = Aside { bus, writes: Vec::new(), last: HashMap::new(), cut: false, window: false, code: None, fault: None };
+        let mut aside = Aside { bus, writes: Vec::new(), last: HashMap::new(), cut: false, code: None, fault: None };
         let mut images = vec![s.fpu.clone()];
         let mut states = vec![At::new(&s, 0, 0, 0)];
         let mut path = Vec::new();
-        let (mut open, mut repeats, mut short, mut goes_on) = (0, 0, None, false);
+        let (mut open, mut repeats, mut short) = (0, 0, None);
         while states.len() <= MOST {
             let Some(insn) = aside.instruction(&s) else { break };
             let before = aside.writes.len();
@@ -150,7 +142,6 @@ impl Trace {
             aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Rdrand | Op::Rdseed | Op::Hlt);
             // What it pushes, or has in R11, is neither right nor wrong: AF after a shift, say.
             aside.cut |= matches!(insn.op(), Op::Pushfq | Op::Syscall) && open & rflags::ARITHMETIC != 0;
-            goes_on = aside.cut && insn.op() != Op::Hlt;
             let ran = if aside.cut { Err(NOTHING) } else { step(&mut s, &mut aside, &insn) };
             if aside.cut || matches!(ran, Err(_) | Ok(Step::Unsupported)) {
                 if repeats_a_string(&insn) {
@@ -180,9 +171,8 @@ impl Trace {
             }
         }
         // Generated code may be further in a long `rep` than this.
-        let at = if aside.window { Short::Window } else { Short::Reach };
-        let cut = short.or(aside.cut.then_some(at)).or((states.len() > MOST).then_some(Short::Long));
-        Trace { states, path, images, writes: aside.writes, cut, goes_on: goes_on || aside.window, fault: aside.fault }
+        let cut = short.or(aside.cut.then_some(Short::Reach)).or((states.len() > MOST).then_some(Short::Long));
+        Trace { states, path, images, writes: aside.writes, cut, fault: aside.fault }
     }
 
     pub fn fault(&self) -> Option<(u64, Exception)> {
@@ -201,10 +191,6 @@ impl Trace {
                 Some(difference) => wrong = difference,
                 None => return Verdict::Same,
             }
-        }
-        // It went on from where the trace ends, and may have come back to an instruction that is in it: a loop that waits for the clock.
-        if let (true, Some(why)) = (self.goes_on, self.cut) {
-            return Verdict::Partly(why);
         }
         // In the middle of a `rep` each has stopped where it liked.
         let rep = self.path.iter().any(|i| i.pc() == s.rip && repeats_a_string(i));
@@ -292,10 +278,6 @@ impl Aside<'_, '_> {
             let place = self.translate(s, at, access)?;
             if self.bus.is_apic(place) || !self.bus.memory.read(place, part) {
                 self.cut = true;
-                return Err(NOTHING);
-            }
-            if !self.bus.memory.is_ram(place) {
-                (self.cut, self.window) = (true, true);
                 return Err(NOTHING);
             }
             places.extend((0..part.len() as u64).map(|i| place + i));

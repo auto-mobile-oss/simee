@@ -12,7 +12,6 @@ The bookkeeping of simee's own CPU translator (#4827, docs/design/x86-translator
 - `lib.rs` (what is exported, and a vCPU's loop in short)
 - `lines.rs` (which lines of RAM hold code, and which pages may have write tags; read without a lock)
 - `once.rs` (which lines each vCPU may be storing to without a write tag, beside code in the same page)
-- `siblings.rs` (`Siblings`: which living block has the same guest code as one that is wanted at another address)
 - `speed.rs` (measurements, ignored)
 - `table.rs` (the hash table lookups read without a lock)
 - `tests.rs` (the cache against a slow model, and real threads over the whole of it)

@@ -6,19 +6,18 @@
 //! by [`Host`] under the same lock, so it happens in the order the cache decided it.
 
 use std::ops::Range;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering::{Acquire, Release};
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
-use emu_x86gen::{Key, Moves, Point, Unit};
+use emu_x86gen::{Key, Point, Unit};
 use emu_x86math::{BLOCK_ALIGN, Placement, Previous, Regions, START, encode_point, line_mask, page_piece};
 
-use crate::books::{Books, Copy, Exit, New, Sibling, pack};
+use crate::books::{Books, Exit, New, pack};
 use crate::index::{Found, Index};
 use crate::lines::Lines;
 use crate::once::Once;
-use crate::siblings::Siblings;
-use crate::table::{Packed, Table};
+use crate::table::Table;
 use crate::{Exclusive, Grace, Host, Inside, Timed, Wait, Waiting};
 
 /// The number of a (virtual page, physical page, mode) that holds code. Never 0, never reused.
@@ -83,17 +82,6 @@ pub enum Refused {
     Broken,
 }
 
-/// What [`Cache::copy`] did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Copied {
-    /// The block, a copy or one that was there already.
-    Block(Block),
-    /// There is no living block of the same code, or no room: translate it.
-    Nothing,
-    /// There is one, but at this address its code has another form: translate it.
-    Unfit,
-}
-
 /// The first step of a translation is done: the lines are marked.
 #[derive(Debug)]
 #[must_use = "the bytes can't be read before `clear` and `Settling::wait`"]
@@ -144,10 +132,10 @@ pub struct Cache {
     books: Mutex<Books>,
     /// The one that `books` adds to.
     index: Arc<Index>,
-    /// And the hints it adds to.
-    siblings: Arc<Siblings>,
     /// See [`Cache::removals`].
     removals: AtomicU64,
+    /// What `books` has for [`Books::may_be_linked`], or had: [`Cache::link`].
+    linkable: AtomicU32,
     cpus: usize,
     once: Once,
 }
@@ -190,14 +178,14 @@ impl Cache {
     pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Option<Cache> {
         let books = Books::new(Regions::new(bytes)?);
         let table = Table::new((bytes / BLOCK_ALIGN) as usize);
-        let (index, siblings) = (books.index.clone(), books.siblings.clone());
+        let index = books.index.clone();
         Some(Cache {
             table,
             lines: Lines::new(ram_pages),
             books: Mutex::new(books),
             index,
-            siblings,
             removals: AtomicU64::new(0),
+            linkable: AtomicU32::new(0),
             cpus,
             once: Once::new(cpus),
         })
@@ -293,54 +281,31 @@ impl Cache {
 
     /// Finds room for `unit`, has `host` write it there and adds the block. The block that got there first
     /// if two threads raced. `page` is what [`Cache::page`] said, and what `unit` compares at its [`Unit::outer`]; any time may have passed since.
-    ///
-    /// With `moves`, what the generator said of this very unit, [`Cache::copy`] can use it for other addresses.
-    pub fn publish(
-        &self,
-        source: &Source,
-        key: &Key,
-        page: Option<PageId>,
-        unit: &Unit,
-        moves: Option<&Moves>,
-        host: &dyn Host,
-    ) -> Result<BlockId, Refused> {
-        self.publish_any(source, key, page, None, unit, moves, host)
+    pub fn publish(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, host: &dyn Host) -> Result<BlockId, Refused> {
+        self.publish_across(source, key, page, None, unit, host)
     }
 
     /// [`Cache::publish`] for a block that compares the next page's number each time it runs. The page keeps the number as long as the
     /// block is there: with another one the block would never do its work again.
-    ///
-    /// It is never copied: at another address another page may come next, and nobody watches the next page's bytes for it.
     pub fn publish_across(
         &self,
         source: &Source,
         key: &Key,
         page: Option<PageId>,
-        (next, id): (&Key, PageId),
+        beyond: Option<(&Key, PageId)>,
         unit: &Unit,
         host: &dyn Host,
     ) -> Result<BlockId, Refused> {
-        self.publish_any(source, key, page, Some((pack(next).ok_or(Refused::Broken)?, id)), unit, None, host)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn publish_any(
-        &self,
-        source: &Source,
-        key: &Key,
-        page: Option<PageId>,
-        beyond: Option<(Packed, PageId)>,
-        unit: &Unit,
-        moves: Option<&Moves>,
-        host: &dyn Host,
-    ) -> Result<BlockId, Refused> {
+        let beyond = match beyond {
+            Some((next, id)) => Some((pack(next).ok_or(Refused::Broken)?, id)),
+            None => None,
+        };
         let packed = pack(key).ok_or(Refused::Broken)?;
         let lines = line_mask(key.pc, unit.source_len.into());
         let whole = page_piece(key.pc, unit.source_len.into()) == u64::from(unit.source_len);
         let len = u32::try_from(unit.code.len()).map_err(|_| Refused::Broken)?;
         let mut exits = exits(unit).ok_or(Refused::Broken)?;
         let points = points(unit).ok_or(Refused::Broken)?;
-        let spots: Option<Vec<u32>> = moves.filter(|m| !m.pinned).and_then(|m| m.spots.iter().map(|s| s.pack()).collect());
         let fits = lines != 0 && whole && exits.len() <= usize::from(u16::MAX) && unit.outer.is_none_or(|o| o < len);
         if !fits || source.frame != key.frame || lines & !source.lines != 0 || unit.outer.is_some() && page.is_none() {
             return Err(Refused::Broken);
@@ -382,98 +347,27 @@ impl Cache {
         if !books.index.has_room(entry, points.len()) {
             return Err(Refused::Broken);
         }
-        let outer = unit.outer.map(|o| entry + o);
-        let source_len = unit.source_len;
-        let (beyond, spots) = (beyond.map(|(next, _)| next), spots.as_deref());
-        let new = New { key: packed, entry, len, outer, page, beyond, source_len, exits: &[], points: &points, spots };
-        Ok(self.add(&mut books, new, &mut exits, &unit.code, host))
-    }
-
-    /// Copies a living block of the same guest code, made for another virtual address, to `key`'s. The code of a library is translated once
-    /// for each process otherwise: each has it at an address of its own.
-    ///
-    /// The result is what the generator would have made, byte for byte ([`emu_x86gen::moved`]). The vCPU can stay inside, and no byte of
-    /// the guest's is read. Two steps: the block is found and its code read without the lock, and under it, if it still lives, moved and
-    /// published. A living block's lines are marked, all vCPUs' write tags for the page were gone before it was published, and a store to
-    /// the lines takes the lock and removes it before anything lands. So the block is up to date in the second step, and with it what the
-    /// first one read, since only its links change. A store that comes later finds the copy as well.
-    pub fn copy(&self, inside: &Inside<'_>, key: &Key, host: &dyn Host) -> Copied {
-        let Some(packed) = pack(key) else { return Copied::Nothing };
-        if let Some(b) = self.table.find(packed) {
-            return Copied::Block(b);
-        }
-        self.find_sibling(inside, packed, host).map_or(Copied::Nothing, |s| self.copy_sibling(inside, s, packed, host, true))
-    }
-
-    /// The first step: a block of the same guest code as `key`'s, at another address. Its region isn't emptied while the vCPU is inside.
-    pub(crate) fn find_sibling(&self, _inside: &Inside<'_>, key: Packed, host: &dyn Host) -> Option<Sibling> {
-        let same = |k: Packed| k.place == key.place && k.pc % 4096 == key.pc % 4096;
-        let (at, from) =
-            self.siblings.of(key).find_map(|at| Some((at, at.found(&self.index).filter(|b| b.is_alive() && same(b.packed()))?)))?;
-        let mut code = vec![0; from.len() as usize];
-        // It is stored: that comes before the record.
-        host.read(from.entry(), &mut code);
-        let mut points = Vec::new();
-        from.points(&mut points)?;
-        Some(Sibling { at, code, points })
-    }
-
-    /// The second. `check` is false for a bug that a Tear model plants.
-    pub(crate) fn copy_sibling(&self, _inside: &Inside<'_>, mut from: Sibling, key: Packed, host: &dyn Host, check: bool) -> Copied {
-        let mut books = self.books();
-        if let Some(b) = self.table.find(key) {
-            return Copied::Block(b);
-        }
-        if check && !books.lives(&from) {
-            return Copied::Nothing;
-        }
-        let Some(page) = books.page(key) else { return Copied::Nothing };
-        let mut copy = std::mem::take(&mut books.copy);
-        let did = match books.copy(&mut from, key, page, &mut copy) {
-            None => Copied::Nothing,
-            Some(false) => Copied::Unfit,
-            Some(true) => self.add_copy(&mut books, &from, key, page, &mut copy, host),
-        };
-        books.copy = copy;
-        did
-    }
-
-    fn add_copy(&self, books: &mut Books, from: &Sibling, key: Packed, page: PageId, copy: &mut Copy, host: &dyn Host) -> Copied {
-        let (code, points) = (&from.code, &from.points);
-        let len = code.len() as u32;
-        if !books.has_numbers(copy.exits.len()) {
-            return Copied::Nothing;
-        }
-        // When it is full, whoever translates the block evicts.
-        let Placement::At(entry) = books.regions.place(len) else { return Copied::Nothing };
-        if !books.index.has_room(entry, points.len()) {
-            return Copied::Nothing;
-        }
-        let outer = Some(entry + copy.outer);
-        let Copy { exits, source_len, spots, .. } = copy;
-        let (page, source_len) = (Some(page), *source_len);
-        let new = New { key, entry, len, outer, page, beyond: None, source_len, exits: &[], points, spots: Some(spots) };
-        let id = self.add(books, new, exits, code, host);
-        if let Some(from) = from.at.found(&self.index) {
-            host.copied(id, from.key());
-        }
-        Copied::Block(Block { id, entry })
-    }
-
-    /// Adds a block, whose exits have offsets from its start still, writes its code and lets it be found.
-    fn add(&self, books: &mut Books, new: New<'_>, exits: &mut [Exit], code: &[u8], host: &dyn Host) -> BlockId {
-        let (key, entry) = (new.key, new.entry);
-        for e in &mut *exits {
+        for e in &mut exits {
             e.at += entry;
             e.stub += entry;
         }
-        // Before the block's record, whose count is stored with release: a copy reads the code of any block it sees one of, and an old hint
-        // may name this one already. And before the table, below, with release too: who finds the block finds its code, and that `Host::write`
-        // said so. Whether its CPU has old bytes of it, fetched ahead, is what the vCPU sees to then.
-        host.write(books.newest(), entry, code);
-        let id = books.add(&New { exits, ..new });
-        books.publish(&self.table, key, id, entry);
-        id
+        let outer = unit.outer.map(|o| entry + o);
+        let id = books.add(&New {
+            key: packed,
+            entry,
+            len,
+            outer,
+            page,
+            beyond: beyond.map(|(next, _)| next),
+            source_len: unit.source_len,
+            exits: &exits,
+            points: &points,
+        });
+        // Release, below: who finds the block finds its code, and that `Host::write` said so. Whether its CPU has old bytes of it,
+        // fetched ahead, is what the vCPU sees to then.
+        host.write(id, entry, &unit.code);
+        books.publish(&self.table, packed, id, entry);
+        Ok(id)
     }
 
     /// Sends an exit straight to another block, if every CPU may run that one.
@@ -481,7 +375,16 @@ impl Cache {
     /// Who goes through a link hasn't looked its target up, and so has had no reason to serialize since that code was stored
     /// ([`Host::write`]). So all have to, between the store and the link. One [`Host::serialize`] does for every block from before it, and
     /// that is why links to newer ones wait until there are some.
+    ///
+    /// Most ask for a block that was just made, and are told [`Linked::Later`] without the lock. So is one that can never be made: that
+    /// comes out when it is asked for again, or in [`Cache::link_all`].
     pub fn link(&self, link: Link, host: &dyn Host) -> Linked {
+        // Relaxed is enough, as nothing is read or done because of this number but to wait. A link that is made too early leads a CPU into
+        // old bytes, and no value here can bring that about: `Books::link` looks again, under the lock, at the number that is only
+        // raised under it, after every CPU has serialized. An old value here has a link wait that needn't any more.
+        if !BlockId(self.linkable.load(Relaxed)).is_after(link.to) {
+            return Linked::Later;
+        }
         self.books().link(link, host)
     }
 
@@ -491,7 +394,7 @@ impl Cache {
         // Without the lock. It takes the time of a few translations.
         host.serialize();
         let mut books = self.books();
-        books.may_be_linked(stored);
+        self.linkable.store(books.may_be_linked(stored).0, Relaxed);
         links.iter().filter(|&&link| books.link(link, host) == Linked::Done).count()
     }
 
@@ -536,6 +439,12 @@ impl Cache {
     #[cfg(test)]
     pub(crate) fn fall_behind(&self) {
         self.index.behind.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// [`Cache::link`]'s look without the lock lets every link pass.
+    #[cfg(test)]
+    pub(crate) fn hurry_links(&self) {
+        self.linkable.store(i32::MAX as u32, Relaxed);
     }
 
     #[cfg(test)]
@@ -718,19 +627,6 @@ impl Cache {
     /// with false.
     pub fn bury_late(&self, late: bool) {
         self.index.bury_late(late);
-    }
-}
-
-/// [`Cache::copy`]'s two steps, for the `x86-copies` model, which lets others get between them. The vCPU stays inside from one to the other.
-#[cfg(feature = "tear")]
-impl Cache {
-    pub fn sibling(&self, inside: &Inside<'_>, key: &Key, host: &dyn Host) -> Option<Sibling> {
-        self.find_sibling(inside, pack(key)?, host)
-    }
-
-    /// The bug that the model plants: without `check` nobody looks whether the block still lives.
-    pub fn copy_of(&self, inside: &Inside<'_>, sibling: Sibling, key: &Key, host: &dyn Host, check: bool) -> Copied {
-        pack(key).map_or(Copied::Nothing, |key| self.copy_sibling(inside, sibling, key, host, check))
     }
 }
 
