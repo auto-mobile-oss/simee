@@ -682,7 +682,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("recording", "object"),
     (
         "recording_events",
-        "{id: string, track: \"events\"|\"logs\"|\"network\"|\"perf\", source?: string, rows: [object], next_cursor: string|null, redacted: boolean}",
+        "{id: string, track: \"events\"|\"logs\"|\"network\"|\"perf\"|\"signposts\", source?: string, rows: [object], next_cursor: string|null, redacted: boolean, warnings?: [string]}",
     ),
     (
         "recording_frame",

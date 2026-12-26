@@ -4831,7 +4831,7 @@
     },
     {
       "deprecated": null,
-      "description": "A page of one track of a recording, rows in time order (`rows`, each the track's line as it was written) with `next_cursor`: events (input, device, app, markers), logs (`source` picks one log file when there are several), network (flows) or perf (samples). from_ns is inclusive and to_ns exclusive, in nanoseconds on the recording clock; q is a case-insensitive substring of the row's text (an event's type and arguments, a log's tag and message, a flow's method and URL, a sample's metric). Pass next_cursor back as cursor for the next page; with reverse the page is the newest rows before the cursor (still oldest first), to page back from a time. Secrets are redacted (arguments, log messages, credential headers and secret query values) unless reveal is true, which a read-only client can't ask for and everyone else confirms",
+      "description": "A page of one track of a recording, rows in time order (`rows`, each the track's line as it was written) with `next_cursor`: events (input, device, app, markers), logs (`source` picks one log file when there are several), network (flows), perf (samples) or signposts (the intervals and events of a signposts collection stopped while it recorded: name, category, pid, end). from_ns is inclusive and to_ns exclusive, in nanoseconds on the recording clock; q is a case-insensitive substring of the row's text (an event's type and arguments, a log's tag and message, a flow's method and URL, a sample's metric, a signpost's name and category). Pass next_cursor back as cursor for the next page; with reverse the page is the newest rows before the cursor (still oldest first), to page back from a time. Secrets are redacted (arguments, log messages, credential headers and secret query values) unless reveal is true, which a read-only client can't ask for and everyone else confirms",
       "input_schema": {
         "properties": {
           "cursor": {
@@ -4867,7 +4867,8 @@
               "events",
               "logs",
               "network",
-              "perf"
+              "perf",
+              "signposts"
             ],
             "type": "string"
           }
@@ -4879,7 +4880,7 @@
         "type": "object"
       },
       "name": "recording_events",
-      "parameters": "id, track(events|logs|network|perf), source?, from_ns?, to_ns?, q?, limit?(100, at most 1000), cursor?, reverse?, reveal?",
+      "parameters": "id, track(events|logs|network|perf|signposts), source?, from_ns?, to_ns?, q?, limit?(100, at most 1000), cursor?, reverse?, reveal?",
       "platforms": [
         "Android",
         "iOS"
