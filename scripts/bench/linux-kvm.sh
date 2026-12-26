@@ -375,6 +375,7 @@ keep_failed_boot() {
   sleep 2
   with_timeout "$BENCH_ADB" -s "emulator-$4" shell 'logcat -d -b all' >"$dir/logcat.txt" 2>&1
   with_timeout "$BENCH_ADB" -s "emulator-$4" shell 'dmesg; df /data; ls -l /data/tombstones /data/system | head -80' >"$dir/dmesg.txt" 2>&1
+  # shellcheck disable=SC2016 # the guest's shell expands it
   with_timeout "$BENCH_ADB" -s "emulator-$4" shell 'for t in $(ls -t /data/tombstones/* | grep -v pb$ | head -4); do echo "== $t"; head -60 $t; done' >"$dir/tombstones.txt" 2>&1
   # shellcheck disable=SC2046 # one argument per PID
   ps -L -o pid,tid,time,stat,wchan:32,comm $(printf -- '-p %s ' $(tree_pids "$5")) >"$dir/threads.txt" 2>&1
