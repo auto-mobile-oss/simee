@@ -1,0 +1,281 @@
+name: release pgo dry run
+
+# The Linux x86_64 leg of release.yml's build job, made from it by a script. This lane's branch only, never for main. Publishes nothing.
+on:
+  push:
+    branches: ['lane/x86-pgo-dry']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-pgo-dry
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, how: as-it-is, minutes: 20}
+          - {target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, how: boot-hangs, minutes: 1}
+    runs-on: ${{ matrix.os }}
+    # Linux x86_64: `emu` is built three times and boots twice. Its steps' own limits, all reached, are under this one.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 60 || matrix.target == 'x86_64-unknown-linux-gnu' && 120 || 45 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: rustup target add ${{ matrix.target }}
+      # OpenH264's C++ is compiled from source (docs/streaming.md "H.264 patents"); nasm is its x86
+      # SIMD, and without it `openh264-sys2` skips the assembly silently (#2024). The arm64 build
+      # needs none. macOS encodes with VideoToolbox.
+      - name: Install nasm (Linux x86_64)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: scripts/ci/apt-install.sh nasm
+        timeout-minutes: 10
+      - name: Install nasm (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Build simee and emu
+        if: matrix.target != 'x86_64-unknown-linux-gnu'
+        shell: bash
+        run: |
+          features=()
+          if [ "$RUNNER_OS" != macOS ]; then features=(--features openh264); fi
+          cargo build --locked --profile dist -p simee -p simee-emu --target ${{ matrix.target }} "${features[@]}"
+      # Linux x86_64 alone: `emu` with a profile of one boot of API 36 on simee's own x86-64 CPU, which takes 2 s off a boot
+      # without KVM (docs/design/x86-translator.md "A release with a profile"). It has a cargo command of its own, as the
+      # profile would call all of simee's code cold. The plain one is built first, and ships when a step after it fails: they
+      # all go on, and the last one warns.
+      - name: Build simee and emu (Linux x86_64)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        timeout-minutes: 30
+        run: |
+          cargo build --locked --profile dist -p simee --target x86_64-unknown-linux-gnu --features openh264
+          scripts/release/pgo.sh plain
+      - name: "Profile: emu that counts"
+        id: pgo-counters
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        continue-on-error: true
+        timeout-minutes: 12
+        run: |
+          rustup component add llvm-tools
+          scripts/release/pgo.sh counters
+      - name: Received so far
+        run: |
+          lscpu | grep 'Model name'; ls -l /dev/kvm || true
+          awk '/eth0|ens|enp/ {print "RECEIVED", $1, $2}' /proc/net/dev; df -h / | tail -1
+      - name: "Profile: boot API 36 with it"
+        id: pgo-boot
+        if: steps.pgo-counters.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: ${{ fromJSON(matrix.minutes) }}
+        env:
+          SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+          ANDROID_HOME: ${{ runner.temp }}/pgo-sdk
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/pgo-sdk
+          ANDROID_AVD_HOME: ${{ runner.temp }}/pgo-avd
+        run: |
+          scripts/ci/apt-install.sh libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
+          scripts/release/pgo.sh boot
+      - name: Received by the boot's step
+        run: |
+          lscpu | grep 'Model name'; ls -l /dev/kvm || true
+          awk '/eth0|ens|enp/ {print "RECEIVED", $1, $2}' /proc/net/dev; df -h / | tail -1
+          echo "STILL RUNS: $(pgrep -a emu || echo no emu)"; tail -2 target/pgo/boot.log | cut -c1-200
+          du -sh "$RUNNER_TEMP"/pgo-* target/pgo/* || true
+      - name: "Profile: emu with it"
+        id: pgo-build
+        if: steps.pgo-boot.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 12
+        run: scripts/release/pgo.sh build
+      - name: "Profile: the translator's tests on that build"
+        id: pgo-test
+        if: steps.pgo-build.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 20
+        run: scripts/release/pgo.sh test
+      - name: "Profile: API 36 boots with that build"
+        id: pgo-check
+        if: steps.pgo-test.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          ANDROID_HOME: ${{ runner.temp }}/pgo-sdk
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/pgo-sdk
+          ANDROID_AVD_HOME: ${{ runner.temp }}/pgo-avd
+        run: scripts/release/pgo.sh check
+      # Never fails the leg, which would cancel the other targets' builds.
+      - name: "Profile: which emu ships"
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          TESTED: ${{ steps.pgo-test.outcome }}
+          BOOTED: ${{ steps.pgo-check.outcome }}
+          STEPS: "counting build ${{ steps.pgo-counters.outcome }}, training boot ${{ steps.pgo-boot.outcome }}, build ${{ steps.pgo-build.outcome }}, tests ${{ steps.pgo-test.outcome }}, its boot ${{ steps.pgo-check.outcome }}"
+        run: |
+          if [ "$TESTED" = success ] && [ "$BOOTED" = success ] && scripts/release/pgo.sh take; then
+            echo "emu for Linux x86_64 has a profile of a boot" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::emu for Linux x86_64 ships without a profile, so boots without KVM take longer: $STEPS"
+            echo "emu for Linux x86_64 ships **without** a profile: $STEPS" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      # The Linux archives are built on Ubuntu 22.04 (glibc 2.35) so they start on 22.04 and later;
+      # a binary that needs a newer libc fails here, not on a user's host (#4258).
+      - name: Check the glibc floor (Linux)
+        if: runner.os == 'Linux'
+        run: scripts/release/check-glibc.sh --max 2.35 "target/${{ matrix.target }}/dist/simee" "target/${{ matrix.target }}/dist/emu"
+      # The iOS camera shim, which `camera_link` on an iOS simulator looks for in `ios-camera/`
+      # beside simee (simee.app carries its own copy), built before signing so it is signed and
+      # notarized with simee. A shim that doesn't build ships without it, and only warns.
+      - name: Build the iOS camera shim (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          if ! shims/ios-camera/build.sh target/ios-camera; then
+            rm -rf target/ios-camera
+            echo "::warning::the iOS camera shim didn't build, so the archive goes out without ios-camera/"
+          fi
+      # What simee runs or inserts in a simulator, built here so a user's first call neither waits for
+      # a compiler nor needs the simulator SDKs (#3666). They are arm64, so only that archive has them;
+      # one that doesn't build is left out, and simee builds it on first use.
+      - name: Build the simulator helpers (macOS arm64)
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          if ! cargo run --locked --profile dist -p simee-api --target aarch64-apple-darwin --example ios_helpers -- target/ios-helpers; then
+            rm -rf target/ios-helpers
+            echo "::warning::the simulator helpers didn't build, so the archive goes out without ios-helpers/"
+          fi
+      # Without secrets this only prints a notice, and the steps below sign ad hoc or not at all.
+      - name: Developer ID keychain (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
+          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+        run: scripts/release/macos-sign.sh setup
+      - name: Sign and notarize simee and emu (macOS)
+        if: runner.os == 'macOS'
+        env:
+          TARGET: ${{ matrix.target }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          scripts/release/macos-sign.sh emu "target/$TARGET/dist/emu"
+          scripts/release/macos-sign.sh binary "target/$TARGET/dist/simee"
+          shim=()
+          if [ -f target/ios-camera/libsimee-camera.dylib ] && [ -f target/ios-camera/libsimee-camera-hooks.dylib ]; then
+            shim=(target/ios-camera/libsimee-camera.dylib target/ios-camera/libsimee-camera-hooks.dylib)
+            scripts/release/macos-sign.sh binary "${shim[@]}"
+          fi
+          if [ -d target/ios-helpers ]; then
+            scripts/release/macos-sign.sh binary target/ios-helpers/*
+            shim+=(target/ios-helpers/*)
+          fi
+          # Bare binaries can't carry a ticket: Gatekeeper looks it up online on first run.
+          scripts/release/macos-sign.sh notarize "target/$TARGET/dist/simee" "target/$TARGET/dist/emu" "${shim[@]}"
+      - name: Remove the Developer ID keychain (macOS)
+        if: always() && runner.os == 'macOS'
+        run: scripts/release/macos-sign.sh cleanup
+      - name: Sign the executables (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: scripts/release/windows-sign.sh "target/$TARGET/dist/simee.exe" "target/$TARGET/dist/emu.exe"
+      - name: Package
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: 0.0.0-dry
+        run: |
+          name="simee-v$VERSION-$TARGET"
+          mkdir -p "dist/$name"
+          cp LICENSE README.md CHANGELOG.md "dist/$name/"
+          cp "target/$TARGET/dist/simee" "target/$TARGET/dist/emu" "dist/$name/"
+          if [ -f target/ios-camera/libsimee-camera.dylib ] && [ -f target/ios-camera/libsimee-camera-hooks.dylib ]; then
+            mkdir "dist/$name/ios-camera"
+            cp target/ios-camera/libsimee-camera.dylib target/ios-camera/libsimee-camera-hooks.dylib "dist/$name/ios-camera/"
+          fi
+          if [ -d target/ios-helpers ]; then
+            cp -R target/ios-helpers "dist/$name/ios-helpers"
+          fi
+          # simee starts emu as `emulator/emu`, a hard link (tar keeps it one): a stock emulator
+          # run with -grpc keeps only advertisements whose executable path contains `emulator` (#984).
+          mkdir "dist/$name/emulator"
+          ln "dist/$name/emu" "dist/$name/emulator/emu"
+          cd dist
+          tar czf "$name.tar.gz" "$name"
+          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          rm -r "$name"
+      # The CLI alone. The desktop job replaces this zip with one that also carries
+      # simee-desktop.exe (Scoop's Start menu shortcut, #2013); if that job fails, this one ships.
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: 0.0.0-dry
+        run: |
+          name="simee-v$VERSION-$TARGET"
+          mkdir -p "dist/$name/emulator"
+          cp LICENSE README.md CHANGELOG.md "dist/$name/"
+          cp "target/$TARGET/dist/simee.exe" "target/$TARGET/dist/emu.exe" "dist/$name/"
+          # simee starts emu as emulator/emu, as on the other targets; a zip has no hard links.
+          cp "target/$TARGET/dist/emu.exe" "dist/$name/emulator/emu.exe"
+          cd dist
+          7z a -tzip "$name.zip" "$name" > /dev/null
+          sha256sum "$name.zip" > "$name.zip.sha256"
+          rm -r "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.how }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 3
+      - name: What the archive has
+        run: |
+          mkdir out && tar xzf dist/*.tar.gz -C out
+          sha256sum out/*/emu target/pgo/*/x86_64-unknown-linux-gnu/dist/emu || true
+          ls -l dist out/*
+          echo "SHIPS $(cmp -s out/*/emu target/pgo/use/x86_64-unknown-linux-gnu/dist/emu && echo with || echo without) a profile"
+          df -h / | tail -1
+      # The device of the training boot, on the default CPU of a host without KVM.
+      - name: The archive's emu boots API 36
+        timeout-minutes: 10
+        run: |
+          export ANDROID_HOME="$RUNNER_TEMP/pgo-sdk" ANDROID_SDK_ROOT="$RUNNER_TEMP/pgo-sdk" ANDROID_AVD_HOME="$RUNNER_TEMP/pgo-avd" EMU_TIMEOUT_MULTIPLIER=10
+          emu=$(echo out/*/emu)
+          "$emu" -avd train -accel off -cores 4 -no-audio -verbose -show-kernel > ship.log 2>&1 &
+          pid=$!
+          for _ in $(seq 400); do grep -q '^emu: boot completed in' ship.log && break; kill -0 $pid || break; sleep 1; done
+          grep -E '^emu: (guest CPU|boot completed|gfxstream renderer|profile)' ship.log | cut -c1-300
+          grep -q '^emu: boot completed in' ship.log || { tail -40 ship.log | cut -c1-300; exit 1; }
+          kill -TERM $pid; sleep 5; kill -KILL $pid 2>/dev/null || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-${{ matrix.how }}
+          path: |
+            target/pgo/boot.log
+            target/pgo/check.log
+            target/pgo/profile.txt
+            ship.log
+          if-no-files-found: ignore
+          retention-days: 7
