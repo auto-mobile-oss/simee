@@ -161,10 +161,13 @@
     },
     {
       "deprecated": null,
-      "description": "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it)",
+      "description": "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups",
       "input_schema": {
         "properties": {
           "booted": {
+            "type": "boolean"
+          },
+          "brief": {
             "type": "boolean"
           },
           "form_factor": {
@@ -185,7 +188,7 @@
         "type": "object"
       },
       "name": "devices",
-      "parameters": "booted?, platform?(android|ios), form_factor?; iOS: set?",
+      "parameters": "booted?, platform?(android|ios), form_factor?, brief?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -10402,7 +10405,7 @@
     },
     {
       "deprecated": null,
-      "description": "The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: native reads it in process, through CoreSimulator; stock is `simctl pbpaste`. Android: emu's clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the stock emulator)",
+      "description": "The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: native reads it in process, through CoreSimulator; stock is `simctl pbpaste`; a copied link or image leaves no text, so `types` names what it holds besides text, and `url` is its link (native only: `simctl` can't print one). Android: emu's clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the stock emulator)",
       "input_schema": {
         "properties": {
           "backend": {

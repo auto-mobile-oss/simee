@@ -62,9 +62,9 @@ class Methods:
         params.update(extra)
         return self.call("form_factors", {k: v for k, v in params.items() if v is not None})
 
-    def devices(self, *, booted: Optional[bool] = None, form_factor: Optional[str] = None, platform: Optional[Literal["android", "ios"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it) Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"booted": booted, "form_factor": form_factor, "platform": platform, "set": set}
+    def devices(self, *, booted: Optional[bool] = None, brief: Optional[bool] = None, form_factor: Optional[str] = None, platform: Optional[Literal["android", "ios"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"booted": booted, "brief": brief, "form_factor": form_factor, "platform": platform, "set": set}
         params.update(extra)
         return self.call("devices", {k: v for k, v in params.items() if v is not None})
 
@@ -1221,7 +1221,7 @@ class Methods:
         return self.call("prototype", {k: v for k, v in params.items() if v is not None})
 
     def clipboard_get(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: native reads it in process, through CoreSimulator; stock is `simctl pbpaste`. Android: emu's clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the stock emulator) Platforms: Android, iOS."""
+        """The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: native reads it in process, through CoreSimulator; stock is `simctl pbpaste`; a copied link or image leaves no text, so `types` names what it holds besides text, and `url` is its link (native only: `simctl` can't print one). Android: emu's clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the stock emulator) Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "backend": backend, "platform": platform, "set": set}
         params.update(extra)
         return self.call("clipboard_get", {k: v for k, v in params.items() if v is not None})

@@ -85,6 +85,6 @@ expected):
 
 Bounds: 3 clients, 2 calls each, 3 leases.
 
-Last run of `scripts/check-broker-lease.sh` (tlala 0.1.1, M3 Max, macOS, 2026-12-25): every config gave its
+Last run of `scripts/check-broker-lease.sh` (tlala 0.1.2, M3 Max, macOS, 2026-12-25): every config gave its
 expected result, about 3 s in all. The safety and the liveness config each generated 1,453,372 states (556,474
 distinct), depth 37, no error: the counts of the last run with TLC.

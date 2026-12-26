@@ -12,7 +12,7 @@ use std::time::Duration;
 use sim_core::clipboard::check_readback;
 use sim_core::hid::{Direction, KEY_LEFT_GUI, KeyEvent, key_events};
 use sim_core::paste::{Run, split_runs_by_word, split_runs_pasted};
-pub(super) use sim_core::pasteboard::Restore;
+pub(super) use sim_core::pasteboard::{Held, Restore};
 
 /// The wait after a Cmd+V before the next key or pasteboard change (the next paste, or putting
 /// the old contents back): the app reads the pasteboard and inserts the text a moment after the
@@ -47,6 +47,10 @@ pub(super) trait Pasteboard {
     fn set(&self, text: &str) -> Result<(), String>;
     /// The types the pasteboard holds that restoring its text would lose (`sim_core::pasteboard`).
     fn lost(&self) -> Result<Vec<String>, String>;
+    /// All `clipboard_get` answers. Types that can't be listed don't cost the text: they are left out.
+    fn held(&self) -> Result<Held, String> {
+        Ok(Held { text: self.get()?, url: None, types: self.lost().unwrap_or_default() })
+    }
 }
 
 /// The pasteboard in process, through CoreSimulator (#2535).
@@ -62,11 +66,20 @@ impl Pasteboard for Native<'_> {
     }
 
     fn lost(&self) -> Result<Vec<String>, String> {
-        let items = self.0.read().map_err(|e| e.to_string())?.items;
-        let items: Vec<_> =
-            items.into_iter().enumerate().map(|(i, types)| sim_core::pasteboard::Item { number: (i + 1).to_string(), types }).collect();
-        Ok(sim_core::pasteboard::lost_types(&items))
+        Ok(besides_text(self.0.read().map_err(|e| e.to_string())?.items))
     }
+
+    fn held(&self) -> Result<Held, String> {
+        let held = self.0.read().map_err(|e| e.to_string())?;
+        Ok(Held { text: held.text, url: held.url, types: besides_text(held.items) })
+    }
+}
+
+/// The types of `items` (each item's) that aren't plain text.
+fn besides_text(items: Vec<Vec<String>>) -> Vec<String> {
+    let items: Vec<_> =
+        items.into_iter().enumerate().map(|(i, types)| sim_core::pasteboard::Item { number: (i + 1).to_string(), types }).collect();
+    sim_core::pasteboard::lost_types(&items)
 }
 
 /// The pasteboard through `simctl pbcopy` / `pbpaste`, in the device's own set.

@@ -265,8 +265,17 @@ static bool simee_mic_fits(uint32_t n, const uint32_t *sizes) {
 
 // ---- the injected half (Apple only) ----
 
-#include <CoreAudio/AudioHardwareBase.h>
 #include <CoreAudio/CoreAudioTypes.h>
+#if __has_include(<CoreAudio/AudioHardwareBase.h>)
+#include <CoreAudio/AudioHardwareBase.h>
+#else
+// The simulator SDKs before Xcode 27 leave this header out: what is used of it.
+typedef UInt32 AudioObjectID;
+typedef struct AudioObjectPropertyAddress {
+    UInt32 mSelector, mScope, mElement;
+} AudioObjectPropertyAddress;
+enum { kAudioObjectPropertyScopeGlobal = 'glob', kAudioObjectPropertyElementMain = 0, kAudioDevicePropertyNominalSampleRate = 'nsrt' };
+#endif
 #include <dispatch/dispatch.h>
 #include <fcntl.h>
 #include <os/log.h>
