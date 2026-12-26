@@ -99,7 +99,8 @@ adb shell "CLASSPATH=/data/local/tmp/decode-check.dex app_process /system/bin De
 player=$!
 sleep 4
 host_shot "$out/host.png" || echo "decode-check: no host capture" >&2
-adb exec-out screencap -p >"$out/guest.png"
+# With several displays (Automotive) screencap writes a warning before the PNG.
+adb exec-out screencap -p | LC_ALL=C perl -0777 -pe 's/\A.*?(?=\x89PNG)//s' >"$out/guest.png"
 wait "$player"
 player_status=$?
 if ((player_status != 0)); then
