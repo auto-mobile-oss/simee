@@ -86,7 +86,7 @@ pub(crate) fn landing() -> usize {
     (&raw const simee_x86run_landing).addr()
 }
 
-// Everything in here addresses the area through GS. The first byte of `STATE` is the area's.
+// Everything in here addresses the area through GS.
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
