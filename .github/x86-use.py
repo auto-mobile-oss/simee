@@ -1315,6 +1315,8 @@ class Use:
         for what, file in ("The disk of the second boots", by), ("The builds", builds):
             if file.exists():
                 self.notes[what] = {"all": {" ".join(file.read_text().split()): 1}}
+        # Those of an earlier start too, which `add` didn't write now.
+        (OUT / "samples.tsv").write_text("".join("\t".join(map(str, x)) + "\n" for x in self.samples))
         shown = self.samples
         self.samples = [x for x in shown if not x[2].startswith("each adb ")]
         self.table()
