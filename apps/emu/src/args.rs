@@ -741,7 +741,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "partition-size" => o.images.data_bytes = Some(partition_bytes(&value(flag)?)?),
             "cache-size" => {
                 let v = value(flag)?;
-                let mb = v.parse().ok().filter(|mb| (1..=1 << 20).contains(mb));
+                let mb = v.parse::<u64>().ok().filter(|mb| (1..=1 << 20).contains(mb));
                 o.images.cache_bytes = Some(mb.ok_or_else(|| anyhow::anyhow!("-cache-size {v}: a size in MB"))? << 20);
             }
             "kernel" | "ramdisk" | "system" | "image" | "vendor" | "data" | "cache" | "encryption-key" | "sdcard" => {
