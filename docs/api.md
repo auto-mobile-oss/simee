@@ -464,9 +464,11 @@ A selector is an object, with the keys and the rules a plan step has (AutoMobile
 | `className` | The Android or UIKit class, whole. |
 | `match`, `exactText`, `caseSensitive` | `exact`, `contains` or `regex`. Without `match` an exact text wins over one that contains it; case is ignored. |
 | `index`, `selectionStrategy` | Which of several: the `index`th, the best (`first`), or an error when there are two (`unique`). |
-| `container`, `sibling` | A selector for what holds the element, or stands beside it. |
+| `container`, `sibling` | A selector for what holds the element, or stands beside it. Of iOS views nested under one identifier, the outermost is the container. |
 
 - `search_ms` (at most 12000) looks again every 100 ms until the element shows: AutoMobile's `searchUntil`.
+- Only the main display is searched, as the gesture goes there. When just another display has a match, the error names it.
+- `type` takes a text field that matches before anything else, one whose hint has the text included: a caption may say the same.
 - A text never finds a key of the soft keyboard: on Android at all, on iOS while the app has a match.
 - `tap` presses the element's clickable owner at a point no keyboard or window covers. It answers `target {x, y, window, key, bounds, label?, identifier?}`.
 - `tap {ensure_checked}` needs a switch, a checkbox or a radio button, or a row that holds one. In the wanted state already it answers
@@ -581,7 +583,7 @@ One call instead of a loop of `observe` calls (#4768): AutoMobile's `observe {wa
 | `appear` (default) | `selector` matches an element. |
 | `disappear` | Nothing matches `selector`, in a read of the app's window: one that failed, is empty or lacks that window's elements never counts (nor for `count_stable` and `stable`). |
 | `clickable` | The element is enabled, takes taps, and has a point no keyboard or window covers. |
-| `focused` | The element has the input focus; without `selector`, anything has. |
+| `focused` | The element has the input focus; without `selector`, anything on screen has. |
 | `text_equals` | The element shows exactly `text`, case included; without `selector`, anything on screen does. |
 | `count_stable` | The number of matches stayed the same for `quiet_ms`. |
 | `stable` | Everything on screen stayed the same for `quiet_ms`; no `selector`. |
@@ -1502,7 +1504,7 @@ fields start with `_`, as HAR requires of custom fields.
 **Replay.** `network_replay {device, flow}` (#648) sends the request flow `flow` (its `seq`)
 captured again, from the host, through the device's own proxy: the device's shaping profile
 (offline, loss, latency, rates, per-host rules) applies to the replay as it did to the original,
-and with inspection on the proxy decrypts and logs it as a new flow (the replay's TLS client trusts
+and with inspection on the proxy decrypts and logs it as a new flow, which the answer's `new_flow` names and whose `replay_of` is `flow` (the replay's TLS client trusts
 the simee CA as well as the public roots). It always speaks HTTP/1.1: an HTTP/2 request's
 pseudo-headers become the request line and `Host`; hop-by-hop headers (`Connection`, `Keep-Alive`,
 `TE`, `Transfer-Encoding`, `Upgrade`, `Proxy-*`) and the captured `Content-Length` go; the body is

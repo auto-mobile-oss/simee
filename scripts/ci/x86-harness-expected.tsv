@@ -29,10 +29,3 @@ auto	recentApps	always	recent apps overview could not be verified	AutoMobile doe
 # On the TV image SCHEDULE_EXACT_ALARM goes back to `default` right after the guest's own `appops set`, for any app
 # and on both boards; other ops stay set. The step passes when it reads the op before that.
 tv	simee:app_ops,notification_policy	sometimes	reads default after setting it to deny	the TV image puts the exact alarm op back to default
-
-# emu's gap on x86, on both boards (docs/android.md, "Linux hosts with KVM"): the console refuses every
-# posture (#5274). The hinge sensor does reach the guest (the step simee:sensor,exec).
-foldable	setPosture --posture closed	always	Device is not foldable	emu's x86 boards don't take folding postures (#5274)
-foldable	setPosture --posture half_opened	always	Device is not foldable	emu's x86 boards don't take folding postures (#5274)
-foldable	setPosture --posture opened	always	Device is not foldable	emu's x86 boards don't take folding postures (#5274)
-foldable	simee:fold,exec	always	Device is not foldable|expect (CommittedState|1080x2092).*: no match	emu's x86 boards don't take folding postures (#5274)
