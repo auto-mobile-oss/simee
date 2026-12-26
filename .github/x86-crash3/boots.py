@@ -56,6 +56,8 @@ def boot(emu, arm, name, d):
         [emu, "-provision", "35", "-tag", "google_apis_ps16k", "-abi", "x86_64", "-channel", "stable", "-create-avd", name,
          "-no-golden", "-cores", "4", "-memory", "4096"], capture_output=True, text=True)
     row = {"arm": arm, "boot_s": None, "note": "" if made.returncode == 0 else (made.stdout + made.stderr)[-300:]}
+    # Provisioning has installed adb; the server starts apart, so that no question to a guest starts it.
+    subprocess.run([f"{os.environ['ANDROID_HOME']}/platform-tools/adb", "start-server"], capture_output=True)
     line = next(Path(os.environ["ANDROID_HOME"]).glob("system-images/android-35/google_apis_ps16k/x86_64/kernel_cmdline.txt"))
     shipped = line.read_text()
     assert "page_shift=14" in shipped.split(), shipped
@@ -103,7 +105,6 @@ def run(group, pairs):
     OUT.mkdir(exist_ok=True)
     emu = str(Path("emu").resolve())
     os.environ["EMU_X86_BOARD"] = "native"
-    subprocess.run([f"{os.environ['ANDROID_HOME']}/platform-tools/adb", "start-server"], capture_output=True)
     host = re.search(r"model name\s*: (.*)", Path("/proc/cpuinfo").read_text())[1]
     for n in range(pairs):
         for arm in ("shipped", "flat") if (n + group) % 2 else ("flat", "shipped"):
