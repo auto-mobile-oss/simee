@@ -1,0 +1,61 @@
+name: x86 vk steal
+
+# Whether the guest's Vulkan driver refuses a right bind while other threads create images, on a real CPU (KVM) whose vCPUs lose their host CPU now and then.
+# This lane's branch only, never for main.
+on:
+  push:
+    branches: ['x86-cache2-steal-ci']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-vk-steal
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      - run: lscpu | grep 'Model name'
+      - name: The program
+        run: |
+          ndk=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}
+          "$ndk"/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android34-clang++ -std=c++20 -O2 -Wall -static-libstdc++ .github/vkrace.cpp -lvulkan -o vkrace
+          file vkrace
+      - name: Build
+        run: cargo build --locked --profile dist -p simee-emu && cp target/dist/emu emu
+      - name: Provision
+        run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >> "$GITHUB_ENV"
+          export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk ANDROID_AVD_HOME=$RUNNER_TEMP/avd
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 > /dev/null
+          ./emu -provision 36 -tag google_apis_playstore -abi x86_64 -no-renderer
+          ./emu -provision-renderer
+          ./emu -create-avd race -sysdir system-images/android-36/google_apis_playstore/x86_64 -no-golden
+          "$ANDROID_HOME/platform-tools/adb" start-server
+      - name: On KVM, with fewer and fewer host CPUs
+        run: bash .github/vkrace.sh
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: steal
+          path: out/
+          if-no-files-found: ignore
