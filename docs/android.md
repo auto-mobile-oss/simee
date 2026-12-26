@@ -260,7 +260,8 @@ The other disk flags (#3592), measured against stock 37.2.13 on an API 30 AVD (g
   card first and moves every other disk down one slot, and an arm64 API 30 image then never boots
   (`docs/reference/stock-board.md`). emu attaches it in a slot of its own as `vdf`, which the guest
   mounts as its SD card. The file follows `-data`'s rules, must exist, and `-wipe-data` leaves it. An
-  AVD's own `sdcard.img` isn't attached without the flag.
+  AVD's own `sdcard.img` isn't attached without the flag. Stock leaves it out too on arm64 from API 30
+  (`INFO: ignore sdcard for arm at api level >= 30`, seen on API 35).
 
 `-screen`, `-vsync-rate` and `-webcam-list` (#3597), measured against stock 37.2.13 on an API 30 AVD
 (google_apis arm64) on 2026-12-26:
