@@ -60,6 +60,12 @@ impl Fake {
     }
 }
 
+/// `session_open` at `now_ms` on a clock that stands still: the real one's (what `super::open_with`
+/// adds) would end a session's idle time late on a busy host, by the milliseconds the open took.
+fn open_with(t: &mut dyn Methods, dir: &Path, providers: &mut dyn Providers, p: &Value, now_ms: u64) -> Result<Value, String> {
+    open_clocked(t, dir, providers, p, &|| now_ms)
+}
+
 impl Methods for Fake {
     fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
         self.calls.push((method.to_owned(), params.clone()));
