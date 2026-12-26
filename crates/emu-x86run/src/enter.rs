@@ -227,10 +227,11 @@ std::arch::global_asm!(
     // Which table: by what the code may use, not by the page.
     "test r11d, {ACCESS_USER}",
     "jz 40f",
-    "add eax, {USER_TLB} - {KERNEL_TLB}",
+    // 64 bits: the user's is below the kernel's.
+    "add rax, {USER_TLB} - {KERNEL_TLB}",
     "test r11d, {ACCESS_KERNEL}",
     "jz 40f",
-    "add eax, {BOTH_TLB} - {USER_TLB}",
+    "add rax, {BOTH_TLB} - {USER_TLB}",
     "mov byte ptr gs:[{BOTH}], 1",
     "40:",
     "mov gs:[rax + {KERNEL_TLB}], rsi",
@@ -419,7 +420,7 @@ std::arch::global_asm!(
     "and ecx, 12",
     "cmp ecx, 12",
     "jne 72f",
-    "add eax, {USER_JUMPS} - {KERNEL_JUMPS}",
+    "add rax, {USER_JUMPS} - {KERNEL_JUMPS}",
     "72:",
     "mov rcx, gs:[rax + {KERNEL_JUMPS} + 8]",
     "cmp gs:[rax + {KERNEL_JUMPS}], r11",
