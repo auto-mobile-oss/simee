@@ -67,7 +67,7 @@ def start(arm, turn):
         time.sleep(1)
     else:
         sys.exit("no boot in 15 minutes")
-    say(*re.findall(r"emu: (?:guest CPU|boot completed).*", text), sep="\n")
+    say("\n".join(re.findall(r"emu: (?:guest CPU|boot completed).*", text)))
     if ("simee's own x86-64 CPU, not KVM" in text) != (arm == "soft"):
         sys.exit("the wrong CPU")
     time.sleep(30)
@@ -112,16 +112,22 @@ def one(kind, seconds, name, hogs=0):
     if beside:
         adb("shell", "pkill -9 -f simeehog")
         beside.wait()
+    code = re.search(r"^EXIT (\d+)", text, re.M)
+    code = int(code[1]) if code else None
+    # Aborted or SIGSEGV. A slow guest takes a while to write the dump, and one that comes late must not count for the next round.
+    died, crash = code in (134, 139), None
+    until = time.monotonic() + 60
+    while died and not crash and time.monotonic() < until:
+        time.sleep(1)
+        crash = CRASH.search(logcat.read_text(errors="replace"))
     time.sleep(8)
     log.terminate()
     log.wait()
     (OUT / f"{name}.txt").write_text(text)
     at = re.findall(r"^(?:AT|DONE) \w+ ms=(\d+) proxies=(\d+) gcs=(\d+)", text, re.M)
     ms, proxies, gcs = map(int, at[-1]) if at else (0, 0, 0)
-    code = re.search(r"^EXIT (\d+)", text, re.M)
-    crash = CRASH.search(logcat.read_text(errors="replace"))
     got = {
-        "kind": kind, "s": ms / 1000, "proxies": proxies, "gcs": gcs, "exit": int(code[1]) if code else None,
+        "kind": kind, "s": ms / 1000, "proxies": proxies, "gcs": gcs, "exit": code,
         "crash": (crash[1] or "null") if crash else None, "done": "\nDONE" in "\n" + text,
     }
     if not got["done"] and not crash:
