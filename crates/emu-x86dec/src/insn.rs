@@ -2,7 +2,7 @@
 
 use iced_x86::{CodeSize, Instruction, InstructionInfoFactory, OpAccess, OpKind};
 
-use crate::{Feature, Flow, Form, MAX_LEN, Op, Reg};
+use crate::{Flow, Form, MAX_LEN, Op, Reg};
 
 /// One decoded instruction and the bytes it was, 56 bytes and `Copy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

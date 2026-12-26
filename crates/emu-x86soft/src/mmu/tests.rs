@@ -600,6 +600,7 @@ fn beside_others(code: &[&[u8]], ends: [u32; 2], end: impl Fn(&mut CpuState)) ->
     let mut b = r.bus(0);
     assert!(b.memory.write(0x8000, &code.concat()));
     (s.rip, s.gpr[0], s.gpr[3], s.gpr[6], s.gpr[4]) = (0x8000, 5, SHARED, 0x9000, 0xa000);
+    s.cr4 |= cr4::OSFXSR;
     let trace = crate::check::Trace::new(&s, &mut b);
     for (at, value) in [0x9000, SHARED].into_iter().zip(ends) {
         assert!(b.memory.write(at, &value.to_le_bytes()));
