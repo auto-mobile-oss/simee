@@ -95,8 +95,11 @@ final class PrototypeChannelTransportTests: XCTestCase {
     func testMessagesAreReadAByteAtATimeAndInFragments() throws {
         var decoder = PrototypeWebSocketDecoder(maxMessageBytes: 32)
         var read: [PrototypeWebSocketDecoder.Message] = []
-        let bytes = frame(0x81, "hi") + frame(0x01, "a") + frame(0x89, "p") + frame(0x00, "b") + frame(0x80, "c") +
-            frame(0x82, "bin") + Data([0x88, 5, 0x03, 0xE9]) + Data("bye".utf8)
+        let frames: [Data] = [
+            frame(0x81, "hi"), frame(0x01, "a"), frame(0x89, "p"), frame(0x00, "b"), frame(0x80, "c"), frame(0x82, "bin"),
+            Data([0x88, 5, 0x03, 0xE9]), Data("bye".utf8),
+        ]
+        let bytes = Data(frames.joined())
         for byte in bytes {
             decoder.append(Data([byte]))
             while let message = try decoder.next() {
@@ -107,26 +110,26 @@ final class PrototypeChannelTransportTests: XCTestCase {
     }
 
     func testBadFramesEndTheConnection() {
-        for (bytes, code) in [
-            (Data([0x81, 0x82, 0, 0, 0, 0, 1, 1]), 1002), (Data([0xC1, 0]), 1002), (Data([0x80, 0]), 1002),
-            (Data([0x09, 0]), 1002), (Data([0x83, 0]), 1002), (Data([0x88, 1, 0]), 1002),
-            (Data([0x81, 1, 0xFF]), 1007), (Data([0x81, 33]), 1009),
-            (Data([0x81, 127, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]), 1009),
-        ] {
+        let cases: [([UInt8], Int)] = [
+            ([0x81, 0x82, 0, 0, 0, 0, 1, 1], 1002), ([0xC1, 0], 1002), ([0x80, 0], 1002),
+            ([0x09, 0], 1002), ([0x83, 0], 1002), ([0x88, 1, 0], 1002),
+            ([0x81, 1, 0xFF], 1007), ([0x81, 33], 1009),
+            ([0x81, 127, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], 1009),
+        ]
+        for (bytes, code) in cases {
             var decoder = PrototypeWebSocketDecoder(maxMessageBytes: 32)
-            decoder.append(bytes)
-            XCTAssertThrowsError(try decoder.next(), "\(Array(bytes))") {
-                XCTAssertEqual(($0 as? PrototypeWebSocketDecoder.Failure)?.closeCode, code, "\(Array(bytes))")
+            decoder.append(Data(bytes))
+            XCTAssertThrowsError(try decoder.next(), "\(bytes)") {
+                XCTAssertEqual(($0 as? PrototypeWebSocketDecoder.Failure)?.closeCode, code, "\(bytes)")
             }
         }
     }
 
     func testAClientsFramesAreMaskedAndMeasured() {
         let mask: [UInt8] = [1, 2, 3, 4]
-        XCTAssertEqual(
-            Array(PrototypeWebSocketEncoder.frame(0x1, Data("abcde".utf8), mask: mask)),
-            [0x81, 0x85, 1, 2, 3, 4, 0x61 ^ 1, 0x62 ^ 2, 0x63 ^ 3, 0x64 ^ 4, 0x65 ^ 1]
-        )
+        // "abcde", each byte xored with the mask's.
+        let masked: [UInt8] = [0x81, 0x85, 1, 2, 3, 4, 0x60, 0x60, 0x60, 0x60, 0x64]
+        XCTAssertEqual(Array(PrototypeWebSocketEncoder.frame(0x1, Data("abcde".utf8), mask: mask)), masked)
         XCTAssertEqual(Array(PrototypeWebSocketEncoder.frame(0x1, Data(count: 300), mask: mask).prefix(4)), [0x81, 0xFE, 1, 44])
         XCTAssertEqual(
             Array(PrototypeWebSocketEncoder.frame(0x1, Data(count: 65536), mask: mask).prefix(10)),
