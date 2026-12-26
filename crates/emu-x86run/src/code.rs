@@ -1,7 +1,7 @@
 //! The code cache's memory: written through one mapping, run through another.
 
 use std::io;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use emu_x86cache::{BlockId, Patch};
@@ -9,7 +9,7 @@ use emu_x86math::{REGIONS, Regions};
 
 use crate::area::Pages;
 use crate::ram::new_stamp;
-use crate::sys::{self, Mapping, PAGE, membarrier, memfd};
+use crate::sys::{self, LARGE_PAGE, Mapping, PAGE, membarrier, memfd};
 use crate::{Error, Serialized};
 
 /// The code cache's memory: written through one mapping, run through another. No page is ever both.
@@ -18,6 +18,8 @@ pub struct CodeMemory {
     writable: Mapping,
     runnable: Mapping,
     regions: Regions,
+    /// The large pages that were asked for: a guest runs code from all over the cache, and the CPU's TLBs hold too few small ones.
+    large: Box<[AtomicBool]>,
     /// How often each region was begun: code that was in it before is gone.
     begun: [AtomicU32; REGIONS as usize],
     barrier: Barrier,
@@ -105,17 +107,18 @@ impl CodeMemory {
             r => r,
         }
         .map_err(refused)?;
-        let mut writable = Mapping::reserve(len)?;
+        let mut writable = Mapping::reserve_for_large_pages(len)?;
         writable
             .place(0, &file, 0, len, libc::PROT_READ | libc::PROT_WRITE)
             .map_err(|e| Error::Os("mapping the code cache to write it", e))?;
-        let mut runnable = Mapping::reserve(len)?;
+        let mut runnable = Mapping::reserve_for_large_pages(len)?;
         runnable.place(0, &file, 0, len, libc::PROT_READ | libc::PROT_EXEC).map_err(refused)?;
         let barrier = if sync_core { Barrier::SyncCore } else { Barrier::Ask(Asked::default()) };
         Ok(CodeMemory {
             writable,
             runnable,
             regions,
+            large: (0..len / LARGE_PAGE).map(|_| AtomicBool::new(false)).collect(),
             begun: Default::default(),
             barrier,
             stored: Stored(AtomicU32::new(0)),
@@ -138,6 +141,22 @@ impl CodeMemory {
         }
         // SAFETY: inside the mapping, which nothing reads while the caller, who placed the block, writes it.
         unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), self.writable.ptr().add(start), code.len()) };
+        if let Some(last) = code.len().checked_sub(1) {
+            (start / LARGE_PAGE..=(start + last) / LARGE_PAGE).for_each(|page| self.make_large(page));
+        }
+    }
+
+    /// Has the kernel make one large page of number `page`, the first time something is stored there: it takes one with something in
+    /// it. A kernel that can't leaves small ones, which work as well and slower.
+    fn make_large(&self, page: usize) {
+        if let Some(asked) = self.large.get(page)
+            && !asked.load(Ordering::Relaxed)
+            && !asked.swap(true, Ordering::Relaxed)
+        {
+            let at = page * LARGE_PAGE;
+            // The first call makes the page, the second has the other mapping use it whole.
+            let _ = self.writable.collapse(at) && self.runnable.collapse(at);
+        }
     }
 
     /// [`CodeMemory::write`] for a block that others will find. The code of every block before `id` is stored by now, too.
@@ -326,6 +345,32 @@ mod tests {
         assert!(of(code.writable.ptr()).contains(" rw-s "));
         assert!(of(code.runnable.ptr()).contains(" r-xs "));
         assert!(!maps.lines().any(|l| l.contains("simee-code") && l.contains("rwx")));
+    }
+
+    #[test]
+    fn code_is_in_large_pages_and_stays_what_it_was() {
+        let code = CodeMemory::new(8 << 20).expect("code memory");
+        assert!(code.runnable.ptr().addr().is_multiple_of(LARGE_PAGE) && code.writable.ptr().addr().is_multiple_of(LARGE_PAGE));
+        let across = LARGE_PAGE - 8;
+        code.write(0x40, &[0xaa; 16]);
+        code.write(across as u32, &[0xbb; 16]);
+        code.write(across as u32 + 16, &[0xcc; 16]);
+        // SAFETY: reads the runnable mapping, which nothing writes any more.
+        let seen = |at: usize| unsafe { std::slice::from_raw_parts(code.address(at as u32) as *const u8, 16) };
+        assert_eq!((seen(0x40), seen(across), seen(across + 16)), (&[0xaa; 16][..], &[0xbb; 16][..], &[0xcc; 16][..]));
+        let asked: Vec<bool> = code.large.iter().map(|l| l.load(Ordering::Relaxed)).collect();
+        assert_eq!(asked, [true, true, false, false]);
+        // Whether this host has large pages for shared memory at all: then both mappings use them.
+        if code.writable.collapse(0) {
+            let smaps = std::fs::read_to_string("/proc/self/smaps").expect("smaps");
+            let large = |ptr: *mut u8| {
+                let of = smaps.split_once(&format!("{:x}-", ptr.addr())).expect("mapped").1;
+                of.lines().find_map(|l| l.strip_prefix("ShmemPmdMapped:")).expect("a count").trim().to_string()
+            };
+            assert_eq!((large(code.writable.ptr()), large(code.runnable.ptr())), ("4096 kB".into(), "4096 kB".into()));
+        } else {
+            eprintln!("not tested: this host makes no large pages of shared memory");
+        }
     }
 
     #[test]
