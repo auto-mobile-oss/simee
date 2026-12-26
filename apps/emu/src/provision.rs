@@ -665,11 +665,11 @@ mod tests {
     #[test]
     fn a_fork_that_wont_install_ends_the_provision_only_without_another_renderer_or_when_named() {
         use super::fork_failure_is_fatal as fatal;
-        // x86_64 Linux, offline: Google's is installed and runs.
+        // Apple silicon and x86_64 Linux, offline: Google's is installed and runs.
         assert!(!fatal(true, None, true) && !fatal(true, Some(""), true));
         // arm64 Linux has no other, and SIMEE_RENDERER_SOURCE=fork asked for this one.
         assert!(fatal(true, None, false) && fatal(true, Some("fork"), true));
-        // A Mac's default is Google's.
+        // Google's is the source in force (SIMEE_RENDERER_SOURCE=prebuilt, or the host's default).
         assert!(!fatal(false, None, true) && !fatal(false, None, false));
         let w = super::fork_retry_warning("offline", true);
         assert!(w.contains("offline") && w.contains("`emu -provision-renderer` tries again"), "{w}");
