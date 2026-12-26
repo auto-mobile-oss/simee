@@ -149,10 +149,16 @@ pub fn polyline(points: &[(i32, i32)], steps: u32, button: bool, eraser: bool) -
     out
 }
 
-/// `samples`, spread evenly over `duration`, with the moves between them that keep the pen moving at least every `step`.
+/// `samples`, spread evenly over `duration`, with the moves between them that keep the pen moving at least every `step`, for a display
+/// that draws that often. Unchanged at 60 Hz and below.
 pub fn finer(samples: &[PenSample], duration: Duration, step: Duration) -> Vec<PenSample> {
-    let each = duration.as_nanos() / (samples.len().max(1) as u128);
-    let n = u32::try_from(each.div_ceil(step.as_nanos().max(1))).unwrap_or(1).max(1);
+    let moves = samples.iter().filter(|s| s.phase == PenPhase::Move).count();
+    if step.is_zero() || step >= crate::gesture::FRAME || moves == 0 {
+        return samples.to_vec();
+    }
+    // The downs, ups and leaves take a share of the time too.
+    let wanted = duration.as_nanos().div_ceil(step.as_nanos()).saturating_sub((samples.len() - moves) as u128);
+    let n = u32::try_from(wanted.div_ceil(moves as u128)).unwrap_or(1).max(1);
     let mut out: Vec<PenSample> = Vec::with_capacity(samples.len());
     for s in samples {
         match out.last().map(|l| (l.x, l.y)) {
@@ -197,11 +203,12 @@ mod tests {
     fn a_stroke_moves_at_least_every_step() {
         let plan = polyline(&[(0, 0), (120, 0)], 10, false, false);
         let ms = Duration::from_millis;
-        assert_eq!(finer(&plan, ms(60), ms(17)), plan, "often enough already");
+        assert_eq!(finer(&plan, ms(60), ms(8)), plan, "often enough already");
+        assert_eq!(finer(&plan, ms(3000), ms(17)), plan, "60 Hz is unchanged");
         let fast = finer(&plan, ms(300), ms(8));
-        assert_eq!(fast.len(), 1 + 10 * 3 + 2);
-        assert_eq!((fast[0], fast[3], fast[30]), (plan[0], plan[1], plan[10]));
-        assert!(ms(300) / fast.len() as u32 <= ms(10) && fast.windows(2).all(|w| w[1].x >= w[0].x));
+        assert_eq!(fast.len(), 1 + 10 * 4 + 2);
+        assert_eq!((fast[0], fast[4], fast[40]), (plan[0], plan[1], plan[10]));
+        assert!(ms(300) / fast.len() as u32 <= ms(8) && fast.windows(2).all(|w| w[1].x >= w[0].x));
     }
 
     #[test]
