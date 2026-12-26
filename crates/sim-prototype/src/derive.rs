@@ -303,6 +303,8 @@ pub(crate) fn inner_derive_collision_error(node: &Raw, path: &str, rows: Option<
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     /// Equal by value: the fixtures write `3`, a reduction may give `3.0`.
