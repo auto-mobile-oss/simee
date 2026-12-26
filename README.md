@@ -242,7 +242,11 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
   effect back ([the score and the gaps](docs/automobile-tool-matrix.md#harness-score)).
 - iOS is tested on 27.2 only. Older versions worked when they were last run
   ([dates and results](docs/ios-versions.md)).
-- Automotive and Android XR images have their devices implemented but have not been booted.
+- Automotive images boot, but the car's cameras (EVS) and cluster display aren't modeled, and its microphone is untested. Without
+  KVM, on a slow host, the car and audio services of the API 34 and 35 images can time out and take apps down
+  ([details](docs/android.md#limits-of-simees-own-cpu)).
+- Android XR headset images boot, but some of the SDK emulator's XR features have no equivalent
+  ([which](docs/form-factors.md#known-gaps)).
 - iOS microphone injection still needs a loopback audio device.
 - Android system images below API 29 are refused with the reason; emu hasn't been brought up on
   them.

@@ -1156,6 +1156,9 @@ Against patched QEMU on GitHub's hosted runners, 2026-12-25 and 26, 4 vCPUs, med
   extensions comes out short when two threads start Vulkan at once, on Hypervisor.framework too. API 35 `google_apis_ps16k` loses
   `system_server` in 1 of 18 first boots, and on KVM in 3 of 18, with crashes of the same kind in other programs, so that isn't particular to this CPU
   ([run 51962252818](https://github.com/auto-mobile-oss/simee/actions/runs/51962252818)).
+- **Images:** every image of `x86-images.yml` that `emu` accepted on 2026-12-26 boots twice in a row and draws, but for `google_atd`, which draws nothing on KVM either
+  ([the table](../android.md#images-tried-on-simees-own-cpu)). On a slow host the car and audio services of Automotive API 34 and 35 can miss time
+  limits that `emu` can't change; KVM with its vCPUs slowed misses them too ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)).
 
 So #4841's "faster on every row" and "no crash" are not reached. A quiet host has to repeat the comparison ([what is owed](../benchmarks-pending.md)).
 
