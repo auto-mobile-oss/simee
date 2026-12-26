@@ -248,6 +248,22 @@ that exit, in its own page, leads to it. Its own exits lead to the usual blocks.
 **A group that keeps failing** pays that at every run: a range over a page's end some fifteen host instructions, out of line, and no stub; a store beside code or to a page
 that is only read the miss stub besides, but such a store calls it anyway. So nothing counts failures to make the block anew. With `EMU_X86_COUNT=1` the ways out are counted.
 
+**Measured** (#4840), Android 36's boot, main without groups against the same with them:
+
+| | without | with | on |
+|---|---|---|---|
+| Host instructions in line, a run of a kernel block | 33.4 | 28.5 | Xeon 6975P-C, 4 vCPUs, one boot each |
+| Bytes in line, a run of a kernel block | 173 | 147 | the same |
+| Boot, 4 vCPUs | 99.6 s | 97.7 s | EPYC 7763, medians of 8 boots each |
+| Boot, 1 vCPU | 154.2 s | 153.1 s | the same |
+| A call that saves 5 registers and has 4 locals | 13.4 ns | 9.1 ns | a hosted runner, medians of 5 |
+| Translating a block of a C library | 585 ns | 655 ns | an Apple silicon Mac, medians of 3 |
+
+By round the boot took 2.0% less with 4 vCPUs (from 2.8% less to 2.3% more) and 2.2% less with 1 (from 4.9% less to 2.1% more), so for 1 it is hardly
+more than noise. Part of what the shorter blocks save goes into finding the groups: an eighth more for each of some six million blocks. With an
+earlier search that took longer, the boot with 1 vCPU took 0.9% more (6 boots each). Where the rest goes wasn't measured. On vCPU 0 of a boot,
+2.9 thousand million accesses were covered, against 4.8 with a check, and a check failed for good in 0.3% of the blocks run.
+
 **What a host fault means.** The handler can't tell a slot without a difference from a misaligned operand of 16 bytes: both are #GP. So the interpreter runs the instruction for
 either, and raises the guest's #GP where there is one, instead of the runtime.
 
