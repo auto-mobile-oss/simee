@@ -2590,7 +2590,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          @ObservedObject, which the trace can't tell apart; @self, a parent-passed input; observation) and cause, each \
          update's class counted (parent, dynamic_property, observation, initial, unknown, or classes joined by +); file and line are each app view's var body line from the \
          build's dSYM: dsym, else one beside the app or that Spotlight indexed for its UUID, else null and why in limits), instruments (xctrace's SwiftUI template, the default device \
-         set; fills causes) or uikit (any running app, no tracer: UIKit's update cycles from the device's signposts, \
+         set; refused where the simulator runtime lacks Apple's tracing framework, every one so far; fills causes) or uikit (any running app, no tracer: UIKit's update cycles from the device's signposts, \
          updates and update_ms the cycles, frames the Core Animation commits, a node per signpost kind such as cell \
          configuration; backend picks the device's log: native through CoreSimulator, stock through simctl spawn). Android, Compose: source inspector (default; simee's agent in the app's \
          runtime counts every restartable composable's updates and skips, a debuggable app; mapping is a minified app's R8 \
@@ -2749,6 +2749,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          already read: Android's [package, paneTitle] of the foreground app window (medium); iOS's navigation title, selected tab, \
          alert or popover, focused element and keyboard (high with a title or modal, else medium); null with no signal. Android's stock uiautomator read \
          always has null: a dump carries no pane title, so it can't know the app set one. \
+         hidden_regions (Android frames and diffs, left out when there is none): [{window, bounds, reason, area_percent}], the parts of a Compose screen, over 25% of \
+         the display each, whose content the tree likely lacks (an AndroidView that hides its descendants), so an element not found may still be there. \
          display (Android: an id from displays, active or all) cuts the frame to the windows AutoMobile's capture reads for one \
          display (its own and, on display 0 while one of them is focused or active, the keyboard and SystemUI windows of the \
          others; the nodes as read; view {name: raw, display}); active is AutoMobile's target display (0 while it has a focused or \

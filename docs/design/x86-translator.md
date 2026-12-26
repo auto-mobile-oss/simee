@@ -168,8 +168,9 @@ Three kinds of operand, chosen when the block is translated:
    Estimated at 20 to 30 cycles.
 2. Then Rust walks with `emu_x86walk::walk`, which sets the accessed and dirty bits and names the fault. At least 6 to 9
    ns for the walk and 7 to 11 for the call (measured, tables in cache).
-   The vCPU keeps 64 tables of the last level at hand, so most walks read one entry. Any flush drops them, as `invlpg` has to
-   drop the upper levels of the whole PCID (SDM 5.10.4.1), and a fault is only believed after a walk from the root.
+   The vCPU keeps what is behind 64 pieces of 2 MiB at hand, a table of the last level or a large page's entry, so most walks read
+   one entry or none. Any flush drops them, as `invlpg` has to drop the upper levels of the whole PCID (SDM 5.10.4.1), and a fault is
+   only believed after a walk from the root.
 3. The entry goes in the first and the second table and the instruction runs again. An access that crosses a page is interpreted.
    The `movdqu` stores left to the interpreter are those: up to 0.7 million in a boot to zygote, about 0.1 s.
 
@@ -204,6 +205,12 @@ sorting strings in Java 20, 83 and 48 ms; its maps 16, 32 and 30 ms, where the s
 - **Dropping entries** follows `emu_x86walk::tlb::drops` for every slot, in both tables. An entry remembers the size of the guest page
   it came from, so `invlpg` in a 2 MiB page drops all of its 4 KiB pieces, and the jump cache's entries for them. Stock QEMU
   missed that ([tcg-performance.md](../research/tcg-performance.md) section 3).
+- **An invalidation scans no table.** Nearly all of them are for one small page, about 580,000 in a boot of Android 36 with one vCPU, and
+  a look at every slot cost more than everything else they do. So each table says where a page's entries can be: counts of the 4 KiB
+  pieces of large pages by the page's number, apart for the kernel's half of the addresses, whose memory is in large pages at any time;
+  the set of filled slots; and for each page of code the lines of the jump cache that have jumps to it. The interpreter's TLB has a
+  table for each page size, so it looks at three slots. What these miss would be a stale translation or stale code, so a model with
+  the plain scan is compared with them after each of thousands of random operations (`area/model.rs`, `mmu/tlb/tests.rs`).
 - **CR0.WP and CR4.SMAP drop nothing**, because `emu_x86walk` reads both at every access, so `Env::flush` brings a change of either as
   `Flush::Nothing`. The inline tables need nothing either: only a page that its entries let everyone write who may read it gets
   a write tag, so with WP off the interpreter makes the kernel's writes to read-only pages; and a change of SMAP changes the
@@ -258,6 +265,37 @@ many in its time: a boot to completed ran 12 to 15 million (interpreted instruct
   Intel's manual doesn't promise that another CPU can execute a jump while it is patched without
   synchronizing; other JITs rely on it. A build option links through pointers in data instead, which is
   defined, costs 0.2 to 0.4 cycles more warm (measured) and more when cold (estimated). The soak in piece 15 runs both.
+
+### Tried, and left out
+
+The branches have the code. The first three were booted: API 36 to completed on an EPYC 9V74, each added to the one before it, five alternated
+rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Medians in seconds, with the lowest and highest:
+
+| vCPUs | Before | SYSCALL's registers | and the miss | and `iretq`, `cld`, `std` | Patched QEMU |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 70.7 (65.6 to 78.1) | 67.0 (66.4 to 72.2) | 68.5 (66.4 to 70.1) | 70.0 (66.0 to 72.5) | 145.3 (120.5 to 165.1) |
+| 4 | 43.5 (42.7 to 44.6) | 43.3 (42.9 to 44.6) | 44.3 (42.7 to 45.0) | 44.0 (42.7 to 44.4) | 60.5 (59.1 to 67.9) |
+
+- **What decides SYSCALL compared register by register** at each of 52 million entries into translated code: 34 cycles to 12 in a loop (Xeon
+  6975P-C). No gain in a boot. `work/4837-learn-calls`.
+- **A miss that goes on right behind its call** once its entry is there, without the stub's second look: 87 ns to 74 for a miss with a walk
+  (Xeon 8573C). A boot has 20 million, so 0.25 s by arithmetic, and no gain could be measured. `work/4837-hand-over`. Rust called from the stub,
+  so that the block isn't left at all, would save part of the same, and needs a second `&mut Area` and a way for a panic across assembly.
+  Not booted.
+- **`iretq`, `cld` and `std` without the interpreter:** 0.7 million fewer interpreted instructions of 17 million. No gain in a boot.
+  `work/4837-iretq`.
+- **The outer entry right before the block**, so that it goes on without a jump: 0.2 to 1.3 cycles less for a link from another page (Xeon
+  6975P-C and EPYC 9V45), and 4 to 9 bytes more a block. The cache's records, and copies of blocks, would have to tell a block's first byte
+  from its start. Not booted. `work/x86-links-fall-final`.
+- **A second table twice as large** (2,048 sets of 4): about 20% fewer misses in a model of a boot's accesses. But loads scattered over 2,048
+  pages went from 72 to 83 cycles (EPYC 9V74), and a flush of everything from 10,400 to 18,700 (EPYC 7763). Not booted.
+  `work/x86-links-ways-final`.
+- **A jump cache index that mixes in higher address bits**, so that fewer addresses take each other's place: 1.2 to 1.5 cycles more for a hit
+  (EPYC 7763), and in a count of a boot 0.9 million lookups that found another address instead of 7.0 million. API 36 with 4 vCPUs on a Xeon
+  6975P-C, four alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51848914956, 2026-12-25): the first boot took 70.7 s (70.0 to 72.5)
+  against 72.0 (71.2 to 72.7), the second 36.6 (36.5 to 37.7) against 37.2 (36.3 to 38.0). That is inside the spread, and starting programs
+  took as long. `work/4837-jump-index`.
+- **MXCSR always loaded at an entry**, not only when it isn't there already: neither built nor measured in a boot.
 
 ### Interrupts
 
@@ -336,10 +374,16 @@ smaller one, so the block isn't from before it.
 - **The CPU's number is read after the instruction.** Moved from A to B between a read and the instruction, a thread would serialize on B and remember A. It
   comes from the thread's `rseq` area, as `sched_getcpu` may be a system call, from which a thread returns without serializing. Without that area it serializes each time.
 - **The instruction** is SERIALIZE where the CPU has it, or an IRETQ to the next instruction. CPUID would leave a VM.
-- **An assumption**: a kernel that uses FRED returns by ERETU, which orders no more than SYSRET does (SDM volume 3A, 8.4.2.4). On such a host nothing says
-  that a thread that is moved inside translated code serializes.
+- **An assumption**: a kernel that uses FRED returns by ERETU, which orders no more than SYSRET does (SDM volume 3A, 8.4.2.4). AMD has a CPUID bit
+  for FRED (APM volume 3), and says nothing about ERETU there or in volume 2. On such a host nothing says that a thread that is moved inside translated
+  code serializes.
 - **Another assumption**: where the host is a VM, its hypervisor may move a virtual CPU to another physical one. No number in the guest tells. We take it that
-  the physical CPU then has nothing old of the code: that the way into a guest serializes, or the hypervisor sees to it.
+  the physical CPU then has nothing old of the code: that the way into a guest serializes, or the hypervisor sees to it. Neither maker says that the way in or
+  out serializes what is fetched. AMD calls #VMEXIT serializing only for the write buffer (APM volume 2, 7.5).
+- **A third, which nothing rests on while links wait on AMD hosts too**: the APM lets a CPU go to new code without serializing, if one aligned store that leads to it
+  comes after the code's stores, since the CPU's fetches see stores in program order (volume 2, 7.6.1). That order is one processor's. For code
+  that one vCPU stored and another linked, after it saw it published, the same is our inference. A link made at once on an AMD host would need it. It would also
+  need a vCPU that comes out on another CPU, or by a fault, to serialize on its next way in: the Tear model found that, below.
 - **A signal's handler** returns by a system call, maybe on another CPU. So it never goes back into translated code: a fault leaves through a stub, as does a `call` that
   found the return stack full, which then goes in again through the test above.
 
@@ -971,7 +1015,12 @@ pub struct Counters {
   Not that the instructions the generator emits compute `emu_x86math::check`: a test on a real CPU does that.
 - **Tear**: link, unlink, write, evict and run on 3 vCPUs (no jump lands in freed code; after a store to code and grace, no vCPU enters
   the old block); grace and exclusion (nobody waits for ever for vCPUs that answer their requests, nobody runs during an
-  exclusive step); the mailbox and `hlt` (no lost wake).
+  exclusive step); the mailbox and `hlt` (no lost wake). `x86-serialize-*` has the rules of section 4.1, with host CPUs that keep old code until they
+  serialize and threads that move between them: no vCPU gets to code that is newer than its CPU's last serializing instruction. Leaving out any one of
+  16 parts of the rules is found. The runtime's side is a copy there, a load or a store at a time, so a change to `CodeMemory::entering`, `left` or
+  `Area::obey` changes the model too. `tear/x86-serialize.py` tries every order of steps of a smaller form. Not modeled: the three assumptions, and memory orderings.
+- **A real CPU**: `crates/emu-x86run/tests/serialize.rs` leaves the same protections out in turn, and counts how often stale code runs. With all of them it never may.
+  A zero without them says only that this CPU wasn't caught. It is a copy of the rules as well.
 - **Neither**: the generator and `emu-x86run`. The differential tests are all that stands behind them.
 
 ## 9. The pieces
