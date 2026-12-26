@@ -2,7 +2,8 @@ name: x86 pgo
 
 # `emu` against the same commit built with a profile of one first boot of API 36 on simee's own CPU: how long second boots take, with 4
 # and 1 vCPUs. This lane's branch only, never for main. A push to `x86-pgo/<commit>` measures that commit. `bins: <run>` in its message
-# takes the two builds of an earlier run.
+# takes the two builds of an earlier run, and `arms: <arms>` boots others: `arms: kbase-4n kpgo-4n` is both builds on KVM, and then the
+# job fails unless each of their boots ran there.
 on:
   push:
     branches: ['x86-pgo/**']
@@ -144,7 +145,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      SPLIT_ARMS: base-4n pgo-4n base-1n pgo-1n
       SPLIT_ROUNDS: "6"
       SPLIT_QEMU_ROUNDS: "0"
       SPLIT_WARM: "1"
@@ -168,6 +168,8 @@ jobs:
         run: |
           run=$(sed -nE 's/^bins: ([0-9]+)$/\1/p' <<< "$MESSAGE")
           echo "run=${run:-$GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+          arms=$(sed -nE 's/^arms: ([a-z0-9 -]+)$/\1/p' <<< "$MESSAGE")
+          echo "SPLIT_ARMS=${arms:-base-4n pgo-4n base-1n pgo-1n}" | tee -a "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bins

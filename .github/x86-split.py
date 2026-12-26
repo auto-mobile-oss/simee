@@ -9,7 +9,7 @@ An arm is `<who>-<vCPUs>` for one guest or `<who>-1x<guests><where>` for guests 
 `1x1` has its vCPU's hardware thread to itself and leaves the other thread of that core free, `1x2o` are two on one core, `1x2s` two on
 a core each, `1x4` one on each hardware thread. `emu`'s other threads stay off the core that is measured, where there is one.
 `log-` arms are of the build that says which guest code is where in the code cache. `pgo-` arms are of the build with a profile
-(`x86-pgo.yml`). `shared-` and `own-` are one build, of the setting
+(`x86-pgo.yml`). `kbase-` and `kpgo-` are the builds of `base-` and `pgo-` with the guest on KVM. `shared-` and `own-` are one build, of the setting
 `shared`: with one block for code at several addresses, and with `EMU_X86_SHARED=0`, a block for each.
 `4p` has each vCPU's thread on a hardware thread of its own, and only those: all other threads go where the host puts them. A `t` at the end
 (`4t`, `4pt`) counts no events and traces why vCPUs' threads leave a CPU and where they go on; such boots' seconds don't count.
@@ -119,6 +119,50 @@ def tree(pid):
 
 
 VCPU = re.compile(r"vcpu|CPU \d+")
+# What `emu` says of the guest's CPU, on simee's own board.
+ON_KVM = "emu: guest CPU on KVM, on simee's own x86 board"
+ON_SOFT = "emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board"
+# KVM boots may be this much slower with the profile, at the median.
+KVM_LIMIT = 0.3
+
+
+def kvm_vcpus(pid):
+    """How many of KVM's vCPUs the process has open."""
+    found = 0
+    for fd in Path(f"/proc/{pid}/fd").glob("*"):
+        try:
+            found += "kvm-vcpu" in os.readlink(fd)
+        except OSError:
+            pass
+    return found
+
+
+def wrong_cpu(who, vcpus, said, held):
+    """Why a boot wasn't on its arm's CPU, by `emu`'s own lines and by the vCPUs of KVM's that it held; None when it was."""
+    kvm = who in ("kbase", "kpgo")
+    if said != [ON_KVM if kvm else ON_SOFT]:
+        return f"emu said {said}"
+    if held != (vcpus if kvm else 0):
+        return f"emu held {held} of KVM's vCPUs"
+    return None
+
+
+def kvm_verdict(rows, rounds):
+    """The arms on KVM side by side: the lines to print, and whether each has all its boots. Round 0 is the warm-up."""
+    lines, whole = [], True
+    for vcpus in sorted({r["arm"].split("-")[1] for r in rows if r["arm"].startswith("k")}):
+        middle = {}
+        for who in ("kbase", "kpgo"):
+            of = [r for r in rows if r["arm"] == f"{who}-{vcpus}"]
+            took = [r["seconds"] for r in of if r["round"] > 0 and not r["failed"]]
+            lines.append(f"KVM {who}-{vcpus}: {sum(r['on kvm'] for r in of)} of {len(of)} boots ran on KVM; seconds {took}")
+            whole = whole and len(took) == rounds and all(r["on kvm"] for r in of)
+            middle[who] = statistics.median(took) if took else None
+        if None not in middle.values():
+            slower = round(middle["kpgo"] - middle["kbase"], 3)
+            passed = "no verdict, boots are missing or ran elsewhere;" if not whole else "within" if slower <= KVM_LIMIT else "OVER"
+            lines.append(f"KVM {vcpus}: median {middle['kbase']:.2f} s plain, {middle['kpgo']:.2f} s with the profile, {slower:+.2f} s: {passed} the limit of +{KVM_LIMIT} s")
+    return lines, whole
 
 
 def threads(pid):
@@ -290,6 +334,10 @@ class Split(bench.Bench):
         (self.out / "rows.json").write_text(json.dumps(self.rows))
         for path in Path("out").glob("*.data"):
             path.unlink()
+        lines, whole = kvm_verdict(self.rows, int(os.environ["SPLIT_ROUNDS"]))
+        print("\n".join(lines), flush=True)
+        if not whole:
+            sys.exit(1)
 
     def disk(self, i):
         """A disk of its own for guest `i`."""
@@ -313,7 +361,7 @@ class Split(bench.Bench):
         subprocess.run("sync" if warm else "sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null", shell=True, check=True)
         (a, b), rest = self.cores[0], self.cores[1]
         pins, others = {("1", ""): ([a], rest), ("2", "o"): ([a, b], rest), ("2", "s"): ([a, rest[0]], None), ("4", ""): ([a, rest[0], b, rest[1]], None)}[(several[1], several[2])] if several else ([], None)
-        env = {"EMU_X86_BOARD": "qemu"} if who == "qemu" else {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_64", "EMU_X86_CPU": "soft"}
+        env = {"EMU_X86_BOARD": "qemu"} if who == "qemu" else {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_64", "EMU_X86_CPU": "kvm" if who in ("kbase", "kpgo") else "soft"}
         if who == "own":
             env["EMU_X86_SHARED"] = "0"
         turn = {k: v for k, v in IN_TURN[n % len(IN_TURN)].items() if k in self.counted}
@@ -337,7 +385,7 @@ class Split(bench.Bench):
         runs = []
         for i, avd in enumerate(avds):
             cmd = ["taskset", "-c", ",".join(map(str, others))] if others else []
-            cmd += [f"bins/{ {'log': 'log', 'shared': 'shared', 'own': 'shared', 'pgo': 'pgo'}.get(who, 'a') }/timed", "-avd", avd, "-port", str(5554 + 2 * i), "-cores", str(vcpus), "-no-audio", "-verbose", "-show-kernel"]
+            cmd += [f"bins/{ {'log': 'log', 'shared': 'shared', 'own': 'shared', 'pgo': 'pgo', 'kpgo': 'pgo'}.get(who, 'a') }/timed", "-avd", avd, "-port", str(5554 + 2 * i), "-cores", str(vcpus), "-no-audio", "-verbose", "-show-kernel"]
             cmd += ["-accel", "off"] if who == "qemu" else []
             more = {"EMU_X86_LOG": str(self.out / f"{name}.blocks")} if who == "log" else {}
             log = self.out / f"{name}.{i}.log"
@@ -361,11 +409,12 @@ class Split(bench.Bench):
                     r["done"], r["threads"], r["pids"] = time.monotonic(), threads(r["run"].pid), tree(r["run"].pid)
                     r["failed"] = r["run"].poll() is not None
                     r["switches"] = switches(r["run"].pid)
+                    r["kvm vcpus"] = kvm_vcpus(r["run"].pid)
             time.sleep(0.1)
         for r in runs:
             if "done" not in r:
                 print(f"{arm} {n + 1}: not booted in {bench.TIMEOUT * 2} s", flush=True)
-                r.update(done=time.monotonic(), failed=True, threads=threads(r["run"].pid), pids=tree(r["run"].pid), switches=switches(r["run"].pid))
+                r.update(done=time.monotonic(), failed=True, threads=threads(r["run"].pid), pids=tree(r["run"].pid), switches=switches(r["run"].pid), **{"kvm vcpus": kvm_vcpus(r["run"].pid)})
         said, trace = "", tracer.stop() if tracer else None
         if perf:
             subprocess.run(["sudo", "pkill", "-INT", "-x", "perf"], check=False)
@@ -454,6 +503,13 @@ class Split(bench.Bench):
                 "switches": r["switches"], **more, "renderer": renderer and renderer[0], "cpu": self.model,
                 "stat": r.get("stat"), "regions": {k: {e: round(c / 1e9, 4) for e, c in v.items()} for k, v in total[i].items()},
             }  # fmt: skip
+            if who != "qemu":
+                on = re.findall(r"(?m)^emu: guest CPU .*$", log)
+                wrong = wrong_cpu(who, int(arm.split("-")[1][0]), on, r["kvm vcpus"])
+                row["guest cpu"], row["kvm vcpus"], row["on kvm"] = on, r["kvm vcpus"], on == [ON_KVM] and not wrong
+                print(f"CPU {arm} {n + 1}: {on}, holds {r['kvm vcpus']} of KVM's vCPUs", flush=True)
+                if wrong and not r["failed"]:
+                    sys.exit(f"{arm} {n + 1} ran on another CPU than its own: {wrong}")
             if not r["failed"] and (not renderer or "passed over" in renderer[0] or "simee's gfxstream release" not in renderer[0]):
                 sys.exit(f"{arm} ran with another renderer than its own: {renderer and renderer[0][:400]}")
             spent = re.findall(r"vcpu\d+ Counters \{(.*?)\}", r["log"].read_text(errors="replace"))
