@@ -495,7 +495,8 @@ impl Cpu {
             while let Left::Miss { va, access } = left {
                 self.seen.misses += 1;
                 let by_user = access.by == By::User;
-                let both = self.area.registers().rflags & rflags::AC != 0;
+                // AC opens a user's page to the kernel, and nothing to a user.
+                let both = !by_user && self.area.registers().rflags & rflags::AC != 0;
                 let ok = |p: &Page| (access.kind != Operation::Write || p.writable) && (p.user == by_user || both);
                 let Some(p) = self.world.page(va).filter(ok) else { break };
                 let e: Entry = entry(va, 0, p);
