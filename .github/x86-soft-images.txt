@@ -1,6 +1,8 @@
-# Automotive (#5402): two boots in a row, on each arm, one after the other on one host.
-soft+kvm+kvm@12 34-ext9:android-automotive 34-ext9:android-automotive
-soft+kvm+kvm@12 35-ext15:android-automotive 35-ext15:android-automotive
-soft+kvm+kvm@12 34-ext9:android-automotive 34-ext9:android-automotive
-soft+kvm+kvm@12 35-ext15:android-automotive 35-ext15:android-automotive
-soft+kvm+kvm@12 34-ext9:android-automotive 34-ext9:android-automotive
+# XR, Wear and the user builds whose first logcat was empty: two boots on simee's own CPU and on KVM, on one host.
+soft+kvm 34:google-xr
+soft+kvm 36:android-wear-signed
+soft+kvm 37.2:android-wear-signed
+soft+kvm 36:android-tv
+soft+kvm 36:google-tv
+soft+kvm 37.2:google_apis_playstore
+kvm@8 34-ext9:android-automotive
