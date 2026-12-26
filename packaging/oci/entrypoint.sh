@@ -4,6 +4,9 @@
 #   entrypoint.sh serve|mcp [args]   installs what the SDK volume lacks, then runs `simee serve|mcp [args]`
 #   entrypoint.sh <command> [args]   runs that command
 #
+# It starts with what runs the guests (`emu -accel-check`): KVM, or simee's own CPU. Where neither can, it stops
+# with emu's reasons, before `emu -provision` would fetch a QEMU instead: this image goes without one.
+#
 # SIMEE_PROVISION_API (36) and SIMEE_PROVISION_TAG (google_apis) name the system image `emu -provision`
 # installs with platform-tools and the renderer; what is there already isn't downloaded again.
 # SIMEE_PROVISION_API=none installs nothing. SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1 accepts Google's license,
@@ -24,7 +27,12 @@ if ! { [ -r /dev/kvm ] && [ -w /dev/kvm ]; }; then
   echo 'simee: /dev/kvm is missing or not open to this user, so devices run on simee'"'"'s own CPU, which is much slower. Run the container with: --device /dev/kvm --group-add $(stat -c %g /dev/kvm)' >&2
 fi
 
-# To stderr: stdout is the protocol in `simee mcp`.
+# To stderr, as all of this: stdout is the protocol in `simee mcp`.
+if ! emu -accel-check >&2; then
+  echo 'simee: nothing in this container can run an Android guest, for the reasons above. The image has no QEMU and does not fetch one: give the container /dev/kvm, or lift what stops simee'"'"'s own CPU.' >&2
+  exit 1
+fi
+
 if [ "${SIMEE_PROVISION_API:=36}" != none ]; then
   emu -provision "$SIMEE_PROVISION_API" -tag "${SIMEE_PROVISION_TAG:-google_apis}" -abi x86_64 >&2
 fi

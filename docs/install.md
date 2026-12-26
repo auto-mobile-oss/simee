@@ -287,8 +287,16 @@ volume lacks it. With `SIMEE_PROVISION_API=none` a start downloads nothing, for 
 
 Limits:
 
-- x86_64 hosts only, and what [KVM on Linux](#linux-android-with-kvm) says about images and rendering applies here.
-- `EMU_X86_BOARD=qemu`, the fallback to QEMU that stays for one release, can't work in this image: it has no QEMU.
+- x86_64 (amd64) only: there is no arm64 image, and no Android image has been booted on arm64 KVM. What
+  [KVM on Linux](#linux-android-with-kvm) says about images and rendering applies here.
+- The host's kernel has to be Linux 4.13 or newer, and 5.16 or newer for `clock` to move the guest's time.
+- `EMU_X86_BOARD=qemu`, the fallback to QEMU that stays for one release, can't work in this image: it has no QEMU,
+  and `serve` and `mcp` stop at the start with it set.
+- Without `/dev/kvm`, simee's own CPU needs memory it can run code from (`memfd_create`, `vm.memfd_noexec` 0 or 1), and
+  a CPU with SSE4.2, POPCNT and CMPXCHG16B. Where a container policy or the host denies one, `emu` alone would turn to
+  QEMU. Here `serve` and `mcp` stop at once with the reason, such as "this host doesn't let a program run code from a
+  memfd", and download nothing. `simee boot` gives the same reason, then how to get a QEMU: that part isn't for this
+  image. Pass `/dev/kvm`, or lift the restriction.
 - `adb` and the emulator ports listen on the container's own loopback. Use `docker exec` or MCP; a host's `adb`
   can't reach the devices.
 - One container per volume at a time.

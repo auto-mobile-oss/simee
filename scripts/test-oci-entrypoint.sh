@@ -26,7 +26,7 @@ stub() { # name, body
 # The stubs must win: the real pkill would stop this host's emulators.
 stub pkill 'echo "pkill $*" >>"$CALLS"'
 stub pgrep 'exit 1'
-stub emu 'echo "emu $*" >>"$CALLS"; echo provisioning; exit "${EMU_EXIT:-0}"'
+stub emu 'echo "emu $*" >>"$CALLS"; echo "emu says"; case $1 in -accel-check) exit "${ACCEL_EXIT:-0}" ;; *) exit "${EMU_EXIT:-0}" ;; esac'
 stub simee 'echo "simee $*" >>"$CALLS"
 case $1 in
   mcp) cat ;;
@@ -44,18 +44,24 @@ calls() {
 out=$(echo message | bash "$entry" mcp --http 2>/dev/null)
 check "mcp reads stdin, and stdout is the server's alone" message "$out"
 check "it installs, runs the server with its arguments, then stops devices" \
-  "emu -provision 36 -tag google_apis -abi x86_64;simee mcp --http;pkill -TERM -x emu;" "$(calls)"
+  "emu -accel-check;emu -provision 36 -tag google_apis -abi x86_64;simee mcp --http;pkill -TERM -x emu;" "$(calls)"
 
 SIMEE_PROVISION_API=35 SIMEE_PROVISION_TAG=default bash "$entry" mcp </dev/null >/dev/null 2>&1
-check "the image to install is a setting" "emu -provision 35 -tag default -abi x86_64;simee mcp;pkill -TERM -x emu;" "$(calls)"
+check "the image to install is a setting" "emu -accel-check;emu -provision 35 -tag default -abi x86_64;simee mcp;pkill -TERM -x emu;" "$(calls)"
 
 SIMEE_PROVISION_API=none bash "$entry" mcp </dev/null >/dev/null 2>&1
-check "none installs nothing" "simee mcp;pkill -TERM -x emu;" "$(calls)"
+check "none installs nothing" "emu -accel-check;simee mcp;pkill -TERM -x emu;" "$(calls)"
 
 rc=0
 EMU_EXIT=3 bash "$entry" serve >/dev/null 2>&1 || rc=$?
 check "a failed install is the exit status" 3 "$rc"
-check "and starts no server" "emu -provision 36 -tag google_apis -abi x86_64;" "$(calls)"
+check "and starts no server" "emu -accel-check;emu -provision 36 -tag google_apis -abi x86_64;" "$(calls)"
+
+rc=0
+out=$(ACCEL_EXIT=1 bash "$entry" serve 2>&1) || rc=$?
+check "with nothing to run a guest it fails" 1 "$rc"
+check "with emu's reasons first" "emu says" "$(grep -v '/dev/kvm is missing' <<<"$out" | head -n 1)"
+check "and downloads nothing" "emu -accel-check;" "$(calls)"
 
 rc=0
 out=$(bash "$entry" sh -c 'echo ran; exit 5' 2>&1) || rc=$?
@@ -72,7 +78,7 @@ kill -TERM "$pid"
 rc=0
 wait "$pid" || rc=$?
 check "SIGTERM ends it with the server's status" 143 "$rc"
-check "the server stops before the devices" "simee serve;simee-term;pkill -TERM -x emu;" "$(calls)"
+check "the server stops before the devices" "emu -accel-check;simee serve;simee-term;pkill -TERM -x emu;" "$(calls)"
 
 [ "$fails" = 0 ] || {
   echo "$fails failed"

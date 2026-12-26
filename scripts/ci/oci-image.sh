@@ -7,7 +7,8 @@
 # The image runs as a user that isn't root and has no QEMU and no Google package. Without the license it
 # stops and names it. With it, an API 36 device boots on KVM to `sys.boot_completed` in a container with no
 # capabilities, `adb devices` there lists it, and `docker stop` ends both in order; the same volume boots it
-# again with no download. `simee mcp --http` refuses to listen beyond loopback without TLS or without a
+# again with no download. Where neither KVM nor simee's own CPU can run a guest, a start and a boot fail at once and say
+# why. `simee mcp --http` refuses to listen beyond loopback without TLS or without a
 # token, and with TLS answers only the token. Every wait is bounded.
 #
 # SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1 in the environment accepts the license, as elsewhere in CI.
@@ -105,6 +106,15 @@ wait_up 60
 if docker logs --since "$since" "$box" 2>&1 | grep '^installing'; then fail "the second start downloaded again"; fi
 boot second-boot.txt
 stop
+echo "::endgroup::"
+
+# A container policy under which simee's own CPU can't make code, and no KVM. The volume has the AVD and no QEMU.
+echo "::group::Nothing to run a guest"
+echo '{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["memfd_create"],"action":"SCMP_ACT_ERRNO","errnoRet":1}]}' >"$out/no-code.json"
+for command in serve "simee boot ci"; do
+  # shellcheck disable=SC2086 # the command's words
+  refuses "run code from a memfd" --security-opt "seccomp=$out/no-code.json" -v "$volume:/data" "$image" $command
+done
 echo "::endgroup::"
 
 echo "::group::MCP over HTTP"
