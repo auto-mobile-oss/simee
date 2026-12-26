@@ -41,8 +41,11 @@
 # --devices N (2 or more) measures N devices at once instead, each on a new AVD of its own, and nothing from
 # the screenshots on: the first boot of all N, started together, until the last has booted (and the median
 # device); the same for a second boot; then after --settle the memory (RSS, PSS), and over --window the idle
-# CPU and KVM exits, of all N together. A device that doesn't boot is counted ("devices that didn't boot"),
-# and that boot has no time.
+# CPU and KVM exits, of all N together. A device that hasn't booted in 300 s is counted ("devices that didn't
+# boot"), and that boot has no time.
+#
+# A boot that fails leaves what it takes to see why in <out>/failed-boots/<phase>-<round>-<arm>[-<device>]/: the emulator's
+# log, the guest's console, what adb says, the emulator's threads and (emu's arms) a screenshot.
 #
 # --rounds defaults to 5 here (lib.sh's default is 3). The runner's host
 # profile (lscpu, memory, /dev/kvm, load) is recorded before anything is measured and merged into
@@ -358,6 +361,21 @@ arm_how() {
   arm_boot=$how
   arm_args=(-accel on ${gpu_args[@]+"${gpu_args[@]}"} ${extra[@]+"${extra[@]}"})
 }
+# keep_failed_boot NAME ARM AVD PORT PID LOG: the evidence of a boot that failed, before the device is stopped.
+keep_failed_boot() {
+  local dir="$BENCH_OUT/failed-boots/$1"
+  mkdir -p "$dir"
+  cp "$6" "$dir/emulator.log"
+  cp "$BENCH_AVD_HOME/$3.avd/simee/console.log" "$dir/" 2>/dev/null
+  {
+    with_timeout "$BENCH_ADB" devices -l
+    BENCH_CALL_TIMEOUT=10 with_timeout "$BENCH_ADB" -s "emulator-$4" shell 'getprop | grep -e boot -e init.svc' 2>&1
+  } >"$dir/adb.txt"
+  # shellcheck disable=SC2046 # one argument per PID
+  ps -L -o pid,tid,time,stat,wchan:32,comm $(printf -- '-p %s ' $(tree_pids "$5")) >"$dir/threads.txt" 2>&1
+  [ "$2" = stock ] || BENCH_CALL_TIMEOUT=20 with_timeout "$BENCH_SIMEE" screenshot "$3" "$dir/screen.png" >"$dir/screenshot.txt" 2>&1
+  bench_log "kept the failed boot's logs in $dir"
+}
 # boot ARM AVD PHASE: one boot with `-accel on`; records its two times and peak RSS under PHASE.
 # Returns 1 on no boot.
 boot() {
@@ -367,6 +385,7 @@ boot() {
   log="$BENCH_WORK/$phase-$BENCH_ROUND-$arm.log"
   if ! android_boot "$arm_boot" "$avd" "$port" "$log" "${arm_args[@]}"; then
     bench_sample "$label" "$phase boot: launch until sys.boot_completed, s" failed
+    keep_failed_boot "$phase-$BENCH_ROUND-$arm" "$arm" "$avd" "$port" "$BOOT_PID" "$log"
     android_stop "$BOOT_PID" "$port"
     return 1
   fi
@@ -510,7 +529,7 @@ boot_all() {
     many_pids+=("$BOOT_PID")
     done_at+=("")
   done
-  deadline=$((SECONDS + ${BOOT_TIMEOUT:-600}))
+  deadline=$((SECONDS + ${BOOT_TIMEOUT:-300}))
   while [ "$up" -lt "$n" ] && [ "$SECONDS" -lt "$deadline" ]; do
     for ((i = 0; i < n; i++)); do
       [ -z "${done_at[i]}" ] || continue
@@ -524,6 +543,9 @@ boot_all() {
     sleep 0.25
   done
   bench_log "round $BENCH_ROUND $arm $phase: $up of $n booted at ${times//$'\n'/ }s"
+  for ((i = 0; i < n; i++)); do
+    [ -n "${done_at[i]}" ] || keep_failed_boot "$phase-$BENCH_ROUND-$arm-$i" "$arm" "${avds[i]}" $((port + 2 * i)) "${many_pids[i]}" "$BENCH_WORK/$phase-$BENCH_ROUND-$arm-$i.log"
+  done
   if [ "$arm" != stock ]; then
     for ((i = 0; i < n; i++)); do
       avd=$(emu_not_simees_renderer "$BENCH_WORK/$phase-$BENCH_ROUND-$arm-$i.log") && bench_die "$arm didn't run simee's renderer: $avd"
