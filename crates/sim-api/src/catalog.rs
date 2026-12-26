@@ -332,6 +332,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "ble_peripheral" => Act,
         // Deletes an app's keys (#2517), and what they encrypted with them; `call_effect` lowers its reads.
         "keystore" => Destroy,
+        // Deletes an app's keychain items (#2518); `call_effect` lowers its list.
+        "keychain_items" => Destroy,
         // Shows, patches or dismisses a prototype on the device (#3330); `call_effect` lowers its reads.
         "prototype" => Act,
         // Writes a file only at `path`; changes nothing on a device (#2533).
@@ -475,6 +477,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // `keystore`'s list and attestation leave the app's keys alone.
     if method == "keystore" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("list" | "attestation")) {
+        return Some(Effect::Read);
+    }
+    // `keychain_items` lists unless it is told to delete.
+    if method == "keychain_items" && params.get("action").and_then(serde_json::Value::as_str).unwrap_or("list") == "list" {
         return Some(Effect::Read);
     }
     // `prototype`'s status, inspect and await_event only read.
@@ -887,7 +893,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" | "hang_watch" | "memory" | "crash_reports"
         | "failures_watch" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "push_file" | "pull_file" | "defaults_read"
-        | "defaults_write" | "reset_keychain" | "keystore" | "app_export" | "app_import" => Files,
+        | "defaults_write" | "reset_keychain" | "keychain_items" | "keystore" | "app_export" | "app_import" => Files,
         // An app's databases are files in its containers, reached as `ls` and `read` reach them.
         "db_list" | "db_tables" | "db_query" | "db_exec" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,
@@ -1062,6 +1068,7 @@ mod tests {
             "kill",
             "clear_container",
             "reset_keychain",
+            "keychain_items",
             "keystore",
             "shutdown",
             "uninstall",

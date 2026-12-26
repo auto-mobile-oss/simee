@@ -1,5 +1,5 @@
-// Generated from schemas/prototype-spec-contract.json; do not edit.
-// Regenerate: bun scripts/prototype/generate-prototype-spec-models.ts
+// Generated from crates/sim-prototype/contract/prototype-spec-contract.json; do not edit.
+// Regenerate: cargo xtask prototype-models
 package dev.jasonpearson.automobile.protocol
 
 import kotlinx.serialization.SerialName
