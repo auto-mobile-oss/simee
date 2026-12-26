@@ -14,6 +14,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.FilePrototypeRemoteImageS
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBiometricModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeHttpClient
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLocationModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePermissionsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRemoteImageTransport
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureStorageModule
@@ -273,6 +274,7 @@ internal val protoViewerCapabilities: Set<String>
     AutoMobilePrototype.capabilities +
       PrototypeLocationModule.CAPABILITY +
       PrototypeBiometricModule.CAPABILITY +
+      PrototypeNotificationsModule.CAPABILITY +
       PrototypePermissionsModule.CAPABILITY +
       PrototypeSecureStorageModule.CAPABILITY +
       PrototypeWebViewModule.CAPABILITY
