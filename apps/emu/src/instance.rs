@@ -1357,6 +1357,9 @@ pub struct BootPlan {
     /// What makes Android's timeouts longer for this boot ([`BootPlan::stretch_timeouts`]). None
     /// unless software runs the guest's CPU, QEMU's or simee's own, or `EMU_TIMEOUT_MULTIPLIER` says otherwise.
     pub timeouts: Option<Timeouts>,
+    /// What keeps adb on in an API 36 Wear image (#5275, `emu_avd::watch_adb`): the archive that goes after the ramdisk, or why there is
+    /// none (the boot goes on as the image has it). None on other images and for `-debug-boot`, which turns adb on in the framework.
+    pub watch_adb: Option<std::result::Result<Vec<u8>, String>>,
     /// Whether the ramdisk's properties count (Android 12 and later, [`takes_bootconfig`]).
     ramdisk_props: bool,
     /// The system image that patches are computed from: the disk the boot reads, or what a writable boot's copy will be made of.
@@ -1502,11 +1505,15 @@ impl BootPlan {
                 .flatten(),
             init: None,
             timeouts: None,
+            watch_adb: None,
             ramdisk_props: takes_bootconfig(avd),
             patch_source,
         };
         if !as_shipped {
             plan.init = first_stage_init(avd, &plan.ramdisk, std::env::var(emu_avd::init_wait::ENV).ok().as_deref());
+            if plan.debug_boot.is_none() {
+                plan.watch_adb = emu_avd::watch_adb::for_boot(avd, &plan.ramdisk);
+            }
         }
         if let Some(order) = plan.balloon_driver.as_ref().and_then(|d| d.as_ref().ok()).and_then(|d| d.reporting_order()) {
             // Free page reporting in blocks of the host's 16 KiB page from the start (#997): the
@@ -1600,7 +1607,7 @@ impl BootPlan {
     }
 
     /// What the kernel is given as its initrd: the image's ramdisk, then `-debug-boot`'s archive,
-    /// then `-balloon`'s driver archive, then a slow guest's timeouts, then the `/init` without its wait, then the bootconfig
+    /// then `-balloon`'s driver archive, then a slow guest's timeouts and a watch's USB properties, then the `/init` without its wait, then the bootconfig
     /// block (which must come last). A driver
     /// that can't go in is said on stderr and the boot goes on without it.
     #[cfg_attr(not(boots), allow(dead_code))] // only the boots run it; its tests run everywhere
@@ -1644,7 +1651,8 @@ impl BootPlan {
             }
         }
         initrd.extend(balloon.unwrap_or_default());
-        if let Some(Timeouts { archive: Ok(archive), .. }) = &self.timeouts {
+        // The first has the second's lines too: of two such archives the kernel would keep only the last one's file.
+        if let (Some(Timeouts { archive: Ok(archive), .. }), _) | (_, Some(Ok(archive))) = (&self.timeouts, &self.watch_adb) {
             initrd.extend_from_slice(archive);
         }
         match &self.init {
@@ -1728,6 +1736,9 @@ impl BootPlan {
         if let Some(Err(why)) = &self.vendor_fix {
             eprintln!("emu: the image's vendor fixes aren't applied on this boot: {why}");
         }
+        if let Some(Err(why)) = &self.watch_adb {
+            eprintln!("emu: adb may stay offline on this boot (#5275): the watch's USB properties aren't set: {why}");
+        }
         match &self.timeouts {
             None => {}
             Some(Timeouts { archive: Err(why), .. }) => eprintln!("emu: Android's timeouts stay as the image has them: {why}"),
@@ -1754,9 +1765,10 @@ impl BootPlan {
         if times <= 1 || self.unmodified.is_some() {
             return;
         }
+        let others = if self.watch_adb.is_some() { emu_avd::watch_adb::LINES } else { "" };
         let archive = std::fs::read(&self.ramdisk)
             .map_err(|e| format!("{}: {e}", self.ramdisk.display()))
-            .and_then(|ramdisk| emu_avd::slow_guest::archive(&ramdisk, times))
+            .and_then(|ramdisk| emu_avd::slow_guest::archive(&ramdisk, times, others))
             .map(Option::unwrap_or_default);
         let mut own = Ok(emu_avd::slow_guest::OwnLines::default());
         if archive.is_ok() && self.ramdisk_props {
@@ -1839,6 +1851,11 @@ impl std::fmt::Display for BootPlan {
             None => {}
             Some(Ok(init)) => writeln!(f, "init      {init}")?,
             Some(Err(why)) => writeln!(f, "init      refused: {why}")?,
+        }
+        match &self.watch_adb {
+            None => {}
+            Some(Ok(_)) => writeln!(f, "adb       USB properties set so that Android doesn't stop adbd as it boots (+ ramdisk archive)")?,
+            Some(Err(why)) => writeln!(f, "adb       may stay offline, USB properties not set: {why}")?,
         }
         match &self.timeouts {
             None => {}
@@ -3645,7 +3662,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let mut slow = BootPlan::new(&avd, &Opts::default(), None);
         slow.stretch_timeouts(10, "");
         let slow = slow.initrd().expect("initrd");
-        let timeouts = emu_avd::slow_guest::archive(&ramdisk, 10).expect("read").expect("archive");
+        let timeouts = emu_avd::slow_guest::archive(&ramdisk, 10, "").expect("read").expect("archive");
         assert_eq!(slow.len(), normal.initrd().expect("initrd").len() + timeouts.len());
         assert!(slow[ramdisk.len()..].starts_with(&timeouts));
 
@@ -3758,6 +3775,49 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         plan.init = first_stage_init(&avd, &plan.ramdisk, Some("no"));
         assert!(plan.initrd().expect_err("neither").to_string().contains("expected stock or short"));
         assert_eq!(first_stage_init(&s.env.load("phone").expect("load"), &plan.ramdisk, None), None);
+    }
+
+    /// Only the API 36 user build of Wear OS gets its USB properties set (#5275), in one property file with the timeouts.
+    #[test]
+    fn an_api_36_watch_gets_usb_properties_that_leave_adbd_alone() {
+        use emu_avd::{debug_boot::unlz4_legacy, ramdisk_props::PATH, watch_adb::LINES};
+        let s = sdk("watch-adb");
+        let dir = |name: &str| s.root.join("sdk/system-images/android-36").join(name).join("arm64-v8a");
+        let ramdisk = emu_avd::testing::ramdisk("", "");
+        for name in ["android-wear-signed", "google_apis"] {
+            std::fs::write(dir(name).join("ramdisk.img"), &ramdisk).expect("ramdisk");
+            std::fs::write(dir(name).join("build.prop"), "ro.build.type=user\nro.build.version.sdk=36\n").expect("props");
+        }
+        // The property file that init finds, the last of its name, as the kernel unpacks the archives.
+        let props = |p: &BootPlan| {
+            let initrd = p.initrd().expect("initrd");
+            let added = &initrd[ramdisk.len()..initrd.len() - p.bootconfig.encode().len()];
+            let cpio = if added.is_empty() { Vec::new() } else { unlz4_legacy(added).expect("one archive") };
+            let es = sim_core::initramfs::entries(&cpio).expect("entries");
+            let files: Vec<_> = es.iter().filter(|e| e.name == PATH).map(|e| String::from_utf8_lossy(e.data).into_owned()).collect();
+            assert!(files.len() <= 1, "{files:?}");
+            files.concat()
+        };
+        let avd = s.env.load("watch").expect("load");
+        let plan = |avd: &Avd, opts: &Opts| BootPlan::new(avd, opts, None);
+        let mut watch = plan(&avd, &Opts::default());
+        assert_eq!(props(&watch), LINES);
+        assert!(watch.to_string().contains("\nadb       USB properties set"), "{watch}");
+        watch.stretch_timeouts(10, "");
+        assert_eq!(props(&watch), format!("{LINES}ro.hw_timeout_multiplier=10\n"));
+
+        assert_eq!(props(&plan(&s.env.load("phone").expect("load"), &Opts::default())), "", "a phone's framework has adb on");
+        assert_eq!(props(&plan(&avd, &Opts { unmodified_image: true, ..Opts::default() })), "");
+        assert!(plan(&avd, &Opts { debug_boot: true, ..Opts::default() }).watch_adb.is_none());
+
+        std::fs::write(dir("android-wear-signed").join("ramdisk.img"), b"\x1f\x8b gzip").expect("ramdisk");
+        let unread = plan(&avd, &Opts::default());
+        assert!(matches!(&unread.watch_adb, Some(Err(why)) if why.contains("LZ4")), "{unread}");
+        assert!(unread.initrd().is_ok(), "the boot goes on");
+        for other in ["ro.build.type=user\nro.build.version.sdk=37\n", "ro.build.type=userdebug\nro.build.version.sdk=36\n"] {
+            std::fs::write(dir("android-wear-signed").join("build.prop"), other).expect("props");
+            assert!(plan(&s.env.load("watch").expect("load"), &Opts::default()).watch_adb.is_none(), "{other}");
+        }
     }
 
     /// An image whose vendor partition sets the property itself, which init reads after the ramdisk's (#5297).

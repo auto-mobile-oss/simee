@@ -87,7 +87,7 @@ for _ in $(seq 30); do
   sleep 1
 done
 if [ "$(state)" != device ]; then
-  # On a watch, about one boot in eleven: the image's own adbd stays stopped, and only another boot helps (#5275).
+  # An API 36 watch did this in about one boot in eleven until emu set its USB properties (#5275): the image's own adbd stayed stopped.
   was=$(state)
   "$adb" devices -l 2>&1 | tee "$out/adb-devices.txt" || true
   "$adb" reconnect offline || true
