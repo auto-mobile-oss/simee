@@ -29,6 +29,9 @@ pub struct Reading {
     pub source: &'static str,
     /// Pixels per point the tree was scaled by (iOS); `None` where the source is in pixels.
     pub scale: Option<f64>,
+    /// The ids of the elements another window is drawn over, for `a11y_audit`; `None` where the
+    /// reader can't say.
+    pub covered: Option<std::collections::HashSet<String>>,
 }
 
 /// What one device gives the a11y methods.
@@ -79,7 +82,7 @@ fn read(target: &mut dyn Target, app: Option<&str>) -> Result<(Reading, u128), S
 
 fn tree(target: &mut dyn Target, p: &Value) -> Result<Value, String> {
     let (flat, interactive, budget) = options(p)?;
-    let (Reading { mut tree, source, scale }, read_ms) = read(target, str_param(p, "app"))?;
+    let (Reading { mut tree, source, scale, .. }, read_ms) = read(target, str_param(p, "app"))?;
     if interactive {
         a11y::retain_interactive(&mut tree);
     }
@@ -176,7 +179,7 @@ mod tests {
             self.asked.push(app.map(str::to_string));
             let mut tree = self.tree.clone();
             select_app(&mut tree, app)?;
-            Ok(Reading { tree, source: "fake", scale: Some(3.0) })
+            Ok(Reading { tree, source: "fake", scale: Some(3.0), covered: None })
         }
     }
 

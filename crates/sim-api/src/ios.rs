@@ -1525,6 +1525,14 @@ impl Screens {
         self.size_under(display, display.ui_orientation())
     }
 
+    /// [`Screens::size`] and the [`upright_turn`] of `display`, from one read of its interface
+    /// orientation, which is a call to the simulator service.
+    fn size_and_turn(&self, device: &Device, display: &Display) -> Result<((u32, u32), Rotation), String> {
+        let ui = display.ui_orientation();
+        let raw = self.size_under(display, ui)?;
+        Ok((raw, upright_turn_under(device, raw, ui)))
+    }
+
     /// The pixels per point of `display`, one of these ([`Display::scale`]): read once, then kept.
     fn scale(&self, display: &Display) -> Option<f64> {
         *self.scales[usize::from(!std::ptr::eq(display, &self.main))].get_or_init(|| display.scale())
@@ -2038,8 +2046,11 @@ fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
     match display(p)? {
         duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.size()).map_err(err),
         which => on_display(s, p, which, move |screens, d, device| {
-            let raw = screens.size(d)?;
-            Ok(if panel { raw } else { upright_turn(device, d, raw).turned(raw) })
+            if panel {
+                return screens.size(d);
+            }
+            let (raw, turn) = screens.size_and_turn(device, d)?;
+            Ok(turn.turned(raw))
         }),
     }
 }
@@ -2049,10 +2060,7 @@ fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
 /// so this answers with what iOS reported for the device type on a booted simulator
 /// ([`sim_core::ios_display`], source `measured`), else simee's screen model (`model`).
 fn safe_area(s: &mut Session, p: &Value) -> Result<Value, String> {
-    let (raw, turn) = on_display(s, p, duo::Display::Active, |screens, d, device| {
-        let raw = screens.size(d)?;
-        Ok((raw, upright_turn(device, d, raw)))
-    })?;
+    let (raw, turn) = on_display(s, p, duo::Display::Active, |screens, d, device| screens.size_and_turn(device, d))?;
     let info = s.device(p)?.info();
     let row = sim_core::ios_display::get(&info.device_type_id);
     let area = match row {
@@ -2362,7 +2370,7 @@ fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
         return screenshot_result(&capture(s, p)?, p);
     }
     let (looked, turn) = on_display(s, p, which, move |screens, d, device| {
-        let turn = upright_turn(device, d, screens.size(d)?);
+        let (_, turn) = screens.size_and_turn(device, d)?;
         Ok((screens.shot(d, shape, turn)?, turn))
     })?;
     let shot = match looked {
@@ -3061,7 +3069,7 @@ impl crate::a11y::Target for A11yTarget<'_> {
             let screen = sim_a11y::Bounds { x: 0, y: 0, width: width as i32, height: height as i32 };
             let tree = sim_core::foreground::ios_front_tree(&o, screen)?;
             let scale = device.device_type().ok().map(|t| t.screen_scale).filter(|s| *s > 0.0);
-            return Ok(crate::a11y::Reading { tree, source: "axserver", scale });
+            return Ok(crate::a11y::Reading { tree, source: "axserver", scale, covered: None });
         }
         let root = device.accessibility_tree().map_err(err)?;
         let points = root.frame.map(|f| f.width).filter(|w| *w > 0.0).ok_or("the accessibility tree has no application frame")?;
@@ -3070,7 +3078,7 @@ impl crate::a11y::Target for A11yTarget<'_> {
             return Err(format!("the screen is {width} px wide but the app's frame is {points} points: no usable scale"));
         }
         let tree = sim_a11y::ax::convert(&root, scale);
-        Ok(crate::a11y::Reading { tree, source: "ax", scale: Some(scale) })
+        Ok(crate::a11y::Reading { tree, source: "ax", scale: Some(scale), covered: None })
     }
 }
 

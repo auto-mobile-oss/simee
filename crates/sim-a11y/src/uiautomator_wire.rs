@@ -59,6 +59,11 @@ pub const READ: &str = concat!(
     "echo --simee-window-displays-end--"
 );
 
+/// The part of [`READ`] after its dump: what the window manager says, for `Window::split`.
+pub fn window_read() -> &'static str {
+    READ.split_once("/dev/tty; ").map_or(READ, |(_, after)| after)
+}
+
 /// [`READ`] with the dump given at most `limit` on the device, whose own `timeout` ends it: ended from
 /// here, uiautomator would keep the device's one UiAutomation connection until it gave up by itself. A
 /// device too old to have `timeout` runs the dump without a limit.
