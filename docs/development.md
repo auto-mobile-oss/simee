@@ -1836,8 +1836,9 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   | nothing from mek in 150 s, or not all of it in 600 s | the job runs on GitHub then |
 
   A job `MEK_JOBS` doesn't name starts at once, as it does with `MEK_JOBS` empty. To hand one over, add its name to the
-  repository variable `MEK_JOBS` (comma-separated); to take it back, remove it. Neither needs a commit, and a run
-  that has started keeps what it read. A push to main, the nightly run and a dispatch run every job on GitHub.
+  repository variable `MEK_JOBS` (comma-separated); to take it back, remove it. Neither needs a commit, and both are
+  safe while runs are queued or running: on every pull request `ci-ok` wants each of these jobs passed on GitHub or
+  listed by `mek-route` as answered, whatever the variable says by then. A push to main, the nightly run and a dispatch run every job on GitHub.
 
 The pipeline runs `ci.yml`'s Linux Rust jobs, each cargo command on a warm slot of its own, and no other machine job.
 The jobs, for the `MEK_JOBS` switch:
