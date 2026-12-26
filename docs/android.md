@@ -90,7 +90,7 @@ because they make a boot faster or keep known faults away.
 | `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
 | The GPU driver in the first stage | x86_64, kernel 6.12 and later (API 37): a boot takes about 5 s longer, and surfaceflinger restarts once |
 | The fixes to vendor files | API 35, and XR's API 34: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
-| Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow |
+| Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
 | The debug boot that brings in adb's key | API 29 and 30 Play Store images on arm64: a new AVD's adb says `unauthorized` |
 
 What would change the image is refused beside it, by name: `-debug-boot`, `-balloon`, `EMU_TIMEOUT_MULTIPLIER` above 1 and a CA
@@ -110,7 +110,8 @@ without it. emu sets the limit of that wait from 1000 ms to 0, so `/init` looks 
 To turn off only this, set `EMU_INIT_WAIT=stock` for one boot, or put `simee.init.wait=stock` in the AVD's `config.ini`. The variable goes
 first; `short` is the default. Why it isn't done without touching `/init`: [first-stage-wait.md](research/first-stage-wait.md).
 
-**The rest**, each where it is described: longer timeouts on an emulated CPU ([software mode](#software-mode-linux-without-kvm)), the
+**The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
+of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
 GPU driver loaded earlier ([x86, kernel 6.12 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
 files (`sim_core::vendor_fix`, the `vendor` line of `-verbose`). `-debug-boot`, `-balloon` and a CA you declare add to the guest only
 when you ask for them.
@@ -1079,8 +1080,14 @@ Android's own timeouts are stretched too (#4490): on an emulated CPU, emu boots 
 `ro.hw_timeout_multiplier=10`, so System UI's services, the phone app and others that start slowly during boot no longer
 time out, which put an "isn't responding" dialog over the screen. Every framework timeout that follows the property stretches with
 them: an app has 50 s instead of 5 to answer a touch. `EMU_TIMEOUT_MULTIPLIER` (1 to 100) sets the multiplier on any CPU, KVM and
-Hypervisor.framework included, where it is 1 otherwise; `EMU_TIMEOUT_MULTIPLIER=1` leaves the image's timeouts as they are.
+Hypervisor.framework included, where the image's own holds otherwise; `EMU_TIMEOUT_MULTIPLIER=1` leaves the image's timeouts as they are.
 A real hang takes as much longer to be reported.
+
+The number goes into the ramdisk's `build.prop`, which `init` reads before the partitions' own, so a partition that sets the property
+too wins. The API 37.2 images do (#5297): `/vendor/build.prop` says 3 in every one of them, x86_64 and arm64; the images looked at of
+API 31 to 37.0 don't. When emu stretches the timeouts, it makes such a line a comment (its first byte becomes `#`) in the system
+disk's copy in memory, whichever partition and number it is. A line in another form, or a compressed file, stays, and stderr says so. On
+QEMU's board with `-writable-system` it stays too: that disk keeps what the guest writes, so nothing is laid over it.
 On a GitHub runner the dialog had stopped every scroll of Settings before (9 of 9 boots, 2 to 6 ANRs each); with
 this no boot logged one, first boots included, and Settings scrolled ([run](https://github.com/auto-mobile-oss/simee/actions/runs/51319001790)).
 
@@ -2467,7 +2474,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   loop per pixel format (no per-pixel `match`) takes 7.8 ms: 86 → 19 ms. The API passes the
   emulator's PNG straight through (with `path`, emu writes the file itself) instead of decoding
   and re-encoding it. A smaller or JPEG screenshot is made by emu too: the console's `screenshot <path>
-  jpeg scale=0.5 80` (`png` or `jpeg`; `full`, `scale=` or `max=`; the quality) resizes and encodes the
+  jpeg scale=0.5 80` (`png`, `jpeg`, or `hash`, 16 digits in place of a picture; `full`, `scale=` or `max=`; the quality) resizes and encodes the
   capture emu holds, so no pixels go to another process (#5152). The display socket's frame loop no longer clones the whole frame just
   to read its size. The display socket's per-frame downscale (a box filter) went from 22.7 to
   7.2 ms at factor 2 (16.4 to 7.5 ms at 3): const-generic kernels for factors 2–4 and division by

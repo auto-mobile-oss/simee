@@ -6,17 +6,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::{Duration, Instant};
 
 use emu_x86cpu::CodeMode;
-use emu_x86gen::{Exit, ExitKind, FlagsAt, Key, Moves, Point, Spot, Unit, What};
+use emu_x86gen::{Exit, ExitKind, FlagsAt, Key, Point, Unit};
 
 use super::tests::Mixer;
 use super::*;
-use crate::books::pack;
 
 /// Code goes nowhere: what is measured is the bookkeeping.
 struct Nowhere;
 impl Host for Nowhere {
     fn write(&self, _: BlockId, _: u32, _: &[u8]) {}
-    fn read(&self, _: u32, _: &mut [u8]) {}
     fn patch(&self, p: Patch) {
         black_box(p);
     }
@@ -56,7 +54,7 @@ fn filled(blocks: u64, grace: &Grace) -> (Cache, Vec<BlockId>) {
         let k = key(n);
         let source = cache.watch(k.frame, !0).clear(&cache, grace, None, &Nowhere).wait(&cache, &Nowhere);
         // The target's address is wrong in most: only the test of links uses it, on the first thousand.
-        cache.publish(&source, &k, cache.page(&k), &units[n as usize % 1000], None, &Nowhere).expect("room")
+        cache.publish(&source, &k, cache.page(&k), &units[n as usize % 1000], &Nowhere).expect("room")
     });
     let ids = ids.collect();
     per(&format!("watch and publish, {blocks} blocks"), blocks, started);
@@ -91,72 +89,6 @@ fn speed_lookup() {
             });
             per(&format!("lookup at random among {blocks}, {threads} threads, each"), N, started);
         }
-    }
-}
-
-/// How long [`Cache::copy`]'s two steps take: the second is what it holds the lock for. In order, as code is found again in another
-/// process, and at random, where nothing is in the CPU's caches.
-#[test]
-#[ignore = "a measurement"]
-fn speed_copies() {
-    const N: u64 = 200_000;
-    // 272 bytes, with five fields that depend on the address: about a mean block.
-    let made = |k: &Key, n: u64| {
-        let mut u = unit(n + 1);
-        u.code.resize(272, 0);
-        u.code[40..48].copy_from_slice(&k.pc.to_le_bytes());
-        let spots = [(40, What::Address), (56, What::Low), (72, What::Entry), (88, What::Low), (104, What::Number)];
-        (u, Moves { spots: spots.map(|(at, what)| Spot { at, what }).to_vec(), pinned: false })
-    };
-    let grace = Grace::new(1);
-    let memory = Memory { code: (0..SIZE / 8).map(|_| AtomicU64::new(1)).collect(), asked: Default::default() };
-    let cache = Cache::new(SIZE, PAGES as usize, 1).expect("room");
-    let show = |what: &str, each: &mut Vec<Duration>| {
-        let mean = each.iter().sum::<Duration>().as_nanos() as f64 / each.len() as f64;
-        each.sort_unstable();
-        let at = |part: f64| each[(each.len() as f64 * part) as usize].as_nanos();
-        println!("{what}: {mean:.0} ns; half in {} ns, 99% in {} ns, 99.99% in {} ns", at(0.5), at(0.99), at(0.9999));
-    };
-    let (mut looks, mut watches, mut publishes) = (Vec::new(), Vec::new(), Vec::new());
-    for n in 0..N {
-        let (k, (u, moves)) = (key(n), made(&key(n), n));
-        let began = Instant::now();
-        let page = cache.page(&k);
-        let asked = Instant::now();
-        let watched = cache.watch(k.frame, !0);
-        watches.push(asked.elapsed());
-        let source = watched.clear(&cache, &grace, None, &memory).wait(&cache, &memory);
-        let ready = Instant::now();
-        cache.publish(&source, &k, page, &u, Some(&moves), &memory).expect("room");
-        publishes.push(ready.elapsed());
-        looks.push(asked - began);
-    }
-    // What a translation holds the lock for, beside the generator, which doesn't. A look at the clock is in each.
-    show("the page's number", &mut looks);
-    show("watching", &mut watches);
-    show("publishing", &mut publishes);
-    let inside = grace.enter(0).expect("nobody stops it");
-    let mut x = Mixer(0);
-    for (round, (what, random)) in [("in order", false), ("at random", true)].into_iter().enumerate() {
-        let mut keys: Vec<Key> = (0..N).map(key).map(|k| Key { pc: k.pc + ((round as u64 + 1) << 36), ..k }).collect();
-        if random {
-            keys.sort_by_cached_key(|_| x.below(u64::MAX));
-        }
-        let (mut finds, mut holds, mut copied) = (Vec::new(), Vec::new(), 0);
-        for k in &keys {
-            let k = pack(k).expect("a key");
-            let began = Instant::now();
-            let sibling = cache.find_sibling(&inside, k, &memory);
-            finds.push(began.elapsed());
-            let Some(sibling) = sibling else { continue };
-            let began = Instant::now();
-            copied += u64::from(matches!(cache.copy_sibling(&inside, sibling, k, &memory, true), Copied::Block(_)));
-            holds.push(began.elapsed());
-        }
-        show(&format!("finding and reading {what}"), &mut finds);
-        show(&format!("a copy {what} under the lock, {copied} of {N} done"), &mut holds);
-        // The hints have no room for all of them.
-        assert!(copied > N * 99 / 100, "{copied}");
     }
 }
 
@@ -225,7 +157,7 @@ fn speed_lookup_beside_a_writer() {
             while !over.load(Relaxed) {
                 let k = key(200_000 + n % 1000);
                 let source = cache.watch(k.frame, !0).clear(&cache, &grace, None, &Nowhere).wait(&cache, &Nowhere);
-                if let Err(Refused::Full(_)) = cache.publish(&source, &k, cache.page(&k), &u, None, &Nowhere) {
+                if let Err(Refused::Full(_)) = cache.publish(&source, &k, cache.page(&k), &u, &Nowhere) {
                     break;
                 }
                 let _ = cache.store(k.frame, 4096, &Nowhere, || ());
@@ -290,7 +222,7 @@ fn speed_link_invalidate_evict() {
     let u = unit(1);
     for n in 1_000_000..1_270_000 {
         let source = cache.watch(key(n).frame, !0).clear(&cache, &grace, None, &Nowhere).wait(&cache, &Nowhere);
-        cache.publish(&source, &key(n), cache.page(&key(n)), &u, None, &Nowhere).expect("room");
+        cache.publish(&source, &key(n), cache.page(&key(n)), &u, &Nowhere).expect("room");
     }
     per("watch and publish, when the table is large", 270_000, started);
     loop {
@@ -320,11 +252,6 @@ impl Host for Memory {
     fn write(&self, _: BlockId, at: u32, code: &[u8]) {
         for (word, bytes) in self.code[at as usize / 8..].iter().zip(code.as_chunks().0) {
             word.store(u64::from_le_bytes(*bytes), Relaxed);
-        }
-    }
-    fn read(&self, at: u32, into: &mut [u8]) {
-        for (word, bytes) in self.code[at as usize / 8..].iter().zip(into.as_chunks_mut().0) {
-            *bytes = word.load(Relaxed).to_le_bytes();
         }
     }
     fn patch(&self, p: Patch) {
@@ -438,7 +365,7 @@ fn vcpu(cpu: usize, cache: &Cache, grace: &Grace, host: &Memory, next: &AtomicU6
             let (watched, page) = cache.watch_for(&k, !0);
             let source = watched.clear(cache, grace, Some(cpu), host).wait(cache, host);
             did.others.note(&mut before);
-            let made = cache.publish(&source, &k, page, &u, None, host);
+            let made = cache.publish(&source, &k, page, &u, host);
             did.others.note(&mut before);
             match made {
                 Err(Refused::Full(seen)) => {

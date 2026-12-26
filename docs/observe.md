@@ -1512,9 +1512,11 @@ announcement changes nothing on screen, so it leads to no read, and a `watch` wa
 answers it at once. It arrives with VoiceOver off: once the helper has turned ApplicationAccessibility
 on, UIKit posts it to the system's accessibility observers, not only to the screen reader. Its
 `device_uptime_ms` is the helper's mach clock (a simulator's is the host's). Checked on iOS 27.2
-(iPhone 17, #3048) with `docs/research/announcements/` (a SwiftUI app that announces every 2 s, run
-before the watch started): `simee watch --events` printed every announcement after the first with its
-text and the app's bundle id, a median 3.4 ms (most 20.5 ms, 62 events) after the app posted it.
+(iPhone 17, 2026-12-25, #3048) with `docs/research/announcements/`, a SwiftUI app that announces every
+2 s or, with `-every 0.1`, ten times a second: `simee watch --events` printed all 197 announcements
+made while it ran, whichever of the two started first, each with its text and the app's bundle id, a
+median 1 to 4 ms and at most 16 ms after the app posted it. One made before the watch started isn't
+reported.
 
 `simee watch --events` prints events as JSON lines with `"frame": "event"` (`--kind` picks kinds).
 

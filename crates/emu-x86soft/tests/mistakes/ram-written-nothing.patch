@@ -1,4 +1,3 @@
-Found by: copies a_devices_store_takes_a_copy_away_too
 Found by: coherence device
 Found by: invalidate whatever_is_invalidated_no_stale_block_runs
 Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs

@@ -372,13 +372,15 @@ static void report_bodies_in(const char *type) {
 static const char *style_name(UIModalPresentationStyle s) {
     switch (s) {
     case UIModalPresentationFullScreen: return "full_screen";
+#if !TARGET_OS_TV
     case UIModalPresentationPageSheet: return "page_sheet";
     case UIModalPresentationFormSheet: return "form_sheet";
+    case UIModalPresentationPopover: return "popover";
+#endif
     case UIModalPresentationCurrentContext: return "current_context";
     case UIModalPresentationCustom: return "custom";
     case UIModalPresentationOverFullScreen: return "over_full_screen";
     case UIModalPresentationOverCurrentContext: return "over_current_context";
-    case UIModalPresentationPopover: return "popover";
     case UIModalPresentationNone: return "none";
     case UIModalPresentationAutomatic: return "automatic";
     default: return "other";

@@ -99,7 +99,7 @@ pub(crate) fn timebase() -> (u64, u64) {
     })
 }
 
-fn to_ns(ticks: u64) -> u64 {
+pub(crate) fn to_ns(ticks: u64) -> u64 {
     let (numer, denom) = timebase();
     // In u128 so `ticks * numer` can't overflow.
     (u128::from(ticks) * u128::from(numer) / u128::from(denom)) as u64
@@ -163,6 +163,8 @@ pub fn all() -> Vec<i32> {
 pub struct Proc {
     pub pid: i32,
     pub ppid: i32,
+    /// Its effective user.
+    pub uid: u32,
     /// `p_comm`, up to 16 bytes, NUL-padded ("SpringBoard", "launchd_sim").
     comm: [u8; 16],
 }
@@ -190,7 +192,7 @@ pub fn proc(pid: i32) -> Option<Proc> {
     for (d, s) in comm.iter_mut().zip(info.pbsi_comm.iter()) {
         *d = *s as u8;
     }
-    Some(Proc { pid, ppid: info.pbsi_ppid as i32, comm })
+    Some(Proc { pid, ppid: info.pbsi_ppid as i32, uid: info.pbsi_uid, comm })
 }
 
 /// The host's process table (processes that exit while it is read are left out).
@@ -919,8 +921,8 @@ mod tests {
     fn a_name_stops_at_the_first_nul_and_a_needle_is_found_only_whole() {
         let mut comm = [0u8; 16];
         comm[..11].copy_from_slice(b"SpringBoard");
-        assert_eq!(Proc { pid: 1, ppid: 0, comm }.name(), "SpringBoard");
-        assert_eq!(Proc { pid: 1, ppid: 0, comm: *b"sixteen-chars-xx" }.name(), "sixteen-chars-xx");
+        assert_eq!(Proc { pid: 1, ppid: 0, uid: 0, comm }.name(), "SpringBoard");
+        assert_eq!(Proc { pid: 1, ppid: 0, uid: 0, comm: *b"sixteen-chars-xx" }.name(), "sixteen-chars-xx");
         assert!(contains(b"a /U/ b", b"/U/"));
         assert!(!contains(b"a /U b", b"/U/"));
         assert!(!contains(b"abc", b""));

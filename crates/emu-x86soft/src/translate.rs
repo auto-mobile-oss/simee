@@ -8,10 +8,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use emu_x86cache::{Block, BlockId, Cache, Copied, Host, Inside, Link, Linked, PageId, Patch, Refused, Timed, Wait};
+use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Timed, Wait};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, Exception, rflags};
 use emu_x86dec::{Fault, MAX_LEN, Mode, Model};
-use emu_x86gen::{Beyond, HostCpu, Key, Moves, Point, Unit, generate_across, generate_movable};
+use emu_x86gen::{Beyond, HostCpu, Key, Point, Unit, generate, generate_across};
 use emu_x86interp::{Stop, deliver};
 use emu_x86run::{Area, Blocks, CodeMemory, Error, Filled, Left, Remote};
 use emu_x86walk::tlb::{Entry, current_pcid, entry};
@@ -53,8 +53,6 @@ pub(crate) struct Translator {
     pub cpu: HostCpu,
     /// `EMU_X86_CHECK`: how many of a block's runs are checked. 0: that is off.
     pub check: u32,
-    /// While blocks are checked: what each copy is of, for a report.
-    copies: Mutex<HashMap<u32, Key>>,
 }
 
 impl Translator {
@@ -74,7 +72,6 @@ impl Translator {
             areas: (0..cpus).map(area).collect::<Result<_, _>>()?,
             cpu: HostCpu { count: wanted(), ..HostCpu::default() },
             check,
-            copies: Mutex::default(),
         })
     }
 
@@ -98,14 +95,6 @@ pub(crate) struct Code<'a> {
 impl Host for Code<'_> {
     fn write(&self, id: BlockId, at: u32, code: &[u8]) {
         self.translator.code.write_block(id, at, code);
-    }
-    fn read(&self, at: u32, into: &mut [u8]) {
-        self.translator.code.read(at, into);
-    }
-    fn copied(&self, id: BlockId, from: Key) {
-        if self.translator.check != 0 {
-            self.translator.copies.lock().unwrap_or_else(PoisonError::into_inner).insert(id.0, from);
-        }
     }
     fn patch(&self, patch: Patch) {
         self.translator.code.patch(patch);
@@ -222,7 +211,6 @@ pub(crate) struct Ahead {
     /// The last instruction was the interpreter's. Those come in runs, so the next one's name is looked up before a block's.
     interpreted: bool,
     unit: Unit,
-    moves: Moves,
     /// The guest's bytes for it.
     source: Bytes,
     made: u64,
@@ -233,16 +221,6 @@ pub(crate) struct Ahead {
     pcid: Option<u16>,
     /// `Cache::removals` before the last block was looked up.
     removals: u64,
-}
-
-impl Ahead {
-    /// There is a new block.
-    fn made_one(&mut self, code: Code<'_>) {
-        self.made += 1;
-        if self.made.is_multiple_of(RETIRE_EVERY) {
-            code.translator.cache.retire(RETIRE, &code);
-        }
-    }
 }
 
 struct Bytes([u8; SOURCE]);
@@ -509,8 +487,6 @@ impl Vcpu<'_> {
             Some(key) => format!("block {} at {:x} is of {key:x?}", block.id.0, block.entry),
             None => format!("no block is at {:x}, where block {} was", block.entry, block.id.0),
         };
-        let copies = code.translator.copies.lock().unwrap_or_else(PoisonError::into_inner);
-        text += &copies.get(&block.id.0).map_or(", generated".into(), |from| format!(", a copy of {from:x?}"));
         if !cache.still_has(inside, block.entry) {
             text += ", forgotten by now";
         }
@@ -563,15 +539,6 @@ impl Vcpu<'_> {
             return Err(Some(plain));
         }
         let before = self.bus.counters.spent.enter(Part::Translating);
-        let copied = self.bus.inside.as_ref().map_or(Copied::Nothing, |i| cache.copy(i, &place.key, &code));
-        if let Copied::Block(block) = copied {
-            let counters = &mut self.bus.counters;
-            (counters.copied, counters.blocks) = (counters.copied + 1, counters.blocks + 1);
-            self.ahead.made_one(code);
-            self.bus.counters.spent.leave(before);
-            return Ok(block);
-        }
-        self.bus.counters.unfit += u64::from(copied == Copied::Unfit);
         let made = self.make(code, &place.key);
         self.bus.counters.spent.leave(before);
         match made {
@@ -612,28 +579,26 @@ impl Vcpu<'_> {
                 if !bus.memory.read(key.frame + from, bytes) {
                     return Made::NotNow;
                 }
-                let (host_cpu, number, decodes) = (code.translator.cpu, page.map(|id| id.0), code.inner.decodes);
-                let (unit, moves) = (&mut ahead.unit, &mut ahead.moves);
-                let mut made = generate_movable(host_cpu, decodes, key, number, bytes, unit, moves);
+                let (host_cpu, number) = (code.translator.cpu, page.map(|id| id.0));
+                let made = generate(host_cpu, code.inner.decodes, key, number, bytes, &mut ahead.unit);
                 let across = beyond.as_ref().filter(|_| made.is_err());
-                if let Some((_, page, host, next)) = across {
-                    let beyond = Beyond { number: page.0, host: *host, bytes: next };
-                    made = generate_across(host_cpu, decodes, key, number, bytes, beyond, unit, moves);
-                }
-                // The first instruction, which it couldn't translate, was all there, or the next page's part was too.
+                let made = match across {
+                    Some((_, page, host, next)) => {
+                        let beyond = Beyond { number: page.0, host: *host, bytes: next };
+                        generate_across(host_cpu, code.inner.decodes, key, number, bytes, beyond, &mut ahead.unit)
+                    }
+                    None => made,
+                };
+                // The first instruction, which it couldn't translate, was all there.
                 if made.is_err() {
                     return Made::Never;
                 }
                 // It may have stopped because the bytes did: at their end, or at an instruction that goes on after it.
-                if len < most && usize::from(unit.source_len) + MAX_LEN > len {
+                if len < most && usize::from(ahead.unit.source_len) + MAX_LEN > len {
                     len = most;
                     continue;
                 }
-                let published = match across {
-                    Some((next, id, ..)) => cache.publish_across(&source, key, page, (next, *id), unit, &code),
-                    None => cache.publish(&source, key, page, unit, Some(moves), &code),
-                };
-                match published {
+                match cache.publish_across(&source, key, page, across.map(|(next, page, ..)| (next, *page)), &ahead.unit, &code) {
                     Ok(_) => break,
                     Err(Refused::Full(seen)) => {
                         // Nobody is in there, and whoever comes back forgets the way first. Of several vCPUs that found
@@ -645,7 +610,10 @@ impl Vcpu<'_> {
                 }
             }
             bus.counters.blocks += 1;
-            ahead.made_one(code);
+            ahead.made += 1;
+            if ahead.made.is_multiple_of(RETIRE_EVERY) {
+                cache.retire(RETIRE, &code);
+            }
             Made::Block
         })
     }
@@ -694,7 +662,7 @@ mod tests {
 
     use super::*;
     use crate::Machine;
-    use crate::mmu::tests::{ROOT, Rig, TABLE, kernel};
+    use crate::mmu::tests::{Rig, TABLE, kernel};
 
     /// The interpreter reads other bytes than the block was made from, as if that were wrong.
     #[test]
@@ -825,68 +793,6 @@ mod tests {
             assert!(said.contains(part), "{part} isn't in: {said}");
         }
         assert!(!said.contains("forgotten"), "it is there: {said}");
-    }
-
-    /// The same for a copy, whose report says what it is of.
-    #[test]
-    fn a_copy_at_an_address_that_is_not_mapped_is_a_mistake() {
-        const AT: u64 = 0x8_0000;
-        // By the second and the third entry of the top table, which lead where the first does: only a block above 4 GiB can be moved.
-        const HERE: u64 = (1 << 39) + AT;
-        const THERE: u64 = (2 << 39) + AT;
-        let mut r = Rig::new(1);
-        r.inner.translator =
-            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
-        // mov eax, 7; ret
-        assert!(r.inner.memory.write(AT, &[0xb8, 7, 0, 0, 0, 0xc3]));
-        let mut low = [0; 8];
-        assert!(r.inner.memory.read(ROOT, &mut low));
-        let map = |va: u64, entry: [u8; 8]| assert!(r.inner.memory.write(ROOT + (va >> 39 & 511) * 8, &entry));
-        map(HERE, low);
-        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
-        cpu.bus.enter();
-        let code = r.inner.code().expect("a translator");
-        let go = |cpu: &mut Vcpu<'_>, to: u64| {
-            let s = cpu.regs.get_mut();
-            (s.rip, s.gpr[0], s.gpr[4]) = (to, 1, 0x9_0800);
-        };
-        for _ in 0..2 {
-            go(&mut cpu, HERE);
-            assert!(cpu.translated(code).is_ok());
-            assert_eq!((cpu.regs.get().rip, cpu.regs.get().gpr[0]), (0, 7));
-        }
-        go(&mut cpu, HERE);
-        let mut place = cpu.place().expect("mapped");
-        place.key.pc = THERE;
-        let copied = code.translator.cache.copy(cpu.bus.inside.as_ref().expect("it went in"), &place.key, &code);
-        let Copied::Block(block) = copied else { panic!("{copied:?}") };
-        let refused = |cpu: &mut Vcpu<'_>| {
-            go(cpu, THERE);
-            assert!(cpu.place().is_none(), "only a mistake gets there");
-            go(cpu, THERE);
-            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cpu.checked(code, block, &place).is_ok()));
-            let said = ran.expect_err("nothing is mapped there");
-            let said = said.downcast_ref::<String>().expect("a report").clone();
-            for part in ["went where the interpreter didn't", "a copy of Key { pc: 8000080000", "10000080000, Exception", "known: nothing"]
-            {
-                assert!(said.contains(part), "{part} isn't in: {said}");
-            }
-            cpu.bus.enter();
-        };
-        refused(&mut cpu);
-
-        // Another vCPU takes it out again. Until the `invlpg` the vCPU may go on there, and not after it.
-        map(THERE, low);
-        for entry in [low, [0; 8]] {
-            map(THERE, entry);
-            go(&mut cpu, THERE);
-            assert!(cpu.translated(code).is_ok());
-            assert_eq!((cpu.regs.get().rip, cpu.regs.get().gpr[0]), (0, 7));
-        }
-        let s = cpu.regs.get().clone();
-        Env::flush(&mut cpu.bus, &s, Flush::Page { va: THERE, pcid: 0 });
-        cpu.pass_on();
-        refused(&mut cpu);
     }
 
     /// The same for the block's own page, which the store in the block is the first to find changed.
@@ -1184,7 +1090,7 @@ mod tests {
         for page in 8..40 {
             let key = Key { pc: page << 12, frame: page << 12, mode: kernel().code_mode() };
             let source = cache.watch(key.frame, 1).clear(cache, &r.inner.grace, None, &code).wait(cache, &code);
-            cache.publish(&source, &key, None, &unit, None, &code).expect("room");
+            cache.publish(&source, &key, None, &unit, &code).expect("room");
         }
         assert_eq!(cache.retire(1, &code), 1);
         let machine = Machine { inner: Arc::new(r.inner), alarm: None };
@@ -1457,61 +1363,6 @@ mod tests {
         }
         assert_eq!(cpu.regs.get().gpr[0], 1000 * 0x0102_0304);
         assert!(cpu.bus.counters.interpreted < 20, "{} of 1000 interpreted", cpu.bus.counters.interpreted);
-    }
-
-    /// One page at four addresses, with another one after it at each but the last. The block that begins there is copied, and not the one that goes on: neither
-    /// while the bytes in the next page are as they were, nor once they are others.
-    #[test]
-    fn a_block_across_two_pages_is_not_copied_to_where_another_page_comes_next() {
-        const FIRST: u64 = 0x8_0000;
-        const JUMP: u64 = 0xf00;
-        const LOOP: u64 = 0xffd;
-        const END: u64 = LOOP + 11;
-        let mut r = Rig::new(1);
-        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
-        let word = |at: u64, value: u64| assert!(r.inner.memory.write(at, &value.to_le_bytes()));
-        // Above 6 GiB, as a block with a low address isn't copied: a directory and a table for each.
-        let places =
-            [(8 << 30, 0x1_0000, 0x8_1000), (16 << 30, 0x1_2000, 0x8_5000), (24 << 30, 0x1_4000, 0x8_9000), (32 << 30, 0x1_6000, 0x8_5000)];
-        for (at, tables, next) in places {
-            word(0x2000 + (at >> 30) * 8, tables | 7);
-            word(tables, (tables + 0x1000) | 7);
-            word(tables + 0x1000, FIRST | 7);
-            word(tables + 0x1008, next | 7);
-        }
-        // jmp to: add rax, 0x01020304, whose constant's last three bytes are in the next page; dec rcx; jnz back to it; hlt
-        let code = [0x48, 0x05, 0x04, 0x03, 0x02, 0x01, 0x48, 0xff, 0xc9, 0x75, 0xf5, 0xf4];
-        assert!(r.inner.memory.write(FIRST + JUMP, &[0xe9, (LOOP - JUMP - 5) as u8, 0, 0, 0]));
-        assert!(r.inner.memory.write(FIRST + LOOP, &code));
-        assert!([0x8_5000, 0x8_9000].iter().all(|&at| r.inner.memory.write(at, &code[3..])));
-        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
-        cpu.bus.enter();
-        let translator = r.inner.code().expect("a translator");
-        let runs = [
-            (places[0], 0x03, 0),
-            (places[1], 0x05, 1),
-            (places[0], 0x03, 1),
-            (places[1], 0x07, 1),
-            (places[2], 0x09, 2),
-            // The end of the loop is a block of the second page alone, which the second address has too: that one is copied as well.
-            (places[3], 0x07, 4),
-            (places[3], 0x0b, 4),
-            (places[1], 0x0b, 4),
-        ];
-        for ((at, _, next), byte, copied) in runs {
-            // Nobody watches the next page for the block: this changes it, or nothing.
-            assert!(r.inner.memory.write(next, &[byte]));
-            let each = 0x0102_0004 | u64::from(byte) << 8;
-            for _ in 0..20 {
-                let s = cpu.regs.get_mut();
-                (s.rip, s.gpr[0], s.gpr[1]) = (at + JUMP, 0, 50);
-                while cpu.regs.get().rip != at + END {
-                    assert!(cpu.translated(translator).is_ok());
-                }
-                assert_eq!(cpu.regs.get().gpr[0], 50 * each, "at {at:#x}");
-            }
-            assert_eq!(cpu.bus.counters.copied, copied, "at {at:#x}");
-        }
     }
 
     /// The renderer writes there too, and says nothing: a block could be out of date at any time. Without one, stores there can have a tag.

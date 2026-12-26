@@ -233,7 +233,6 @@ instruction's bytes there, read from RAM, have to be the same. If not, the inter
 long as the block is there, as a block's own page does. When those bytes have changed for good, the instruction stays the interpreter's
 until the block goes, with its first page or by eviction. Such instructions are few in the code and
 many in its time: a boot to completed ran 12 to 15 million (interpreted instructions with and without these blocks, 1 and 4 vCPUs).
-Such a block is never copied (section 4): at another address of its page another page may come next.
 
 | Exit | How | Cycles, measured |
 |---|---|---|
@@ -296,6 +295,27 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   6975P-C, four alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51848914956, 2026-12-25): the first boot took 70.7 s (70.0 to 72.5)
   against 72.0 (71.2 to 72.7), the second 36.6 (36.5 to 37.7) against 37.2 (36.3 to 38.0). That is inside the spread, and starting programs
   took as long. `work/4837-jump-index`.
+- **A larger code cache.** Evictions are the largest reason why blocks are translated again. A first boot of API 36 with 4 vCPUs made 3.27 million
+  for 1.51 million places in the guest's memory (counted, one boot, EPYC 7763, with user code at several addresses in shared blocks, run
+  51888021550):
+
+  | Why a block was made | Blocks | |
+  | --- | --- | --- |
+  | The first at its place | 1,507,924 | 46.1% |
+  | Evicted, and needed again: by the same key | 902,607 | 27.6% |
+  | by another key | 108,335 | 3.3% |
+  | One for its address, beside a shared one | 347,950 | 10.6% |
+  | At another address, without a shared one | 251,807 | 7.7% |
+  | A shared one, beside one for an address | 142,632 | 4.4% |
+  | In another mode | 6,213 | 0.2% |
+  | A store took the last one away | 2,409 | 0.1% |
+  | The place has other bytes now | 1,444 | 0.04% |
+
+  All of them, each made once a key, are 845 MiB, so 1 GiB evicts nothing. That saves 0.90 million translations of 6.8 µs, 2.1 s of the boot's
+  100 by arithmetic. Booted before blocks were shared, four alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51862017687, 2026-12-25), it
+  gained nothing outside the spread: with 4 vCPUs 94.3 s (94.0 to 95.4) with 256 MiB and 93.5 (91.7 to 94.4) with 1 GiB (EPYC 7763), with one
+  172.5 (166.6 to 175.3) and 167.0 (160.3 to 183.0) (Xeon 8370C). At the end of the boot all processes together had 3.9 GB in place of 2.7
+  (proportional set).
 - **MXCSR always loaded at an entry**, not only when it isn't there already: neither built nor measured in a boot.
 
 ### Interrupts
@@ -343,45 +363,6 @@ entered by the jump cache when that has it.
 - **What is only read takes no lock**: a block by its key (a table), and by a host offset its number, its points, whether it is still there, and its
   page's number (`Index`). That one is only added to, for each region: records and points in segments of `OnceLock`, and a count that is stored
   last. A removed block's record stays, marked dead before `removals` changes and before a mark goes. A region is emptied only when nobody is inside.
-- **Copies**: a library's code is at another address in each process, and 68 to 78% of the user blocks made on the way to zygote are the same
-  code (page of RAM, offset, mode) as a block that lives at another address (counted). `Cache::copy` makes those from that block's bytes:
-  the generator lists the fields that depend on the address (`generate_movable`), and the copy gets them for its own, or is refused and
-  generated where an encoding would have another length. The result is byte for byte what the generator makes. Nothing is waited for and no guest
-  byte is read, since a living block is up to date: its lines are marked as long as it lives, and a store takes the lock and removes it first.
-  The block is found and its code read without the lock, as its region isn't emptied while the vCPU is inside; under the lock the vCPU looks
-  whether it still lives, moves the code and publishes it. A model in Tear lets others in between, and plants a version that doesn't look.
-  They pay where a program starts, whose blocks other processes have already. API 36 with 4 vCPUs on one hosted runner (AMD EPYC 7763), 4 rounds
-  in turn, 2026-12-25, run 51862017687, the median and all four:
-
-  | | without | with | patched QEMU |
-  |---|---|---|---|
-  | `true`, 50 times in a shell, ms | 3829 (3826 3826 3833 3861) | 3157 (3151 3150 3181 3162) | 3274 (3174 3260 3365 3287) |
-  | `getprop`, ms | 172.9 (173.8 174.9 168.3 172.0) | 145.8 (144.5 146.0 145.5 147.3) | 144.8 (145.2 151.2 144.3 142.5) |
-  | `echo`, ms | 83.6 (84.5 82.6 82.3 84.7) | 69.5 (68.8 69.8 70.0 69.2) | 65.5 (63.4 67.0 66.4 64.5) |
-  | first boot, s | 94.3 (95.4 94.2 94.0 94.4) | 92.1 (93.3 92.0 91.5 92.2) | 148.8 (147.5 150.1 148.1 149.6) |
-  | second boot, s | 48.7 (46.9 48.2 49.2 49.3) | 47.2 (46.4 46.8 48.2 47.7) | 79.9 (76.0 79.3 82.5 80.4) |
-  | memory after the first boot, MB | 2709 | 2745 | 3495 |
-
-  Boots gain little: 5 of each on an Intel Xeon 6975P-C don't tell the two apart (run 51858763955, the same day). First boots took 122.2 s without
-  and 116.6 with on 1 vCPU, from 117.2 to 123.5 and from 113.0 to 122.8, and 68.8 and 67.6 s on 4. Second boots took 64.1 s with and
-  without on 1, and 38.3 and 39.8 s on 4.
-
-  About half of the blocks made in a boot are copies. Doing all of a copy under the lock boots as fast, but 4 vCPUs then wait 13% longer for the
-  lock: 12.7 s against 11.2 s, all vCPUs together, means of 6 boots of each (Intel Xeon 6973P-C, 2026-12-25).
-- **One block for all addresses is for later.** It would address its page relative to a register, and save a boot more than copies do, but cost
-  each run of a user block 0.2 to 1.8 cycles (small mixes, Xeon 8573C and EPYC 7763). Derived from counts of blocks and runs on a Xeon 6975P-C and
-  times per block on an EPYC 9V74 and 7763, not booted:
-
-  | | zygote (47.8 s) | second boot's end | first boot's end |
-  |---|---|---|---|
-  | user blocks at another address | 1.19 million | 2.03 million | 3.51 million |
-  | runs of user blocks | 0.87 billion | 4.8 billion | 11.8 billion |
-  | sharing saves | 2.3 to 2.5 s | 3.9 to 4.2 s | 6.8 to 7.3 s |
-  | sharing costs | 0.06 to 0.5 s | 0.3 to 2.9 s | 0.8 to 7.1 s |
-  | it stops paying at | 8 cycles | 2.5 cycles | 1.8 cycles |
-  | copies save, by the same estimate | 1.6 s | 2.7 s | 4.7 s |
-
-  The cost goes on after the boot and the gain doesn't, so sharing needs a way to give hot blocks today's form first.
 - **New code, and links taken away**: a CPU may have old bytes of the code cache, fetched ahead, until it executes a serializing instruction
   (SDM volume 3A, 11.1.3; APM volume 2, 7.6.1). Section 4.1 is how every way to new code has one.
 - **Translate at first execution.** Interpreting first would need to win back more than a translation costs, and how
@@ -404,6 +385,8 @@ bytes behind it before the next is stored there. To stop every CPU for each bloc
 - **Link**: whoever comes through a link hasn't looked the target up. So one is made only to a block from before the last time that every CPU
   serialized. Links to newer ones wait in a list of the vCPU's; when it has 64, or one of them was taken 8 times, the vCPU notes the newest block's
   number, raises `serialized`, calls `membarrier(SYNC_CORE)` without the lock, and links what is still there.
+  That a link has to wait is said without the lock, from a copy of the number that it goes by. A copy that is behind has a link wait for longer, and one is
+  made only after another look, under the lock.
 
 Why a vCPU can't find a block and go in with a `stored` from before it: the block's number is `stored`'s value when it was published, less one. It remembers a
 smaller one, so the block isn't from before it.
@@ -613,10 +596,9 @@ launch without the two and 0.37 s with them, and init starts zygote at 13.64 and
 - `EMU_X86_CHECK=1` runs every block twice, interpreted, on a copy of the state with its stores kept aside, and generated,
   and compares them. It finds what random states don't reach. In any build: it takes a kernel to use it on, and a debug
   build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.
-  A mismatch ends the vCPU with what tells a stale TLB entry from a wrong block: the block's key, what it is a copy of, what the tables lead to now,
-  what each TLB has, and the last invalidations.
-  Of one repeated string instruction it checks the first pages only, or a long one would take minutes. A block is checked up to its first
-  access to host memory that is mapped for the guest, which the renderer writes to as well, and up to what no two
+  A mismatch ends the vCPU with what tells a stale TLB entry from a wrong block: the block's key, what the tables lead to now, what each TLB
+  has, and the last invalidations.
+  Of one repeated string instruction it checks the first pages only, or a long one would take minutes. It stops before what no two
   runs agree on, a clock or a random number. The counters that `emu` prints at the end have how many runs it compared (`checked`), and
   of how many not the end (`checked_in_part`). A log without a mismatch says nothing where `checked` is 0.
   A CPU may use a page until its `invlpg`, also when another CPU has changed its entry in memory by then. The interpreter and
@@ -853,8 +835,6 @@ pub struct Patch { pub at: u32, pub to: u32 }
 /// The code's memory and the vCPUs' tables. `write`, `patch` and `forget` are called with the cache's lock held, which keeps them in order.
 pub trait Host {
     fn write(&self, id: BlockId, at: u32, code: &[u8]);
-    /// Without the lock, beside `patch`.
-    fn read(&self, at: u32, into: &mut [u8]);
     fn patch(&self, patch: Patch);
     /// Every CPU that runs code. Without the lock.
     fn serialize(&self);
@@ -874,13 +854,6 @@ pub enum Refused {
     /// Interpret.
     Broken,
 }
-pub enum Copied {
-    Block(Block),
-    /// No such block, or no room: translate.
-    Nothing,
-    /// Its code has another form at this address: translate.
-    Unfit,
-}
 /// Which blocks exist, where, and what links to what. Holds no code and touches none. Every method may be called
 /// from any thread.
 pub struct Cache { /* private */ }
@@ -892,12 +865,8 @@ impl Cache {
     /// A translation: `watch(..).clear(..).wait(..)` gives the `Source` that `publish` asks for. Read the bytes once there is one.
     /// Panics without a line, or when `frame` isn't a page's address.
     pub fn watch(&self, frame: u64, lines: u64) -> Watched;
-    /// `page` is the number that `unit` compares at its outer entry. With `moves` it can be copied to other addresses.
-    pub fn publish(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, moves: Option<&Moves>, host: &dyn Host) -> Result<BlockId, Refused>;
-    /// For a block that goes on in the next page: that page and its number. It can't be copied.
-    pub fn publish_across(&self, source: &Source, key: &Key, page: Option<PageId>, next: (&Key, PageId), unit: &Unit, host: &dyn Host) -> Result<BlockId, Refused>;
-    /// Copies a living block of the same guest code from another virtual address to `key`'s.
-    pub fn copy(&self, inside: &Inside<'_>, key: &Key, host: &dyn Host) -> Copied;
+    /// `page` is the number that `unit` compares at its outer entry.
+    pub fn publish(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, host: &dyn Host) -> Result<BlockId, Refused>;
     /// The lines of the page that hold code.
     pub fn watched(&self, frame: u64) -> u64;
     /// `insert` gives a TLB entry a write tag. False: the page holds code, take the tag away again. A tag is checked and used only

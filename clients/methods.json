@@ -30,7 +30,7 @@
     },
     {
       "deprecated": null,
-      "description": "Host health, sampled without forking: load averages and CPU count, memory pressure (macOS: the kernel's level; Linux: available memory and PSI), swap, free disk on the data volume, thermal state (macOS: the system thermal state; Linux: thermal zones, frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a 1 s ring (with time spent in each thermal state), the load trend, and an admit/hold/backoff verdict with every reason; `hogs` lists host processes outside the devices that spin (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS without root, other users' processes are judged by respawns only, as `hogs_note` says)",
+      "description": "Host health, sampled without forking: load averages and CPU count, memory pressure (macOS: the kernel's level; Linux: available memory and PSI), swap, free disk on the data volume, thermal state (macOS: the system thermal state; Linux: thermal zones, frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a 1 s ring (with time spent in each thermal state), the load trend, and an admit/hold/backoff verdict with every reason; `hogs` lists host processes outside the devices that spin (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS another user's daemon counts with the processes it started, and one whose CPU time can't be read is judged by respawns only, as `hogs_note` says)",
       "input_schema": {
         "properties": {},
         "type": "object"
@@ -161,10 +161,13 @@
     },
     {
       "deprecated": null,
-      "description": "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it)",
+      "description": "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups",
       "input_schema": {
         "properties": {
           "booted": {
+            "type": "boolean"
+          },
+          "brief": {
             "type": "boolean"
           },
           "form_factor": {
@@ -185,7 +188,7 @@
         "type": "object"
       },
       "name": "devices",
-      "parameters": "booted?, platform?(android|ios), form_factor?; iOS: set?",
+      "parameters": "booted?, platform?(android|ios), form_factor?, brief?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -1846,9 +1849,12 @@
     },
     {
       "deprecated": null,
-      "description": "One device's 3D scene as the desktop's 3D view frames it in a slot of `width` x `height` pixels (#156), from the scene `scene_set` keeps: `body` (the type's `id`, `name`, `source` published or generic with its `note`, `size_mm`, `foldable`, `hinge_range`), `finish` (`choice` as `device_finish` saved it, surfaces and colors), `environment` (as `environment` reads it), `camera` and `turn` (as `scene_get`), `placement` (the screen the frame shows on, its face, the body's roll in quarter turns and the hinge angle), `screens` (each screen's pixels, ppi, size and `rect_mm` on the body: left, right, bottom, top, mm from its center, y up) and `projection`: `view_proj` (16 numbers, column-major, world mm to clip space with depth 0 to 1), `eye_mm`, `fovy_deg`, `flat_screen` (where the flat view draws the screen: x, y, w, h) and `screen_corners` (the live screen's corners in the slot, null when it faces away). `hinge` (degrees, within the body's range) draws a foldable's hinge at that angle, else the one `scene_set` keeps for the device. A running device's screen size picks the screen (a folded foldable's cover) and the roll (landscape)",
+      "description": "One device's 3D scene as the desktop's 3D view frames it in a slot of `width` x `height` pixels (#156), from the scene `scene_set` keeps: `body` (the type's `id`, `name`, `source` published or generic with its `note`, `size_mm`, `foldable`, `hinge_range`), `finish` (`choice` as `device_finish` saved it, surfaces and colors), `environment` (as `environment` reads it), `camera` and `turn` (as `scene_get`), `placement` (the screen the frame shows on, its face, the body's roll in quarter turns and the hinge angle), `screens` (each screen's pixels, ppi, size and `rect_mm` on the body: left, right, bottom, top, mm from its center, y up) and `projection`: `view_proj` (16 numbers, column-major, world mm to clip space with depth 0 to 1), `eye_mm`, `fovy_deg`, `flat_screen` (where the flat view draws the screen: x, y, w, h) and `screen_corners` (the live screen's corners in the slot, null when it faces away). `hinge` (degrees, within the body's range) draws a foldable's hinge at that angle, else the one `scene_set` keeps for the device. A running device's screen size picks the screen (a folded foldable's cover) and the roll (landscape). `body` (a device type such as `iPhone-17-Pro` or `pixel_9`; `device_finish` with `bodies: true` lists them) describes that type with no device, upright and in its own color: `device` and `environment` are null",
       "input_schema": {
         "properties": {
+          "body": {
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -1876,13 +1882,10 @@
             "type": "integer"
           }
         },
-        "required": [
-          "device"
-        ],
         "type": "object"
       },
       "name": "scene_describe",
-      "parameters": "device, width?(1280), height?(800), hinge?; iOS: set?",
+      "parameters": "device?, body?, width?(1280), height?(800), hinge?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -1890,12 +1893,15 @@
     },
     {
       "deprecated": null,
-      "description": "A software render of `scene_describe`'s scene as PNG (#156): the device's body in its finish under the scene's camera and turn, with the device's screenshot on its screen while it runs (`frame` false, or a device that isn't running: dark glass, and `frame_error` says why). On the stage's color, or `transparent`. PNG to `path`, else base64 in `png`, as `screenshot`; returns `body`, `frame` (whether the screen shows the device's) and `scene_revision`. `at_ms` draws the scene's last change that long after it set off, along its `ease` over its `duration_ms` (the window's in-out over 250 ms for none) from where the scene rested before it, and returns `progress` (0 to 1, eased); without it, where the change ends. `renderer` (#3888) is `software` (the default: studio light only, none of `environment`'s glare or weather, byte for byte what it always drew; needs no window or GPU), `gpu` (the GPU renderer the desktop window registers: its environments, studio and case color; from a process with none it goes to a running desktop's socket, else is refused) or `auto` (the GPU renderer when this process has one that is ready, else software, with `renderer_note` saying why; never another process). `gpu` refuses `transparent`, `at_ms` and an open lens's depth of field (#3003), which `auto` draws in software. Answers `renderer`, the one that ran",
+      "description": "A software render of `scene_describe`'s scene as PNG (#156): the device's body in its finish under the scene's camera and turn, with the device's screenshot on its screen while it runs (`frame` false, or a device that isn't running: dark glass, and `frame_error` says why). On the stage's color, or `transparent`. PNG to `path`, else base64 in `png`, as `screenshot`; returns `body`, `frame` (whether the screen shows the device's) and `scene_revision`. `at_ms` draws the scene's last change that long after it set off, along its `ease` over its `duration_ms` (the window's in-out over 250 ms for none) from where the scene rested before it, and returns `progress` (0 to 1, eased); without it, where the change ends. `renderer` (#3888) is `software` (the default: studio light only, none of `environment`'s glare or weather, byte for byte what it always drew; needs no window or GPU), `gpu` (the GPU renderer the desktop window registers: its environments, studio and case color; from a process with none it goes to a running desktop's socket, else is refused) or `auto` (the GPU renderer when this process has one that is ready, else software, with `renderer_note` saying why; never another process). `gpu` refuses `transparent`, `at_ms` and an open lens's depth of field (#3003), which `auto` draws in software. Answers `renderer`, the one that ran. `body` (a device type, as in `scene_describe`) draws that type with no device: upright, in its own color, with dark glass, in software",
       "input_schema": {
         "properties": {
           "at_ms": {
             "description": "milliseconds",
             "type": "integer"
+          },
+          "body": {
+            "type": "string"
           },
           "device": {
             "description": "UDID, name or `booted`",
@@ -1942,13 +1948,10 @@
             "type": "integer"
           }
         },
-        "required": [
-          "device"
-        ],
         "type": "object"
       },
       "name": "scene_render",
-      "parameters": "device, width?(1280), height?(800), hinge?, transparent?, frame?(true), at_ms?, path?, renderer?(software|auto|gpu); iOS: set?",
+      "parameters": "device?, body?, width?(1280), height?(800), hinge?, transparent?, frame?(true), at_ms?, path?, renderer?(software|auto|gpu); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -2068,7 +2071,7 @@
     },
     {
       "deprecated": null,
-      "description": "The farm on this host, shared by every simee process: `ceiling` (null: none), `running` and `devices` (every simulator and emulator running, as devices_usage labels them), `queue` (the boots waiting with admission wait, in order: position, pid, method, devices, state waiting or booting, waited_s, booting_s) and `headroom` (per platform, how many more phones the host admits now, ceiling included, and the verdict and reasons for one more)",
+      "description": "The farm on this host, shared by every simee process with the same state directory (`dir`; one user's, unless `SIMEE_STATE_DIR` says otherwise): `ceiling` (null: none), `running` and `devices` (every simulator and emulator running, as devices_usage labels them), `queue` (the boots waiting with admission wait, in order: position, pid, method, devices, state waiting or booting, waited_s, booting_s) and `headroom` (per platform, how many more phones the host admits now, ceiling included, and the verdict and reasons for one more)",
       "input_schema": {
         "properties": {
           "set": {
@@ -2087,7 +2090,7 @@
     },
     {
       "deprecated": null,
-      "description": "Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices and `by_form_factor` ({\"tablet\": 1}) of each form factor, for every simee process (0 clears one; one left out stays; none is set by default). Each limit judges on its own: a boot past any is held (admission wait waits, refuse fails) with the reason. Returns ceiling, android, ios, by_form_factor",
+      "description": "Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices and `by_form_factor` ({\"tablet\": 1}) of each form factor, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is set by default). Each limit judges on its own: a boot past any is held (admission wait waits, refuse fails) with the reason. Returns ceiling, android, ios, by_form_factor",
       "input_schema": {
         "properties": {
           "android": {
@@ -3979,7 +3982,7 @@
     },
     {
       "deprecated": null,
-      "description": "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; a resized image adds image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision or low acuity (blur) sees it, computed on the host, the same on both platforms; severity 0-1 (default 1) scales it. highlights: true draws the device's live `highlight` shapes over the image (before it is scaled) and adds `highlights`, how many. crop: only part of the screen: {x, y, width, height} in the units tap takes, or an element's selector ({\"text\": \"Save\"}; main display), found by a read just before the picture; padding (0-1000) widens it on every side. The image, width and height are then the part's, before any scaling, and `crop` says requested, shown (the part on the screen), clipped, pixels (its box in the whole screenshot), screen, scale (screenshot pixels per unit) and the element found. A part outside the screen is an error. backend: native (console, framebuffer) or stock (adb screencap, simctl io; main display only)",
+      "description": "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; format hash answers only `hash`, text that changes when the pixels do, for a caller that polls: compare it with another from the same device, shape and backend; a resized image adds image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision or low acuity (blur) sees it, computed on the host, the same on both platforms; severity 0-1 (default 1) scales it. highlights: true draws the device's live `highlight` shapes over the image (before it is scaled) and adds `highlights`, how many. crop: only part of the screen: {x, y, width, height} in the units tap takes, or an element's selector ({\"text\": \"Save\"}; main display), found by a read just before the picture; padding (0-1000) widens it on every side. The image, width and height are then the part's, before any scaling, and `crop` says requested, shown (the part on the screen), clipped, pixels (its box in the whole screenshot), screen, scale (screenshot pixels per unit) and the element found. A part outside the screen is an error. backend: native (console, framebuffer) or stock (adb screencap, simctl io; main display only)",
       "input_schema": {
         "properties": {
           "backend": {
@@ -4012,7 +4015,8 @@
             "enum": [
               "png",
               "jpeg",
-              "raw"
+              "raw",
+              "hash"
             ],
             "type": "string"
           },
@@ -4067,7 +4071,7 @@
         "type": "object"
       },
       "name": "screenshot",
-      "parameters": "device, path?, display?(main|outer|inner|carplay|car), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
+      "parameters": "device, path?, display?(main|outer|inner|carplay|car), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -4119,7 +4123,7 @@
     },
     {
       "deprecated": null,
-      "description": "Wait until the screen is still: no frame has changed it for quiet_ms (200 on Android, 300 through its stock backend and on iOS), at most timeout_ms (fails if it kept changing). iOS follows the display's frame callback and surface seed, reading no pixels while nothing is presented; where the seed ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Android reads a frame count every few ms: native, emu's count of the frames the guest posts (every window, over its console; simee's emu only); stock, the app's own frames rendered (`dumpsys gfxinfo`, one adb shell a read, every 50 ms) for bundle_id or the app in front, so another process's animation (the launcher's, System UI's) isn't seen; auto prefers native. Frames only the system's bars draw (a download's icon in the status bar) don't keep native waiting: from 600 ms on it asks the guest which windows draw, and answers the bars in ignored; a wait that times out names what was drawing. Within 500 ms of an input simee sent the device (tap, swipe, scroll, key, button, type, ...), it also waits for a change after it, the input's first frame, at most until 500 ms after the input, so the old screen isn't answered as still; after_input=false skips that. criterion jank (Android, stock only; #4477, native: #4556) swaps that for AutoMobile's reading of the app's `dumpsys gfxinfo` (bundle_id or the app in front), zeroed first and read every 17 ms: still when no new missed vsync, slow UI thread or missed deadline has come, and p50 and p90 are under 100 ms and p95 under 200 ms (once 5 frames are drawn and new ones came), for quiet_ms (60 by default); it answers waited_ms, polls, criterion and bundle_id, ignores after_input, and refuses backend native. Returns waited_ms and frames (changes seen), first_frame_ms after an input (ms from it to its first frame; null when none came), on Android backend_used, fallback_reason after a fallback and bundle_id on the stock path, and with screenshot the still screen as screenshot returns it (path, else base64 in `png`)",
+      "description": "Wait until the screen is still: no frame has changed it for quiet_ms (200 on Android, 300 through its stock backend and on iOS), at most timeout_ms (fails if it kept changing). iOS follows the display's frame callback and surface seed, reading no pixels while nothing is presented; where the seed ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Android reads a frame count every few ms: native, emu's count of the frames the guest posts (every window, over its console; simee's emu only); stock, the app's own frames rendered (`dumpsys gfxinfo`, one adb shell a read, every 50 ms) for bundle_id or the app in front, so another process's animation (the launcher's, System UI's) isn't seen; auto prefers native. Frames only the system's bars draw (a download's icon in the status bar) don't keep native waiting: from 600 ms on it asks the guest which windows draw, and answers the bars in ignored; a wait that times out names what was drawing. Within 500 ms of an input simee sent the device (tap, swipe, scroll, key, button, type, ...), it also waits for a change after it, the input's first frame, at most until 500 ms after the input, so the old screen isn't answered as still; after_input=false skips that. criterion jank (Android) swaps that for AutoMobile's reading of the app's `dumpsys gfxinfo` (bundle_id or the app in front), zeroed first and read every 17 ms: still when no new missed vsync, slow UI thread or missed deadline has come, and p50 and p90 are under 100 ms and p95 under 200 ms (once 5 frames are drawn and new ones came), for quiet_ms (60 by default); native reads the report through simee's guest agent (Android 11 and later), stock with an adb shell a read; it answers waited_ms, polls, criterion and bundle_id, and ignores after_input. Returns waited_ms and frames (changes seen), first_frame_ms after an input (ms from it to its first frame; null when none came), on Android backend_used, fallback_reason after a fallback and bundle_id on the stock path, and with screenshot the still screen as screenshot returns it (path, else base64 in `png`)",
       "input_schema": {
         "properties": {
           "after_input": {
@@ -4828,7 +4832,7 @@
     },
     {
       "deprecated": null,
-      "description": "A page of one track of a recording, rows in time order (`rows`, each the track's line as it was written) with `next_cursor`: events (input, device, app, markers), logs (`source` picks one log file when there are several), network (flows) or perf (samples). from_ns is inclusive and to_ns exclusive, in nanoseconds on the recording clock; q is a case-insensitive substring of the row's text (an event's type and arguments, a log's tag and message, a flow's method and URL, a sample's metric). Pass next_cursor back as cursor for the next page; with reverse the page is the newest rows before the cursor (still oldest first), to page back from a time. Secrets are redacted (arguments, log messages, credential headers and secret query values) unless reveal is true, which a read-only client can't ask for and everyone else confirms",
+      "description": "A page of one track of a recording, rows in time order (`rows`, each the track's line as it was written) with `next_cursor`: events (input, device, app, markers), logs (`source` picks one log file when there are several), network (flows), perf (samples) or signposts (the intervals and events of a signposts collection stopped while it recorded: name, category, pid, end). from_ns is inclusive and to_ns exclusive, in nanoseconds on the recording clock; q is a case-insensitive substring of the row's text (an event's type and arguments, a log's tag and message, a flow's method and URL, a sample's metric, a signpost's name and category). Pass next_cursor back as cursor for the next page; with reverse the page is the newest rows before the cursor (still oldest first), to page back from a time. Secrets are redacted (arguments, log messages, credential headers and secret query values) unless reveal is true, which a read-only client can't ask for and everyone else confirms",
       "input_schema": {
         "properties": {
           "cursor": {
@@ -4864,7 +4868,8 @@
               "events",
               "logs",
               "network",
-              "perf"
+              "perf",
+              "signposts"
             ],
             "type": "string"
           }
@@ -4876,7 +4881,7 @@
         "type": "object"
       },
       "name": "recording_events",
-      "parameters": "id, track(events|logs|network|perf), source?, from_ns?, to_ns?, q?, limit?(100, at most 1000), cursor?, reverse?, reveal?",
+      "parameters": "id, track(events|logs|network|perf|signposts), source?, from_ns?, to_ns?, q?, limit?(100, at most 1000), cursor?, reverse?, reveal?",
       "platforms": [
         "Android",
         "iOS"
@@ -10402,7 +10407,7 @@
     },
     {
       "deprecated": null,
-      "description": "The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: native reads it in process, through CoreSimulator; stock is `simctl pbpaste`. Android: emu's clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the stock emulator)",
+      "description": "The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: native reads it in process, through CoreSimulator; stock is `simctl pbpaste`; a copied link or image leaves no text, so `types` names what it holds besides text, and `url` is its link (native only: `simctl` can't print one). Android: emu's clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the stock emulator)",
       "input_schema": {
         "properties": {
           "backend": {
@@ -17733,7 +17738,7 @@
     },
     {
       "deprecated": null,
-      "description": "A stylus on the touch screen at the screenshot's pixels. Android: what the stock emulator's gRPC pen events send: hover over it, touch, move, lift or leave; the barrel button and the eraser end need `hw.stylus=yes` in the AVD (a stylus device of its own); or draw a stroke from x, y to to_x, to_y, or through points [{x, y}] (2-100) in place of x and y, over duration_ms (300). tilt (radians from upright, 0 to pi/2; a tap or a stroke, Android 11+) is injected by simee's guest agent, since the emulated pen has no tilt. iPad: the Apple Pencil (UITouch type .pencil): tap, down, move, up or a stroke; hover, pressure, tilt, button and eraser are refused (the simulator's touch screen has none)",
+      "description": "A stylus on the touch screen at the screenshot's pixels. Android: what the stock emulator's gRPC pen events send: hover over it, touch, move, lift or leave; the barrel button and the eraser end need `hw.stylus=yes` in the AVD (a stylus device of its own); or draw a stroke from x, y to to_x, to_y, or through points [{x, y}] (2-100) in place of x and y, over duration_ms (300). tilt is radians from upright, 0 to pi/2 (Android 11+: a tap or a stroke, injected by simee's guest agent, since the emulated pen has no tilt). iPad: the Apple Pencil (UITouch type .pencil), with hover, leave, pressure (255 is the most an app sees) and tilt on iOS 27.2, through a program simee runs in the simulator until shutdown or five idle minutes; `up` lifts it away. button and eraser are refused: it has neither",
       "input_schema": {
         "properties": {
           "button": {
@@ -17785,7 +17790,6 @@
             "type": "string"
           },
           "tilt": {
-            "description": "Android only",
             "type": "number"
           },
           "to_x": {
@@ -17809,7 +17813,7 @@
         "type": "object"
       },
       "name": "stylus",
-      "parameters": "device, x | points:objects, y?, phase?(tap|hover|down|move|up|leave), pressure?(1-255), button?, eraser?, to_x?, to_y?, duration_ms?; Android: tilt?:num; iOS: set?",
+      "parameters": "device, x | points:objects, y?, phase?(tap|hover|down|move|up|leave), pressure?(1-255), button?, eraser?, to_x?, to_y?, duration_ms?, tilt?:num; iOS: set?",
       "platforms": [
         "Android",
         "iOS"

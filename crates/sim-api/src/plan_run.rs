@@ -108,7 +108,7 @@ impl Dispatch for Live<'_> {
 
     fn facts(&mut self, id: &str) -> DeviceFacts {
         let platform = self.platform();
-        let rows = self.call("devices", &json!({})).unwrap_or(Value::Null);
+        let rows = self.call("devices", &json!({"brief": true})).unwrap_or(Value::Null);
         match rows.as_array().and_then(|a| a.iter().find(|d| d["udid"] == id)) {
             Some(row) => {
                 let mut facts = facts_of(platform, row);
