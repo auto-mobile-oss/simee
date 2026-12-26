@@ -13,6 +13,10 @@ permissions:
   contents: read
   actions: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   run:
     name: ${{ matrix.args }}
@@ -52,7 +56,23 @@ jobs:
       - name: Run
         run: |
           read -ra args <<< "$ARGS"
-          python3 -I .github/x86-crash3/boots.py "${args[@]}"
+          mkdir -p out
+          # In the background, across steps: the first pair is checked, and can be downloaded, while the rest boots.
+          RUNNER_TRACKING_ID="" nohup bash -c 'python3 -I .github/x86-crash3/boots.py "$@"; echo $? > status' _ "${args[@]}" > out/boots.log 2>&1 &
+      - name: The first pair's arms
+        run: |
+          until [ "$(cat out/rows.jsonl 2>/dev/null | wc -l)" -ge 2 ] || [ -e status ]; do sleep 5; done
+          python3 -I .github/x86-crash3/check.py out | tee out/arms.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: first-${{ strategy.job-index }}
+          path: out/arms.txt
+          retention-days: 14
+      - name: The other pairs
+        run: |
+          until [ -e status ]; do sleep 5; done
+          tail -5 out/boots.log
+          exit "$(cat status)"
       - if: ${{ !cancelled() }}
         run: cat out/rows.jsonl
       - if: ${{ !cancelled() }}
