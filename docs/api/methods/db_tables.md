@@ -8,4 +8,4 @@
 - **MCP task:** yes (a Tasks client gets a task, not a blocked call)
 - **Parameters:** `device, bundle_id, path, snapshot?; iOS: set?; Android: root?`
 
-A database's tables and views with their columns, {name, type, sql, columns: [{name, type, not_null, default, pk}]}, read as db_query reads
+A database's tables and views with their columns, {name, type, sql, columns: [{name, type, not_null, default, pk}]}, read as db_query reads. In a Core Data or SwiftData store a table also says its entities and a column its attribute, with its attribute_type or the entity its relationship leads to
