@@ -40,14 +40,14 @@ pub(crate) struct Group {
     index: usize,
 }
 
-/// One access, in the order in which they are emitted.
+/// An access that belongs to a group, in the order in which they are emitted: its instruction's offset, and what the generator asks for.
 #[derive(Clone, Copy, Debug)]
 struct Member {
-    /// Its instruction's offset, and what the generator asks for.
     guest: u16,
-    place: Place,
+    group: u16,
+    disp: i32,
+    base: u8,
     access: Access,
-    group: Option<usize>,
 }
 
 /// A group while it is put together.
@@ -62,9 +62,9 @@ struct Found {
     /// Its first and last access.
     first: usize,
     last: usize,
-    /// More may join.
-    open: bool,
     slot: Option<usize>,
+    /// The group before it that more may join, off the same register and too far away.
+    before: Option<u16>,
     /// Its check was emitted.
     made: bool,
 }
@@ -82,15 +82,18 @@ pub(crate) struct Plan {
     groups: Vec<Found>,
     /// The next access to be asked about.
     next: usize,
+    /// The registers with a group that more may join, and the last of those for each.
+    open: u16,
+    latest: [u16; 16],
 }
 
 impl Plan {
-    pub const NONE: Plan = Plan { members: Vec::new(), groups: Vec::new(), next: 0 };
+    pub const NONE: Plan = Plan { members: Vec::new(), groups: Vec::new(), next: 0, open: 0, latest: [0; 16] };
 
     pub fn clear(&mut self) {
         self.members.clear();
         self.groups.clear();
-        self.next = 0;
+        (self.next, self.open) = (0, 0);
     }
 
     /// Finds the groups of `block`.
@@ -111,13 +114,11 @@ impl Plan {
             }
             let by = stack_moves(d).and_then(|by| i32::checked_add(moved, by));
             moved = by.unwrap_or(moved);
-            if self.groups.iter().any(|g| g.open) {
-                let writes = d.shape.writes(&d.raw) & if by.is_some() { !bit(RSP) } else { !0 };
+            if let Kind::Access(_) = d.shape.kind {
                 // The code after `stac` and `clac` looks in another table.
-                let all = matches!(d.shape.kind, Kind::Access(_));
-                for g in self.groups.iter_mut().filter(|g| all || writes & bit(g.base) != 0) {
-                    g.open = false;
-                }
+                self.open = 0;
+            } else if self.open != 0 {
+                self.open &= !d.shape.writes(&d.raw) | if by.is_some() { bit(RSP) } else { 0 };
             }
             guest += d.insn.len() as u16;
         }
@@ -130,45 +131,49 @@ impl Plan {
 
     fn add(&mut self, guest: u16, place: Place, access: Access, moved: i32, joins: bool) {
         let at = self.members.len();
-        let mut group = None;
-        if let Some((base, disp)) = place.simple()
-            && let Some((low, high)) = range(base, disp, moved, access)
-        {
-            let near = |g: &Found| g.open && g.base == base && g.high.max(high) - g.low.min(low) <= REACH;
-            if !joins {
-            } else if let Some(i) = self.groups.iter().position(near) {
-                let g = &mut self.groups[i];
+        let simple = place.simple().filter(|_| joins);
+        let Some((base, disp, (low, high))) = simple.and_then(|(base, disp)| Some((base, disp, range(base, disp, moved, access)?))) else {
+            return self.end_stack(place);
+        };
+        let mut before = (self.open & bit(base) != 0).then_some(self.latest[usize::from(base)]);
+        let last = before;
+        let near = loop {
+            let Some(i) = before else { break None };
+            let g = &mut self.groups[usize::from(i)];
+            if g.high.max(high) - g.low.min(low) <= REACH {
                 (g.low, g.high, g.write, g.last) = (g.low.min(low), g.high.max(high), g.write | access.write, at);
-                group = Some(i);
-            } else {
-                self.end_stack(place);
-                group = Some(self.groups.len());
-                self.groups.push(Found {
-                    base,
-                    moved: if base == RSP { moved } else { 0 },
-                    low,
-                    high,
-                    write: access.write,
-                    first: at,
-                    last: at,
-                    open: true,
-                    slot: None,
-                    made: false,
-                });
+                break Some(i);
             }
-        }
-        if group.is_none() {
-            self.end_stack(place);
-        }
-        self.members.push(Member { guest, place, access, group });
+            before = g.before;
+        };
+        let group = if let Some(i) = near {
+            i
+        } else {
+            let group = self.groups.len() as u16;
+            self.latest[usize::from(base)] = group;
+            self.open |= bit(base);
+            self.groups.push(Found {
+                base,
+                moved: if base == RSP { moved } else { 0 },
+                low,
+                high,
+                write: access.write,
+                first: at,
+                last: at,
+                slot: None,
+                // The stack has one at a time: another may put its page in the kept entry.
+                before: last.filter(|_| base != RSP),
+                made: false,
+            });
+            group
+        };
+        self.members.push(Member { guest, group, disp, base, access });
     }
 
     /// An access off rsp that isn't covered may put another page in the kept entry.
     fn end_stack(&mut self, place: Place) {
         if let Place::Stack(_) = place {
-            for g in self.groups.iter_mut().filter(|g| g.base == RSP) {
-                g.open = false;
-            }
+            self.open &= !bit(RSP);
         }
     }
 
@@ -193,14 +198,15 @@ impl Plan {
 
     /// What the access that is emitted next is. Each is asked about once, in order.
     pub fn part(&mut self, guest: u16, place: Place, access: Access) -> Part {
-        let is = |m: &Member| (m.guest, m.place, m.access) == (guest, place, access);
-        let Some(at) = self.members.get(self.next..).and_then(|rest| rest.iter().position(is)).map(|n| self.next + n) else {
-            // Also a block without any groups.
-            debug_assert!(self.members.is_empty(), "an access that isn't in the plan: {guest} {place:?} {access:?}");
+        let Some(member) = self.members.get(self.next).filter(|m| m.guest <= guest) else { return Part::Own };
+        let at = self.next;
+        if (member.guest, Some((member.base, member.disp)), member.access) != (guest, place.simple(), access) {
+            // Another one of its instruction, which is in no group.
+            debug_assert!(member.guest == guest, "nobody asked for {member:?}");
             return Part::Own;
-        };
+        }
         self.next = at + 1;
-        let Some(index) = self.members[at].group else { return Part::Own };
+        let index = usize::from(member.group);
         let g = self.groups[index];
         if !g.several() {
             return Part::Own;

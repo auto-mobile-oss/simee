@@ -260,15 +260,15 @@ pub(crate) struct GroupMiss {
     done: u32,
     place: Place,
     access: Access,
-    /// The group's first byte.
-    low: Place,
+    /// The distance of the group's first byte from the register.
+    low: i32,
     span: Span,
 }
 
 /// What a check lets through: so many bytes from the address on, in one page.
 #[derive(Clone, Copy, Debug)]
 struct Span {
-    len: u32,
+    len: u16,
     write: bool,
 }
 
@@ -330,7 +330,7 @@ impl Gen<'_> {
     /// The check of the address in [`SCRATCH`], which becomes the host's. `kept`: with the entry kept for the stack, and in the table
     /// otherwise, which changes [`SCRATCH2`]. Returns where the displacement of the jump for a failure is.
     fn passes(&mut self, kept: bool, span: Span) -> u32 {
-        let limit = PAGE as u32 - span.len;
+        let limit = PAGE as u32 - u32::from(span.len);
         if kept {
             let entry = area::STACK_ENTRY[usize::from(self.mode.cpl() == 3)] as u32;
             // xor r10, gs:[entry]; cmp r10, limit; ja; add r10, gs:[entry + HOST_PAGE]
@@ -379,12 +379,11 @@ impl Gen<'_> {
         self.tally(if self.kept { Tally::Stack } else { Tally::Table }, 1);
         *if self.kept { &mut self.counts.stack } else { &mut self.counts.table } += 1;
         self.flags.clobber(self.kept, &mut self.asm, self.counts);
-        let low = place.with(group.low);
-        let span = Span { len: (group.high - group.low) as u32, write: group.write };
-        low.address(&mut self.asm);
+        let span = Span { len: (group.high - group.low) as u16, write: group.write };
+        place.with(group.low).address(&mut self.asm);
         let at = self.passes(self.kept, span);
         let done = self.asm.here();
-        self.out_of_line(Cold::Group(GroupMiss { at, done, place, access, low, span }));
+        self.out_of_line(Cold::Group(GroupMiss { at, done, place, access, low: group.low, span }));
         if let Some(slot) = group.slot {
             if group.low == 0 {
                 self.asm.mov(SCRATCH2, SCRATCH);
@@ -432,14 +431,14 @@ impl Gen<'_> {
     pub fn group_missed(&mut self, m: &GroupMiss) {
         self.asm.land(m.at);
         let (kept, flags) = (matches!(m.place, Place::Stack(_)), self.flags);
-        m.low.address(&mut self.asm);
+        m.place.with(m.low).address(&mut self.asm);
         // and r10d, 4095; cmp r10d, limit; ja
-        let limit = PAGE as u32 - m.span.len;
+        let limit = PAGE as u32 - u32::from(m.span.len);
         self.asm.template([0x41, 0x81, 0xe2, 0xff, 0x0f, 0, 0, 0x41, 0x81, 0xfa, 0, 0, 0, 0, 0x0f, 0x87, 0, 0, 0, 0], [(10, limit)]);
         let crosses = self.asm.here() - 4;
         self.recorded_point();
         self.call_miss(m.place, m.access);
-        m.low.address(&mut self.asm);
+        m.place.with(m.low).address(&mut self.asm);
         let fails = self.passes(kept, m.span);
         self.asm.jmp_back(m.done);
         self.asm.land(crosses);
