@@ -48,7 +48,7 @@ impl Process for TestProcess {
         Some(Box::new(Line(stream)))
     }
 
-    fn surfaces(&self, _udid: &str) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>> {
+    fn surfaces(&self, _udid: &str, _data_dir: &Path) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>> {
         None
     }
 }
