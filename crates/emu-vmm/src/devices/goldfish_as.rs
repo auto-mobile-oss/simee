@@ -508,7 +508,7 @@ impl Blocks {
 /// The area's own memory in a block that shows the renderer's isn't the guest's to see, so nobody gets
 /// it. The renderer uses a null pointer as it is, so it gets empty memory for this one use instead. It
 /// copies as much as the guest says, so there is as much as the area has from there, and after it
-/// memory nobody can access ([`GuestRam::guarded`]).
+/// memory nobody can access ([`GuestRam`]).
 pub fn dma_addr(ram: Option<&Arc<GuestRam>>, area: Option<&Arc<GuestRam>>, gpa: u64) -> Option<emu_gfxstream::DmaAddr> {
     if let Some(host) = ram.and_then(|m| m.host_range(gpa, 1)) {
         return Some(emu_gfxstream::DmaAddr { host, hold: None });
@@ -518,7 +518,7 @@ pub fn dma_addr(ram: Option<&Arc<GuestRam>>, area: Option<&Arc<GuestRam>>, gpa: 
     let blocks = Blocks::of(area);
     if blocks.as_ref().is_some_and(|b| b.is_covered(gpa)) {
         let base = gpa & !(emu_hvf::DISCARD_GRANULE - 1);
-        let empty = GuestRam::guarded(base, area.end() - base).ok()?;
+        let empty = GuestRam::sparse(base, area.end() - base).ok()?;
         let host = empty.host_range(gpa, 1)?;
         return Some(emu_gfxstream::DmaAddr { host, hold: Some(Box::new(empty)) });
     }

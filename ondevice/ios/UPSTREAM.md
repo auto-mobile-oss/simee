@@ -81,6 +81,12 @@ signing identity or team: a simulator build is ad-hoc signed); the SDK's and `hi
 simulator, and the Files picker's UI test); and `CameraPosterInjection/fixtures`, AutoMobile's recorded
 reports. The CarPlay fixture's README has simee's build commands.
 
+## simee's own copy
+
+This is a one-time import, not a mirror (owner decision, 2026-12-26). Fixes are made here and stay here:
+they aren't sent to AutoMobile, and the tree isn't imported again. The differences below are kept as a
+record of what simee changed.
+
 ## Licensing
 
 As for `ondevice/android` (its `UPSTREAM.md`): AutoMobile is Apache-2.0 and has outside
