@@ -100,7 +100,8 @@ argue with measured numbers against the stock tools, so keep the numbers current
   waits for a quiet host (`scripts/bench/quiet.sh`) and writes a host record beside its results;
   `python3 -I scripts/bench/summarize.py check <result.json>` says whether a run may enter a table
   (gate passed, 3 or more rounds, no measure over its noise budget). `--no-quiet-gate` is for
-  smoke runs. See `docs/research/bench-protocol.md`.
+  smoke runs. See `docs/research/bench-protocol.md`. Numbers from shared hosted machines (GitHub's runners) go only in
+  `docs/benchmarks.md`'s "Shared hosted machines" section, labeled as such, never in the headline rows.
 - Compare like with like: the same AVD or device type, host and day, both tools cold or both
   warm, median of at least 3 runs. Say what was run (`scripts/android-bench.sh`, `hyperfine`, a
   `--ignored` bench). A number measured on a different machine (a Linux VM bench) is labeled so.
