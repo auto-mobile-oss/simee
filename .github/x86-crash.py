@@ -20,7 +20,7 @@ NATIVE = {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_6
 ARMS = {
     "soft": NATIVE | {"EMU_X86_CPU": "soft"},
     "interpreter": NATIVE | {"EMU_X86_CPU": "interpreter"},
-    "check": NATIVE | {"EMU_X86_CPU": "soft", "EMU_X86_CHECK": "1"},
+    "check": NATIVE | {"EMU_X86_CPU": "soft", "EMU_X86_CHECK": "20"},
     "kvm": NATIVE,
     "qemu": {"EMU_X86_BOARD": "qemu"},
     # Android's timeouts as the image has them. Every other arm has them ten times as long.
@@ -90,13 +90,13 @@ def adb(*args, to=None, seconds=60):
 def boot(name, arm, after, then=None):
     kind, _, percent = arm.partition("@")
     log, logcat = OUT / f"{name}.log", OUT / f"{name}.logcat"
-    cmd = ["./emu", "-avd", "crash", "-port", "5554", "-cores", "1", "-no-audio", "-verbose", "-show-kernel"]
+    cmd = ["./emu", "-avd", "crash", "-port", "5554", "-cores", "4", "-no-audio", "-verbose", "-show-kernel"]
     cmd += ["-logcat-output", str(logcat)] + (["-accel", "off"] if kind.startswith("qemu") else [])
     began = time.monotonic()
     with log.open("wb") as to:
-        emu = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, "EMU_TIMEOUT_MULTIPLIER": "10", **ARMS[kind]})
+        emu = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, "EMU_TIMEOUT_MULTIPLIER": "100", **ARMS[kind]})
     slowed, took = not percent, None
-    while time.monotonic() - began < 1500 and emu.poll() is None:
+    while time.monotonic() - began < 8000 and emu.poll() is None:
         slowed = slowed or slow_down(emu.pid, int(percent))
         said = log.read_bytes()
         if COMPLETED in said:
@@ -134,6 +134,14 @@ def boot(name, arm, after, then=None):
         died.append(f"emu ended by itself: {ended}, exit status {emu.returncode}")
     if not took:
         died.append("it never completed")
+    if "first" in name and "Encryption policy of /data/misc set to" not in text:
+        died.append("it was no first boot")
+    checked, part = (sum(int(n) for n in re.findall(rf"\b{what}: (\d+)", text)) for what in ("checked", "checked_in_part"))
+    print(f"{name}: {checked} runs of blocks compared, {part} of them in part", flush=True)
+    by = [sum(int(n) for n in one) for one in zip(*(m.split(", ") for m in re.findall(r"\bin_part: \[([\d, ]+)\]", text)))]
+    print(f"{name}: in part by reason: " + ", ".join(f"{n} {why}" for n, why in zip(by, ("repeated", "machine only", "shared memory", "too long"))), flush=True)
+    if not checked:
+        died.append("it compared nothing")
     DIED.extend(f"{name}: {d}" for d in died)
     seen = {
         "died": died,
@@ -261,16 +269,12 @@ def cycles(emu, kind, logcat):
 def main(arm, pairs):
     OUT.mkdir(exist_ok=True)
     avd = Path(os.environ["ANDROID_AVD_HOME"]) / "crash.avd"
-    for n in range(1, max(pairs, 1) + 1):
+    for n, each in [(n, e) for n in range(1, pairs + 1) for e in ("check",)]:
         for stale in (avd, avd.with_suffix(".ini")):
             shutil.rmtree(stale) if stale.is_dir() else stale.unlink(missing_ok=True)
         create = ["./emu", "-create-avd", "crash", "-sysdir", "system-images/android-36/default/x86_64", "-no-golden"]
         subprocess.run(create, check=True, stdout=subprocess.DEVNULL)
-        if not pairs:
-            boot(f"{arm}-cycles", arm, 60, cycles)
-            continue
-        for which in ("first", "second"):
-            boot(f"{arm.replace('@', '-')}-{which}-{n}", arm, 75)
+        boot(f"{each}-first-{n}", each, 75)
 
 
 if __name__ == "__main__":
