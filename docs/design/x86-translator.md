@@ -316,6 +316,21 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   signs. Most of the gain isn't the lock but where the code is. On an EPYC 7763 with 4 vCPUs (run 51863034736, five rounds) the chunks took 49.4 s,
   chunks written under the lock 50.3, and one place for all 51.9. That two vCPUs' code shares cache lines is not why: another's code from the next
   line on took 51.9 too. It is 335 lines more in the sources and 660 in tests and models, for records that no longer come in the order of their addresses. `work/4838-chunks`.
+- **One block of user code for all addresses of its page** (a shared block), where the page's code turns up at a second address, as libraries do in
+  each program that adb starts: programs start faster than with anything else tried, and boots with 1 vCPU got slower on AMD. The block's own
+  address is a word in the vCPU's area, it has links only inside its page, and one run in 512 asks for a block of its address. API 36 to completed,
+  four alternated rounds, 2026-12-26, against four places in the jump cache alone:
+
+  | | EPYC 9V74 (run 51899397298) | Xeon 6975P-C (run 51899392832) |
+  | --- | --- | --- |
+  | First boot, 1 vCPU, s | 133.7 (128.4 to 137.1) to 155.5 (140.7 to 166.2) | 105.2 (103.3 to 113.1) to 105.0 (102.0 to 113.3) |
+  | First boot, 4 vCPUs, s | 71.1 (70.1 to 71.9) to 68.7 (67.4 to 71.1) | 63.4 (62.2 to 65.1) to 59.7 (58.9 to 60.7) |
+  | `echo` through adb, 4 vCPUs, ms | 68 to 48 | 63 to 40 |
+
+  On an EPYC 7763 the same build took 143.5 s (140.6 to 148.9) with sharing off and 153.7 (153.7 to 159.2) with it on, 1 vCPU, three rounds under
+  `perf` (run 51921415808). A boot makes half the blocks, and what that saves goes on lookups. The rest is in translated code itself: 77.1 s of
+  the vCPU's time without and 83.4 with, the means of three first boots on an EPYC 9V45 (run 51926738617). Why isn't known: 1 in 100 block runs is a
+  shared one. `work/4837-shared-blocks`.
 - **A larger code cache.** Evictions are the largest reason why blocks are translated again. A first boot of API 36 with 4 vCPUs made 3.27 million
   for 1.51 million places in the guest's memory (counted, one boot, EPYC 7763, with user code at several addresses in shared blocks, run
   51888021550):
