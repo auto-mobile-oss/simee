@@ -978,8 +978,10 @@ are not removed at install (a running emu may still load a library from the one 
 with): the one `current` named before is recorded in `simee/renderer/previous.json` as the
 rollback copy, and pruning (`Sdk::prune`) removes the others, and that one after 7 days.
 
-At boot emu uses the SDK's own `emulator/lib64` when present, else the revision `current`
-names (the newest complete one if `current` names none), and points gfxstream's launcher directory at its parent (where it
+At boot emu takes Google's from the SDK's own `emulator/lib64` when present, unless simee's copy is
+newer, else from the revision `current` names (the newest complete one if `current` names none). On
+Linux and Apple silicon simee's own renderer, laid over it, loads instead ([below](#the-forks-renderer-release-3098)).
+emu points gfxstream's launcher directory at its parent (where it
 finds `lib64/vulkan` and `lib64/gles_*`). `emu-gfxstream` preloads the backend's dependencies
 leaves-first from that directory (`@rpath` load commands on macOS, `DT_NEEDED` on Linux, whose
 backend has no `RUNPATH`), so they resolve without any rpath. On macOS libraries gfxstream
@@ -1011,7 +1013,8 @@ directory's names are SDK revisions, and a fork tag would be ignored or win by n
 newest two tags are kept; `Sdk::prune` removes older ones.
 
 Which loads: `SIMEE_RENDERER_SOURCE=prebuilt|fork`, else the fork's on Linux (its lavapipe is
-much faster than SwiftShader, #4160) and on arm64 Windows, and Google's prebuilt elsewhere. Google
+much faster than SwiftShader, #4160), on Apple silicon Macs (since 2026-12-26, #2102) and on arm64 Windows, and Google's prebuilt
+on x86_64 Windows and Intel Macs (where emu boots no guest). Google
 ships none for arm64 Linux or arm64 Windows, so there the overlay holds the backend alone. A preferred source that isn't installed
 falls back to the other, and `Choice::skipped` says so, unless `SIMEE_RENDERER_SOURCE` names it: then a boot is refused with the reason, and `-dry-run` fails with it (`-no-renderer` waives both). An invalid value is ignored: the host's default is used, and `Choice::skipped` names the value. Only the pinned tag loads as the fork, so pinning back to an older installed tag rolls a bad release back; `prune` keeps the pinned tag. `SIMEE_RENDERER` still wins over both.
 `SIMEE_GFXSTREAM_BASE_URL` points the download at a mirror (the pin still checks it).
@@ -1021,9 +1024,21 @@ exports without a leading underscore, `uint64_t` as `unsigned long long`), the n
 and arm64 DLLs. `emu-gfxstream`'s `FrameBuffer` lookups use the same names on Windows as on
 macOS, read from the release's DLLs; they are untested on a Windows host (no Windows run yet).
 
+**On a Mac (#2102).** `emu -provision API`, `emu -provision-renderer` and `simee tooling setup --platform android` install simee's
+renderer (a 2 MB download) over Google's, also where the SDK already has the stock emulator. A boot never downloads: on a
+Mac that has only Google's, or after an update of simee that pins a newer release, Google's runs and stderr says that
+`emu -provision-renderer` installs simee's. The release has only `libgfxstream_backend`; MoltenVK, KosmicKrisp, lavapipe
+and ANGLE stay Google's. To go back to Google's:
+
+```bash
+export SIMEE_RENDERER_SOURCE=prebuilt    # for every emu started from this shell; unset it for simee's again
+```
+
+The two haven't been compared for speed on a Mac yet ([pending](benchmarks-pending.md)).
+
 **Google's in its place when it doesn't run (#2102).** Where the fork is the default and Google's renderer is
 installed too, a boot checks the fork before it derives anything from it (`apps/emu/src/renderer_check.rs`). Today that is
-x86_64 Linux on the QEMU board. Two boots there keep the fork, and end with its error when it doesn't load: one on simee's
+Apple silicon, and x86_64 Linux on the QEMU board. Two boots on Linux keep the fork, and end with its error when it doesn't load: one on simee's
 own x86 board, where Google's renderer has never run, and one that asks for lavapipe by name (`-gpu lavapipe` or
 `hw.gpu.mode=lavapipe`), which with Google's would be Google's lavapipe (#4033).
 
@@ -1084,10 +1099,10 @@ its memory at allocation, and an unbound resource never takes itself out when de
 `vkFreeMemory` then calls through the freed object (SIGSEGV in `MVKDeviceMemory::~MVKDeviceMemory`,
 under `FrameBuffer::Impl::cleanupGuestProcess`). MoltenVK 1.4.1 and newer write through it
 instead of calling it, which still corrupts the heap. The fix frees the memory first, in
-`destroyDeviceObjects`: auto-mobile-oss/gfxstream PR #2, which no renderer release carries yet.
+`destroyDeviceObjects`: auto-mobile-oss/gfxstream PR #2, in simee's releases since `simee-2026.12.13`.
 It covers teardown only: a guest app that destroys an unbound dedicated resource and then frees
 its memory still hits the same use-after-free. `scripts/gfxstream/dedicated-exit.sh <serial> <emu pid>` triggers
-it on demand. Both renderers die on its first round; the patched fork survived 50 rounds.
+it on demand. Google's and `simee-2026.12.12` die on its first round; the patched fork survived 50 rounds.
 
 AVD defaults favor cheap, fast boots: 720×1280 screen, 2 GB RAM, 4 vCPU, 4 GB data.
 Benchmarks of the stock emulator found that smaller screens boot markedly faster and that RAM
