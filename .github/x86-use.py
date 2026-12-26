@@ -13,7 +13,7 @@ Fixed on 2026-12-26, before the first run under the quiet gate:
   their medians are at least 5 % apart, and no round of one lies among the other's. Else the row is `level or not shown`, or
   `too noisy`. With 3 rounds, two arms that are the same lie apart by chance in 1 row of 10.
 - A boot during which the host's memory changed (Hive adds some while a machine runs), or that left less than 1 GB of it available, makes the row
-  unfit to publish too. boots.tsv has both for each boot. Without its file in cells/ a round's arm runs again at the next start.
+  unfit to publish too. So does a boot on a host with another amount of memory than the part's first boot had, since 2026-12-26. boots.tsv has both for each boot. Without its file in cells/ a round's arm runs again at the next start.
 - A boot in which the host's own other guests took more than 1 % of its CPU time (steal) makes the row unfit to publish.
 - `boot`, `ui`, `work`, `stock` and `unpatched`, and `transfers` since, repeat for steal; written on 2026-12-26 before any run used it. One arm in one round is a cell. A cell
   with any boot over that 1 % is thrown away whole and run again, after a pause of 10 minutes, then 20, then 30 each time. Nothing but the
@@ -620,8 +620,9 @@ class Use:
 
     def short_of_memory(self):
         """The boots in which the host's memory changed, or was nearly all in use."""
+        same = min(self.boots, key=lambda b: b["round"]).get("host_mb_first") if self.boots else None
         return [f"{b['name']} ({b['host_mb_first']} to {b['host_mb_last']} MB, at least {b['least_available_mb']} available)"
-                for b in self.boots if b.get("changes") or b.get("least_available_mb", LEAST_MB) < LEAST_MB]
+                for b in self.boots if b.get("changes") or b.get("least_available_mb", LEAST_MB) < LEAST_MB or b.get("host_mb_first") != same]
 
     def records(self):
         """A result and a host record for each row that counts, in the form of scripts/bench, and what `summarize.py check` says of them."""
@@ -1102,7 +1103,7 @@ class Use:
 
     def runs_long(self, arm):
         data = Path(os.environ["RUNNER_TEMP"]) / "64m"
-        if not data.exists():
+        if not data.exists() or data.stat().st_size != 64 << 20:
             data.write_bytes(os.urandom(64 << 20))
         self.transfer(arm, "adb push, MiB/s", "push", str(data), "/data/local/tmp/64m")
         self.transfer(arm, "adb pull, MiB/s", "pull", "/data/local/tmp/64m", str(data) + ".back")
@@ -1358,7 +1359,7 @@ class Use:
         self.times(arm, "adb shell dumpsys activity, ms", 3, lambda: shell("dumpsys activity activities"))
         shell("input keyevent KEYCODE_HOME")
         data = Path(os.environ["RUNNER_TEMP"]) / "64m"
-        if not data.exists():
+        if not data.exists() or data.stat().st_size != 64 << 20:
             data.write_bytes(os.urandom(64 << 20))
         self.transfer(arm, "adb push, MiB/s", "push", str(data), "/data/local/tmp/64m")
         self.transfer(arm, "adb pull, MiB/s", "pull", "/data/local/tmp/64m", str(data) + ".back")
@@ -1522,7 +1523,7 @@ class Use:
 
     def data(self):
         data = Path(os.environ["RUNNER_TEMP"]) / "64m"
-        if not data.exists():
+        if not data.exists() or data.stat().st_size != 64 << 20:
             data.write_bytes(os.urandom(64 << 20))
         return str(data)
 
@@ -1846,9 +1847,9 @@ class Use:
         for what, file in ("The disk of the second boots", by), ("The builds", builds):
             if file.exists():
                 lines = file.read_text().splitlines()
-                if self.part == "transfers" and file == builds:
+                if file == builds:
                     # A machine that ran another part has more.
-                    lines = [x for x in lines if f"soft-{x.split(' ')[0]}" in self.arms]
+                    lines = [x for x in lines if not (BIN / f"emu-{(name := x.split(' ')[0])}").exists() or f"soft-{name}" in self.arms]
                 self.notes[what] = {"all": {" ".join(" ".join(lines).split()): 1}}
         # Those of an earlier start too, which `add` didn't write now.
         (OUT / "samples.tsv").write_text("".join("\t".join(map(str, x)) + "\n" for x in self.samples))

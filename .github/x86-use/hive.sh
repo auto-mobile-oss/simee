@@ -20,7 +20,8 @@
 #           launcher swipes; 3 rounds
 #   stock   the SDK emulator's own `-accel off` beside QEMU and simee's own CPU, both boots; 3 rounds
 #
-# One at a time on a machine. A second start goes on where the first one stopped: steps that are done and rounds that are finished stay.
+# One at a time on a machine. Each part makes the guest's disks anew, and a part whose disks another one has replaced since doesn't go on: finish
+# one before the next. A second start goes on where the first one stopped: steps that are done and rounds that are finished stay.
 # boot, ui, work, stock, unpatched and transfers run an arm's round again in which the host's other guests took too much, up to 6 times and after pauses
 # of 10 to 30 minutes. `HIVE DONE 3`: one had all 6, so the host is too noisy, and another start changes nothing.
 #
@@ -62,6 +63,7 @@ case $part in
     exit 2
     ;;
 esac
+case $part in pulls | check) out="out" ;; *) out="out-steal" ;; esac
 log=$work/progress-$part.log
 mkdir -p "$work"
 
@@ -192,6 +194,7 @@ build() {
       echo soft
     else echo native; fi >"$work/bins/emu-$name.board"
   fi
+  if [ -e "$work/bins/builds" ]; then sed -i "/^$name = /d" "$work/bins/builds"; fi
   echo "$name = $commit" >>"$work/bins/builds"
   git -C "$root" worktree remove --force "$tree"
   rm -rf "$work/target"
@@ -206,15 +209,28 @@ provision() {
   # What the runs on GitHub's runners had too.
   "$first" -provision-package 'build-tools;36.0.0'
   "$first" -provision-package 'platforms;android-36'
-  rm -rf "$ANDROID_AVD_HOME/bench.avd" "$ANDROID_AVD_HOME/bench.virgin"
+  # All of another part's: the pointer to its AVD, which keeps a new one from being made, and the disk of its second boots.
+  rm -rf "$ANDROID_AVD_HOME"/bench.*
+  echo "$part" >"$ANDROID_AVD_HOME/bench.part"
   "$first" -create-avd bench -sysdir system-images/android-36/default/x86_64 -no-golden -cores 4 -memory 2048 -lcd 720x1280@320
   mv "$ANDROID_AVD_HOME/bench.avd" "$ANDROID_AVD_HOME/bench.virgin"
 }
 
-# The image and AVD for `transfers`, whose second boots start from a disk that its first arm makes, not one of another part's.
-transfers() {
-  rm -rf "$ANDROID_AVD_HOME/bench.kept" "$ANDROID_AVD_HOME/bench.kept.by"
-  provision "$work/bins/emu-main" "$work/bins/emu-copies" "$work/bins/emu-again"
+# built NAME COMMIT PACKAGES...: `build`, unless this machine has that commit under that name.
+built() {
+  if ! grep -qxF "$1 = $2" "$work/bins/builds" 2>/dev/null; then rm -f "$work/done/build-$1"; fi
+  step "build-$1" build "$@"
+}
+
+# provisioned EMU...: `provision`, unless this part did it here and no other one since.
+provisioned() {
+  if [ "$(cat "$ANDROID_AVD_HOME/bench.part" 2>/dev/null)" != "$part" ]; then
+    if compgen -G "$work/$out/$part/cells/*.json" >/dev/null; then
+      fail "$part has rounds here, and its disks are gone or of a script before this one: go on with the commit it began with, or move $work/$out/$part away"
+    fi
+    rm -f "$work/done/provision-$part"
+  fi
+  step "provision-$part" provision "$@"
 }
 
 # The SDK emulator from Google's repository, checked against its manifest, in an SDK of its own beside the images and adb that all arms use.
@@ -250,47 +266,48 @@ if [ "$command" = table ]; then exec python3 -B .github/x86-use.py table "$part"
 say "$part on $(uname -r), $(nproc) CPUs, $(free -g | awk '/^Mem/ { print $2 }') GB, $(df -BG --output=avail "$work" | tail -n 1 | tr -d ' ') free; tree $(git rev-parse HEAD)"
 [ "$(uname -m)" = x86_64 ] || fail "this needs an x86-64 host"
 [ ! -e /dev/kvm ] || say "this host has /dev/kvm: its rights are taken away for each boot"
-if ! compgen -G "$work/done/provision*" >/dev/null && [ "$(df -BG --output=avail "$work" | tail -n 1 | tr -dc 0-9)" -lt 25 ]; then fail "less than 25 GB free"; fi
+# Another part has left what takes most of it: the image and the packages.
+need=25
+if compgen -G "$work/done/provision*" >/dev/null; then need=12; fi
+if [ ! -e "$work/done/provision-$part" ] && [ "$(df -BG --output=avail "$work" | tail -n 1 | tr -dc 0-9)" -lt "$need" ]; then fail "less than $need GB free"; fi
 
 case $part in stock | unpatched) step "packages-$part" packages ;; *) step packages packages ;; esac
 if [ "$part" = check ]; then
-  step build-base build base "$COPIES" -p simee-emu
-  step build-links build links "$LINKS" -p simee-emu
-  step provision-check provision "$work/bins/emu-base" "$work/bins/emu-links"
+  built base "$COPIES" -p simee-emu
+  built links "$LINKS" -p simee-emu
+  provisioned "$work/bins/emu-base" "$work/bins/emu-links"
 elif [ "$part" = transfers ]; then
   step files files
   # simee itself takes one screenshot in each boot: any build of it will do.
   more=()
   [ -e "$work/bins/simee" ] || more=(-p simee)
-  step build-main build main "$MAIN" -p simee-emu ${more[@]+"${more[@]}"}
-  step build-copies build copies "$COPIES" -p simee-emu
-  step build-again build again "$MAIN" -p simee-emu
-  step provision-transfers transfers
+  built main "$MAIN" -p simee-emu ${more[@]+"${more[@]}"}
+  built copies "$COPIES" -p simee-emu
+  built again "$MAIN" -p simee-emu
+  provisioned "$work/bins/emu-main" "$work/bins/emu-copies" "$work/bins/emu-again"
 elif [ "$part" = stock ]; then
-  step build-soft build soft "$SOFT" -p simee-emu -p simee
-  # Another part may have done it here.
-  if [ ! -e "$work/done/provision" ]; then step provision-stock provision "$work/bins/emu"; fi
+  built soft "$SOFT" -p simee-emu -p simee
+  provisioned "$work/bins/emu"
   step stock-emulator stock
 elif [ "$part" = unpatched ]; then
   step files files
-  step build-soft build soft "$SOFT" -p simee-emu -p simee
-  if [ ! -e "$work/done/provision" ] && [ ! -e "$work/done/provision-stock" ]; then step provision-stock provision "$work/bins/emu"; fi
+  built soft "$SOFT" -p simee-emu -p simee
+  provisioned "$work/bins/emu"
   step qemus qemus
 else
   step files files
-  step build-soft build soft "$SOFT" -p simee-emu -p simee
+  built soft "$SOFT" -p simee-emu -p simee
   emus=("$work/bins/emu")
   if [[ " ${ARMS:-$arms} " == *" soft-copies "* ]]; then
-    step build-copies build copies "$COPIES" -p simee-emu
+    built copies "$COPIES" -p simee-emu
     emus+=("$work/bins/emu-copies")
   fi
   if [ "$command" = build ]; then exit 0; fi
-  step provision provision "${emus[@]}"
+  provisioned "${emus[@]}"
 fi
 "$ANDROID_HOME/platform-tools/adb" start-server >/dev/null 2>&1 9>&-
 
 say "measuring: $SETTINGS"
 # Whoever waits for this run is not a foreign process.
 BENCH_QUIET_ALLOW_PIDS="$$ ${BENCH_QUIET_ALLOW_PIDS:-}" python3 -B -u .github/x86-use.py "$part"
-case $part in pulls | check) out="out" ;; *) out="out-steal" ;; esac
 say "the results: $work/$out/$part (thrown/, table.md, check.txt, boots.tsv, records/)"
