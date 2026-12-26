@@ -33,7 +33,8 @@ impl LogArgs {
     }
 
     /// Makes these settings the process's logger; `name` (`serve` or `mcp`) names the log file,
-    /// `simee-<name>.log`, and `dir` is `simee --log-dir`'s, before the command. Stdout is never a sink.
+    /// `simee-<name>.log`, and `dir` is `simee --log-dir`'s, before the command. Stdout is never a
+    /// sink. With any of them given, the server's heartbeat line starts too.
     pub fn install(&self, name: &str, dir: Option<&Path>) -> Result<()> {
         let settings = Settings::resolve(&self.flags(dir), |k| std::env::var(k).ok()).map_err(anyhow::Error::msg)?;
         let file = if settings.sink == serve_log::Sink::Stderr {
@@ -45,6 +46,8 @@ impl LogArgs {
                 &format!("simee-{name}.log"),
             ))
         };
-        serve_log::init(settings, file.as_deref()).map_err(|e| anyhow::anyhow!("cannot start logging: {e}"))
+        serve_log::init(settings, file.as_deref()).map_err(|e| anyhow::anyhow!("cannot start logging: {e}"))?;
+        sim_api::log_heartbeat();
+        Ok(())
     }
 }

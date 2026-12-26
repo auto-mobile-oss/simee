@@ -1113,6 +1113,8 @@ pub(crate) fn holds_across_calls() -> bool {
     long_lived()
 }
 
+pub use call_log::heartbeat as log_heartbeat;
+
 /// Releases broker sessions when their time is up, from now on: whichever process opened them, for
 /// as long as this one runs (#5119). [`serve`] and [`serve_in_background`] call it; an MCP server
 /// calls it for itself.
