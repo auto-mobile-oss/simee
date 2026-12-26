@@ -18,13 +18,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PORT = "5554"
 SOFT_LINE = "guest CPU is simee's own x86-64 CPU"
+LATE = 90
 LIMIT = {"soft": 1200, "kvm": 300}
-FIELDS = "image shape cpu try boot result boot_s emu_s drawn settings renderer kernels sf_starts zygote_starts crashes anrs faults fatal mib note".split()
+FIELDS = "image shape cpu try boot result boot_s emu_s drawn settings late renderer kernels system_servers ages crashes anrs faults fatal mib note".split()
 
 
 def plan():
     lines = [l.split() for l in (HERE / "x86-soft-images.txt").read_text().splitlines() if l.strip() and l[0] != "#"]
     jobs = [{"cpu": l[0], "images": l[1:], "name": l[0] + "-" + re.sub(r"[^\w.-]", "-", l[1])} for l in lines]
+    for n, j in enumerate(jobs):
+        j["name"] += f"-{n}"
     assert len({j["name"] for j in jobs}) == len(jobs) and all(j["cpu"] in LIMIT for j in jobs)
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         out.write(f"jobs={json.dumps(jobs)}\n")
@@ -60,7 +63,7 @@ def boot(emu, cpu, avd, d):
     cmd = [emu, "-avd", avd, "-port", PORT, "-profile", "full", "-no-audio", "-verbose", "-show-kernel", "-logcat-output", str(logcat)]
     if cpu == "kvm":
         cmd += ["-accel", "on"]
-    row = {"result": "?", "boot_s": "-", "emu_s": "-", "drawn": "no", "settings": "-", "note": ""}
+    row = {"result": "?", "boot_s": "-", "emu_s": "-", "drawn": "no", "settings": "-", "late": "-", "note": ""}
     start = time.monotonic()
     with open(log, "wb") as f:
         p = subprocess.Popen(cmd, stdout=f, stderr=f)
@@ -83,7 +86,9 @@ def boot(emu, cpu, avd, d):
             fds = [os.readlink(f"/proc/{p.pid}/fd/{n}") for n in os.listdir(f"/proc/{p.pid}/fd")]
         except OSError as e:
             maps, fds = str(e), []
-        libs = sorted(set(re.findall(r"/([^/\s]*(?:vulkan_lvp|swiftshader)[^/\s]*)", maps)))
+        # A mapping made while the file is read can hide another: lavapipe's threads tell too.
+        maps += "".join(f"/{t.read_text()}" for t in Path(f"/proc/{p.pid}/task").glob("*/comm")).replace("/llvmpipe", "/libvulkan_lvp.so")
+        libs = sorted(set(re.findall(r"/([^/\s]*(?:vulkan_lvp\.so|swiftshader)[^/\s]*?)(?=[-\s\d]|$)", maps)))
         row["renderer"] = "lavapipe" if any("lvp" in l for l in libs) and len(libs) == 1 else ",".join(libs) or "none"
         (d / "process.txt").write_text(f"{libs}\nkvm fds: {[f for f in fds if 'kvm' in f]}\n")
         if cpu == "soft" and any("kvm" in f for f in fds):
@@ -98,11 +103,17 @@ def boot(emu, cpu, avd, d):
         (d / "settings.txt").write_text(adb("shell", "am start -W -a android.settings.SETTINGS", limit=120))
         time.sleep(15)
         row["settings"] = "yes" if shot(d / "settings.png") else "no"
+        # Later, back at the launcher: what a slow image shows once it has settled.
+        adb("shell", "input keyevent KEYCODE_HOME")
+        time.sleep(LATE)
+        row["late"] = "yes" if shot(d / "late.png") else "no"
     if alive:
         (d / "state.txt").write_text(
             adb("shell", "uptime; getprop; ps -A -o PID,PPID,ETIME,TIME,NAME; ls -l /data/anr /data/tombstones; dmesg | tail -300", limit=90)
         )
         (d / "dropbox.txt").write_text(adb("shell", "dumpsys dropbox", limit=60))
+        if ">>> " in text(logcat):
+            (d / "tombstones.txt").write_text(adb("shell", "su 0 sh -c 'cat /data/tombstones/tombstone_0?'", limit=120))
         host = subprocess.run(f"cat /proc/loadavg; free -m; df -h /; top -H -b -n1 -p {p.pid} | head -60", shell=True, capture_output=True)
         (d / "host.txt").write_bytes(host.stdout)
         if m := re.search(r"VmHWM:\s+(\d+)", Path(f"/proc/{p.pid}/status").read_text() if p.poll() is None else ""):
@@ -122,6 +133,10 @@ def boot(emu, cpu, avd, d):
     row["kernels"] = count(r"Linux version \d", said)
     row["sf_starts"] = count(r"SurfaceFlinger is starting", cat)
     row["zygote_starts"] = count(r"START com\.android\.internal\.os\.ZygoteInit", cat)
+    m = re.search(r"system_server.start_count\]: \[(\d+)", text(d / "state.txt"))
+    row["system_servers"] = m[1] if m else "-"
+    ages = {l.split()[4]: l.split()[2] for l in text(d / "state.txt").splitlines() if re.search(r"^ *\d+ .* (init|surfaceflinger|zygote64|system_server)$", l)}
+    row["ages"] = " ".join(f"{k}={v}" for k, v in ages.items())
     crashed = Counter(re.findall(r">>> (\S+) <<<", cat))
     row["crashes"] = ", ".join(f"{k} x{n}" for k, n in crashed.items()) or "none"
     anrs = Counter(re.findall(r"ActivityManager: ANR in (\S+)", cat))
@@ -153,7 +168,7 @@ def run():
     (out / "host.txt").write_text(host + "\n")
     print(env, host, flush=True)
     rows = open(out / "rows.jsonl", "a")
-    for spec in job["images"]:
+    for at, spec in enumerate(job["images"]):
         api, tag, *shape = spec.split(":")
         shape = shape[0] if shape else "4x4096"
         cores, mb = shape.split("x")
@@ -172,7 +187,7 @@ def run():
                 results.append({"boot": 0, "result": "NOT PROVISIONED", "note": got.strip().splitlines()[-1][:300]})
             else:
                 for n in (1, 2):
-                    results.append({"boot": n, **boot(emu, cpu, avd, out / f"{api}-{tag}-{shape}" / f"try{attempt}-boot{n}")})
+                    results.append({"boot": n, **boot(emu, cpu, avd, out / f"{at}-{api}-{tag}-{shape}" / f"try{attempt}-boot{n}")})
                     if results[-1]["result"] == "refused":
                         break
             print("::endgroup::")
@@ -185,7 +200,8 @@ def run():
             if not any(r["result"] in ("FAIL", "NOT PROVISIONED") for r in results):
                 break
             bad = True
-        subprocess.run(["rm", "-rf", f"{os.environ['ANDROID_HOME']}/system-images"])
+        if job["images"][at + 1 : at + 2] != [spec]:
+            subprocess.run(["rm", "-rf", f"{os.environ['ANDROID_HOME']}/system-images"])
     qemus = subprocess.run("find $ANDROID_HOME -iname '*qemu*' -not -path '*/system-images/*' | head; pgrep -a qemu; command -v qemu-system-x86_64", shell=True, capture_output=True, text=True).stdout
     print("qemu on this host:", qemus or "none")
     sys.exit(bad)
