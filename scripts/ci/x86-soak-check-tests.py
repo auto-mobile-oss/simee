@@ -143,7 +143,7 @@ class Soak(Case):
         self.assertEqual({line.split("**")[1] for line in others} - {"FAIL"}, {rule}, "no other rule fails")
         return out
 
-    def test_the_known_deadlock_of_the_driver_is_told_apart(self):
+    def test_the_deadlock_of_the_driver_fails_since_its_fix(self):
         stacks = real("soft-vulkan-order.txt")
         page = {"what": "frames", "note": "stalled at frame 9 of 30", "asked": 3, "t": 100}
         # Its app doesn't respond a minute later, by the guest's clock, which `began` is on too.
@@ -155,12 +155,13 @@ class Soak(Case):
         self.shard("kvm")
         hung = self.shard("soft", events=[page], files={"boot-1.stuck-3": stacks}, logcat=anr)
         code, out = self.check("soak")
-        self.assertEqual(code, 0, out)
-        self.assertIn("2, told apart below", self.row(out, "**vulkan-order**"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("2 **FAIL**", self.row(out, "**vulkan-order**"))
+        self.assertNotIn("**FAIL**", self.row(out, "**frames**") + self.row(out, "**anr**"))
         self.assertIn("soft 1 of 1 pages", out)
         # What Android writes down of an app that doesn't respond says it too.
         (hung / "boot-1.stuck-3").write_text(real("soft-vulkan-order-anr.txt"))
-        self.assertEqual(self.check("soak")[0], 0)
+        self.assertIn("2 **FAIL**", self.row(self.check("soak")[1], "**vulkan-order**"))
         # Either thread alone is another hang, and so is one that nobody looked into.
         one, two = stacks.split('"Chrome_InProcGp"')
         for other in (one, two, ""):
@@ -189,7 +190,7 @@ class Soak(Case):
         for n in range(1, 6):
             (d / f"boot-1.page-{n}.png").write_bytes(png((200, 0, 0) if n == 5 else (0, 0, 200)))
         code, out = self.check("soak")
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)  # For page 6.
         row = self.row(out[out.index("### How the pages ended") :], "soft+fork1")
         self.assertEqual(row, "| soft+fork1 | 1 | 0 | 0 | 2 | 3 | 1 of 2 the same, the others by up to 93.75% of pixels | 3 of 3 the same | 1 |")
 
@@ -280,6 +281,24 @@ class Soak(Case):
 
     def test_the_tsc_went_back_between_two_vcpus(self):
         self.fails("tsc-unstable", "Measured 4 cycles TSC warp between CPUs", log=real("soft-tsc-warp.log"))
+
+    def test_the_drivers_deadlock_on_a_control(self):
+        page = {"events": [{"what": "frames", "note": "stalled", "asked": 3}], "files": {"boot-1.stuck-3": real("soft-vulkan-order.txt")}}
+        self.shard("soft")
+        self.shard("qemu", **page)
+        self.assertEqual(self.check("soak")[0], 0)
+        self.shard("kvm", **page)
+        code, out = self.check("soak")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.row(out, "**vulkan-order**").count("**FAIL**"), 1)
+
+    def test_three_times_the_timeouts_excuse_no_anr(self):
+        self.shard("kvm", timeouts=3)
+        self.shard("soft", timeouts=3, logcat=real("soft-anr.logcat"))
+        code, out = self.check("soak")
+        self.assertEqual(code, 1, out)
+        self.assertIn("**FAIL**", self.row(out, "**anr**"))
+        self.assertIn("any slow guest has ANRs and service timeouts: logs-soft-1.", out)
 
     def test_timeouts_that_werent_stretched_are_told(self):
         self.shard("kvm")
@@ -545,28 +564,10 @@ class Soak(Case):
         self.assertIn("up to 95% of tries, unseen", self.row(out, "webview | soft | 0 of 1"))
         self.assertIn("soft, 0.3 hours and 1 boots: a crash, ANR or kernel warning that isn't listed can still come 8.9 times an hour", out)
 
-    def test_an_anr_where_the_image_sets_its_own_timeouts_is_told_apart(self):
-        self.shard("kvm", timeouts=3)
-        self.shard("soft", timeouts=3, logcat=real("soft-anr.logcat"))
-        code, out = self.check("soak")
-        self.assertEqual(code, 0, out)
-        self.assertIn("told apart below", self.row(out, "**anr**"))
-        self.assertRegex(out, r"- soft, 0\.3 hours: \d+ anr of ")
-        self.assertIn("- kvm, 0.3 hours: none", out)
-
     def test_kvm_without_stretched_timeouts_is_told(self):
         self.shard("kvm", timeouts=1)
         self.shard("soft")
         self.assertIn("KVM ran without Android's timeouts stretched", self.check("soak")[1])
-
-    def test_more_anrs_than_qemu_are_named_where_none_fails(self):
-        anrs = "".join(real("soft-anr.logcat").replace("12-25 ", f"12-{d} ") for d in range(10, 20))
-        self.shard("kvm", timeouts=3)
-        self.shard("qemu", timeouts=3)
-        self.shard("soft", timeouts=3, logcat=anrs)
-        code, out = self.check("soak")
-        self.assertEqual(code, 0, out)
-        self.assertRegex(out, r"soft runs out of time clearly more often than QEMU\*\*: \d+ in 0\.3 hours, QEMU 0 in 0\.3")
 
     def test_an_arm_on_another_cpu_than_its_own_fails(self):
         self.shard("kvm", events=[{"what": "cpu", "ok": True}])
