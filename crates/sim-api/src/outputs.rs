@@ -433,13 +433,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("admission_check", "@admission"),
     (
         "farm_status",
-        r#"{ceiling: number|null, running: number, devices: [object], queue: [{position: number, pid: number, method: string,
+        r#"{ceiling: number|null, limits: [{scope: string, used: number, limit: number, remaining: number}], running: number,
+            devices: [object], queue: [{position: number, pid: number, method: string,
             subject: string, devices: [string], state: "waiting"|"booting", waited_s: number, booting_s?: number}],
             headroom: [{platform: string, form_factor: string, admissible: number, verdict: "admit"|"hold"|"backoff",
             reasons: [string]}], dir: string|null, recordings: {dir: string, recordings: number, bytes: number,
             kept_bytes: number, quota: number, backlog: {recordings: number, bytes: number, ceiling: number}}|null}"#,
     ),
-    ("farm_ceiling", "{ceiling: number|null, android: number|null, ios: number|null, by_form_factor: {name: number}}"),
+    ("farm_ceiling", "{ceiling: number|null, android: number|null, ios: number|null, android_vcpus: number|null, by_form_factor: {name: number}}"),
     (
         "device_lease",
         "{device: string, action: string, held: boolean, holder?: {owner: string, expires_in_s: number, persist: boolean}|null,

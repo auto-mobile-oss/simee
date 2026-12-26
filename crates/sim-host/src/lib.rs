@@ -1148,7 +1148,8 @@ mod tests {
     #[test]
     fn an_admission_check_on_a_cold_sampler_judges_a_fresh_sample_and_says_so() {
         use admission::{Item, Limits, admit, seed};
-        let item = Item { platform: sim_core::platform::Platform::Ios, form_factor: None, profile: admission::Profile::Default };
+        let item =
+            Item { platform: sim_core::platform::Platform::Ios, form_factor: None, profile: admission::Profile::Default, vcpus: None };
         for (serious, want) in [(false, Verdict::Admit), (true, Verdict::Hold)] {
             let (clock, src) = (FakeClock::default(), Counting { serious, ..Counting::default() });
             let s = Sampler { shared: Shared::new(LINGER, src.clone(), clock), interval: SECOND, handle: None };
@@ -1173,7 +1174,8 @@ mod tests {
 
     fn admit_one(s: &Sampler) -> admission::Admission {
         use admission::{Item, Limits, admit, seed};
-        let item = Item { platform: sim_core::platform::Platform::Ios, form_factor: None, profile: admission::Profile::Default };
+        let item =
+            Item { platform: sim_core::platform::Platform::Ios, form_factor: None, profile: admission::Profile::Default, vcpus: None };
         admit(&admission::HostState::from_report(&s.report(Thresholds::default())), &[item], 1, seed, &Limits::default())
     }
 

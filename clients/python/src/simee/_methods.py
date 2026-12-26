@@ -278,9 +278,9 @@ class Methods:
         params.update(extra)
         return self.call("farm_status", {k: v for k, v in params.items() if v is not None})
 
-    def farm_ceiling(self, *, android: Optional[int] = None, by_form_factor: Optional[Any] = None, ceiling: Optional[int] = None, ios: Optional[int] = None, **extra: Any) -> Any:
-        """Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices and `by_form_factor` ({"tablet": 1}) of each form factor, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is set by default). Each limit judges on its own: a boot past any is held (admission wait waits, refuse fails) with the reason. Returns ceiling, android, ios, by_form_factor Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"android": android, "by_form_factor": by_form_factor, "ceiling": ceiling, "ios": ios}
+    def farm_ceiling(self, *, android: Optional[int] = None, android_vcpus: Optional[int] = None, by_form_factor: Optional[Any] = None, ceiling: Optional[int] = None, ios: Optional[int] = None, **extra: Any) -> Any:
+        """Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices, `by_form_factor` ({"tablet": 1}) of each form factor and `android_vcpus` vCPUs asked for by the running Android devices together, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is set by default). Each limit judges on its own: a boot past any is held (admission wait waits, refuse fails) with the reason. Returns ceiling, android, ios, android_vcpus, by_form_factor Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"android": android, "android_vcpus": android_vcpus, "by_form_factor": by_form_factor, "ceiling": ceiling, "ios": ios}
         params.update(extra)
         return self.call("farm_ceiling", {k: v for k, v in params.items() if v is not None})
 

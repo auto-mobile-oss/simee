@@ -261,6 +261,9 @@ pub struct Item {
     pub platform: Platform,
     pub form_factor: Option<FormFactor>,
     pub profile: Profile,
+    /// The vCPUs an Android device asks for, for the farm's `android_vcpus` budget; `None` counts
+    /// as [`crate::farm::DEFAULT_ANDROID_VCPUS`]. The cost estimate doesn't read it.
+    pub vcpus: Option<u32>,
 }
 
 /// The cost of each kind of device asked for, and how many.
@@ -351,7 +354,7 @@ pub fn subject(items: &[Item]) -> String {
     let s = if n == 1 { "" } else { "s" };
     match items.first() {
         None => "no new device".to_owned(),
-        Some(first) if items.iter().all(|i| i == first) => match first.form_factor {
+        Some(first) if items.iter().all(|i| Item { vcpus: first.vcpus, ..*i } == *first) => match first.form_factor {
             Some(f) => format!("{n} more {} {} device{s}", first.platform.label(), f.as_str()),
             None => format!("{n} more {} device{s}", first.platform.label()),
         },
@@ -673,7 +676,7 @@ pub fn pace<T, R>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::verdict::{MemReading, Reading, decide};
     use crate::{Level, ThermalState};
@@ -705,7 +708,7 @@ mod tests {
     }
 
     fn items(n: usize, platform: Platform, f: Option<FormFactor>) -> Vec<Item> {
-        vec![Item { platform, form_factor: f, profile: Profile::Default }; n]
+        vec![Item { platform, form_factor: f, profile: Profile::Default, vcpus: None }; n]
     }
 
     fn judged(h: &HostState, it: &[Item]) -> Admission {
@@ -770,7 +773,7 @@ mod tests {
     fn a_slim_farm_is_admitted_denser_than_a_default_one_on_the_same_host() {
         let h = host(64, 80.0, true, 32, 1.0, None);
         let n = |profile| {
-            let it = vec![Item { platform: Platform::Ios, form_factor: Some(FormFactor::Phone), profile }; 40];
+            let it = vec![Item { platform: Platform::Ios, form_factor: Some(FormFactor::Phone), profile, vcpus: None }; 40];
             admit(&h, &it, 1, seed, &Limits::default()).predicted.admissible
         };
         assert!(n(Profile::Slim) > n(Profile::Default), "{} vs {}", n(Profile::Slim), n(Profile::Default));
@@ -786,8 +789,8 @@ mod tests {
         assert!(e.cost(ios, phone, Profile::Slim).source.starts_with("this host"));
         assert_eq!(e.cost(ios, phone, Profile::Default), seed(ios, phone, Profile::Default), "slim samples don't move the default");
         let mixed = vec![
-            Item { platform: ios, form_factor: Some(phone), profile: Profile::Slim },
-            Item { platform: ios, form_factor: Some(phone), profile: Profile::Default },
+            Item { platform: ios, form_factor: Some(phone), profile: Profile::Slim, vcpus: None },
+            Item { platform: ios, form_factor: Some(phone), profile: Profile::Default, vcpus: None },
         ];
         let a = judged(&host(64, 59.0, true, 16, 2.0, None), &mixed);
         assert_eq!(a.predicted.costs.len(), 2, "one line per profile");
@@ -905,7 +908,7 @@ mod tests {
     #[test]
     fn the_prediction_has_the_numbers() {
         let mut it = items(2, Platform::Android, Some(FormFactor::Phone));
-        it.push(Item { platform: Platform::Ios, form_factor: Some(FormFactor::Tablet), profile: Profile::Default });
+        it.push(Item { platform: Platform::Ios, form_factor: Some(FormFactor::Tablet), profile: Profile::Default, vcpus: None });
         let a = judged(&host(64, 59.0, true, 16, 2.0, None), &it);
         let p = &a.predicted;
         assert_eq!(p.subject, "3 more devices");
@@ -989,7 +992,7 @@ mod tests {
         assert!(six.reasons[0].contains("at most 2 booting at once"), "{:?}", six.reasons);
     }
 
-    struct FakeClock(Cell<Duration>);
+    pub(crate) struct FakeClock(pub(crate) Cell<Duration>);
 
     impl Clock for FakeClock {
         fn elapsed(&self) -> Duration {

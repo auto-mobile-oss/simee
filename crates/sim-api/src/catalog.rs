@@ -432,13 +432,12 @@ pub fn effect(method: &str) -> Option<Effect> {
 /// `network_flows` with `reveal: true` returns decrypted bodies and credential headers as sent
 /// (bearer tokens, cookies), and a `network_har` with `bodies` or `reveal` writes them to a file
 /// ([`crate::reveals_secrets`]), so each is `Danger`; a read-only client can't make it and any
-/// other confirms it. Lowered: a `farm_ceiling` with no `ceiling` only reads.
+/// other confirms it. Lowered: a `farm_ceiling` with no limit given only reads.
 pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if crate::inspect::reveals_secrets(method, params) {
         return Some(Effect::Danger);
     }
-    // With no ceiling given, `farm_ceiling` only reads it.
-    if method == "farm_ceiling" && params.get("ceiling").is_none_or(serde_json::Value::is_null) {
+    if method == "farm_ceiling" && !crate::farm::sets_limits(params) {
         return Some(Effect::Read);
     }
     if method == "screenshot_compare" && !crate::compare::baseline::records(params) {

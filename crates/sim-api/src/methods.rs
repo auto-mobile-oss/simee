@@ -580,11 +580,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "farm_ceiling",
-        "ceiling?, android?, ios?, by_form_factor?",
-        "Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices and \
-         `by_form_factor` ({\"tablet\": 1}) of each form factor, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is \
+        "ceiling?, android?, ios?, android_vcpus?, by_form_factor?",
+        "Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices, \
+         `by_form_factor` ({\"tablet\": 1}) of each form factor and `android_vcpus` vCPUs asked for by the running Android devices together, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is \
          set by default). Each limit judges on its own: a boot past any is held (admission wait waits, refuse fails) with the reason. \
-         Returns ceiling, android, ios, by_form_factor",
+         Returns ceiling, android, ios, android_vcpus, by_form_factor",
     ),
     (
         "device_lease",
@@ -5102,7 +5102,7 @@ fn routed(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "boot" | "boot_many" | "create" | "clone" => admitted(s, method, p),
         "admission_check" => {
             let (platform, form_factor, count) = check_params(p)?;
-            let items = vec![Item { platform, form_factor: Some(form_factor), profile: Profile::Default }; count];
+            let items = vec![Item { platform, form_factor: Some(form_factor), profile: Profile::Default, vcpus: None }; count];
             // Nothing says how many boot at once: all of them, the worst case.
             serde_json::to_value(judge_now(s, &items, count)).map_err(|e| e.to_string())
         }
@@ -5202,15 +5202,16 @@ fn gate(mode: Mode, a: &Admission) -> Result<(), String> {
 fn judge_now(s: &mut Session, items: &[Item], concurrency: usize) -> Admission {
     observe(s);
     let mut a = host_admission(s, items, concurrency);
-    crate::farm::cap(s, &mut a);
+    crate::farm::cap(s, items, &mut a);
     a
 }
 
-/// `item` as the boot's `profile` makes it: only an iOS device has one that changes its cost.
+/// `item` as the boot's `profile` and `cores` make it: only an iOS device has a profile that changes
+/// its cost, only an Android one a number of vCPUs.
 fn with_profile(item: Item, p: &Value) -> Item {
     match item.platform {
         Platform::Ios => Item { profile: Profile::named(str_param(p, "profile")), ..item },
-        Platform::Android => item,
+        Platform::Android => Item { vcpus: p.get("cores").and_then(Value::as_u64).map(|n| n as u32).or(item.vcpus), ..item },
     }
 }
 
@@ -5308,7 +5309,8 @@ fn target(s: &mut Session, query: &str, platform: Option<&Value>) -> Result<Targ
     let info = dispatch(s, "info", &json!({"device": query, "platform": platform, "abis": false}))?;
     let d: DeviceInfo = serde_json::from_value(info["device"].clone()).map_err(|e| e.to_string())?;
     let running = matches!(d.state, DeviceState::Booted | DeviceState::Booting);
-    Ok(Target { udid: d.udid, item: Item { platform: d.platform, form_factor: d.form_factor, profile: Profile::Default }, running })
+    let vcpus = if d.platform == Platform::Android { s.android.backend().vcpus(&d.udid) } else { None };
+    Ok(Target { udid: d.udid, item: Item { platform: d.platform, form_factor: d.form_factor, profile: Profile::Default, vcpus }, running })
 }
 
 /// `result` with `admission` (and `pacing`) in it; a `null` result becomes an object of them.
@@ -5367,7 +5369,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if let Some(f) = form_factor {
                 Kind::new(platform, f).map_err(|e| e.to_string())?;
             }
-            vec![Item { platform, form_factor, profile: Profile::Default }]
+            vec![Item { platform, form_factor, profile: Profile::Default, vcpus: None }]
         }
         _ => match target(s, str_param(p, "device").unwrap_or("booted"), p.get("platform")) {
             Ok(t) if method == "boot" && t.running => Vec::new(),
@@ -5438,7 +5440,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     if method == "create" {
         let made = result["form_factor"].as_str().and_then(FormFactor::parse);
         if made.is_some() && items.first().is_some_and(|i| i.form_factor != made) {
-            a = judge_now(s, &[Item { platform: items[0].platform, form_factor: made, profile: Profile::Default }], 1);
+            a = judge_now(s, &[Item { form_factor: made, ..items[0] }], 1);
         }
     }
     Ok(with_admission(result, &a, pacing))
@@ -5470,7 +5472,7 @@ fn boot_many_cloned(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, Str
         o.insert("devices".into(), names.iter().map(|n| json!(n)).collect());
     }
     // The clones don't exist yet: each is the golden's kind, off.
-    let item = with_profile(Item { platform: Platform::Ios, form_factor: plan.form_factor(), profile: Profile::Default }, &q);
+    let item = with_profile(Item { platform: Platform::Ios, form_factor: plan.form_factor(), profile: Profile::Default, vcpus: None }, &q);
     let targets: Vec<Target> = names.into_iter().map(|udid| Target { udid, item, running: false }).collect();
     let fleet = std::sync::Arc::new(Fleet { clones: Some(plan.clone()), ..(*Fleet::of(s)).clone() });
     match boot_many_targets(s, &q, mode, targets, fleet) {
@@ -5584,7 +5586,8 @@ impl SetHost for LiveSet<'_> {
             if let Ok(t) = target(self.s, id, Some(&json!(platform.as_str())))
                 && !t.running
             {
-                items.push(t.item);
+                // The call's own `profile` and `cores` are the main device's.
+                items.push(if t.udid == name { with_profile(t.item, &self.p) } else { t.item });
                 starting.push(t.udid);
             }
         }
@@ -8856,7 +8859,7 @@ pub(crate) mod tests {
         let judged = |total_gib, thermal| {
             admit(
                 &fake_host(total_gib, thermal),
-                &[Item { platform: Platform::Android, form_factor: None, profile: Profile::Default }],
+                &[Item { platform: Platform::Android, form_factor: None, profile: Profile::Default, vcpus: None }],
                 1,
                 seed,
                 &Limits::default(),
@@ -8899,7 +8902,7 @@ pub(crate) mod tests {
         };
         let err = call(&mut s, "create", &create(json!({"admission": "refuse"}))).expect_err("refused");
         assert!(err.starts_with("admission hold: thermal: "), "{err}");
-        assert!(s.android.devices().is_empty(), "a refusal creates nothing");
+        assert!(s.android.backend().devices().is_empty(), "a refusal creates nothing");
         assert!(call(&mut s, "create", &create(json!({"admission": "wait"}))).is_err());
         // Ignore (the default) creates it and says what booting it would do.
         let d = call(&mut s, "create", &create(json!({}))).expect("created");
@@ -9376,7 +9379,7 @@ pub(crate) mod tests {
         assert_eq!((android["verdict"].as_str(), android["admissible"].as_u64()), (Some("admit"), Some(10)), "{android}");
         assert_eq!(
             call(&mut a, "farm_ceiling", &json!({})).expect("read"),
-            json!({"ceiling": null, "android": null, "ios": null, "by_form_factor": {}})
+            json!({"ceiling": null, "android": null, "ios": null, "android_vcpus": null, "by_form_factor": {}})
         );
         // Set by one client, read and applied by the other.
         assert_eq!(call(&mut a, "farm_ceiling", &json!({"ceiling": 3})).expect("set")["ceiling"], 3);
@@ -9459,6 +9462,39 @@ pub(crate) mod tests {
         assert_eq!(call(&mut s, "farm_status", &json!({})).expect("status")["limits"], json!([]));
         assert_eq!(check(&mut s, "android", "tablet")["verdict"], "admit");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn the_android_vcpu_budget_refuses_and_queues_by_the_cores_a_boot_asks_for() {
+        let (mut s, root) = short_android_session("farm-vcpus");
+        fake_adb(&root);
+        let dir = farm_dir("vcpus");
+        s.fake_host = Some(fake_host(64, None));
+        s.fake_farm_dir = Some(dir.to_path_buf());
+        s.fake_running = Some(vec![json!({"id": "a1", "platform": "android", "form_factor": "phone", "vcpus": 6})]);
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile, "cores": 3})).expect("pixel");
+        assert_eq!(s.android.backend().vcpus("pixel"), Some(3), "its config's");
+        let set = call(&mut s, "farm_ceiling", &json!({"android_vcpus": 8})).expect("set");
+        assert_eq!((set["android_vcpus"].as_u64(), set["android"].clone()), (Some(8), Value::Null));
+        let over = "cap android_vcpus: 3 more vCPUs would make 9 in use, over the farm's budget of 8 (farm_ceiling); 2 fit";
+        for method in ["boot", "boot_many"] {
+            let p = json!({"device": "pixel", "devices": ["pixel"], "admission": "refuse"});
+            let err = call(&mut s, method, &p).expect_err("refused");
+            assert!(err.starts_with(&format!("admission hold: {over}")), "{method}: {err}");
+        }
+        let wait = json!({"device": "pixel", "admission": "wait", "admission_timeout_s": 0});
+        let err = call(&mut s, "boot", &wait).expect_err("held");
+        assert!(err.contains(over) && err.ends_with("nothing was booted"), "{err}");
+        // The cores the boot asks for count, not the AVD's: two fit (the boot then fails, with no emulator to run).
+        let r = call(&mut s, "boot", &json!({"device": "pixel", "cores": 2, "admission": "refuse", "timeout_s": 1}));
+        assert!(r.as_ref().err().is_none_or(|e| !e.starts_with("admission")), "{r:?}");
+        let st = call(&mut s, "farm_status", &json!({})).expect("status");
+        assert_eq!(st["limits"], json!([{"scope": "android_vcpus", "used": 6, "limit": 8, "remaining": 2}]));
+        assert!(call(&mut s, "farm_ceiling", &json!({"android_vcpus": "many"})).is_err());
+        assert_eq!(call(&mut s, "farm_ceiling", &json!({"android_vcpus": 0})).expect("clear")["android_vcpus"], Value::Null);
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
@@ -9726,12 +9762,14 @@ pub(crate) mod tests {
 
     #[test]
     fn a_boots_slim_profile_is_what_admission_charges_an_iphone_for() {
-        let ios = Item { platform: Platform::Ios, form_factor: Some(FormFactor::Phone), profile: Profile::Default };
+        let ios = Item { platform: Platform::Ios, form_factor: Some(FormFactor::Phone), profile: Profile::Default, vcpus: None };
         let android = Item { platform: Platform::Android, ..ios };
         assert_eq!(with_profile(ios, &json!({"profile": "slim"})).profile, Profile::Slim);
         assert_eq!(with_profile(ios, &json!({"profile": "automobile"})).profile, Profile::Default);
         assert_eq!(with_profile(ios, &json!({})).profile, Profile::Default);
         assert_eq!(with_profile(android, &json!({"profile": "slim"})).profile, Profile::Default, "Android has no slim profile");
+        assert_eq!(with_profile(android, &json!({"cores": 6})).vcpus, Some(6));
+        assert_eq!(with_profile(Item { vcpus: Some(2), ..android }, &json!({})).vcpus, Some(2), "else its own");
     }
 
     /// Android devices `d0`.. of which those in `running` run already.
@@ -9739,7 +9777,7 @@ pub(crate) mod tests {
         (0..n)
             .map(|i| Target {
                 udid: format!("d{i}"),
-                item: Item { platform: Platform::Android, form_factor: None, profile: Profile::Default },
+                item: Item { platform: Platform::Android, form_factor: None, profile: Profile::Default, vcpus: None },
                 running: running.contains(&i),
             })
             .collect()

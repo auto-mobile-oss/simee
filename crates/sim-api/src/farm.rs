@@ -8,7 +8,7 @@ use sim_core::device::DeviceState;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 use sim_host::admission::{Admission, Item, Profile, verdict_name};
-use sim_host::farm::{Caps, Farm, MAX_CEILING, Queued, Ticket};
+use sim_host::farm::{Caps, Farm, MAX_CEILING, Queued, Running, Ticket};
 use std::io;
 
 use crate::methods::Session;
@@ -63,8 +63,8 @@ fn caps(s: &Session) -> Caps {
     })
 }
 
-/// The platform and form factor of each of `rows` (`running`'s), as the caps count them.
-fn kinds(rows: &[Value]) -> Vec<sim_host::farm::Running> {
+/// The platform, form factor and vCPUs of each of `rows` (`running`'s), as the caps count them.
+fn kinds(rows: &[Value]) -> Vec<Running> {
     rows.iter()
         .filter_map(|r| {
             let platform = match r["platform"].as_str()? {
@@ -72,7 +72,9 @@ fn kinds(rows: &[Value]) -> Vec<sim_host::farm::Running> {
                 "ios" => Platform::Ios,
                 _ => return None,
             };
-            Some((platform, r["form_factor"].as_str().and_then(|f| FormFactor::ALL.into_iter().find(|ff| ff.as_str() == f))))
+            let form_factor = r["form_factor"].as_str().and_then(|f| FormFactor::ALL.into_iter().find(|ff| ff.as_str() == f));
+            let vcpus = r["vcpus"].as_u64().map(|n| n as u32);
+            Some(Running { platform, form_factor, vcpus })
         })
         .collect()
 }
@@ -100,27 +102,33 @@ fn running_from(s: &mut Session, report: impl FnOnce() -> sim_host::usage::Repor
     let report = report();
     if report.available {
         let rows = crate::usage::labeled(s, &report).unwrap_or_default();
+        let android = s.android.backend();
         return rows["devices"]
             .as_array()
             .into_iter()
             .flatten()
             .map(|r| {
-                json!({"id": r["id"], "name": r["name"], "platform": r["platform"], "form_factor": r["form_factor"],
-                    "kind": r["kind"], "cpu_pct": r["cpu_pct"], "footprint_bytes": r["footprint_bytes"]})
+                let mut row = json!({"id": r["id"], "name": r["name"], "platform": r["platform"], "form_factor": r["form_factor"],
+                    "kind": r["kind"], "cpu_pct": r["cpu_pct"], "footprint_bytes": r["footprint_bytes"]});
+                if r["platform"] == "android" {
+                    row["vcpus"] = json!(r["id"].as_str().and_then(|avd| android.vcpus(avd)));
+                }
+                row
             })
             .collect();
     }
-    s.android
+    let android = s.android.backend();
+    android
         .devices()
         .into_iter()
         .filter(|d| matches!(d.state, DeviceState::Booted | DeviceState::Booting))
-        .map(|d| json!({"id": d.udid, "name": d.name, "platform": d.platform, "form_factor": d.form_factor}))
+        .map(|d| json!({"id": d.udid, "name": d.name, "platform": d.platform, "form_factor": d.form_factor, "vcpus": android.vcpus(&d.udid)}))
         .collect()
 }
 
-/// `a` with the ceiling applied, when one is set.
-pub(crate) fn cap(s: &mut Session, a: &mut Admission) {
-    if a.predicted.devices == 0 {
+/// `a`, the verdict on `items`, with the ceiling and the caps applied, when any is set.
+pub(crate) fn cap(s: &mut Session, items: &[Item], a: &mut Admission) {
+    if items.is_empty() {
         return;
     }
     let (ceiling, caps) = (ceiling(s), caps(s));
@@ -128,10 +136,15 @@ pub(crate) fn cap(s: &mut Session, a: &mut Admission) {
         return;
     }
     let rows = running(s);
+    apply(a, items, &kinds(&rows), rows.len(), ceiling, &caps);
+}
+
+/// Applies the ceiling, over the `count` devices running, and the caps, over the `running` of them.
+fn apply(a: &mut Admission, items: &[Item], running: &[Running], count: usize, ceiling: Option<usize>, caps: &Caps) {
     if let Some(c) = ceiling {
-        sim_host::farm::apply_ceiling(a, rows.len(), c);
+        sim_host::farm::apply_ceiling(a, count, c);
     }
-    sim_host::farm::apply_caps(a, &kinds(&rows), &caps);
+    sim_host::farm::apply_caps(a, items, running, caps);
 }
 
 /// A place at the end of the queue for a boot that waits for admission. `None` without a state
@@ -193,11 +206,11 @@ fn cap_value(name: &str, v: &Value) -> Result<Option<usize>, String> {
     }
 }
 
-/// `caps` with `farm_ceiling`'s `android`, `ios` and `by_form_factor` applied: a key given sets
+/// `caps` with `farm_ceiling`'s `android`, `ios`, `android_vcpus` and `by_form_factor` applied: a key given sets
 /// that cap (0 clears it), one left out stays. `None` when none was given.
 fn caps_param(p: &Value, mut caps: Caps) -> Result<Option<Caps>, String> {
     let mut given = false;
-    for (name, slot) in [("android", &mut caps.android), ("ios", &mut caps.ios)] {
+    for (name, slot) in [("android", &mut caps.android), ("ios", &mut caps.ios), ("android_vcpus", &mut caps.android_vcpus)] {
         if let Some(v) = p.get(name).filter(|v| !v.is_null()) {
             *slot = cap_value(name, v)?;
             given = true;
@@ -222,8 +235,13 @@ fn caps_param(p: &Value, mut caps: Caps) -> Result<Option<Caps>, String> {
     Ok(given.then_some(caps))
 }
 
+/// Whether `farm_ceiling` with these parameters sets a limit; with none given it only reads them.
+pub fn sets_limits(p: &Value) -> bool {
+    ["ceiling", "android", "ios", "android_vcpus", "by_form_factor"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()))
+}
+
 fn caps_json(c: &Caps) -> Value {
-    json!({"android": c.android, "ios": c.ios,
+    json!({"android": c.android, "ios": c.ios, "android_vcpus": c.android_vcpus,
         "by_form_factor": c.by_form_factor.iter().map(|(f, n)| (f.as_str().to_owned(), json!(n))).collect::<serde_json::Map<_, _>>()})
 }
 
@@ -239,15 +257,13 @@ fn set_ceiling(s: &Session, p: &Value) -> Result<Value, String> {
     }
     let now = farm.ceiling().map_err(|e| e.to_string())?;
     let c = farm.caps().map_err(|e| e.to_string())?;
-    let mut out = json!({"ceiling": now});
-    out["android"] = json!(c.android);
-    out["ios"] = json!(c.ios);
-    out["by_form_factor"] = caps_json(&c)["by_form_factor"].clone();
+    let mut out = caps_json(&c);
+    out["ceiling"] = json!(now);
     Ok(out)
 }
 
 /// Every limit set with what counts against it: the host ceiling (`scope: "host"`), then each cap.
-fn limits(ceiling: Option<usize>, running: usize, caps: &Caps, kinds: &[sim_host::farm::Running]) -> Vec<Value> {
+fn limits(ceiling: Option<usize>, running: usize, caps: &Caps, kinds: &[Running]) -> Vec<Value> {
     let host = ceiling.map(|limit| json!({"scope": "host", "used": running, "limit": limit, "remaining": limit.saturating_sub(running)}));
     host.into_iter().chain(caps.usage(kinds).iter().map(|u| json!(u))).collect()
 }
@@ -269,15 +285,11 @@ fn status(s: &mut Session) -> Result<Value, String> {
     let headroom: Vec<Value> = platforms
         .iter()
         .map(|&platform| {
-            let item = Item { platform, form_factor: Some(FormFactor::Phone), profile: Profile::Default };
+            let item = Item { platform, form_factor: Some(FormFactor::Phone), profile: Profile::Default, vcpus: None };
             let mut one = crate::methods::host_admission(s, &[item], 1);
             let mut many = crate::methods::host_admission(s, &[item; HEADROOM_PROBE], 1);
-            if let Some(c) = ceiling {
-                sim_host::farm::apply_ceiling(&mut one, devices.len(), c);
-                sim_host::farm::apply_ceiling(&mut many, devices.len(), c);
-            }
-            sim_host::farm::apply_caps(&mut one, &kinds, &caps);
-            sim_host::farm::apply_caps(&mut many, &kinds, &caps);
+            apply(&mut one, &[item], &kinds, devices.len(), ceiling, &caps);
+            apply(&mut many, &[item; HEADROOM_PROBE], &kinds, devices.len(), ceiling, &caps);
             json!({"platform": platform, "form_factor": "phone", "admissible": many.predicted.admissible,
                 "verdict": verdict_name(one.verdict), "reasons": one.reasons})
         })
@@ -351,7 +363,7 @@ mod tests {
             now: Decision { verdict: Verdict::Admit, reason: String::new(), reasons: Vec::new(), load_limit: 24.0 },
             basis: None,
         };
-        let items = [Item { platform: Platform::Android, form_factor: Some(FormFactor::Phone), profile: Profile::Default }];
+        let items = [Item { platform: Platform::Android, form_factor: Some(FormFactor::Phone), profile: Profile::Default, vcpus: None }];
         admit(&host, &items, 1, seed, &Limits::default())
     }
 
