@@ -1251,10 +1251,6 @@ fn property(method: &str, param: &Param) -> Value {
     if param.name == "frame" && matches!(method, "tap" | "swipe") {
         notes.push("observe's epoch:seq; a stale one is refused".to_owned());
     }
-    // Two backends (#2428): one note for every method that takes it.
-    if param.name == "backend" {
-        notes.push(sim_core::backend::Requested::NOTE.to_owned());
-    }
     if let Some(only) = param.only {
         notes.push(format!("{only} only"));
     }

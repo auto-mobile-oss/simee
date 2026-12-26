@@ -277,6 +277,22 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `app_ops` | missing (AppOpsManager from an `app_process` server) | `adb shell appops get\|set`, read back; its zero-exit failures are read from the output | n/a | n/a |
 | `notification_policy` | missing (NotificationManager from an `app_process` server) | `adb shell cmd notification allow_listener\|allow_dnd`, `pm grant\|revoke` POST_NOTIFICATIONS (API 33+; the POST_NOTIFICATION op below it, where `enabled: true` sets `default`), read back from `dumpsys package`, `settings get secure` and `dumpsys notification` | n/a | n/a |
 | `privacy` | missing (the guest agent's PackageManager calls) | `adb shell pm grant\|revoke`, `pm set\|clear-permission-flags`, `dumpsys package` and `appops`, read back | CoreSimulator's `setPrivacyAccessForService:` and `resetPrivacyAccessForService:`, read back from TCC.db and locationd's `clients.plist` | `simctl privacy grant\|revoke\|reset` (deny is revoke; the services simctl takes; a change needs a booted device), read back the same way |
+| `location` | n/a | n/a | CoreSimulator's `setLocationWithLatitude:andLongitude:` and `clearSimulatedLocation` | `simctl location set\|clear` |
+| `appearance` | n/a | n/a | CoreSimulator's `setUIInterfaceStyle:`; a read is `defaults` in the device | `simctl ui appearance` |
+| `content_size` | n/a | n/a | CoreSimulator's `setContentSizeCategory:` and `currentContentSizeCategory` | `simctl ui content_size` |
+| `push` | n/a | n/a | CoreSimulator's `sendPushNotificationForBundleID:jsonPayload:` | `simctl push`, the payload in a temporary file |
+| `open_url` | n/a | n/a | CoreSimulator's `openURL:` | `simctl openurl` |
+| `status_bar` | n/a | n/a | CoreSimulator's `overrideStatusBar...` calls and `currentStatusBarOverrides...` | `simctl status_bar override` and `list`; no Wi-Fi mode `not-supported` |
+| `clear_status_bar` | n/a | n/a | CoreSimulator's `clearStatusBarOverrides:` | `simctl status_bar clear` |
+| `install` (iOS) | n/a | n/a | CoreSimulator's `installApplication:withOptions:` | `simctl install` |
+| `uninstall` | n/a | n/a | CoreSimulator's `uninstallApplication:withOptions:` | `simctl uninstall`; whether the app is there is read from `simctl listapps` |
+| `launch` (iOS) | n/a | n/a | CoreSimulator's `launchApplicationWithID:options:` | `simctl launch`, the environment as `SIMCTL_CHILD_` variables |
+| `terminate` | n/a | n/a | CoreSimulator's `terminateApplicationWithID:` | `simctl terminate` |
+| `create` (iOS) | n/a | n/a | CoreSimulator's `createDeviceWithType:runtime:name:` | `simctl create`; simee picks the type and runtime on both |
+| `clone` (iOS) | n/a | n/a | CoreSimulator's `cloneDevice:name:` | `simctl clone`; simee relocates the copy on both |
+| `shutdown` | n/a | n/a | CoreSimulator's `shutdownWithError:`; `force` | `simctl shutdown`; no `force` |
+| `erase` | n/a | n/a | CoreSimulator's `eraseContentsAndSettingsWithError:` | `simctl erase` |
+| `delete` | n/a | n/a | CoreSimulator's `deleteDevice:` | `simctl delete` |
 | `notifications` | simee's guest agent dumping the notification service through its binder (API 30+), no adb shell | `adb shell dumpsys notification --noredact`, the `Notification List:` read into one notification type | Notification Center, opened with simee's input and read by `observe`'s helper | missing (simctl lists no notifications) |
 | `notification` | the list as `notifications`; the shade through `observe`'s UI reader (`global_action`, `act`) | the list as `notifications`; the shade opened with `cmd statusbar`, read by `uiautomator dump` and driven by `input` | Notification Center through `observe`'s helper and simee's HID | missing (simctl has no input) |
 | `notification_post` | the guest agent running the notification service's `post` shell command through its binder (API 30+), read back from the dump by tag; a `picture` is pushed over adb first | `adb shell cmd notification post [-S bigpicture --picture file://…] [-t title] <tag> <text>`, read back from `dumpsys notification` (`cmd` exits 0 on failure) | n/a | n/a |
