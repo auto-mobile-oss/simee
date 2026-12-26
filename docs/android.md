@@ -34,7 +34,7 @@ to use fewer resources.
 | Audio | virtio-snd as ALSA card 0 (one playback and one capture stream; S16/S24/S32/float, 8–48 kHz, mono or stereo), on images that enable `VirtioSndCard` (phone, Wear, TV, XR) and on Automotive, like stock. The ranchu audio HAL plays through it: guest output reaches the host's default output device through CoreAudio, resampled to the device's own rate. A host stream is open only while the guest's PCM stream runs, so a device that plays nothing opens no host audio. Capture is silence unless `-allow-host-audio`, which records the host's default microphone, as stock; `-no-audio` keeps the card but opens no host device. Devices simee starts (`simee boot`, `boot_many`, the API) are silent (`-no-audio`) unless booted with `audio` (`simee boot --audio`); the desktop app boots with audio, since a person is watching. Booted with the card on phone API 35, 36, 37, Wear (API 37) and TV (API 36). API 29, 30 and 31 images don't enable `VirtioSndCard`; like stock, emu gives them an Intel HDA controller (`8086:2668` at 00:01.0, QEMU's duplex codec; [stock-board.md](reference/stock-board.md#intel-hda-api-29-30-and-31), [#2269](https://github.com/auto-mobile-oss/simee/issues/2269)) as card 0 (without it, API 31's audio HAL aborts with `Assertion failed: !mSource` each time something opens the mic, [#2094](https://github.com/auto-mobile-oss/simee/issues/2094)), with the same host output, `audio capture`, `audio tee` and injection as virtio-snd: a 440 Hz tone played through each image's audio HAL reached the host's speakers and `audio tee` (2026-12-07), and 10 minutes of swipes and recordings left no audio HAL tombstones. Not yet: recording from the host's microphone (`-allow-host-audio`) on HDA. `EMU_INTEL_HDA=0` leaves the card out; API 30 then records the HAL's generated tone (`androidboot.audio.tinyalsa.simulate_input=1`, [#2094](https://github.com/auto-mobile-oss/simee/issues/2094)), and API 29's audioserver and API 31's audio HAL crash whenever something records |
 | Network | virtio-net at stock's net slot (26, MAC `52:54:00:12:34:56`), so the guest has the `eth0` the radio HAL configures from the modem's `+CGCONTRDP` reply (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3). Behind it, a user-mode NAT in the emu process (`crates/emu-vmm/src/net`, smoltcp for TCP; no root, entitlement or host interface): TCP, UDP and ping (unprivileged ICMP sockets) to anywhere the host reaches; 10.0.2.2 is the host's loopback (except port 41000, the SDK channel's native endpoint: a connection there goes to the Unix socket `<avd>/simee/sdk.sock`, and gets RST when nothing listens; not on Windows, where it answers unsupported until the channel has another transport) and 10.0.2.3 forwards to the host's resolver (`/etc/resolv.conf`), as on stock. The cellular network validates (NetworkMonitor's HTTPS probe returns 204). The guest is untrusted, so its flows are capped by emu's open-file limit (raised at start to 10240 on macOS): 1024 TCP connections (256 still connecting; a SYN past that is reset), 512 UDP and 64 ICMP flows, with 128 descriptors kept for the console, adb bridge and display; a DNS flow closes at its last answer. `EMU_NET=link` keeps the link and drops the NAT (for `scripts/net-bench.sh`). Inbound port forwarding through the console's `redir add (tcp|udp):<host>:<guest>` (#3149): emu listens on the host's loopback at `<host>`, and each TCP connection there becomes a connection from 10.0.2.2, at the client's port, to 10.0.2.15:`<guest>`, under the same TCP cap; each UDP client's datagrams reach the guest from 10.0.2.2 at the client's port (at another gateway port when a guest-started flow already uses that pair), and the guest's replies to that address go back from `<host>` (a client idle for a minute is forgotten). A listener whose `accept` runs out of descriptors (EMFILE, ENFILE) is left alone for 250 ms and the failure logged once. `redir add` answers `KO` (reading as unavailable to `car`, not as a taken port) when the machine has no NAT at all (a guest with no eth0, `EMU_NET=link`, a NAT that couldn't start); while the NAT is still coming up at boot it is kept and served once the NAT attaches. `redir del` closes the port, while TCP connections already open run until either end closes them; redirections outlive a guest reboot and end with emu (`crates/emu-vmm/src/net/redirect.rs`). Not yet: IPv6 (and so `redir add-ipv6`, which answers `KO`), IP fragments from the guest, VPN-scoped resolvers |
 | Wi-Fi | Images that enable `VirtioWifi` (API 31 and later), with `EMU_VIRTIO_WIFI=1`: a virtio mac80211_hwsim radio (slot 13; stock's `virtio-wifi` on PCI), so the guest's `wlan0` (`02:<port>:00:00:00`) associates with an open access point in emu, "AndroidWifi" (stock's BSSID, channel 6, legacy rates to 54 Mbps), and gets 10.0.2.16/24 from the AP's DHCP server; its traffic goes through a second NAT with eth0's limits split between the two and the console's `network` conditions applied to both. Android saves the network at every boot (`googlesdksetup`) and makes it the validated default network, as on stock; `svc wifi disable` falls back to `eth0`. Code: `crates/emu-vmm/src/net/wifi/` (802.11, hwsim's netlink messages, DHCP; unit-tested on any host) and `virtio/wifi.rs`. Stock comparison: `docs/reference/stock-board.md` "Wi-Fi". Not yet: on by default, WPA networks, more than one station, IPv6, Wi-Fi between devices |
-| Images | Phone API 35, 36, 37 and Wear boot (5–8 s warm; Wear gets stock's +512 MB below 1 GB). Phone API 31, 32 and 33 (`google_apis`) boot to the launcher and API 31 and 33 show Gboard (2026-11-26; boot times not yet measured); the Bluetooth stack on API 31 and 32 stays up since the controller answers Read Encryption Key Size (#78; an API 32 phone's adapter stayed on for 5 minutes with no stack restart and 0 crashes, 2026-11-26), and `screenrecord` records on both since they draw over the goldfish pipe (#64; 5 s while swiping: 159 frames at 720x1280 on API 31, 168 on API 32, 2026-11-26). AutoMobile's harness (booted `-no-audio`): API 31 and 33 pass 40 of 43 tools and API 32 39 (all fail the two audio tools and snapshots; API 32 also `recentApps`, over virtio-gpu too, 2026-11-26). Automotive: the vehicle HAL channel (`qemud:car`) and the virtio-snd card are implemented but not yet booted ([Automotive](#automotive)). Android XR (`google-xr`, `android-xr-*`, `ai-glasses`; provisioned from the `google_xr` site) gets the dual-mode mouse and `qemud:xr_service` (console `xr`); `ai-glasses` 36 and `google-xr` 34 boot ([Device check](#device-check-435-1455)), the XR behavior is not yet exercised: it gets the virtio-snd card too |
+| Images | Phone API 35, 36, 37 and Wear boot (5–8 s warm; Wear gets stock's +512 MB below 1 GB). Phone API 31, 32 and 33 (`google_apis`) boot to the launcher and API 31 and 33 show Gboard (2026-11-26; boot times not yet measured); the Bluetooth stack on API 31 and 32 stays up since the controller answers Read Encryption Key Size (#78; an API 32 phone's adapter stayed on for 5 minutes with no stack restart and 0 crashes, 2026-11-26), and `screenrecord` records on both since they draw over the goldfish pipe (#64; 5 s while swiping: 159 frames at 720x1280 on API 31, 168 on API 32, 2026-11-26). AutoMobile's harness (booted `-no-audio`): API 31 and 33 pass 40 of 43 tools and API 32 39 (all fail the two audio tools and snapshots; API 32 also `recentApps`, over virtio-gpu too, 2026-11-26). Automotive boots to its launcher, with the vehicle HAL channel (`qemud:car`) and the virtio-snd card ([Automotive](#automotive)). Android XR (`google-xr`, `android-xr-*`, `ai-glasses`; provisioned from the `google_xr` site) gets the dual-mode mouse and `qemud:xr_service` (console `xr`); `ai-glasses` 36 and `google-xr` 34 boot ([Device check](#device-check-435-1455)), the XR behavior is not yet exercised: it gets the virtio-snd card too |
 | Wear OS | New AVDs: 512 MB (booted with stock's +512 MB), `hw.mainKeys=yes`, no D-pad, and for round screens `boot.prop`'s `ro.emulator.circular=true`, which reaches the guest as a `qemu-props` property and bootconfig `androidboot.emulator.circular=1`. The rotary turns 15 units (degrees) per click, like stock; the console's `EV_REL:REL_WHEEL:<n>` stays raw |
 | TV | New AVDs: 2 GB, `hw.mainKeys=yes`, `hw.dPad=yes`. The D-pad keys, center included, reach the guest through `qwerty2.kl`; not yet checked on a running TV image |
 | Hardware keys | `qemu.hw.mainkeys` follows the AVD's `hw.mainKeys` (stock's default yes hides the navigation bar); phone, tablet, foldable and automotive AVDs created by simee write `no` |
@@ -88,7 +88,7 @@ because they make a boot faster or keep known faults away.
 | What stays off | What you see |
 | --- | --- |
 | `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
-| The GPU driver in the first stage | x86_64, kernel 6.12 and later (API 37): a boot takes about 5 s longer, and surfaceflinger restarts once |
+| The GPU driver in the first stage | x86_64, API 33 and later: on a busy host the graphics allocator can crash and the boot never ends (#5423); with kernel 6.12 and later (API 37) a boot takes about 5 s longer, and surfaceflinger restarts once |
 | The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
 | Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
 | The USB properties of API 36 watches | Wear OS 36 and 36.1: in some boots adb goes `offline` as Android finishes booting and stays so until the next boot |
@@ -132,7 +132,7 @@ its boots weren't counted.
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
-GPU driver loaded earlier ([x86, kernel 6.12 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
+GPU driver loaded earlier ([x86, API 33 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
 files (`sim_core::vendor_fix`, the `vendor` line of `-verbose`). `-debug-boot`, `-balloon` and a CA you declare add to the guest only
 when you ask for them.
 
@@ -1228,9 +1228,37 @@ with extensions missing, also came up on a Mac's own CPU. If an app crashes here
 5 had a crash in Android's own code on this CPU and 7 on KVM; `system_server` was among them in 1 and in 3, and Android restarted
 it. So it isn't particular to this CPU. The cause isn't known yet (the same issue).
 
-**Automotive images before API 36 don't always stay up** ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). The API 34 and API 35
-images boot and draw, and their first boots were fine. In the one second boot tried of each, the audio service (API 34) or the car service (API 35)
-ran into a time limit and took the launcher and other apps down with it. QEMU is no way out: `emu` refuses these images there.
+**On a slow host, Automotive images before API 36 can lose their apps** ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). The API 34 and API 35
+images boot and draw. But their audio service and car service have time limits that a slow host can miss, and then the
+launcher, System UI and other apps can go down with the service. On GitHub's hosted runners that happened in 4 of 8 boots of API 35 and in none of 10 of
+API 34 ([run](https://github.com/auto-mobile-oss/simee/actions/runs/51985515261)), after one second boot of each where it did. KVM had none in 18
+boots, but with each vCPU held to 12% of a CPU it had 4 of 8 on API 35, so it is the speed, not a wrong result. The limits can't be
+changed: they are constants in Android 14 and 15, and the multiplier below doesn't reach them. API 36.1 had none of this in two boots.
+QEMU is no way out: `emu` refuses the API 34 and 35 images there.
+
+### Images tried on simee's own CPU
+
+On GitHub's hosted runners, 2026-12-26, with 4 vCPUs, 2 or 4 GB of RAM, no usable `/dev/kvm` and no QEMU. Each image booted at least
+twice in a row on one AVD, and each boot reached `sys.boot_completed`. That is too few boots to show a rare crash.
+
+| Image | Draws | Crashes |
+| --- | --- | --- |
+| API 35 `default`, `google_apis`, `google_apis_playstore` | yes | none |
+| API 35 `google_apis_ps16k` | yes | now and then, on KVM too (above) |
+| API 36 `default`, `google_apis`, `google_apis_playstore`, `google_apis_ps16k` | yes | none |
+| API 36 `google_atd` | nothing, as on KVM: it is a test image | none |
+| API 37.0 `default`, `android-desktop` | yes | none |
+| API 37.2 `default`, `google_apis`, `google_apis_playstore`, `google_apis_ps16k` | yes | none |
+| Android TV and Google TV, API 36 | yes | none |
+| Wear OS, API 36 (`android-wear-signed`) | yes | the image's sensors service (`android.hardware.sensors-service.multihal`), 3 and 5 times a boot; 5 and 3 on KVM |
+| Wear OS, API 37.2 (`android-wear-signed`) | yes | the image's UWB service (`android.hardware.uwb-service`), 67 and 39 times a boot; 31 and 29 on KVM |
+| Automotive, API 36.1 | yes | none |
+| Automotive, API 34 and 35 | yes | on a slow host (above) |
+| Android XR headset, API 34 (`google-xr`) | yes | none in 4 boots. On KVM, System UI crashed twice in 1 of 2 boots and Android restarted each time; not explained yet |
+
+Android starts the two Wear OS services again after each crash, and nothing else went down with them. Runs:
+[most images](https://github.com/auto-mobile-oss/simee/actions/runs/51957724935), [the other phones](https://github.com/auto-mobile-oss/simee/actions/runs/51962252818), and
+[Wear OS, TV, XR and the API 37.2 Play Store image beside KVM](https://github.com/auto-mobile-oss/simee/actions/runs/51991870223).
 
 **Slower than QEMU with simee's patches:**
 
@@ -3346,15 +3374,24 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
 
 ### The GPU driver in first-stage init, x86 (#4983)
 
-On an x86_64 image whose kernel is 6.12 or later (API 37), the kernel's memory self-test
-(`test_meminit.ko`) holds `dlkm_loader` for 1.7 to 3.8 s, so `virtio-gpu.ko` loads after
-surfaceflinger first wants a GPU; it aborts (`Could not initialize Vulkan RenderEngine!`) and init
-restarts it 5 s later. emu now adds `virtio-gpu.ko` and its dependencies to the ramdisk archive
-`-balloon` uses (`emu_avd::balloon_driver::gpu`), so first-stage init loads it before surfaceflinger
-starts. The rule reads the image: the module must be in `system_dlkm`, `vendor_dlkm` or vendor's
-`/lib/modules`, and its vermagic must name a 6.12 or later kernel (API 36's 6.6 spends 0.1 s in the
-test and needs nothing). A missing module or dependency is one line on stderr and the boot goes on as
-before. arm64 is left alone until somebody has tried it on a Mac. Not done: blocking the test with
+The image's `dlkm_loader` loads `virtio-gpu.ko` in the background while init starts the services that
+need it, and nothing makes them wait. Two things go wrong when the driver comes too late:
+
+- On a busy host, such as four devices starting at once, the boot never ends (#5423). The graphics
+  allocator opens the GPU once, when it starts, and keeps a null connection if that fails. Its first
+  allocation then crashes. init restarts it, but the composer's allocations keep failing, and
+  surfaceflinger aborts every 5 s. The SDK emulator doesn't have this: its allocator uses the goldfish
+  pipe, whose driver `dlkm_loader` loads much earlier.
+- With a 6.12 kernel (API 37), the kernel's memory self-test (`test_meminit.ko`) holds `dlkm_loader` for
+  1.7 to 3.8 s on any host (#4983). surfaceflinger aborts (`Could not initialize Vulkan RenderEngine!`)
+  and init restarts it 5 s later.
+
+So emu adds `virtio-gpu.ko` and its dependencies to the ramdisk archive `-balloon` uses
+(`emu_avd::balloon_driver::gpu`), and first-stage init loads it before any service starts. This is for
+every x86_64 image whose board has virtio-gpu (API 33 and later). The module comes from the image:
+`system_dlkm`, `vendor_dlkm` or vendor's `/lib/modules`. A missing module or dependency is one line on
+stderr and the boot goes on as before. arm64 is left alone: the one API 37 image tried on a Mac (Wear OS)
+loads the driver 0.6 s or more before surfaceflinger starts. Not done: blocking the test with
 `module_blacklist=test_meminit`, which makes `dlkm_loader` fail its last check and keeps
 `bt_vhci_forwarder` from starting.
 
