@@ -33,7 +33,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a \
          1 s ring (with time spent in each thermal state), the load trend, and an admit/hold/backoff verdict with every reason; `hogs` lists host processes outside the devices that spin \
          (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), \
-         and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS without root, other users' processes are judged by respawns only, as `hogs_note` says)",
+         and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS another user's daemon counts with the processes it started, and one whose CPU time can't be read is judged by respawns only, as `hogs_note` says)",
     ),
     (
         "devtools",
@@ -85,8 +85,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "devices",
-        "booted?, platform?(android|ios), form_factor?; iOS: set?",
-        "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it)",
+        "booted?, platform?(android|ios), form_factor?, brief?; iOS: set?",
+        "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups",
     ),
     (
         "runtimes",
@@ -2257,7 +2257,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "clipboard_get",
         "device; iOS: backend?(auto|native|stock), set?",
         "The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: native reads it in process, \
-         through CoreSimulator; stock is `simctl pbpaste`. Android: emu's \
+         through CoreSimulator; stock is `simctl pbpaste`; a copied link or image leaves no text, so `types` names what it \
+         holds besides text, and `url` is its link (native only: `simctl` can't print one). Android: emu's \
          clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the \
          stock emulator)",
     ),
@@ -3161,7 +3162,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          starts from an empty profile when the one in force is for another app or the whole device, and preset none ends it (for an app that isn't shaped it changes nothing). \
          An app already running when the shaper is injected has to be launched again; background URL sessions load in a system process, which it doesn't shape. \
          Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; \
-         loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
+         loss_pct means different things per platform: on iOS it isn't packet loss: injected, each new TCP connection has that chance of waiting a retransmission (1 s, doubling; it times out after 6) and each read or write that chance of a stall of 200 ms plus latency_ms, and that share of UDP datagrams is dropped; through the proxy, that share of new connections stalls 10 s and closes (docs/debugging.md). On Android it is the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
     ),
     (
         "network_state",
@@ -6534,6 +6535,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         "devices" => {
             let (platform, form_factor) = (opt_platform(p)?, opt_form_factor(p)?);
             let booted = p.get("booted").and_then(Value::as_bool).unwrap_or(false);
+            let brief = p.get("brief").and_then(Value::as_bool).unwrap_or(false);
             let mut list: Vec<DeviceInfo> = if platform == Some(Platform::Android) {
                 Vec::new()
             } else {
@@ -6552,7 +6554,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 list.iter().filter(|d| d.platform == Platform::Ios && d.state == DeviceState::Booted).map(|d| d.udid.clone()).collect();
             // The host's process table is read only when some device has a ledger: the list
             // watcher of every MCP client polls `devices` each second or two.
-            let any_parked = crate::park::any_parked();
+            let any_parked = !brief && crate::park::any_parked();
             let parked = if any_parked { crate::ios::parked_states(&booted) } else { Default::default() };
             // Android's from its records, trusted while the emu that froze it runs: no console is asked.
             let parked_avds = match &avds {
@@ -6560,31 +6562,33 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 _ => Default::default(),
             };
             let mut out = serde_json::to_value(&list).map_err(|e| e.to_string())?;
-            // A stopped AVD this host can't boot says why, before a `boot` would refuse it (#2366).
-            let check = s.android.checks_guest();
-            let blockers: std::collections::HashMap<String, String> = avds
-                .iter()
-                .flatten()
-                .filter(|a| check && a.running.is_none())
-                .filter_map(|a| Some((a.info.udid.clone(), a.boot_blocker()?)))
-                .collect();
-            // Each device's links (#427), read from the files and the pairs only: no guest is asked.
-            let links = if list.is_empty() { Default::default() } else { crate::links::device_links_of(s, avds) };
-            // Goldens (#1100) are labeled; the registry is read only when an iOS device is listed.
-            let goldens = if list.iter().any(|d| d.platform == Platform::Ios) { golden_registry(s) } else { Default::default() };
-            for (d, v) in list.iter().zip(out.as_array_mut().into_iter().flatten()) {
-                crate::links::put_links(&links, v);
-                if let Some(why) = blockers.get(&d.udid).filter(|_| d.platform == Platform::Android) {
-                    v["boot_blocker"] = json!(why);
-                }
-                if d.platform == Platform::Android && d.state == DeviceState::Booted && any_parked {
-                    put_parked(v, parked_avds.get(&d.udid).copied());
-                }
-                if d.platform == Platform::Ios {
-                    put_golden(v, goldens.by_udid(&d.udid));
-                    put_parked(v, parked.get(&d.udid).copied());
-                    if let Some(displays) = crate::ios::displays_of(&mut s.ios, d) {
-                        v["displays"] = displays;
+            if !brief {
+                // A stopped AVD this host can't boot says why, before a `boot` would refuse it (#2366).
+                let check = s.android.checks_guest();
+                let blockers: std::collections::HashMap<String, String> = avds
+                    .iter()
+                    .flatten()
+                    .filter(|a| check && a.running.is_none())
+                    .filter_map(|a| Some((a.info.udid.clone(), a.boot_blocker()?)))
+                    .collect();
+                // Each device's links (#427), read from the files and the pairs only: no guest is asked.
+                let links = if list.is_empty() { Default::default() } else { crate::links::device_links_of(s, avds) };
+                // Goldens (#1100) are labeled; the registry is read only when an iOS device is listed.
+                let goldens = if list.iter().any(|d| d.platform == Platform::Ios) { golden_registry(s) } else { Default::default() };
+                for (d, v) in list.iter().zip(out.as_array_mut().into_iter().flatten()) {
+                    crate::links::put_links(&links, v);
+                    if let Some(why) = blockers.get(&d.udid).filter(|_| d.platform == Platform::Android) {
+                        v["boot_blocker"] = json!(why);
+                    }
+                    if d.platform == Platform::Android && d.state == DeviceState::Booted && any_parked {
+                        put_parked(v, parked_avds.get(&d.udid).copied());
+                    }
+                    if d.platform == Platform::Ios {
+                        put_golden(v, goldens.by_udid(&d.udid));
+                        put_parked(v, parked.get(&d.udid).copied());
+                        if let Some(displays) = crate::ios::displays_of(&mut s.ios, d) {
+                            v["displays"] = displays;
+                        }
                     }
                 }
             }
@@ -7684,6 +7688,14 @@ pub(crate) mod tests {
             .map(|d| (d["udid"].as_str().unwrap_or(""), d["sub_platform"].as_str().unwrap_or("")))
             .collect();
         assert_eq!(labels, [("fold", "android"), ("watch", "wearos")]);
+        // The brief list is the same rows without what is looked up per device.
+        let mut plain = devices.clone();
+        for row in plain.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+            for extra in ["links", "parked", "parked_since", "boot_blocker"] {
+                row.remove(extra);
+            }
+        }
+        assert_eq!(call(&mut s, "devices", &json!({"platform": "android", "brief": true})).expect("brief"), plain);
         // Android only: a macOS host lists its real Apple Watch simulators as watches too.
         let watches = call(&mut s, "devices", &json!({"form_factor": "watch", "platform": "android"})).expect("watches");
         assert_eq!(watches.as_array().map(Vec::len), Some(1));

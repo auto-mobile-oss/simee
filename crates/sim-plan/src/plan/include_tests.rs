@@ -164,6 +164,16 @@ fn include_parameters_are_scalars_and_the_key_is_a_path() {
     assert!(Plan::parse("name: m\nsteps:\n  - tool: homeScreen\n    include: a.yaml\n").unwrap_err().message.contains("not both"));
 }
 
+/// #5124
+#[test]
+fn a_typed_parameter_passed_through_an_include_waits_for_the_runs() {
+    let main = "name: m\nsteps:\n  - include: a.yaml\n    params: { n: '${count}', o: true }\n";
+    let p = expand(&[("main.yaml", main), ("a.yaml", "name: a\nsteps:\n  - tool: homeScreen\n    retries: ${n}\n    optional: ${o}\n")])
+        .unwrap();
+    assert_eq!(p.steps[0].late, BTreeMap::from([("retries", "${count}".to_owned())]));
+    assert!(p.steps[0].optional);
+}
+
 #[test]
 fn paths_resolve_against_the_including_plans_directory() {
     assert_eq!(resolve("a/b", "c.yaml").unwrap(), "a/b/c.yaml");

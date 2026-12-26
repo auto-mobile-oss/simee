@@ -90,7 +90,7 @@ because they make a boot faster or keep known faults away.
 | `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
 | The GPU driver in the first stage | x86_64, kernel 6.12 and later (API 37): a boot takes about 5 s longer, and surfaceflinger restarts once |
 | The fixes to vendor files | API 35, and XR's API 34: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
-| Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow |
+| Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
 | The debug boot that brings in adb's key | API 29 and 30 Play Store images on arm64: a new AVD's adb says `unauthorized` |
 
 What would change the image is refused beside it, by name: `-debug-boot`, `-balloon`, `EMU_TIMEOUT_MULTIPLIER` above 1 and a CA
@@ -110,7 +110,8 @@ without it. emu sets the limit of that wait from 1000 ms to 0, so `/init` looks 
 To turn off only this, set `EMU_INIT_WAIT=stock` for one boot, or put `simee.init.wait=stock` in the AVD's `config.ini`. The variable goes
 first; `short` is the default. Why it isn't done without touching `/init`: [first-stage-wait.md](research/first-stage-wait.md).
 
-**The rest**, each where it is described: longer timeouts on an emulated CPU ([software mode](#software-mode-linux-without-kvm)), the
+**The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
+of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
 GPU driver loaded earlier ([x86, kernel 6.12 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
 files (`sim_core::vendor_fix`, the `vendor` line of `-verbose`). `-debug-boot`, `-balloon` and a CA you declare add to the guest only
 when you ask for them.
@@ -1008,7 +1009,7 @@ so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
 which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
 `libxshmfence`), released from
-simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-11`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-12`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -1079,8 +1080,14 @@ Android's own timeouts are stretched too (#4490): on an emulated CPU, emu boots 
 `ro.hw_timeout_multiplier=10`, so System UI's services, the phone app and others that start slowly during boot no longer
 time out, which put an "isn't responding" dialog over the screen. Every framework timeout that follows the property stretches with
 them: an app has 50 s instead of 5 to answer a touch. `EMU_TIMEOUT_MULTIPLIER` (1 to 100) sets the multiplier on any CPU, KVM and
-Hypervisor.framework included, where it is 1 otherwise; `EMU_TIMEOUT_MULTIPLIER=1` leaves the image's timeouts as they are.
+Hypervisor.framework included, where the image's own holds otherwise; `EMU_TIMEOUT_MULTIPLIER=1` leaves the image's timeouts as they are.
 A real hang takes as much longer to be reported.
+
+The number goes into the ramdisk's `build.prop`, which `init` reads before the partitions' own, so a partition that sets the property
+too wins. The API 37.2 images do (#5297): `/vendor/build.prop` says 3 in every one of them, x86_64 and arm64; the images looked at of
+API 31 to 37.0 don't. When emu stretches the timeouts, it makes such a line a comment (its first byte becomes `#`) in the system
+disk's copy in memory, whichever partition and number it is. A line in another form, or a compressed file, stays, and stderr says so. On
+QEMU's board with `-writable-system` it stays too: that disk keeps what the guest writes, so nothing is laid over it.
 On a GitHub runner the dialog had stopped every scroll of Settings before (9 of 9 boots, 2 to 6 ANRs each); with
 this no boot logged one, first boots included, and Settings scrolled ([run](https://github.com/auto-mobile-oss/simee/actions/runs/51319001790)).
 
@@ -3180,6 +3187,11 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
 - With a renderer build emu doesn't know, API 34 goes without `GlDirectMem` and maps blobs; `screencap`
   and a Vulkan app were right that way on API 34 Automotive. API 33 can't: it asks the renderer for the
   blob's size, which the renderer never fills in, and `vkAllocateMemory` aborts. emu says so on stderr.
+- Because the memory outlives `vkFreeMemory`, it has to be Metal's: Hypervisor.framework keeps those
+  pages, and `malloc`'s go to their next owner (`discard_probe`'s `guest_ram_cover` tests). So emu does
+  this only with KosmicKrisp, or MoltenVK with `MVK_CONFIG_USE_MTLHEAP=1`, which emu sets unless the user
+  has. With a software driver on macOS nothing is shared, on API 34 too: its blobs are the renderer's pages as
+  well (`blob_window.rs`). emu says so on stderr.
 - On Linux the renderer gets no such functions, and API 34 always goes without `GlDirectMem` and maps
   blobs. emu maps each blob's own descriptor and keeps that mapping until KVM has let go of it, so the
   guest never sees memory that was freed and used again. No image that boots on Linux by default needs

@@ -7,4 +7,4 @@
 - **MCP toolsets:** `input`
 - **Parameters:** `device; iOS: backend?(auto|native|stock), set?`
 
-The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: native reads it in process, through CoreSimulator; stock is `simctl pbpaste`. Android: emu's clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the stock emulator)
+The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: native reads it in process, through CoreSimulator; stock is `simctl pbpaste`; a copied link or image leaves no text, so `types` names what it holds besides text, and `url` is its link (native only: `simctl` can't print one). Android: emu's clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the stock emulator)

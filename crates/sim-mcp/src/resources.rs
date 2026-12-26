@@ -499,7 +499,8 @@ pub fn list(backend: &dyn Backend, toolsets: &Toolsets) -> Vec<Value> {
             "mimeType": "application/json", "description": format!("{}. A valid spec to show with `prototype`.", s.description)}));
     }
     // Without the `devices` tool the server doesn't say which devices there are, and so lists none.
-    let devices = if toolsets.contains("devices") { backend.call("devices", &json!({})).unwrap_or(Value::Null) } else { Value::Null };
+    let devices =
+        if toolsets.contains("devices") { backend.call("devices", &json!({"brief": true})).unwrap_or(Value::Null) } else { Value::Null };
     for d in devices.as_array().into_iter().flatten() {
         let (Some(udid), name) = (d["udid"].as_str(), d["name"].as_str().unwrap_or("device")) else { continue };
         let platform = d["platform"].as_str().unwrap_or("");

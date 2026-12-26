@@ -3608,9 +3608,10 @@ fn clipboard(
     )
 }
 
-/// `clipboard_get` (#162): the pasteboard's plain text, as {text}.
+/// `clipboard_get` (#162): the pasteboard's plain text, as {text}, with its link and its other types
+/// when it has any (#5321).
 fn clipboard_get(board: &dyn paste::Pasteboard) -> Result<Value, String> {
-    Ok(json!({ "text": board.get()? }))
+    Ok(board.held()?.json())
 }
 
 /// `clipboard_set` (#162): puts `text` on the pasteboard and reads it back, as `type` does before
@@ -8162,6 +8163,21 @@ mod tests {
         let text = "\u{e9}t\u{e9} \u{65e5}\u{672c}\u{8a9e} \u{1f44b}\u{1f3fd}\ntwo  spaces";
         assert_eq!(clipboard_set(&board, text), Ok(Value::Null));
         assert_eq!(clipboard_get(&board), Ok(json!({ "text": text })));
+        // Types that can't be listed don't cost the text; those that can are named (#5321).
+        struct Other(Result<Vec<String>, String>);
+        impl paste::Pasteboard for Other {
+            fn get(&self) -> Result<String, String> {
+                Ok("a".into())
+            }
+            fn set(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn lost(&self) -> Result<Vec<String>, String> {
+                self.0.clone()
+            }
+        }
+        assert_eq!(clipboard_get(&Other(Ok(vec!["public.png".into()]))), Ok(json!({ "text": "a", "types": ["public.png"] })));
+        assert_eq!(clipboard_get(&Other(Err("simctl pbinfo: gone".into()))), Ok(json!({ "text": "a" })));
         let garbled = Board { text: Default::default(), garble: true };
         assert!(clipboard_set(&garbled, "\u{e9}t\u{e9}").expect_err("garbled").contains("after setting it to"));
     }

@@ -515,8 +515,10 @@ impl GuestRam {
     /// up to the next granule, so the guest gets the rest of the last host page too. On an error the
     /// guest sees this RAM there, but for [`Error::GuestHole`].
     ///
-    /// The memory may be freed while the guest has it: Hypervisor.framework keeps the pages it mapped
-    /// (`tests/discard_probe.rs`). That isn't so elsewhere, and only this hypervisor can cover RAM.
+    /// The guest keeps the pages, whatever their owner does with them, until [`GuestRam::uncover`]. So
+    /// `host` has to be memory whose pages nobody else gets before that: this RAM, or Metal's, which
+    /// the framework keeps when the buffer or heap is released. Memory from `malloc` isn't: the process
+    /// uses the same pages again (both in `tests/discard_probe.rs`). Only this hypervisor can cover RAM.
     pub fn cover(&self, addr: u64, host: HostRange) -> Result<u64> {
         let granule = self.granule();
         let outside = Error::Invalid("covered range outside guest RAM");

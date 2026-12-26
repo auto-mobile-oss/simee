@@ -468,6 +468,40 @@ fn normalize(s: &str, m: Matching, collapse: bool) -> String {
     if m.case_sensitive { text } else { text.to_lowercase() }
 }
 
+/// What a person reads in `node`: what is typed in a text field, else its text. Never a description.
+fn shown_text(node: &Node, ios: bool) -> Option<&str> {
+    if super::password(node) {
+        return None;
+    }
+    let typed = if node.role == Role::TextField { non_empty(node.value.as_deref()) } else { None };
+    typed.or(super::text(node, ios))
+}
+
+/// Whether an element on the main display shows `want`: with `exact` as its whole text in the same
+/// case, else as a part of it in any case (AutoMobile's `textSource: displayed`, #5120). `q` narrows
+/// the elements asked; `None` asks everything on screen but Android's keyboard, whose keys are no text of the app.
+pub fn shows(frame: &ObserveFrame, q: Option<&Query>, want: &str, exact: bool) -> Result<bool, Error> {
+    let ios = frame.platform == "ios";
+    let m = Matching { case_sensitive: exact, ..Matching::default() };
+    let want = normalize(want, m, true);
+    let holds = |n: &Node| {
+        shown_text(n, ios).is_some_and(|s| {
+            let s = normalize(s, m, true);
+            if exact { s == want } else { s.contains(&want) }
+        })
+    };
+    let Some(q) = q else { return Ok(flatten(frame).iter().any(|f| f.on_screen && (ios || !f.key) && holds(f.node))) };
+    let found = if q.index.is_some() || q.strategy == Strategy::Unique {
+        resolve(frame, q, Intent::Inspect).map(|r| holds(r.matched))
+    } else {
+        resolve_all(frame, q, Intent::Inspect).map(|all| all.iter().any(|r| holds(r.matched)))
+    };
+    match found {
+        Err(Error::NotFound) => Ok(false),
+        found => found,
+    }
+}
+
 /// The compiled regular expression, case-insensitive unless asked.
 fn regex_of(query: &str, m: Matching) -> Result<Regex, Error> {
     RegexBuilder::new(&if m.verbatim { query.to_owned() } else { normalize_quotes(query) })
