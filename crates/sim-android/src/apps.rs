@@ -78,7 +78,7 @@ pub struct Deadlines {
     pub ui_start: Duration,
 }
 
-/// How long the UI server gets to start on a guest in software mode (TCG): a JVM start there runs
+/// How long the UI server gets to start on a guest in software mode (an emulated CPU): a JVM start there runs
 /// several times slower than with acceleration, so 20 s isn't enough while the guest is still
 /// settling after `sys.boot_completed`.
 pub const SOFTWARE_UI_START: Duration = Duration::from_secs(120);

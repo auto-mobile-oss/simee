@@ -2293,7 +2293,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          pick each up. Android over adb: language and locale both set the system locales (`settings put system \
          system_locales`), applied by restarting the framework (`am restart`: every app stops; restarted and restart_ms say so) \
          only when they aren't already in force; `cmd locale set-app-locales` (API 33+), `cmd alarm set-timezone` (API 29+; reset \
-         puts back the host's zone the emulator gave at boot), `debug.force_rtl` (apps lay out with it from their next start)",
+         puts back the host's zone the emulator gave at boot), `debug.force_rtl` (put in force at once by simee's guest agent, as Developer options does; \
+         without the agent by restarting the framework, and `warning` says when neither could be done)",
     ),
     (
         "add_media",

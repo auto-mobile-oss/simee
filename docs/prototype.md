@@ -45,10 +45,36 @@ A patch addresses `/data/<pointer>`, `/state/<key>` or a node by id (`replaceNod
 `validate_value` before showing it. A spec patched on `/state` needs a `baseRevision`
 (`patch_touches_state`); `patch_data_paths` lists the paths for `data_patch_guard`.
 
+## One data source for a list and its detail screen
+
+A `derive` entry over a `collection` can end in `reduce: {"op": "first", "field": "title"}`: that
+field of the first row left after `where`, `sort` and `limit`, as it is in the data.
+
+```json
+"derive": {
+  "title": {
+    "collection": {
+      "of": { "data": "/orders" },
+      "where": [{ "field": "id", "op": "eq", "value": { "state": "selected" } }]
+    },
+    "reduce": { "op": "first", "field": "title" }
+  }
+}
+```
+
+- `{derived:title}` reads it in text, `{"derived": "title"}` in conditions, event context and
+  request values, and `format` applies.
+- A field that is an array of rows can be a repeat's source: `"items": {"derived": "lines"}`.
+- No matching row, or a row without the field, gives no value: empty text, no rows, and
+  `{"derived": "title", "empty": true}` holds.
+- It needs `prototype_derive_first_v1` (and `prototype_derive_v1`).
+
+`testdata/prototype-spec/valid/derive-first-detail.json` is a whole example.
+
 ## The corpus
 
 `crates/sim-prototype/testdata/prototype-spec/` is AutoMobile's shared corpus, copied unchanged
-at commit `c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (`NOTICE.md` has the license): 496 valid
+at commit `c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (`NOTICE.md` has the license), plus simee's own `derive-first-*`: 496 valid
 specs, 2189 invalid ones with the path (and for some, the message) each must be rejected at, 118
 patch cases and the revision case. AutoMobile's TypeScript, Kotlin and Swift validators all run
 it; this crate runs it in `tests/corpus.rs` and `tests/patch.rs`.
