@@ -411,21 +411,20 @@ entered by the jump cache when that has it.
   byte is read, since a living block is up to date: its lines are marked as long as it lives, and a store takes the lock and removes it first.
   The block is found and its code read without the lock, as its region isn't emptied while the vCPU is inside; under the lock the vCPU looks
   whether it still lives, moves the code and publishes it. A model in Tear lets others in between, and plants a version that doesn't look.
-  They pay where a program starts, whose blocks other processes have already. API 36 with 4 vCPUs on one hosted runner (AMD EPYC 7763), 4 rounds
-  in turn, 2026-12-25, run 51862017687, the median and all four:
+  They pay where a program starts, whose blocks other processes have already. API 36, four alternated rounds, 2026-12-26, the median with the
+  lowest and highest, without copies and with:
 
-  | | without | with | patched QEMU |
-  |---|---|---|---|
-  | `true`, 50 times in a shell, ms | 3829 (3826 3826 3833 3861) | 3157 (3151 3150 3181 3162) | 3274 (3174 3260 3365 3287) |
-  | `getprop`, ms | 172.9 (173.8 174.9 168.3 172.0) | 145.8 (144.5 146.0 145.5 147.3) | 144.8 (145.2 151.2 144.3 142.5) |
-  | `echo`, ms | 83.6 (84.5 82.6 82.3 84.7) | 69.5 (68.8 69.8 70.0 69.2) | 65.5 (63.4 67.0 66.4 64.5) |
-  | first boot, s | 94.3 (95.4 94.2 94.0 94.4) | 92.1 (93.3 92.0 91.5 92.2) | 148.8 (147.5 150.1 148.1 149.6) |
-  | second boot, s | 48.7 (46.9 48.2 49.2 49.3) | 47.2 (46.4 46.8 48.2 47.7) | 79.9 (76.0 79.3 82.5 80.4) |
-  | memory after the first boot, MB | 2709 | 2745 | 3495 |
+  | | EPYC 9V74 (run 51953754805) | Xeon 6973P-C (run 51953749697) |
+  | --- | --- | --- |
+  | `true`, 50 times in a shell, 1 vCPU, ms | 3261 (3204 to 3355), 2737 (2713 to 2937) | 3627 (3592 to 3660), 3095 (3057 to 3136) |
+  | the same, 4 vCPUs, ms | 3007 (2968 to 3113), 2518 (2489 to 2721) | 3335 (3290 to 3409), 2875 (2828 to 2902) |
+  | `getprop` through adb, 4 vCPUs, ms | 130 (126 to 137), 113 (109 to 122) | 142 (140 to 143), 124 (122 to 127) |
+  | first boot, 1 vCPU, s | 121.3 (117.4 to 127.8), 123.0 (115.5 to 126.2) | 135.0 (128.9 to 138.5), 134.5 (129.8 to 138.6) |
+  | first boot, 4 vCPUs, s | 69.2 (68.1 to 72.2), 68.4 (66.1 to 71.8) | 73.8 (73.3 to 74.7), 72.8 (71.9 to 73.3) |
+  | memory after the first boot, 4 vCPUs, MB | 2708, 2743 | 2707, 2742 |
 
-  Boots gain little: 5 of each on an Intel Xeon 6975P-C don't tell the two apart (run 51858763955, the same day). First boots took 122.2 s without
-  and 116.6 with on 1 vCPU, from 117.2 to 123.5 and from 113.0 to 122.8, and 68.8 and 67.6 s on 4. Second boots took 64.1 s with and
-  without on 1, and 38.3 and 39.8 s on 4.
+  Boots don't tell the two apart, nor does `dex2oat`. Beside patched QEMU (EPYC 7763, 4 vCPUs, 2026-12-25, run 51862017687) `getprop` took 146 ms
+  with copies, 173 without and 145 on QEMU, and a first boot 92, 94 and 149 s.
 
   About half of the blocks made in a boot are copies. Doing all of a copy under the lock boots as fast, but 4 vCPUs then wait 13% longer for the
   lock: 12.7 s against 11.2 s, all vCPUs together, means of 6 boots of each (Intel Xeon 6973P-C, 2026-12-25).
