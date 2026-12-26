@@ -596,8 +596,8 @@ fn calls_go_to(a: &mut CodeAssembler, system: CodeLabel) -> Result<(), IcedError
     wrmsr(a, 0xc000_0084, 0x4_0200)
 }
 
-/// One page of user code at three addresses of one process, which adds up every RIP that it or the kernel gets to see. Then a store by
-/// one of the addresses changes it for all.
+/// One page of user code at three addresses of one process, which adds up every RIP that it or the kernel gets to see, and calls another of
+/// the three. Then a store by one of the addresses changes it for all.
 #[test]
 fn a_page_of_user_code_at_three_addresses() {
     const FRAME: u64 = 0x15_0000;
@@ -620,7 +620,8 @@ fn a_page_of_user_code_at_three_addresses() {
             a.xor(edi, edi)?;
             a.mov(ebx, ROUNDS)?;
             a.set_label(&mut round)?;
-            for at in AT {
+            for (at, other) in AT.into_iter().zip(AT.into_iter().cycle().skip(1)) {
+                a.mov(r15d, other as u32 + 0x80)?;
                 a.mov(eax, at as u32)?;
                 a.call(rax)?;
             }
@@ -628,7 +629,7 @@ fn a_page_of_user_code_at_three_addresses() {
             a.jne(round)?;
             if !again {
                 a.mov(r12d, edi)?;
-                a.mov(dword_ptr(AT[1] + 37), 0x5_0000)?;
+                a.mov(dword_ptr(AT[1] + 50), 0x5_0000)?;
                 a.xor(eax, eax)?;
                 a.cpuid()?;
             }
@@ -656,13 +657,16 @@ fn a_page_of_user_code_at_three_addresses() {
         0x48, 0x8d, 0x05, 0, 0, 0, 0, 0x48, 0x01, 0xc7, // lea rax, [rip]; add rdi, rax
         0xb9, 3, 0, 0, 0, 0xff, 0xc9, 0x75, 0xfc, // mov ecx, 3; again: dec ecx; jne again
         0x0f, 0x0b, 0x8b, 0x06, 0x0f, 0x05, // ud2; mov eax, [rsi]; syscall
+        0x41, 0xff, 0xd7, 0x48, 0x8d, 0x05, 0, 0, 0, 0, 0x48, 0x01, 0xc7, // call r15; lea rax, [rip]; add rdi, rax
         0x48, 0x81, 0xc7, 0, 0, 1, 0, 0xc3, // add rdi, 10000h; ret
     ];
-    let sum =
-        |more: u32| AT.iter().map(|&at| (5 * at as u32 + 5 + 16 + 28 + 30 + 34 + more).wrapping_mul(ROUNDS)).fold(0, u32::wrapping_add);
+    let sum = |more: u32| {
+        AT.iter().map(|&at| (6 * at as u32 + 5 + 16 + 28 + 30 + 34 + 44 + more).wrapping_mul(ROUNDS)).fold(0, u32::wrapping_add)
+    };
     for engine in engines() {
         let g = Guest::new(engine, &code);
         g.ram.write(AT[0], &routine).expect("in RAM");
+        g.ram.write(AT[0] + 0x80, &[0xc3]).expect("in RAM");
         for at in AT {
             g.word(TABLE + 8 * (at >> 12), FRAME | 7);
         }

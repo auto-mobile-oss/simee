@@ -127,7 +127,12 @@ pub struct Frame {
     pub changed: u64,
     /// The value of [`Books::orders`] when a block of it was last removed.
     removed: u64,
+    /// The virtual page of the last block of user code for one address, or [`NOWHERE`].
+    home: u64,
 }
+
+/// No page's number.
+const NOWHERE: u64 = u64::MAX;
 
 /// A page with a number.
 #[derive(Clone, Copy, Debug)]
@@ -210,6 +215,12 @@ impl Packed {
 
     fn mode(self) -> u64 {
         self.place & 0xff_ffff
+    }
+
+    /// User code for one address.
+    fn is_users_own(self) -> bool {
+        let mode = unpack(self).mode;
+        mode.cpl() == 3 && !mode.has(CodeMode::SHARED)
     }
 
     /// The virtual page, the physical page and the mode.
@@ -300,7 +311,7 @@ impl Books {
     /// Marks a page of RAM as one with marked lines.
     pub fn frame(&mut self, frame: u64) -> &mut Frame {
         let changed = self.changes;
-        self.frames.entry(frame).or_insert(Frame { first: NONE, changed, removed: 0 })
+        self.frames.entry(frame).or_insert(Frame { first: NONE, changed, removed: 0, home: NOWHERE })
     }
 
     /// Whether every region's arrays can take another block with `exits` exits. They always can, unless exits overlap.
@@ -318,7 +329,11 @@ impl Books {
         self.current = r;
         let at = At::new(r, self.region[r].blocks.len());
         self.index.add(&index::New { id, key, entry, len, page: outer.and(page), points });
-        let next = std::mem::replace(&mut self.frame(key.frame()).first, at);
+        let frame = self.frame(key.frame());
+        let next = std::mem::replace(&mut frame.first, at);
+        if key.is_users_own() {
+            frame.home = key.page().0;
+        }
         let region = &mut self.region[r];
         let exits_at = region.exits.len() as u32;
         region.blocks.push(Record { outer, exits_at, incoming: NONE, next, prev: NONE, exits: exits.len() as u16, source_len });
@@ -334,6 +349,11 @@ impl Books {
             self.beyond.insert(id.0.into(), next);
         }
         id
+    }
+
+    /// Whether the last block for one address that user code of this page of RAM got was for another virtual page than `key`'s.
+    pub fn is_elsewhere(&self, key: Packed) -> bool {
+        self.frames.get(&key.frame()).is_some_and(|f| f.home != NOWHERE && f.home != key.page().0)
     }
 
     /// The page of a block with an outer entry.

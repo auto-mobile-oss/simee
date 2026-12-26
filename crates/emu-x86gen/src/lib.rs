@@ -254,8 +254,8 @@ pub struct Key {
 pub const SHARED_PAGE: u64 = 1 << 40;
 /// Where links lead to in a shared block. Its start is for who comes from elsewhere, with the block's address in r11.
 pub const SHARED_INNER: u32 = 16;
-/// With the exit's number in r10: a shared block's. One of today's form that is user code has its mode in bits 28:16 instead, for the
-/// jump cache: a shared block is reached by that alone.
+/// With the exit's number in r10: a shared block's. Bits 28:16 have the mode if it is user code, for the jump cache: between a shared block
+/// and one of an address there are no links, and this is the way.
 pub const SHARED_EXIT: u32 = 1 << 31;
 
 /// The key of the block that has `key`'s code at every address. `None` where there can't be one: it is for user code, away from the end of

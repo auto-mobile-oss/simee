@@ -302,7 +302,7 @@ impl Vcpu<'_> {
         self.because(Why::NoPlace);
         let Some(place) = self.place() else { return self.interpret() };
         let within = self.ahead.from.is_some() && self.ahead.from_shared;
-        let (block, shared) = match self.find(code, &place, !first, own, within) {
+        let (block, shared) = match self.find(code, &place, !first, own) {
             Ok(found) => found,
             Err(Some(plain)) => {
                 (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
@@ -541,17 +541,15 @@ impl Vcpu<'_> {
     /// The block for `place`, made now if there is none. Without one the interpreter goes first, with the instruction if it is
     /// known; `ask` is whether to look that up.
     ///
-    /// With `shared` in the answer it is one for every address. `own`: not one of those. `within`: one of those if possible, as it comes from
-    /// another in the same page, which can't be linked to one of this address.
-    fn find(&mut self, code: Code<'_>, place: &Place, ask: bool, own: bool, within: bool) -> Result<(Block, bool), Option<Plain>> {
+    /// With `true` in the answer it is one for every address. `own`: not one of those.
+    fn find(&mut self, code: Code<'_>, place: &Place, ask: bool, own: bool) -> Result<(Block, bool), Option<Plain>> {
         self.bus.counters.lookups += 1;
         let cache = &code.translator.cache;
         self.ahead.removals = cache.removals();
         let anywhere = emu_x86gen::shared_key(&place.key).filter(|_| code.translator.shared != 0 && !own);
-        let ways = [(Some(place.key), false), (anywhere, true)];
         let find = |inside: Option<&Inside<'_>>| {
-            let find = |n: usize| ways[n].0.and_then(|key| Some((cache.find(inside?, &key)?, ways[n].1)));
-            if within { find(1) } else { find(0).or_else(|| find(1)) }
+            let find = |key: Option<Key>, shared| Some((cache.find(inside?, &key?)?, shared));
+            find(Some(place.key), false).or_else(|| find(anywhere, true))
         };
         if let Some(found) = find(self.bus.inside.as_ref()) {
             return Ok(found);
@@ -560,7 +558,11 @@ impl Vcpu<'_> {
             return Err(Some(plain));
         }
         let before = self.bus.counters.spent.enter(Part::Translating);
+        // Code at one address alone, as in all that comes from one zygote, is best off with blocks for that.
+        let anywhere = anywhere.filter(|_| cache.is_elsewhere(&place.key));
         let mut made = anywhere.map_or(Made::Never, |key| self.make(code, &key));
+        self.bus.counters.shared += u64::from(matches!(made, Made::Block));
+        self.bus.counters.promoted += u64::from(own);
         if let Made::Never = made {
             made = self.make(code, &place.key);
         }
@@ -576,7 +578,7 @@ impl Vcpu<'_> {
         }
         // It went out for that, and what others did meanwhile may have taken the block away again.
         self.ahead.removals = cache.removals();
-        find(self.bus.inside.as_ref()).or_else(|| Some((cache.find(self.bus.inside.as_ref()?, &place.key)?, false))).ok_or(None)
+        find(self.bus.inside.as_ref()).ok_or(None)
     }
 
     /// Translates the block at `key`, if that is in RAM. Code in mapped host memory is the interpreter's: whoever else has that memory,
@@ -798,7 +800,7 @@ mod tests {
             assert!(r.inner.memory.write(at, &[0xeb, 0x0e]));
             cpu.regs.get_mut().rip = at;
             let place = cpu.place().expect("mapped");
-            cpu.find(code, &place, false, false, false).ok().expect("a block").0.id
+            cpu.find(code, &place, false, false).ok().expect("a block").0.id
         });
         let links = [0, 1].map(|i| Link { from: ids[i], exit: 0, to: ids[i + 1] });
         for l in links {
@@ -909,7 +911,7 @@ mod tests {
         let code = r.inner.code().expect("a translator");
         cpu.regs.get_mut().rip = CODE;
         let place = cpu.place().expect("mapped");
-        assert!(cpu.find(code, &place, false, false, false).is_ok());
+        assert!(cpu.find(code, &place, false, false).is_ok());
         assert_eq!(cpu.ahead.unit.source_len as usize, bytes.len());
         // A store to its last line takes it away, and none to the next one does.
         assert_eq!(code.store(CODE + 512, 1, || ()).gone().len(), 0);
@@ -933,7 +935,7 @@ mod tests {
         let [mine, other] = [MINE, OTHER].map(|rip| {
             cpu.regs.get_mut().rip = rip;
             let place = cpu.place().expect("mapped");
-            cpu.find(code, &place, false, false, false).ok().expect("a block").0.entry
+            cpu.find(code, &place, false, false).ok().expect("a block").0.entry
         });
         let inside = cpu.bus.inside.take().expect("it went in");
         let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
@@ -993,7 +995,7 @@ mod tests {
         let code = r.inner.code().expect("a translator");
         cpu.regs.get_mut().rip = CODE;
         let place = cpu.place().expect("mapped");
-        let block = cpu.find(code, &place, false, false, false).ok().expect("a block").0.entry;
+        let block = cpu.find(code, &place, false, false).ok().expect("a block").0.entry;
         let marked = code.translator.cache.watched(CODE);
         assert_eq!(marked, (1 << (FIRST / 64)) - 1, "what the translator may have read");
 
@@ -1261,11 +1263,11 @@ mod tests {
         cpu.regs.get_mut().rip = WINDOW;
         let place = cpu.place().expect("mapped");
         assert!(matches!(cpu.make(code, &place.key), Made::NotNow));
-        assert!(cpu.find(code, &place, true, false, false).is_err() && cpu.bus.counters.blocks == 0);
+        assert!(cpu.find(code, &place, true, false).is_err() && cpu.bus.counters.blocks == 0);
         assert!(cpu.decoded.refused(cpu.regs.get(), &mut cpu.bus).is_none(), "in RAM a block could begin so");
         cpu.regs.get_mut().rip = CODE;
         let place = cpu.place().expect("mapped");
-        let block = cpu.find(code, &place, false, false, false).ok().expect("a block").0.entry;
+        let block = cpu.find(code, &place, false, false).ok().expect("a block").0.entry;
 
         let inside = cpu.bus.inside.take().expect("it went in");
         let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
@@ -1294,14 +1296,14 @@ mod tests {
         let code = r.inner.code().expect("a translator");
         cpu.regs.get_mut().rip = AT;
         let place = cpu.place().expect("mapped");
-        assert!(matches!(cpu.find(code, &place, true, false, false), Err(None)), "no block, and nothing known of it");
+        assert!(matches!(cpu.find(code, &place, true, false), Err(None)), "no block, and nothing known of it");
         for last in [1, 2] {
             // In the second page alone.
             assert!(r.inner.memory.write(AT + 2, &[last]));
             let s = cpu.regs.get_mut();
             (s.rip, s.gpr[4]) = (AT, 0x9_0800);
             if last == 1 {
-                let Err(Some(plain)) = cpu.find(code, &place, true, false, false) else { panic!("it is known") };
+                let Err(Some(plain)) = cpu.find(code, &place, true, false) else { panic!("it is known") };
                 cpu.plain(plain).expect("it runs");
             } else {
                 assert!(cpu.decoded.refused(cpu.regs.get(), &mut cpu.bus).is_none(), "other bytes");
@@ -1320,7 +1322,7 @@ mod tests {
         // nop; ret
         assert!(r.inner.memory.write(AT, &[0x90, 0xc3]));
         cpu.regs.get_mut().rip = AT;
-        assert!(cpu.find(code, &place, true, false, false).is_ok(), "all in the first page");
+        assert!(cpu.find(code, &place, true, false).is_ok(), "all in the first page");
         assert_eq!((cpu.bus.counters.refused, cpu.bus.counters.blocks), (1, 1));
     }
 }

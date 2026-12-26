@@ -320,12 +320,10 @@ std::arch::global_asm!(
     "lahf",
     "seto al",
     "mov gs:[{FLAGS}], ax",
-    // Of a user's block that isn't shared: does the jump cache have a shared one? There will be no link to that.
+    // Of a user's block: does the jump cache have one of the other kind, shared or not? There will be no link to that.
     "mov eax, r10d",
     "shr eax, 16",
-    "dec eax",
-    "cmp eax, 0x7ffe",
-    "ja 92f",
+    "jz 92f",
     "cmp dword ptr gs:[{REQUEST}], 0",
     "jne 92f",
     "mov gs:[{SAVE} + 8], rcx",
@@ -338,14 +336,19 @@ std::arch::global_asm!(
     "mov rcx, gs:[rax + {USER_JUMPS} + 8]",
     "mov eax, r10d",
     "shr eax, 16",
+    "and eax, 0x7fff",
     "cmp ecx, eax",
     "jne 91f",
     "shr rcx, 32",
     "add rcx, gs:[{CODE_BASE}]",
-    // How they begin, and no other.
+    // How shared ones begin, and no other.
     "mov eax, [rcx]",
     "and eax, 0xffffff",
     "cmp eax, {SHARED_START}",
+    "sete al",
+    "bt r10d, 31",
+    "adc al, 0",
+    "cmp al, 1",
     "jne 91f",
     // Instead of the landing's call, which the CPU's own list of returns has.
     "mov [rsp], rcx",

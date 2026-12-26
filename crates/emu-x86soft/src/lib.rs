@@ -369,6 +369,9 @@ pub struct Counters {
     pub tlb_misses: u64,
     pub walks: u64,
     pub blocks: u64,
+    /// Those of them that are for every address, and those for one that such a block asked for.
+    pub shared: u64,
+    pub promoted: u64,
     /// How often it asked for a block at an instruction that none begins with. Each such place should be asked about once.
     pub refused: u64,
     pub lookups: u64,
