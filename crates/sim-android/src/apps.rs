@@ -78,7 +78,7 @@ pub struct Deadlines {
     pub ui_start: Duration,
 }
 
-/// How long the UI server gets to start on a guest in software mode (TCG): a JVM start there runs
+/// How long the UI server gets to start on a guest in software mode (an emulated CPU): a JVM start there runs
 /// several times slower than with acceleration, so 20 s isn't enough while the guest is still
 /// settling after `sys.boot_completed`.
 pub const SOFTWARE_UI_START: Duration = Duration::from_secs(120);
@@ -634,8 +634,11 @@ impl Adb {
     /// The first `Fully drawn` time `package` logged since `since_ms`, waited for up to `wait`.
     fn await_fully_drawn(&self, package: &str, since_ms: u64, wait: Duration) -> Result<Option<u64>, String> {
         let deadline = Instant::now() + wait;
+        // From the start's time, not a count of lines: logcat counts before it filters, so an app
+        // that logs a lot as it starts would push the line out.
+        let read = format!("logcat -d -v epoch -T {}.{:03} -s ActivityTaskManager:I ActivityManager:I", since_ms / 1000, since_ms % 1000);
         loop {
-            let log = self.shell("logcat -d -v epoch -t 500 -s ActivityTaskManager:I ActivityManager:I", self.deadlines.query)?;
+            let log = self.shell(&read, self.deadlines.query)?;
             if let Some(report) = sim_core::fully_drawn::reports(&log, package, since_ms).first() {
                 return Ok(Some(report.ms));
             }
@@ -714,6 +717,21 @@ impl Adb {
             None => (None, Vec::new(), None),
         };
         Ok(AppSources { dumpsys, base_apk: base, signing_block, v1_signatures, signing_error })
+    }
+
+    /// `times` as `dumpsys` prints them (`2026-12-02 11:30:00`, in the device's own zone) in Unix
+    /// milliseconds, by the device's `date`, which knows the zone and its daylight saving. `None`
+    /// for a text that is no such time, and for all of them where `date` takes no `-d`.
+    pub fn local_times_ms(&self, times: &[&str]) -> Vec<Option<u64>> {
+        let is_time = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b':' | b' '));
+        let asked: Vec<&str> = times.iter().copied().filter(|t| is_time(t)).collect();
+        if asked.is_empty() {
+            return vec![None; times.len()];
+        }
+        let command = asked.iter().map(|t| format!("date -d '{t}' +%s 2>/dev/null || echo -")).collect::<Vec<_>>().join("; ");
+        let out = self.shell(&command, self.deadlines.query).unwrap_or_default();
+        let mut read = out.lines().map(|l| l.trim().parse::<u64>().ok().and_then(|s| s.checked_mul(1000)));
+        times.iter().map(|t| if is_time(t) { read.next().flatten() } else { None }).collect()
     }
 
     /// The signing of the APK at `apk` on the device: its v2/v3 block, or with none (`None`) the

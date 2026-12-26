@@ -13,6 +13,8 @@ struct App {
     /// "About" now opens Item instead.
     moved: bool,
     prompt: bool,
+    /// A keyboard over all but the title and "List", and whether it goes when told to.
+    keyboard: Option<bool>,
     /// The titles are gone, and a frame says its activity only when the window event was the app's.
     bare: bool,
     /// Until then the screen shows no app.
@@ -29,6 +31,7 @@ fn app(stack: &[&'static str]) -> App {
         scrolled: false,
         moved: false,
         prompt: false,
+        keyboard: None,
         bare: false,
         blank_until: 0,
         route: None,
@@ -88,6 +91,13 @@ impl App {
         if self.bare && self.now.is_multiple_of(40) {
             s["foreground_activity"] = json!("a.b/.Alias");
         }
+        if self.keyboard.is_some() {
+            let mut w = s["windows"][0].clone();
+            (w["id"], w["layer"], w["kind"]) = (json!(8), json!(4), json!("keyboard"));
+            w["bounds"] = json!({"x": 0, "y": 350, "width": 1_000, "height": 1_650});
+            w["root"] = node("keys", "group", "", [0, 350, 1_000, 1_650], json!({"actions": [], "native": {"flags": ["visible_to_user"]}}));
+            s["windows"].as_array_mut().expect("windows").insert(0, w);
+        }
         if self.prompt {
             let mut w = screen(vec![button("Allow", 900)])["windows"][0].clone();
             (w["id"], w["layer"], w["app"], w["kind"]) = (json!(9), json!(5), json!("com.android.permissioncontroller"), json!("alert"));
@@ -128,7 +138,15 @@ impl Io for App {
             "button" => drop(self.stack.pop()),
             "swipe" => self.scrolled = !self.scrolled,
             "system_alert" => self.prompt = false,
+            "keyboard" => {
+                assert_eq!(call["hide"], true);
+                self.keyboard = self.keyboard.filter(|goes| !goes);
+            }
             "tap" => {
+                assert!(
+                    self.keyboard.is_none() || call["selector"]["text"] == "List" || call["selector"]["text"] == "Row 1",
+                    "{call} is on the keyboard"
+                );
                 let frame = parsed(&self.draw())?;
                 let label = match call["selector"].as_object() {
                     Some(s) => {
@@ -268,6 +286,26 @@ fn a_dry_run_sends_nothing_and_a_prompt_is_answered() {
     r.app.prompt = true;
     r.call("explore", json!({"max_interactions": 1})).expect("explored");
     assert_eq!(r.app.sent[0], ("system_alert".to_owned(), json!({"device": "d", "press": "accept"})));
+}
+
+#[test]
+fn a_keyboard_is_put_away_and_one_that_stays_is_never_pressed() {
+    let mut r = Rig::new("nav-keyboard", &["Home"]);
+    r.app.keyboard = Some(true);
+    r.call("explore", json!({})).expect("explored");
+    assert_eq!(r.app.sent[0], ("keyboard".to_owned(), json!({"device": "d", "hide": true})));
+    assert!(r.app.sent.iter().any(|(_, p)| p["selector"]["text"] == "About"), "what was under it is pressed");
+
+    let mut r = Rig::new("nav-keyboard-stays", &["Home"]);
+    r.app.keyboard = Some(false);
+    let found = r.call("explore", json!({"max_interactions": 6})).expect("explored");
+    assert_eq!(r.sent().iter().filter(|m| *m == "keyboard").count(), 1, "told once: {found}");
+    assert!(!found["stopped"].as_str().expect("why").contains("failed"), "{found}");
+    // A list that reaches under it is swiped above it.
+    r.app.stack = vec!["Home", "List"];
+    let plan = r.call("explore", json!({"dry_run": true})).expect("planned");
+    let swipe = plan["plan"].as_array().expect("plan").iter().find(|p| p["method"] == "swipe").expect("a list");
+    assert!(swipe["params"]["y1"].as_i64().is_some_and(|y| y < 350), "{plan}");
 }
 
 #[test]

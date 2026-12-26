@@ -57,6 +57,12 @@ struct ContentView: View {
         .onAppear {
             trackTab(selectedTab)
         }
+        .onOpenURL { url in
+            OpenedLinks.shared.open(url)
+            if OpenedLinks.shared.showDeviceEvents {
+                selectedTab = .demos
+            }
+        }
         .onChange(of: selectedTab) { _, newTab in
             trackTab(newTab)
         }

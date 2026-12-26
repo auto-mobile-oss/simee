@@ -1,0 +1,13 @@
+Found by: reclaim no_store_is_lost_when_memory_is_reclaimed
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -687,7 +687,7 @@ impl Area {
+         let va = slot.va();
+         // A view has nothing of another space than its own but what is global.
+         let mut views = if slot.has(flag::GLOBAL) { (1 << VIEWS) - 1 } else { self.owners.having(slot.space()) };
+-        let mut both = self.views_with_both() & views;
++        let mut both = self.views_with_both() & views & 0;
+         while both != 0 {
+             self.drop_first(both.trailing_zeros() as usize, area::BOTH_TLB, va);
+             both &= both - 1;

@@ -4,7 +4,7 @@
 #   scripts/bench/x86-coverage.sh --qemu QEMU --hotblocks SO --coverage BIN [--image DIR] [--model NAME]
 #                                 [--port N] [--memory MB] [--static] [--emu BIN] [--out DIR]
 #
-# Boots a new AVD of --image (android-36 default x86_64) in software mode (-accel off) twice: a first
+# Boots a new AVD of --image (android-36 default x86_64) in QEMU's TCG (EMU_X86_BOARD=qemu, -accel off) twice: a first
 # boot, ended at sys.boot_completed, and a second boot that is then used: the launcher, Settings and
 # other apps, an app compiled ahead of time, checksums. QEMU runs as built from its release, with its own
 # translation log (`-d in_asm`) and its own `hotblocks` plugin; --hotblocks is that plugin
@@ -54,7 +54,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 for f in "$qemu" "$hotblocks" "$coverage"; do [ -f "$f" ] || bench_die "--qemu, --hotblocks and --coverage each need a file (got '$f')"; done
-if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then bench_skip "software mode runs on x86_64 Linux"; fi
+if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then bench_skip "emu runs QEMU on x86_64 Linux only"; fi
 # Counts, not times: a busy host changes how long this takes and little else.
 BENCH_QUIET_GATE=0
 export BOOT_TIMEOUT=${BOOT_TIMEOUT:-7200}
@@ -79,7 +79,7 @@ boot() {
   mkfifo "$SOCK_DIR/log"
   "$coverage" record <"$SOCK_DIR/log" >"$BENCH_OUT/$1.tsv" 2>"$BENCH_OUT/$1.record.log" &
   reader=$!
-  android_boot "emu:EMU_QEMU=$BENCH_WORK/qemu" "$avd" "$port" "$BENCH_OUT/$1.log" -accel off || {
+  android_boot "emu:EMU_X86_BOARD=qemu,EMU_QEMU=$BENCH_WORK/qemu" "$avd" "$port" "$BENCH_OUT/$1.log" -accel off || {
     kill "$reader" 2>/dev/null
     bench_die "$1: the guest didn't boot"
   }
@@ -149,7 +149,7 @@ if [ "$static" = 1 ]; then
   # code. In a boot of its own, without the log, so that the reading isn't in the counts.
   files="$BENCH_WORK/files"
   mkdir -p "$files"
-  android_boot "emu:EMU_QEMU=$qemu" "$avd" "$port" "$BENCH_OUT/files.log" -accel off || bench_die "files: the guest didn't boot"
+  android_boot "emu:EMU_X86_BOARD=qemu,EMU_QEMU=$qemu" "$avd" "$port" "$BENCH_OUT/files.log" -accel off || bench_die "files: the guest didn't boot"
   for dir in /system/lib64 /vendor/lib64 /system/framework/x86_64 \
     $(adb_shell 'ls -d /apex/*/lib64 /apex/*/javalib/x86_64 2>/dev/null' | tr -d '\r' | grep -v @); do
     mkdir -p "$files$(dirname "$dir")"

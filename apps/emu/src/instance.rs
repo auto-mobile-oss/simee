@@ -176,8 +176,9 @@ pub struct Instance {
     #[cfg_attr(not(hv), allow(dead_code))]
     pub console_in: Option<std::sync::Arc<emu_vmm::devices::pl011::ConsoleIn>>,
     _lock: Option<File>,
-    /// `-data`'s file lock ([`lock_data`]), when its writes go to disk.
-    _data_lock: Option<File>,
+    /// The locks of `-data`'s, `-cache`'s, `-encryption-key`'s and `-sdcard`'s files ([`lock_disk`]), when their
+    /// writes go to disk.
+    _disk_locks: Vec<File>,
     /// This process's claim on its console port ([`claim_port`]).
     _port_claim: File,
     /// `<avd>/simee/console.log`, truncated when the process starts; every boot appends.
@@ -316,21 +317,37 @@ impl Instance {
         if opts.wipe_data && opts.read_only {
             bail!("-wipe-data and -read-only can't be combined");
         }
-        // `-data`: never stock's files, and one writer per file (#3592). Under `-read-only` its
-        // writes stay in memory, so any file may be read; a missing one isn't created.
-        let data_lock = match &opts.images.data {
-            Some(d) if opts.read_only => {
-                if !d.exists() {
-                    bail!("-data {}: no such file; with -read-only emu keeps writes in memory and doesn't create it", d.display());
+        let sdcard = sdcard_image(avd, opts);
+        if opts.images.sdcard.is_some() && sdcard.is_none() {
+            // Stock's words for the same AVD.
+            eprintln!("emu: warning: Emulated hardware doesn't support SD Cards. -sdcard option ignored.");
+        }
+        if let Some(card) = sdcard.as_ref().filter(|c| !c.is_file()) {
+            bail!("-sdcard {}: no such file", card.display());
+        }
+        // `-data`, `-cache`, `-encryption-key` and `-sdcard`: never stock's files, and one writer per file
+        // (#3592). Under `-read-only` their writes stay in memory, so any file may be read; a
+        // missing one isn't created.
+        let mut disk_locks = Vec::new();
+        for (flag, file) in [
+            ("data", &opts.images.data),
+            ("cache", &opts.images.cache),
+            ("encryption-key", &opts.images.encryption_key),
+            ("sdcard", &sdcard),
+        ] {
+            match file {
+                Some(d) if opts.read_only => {
+                    if !d.exists() {
+                        bail!("-{flag} {}: no such file; with -read-only emu keeps writes in memory and doesn't create it", d.display());
+                    }
                 }
-                None
+                Some(d) => disk_locks.push(lock_disk(&disk_lock_dir(), flag, &checked_disk(avd, flag, d)?)?),
+                None => {}
             }
-            Some(d) => Some(lock_data(&data_lock_dir(), &checked_data(avd, d)?)?),
-            None => None,
-        };
+        }
         if opts.wipe_data {
-            // `-data`'s disk is the user data this boot resets (#3592).
-            wipe(&dir, &userdata_image(avd, opts))?;
+            // The disks the flags name are the ones this boot resets (#3592).
+            wipe(&dir, &[userdata_image(avd, opts), cache_image(avd, opts), key_image(avd, opts)])?;
         }
         if opts.writable_system {
             for (image, own, copy) in writable_images(avd, opts) {
@@ -367,17 +384,26 @@ impl Instance {
             None
         };
         if first_boot {
-            create_userdata(&userdata, avd.data_partition_bytes())?;
+            create_userdata(&userdata, opts.images.data_bytes.unwrap_or_else(|| avd.data_partition_bytes()))?;
         }
-        emu_vmm::disk::ensure_sparse(&dir.join("cache.img"), CACHE_BYTES)?;
+        let cache = cache_image(avd, opts);
+        let new_cache = !cache.exists();
+        emu_vmm::disk::ensure_sparse(&cache, opts.images.cache_bytes.unwrap_or(CACHE_BYTES))?;
+        for (flag, asked, disk, made) in
+            [("partition-size", opts.images.data_bytes, &userdata, first_boot), ("cache-size", opts.images.cache_bytes, &cache, new_cache)]
+        {
+            if let Some(notice) = kept_size(flag, asked.filter(|_| !made), std::fs::metadata(disk)?.len()) {
+                eprintln!("emu: warning: {notice}");
+            }
+        }
         let key_src = avd.sysdir.join("encryptionkey.img");
         if key_src.is_file() {
-            let key_dst = dir.join("encryptionkey.img");
+            let key_dst = key_image(avd, opts);
             if !key_dst.exists() {
                 emu_avd::golden::clone_file_atomic(&key_src, &key_dst)?;
             }
         } else {
-            emu_vmm::disk::ensure_sparse(&dir.join("encryptionkey.img"), 18 << 20)?;
+            emu_vmm::disk::ensure_sparse(&key_image(avd, opts), 18 << 20)?;
         }
         // `<HOME>/Library/Caches/simee/ports/<port>.lock`, which launchers (sim-android's
         // allocator) also look at.
@@ -550,7 +576,7 @@ impl Instance {
             bt_netsim,
             ble: std::sync::Arc::new(emu_vmm::bt::ble::Ble::new(radio)),
             network: std::sync::Arc::new(std::sync::Mutex::new(opts.network)),
-            nat_flows: std::sync::Arc::default(),
+            nat_flows: std::sync::Arc::new(std::sync::Mutex::new(nat_flows(opts)?)),
             redirects: std::sync::Arc::default(),
             audio_tap: Default::default(),
             audio_inject: Default::default(),
@@ -561,7 +587,7 @@ impl Instance {
             adb: std::sync::Arc::new(adb),
             console_in: opts.shell.then(Default::default),
             _lock: lock,
-            _data_lock: data_lock,
+            _disk_locks: disk_locks,
             _port_claim: port_claim,
             console_log,
             logcat,
@@ -693,6 +719,7 @@ impl Instance {
             redirects: self.redirects.clone(),
             sdk_socket: Some(emu_avd::sdk_socket(&self.avd.dir)),
             net_segment: opts.net_segment.clone(),
+            ethernet: !(opts.no_ethernet && plan.wifi && self.avd.profile().kind.form_factor == sim_core::form_factor::FormFactor::Tv),
             wifi: plan.wifi,
             car: self.car.clone(),
             sound: plan.sound.then_some(emu_vmm::audio::Options {
@@ -1231,7 +1258,8 @@ const NO_RENDERER_SDK: &str = "no gfxstream renderer in the SDK (emulator/lib64 
      emu -provision-renderer";
 
 /// Refuses a boot that can't reach `sys.boot_completed` for want of the renderer
-/// ([`emu_avd::gpu::renderer_gap`]), or whose renderer isn't the one `SIMEE_RENDERER_SOURCE` names,
+/// ([`emu_avd::gpu::renderer_gap`]), whose renderer isn't the one `SIMEE_RENDERER_SOURCE` names, or
+/// whose renderer can't share the memory a software driver needs ([`emu_avd::gpu::shared_memory_gap`]),
 /// before anything is created, unless `-no-renderer` asks for one that stops short (#2363). The
 /// error is the last line launchers show.
 #[cfg(boots)]
@@ -1242,7 +1270,18 @@ pub fn refuse_without_renderer(avd: &Avd, opts: &Opts) -> Result<()> {
     if let Some(why) = emu_avd::gpu::renderer_gap(renderer(avd).is_some(), no_gl_for(avd), avd.sdk_root.as_deref()) {
         bail!(why);
     }
-    named_source_refusal(avd, opts).map_or(Ok(()), |why| bail!(why))
+    if let Some(why) = named_source_refusal(avd, opts) {
+        bail!(why);
+    }
+    // A guest on the GLES pipe has no virtio-gpu to map the memory through.
+    #[cfg(hv_hvf)]
+    if let Some(lib64) = renderer(avd).filter(|_| !pipe_gles(avd)) {
+        let backend = emu_avd::gpu::resolve(opts.gpu.as_deref(), avd.get("hw.gpu.mode")).backend;
+        if let Some(why) = emu_avd::gpu::shared_memory_gap(backend, &lib64, || emu_gfxstream::makes_shared_memory(&lib64)) {
+            bail!(why);
+        }
+    }
+    Ok(())
 }
 
 /// Why a boot is refused when `SIMEE_RENDERER_SOURCE` names a renderer and another would load: a
@@ -1308,6 +1347,8 @@ pub struct BootPlan {
     pub bootconfig: BootConfig,
     pub boot_props: Vec<(String, String)>,
     pub disks: Vec<DiskSpec>,
+    /// `<avd>/simee/`, where the AVD's own disks are, whatever files the flags name (#3592).
+    pub state_dir: PathBuf,
     pub cpus: u32,
     pub ram_bytes: u64,
     /// Width, height, density.
@@ -1410,7 +1451,7 @@ pub enum X86Board {
 impl X86Board {
     fn describe(self) -> &'static str {
         match self {
-            X86Board::Unpicked => "x86 board (8250 UART, RTC): simee's own on x86_64 Linux with KVM, QEMU's without",
+            X86Board::Unpicked => "x86 board (8250 UART, RTC): simee's own on x86_64 Linux, on KVM or without it on simee's own x86-64 CPU",
             X86Board::Native => "simee's own x86 board (8250 UART, RTC, goldfish battery), CPU on KVM",
             X86Board::Soft => "simee's own x86 board (8250 UART, RTC, goldfish battery), on simee's own x86-64 CPU",
             X86Board::Qemu { kvm: true } => "QEMU's pc board (8250 UART, RTC), CPU on KVM",
@@ -1478,11 +1519,15 @@ impl BootPlan {
             boot_props: boot_props(avd, opts, ram_bytes),
             disks: vec![
                 disk(slots::SYSTEM, system, image_mode, "system"),
-                disk(slots::CACHE, dir.join("cache.img"), user_mode, "cache"),
+                disk(slots::CACHE, cache_image(avd, opts), user_mode, "cache"),
                 disk(slots::USERDATA, userdata_image(avd, opts), user_mode, "userdata"),
-                disk(slots::METADATA, dir.join("encryptionkey.img"), user_mode, "metadata"),
+                disk(slots::METADATA, key_image(avd, opts), user_mode, "metadata"),
                 disk(slots::VENDOR, vendor, image_mode, "vendor"),
-            ],
+            ]
+            .into_iter()
+            .chain(sdcard_image(avd, opts).map(|card| disk(slots::SDCARD, card, user_mode, "sdcard")))
+            .collect(),
+            state_dir: dir,
             cpus: opts.cores.unwrap_or_else(|| avd.cpus()),
             ram_bytes,
             screen: avd.lcd(),
@@ -1611,7 +1656,7 @@ impl BootPlan {
     /// Image files the boot reads that aren't there. The AVD's own disks under `simee/` are
     /// created at boot, so only the image's are checked.
     pub fn missing(&self) -> Vec<&Path> {
-        let image = self.disks.iter().filter(|d| d.mode == DiskMode::Ephemeral && !d.path.starts_with(self.state_dir()));
+        let image = self.disks.iter().filter(|d| d.mode == DiskMode::Ephemeral && !d.path.starts_with(&self.state_dir));
         [self.kernel.as_path(), self.ramdisk.as_path()]
             .into_iter()
             .chain(image.map(|d| d.path.as_path()))
@@ -1682,12 +1727,6 @@ impl BootPlan {
             initrd.extend_from_slice(&self.bootconfig.encode());
         }
         Ok(initrd)
-    }
-
-    /// `<avd>/simee/`, where the AVD's own disks are: the cache's directory (`-data` moves only
-    /// the user data, #3592).
-    fn state_dir(&self) -> PathBuf {
-        self.disks.iter().find(|d| d.serial == "cache").and_then(|d| d.path.parent()).map(Path::to_path_buf).unwrap_or_default()
     }
 
     /// The virtio devices and host services the board gives the guest.
@@ -1927,6 +1966,76 @@ impl std::fmt::Display for BootPlan {
     }
 }
 
+/// What the guest's NATs start with (#3596): `-dns-server`'s servers, the HTTP proxy, and
+/// `-tcpdump`'s capture, running from the first packet.
+#[cfg_attr(not(boots), allow(dead_code))]
+fn nat_flows(opts: &Opts) -> anyhow::Result<sim_core::network::NatFlows> {
+    let mut flows = sim_core::network::NatFlows::default();
+    flows.dns_servers = dns_servers(&opts.dns_servers, |m| eprintln!("emu: {m}"));
+    flows.proxy = http_proxy(opts.http_proxy.as_deref(), std::env::var("http_proxy").ok().as_deref());
+    if let Some(path) = &opts.tcpdump {
+        sim_core::pcap::create(path)
+            .and_then(|f| flows.capture.start(Box::new(f)))
+            .map_err(|e| anyhow::anyhow!("-tcpdump {}: {e}", path.display()))?;
+    }
+    Ok(flows)
+}
+
+/// The address the host finds for `host`, an IPv4 one if it has any.
+pub(crate) fn resolve(host: &str, port: u16) -> Option<std::net::SocketAddr> {
+    use std::net::ToSocketAddrs as _;
+    let found: Vec<_> = (host, port).to_socket_addrs().ok().into_iter().flatten().collect();
+    found.iter().find(|a| a.is_ipv4()).or(found.first()).copied()
+}
+
+/// The proxy of `-http-proxy`, else of the `http_proxy` variable. As stock, one it can't use is said
+/// and the guest connects directly.
+fn http_proxy(flag: Option<&str>, var: Option<&str>) -> Option<sim_core::http_proxy::Proxy> {
+    let (text, from) = flag.map(|v| (v, "-http-proxy")).or(var.map(|v| (v, "http_proxy")))?;
+    if text.is_empty() {
+        return None;
+    }
+    match sim_core::http_proxy::Proxy::parse(text, resolve) {
+        Ok(p) => {
+            eprintln!("emu: the guest's TCP connections go through the HTTP proxy at {} ({from})", p.addr);
+            Some(p)
+        }
+        Err(e) => {
+            eprintln!("emu: ignoring {from}: {e}");
+            None
+        }
+    }
+}
+
+/// `-dns-server`'s servers as addresses: each an address (with a port, which stock doesn't take, for
+/// a resolver that isn't on 53) or a name the host resolves, IPv4 first. One that doesn't resolve is
+/// said and left out; with none left the host's own resolver serves.
+fn dns_servers(servers: &[String], say: impl Fn(String)) -> Vec<std::net::SocketAddr> {
+    let address = |s: &String| -> Option<std::net::SocketAddr> {
+        if let Ok(ip) = s.parse::<std::net::IpAddr>() {
+            return Some((ip, 53).into());
+        }
+        if let Ok(at) = s.parse() {
+            return Some(at);
+        }
+        resolve(s, 53)
+    };
+    let found: Vec<_> = servers
+        .iter()
+        .filter_map(|s| {
+            let at = address(s);
+            if at.is_none() {
+                say(format!("-dns-server: {s} doesn't resolve; left out"));
+            }
+            at
+        })
+        .collect();
+    if found.is_empty() && !servers.is_empty() {
+        say("-dns-server: no server left; the guest uses the host's".into());
+    }
+    found
+}
+
 /// Whether the guest gets Wi-Fi (#836): a virtio mac80211_hwsim radio, an open access point
 /// ("AndroidWifi") and its own NAT, as stock gives images that enable `VirtioWifi` (API 31 and
 /// later; older images' Wi-Fi is `virt_wifi` over the NIC, which simee doesn't offer). Off by
@@ -2040,6 +2149,8 @@ fn guest_ram_bytes(avd: &Avd, opts: &Opts) -> u64 {
     }
 }
 
+const CAMERA_HQ_EDGE: &str = "androidboot.qemu.camera_hq_edge_processing";
+
 fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
     let (w, h, _density) = avd.lcd();
     // `-lowram`: the heap stock sizes by the memory it leaves alone.
@@ -2057,6 +2168,10 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
         .set("androidboot.qemu.vsync", avd.vsync_hz().to_string())
         .set("androidboot.qemu.settings.system.screen_off_timeout", "2147483647")
         .set("androidboot.opengles.version", "196609");
+    if !opts.camera_hq_edge {
+        // Stock turns the camera HAL's high quality edge processing off unless asked for it.
+        bc.set(CAMERA_HQ_EDGE, "0");
+    }
     if opts.shell {
         // `-shell`: init starts its `console` service on this tty (stock 37.2.13 sets the same).
         bc.set("androidboot.console", if avd.is_x86_64() { "ttyS0" } else { "ttyAMA0" });
@@ -2132,6 +2247,32 @@ fn userdata_image(avd: &Avd, opts: &Opts) -> PathBuf {
     opts.images.data.clone().unwrap_or_else(|| emu_avd::state_dir(&avd.dir).join("userdata.img"))
 }
 
+/// The cache disk a boot uses: `-cache`, else `<avd>/simee/cache.img` (#3592).
+fn cache_image(avd: &Avd, opts: &Opts) -> PathBuf {
+    opts.images.cache.clone().unwrap_or_else(|| emu_avd::state_dir(&avd.dir).join("cache.img"))
+}
+
+/// The disk that holds user data's encryption key: `-encryption-key`, else
+/// `<avd>/simee/encryptionkey.img` (#3592).
+fn key_image(avd: &Avd, opts: &Opts) -> PathBuf {
+    opts.images.encryption_key.clone().unwrap_or_else(|| emu_avd::state_dir(&avd.dir).join("encryptionkey.img"))
+}
+
+/// What to say when `-<flag>` asked for `asked` bytes and the disk was already there with `len`:
+/// emu gives a size only to a disk it makes. (Stock grows the user data disk to a larger size.)
+#[cfg_attr(not(boots), allow(dead_code))]
+fn kept_size(flag: &str, asked: Option<u64>, len: u64) -> Option<String> {
+    let mb = |bytes: u64| bytes >> 20;
+    asked
+        .filter(|a| *a != len)
+        .map(|a| format!("-{flag} {}: the disk is there already and keeps its {} MB (-wipe-data makes a new one)", mb(a), mb(len)))
+}
+
+/// The SD card a boot attaches: `-sdcard`'s file, for an AVD with `hw.sdCard=yes` (#3592).
+fn sdcard_image(avd: &Avd, opts: &Opts) -> Option<PathBuf> {
+    opts.images.sdcard.clone().filter(|_| avd.has_sdcard())
+}
+
 /// `path` with its symlinks resolved; a missing file's directory resolved and its name kept.
 #[cfg_attr(not(boots), allow(dead_code))]
 fn resolved(path: &Path) -> std::io::Result<PathBuf> {
@@ -2152,13 +2293,13 @@ fn resolved(path: &Path) -> std::io::Result<PathBuf> {
 /// `simee/`: `userdata-qemu.img`, `*.qcow2`, `cache.img`, ...), and a file with stock's
 /// `<F>.qcow2` overlay beside it, whose base must not change under it.
 #[cfg_attr(not(boots), allow(dead_code))]
-fn checked_data(avd: &Avd, data: &Path) -> anyhow::Result<PathBuf> {
+fn checked_disk(avd: &Avd, flag: &str, data: &Path) -> anyhow::Result<PathBuf> {
     use anyhow::Context as _;
-    let f = resolved(data).with_context(|| format!("-data {}", data.display()))?;
+    let f = resolved(data).with_context(|| format!("-{flag} {}", data.display()))?;
     let root = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let refuse = |why: String| -> anyhow::Result<PathBuf> {
         let shown = if f.as_path() == data { f.display().to_string() } else { format!("{} ({})", data.display(), f.display()) };
-        anyhow::bail!("-data {shown}: {why}; emu writes -data in place, so copy the file elsewhere (or boot with -read-only)")
+        anyhow::bail!("-{flag} {shown}: {why}; emu writes -{flag} in place, so copy the file elsewhere (or boot with -read-only)")
     };
     for sdk in avd.sdk_root.iter().chain([&avd.sysdir]) {
         if f.starts_with(root(sdk)) {
@@ -2176,18 +2317,19 @@ fn checked_data(avd: &Avd, data: &Path) -> anyhow::Result<PathBuf> {
     Ok(f)
 }
 
-/// Where `-data` files' locks live: one per file, named by its resolved path's hash, beside the
+/// Where the locks of `-data`, `-cache`, `-encryption-key` and `-sdcard` files live: one per file, named by
+/// its resolved path's hash, beside the
 /// console port claims, so instances of different AVDs see each other's.
 #[cfg_attr(not(boots), allow(dead_code))]
-fn data_lock_dir() -> PathBuf {
+fn disk_lock_dir() -> PathBuf {
     emu_avd::port_lock_dir().map_or_else(|| std::env::temp_dir().join("simee-data-locks"), |d| d.with_file_name("data-locks"))
 }
 
-/// Takes `-data` file `f`'s lock in `dir` (`f` resolved, [`checked_data`]), held until the file is
-/// dropped or the process exits, so two instances never write one user data disk. The lock is
+/// Takes `-<flag>` file `f`'s lock in `dir` (`f` resolved, [`checked_disk`]), held until the file is
+/// dropped or the process exits, so two instances never write one disk. The lock is
 /// a separate file: Windows' locks are mandatory and would stop the disk's own I/O.
 #[cfg_attr(not(boots), allow(dead_code))]
-fn lock_data(dir: &Path, f: &Path) -> anyhow::Result<std::fs::File> {
+fn lock_disk(dir: &Path, flag: &str, f: &Path) -> anyhow::Result<std::fs::File> {
     use anyhow::Context as _;
     // FNV-1a: stable across builds, so every emu names one file's lock the same.
     let hash =
@@ -2202,7 +2344,7 @@ fn lock_data(dir: &Path, f: &Path) -> anyhow::Result<std::fs::File> {
         .open(&path)
         .with_context(|| format!("creating {}", path.display()))?;
     if lock.try_lock().is_err() {
-        anyhow::bail!("-data {}: another emulator instance is using it (use -read-only to start another instance)", f.display());
+        anyhow::bail!("-{flag} {}: another emulator instance is using it (use -read-only to start another instance)", f.display());
     }
     Ok(lock)
 }
@@ -2214,17 +2356,18 @@ fn lock_data(dir: &Path, f: &Path) -> anyhow::Result<std::fs::File> {
 const WIPED: [&str; 6] = ["cache.img", "encryptionkey.img", "system.img", "vendor.img", "system.img.source", "vendor.img.source"];
 
 #[cfg(boots)]
-/// `-wipe-data` in `dir` (`<avd>/simee/`): `userdata` (the AVD's, or `-data`'s, #3592), [`WIPED`],
+/// `-wipe-data` in `dir` (`<avd>/simee/`): `disks` (the user data, cache and key disks
+/// this boot uses, which flags may name, #3592), [`WIPED`],
 /// and the partial copies a killed first writable boot left (`.system.img.partial-<pid>-<n>`,
 /// [`emu_avd::golden::clone_file_atomic`]).
-fn wipe(dir: &Path, userdata: &Path) -> Result<()> {
+fn wipe(dir: &Path, disks: &[PathBuf]) -> Result<()> {
     let partial = |name: &str| [".system.img.partial", ".vendor.img.partial"].iter().any(|p| name.starts_with(p));
     let leftovers = std::fs::read_dir(dir)
         .with_context(|| format!("listing {}", dir.display()))?
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_str().is_some_and(partial))
         .map(|e| e.path());
-    let wiped: Vec<PathBuf> = std::iter::once(userdata.to_path_buf()).chain(WIPED.iter().map(|f| dir.join(f))).collect();
+    let wiped: Vec<PathBuf> = disks.iter().cloned().chain(WIPED.iter().map(|f| dir.join(f))).collect();
     for p in wiped.into_iter().chain(leftovers) {
         if p.symlink_metadata().is_ok() {
             std::fs::remove_file(&p).with_context(|| format!("removing {}", p.display()))?;
@@ -2840,6 +2983,46 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn dns_servers_are_addresses_and_one_that_does_not_resolve_is_left_out() {
+        let said = std::cell::RefCell::new(Vec::new());
+        let of = |s: &[&str]| {
+            let servers: Vec<String> = s.iter().map(|s| s.to_string()).collect();
+            super::dns_servers(&servers, |m| said.borrow_mut().push(m)).iter().map(|a| a.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(of(&["1.1.1.1", "127.0.0.1:5353", "2606:4700::1111"]), ["1.1.1.1:53", "127.0.0.1:5353", "[2606:4700::1111]:53"]);
+        assert_eq!(of(&["localhost"]), ["127.0.0.1:53"]);
+        assert!(of(&[]).is_empty() && said.borrow().is_empty());
+        // `.invalid` never resolves (RFC 2606).
+        assert_eq!(of(&["none.invalid", "8.8.8.8"]), ["8.8.8.8:53"]);
+        assert_eq!(said.borrow().len(), 1);
+        assert!(of(&["none.invalid"]).is_empty());
+        assert!(said.borrow().last().is_some_and(|m| m.contains("the host's")));
+    }
+
+    #[test]
+    fn the_flags_proxy_wins_over_the_variables_and_a_bad_one_is_none() {
+        let at = |flag, var| super::http_proxy(flag, var).map(|p| p.addr.to_string());
+        assert_eq!(at(Some("http://127.0.0.1:8888"), Some("127.0.0.1:1")).as_deref(), Some("127.0.0.1:8888"));
+        assert_eq!(at(None, Some("http://127.0.0.1:3128/")).as_deref(), Some("127.0.0.1:3128"));
+        assert_eq!(at(Some("nonsense"), None), None);
+        assert_eq!(at(None, Some("")), None);
+        assert_eq!(at(None, None), None);
+    }
+
+    #[test]
+    fn tcpdump_captures_from_the_start_and_refuses_a_file_that_is_not_a_capture() {
+        let path = std::env::temp_dir().join(format!("simee-tcpdump-{}.pcap", std::process::id()));
+        let opts = Opts { tcpdump: Some(path.clone()), ..Default::default() };
+        let flows = nat_flows(&opts).expect("starts");
+        assert!(flows.capture.stop());
+        std::fs::write(&path, b"a disk image").expect("write");
+        let e = nat_flows(&opts).expect_err("refused");
+        assert!(format!("{e:#}").contains("not a capture"), "{e:#}");
+        std::fs::remove_file(&path).expect("clean");
+        assert!(!nat_flows(&Opts::default()).expect("none").capture.stop());
+    }
+
     /// A fallback says what was passed over: where the fork is the default and isn't installed, a
     /// boot runs Google's and the plan line says why.
     #[test]
@@ -3036,6 +3219,7 @@ mod tests {
             "qemu.dalvik.vm.heapsize=576m",
             "qemu.opengles.version=196609",
             "qemu.vsync=60",
+            "qemu.camera_hq_edge_processing=0",
             "qemu.settings.system.screen_off_timeout=2147483647",
         ] {
             assert!(words.contains(&w), "{w} missing from {}", q.cmdline);
@@ -3060,6 +3244,9 @@ mod tests {
         assert!(new.cmdline.split(' ').any(|w| w == "bootconfig") && !new.cmdline.contains("qemu.avd_name"), "{}", new.cmdline);
         let phone = plan(&s, "phone");
         assert_eq!(phone.bootconfig.get("androidboot.hardware"), Some("ranchu"), "no API level or flag: taken as new");
+        assert_eq!(new.bootconfig.get(CAMERA_HQ_EDGE), Some("0"));
+        let hq = BootPlan::new(&s.env.load("s").expect("load"), &opts("-camera-hq-edge"), None);
+        assert_eq!(hq.bootconfig.get(CAMERA_HQ_EDGE), None, "stock leaves it out with the flag");
     }
 
     fn opts(line: &str) -> Opts {
@@ -4649,12 +4836,12 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         for f in WIPED.iter().chain(&["userdata.img"]).chain(&gone).chain(&kept) {
             std::fs::write(dir.join(f), b"x").expect("file");
         }
-        wipe(&dir, &dir.join("userdata.img")).expect("wipe");
+        wipe(&dir, &[dir.join("userdata.img")]).expect("wipe");
         let mut left: Vec<String> =
             std::fs::read_dir(&dir).expect("ls").map(|e| e.expect("e").file_name().to_string_lossy().into_owned()).collect();
         left.sort();
         assert_eq!(left, kept);
-        wipe(&dir, &dir.join("userdata.img")).expect("idempotent");
+        wipe(&dir, &[dir.join("userdata.img")]).expect("idempotent");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4716,6 +4903,9 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
             system: Some(at("system.img")),
             vendor: Some(at("vendor.img")),
             data: Some(at("userdata.img")),
+            cache: Some(at("cache.img")),
+            encryption_key: Some(at("key.img")),
+            ..Default::default()
         };
         let p = BootPlan::new(&avd, &Opts { images: images.clone(), ..Opts::default() }, None);
         assert_eq!((p.kernel.clone(), p.ramdisk.clone()), (at("kernel-ranchu"), at("ramdisk.img")));
@@ -4725,9 +4915,8 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert_eq!(disk(&p, "system"), (slots::SYSTEM, at("system.img"), DiskMode::Ephemeral));
         assert_eq!(disk(&p, "vendor"), (slots::VENDOR, at("vendor.img"), DiskMode::Ephemeral));
         assert_eq!(disk(&p, "userdata"), (slots::USERDATA, at("userdata.img"), DiskMode::Persistent));
-        // The AVD's other disks stay in its simee/ directory, and are made at boot like -data's.
-        assert_eq!(disk(&p, "cache"), disk(&own, "cache"));
-        assert_eq!(disk(&p, "metadata"), disk(&own, "metadata"));
+        assert_eq!(disk(&p, "cache"), (slots::CACHE, at("cache.img"), DiskMode::Persistent));
+        assert_eq!(disk(&p, "metadata"), (slots::METADATA, at("key.img"), DiskMode::Persistent));
         assert!(p.missing().is_empty(), "{:?}", p.missing());
         let ro = BootPlan::new(&avd, &Opts { images: images.clone(), read_only: true, ..Opts::default() }, None);
         assert_eq!(disk(&ro, "userdata").2, DiskMode::Ephemeral);
@@ -4807,6 +4996,52 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The SD card is a sixth disk in a slot of its own, so the others keep theirs, and only for an
+    /// AVD with `hw.sdCard=yes`, as stock.
+    #[test]
+    fn sdcard_attaches_a_sixth_disk_where_the_avd_has_a_card_slot() {
+        let s = sdk("sdcard-flag");
+        let mut avd = s.env.load("phone").expect("load");
+        let with = |read_only| Opts {
+            images: crate::args::Images { sdcard: Some("/s.img".into()), ..Default::default() },
+            read_only,
+            ..Opts::default()
+        };
+        let disks = |avd: &Avd, o: &Opts| {
+            BootPlan::new(avd, o, None).disks.iter().map(|d| (d.slot, d.serial.clone(), d.path.clone(), d.mode)).collect::<Vec<_>>()
+        };
+        let mut set = |v: &str| {
+            std::sync::Arc::make_mut(&mut avd.config).insert("hw.sdCard".into(), v.into());
+            avd.clone()
+        };
+        let (off, on) = (set("no"), set("yes"));
+        let plain = disks(&off, &Opts::default());
+        assert_eq!(disks(&off, &with(false)), plain, "no card slot: ignored");
+        assert_eq!(disks(&on, &Opts::default()), plain, "no -sdcard: no card");
+        let card = disks(&on, &with(false));
+        assert_eq!(card[..5], plain[..]);
+        assert_eq!(card[5..], [(slots::SDCARD, "sdcard".to_string(), PathBuf::from("/s.img"), DiskMode::Persistent)]);
+        assert_eq!(disks(&on, &with(true))[5].3, DiskMode::Ephemeral);
+    }
+
+    /// `-cache` elsewhere doesn't move the AVD's state directory with it.
+    #[test]
+    fn a_named_cache_keeps_the_avds_state_directory() {
+        let s = sdk("cache-flag");
+        let avd = s.env.load("phone").expect("load");
+        let images = crate::args::Images { cache: Some("/elsewhere/c.img".into()), ..Default::default() };
+        let p = BootPlan::new(&avd, &Opts { images, ..Opts::default() }, None);
+        assert_eq!(p.state_dir, emu_avd::state_dir(&avd.dir));
+    }
+
+    #[test]
+    fn a_disk_already_there_keeps_its_size_and_says_so() {
+        assert_eq!(kept_size("partition-size", None, 6 << 30), None);
+        assert_eq!(kept_size("partition-size", Some(6 << 30), 6 << 30), None);
+        let n = kept_size("partition-size", Some(4 << 30), 6 << 30).expect("kept");
+        assert!(n.contains("-partition-size 4096") && n.contains("6144 MB"), "{n}");
+    }
+
     /// `-data` never names stock's files (#3592): anything inside the SDK, stock's files in the
     /// AVD's directory, a file under a stock qcow2 overlay, nor a symlink to one; the error names
     /// the path and why. A file of the user's (or in `simee/`) is taken, symlinks resolved.
@@ -4814,7 +5049,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
     fn data_refuses_stock_files_and_resolves_symlinks() {
         let s = sdk("data-guard");
         let avd = s.env.load("phone").expect("load");
-        let err = |p: &Path| format!("{:#}", checked_data(&avd, p).expect_err("refused"));
+        let err = |p: &Path| format!("{:#}", checked_disk(&avd, "data", p).expect_err("refused"));
         let sdk_img = avd.sysdir.join("userdata.img");
         std::fs::write(&sdk_img, b"x").expect("sdk userdata");
         let e = err(&sdk_img);
@@ -4835,10 +5070,10 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         // simee's own state directory, and a file of the user's, are fine.
         let own = emu_avd::state_dir(&avd.dir).join("userdata.img");
         std::fs::create_dir_all(own.parent().expect("parent")).expect("simee dir");
-        checked_data(&avd, &own).expect("simee's own");
+        checked_disk(&avd, "data", &own).expect("simee's own");
         let fresh = mine.join("fresh.img");
-        assert_eq!(checked_data(&avd, &fresh).expect("new file"), std::fs::canonicalize(&mine).expect("canon").join("fresh.img"));
-        assert!(checked_data(&avd, &s.root.join("no-dir/x.img")).is_err(), "a missing directory");
+        assert_eq!(checked_disk(&avd, "data", &fresh).expect("new file"), std::fs::canonicalize(&mine).expect("canon").join("fresh.img"));
+        assert!(checked_disk(&avd, "data", &s.root.join("no-dir/x.img")).is_err(), "a missing directory");
         #[cfg(unix)]
         {
             let link = mine.join("link.img");
@@ -4857,12 +5092,12 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
     fn data_lock_admits_one_writer() {
         let dir = std::env::temp_dir().join(format!("emu-data-lock-{}", std::process::id()));
         let (a, b) = (Path::new("/data/a.img"), Path::new("/data/b.img"));
-        let held = lock_data(&dir, a).expect("first");
-        let e = format!("{:#}", lock_data(&dir, a).expect_err("second writer"));
+        let held = lock_disk(&dir, "data", a).expect("first");
+        let e = format!("{:#}", lock_disk(&dir, "data", a).expect_err("second writer"));
         assert!(e.contains("a.img") && e.contains("another emulator instance"), "{e}");
-        let other = lock_data(&dir, b).expect("another file");
+        let other = lock_disk(&dir, "data", b).expect("another file");
         drop(held);
-        lock_data(&dir, a).expect("freed");
+        lock_disk(&dir, "data", a).expect("freed");
         drop(other);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4909,7 +5144,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(board(X86Board::Soft).contains("goldfish battery), on simee's own x86-64 CPU"));
         assert!(board(X86Board::Qemu { kvm: false }).contains("QEMU's pc board (8250 UART, RTC), CPU in TCG"));
         assert!(board(X86Board::Qemu { kvm: true }).contains("QEMU's pc board (8250 UART, RTC), CPU on KVM"));
-        assert!(x86.to_string().contains("simee's own on x86_64 Linux with KVM, QEMU's without"), "{x86}");
+        assert!(x86.to_string().contains("simee's own on x86_64 Linux, on KVM or without it on simee's own x86-64 CPU"), "{x86}");
         assert!(arm.to_string().contains("PL011") && !arm.to_string().contains("x86 board"), "{arm}");
         assert!(x86.to_string().contains("userdata  pci 00:05.0 "), "{x86}");
         assert_eq!(boot_devices(&arm).as_deref(), Some("a003600.virtio_mmio"));
