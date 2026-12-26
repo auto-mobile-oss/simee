@@ -409,7 +409,7 @@ Host requirements:
   `emu -provision-renderer`; `-no-renderer` boots anyway, as far as Android gets without graphics
   ([#2270](https://github.com/auto-mobile-oss/simee/issues/2270)).
 - **An image whose GLES is ANGLE**: API 35 or newer, or an API 34 image that lists `GuestAngle`
-  (Automotive 34 without the Play Store only [on x86-64](#api-34-on-x86-64-linux)).
+  (API 34 phones, and Automotive 34 without the Play Store, only [on x86-64](#api-34-on-x86-64-linux)).
   Older ones draw with the host's GL, which this renderer comes without, so `emu` refuses them
   with that reason.
 
@@ -635,7 +635,7 @@ overrides it. A guest also needs bootconfig for the Vulkan-only renderer (`guest
 |---|---|---|---|
 | API 29 to 33, every form factor | GLES encoder | GL, GL composition | their ANGLE finds no EGL config for SurfaceFlinger on the renderer's Vulkan (API 33 aborts "no suitable EGLConfig found" and restarts forever) |
 | API 34 phone, TV, Wear, Automotive (no `GuestAngle`) | GLES encoder | GL, GL composition | their 2024 ANGLE (2.1.24303) feeds a float vertex format to a `uvec2` shader input: black on every host driver, and MoltenVK drops the pipelines (#1290). Boot 15.8 s on the encoder against 9 to 10 s on ANGLE (research note; not in [benchmarks](benchmarks.md)). TV and Automotive 34 weren't checked on a device |
-| API 34 Automotive (Google APIs) on x86-64 Linux | ANGLE | Vulkan-only | there is no host GL for the encoder, and its newer ANGLE (2.1.25633) draws right with the memory shared (#5317). The API 34 phones, Wear OS and the Play Store Automotive image stay refused there ([why](#api-34-on-x86-64-linux)) |
+| API 34 phone and Automotive (Google APIs) on x86-64 Linux | ANGLE | Vulkan-only | there is no host GL for the encoder, and their ANGLE draws right with the memory shared (#5317) and fences kept (#5355). Wear OS and the Play Store Automotive image stay refused there ([why](#api-34-on-x86-64-linux)) |
 | API 34 google-xr (`GuestAngle`) | ANGLE | Vulkan-only | its 2026 ANGLE draws with no pipeline errors |
 | API 35 | ANGLE | Vulkan-only | draws on ANGLE |
 | API 36 and newer | ANGLE, UI drawn with Skia on Vulkan (`VulkanVirtualQueue`) | Vulkan-only | as stock's `GuestAngle` mode |
@@ -1306,7 +1306,7 @@ real 16 KB pages and need none of this.
 - **Host:** x86_64 Linux and simee's renderer (`emu -provision` or `emu -provision-renderer`); no GPU. AVDs from
   arm64 images are refused with the reason, on KVM too: an x86_64 host has only x86 boards. The smallest host
   tried had 4 cores and 3.8 GiB, with the guest in QEMU ([below](#in-qemu)).
-- **Images:** the ones whose GLES is ANGLE: API 35 or newer, or an API 34 image that lists
+- **Images:** the ones whose GLES is ANGLE: API 35 or newer, API 34 phones, or an API 34 image that lists
   `GuestAngle` (google-xr) or is Automotive with Google APIs. The others draw with the host's GL, which this board runs the
   renderer without, so `emu` refuses them with that reason (`-no-renderer` boots them short of the home screen; [API 34 on
   x86-64 Linux](#api-34-on-x86-64-linux)). Video
@@ -3392,17 +3392,21 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
 |---|---|---|---|---|
 | Automotive (`34-ext9`, Google APIs) | right | plays, with a fix to its allocator (`sim_core::vendor_fix`) | 0 of 1200 | boots |
 | Automotive (`34-ext9`, Play Store) | right | the decoder stops: its vendor partition is EROFS, which emu writes no fix to | not counted | refused |
-| Phones (`default`, `google_apis`, Play Store) | right | plays, with a fix to its Vulkan driver | 13 of 800 (`google_apis`) | refused |
+| Phones (`default`, `google_apis`, Play Store) | right | plays, with a fix to its Vulkan driver | 0 of 7200 with #5355 fixed, 27 of 4800 before | boots |
 | Wear OS | drawn; the sensor service restarts twice | plays, with the same fix | not counted | refused |
 | google-xr | as before | as before | not counted | boots |
 | TV | there is no x86-64 image | | | |
 
-- **The unfinished screenshots** come from the renderer, #5355. An app may export a `VkFence` as a sync
-  fd and destroy the fence at once. The export reaches the renderer through virtio-gpu and the destroy
-  through the ring, so the destroy can be first; the renderer then finds no fence to wait for and says
-  that the GPU is done. A test program saw that on API 34, 35 and 36, for 33 to 183 of 200 fences.
-  `screencap` was right in all 1200 captures on API 35 and 800 on API 36, so their ANGLE doesn't seem to
-  destroy the fence early.
+- **Unfinished screenshots** came from the renderer (#5355), and the phones need the renderer that fixes it. An app
+  may export a `VkFence` as a sync fd and destroy the fence at once. The export reaches the renderer through
+  virtio-gpu and the destroy through the ring, so the destroy could be first; the renderer then found no fence to wait
+  for and said that the GPU was done. With the fix, a test program saw that for 0 of 800 fences on `default`
+  and `google_apis`; without it, for 308 of 800. The counts above are of the home screen on a busy 4-CPU runner,
+  1600 a phone image and renderer (22 bad on `default`, 4 on `google_apis`, 1 on the Play Store image before), and with
+  the fix also 1200 of Settings on `default` and `google_apis` each. `screencap` was right in all 1200
+  captures on API 35 and 800 on API 36 before the fix.
+- **Which phones:** those whose Vulkan driver is the build that was checked (`known_34_driver`): `default` r4,
+  `google_apis` r14, the Play Store's r14, and its extension levels 8, 10 (r2), 11 and 12. Another build is refused.
 - **Video:** the image's software decoder writes its pictures through the renderer's YUV cache and crashes without
   it. Its pictures are YV12, and the allocator of every API 34 image records no format for them. Automotive's
   Vulkan driver, like API 35's, tells ANGLE that missing format, and SurfaceFlinger aborts (#1542). So `emu` keeps
@@ -3427,12 +3431,12 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
   take any image off its ANGLE, so on Linux `emu` refuses the boot and names the setting to remove.
 - **When the fix can't be applied** (another build of the file, or `-writable-system`), `emu` says at
   boot that videos won't play.
-- **AutoMobile's harness** passes 53 of 54 steps on the phone (`google_apis`) and 49 of 54 on Automotive. The failures are the
+- **AutoMobile's harness** passes 53 of 54 steps on the phone and tablet (`google_apis`) and 49 of 54 on Automotive. The failures are the
   ones expected on API 36 too.
 - **On the QEMU board** (`EMU_X86_BOARD=qemu`) `emu` refuses Automotive before API 36.
   That board has no sound card, and without one the car's audio service crashes at every start, so Android
   never finishes booting (34-ext9 and 35-ext15, 2 CPUs and 2048 MB; 36.1 boots). simee's own CPU runs
-  them without KVM. google-xr 34 boots in QEMU with 2048 MB. With 4096 MB no image does, whatever its API
+  them without KVM. google-xr 34 and the API 34 phones boot in QEMU with 2048 MB. With 4096 MB no image does, whatever its API
   level (`hostMalloc failed`, #4967).
 
 ### Post-boot tail of a golden clone (#2720)
