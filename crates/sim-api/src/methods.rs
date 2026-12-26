@@ -85,8 +85,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "devices",
-        "booted?, platform?(android|ios), form_factor?; iOS: set?",
-        "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it)",
+        "booted?, platform?(android|ios), form_factor?, brief?; iOS: set?",
+        "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups",
     ),
     (
         "runtimes",
@@ -6534,6 +6534,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         "devices" => {
             let (platform, form_factor) = (opt_platform(p)?, opt_form_factor(p)?);
             let booted = p.get("booted").and_then(Value::as_bool).unwrap_or(false);
+            let brief = p.get("brief").and_then(Value::as_bool).unwrap_or(false);
             let mut list: Vec<DeviceInfo> = if platform == Some(Platform::Android) {
                 Vec::new()
             } else {
@@ -6552,7 +6553,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 list.iter().filter(|d| d.platform == Platform::Ios && d.state == DeviceState::Booted).map(|d| d.udid.clone()).collect();
             // The host's process table is read only when some device has a ledger: the list
             // watcher of every MCP client polls `devices` each second or two.
-            let any_parked = crate::park::any_parked();
+            let any_parked = !brief && crate::park::any_parked();
             let parked = if any_parked { crate::ios::parked_states(&booted) } else { Default::default() };
             // Android's from its records, trusted while the emu that froze it runs: no console is asked.
             let parked_avds = match &avds {
@@ -6560,31 +6561,33 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 _ => Default::default(),
             };
             let mut out = serde_json::to_value(&list).map_err(|e| e.to_string())?;
-            // A stopped AVD this host can't boot says why, before a `boot` would refuse it (#2366).
-            let check = s.android.checks_guest();
-            let blockers: std::collections::HashMap<String, String> = avds
-                .iter()
-                .flatten()
-                .filter(|a| check && a.running.is_none())
-                .filter_map(|a| Some((a.info.udid.clone(), a.boot_blocker()?)))
-                .collect();
-            // Each device's links (#427), read from the files and the pairs only: no guest is asked.
-            let links = if list.is_empty() { Default::default() } else { crate::links::device_links_of(s, avds) };
-            // Goldens (#1100) are labeled; the registry is read only when an iOS device is listed.
-            let goldens = if list.iter().any(|d| d.platform == Platform::Ios) { golden_registry(s) } else { Default::default() };
-            for (d, v) in list.iter().zip(out.as_array_mut().into_iter().flatten()) {
-                crate::links::put_links(&links, v);
-                if let Some(why) = blockers.get(&d.udid).filter(|_| d.platform == Platform::Android) {
-                    v["boot_blocker"] = json!(why);
-                }
-                if d.platform == Platform::Android && d.state == DeviceState::Booted && any_parked {
-                    put_parked(v, parked_avds.get(&d.udid).copied());
-                }
-                if d.platform == Platform::Ios {
-                    put_golden(v, goldens.by_udid(&d.udid));
-                    put_parked(v, parked.get(&d.udid).copied());
-                    if let Some(displays) = crate::ios::displays_of(&mut s.ios, d) {
-                        v["displays"] = displays;
+            if !brief {
+                // A stopped AVD this host can't boot says why, before a `boot` would refuse it (#2366).
+                let check = s.android.checks_guest();
+                let blockers: std::collections::HashMap<String, String> = avds
+                    .iter()
+                    .flatten()
+                    .filter(|a| check && a.running.is_none())
+                    .filter_map(|a| Some((a.info.udid.clone(), a.boot_blocker()?)))
+                    .collect();
+                // Each device's links (#427), read from the files and the pairs only: no guest is asked.
+                let links = if list.is_empty() { Default::default() } else { crate::links::device_links_of(s, avds) };
+                // Goldens (#1100) are labeled; the registry is read only when an iOS device is listed.
+                let goldens = if list.iter().any(|d| d.platform == Platform::Ios) { golden_registry(s) } else { Default::default() };
+                for (d, v) in list.iter().zip(out.as_array_mut().into_iter().flatten()) {
+                    crate::links::put_links(&links, v);
+                    if let Some(why) = blockers.get(&d.udid).filter(|_| d.platform == Platform::Android) {
+                        v["boot_blocker"] = json!(why);
+                    }
+                    if d.platform == Platform::Android && d.state == DeviceState::Booted && any_parked {
+                        put_parked(v, parked_avds.get(&d.udid).copied());
+                    }
+                    if d.platform == Platform::Ios {
+                        put_golden(v, goldens.by_udid(&d.udid));
+                        put_parked(v, parked.get(&d.udid).copied());
+                        if let Some(displays) = crate::ios::displays_of(&mut s.ios, d) {
+                            v["displays"] = displays;
+                        }
                     }
                 }
             }
@@ -7684,6 +7687,14 @@ pub(crate) mod tests {
             .map(|d| (d["udid"].as_str().unwrap_or(""), d["sub_platform"].as_str().unwrap_or("")))
             .collect();
         assert_eq!(labels, [("fold", "android"), ("watch", "wearos")]);
+        // The brief list is the same rows without what is looked up per device.
+        let mut plain = devices.clone();
+        for row in plain.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+            for extra in ["links", "parked", "parked_since", "boot_blocker"] {
+                row.remove(extra);
+            }
+        }
+        assert_eq!(call(&mut s, "devices", &json!({"platform": "android", "brief": true})).expect("brief"), plain);
         // Android only: a macOS host lists its real Apple Watch simulators as watches too.
         let watches = call(&mut s, "devices", &json!({"form_factor": "watch", "platform": "android"})).expect("watches");
         assert_eq!(watches.as_array().map(Vec::len), Some(1));
