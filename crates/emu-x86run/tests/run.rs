@@ -931,8 +931,8 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
         put_word(&mut code, n);
         rig.block(key(pc, mode), &code, vec![point(0, 0, FlagsAt::Host)])
     };
-    // In one page, in one slot of the cache (64 KiB and its hash apart), and at addresses an empty entry could match.
-    let pcs = [0x40_2000u64, 0x40_2010, 0x41_2011, 0, 0x10, 0xffff_ffff_8100_0000, 0x3f];
+    // In one page, with one first place in the cache (64 KiB and its hash apart), and at addresses an empty entry could match.
+    let pcs = [0x40_2000u64, 0x40_2010, 0x41_2011, 0, 0x10, 0xffff_ffff_8100_0000];
     assert_eq!(area::jump_offset(pcs[0]), area::jump_offset(pcs[2]));
     let small = |mode: CodeMode| Kind { user: mode.cpl() == 3, ..KERNEL_PAGE };
     let go = |rig: &mut Rig, jump, pc: u64| {
@@ -972,12 +972,12 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
     }
     // The last mode's are there, and another's aren't taken for them.
     let pc = pcs[1];
-    assert_eq!(go(&mut rig, jumps[2].1, pc), Some(16));
+    assert_eq!(go(&mut rig, jumps[2].1, pc), Some(14));
     assert_eq!(go(&mut rig, jumps[1].1, pc), None);
     assert_eq!(go(&mut rig, jumps[0].1, pc), Some(2));
-    // The third found the first in its place, and has another in the line.
-    assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), Some(15));
-    assert_eq!(go(&mut rig, jumps[2].1, pcs[2]), Some(17));
+    // The page of the first got another number for the second. The third is in the same line as both.
+    assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), None);
+    assert_eq!(go(&mut rig, jumps[2].1, pcs[2]), Some(15));
 
     // Another process has its own user part, and shares the kernel's.
     rig.area.select(7);
