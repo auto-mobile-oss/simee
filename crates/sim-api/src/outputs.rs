@@ -654,7 +654,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{device: string, platform: string, source: string, reset: boolean, age_ms: number, package: string, total_frames: number, janky_frames: number, \
             janky_pct: number|null, p50_ms: number|null, p90_ms: number|null, p95_ms: number|null, p99_ms: number|null, missed_vsync: number, \
             high_input_latency: number, slow_ui_thread: number, slow_bitmap_uploads: number, slow_draw_commands: number, \
-            deadline_missed: number}",
+            deadline_missed: number, fps_moving: number|null, moving_s: number, idle_gaps: number, refresh_hz: number|null}",
     ),
     (
         "stream_start",
