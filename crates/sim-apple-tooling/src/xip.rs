@@ -30,6 +30,9 @@ const XAR_HEADER_LEN: u64 = 28;
 const MAX_TOC: u64 = 64 << 20;
 /// A pbzx chunk past this size is refused (Xcode's are 16 MiB).
 const MAX_CHUNK: u64 = 64 << 20;
+/// The most memory, in KiB, a chunk's xz stream may ask for: a dictionary as large as the largest chunk
+/// and the decoder's own buffers.
+const MAX_XZ_KIB: u32 = (MAX_CHUNK >> 10) as u32 + 1024;
 const ODC_HEADER_LEN: usize = 76;
 const ODC_MAGIC: &[u8] = b"070707";
 const TRAILER: &str = "TRAILER!!!";
@@ -284,38 +287,22 @@ impl<R: Read> PbzxReader<R> {
     }
 }
 
-/// A sink that fails once more than `cap` bytes arrive, so a chunk that expands past its declared
-/// size is stopped, not buffered.
-struct Capped {
-    buf: Vec<u8>,
-    cap: usize,
-}
-
-impl Write for Capped {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        if self.buf.len() + data.len() > self.cap {
-            return Err(io::Error::other("a chunk expands past its declared size"));
-        }
-        self.buf.extend_from_slice(data);
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 fn decode_chunk(c: Chunk) -> Result<Vec<u8>, XipError> {
     if c.stored.len() as u64 == c.size {
         return Ok(c.stored);
     }
-    let mut out = Capped { buf: Vec::with_capacity(c.size as usize), cap: c.size as usize };
-    lzma_rs::xz_decompress(&mut &c.stored[..], &mut out).map_err(|e| XipError::Pbzx(format!("xz: {e}")))?;
-    let out = out.buf;
-    if out.len() as u64 != c.size {
-        return Err(XipError::Pbzx(format!("a chunk decoded to {} bytes, not {}", out.len(), c.size)));
+    let mut out = Vec::with_capacity(c.size as usize);
+    // One byte more than declared is enough to tell, so a chunk that expands further is stopped, not
+    // buffered.
+    lzma_rust2::XzReader::new_mem_limit(&c.stored[..], false, MAX_XZ_KIB)
+        .take(c.size + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| XipError::Pbzx(format!("xz: {e}")))?;
+    match out.len() as u64 {
+        n if n > c.size => Err(XipError::Pbzx(format!("a chunk expands past its declared size of {} bytes", c.size))),
+        n if n < c.size => Err(XipError::Pbzx(format!("a chunk decoded to {n} bytes, not {}", c.size))),
+        _ => Ok(out),
     }
-    Ok(out)
 }
 
 /// What an expansion did.

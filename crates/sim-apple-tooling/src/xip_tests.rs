@@ -33,18 +33,18 @@ fn cpio(entries: &[(&str, u32, u64, u64, &[u8])]) -> Vec<u8> {
     v
 }
 
+fn xz(data: &[u8]) -> Vec<u8> {
+    let mut w = lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(1)).unwrap();
+    w.write_all(data).unwrap();
+    w.finish().unwrap()
+}
+
 /// A pbzx stream cutting `payload` every `step` bytes; every third chunk is stored raw.
 fn pbzx(payload: &[u8], step: usize) -> Vec<u8> {
     let mut v = b"pbzx".to_vec();
     v.extend((step as u64).to_be_bytes());
     for (i, part) in payload.chunks(step).enumerate() {
-        let stored = if i % 3 == 2 {
-            part.to_vec()
-        } else {
-            let mut out = Vec::new();
-            lzma_rs::xz_compress(&mut &part[..], &mut out).unwrap();
-            out
-        };
+        let stored = if i % 3 == 2 { part.to_vec() } else { xz(part) };
         v.extend((part.len() as u64).to_be_bytes());
         v.extend((stored.len() as u64).to_be_bytes());
         v.extend(stored);
@@ -294,14 +294,22 @@ fn damaged_archives_say_what_is_wrong() {
 
 #[test]
 fn a_chunk_that_decodes_to_the_wrong_size_is_refused() {
-    let mut out = Vec::new();
-    lzma_rs::xz_compress(&mut &b"hello"[..], &mut out).unwrap();
+    let out = xz(b"hello");
     let mut v = b"pbzx".to_vec();
     v.extend(0u64.to_be_bytes());
     v.extend(9u64.to_be_bytes());
     v.extend((out.len() as u64).to_be_bytes());
-    v.extend(out);
+    v.extend(&out);
     assert!(matches!(fails(xar(&[("Content", &v)])), XipError::Pbzx(m) if m.contains("decoded to 5")));
+    // A dictionary larger than any chunk is refused before it is allocated: byte 14 is the LZMA2
+    // filter's, 40 means 4 GiB, and the block header's CRC-32 follows it.
+    let mut huge = out;
+    assert_eq!(&huge[12..16], [2, 0, 0x21, 1], "a block header of 12 bytes with the LZMA2 filter alone");
+    huge[16] = 40;
+    let crc = crc32fast::hash(&huge[12..20]);
+    huge[20..24].copy_from_slice(&crc.to_le_bytes());
+    let e = decode_chunk(Chunk { size: 1000, stored: huge }).unwrap_err().to_string();
+    assert!(e.contains("memory"), "{e}");
 }
 
 #[test]
@@ -384,8 +392,7 @@ fn a_deferred_directory_mode_does_not_follow_a_replacing_symlink() {
 
 #[test]
 fn a_chunk_that_expands_past_its_declared_size_is_stopped() {
-    let mut out = Vec::new();
-    lzma_rs::xz_compress(&mut &vec![0u8; 1 << 20][..], &mut out).unwrap();
+    let out = xz(&vec![0u8; 1 << 20]);
     let mut v = b"pbzx".to_vec();
     v.extend(0u64.to_be_bytes());
     v.extend(100u64.to_be_bytes());
