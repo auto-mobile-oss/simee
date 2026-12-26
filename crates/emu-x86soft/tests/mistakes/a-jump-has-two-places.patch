@@ -3,8 +3,8 @@ Found by: x86run area::model::an_area_drops_what_a_plain_model_drops
 
 --- a/crates/emu-x86run/src/area.rs
 +++ b/crates/emu-x86run/src/area.rs
-@@ -904,7 +904,7 @@ impl Area {
-     /// rest of the line is for code that no longer runs.
+@@ -905,7 +905,7 @@ impl Area {
+     /// many that nobody asks for.
      fn jump_place(&mut self, view: usize, jumps: usize, va: u64) -> usize {
          let places = self.jump_places(view, jumps, va);
 -        let there = places.iter().find(|(tag, _)| *tag == va);

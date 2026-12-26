@@ -1050,12 +1050,20 @@ fn a_line_of_the_jump_cache_has_any_four_addresses() {
             assert_eq!(guest.go(same[(i + turn) % 4]), Some(i as u64), "{turn}");
         }
     }
-    // Two that run find places in a line full of others.
-    let mut guest = Numbers::new();
-    (4..8).for_each(|i| guest.set(0x40_2000 + i, 9));
-    guest.set(same[0], 0);
-    guest.set(same[1], 1);
-    assert_eq!([same[0], same[1]].map(|pc| guest.go(pc)), [Some(0), Some(1)]);
+    // And in a line full of others, soon: each time round those that aren't there are put there again.
+    for run in [same, [0x40_2000, 0x40_2010, 0x40_2020, 0x40_2030]] {
+        let mut guest = Numbers::new();
+        (0..4).for_each(|i| guest.set(0x40_2004 + 16 * i, 9));
+        let mut missed = 0;
+        for i in 0..400 {
+            let pc = run[i % 4];
+            if guest.go(pc).is_none() {
+                guest.set(pc, 1);
+                missed = i;
+            }
+        }
+        assert!(missed < 200, "still missing at {missed}");
+    }
 }
 
 /// An address in two places would keep the older entry after the newer one is gone.

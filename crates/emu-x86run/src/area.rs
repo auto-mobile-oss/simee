@@ -263,8 +263,8 @@ pub struct Area {
     next_space: u16,
     pcid: u16,
     kernel: CodePages,
-    /// Counts the entries that had to move in a line of a jump cache.
-    moved: usize,
+    /// What [`roll`] goes on from.
+    dice: u32,
     /// See [`Area::views_with_both`].
     both: u32,
     /// The [`Memory`] the entries' host pages come from; 0 before there are any.
@@ -329,7 +329,7 @@ impl Area {
             next_space: 1,
             pcid: 0,
             kernel: CodePages::new(),
-            moved: 0,
+            dice: 1,
             both: (1 << VIEWS) - 1,
             memory: 0,
             resume: None,
@@ -900,21 +900,23 @@ impl Area {
     }
 
     /// Where the entry for `va` goes: where one is already, so that there are never two, or else to an empty place. In a full line it gets
-    /// its first place, and what was there one of the others, so that two addresses with the same first place don't take turns while the
-    /// rest of the line is for code that no longer runs.
+    /// its first place, and one of the four that were there goes, by chance. So as many addresses as there are places all get one in the
+    /// end, whatever ran before; in turns, or with the one from the first place always kept, they can go round for ever with an address too
+    /// many that nobody asks for.
     fn jump_place(&mut self, view: usize, jumps: usize, va: u64) -> usize {
         let places = self.jump_places(view, jumps, va);
         let there = places.iter().find(|(tag, _)| *tag == va);
         if let Some((_, at)) = there.or_else(|| places.iter().find(|(tag, at)| *tag == empty_jump(at / 16))) {
             return *at;
         }
-        self.moved += 1;
         let (was, first) = places[0];
-        let to = jumps + places[1 + self.moved % (JUMPS_IN_LINE - 1)].1;
-        // SAFETY: an entry's other half, in a view of the area that only this thread uses.
-        let block = unsafe { self.pages.view(view).add(jumps + first + 8).cast::<u64>().read() };
-        self.put_in(view, to, was);
-        self.put_in(view, to + 8, block);
+        let goes = places[roll(&mut self.dice)].1;
+        if goes != first {
+            // SAFETY: an entry's other half, in a view of the area that only this thread uses.
+            let block = unsafe { self.pages.view(view).add(jumps + first + 8).cast::<u64>().read() };
+            self.put_in(view, jumps + goes, was);
+            self.put_in(view, jumps + goes + 8, block);
+        }
         first
     }
 
@@ -1098,6 +1100,14 @@ impl Area {
     pub fn returns_left(&self) -> usize {
         (self.here.top - self.get(own::RETURN_SP) as usize) / 8
     }
+}
+
+/// One of the places in a line of a jump cache, by chance (xorshift32).
+fn roll(dice: &mut u32) -> usize {
+    *dice ^= *dice << 13;
+    *dice ^= *dice >> 17;
+    *dice ^= *dice << 5;
+    (*dice >> 16) as usize % JUMPS_IN_LINE
 }
 
 /// An address that never looks at entry `i` of a jump cache. A zeroed table is empty but for its first line, as with

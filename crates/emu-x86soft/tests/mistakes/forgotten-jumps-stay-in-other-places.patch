@@ -3,7 +3,7 @@ Found by: x86run area::model::an_area_drops_what_a_plain_model_drops
 
 --- a/crates/emu-x86run/src/area.rs
 +++ b/crates/emu-x86run/src/area.rs
-@@ -984,7 +984,7 @@ impl Area {
+@@ -986,7 +986,7 @@ impl Area {
          let mut from = 0;
          while let Some(slot) = self.code_pages(table).next(from) {
              for line in self.code_pages(table).without_jumps(slot).lines() {
