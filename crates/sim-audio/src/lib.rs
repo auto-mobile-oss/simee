@@ -51,6 +51,9 @@ pub fn helper() -> Result<PathBuf, String> {
     if out.is_file() {
         return Ok(out);
     }
+    if sim_apple_tooling::prebuilt::take(&out) {
+        return Ok(out);
+    }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let src = dir.join("simaudio.swift");
     std::fs::write(&src, HELPER_SOURCE).map_err(|e| e.to_string())?;

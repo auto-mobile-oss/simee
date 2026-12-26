@@ -349,3 +349,35 @@ fn a_directory_name_that_would_start_at_the_end_of_a_64k_block_is_refused() {
     assert!(pack_dir(&entries, 65536).is_err());
     assert_eq!(pack_dir(&entries[..1], 65536).expect("one").0.len(), 1);
 }
+
+/// A byte changed where [`Editor::byte_runs`] says reads back changed, and nothing else does.
+#[test]
+fn a_files_bytes_are_where_they_are_said_to_be() {
+    let sys = "u:object_r:system_file:s0";
+    let data: Vec<u8> = (0..2 * 4096 + 100).map(|i| (i * 7 % 251) as u8).collect();
+    let tree = Node::Dir(sys, vec![("big".into(), Node::File(sys, data.clone())), ("small".into(), Node::File(sys, b"abc".to_vec()))]);
+    let (img, _) = image_with(tree, 1 << 20, Opts::default());
+    let path = std::env::temp_dir().join(format!("emu-ext4-erofs-runs-{}", std::process::id()));
+    std::fs::write(&path, &img).expect("write");
+    let file = File::open(&path).expect("open");
+    let ed = Editor::open(&file, 0, 1 << 20, 0..0).expect("erofs");
+    // In whole blocks, across them, across the start of the inline tail, and in it.
+    for (at, len, runs) in [(5, 1, 1), (4090, 12, 1), (8190, 10, 2), (8192, 100, 1), (0, data.len() as u64, 2), (8291, 1, 1)] {
+        let places = ed.byte_runs("/big", at, len).expect("runs");
+        assert_eq!(places.len(), runs, "{at}+{len}");
+        assert_eq!(places.iter().map(|r| r.1).sum::<u64>(), len);
+        let writes: Vec<_> = places.iter().map(|&(off, n)| (off, vec![0xEE; n as usize])).collect();
+        let (copy, changed) = applied(&path, &writes);
+        let mut want = data.clone();
+        want[at as usize..(at + len) as usize].fill(0xEE);
+        let after = Editor::open(&changed, 0, 1 << 20, 0..0).expect("erofs");
+        assert!(after.read("/big").expect("read") == want, "{at}+{len}");
+        assert_eq!(after.read("/small").expect("read"), b"abc");
+        assert!(sb_checksum_ok(&changed));
+        let _ = std::fs::remove_file(copy);
+    }
+    assert!(ed.byte_runs("/big", 8291, 2).is_err(), "past the end");
+    assert!(ed.byte_runs("/", 0, 1).is_err(), "a directory");
+    assert_eq!(ed.byte_runs("/none", 0, 1).expect_err("missing").kind(), ErrorKind::NotFound);
+    let _ = std::fs::remove_file(path);
+}

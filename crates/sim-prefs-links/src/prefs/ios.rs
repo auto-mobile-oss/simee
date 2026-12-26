@@ -796,6 +796,9 @@ impl Ios {
 }
 
 #[cfg(target_os = "macos")]
+pub use device::{built_tool, built_watcher};
+
+#[cfg(target_os = "macos")]
 mod device {
     use std::time::Duration;
 
@@ -806,6 +809,20 @@ mod device {
     const SOURCE: &str = include_str!("../../native/prefstool.m");
     /// The in-device observer's source: a feed's changes from cfprefsd as they are made.
     const WATCH_SOURCE: &str = include_str!("ios/prefswatch.m");
+
+    /// What gives an in-device program for a simulator SDK.
+    type Built = fn(sim_netshape::Sdk) -> Result<std::path::PathBuf, String>;
+
+    /// The preferences helper for `sdk`, built on first use.
+    pub fn built_tool(sdk: sim_netshape::Sdk) -> Result<std::path::PathBuf, String> {
+        sim_netshape::objc_tool(sdk, "prefstool", SOURCE, &["-framework", "Foundation"])
+    }
+
+    /// The preferences observer for `sdk`, built on first use.
+    pub fn built_watcher(sdk: sim_netshape::Sdk) -> Result<std::path::PathBuf, String> {
+        sim_netshape::objc_tool(sdk, "prefswatch", WATCH_SOURCE, &["-framework", "Foundation"])
+    }
+
     /// How often a feed's watcher wakes with nothing changed, to see whether its feed or device
     /// has ended (and to catch a store whose directory didn't exist to be watched).
     const TICK: Duration = Duration::from_millis(500);
@@ -844,20 +861,19 @@ mod device {
             Ok(device)
         }
 
-        /// The booted device and the in-device program `name` built from `source` for its runtime
-        /// (built on first use and cached).
-        fn tool(&mut self, udid: &str, name: &str, source: &str) -> Result<(sim_coresim::Device, String), String> {
+        /// The booted device and the in-device program `built` makes for its runtime.
+        fn tool(&mut self, udid: &str, built: Built) -> Result<(sim_coresim::Device, String), String> {
             let device = self.sim(udid)?;
             let sdk = sim_netshape::Sdk::for_runtime(&device.info().runtime_id).map_err(|_| {
                 format!("app preferences are written on iOS, iPadOS and tvOS devices; `{}` isn't one", device.info().runtime_id)
             })?;
-            let tool = sim_netshape::objc_tool(sdk, name, source, &["-framework", "Foundation"])?;
+            let tool = built(sdk)?;
             Ok((device, tool.display().to_string()))
         }
 
         /// Runs the helper in the device; its stdout.
         fn helper(&mut self, udid: &str, args: &[String]) -> Result<String, String> {
-            let (device, tool) = self.tool(udid, "prefstool", SOURCE)?;
+            let (device, tool) = self.tool(udid, built_tool)?;
             let out = device.exec(&tool, args, &[]).map_err(|e| e.to_string())?;
             Ok(out.stdout)
         }
@@ -865,7 +881,7 @@ mod device {
         /// Starts the in-device observer of `tracker`'s stores (`ios/prefswatch.m`). It exits by
         /// itself when this process does; `stop` signals it.
         fn observer(&mut self, udid: &str, tracker: &Tracker) -> Result<Observer, String> {
-            let (device, tool) = self.tool(udid, "prefswatch", WATCH_SOURCE)?;
+            let (device, tool) = self.tool(udid, built_watcher)?;
             let mut args = vec![std::process::id().to_string()];
             args.extend(tracker.observer_args());
             let (pid, reader) = device.exec_stream(&tool, &args, &[]).map_err(|e| e.to_string())?;
