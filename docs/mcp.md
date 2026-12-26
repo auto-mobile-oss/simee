@@ -159,7 +159,7 @@ crate:
   (`settle_foreground?(true)`), which platform reads a parameter (`iOS: device_type`), and its unit
   from its name (`_ms` milliseconds, `_s` seconds, `_pct` percent; `x`/`y` device pixels on `tap`,
   `swipe`, `scroll` (and its `dx`/`dy`), `pinch` and `multi_touch` (and their distances and spacing), `touch`, `stylus`, `pointer` and `vision`). Choices on an optional parameter have no default unless
-  one is written: leaving `profile?(slim|automobile)` out applies none (a quoted single value,
+  one is written: leaving `profile?(slim|slim-wallpaper|automobile)` out applies none (a quoted single value,
   `kind?("x")`, is the one value an optional parameter takes, likewise with no default). A test
   checks every advertised `default` against what the dispatchers do without the key (the options
   each parses the parameters into, with the key and without), so a default the server doesn't apply

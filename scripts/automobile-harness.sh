@@ -164,9 +164,12 @@ am_coverage_end || status=1
 [ -n "$session" ] || exit 1
 [ "$gestures" = 1 ] || exit "$status"
 # One AutoMobile call, its wall time in ms on the "== name" line's end; a failed call fails the run.
+# AutoMobile reads the screen first, untimed: a gesture may have moved it, and `dragPath` then refuses
+# ("Stale frame context; observe a fresh frame before retrying", #1176).
 gesture() {
   local name=$1 t0 t1 out
   shift
+  am --session-uuid "$session" observe >/dev/null 2>&1 || echo "note: observe before $name failed" >&2
   t0=$(python3 -c 'import time; print(time.monotonic())')
   out=$(am --session-uuid "$session" "$@") || {
     echo "$out" | tail -20

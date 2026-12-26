@@ -137,9 +137,11 @@ route wasm
 want "GitHub's API refuses: the jobs run here, and it says so" 0 , "refused the last read of mek's checks (gh: API rate limit exceeded"
 
 # ci-ok's check of the skips.
-verify() { # wasm's result, mek-route's result, its done list
+verify() { # wasm's result, mek-route's result, its done list (the other jobs passed here)
+  local j others=
+  for j in linux-lint linux-tls-off mac-cross-lint windows-cross-lint; do others+="\"$j\":{\"result\":\"success\"},"; done
   rc=0
-  out=$(MEK_JOBS=wasm GITHUB_EVENT_NAME=pull_request NEEDS_JSON="{\"wasm\":{\"result\":\"$1\"},\"mek-route\":{\"result\":\"$2\",\"outputs\":{\"done\":\"$3\"}}}" \
+  out=$(MEK_JOBS=${JOBS-wasm} GITHUB_EVENT_NAME=pull_request NEEDS_JSON="{$others\"wasm\":{\"result\":\"$1\"},\"mek-route\":{\"result\":\"$2\",\"outputs\":{\"done\":\"$3\"}}}" \
     bash "$here/mek-route.sh" --verify 2>&1) || rc=$?
 }
 verify success success ,
@@ -154,6 +156,17 @@ verify failure success ,
 want "verify: a job that failed here is red" 1 ""
 verify skipped skipped ""
 want "verify: a skip with mek-route skipped is red" 1 ""
+JOBS='' verify success skipped ""
+want "verify: MEK_JOBS empty, every job ran here" 0 ""
+JOBS='' verify skipped skipped ""
+want "verify: a skip is red with MEK_JOBS empty too" 1 ""
+JOBS='' verify skipped success ,wasm,
+want "verify: MEK_JOBS emptied after mek-route ran" 0 ""
+verify success skipped ""
+want "verify: MEK_JOBS set after mek-route was skipped" 0 ""
+rc=0
+out=$(NEEDS_JSON='{"mek-route":{"result":"success","outputs":{"done":",wasm,"}}}' bash "$here/mek-route.sh" --verify 2>&1) || rc=$?
+want "verify: a job missing from the needs is red" 1 "" "::error::linux-lint is missing"
 
 # The map and mek's pipeline name the same reports.
 want_reports=$(sed -n 's/^routed=(\(.*\))$/\1/p' "$here/mek-route.sh" | tr ' ' '\n' | while read -r j; do
