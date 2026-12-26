@@ -15,6 +15,11 @@ Fixed on 2026-12-26, before the first run under the quiet gate:
 - A boot in which the host's own other guests took more than 1 % of its CPU time makes the row unfit to publish.
 - `pulls`: copies pass if the median of all pulls, and that of all pushes, is at most 5 % below the first arm's, and the share
   of transfers under 70 % of the first arm's median is at most 5 percentage points above the first arm's.
+- `stock`: the SDK emulator's own `-accel off` beside `qemu` and `soft`. For every arm alike a boot is over when `getprop sys.boot_completed` answers
+  1 over adb, asked every 2 s, and the second boot is of the disk that the arm's own first boot of the round left. A boot that takes longer than
+  3600 s, or whose emulator ends by itself, is a result of its own. One over the limit counts as 3600 s, in favor of the slower arm. Where the
+  worst round of one arm is at most half of the best round of the other, it is better or worse whatever the spread; whether the figure may be
+  published is still for the noise budget to say.
 - `check`: first boots with EMU_X86_CHECK=3, the depth of the soak's checked arm. The change passes if it is better, as above, in the
   time of the boot, and it doesn't check less: the median of the runs compared for each block made is at least 95 % of the first arm's, the
   share of runs compared only in part is at most 1 percentage point above the first arm's, and no boot of either arm found a mismatch.
@@ -49,7 +54,7 @@ PLAYGROUND = "dev.jasonpearson.automobile.playground/.MainActivity"
 SETTINGS = "com.android.settings/.Settings"
 FIXTURE = "dev.jasonpearson.automobile.killprofilefixture"
 # Seconds a boot may take.
-BOOT_LIMIT = {"check": 4 * 3600}.get(sys.argv[-1], 900)
+BOOT_LIMIT = {"check": 4 * 3600, "stock": 3600}.get(sys.argv[-1], 900)
 HERTZ = 499
 # How each arm is started, whether it may open /dev/kvm, and the line in which emu says what runs the guest's CPU.
 ARMS = {
@@ -57,6 +62,8 @@ ARMS = {
     # As a user without KVM gets it: nothing is set.
     "soft": ({}, [], False, r"guest CPU i[ns] simee's own x86-64 CPU"),
     "kvm": ({"EMU_X86_BOARD": "native"}, [], True, r"guest CPU on KVM"),
+    # The SDK's own emulator, as Google ships it. It says nothing of its CPU: that it was told `-accel off` and holds no /dev/kvm has to do.
+    "stock": ({"ANDROID_I_WANT_MY_TCG": "yes"}, ["-accel", "off"], False, r""),
     # QEMU, its CPU without what simee's own doesn't offer the guest.
     "qemu-plain": ({"EMU_X86_BOARD": "qemu"}, ["-accel", "off"], False, r"guest CPU on TCG"),
     # Counts why blocks were left and what was interpreted, and is slower for it.
@@ -64,8 +71,18 @@ ARMS = {
 }
 # What each arm is compared with, and the rows that count: see the top.
 AGAINST = {"soft": "qemu", "soft-copies": "soft", "soft-links": "soft-base"}
+if sys.argv[-1] == "stock":
+    AGAINST = {"soft": "stock", "qemu": "stock"}
+# An SDK of the stock emulator's own, so that nothing else finds its libraries there.
+STOCK = WORK / "stock-sdk"
 MOST_STEAL = 1.0
 COUNT = {
+    "stock": """first boot, s
+second boot, s
+second boot, host CPU seconds
+host CPU 60 to 120 s after a boot, cores
+idle: host CPU 240 to 300 s after a boot, cores
+memory: proportional set of all processes, MB""",
     "check": """first boot, s
 first boot, host CPU seconds""",
     "boot": """first boot, s
@@ -346,9 +363,13 @@ class Use:
         self.trying(arm, what, all_of_them)
 
     def rounds_of(self, arm, what):
-        """One number a round: the median of those a round has."""
+        """One number a round: the median of those a round has. A boot over the limit has the limit."""
         each = {}
         for r, a, w, v in self.samples:
+            if isinstance(v, str):
+                if not v.startswith("over "):
+                    continue
+                v = float(v.removeprefix("over "))
             if a == arm and w == what:
                 each.setdefault(r, []).append(v)
         return [statistics.median(v) for _, v in sorted(each.items())]
@@ -357,9 +378,10 @@ class Use:
         """By the rule at the top."""
         if len(ours) < 3 or len(theirs) < 3 or len(ours) != len(theirs):
             return "too few rounds"
+        far = self.part == "stock" and (max(ours) <= min(theirs) / 2 or min(ours) >= 2 * max(theirs))
         summarize = bench()
         budget = summarize.noise_budget(what)
-        if any(summarize.spread(v, budget)["noisy"] for v in (ours, theirs)):
+        if not far and any(summarize.spread(v, budget)["noisy"] for v in (ours, theirs)):
             return "too noisy"
         ratio = statistics.median(ours) / statistics.median(theirs)
         if abs(ratio - 1) < 0.05 or not (min(ours) > max(theirs) or max(ours) < min(theirs)):
@@ -384,6 +406,9 @@ class Use:
             got = {a: self.rounds_of(a, what) for a in self.arms}
             mid = {a: statistics.median(v) for a, v in got.items() if v}
             cells = [f"{mid[a]:.4g} ({', '.join(f'{v:.4g}' for v in got[a])})" if a in mid else "none" for a in self.arms]
+            for i, a in enumerate(self.arms):
+                if words := [f"round {r}: {v}" for r, b, w, v in self.samples if b == a and w == what and isinstance(v, str)]:
+                    cells[i] += f"; {', '.join(words)}"
             for a, b in pairs:
                 known = a in mid and mid.get(b)
                 cells.append(f"{mid[a] / mid[b]:.2f}" if known else "")
@@ -436,6 +461,11 @@ class Use:
                     values = [v for q, a, w, v in self.samples if (q, a, w) == (r, arm, what)]
                     lines.append(f"{r}\t{arm}\t{what}\t{statistics.median(values) if r in have else 'none'}\t\n")
             samples.write_text("".join(lines))
+            # Its median would be of the rounds that went well.
+            if without := [x.split("\t")[1] + " round " + x.split("\t")[0] for x in lines if not re.fullmatch(r"[\d.e+-]+", x.split("\t")[3])]:
+                env["BENCH_GATE_STATUS"] = f"not to publish: no number of {', '.join(without)}; the gate itself: {gate}"
+            else:
+                env["BENCH_GATE_STATUS"] = gate
             made = subprocess.run([sys.executable, "-I", SUMMARIZE, "finish", "--name", f"x86-use-{self.part}", "--samples", str(samples),
                                    "--host-start", str(OUT / "host-start.json"), "--host-end", str(OUT / "host-end.json"), "--out", str(result),
                                    "--arms", ",".join(self.arms), "--args", self.part, "--note", note], env=env, capture_output=True, text=True)
@@ -464,7 +494,14 @@ class Use:
             sys.exit(f"{name}: this host didn't get quiet: what keeps it busy is above. Nothing is lost: start the same command again once it is idle.")
         return said.stdout.strip()
 
-    def boot(self, name, arm, more=()):
+    def answers(self):
+        """Whether Android says over adb that it booted."""
+        try:
+            return adb("shell", "getprop sys.boot_completed", timeout=30, check=False).strip() == "1"
+        except subprocess.TimeoutExpired:
+            return False
+
+    def boot(self, name, arm, more=(), limit=None):
         """Starts `emu` and waits for a completed boot; seconds from its start, or None."""
         env, args, usable, says, emu = arm_of(arm)
         self.about_boot = {"round": self.round, "arm": arm, "name": name, "gate": self.gate(name) if self.gated else "no gate", "load": os.getloadavg()[0]}
@@ -475,6 +512,11 @@ class Use:
             env = {**env, "EMU_X86_CHECK": self.checked}
         cmd = [str(emu), "-avd", "bench", "-port", "5554", *args, *more, "-cores", str(self.cpus), "-no-window", "-no-audio", "-no-boot-anim"]
         cmd += ["-no-snapshot-save", "-profile", "full", "-verbose", "-show-kernel", "-logcat-output", str(self.logcat)]
+        if arm == "stock":
+            # As scripts/tcg-bench.py starts it, whose figures docs/benchmarks.md has.
+            cmd = [str(STOCK / "emulator/emulator"), "-avd", "bench", "-port", "5554", *args, "-cores", str(self.cpus), "-no-window", "-no-audio", "-no-boot-anim"]
+            cmd += ["-gpu", "swiftshader_indirect", "-no-snapshot", "-no-metrics"]
+            env = {**env, "ANDROID_HOME": str(STOCK), "ANDROID_SDK_ROOT": str(STOCK)}
         self.cpu_began, self.steal_began = None, steal()
         with self.log.open("wb") as to:
             self.began = time.monotonic()
@@ -486,13 +528,17 @@ class Use:
             while not self.has_vcpu() and time.monotonic() < until:
                 time.sleep(0.05)
             started()
-        while time.monotonic() - self.began < BOOT_LIMIT and self.emu.poll() is None:
-            if b"emu: boot completed in" in self.log.read_bytes():
+        limit = limit or BOOT_LIMIT
+        while time.monotonic() - self.began < limit and self.emu.poll() is None:
+            if self.answers() if self.part == "stock" else b"emu: boot completed in" in self.log.read_bytes():
                 self.completed = time.monotonic()
                 break
-            time.sleep(0.05)
+            time.sleep(2 if self.part == "stock" else 0.05)
         text = self.log.read_text(errors="replace")
         line = next((x.strip() for x in text.splitlines() if "guest CPU" in x), "no line about the CPU")
+        if arm == "stock":
+            said = dict.fromkeys(x.strip()[:200] for x in text.splitlines() if re.search(r"accel|\bTCG\b|\bKVM\b|emulator version", x, re.I))
+            line = f"the SDK emulator, started with -accel off; it says: {'; '.join(said) or 'nothing of it'}"
         if over := re.search(r"emu: gfxstream renderer.*passed over.*", text):
             sys.exit(f"{name}: another renderer than the one this build pins: {over[0][:400]}")
         if found := re.search(r"emu: gfxstream renderer from \S+", text):
@@ -557,6 +603,8 @@ class Use:
         self.add(arm, "to stop, s", time.monotonic() - began)
         lasted, stolen = time.monotonic() - self.began, steal() - self.steal_began
         self.boots.append({**self.about_boot, "seconds": round(lasted, 1), "steal_s": round(stolen, 2), "steal_percent": round(100 * stolen / lasted / os.cpu_count(), 3)})
+        if arm == "stock":
+            self.stock_left()
         (WORK / "emu.pids").unlink(missing_ok=True)
         text, said = self.log.read_text(errors="replace"), self.logcat.read_text(errors="replace") if self.logcat.exists() else ""
         for what, pattern, where in (
@@ -572,6 +620,24 @@ class Use:
         for what in "blocks", "copied", "shared", "promoted", "lookups", "entries":
             if each := re.findall(rf"vcpu\d+ Counters {{[^}}]*?\b{what}: (\d+)", text):
                 self.add(arm, f"all vCPUs' counters at the end of {self.log.stem[-5:]}: {what}, thousands", sum(map(int, each)) / 1000)
+
+    def stock_left(self):
+        """The stock emulator leaves helpers running. They are ours to stop: their program is in this run's own SDK."""
+        for sig in signal.SIGTERM, signal.SIGKILL:
+            left = []
+            for exe in Path("/proc").glob("[0-9]*/exe"):
+                try:
+                    if os.readlink(exe).startswith(f"{STOCK}/emulator/"):
+                        left.append(int(exe.parent.name))
+                except OSError:
+                    pass
+            for pid in left:
+                try:
+                    os.kill(pid, sig)
+                except ProcessLookupError:
+                    pass
+            if left:
+                time.sleep(5)
 
     def about(self, arm):
         """What the guest itself sees, once each boot."""
@@ -679,14 +745,50 @@ class Use:
             return
         for arm in self.arms:
             # `check` has no second boots, and this one of it checks nothing.
-            self.disk("virgin" if self.part == "check" else "kept")
-            took = self.boot(f"warm-{arm}", arm)
+            self.disk("virgin" if self.part in ("check", "stock") else "kept")
+            # A whole boot of the stock emulator takes most of an hour. Four minutes show that it starts, and read its files.
+            took = self.boot(f"warm-{arm}", arm, limit=240 if arm == "stock" else None)
+            if arm == "stock" and took is None and self.emu.poll() is None:
+                took = 240
             say(f"warm-up, not counted: {arm}: {f'{took:.1f} s' if took else 'no completed boot'}")
             self.stop(arm)
             if took is None:
                 sys.exit(f"{arm} doesn't boot: see {self.log}")
         self.forget()
         done.write_text(now)
+
+    def part_stock(self, arm, name):
+        """Both boots of an arm, the second one of the disk that the first one left."""
+        self.disk("virgin")
+        for which in "first", "second":
+            if which == "second":
+                subprocess.run(["sync"], check=True)
+            took = self.boot(f"{name}-{which}", arm)
+            if took is None:
+                self.add(arm, f"{which} boot, s", f"over {BOOT_LIMIT}" if self.emu.poll() is None else f"ended by itself after {time.monotonic() - self.began:.0f} s")
+                self.stop(arm)
+                # What a boot that didn't complete left is still a disk that a user would start again.
+                continue
+            self.add(arm, f"{which} boot, s", took)
+            self.add(arm, f"{which} boot, host CPU seconds", cpu_seconds(self.emu.pid))
+            after = "" if which == "second" else "the first boot's "
+            for start, what in ((60, "host CPU 60 to 120 s after a boot, cores"), (240, "idle: host CPU 240 to 300 s after a boot, cores")):
+                time.sleep(max(0, self.completed + start - time.monotonic()))
+                self.add(arm, after + what, self.cores(60))
+            pss, peak = memory(self.emu.pid)
+            self.add(arm, after + "memory: proportional set of all processes, MB", pss)
+            self.add(arm, after + "memory: sum of the peaks of the resident sets, MB", peak)
+            if self.emu.poll() is not None:
+                self.broken.append((self.round, arm, name, f"the emulator ended within 300 s of its {which} boot"))
+            self.about(arm)
+            self.trying(arm, f"services 300 s after the {which} boot", lambda: self.note(arm, "Guest: is there a package, window and activity service", shell("for s in package window activity; do service check $s; done", timeout=120).replace("\n", "; ")))
+            if which == "first":
+                self.trying(arm, "shutting down", lambda: shell("sync; reboot -p", check=False, timeout=120))
+                try:
+                    self.emu.wait(120)
+                except subprocess.TimeoutExpired:
+                    pass
+            self.stop(arm)
 
     def part_check(self, arm, name):
         """A first boot with the first runs of each block compared with the interpreter, and how many those were."""
@@ -1319,7 +1421,7 @@ class Use:
             sys.exit(f"this host has {cpu_model()}: run the job again for another one")
         leftovers()
         try:
-            if self.part != "check":
+            if self.part not in ("check", "stock"):
                 self.prepare()
             if self.gated:
                 self.warm_up()

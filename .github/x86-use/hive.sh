@@ -8,10 +8,14 @@
 #   .github/x86-use/hive.sh table PART   the table and the records again, from what is there
 #
 # PART is boot, ui, work (each: QEMU, simee's own CPU as shipped, and with copied blocks; 3 rounds) or pulls (transfers with 1 vCPU,
-# without QEMU; 8 rounds). `check` is about something else: what work/4837-check-links gains in a first boot whose blocks' first 3 runs are compared with
-# the interpreter (EMU_X86_CHECK=3), against the commit it starts from; 3 rounds. One at a time on a machine. A second start goes on where the first one stopped: steps that are done and rounds
-# that are finished stay. Everything is below $X86_HIVE_DIR (~/x86-hive): progress-PART.log, whose last line is `HIVE DONE <exit code>`,
-# and out/PART with table.md, check.txt, records/, boots.tsv and samples.tsv.
+# without QEMU; 8 rounds). Two more are about something else:
+#   check   what work/4837-check-links gains in a first boot whose blocks' first 3 runs are compared with the interpreter
+#           (EMU_X86_CHECK=3), against the commit it starts from; 3 rounds
+#   stock   the SDK emulator's own `-accel off` beside QEMU and simee's own CPU, both boots; 3 rounds
+#
+# One at a time on a machine. A second start goes on where the first one stopped: steps that are done and rounds that are finished stay.
+# Everything is below $X86_HIVE_DIR (~/x86-hive): progress-PART.log, whose last line is `HIVE DONE <exit code>`, and out/PART with
+# table.md, check.txt, records/, boots.tsv and samples.tsv.
 #
 # Between `start` and the end, leave the machine alone: every boot waits for scripts/bench/quiet.sh's gate, and a host that doesn't get quiet
 # ends the run. Which rows count, and when an arm is faster, stands at the top of .github/x86-use.py and was fixed before the first run.
@@ -38,6 +42,7 @@ case $part in
   boot | ui | work) arms="qemu soft soft-copies" rounds=3 ;;
   pulls) arms="soft soft-copies" rounds=8 ;;
   check) arms="soft-base soft-links" rounds=3 ;;
+  stock) arms="stock qemu soft" rounds=3 ;;
   *)
     awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
     exit 2
@@ -122,6 +127,8 @@ step() {
 packages() {
   local list=(build-essential pkg-config clang cmake nasm git curl ca-certificates xz-utils unzip python3 util-linux
     libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1)
+  # What the SDK emulator's programs link to beside these.
+  if [ "$part" = stock ]; then list+=(libnss3 libnspr4 libasound2 libxcomposite1 libxcursor1 libxdamage1 libxi6 libxtst6 libxkbcommon0 libdbus-1-3 libsm6 libice6); fi
   "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive apt-get update -q >"$work/apt.log" 2>&1 || true
   "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends "${list[@]}" >>"$work/apt.log" 2>&1 ||
     fail "apt-get install: $(tail -n 5 "$work/apt.log")"
@@ -187,6 +194,16 @@ provision() {
   mv "$ANDROID_AVD_HOME/bench.avd" "$ANDROID_AVD_HOME/bench.virgin"
 }
 
+# The SDK emulator from Google's repository, checked against its manifest, in an SDK of its own beside the images and adb that all arms use.
+stock() {
+  local sdk=$work/stock-sdk
+  rm -rf "$sdk"
+  mkdir -p "$sdk"
+  ANDROID_HOME=$sdk ANDROID_SDK_ROOT=$sdk "$work/bins/emu" -provision-package emulator
+  ln -s "$ANDROID_HOME/system-images" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/platforms" "$sdk/"
+  echo "the SDK emulator = $(sed -n 's/^Pkg.Revision *= *//p' "$sdk/emulator/source.properties"), build $(sed -n 's/^Pkg.BuildId *= *//p' "$sdk/emulator/source.properties")" >>"$work/bins/builds"
+}
+
 SETTINGS=$(printf '{"arms": "%s", "rounds": "%s", "windows": "", "loads": "", "gate": "yes", "prepare": "soft", "check": "3"}' "${ARMS:-$arms}" "${ROUNDS:-$rounds}")
 export SETTINGS
 # A guest whose blocks are compared is up to 100 times slower, and gives up on itself without this, as the soak found.
@@ -199,11 +216,16 @@ say "$part on $(uname -r), $(nproc) CPUs, $(free -g | awk '/^Mem/ { print $2 }')
 [ ! -e /dev/kvm ] || say "this host has /dev/kvm: its rights are taken away for each boot"
 if ! compgen -G "$work/done/provision*" >/dev/null && [ "$(df -BG --output=avail "$work" | tail -n 1 | tr -dc 0-9)" -lt 25 ]; then fail "less than 25 GB free"; fi
 
-step packages packages
+step "packages$([ "$part" != stock ] || echo -stock)" packages
 if [ "$part" = check ]; then
   step build-base build base "$COPIES" -p simee-emu
   step build-links build links "$LINKS" -p simee-emu
   step provision-check provision "$work/bins/emu-base" "$work/bins/emu-links"
+elif [ "$part" = stock ]; then
+  step build-soft build soft "$SOFT" -p simee-emu -p simee
+  # Another part may have done it here.
+  if [ ! -e "$work/done/provision" ]; then step provision-stock provision "$work/bins/emu"; fi
+  step stock-emulator stock
 else
   step files files
   step build-soft build soft "$SOFT" -p simee-emu -p simee
