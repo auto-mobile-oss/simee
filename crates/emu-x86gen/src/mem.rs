@@ -274,7 +274,7 @@ struct Span {
 
 impl From<Access> for Span {
     fn from(a: Access) -> Span {
-        Span { len: a.size.into(), write: a.write }
+        Span { len: a.size, write: a.write }
     }
 }
 
