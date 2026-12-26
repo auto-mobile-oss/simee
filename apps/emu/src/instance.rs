@@ -1451,7 +1451,7 @@ pub enum X86Board {
 impl X86Board {
     fn describe(self) -> &'static str {
         match self {
-            X86Board::Unpicked => "x86 board (8250 UART, RTC): simee's own on x86_64 Linux with KVM, QEMU's without",
+            X86Board::Unpicked => "x86 board (8250 UART, RTC): simee's own on x86_64 Linux, on KVM or without it on simee's own x86-64 CPU",
             X86Board::Native => "simee's own x86 board (8250 UART, RTC, goldfish battery), CPU on KVM",
             X86Board::Soft => "simee's own x86 board (8250 UART, RTC, goldfish battery), on simee's own x86-64 CPU",
             X86Board::Qemu { kvm: true } => "QEMU's pc board (8250 UART, RTC), CPU on KVM",
@@ -5144,7 +5144,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(board(X86Board::Soft).contains("goldfish battery), on simee's own x86-64 CPU"));
         assert!(board(X86Board::Qemu { kvm: false }).contains("QEMU's pc board (8250 UART, RTC), CPU in TCG"));
         assert!(board(X86Board::Qemu { kvm: true }).contains("QEMU's pc board (8250 UART, RTC), CPU on KVM"));
-        assert!(x86.to_string().contains("simee's own on x86_64 Linux with KVM, QEMU's without"), "{x86}");
+        assert!(x86.to_string().contains("simee's own on x86_64 Linux, on KVM or without it on simee's own x86-64 CPU"), "{x86}");
         assert!(arm.to_string().contains("PL011") && !arm.to_string().contains("x86 board"), "{arm}");
         assert!(x86.to_string().contains("userdata  pci 00:05.0 "), "{x86}");
         assert_eq!(boot_devices(&arm).as_deref(), Some("a003600.virtio_mmio"));

@@ -1,0 +1,375 @@
+package dev.jasonpearson.automobile.ctrlproxy.prototype
+
+import dev.jasonpearson.automobile.protocol.PrototypeNotificationLimits
+import dev.jasonpearson.automobile.protocol.PrototypeSpec
+import dev.jasonpearson.automobile.protocol.PrototypeSpecValidation
+import dev.jasonpearson.automobile.protocol.PrototypeSpecValidator
+import dev.jasonpearson.automobile.prototype.PlatformCall
+import dev.jasonpearson.automobile.prototype.PlatformCallResult
+import dev.jasonpearson.automobile.prototype.PlatformErrorCode
+import dev.jasonpearson.automobile.prototype.PlatformEvent
+import java.io.File
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PrototypeNotificationsModuleTest {
+  private class FakeSource : PrototypeNotificationSource {
+    val hub = PrototypeNotificationHub()
+    val signals = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+    val declared = mutableListOf<Pair<String, List<String>>>()
+    val requests = mutableListOf<PrototypeNotificationRequest>()
+    var images = emptyMap<String, ByteArray>()
+    var permission = PrototypePermissionState.GRANTED
+    var blocked = emptySet<String>()
+    var posted = listOf<Pair<String, PrototypeNotificationEntry>>()
+    var now = 1_000L
+    var closed = false
+
+    override val changes: Flow<Unit> = signals
+
+    override fun responses(prototypeId: String) = hub.responses(prototypeId)
+
+    override fun declare(prototypeId: String, channels: List<PrototypeNotificationChannel>) {
+      declared += prototypeId to channels.map { it.id }
+    }
+
+    override fun snapshot(prototypeId: String) =
+      PrototypeNotificationSnapshot(
+        permission,
+        blocked,
+        posted.filter { it.first == prototypeId }.map { it.second },
+      )
+
+    override fun post(request: PrototypeNotificationRequest, images: Map<String, ByteArray>) {
+      requests += request
+      this.images = images
+      cancel(request.prototypeId, setOf(request.id))
+      posted +=
+        request.prototypeId to
+          PrototypeNotificationEntry(
+            request.id,
+            request.channel.id,
+            request.title,
+            request.body,
+            request.group,
+            request.badge,
+            request.ongoing,
+            request.progress,
+            request.actions.map { it.id },
+            now++,
+          )
+    }
+
+    override fun cancel(prototypeId: String, ids: Set<String>) {
+      posted = posted.filterNot { it.first == prototypeId && it.second.id in ids }
+    }
+
+    override fun close() {
+      closed = true
+    }
+  }
+
+  private val source = FakeSource()
+
+  private fun spec(name: String): PrototypeSpec {
+    val file =
+      generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
+        .map { File(it, "test/fixtures/prototype-spec/valid/$name.json") }
+        .first { it.isFile }
+    return (PrototypeSpecValidator.validate(file.readText()) as PrototypeSpecValidation.Success)
+      .spec
+  }
+
+  private fun TestScope.module(spec: PrototypeSpec = spec("notify-channels-block")) =
+    PrototypeNotificationsModule(
+        source,
+        backgroundScope,
+        { testScheduler.currentTime },
+        StandardTestDispatcher(testScheduler),
+      )
+      .also { it.configure(spec) }
+
+  private fun args(json: String) = Json.parseToJsonElement(json).jsonObject
+
+  private suspend fun PrototypeNotificationsModule.run(call: String, json: String) =
+    call(PlatformCall("c", "notifications.$call", args(json)))
+
+  private fun post(id: String, more: String = "") =
+    """{"id":"$id","channel":"messages","title":"Ada"$more}"""
+
+  private fun code(result: PlatformCallResult) = (result as PlatformCallResult.Failure).error.code
+
+  private val success = PlatformCallResult.Success(JsonObject(emptyMap()))
+
+  @Test
+  fun `the declared channels are created and their state is readable`() = runTest {
+    source.blocked = setOf("promos")
+    val module = module()
+
+    assertEquals(listOf("nc" to listOf("messages", "promos")), source.declared)
+    assertEquals(
+      args(
+        """{"authorization":"granted","badge":0,"active":0,"pending":0,
+        "channels":{"messages":{"blocked":false},"promos":{"blocked":true}}}""",
+      ),
+      module.state.value,
+    )
+    assertEquals(
+      PlatformErrorCode.UNAVAILABLE,
+      code(module.run("post", """{"id":"a","channel":"promos","title":"Sale"}""")),
+    )
+  }
+
+  @Test
+  fun `a prototype without the block leaves the service alone`() = runTest {
+    val module = module(spec("platform-biometric"))
+    assertTrue(source.declared.isEmpty())
+    assertNull(module.platformReport)
+  }
+
+  @Test
+  fun `a post reads every argument`() = runTest {
+    val module = module()
+    module.useAssets(Assets("avatar", "photo"))
+    val call =
+      post(
+        "m",
+        ""","body":"Hi","largeImage":"avatar","group":"g","badge":3,"data":{"k":1},
+        "style":{"type":"messaging","self":"Me","conversationTitle":"#d",
+          "messages":[{"from":"Ada","text":"Hi","image":"photo"},{"text":"Yo"}]},
+        "actions":[{"id":"like","label":"Like","opensApp":false},
+          {"id":"reply","label":"Reply","reply":{}}],
+        "progress":{"value":0.5},"silent":true,"ongoing":true""",
+      )
+    assertEquals(success, module.run("post", call))
+
+    val request = source.requests.single()
+    assertEquals("nc", request.prototypeId)
+    assertEquals("high", request.channel.importance)
+    assertEquals(
+      PrototypeNotificationStyle.Messaging(
+        "Me",
+        "#d",
+        listOf(
+          PrototypeNotificationMessage("Ada", "Hi", "photo"),
+          PrototypeNotificationMessage(null, "Yo", null),
+        ),
+      ),
+      request.style,
+    )
+    assertEquals(
+      listOf(
+        PrototypeNotificationAction("like", "Like", opensApp = false),
+        PrototypeNotificationAction("reply", "Reply", replyPlaceholder = ""),
+      ),
+      request.actions,
+    )
+    assertEquals(PrototypeNotificationProgress(0.5), request.progress)
+    assertTrue(request.silent && request.ongoing)
+    assertEquals(setOf("avatar", "photo"), source.images.keys)
+  }
+
+  @Test
+  fun `the other styles are read`() = runTest {
+    val module = module()
+    module.run("post", post("a", ""","style":{"type":"bigText"}"""))
+    module.run("post", post("b", ""","style":{"type":"bigPicture","image":"hero"}"""))
+    module.run("post", post("c", ""","style":{"type":"inbox","lines":["1","2"],"summary":"+1"}"""))
+    module.run("post", post("d", ""","progress":{"indeterminate":true}"""))
+    assertEquals(
+      listOf(
+        PrototypeNotificationStyle.BigText,
+        PrototypeNotificationStyle.BigPicture("hero"),
+        PrototypeNotificationStyle.Inbox(listOf("1", "2"), "+1"),
+        null,
+      ),
+      source.requests.map { it.style },
+    )
+    assertEquals(PrototypeNotificationProgress(null), source.requests.last().progress)
+    // The missing asset is left out rather than failing the post.
+    assertTrue(source.images.isEmpty())
+  }
+
+  @Test
+  fun `the report lists this prototype's notifications only`() = runTest {
+    source.posted = listOf("other" to PrototypeNotificationEntry("x", "messages", "Other"))
+    val module = module()
+    module.run("post", post("a", ""","group":"g","badge":2"""))
+    module.run("post", post("b", ""","group":"g","progress":{"value":0.25},"ongoing":true"""))
+    module.run("post", post("gone"))
+    module.run("cancel", """{"id":"gone"}""")
+
+    val report = checkNotNull(module.platformReport)
+    assertEquals(JsonPrimitive("granted"), report["permission"])
+    assertEquals(JsonPrimitive(2), report["badge"])
+    assertEquals(JsonArray(emptyList()), report["pending"])
+    assertEquals(2, report.getValue("channels").jsonArray.size)
+    assertEquals(
+      Json.parseToJsonElement(
+        """[{"id":"a","channel":"messages","title":"Ada","group":"g","ongoing":false,
+          "actions":[],"postedAt":1000},
+          {"id":"b","channel":"messages","title":"Ada","group":"g","ongoing":true,
+          "progress":{"value":0.25},"actions":[],"postedAt":1001}]""",
+      ),
+      report["active"],
+    )
+    assertEquals(JsonPrimitive(2), module.state.value["active"])
+  }
+
+  @Test
+  fun `cancel takes one target and works without the permission`() = runTest {
+    val module = module()
+    for (id in listOf("a", "b", "c")) {
+      module.run("post", post(id, if (id == "c") "" else ""","group":"g""""))
+    }
+    source.permission = PrototypePermissionState.DENIED
+    assertEquals(
+      PlatformErrorCode.INVALID_ARGS,
+      code(module.run("cancel", """{"id":"a","all":true}""")),
+    )
+    assertEquals(success, module.run("cancel", """{"group":"g"}"""))
+    assertEquals(listOf("c"), source.posted.map { it.second.id })
+    assertEquals(success, module.run("cancel", """{"id":"missing"}"""))
+    assertEquals(success, module.run("cancel", """{"all":true}"""))
+    assertTrue(source.posted.isEmpty())
+  }
+
+  @Test
+  fun `refusals are typed and reach no system call`() = runTest {
+    val module = module()
+    val duplicate = ""","actions":[{"id":"a","label":"A"},{"id":"a","label":"B"}]"""
+    val large =
+      ""","body":"${"\u00e9".repeat(1024)}","style":{"type":"inbox","lines":[${
+      List(6) { "\"${"\u00e9".repeat(256)}\"" }.joinToString()
+    }]}"""
+    for (call in
+      listOf(
+        "{}",
+        """{"id":"a","channel":"nope","title":"T"}""",
+        post("a", duplicate),
+        post("a", large),
+      )) {
+      assertEquals(call, PlatformErrorCode.INVALID_ARGS, code(module.run("post", call)))
+    }
+    for (state in
+      listOf(
+        PrototypePermissionState.DENIED,
+        PrototypePermissionState.BLOCKED,
+        PrototypePermissionState.NOT_DETERMINED,
+      )) {
+      source.permission = state
+      assertEquals(PlatformErrorCode.PERMISSION_DENIED, code(module.run("post", post("a"))))
+    }
+    source.permission = PrototypePermissionState.UNAVAILABLE
+    assertEquals(PlatformErrorCode.UNAVAILABLE, code(module.run("post", post("a"))))
+    assertEquals(
+      PlatformErrorCode.UNSUPPORTED,
+      code(module.run("setBadge", """{"count":1}""")),
+    )
+    assertTrue(source.requests.isEmpty())
+  }
+
+  @Test
+  fun `the active count and one notification's update rate are bounded`() = runTest {
+    val module = module()
+    repeat(PrototypeNotificationLimits.maxUpdatesPerSecond) {
+      assertEquals(success, module.run("post", post("a")))
+    }
+    assertEquals(PlatformErrorCode.TOO_MANY_IN_FLIGHT, code(module.run("post", post("a"))))
+    testScheduler.advanceTimeBy(1_001)
+    assertEquals(success, module.run("post", post("a")))
+
+    repeat(PrototypeNotificationLimits.maxActive - 1) { module.run("post", post("n$it")) }
+    assertEquals(PlatformErrorCode.TOO_MANY_IN_FLIGHT, code(module.run("post", post("last"))))
+    // An update to one already posted still goes through.
+    assertEquals(success, module.run("post", post("n0")))
+  }
+
+  @Test
+  fun `responses become events, those from before the prototype was shown included`() = runTest {
+    val early =
+      PrototypeNotificationResponse(
+        "nc",
+        "a",
+        PrototypeNotificationOccurrence.OPENED,
+        data = JsonPrimitive(7),
+      )
+    source.hub.deliver(early.copy(prototypeId = "other"))
+    source.hub.deliver(early)
+    val module = module()
+    val events = mutableListOf<PlatformEvent>()
+    backgroundScope.launch { module.events.collect(events::add) }
+    runCurrent()
+    source.hub.deliver(
+      early.copy(
+        occurrence = PrototypeNotificationOccurrence.REPLY,
+        actionId = "reply",
+        reply = "\u00e9".repeat(1_000),
+      ),
+    )
+    source.hub.deliver(early.copy(occurrence = PrototypeNotificationOccurrence.DISMISSED))
+    runCurrent()
+
+    assertEquals(
+      listOf("notifications.opened", "notifications.reply", "notifications.dismissed"),
+      events.map { it.name },
+    )
+    assertEquals(args("""{"notificationId":"a","data":7}"""), events[0].data)
+    assertEquals(JsonPrimitive("reply"), events[1].data["actionId"])
+    assertEquals(JsonPrimitive("\u00e9".repeat(512)), events[1].data["reply"])
+  }
+
+  @Test
+  fun `a change outside the prototype updates the state until it closes`() = runTest {
+    val module = module()
+    runCurrent()
+    source.permission = PrototypePermissionState.BLOCKED
+    source.signals.tryEmit(Unit)
+    runCurrent()
+    assertEquals(JsonPrimitive("blocked"), module.state.value["authorization"])
+
+    module.detach()
+    runCurrent()
+    source.permission = PrototypePermissionState.GRANTED
+    source.signals.tryEmit(Unit)
+    runCurrent()
+    assertEquals(JsonPrimitive("blocked"), module.state.value["authorization"])
+    module.close()
+    assertTrue(source.closed)
+  }
+
+  @Test
+  fun `truncating never splits a character`() {
+    assertEquals("a\uD83D\uDE00", truncateUtf8("a\uD83D\uDE00\uD83D\uDE00", 8))
+    assertEquals("", truncateUtf8("\u20AC", 2))
+    assertEquals("ok", truncateUtf8("ok", 2))
+  }
+
+  private class Assets(vararg ids: String) : PrototypeAssetSource {
+    private val known = ids.toSet()
+
+    override fun lookup(id: String): PrototypeAssetInfo? =
+      if (id in known) PrototypeAssetInfo(id, "image/png", 1) else null
+
+    override fun read(id: String): ByteArray? = if (id in known) byteArrayOf(1) else null
+
+    override fun setChangeListener(listener: PrototypeAssetChangeListener?) = Unit
+  }
+}

@@ -53,6 +53,7 @@ internal class PrototypePlatformReporting(
       mode,
       reason,
       inFlight,
+      (module as? PrototypePlatformReportSource)?.platformReport,
     )
   }
 

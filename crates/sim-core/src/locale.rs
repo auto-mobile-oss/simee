@@ -13,8 +13,9 @@
 //!   once. The time zone is `cmd alarm set-timezone` (API 29+), read back from
 //!   `persist.sys.timezone`; reset puts back the zone the emulator gave the guest at boot (the host's,
 //!   `qemu.timezone`, or `vendor.qemu.timezone` on API 34+). Right-to-left is the developer
-//!   option's `debug.force_rtl`, as a global setting and the system property views read; apps lay
-//!   out with it from their next start. The 12 or 24-hour clock is the `time_12_24` system setting.
+//!   option's `debug.force_rtl`, as a global setting and the system property the framework reads when
+//!   its configuration gets locales: simee's guest agent hands it its own again
+//!   ([`android::direction_request`]), or the framework is restarted where there is no agent. The 12 or 24-hour clock is the `time_12_24` system setting.
 //! - **iOS** (the device's own `defaults` and `launchctl`): `AppleLanguages` and `AppleLocale` in
 //!   the device's global domain, or `AppleLanguages` in one app's domain; apps read them at launch.
 //!   A reset of a global key writes back what the device had before simee's first set (kept by the
@@ -410,7 +411,13 @@ pub mod android {
     pub const PRODUCT_LOCALE_PROP: &str = "ro.product.locale";
     pub const LOCALE_PROP: &str = "persist.sys.locale";
 
-    /// The developer option's name, both as a global setting and as the property views read.
+    /// What asks simee's guest agent to put [`FORCE_RTL`] in force: the configuration takes its own
+    /// locales again, and the layout direction with them.
+    pub fn direction_request() -> serde_json::Value {
+        serde_json::json!({"op": "direction"})
+    }
+
+    /// The developer option's name, both as a global setting and as the property the framework reads.
     pub const FORCE_RTL: &str = "debug.force_rtl";
 
     pub fn rtl_put(on: bool) -> Argv {
@@ -460,6 +467,17 @@ pub mod android {
 pub fn parse_stamp(out: &str) -> Option<String> {
     let line = out.lines().next()?.trim();
     line.starts_with(|c: char| c.is_ascii_digit()).then(|| line.to_owned())
+}
+
+/// Whether a language tag is written right to left: by its script when it names one, else by its
+/// language's usual one.
+pub fn is_rtl(tag: &str) -> bool {
+    let mut parts = tag.split(['-', '_']);
+    let language = parts.next().unwrap_or_default().to_ascii_lowercase();
+    if let Some(script) = parts.next().filter(|p| p.len() == 4 && p.chars().all(|c| c.is_ascii_alphabetic())) {
+        return ["arab", "hebr", "thaa", "syrc", "nkoo", "adlm"].contains(&script.to_ascii_lowercase().as_str());
+    }
+    ["ar", "azb", "ckb", "dv", "fa", "he", "iw", "ji", "ks", "nqo", "pnb", "ps", "sd", "syr", "ug", "ur", "yi"].contains(&language.as_str())
 }
 
 /// The configuration in force, as `am get-config` prints it.
@@ -879,7 +897,7 @@ pub fn android_note(setting: Setting) -> &'static str {
         Setting::Language | Setting::Locale => "Android has one list of system locales: language and locale both set it",
         Setting::AppLanguage => "applied to the app now (its activities are recreated)",
         Setting::TimeZone => "in force now: apps are told the time zone changed",
-        Setting::Rtl => "apps lay out with it from their next start: relaunch an app to see it",
+        Setting::Rtl => "in force now: an open app lays its screen out again",
         Setting::HourCycle => "in force now: an app shows it the next time it formats a time",
     }
 }
@@ -977,6 +995,16 @@ mod tests {
         assert_eq!((parse_hours("24\n"), parse_hours("12"), parse_hours("null\n")), (Some("24"), Some("12"), None));
         assert_eq!(android::rtl_put(true), ["settings", "put", "global", "debug.force_rtl", "1"]);
         assert_eq!(android::restart_as_root(), ["setprop", "ctl.restart", "zygote"]);
+    }
+
+    #[test]
+    fn a_tag_is_right_to_left_by_its_script_or_its_language() {
+        for tag in ["ar-EG", "he-IL", "iw", "fa", "ur-PK", "az-Arab-IR", "ckb"] {
+            assert!(is_rtl(tag), "{tag}");
+        }
+        for tag in ["en-US", "de", "ar-Latn", "sr-Latn-RS", "ku", ""] {
+            assert!(!is_rtl(tag), "{tag}");
+        }
     }
 
     #[test]
