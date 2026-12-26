@@ -23,6 +23,8 @@ pub(crate) enum Why {
     Miss,
     /// There is no block for its place.
     NoPlace,
+    /// It follows one of those with [`Why::Miss`], and it is too early for a block.
+    Behind,
 }
 
 /// An instruction, with the first two bytes from the opcode on: `mov` is several.

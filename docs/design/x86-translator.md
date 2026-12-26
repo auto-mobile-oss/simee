@@ -181,6 +181,11 @@ MMIO never gets an entry. The interpreter runs the instruction and calls the bus
 "exit and resume" protocol. Host memory the machine maps later (the renderer's blobs) is RAM to the TLB, with write tags
 that nobody has to take away: no block is made from it, so the cache isn't asked.
 
+After such an access the interpreter goes on until it jumps or finds a block. The block that was left covers those instructions already, and
+making another one from the next instruction on cost far more than the access (#5367). Every fourth time that it gets to one of them it does make a block
+there, so a place that is reached often has one. An access that faults, or that is left for another reason than a missing entry, has none of
+this.
+
 ### Repeated string instructions
 
 `rep movs`, `rep stos`, `repe cmps`, `repne scas` with 64-bit addresses run in two stubs, a page's piece at a time, on what the first-level

@@ -210,6 +210,8 @@ pub(crate) struct Ahead {
     missed: bool,
     /// The last instruction was the interpreter's. Those come in runs, so the next one's name is looked up before a block's.
     interpreted: bool,
+    /// Where the interpreter goes on after an access that a block was left for.
+    behind: Option<u64>,
     unit: Unit,
     /// The guest's bytes for it.
     source: Bytes,
@@ -269,24 +271,32 @@ impl Vcpu<'_> {
             self.regs.get_mut().rflags &= !rflags::RF;
         }
         let first = std::mem::take(&mut self.ahead.interpreted);
+        let behind = self.ahead.behind.take() == Some(self.regs.get().rip);
         // Most often it has been here before.
         if first && let Some(left) = self.start_known(code) {
             return self.go_on(left);
         }
         // Its bytes are compared each time.
         if first && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
-            self.ahead.interpreted = true;
             self.because(Why::Alone);
-            return self.plain(plain);
+            return self.known(plain, behind);
         }
         self.because(Why::NoPlace);
         let Some(place) = self.place() else { return self.interpret() };
+        // The block that was left goes on over this instruction, so another one from here on would have nothing new. A guest that does one
+        // device access after the other would have one made for each.
+        if behind
+            && self.bus.inside.as_ref().is_none_or(|i| code.translator.cache.find(i, &place.key).is_none())
+            && let Some(plain) = self.decoded.early(self.regs.get(), &mut self.bus)
+        {
+            self.because(Why::Behind);
+            return self.known(plain, true);
+        }
         let block = match self.find(code, &place, !first) {
             Ok(block) => block,
             Err(Some(plain)) => {
-                (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
                 self.because(Why::Alone);
-                return self.plain(plain);
+                return self.known(plain, false);
             }
             Err(None) => return self.interpret(),
         };
@@ -357,7 +367,13 @@ impl Vcpu<'_> {
             }
         }
         match left {
-            Left::Miss { .. } | Left::Interpret => self.interpret(),
+            Left::Miss { .. } => {
+                let at = self.regs.get().rip;
+                let done = self.interpret();
+                self.go_behind(at);
+                done
+            }
+            Left::Interpret => self.interpret(),
             Left::NoBlock { from } => {
                 (self.ahead.from, self.ahead.missed) = (from, true);
                 Ok(())
@@ -645,6 +661,24 @@ impl Vcpu<'_> {
     fn interpret(&mut self) -> Result<(), Stop> {
         (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
         self.instruction()
+    }
+
+    /// The same for one that is decoded. `behind`: it follows an access that a block was left for.
+    fn known(&mut self, plain: Plain, behind: bool) -> Result<(), Stop> {
+        (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
+        let at = self.regs.get().rip;
+        let done = self.plain(plain);
+        if behind {
+            self.go_behind(at);
+        }
+        done
+    }
+
+    /// Notes where the interpreter goes on after the instruction at `at`, unless that has faulted or jumped. For one that repeats that is
+    /// `at` again.
+    fn go_behind(&mut self, at: u64) {
+        let next = self.regs.get().rip;
+        self.ahead.behind = (next.wrapping_sub(at) <= MAX_LEN as u64).then_some(next);
     }
 }
 
