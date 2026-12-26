@@ -356,7 +356,8 @@ pub struct StepPlan {
 impl StepPlan {
     /// A step of `by` ticks from guest time `from`.
     pub fn new(from: u64, by: u64) -> StepPlan {
-        StepPlan { target: from.saturating_add(by), granule: (by / MAX_SUBSTEPS).max(1) }
+        let n = std::env::var("EMU_MAX_SUB").ok().and_then(|v| v.parse().ok()).unwrap_or(MAX_SUBSTEPS);
+        StepPlan { target: from.saturating_add(by), granule: (by / n).max(1) }
     }
 
     pub fn target(&self) -> u64 {
