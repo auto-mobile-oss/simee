@@ -3233,17 +3233,21 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
 |---|---|---|---|---|
 | Automotive (`34-ext9`, Google APIs) | right | plays, with a fix to its allocator (`sim_core::vendor_fix`) | 0 of 1200 | boots |
 | Automotive (`34-ext9`, Play Store) | right | the decoder stops: its vendor partition is EROFS, which emu writes no fix to | not counted | refused |
-| Phones (`default`, `google_apis`, Play Store) | right | plays, with a fix to its Vulkan driver | 13 of 800 (`google_apis`) | refused |
+| Phones (`default`, `google_apis`, Play Store) | right | plays, with a fix to its Vulkan driver | 0 of 7200 with #5355 fixed, 27 of 4800 before | boots |
 | Wear OS | drawn, but the first boot can say that Wear OS isn't responding, and the sensor service restarts twice | plays, with the same fix | not counted | refused |
 | google-xr | as before | as before | not counted | boots |
 | TV | there is no x86-64 image | | | |
 
-- **The unfinished screenshots** come from the renderer, #5355. An app may export a `VkFence` as a sync
-  fd and destroy the fence at once. The export reaches the renderer through virtio-gpu and the destroy
-  through the ring, so the destroy can be first; the renderer then finds no fence to wait for and says
-  that the GPU is done. A test program saw that on API 34, 35 and 36, for 33 to 183 of 200 fences.
-  `screencap` was right in all 1200 captures on API 35 and 800 on API 36, so their ANGLE doesn't seem to
-  destroy the fence early.
+- **Unfinished screenshots** came from the renderer (#5355), and the phones need the renderer that fixes it. An app
+  may export a `VkFence` as a sync fd and destroy the fence at once. The export reaches the renderer through
+  virtio-gpu and the destroy through the ring, so the destroy could be first; the renderer then found no fence to wait
+  for and said that the GPU was done. With the fix, a test program saw that for 0 of 800 fences on `default`
+  and `google_apis`; without it, for 308 of 800. The counts above are of the home screen on a busy 4-CPU runner,
+  1600 a phone image and renderer (22 bad on `default`, 4 on `google_apis`, 1 on the Play Store image before), and with
+  the fix also 1200 of Settings on `default` and `google_apis` each. `screencap` was right in all 1200
+  captures on API 35 and 800 on API 36 before the fix.
+- **Which phones:** those whose Vulkan driver is the build that was checked (`known_34_driver`): `default` r4,
+  `google_apis` r14, the Play Store's r14, and its extension levels 8, 10 (r2), 11 and 12. Another build is refused.
 - **Video:** the image's software decoder writes its pictures through the renderer's YUV cache and crashes without
   it. Its pictures are YV12, and the allocator of every API 34 image records no format for them. Automotive's
   Vulkan driver, like API 35's, tells ANGLE that missing format, and SurfaceFlinger aborts (#1542). So `emu` keeps
