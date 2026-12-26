@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 
 use emu_x86cpu::CodeMode;
-use emu_x86gen::{Exit, ExitKind, FlagsAt, Key, Point, Unit};
+use emu_x86gen::{Exit, ExitKind, FlagsAt, Key, Point, SHARED_INNER, Unit, shared_key};
 
 use super::*;
 
@@ -162,6 +162,78 @@ fn a_block_is_found_by_its_whole_key_and_the_first_one_stays() {
     for other in [Key { pc: k.pc + 1, ..k }, Key { frame: 0, ..k }, Key { mode: CodeMode(MODE | 1 << 7), ..k }, Key { frame: 7, ..k }] {
         assert_eq!(r.find(&other), None, "{other:x?}");
     }
+}
+
+/// User code of `key`'s page at another address.
+fn at_page(key: &Key, page: u64) -> Key {
+    Key { pc: VA + page * 4096 + key.pc % 4096, ..*key }
+}
+
+#[test]
+fn code_gets_a_shared_block_at_its_second_address_and_one_of_its_own_when_it_asks() {
+    let r = Rig::new(1 << 16);
+    let inside = || r.grace.enter(0).expect("nobody stops it");
+    let form = |key: &Key, own| r.cache.find_form(&inside(), key, own).map(|f| (f.block.id, f.shared));
+    let publish = |key: &Key| r.publish(key, &unit(16, 0, 8, &[])).expect("room");
+    let first = key(1, 0x40);
+    let [second, third] = [5, 9].map(|page| at_page(&first, page));
+
+    assert_eq!((form(&first, false), r.cache.shared_form(&first, false)), (None, None), "at one address alone");
+    let own = publish(&first);
+    assert_eq!(form(&first, false), Some((own, false)));
+    // Other code of the same page too.
+    let beside = Key { pc: first.pc + 0x80, ..first };
+    assert_eq!(r.cache.shared_form(&beside, false), None);
+
+    let key_of_all = r.cache.shared_form(&second, false).expect("it is elsewhere");
+    assert_eq!(r.cache.shared_form(&second, true), None, "it asked for its own");
+    assert_eq!(shared_key(&third), Some(key_of_all));
+    let shared = publish(&key_of_all);
+    for key in [&second, &third] {
+        assert_eq!((form(key, false), form(key, true)), (Some((shared, true)), None));
+    }
+    assert_eq!(form(&first, false), Some((own, false)), "its own goes first");
+
+    let promoted = publish(&third);
+    assert_eq!((form(&third, false), form(&third, true)), (Some((promoted, false)), Some((promoted, false))));
+    assert_eq!(form(&second, false), Some((shared, true)));
+    // Now that is where the page's code is.
+    assert!(r.cache.shared_form(&first, false).is_some() && r.cache.shared_form(&third, false).is_none());
+
+    // A store takes all of them.
+    assert_eq!(r.store(first.frame + 0x40, 1), 3);
+    assert!([&first, &second, &third].into_iter().all(|key| form(key, false).is_none()));
+}
+
+/// The kernel's code, code that isn't 64-bit code, and the end of user mode's half, from where an address relative to the code's could lead
+/// into the hole.
+#[test]
+fn only_user_code_with_room_around_it_is_shared() {
+    let user = key(1, 0x40);
+    assert!(shared_key(&user).is_some_and(|k| k.pc % 4096 == 0x40 && k.mode.own() == user.mode && k.mode != user.mode));
+    let top = Key { pc: (1 << 47) - (1 << 31) + 0x40, ..user };
+    // Without the bits of CPL 3, and of 32-bit code.
+    let kernels = Key { mode: CodeMode(MODE & !0xc), ..user };
+    let short = Key { mode: CodeMode(MODE & !3 | 1), ..user };
+    assert!([top, kernels, short].iter().all(|k| shared_key(k).is_none()));
+}
+
+/// Shared blocks are linked to each other in their page, past the start that says where they are, and never with one for an address.
+#[test]
+fn a_shared_block_is_linked_only_to_shared_ones_and_past_its_start() {
+    let r = Rig::new(1 << 16);
+    let user = key(1, 0x40);
+    let next = Key { pc: user.pc + 0x40, ..user };
+    let [all, next_all] = [&user, &next].map(|k| shared_key(k).expect("user code"));
+    let same = |to: &Key| unit(16, 0, 8, &[(ExitKind::SamePage, to.pc)]);
+    let from = r.publish(&user, &same(&next)).expect("room");
+    let to = r.publish(&next, &unit(16, 0, 8, &[])).expect("room");
+    let from_all = r.publish(&all, &same(&next_all)).expect("room");
+    let to_all = r.publish(&next_all, &unit(16, 0, 8, &[])).expect("room");
+    assert!(!r.link(from, 0, to_all) && !r.link(from_all, 0, to));
+    assert!(r.link(from, 0, to) && r.link(from_all, 0, to_all));
+    assert_eq!(r.m.goes(r.entry(&user) + 8), r.entry(&next));
+    assert_eq!(r.m.goes(r.entry(&all) + 8), r.entry(&next_all) + SHARED_INNER);
 }
 
 #[test]

@@ -34,6 +34,8 @@ pub(crate) mod reason {
     pub const LEAVE: u32 = 9;
     /// A `call` that found the return stack full. It is empty now, and the call hasn't happened.
     pub const FULL: u32 = 10;
+    /// A shared block asks for one of its own address, which is in r11.
+    pub const OWN: u32 = 11;
 }
 
 unsafe extern "C" {
@@ -53,10 +55,11 @@ unsafe extern "C" {
     static simee_x86run_string: u8;
     static simee_x86run_leave: u8;
     static simee_x86run_compare: u8;
+    static simee_x86run_own: u8;
 }
 
 /// The addresses that go in the area, and where.
-pub(crate) fn stubs() -> [(usize, usize); 10] {
+pub(crate) fn stubs() -> [(usize, usize); 11] {
     [
         (area::stub::MISS, (&raw const simee_x86run_miss).addr()),
         (area::stub::POLL, (&raw const simee_x86run_poll).addr()),
@@ -68,6 +71,7 @@ pub(crate) fn stubs() -> [(usize, usize); 10] {
         (area::stub::STRING, (&raw const simee_x86run_string).addr()),
         (area::stub::LEAVE, (&raw const simee_x86run_leave).addr()),
         (area::stub::COMPARE, (&raw const simee_x86run_compare).addr()),
+        (area::stub::OWN, (&raw const simee_x86run_own).addr()),
     ]
 }
 
@@ -90,7 +94,7 @@ pub(crate) fn landing() -> usize {
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
-    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret,string,leave,compare",
+    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret,string,leave,compare,own",
     ".globl simee_x86run_\\name",
     ".hidden simee_x86run_\\name",
     // So that a profile names them.
@@ -312,6 +316,55 @@ std::arch::global_asm!(
     "mov dword ptr gs:[{REASON}], {INTERPRET}",
     "jmp 90f",
     "simee_x86run_exit:",
+    "mov gs:[{GPR}], rax",
+    "lahf",
+    "seto al",
+    "mov gs:[{FLAGS}], ax",
+    // Of a user's block: does the jump cache have one of the other kind, shared or not? There will be no link to that.
+    "mov eax, r10d",
+    "shr eax, 16",
+    "jz 92f",
+    "cmp dword ptr gs:[{REQUEST}], 0",
+    "jne 92f",
+    "mov gs:[{SAVE} + 8], rcx",
+    "mov rax, r11",
+    "shr rax, 12",
+    "xor eax, r11d",
+    "and eax, {JUMPS_MASK}",
+    "cmp gs:[rax + {USER_JUMPS}], r11",
+    "jne 91f",
+    "mov rcx, gs:[rax + {USER_JUMPS} + 8]",
+    "mov eax, r10d",
+    "shr eax, 16",
+    "and eax, 0x7fff",
+    "cmp ecx, eax",
+    "jne 91f",
+    "shr rcx, 32",
+    "add rcx, gs:[{CODE_BASE}]",
+    // How shared ones begin, and no other.
+    "mov eax, [rcx]",
+    "and eax, 0xffffff",
+    "cmp eax, {SHARED_START}",
+    "sete al",
+    "bt r10d, 31",
+    "adc al, 0",
+    "cmp al, 1",
+    "jne 91f",
+    // Instead of the landing's call, which the CPU's own list of returns has.
+    "mov [rsp], rcx",
+    "mov rcx, gs:[{SAVE} + 8]",
+    "movzx eax, word ptr gs:[{FLAGS}]",
+    "add al, 0x7f",
+    "sahf",
+    "mov rax, gs:[{GPR}]",
+    "ret",
+    "91:",
+    "mov rcx, gs:[{SAVE} + 8]",
+    "92:",
+    "movzx eax, word ptr gs:[{FLAGS}]",
+    "add al, 0x7f",
+    "sahf",
+    "mov rax, gs:[{GPR}]",
     "mov dword ptr gs:[{REASON}], {EXIT}",
     "90:",
     // The block's call stays in the CPU's own list of returns until a `ret` takes it out: this one does, and is the only one
@@ -324,6 +377,9 @@ std::arch::global_asm!(
     "mov r10, gs:[{R10}]",
     "ret",
     // Jumped to. r11: the guest address.
+    "simee_x86run_own:",
+    "mov dword ptr gs:[{REASON}], {OWN}",
+    "jmp simee_x86run_landing",
     "simee_x86run_leave:",
     "mov dword ptr gs:[{REASON}], {LEAVE}",
     // The fault handler's landing: it has stored REASON and SITE.
@@ -802,6 +858,8 @@ std::arch::global_asm!(
     JUMPS_MASK = const (area::JUMPS - 1) << 4,
     KERNEL_JUMPS = const area::KERNEL_JUMPS,
     USER_JUMPS = const area::USER_JUMPS,
+    // lea r11, [r11 + disp32]
+    SHARED_START = const 0x9b_8d4d,
     STACK_KERNEL = const area::STACK_ENTRY[0],
     STACK_USER = const area::STACK_ENTRY[1],
     TLB_MASK = const (area::TLB_ENTRIES - 1) * emu_x86math::ENTRY,
@@ -817,6 +875,7 @@ std::arch::global_asm!(
     EXIT = const reason::EXIT,
     INDIRECT = const reason::INDIRECT,
     LEAVE = const reason::LEAVE,
+    OWN = const reason::OWN,
     INDIRECT_POLL = const reason::INDIRECT_POLL,
 );
 
@@ -873,6 +932,7 @@ impl Area {
         self.resume = None;
         let ax = flags::to_ax(self.registers().rflags);
         self.put(own::FLAGS, ax.into());
+        self.put(own::R11, self.registers().rip);
         self.learn_calls();
         self.obey(memory);
         self.go(code, memory, blocks, code.address(at.entry), false, simee_x86run_enter)
@@ -891,6 +951,7 @@ impl Area {
         self.resume = None;
         let ax = flags::to_ax(self.registers().rflags);
         self.put(own::FLAGS, ax.into());
+        self.put(own::R11, self.registers().rip);
         Some(self.go(code, memory, blocks, code.address(entry), false, simee_x86run_enter))
     }
 
@@ -1033,6 +1094,10 @@ impl Area {
                 jump(self);
                 return Left::Interpret;
             }
+            reason::OWN => {
+                jump(self);
+                return Left::Own;
+            }
             _ => {}
         }
         // A fault names its instruction; a call the one after it.
@@ -1041,8 +1106,11 @@ impl Area {
         let (key, point) = blocks.point(offset).unwrap_or_else(|| panic!("no point for the code at {offset:#x} (reason {why})"));
         let saved = self.get_flags(area::SAVED_FLAGS);
         let x87 = self.used_x87();
+        // A shared block's key doesn't say where it is.
+        let shared = key.mode.has(emu_x86cpu::CodeMode::SHARED);
+        let pc = if shared { self.get(area::PAGE_BASE) + key.pc % sys::PAGE as u64 } else { key.pc };
         let s = self.registers_mut();
-        s.rip = key.pc.wrapping_add(point.guest.into());
+        s.rip = pc.wrapping_add(point.guest.into());
         s.rflags = (s.rflags & !rflags::ARITHMETIC) | flags::at(point.flags, host, saved, &s.gpr);
         match why {
             reason::MISS => {

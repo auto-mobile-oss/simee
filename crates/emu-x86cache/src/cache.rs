@@ -212,6 +212,11 @@ impl Cache {
         found.page().or_else(|| self.books().page(found.packed()))
     }
 
+    /// Whether the user code of `key`'s page of RAM was last translated for another virtual address.
+    pub(crate) fn is_elsewhere(&self, key: &Key) -> bool {
+        pack(key).is_some_and(|k| self.books().is_elsewhere(k))
+    }
+
     /// Takes no lock.
     pub fn find(&self, _inside: &Inside<'_>, key: &Key) -> Option<Block> {
         self.table.find(pack(key)?)

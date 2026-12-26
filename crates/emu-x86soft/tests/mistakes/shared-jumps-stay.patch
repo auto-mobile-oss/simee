@@ -1,0 +1,23 @@
+Found by: coherence shared
+Found by: invalidate whatever_is_invalidated_no_stale_block_runs
+Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
+
+--- a/crates/emu-x86soft/src/translate.rs
++++ b/crates/emu-x86soft/src/translate.rs
+@@ -329,15 +329,7 @@ impl Vcpu<'_> {
+         if shared {
+             // From its own page there will be a link, and the jump cache may have a block of this address.
+             if missed && !within {
+-                if !area.has_page(&place.key, place.entry)
+-                    && let Some(id) = code.translator.cache.page(&place.key)
+-                {
+-                    area.set_page(&place.key, place.entry, id);
+-                }
+-                // An invalidation finds the jumps to a page by that.
+-                if area.has_page(&place.key, place.entry) {
+-                    area.set_jump(&place.key, block);
+-                }
++                area.set_jump(&place.key, block);
+             }
+         } else if missed && let Some(id) = self.bus.inside.as_ref().and_then(|i| code.translator.cache.page_of(i, block)) {
+             enter_page(area, &place, id, block);

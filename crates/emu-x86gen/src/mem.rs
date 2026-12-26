@@ -57,6 +57,8 @@ pub(crate) enum Place {
     Stack(i32),
     /// Known when the block is translated: relative to RIP, or absolute.
     Fixed(u64),
+    /// Relative to RIP in a shared block: as if that were in [`SHARED_PAGE`](crate::SHARED_PAGE).
+    Near(u64),
     Other(Sum),
     /// The 4 or 8 bytes with the bit that a register numbers, from a sum on.
     Bit(Sum, u8, u8),
@@ -110,7 +112,7 @@ impl Place {
     /// locked one that crosses a line.
     pub fn fits(self, access: Access) -> bool {
         let within = if access.locked { LINE.into() } else { PAGE };
-        if let Place::Fixed(va) = self { va % within + u64::from(access.size) <= within } else { true }
+        if let Place::Fixed(va) | Place::Near(va) = self { va % within + u64::from(access.size) <= within } else { true }
     }
 
     /// Where bit `number` is, a register's value, counted from here in words of `size` bytes. `None` where this doesn't know a form.
@@ -120,7 +122,7 @@ impl Place {
             Place::Stack(disp) => Place::Bit(Sum { disp, ..sum(Some(RSP)) }, number, size),
             Place::Fixed(va) => Place::Bit(Sum { disp: i32::try_from(va as i64).ok()?, ..sum(None) }, number, size),
             Place::Other(s) => Place::Bit(s, number, size),
-            Place::Bit(..) => return None,
+            Place::Near(_) | Place::Bit(..) => return None,
         })
     }
 
@@ -129,6 +131,7 @@ impl Place {
         match self {
             Place::Stack(disp) => add_constant(asm, STACK, disp),
             Place::Fixed(va) => asm.constant(SCRATCH, va),
+            Place::Near(va) => asm.own_address(SCRATCH, va),
             Place::Other(s) => s.address(asm),
             Place::Bit(s, number, size) => {
                 s.address(asm);
@@ -143,6 +146,11 @@ impl Place {
         match self {
             Place::Stack(disp) => asm.lea(to, Address { base: Some(STACK), index: None, disp }, size),
             Place::Fixed(va) => asm.constant(to, if size == 4 { va & 0xffff_ffff } else { va }),
+            Place::Near(va) => {
+                // Not in `to`, which may be two bytes that leave the others.
+                asm.own_address(SCRATCH, va);
+                asm.lea(to, Address { base: Some(SCRATCH), index: None, disp: 0 }, size);
+            }
             Place::Other(s) | Place::Bit(s, ..) => {
                 let sum = s.registers(asm);
                 asm.lea(to, sum, if s.narrow { 4 } else { size });
@@ -232,7 +240,7 @@ impl Gen<'_> {
             match place {
                 Place::Stack(_) => Tally::Stack,
                 Place::Fixed(_) => Tally::Fixed,
-                Place::Other(_) | Place::Bit(..) => Tally::Table,
+                Place::Near(_) | Place::Other(_) | Place::Bit(..) => Tally::Table,
             },
             1,
         );
@@ -264,7 +272,7 @@ impl Gen<'_> {
                 self.counts.fixed += 1;
                 (self.fixed(va, tag), Rm::at(SCRATCH, (va % PAGE) as i32))
             }
-            Place::Other(_) | Place::Bit(..) => {
+            Place::Near(_) | Place::Other(_) | Place::Bit(..) => {
                 self.counts.table += 1;
                 place.address(&mut self.asm);
                 self.in_a_line(access);

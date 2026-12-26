@@ -208,6 +208,11 @@ pub fn engines() -> Vec<Engine> {
     }
 }
 
+/// Whether user code at several addresses may get blocks for all of them, so that a test can ask whether it did.
+pub fn shares(engine: Engine) -> bool {
+    engine == Engine::Translate && std::env::var("EMU_X86_SHARED").map_or(true, |n| n != "0")
+}
+
 fn segment(selector: u16, attrs: u16) -> Segment {
     Segment { selector, attrs, limit: u32::MAX, base: 0 }
 }

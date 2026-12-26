@@ -10,7 +10,7 @@ use crate::flags::{Flags, needed};
 use crate::link::Go;
 use crate::mem::{Miss, Place};
 use crate::regs::{Home, RCX, RSP, SCRATCH, SCRATCH2, bit, home};
-use crate::{Gen, Tally, area};
+use crate::{Gen, SHARED_EXIT, Tally, area};
 
 /// Where a block goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +104,8 @@ pub(crate) enum Cold {
     Interpret(u32),
     /// A jump or call at this displacement goes to this address in another mode than the block's.
     Away(u32, u64),
+    /// A shared block asks for one of its own at this address. `at` is as for a poll, and guest rcx in [`SCRATCH2`].
+    Own(u32),
     /// Where the `call` whose displacement is at this offset goes, for an address in [`SCRATCH2`].
     Indirect(u32),
 }
@@ -151,8 +153,10 @@ impl Gen<'_> {
                 Cold::Landing(number) => {
                     let exit = self.exits[usize::from(number)];
                     self.asm.land(exit.at);
-                    self.asm.constant(SCRATCH2, exit.target);
-                    self.asm.constant(SCRATCH, number.into());
+                    self.asm.own_address(SCRATCH2, exit.target);
+                    let mode = if self.key.mode.cpl() == 3 { self.key.mode.0 << 16 } else { 0 };
+                    let whose = mode | if self.asm.shared { SHARED_EXIT } else { 0 };
+                    self.asm.constant(SCRATCH, u64::from(u32::from(number) | whose));
                     self.call(area::stub::EXIT);
                 }
                 Cold::Interpret(at) => {
@@ -161,7 +165,7 @@ impl Gen<'_> {
                 }
                 Cold::Away(at, target) => {
                     self.asm.land(at);
-                    self.asm.constant(SCRATCH2, target);
+                    self.asm.own_address(SCRATCH2, target);
                     self.indirect();
                 }
                 Cold::String { at, on, moves, size } => {
@@ -175,6 +179,12 @@ impl Gen<'_> {
                 Cold::Indirect(at) => {
                     self.asm.land(at);
                     self.indirect();
+                }
+                Cold::Own(at) => {
+                    self.asm.land(at);
+                    self.asm.mov(RCX, SCRATCH2);
+                    self.asm.own_address(SCRATCH2, self.key.pc);
+                    self.jump(area::stub::OWN);
                 }
             }
         }
@@ -197,7 +207,7 @@ impl Gen<'_> {
     pub fn interpret(&mut self) {
         let mut uncounted = crate::Counts::default();
         self.flags.bring_back(&mut self.asm, &mut uncounted);
-        self.asm.constant(SCRATCH2, self.key.pc.wrapping_add(self.guest.into()));
+        self.asm.own_address(SCRATCH2, self.key.pc.wrapping_add(self.guest.into()));
         self.jump(area::stub::LEAVE);
     }
 
@@ -315,7 +325,7 @@ impl Gen<'_> {
                 // jrcxz
                 self.asm.bytes(&[0xe3, 0]);
                 let refused = self.asm.here() - 1;
-                self.asm.constant(RCX, next);
+                self.asm.own_address(RCX, next);
                 self.jump(area::stub::SYSCALL);
                 self.asm.land_short(refused);
                 self.asm.mov(RCX, SCRATCH2);
@@ -369,7 +379,7 @@ impl Gen<'_> {
             self.touch();
             self.asm.modrm(Opcode::sized(0xc7, 8), 0, to, Bytes::None, &short.to_le_bytes());
         } else {
-            self.asm.constant(SCRATCH2, next);
+            self.asm.own_address(SCRATCH2, next);
             self.touch();
             self.asm.store(to, SCRATCH2);
         }

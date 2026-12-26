@@ -1,0 +1,349 @@
+//! User code that is at three addresses, where one block is for all but the first of them (docs/design/x86-translator.md section 4): it goes
+//! when its code does, at a device's store and at an eviction. And host memory that goes away is gone for it too.
+
+mod rig;
+
+use std::sync::{Arc, Mutex};
+
+use emu_hvf::{GuestRam, RamRange};
+use iced_x86::IcedError;
+use iced_x86::code_asm::*;
+use rig::*;
+use simee_emu_x86soft::{Board, End, Engine, Machine};
+
+/// One page directory and page table for all the addresses here, a multiple of 1 GiB each.
+const DIRECTORY: u64 = 0x18_0000;
+const PTES: u64 = DIRECTORY + 0x1000;
+const FRAME: u64 = DIRECTORY + 0x2000;
+const FUNCTION: u64 = 0x40;
+/// The first one that runs gets a block of its own, the second one a shared block, and the third one the same.
+const AT: [u64; 3] = [8 << 30, 16 << 30, 24 << 30];
+/// Where the same page tables have [`WINDOW`]'s first page.
+const IN_WINDOW: u64 = 0x1000;
+
+/// A small guest in user mode, whose page of code is at all three addresses.
+fn guest(engine: Engine, code_cache: u32, function: &[u8], write: impl Fn(&mut CodeAssembler) -> Result<(), IcedError>) -> Guest {
+    let code = assemble(64, CODE, |a| {
+        let mut user = a.create_label();
+        a.mov(rax, rsp)?;
+        a.push(i32::from(UDATA))?;
+        a.push(rax)?;
+        // It may use the ports.
+        a.push(0x3002)?;
+        a.push(i32::from(UCODE))?;
+        a.lea(rax, qword_ptr(user))?;
+        a.push(rax)?;
+        a.iretq()?;
+        a.set_label(&mut user)?;
+        write(a)
+    });
+    assert!(code.len() < 0x4_0000);
+    let g = Guest::with(engine, Size { code_cache, ..Size::default() }, &code);
+    for at in AT {
+        g.word(ROOT + 0x1000 + 8 * (at >> 30), DIRECTORY | 7);
+    }
+    g.word(DIRECTORY, PTES | 7);
+    g.word(PTES, FRAME | 7);
+    g.word(PTES + 8 * (IN_WINDOW >> 12), WINDOW | 7);
+    g.ram.write(FRAME + FUNCTION, function).expect("in RAM");
+    g
+}
+
+/// Calls it and says what it answers.
+fn ask(a: &mut CodeAssembler, at: u64) -> Result<(), IcedError> {
+    a.mov(rax, at)?;
+    a.call(rax)?;
+    say(a, eax)
+}
+
+/// `mov eax, n; lea rcx, [rip]; shr rcx, 30; add eax, ecx; ret`: `n`, and which address it is at.
+fn numbered(n: u32) -> Vec<u8> {
+    let [a, b, c, d] = n.to_le_bytes();
+    vec![0xb8, a, b, c, d, 0x48, 0x8d, 0x0d, 0, 0, 0, 0, 0x48, 0xc1, 0xe9, 30, 0x01, 0xc8, 0xc3]
+}
+
+fn answer(n: u32, at: u64) -> u32 {
+    n + (at >> 30) as u32
+}
+
+/// The three, another one first each time.
+fn order(n: u32) -> [u64; 3] {
+    let mut all = AT;
+    all.rotate_left(n as usize % 3);
+    all
+}
+
+/// A device writes the function anew, whichever of the addresses ran first.
+#[test]
+fn a_devices_store_takes_shared_blocks_away_too() {
+    const ROUNDS: u32 = 24;
+    let number = |n: u32| 0x100 * (n + 1);
+    let mut right = Vec::new();
+    for n in 0..ROUNDS {
+        right.extend(order(n / 2).map(|at| answer(number(n), at)));
+        // And once more, by what the lookups have.
+        right.extend(order(n + 1).map(|at| answer(number(n), at)));
+    }
+    for engine in engines() {
+        let g = guest(engine, 8 << 20, &numbered(0), |a| {
+            for n in 0..ROUNDS {
+                a.mov(eax, n)?;
+                a.mov(dx, DEVICE)?;
+                a.out(dx, eax)?;
+                for at in order(n / 2).into_iter().chain(order(n + 1)) {
+                    ask(a, at + FUNCTION)?;
+                }
+            }
+            exit(a)
+        });
+        // Only the number, or all of the function, or the page.
+        let write = |n: u32| match n % 3 {
+            0 => (FRAME + FUNCTION + 1, number(n).to_le_bytes().to_vec()),
+            1 => (FRAME + FUNCTION, numbered(number(n))),
+            _ => {
+                let mut page = vec![0xcc; 4096];
+                page[FUNCTION as usize..][..numbered(0).len()].copy_from_slice(&numbered(number(n)));
+                (FRAME, page)
+            }
+        };
+        assert!(g.ports.writes.set((g.ram.clone(), (0..ROUNDS).map(write).collect())).is_ok());
+        let ran = g.run();
+        assert_eq!((ran.end, ran.said), (End::Stopped, right.clone()), "{engine:?}");
+        let c = ran.counters;
+        assert!(!shares(engine) || c.shared.min(c.shared_found) >= u64::from(ROUNDS), "{c:?}");
+    }
+}
+
+/// The function goes on in a second block, and each address runs it until the first block's exit is linked to that, and until the shared
+/// ones have asked for blocks of its own.
+#[test]
+fn linked_blocks_stay_at_their_address() {
+    const ROUNDS: u32 = 18;
+    let number = |n: u32| 0x100 * (n + 1);
+    // As `numbered`, with a jump over three bytes after the first instruction.
+    let function = |n: u32| {
+        let mut bytes = numbered(n);
+        bytes.splice(5..5, [0xeb, 0x03, 0xcc, 0xcc, 0xcc]);
+        bytes
+    };
+    let right: Vec<u32> =
+        (0..ROUNDS).flat_map(|n| [order(n), order(n)].concat().into_iter().map(move |at| answer(number(n), at))).collect();
+    for engine in engines() {
+        let g = guest(engine, 8 << 20, &function(0), |a| {
+            for n in 0..ROUNDS {
+                a.mov(eax, n)?;
+                a.mov(dx, DEVICE)?;
+                a.out(dx, eax)?;
+                for at in [order(n), order(n)].concat() {
+                    // More often than a link waits.
+                    a.mov(ebx, 1000)?;
+                    let mut again = a.create_label();
+                    a.set_label(&mut again)?;
+                    a.mov(rax, at + FUNCTION)?;
+                    a.call(rax)?;
+                    a.dec(ebx)?;
+                    a.jnz(again)?;
+                    say(a, eax)?;
+                }
+            }
+            exit(a)
+        });
+        let writes = (0..ROUNDS).map(|n| (FRAME + FUNCTION, function(number(n)))).collect();
+        assert!(g.ports.writes.set((g.ram.clone(), writes)).is_ok());
+        let ran = g.run();
+        assert_eq!((ran.end, ran.said), (End::Stopped, right.clone()), "{engine:?}");
+        let c = ran.counters;
+        assert!(!shares(engine) || c.shared.min(c.promoted) >= u64::from(ROUNDS), "{c:?}");
+    }
+}
+
+/// Between two calls of the function other code fills a part of a small cache, from none of it to more than all. So the regions of either
+/// address's block go while the shared one stays, or the other way round, and their places are other blocks' then. Now and then the function
+/// changes as well: what is left of the two has to go.
+#[test]
+fn an_eviction_takes_a_block_and_leaves_the_shared_one() {
+    const ROUNDS: u32 = 96;
+    const FILL: u64 = 2 << 20;
+    const BLOCKS: u32 = 1024;
+    let number = |n: u32| 0x100 * (n / 3 + 1);
+    // Up to a quarter more than all of the chain's blocks, in steps that have nothing to do with a region's size.
+    let blocks = |n: u32| (n * 293) % BLOCKS;
+    let mut right = Vec::new();
+    for n in 0..ROUNDS {
+        let [first, second, third] = order(n / 2).map(|at| answer(number(n), at));
+        right.extend([first, blocks(n), second, third, blocks(n + 1), first, third]);
+    }
+    for engine in engines() {
+        let g = guest(engine, 64 << 10, &numbered(0), |a| {
+            let fill = |a: &mut CodeAssembler, blocks: u32| {
+                a.xor(ebp, ebp)?;
+                a.mov(eax, (FILL + 8 * u64::from(BLOCKS - blocks)) as u32)?;
+                a.call(rax)?;
+                say(a, ebp)
+            };
+            for n in 0..ROUNDS {
+                if n % 3 == 0 {
+                    a.mov(eax, n / 3)?;
+                    a.mov(dx, DEVICE)?;
+                    a.out(dx, eax)?;
+                }
+                let [first, second, third] = order(n / 2).map(|at| at + FUNCTION);
+                ask(a, first)?;
+                fill(a, blocks(n))?;
+                ask(a, second)?;
+                ask(a, third)?;
+                fill(a, blocks(n + 1))?;
+                ask(a, first)?;
+                ask(a, third)?;
+            }
+            exit(a)
+        });
+        // inc ebp; jmp to the next, and at last: ret
+        let mut chain = [0xff, 0xc5, 0xeb, 0x04, 0xcc, 0xcc, 0xcc, 0xcc].repeat(BLOCKS as usize);
+        chain.push(0xc3);
+        g.ram.write(FILL, &chain).expect("in RAM");
+        let writes = (0..ROUNDS.div_ceil(3)).map(|n| (FRAME + FUNCTION + 1, number(3 * n).to_le_bytes().to_vec())).collect();
+        assert!(g.ports.writes.set((g.ram.clone(), writes)).is_ok());
+        let ran = g.run();
+        assert_eq!((ran.end, ran.said), (End::Stopped, right.clone()), "{engine:?}");
+        let c = ran.counters;
+        assert!(engine == Engine::Interpret || c.evictions >= 64, "{c:?}");
+        assert!(!shares(engine) || c.shared.min(c.shared_found) >= 16, "{c:?}");
+    }
+}
+
+// ---- host memory that is mapped for the guest
+
+const WINDOW: u64 = 0x1000_0000;
+const LEN: u64 = 0x4000;
+const READ: u64 = 0x800;
+
+/// Writes there without a word, as the renderer does.
+const WRITE: u32 = 0x71;
+const UNMAP: u32 = 0x72;
+const MAP: u32 = 0x73;
+
+/// A board that does so when the guest writes to those ports, on the vCPU's own thread.
+struct Host {
+    ports: Arc<Ports>,
+    machine: Arc<Machine>,
+    /// It stays when the window goes: who still reads it finds what was written last.
+    memory: Arc<GuestRam>,
+    /// What each write to a port of these leaves, and where in the window.
+    writes: Mutex<std::vec::IntoIter<Write>>,
+}
+
+impl Host {
+    fn map(&self) {
+        let window = Arc::new(RamRange::new(self.memory.clone(), 0, LEN as usize).expect("in RAM"));
+        self.machine.map_host(window, WINDOW).expect("nothing is there");
+    }
+}
+
+impl Board for Host {
+    fn mmio_read(&self, cpu: usize, at: u64, into: &mut [u8]) {
+        self.ports.mmio_read(cpu, at, into);
+    }
+    fn mmio_write(&self, cpu: usize, at: u64, from: &[u8]) {
+        self.ports.mmio_write(cpu, at, from);
+    }
+    fn port_read(&self, cpu: usize, port: u16, into: &mut [u8]) {
+        self.ports.port_read(cpu, port, into);
+    }
+    fn port_write(&self, cpu: usize, port: u16, from: &[u8]) {
+        let port_is = u32::from(port);
+        if port_is == UNMAP {
+            self.machine.unmap_host(WINDOW, LEN).expect("mapped");
+        }
+        if [WRITE, UNMAP, MAP].contains(&port_is) {
+            let (at, bytes) = self.writes.lock().expect("no panic").next().expect("one for each");
+            self.memory.write(at, &bytes).expect("in the window");
+        }
+        if port_is == MAP {
+            self.map();
+        }
+        self.ports.port_write(cpu, port, from);
+    }
+    fn eoi(&self, vector: u8) {
+        self.ports.eoi(vector);
+    }
+}
+
+fn out(a: &mut CodeAssembler, port: u32) -> Result<(), IcedError> {
+    a.mov(dx, port)?;
+    a.out(dx, al)
+}
+
+/// Runs it with the window mapped and `writes` there, the first before it starts.
+fn run_with_window(g: &Guest, writes: Vec<Write>) -> (End, Vec<u32>) {
+    let memory = Arc::new(GuestRam::new(0, 1 << 20).expect("RAM"));
+    let mut writes = writes.into_iter();
+    let (at, bytes) = writes.next().expect("the first");
+    memory.write(at, &bytes).expect("in the window");
+    let host = Host { ports: g.ports.clone(), machine: g.machine.clone(), memory, writes: Mutex::new(writes) };
+    host.map();
+    let (done, wait) = std::sync::mpsc::channel();
+    // A guest that went astray is left to itself.
+    std::thread::spawn(move || done.send(host.machine.run(0, &host).expect("it runs once")));
+    let end = wait.recv_timeout(g.patience).expect("it ends");
+    (end, g.ports.said.lock().expect("no panic").clone())
+}
+
+/// The blocks read the window, which goes away and comes back. Each address finds the board there meanwhile.
+#[test]
+fn host_memory_goes_away_for_shared_blocks_too() {
+    // mov eax, [r8 + READ]; ret
+    let function = [0x41, 0x8b, 0x80, 0x00, 0x08, 0x00, 0x00, 0xc3];
+    const { assert!(READ == 0x800) }
+    let [first, gone, second] = [0x1234_5678u32, 0x6e6e_6e6e, 0x2345_6789];
+    // What the board of these tests answers: the address.
+    let board = (WINDOW + READ) as u32;
+    for engine in engines() {
+        let g = guest(engine, 8 << 20, &function, |a| {
+            a.mov(r8, WINDOW)?;
+            let all = |a: &mut CodeAssembler| {
+                // The second time each has its page in the TLB.
+                [AT, AT].concat().into_iter().try_for_each(|at| ask(a, at + FUNCTION))
+            };
+            all(a)?;
+            out(a, UNMAP)?;
+            all(a)?;
+            out(a, MAP)?;
+            all(a)?;
+            exit(a)
+        });
+        let writes = [first, gone, second].map(|v| (READ, v.to_le_bytes().to_vec())).to_vec();
+        let ran = run_with_window(&g, writes);
+        let right = [first, board, second].into_iter().flat_map(|v| [v; 6]).collect();
+        assert_eq!(ran, (End::Stopped, right), "{engine:?}");
+        assert!(!shares(engine) || g.machine.counters(0).shared > 0, "{engine:?}");
+    }
+}
+
+/// Code in the window itself. Whoever has that memory writes there without a word, so no block is made of it, shared or not: it would run
+/// what was there.
+#[test]
+fn code_in_host_memory_is_never_shared() {
+    let at = AT.map(|at| at + IN_WINDOW + FUNCTION);
+    let numbers = [0x100, 0x200, 0x300, 0x400];
+    for engine in engines() {
+        let g = guest(engine, 8 << 20, &numbered(0), |a| {
+            let all = |a: &mut CodeAssembler| [at, at].concat().into_iter().try_for_each(|at| ask(a, at));
+            all(a)?;
+            out(a, WRITE)?;
+            all(a)?;
+            // The next write is made while nothing is mapped, and the one after that before it is mapped again.
+            out(a, UNMAP)?;
+            out(a, MAP)?;
+            all(a)?;
+            exit(a)
+        });
+        let ran = run_with_window(&g, numbers.map(|n| (FUNCTION, numbered(n))).to_vec());
+        let right = [numbers[0], numbers[1], numbers[3]]
+            .into_iter()
+            .flat_map(|n| [at, at].concat().into_iter().map(move |at| answer(n, at)))
+            .collect();
+        assert_eq!(ran, (End::Stopped, right), "{engine:?}");
+        assert_eq!(g.machine.counters(0).shared, 0, "{engine:?}: the rest of the guest is at one address");
+    }
+}

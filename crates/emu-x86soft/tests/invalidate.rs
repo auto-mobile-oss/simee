@@ -1888,7 +1888,7 @@ fn whatever_is_invalidated_no_stale_block_runs() {
     let seeds = number("SIMEE_X86_INVALIDATE_SEEDS").unwrap_or(if full() { MANY_SEEDS } else { SEEDS });
     let driver = driver();
     let mut wrong = String::new();
-    let (mut failed, mut ran_seeds, mut across) = (0, 0, 0);
+    let (mut failed, mut ran_seeds, mut across, mut shared) = (0, 0, 0, 0);
     let (mut walks, mut long, mut visits, mut faults, mut thrown, mut evictions, mut invalidated) = (0, 0, 0, 0, 0, 0, 0);
     for seed in first..first + seeds {
         if failed >= MOST_WRONG {
@@ -1905,6 +1905,7 @@ fn whatever_is_invalidated_no_stale_block_runs() {
             let (ran, late) = g.run_or_stop(|| ());
             evictions += ran.counters.evictions;
             invalidated += ran.counters.invalidated;
+            shared += ran.counters.shared_found;
             let Some((right, what)) = compare(&g, &made, &ran.end, late) else { continue };
             failed += 1;
             let _ = writeln!(
@@ -1925,7 +1926,8 @@ fn whatever_is_invalidated_no_stale_block_runs() {
     }
     println!(
         "{walks} walks, {long} of them long, through {visits} functions, {across} into the next page in the middle of an instruction, with \
-         {faults} page faults; {thrown} thrown away; {evictions} evictions, {invalidated} blocks taken away"
+         {faults} page faults; {thrown} thrown away; {evictions} evictions, {invalidated} blocks taken away, {shared} \
+         times a shared one was found"
     );
     assert!(failed == 0, "{failed} runs of {ran_seeds} seeds were wrong\n{wrong}");
     // In the usual run the programs are about functions that run, not about faults, and some have a small cache. Other seeds may have
@@ -1934,6 +1936,7 @@ fn whatever_is_invalidated_no_stale_block_runs() {
         assert!(walks >= seeds * WALKS as u64 && long * 4 > walks && faults * 4 < visits && across * 100 > visits);
         assert!(!engines().contains(&Engine::Translate) || evictions > 40);
     }
+    assert!(!engines().into_iter().any(shares) || seeds < SEEDS || shared > 0, "no block was shared");
 }
 
 /// Lines of what happened before a wrong result.

@@ -1,0 +1,25 @@
+Found by: shared a_devices_store_takes_shared_blocks_away_too
+Found by: coherence shared
+
+--- a/crates/emu-x86cache/src/books.rs
++++ b/crates/emu-x86cache/src/books.rs
+@@ -470,10 +470,17 @@ impl Books {
+     pub fn remove_lines(&mut self, table: &Table, frame: u64, lines: u64, host: &dyn Host) -> Vec<Range<u32>> {
+         let mut gone = Vec::new();
+         let mut b = self.frames.get(&frame).map_or(NONE, |f| f.first);
++        let is_shared = |k: Packed| k.mode() & u64::from(CodeMode::SHARED) != 0;
++        let mut all = Vec::new();
+         while let Some(at) = b.get() {
++            all.push(at);
++            b = self.block(at).next;
++        }
++        let shared: Vec<u64> = all.iter().map(|&at| self.indexed(at).packed()).filter(|&k| is_shared(k)).map(|k| k.pc % 4096).collect();
++        for at in all {
+             let r = *self.block(at);
+-            b = r.next;
+-            if line_mask(self.indexed(at).packed().pc, r.source_len.into()) & lines != 0 {
++            let k = self.indexed(at).packed();
++            if (is_shared(k) || !shared.contains(&(k.pc % 4096))) && line_mask(k.pc, r.source_len.into()) & lines != 0 {
+                 gone.push(self.remove(table, at, None, host));
+             }
+         }

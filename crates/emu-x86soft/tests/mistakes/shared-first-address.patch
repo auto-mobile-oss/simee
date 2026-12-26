@@ -1,0 +1,14 @@
+Found by: guests a_page_of_user_code_at_three_addresses
+
+--- a/crates/emu-x86run/src/enter.rs
++++ b/crates/emu-x86run/src/enter.rs
+@@ -1108,7 +1108,8 @@ impl Area {
+         let x87 = self.used_x87();
+         // A shared block's key doesn't say where it is.
+         let shared = key.mode.has(emu_x86cpu::CodeMode::SHARED);
+-        let pc = if shared { self.get(area::PAGE_BASE) + key.pc % sys::PAGE as u64 } else { key.pc };
++        let pc = key.pc;
++        let _ = shared;
+         let s = self.registers_mut();
+         s.rip = pc.wrapping_add(point.guest.into());
+         s.rflags = (s.rflags & !rflags::ARITHMETIC) | flags::at(point.flags, host, saved, &s.gpr);

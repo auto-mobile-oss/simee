@@ -244,6 +244,7 @@ coherence! {
     first_translation, long_first_translation, 20_000, first_translations;
     device, long_device, 2_000, devices;
     alias, long_alias, 1_000, aliases;
+    shared, long_shared, 500, shared_blocks;
     protect, long_protect, 500, protects;
     cow, long_cow, 300, cows;
     huge, long_huge, 100, huges;
@@ -284,6 +285,8 @@ mod act {
     pub const CALL: i32 = 3;
     /// Has CR4.SMEP and CR4.SMAP as in rdi.
     pub const GUARD: i32 = 4;
+    /// [`CALL`] in user mode.
+    pub const USER_CALL: i32 = 5;
 }
 
 const STORE: i32 = 0;
@@ -504,6 +507,7 @@ fn routines(a: &mut CodeAssembler, how: &How, near: Option<u64>, c: &Calls) -> R
 
     // What each vCPU does when it is asked.
     let (mut must, mut space, mut guard) = (a.create_label(), a.create_label(), a.create_label());
+    let (mut user_call, mut called, mut returned) = (a.create_label(), a.create_label(), a.create_label());
     at(a, &mut do_it)?;
     a.test(r8d, r8d)?;
     a.je(exact)?;
@@ -513,10 +517,21 @@ fn routines(a: &mut CodeAssembler, how: &How, near: Option<u64>, c: &Calls) -> R
     a.je(space)?;
     a.cmp(r8d, act::GUARD)?;
     a.je(guard)?;
+    a.cmp(r8d, act::USER_CALL)?;
+    a.je(user_call)?;
     // Some of the functions tell what they were by the carry flag.
     a.clc()?;
     a.call(rdi)?;
     judge(a, wrong, 6, true)?;
+    a.lock().inc(dword_ptr(CHECKS))?;
+    a.ret()?;
+    at(a, &mut user_call)?;
+    to_user(a, how, called, returned)?;
+    at(a, &mut called)?;
+    a.call(rdi)?;
+    a.syscall()?;
+    at(a, &mut returned)?;
+    judge(a, wrong, 9, true)?;
     a.lock().inc(dword_ptr(CHECKS))?;
     a.ret()?;
     at(a, &mut space)?;
@@ -2076,6 +2091,81 @@ fn aliases(rounds: u32) {
         g.word(DIRECTORY + 24, (FRAME & !(CHUNK - 1)) | 0x83);
         g.word(WHAT, SMALL);
         drive("alias", &how, g, rounds * 8, alone);
+    }
+}
+
+/// User code at three addresses, one block for all but the first of them. It is changed by a store to each address, and one address after
+/// the other gets another page for a while. Then only that one's code is another. The fourth is over the end of its page, and each address
+/// has another next page there.
+fn shared_blocks(rounds: u32) {
+    const AT: [u64; 3] = [VA + 0x1_0000, VA + 0x3_0000, VA + 0x5_0000];
+    const EDGE: u64 = PAGE - 3;
+    let entry = |at: u64| PTES + 8 * ((at - VA) / PAGE);
+    for how in ways(&[1, 2, 4]) {
+        let g = guest(&how, None, None, |a, c| {
+            let all = |a: &mut CodeAssembler, first: usize| (0..3).try_for_each(|n| ask_page(a, c, AT[(first + n) % 3]));
+            // The code is at another address than the store, so this has to be (SDM 10.1.3).
+            let number = |a: &mut CodeAssembler, at: u64| {
+                next(a)?;
+                renumber(a, place(at), r12d)?;
+                cpuid(a)
+            };
+            let map = |a: &mut CodeAssembler, at: u64, frame: u64| {
+                set_word(a, entry(at), frame | 7)?;
+                shoot(a, c, at, Flush::Invlpg)
+            };
+            // What the instruction at the end has from the next page.
+            let half = |a: &mut CodeAssembler, n: usize, to: AsmRegister32| a.lea(to, dword_ptr(r12 + 0x1000 * n as i32));
+            a.xor(r12d, r12d)?;
+            repeat(a, rounds, |a| {
+                for first in 0..3 {
+                    number(a, AT[first])?;
+                    all(a, first)?;
+                    all(a, first + 1)?;
+                    // One of them is another page's for a while.
+                    let moved = AT[(first + 1) % 3];
+                    next(a)?;
+                    fill(a, place(frame(2)), r12d)?;
+                    map(a, moved, frame(2))?;
+                    ask_page(a, c, moved)?;
+                    for at in [AT[first], AT[(first + 2) % 3]] {
+                        a.lea(ebp, dword_ptr(r12 - 1))?;
+                        ask_page(a, c, at)?;
+                    }
+                    // And the page changes meanwhile, which it finds when it is back.
+                    number(a, AT[first])?;
+                    for at in [AT[first], AT[(first + 2) % 3]] {
+                        ask_page(a, c, at)?;
+                    }
+                    map(a, moved, frame(1))?;
+                    all(a, first + 1)?;
+                    for n in 0..3 {
+                        half(a, n, eax)?;
+                        a.mov(word_ptr(frame(3 + n as u64)), ax)?;
+                    }
+                    cpuid(a)?;
+                    for n in [first, (first + 1) % 3, (first + 2) % 3] {
+                        half(a, n, ebp)?;
+                        a.shl(ebp, 16)?;
+                        a.mov(edi, (AT[n] + EDGE) as u32)?;
+                        ask(a, c, act::USER_CALL)?;
+                    }
+                    round(a)?;
+                }
+                Ok(())
+            })
+        });
+        put(&g, frame(1), 0);
+        // mov eax, n << 16; ret
+        g.ram.write(frame(1) + EDGE, &[0xb8, 0, 0]).expect("in RAM");
+        for (at, next) in AT.into_iter().zip(3..) {
+            g.word(entry(at), frame(1) | 7);
+            g.word(entry(at + PAGE), frame(next) | 7);
+            g.ram.write(frame(next), &[0, 0, 0xc3]).expect("in RAM");
+        }
+        let g = drive("shared", &how, g, rounds * 3, alone);
+        let (shared, found) = (0..how.cpus).map(|cpu| g.machine.counters(cpu)).fold((0, 0), |s, c| (s.0 + c.shared, s.1 + c.shared_found));
+        assert!(!shares(how.mode.engine) || shared.min(found) >= u64::from(rounds), "{how:?}: {shared} made and {found} found");
     }
 }
 

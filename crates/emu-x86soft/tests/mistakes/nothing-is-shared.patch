@@ -1,0 +1,15 @@
+Found by: shared a_devices_store_takes_shared_blocks_away_too
+Found by: coherence shared
+Found by: invalidate whatever_is_invalidated_no_stale_block_runs
+Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
+
+--- a/crates/emu-x86cache/src/forms.rs
++++ b/crates/emu-x86cache/src/forms.rs
+@@ -29,6 +29,6 @@ impl Cache {
+ 
+     /// The key of the shared block to make for `key`, where [`Cache::find_form`] found nothing. `None`: it is to be one for its address.
+     pub fn shared_form(&self, key: &Key, own: bool) -> Option<Key> {
+-        shared_key(key).filter(|_| !own && self.is_elsewhere(key))
++        shared_key(key).filter(|_| false && !own && self.is_elsewhere(key))
+     }
+ }

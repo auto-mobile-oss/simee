@@ -498,6 +498,7 @@ impl Cpu {
                     self.area.take_requests();
                     self.seen.requests += 1;
                 }
+                Left::Own => unreachable!("no block is shared"),
                 // The program's last was an `sti`, and what comes behind it would be the interpreter's.
                 Left::Interpret if !program.insns.contains_key(&self.area.registers().rip) => {}
                 // What a machine does with these: the interpreter runs the instruction, and faults if it does.

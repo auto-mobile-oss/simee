@@ -44,7 +44,7 @@
 //! | [`MISS`](area::stub::MISS) | `call` | linear address | [`area::access`] | with the host address |
 //! | [`POLL`](area::stub::POLL) | `call` | | | with everything as it was |
 //! | [`INTERPRET`](area::stub::INTERPRET) | `call` | | | never |
-//! | [`EXIT`](area::stub::EXIT) | `call` | the exit's number | guest address to go to | never |
+//! | [`EXIT`](area::stub::EXIT) | `call` | the exit's number, and [`SHARED_EXIT`] | guest address to go to | never |
 //! | [`X87`](area::stub::X87) | `call` | | | with everything as it was |
 //! | [`STRING`](area::stub::STRING) | `call` | the offset of the TLB | the access word of an element | see below |
 //! | [`COMPARE`](area::stub::COMPARE) | `call` | the offset of the TLB | the access word of an element | see below |
@@ -250,6 +250,23 @@ pub struct Key {
     pub mode: CodeMode,
 }
 
+/// The virtual page that a shared block's key says: any that no 32-bit constant holds.
+pub const SHARED_PAGE: u64 = 1 << 40;
+/// Where links lead to in a shared block. Its start is for who comes from elsewhere, with the block's address in r11.
+pub const SHARED_INNER: u32 = 16;
+/// With the exit's number in r10: a shared block's. Bits 28:16 have the mode if it is user code, for the jump cache: between a shared block
+/// and one of an address there are no links, and this is the way.
+pub const SHARED_EXIT: u32 = 1 << 31;
+
+/// The key of the block that has `key`'s code at every address. `None` where there can't be one: it is for user code, away from the end of
+/// its half, so that every address relative to its own is canonical.
+pub fn shared_key(key: &Key) -> Option<Key> {
+    const REACH: u64 = (1 << 31) + 2 * emu_x86math::PAGE;
+    let is = key.mode.cpl() == 3 && key.mode.size() == CodeSize::Bits64 && key.pc < (1 << 47) - REACH;
+    let pc = SHARED_PAGE + key.pc % emu_x86math::PAGE;
+    is.then_some(Key { pc, frame: key.frame, mode: CodeMode(key.mode.0 | CodeMode::SHARED) })
+}
+
 /// Host instructions the generator may use besides x86-64-v2, and what else is one choice for all blocks.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostCpu {
@@ -364,6 +381,8 @@ fn generate_any(
     out: &mut Unit,
     counts: &mut Counts,
 ) -> Result<(), Interpret> {
+    let shared = key.mode.has(CodeMode::SHARED);
+    let key = &Key { mode: key.mode.own(), ..*key };
     if key.mode.size() != CodeSize::Bits64 || key.mode.has(CodeMode::ALIGN) {
         return Err(Interpret);
     }
@@ -377,8 +396,8 @@ fn generate_any(
         }
     };
     let unknown = decode(host, model, key, code, most, &mut kept.block);
-    let Kept { block, cold } = kept;
-    if block.is_empty() || beyond.is_some() && block[0].insn.len() <= source.len() {
+    let Kept { mut block, cold } = kept;
+    if block.is_empty() || shared && !make_near(&mut block) || beyond.is_some() && block[0].insn.len() <= source.len() {
         KEPT.set(Kept { block, cold });
         return Err(Interpret);
     }
@@ -389,7 +408,7 @@ fn generate_any(
     counts.instructions += block.len() as u64;
     let mut g = Gen {
         host,
-        asm: Asm { code: &mut out.code },
+        asm: Asm { code: &mut out.code, shared, far: false },
         exits: &mut out.exits,
         points: &mut out.points,
         counts,
@@ -403,6 +422,9 @@ fn generate_any(
         fenced: false,
         cold,
     };
+    if shared {
+        g.shared_start();
+    }
     g.tally_block(&block);
     if let Some(b) = beyond {
         g.goes_on(&b, block[0].insn.len() - source.len());
@@ -432,12 +454,29 @@ fn generate_any(
     }
     g.counts.hot += u64::from(g.asm.here());
     g.mode = key.mode;
-    let outer = page.map(|number| g.outer(number));
+    let outer = page.filter(|_| !shared).map(|number| g.outer(number));
     g.finish();
     g.cold.clear();
+    let far = g.asm.far;
     KEPT.set(Kept { block, cold: g.cold });
     out.outer = outer;
-    Ok(())
+    if far { Err(Interpret) } else { Ok(()) }
+}
+
+/// Has the block's accesses relative to RIP go by the area's word. False where one is relative to EIP: that is no distance from its page.
+fn make_near(block: &mut [Decoded]) -> bool {
+    for d in block {
+        let Some(m) = d.insn.mem().filter(|m| m.rip_relative) else { continue };
+        if m.addr_size == 4 {
+            return false;
+        }
+        if let Some((place, _)) = &mut d.shape.memory
+            && let mem::Place::Fixed(va) = *place
+        {
+            *place = mem::Place::Near(va);
+        }
+    }
+    true
 }
 
 /// Room for a block's parts, which the next one uses again.
@@ -581,6 +620,8 @@ pub mod area {
         pub const LEAVE: usize = 0x8e8;
         /// `repe cmps` and `repne scas`.
         pub const COMPARE: usize = 0x8f0;
+        /// A shared block asks for one of its own address, which is in r11.
+        pub const OWN: usize = 0x8f8;
     }
 
     /// A 64-bit word each: the `CodeMode` that `syscall` and `sysretq` lead to, or 0.
@@ -594,6 +635,11 @@ pub mod area {
     pub const CODE_BASE: usize = 0x8a8;
     /// From here to the kernel's TLB is the runtime's own.
     pub const RUNTIME: usize = 0x900;
+
+    /// The page that the shared block the vCPU is in is at, or was last.
+    pub const PAGE_BASE: usize = 0xff0;
+    /// How many more runs of shared blocks until one asks for its own. 4 bytes.
+    pub const SHARED_LEFT: usize = 0xff8;
 
     /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
     pub const TALLY: usize = 0xe80;

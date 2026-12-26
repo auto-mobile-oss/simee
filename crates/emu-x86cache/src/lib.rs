@@ -33,6 +33,7 @@
 
 mod books;
 mod cache;
+mod forms;
 mod grace;
 mod host;
 mod index;
@@ -42,6 +43,7 @@ mod table;
 mod waited;
 
 pub use cache::{Block, BlockId, Cache, Evictions, Link, Linked, PageId, Refused, Removed, Settling, Source, Watched};
+pub use forms::Form;
 #[cfg(feature = "tear")]
 pub use grace::Claim;
 pub use grace::{Exclusive, Grace, Inside, Polled, Waiting};

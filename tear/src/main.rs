@@ -50,6 +50,7 @@ mod x86_ioapic_refused;
 mod x86_timers;
 mod x86cache;
 mod x86serialize;
+mod x86shared;
 mod x86smp;
 
 fn main() {
@@ -110,6 +111,7 @@ fn main() {
         Box::new(image_caches::ImageCachesTest),
     ];
     tests.extend(x86serialize::tests().map(|t| Box::new(t) as Box<dyn tear_host::ErasedTest>));
+    tests.extend(x86shared::tests().map(|t| Box::new(t) as Box<dyn tear_host::ErasedTest>));
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");
         std::process::exit(1);

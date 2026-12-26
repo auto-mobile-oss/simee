@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Timed, Wait};
+use emu_x86cache::{Block, BlockId, Cache, Form, Host, Inside, Link, Linked, PageId, Patch, Refused, Timed, Wait};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, Exception, rflags};
 use emu_x86dec::{Fault, MAX_LEN, Mode, Model};
 use emu_x86gen::{Beyond, HostCpu, Key, Point, Unit, generate, generate_across};
@@ -51,6 +51,9 @@ pub(crate) struct Translator {
     /// By vCPU.
     areas: Box<[Slot]>,
     pub cpu: HostCpu,
+    /// `EMU_X86_SHARED`: user code at several addresses gets blocks for all of them, and one of so many runs of those asks for a block of
+    /// its own address. 0: every block is for one address.
+    pub shared: u32,
     /// `EMU_X86_CHECK`: how many of a block's runs are checked. 0: that is off.
     pub check: u32,
 }
@@ -64,13 +67,23 @@ impl Translator {
             Ok(n) => n.parse().map_err(|_| Error::Unavailable("EMU_X86_CHECK isn't a number".into()))?,
             Err(_) => 0,
         };
+        let shared = match std::env::var("EMU_X86_SHARED") {
+            Ok(n) => n.parse().map_err(|_| Error::Unavailable("EMU_X86_SHARED isn't a number".into()))?,
+            Err(_) => RUNS_SHARED,
+        };
         let cache = Cache::new(bytes, ram_pages, cpus).ok_or_else(|| Error::Unavailable("too small a code cache".into()))?;
-        let area = |_| Area::new(offered).map(|a| Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) });
+        let area = |_| {
+            let mut a = Area::new(offered)?;
+            // A block that is checked can't ask: that is no instruction. `checked` does it.
+            a.count_shared(if check == 0 { shared } else { u32::MAX });
+            Ok::<_, Error>(Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) })
+        };
         Ok(Translator {
             cache,
             code,
             areas: (0..cpus).map(area).collect::<Result<_, _>>()?,
             cpu: HostCpu { count: wanted(), ..HostCpu::default() },
+            shared,
             check,
         })
     }
@@ -84,6 +97,10 @@ impl Translator {
         self.areas[cpu].area.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
+
+/// One of so many runs of shared blocks asks for a block of its own address. Between 64 and 1,024 a boot and a program's start took
+/// much the same.
+const RUNS_SHARED: u32 = 512;
 
 /// A translator with the vCPUs it has to reach.
 #[derive(Clone, Copy)]
@@ -206,6 +223,12 @@ pub(crate) struct Ahead {
     from: Option<(BlockId, u16)>,
     /// Links to blocks that are too new for one, and how often each was taken.
     links: Vec<(Link, u32)>,
+    /// That is a shared block's.
+    from_shared: bool,
+    /// The block at RIP is to be made for its address.
+    own: bool,
+    /// Runs of shared blocks since one last asked for that, where they are checked.
+    shared_runs: u32,
     /// It left for want of a block, so the area has no way to the next one.
     missed: bool,
     /// The last instruction was the interpreter's. Those come in runs, so the next one's name is looked up before a block's.
@@ -269,6 +292,13 @@ impl Vcpu<'_> {
             self.regs.get_mut().rflags &= !rflags::RF;
         }
         let first = std::mem::take(&mut self.ahead.interpreted);
+        let own = std::mem::take(&mut self.ahead.own);
+        if own
+            && code.translator.check == 0
+            && let Registers::Area(area) = &mut self.regs
+        {
+            area.count_shared(code.translator.shared);
+        }
         // Most often it has been here before.
         if first && let Some(left) = self.start_known(code) {
             return self.go_on(left);
@@ -281,8 +311,9 @@ impl Vcpu<'_> {
         }
         self.because(Why::NoPlace);
         let Some(place) = self.place() else { return self.interpret() };
-        let block = match self.find(code, &place, !first) {
-            Ok(block) => block,
+        let within = self.ahead.from.is_some() && self.ahead.from_shared;
+        let Form { block, shared } = match self.find(code, &place, !first, own) {
+            Ok(found) => found,
             Err(Some(plain)) => {
                 (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
                 self.because(Why::Alone);
@@ -291,12 +322,24 @@ impl Vcpu<'_> {
             Err(None) => return self.interpret(),
         };
         if code.translator.check != 0 {
-            return self.checked(code, block, &place);
+            return self.checked(code, block, shared, &place);
         }
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
-        if (std::mem::take(&mut self.ahead.missed) || first)
-            && let Some(id) = self.bus.inside.as_ref().and_then(|i| code.translator.cache.page_of(i, block))
-        {
+        let missed = std::mem::take(&mut self.ahead.missed) || first;
+        if shared {
+            // From its own page there will be a link, and the jump cache may have a block of this address.
+            if missed && !within {
+                if !area.has_page(&place.key, place.entry)
+                    && let Some(id) = code.translator.cache.page(&place.key)
+                {
+                    area.set_page(&place.key, place.entry, id);
+                }
+                // An invalidation finds the jumps to a page by that.
+                if area.has_page(&place.key, place.entry) {
+                    area.set_jump(&place.key, block);
+                }
+            }
+        } else if missed && let Some(id) = self.bus.inside.as_ref().and_then(|i| code.translator.cache.page_of(i, block)) {
             enter_page(area, &place, id, block);
         }
         if let Some((from, exit)) = self.ahead.from.take() {
@@ -348,6 +391,7 @@ impl Vcpu<'_> {
                 Left::NoBlock { from: None } => ("at an address the jump cache doesn't have", Why::default()),
                 Left::Request => ("for a request", Why::default()),
                 Left::Exception(_) => ("at an exception", Why::default()),
+                Left::Own => ("for a block of its own", Why::default()),
             };
             count.why = why;
             count.leaves(how);
@@ -360,9 +404,17 @@ impl Vcpu<'_> {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
             Left::NoBlock { from } => {
                 (self.ahead.from, self.ahead.missed) = (from, true);
+                if let (Some(_), Registers::Area(area)) = (from, &self.regs) {
+                    self.ahead.from_shared = area.left_shared();
+                }
                 Ok(())
             }
             Left::Request => Ok(()),
+            Left::Own => {
+                // The jump cache gets it instead of the shared one.
+                (self.ahead.own, self.ahead.missed) = (true, true);
+                Ok(())
+            }
             Left::Exception(e) => deliver(self.regs.get_mut(), &mut self.bus, Event::Exception(e)),
         }
     }
@@ -410,11 +462,18 @@ impl Vcpu<'_> {
     /// Another vCPU's store between the two looks like a mistake. So with several, one that differs is only counted, and the block's
     /// next runs keep the others out: they have to agree.
     #[cold]
-    fn checked(&mut self, code: Code<'_>, block: Block, place: &Place) -> Result<(), Stop> {
+    fn checked(&mut self, code: Code<'_>, block: Block, shared: bool, place: &Place) -> Result<(), Stop> {
+        if shared {
+            self.ahead.shared_runs += 1;
+            if self.ahead.shared_runs >= code.translator.shared {
+                (self.ahead.shared_runs, self.ahead.own) = (0, true);
+                return Ok(());
+            }
+        }
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         area.reset_returns();
         // A block whose instruction goes on in the next page looks for that page's number.
-        if let Some(id) = self.bus.inside.as_ref().and_then(|i| code.translator.cache.page_of(i, block)) {
+        if !shared && let Some(id) = self.bus.inside.as_ref().and_then(|i| code.translator.cache.page_of(i, block)) {
             area.set_page(&place.key, place.entry, id);
         }
         let runs = self.ahead.checked.entry(block.id.0).or_default();
@@ -429,7 +488,8 @@ impl Vcpu<'_> {
             let mut stopped = code.inner.grace.exclusive(Some(self.bus.cpu), &|c| code.poke(c));
             let inside = stopped.enter().expect("a vCPU's step");
             // Unless it went away before the others stopped.
-            let block = code.translator.cache.find(&inside, &place.key);
+            let key = if shared { emu_x86gen::shared_key(&place.key).expect("it has a block") } else { place.key };
+            let block = code.translator.cache.find(&inside, &key);
             let ran = block.and_then(|block| self.compared(code, &inside, block, true));
             drop(inside);
             drop(stopped);
@@ -455,7 +515,7 @@ impl Vcpu<'_> {
         match left {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
             Left::Exception(e) => deliver(self.regs.get_mut(), &mut self.bus, Event::Exception(e)),
-            Left::NoBlock { .. } | Left::Request => Ok(()),
+            Left::NoBlock { .. } | Left::Request | Left::Own => Ok(()),
         }
     }
 
@@ -528,18 +588,27 @@ impl Vcpu<'_> {
 
     /// The block for `place`, made now if there is none. Without one the interpreter goes first, with the instruction if it is
     /// known; `ask` is whether to look that up.
-    fn find(&mut self, code: Code<'_>, place: &Place, ask: bool) -> Result<Block, Option<Plain>> {
+    ///
+    /// `own`: a shared one asked for a block of this address.
+    fn find(&mut self, code: Code<'_>, place: &Place, ask: bool, own: bool) -> Result<Form, Option<Plain>> {
         self.bus.counters.lookups += 1;
         let cache = &code.translator.cache;
         self.ahead.removals = cache.removals();
-        if let Some(block) = self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key)) {
-            return Ok(block);
+        let alone = own || code.translator.shared == 0;
+        if let Some(found) = self.bus.inside.as_ref().and_then(|i| cache.find_form(i, &place.key, alone)) {
+            self.bus.counters.shared_found += u64::from(found.shared);
+            return Ok(found);
         }
         if ask && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
             return Err(Some(plain));
         }
         let before = self.bus.counters.spent.enter(Part::Translating);
-        let made = self.make(code, &place.key);
+        let mut made = cache.shared_form(&place.key, alone).map_or(Made::Never, |key| self.make(code, &key));
+        self.bus.counters.shared += u64::from(matches!(made, Made::Block));
+        if let Made::Never = made {
+            made = self.make(code, &place.key);
+            self.bus.counters.promoted += u64::from(own && matches!(made, Made::Block));
+        }
         self.bus.counters.spent.leave(before);
         match made {
             Made::Block => {}
@@ -552,7 +621,7 @@ impl Vcpu<'_> {
         }
         // It went out for that, and what others did meanwhile may have taken the block away again.
         self.ahead.removals = cache.removals();
-        self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key)).ok_or(None)
+        self.bus.inside.as_ref().and_then(|i| cache.find_form(i, &place.key, alone)).ok_or(None)
     }
 
     /// Translates the block at `key`, if that is in RAM. Code in mapped host memory is the interpreter's: whoever else has that memory,
@@ -566,7 +635,8 @@ impl Vcpu<'_> {
         let from = key.pc & (PAGE - 1);
         let most = SOURCE.min((PAGE - from) as usize);
         let mut len = FIRST.min(most);
-        let beyond = self.beyond(code, key, most);
+        // An instruction that goes on in the next page has another one at each address, so a shared block never has one.
+        let beyond = if key.mode.has(CodeMode::SHARED) { None } else { self.beyond(code, key, most) };
         let ahead = &mut self.ahead;
         self.bus.outside(|bus| {
             let cpu = Some(bus.cpu);
@@ -662,7 +732,7 @@ mod tests {
 
     use super::*;
     use crate::Machine;
-    use crate::mmu::tests::{Rig, TABLE, kernel};
+    use crate::mmu::tests::{Rig, TABLE, kernel, user};
 
     /// The interpreter reads other bytes than the block was made from, as if that were wrong.
     #[test]
@@ -724,7 +794,7 @@ mod tests {
         assert_eq!(run(&mut cpu, 0x9_2000), (0, 0));
         cpu.regs.get_mut().rip = AT;
         let place = cpu.place().expect("mapped");
-        let block = cpu.find(code, &place, false).ok().expect("a block").entry;
+        let block = cpu.find(code, &place, false, false).ok().expect("a block").block.entry;
         // As generated code finds the page when the interpreter, just before it, found none.
         let inside = cpu.bus.inside.take().expect("it went in");
         {
@@ -765,12 +835,12 @@ mod tests {
         let code = r.inner.code().expect("a translator");
         cpu.regs.get_mut().rip = ALIAS;
         let place = cpu.place().expect("mapped");
-        let block = cpu.find(code, &place, false).ok().expect("a block");
+        let block = cpu.find(code, &place, false, false).ok().expect("a block").block;
         // As if a lookup had found it.
         let run = |cpu: &mut Vcpu<'_>| {
             let s = cpu.regs.get_mut();
             (s.rip, s.gpr[0], s.gpr[4]) = (ALIAS, 0, 0x9_0800);
-            assert!(cpu.checked(code, block, &place).is_ok());
+            assert!(cpu.checked(code, block, false, &place).is_ok());
             cpu.regs.get_mut().gpr[0]
         };
         // The interpreter's TLB may lose it at any time.
@@ -922,7 +992,7 @@ mod tests {
             assert!(r.inner.memory.write(at, &[0xeb, 0x0e]));
             cpu.regs.get_mut().rip = at;
             let place = cpu.place().expect("mapped");
-            cpu.find(code, &place, false).ok().expect("a block").id
+            cpu.find(code, &place, false, false).ok().expect("a block").block.id
         });
         let links = [0, 1].map(|i| Link { from: ids[i], exit: 0, to: ids[i + 1] });
         for l in links {
@@ -1033,7 +1103,7 @@ mod tests {
         let code = r.inner.code().expect("a translator");
         cpu.regs.get_mut().rip = CODE;
         let place = cpu.place().expect("mapped");
-        assert!(cpu.find(code, &place, false).is_ok());
+        assert!(cpu.find(code, &place, false, false).is_ok());
         assert_eq!(cpu.ahead.unit.source_len as usize, bytes.len());
         // A store to its last line takes it away, and none to the next one does.
         assert_eq!(code.store(CODE + 512, 1, || ()).gone().len(), 0);
@@ -1057,7 +1127,7 @@ mod tests {
         let [mine, other] = [MINE, OTHER].map(|rip| {
             cpu.regs.get_mut().rip = rip;
             let place = cpu.place().expect("mapped");
-            cpu.find(code, &place, false).ok().expect("a block").entry
+            cpu.find(code, &place, false, false).ok().expect("a block").block.entry
         });
         let inside = cpu.bus.inside.take().expect("it went in");
         let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
@@ -1117,7 +1187,7 @@ mod tests {
         let code = r.inner.code().expect("a translator");
         cpu.regs.get_mut().rip = CODE;
         let place = cpu.place().expect("mapped");
-        let block = cpu.find(code, &place, false).ok().expect("a block").entry;
+        let block = cpu.find(code, &place, false, false).ok().expect("a block").block.entry;
         let marked = code.translator.cache.watched(CODE);
         assert_eq!(marked, (1 << (FIRST / 64)) - 1, "what the translator may have read");
 
@@ -1311,7 +1381,10 @@ mod tests {
                             *to = s.clone();
                             to.rip = second + 0x40;
                             cpu.ahead.missed = true;
-                            assert!(cpu.translated(code).is_ok());
+                            // Twice if it asks for its own form.
+                            while cpu.regs.get().rip == second + 0x40 {
+                                assert!(cpu.translated(code).is_ok());
+                            }
                             assert_eq!(cpu.regs.get().rip, second + 0x53);
                             *cpu.regs.get_mut() = s.clone();
                             let before = cpu.bus.counters.interpreted;
@@ -1382,11 +1455,11 @@ mod tests {
         cpu.regs.get_mut().rip = WINDOW;
         let place = cpu.place().expect("mapped");
         assert!(matches!(cpu.make(code, &place.key), Made::NotNow));
-        assert!(cpu.find(code, &place, true).is_err() && cpu.bus.counters.blocks == 0);
+        assert!(cpu.find(code, &place, true, false).is_err() && cpu.bus.counters.blocks == 0);
         assert!(cpu.decoded.refused(cpu.regs.get(), &mut cpu.bus).is_none(), "in RAM a block could begin so");
         cpu.regs.get_mut().rip = CODE;
         let place = cpu.place().expect("mapped");
-        let block = cpu.find(code, &place, false).ok().expect("a block").entry;
+        let block = cpu.find(code, &place, false, false).ok().expect("a block").block.entry;
 
         let inside = cpu.bus.inside.take().expect("it went in");
         let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
@@ -1415,14 +1488,14 @@ mod tests {
         let code = r.inner.code().expect("a translator");
         cpu.regs.get_mut().rip = AT;
         let place = cpu.place().expect("mapped");
-        assert!(matches!(cpu.find(code, &place, true), Err(None)), "no block, and nothing known of it");
+        assert!(matches!(cpu.find(code, &place, true, false), Err(None)), "no block, and nothing known of it");
         for last in [1, 2] {
             // In the second page alone.
             assert!(r.inner.memory.write(AT + 2, &[last]));
             let s = cpu.regs.get_mut();
             (s.rip, s.gpr[4]) = (AT, 0x9_0800);
             if last == 1 {
-                let Err(Some(plain)) = cpu.find(code, &place, true) else { panic!("it is known") };
+                let Err(Some(plain)) = cpu.find(code, &place, true, false) else { panic!("it is known") };
                 cpu.plain(plain).expect("it runs");
             } else {
                 assert!(cpu.decoded.refused(cpu.regs.get(), &mut cpu.bus).is_none(), "other bytes");
@@ -1441,7 +1514,35 @@ mod tests {
         // nop; ret
         assert!(r.inner.memory.write(AT, &[0x90, 0xc3]));
         cpu.regs.get_mut().rip = AT;
-        assert!(cpu.find(code, &place, true).is_ok(), "all in the first page");
+        assert!(cpu.find(code, &place, true, false).is_ok(), "all in the first page");
         assert_eq!((cpu.bus.counters.refused, cpu.bus.counters.blocks), (1, 1));
+    }
+
+    /// The second page is another one at each address.
+    #[test]
+    fn a_block_over_two_pages_is_never_shared() {
+        const FRAME: u64 = 0x8_0000;
+        const AT: [u64; 3] = [FRAME, 0x9_1000, 0xa_1000];
+        let mut r = Rig::new(1);
+        r.inner.translator = Some(Translator { shared: 512, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
+        // nop; ret, and at the end: mov eax, 1; ret
+        assert!(r.inner.memory.write(FRAME, &[0x90, 0xc3]) && r.inner.memory.write(FRAME + 0xffd, &[0xb8, 1, 0, 0, 0, 0xc3]));
+        for at in AT {
+            for page in [0, PAGE] {
+                let entry = (FRAME + page) | PRESENT | WRITABLE | USER | ACCESSED;
+                assert!(r.inner.memory.write(TABLE + ((at + page) >> 12) * 8, &entry.to_le_bytes()));
+            }
+        }
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, user());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        let mut shared = |rip: u64| {
+            cpu.regs.get_mut().rip = rip;
+            let place = cpu.place().expect("mapped");
+            cpu.find(code, &place, false, false).ok().expect("a block").shared
+        };
+        assert_eq!(AT.map(&mut shared), [false, true, true], "at the first address alone it is that one's");
+        assert_eq!(AT.map(|at| shared(at + 0xffd)), [false; 3]);
+        assert_eq!((cpu.bus.counters.shared, cpu.bus.counters.shared_found, cpu.bus.counters.blocks), (1, 1, 5));
     }
 }

@@ -1,0 +1,16 @@
+Found by: shared a_devices_store_takes_shared_blocks_away_too
+Found by: coherence shared
+
+--- a/crates/emu-x86cache/src/books.rs
++++ b/crates/emu-x86cache/src/books.rs
+@@ -473,7 +473,9 @@ impl Books {
+         while let Some(at) = b.get() {
+             let r = *self.block(at);
+             b = r.next;
+-            if line_mask(self.indexed(at).packed().pc, r.source_len.into()) & lines != 0 {
++            let k = self.indexed(at).packed();
++            let shared = k.mode() & u64::from(CodeMode::SHARED) != 0;
++            if !shared && line_mask(k.pc, r.source_len.into()) & lines != 0 {
+                 gone.push(self.remove(table, at, None, host));
+             }
+         }

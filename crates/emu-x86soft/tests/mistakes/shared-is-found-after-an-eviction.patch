@@ -1,0 +1,20 @@
+Found by: shared an_eviction_takes_a_block_and_leaves_the_shared_one
+
+--- a/crates/emu-x86cache/src/books.rs
++++ b/crates/emu-x86cache/src/books.rs
+@@ -549,11 +549,15 @@ impl Books {
+             let Record { exits_at, exits, .. } = self.region[r].blocks[i];
+             let b = self.indexed(At::new(r, i));
+             let (key, alive) = (b.packed(), b.is_alive());
++            let (id, entry) = (b.id(), b.entry());
+             if alive {
+                 if !self.owes(key.frame()) {
+                     self.waiting.push(key.frame());
+                 }
+                 self.remove(table, At::new(r, i), going, host);
++                if key.mode() & u64::from(CodeMode::SHARED) != 0 {
++                    self.publish(table, key, id, entry);
++                }
+             }
+             for e in 0..usize::from(exits) {
+                 let e = At::new(r, exits_at as usize + e);

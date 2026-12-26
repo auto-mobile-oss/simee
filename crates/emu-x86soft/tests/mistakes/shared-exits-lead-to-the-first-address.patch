@@ -1,0 +1,13 @@
+Found by: guests a_page_of_user_code_at_three_addresses
+
+--- a/crates/emu-x86gen/src/flow.rs
++++ b/crates/emu-x86gen/src/flow.rs
+@@ -153,7 +153,7 @@ impl Gen<'_> {
+                 Cold::Landing(number) => {
+                     let exit = self.exits[usize::from(number)];
+                     self.asm.land(exit.at);
+-                    self.asm.own_address(SCRATCH2, exit.target);
++                    self.asm.constant(SCRATCH2, exit.target);
+                     let mode = if self.key.mode.cpl() == 3 { self.key.mode.0 << 16 } else { 0 };
+                     let whose = mode | if self.asm.shared { SHARED_EXIT } else { 0 };
+                     self.asm.constant(SCRATCH, u64::from(u32::from(number) | whose));

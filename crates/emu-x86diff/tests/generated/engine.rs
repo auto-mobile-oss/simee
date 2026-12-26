@@ -2,13 +2,15 @@
 //! to the interpreter, and an instruction that crosses a page take the interpreter's answer.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
 use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId};
 use emu_x86cpu::{CodeMode, CpuModel, CpuState, Exception, rflags, seg, vector};
 use emu_x86dec::{Insn, Mode, Op, decode};
-use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
+use emu_x86gen::{HostCpu, Key, Point, Unit, generate, shared_key};
 use emu_x86interp::{By, Env, Flush, Random, step};
 use emu_x86run::{Area, Blocks, CodeMemory, Left, Memory, Vector};
 use emu_x86walk::tlb::entry;
@@ -183,6 +185,9 @@ fn held_back(s: &CpuState, insn: &Insn) -> bool {
 /// Room for one case's blocks, which are translated for it alone.
 const CODE: u32 = 1 << 20;
 
+/// How many blocks for every address there were.
+pub static MADE_SHARED: AtomicU64 = AtomicU64::new(0);
+
 pub struct Generated {
     area: Area,
     code: CodeMemory,
@@ -191,6 +196,8 @@ pub struct Generated {
     slot: Slot,
     table: Table,
     next: u32,
+    /// User code gets blocks for every address where it can.
+    pub shared: bool,
 }
 
 impl Generated {
@@ -209,6 +216,7 @@ impl Generated {
             slot: Slot::new(0),
             table: Table::default(),
             next: 0,
+            shared: false,
         }
     }
 
@@ -258,11 +266,16 @@ impl Generated {
             }
             let key = Key { pc: s.rip, frame: s.rip & !(PAGE - 1), mode: s.code_mode() };
             let mut unit = Unit::default();
-            if !found.contains_key(&key) && generate(HostCpu::default(), &offered(), &key, Some(1), &page, &mut unit).is_ok() {
+            let shared = shared_key(&key).filter(|_| self.shared);
+            let mut made = |key: &Key| generate(HostCpu::default(), &offered(), key, Some(1), &page, &mut unit).is_ok();
+            let known = found.contains_key(&key);
+            let in_table = if known { None } else { shared.filter(|k| made(k)).or_else(|| made(&key).then_some(key)) };
+            if let Some(name) = in_table {
+                MADE_SHARED.fetch_add(u64::from(name != key), Relaxed);
                 self.code.write(self.next, &unit.code);
                 let mut blocks = self.table.0.lock().unwrap();
                 found.insert(key, Block { id: BlockId(blocks.len() as u32), entry: self.next });
-                blocks.push((self.next, key, unit.points));
+                blocks.push((self.next, name, unit.points));
                 self.next += (unit.code.len() as u32).next_multiple_of(16);
             }
             let Some(&block) = found.get(&key) else {

@@ -106,6 +106,15 @@ pub(crate) fn kernel() -> CpuState {
     s
 }
 
+/// The same in user mode.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn user() -> CpuState {
+    let mut s = kernel();
+    s.seg[seg::CS] = Segment { selector: 0x2b, attrs: 0xa0fb, limit: u32::MAX, base: 0 };
+    s.seg[seg::SS] = Segment { selector: 0x23, attrs: 0xc0f3, limit: u32::MAX, base: 0 };
+    s
+}
+
 fn read(b: &mut Bus<'_>, s: &CpuState, at: u64) -> Result<u64, Exception> {
     let mut word = [0; 8];
     b.read(s, at, By::Supervisor, &mut word).map(|()| u64::from_le_bytes(word))

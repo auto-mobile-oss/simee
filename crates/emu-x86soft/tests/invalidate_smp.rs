@@ -1568,7 +1568,7 @@ fn whatever_others_invalidate_no_stale_block_runs() {
     let first = number("SIMEE_X86_INVALIDATE_SEED").unwrap_or(1);
     let seeds = number("SIMEE_X86_INVALIDATE_SEEDS").unwrap_or(if full() { MANY_SEEDS } else { SEEDS });
     let mut sums = Sums::default();
-    let (mut failed, mut ran_seeds, mut full_logs, mut evictions, mut invalidated) = (0, 0, 0, 0, 0);
+    let (mut failed, mut ran_seeds, mut full_logs, mut evictions, mut invalidated, mut shared) = (0, 0, 0, 0, 0, 0);
     let mut wrong = String::new();
     for seed in first..first + seeds {
         if failed >= MOST_WRONG {
@@ -1589,6 +1589,7 @@ fn whatever_others_invalidate_no_stale_block_runs() {
                 full_logs += g.peek(OWN + PAGE * cpu as u64 + FULL as u64);
                 evictions += g.machine.counters(cpu).evictions;
                 invalidated += g.machine.counters(cpu).invalidated;
+                shared += g.machine.counters(cpu).shared_found;
             }
             let Some(what) = what else { continue };
             failed += 1;
@@ -1599,7 +1600,7 @@ fn whatever_others_invalidate_no_stale_block_runs() {
     }
     println!(
         "{} walks through {} functions with {} page faults; {} functions while they changed, {} answers in the middle of a walk; \
-         {full_logs} logs full, {evictions} evictions, {invalidated} blocks taken away",
+         {full_logs} logs full, {evictions} evictions, {invalidated} blocks taken away, {shared} times a shared one was found",
         sums.walks, sums.functions, sums.faults, sums.between, sums.midway
     );
     assert!(failed == 0, "{failed} runs of {ran_seeds} seeds were wrong\n{wrong}");
@@ -1608,4 +1609,5 @@ fn whatever_others_invalidate_no_stale_block_runs() {
         assert!(sums.midway > 0 && sums.between > 0 && sums.functions > 10 * sums.faults);
         assert!(!engines().contains(&Engine::Translate) || evictions > 0 && invalidated > 0);
     }
+    assert!(!engines().into_iter().any(shares) || seeds < SEEDS || shared > 0, "no block was shared");
 }

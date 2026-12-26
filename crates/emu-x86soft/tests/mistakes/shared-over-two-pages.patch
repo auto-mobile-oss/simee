@@ -1,0 +1,16 @@
+Found by: coherence shared
+
+--- a/crates/emu-x86soft/src/translate.rs
++++ b/crates/emu-x86soft/src/translate.rs
+@@ -636,7 +636,10 @@ impl Vcpu<'_> {
+         let most = SOURCE.min((PAGE - from) as usize);
+         let mut len = FIRST.min(most);
+         // An instruction that goes on in the next page has another one at each address, so a shared block never has one.
+-        let beyond = if key.mode.has(CodeMode::SHARED) { None } else { self.beyond(code, key, most) };
++        let beyond = {
++            let s = self.regs.get();
++            self.beyond(code, &Key { pc: s.rip, frame: key.frame, mode: s.code_mode() }, most)
++        };
+         let ahead = &mut self.ahead;
+         self.bus.outside(|bus| {
+             let cpu = Some(bus.cpu);

@@ -1,0 +1,13 @@
+Found by: guests a_page_of_user_code_at_three_addresses
+
+--- a/crates/emu-x86gen/src/link.rs
++++ b/crates/emu-x86gen/src/link.rs
+@@ -108,7 +108,7 @@ impl Gen<'_> {
+         given(&self.asm);
+         // It could compare the offset, but not whose page this is: another's word is in the area by now.
+         if self.asm.shared {
+-            self.jump(area::stub::INDIRECT);
++            self.exit(Go::Jump, next);
+             return;
+         }
+         let rcx = Rm::area(area::SPILL);
