@@ -1,6 +1,6 @@
 name: x86 crash 3
 
-# Throwaway (#5377), never for main: does ART's compaction lose linear-alloc memory where its pages are 16 KB and the kernel's 4 KB?
+# Throwaway (#5377), never for main: do the crashes of 35:google_apis_ps16k go when the kernel doesn't emulate 16 KB pages? The rule is in boots.py.
 on:
   push:
     branches: ['work/x86-crash3']
@@ -20,11 +20,13 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 3
       matrix:
         args:
-          - guest kvm 35 google_apis_ps16k 1500 20
-          - guest kvm 35 google_apis 1500 20
+          - run 0 9
+          - run 1 9
+          - run 2 9
+          - run 3 9
     env:
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
       GH_TOKEN: ${{ github.token }}
@@ -39,21 +41,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: contains(matrix.args, 'kvm')
-        uses: ./.github/actions/enable-kvm
-      - if: matrix.args != 'host'
-        run: |
+      - uses: ./.github/actions/enable-kvm
+      - run: |
           gh run download 51957724935 -R "$GITHUB_REPOSITORY" -n emu -D .
           chmod +x emu
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 >/dev/null
           ./emu -provision-renderer
+          gcc -O2 -static -Wall -o holes .github/x86-crash3/holes.c
       - name: Run
         run: |
           read -ra args <<< "$ARGS"
-          python3 -I .github/x86-crash3/run.py "${args[@]}"
+          python3 -I .github/x86-crash3/boots.py "${args[@]}"
       - if: ${{ !cancelled() }}
-        run: cat out/results.txt
+        run: cat out/rows.jsonl
       - if: ${{ !cancelled() }}
         id: name
         run: echo "name=${ARGS// /-}" >> "$GITHUB_OUTPUT"
