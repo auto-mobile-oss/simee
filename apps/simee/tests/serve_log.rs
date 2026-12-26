@@ -148,6 +148,8 @@ fn a_server_logs_its_calls_and_its_shutdown_as_json() {
     assert_failed_type(&lines);
     let has = |f: &dyn Fn(&Value) -> bool| assert!(lines.iter().any(f), "{lines:?}");
     has(&|v| v["message"] == "simee: call failed" && v["session"] == "s1");
+    has(&|v| v["message"] == "simee: call started" && v["method"] == "type" && v["session"] == "s1" && v.get("elapsed_ms").is_none());
+    has(&|v| v["message"] == "simee: heartbeat" && v["level"] == "info" && v["in_flight"].is_u64() && v["oldest_ms"].is_u64());
     has(&|v| v["message"] == "simee: call done" && v["method"] == "help" && v["level"] == "debug");
     has(&|v| v["message"].as_str().is_some_and(|m| m.contains("SIGINT")));
 }
@@ -156,7 +158,7 @@ fn a_server_logs_its_calls_and_its_shutdown_as_json() {
 fn text_is_the_default_and_the_environment_sets_the_format() {
     let d = Dir::new("text");
     let text = String::from_utf8(session(&d.0, &[], &[]).stderr).expect("utf8");
-    assert!(text.starts_with("simee mcp: audit log "), "{text}");
+    assert!(text.starts_with("simee mcp: audit log ") && !text.contains("heartbeat"), "{text}");
     let json = String::from_utf8(session(&d.0, &[], &[("SIMEE_LOG_FORMAT", "json")]).stderr).expect("utf8");
     assert!(json.starts_with('{'), "{json}");
 }

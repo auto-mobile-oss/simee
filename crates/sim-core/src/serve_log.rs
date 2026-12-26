@@ -136,6 +136,8 @@ pub struct Settings {
     pub filter: Filter,
     /// The directory of the log file; the caller's default when `None` and the sink needs one.
     pub dir: Option<PathBuf>,
+    /// Whether a flag or variable gave any of them: somebody keeps this log.
+    pub chosen: bool,
 }
 
 impl Settings {
@@ -165,6 +167,8 @@ impl Settings {
             s.filter = Filter::parse(&v).map_err(|e| format!("{from}: {e}"))?;
         }
         s.dir = flags.dir.clone().or_else(|| env(DIR_ENV).filter(|v| !v.is_empty()).map(PathBuf::from));
+        let given = |flag: &Option<String>, var: &str| flag.is_some() || env(var).is_some_and(|v| !v.is_empty());
+        s.chosen = s.dir.is_some() || given(&flags.format, FORMAT_ENV) || given(&flags.sink, SINK_ENV) || given(&flags.level, LEVEL_ENV);
         Ok(s)
     }
 }
@@ -256,6 +260,11 @@ pub fn on(level: Level, target: &str) -> bool {
     LOGGER.get().is_some_and(|l| l.settings.filter.allows(level, target))
 }
 
+/// Whether this process's log settings were chosen, not all left at their defaults.
+pub fn chosen() -> bool {
+    LOGGER.get().is_some_and(|l| l.settings.chosen)
+}
+
 /// Whether the process's logger writes JSON lines, so nothing else may go to stderr.
 pub fn is_json() -> bool {
     LOGGER.get().is_some_and(|l| l.settings.format == Format::Json)
@@ -327,7 +336,7 @@ mod tests {
     #[test]
     fn defaults_are_todays_text_on_stderr_at_info() {
         let s = Settings::resolve(&Flags::default(), env(&[])).expect("ok");
-        assert_eq!((s.format, s.sink, s.dir), (Format::Text, Sink::Stderr, None));
+        assert_eq!((s.format, s.sink, s.dir, s.chosen), (Format::Text, Sink::Stderr, None, false));
         assert!(s.filter.allows(Level::Info, "x") && !s.filter.allows(Level::Debug, "x"));
     }
 
@@ -340,6 +349,22 @@ mod tests {
         assert!(err.contains(SINK_ENV) && err.contains("syslog"), "{err}");
         let err = Settings::resolve(&Flags { level: Some("loud".into()), ..Flags::default() }, env(&[])).expect_err("refused");
         assert!(err.contains("--log-level"), "{err}");
+    }
+
+    #[test]
+    fn any_setting_given_is_a_choice_even_the_default_one() {
+        for var in [FORMAT_ENV, SINK_ENV, LEVEL_ENV, DIR_ENV] {
+            let value = if var == FORMAT_ENV {
+                "text"
+            } else if var == SINK_ENV {
+                "stderr"
+            } else {
+                "info"
+            };
+            assert!(Settings::resolve(&Flags::default(), |k| (k == var).then(|| value.to_owned())).expect("ok").chosen, "{var}");
+            assert!(!Settings::resolve(&Flags::default(), |k| (k == var).then(String::new)).expect("ok").chosen, "{var} empty");
+        }
+        assert!(Settings::resolve(&Flags { level: Some("info".into()), ..Flags::default() }, env(&[])).expect("ok").chosen);
     }
 
     #[test]
