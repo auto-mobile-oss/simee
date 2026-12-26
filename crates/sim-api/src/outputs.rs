@@ -827,7 +827,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "appearance",
-        "null | {mode: string, following?: boolean, backend_used?: \"native\"|\"stock\"}",
+        "null | {mode: string, following?: boolean, backend_used?: \"native\"|\"stock\", fallback_reason?: string}",
     ),
     (
         "device_resources",
@@ -865,7 +865,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("clear_status_bar", "null"),
     (
         "content_size",
-        "null | {size: string|null, font_scale?: number|null, commands?: [string], shared_scale_with?: [string], backend_used?: \"native\"}",
+        "null | {size: string|null, font_scale?: number|null, commands?: [string], shared_scale_with?: [string], backend_used?: \"native\"|\"stock\", fallback_reason?: string}",
     ),
     (
         "display_density",

@@ -998,9 +998,9 @@ class Methods:
         params.update(extra)
         return self.call("app_info", {k: v for k, v in params.items() if v is not None})
 
-    def appearance(self, *, device: str, follow_host: Optional[bool] = None, mode: Optional[Literal["light", "dark", "auto"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+    def appearance(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, follow_host: Optional[bool] = None, mode: Optional[Literal["light", "dark", "auto"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used} Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "follow_host": follow_host, "mode": mode, "platform": platform, "set": set}
+        params: Dict[str, Any] = {"device": device, "backend": backend, "follow_host": follow_host, "mode": mode, "platform": platform, "set": set}
         params.update(extra)
         return self.call("appearance", {k: v for k, v in params.items() if v is not None})
 
@@ -1010,9 +1010,9 @@ class Methods:
         params.update(extra)
         return self.call("screen_awake", {k: v for k, v in params.items() if v is not None})
 
-    def location(self, *, device: str, clear: Optional[bool] = None, latitude: Optional[float] = None, longitude: Optional[float] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+    def location(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, clear: Optional[bool] = None, latitude: Optional[float] = None, longitude: Optional[float] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "clear": clear, "latitude": latitude, "longitude": longitude, "platform": platform, "set": set}
+        params: Dict[str, Any] = {"device": device, "backend": backend, "clear": clear, "latitude": latitude, "longitude": longitude, "platform": platform, "set": set}
         params.update(extra)
         return self.call("location", {k: v for k, v in params.items() if v is not None})
 
@@ -1028,9 +1028,9 @@ class Methods:
         params.update(extra)
         return self.call("privacy", {k: v for k, v in params.items() if v is not None})
 
-    def push(self, *, bundle_id: str, device: str, payload: Dict[str, Any], package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+    def push(self, *, bundle_id: str, device: str, payload: Dict[str, Any], backend: Optional[Literal["auto", "native", "stock"]] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Deliver a push to an app. iOS: an APNs payload (object). Android: an FCM message, {data, notification}: delivered to the app's Firebase receiver (com.google.android.c2dm.intent.RECEIVE) as Google Play services delivers one, as root (adbd's or `su 0`, which google_apis images have); data values are sent as strings, and notification's fields (FCM v1's names: title, body, channel_id, ..., sent as gcm.n.<field>, channel_id as gcm.n.android_channel_id) make it a notification message the Firebase SDK shows as the app's own while the app is in the background. It is delivered as a normal-priority message, and a force-stopped app gets nothing, as with real FCM Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"bundle_id": bundle_id, "device": device, "payload": payload, "package": package, "platform": platform, "set": set}
+        params: Dict[str, Any] = {"bundle_id": bundle_id, "device": device, "payload": payload, "backend": backend, "package": package, "platform": platform, "set": set}
         params.update(extra)
         return self.call("push", {k: v for k, v in params.items() if v is not None})
 
@@ -1046,9 +1046,9 @@ class Methods:
         params.update(extra)
         return self.call("clear_status_bar", {k: v for k, v in params.items() if v is not None})
 
-    def content_size(self, *, device: str, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, size: Optional[Any] = None, **extra: Any) -> Any:
+    def content_size(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, size: Optional[Any] = None, **extra: Any) -> Any:
         """Dynamic Type size (name or 0-11); without size it only reads the one in force. Android: `settings put system font_scale` at the size's scale (large 1.0, extra-large 1.15, extra-extra-large 1.3, up to 2.0; docs/api.md "Android settings"), or size reset (Android only) to delete it; returns {size, font_scale, commands} as read back Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "platform": platform, "set": set, "size": size}
+        params: Dict[str, Any] = {"device": device, "backend": backend, "platform": platform, "set": set, "size": size}
         params.update(extra)
         return self.call("content_size", {k: v for k, v in params.items() if v is not None})
 

@@ -958,6 +958,30 @@ unsafe extern "C" {
 }
 
 /// Runs a `BOOL`-returning, `NSError**`-taking device method by name.
+/// A device setting's CoreSimulator call, for [`Device::offers`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingCall {
+    Location,
+    ClearLocation,
+    Appearance,
+    ContentSize,
+    ReadContentSize,
+    Push,
+}
+
+impl SettingCall {
+    fn selector(self) -> Sel {
+        match self {
+            SettingCall::Location => sel!(setLocationWithLatitude:andLongitude:error:),
+            SettingCall::ClearLocation => sel!(clearSimulatedLocationWithError:),
+            SettingCall::Appearance => sel!(setUIInterfaceStyle:error:),
+            SettingCall::ContentSize => sel!(setContentSizeCategory:error:),
+            SettingCall::ReadContentSize => sel!(currentContentSizeCategory),
+            SettingCall::Push => sel!(sendPushNotificationForBundleID:jsonPayload:error:),
+        }
+    }
+}
+
 macro_rules! device_call {
     ($self:ident, $op:literal, $($sel:ident : $arg:expr),+) => {{
         rt::require(&$self.obj, sel!($($sel:)+ error:))?;
@@ -1277,6 +1301,12 @@ impl Device {
             Appearance::Dark => 2,
         };
         device_call!(self, "set appearance", setUIInterfaceStyle: style)
+    }
+
+    /// Whether the CoreSimulator in use has `call`: [`Error::Unavailable`], naming it, when it doesn't.
+    /// Nothing reaches the device.
+    pub fn offers(&self, call: SettingCall) -> Result<()> {
+        rt::require(&self.obj, call.selector())
     }
 
     /// Sets the simulated location.

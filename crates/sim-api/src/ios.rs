@@ -37,9 +37,8 @@ use crate::params::{
 };
 use crate::pointer_mark::{self, PointerMark};
 use crate::refuse_early::{
-    Route, TypeRequest, bundle_id, ca_debug_request, carplay_edge, content_size_request, exec_request, gesture_screen, key_usage,
-    launch_flags, location_request, no_stock_keys, open_url_route, opt_panel, push_request, select_request, status_bar_values,
-    type_request, vision_command,
+    Route, TypeRequest, bundle_id, ca_debug_request, carplay_edge, exec_request, gesture_screen, key_usage, launch_flags, no_stock_keys,
+    open_url_route, opt_panel, select_request, status_bar_values, type_request, vision_command,
 };
 // The settle rule, its options and a result's load figures: shared with Android's `settle`.
 pub(crate) use crate::settle::options as settle_options;
@@ -60,6 +59,7 @@ mod resources;
 mod rows;
 mod shake;
 mod siri;
+mod stock_settings;
 mod stock_tools;
 mod text;
 mod trust_store;
@@ -6694,32 +6694,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
             serde_json::to_value(apps).map_err(err)
         }
-        "appearance" => {
-            // No mode: a read of the mode in force (#4207).
-            let Some(mode) = str_param(p, "mode") else {
-                return Ok(json!({"mode": appearance_now(s, p)?, "backend_used": "native"}));
-            };
-            let mode = match mode {
-                "light" => Appearance::Light,
-                "dark" => Appearance::Dark,
-                other => return Err(format!("unknown mode `{other}` (light or dark)")),
-            };
-            ok(s.device(p)?.set_appearance(mode))
-        }
+        "appearance" => stock_settings::appearance(s, p),
         // A simulator never locks itself (`sim_core::awake`): nothing to change, nothing to put back.
         "screen_awake" => {
             s.device(p)?;
             Ok(json!({"on": true, "changed": false, "prior": null, "backend_used": "native",
                 "note": "a simulator never locks itself: SpringBoard's idle timer doesn't run on one, so it stays awake already"}))
         }
-        "location" => {
-            let at = location_request(p)?;
-            let d = s.device(p)?;
-            ok(match at {
-                Some((latitude, longitude)) => d.set_location(latitude, longitude),
-                None => d.clear_location(),
-            })
-        }
+        "location" => stock_settings::location(s, p),
         // Two backends (#2428): native is CoreSimulator's privacy calls, stock is `simctl privacy`;
         // both read back from the device's TCC.db and locationd's plist.
         "privacy" => crate::backend::run(
@@ -6738,12 +6720,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 |_: &mut Session, d: Device| privacy::call_stock(&d, p),
             ),
         ),
-        "push" => {
-            let (payload, bundle) = push_request(p)?;
-            let d = s.device(p)?;
-            ok(d.push(bundle, &payload.to_string()))
-                .map_err(|e| sim_core::ios_error_text::push_failed(bundle, &e, || is_installed(&d, bundle)))
-        }
+        "push" => stock_settings::push(s, p),
         "status_bar" => {
             let read = crate::refuse_early::status_bar_read(p)?;
             let device = s.device(p)?;
@@ -6771,17 +6748,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(applied_answer(p, &crate::refuse_early::STATUS_BAR_KEYS))
         }
         "clear_status_bar" => ok(s.device(p)?.clear_status_bar()),
-        "content_size" => {
-            let asked = content_size_request(p)?;
-            let d = s.device(p)?;
-            // No size: a read of the one in force.
-            let category = match asked {
-                Some(category) => d.set_content_size(category).map(|()| Some(category)),
-                None => d.content_size(),
-            };
-            let size = category.map_err(err)?.and_then(|i| debug::CONTENT_SIZES.get(usize::try_from(i).ok()?));
-            Ok(json!({"size": size, "backend_used": "native"}))
-        }
+        "content_size" => stock_settings::content_size(s, p),
         // The pasteboard's plain text (#162), through the simctl helpers `type` pastes with. The
         // device is looked up first, so one the set lacks is named as every other method names it.
         "clipboard_get" => clipboard(s, method, p, &|board| clipboard_get(board)),

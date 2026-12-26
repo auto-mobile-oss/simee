@@ -838,6 +838,43 @@ fn clipboard_native_and_stock_agree_on_ios() {
     assert_eq!(parity("clipboard_get", &json!({"device": udid})).native["text"], "n99");
 }
 
+/// `appearance` and `content_size` set by each path and read by both, and `location` and `push`
+/// answering alike (#2451). The mode and size are put back.
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn settings_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_UDID", "a booted simulator");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, mut p: Value| {
+        p["device"] = json!(udid);
+        sim_api::call_method(&mut session, method, &p)
+    };
+    let mode = call("appearance", json!({})).expect("mode")["mode"].clone();
+    let size = call("content_size", json!({})).expect("size")["size"].clone();
+    for backend in ["native", "stock"] {
+        for (method, key, values) in
+            [("appearance", "mode", &["dark", "light"][..]), ("content_size", "size", sim_core::debug::CONTENT_SIZES)]
+        {
+            for value in values {
+                call(method, json!({key: value, "backend": backend})).unwrap_or_else(|e| panic!("{backend} {method} {value}: {e}"));
+                let run = parity(method, &json!({"device": udid}));
+                assert!(run.diffs.is_empty() && run.native[key] == *value, "{value} set by {backend}: {} / {}", run.native, run.stock);
+            }
+        }
+        assert_eq!(call("location", json!({"latitude": -33.8568, "longitude": 151.2153, "backend": backend})), Ok(Value::Null));
+        assert_eq!(call("location", json!({"clear": true, "backend": backend})), Ok(Value::Null));
+    }
+    // An app that isn't there is refused in the same words by both.
+    let refused = |backend: &str| json!({"bundle_id": "dev.simee.none", "payload": {"aps": {"alert": "hi"}}, "backend": backend});
+    let (native, stock) = (call("push", refused("native")), call("push", refused("stock")));
+    assert!(native.is_err() && native == stock, "{native:?} / {stock:?}");
+    call("content_size", json!({"size": size})).expect("size put back");
+    call("appearance", json!({"mode": mode})).expect("mode put back");
+}
+
 /// `wake_and_unlock` on a simulator (#2450): the lock button locks it, and the native path (Home,
 /// a swipe up from the bottom edge) unlocks it; stock has no path, and a PIN is refused.
 #[test]

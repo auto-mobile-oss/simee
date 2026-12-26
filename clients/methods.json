@@ -8311,6 +8311,15 @@
       "description": "Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used}",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "auto prefers native; iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -8345,7 +8354,7 @@
         "type": "object"
       },
       "name": "appearance",
-      "parameters": "device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: set?",
+      "parameters": "device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: backend?(auto|native|stock), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -8401,6 +8410,15 @@
       "description": "Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "auto prefers native; iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "clear": {
             "description": "give one of `latitude`, `clear`",
             "type": "boolean"
@@ -8434,7 +8452,7 @@
         "type": "object"
       },
       "name": "location",
-      "parameters": "device, latitude | clear, longitude?; iOS: set?",
+      "parameters": "device, latitude | clear, longitude?; iOS: backend?(auto|native|stock), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -8590,6 +8608,15 @@
       "description": "Deliver a push to an app. iOS: an APNs payload (object). Android: an FCM message, {data, notification}: delivered to the app's Firebase receiver (com.google.android.c2dm.intent.RECEIVE) as Google Play services delivers one, as root (adbd's or `su 0`, which google_apis images have); data values are sent as strings, and notification's fields (FCM v1's names: title, body, channel_id, ..., sent as gcm.n.<field>, channel_id as gcm.n.android_channel_id) make it a notification message the Firebase SDK shows as the app's own while the app is in the background. It is delivered as a normal-priority message, and a force-stopped app gets nothing, as with real FCM",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "auto prefers native; iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "bundle_id": {
             "description": "Android: or `package`",
             "type": "string"
@@ -8624,7 +8651,7 @@
         "type": "object"
       },
       "name": "push",
-      "parameters": "device, bundle_id, payload; iOS: set?",
+      "parameters": "device, bundle_id, payload; iOS: backend?(auto|native|stock), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -8735,6 +8762,15 @@
       "description": "Dynamic Type size (name or 0-11); without size it only reads the one in force. Android: `settings put system font_scale` at the size's scale (large 1.0, extra-large 1.15, extra-extra-large 1.3, up to 2.0; docs/api.md \"Android settings\"), or size reset (Android only) to delete it; returns {size, font_scale, commands} as read back",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "auto prefers native; iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -8758,7 +8794,7 @@
         "type": "object"
       },
       "name": "content_size",
-      "parameters": "device, size?; iOS: set?",
+      "parameters": "device, size?; iOS: backend?(auto|native|stock), set?",
       "platforms": [
         "Android",
         "iOS"

@@ -1794,7 +1794,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "appearance",
-        "device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: set?",
+        "device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: backend?(auto|native|stock), set?",
         "Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end \
          puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used}",
     ),
@@ -1815,7 +1815,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "location",
-        "device, latitude | clear, longitude?; iOS: set?",
+        "device, latitude | clear, longitude?; iOS: backend?(auto|native|stock), set?",
         "Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one \
          (simee's emulator; the stock console can't), and an app can still read the last known one",
     ),
@@ -1855,7 +1855,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "push",
-        "device, bundle_id, payload; iOS: set?",
+        "device, bundle_id, payload; iOS: backend?(auto|native|stock), set?",
         "Deliver a push to an app. iOS: an APNs payload (object). Android: an FCM message, {data, notification}: delivered to the \
          app's Firebase receiver (com.google.android.c2dm.intent.RECEIVE) as Google Play services delivers one, as root (adbd's or \
          `su 0`, which google_apis images have); data values are sent as strings, and notification's fields (FCM v1's names: title, \
@@ -1875,7 +1875,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("clear_status_bar", "device; iOS: set?", "Remove status bar overrides (Android: leaves demo mode)"),
     (
         "content_size",
-        "device, size?; iOS: set?",
+        "device, size?; iOS: backend?(auto|native|stock), set?",
         "Dynamic Type size (name or 0-11); without size it only reads the one in force. Android: `settings put system font_scale` at the size's scale (large 1.0, \
          extra-large 1.15, extra-extra-large 1.3, up to 2.0; docs/api.md \"Android settings\"), or size reset (Android only) to \
          delete it; returns {size, font_scale, commands} as read back",

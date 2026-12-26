@@ -1,0 +1,226 @@
+//! `location`, `appearance`, `content_size` and `push` on iOS with two paths (#2451, #2428):
+//!
+//! - native: CoreSimulator in process.
+//! - stock: `xcrun simctl location`, `ui appearance`, `ui content_size` and `push`.
+//!
+//! Each of these changes the device, so `auto` runs stock only when native's check refuses: the
+//! CoreSimulator in use no longer has the call ([`Device::offers`]). Nothing has run by then.
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use sim_core::debug::CONTENT_SIZES;
+use sim_core::platform::Platform;
+use sim_coresim::{Appearance, Device, SettingCall};
+
+use super::{Session, booted_with_simctl, simctl_for};
+use crate::params::{err, str_param};
+use crate::refuse_early::{content_size_request, location_request, push_request};
+
+/// How long one `simctl` run may take.
+const LIMIT: Duration = Duration::from_secs(30);
+
+/// The device, once CoreSimulator is known to have `call`.
+fn native_check(s: &mut Session, p: &Value, call: SettingCall) -> Result<Device, String> {
+    let d = s.device(p)?;
+    d.offers(call).map_err(err)?;
+    Ok(d)
+}
+
+/// Runs `simctl <args>` on `d`, whose UDID goes where `args` has `None`: what it printed.
+fn simctl(d: &Device, what: &str, args: &[Option<&str>]) -> Result<String, String> {
+    let udid = d.udid();
+    let mut cmd = simctl_for(d);
+    cmd.args(args.iter().map(|a| a.unwrap_or(&udid)));
+    let program = format!("simctl {what}");
+    let out = crate::memtools::run_command(cmd, &program, LIMIT)?;
+    if out.code != Some(0) {
+        return Err(format!("{program}: {}", out.stderr.trim()));
+    }
+    Ok(out.stdout)
+}
+
+/// `location` on iOS by the path `backend` asks for.
+pub(super) fn location(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let at = location_request(p)?;
+    let call = if at.is_some() { SettingCall::Location } else { SettingCall::ClearLocation };
+    crate::backend::run(
+        "location",
+        Platform::Ios,
+        p,
+        s,
+        |_| None,
+        (
+            |s: &mut Session| native_check(s, p, call),
+            |_: &mut Session, d: Device| {
+                match at {
+                    Some((latitude, longitude)) => d.set_location(latitude, longitude),
+                    None => d.clear_location(),
+                }
+                .map(|()| Value::Null)
+                .map_err(err)
+            },
+        ),
+        (
+            |s: &mut Session| booted_with_simctl(s, p),
+            |_: &mut Session, d: Device| {
+                let place = at.map(location_arg);
+                let args = match &place {
+                    Some(place) => vec![Some("location"), None, Some("set"), Some(place)],
+                    None => vec![Some("location"), None, Some("clear")],
+                };
+                simctl(&d, "location", &args).map(|_| Value::Null)
+            },
+        ),
+    )
+}
+
+/// A place as `simctl location set` takes it: `.` for the decimals whatever the host's locale is.
+fn location_arg((latitude, longitude): (f64, f64)) -> String {
+    format!("{latitude},{longitude}")
+}
+
+/// `appearance` on iOS by the path `backend` asks for; without a mode it reads the one in force.
+pub(super) fn appearance(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let mode = match str_param(p, "mode") {
+        None => None,
+        Some("light") => Some(("light", Appearance::Light)),
+        Some("dark") => Some(("dark", Appearance::Dark)),
+        Some(other) => return Err(format!("unknown mode `{other}` (light or dark)")),
+    };
+    // The set the device is read in: only the read's `defaults` needs it.
+    let set = s.set()?;
+    crate::backend::run(
+        "appearance",
+        Platform::Ios,
+        p,
+        s,
+        |_| None,
+        (
+            |s: &mut Session| if mode.is_some() { native_check(s, p, SettingCall::Appearance) } else { s.device(p) },
+            |_: &mut Session, d: Device| match mode {
+                Some((_, style)) => d.set_appearance(style).map(|()| Value::Null).map_err(err),
+                None => Ok(json!({"mode": super::appearance_of(set.as_deref(), &d)?})),
+            },
+        ),
+        (
+            |s: &mut Session| booted_with_simctl(s, p),
+            |_: &mut Session, d: Device| match mode {
+                Some((name, _)) => simctl(&d, "ui appearance", &[Some("ui"), None, Some("appearance"), Some(name)]).map(|_| Value::Null),
+                None => {
+                    let out = simctl(&d, "ui appearance", &[Some("ui"), None, Some("appearance")])?;
+                    Ok(json!({"mode": style_name(&out)?}))
+                }
+            },
+        ),
+    )
+}
+
+/// The mode `simctl ui appearance` printed; its `unsupported` and `unknown` are errors.
+fn style_name(out: &str) -> Result<&'static str, String> {
+    match out.trim() {
+        "light" => Ok("light"),
+        "dark" => Ok("dark"),
+        other => Err(format!("simctl ui appearance: the device's appearance is `{other}`")),
+    }
+}
+
+/// `content_size` on iOS by the path `backend` asks for; without a size it reads the one in force.
+pub(super) fn content_size(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let asked = content_size_request(p)?;
+    let name = |i: i64| usize::try_from(i).ok().and_then(|i| CONTENT_SIZES.get(i)).copied();
+    let call = if asked.is_some() { SettingCall::ContentSize } else { SettingCall::ReadContentSize };
+    crate::backend::run(
+        "content_size",
+        Platform::Ios,
+        p,
+        s,
+        |_| None,
+        (
+            |s: &mut Session| native_check(s, p, call),
+            |_: &mut Session, d: Device| {
+                let category = match asked {
+                    Some(category) => d.set_content_size(category).map(|()| Some(category)),
+                    None => d.content_size(),
+                };
+                Ok(json!({"size": category.map_err(err)?.and_then(name)}))
+            },
+        ),
+        (
+            |s: &mut Session| booted_with_simctl(s, p),
+            |_: &mut Session, d: Device| {
+                let ui = [Some("ui"), None, Some("content_size")];
+                let size = match asked.and_then(name) {
+                    Some(size) => {
+                        simctl(&d, "ui content_size", &[ui[0], ui[1], ui[2], Some(size)])?;
+                        Some(size)
+                    }
+                    None => size_name(&simctl(&d, "ui content_size", &ui)?)?,
+                };
+                Ok(json!({"size": size}))
+            },
+        ),
+    )
+}
+
+/// The size `simctl ui content_size` printed; `None` for its `unknown` and `unsupported`. It prints
+/// two of the names it takes in another case (Xcode 27.2: `Small` and `extra-Small`).
+fn size_name(out: &str) -> Result<Option<&'static str>, String> {
+    let out = out.trim();
+    match CONTENT_SIZES.iter().find(|s| s.eq_ignore_ascii_case(out)) {
+        Some(size) => Ok(Some(size)),
+        None if matches!(out, "unknown" | "unsupported") => Ok(None),
+        None => Err(format!("simctl ui content_size: `{out}` isn't a size simee knows")),
+    }
+}
+
+/// `push` on iOS by the path `backend` asks for.
+pub(super) fn push(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let (payload, bundle) = push_request(p)?;
+    let payload = payload.to_string();
+    let failed = |d: &Device, e: String| sim_core::ios_error_text::push_failed(bundle, &e, || super::is_installed(d, bundle));
+    crate::backend::run(
+        "push",
+        Platform::Ios,
+        p,
+        s,
+        |_| None,
+        (
+            |s: &mut Session| native_check(s, p, SettingCall::Push),
+            |_: &mut Session, d: Device| d.push(bundle, &payload).map(|()| Value::Null).map_err(|e| failed(&d, err(e))),
+        ),
+        (
+            |s: &mut Session| booted_with_simctl(s, p),
+            |_: &mut Session, d: Device| {
+                // simctl reads a payload from a file or its stdin; the file goes with `dir`.
+                let dir = sim_core::scratch::Scratch::new("simee-push");
+                let file = dir.join("payload.json");
+                std::fs::write(&file, &payload).map_err(|e| format!("{}: {e}", file.display()))?;
+                let file = file.display().to_string();
+                simctl(&d, "push", &[Some("push"), None, Some(bundle), Some(&file)]).map(|_| Value::Null).map_err(|e| failed(&d, e))
+            },
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_place_is_written_with_points_and_no_exponent() {
+        assert_eq!(location_arg((-33.8568, 151.2153)), "-33.8568,151.2153");
+        assert_eq!(location_arg((0.0000001, -0.0)), "0.0000001,-0");
+        assert_eq!(location_arg((90.0, 180.0)), "90,180");
+    }
+
+    #[test]
+    fn what_simctl_prints_is_read_as_the_native_path_says_it() {
+        assert_eq!((style_name("dark\n"), style_name("light\n")), (Ok("dark"), Ok("light")));
+        assert!(style_name("unsupported\n").expect_err("no style").contains("`unsupported`"));
+        assert_eq!(size_name("accessibility-large\n"), Ok(Some("accessibility-large")));
+        assert_eq!((size_name("extra-Small\n"), size_name("Small\n")), (Ok(Some("extra-small")), Ok(Some("small"))));
+        assert_eq!((size_name("unsupported\n"), size_name("unknown\n")), (Ok(None), Ok(None)));
+        assert!(size_name("").is_err(), "nothing printed isn't a device without sizes");
+    }
+}
