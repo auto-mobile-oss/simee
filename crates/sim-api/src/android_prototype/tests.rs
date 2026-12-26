@@ -601,6 +601,18 @@ fn save_sends_its_files_first_then_pins_and_a_refused_pin_keeps_the_save() {
     assert_eq!((&seen[5]["label"], &seen[5]["icon"]), (&json!("home"), &json!("logo")));
 }
 
+/// A saved prototype opens in an activity, whose budget is 4 MiB; the overlay's is 1 MiB (#4054).
+#[test]
+fn save_takes_a_spec_that_show_is_too_small_for() {
+    let mut large = spec("a");
+    large["data"]["note"] = json!("n".repeat(1_100_000));
+    let bad = |p: Value| parse(&p).err().expect("refused");
+    assert!(bad(json!({"action": "show", "spec": large})).contains("invalid spec"));
+    assert!(parse(&json!({"action": "save", "spec": large})).is_ok());
+    large["data"]["note"] = json!("n".repeat(4_194_304));
+    assert!(bad(json!({"action": "save", "spec": large})).contains("invalid spec"));
+}
+
 /// #4874: an MCP client's calls each run on a thread and session of their own. What one shows, the
 /// next patches, and a patch gets in while another call waits for an event.
 #[test]

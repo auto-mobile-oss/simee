@@ -253,7 +253,8 @@ class DirectoryLibraryRepository(
     val result = storageResult {
       val incomingBytes =
         request.specJson.toByteArray(Charsets.UTF_8).size.toLong() +
-          request.assets.sumOf { it.bytes.size.toLong() }
+          request.assets.sumOf { it.bytes.size.toLong() } +
+          request.media.values.sumOf { it.content.size }
       // Reserve the maximum metadata size before any save or id allocation.
       if (files.sizeBytes() + incomingBytes + 65_536 > MAX_LIBRARY_BYTES)
         return@storageResult LibraryResult.Failure(LibraryError.Limit)

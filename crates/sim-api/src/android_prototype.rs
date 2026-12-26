@@ -229,8 +229,8 @@ fn parse(p: &Value) -> Result<Plan, String> {
             if plan.id.is_some() {
                 return Err(format!("prototype: `{name}` takes the id from the spec's own `id`, not `id`"));
             }
-            plan.spec =
-                Some(load_spec(p.get("spec").filter(|v| !v.is_null()).ok_or_else(|| format!("prototype: `{name}` needs `spec`"))?)?);
+            let spec = p.get("spec").filter(|v| !v.is_null()).ok_or_else(|| format!("prototype: `{name}` needs `spec`"))?;
+            plan.spec = Some(load_spec(spec, action == Action::Save)?);
             plan.assets = assets(p.get("assets"))?;
             plan.pin = flag("pin")?;
             plan.label = str_param(p, "label").map(str::to_owned);
@@ -357,11 +357,14 @@ fn whole(p: &Value, key: &str) -> Result<Option<u64>, String> {
 }
 
 /// The spec as an object, validated: an inline object, JSON text, or the path of a file with it.
-pub(crate) fn load_spec(v: &Value) -> Result<Value, String> {
+/// `large` is the 4 MiB budget of a prototype that opens in an activity, as a saved one does; the
+/// overlay `show` draws in takes 1 MiB.
+pub(crate) fn load_spec(v: &Value, large: bool) -> Result<Value, String> {
+    let options = ValidationOptions { large_budget: large, ..ValidationOptions::default() };
     let invalid = |e: sim_prototype::ValidationError| format!("prototype: invalid spec at {}: {}", e.path, e.message);
     match v {
         Value::Object(_) => {
-            validate_value(v, &ValidationOptions::default()).map_err(invalid)?;
+            validate_value(v, &options).map_err(invalid)?;
             Ok(v.clone())
         }
         Value::String(s) => {
@@ -370,7 +373,7 @@ pub(crate) fn load_spec(v: &Value) -> Result<Value, String> {
             } else {
                 std::fs::read_to_string(s).map_err(|e| format!("prototype: can't read the spec file {s}: {e}"))?
             };
-            validate_spec(&text, &ValidationOptions::default()).map_err(invalid)?;
+            validate_spec(&text, &options).map_err(invalid)?;
             serde_json::from_str(&text).map_err(|e| format!("prototype: the spec isn't JSON: {e}"))
         }
         _ => Err("prototype: `spec` is an object, JSON text or the path of a spec file".into()),
