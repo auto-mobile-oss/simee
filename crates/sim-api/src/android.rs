@@ -105,7 +105,8 @@ fn reject_ios_ready(method: &str, p: &Value) -> Result<(), String> {
              sys.boot_completed, and `settle` for system_server"
         )),
         sim_core::boot_ready::Ready::Booted if p.get("backend").is_some_and(|v| !v.is_null()) => {
-            Err(format!("`{method}` takes `backend` for iOS devices only (it picks how `ready: \"ui\"` waits)"))
+            let picks = if method == "boot" { "CoreSimulator or `simctl boot`" } else { "how `ready: \"ui\"` waits" };
+            Err(format!("`{method}` takes `backend` for iOS devices only (it picks {picks})"))
         }
         sim_core::boot_ready::Ready::Booted => Ok(()),
     }
@@ -6612,11 +6613,10 @@ mod tests {
         for method in ["settle", "boot"] {
             let ui = run(&mut s, method, json!({"ready": "ui"})).expect_err("ui");
             assert!(ui.contains("iOS devices only"), "{method}: {ui}");
-            // `settle`'s `backend` is iOS's; `boot` takes none on any platform (its core tool's
-            // schema has no room), refused by the method table before the Android check.
+            // Each one's `backend` is iOS's too.
             let backend = run(&mut s, method, json!({"backend": "stock"})).expect_err("backend");
-            let why = if method == "boot" { "takes no `backend`" } else { "`backend` for iOS devices only" };
-            assert!(backend.contains(why), "{method}: {backend}");
+            assert!(backend.contains("`backend` for iOS devices only"), "{method}: {backend}");
+            assert!(backend.contains(if method == "boot" { "simctl boot" } else { "waits" }), "{method}: {backend}");
             assert!(run(&mut s, method, json!({"ready": "frame"})).expect_err("bad").contains("booted|ui"), "{method}");
         }
         assert!(adb.calls().is_empty(), "{:?}", adb.calls());

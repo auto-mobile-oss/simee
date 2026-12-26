@@ -197,8 +197,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `settle {ready: "ui"}` (#2485): how SpringBoard's screen is waited for on a booted device
     // (the quiet wait has one path). Native: reads through observe's accessibility helper until
     // SpringBoard's tree holds a labeled button. Stock: `simctl bootstatus -b`, then `simctl io
-    // screenshot` until one gives a PNG. `boot {ready: "ui"}` runs the same wait on `auto` (its
-    // core tool takes no `backend`, for the core tools/list's size budget).
+    // screenshot` until one gives a PNG. `boot {ready: "ui"}` runs the same wait
+    // on `auto`: its own `backend` picks how the device boots.
     ("settle", Platform::Ios, Support::All, Support::All),
     // `wake_and_unlock` (#2450). Android: native over simee's own adb client (no `adb` binary or
     // server; devices simee's emu runs), stock through the `adb` binary; both run `input keyevent
