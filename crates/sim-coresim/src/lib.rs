@@ -19,6 +19,7 @@ mod display;
 mod dtuhid;
 mod error;
 mod hid;
+mod hid_builders;
 mod hinge;
 pub mod host;
 pub mod launchctl;

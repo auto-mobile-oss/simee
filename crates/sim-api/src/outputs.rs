@@ -633,8 +633,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "wait_idle",
-        r#"{waited_ms: number, frames: number, first_frame_ms?: number|null, ignored?: [string], width?: number, height?: number, png?: string, path?: string,
-            backend_used?: "native"|"stock", fallback_reason?: string, bundle_id?: string}"#,
+        r#"{waited_ms: number, frames?: number, first_frame_ms?: number|null, ignored?: [string], width?: number, height?: number, png?: string, path?: string,
+            backend_used?: "native"|"stock", fallback_reason?: string, bundle_id?: string, polls?: number, criterion?: string}"#,
     ),
     (
         "frames",
@@ -682,7 +682,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("recording", "object"),
     (
         "recording_events",
-        "{id: string, track: \"events\"|\"logs\"|\"network\"|\"perf\", source?: string, rows: [object], next_cursor: string|null, redacted: boolean}",
+        "{id: string, track: \"events\"|\"logs\"|\"network\"|\"perf\"|\"signposts\", source?: string, rows: [object], next_cursor: string|null, redacted: boolean, warnings?: [string]}",
     ),
     (
         "recording_frame",

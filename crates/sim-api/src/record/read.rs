@@ -9,15 +9,18 @@
 //!
 //! Rows leave the host redacted unless `reveal` ([`sim_core::redact`], and the HAR rules for a
 //! flow): `q` searches the row as it is returned, so a search can't confirm a secret's value.
+//!
+//! The `signposts` track (#3305) isn't a file: its rows are read from the traces of the signpost
+//! collections attached to the recording, each call, and paged as a file's are.
 
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 use sim_core::redact;
 use sim_recording::recording::Manifest;
-use sim_recording::recording::track::{Cursor, TrackReader};
+use sim_recording::recording::track::{Cursor, MemoryTrack, Page, TrackReader};
 
-use super::{Recorders, need_id};
+use super::{Recorders, export, need_id};
 use crate::params::{need_str, opt_bool, str_param};
 use crate::stream::opt_int;
 
@@ -30,13 +33,14 @@ const BATCH: usize = 256;
 /// track ends here with a `next_cursor` to go on from, rather than reading the whole file.
 pub(super) const MAX_SCAN: usize = 50_000;
 
-/// The four tracks of a recording.
+/// The tracks of a recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Track {
     Events,
     Logs,
     Network,
     Perf,
+    Signposts,
 }
 
 impl Track {
@@ -46,7 +50,8 @@ impl Track {
             "logs" => Track::Logs,
             "network" => Track::Network,
             "perf" => Track::Perf,
-            other => return Err(format!("`track` is events, logs, network or perf, not `{other}`")),
+            "signposts" => Track::Signposts,
+            other => return Err(format!("`track` is events, logs, network, perf or signposts, not `{other}`")),
         })
     }
 
@@ -56,8 +61,48 @@ impl Track {
             Track::Logs => "logs",
             Track::Network => "network",
             Track::Perf => "perf",
+            Track::Signposts => "signposts",
         }
     }
+
+    /// Whether its rows can hold a secret: samples are numbers, and a signpost's name and category
+    /// are literals in the code that posts it (its message isn't kept).
+    fn redacts(self) -> bool {
+        !matches!(self, Track::Perf | Track::Signposts)
+    }
+}
+
+/// Where a call's rows come from.
+enum Rows {
+    File(PathBuf, TrackReader),
+    Memory(MemoryTrack),
+}
+
+impl Rows {
+    fn page(&mut self, from: i64, to: i64, reverse: bool, at: Option<Cursor>) -> Result<Page, String> {
+        match self {
+            Rows::File(path, r) => if reverse { r.range_rev(from, to, BATCH, at) } else { r.range(from, to, BATCH, at) }
+                .map_err(|e| format!("{}: {e}", path.display())),
+            Rows::Memory(m) => Ok(if reverse { m.range_rev(from, to, BATCH, at) } else { m.range(from, to, BATCH, at) }),
+        }
+    }
+}
+
+/// The signposts track: the rows of every collection attached to the recording, and why one is
+/// missing from them. An error when none can be read.
+fn signpost_rows(dir: &Path, manifest: &Manifest) -> Result<(MemoryTrack, Vec<String>), String> {
+    if !export::has_signposts(manifest) {
+        return Err("the recording has no signposts track: `signposts {action: stop}` while it records adds one".into());
+    }
+    let mut warnings = Vec::new();
+    let rows = export::all_signposts(dir, manifest, &mut warnings);
+    if rows.is_empty()
+        && let Some(why) = warnings.first()
+    {
+        return Err(why.clone());
+    }
+    let lines = rows.iter().filter_map(|s| Some((s.t, serde_json::to_vec(s).ok()?)));
+    Ok((MemoryTrack::new(lines), warnings))
 }
 
 /// `<t_ns>:<line>` as a cursor.
@@ -90,6 +135,7 @@ fn track_file(manifest: &Manifest, dir: &Path, track: Track, source: Option<&str
         Track::Events => Ok((dir.join("events.jsonl"), None)),
         Track::Network => Ok((dir.join("network/flows.jsonl"), None)),
         Track::Perf => Ok((dir.join("perf/samples.jsonl"), None)),
+        Track::Signposts => Err("the signposts track has no file of its own".into()),
         Track::Logs => {
             let logs = &manifest.tracks.logs;
             let names = || logs.iter().map(|l| l.source.as_str()).collect::<Vec<_>>().join(", ");
@@ -112,6 +158,7 @@ fn row_text(track: Track, row: &Value) -> String {
         Track::Logs => format!("{} {}", text("tag"), text("msg")),
         Track::Network => format!("{} {} {}", text("method"), text("url"), text("status")),
         Track::Perf => text("m"),
+        Track::Signposts => format!("{} {}", text("name"), text("category")),
     }
 }
 
@@ -136,7 +183,7 @@ fn redact_row(track: Track, row: &Value) -> Value {
         Track::Events => redact::redact_event_row(row),
         Track::Logs => redact::redact_log_row(row),
         Track::Network => redact_flow_row(row),
-        Track::Perf => row.clone(),
+        Track::Perf | Track::Signposts => row.clone(),
     }
 }
 
@@ -166,15 +213,22 @@ impl Recorders {
         let id = need_id(p)?;
         let (device, manifest) = self.read(id)?;
         let dir = self.store.dir(&device, id).map_err(|e| e.to_string())?;
-        let (path, source) = track_file(&manifest, &dir, track, str_param(p, "source"))?;
-        let mut reader = match TrackReader::open(&path) {
-            Ok(reader) => reader,
-            // A track the recording never wrote reads as empty only where a take always has one.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && track == Track::Events => {
-                return Ok(page_json(id, track, source, Vec::new(), None, reveal));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(format!("the recording has no {} track", track.name())),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
+        let wanted = str_param(p, "source");
+        let (mut reader, source, warnings) = if track == Track::Signposts && wanted.is_none() {
+            let (rows, warnings) = signpost_rows(&dir, &manifest)?;
+            (Rows::Memory(rows), None, warnings)
+        } else {
+            let (path, source) = track_file(&manifest, &dir, track, wanted)?;
+            let reader = match TrackReader::open(&path) {
+                Ok(reader) => reader,
+                // A track the recording never wrote reads as empty only where a take always has one.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && track == Track::Events => {
+                    return Ok(page_json(id, track, source, Vec::new(), None, reveal));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(format!("the recording has no {} track", track.name())),
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            };
+            (Rows::File(path, reader), source, Vec::new())
         };
 
         let mut rows: Vec<(Cursor, Value)> = Vec::new();
@@ -183,8 +237,7 @@ impl Recorders {
         let mut last_scanned = None;
         let mut at = cursor;
         'pages: loop {
-            let io = |e: std::io::Error| format!("{}: {e}", path.display());
-            let page = if reverse { reader.range_rev(from, to, BATCH, at) } else { reader.range(from, to, BATCH, at) }.map_err(io)?;
+            let page = reader.page(from, to, reverse, at)?;
             let ordered: Box<dyn Iterator<Item = &sim_recording::recording::track::Row>> =
                 if reverse { Box::new(page.rows.iter().rev()) } else { Box::new(page.rows.iter()) };
             for row in ordered {
@@ -221,7 +274,11 @@ impl Recorders {
         } else {
             more.then(|| if reverse { rows.first() } else { rows.last() }).flatten().map(|(c, _)| *c)
         };
-        Ok(page_json(id, track, source, rows, next, reveal))
+        let mut out = page_json(id, track, source, rows, next, reveal);
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
+        }
+        Ok(out)
     }
 }
 
@@ -231,7 +288,7 @@ fn page_json(id: &str, track: Track, source: Option<String>, rows: Vec<(Cursor, 
         "track": track.name(),
         "rows": rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
         "next_cursor": next.map(format_cursor),
-        "redacted": !reveal && track != Track::Perf,
+        "redacted": !reveal && track.redacts(),
     });
     if let Some(source) = source {
         out["source"] = json!(source);

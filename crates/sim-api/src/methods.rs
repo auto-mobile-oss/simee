@@ -1053,11 +1053,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the bars in ignored; a wait that times out names what was drawing. Within 500 ms of an \
          input simee sent the device (tap, swipe, scroll, key, button, type, ...), it also waits for a change after it, the \
          input's first frame, at most until 500 ms after the input, so the old screen isn't answered as still; after_input=false \
-         skips that. criterion jank (Android, stock only; #4477, native: #4556) swaps that for AutoMobile's reading of the app's \
+         skips that. criterion jank (Android) swaps that for AutoMobile's reading of the app's \
          `dumpsys gfxinfo` (bundle_id or the app in front), zeroed first and read every 17 ms: still when no new missed vsync, slow UI \
          thread or missed deadline has come, and p50 and p90 are under 100 ms and p95 under 200 ms (once 5 frames are drawn and new \
-         ones came), for quiet_ms (60 by default); it answers waited_ms, polls, criterion and bundle_id, ignores after_input, and \
-         refuses backend native. Returns waited_ms and frames (changes seen), first_frame_ms after an input (ms from it to its first \
+         ones came), for quiet_ms (60 by default); native reads the report through simee's guest agent (Android 11 and later), \
+         stock with an adb shell a read; it answers waited_ms, polls, criterion and bundle_id, and ignores after_input. Returns waited_ms and frames (changes seen), first_frame_ms after an input (ms from it to its first \
          frame; null when none came), on Android backend_used, fallback_reason after a fallback and bundle_id on the stock path, and \
          with screenshot the still screen as screenshot returns it (path, else base64 in `png`)",
     ),
@@ -1193,11 +1193,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "recording_events",
-        "id, track(events|logs|network|perf), source?, from_ns?, to_ns?, q?, limit?(100, at most 1000), cursor?, reverse?, reveal?",
+        "id, track(events|logs|network|perf|signposts), source?, from_ns?, to_ns?, q?, limit?(100, at most 1000), cursor?, reverse?, reveal?",
         "A page of one track of a recording, rows in time order (`rows`, each the track's line as it was written) with `next_cursor`: events (input, device, app, \
-         markers), logs (`source` picks one log file when there are several), network (flows) or perf (samples). from_ns is inclusive and to_ns exclusive, in \
+         markers), logs (`source` picks one log file when there are several), network (flows), perf (samples) or signposts (the intervals and events of a signposts collection stopped while it recorded: name, category, pid, end). from_ns is inclusive and to_ns exclusive, in \
          nanoseconds on the recording clock; q is a case-insensitive substring of the row's text (an event's type and arguments, a log's tag and message, a \
-         flow's method and URL, a sample's metric). Pass next_cursor back as cursor for the next page; with reverse the page is the newest rows before the \
+         flow's method and URL, a sample's metric, a signpost's name and category). Pass next_cursor back as cursor for the next page; with reverse the page is the newest rows before the \
          cursor (still oldest first), to page back from a time. Secrets are redacted (arguments, log messages, credential headers and secret query values) \
          unless reveal is true, which a read-only client can't ask for and everyone else confirms",
     ),

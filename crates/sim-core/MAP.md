@@ -170,7 +170,7 @@
 - `idle_layers.rs` (#3938: which windows drew an Android screen's last frames, from `SurfaceFlinger`'s per-layer times: whether the system's bars alone did, and the names for a wait that ran out)
 - `idle.rs` (waiting for a still screen (`wait_idle`, #114): returns once no frame has changed the picture for a quiet period, or fails at a timeout)
 - `image_features.rs` (the renderer features an image's `advancedFeatures.ini` asks for, as stock maps them)
-- `indigo.rs` (the simulator HID channel's (Indigo) messages simee writes itself because SimulatorKit has no builder: the iPad pointer's motion and buttons and an Apple Pencil contact, each patch checked against SimulatorKit's layout)
+- `indigo.rs` (the simulator HID channel's (Indigo) messages: touches, buttons, keys, the crown, scrolls, the pointer and the services, the same bytes SimulatorKit's builders write)
 - `initramfs.rs` (the `newc` cpio archives emu appends to an image's ramdisk, written and read back, and first-stage init's module lists (`modules.load`, `modules.dep`) with a module and its dependencies added; a module's `vermagic` and the free page reporting order for its kernel's page size; #424, #2719)
 - `input.rs` (the stock path of `tap`, `swipe` and `button`, #2452: `adb shell input touchscreen tap|swipe` and `keyevent` commands built from whole pixels and a closed keycode table, and `input`'s failures read from its output, since it exits 0)
 - `input_check.rs` (checks both platforms share, #4191: a location, a `logs` window, a touch point on a screen, a HID usage, a kill signal, a status bar's time and counts, a Darwin notification's name and state)
