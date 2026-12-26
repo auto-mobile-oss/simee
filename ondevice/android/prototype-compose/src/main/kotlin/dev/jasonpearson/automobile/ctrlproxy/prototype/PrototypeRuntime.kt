@@ -1729,6 +1729,7 @@ class PrototypeRuntime(
     put("call", call.action.call)
     put("outcome", if (error == null) "success" else "error")
     put("durationMs", durationMs)
+    if (call.simulated) put("simulated", true)
     error?.let { failure ->
       put(
         "error",
@@ -1756,6 +1757,7 @@ class PrototypeRuntime(
     if (call.action.call != "location.request") return JsonObject(payload - "callId" - "call")
     return buildJsonObject {
       put("durationMs", duration)
+      if (call.simulated) put("simulated", true)
       if (error != null) {
         val reported = payload.getValue("error").jsonObject
         val code =
