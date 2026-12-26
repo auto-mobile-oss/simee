@@ -79,6 +79,7 @@ enum PrototypeAgentProtocol {
         contentTransitionCapability,
         formatCapability,
         deriveCapability,
+        deriveFirstCapability,
         nestedRepeatCapability,
         menusCapability,
         tooltipCapability,
@@ -122,6 +123,7 @@ enum PrototypeAgentProtocol {
     static let showInPlaceCapability = "prototype_show_in_place_v1"
     static let scrollMotionCapability = "prototype_scroll_motion_v1"
     static let deriveCapability = "prototype_derive_v1"
+    static let deriveFirstCapability = "prototype_derive_first_v1"
     static let nestedRepeatCapability = "prototype_nested_repeat_v1"
     static let formatCapability = "prototype_format_v1"
     static let pagerStateKeyCapability = "prototype_pager_state_key_v1"

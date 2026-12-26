@@ -109,6 +109,9 @@ fn collect(entry: &Raw, data: Option<&Value>, state: &Raw) -> Option<Value> {
         return Some(Value::from(rows.len()));
     }
     let field = reduce.get("field").and_then(Value::as_str).unwrap_or_default();
+    if op == "first" {
+        return rows.first()?.get(field).cloned();
+    }
     let numbers: Vec<f64> = rows.iter().filter_map(|row| row.get(field)?.as_f64()).filter(|n| n.is_finite()).collect();
     let result = match op {
         "sum" => numbers.iter().sum(),
@@ -167,13 +170,19 @@ fn unknown(name: &str) -> String {
     format!("Unknown derived value {}", crate::json::stringify(&Value::String(name.to_owned())))
 }
 
+/// `reduce: {op: "first"}`: one field of the first matching row, as it is in the data. No row, or
+/// a row without the field, gives what a missing pointer gives: no value.
+pub(crate) fn reads_first(entry: &Raw) -> bool {
+    object(entry.get("reduce")).and_then(|r| r.get("op")).and_then(Value::as_str) == Some("first")
+}
+
 fn derived_repeat_source_error(source: Option<&Raw>, spec: &Value, at: &str) -> Failure {
     let name = source?.get("derived")?.as_str()?;
     let Some(entry) = object(spec.get("derive")).and_then(|d| object(d.get(name))) else {
         return Some(fail(at, unknown(name)));
     };
-    (!entry.contains_key("collection") || entry.contains_key("reduce"))
-        .then(|| fail(at, "Repeat derived items must name a collection without reduce"))
+    (!entry.contains_key("collection") || (entry.contains_key("reduce") && !reads_first(entry)))
+        .then(|| fail(at, "Repeat derived items must name a collection without reduce, or with op first"))
 }
 
 fn repeat_derived_error(node: &Raw, path: &str, spec: &Value, values: &Map<String, Value>) -> Failure {
@@ -289,4 +298,38 @@ pub(crate) fn inner_derive_collision_error(node: &Raw, path: &str, rows: Option<
         .keys()
         .find(|name| rows.iter().any(|row| row.as_object().is_some_and(|r| r.contains_key(*name))))
         .map(|name| fail(format!("{path}.repeat.derive.{name}"), "Derived name collides with an item field"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Equal by value: the fixtures write `3`, a reduction may give `3.0`.
+    fn same(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+            (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
+            (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| same(a, b))),
+            _ => a == b,
+        }
+    }
+
+    /// The evaluation cases the Kotlin and Swift evaluators read too.
+    #[test]
+    fn the_shared_collection_cases_give_the_shared_values() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ondevice/test/fixtures/prototype-spec/derive/collections.json");
+        let cases: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut checked = 0;
+        for case in cases.iter().filter(|c| c.get("expected").is_some()) {
+            let spec = serde_json::json!({"derive": case["spec"]["derive"], "data": case["data"], "state": case["state"]});
+            let values = derive_values(&spec);
+            for (name, expected) in case["expected"].as_object().unwrap() {
+                let value = values.get(name).unwrap_or(&Value::Null);
+                assert!(same(expected, value), "{} {name}: {value} is not {expected}", case["name"]);
+            }
+            checked += 1;
+        }
+        assert!(checked > 10, "{checked} cases");
+    }
 }
