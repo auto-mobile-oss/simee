@@ -3134,11 +3134,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "db_tables",
         "device, bundle_id, path, snapshot?; iOS: set?; Android: root?",
         "A database's tables and views with their columns, {name, type, sql, columns: [{name, type, not_null, default, pk}]}, \
-         read as db_query reads",
+         read as db_query reads. In a Core Data or SwiftData store a table also says its entities and a column its attribute, with its \
+         attribute_type or the entity its relationship leads to",
     ),
     (
         "db_query",
-        "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?, if_changed?; iOS: set?; Android: root?",
+        "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?, if_changed?; iOS: set?, core_data?; Android: root?",
         "Read with the platform's own `sqlite3` (the host's on iOS, the guest's as the app on Android): read-only, at most \
          limit rows (500 unless asked), {columns, rows, row_count, truncated, token}; a BLOB value is {base64} (the same on both platforms, as \
          params take it), never a string. params binds ?1 or :name ({\"1\": v}, \
@@ -3147,7 +3148,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and the WAL index's header, read before the query; if_changed: <token> (sent with the same path and sql) answers {unchanged: true, token} from those alone while they are the same, so a \
          poller re-reads only after the app commits. Android `root: true` (db_query and db_tables; #2563) is for an app that isn't debuggable, \
          which run-as refuses: it runs as root (adbd's own, else `su 0`; never `adb root`, which restarts adbd) and reads a copy made in \
-         /data/local/tmp, so the app's own files are never opened by root; a device with no root fails before anything runs",
+         /data/local/tmp, so the app's own files are never opened by root; a device with no root fails before anything runs. iOS `core_data: true` (#2518) reads a \
+         Core Data or SwiftData store by its model's names, which the store itself holds: every entity is a table in the first statement of sql, \
+         `SELECT title, publishedAt FROM BookEntry WHERE isRead = 0`, with its attributes, Z_PK (the row's id), a to-one relationship as the Z_PK it \
+         leads to, a date as ISO 8601 text and a UUID as text; the raw tables (ZBOOKENTRY) stay readable beside them. An attribute that shares \
+         its name with another entity's in the same table can't be told apart: it is left out and a note names it",
     ),
     (
         "db_exec",
