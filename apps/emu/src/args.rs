@@ -454,8 +454,9 @@ fn host_camera(id: &str) -> bool {
     emu_vmm::pipe::camera::host_cameras().is_ok_and(|all| all.iter().any(|c| c.id == id))
 }
 
-/// A `-camera-back` or `-camera-front` value as a source: the bare id `-webcam-list` prints, which
-/// stock takes, becomes `webcam:<id>`. `known` says whether the host has a camera with that id.
+/// A `-camera-back` or `-camera-front` value as a source. The bare id `-webcam-list` prints, which
+/// stock takes, is a webcam by itself unless it holds a `:`, which reads as a kind of source: that
+/// one becomes `webcam:<id>`. `known` says whether the host has a camera with that id.
 fn camera_value(v: String, known: impl Fn(&str) -> bool) -> String {
     if emu_vmm::pipe::camera::parse_link(&v).is_err() && known(&v) { format!("webcam:{v}") } else { v }
 }
@@ -1435,8 +1436,9 @@ mod tests {
                 " Camera 'USB' can be specified by label as 'webcam1' or by id as 'usb-1' and will use pixel format 'MJPG'",
             ]
         );
-        assert_eq!(camera_value("1F06-D5".into(), |id| id == "1F06-D5"), "webcam:1F06-D5");
-        assert_eq!(camera_value("1F06-D5".into(), |_| false), "1F06-D5", "unknown: parsing refuses it");
+        assert_eq!(camera_value("1F06-D5".into(), |_| true), "1F06-D5", "a webcam's id by itself");
+        assert_eq!(camera_value("usb-1:1.0".into(), |id| id == "usb-1:1.0"), "webcam:usb-1:1.0");
+        assert_eq!(camera_value("usb-1:1.0".into(), |_| false), "usb-1:1.0", "unknown: parsing refuses it");
         assert_eq!(camera_value("webcam0".into(), |_| true), "webcam0", "a source already");
     }
 
