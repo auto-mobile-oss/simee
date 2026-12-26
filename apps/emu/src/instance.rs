@@ -2643,6 +2643,15 @@ fn video_gap(api: Option<u32>, image: AngleImage, fixed: bool, ephemeral: bool) 
     Some(format!("videos won't play on this boot (#5317): {why}"))
 }
 
+/// What a guest needs to boot that the QEMU board doesn't give it: Automotive's audio service crashes at every start
+/// without a sound card before API 36, and Android waits for it (34-ext9 and 35-ext15 never booted there; 36.1 does).
+/// `-no-renderer` boots short of the home screen anyway.
+#[cfg(any(soft, test))]
+pub fn missing_in_qemu(avd: &Avd, opts: &Opts) -> Option<&'static str> {
+    let needs_sound = avd.is_car() && avd.api_level().is_some_and(|api| api < 36);
+    (needs_sound && !opts.no_renderer).then_some("the sound card that Automotive needs before API 36")
+}
+
 /// What is wrong when an image that [`default_egl`] keeps off its own ANGLE draws on it.
 fn own_angle_fault(api: Option<u32>, image: AngleImage) -> &'static str {
     match api {
@@ -3508,6 +3517,21 @@ mod tests {
         }
         // An image that can't draw on its ANGLE is refused for that, whatever was asked.
         assert_eq!(off(Some("emulation"), Some(false), "emulation"), None);
+    }
+
+    #[test]
+    fn automotive_before_api_36_needs_a_sound_card_qemu_lacks() {
+        let s = sdk("carqemu");
+        let car = s.env.load("car").expect("load");
+        let props = car.sysdir.join("source.properties");
+        for (api, needs) in [(34, true), (35, true), (36, false)] {
+            std::fs::write(&props, format!("AndroidVersion.ApiLevel={api}\n")).expect("source.properties");
+            let car = s.env.load("car").expect("load");
+            assert_eq!((car.is_car(), car.api_level()), (true, Some(api)));
+            assert_eq!(missing_in_qemu(&car, &Opts::default()).is_some(), needs, "API {api}");
+            assert_eq!(missing_in_qemu(&car, &Opts { no_renderer: true, ..Opts::default() }), None);
+        }
+        assert_eq!(missing_in_qemu(&s.env.load("phone").expect("load"), &Opts::default()), None);
     }
 
     #[test]
