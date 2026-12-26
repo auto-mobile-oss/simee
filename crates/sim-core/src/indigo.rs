@@ -1,13 +1,18 @@
-//! The simulator HID channel's messages (Indigo), where simee writes or changes one itself because
-//! SimulatorKit has no builder that makes it: the iPad pointer's motion and buttons, and an Apple
-//! Pencil contact. Layouts are SimulatorKit's (Xcode 26.6 and 27.x) and the guest's
-//! `SimulatorHID.framework`, which turns each event into an `IOHIDEvent`; every patch checks the
-//! fields around it first and changes nothing in a message it doesn't recognize. The module also
-//! builds the other messages SimulatorKit's builders make (touch, button, keyboard, scroll) from the
-//! layout idb publishes, and [`read`] gives their fields back; `sim-coresim` doesn't use them yet.
+//! The simulator HID channel's messages (Indigo), written by simee: a touch, a button, a key, the
+//! iPad's pointer and the rest, each the bytes SimulatorKit's builders write
+//! (`IndigoHIDMessageForMouseNSEvent` and the others). Building them here means no call to a C
+//! function whose arguments a new Xcode may change without an error (#2745), and no builder state
+//! shared by a process: SimulatorKit's touch builder drops every move that comes within 16 ms of
+//! the one before, whichever device each is for. Layouts were read from idb's published `Indigo.h`
+//! (MIT, facebook/idb) and from the builders' output (Xcode 26.6 and 27.2, the same bytes); a test
+//! in `sim-coresim` compares every message with the builder of the Xcode it runs on.
 //!
 //! A message is a 0x20-byte header, then `count` events of [`EVENT_SIZE`] bytes each. An event is
 //! its type, a timestamp, and a union of per-type fields from offset 0x10.
+
+use crate::gesture::{Phase, ScreenEdge};
+use crate::hid::Direction;
+use crate::scroll::WheelPhase;
 
 /// Each event's size, which the header also records at `STRIDE_OFFSET`.
 pub const EVENT_SIZE: usize = 0xa0;
@@ -21,6 +26,11 @@ const TOUCH: u32 = 0xb;
 const POINTER: u32 = 0x11;
 /// A button event inside a pointer message (the guest makes an `IOHIDEventCreateButtonEvent`).
 const POINTER_BUTTON: u32 = 0x7a41;
+/// A watch gesture.
+const GESTURE: u32 = 1;
+const BUTTON: u32 = 2;
+/// A scroll: the Digital Crown's on its own, or a pointer event's child.
+const WHEEL: u32 = 6;
 /// A message that creates or removes a HID service in the guest.
 const SERVICE: u32 = 0x7fff_0001;
 
@@ -30,13 +40,74 @@ pub(crate) const UNION: usize = 0x10;
 /// (the guest converts it to its own clock; SimulatorKit's builders always set it).
 const TIMESTAMP: usize = 0x4;
 const FLAGS: usize = 0x91;
-/// Within a service message's event: the target id that the service's events are sent to.
-const SERVICE_TARGET: usize = 0x20;
-/// Within a touch event: the transducer type (`IOHIDDigitizerTransducerType`), which the guest sets
-/// on the finger event it creates.
+/// Within an event: its options. A scroll's phase is in the top byte.
+const OPTIONS: usize = 0xc;
+
+/// Within a touch event: the first two words (the hand's are [`HAND`] and 1, a finger's its index
+/// and identity), the digitizer event mask, the normalized position, a finger's angle in degrees,
+/// the contact's range and touch flags, the digitizer it is for, a word the main touch screen's
+/// events set, the transducer (`IOHIDDigitizerTransducerType`), and the finger's shape.
+const FIRST: usize = UNION;
+const SECOND: usize = UNION + 0x4;
+const MASK: usize = UNION + 0x8;
+const X: usize = UNION + 0xc;
+const Y: usize = UNION + 0x14;
+const ANGLE: usize = 0x3c;
+const RANGE: usize = 0x44;
+const TOUCHING: usize = 0x48;
+const TOUCH_TARGET: usize = 0x4c;
+const SCREEN: usize = 0x50;
 const TRANSDUCER: usize = 0x54;
-const FINGER: u32 = 2;
+/// The finger's shape: what the builder writes for every finger, whatever the event was.
+const SHAPE: [(usize, f64); 4] = [(0x58, 1.5), (0x60, 1.5), (0x70, 4.6), (0x78, 3.8)];
+const UPRIGHT: f64 = 90.0;
+const HAND: u32 = 0x40_0002;
 const STYLUS: u32 = 0;
+const FINGER: u32 = 2;
+/// The transducer of the hand on the Siri Remote.
+const REMOTE_HAND: u32 = 3;
+/// The byte before [`FLAGS`], which every touch event sets.
+const TOUCH_FLAGS: usize = 0x90;
+
+/// Within a button event: source, direction, target, key code, keyboard type.
+const SOURCE: usize = UNION;
+const DIRECTION: usize = UNION + 0x4;
+const BUTTON_TARGET: usize = UNION + 0x8;
+const CODE: usize = UNION + 0xc;
+const KEYBOARD: usize = UNION + 0x10;
+/// A key's source and the keyboard service.
+const SOURCE_KEY: u32 = 0x2710;
+const TARGET_KEYBOARD: u32 = 0x64;
+
+/// Within a wheel event: the deltas, the target, the phase (`IOHIDEventPhaseBits`).
+const WHEEL_X: usize = UNION + 0x4;
+const WHEEL_Y: usize = UNION + 0xc;
+const WHEEL_TARGET: usize = 0x2c;
+const WHEEL_PHASE: usize = 0x34;
+/// The crown's options, and its target.
+const CROWN_OPTIONS: u32 = 0x10;
+const TARGET_CROWN: u32 = 0x34;
+/// Within a pointer event: its target.
+const POINTER_TARGET: usize = UNION + 0x1c;
+
+/// Within a service message: which kind, the target its events are then sent to, whether a CarPlay
+/// screen takes touches.
+const SERVICE_KIND: usize = UNION;
+const SERVICE_TARGET: usize = 0x20;
+const SERVICE_TOUCHES: usize = 0x24;
+
+/// The main touch screen's digitizer.
+pub const TARGET_TOUCH: u32 = 0x32;
+/// The CarPlay screen's digitizer (Simulator.app's target for TVOut screens). Never compute a
+/// per-screen target for it: those abort backboardd.
+pub const TARGET_CARPLAY: u32 = 1;
+/// The Siri Remote's touch surface.
+pub const TARGET_REMOTE_TOUCH: u32 = 0x16;
+/// The pointer (mouse) service, once [`Message::CreateMouse`] made it.
+pub const TARGET_MOUSE: u32 = 0x36;
+
+/// The most fingers one touch message carries: the hand and five fingers.
+pub const MAX_FINGERS: usize = crate::multitouch::MULTI_TOUCH_MAX_FINGERS as usize;
 
 /// The pointer's buttons: the bit each sets in the button mask, and its HID button number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,351 +209,373 @@ pub fn pointer_button(button: PointerButton, pressed: bool, buttons: u32, target
     m
 }
 
-/// The target id a service-creating message (`IndigoHIDMessageToCreateMouseService`'s) gives its
-/// service, when the message has the layout this module writes; else `None`.
-pub fn service_target(m: &[u8]) -> Option<u32> {
-    let known = m.len() >= HEADER_SIZE + EVENT_SIZE
-        && get_u32(m, STRIDE_OFFSET) == Some(EVENT_SIZE as u32)
-        && m[COUNT_OFFSET] == 1
-        && get_u32(m, HEADER_SIZE) == Some(SERVICE);
-    known.then(|| get_u32(m, HEADER_SIZE + SERVICE_TARGET)).flatten().filter(|t| *t != 0)
-}
-
-/// Makes a one-finger touch message (`IndigoHIDMessageForMouseNSEvent`'s: a hand event and its
-/// finger) an Apple Pencil's: the finger's transducer becomes a stylus, which UIKit reports as a
-/// `UITouch` of type `.pencil`. `false`, leaving it unchanged, for a message it doesn't recognize.
-pub fn make_pencil(m: &mut [u8]) -> bool {
-    let child = HEADER_SIZE + EVENT_SIZE;
-    let known = m.len() >= HEADER_SIZE + 2 * EVENT_SIZE
-        && get_u32(m, STRIDE_OFFSET) == Some(EVENT_SIZE as u32)
-        && m[COUNT_OFFSET] == 2
-        && get_u32(m, HEADER_SIZE) == Some(TOUCH)
-        && get_u32(m, child) == Some(TOUCH)
-        && get_u32(m, child + TRANSDUCER) == Some(FINGER);
-    if known {
-        put_u32(m, child + TRANSDUCER, STYLUS);
-    }
-    known
-}
-
-/// The most fingers one touch message carries ([`add_fingers`]): the hand and five fingers.
-pub const MAX_FINGERS: usize = crate::multitouch::MULTI_TOUCH_MAX_FINGERS as usize;
-/// Within a finger's union: its index and identity (1, 2… and 2, 3… in the builder's messages),
-/// and its normalized position.
-const FINGER_INDEX: usize = UNION;
-const FINGER_IDENTITY: usize = UNION + 0x4;
-const FINGER_X: usize = UNION + 0xc;
-const FINGER_Y: usize = UNION + 0x14;
-
-/// Turns a two-finger touch message (`IndigoHIDMessageForMouseNSEvent`'s with a second point: a
-/// hand event and two finger events) into one of `2 + extra.len()` fingers, up to
-/// [`MAX_FINGERS`]: each extra finger is a copy of the second, with the next index and identity
-/// and its own normalized `(x, y)`, so it shares the phase and flags the builder gave the second.
-/// `None` for a message it doesn't recognize or too many fingers.
-pub fn add_fingers(m: &[u8], extra: &[(f64, f64)]) -> Option<Vec<u8>> {
-    let event = |i: usize| HEADER_SIZE + i * EVENT_SIZE;
-    let known = m.len() >= event(3)
-        && get_u32(m, STRIDE_OFFSET) == Some(EVENT_SIZE as u32)
-        && m[COUNT_OFFSET] == 3
-        && (0..3).all(|i| get_u32(m, event(i)) == Some(TOUCH))
-        && (1..3).all(|i| {
-            get_u32(m, event(i) + FINGER_INDEX) == Some(i as u32)
-                && get_u32(m, event(i) + FINGER_IDENTITY) == Some(i as u32 + 1)
-                && get_u32(m, event(i) + TRANSDUCER) == Some(FINGER)
-        });
-    if !known || 2 + extra.len() > MAX_FINGERS {
-        return None;
-    }
-    let mut out = m[..event(3)].to_vec();
-    let second = m[event(2)..event(3)].to_vec();
-    for (k, &(x, y)) in extra.iter().enumerate() {
-        let at = out.len();
-        out.extend_from_slice(&second);
-        let index = 3 + k as u32;
-        put_u32(&mut out, at + FINGER_INDEX, index);
-        put_u32(&mut out, at + FINGER_IDENTITY, index + 1);
-        put_f64(&mut out, at + FINGER_X, x.clamp(0.0, 1.0));
-        put_f64(&mut out, at + FINGER_Y, y.clamp(0.0, 1.0));
-    }
-    out[COUNT_OFFSET] = (3 + extra.len()) as u8;
-    Some(out)
-}
-
-// Builders for the messages SimulatorKit's `IndigoHIDMessageFor*` functions make, from the layout
-// idb publishes in `Indigo.h` (MIT, facebook/idb, `PrivateHeaders/SimulatorApp/Indigo.h`): a pure
-// construction that needs no `dlsym`'d function and so can't be broken by one changing its
-// arguments (#2745). Offsets below are the header's, relative to an event's start (the header
-// writes them as `0x20 + 0x10 + n`, from the message's). Fields the header hasn't named stay
-// zero: `field3` at 0x0c of every event, a touch's `field6`..`field8` and `field11`..`field18`, the trailing word a touch type encoding
-// ends in, and a button's `field5`. Nothing here is byte-compared against SimulatorKit's own
-// output yet (that needs a Mac and runs from #2745); the tests pin the layout and the patchers.
-
-/// Event kinds beyond the ones above: `IndigoPayload.eventKind`, what the guest dispatches on.
-const BUTTON: u32 = 2;
-/// The kind the guest's accepted set (1, 2, 6, 11, 17) leaves for a wheel after button (2), touch
-/// (11) and pointer (17); the header gives the wheel's fields but not its kind, so this one is
-/// inferred and unmeasured.
-const WHEEL: u32 = 6;
-
-/// Within a touch event: the first two words (the hand's are 0x40_0002 and 1; a finger's are its
-/// index and identity, [`FINGER_INDEX`]), the digitizer event mask, the contact's range and touch
-/// bits.
-const HAND_WORD: u32 = 0x40_0002;
-const EVENT_MASK: usize = UNION + 0x8;
-const RANGE: usize = 0x44;
-const TOUCH_BIT: usize = 0x48;
-/// `IOHIDDigitizerEventMask`: range, touch, position.
-const MASK_CONTACT: u32 = 0x3;
-const MASK_POSITION: u32 = 0x4;
-/// The bits an edge adds to the mask (`IndigoHIDMessageForMouseNSEvent`'s table).
-const EDGE_BITS: u32 = 0x0f04_0000;
-
-/// Within a button event: source, direction, target, key code, usage page.
-const BUTTON_SOURCE: usize = UNION;
-const BUTTON_DIRECTION: usize = UNION + 0x4;
-const BUTTON_TARGET: usize = UNION + 0x8;
-const BUTTON_CODE: usize = UNION + 0xc;
-const BUTTON_PAGE: usize = UNION + 0x14;
-/// A button event's source for a keyboard key, and for a HID usage that has no source of its own;
-/// their targets (the keyboard, and the digitizer service, the only one that acts on a usage).
-const SOURCE_KEYBOARD: u32 = 0x2710;
-const SOURCE_ARBITRARY: u32 = 0x2711;
-const TARGET_KEYBOARD: u32 = 0x64;
-const TARGET_DIGITIZER: u32 = 0x32;
-/// Button directions (`NSEventTypeKeyDown` and `KeyUp` less 10).
-const DOWN: u32 = 1;
-const UP: u32 = 2;
-
-/// A wheel event's fields: a leading word, the x, y and z deltas, a trailing word.
-const WHEEL_DX: usize = UNION + 0x4;
-const WHEEL_DY: usize = UNION + 0xc;
-const WHEEL_DZ: usize = UNION + 0x14;
-
-/// Where a digitizer contact is in its life.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
-    Down,
-    Move,
-    Up,
-}
-
-/// The edge a contact starts at, which the guest reads its system gestures from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Edge {
-    Top,
-    Left,
-    Bottom,
-    Right,
-}
-
-impl Edge {
-    fn bits(self) -> u32 {
-        match self {
-            Self::Top => 0x0204_0000,
-            Self::Left => 0x0804_0000,
-            Self::Bottom => 0x0104_0000,
-            Self::Right => 0x0404_0000,
-        }
-    }
-}
-
-/// A contact of a touch message read back ([`read`]).
+/// One input to a device. Positions are normalized to `0..=1` on both axes, the origin at the top
+/// left, and clamped to that.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Contact {
-    pub x: f64,
-    pub y: f64,
-}
-
-/// What a message built here says, read back from its bytes.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Read {
-    /// Fingers (or a stylus when `stylus`), one contact each, in a phase, from an edge.
+pub enum Message<'a> {
+    /// One to [`MAX_FINGERS`] fingers on the digitizer `target`, all in `phase`; `edge` for a
+    /// touch that came in from the bezel. `pencil` makes them an Apple Pencil's tip, which UIKit
+    /// reports as a `UITouch` of type `.pencil`.
     Touch {
-        contacts: Vec<Contact>,
+        points: &'a [(f64, f64)],
+        target: u32,
         phase: Phase,
-        edge: Option<Edge>,
-        stylus: bool,
+        edge: Option<ScreenEdge>,
+        pencil: bool,
     },
-    /// A button press or release: its source, target, key code, usage page.
+    /// The finger on the Siri Remote's touch surface.
+    RemoteTouch {
+        point: (f64, f64),
+        phase: Phase,
+    },
+    /// A hardware button ([`crate::hid::ApplePress`]'s source, value and target).
     Button {
         source: u32,
+        value: u32,
         target: u32,
+    },
+    /// A key by its HID usage, from a keyboard of type `keyboard` ([`keyboard_type`]).
+    Key {
+        usage: u32,
+        direction: Direction,
+        keyboard: u32,
+    },
+    /// The Digital Crown turned by `delta` units.
+    Crown {
+        delta: f64,
+    },
+    /// A watch gesture ([`crate::hid::WatchGesture::apple_code`]).
+    WatchGesture {
         code: u32,
-        page: u32,
-        pressed: bool,
     },
-    /// The pointer moving, with the buttons held, to a service.
-    Pointer {
+    /// One event of a trackpad scroll, to the pointer service.
+    Scroll {
         dx: f64,
         dy: f64,
-        buttons: u32,
-        target: u32,
+        phase: WheelPhase,
     },
-    /// A pointer button change: the mask after it, the button, whether pressed, the service.
-    PointerButton {
-        buttons: u32,
-        number: u32,
-        pressed: bool,
-        target: u32,
-    },
-    Wheel {
-        dx: f64,
-        dy: f64,
-        dz: f64,
-    },
+    /// Creates the pointer service, which [`TARGET_MOUSE`] then names.
+    CreateMouse,
+    /// Creates or removes the CarPlay screen's service.
+    CreateCarPlay,
+    RemoveCarPlay,
 }
 
-/// A message of one or more fingers or a stylus at `points` (each normalized to 0..=1, the top
-/// left being 0, 0), in `phase`: the hand event, then one finger event per point, the shape
-/// `IndigoHIDMessageForMouseNSEvent` builds for one point (two events) and two (three). `None`
-/// for no point or more than [`MAX_FINGERS`].
-pub fn digitizer(points: &[(f64, f64)], phase: Phase, edge: Option<Edge>, now_ns: u64) -> Option<Vec<u8>> {
-    if points.is_empty() || points.len() > MAX_FINGERS {
-        return None;
+impl Message<'_> {
+    /// The message, stamped `now_ns` (the host's `CLOCK_UPTIME_RAW` in nanoseconds).
+    pub fn bytes(&self, now_ns: u64) -> Vec<u8> {
+        let e = HEADER_SIZE;
+        match *self {
+            Self::Touch { points, target, phase, edge, pencil } => touch(points, target, phase, edge, pencil, now_ns),
+            Self::RemoteTouch { point, phase } => remote_touch(point, phase, now_ns),
+            Self::Button { source, value, target } => {
+                let mut m = message(&[BUTTON], now_ns);
+                put_u32(&mut m, e + SOURCE, source);
+                put_u32(&mut m, e + DIRECTION, value);
+                put_u32(&mut m, e + BUTTON_TARGET, target);
+                m
+            }
+            Self::Key { usage, direction, keyboard } => {
+                let mut m = message(&[BUTTON], now_ns);
+                put_u32(&mut m, e + SOURCE, SOURCE_KEY);
+                put_u32(&mut m, e + DIRECTION, if direction == Direction::Down { 1 } else { 2 });
+                put_u32(&mut m, e + BUTTON_TARGET, TARGET_KEYBOARD);
+                put_u32(&mut m, e + CODE, usage);
+                put_u32(&mut m, e + KEYBOARD, keyboard);
+                m
+            }
+            Self::Crown { delta } => {
+                let mut m = message(&[WHEEL], now_ns);
+                put_u32(&mut m, e + OPTIONS, CROWN_OPTIONS);
+                put_f64(&mut m, e + WHEEL_Y, delta);
+                put_u32(&mut m, e + WHEEL_TARGET, TARGET_CROWN);
+                m
+            }
+            Self::WatchGesture { code } => {
+                let mut m = message(&[GESTURE], now_ns);
+                put_u32(&mut m, e + UNION, 0x46);
+                put_u32(&mut m, e + UNION + 0x4, code);
+                m
+            }
+            Self::Scroll { dx, dy, phase } => {
+                let mut m = message(&[POINTER, WHEEL], now_ns);
+                put_u32(&mut m, e + POINTER_TARGET, TARGET_MOUSE);
+                let w = e + EVENT_SIZE;
+                put_u32(&mut m, w + OPTIONS, phase.bits() << 24);
+                put_f64(&mut m, w + WHEEL_X, dx);
+                put_f64(&mut m, w + WHEEL_Y, dy);
+                put_u32(&mut m, w + WHEEL_TARGET, TARGET_MOUSE);
+                put_u32(&mut m, w + WHEEL_PHASE, phase.bits());
+                m
+            }
+            Self::CreateMouse => service(5, TARGET_MOUSE, false),
+            Self::CreateCarPlay => service(7, TARGET_CARPLAY, true),
+            Self::RemoveCarPlay => service(8, TARGET_CARPLAY, false),
+        }
     }
+}
+
+/// The hand, then its fingers.
+fn touch(points: &[(f64, f64)], target: u32, phase: Phase, edge: Option<ScreenEdge>, pencil: bool, now_ns: u64) -> Vec<u8> {
+    let points = &points[..points.len().min(MAX_FINGERS)];
     let mut m = message(&vec![TOUCH; 1 + points.len()], now_ns);
-    let contact = |m: &mut [u8], event: usize, (x, y): (f64, f64), first: u32, second: u32| {
-        let e = HEADER_SIZE + event * EVENT_SIZE;
-        put_u32(m, e + FINGER_INDEX, first);
-        put_u32(m, e + FINGER_IDENTITY, second);
-        let (mask, held) = match phase {
-            Phase::Down => (MASK_CONTACT, 1),
-            Phase::Move => (MASK_POSITION, 1),
-            Phase::Up => (MASK_CONTACT, 0),
-        };
-        put_u32(m, e + EVENT_MASK, mask | edge.map_or(0, Edge::bits));
-        put_f64(m, e + FINGER_X, x.clamp(0.0, 1.0));
-        put_f64(m, e + FINGER_Y, y.clamp(0.0, 1.0));
-        put_u32(m, e + RANGE, held);
-        put_u32(m, e + TOUCH_BIT, held);
-        put_u32(m, e + TRANSDUCER, FINGER);
+    let (mask, held) = match phase {
+        Phase::Down => (3, true),
+        Phase::Move => (4, true),
+        Phase::Up => (3, false),
     };
-    contact(&mut m, 0, points[0], HAND_WORD, 1);
-    for (i, &p) in points.iter().enumerate() {
-        contact(&mut m, 1 + i, p, i as u32 + 1, i as u32 + 2);
-    }
-    Some(m)
-}
-
-/// An Apple Pencil contact at `point`: a one-finger touch whose finger [`make_pencil`] made a
-/// stylus.
-pub fn pencil(point: (f64, f64), phase: Phase, edge: Option<Edge>, now_ns: u64) -> Vec<u8> {
-    let mut m = digitizer(&[point], phase, edge, now_ns).expect("one point");
-    let made = make_pencil(&mut m);
-    debug_assert!(made, "the touch this module builds is one make_pencil knows");
-    m
-}
-
-/// A button event: `source` pressed or released, sent to `target` (`IndigoHIDMessageForButton`).
-pub fn button(source: u32, target: u32, pressed: bool, now_ns: u64) -> Vec<u8> {
-    let mut m = message(&[BUTTON], now_ns);
-    put_u32(&mut m, HEADER_SIZE + BUTTON_SOURCE, source);
-    put_u32(&mut m, HEADER_SIZE + BUTTON_DIRECTION, if pressed { DOWN } else { UP });
-    put_u32(&mut m, HEADER_SIZE + BUTTON_TARGET, target);
-    m
-}
-
-/// A hardware button (home, lock, Siri, side, Apple Pay) of an iOS device pressed or released
-/// (the legacy way: `Button::apple_press`'s source and the hardware target), or `None` for a
-/// button no Apple device presses so. Siri's press crashes some runtimes
-/// ([`crate::hid::apple_legacy_refusal`]); that is the caller's to refuse.
-pub fn hardware_button(button: crate::hid::Button, pressed: bool, now_ns: u64) -> Option<Vec<u8>> {
-    let press = button.apple_press(None)?;
-    let direction = if pressed { crate::hid::Direction::Down } else { crate::hid::Direction::Up };
-    let mut m = self::button(press.source, press.target, true, now_ns);
-    put_u32(&mut m, HEADER_SIZE + BUTTON_DIRECTION, press.value(direction));
-    Some(m)
-}
-
-/// A key (a HID keyboard-page usage, [`crate::hid::keystroke`]'s) pressed or released
-/// (`IndigoHIDMessageForKeyboardArbitrary`): a button event from the keyboard source.
-pub fn keyboard(usage: u32, pressed: bool, now_ns: u64) -> Vec<u8> {
-    let mut m = button(SOURCE_KEYBOARD, TARGET_KEYBOARD, pressed, now_ns);
-    put_u32(&mut m, HEADER_SIZE + BUTTON_CODE, usage);
-    m
-}
-
-/// Any HID usage on `page` (the Consumer page's volume and play/pause among them) pressed or
-/// released (`IndigoHIDMessageForHIDArbitrary`), to the digitizer service, the only one that acts
-/// on a usage.
-pub fn hid_usage(page: u32, usage: u32, pressed: bool, now_ns: u64) -> Vec<u8> {
-    let mut m = button(SOURCE_ARBITRARY, TARGET_DIGITIZER, pressed, now_ns);
-    put_u32(&mut m, HEADER_SIZE + BUTTON_CODE, usage);
-    put_u32(&mut m, HEADER_SIZE + BUTTON_PAGE, page);
-    m
-}
-
-/// A scroll by `(dx, dy, dz)` points as a wheel event.
-pub fn scroll(dx: f64, dy: f64, dz: f64, now_ns: u64) -> Vec<u8> {
-    let mut m = message(&[WHEEL], now_ns);
-    put_f64(&mut m, HEADER_SIZE + WHEEL_DX, dx);
-    put_f64(&mut m, HEADER_SIZE + WHEEL_DY, dy);
-    put_f64(&mut m, HEADER_SIZE + WHEEL_DZ, dz);
-    m
-}
-
-fn get_f64(m: &[u8], at: usize) -> Option<f64> {
-    m.get(at..at + 8).map(|b| f64::from_le_bytes(b.try_into().expect("8 bytes")))
-}
-
-/// What a message built by this module says, or `None` for one that isn't of this module's layouts
-/// (another stride, a count that doesn't match its length, an unknown first event).
-pub fn read(m: &[u8]) -> Option<Read> {
-    if message_len(m)? != m.len() || m.len() < HEADER_SIZE + EVENT_SIZE {
-        return None;
-    }
-    let at = |i: usize| HEADER_SIZE + i * EVENT_SIZE;
-    let u = |off: usize| get_u32(m, at(0) + off);
-    match u(0)? {
-        TOUCH => {
-            let fingers = usize::from(m[COUNT_OFFSET]).checked_sub(1).filter(|n| (1..=MAX_FINGERS).contains(n))?;
-            let mask = get_u32(m, at(1) + EVENT_MASK)?;
-            let phase = if mask & MASK_POSITION != 0 && mask & MASK_CONTACT == 0 {
-                Phase::Move
-            } else if get_u32(m, at(1) + TOUCH_BIT)? == 1 {
-                Phase::Down
-            } else {
-                Phase::Up
-            };
-            let edge = [Edge::Top, Edge::Left, Edge::Bottom, Edge::Right].into_iter().find(|e| mask & EDGE_BITS == e.bits());
-            let contacts = (1..=fingers)
-                .map(|i| Some(Contact { x: get_f64(m, at(i) + FINGER_X)?, y: get_f64(m, at(i) + FINGER_Y)? }))
-                .collect::<Option<Vec<_>>>()?;
-            let stylus = get_u32(m, at(1) + TRANSDUCER)? == STYLUS;
-            Some(Read::Touch { contacts, phase, edge, stylus })
+    let mask = mask | edge.map_or(0, edge_bits);
+    for (i, &at) in points.first().into_iter().chain(points).enumerate() {
+        let event = contact(&mut m, i, at, mask, held, target);
+        put_u32(event, SCREEN, 1);
+        put_u32(event, TRANSDUCER, if pencil && i > 0 { STYLUS } else { FINGER });
+        let (first, second) = if i == 0 { (HAND, 1) } else { (i as u32, i as u32 + 1) };
+        put_u32(event, FIRST, first);
+        put_u32(event, SECOND, second);
+        if i > 0 {
+            put_f64(event, ANGLE, UPRIGHT);
+            SHAPE.iter().for_each(|&(offset, v)| put_f64(event, offset, v));
         }
-        BUTTON if m.len() == at(1) => Some(Read::Button {
-            source: u(BUTTON_SOURCE)?,
-            target: u(BUTTON_TARGET)?,
-            code: u(BUTTON_CODE)?,
-            page: u(BUTTON_PAGE)?,
-            pressed: u(BUTTON_DIRECTION)? == DOWN,
-        }),
-        POINTER if m.len() == at(1) => Some(Read::Pointer {
-            dx: get_f64(m, at(0) + UNION)?,
-            dy: get_f64(m, at(0) + UNION + 0x8)?,
-            buttons: u(UNION + 0x18)?,
-            target: u(UNION + 0x1c)?,
-        }),
-        POINTER if m.len() == at(2) && get_u32(m, at(1)) == Some(POINTER_BUTTON) => Some(Read::PointerButton {
-            buttons: get_u32(m, at(1) + UNION)?,
-            number: get_u32(m, at(1) + UNION + 0x4)?,
-            pressed: get_u32(m, at(1) + UNION + 0x8)? == 1,
-            target: get_u32(m, at(1) + UNION + 0xc)?,
-        }),
-        WHEEL if m.len() == at(1) => {
-            Some(Read::Wheel { dx: get_f64(m, at(0) + WHEEL_DX)?, dy: get_f64(m, at(0) + WHEEL_DY)?, dz: get_f64(m, at(0) + WHEEL_DZ)? })
-        }
-        _ => None,
     }
+    m
+}
+
+/// The hand and finger on the Siri Remote. SimulatorKit builds only the moved contact; the masks of
+/// one that begins or ends are the ones the tvOS focus engine takes a swipe from.
+fn remote_touch(at: (f64, f64), phase: Phase, now_ns: u64) -> Vec<u8> {
+    let mut m = message(&[TOUCH, TOUCH], now_ns);
+    let (masks, held) = match phase {
+        Phase::Down => ([0x23, 3], true),
+        Phase::Move => ([4, 4], true),
+        Phase::Up => ([0x21, 1], false),
+    };
+    for (i, mask) in masks.into_iter().enumerate() {
+        let event = contact(&mut m, i, at, mask, held, TARGET_REMOTE_TOUCH);
+        put_u32(event, OPTIONS, 1);
+        let (first, second, transducer) = if i == 0 { (HAND, 1, REMOTE_HAND) } else { (2, 2, FINGER) };
+        put_u32(event, FIRST, first);
+        put_u32(event, SECOND, second);
+        put_u32(event, TRANSDUCER, transducer);
+        if i > 0 {
+            put_f64(event, ANGLE, UPRIGHT);
+        }
+    }
+    m
+}
+
+/// Writes what every touch event has into the message's event `i`, which it returns.
+fn contact(m: &mut [u8], i: usize, (x, y): (f64, f64), mask: u32, held: bool, target: u32) -> &mut [u8] {
+    let start = HEADER_SIZE + i * EVENT_SIZE;
+    let event = &mut m[start..start + EVENT_SIZE];
+    put_u32(event, MASK, mask);
+    put_f64(event, X, x.clamp(0.0, 1.0));
+    put_f64(event, Y, y.clamp(0.0, 1.0));
+    put_u32(event, RANGE, u32::from(held));
+    put_u32(event, TOUCHING, u32::from(held));
+    put_u32(event, TOUCH_TARGET, target);
+    event[TOUCH_FLAGS] = 0xff;
+    event
+}
+
+/// The bits an edge adds to a touch's mask, which the guest reads its system gestures from.
+fn edge_bits(edge: ScreenEdge) -> u32 {
+    match edge {
+        ScreenEdge::Top => 0x0204_0000,
+        ScreenEdge::Left => 0x0804_0000,
+        ScreenEdge::Bottom => 0x0104_0000,
+        ScreenEdge::Right => 0x0404_0000,
+    }
+}
+
+/// A message about a service: unlike an input's, it has no timestamp.
+fn service(kind: u32, target: u32, touches: bool) -> Vec<u8> {
+    let mut m = stamped(&[SERVICE], 0, false);
+    put_u32(&mut m, HEADER_SIZE + SERVICE_KIND, kind);
+    put_u32(&mut m, HEADER_SIZE + SERVICE_TARGET, target);
+    put_u32(&mut m, HEADER_SIZE + SERVICE_TOUCHES, u32::from(touches));
+    m
+}
+
+/// The keyboard type a key message carries, for the Mac's own (`CGEventSourceGetKeyboardType`):
+/// 0xcc, 0xcd or 0xce for an ANSI, ISO or JIS keyboard, which the Mac's types 31 to 193 are in
+/// turn, and any other type as it is.
+pub fn keyboard_type(mac: u32) -> u32 {
+    if (31..=193).contains(&mac) { 0xcc + (mac - 1) % 3 } else { mac }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const NOW: u64 = 0x1122_3344_5566_7788;
+
     fn f64_at(m: &[u8], at: usize) -> f64 {
         f64::from_le_bytes(m[at..at + 8].try_into().expect("8 bytes"))
+    }
+
+    /// A message's nonzero words as `offset:value`, a timestamp's as `T`.
+    fn words(m: &[u8]) -> String {
+        let word = |(i, w): (usize, &[u8])| {
+            let v = u32::from_le_bytes(w.try_into().expect("4 bytes"));
+            let at = i * 4;
+            let stamp = at >= HEADER_SIZE && matches!((at - HEADER_SIZE) % EVENT_SIZE, 4 | 8);
+            (v != 0).then(|| if stamp { format!("{at:x}:T") } else { format!("{at:x}:{v:x}") })
+        };
+        m.chunks(4).enumerate().filter_map(word).collect::<Vec<_>>().join(" ")
+    }
+
+    /// Each message as SimulatorKit's builder wrote it, in Xcode 26.6 and 27.2 alike (2026-12-25,
+    /// one Mac): `sim-coresim`'s test compares with the installed Xcode's.
+    #[test]
+    fn messages_are_what_simulator_kit_builds() {
+        let one = [(0.25, 0.5)];
+        let two = [(0.25, 0.5), (0.75, 0.125)];
+        let touch = |points, phase, edge| Message::Touch { points, target: TARGET_TOUCH, phase, edge, pencil: false };
+        let cases = [
+            (
+                touch(&one[..], Phase::Down, None),
+                "count=2 18:a0 1c:2 20:b 24:T 28:T 30:400002 34:1 38:3 40:3fd00000 48:3fe00000 64:1 68:1 6c:32 70:1 \
+                 74:2 b0:1ff c0:b c4:T c8:T d0:1 d4:2 d8:3 e0:3fd00000 e8:3fe00000 100:40568000 104:1 108:1 10c:32 \
+                 110:1 114:2 11c:3ff80000 124:3ff80000 130:66666666 134:40126666 138:66666666 13c:400e6666 150:1ff",
+            ),
+            (
+                touch(&one[..], Phase::Move, None),
+                "count=2 18:a0 1c:2 20:b 24:T 28:T 30:400002 34:1 38:4 40:3fd00000 48:3fe00000 64:1 68:1 6c:32 70:1 \
+                 74:2 b0:1ff c0:b c4:T c8:T d0:1 d4:2 d8:4 e0:3fd00000 e8:3fe00000 100:40568000 104:1 108:1 10c:32 \
+                 110:1 114:2 11c:3ff80000 124:3ff80000 130:66666666 134:40126666 138:66666666 13c:400e6666 150:1ff",
+            ),
+            (
+                touch(&one[..], Phase::Up, None),
+                "count=2 18:a0 1c:2 20:b 24:T 28:T 30:400002 34:1 38:3 40:3fd00000 48:3fe00000 6c:32 70:1 74:2 b0:1ff \
+                 c0:b c4:T c8:T d0:1 d4:2 d8:3 e0:3fd00000 e8:3fe00000 100:40568000 10c:32 110:1 114:2 11c:3ff80000 \
+                 124:3ff80000 130:66666666 134:40126666 138:66666666 13c:400e6666 150:1ff",
+            ),
+            (
+                touch(&one[..], Phase::Down, Some(ScreenEdge::Top)),
+                "count=2 18:a0 1c:2 20:b 24:T 28:T 30:400002 34:1 38:2040003 40:3fd00000 48:3fe00000 64:1 68:1 6c:32 \
+                 70:1 74:2 b0:1ff c0:b c4:T c8:T d0:1 d4:2 d8:2040003 e0:3fd00000 e8:3fe00000 100:40568000 104:1 \
+                 108:1 10c:32 110:1 114:2 11c:3ff80000 124:3ff80000 130:66666666 134:40126666 138:66666666 \
+                 13c:400e6666 150:1ff",
+            ),
+            (
+                touch(&one[..], Phase::Move, Some(ScreenEdge::Left)),
+                "count=2 18:a0 1c:2 20:b 24:T 28:T 30:400002 34:1 38:8040004 40:3fd00000 48:3fe00000 64:1 68:1 6c:32 \
+                 70:1 74:2 b0:1ff c0:b c4:T c8:T d0:1 d4:2 d8:8040004 e0:3fd00000 e8:3fe00000 100:40568000 104:1 \
+                 108:1 10c:32 110:1 114:2 11c:3ff80000 124:3ff80000 130:66666666 134:40126666 138:66666666 \
+                 13c:400e6666 150:1ff",
+            ),
+            (
+                touch(&one[..], Phase::Up, Some(ScreenEdge::Bottom)),
+                "count=2 18:a0 1c:2 20:b 24:T 28:T 30:400002 34:1 38:1040003 40:3fd00000 48:3fe00000 6c:32 70:1 74:2 \
+                 b0:1ff c0:b c4:T c8:T d0:1 d4:2 d8:1040003 e0:3fd00000 e8:3fe00000 100:40568000 10c:32 110:1 114:2 \
+                 11c:3ff80000 124:3ff80000 130:66666666 134:40126666 138:66666666 13c:400e6666 150:1ff",
+            ),
+            (
+                touch(&one[..], Phase::Down, Some(ScreenEdge::Right)),
+                "count=2 18:a0 1c:2 20:b 24:T 28:T 30:400002 34:1 38:4040003 40:3fd00000 48:3fe00000 64:1 68:1 6c:32 \
+                 70:1 74:2 b0:1ff c0:b c4:T c8:T d0:1 d4:2 d8:4040003 e0:3fd00000 e8:3fe00000 100:40568000 104:1 \
+                 108:1 10c:32 110:1 114:2 11c:3ff80000 124:3ff80000 130:66666666 134:40126666 138:66666666 \
+                 13c:400e6666 150:1ff",
+            ),
+            (
+                touch(&two[..], Phase::Down, None),
+                "count=3 18:a0 1c:3 20:b 24:T 28:T 30:400002 34:1 38:3 40:3fd00000 48:3fe00000 64:1 68:1 6c:32 70:1 \
+                 74:2 b0:1ff c0:b c4:T c8:T d0:1 d4:2 d8:3 e0:3fd00000 e8:3fe00000 100:40568000 104:1 108:1 10c:32 \
+                 110:1 114:2 11c:3ff80000 124:3ff80000 130:66666666 134:40126666 138:66666666 13c:400e6666 150:1ff \
+                 160:b 164:T 168:T 170:2 174:3 178:3 180:3fe80000 188:3fc00000 1a0:40568000 1a4:1 1a8:1 1ac:32 1b0:1 \
+                 1b4:2 1bc:3ff80000 1c4:3ff80000 1d0:66666666 1d4:40126666 1d8:66666666 1dc:400e6666 1f0:1ff",
+            ),
+            (
+                touch(&two[..], Phase::Up, None),
+                "count=3 18:a0 1c:3 20:b 24:T 28:T 30:400002 34:1 38:3 40:3fd00000 48:3fe00000 6c:32 70:1 74:2 b0:1ff \
+                 c0:b c4:T c8:T d0:1 d4:2 d8:3 e0:3fd00000 e8:3fe00000 100:40568000 10c:32 110:1 114:2 11c:3ff80000 \
+                 124:3ff80000 130:66666666 134:40126666 138:66666666 13c:400e6666 150:1ff 160:b 164:T 168:T 170:2 \
+                 174:3 178:3 180:3fe80000 188:3fc00000 1a0:40568000 1ac:32 1b0:1 1b4:2 1bc:3ff80000 1c4:3ff80000 \
+                 1d0:66666666 1d4:40126666 1d8:66666666 1dc:400e6666 1f0:1ff",
+            ),
+            (
+                Message::RemoteTouch { point: one[0], phase: Phase::Move },
+                "count=2 18:a0 1c:2 20:b 24:T 28:T 2c:1 30:400002 34:1 38:4 40:3fd00000 48:3fe00000 64:1 68:1 6c:16 \
+                 74:3 b0:1ff c0:b c4:T c8:T cc:1 d0:2 d4:2 d8:4 e0:3fd00000 e8:3fe00000 100:40568000 104:1 108:1 \
+                 10c:16 114:2 150:1ff",
+            ),
+            (Message::Button { source: 0, value: 1, target: 0x33 }, "count=1 18:a0 1c:1 20:2 24:T 28:T 34:1 38:33 b0:100"),
+            (Message::Button { source: 1, value: 2, target: 0x33 }, "count=1 18:a0 1c:1 20:2 24:T 28:T 30:1 34:2 38:33 b0:100"),
+            (
+                Message::Key { usage: 4, direction: Direction::Down, keyboard: 0xcc },
+                "count=1 18:a0 1c:1 20:2 24:T 28:T 30:2710 34:1 38:64 3c:4 40:cc b0:100",
+            ),
+            (
+                Message::Key { usage: 4, direction: Direction::Up, keyboard: 0xcc },
+                "count=1 18:a0 1c:1 20:2 24:T 28:T 30:2710 34:2 38:64 3c:4 40:cc b0:100",
+            ),
+            (Message::Crown { delta: 2.5 }, "count=1 18:a0 1c:1 20:6 24:T 28:T 2c:10 40:40040000 4c:34 b0:100"),
+            (Message::WatchGesture { code: 1 }, "count=1 18:a0 1c:1 20:1 24:T 28:T 30:46 34:1 b0:100"),
+            (
+                Message::Scroll { dx: 3.0, dy: -7.0, phase: WheelPhase::Changed },
+                "count=2 18:a0 1c:2 20:11 24:T 28:T 4c:36 b0:100 c0:6 c4:T c8:T cc:2000000 d8:40080000 e0:c01c0000 \
+                 ec:36 f4:2 150:100",
+            ),
+            (Message::CreateMouse, "count=1 18:a0 1c:1 20:7fff0001 30:5 40:36"),
+            (Message::CreateCarPlay, "count=1 18:a0 1c:1 20:7fff0001 30:7 40:1 44:1"),
+            (Message::RemoveCarPlay, "count=1 18:a0 1c:1 20:7fff0001 30:8 40:1"),
+        ];
+        for (message, built) in cases {
+            assert_eq!(words(&message.bytes(NOW)), built, "{message:?}");
+        }
+    }
+
+    #[test]
+    fn a_message_is_as_long_as_its_header_says() {
+        let m = Message::CreateMouse.bytes(NOW);
+        assert_eq!(message_len(&m[..HEADER_SIZE]), Some(0xc0), "the header alone tells");
+        assert_eq!(message_len(&m[..0x1c]), None, "shorter than a header");
+        let mut stride = m.clone();
+        put_u32(&mut stride, 0x18, 0xb0);
+        assert_eq!(message_len(&stride), None);
+    }
+
+    #[test]
+    fn up_to_five_fingers_have_their_own_place_index_and_identity() {
+        let points = [(0.1, 0.1), (0.2, 0.2), (0.8, 0.25), (1.5, -1.0), (0.5, 0.5), (0.6, 0.6)];
+        let m = Message::Touch { points: &points, target: 1, phase: Phase::Down, edge: None, pencil: false }.bytes(NOW);
+        assert_eq!((m.len(), m[0x1c]), (0x20 + 6 * 0xa0, 6), "the hand and five fingers");
+        for (i, (x, y)) in [(0.1, 0.1), (0.2, 0.2), (0.8, 0.25), (1.0, 0.0), (0.5, 0.5)].into_iter().enumerate() {
+            let e = 0xc0 + i * 0xa0;
+            assert_eq!((get_u32(&m, e + 0x10), get_u32(&m, e + 0x14)), (Some(i as u32 + 1), Some(i as u32 + 2)));
+            assert_eq!((f64_at(&m, e + 0x1c), f64_at(&m, e + 0x24)), (x, y), "clamped to the screen");
+        }
+        let none = Message::Touch { points: &[], target: 1, phase: Phase::Down, edge: None, pencil: false }.bytes(NOW);
+        assert_eq!(none.len(), 0xc0, "a hand alone");
+    }
+
+    #[test]
+    fn a_pencil_is_a_touch_whose_finger_is_a_stylus() {
+        let [finger, pen] = [false, true].map(|pencil| {
+            Message::Touch { points: &[(0.5, 0.5)], target: TARGET_TOUCH, phase: Phase::Down, edge: None, pencil }.bytes(NOW)
+        });
+        let differ: Vec<usize> = (0..pen.len()).filter(|&i| pen[i] != finger[i]).collect();
+        assert_eq!(differ, [0x114], "the finger's transducer, not the hand's");
+        assert_eq!((get_u32(&finger, 0x114), get_u32(&pen, 0x114)), (Some(2), Some(0)));
+    }
+
+    #[test]
+    fn a_remote_touch_begins_and_ends() {
+        let fields = |phase| {
+            let m = Message::RemoteTouch { point: (0.5, 0.5), phase }.bytes(NOW);
+            [0x38, 0xd8, 0x64, 0x68, 0x104, 0x108].map(|o| get_u32(&m, o).expect("in the message"))
+        };
+        assert_eq!(fields(Phase::Down), [0x23, 3, 1, 1, 1, 1]);
+        assert_eq!(fields(Phase::Move), [4, 4, 1, 1, 1, 1]);
+        assert_eq!(fields(Phase::Up), [0x21, 1, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_key_says_which_kind_of_keyboard_it_came_from() {
+        // 40, 41 and 42 are Apple's ANSI, ISO and JIS; 91, 92 and 93 a MacBook's.
+        assert_eq!([40, 41, 42, 91, 92, 93].map(keyboard_type), [0xcc, 0xcd, 0xce, 0xcc, 0xcd, 0xce]);
+        assert_eq!([31, 193].map(keyboard_type), [0xcc, 0xcc]);
+        assert_eq!([0, 30, 194, 204].map(keyboard_type), [0, 30, 194, 204], "no other type is changed");
     }
 
     #[test]
@@ -510,255 +603,6 @@ mod tests {
         assert_eq!(m[0x151] & 1, 1);
         let up = pointer_button(PointerButton::Primary, false, 0, 0x36, 7);
         assert_eq!([0xd0, 0xd4, 0xd8].map(|o| get_u32(&up, o)), [Some(0), Some(1), Some(0)]);
-    }
-
-    /// `IndigoHIDMessageToCreateMouseService`'s message as Xcode 26.6 and 27.2 build it.
-    fn mouse_service() -> Vec<u8> {
-        let mut m = vec![0; 0xc0];
-        put_u32(&mut m, 0x18, 0xa0);
-        m[0x1c] = 1;
-        put_u32(&mut m, 0x20, 0x7fff_0001);
-        put_u32(&mut m, 0x30, 5);
-        put_u32(&mut m, 0x40, 0x36);
-        m
-    }
-
-    #[test]
-    fn the_service_target_is_read_only_from_a_known_layout() {
-        assert_eq!(service_target(&mouse_service()), Some(0x36));
-        let mut other = mouse_service();
-        put_u32(&mut other, 0x20, 0xb);
-        assert_eq!(service_target(&other), None, "not a service message");
-        assert_eq!(service_target(&mouse_service()[..0x40]), None, "too short");
-        let mut stride = mouse_service();
-        put_u32(&mut stride, 0x18, 0xb0);
-        assert_eq!(service_target(&stride), None, "another event size");
-    }
-
-    /// A one-finger touch as `IndigoHIDMessageForMouseNSEvent` builds it (the fields checked).
-    fn touch() -> Vec<u8> {
-        let mut m = vec![0; 0x160];
-        put_u32(&mut m, 0x18, 0xa0);
-        m[0x1c] = 2;
-        for e in [0x20, 0xc0] {
-            put_u32(&mut m, e, 0xb);
-            put_u32(&mut m, e + 0x54, 2);
-        }
-        m
-    }
-
-    #[test]
-    fn pencil_turns_the_finger_into_a_stylus() {
-        let mut m = touch();
-        assert!(make_pencil(&mut m));
-        assert_eq!((get_u32(&m, 0x114), get_u32(&m, 0x74)), (Some(0), Some(2)), "the finger, not the hand");
-        assert!(!make_pencil(&mut m), "already a stylus: not a message it knows");
-        let mut two_fingers = touch();
-        two_fingers[0x1c] = 3;
-        assert!(!make_pencil(&mut two_fingers));
-        assert_eq!(get_u32(&two_fingers, 0x114), Some(2), "left unchanged");
-        assert!(!make_pencil(&mut touch()[..0x100].to_vec()));
-    }
-
-    /// A two-finger touch as `IndigoHIDMessageForMouseNSEvent` builds it (the fields checked).
-    fn pair() -> Vec<u8> {
-        let mut m = vec![0; 0x200];
-        put_u32(&mut m, 0x18, 0xa0);
-        m[0x1c] = 3;
-        for (i, e) in [0x20, 0xc0, 0x160].into_iter().enumerate() {
-            put_u32(&mut m, e, 0xb);
-            put_u32(&mut m, e + 0x54, 2);
-            if i > 0 {
-                put_u32(&mut m, e + 0x10, i as u32);
-                put_u32(&mut m, e + 0x14, i as u32 + 1);
-                put_f64(&mut m, e + 0x1c, 0.3 * i as f64);
-                put_f64(&mut m, e + 0x24, 0.5);
-                m[e + 0x91] = 1;
-            }
-        }
-        m
-    }
-
-    #[test]
-    fn extra_fingers_follow_the_second_with_their_own_place() {
-        let m = add_fingers(&pair(), &[(0.8, 0.25), (1.5, -1.0)]).expect("known layout");
-        assert_eq!((m.len(), m[0x1c]), (0x20 + 5 * 0xa0, 5));
-        assert_eq!(&m[0x20..0x200], &pair()[0x20..], "the builder's events unchanged");
-        for (i, (x, y)) in [(3, (0.8, 0.25)), (4, (1.0, 0.0))] {
-            let e = 0x20 + (i - 1) * 0xa0 + 0xa0;
-            assert_eq!(get_u32(&m, e), Some(0xb));
-            assert_eq!((get_u32(&m, e + 0x10), get_u32(&m, e + 0x14)), (Some(i as u32), Some(i as u32 + 1)), "index, identity");
-            assert_eq!((f64_at(&m, e + 0x1c), f64_at(&m, e + 0x24)), (x, y), "clamped to the screen");
-            assert_eq!((get_u32(&m, e + 0x54), m[e + 0x91]), (Some(2), 1), "a finger, stamped as the second");
-        }
-        assert_eq!(add_fingers(&pair(), &[]), Some(pair()));
-    }
-
-    #[test]
-    fn fingers_are_added_only_to_a_known_pair() {
-        assert_eq!(add_fingers(&pair(), &[(0.1, 0.1); 4]), None, "six fingers");
-        assert_eq!(add_fingers(&touch(), &[(0.1, 0.1)]), None, "one finger");
-        assert_eq!(add_fingers(&pair()[..0x1ff], &[(0.1, 0.1)]), None, "too short");
-        let mut stylus = pair();
-        put_u32(&mut stylus, 0x160 + 0x54, 0);
-        assert_eq!(add_fingers(&stylus, &[(0.1, 0.1)]), None);
-        let mut index = pair();
-        put_u32(&mut index, 0x160 + 0x10, 7);
-        assert_eq!(add_fingers(&index, &[(0.1, 0.1)]), None);
-    }
-
-    #[test]
-    fn a_message_is_as_long_as_its_header_says() {
-        assert_eq!(message_len(&touch()), Some(0x160));
-        assert_eq!(message_len(&mouse_service()[..HEADER_SIZE]), Some(0xc0), "the header alone tells");
-        assert_eq!(message_len(&touch()[..0x1c]), None, "shorter than a header");
-        let mut stride = touch();
-        put_u32(&mut stride, 0x18, 0xb0);
-        assert_eq!(message_len(&stride), None);
-    }
-
-    const NOW: u64 = 0x1122_3344_5566_7788;
-
-    /// A built message's header says its count and stride, and each event its kind and clock.
-    fn check_shape(m: &[u8], kinds: &[u32]) {
-        assert_eq!(m.len(), HEADER_SIZE + kinds.len() * EVENT_SIZE);
-        assert_eq!((get_u32(m, 0x18), usize::from(m[0x1c])), (Some(0xa0), kinds.len()));
-        assert_eq!(message_len(m), Some(m.len()));
-        for (i, k) in kinds.iter().enumerate() {
-            let e = HEADER_SIZE + i * EVENT_SIZE;
-            assert_eq!(get_u32(m, e), Some(*k), "event {i}'s kind");
-            assert_eq!(&m[e + 4..e + 12], &NOW.to_le_bytes());
-            assert_eq!(m[e + 0x91] & 1, 1);
-        }
-    }
-
-    #[test]
-    fn a_touch_is_a_hand_and_a_finger_per_point() {
-        let m = digitizer(&[(0.25, 0.75)], Phase::Down, None, NOW).expect("one finger");
-        check_shape(&m, &[0xb, 0xb]);
-        assert_eq!((get_u32(&m, 0x30), get_u32(&m, 0x34)), (Some(0x40_0002), Some(1)), "the hand");
-        assert_eq!((get_u32(&m, 0xd0), get_u32(&m, 0xd4)), (Some(1), Some(2)), "the finger's index and identity");
-        assert_eq!(get_u32(&m, 0xd8), Some(0x3), "range and touch");
-        assert_eq!((f64_at(&m, 0xdc), f64_at(&m, 0xe4)), (0.25, 0.75));
-        assert_eq!((get_u32(&m, 0x104), get_u32(&m, 0x108), get_u32(&m, 0x114)), (Some(1), Some(1), Some(2)));
-        let two = digitizer(&[(0.1, 0.2), (0.3, 0.4)], Phase::Down, None, NOW).expect("two");
-        check_shape(&two, &[0xb, 0xb, 0xb]);
-        assert_eq!((get_u32(&two, 0x160 + 0x10), get_u32(&two, 0x160 + 0x14)), (Some(2), Some(3)));
-        assert_eq!(digitizer(&[], Phase::Down, None, NOW), None);
-        assert_eq!(digitizer(&[(0.0, 0.0); 6], Phase::Down, None, NOW), None);
-        assert_eq!(digitizer(&[(0.0, 0.0); 5], Phase::Down, None, NOW).map(|m| m[0x1c]), Some(6));
-    }
-
-    #[test]
-    fn touch_phases_set_the_mask_range_and_touch() {
-        let phase = |p| digitizer(&[(0.5, 0.5)], p, None, NOW).expect("touch");
-        let field = |m: &[u8]| [0xd8, 0x104, 0x108].map(|o| get_u32(m, o));
-        assert_eq!(field(&phase(Phase::Down)), [Some(3), Some(1), Some(1)]);
-        assert_eq!(field(&phase(Phase::Move)), [Some(4), Some(1), Some(1)]);
-        assert_eq!(field(&phase(Phase::Up)), [Some(3), Some(0), Some(0)]);
-        let edge = digitizer(&[(0.5, 1.0)], Phase::Down, Some(Edge::Bottom), NOW).expect("touch");
-        assert_eq!(get_u32(&edge, 0xd8), Some(0x0104_0003), "bottom edge, swipe up");
-        assert_eq!(get_u32(&edge, 0x38), Some(0x0104_0003));
-    }
-
-    #[test]
-    fn points_are_clamped_to_the_screen() {
-        let m = digitizer(&[(-1.0, 2.0)], Phase::Down, None, NOW).expect("touch");
-        assert_eq!((f64_at(&m, 0xdc), f64_at(&m, 0xe4)), (0.0, 1.0));
-    }
-
-    #[test]
-    fn the_patchers_accept_what_is_built() {
-        let one = digitizer(&[(0.5, 0.5)], Phase::Down, None, NOW).expect("one");
-        let mut pen = one.clone();
-        assert!(make_pencil(&mut pen));
-        assert_eq!(pen, pencil((0.5, 0.5), Phase::Down, None, NOW));
-        let two = digitizer(&[(0.1, 0.2), (0.3, 0.4)], Phase::Move, None, NOW).expect("two");
-        let five = add_fingers(&two, &[(0.5, 0.5), (0.6, 0.6), (0.7, 0.7)]).expect("five fingers");
-        assert_eq!(five, digitizer(&[(0.1, 0.2), (0.3, 0.4), (0.5, 0.5), (0.6, 0.6), (0.7, 0.7)], Phase::Move, None, NOW).expect("five"));
-        assert_eq!(service_target(&one), None, "a touch isn't a service message");
-    }
-
-    #[test]
-    fn touches_read_back() {
-        let points = [(0.1, 0.9), (0.4, 0.6), (0.7, 0.3)];
-        for (phase, edge) in [(Phase::Down, None), (Phase::Move, None), (Phase::Up, Some(Edge::Left)), (Phase::Down, Some(Edge::Top))] {
-            let m = digitizer(&points, phase, edge, NOW).expect("touch");
-            let contacts = points.iter().map(|&(x, y)| Contact { x, y }).collect();
-            assert_eq!(read(&m), Some(Read::Touch { contacts, phase, edge, stylus: false }));
-        }
-        let pen = pencil((0.2, 0.3), Phase::Move, Some(Edge::Right), NOW);
-        assert_eq!(
-            read(&pen),
-            Some(Read::Touch { contacts: vec![Contact { x: 0.2, y: 0.3 }], phase: Phase::Move, edge: Some(Edge::Right), stylus: true })
-        );
-    }
-
-    #[test]
-    fn a_button_names_its_source_direction_and_target() {
-        let m = button(0xbb8, 0x33, true, NOW);
-        check_shape(&m, &[2]);
-        assert_eq!(
-            [0x30, 0x34, 0x38, 0x3c, 0x40, 0x44].map(|o| get_u32(&m, o)),
-            [Some(0xbb8), Some(1), Some(0x33), Some(0), Some(0), Some(0)]
-        );
-        assert_eq!(get_u32(&button(0, 0x33, false, NOW), 0x34), Some(2));
-        assert_eq!(read(&m), Some(Read::Button { source: 0xbb8, target: 0x33, code: 0, page: 0, pressed: true }));
-    }
-
-    #[test]
-    fn hardware_buttons_use_the_sources_hid_names() {
-        use crate::hid::Button;
-        for (b, source) in
-            [(Button::Home, 0), (Button::Lock, 1), (Button::Side, 0xbb8), (Button::Siri, 0x40_0002), (Button::ApplePay, 0x1f4)]
-        {
-            let down = hardware_button(b, true, NOW).expect("an iOS button");
-            assert_eq!(read(&down), Some(Read::Button { source, target: 0x33, code: 0, page: 0, pressed: true }), "{b:?}");
-            assert_eq!(get_u32(&hardware_button(b, false, NOW).expect("up"), 0x34), Some(2));
-        }
-        assert_eq!(hardware_button(Button::Back, true, NOW), None, "no iOS device has it");
-    }
-
-    #[test]
-    fn keys_and_usages_are_buttons_from_their_own_sources() {
-        let key = keyboard(0x04, true, NOW);
-        check_shape(&key, &[2]);
-        assert_eq!(read(&key), Some(Read::Button { source: 0x2710, target: 0x64, code: 4, page: 0, pressed: true }));
-        let volume = hid_usage(0x0c, 0xe9, false, NOW);
-        assert_eq!(read(&volume), Some(Read::Button { source: 0x2711, target: 0x32, code: 0xe9, page: 0x0c, pressed: false }));
-        assert_eq!(get_u32(&volume, 0x44), Some(0x0c));
-    }
-
-    #[test]
-    fn pointer_messages_read_back() {
-        let motion = pointer_motion(1.5, -2.5, 3, 0x36, NOW);
-        assert_eq!(read(&motion), Some(Read::Pointer { dx: 1.5, dy: -2.5, buttons: 3, target: 0x36 }));
-        let click = pointer_button(PointerButton::Secondary, true, 2, 0x36, NOW);
-        assert_eq!(read(&click), Some(Read::PointerButton { buttons: 2, number: 2, pressed: true, target: 0x36 }));
-    }
-
-    #[test]
-    fn a_scroll_is_a_wheel_event() {
-        let m = scroll(1.0, -40.0, 0.5, NOW);
-        check_shape(&m, &[6]);
-        assert_eq!((f64_at(&m, 0x34), f64_at(&m, 0x3c), f64_at(&m, 0x44)), (1.0, -40.0, 0.5));
-        assert_eq!(read(&m), Some(Read::Wheel { dx: 1.0, dy: -40.0, dz: 0.5 }));
-    }
-
-    #[test]
-    fn read_refuses_what_it_does_not_know() {
-        let good = keyboard(4, true, NOW);
-        assert_eq!(read(&good[..0x80]), None, "shorter than its header says");
-        let mut stride = good.clone();
-        put_u32(&mut stride, 0x18, 0xb0);
-        assert_eq!(read(&stride), None);
-        let mut kind = good.clone();
-        put_u32(&mut kind, 0x20, 0x7fff_0001);
-        assert_eq!(read(&kind), None, "a service message");
-        let mut long = digitizer(&[(0.5, 0.5)], Phase::Down, None, NOW).expect("touch");
-        long[0x1c] = 1;
-        assert_eq!(read(&long), None, "count and length disagree");
-        assert_eq!(read(&[]), None);
     }
 
     #[test]

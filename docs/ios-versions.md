@@ -165,10 +165,8 @@ Xcode steps are unchanged.
    `multi-touch tap --fingers 5` showed `n=3`, `n=4` and `n=5`, each finger at its own place, on
    both runtimes. On 27.2 a 3-finger pan moved Apple Maps with the fingers, and on a 26.5 iPad Pro
    11-inch (M5) a 4-finger swipe up from mid-screen in Settings opened the App Switcher (iPadOS's
-   own multitasking gesture). Three to five fingers are the builder's two-finger message with a
-   finger event added for each (`indigo::add_fingers`): that message is already a hand event and
-   one finger event a contact, and the guest makes one digitizer collection of them however many
-   there are. `IndigoHIDMessageForTrackpadEventFromHIDEventRef` given an `IOHIDEvent` hand with N
+   own multitasking gesture). A touch message is a hand event and one finger event a contact, and
+   the guest makes one digitizer collection of them however many there are. `IndigoHIDMessageForTrackpadEventFromHIDEventRef` given an `IOHIDEvent` hand with N
    finger children did the same, but needs IOKit's private constructors, so it is not used.
    `IndigoHIDMessageForPointerEventFromHIDEventRef` can't carry contacts: it returns NULL for
    anything but a pointer event (type 0x11) and copies only pointer and button children (its

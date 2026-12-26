@@ -19,8 +19,8 @@ pub struct Frame {
     pub delay: Duration,
 }
 
-/// The time between move frames of a pinch or a swipe, as `swipe`'s: just over the iOS service's
-/// ~16 ms move coalescing.
+/// The time between move frames of a pinch or a swipe, as `swipe`'s: just over the 16 ms
+/// within which SimulatorKit's touch builder drops a move, for `SIMEE_HID_BUILDERS=1`.
 pub const STEP: Duration = Duration::from_millis(17);
 
 /// Whether `p` is on a `screen`-sized screen (pixel `width - 1` is its last column).

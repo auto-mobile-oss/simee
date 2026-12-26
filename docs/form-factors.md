@@ -249,14 +249,20 @@ also compared on a running stock emulator (phone, tablet and Wear; `docs/referen
 ## Apple inputs and CarPlay
 
 Each Apple form factor gets its own HID messages, the ones Simulator.app sends, through
-SimulatorKit's HID client. Every message builder and selector is looked up first, so a runtime
-without one fails that input with `Unavailable`, never a crash.
+SimulatorKit's HID client. Its selectors are looked up first, so an Xcode without one fails the
+input with `Unavailable`, never a crash. simee writes the messages itself (`sim_core::indigo`): the
+same bytes as SimulatorKit's builders (`IndigoHIDMessageFor…`), which Xcode 26.6 and 27.2 agree on
+and a test in `sim-coresim` compares with the installed Xcode's. Two things differ from calling the
+builders. A new Xcode that changes a builder's arguments breaks nothing here. And the touch builder
+drops a move that comes within 16 ms of the last one the process built, whichever device that was
+for, so `simee serve` lost part of a swipe whenever it swiped on two simulators at once; no move is
+dropped now. To tell a fault of simee's from one of Apple's, `SIMEE_HID_BUILDERS=1` in the
+environment of the process that sends the input uses SimulatorKit's builders where there is one.
 
 - **Apple TV**: `button` goes to the Siri Remote's own HID target (select `0x190`, menu `0x191`,
   TV `0x192`, play/pause `0x194`, volume, Siri), released with 0; the arrows are keyboard arrows,
   which the tvOS simulator maps to the remote's D-pad. `remote_swipe` sends a began → moved… →
-  ended contact on the touch surface (the focus engine moves only for the whole sequence); the
-  message's layout is checked before its phase fields are patched.
+  ended contact on the touch surface (the focus engine moves only for the whole sequence).
 - **Apple Watch**: `rotary` turns the Digital Crown (`IndigoHIDMessageForDigitalCrownEvent`, split
   into steps of at most 200 units; one tick is 10 units, a calibration, or pass `delta`). Home is
   the crown's press; the side and Action (Ultra) buttons are hardware buttons. `watch_gesture`
