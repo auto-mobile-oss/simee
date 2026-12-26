@@ -808,6 +808,9 @@ def soak(paths, runs):
             return e.rule in ("complete", "cpu")
         if apart(e) or e.rule in APART:
             return False
+        if e.rule == "answers":
+            # A device lost for minutes: how often a control loses one is nowhere counted, so it excuses none.
+            return True
         same_too = {k.arm for k in twins(e) if excuses(k.arm)}
         return e.rule not in KNOWN and all(oftener(tries(e.rule, e.arm), tries(e.rule, a)) for a in same_too)
 
@@ -837,7 +840,7 @@ def soak(paths, runs):
             elif not said:
                 said = str(len(mine))
             theirs = [e["ok"] for a in arms if is_control(a) for s in of[a] for e in s.steps if WHATS.get(e["what"]) == rule]
-            if tried and rule not in never and not any(theirs):
+            if tried and rule not in never and rule != "answers" and not any(theirs):
                 # Then the step may be what is wrong: that proves nothing about anyone's CPU.
                 if False in theirs:
                     never.add(rule)

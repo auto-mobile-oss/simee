@@ -193,6 +193,20 @@ class Soak(Case):
         row = self.row(out[out.index("### How the pages ended") :], "soft+fork1")
         self.assertEqual(row, "| soft+fork1 | 1 | 0 | 0 | 2 | 3 | 1 of 2 the same, the others by up to 93.75% of pixels | 3 of 3 the same | 1 |")
 
+    def test_a_control_that_lost_its_device_excuses_nobody(self):
+        lost = [{"what": "shell", "note": "the boot completed, but adb doesn't answer"}]
+        self.shard("kvm")
+        self.shard("qemu", events=lost)
+        soft = self.shard("soft")
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("never worked on the control", out)
+        shutil.rmtree(soft)
+        self.shard("soft", events=lost)
+        code, out = self.check("soak")
+        self.assertEqual(code, 1, out)
+        self.assertIn("**FAIL**", self.row(out, "**answers**"))
+
     def test_all_is_well(self):
         self.shard("soft")
         self.shard("kvm")
