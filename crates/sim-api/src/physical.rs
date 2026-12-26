@@ -535,6 +535,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("cert_remove", NEEDS_SIMCTL_OVERRIDE),
     ("ctrlproxy", NEEDS_SIMCTL_OVERRIDE),
     ("prototype_launch", NEEDS_SIMCTL_OVERRIDE),
+    ("prototype", NEEDS_SIMCTL_OVERRIDE),
 ];
 
 /// The other methods that reach iOS: `devicectl`, the runner or the host alone covers them on an iPhone.
