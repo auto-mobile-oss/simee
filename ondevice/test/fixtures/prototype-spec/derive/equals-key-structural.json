@@ -31,6 +31,11 @@
       "enabled": true
     },
     {
+      "about": "arrays whose numbers are equal by value",
+      "state": { "chosen": [1, { "n": 2 }], "saved": [1.0, { "n": 2.0 }] },
+      "enabled": true
+    },
+    {
       "about": "arrays in another order",
       "state": { "chosen": [1, 2], "saved": [2, 1] },
       "enabled": false

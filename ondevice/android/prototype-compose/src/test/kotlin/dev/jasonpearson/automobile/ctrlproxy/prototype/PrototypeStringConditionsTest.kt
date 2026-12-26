@@ -25,6 +25,34 @@ class PrototypeStringConditionsTest {
     }
   }
 
+  /**
+   * A state value is a scalar here, so the fixture's arrays and objects are Swift's and the web's.
+   */
+  @Test
+  fun `equalsKey compares scalars by type and value`() {
+    val fixture =
+      generateSequence(File(System.getProperty("user.dir") ?: ".").absoluteFile) { it.parentFile }
+        .map { File(it, "test/fixtures/prototype-spec/derive/equals-key-structural.json") }
+        .first { it.isFile }
+    val shared = Json.parseToJsonElement(fixture.readText()).jsonObject
+    val condition = PrototypeCondition(key = "chosen", equalsKey = "saved")
+    val scalars =
+      shared
+        .getValue("changes")
+        .jsonArray
+        .map { it.jsonObject }
+        .filter { change -> change.getValue("state").jsonObject.values.all { it is JsonPrimitive } }
+    for (change in scalars) {
+      val state = Json.decodeFromJsonElement<Map<String, PrototypeScalar>>(change.getValue("state"))
+      assertEquals(
+        change.getValue("about").jsonPrimitive.content,
+        change.getValue("enabled").jsonPrimitive.boolean,
+        condition.holds(state),
+      )
+    }
+    assertEquals(2, scalars.size)
+  }
+
   @Test
   fun `forced error precedence and styling are independent of checks visibility`() {
     val state = mapOf("value" to PrototypeScalar.Text("hello"))

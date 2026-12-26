@@ -26,6 +26,18 @@ final class PrototypeDeriveTests: XCTestCase {
         XCTAssertGreaterThan(checked, 10)
     }
 
+    /// `equalsKey` compares structure: numbers by value inside arrays and objects too.
+    func testEqualsKeyComparesStructure() throws {
+        let shared = try JSONDecoder().decode([String: JSONValue].self, from: fixture("derive/equals-key-structural.json"))
+        let condition = PrototypeCondition.equalsKey(key: "chosen", other: "saved")
+        guard case let .array(changes)? = shared["changes"] else { return XCTFail("no changes") }
+        for change in changes.compactMap(\.objectFields) {
+            let state = try XCTUnwrap(change["state"]?.objectFields)
+            XCTAssertEqual(.bool(condition.holds(state)), change["enabled"], "\(change["about"] ?? .null)")
+        }
+        XCTAssertGreaterThan(changes.count, 8)
+    }
+
     /// One data source for a list, its detail screen and the lists inside the chosen row.
     func testADetailScreenReadsTheSelectedRow() throws {
         let data = try fixture("valid/derive-first-detail.json")
