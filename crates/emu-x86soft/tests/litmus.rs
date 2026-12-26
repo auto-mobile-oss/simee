@@ -263,7 +263,7 @@ fn store_buffering(how: Store, between: Fence, place: Place) -> Vec<(Mode, usize
 #[test]
 fn store_buffering_without_a_fence_does_happen() {
     // Not that it must, but if it never does the other tests show nothing. The interpreter's instructions are too slow for it.
-    // Where other tests have the CPUs too, the two vCPUs may hardly meet: runs of 61,440 rounds had it from 4 to 2,314 times, and one never.
+    // Where other tests have the CPUs too, the two vCPUs may hardly meet: runs of 61,440 rounds had it up to 2,314 times, and 4 of them never.
     // So it is looked for again, each time with new threads.
     const RUNS: u32 = 40;
     for run in 1..=RUNS {
