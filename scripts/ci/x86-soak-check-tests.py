@@ -152,6 +152,21 @@ class Soak(Case):
         _, out = self.check("soak")
         self.assertIn("a WebView surface that failed: soft 1, kvm 0; a collection that met 0x20002: soft 1, kvm 0.", out)
 
+    def test_kills_and_collections_stand_beside_the_crashes(self):
+        kill = "01-01 00:18:00.{:03}   216   216 I lowmemorykiller: Kill 'a.b' (1), uid 1, oom_score_adj 915 to free 1kB rss\n"
+        freed = "01-01 00:18:00.000   700   720 I a.b: Explicit concurrent mark compact GC freed 3080KB AllocSpace bytes\n"
+        self.shard("kvm", logcat=START + "".join(map(kill.format, range(10))) + freed)
+        # The third is the second again.
+        soft = self.shard("soft", logcat=START + kill.format(1) + kill.format(2) * 2 + freed * 2)
+        _, out = self.check("soak")
+        self.assertIn("| soft | 0.3 | 2 | 6 | 1 | 3 | 0 | 0.0 |", out)
+        self.assertIn("**soft had 20% of the processes ended for memory that KVM had", out)
+        (soft / "boot-1.logcat").write_text(START + "".join(map(kill.format, range(5))))
+        self.assertNotIn("ended for memory that KVM had", self.check("soak")[1])
+
+    def test_a_crash_on_purpose_that_nothing_kept_fails(self):
+        self.fails("complete", "not whole", events=[{"what": "kept", "note": "the tombstone of the crash on purpose: not whole, or not there"}])
+
     def test_the_deadlock_of_the_driver_fails_since_its_fix(self):
         stacks = real("soft-vulkan-order.txt")
         page = {"what": "frames", "note": "stalled at frame 9 of 30", "asked": 3, "t": 100}

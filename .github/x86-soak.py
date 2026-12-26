@@ -23,6 +23,7 @@ Settings, a line each:
 
 For a soak:
   minutes: 20              or `boots: 200`: how much each arm does in all
+                           `turns: 2` has the arms in turn, twice, each half the time and from a fresh disk each time
   controls: 100            percent of that for each of KVM and QEMU
                            or `tries: 30`: the app's WebView page alone, so often on each arm, `each: 15` a job, on one boot
                            each, with `wait: 90` seconds for a page; what a page that hangs waits for is looked into,
@@ -142,6 +143,7 @@ def settings(message):
     elif not found["boots"]:
         found["minutes"] = found["minutes"] or "20"
         number("minutes", 5, 6000)
+        number("turns", 1, 10)
     else:
         number("boots", 1, 2000)
     if found["store"] not in ("on", "off"):
@@ -208,7 +210,12 @@ def runs(found):
         # Another arm first each time: a host's first hour isn't its last.
         first = (n - 1 + (n - 1) // len(images)) % len(arms)
         turn = arms[first:] + arms[:first]
-        parts = [{"arm": a, unit: max(round(much * part[a]), 1 if found["boots"] else 5)} for a in turn]
+        turns = found["turns"] if found["minutes"] else 1
+        parts = [
+            {"arm": a, unit: max(round(much * part[a] / turns), 1 if found["boots"] else 5)} | ({"turn": n} if turns > 1 else {})
+            for n in range(1, turns + 1)
+            for a in turn
+        ]
         image = images[(n - 1) % len(images)]
         out.append({"name": f"host-{n}", "shard": n, "parts": parts, "image": image, "stop": found["stop"], "crash": n <= found["crash"], "cores": found["cores"], "memory": found["memory"]})
     return out

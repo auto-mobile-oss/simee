@@ -392,7 +392,7 @@ def table(rows):
 # --- A soak -----------------------------------------------------------------------------------------------------------
 
 STEPS = ("launch", "rotate", "install", "uninstall", "webview", "press", "frames", "sound", "camera", "files")
-WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", "plant": "complete", "store": "complete", "stretch": "complete", "trim": "complete", "cpu": "cpu", "page": "webview"}
+WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", "plant": "complete", "store": "complete", "stretch": "complete", "trim": "complete", "kept": "complete", "cpu": "cpu", "page": "webview"}
 WHATS |= {s: s for s in STEPS}
 # The rules in the table's order, and what each means.
 RULES = {
@@ -460,6 +460,8 @@ class Shard:
     notes: list = field(default_factory=list)
     replaced: int = 0
     signs: Counter = field(default_factory=Counter)
+    ended: int = 0
+    collected: int = 0
 
     def bad(self, what, line):
         self.events.append(Event("complete", what, plain(line), line))
@@ -562,6 +564,9 @@ def logs(path, s):
         parts = [p for p in (*kept, path / f"boot-{boot}.logcat") if p.is_file()]
         text = "\n".join(read(p) for p in parts)
         found, lost = logcat(text, boot)
+        # Once each: a stream of logcat that begins anew says again what it had said.
+        s.ended += len(set(re.findall(r"(?m)^.* lowmemorykiller: Kill '.*$", text)))
+        s.collected += len(set(re.findall(r"(?m)^.* GC freed .*$", text)))
         for sign, said in SIGNS.items():
             # A process says why it aborts more than once.
             s.signs[sign] += len({m[0].split()[2] for m in said.finditer(text)})
@@ -684,6 +689,24 @@ def oftener(mine, theirs):
 def hides(tried, seen_by=0.05):
     """The rate up to which failures can stay unseen in so many tries, with 95% certainty."""
     return 1 - seen_by ** (1 / tried)
+
+
+def pressed(arms, of, events):
+    """What the crashes of each arm are to be seen beside: how often Android had too little memory, and how much it collected."""
+    rows, kills = [["arm", "hours", "ended for memory", "an hour", "collections logged", "an hour", "crashes, none on purpose", "a thousand ended"]], {}
+    for a in arms:
+        hours = sum(map(uptime, of[a]))
+        if not hours:
+            continue
+        ended, collected = sum(s.ended for s in of[a]), sum(s.collected for s in of[a])
+        crashes = sum(e.arm == a and e.rule in ("native-crash", "java-crash") for e in events)
+        kills[a] = ended
+        rows.append([cell(a), f"{hours:.1f}", ended, f"{ended / hours:.0f}", collected, f"{collected / hours:.0f}", crashes, f"{1000 * crashes / ended:.1f}" if ended else "?"])
+    out = ["", "### How little memory there was", "", *table([[str(c) for c in r] for r in rows])]
+    for a, n in kills.items():
+        if not is_control(a) and n < kills.get("kvm", 0) / 2:
+            out += ["", f"**{cell(a)} had {100 * n / kills['kvm']:.0f}% of the processes ended for memory that KVM had: as few crashes there say less, and as many more.**"]
+    return out
 
 
 def power(arms, tries, hours, boots):
@@ -893,6 +916,8 @@ def soak(paths, runs):
         out += ["", f"The deadlock of the guest's Vulkan driver with gfxstream's order of commands, known by its stacks, which the renderer is to have ended: {', '.join(rates)}."]
     signs = [f"{sign}: " + ", ".join(f"{cell(a)} {sum(s.signs[sign] for s in of[a])}" for a in arms if of[a]) for sign in SIGNS]
     out += ["", f"In logcat, with a crash or without: {'; '.join(signs)}."]
+    if any(s.ended or s.run.get("pressure") for s in shards):
+        out += pressed(arms, of, events)
     out += power(arms, tries, {a: sum(map(uptime, of[a])) for a in arms}, {a: sum(e["what"] in ("boot", "reboot") and bool(e["ok"]) for s in of[a] for e in s.steps) for a in arms})
     if unsure:
         out += ["", f"Neither passed nor failed, for want of something to go by: {cell(', '.join(unsure))}."]

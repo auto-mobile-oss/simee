@@ -393,14 +393,26 @@ class Soak:
             packages = "$(dumpsys activity exit-info | sed -n 's/^ *package: *//p' | sort -u)"
             run = f"CLASSPATH=/data/local/tmp/soak.apk app_process / dev.simee.soak.Exits {there} {packages}"
             self.adb("push", str(Path(self.args.app).resolve()), "/data/local/tmp/soak.apk")
-            print(self.shell(run).strip(), flush=True)
+            for _ in range(4):
+                # Android knows of an exit some seconds after the crash.
+                said = self.shell(run)
+                if any(f"-{pid}.tombstone.pb: " in said for pid, _ in found):
+                    break
+                time.sleep(5)
+            print(said.strip(), flush=True)
             self.adb("pull", there, str(self.out))
+            if what == "plant":
+                # A whole tombstone of the crash on purpose, or none of a real one would come either.
+                whole = [f for pid, _ in found for f in (self.out / "exits").glob(f"*-{pid}.tombstone.pb") if f.stat().st_size > 65536]
+                self.note("kept", bool(whole), 0, f"the tombstone of the crash on purpose: {', '.join(f'{f.stat().st_size} bytes' for f in whole) or 'not whole, or not there'}")
         except Late as e:
             print(f"crash {n}: {e}", flush=True)
+            if what == "plant":
+                self.note("kept", False, 0, f"the crash on purpose: {e}")
         # The planted ones are known: one report of an arm that saw another.
-        ours = found and all(name == APP for _, name in found) and what == "plant" and not self.args.crash
+        ours = not self.args.pressure and all(name == APP for _, name in found) and what == "plant" and not self.args.crash
         if not ours and self.reports < 3 and not self.is_root and self.work_end - time.monotonic() > 300:
-            self.reports += 1
+            self.reports += what != "plant"
             limit = min(900, self.work_end - time.monotonic())
             self.until = time.monotonic() + limit
             try:
@@ -1106,7 +1118,7 @@ class Soak:
             self.restarted = True
             self.dropbox()
             self.stop()
-        elif self.round % (25 if self.args.pressure else 5) == 0 or (not self.rebooted and past > 0.3):
+        elif self.round % (25 if self.args.pressure else 5) == 0 or (not self.rebooted and not self.args.pressure and past > 0.3):
             self.reboot()
 
     def collect(self):
