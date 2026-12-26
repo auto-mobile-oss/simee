@@ -1724,6 +1724,9 @@ fn signposts_native_and_stock_agree_on_ios() {
     let mut session = sim_api::Session::default();
     let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method}: {e}"));
     call("launch", json!({"device": udid, "bundle_id": "com.apple.Preferences"}));
+    // A launch answers before the app has drawn, and a swipe over its blank first screen scrolls nothing.
+    let drawn = call("wait_for", json!({"device": udid, "selector": {"text": "General"}, "timeout_ms": 30_000}));
+    assert_eq!(drawn["matched"], true, "{drawn}");
     let mut kinds = Vec::new();
     for backend in ["native", "stock"] {
         let started = call(
@@ -1734,12 +1737,15 @@ fn signposts_native_and_stock_agree_on_ios() {
         for (from, to) in [(700, 250), (250, 700), (700, 250), (250, 700)] {
             call("swipe", json!({"device": udid, "x1": 200, "y1": from, "x2": 200, "y2": to, "duration_ms": 300}));
         }
+        // The last swipe's deceleration ends before the collection does.
+        call("wait_for", json!({"device": udid, "for": "stable", "timeout_ms": 10_000}));
         let stopped = call("signposts", json!({"device": udid, "action": "stop"}));
         let names: std::collections::BTreeSet<String> = stopped["kinds"]
             .as_array()
             .expect("kinds")
             .iter()
-            .filter(|k| k["name"] == "UpdateSequence" || k["category"] == "ScrollView")
+            // Not `UpdateCycle.Stalls`: whether an update stalls is the host's load, not the path's.
+            .filter(|k| k["category"] == "UpdateCycle" || k["category"] == "ScrollView")
             .map(|k| format!("{}/{}", k["category"].as_str().unwrap_or(""), k["name"].as_str().unwrap_or("")))
             .collect();
         assert!(names.contains("UpdateCycle/UpdateSequence"), "{backend}: {stopped}");
