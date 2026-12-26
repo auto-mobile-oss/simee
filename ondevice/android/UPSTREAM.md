@@ -58,3 +58,5 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
   Compose test tags outside resource ids, and a container with a title (#4466).
 - #4059: a secure storage key is read a second time before it is deleted as unrecoverable, and the spec
   validator refuses `lastGenerated` in a platform callback with no `generate` of its own.
+- #4056: `PrototypeSpecModels.generated.kt` (and the iOS agent's `.swift`) is written by simee's
+  `cargo xtask prototype-models`, a port of upstream's TypeScript generator.

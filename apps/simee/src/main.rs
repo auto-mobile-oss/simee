@@ -2585,8 +2585,8 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// Android: show, patch, dismiss, inspect or await events of a prototype spec through CtrlProxy;
-    /// prints the result
+    /// Show, patch, dismiss, inspect or await events of a prototype spec: on Android through CtrlProxy, on
+    /// an iOS simulator in the app `prototype-launch` started; prints the result
     Prototype {
         device: String,
         /// show, patch, dismiss, status, inspect, await_event, simulate, save, list_saved, delete_saved or clear_storage.

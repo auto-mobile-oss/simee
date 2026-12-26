@@ -96,13 +96,15 @@ const CONFIRMED_BY_SERVER: &[&str] = &[
 /// that stops, hibernates or revokes), `kind: storage_fill` filling `/data` (the device's apps
 /// lose their free space; `on: false` only frees it), `kind: readonly_data` (apps can't write) or
 /// `package_disable`, `package_hide` and `hibernate` (the app is taken out of use), and
-/// `keystore` with `action: reset` (an app's keys, and the data only they can decrypt).
+/// `keystore` with `action: reset` (an app's keys, and the data only they can decrypt) and
+/// `keychain_items` with `action: delete` (an iOS app's saved passwords and tokens).
 pub const CONFIRM_SOMETIMES: &[&str] = &[
     "create",
     "install",
     "fault",
     "manufacturer_profile",
     "keystore",
+    "keychain_items",
     "prefs_batch",
     "console",
     "network_flows",
@@ -134,6 +136,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         "shutdown" => "for a device this client didn't boot",
         "prefs_batch" => "when an op deletes a key",
         "keystore" => "with `action: reset` (the app's keys are deleted; data encrypted with them can't be read again)",
+        "keychain_items" => "with `action: delete` (the app's saved passwords, tokens and keys are gone)",
         "console" => "for a command that stops the emulator (`kill`, `avd stop`) or deletes a snapshot, unless this client booted it",
         "network_flows" => "with `reveal: true` (decrypted bodies and credential headers as sent; a read-only client can't ask for it)",
         "recording_events" => {
@@ -1033,6 +1036,13 @@ fn what_it_does(
             let keys = args.get("alias").and_then(Value::as_str).map_or_else(|| "every key".to_owned(), |a| format!("the key `{a}`"));
             format!("delete {keys} in the keystore of `{}` on {on}: data encrypted with it can't be read again", app())
         }
+        "keychain_items" => {
+            let named: Vec<String> =
+                sim_core::keychain::Selector::FIELDS.iter().filter_map(|k| Some(format!("{k} `{}`", args.get(*k)?.as_str()?))).collect();
+            let which =
+                if named.is_empty() { "every keychain item".to_owned() } else { format!("the keychain items with {}", named.join(", ")) };
+            format!("delete {which} of `{}` on {on}", app())
+        }
         "shutdown" => format!("shut down {on}, which this client didn't boot"),
         "unlink" => match args.get("link").and_then(Value::as_str) {
             Some(id) => {
@@ -1311,7 +1321,7 @@ fn console_refusal(args: &Value) -> Option<String> {
 enum Destructive {
     /// What the commands of a `console` call do between them.
     Console(sim_core::console::Effects),
-    /// A batch of preferences with a delete in it, or a `keystore` reset.
+    /// A batch of preferences with a delete in it, a `keystore` reset or a `keychain_items` delete.
     Deletes,
     /// A `network_flows` that reveals secrets (`reveal: true`), or a `network_har` that writes
     /// them (`bodies` or `reveal`).
@@ -1360,6 +1370,7 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
             ops.iter().any(|op| op.get("delete").is_some_and(|d| d != &json!(false))).then_some(Destructive::Deletes)
         }
         "keystore" => (args.get("action").and_then(Value::as_str) == Some("reset")).then_some(Destructive::Deletes),
+        "keychain_items" => (args.get("action").and_then(Value::as_str) == Some("delete")).then_some(Destructive::Deletes),
         "tooling_policy" => sim_api::policy_loosens(args).then_some(Destructive::Loosens),
         "tooling_pin" => sim_api::pin_loosens(args).then_some(Destructive::Loosens),
         "tooling_images" => sim_api::images_change(args).then_some(Destructive::Cleans),

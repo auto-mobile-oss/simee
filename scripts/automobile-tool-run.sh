@@ -93,12 +93,19 @@ am_fail_shot() {
   "${ADB:-adb}" -s "$1" exec-out 'screencap -p 2>/dev/null' </dev/null >"$2.png" 2>/dev/null || true
 }
 
+# am_stale_frame <exit status> <output>: whether AutoMobile refused the call because the screen changed after
+# the last observe. It refuses before it touches the device, and says to observe and try again.
+am_stale_frame() {
+  [ "$1" -ne 0 ] && [[ "$2" == *"Stale frame context"*"observe a fresh frame before retrying"* ]]
+}
+
 # am_run_tools <session uuid> <tool line...>: a line is the tool's name, then its arguments, split on
 # spaces. With no session (acquiring the device failed) every line is `not run`. HARNESS_ONLY=<regex>
-# runs just the matching lines. Needs $log and am_coverage_start; adds to pass, fail, escaped,
-# session_only and not_run.
+# runs just the matching lines. A call refused for a stale frame is made once more after an observe, and
+# its line says so: a launcher that is still settling can change the screen between two steps. Needs $log
+# and am_coverage_start; adds to pass, fail, escaped, session_only and not_run.
 am_run_tools() {
-  local session=$1 line out rc t0 ms before calls result
+  local session=$1 line out rc t0 ms before calls result again
   local -a argv
   shift
   for line in "$@"; do
@@ -114,7 +121,14 @@ am_run_tools() {
     before=$(gate_lines "${SIMEE_GATE_LOG:-}")
     t0=$(now_ms)
     rc=0
+    again=
     out=$(am --session-uuid "$session" "${argv[@]}" 2>&1) || rc=$?
+    if am_stale_frame "$rc" "$out"; then
+      again="  again after a stale frame"
+      am --session-uuid "$session" observe >/dev/null 2>&1 || true
+      rc=0
+      out=$(am --session-uuid "$session" "${argv[@]}" 2>&1) || rc=$?
+    fi
     ms=$(($(now_ms) - t0))
     gate_settle
     calls=$(($(gate_lines "${SIMEE_GATE_LOG:-}") - before))
@@ -130,7 +144,7 @@ am_run_tools() {
         [ -z "${HARNESS_FAIL_SHOT:-}" ] || am_fail_shot "$HARNESS_FAIL_SHOT" "$log/fail-$(printf '%s' "$line" | tr -c 'A-Za-z0-9' _)"
         ;;
     esac
-    printf '%-40s %s %6d ms%s\n' "$line" "$result" "$ms" "$([ "$calls" -eq 0 ] || echo "  $calls escaped")"
+    printf '%-40s %s %6d ms%s%s\n' "$line" "$result" "$ms" "$again" "$([ "$calls" -eq 0 ] || echo "  $calls escaped")"
     printf '%s\t%s\t%s\t%s\n' "$line" "$result" "$ms" "$calls" >>"$log/coverage.tsv"
   done
 }
