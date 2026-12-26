@@ -22,7 +22,7 @@ from x86_use import APKS, AVDS, BIN, OUT, Api, adb, cpu_seconds, say, shell  # n
 base.ARMS["soft"] = ({"EMU_X86_CPU": "soft"}, [], False, r"guest CPU i[ns] simee's own x86-64 CPU")
 IMAGE = os.environ["APKSIM_IMAGE"]
 PORT = 7400
-base.ARMS["soft-120"] = base.ARMS["soft"]
+base.ARMS["soft-120"], base.ARMS["kvm-120"] = base.ARMS["soft"], base.ARMS["kvm"]
 # What is measured: its name in the table, its APK, its package. The first and third are debug builds, which ART only
 # interprets and JIT compiles. The second is the first one's code as a release build, compiled ahead of time on the device.
 APPS = {
@@ -200,12 +200,14 @@ class Apksim:
 class Fps(base.Use):
     def prepare(self):
         """The disks of all measured boots, with their apps used once, and apksim's cache the same way."""
-        self.name = "prepare"
+        self.name, arm = "prepare", os.environ.get("PREPARE", "kvm")
         for disk, apps in DISKS.items():
             self.disk("virgin")
-            if self.boot(f"prepare-{disk}", "kvm") is None:
-                sys.exit("KVM's boot, which makes the disk, failed")
+            if self.boot(f"prepare-{disk}", arm) is None:
+                sys.exit("the boot that makes the disk failed")
             time.sleep(45)
+            if arm != "kvm":
+                self.quiet(arm, 600)
             for app in apps:
                 adb("install", "-r", "-g", str(APKS / APPS[app][1]))
             shell("svc power stayon true; settings put system screen_off_timeout 1800000; settings put secure immersive_mode_confirmations confirmed")
@@ -217,7 +219,7 @@ class Fps(base.Use):
                     sys.exit("the release build isn't compiled")
             device = Simee(self)
             try:
-                self.once(device, "kvm", apps)
+                self.once(device, arm, apps)
             finally:
                 device.close()
             shell("input keyevent KEYCODE_HOME; sync")
@@ -227,7 +229,7 @@ class Fps(base.Use):
                 self.emu.wait(60)
             except subprocess.TimeoutExpired:
                 pass
-            self.stop("kvm")
+            self.stop(arm)
             (AVDS / "bench.avd").rename(AVDS / f"bench.{disk}")
         device = Apksim(self, 60)
         try:
@@ -320,11 +322,11 @@ class Fps(base.Use):
                 device.close()
             return
         for disk, apps in DISKS.items():
-            if arm == "soft-120" and disk != "release":
+            if arm.endswith("-120") and disk != "release":
                 continue
             self.name = f"{name}-{disk}"
             self.disk(disk)
-            if arm == "soft-120":
+            if arm.endswith("-120"):
                 config = AVDS / "bench.avd" / "config.ini"
                 kept = [x for x in config.read_text().splitlines() if not x.startswith("hw.lcd.vsync")]
                 config.write_text("\n".join([*kept, "hw.lcd.vsync=120"]) + "\n")
