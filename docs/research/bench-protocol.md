@@ -101,6 +101,7 @@ Each result `<name>-<time>.json` has a sibling `<name>-<time>.host.json` (the sa
 | `quiet_gate` | `passed`, `passed after 45 s`, `disabled (--no-quiet-gate)` or `disabled (--load: a busy host on purpose)` |
 | `load` | `null` on a quiet-host run; with `--load`, `{"burn_threads": T, ...}` plus the script's own background (`"clones": C`) |
 | `memory_start`, `memory_end` | macOS: memory pressure (`normal`, `warn`, `critical`), MB stored in and occupied by the compressor, swapouts, swap used MB |
+| `renderers` | the Android boot, frame, idle and screenshot scripts: per arm, what each boot's own log says it drew with (`vulkan=lavapipe gles=swangle on llvmpipe ...`, `on Apple M3 Max`); an arm that changed renderer between rounds is not publishable ([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)) |
 | `publishable`, `not_publishable`, `noisy` | the verdict and its reasons |
 
 The load at the end of a run includes the benchmark's own work, so it is recorded, not judged.
