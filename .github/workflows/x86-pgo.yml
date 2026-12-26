@@ -1,0 +1,170 @@
+name: x86 pgo
+
+# `emu` against the same commit built with a profile of one first boot of API 36 on simee's own CPU: how long second boots take, with 4
+# and 1 vCPUs. This lane's branch only, never for main. A push to `x86-pgo/<commit>` measures that commit.
+on:
+  push:
+    branches: ['x86-pgo/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-pgo-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EMU_TIMEOUT_MULTIPLIER: "10"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+  SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      T: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Paths and the commit
+        run: |
+          sha=${GITHUB_REF_NAME#x86-pgo/}
+          [[ $sha =~ ^[0-9a-f]{40}$ ]]
+          {
+            echo "SHA=$sha"
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.SHA }}
+          path: src
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      - name: Packages
+        run: |
+          lscpu | grep 'Model name'; df -h . | tail -1
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 > /dev/null
+          cd src
+          git log -1 --format='%H %s'
+          rustup component add llvm-tools
+          cargo fetch --locked --target "$T"
+      # Three clean builds, each in its own directory, so that their times compare.
+      - name: Build as it is, and with counters
+        run: |
+          cat > build.sh <<'B'
+          set -euo pipefail
+          began=$SECONDS
+          (cd src && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$1" cargo build --locked --profile dist -p simee-emu --target "$T" 2>&1 | grep -vE '^ *(Compiling|Downloaded|Downloading) ')
+          mkdir -p "bins/$1"
+          cp "$RUNNER_TEMP/target-$1/$T/dist/emu" "bins/$1/timed"
+          rm -rf "$RUNNER_TEMP/target-$1"
+          echo "BUILD $1: $((SECONDS - began)) s, $(stat -c %s "bins/$1/timed") bytes"
+          B
+          bash build.sh a
+          RUSTFLAGS="-Cprofile-generate=$RUNNER_TEMP/other-profiles" bash build.sh train
+      - name: The training boot
+        run: |
+          # The build without counters provisions: hashing the downloads would be most of the profile.
+          bins/a/timed -provision 36 -tag default -abi x86_64 -no-renderer
+          bins/a/timed -create-avd train -sysdir system-images/android-36/default/x86_64 -no-golden
+          bins/a/timed -provision-renderer
+          "$ANDROID_HOME/platform-tools/adb" start-server
+          began=$SECONDS
+          EMU_X86_BOARD=native EMU_QEMU=/nonexistent/qemu-system-x86_64 EMU_X86_CPU=soft LLVM_PROFILE_FILE="$PWD/raw/%p-%m.profraw" \
+            bins/train/timed -avd train -port 5554 -cores 4 -no-audio -verbose -show-kernel > train.log 2>&1 &
+          pid=$!
+          until grep -q 'emu: boot completed in' train.log; do
+            kill -0 "$pid" && [ $((SECONDS - began)) -lt 1500 ] || { tail -40 train.log | cut -c1-300; exit 1; }
+            sleep 1
+          done
+          echo "TRAINED in $((SECONDS - began)) s"
+          kill -INT "$pid"
+          rc=0; wait "$pid" || rc=$?
+          echo "emu ended with $rc"
+          grep -E '^emu: (gfxstream renderer from|boot completed)' train.log | cut -c1-300
+          grep -qE "^emu: gfxstream renderer from .*simee's gfxstream release" train.log
+          grep -qE '^emu: gfxstream renderer from .*passed over' train.log && exit 1
+          ls -l raw
+      - name: Build with the profile
+        run: |
+          tool=$(cd src && rustc --print sysroot)/lib/rustlib/$T/bin/llvm-profdata
+          "$tool" merge -o emu.profdata raw/*.profraw
+          ls -l emu.profdata
+          "$tool" show --topn=60 emu.profdata | cut -c1-200
+          "$tool" show --all-functions --counts emu.profdata > emu.profile.txt
+          "$tool" show --memop-sizes --ic-targets --all-functions emu.profdata > emu.values.txt || true
+          gzip emu.profile.txt emu.values.txt
+          RUSTFLAGS="-Cprofile-use=$PWD/emu.profdata" bash build.sh pgo
+          rm -rf bins/train
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bins
+          path: bins/
+          retention-days: 7
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: profile
+          path: |
+            emu.profdata
+            emu.*.txt.gz
+            train.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  boot:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      SPLIT_ARMS: base-4n pgo-4n base-1n pgo-1n
+      SPLIT_ROUNDS: "6"
+      SPLIT_QEMU_ROUNDS: "0"
+      SPLIT_WARM: "1"
+      ARMS: '[{"name": "a"}]'
+      SETTINGS: '{"refs": "a", "until": "completed"}'
+    steps:
+      - name: Paths
+        run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bins
+          path: bins
+      - name: Provision API 36
+        run: |
+          lscpu | grep 'Model name'
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 linux-tools-common "linux-tools-$(uname -r)" > /dev/null
+          sudo sysctl -q kernel.perf_event_paranoid=-1
+          chmod +x bins/*/*
+          bins/a/timed -provision 36 -tag default -abi x86_64 -no-renderer
+          bins/a/timed -create-avd bench -sysdir system-images/android-36/default/x86_64 -no-golden
+          for each in bins/*/timed; do "$each" -provision-renderer; done
+          "$ANDROID_HOME/platform-tools/adb" start-server
+          echo '[]' > events.json
+      - name: Boots
+        run: python3 -I .github/x86-split.py boot
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: x86-split-pgo
+          path: |
+            out/rows.json
+            out/*.log
+          if-no-files-found: ignore

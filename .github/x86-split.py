@@ -8,7 +8,8 @@
 An arm is `<who>-<vCPUs>` for one guest or `<who>-1x<guests><where>` for guests beside each other that share nothing but the host:
 `1x1` has its vCPU's hardware thread to itself and leaves the other thread of that core free, `1x2o` are two on one core, `1x2s` two on
 a core each, `1x4` one on each hardware thread. `emu`'s other threads stay off the core that is measured, where there is one.
-`log-` arms are of the build that says which guest code is where in the code cache. `shared-` and `own-` are one build, of the setting
+`log-` arms are of the build that says which guest code is where in the code cache. `pgo-` arms are of the build with a profile
+(`x86-pgo.yml`). `shared-` and `own-` are one build, of the setting
 `shared`: with one block for code at several addresses, and with `EMU_X86_SHARED=0`, a block for each.
 `4p` has each vCPU's thread on a hardware thread of its own, and only those: all other threads go where the host puts them. A `t` at the end
 (`4t`, `4pt`) counts no events and traces why vCPUs' threads leave a CPU and where they go on; such boots' seconds don't count.
@@ -276,6 +277,9 @@ class Split(bench.Bench):
         assert len(self.cores) == 2 and all(len(c) == 2 for c in self.cores), self.cores
         self.rows = []
         arms = os.environ["SPLIT_ARMS"].split()
+        if os.environ.get("SPLIT_WARM"):
+            # Round 0 is there to be thrown away.
+            self.one(arms[0], -1)
         for n in range(int(os.environ["SPLIT_ROUNDS"])):
             for arm in arms if n % 2 == 0 else reversed(arms):
                 if arm.startswith("qemu") and n >= int(os.environ["SPLIT_QEMU_ROUNDS"]):
@@ -331,7 +335,7 @@ class Split(bench.Bench):
         runs = []
         for i, avd in enumerate(avds):
             cmd = ["taskset", "-c", ",".join(map(str, others))] if others else []
-            cmd += [f"bins/{ {'log': 'log', 'shared': 'shared', 'own': 'shared'}.get(who, 'a') }/timed", "-avd", avd, "-port", str(5554 + 2 * i), "-cores", str(vcpus), "-no-audio", "-verbose", "-show-kernel"]
+            cmd += [f"bins/{ {'log': 'log', 'shared': 'shared', 'own': 'shared', 'pgo': 'pgo'}.get(who, 'a') }/timed", "-avd", avd, "-port", str(5554 + 2 * i), "-cores", str(vcpus), "-no-audio", "-verbose", "-show-kernel"]
             cmd += ["-accel", "off"] if who == "qemu" else []
             more = {"EMU_X86_LOG": str(self.out / f"{name}.blocks")} if who == "log" else {}
             log = self.out / f"{name}.{i}.log"
