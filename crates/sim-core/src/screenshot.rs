@@ -217,9 +217,9 @@ impl Shape {
     }
 
     /// This shape as words of a console line, which [`Shape::from_words`] reads: `jpeg scale=0.5 80`.
-    /// `None` for one that emu doesn't make: raw rows, a hash, or a simulated vision.
+    /// `None` for one that emu doesn't make: raw rows, or a simulated vision.
     pub fn to_words(&self) -> Option<String> {
-        if matches!(self.format, Format::Raw | Format::Hash) || self.simulate.is_some() {
+        if self.format == Format::Raw || self.simulate.is_some() {
             return None;
         }
         let size = match self.size {
@@ -243,7 +243,7 @@ impl Shape {
         let quality = quality.parse().map_err(|_| bad())?;
         // A PNG has no quality to check.
         let shape = Shape::new(scale, max, Some(format), (Format::parse(format)? == Format::Jpeg).then_some(quality))?;
-        if matches!(shape.format, Format::Raw | Format::Hash) { Err(bad()) } else { Ok(shape) }
+        if shape.format == Format::Raw { Err(bad()) } else { Ok(shape) }
     }
 }
 
@@ -489,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hash_changes_with_one_pixel_and_no_encoder_makes_it() {
+    fn a_hash_changes_with_one_pixel() {
         let hash = Shape::new(None, None, Some("hash"), None).expect("hash");
         let text = |f: &Frame| String::from_utf8(hash.render(f).expect("renders").2).expect("text");
         let frame = busy(80, 60);
@@ -499,9 +499,9 @@ mod tests {
         other.rgba[4 * 80 * 59 + 1] ^= 1;
         assert_ne!(text(&other), first);
         assert_eq!(hash.render_rgba(80, 60, &frame.rgba).expect("rows").2, first.as_bytes());
-        // emu makes no hash, and a quality says nothing about one.
-        assert_eq!(hash.to_words(), None);
-        assert!(Shape::from_words(["hash", "full", "80"]).is_err());
+        // emu makes one too; a quality says nothing about it.
+        assert_eq!(hash.to_words().as_deref(), Some("hash full 80"));
+        assert_eq!(Shape::from_words(["hash", "full", "80"]), Ok(hash));
         assert!(Shape::new(None, None, Some("hash"), Some(80)).is_err());
         assert!(!hash.is_default());
     }
