@@ -1,0 +1,41 @@
+name: x86 mistakes plain ci
+on:
+  push:
+    branches: [x86-mistakes-plain-ci]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  RUSTUP_MAX_RETRIES: 10
+  SIMEE_X86_FULL: 1
+jobs:
+  mistakes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: |
+          lscpu | grep 'Model name'
+          rc=0
+          for shard in 0 1; do
+            began=$SECONDS
+            SHARD=$shard/2 scripts/x86-coherence-mistakes.sh || rc=1
+            echo "shard $shard of 2 took $((SECONDS - began)) s in all, rc $rc"
+          done
+          exit $rc
+      - if: ${{ !cancelled() }}
+        run: |
+          grep -q 'fn compat(rounds: u32) {' crates/emu-x86soft/tests/coherence.rs
+          sed -i 's/^fn compat(rounds: u32) {/&\n    assert!(rounds == 0, "broken on purpose");/' crates/emu-x86soft/tests/coherence.rs
+          git -c user.name=ci -c user.email=ci@example.invalid commit -qam 'a broken test'
+          name=$(grep -l '^Found by: coherence compat$' crates/emu-x86soft/tests/mistakes/*.patch | head -n 1 | xargs basename -s .patch)
+          rc=0
+          scripts/x86-coherence-mistakes.sh "$name" > broken.log 2>&1 || rc=$?
+          grep -v '^ *Compiling' broken.log | tail -n 30
+          echo "a broken test: exit $rc"
+          [ "$rc" = 1 ] && grep -q "coherence compat doesn't pass without a mistake" broken.log && ! grep -q '| yes |' broken.log
