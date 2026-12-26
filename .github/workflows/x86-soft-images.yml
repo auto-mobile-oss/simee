@@ -49,7 +49,7 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2
       matrix:
         job: ${{ fromJSON(needs.plan.outputs.jobs) }}
     env:
@@ -73,7 +73,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: emu
-          run-id: ${{ needs.plan.outputs.build || github.run_id }}
+          run-id: ${{ matrix.job.build || needs.plan.outputs.build || github.run_id }}
           github-token: ${{ github.token }}
       - name: Packages
         run: |

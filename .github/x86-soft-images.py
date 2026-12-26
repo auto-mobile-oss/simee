@@ -28,7 +28,7 @@ FIELDS = "image shape cpu try boot result boot_s emu_s drawn settings late rende
 
 def plan():
     lines = [l.split() for l in (HERE / "x86-soft-images.txt").read_text().splitlines() if l.strip() and l[0] != "#"]
-    jobs = [{"cpu": l[0], "images": l[1:], "name": re.sub(r"[^\w.-]", "-", l[0]) + "-" + re.sub(r"[^\w.-]", "-", l[1])} for l in lines]
+    jobs = [{"cpu": l[0], "images": [w for w in l[1:] if "=" not in w], "build": "".join(w[6:] for w in l if w.startswith("build=")), "name": re.sub(r"[^\w.-]", "-", l[0]) + "-" + re.sub(r"[^\w.-]", "-", l[1])} for l in lines]
     for n, j in enumerate(jobs):
         j["name"] += f"-{n}"
     assert len({j["name"] for j in jobs}) == len(jobs) and all(re.fullmatch(r"soft|kvm(@\d+)?", a) for j in jobs for a in j["cpu"].split("+"))
@@ -228,6 +228,9 @@ def run():
     host = re.search(r"model name\s*: (.*)", Path("/proc/cpuinfo").read_text())[1]
     out.mkdir()
     (out / "host.txt").write_text(host + "\n")
+    release = subprocess.run("cat $ANDROID_HOME/simee/renderer-fork/*/fork.properties; ./emu -version | head -5", shell=True, capture_output=True, text=True).stdout
+    (out / "build.txt").write_text(f"emu of run {job.get('build') or 'x86-soft-images.build'}\n{release}")
+    print(release, flush=True)
     print(arms, host, flush=True)
     rows = open(out / "rows.jsonl", "a")
     specs = [(i.split("*")[0], "*" in i) for i in job["images"] for _ in range(int((i + "*1").split("*")[1]))]
