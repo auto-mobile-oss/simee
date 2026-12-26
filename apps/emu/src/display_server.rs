@@ -2,7 +2,7 @@
 //! `<avd>/simee/display.sock`, or on Windows an owner-only named pipe named from the AVD
 //! (`emu_avd::display_link`). The protocol (frame records one way, input lines the other) is
 //! `sim_core::stream`, shared with the clients that read it. A frame goes out when the guest posted
-//! a new one, at most every [`DEFAULT_INTERVAL`] (or what the client asked for with `fps <n>`),
+//! a new one, at most every [`frame_interval`] (or what the client asked for with `fps <n>`),
 //! read back once however many clients and screenshots want it ([`FrameStore::latest`]).
 //!
 //! A client that sends `shm` gets its frames through a shared ring: POSIX shared memory
@@ -38,11 +38,6 @@ use sim_core::pixels::{downscale_factor, downscale_into, downscaled_size};
 use sim_core::rotation::Rotation;
 use sim_core::stream::{FrameHeader, Input, Record, ring};
 
-/// The shortest time between two frames to one client unless it asks otherwise (`fps <n>`), for a display
-/// up to 60 Hz: 16 ms, so 60 Hz content goes out frame for frame. A faster display's frames go out as
-/// often as it refreshes ([`frame_interval`]). A frame posted after a quiet spell goes out
-/// at once; under a steady stream each goes out at most one interval after the last.
-const DEFAULT_INTERVAL: Duration = Duration::from_millis(16);
 /// The rates a client may ask for with `fps <n>`.
 const FPS: std::ops::RangeInclusive<u32> = 1..=240;
 /// Slots per ring: a client reading a frame within two frame intervals never races the writer.
@@ -162,7 +157,7 @@ struct Wants {
     /// The client turns frames itself (`rotates`): frames as the panel lies, with `EMUO`.
     rotates: AtomicBool,
     done: AtomicBool,
-    /// Frames per second asked for with `fps <n>`; 0 for [`DEFAULT_INTERVAL`].
+    /// Frames per second asked for with `fps <n>`; 0 for the display's own rate.
     fps: AtomicU32,
     /// Held while `max_width` or `done` changes and while a paused stream checks them, so a
     /// change can't land between that check and its wait on `changed`.
@@ -224,6 +219,9 @@ impl Wants {
         self.leases.lock().unwrap_or_else(|e| e.into_inner()).remove(&seq);
     }
 
+    /// The shortest time between two frames to this client: what it asked for (`fps <n>`), else the display's own
+    /// ([`frame_interval`]), so its content goes out frame for frame. A frame posted after a quiet spell goes out at once; under a
+    /// steady stream each goes out at most one interval after the last.
     fn interval(&self, display: &FrameStore) -> Duration {
         match self.fps.load(Ordering::Relaxed) {
             0 => frame_interval(display.vsync_hz()),
@@ -934,6 +932,9 @@ mod windows_tests;
 #[cfg(all(test, unix))]
 mod tests {
     use std::sync::atomic::AtomicUsize;
+
+    /// The interval of a display up to 60 Hz.
+    const DEFAULT_INTERVAL: Duration = Duration::from_millis(16);
 
     use emu_vmm::display::{DisplaySink, Readback};
     use emu_vmm::virtio::input::{EV_KEY, EV_REL, InputEvent, Kind, REL_WHEEL};
