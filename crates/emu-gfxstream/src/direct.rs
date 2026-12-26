@@ -36,10 +36,28 @@ pub trait DirectMemory: Send + Sync {
 /// drivers take theirs from `malloc`, and so does MoltenVK without heaps; there emu itself gets the
 /// pages next (`emu-hvf/tests/discard_probe.rs`).
 ///
-/// Read from the environment the driver gets ([`crate::configure_environment`]). emu turns MoltenVK's
-/// heaps on only where the user hasn't set the variable.
-pub fn metal_memory() -> std::result::Result<(), String> {
-    is_metal_memory(std::env::var_os(DRIVER).as_deref(), std::env::var_os(HEAPS).as_deref())
+/// Read from the environment the driver gets ([`crate::configure_environment`]), and from `features`,
+/// the list the renderer gets ([`Renderer::init_with_features`]). emu turns MoltenVK's heaps on only
+/// where the user hasn't set the variable.
+pub fn metal_memory(features: &str) -> std::result::Result<(), String> {
+    is_metal_memory(std::env::var_os(DRIVER).as_deref(), std::env::var_os(HEAPS).as_deref())?;
+    drivers_own_memory(features)
+}
+
+/// The renderer features that take the memory an app maps from somewhere else than a plain
+/// `vkAllocateMemory`: the heap, shared memory, or an export.
+const OTHER_MEMORY: [&str; 5] =
+    ["VulkanAllocateHostMemory", "SystemBlob", "VulkanAllocateHostVisibleAsUdmabuf", "ExternalBlob", "VulkanExternalMemoryMode"];
+
+/// `Err` when `features` has one of [`OTHER_MEMORY`] in any form but `Name:disabled`.
+fn drivers_own_memory(features: &str) -> std::result::Result<(), String> {
+    for entry in features.split([',', ';']).map(str::trim) {
+        let name = entry.split([':', '=']).next().unwrap_or_default().trim();
+        if OTHER_MEMORY.contains(&name) && entry != format!("{name}:disabled") {
+            return Err(format!("the renderer feature {entry} takes it from elsewhere than Metal"));
+        }
+    }
+    Ok(())
 }
 
 const DRIVER: &str = "ANDROID_EMU_VK_ICD";
@@ -138,15 +156,17 @@ impl Renderer {
     /// Has the renderer put the memory the guest maps where the guest wants it, through whatever
     /// [`Renderer::set_direct_memory`] installed. Before [`Renderer::init`], once a process.
     ///
-    /// Fails, changing nothing, on a host whose VM can't do it, with a Vulkan driver whose memory the
-    /// guest can't be given ([`metal_memory`]), and for a renderer whose tables aren't
+    /// `features` is the list [`Renderer::init_with_features`] will get.
+    ///
+    /// Fails, changing nothing, on a host whose VM can't do it, with a Vulkan driver or a feature whose
+    /// memory the guest can't be given ([`metal_memory`]), and for a renderer whose tables aren't
     /// known to be `VmOps` and `AddressSpaceOps`. Those are the builds whose window ops are known
     /// (`FORK_BUILDS` and `WINDOW_OPS_REVISIONS`): in each, `set_gfxstream_vm_operations` copies 80
     /// bytes, `set_gfxstream_address_space_ops` 128, and the fork's headers at the releases' tags have
     /// the entries in this order.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub fn enable_direct_memory(&self) -> Result<()> {
-        metal_memory().map_err(Error::Unavailable)?;
+    pub fn enable_direct_memory(&self, features: &str) -> Result<()> {
+        metal_memory(features).map_err(Error::Unavailable)?;
         crate::window_ops_known(self.revision.as_deref(), self.loaded_build()).map_err(Error::Unavailable)?;
         let [get, set, get_address_space] =
             crate::image_symbols(self.handle, &self.backend, SYMBOLS).ok_or(Error::Symbol("set_gfxstream_vm_operations"))?;
@@ -178,7 +198,7 @@ impl Renderer {
     /// Only Hypervisor.framework can put other memory in place of part of the guest's
     /// (`GuestRam::cover`).
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-    pub fn enable_direct_memory(&self) -> Result<()> {
+    pub fn enable_direct_memory(&self, _features: &str) -> Result<()> {
         Err(Error::Unavailable("emu can't share it on this host yet".into()))
     }
 
@@ -217,6 +237,22 @@ mod tests {
         assert_eq!(size_of::<AddressSpaceOps>(), 16 * P);
         assert_eq!(offset_of!(AddressSpaceOps, run_deallocation_callbacks), 13 * P);
         assert_eq!(offset_of!(AddressSpaceOps, after), 14 * P);
+    }
+
+    #[test]
+    fn a_feature_that_takes_memory_from_elsewhere_is_refused() {
+        for plain in ["", "GlDirectMem:enabled,RefCountPipe:enabled", "SystemBlob:disabled;VulkanAllocateHostMemory:disabled"] {
+            assert_eq!(drivers_own_memory(plain), Ok(()), "{plain}");
+        }
+        for name in OTHER_MEMORY {
+            // The renderer splits at both signs.
+            for list in [format!("{name}:enabled"), format!("GlDirectMem:enabled,{name}:enabled"), format!("A:enabled;{name}:enabled;B:x")]
+            {
+                assert!(drivers_own_memory(&list).is_err_and(|e| e.contains(name)), "{list}");
+            }
+        }
+        assert!(drivers_own_memory(" SystemBlob : enabled").is_err());
+        assert!(drivers_own_memory("SystemBlob=enabled").is_err());
     }
 
     #[test]

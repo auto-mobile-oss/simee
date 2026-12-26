@@ -156,7 +156,27 @@ impl GuestRam {
         const { assert!(emu_rammap::GRANULE == DISCARD_GRANULE) };
         let emu_rammap::Ram { len, hole_start, hole_end, .. } = emu_rammap::split(base, low, high_base, high)
             .ok_or(Error::Invalid("split guest RAM needs two non-empty pieces in order, all multiples of 16 KiB"))?;
-        let hole = hole_start..hole_end;
+        Self::reserved(base, len, hole_start..hole_end)
+    }
+
+    /// `len` bytes at `base` with [`GuestRam::GUARD`] bytes after them that nothing can access: a copy
+    /// by somebody who has only a pointer into this RAM, and runs past its end, faults there and
+    /// reaches none of this process's memory. The guard is a hole ([`GuestRam::split`]), so
+    /// [`GuestRam::len`] and [`GuestRam::end`] span it. Only what is touched takes memory.
+    pub fn guarded(base: u64, len: u64) -> Result<GuestRam> {
+        if len == 0 || !len.is_multiple_of(DISCARD_GRANULE) || !base.is_multiple_of(DISCARD_GRANULE) {
+            return Err(Error::Invalid("guest RAM base and size must be non-zero multiples of 16 KiB"));
+        }
+        let total = len.checked_add(Self::GUARD).filter(|n| base.checked_add(*n).is_some());
+        let total = total.ok_or(Error::Invalid("guest RAM and its guard don't fit the address space"))?;
+        Self::reserved(base, total, len..total)
+    }
+
+    /// What [`GuestRam::guarded`] puts after the RAM: more than a 32-bit length can span.
+    pub const GUARD: u64 = 4 << 30;
+
+    /// Address space for `len` bytes, with memory everywhere but in `hole`.
+    fn reserved(base: u64, len: u64, hole: Range<u64>) -> Result<GuestRam> {
         let ptr = sys::reserve(len as usize).ok_or(Error::Mmap(len as usize))?;
         // Owns the reservation from here, so an error below frees it.
         let ram = GuestRam {
@@ -1127,6 +1147,35 @@ mod tests {
         }
         assert!(ram.read_u16(LOW - 1).is_err() && ram.write_u32(HIGH_BASE - 2, 0).is_err());
         assert!(ram.advise(RamAdvice::default()).is_empty());
+    }
+
+    #[test]
+    fn nothing_reaches_the_guard_behind_guarded_ram() {
+        let ram = GuestRam::guarded(HIGH_BASE, LOW).expect("guarded");
+        assert_eq!(ram.regions().collect::<Vec<_>>(), [(HIGH_BASE, LOW)]);
+        ram.write(HIGH_BASE + LOW - 4, b"last").expect("write");
+        assert!(ram.host_range(HIGH_BASE + LOW - 4, 4).is_some());
+        for (at, len) in [(LOW - 3, 4), (LOW, 1), (LOW + GuestRam::GUARD - 1, 1)] {
+            assert!(ram.host_range(HIGH_BASE + at, len).is_none(), "{at:#x}");
+        }
+        // Nor does one with only the pointer: the kernel says so, where a copy would fault.
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let (_rx, tx) = std::io::pipe().expect("pipe");
+            let send = |at: u64| {
+                // SAFETY: the address is inside the reservation; the kernel reads the byte and answers
+                // EFAULT where it can't.
+                let n = unsafe { libc::write(tx.as_raw_fd(), ram.ptr.add(at as usize).cast(), 1) };
+                (n == 1).then_some(()).ok_or_else(|| std::io::Error::last_os_error().raw_os_error())
+            };
+            assert_eq!(send(LOW - 1), Ok(()));
+            for at in [LOW, LOW + GuestRam::GUARD / 2, LOW + GuestRam::GUARD - 1] {
+                assert_eq!(send(at), Err(Some(libc::EFAULT)), "{at:#x}");
+            }
+        }
+        assert!(GuestRam::guarded(0, 0).is_err() && GuestRam::guarded(0, 0x1000).is_err());
+        assert!(GuestRam::guarded(0, !0x3fff).is_err() && GuestRam::guarded(!0x3fff, 0x4000).is_err());
     }
 
     #[test]

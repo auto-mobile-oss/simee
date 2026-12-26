@@ -3190,7 +3190,8 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
 - Because the memory outlives `vkFreeMemory`, it has to be Metal's: Hypervisor.framework keeps those
   pages, and `malloc`'s go to their next owner (`discard_probe`'s `guest_ram_cover` tests). So emu does
   this only with KosmicKrisp, or MoltenVK with `MVK_CONFIG_USE_MTLHEAP=1`, which emu sets unless the user
-  has. With a software driver nothing is shared, on API 34 too: its blobs are the renderer's pages as
+  has, and without the `EMU_RENDERER_FEATURES` that take the memory from elsewhere (such as
+  `VulkanAllocateHostMemory:enabled`). With a software driver nothing is shared, on API 34 too: its blobs are the renderer's pages as
   well (`blob_window.rs`). emu says so on stderr.
 - Not done: Linux and Windows hosts, where the memory still isn't shared. KVM's memory slots can't
   overlap, so it would take mapping the renderer's descriptor over the area's own memory.

@@ -274,15 +274,13 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     // - the YUV cache, for images that list `YUVCache` (`GpuSpec::image_features`): the mapper
     //   reads YUV buffers back only through it and aborts without (#1519).
     // EMU_RENDERER_FEATURES adds overrides, e.g. "HostComposition:disabled".
+    let extra = std::env::var("EMU_RENDERER_FEATURES").ok();
+    let features = |off: &[&str]| renderer_features(spec.virtual_queue, spec.pipe_gles, &spec.image_features, off, extra.as_deref());
     let mut off = spec.features_off.clone();
-    off.extend(without_direct_memory(spec.vulkan_maps, emu_gfxstream::metal_memory().is_ok(), || r.enable_direct_memory()));
-    let features = renderer_features(
-        spec.virtual_queue,
-        spec.pipe_gles,
-        &spec.image_features,
-        &off,
-        std::env::var("EMU_RENDERER_FEATURES").ok().as_deref(),
-    );
+    let wanted = features(&off);
+    let metal = emu_gfxstream::metal_memory(&wanted).is_ok();
+    off.extend(without_direct_memory(spec.vulkan_maps, metal, || r.enable_direct_memory(&wanted)));
+    let features = features(&off);
     // Without GL there's no post callback: fences wake the ticker, and it notices each change of
     // the posted color buffer (a plain load in the renderer). Host composition cycles through
     // three targets, so each post changes it: on API 36, 888 of 889 frames SurfaceFlinger
