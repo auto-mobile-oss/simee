@@ -1481,6 +1481,9 @@ fn signposts_native_and_stock_agree_on_ios() {
     let mut session = sim_api::Session::default();
     let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method}: {e}"));
     call("launch", json!({"device": udid, "bundle_id": "com.apple.Preferences"}));
+    // A launch answers before the app has drawn, and a swipe over its blank first screen scrolls nothing.
+    let drawn = call("wait_for", json!({"device": udid, "text": "General", "timeout_ms": 30_000}));
+    assert_eq!(drawn["matched"], true, "{drawn}");
     let mut kinds = Vec::new();
     for backend in ["native", "stock"] {
         let started = call(
