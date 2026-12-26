@@ -88,6 +88,11 @@ impl Recorders {
     }
 }
 
+/// The attachment's field that says what made its capture, from the perf record's summary:
+/// [`SIGNPOSTS`] for a signpost collection, whose intervals the Perfetto export draws.
+pub(super) const SOURCE: &str = "source";
+pub(super) const SIGNPOSTS: &str = "signposts";
+
 /// The most bytes a `path` attachment may copy in: a trace or a heap dump is well under it.
 pub(super) const MAX_BYTES: u64 = 256 << 20;
 /// The most files and directories a `path` attachment may hold.
@@ -174,7 +179,7 @@ fn attach(store: &RecordingStore, device: &str, seen: &Manifest, request: Reques
                 t0_ns,
                 t1_ns,
                 record_id: record.map(|r| r.id.clone()),
-                extra: Default::default(),
+                extra: record.and_then(|r| r.summary.get(SOURCE)).map(|s| (SOURCE.to_owned(), s.clone())).into_iter().collect(),
             };
             m.attachments.push(a.clone());
             Ok(a)

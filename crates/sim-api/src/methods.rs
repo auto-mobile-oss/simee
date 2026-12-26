@@ -1100,7 +1100,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (kinds[].metric names it; perf_series and perf_check read it). Two intervals of a kind ending in one ms keep a row each, the second 1 ms later. status says what runs: via, filters, predicate, lines, signposts, intervals, open, unpaired_ends, events, \
          dropped, series {written, refused, queued, busy, error}, stream_ended. stop ends the stream and answers intervals (the count), listed (the first limit by end: subsystem, category, name, id, \
          pid, begin_ms on the wall clock, duration_ms, message), kinds (per kind: count, total_ms, mean_ms, max_ms, metric), open (begins without an end), unpaired_ends and events; \
-         it keeps a Perfetto trace of it as a perf record (record, trace_file; a live recording of the device gets it attached). Memory is bounded: past 20,000 of a kind \
+         it keeps a Perfetto trace of it as a perf record (record, trace_file; a live recording of the device gets it attached, and its recording_export {format: perfetto} draws the intervals on the recording's clock). Memory is bounded: past 20,000 of a kind \
          lines are counted in dropped and not kept (past 20,000 open begins the oldest is let go; the series still has every duration, up to 4,096 queued while the writer is busy), and lines over 64 KiB are skipped. Not yet: always-on collection (waits on #2747's cost)",
     ),
     (
@@ -1227,7 +1227,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, \
          so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. \
          `perfetto` is the whole timeline as a Perfetto trace for ui.perfetto.dev: a track per lane (input, device, app and marker events as slices and instants; network \
-         flows as slices of the method and URL; log lines per second as a counter with an instant per error; perf samples as counters with their unit; attachments and the \
+         flows as slices of the method and URL; log lines per second as a counter with an instant per error; perf samples as counters with their unit; the intervals of a signposts collection stopped while it recorded, a track per process; attachments and the \
          video's segments and keyframes as slices) on a clock snapshot that ties the recording clock to the host's; range keeps what overlaps it. \
          `automobile_plan` is the input events (tap, swipe, type, key, button) and app launches as an AutoMobile test plan in YAML, one step each in time order (tapAt, swipeAt, sendKeys, pressButton, launchApp; \
          iOS coordinates in points); a gap of 500 ms or more is a `# wait` comment, as AutoMobile has no sleep step; typed text and keys are placeholders (`${TYPED_TEXT_n}`, `${KEY_n}`) unless reveal, \

@@ -689,11 +689,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "recording_attach",
-        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: number, t1_ns: number, record_id?: string}, attachments: [object]}",
+        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: number, t1_ns: number, record_id?: string, source?: string}, attachments: [object]}",
     ),
     (
         "recording_export",
-        "{id: string, format: \"har\"|\"perfetto\"|\"automobile_plan\"|\"webm\"|\"mp4\"|\"bundle\", path: string, bytes: number, redacted: boolean, warnings: [string], start_ns?: number, duration_ns?: number, copied?: boolean, audio?: boolean, entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number}}",
+        "{id: string, format: \"har\"|\"perfetto\"|\"automobile_plan\"|\"webm\"|\"mp4\"|\"bundle\", path: string, bytes: number, redacted: boolean, warnings: [string], start_ns?: number, duration_ns?: number, copied?: boolean, audio?: boolean, entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number, signposts: number}}",
     ),
     ("recording_delete", "{deleted: string}"),
     (
