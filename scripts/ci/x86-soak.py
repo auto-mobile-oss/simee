@@ -259,7 +259,7 @@ class Soak:
         self.seen = {}
         self.planted, self.logcat_by = False, None
         self.hangs = 0
-        self.crashes, self.crashed, self.reports = None, 0, 0
+        self.crashes, self.crashed, self.reports, self.known = None, 0, 0, set()
         self.lock = threading.Lock()
         self.over = threading.Event()
 
@@ -369,9 +369,11 @@ class Soak:
 
     def keep_crash(self, what):
         """After a native crash: everything that Android has on it, before it is overwritten or cut."""
-        found = {(int(m[1]), m[2].decode()) for m in CRASHED.finditer(self.crashes.more())}
+        # Logcat's stream begins with what it had said already when adb comes back.
+        found = {(int(m[1]), m[2].decode()) for m in CRASHED.finditer(self.crashes.more())} - self.known
         if not found:
             return
+        self.known |= found
         self.crashed += 1
         n, before, self.until = self.crashed, self.until, min(time.monotonic() + 120 * min(self.slow, 6), self.end - 20)
         who = ", ".join(f"{name} ({pid})" for pid, name in sorted(found))
@@ -469,6 +471,7 @@ class Soak:
         a = self.args
         self.log, self.logcat = Follow(self.path("log")), Follow(self.path("logcat"))
         self.crashes = Follow(self.path("logcat"))
+        self.known = set()
         cmd = [self.emu_bin, "-avd", self.avd, "-port", str(PORT), "-cores", str(a.cores), "-no-audio", "-verbose", "-show-kernel"]
         cmd += ["-logcat-output", str(self.path("logcat"))] + (["-accel", "off"] if self.kind == "qemu" else [])
         ours = settings(a.arm)
@@ -594,6 +597,8 @@ class Soak:
                     if time.monotonic() > self.until:
                         return False, f"the app still runs after its `{what}`"
                     time.sleep(1)
+                # Android starts the activity again that was in front, and it would crash again.
+                self.shell(f"am force-stop {APP}")
             self.planted = True
             self.write_run()
             if self.args.crash:

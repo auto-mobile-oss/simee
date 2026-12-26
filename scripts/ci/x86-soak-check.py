@@ -392,7 +392,7 @@ def table(rows):
 # --- A soak -----------------------------------------------------------------------------------------------------------
 
 STEPS = ("launch", "rotate", "install", "uninstall", "webview", "press", "frames", "sound", "camera", "files")
-WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", "plant": "complete", "store": "complete", "stretch": "complete", "cpu": "cpu", "page": "webview"}
+WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", "plant": "complete", "store": "complete", "stretch": "complete", "trim": "complete", "cpu": "cpu", "page": "webview"}
 WHATS |= {s: s for s in STEPS}
 # The rules in the table's order, and what each means.
 RULES = {
@@ -608,13 +608,13 @@ def logs(path, s):
     named = [e for e in crashes if e.who != NOBODY]
     crashes = named + [e for e in crashes if e.who == NOBODY and not any(k.rule == e.rule and abs(k.at - e.at) < 15 for k in named)]
     crashes = once(crashes)
-    if s.run.get("planted"):
+    if s.run.get("planted") or any(e["what"] == "plant" for e in s.steps):
         # The app's crashes on purpose. Only the first of each is; that they are there shows that these logs tell of crashes.
         for rule, why in PLANTED:
             mine = next((e for e in crashes if (e.rule, base(e.who)) == (rule, APP) and why in e.why), None)
             if mine:
                 crashes.remove(mine)
-            else:
+            elif s.run.get("planted"):
                 s.bad("logs", f"{label(path)}: the {rule} made on purpose is in no log, so no other would be")
     s.events += crashes
 
@@ -625,6 +625,9 @@ def held(shards, column, unit):
     What is less than chance explains counts as no growth: a web page takes and gives back hundreds of MiB."""
     told = []
     for s in shards:
+        # A boot alone takes an hour where every block is compared, and emu grows all through it.
+        if not s.run.get("rounds"):
+            continue
         count = Counter(r["boot"] for r in s.samples)
         rows = [r for r in s.samples if count and r["boot"] == count.most_common(1)[0][0]]
         if len(rows) < LEAST_NOTES or rows[-1]["t"] - rows[0]["t"] < LEAST_SECONDS:
