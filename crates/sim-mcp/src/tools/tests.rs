@@ -687,7 +687,8 @@ fn a_platform_note_the_parameters_line_repeats_is_dropped() {
     let create = input("create");
     assert!(create["properties"]["system_image"]["description"].as_str().is_some_and(|d| d.starts_with("Android only")), "{create}");
     // `launch`'s backend is listed under Android: its shared note stays, the platform goes (#2439).
-    assert_eq!(input("launch")["properties"]["backend"]["description"], "auto prefers native");
+    // What its choices mean is in the server's instructions, once.
+    assert_eq!(input("launch")["properties"]["backend"], json!({"type": "string", "enum": ["auto", "native", "stock"]}));
 }
 
 /// The default toolset's `tools/list`, pinned: a change to a description, schema or annotation of
