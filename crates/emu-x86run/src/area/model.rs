@@ -175,7 +175,7 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
     // As after a run: jumps are kept only for one code memory.
     (area.code, area.here.code) = (1, 0..1 << 32);
     let mut last = address(&mut r);
-    let mut moved = 0;
+    let mut dice = area.dice;
     for step in 0..times {
         let before = tables(&area);
         let mut then = before.clone();
@@ -228,15 +228,14 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                     let pc = if one_line { va & !63 | r.next(64) } else { va & PAGE_MASK | r.next(4096) };
                     let block = Block { id: BlockId(0), entry: r.next(1 << 20) as u32 };
                     area.set_jump(&Key { pc, ..key }, block);
-                    // To where it is, or the first empty place, or the first, whose address goes elsewhere in the line.
+                    // To where it is, or the first empty place, or the first, whose address then has any place but that.
                     let ways = [0, 1, 2, 3].map(|way| (table, (area::jump_offset(pc) / 16) ^ way));
                     let there = |k: &&(Option<usize>, usize)| then.jumps.get(k).is_some_and(|[va, _]| *va == pc);
                     let to = ways.iter().find(there).or_else(|| ways.iter().find(|k| !then.jumps.contains_key(k)));
                     let to = to.copied().unwrap_or_else(|| {
-                        moved += 1;
                         *dropped.entry(("a jump", "full line")).or_default() += 1;
                         let was = then.jumps[&ways[0]];
-                        then.jumps.insert(ways[1 + moved % 3], was);
+                        then.jumps.insert(ways[roll(&mut dice)], was);
                         ways[0]
                     });
                     then.jumps.insert(to, [pc, u64::from(key.mode.0) | u64::from(block.entry) << 32]);
