@@ -69,5 +69,5 @@ done
 manifest '"/build.rs", "/data", "/native", "/src"'
 echo 'pub const OUT: &str = include_str!("../../outside.txt");' >>"$tmp/a/src/elsewhere.rs"
 out=$(check) && fail "expected a failure for a file outside the crate"
-grep -qF 'a: ../outside.txt is outside the crate (`include_str!` in src/elsewhere.rs)' <<<"$out" || fail "wrong message: $out"
+grep -qF "a: ../outside.txt is outside the crate (\`include_str!\` in src/elsewhere.rs)" <<<"$out" || fail "wrong message: $out"
 echo "test-check-package-files: ok"
