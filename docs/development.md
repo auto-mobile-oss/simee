@@ -1106,7 +1106,9 @@ SIMEE_X86_FULL=1 cargo test --release -p simee-emu-x86soft --test coherence -- -
 ```
 
 The same variable has `litmus.rs`, `mmstress.rs`, `smp.rs` and `unmap.rs` beside it run all of their rounds.
-`SIMEE_X86_CPUS=8` runs it with that many vCPUs, and `EMU_X86_CHECK=1` compares every block with the interpreter.
+`shared.rs` asks the same of code that is at several addresses, for a device's store, an eviction and host memory that goes away.
+`SIMEE_X86_CPUS=8` runs it with that many vCPUs, and `EMU_X86_CHECK=1` compares every block with the interpreter. With `EMU_X86_SHARED=1` each
+run of a block that is for every address asks for one of its own, and with 0 there are none of those.
 
 `x86-coherence-nightly.yml` runs all of these every night, and a tenth of the coherence tests' rounds with 8 vCPUs. It also makes sure
 that the tests can fail: `scripts/x86-coherence-mistakes.sh` plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the

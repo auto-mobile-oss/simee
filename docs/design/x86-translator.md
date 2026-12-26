@@ -225,7 +225,8 @@ QEMU spent 27% of boot vCPU time here ([software-mode-profile.md](../research/so
 **A block** is up to 64 guest instructions inside one page. Its key is the virtual address, the physical page and the
 mode (code size, CPL, whether the kernel may touch user pages, alignment checks, flat segments, CR0.TS, EM and MP, CR4.OSFXSR, TSD and
 FSGSBASE: `emu_x86cpu::CodeMode`). Physical, so processes that share a library at one
-address share its code, as everything forked from zygote does. Virtual too, so RIP-relative addresses are constants.
+address share its code, as everything forked from zygote does. Virtual too, so RIP-relative addresses are constants: but see
+[User code at several addresses](#user-code-at-several-addresses).
 
 **An instruction that goes on in the next page** is a block of its own, of its first page. Nobody watches the second page for it or tells
 it of a new mapping there. It looks each time it runs: the next page has to have the number it had, in the area's table, and the
@@ -269,6 +270,42 @@ many in its time: a boot to completed ran 12 to 15 million (interpreted instruct
   Intel's manual doesn't promise that another CPU can execute a jump while it is patched without
   synchronizing; other JITs rely on it. A build option links through pointers in data instead, which is
   defined, costs 0.2 to 0.4 cycles more warm (measured) and more when cold (estimated). The soak in piece 15 runs both.
+
+### User code at several addresses
+
+Every program that adb or a script starts has the linker, libc and its other libraries at new addresses, and with a block for each address all
+of that is translated again. So code that turns up at a second address gets a **shared block**, one for all addresses of its page of RAM. Its key
+has a virtual page that no vCPU is at and a mode bit that no vCPU has.
+
+- **Its own address is a word in the area**, `area::PAGE_BASE`, where a block for one address has a constant. The block begins by setting it: the
+  jump cache, and every other way in, brings the guest's address in r11. Links from the same page pass that by. RIP-relative operands,
+  return addresses that `call` pushes and the addresses of exits are the word and a distance.
+- **What it can't have**: links to other pages, since it doesn't know what is there at the address it is at, and the short way back from a call,
+  which compares with constants. Both go through the jump cache. Nor can an instruction that goes on in the next page be shared, as each
+  address has another next page. Shared are only 64-bit blocks of user mode, 2 GiB or more below the end of its half, so that an address
+  relative to the block's is always canonical.
+- **So it needs the jump cache more**, and that is why an address may have any of four places there. A short function's start and the return
+  address behind its call are in the same 16 bytes. With one place for both, a call of a shared function that calls another took 260 ns, two
+  lookups in Rust each time; now it takes 20 to 24 ns, against 17 for blocks of the address (Xeon 8573C, `speed_of_shared_blocks` on
+  `x86-use-emu/shared-speed3`).
+- **So a block for the address goes first** (`emu_x86cache::Form`). A page's code gets those as long as it is at one address alone, as what zygote's
+  children have of it is: a boot of API 36 makes 3.1 million blocks, 0.3 million of them shared. A shared block is made where the page's last block
+  for one address was for another address.
+- **Who runs often gets its own**: one in 512 runs of shared blocks (`EMU_X86_SHARED`, 0 turns sharing off) leaves and asks for a block of its
+  address. The count is the vCPU's, not the block's, so a block that runs often asks soon, and one that runs twice hardly ever. If it had its own
+  already, the next one asks at once. Without that a loop of 2, 4 or 8 shared blocks would have the same one ask each time and stay as it is.
+- **Between the two kinds there are no links.** An exit without one looks in the jump cache first, and goes on there if that has a block of the
+  other kind.
+- **What takes them away is the same**: they are in the same lists of their page of RAM, so a store or an eviction takes them, and an invalidation
+  of one address takes that one's jumps, and no other's.
+
+A first form shared all user code from the start, and made a block for one address only when asked. A boot then made fewer blocks but left
+translated code 95 million times in place of 73 million, for exits that would have been links, and took 10% longer (run 51862017687).
+
+API 36, four alternated rounds, medians, 2026-12-26, against main with four places in the jump cache: a first boot with 4 vCPUs took 59.7 s in
+place of 63.4 on a Xeon 6975P-C (run 51899392832) and 68.7 in place of 71.1 on an EPYC 9V74 (run 51899397298), and `echo` through adb 40 ms in
+place of 63 and 48 in place of 68. With 1 vCPU a first boot was level on the Xeon and took 155.5 s in place of 133.7 on the EPYC. So this did not
+land.
 
 ### Tried, and left out
 
@@ -321,6 +358,14 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   172.5 (166.6 to 175.3) and 167.0 (160.3 to 183.0) (Xeon 8370C). At the end of the boot all processes together had 3.9 GB in place of 2.7
   (proportional set).
 - **MXCSR always loaded at an entry**, not only when it isn't there already: neither built nor measured in a boot.
+- **A dead view goes to the next process first.** After a flush of a PCID that isn't running, nobody can come back to its view, but it keeps its
+  turn, and the oldest view goes first, which can be a live process's. Only 2,227 of 45,057 views handed over in a boot were live (5%), 301 of
+  them ran again before their PCID was flushed, and those held 40,000 jumps and 16,000 TLB entries: about 0.02 s, by arithmetic. API 36 on a
+  Xeon 6975P-C, one vCPU, one boot that counts (run 51860082920, 2026-12-25). Neither built nor timed. The counters are on
+  `work/4837-count3`.
+- **16 views in place of 8:** the same boot's changes of process, replayed, hand over 44,789 views instead of 45,056, because the guest flushes
+  PCIDs about 47,000 times and most views die that way; 94 live ones are lost instead of 2,227. Neither built nor timed. The counters are on
+  `work/4837-count3`.
 
 ### Interrupts
 
@@ -1055,7 +1100,8 @@ pub struct Counters {
   exclusive step); the mailbox and `hlt` (no lost wake). `x86-serialize-*` has the rules of section 4.1, with host CPUs that keep old code until they
   serialize and threads that move between them: no vCPU gets to code that is newer than its CPU's last serializing instruction. Leaving out any one of
   16 parts of the rules is found. The runtime's side is a copy there, a load or a store at a time, so a change to `CodeMemory::entering`, `left` or
-  `Area::obey` changes the model too. `tear/x86-serialize.py` tries every order of steps of a smaller form. Not modeled: the three assumptions, and memory orderings.
+  `Area::obey` changes the model too. `x86-shared-*` has which form of user code a vCPU gets, and what is dropped when an address changes.
+  `tear/x86-serialize.py` tries every order of steps of a smaller form. Not modeled: the three assumptions, and memory orderings.
 - **A real CPU**: `crates/emu-x86run/tests/serialize.rs` leaves the same protections out in turn, and counts how often stale code runs. With all of them it never may.
   A zero without them says only that this CPU wasn't caught. It is a copy of the rules as well.
 - **Neither**: the generator and `emu-x86run`. The differential tests are all that stands behind them.
