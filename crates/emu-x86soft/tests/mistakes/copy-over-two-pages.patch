@@ -1,0 +1,24 @@
+Found by: coherence copies
+
+--- a/crates/emu-x86gen/src/lib.rs
++++ b/crates/emu-x86gen/src/lib.rs
+@@ -343,7 +343,7 @@
+     out: &mut Unit,
+     moves: &mut Moves,
+ ) -> Result<(), Interpret> {
+-    moves.pin();
++    let _ = moves;
+     generate_any(host, model, key, page, source, Some(beyond), out, &mut Counts::default(), None)
+ }
+ 
+--- a/crates/emu-x86soft/src/translate.rs
++++ b/crates/emu-x86soft/src/translate.rs
+@@ -589,7 +589,7 @@
+                     continue;
+                 }
+                 let published = match across {
+-                    Some((next, id, ..)) => cache.publish_across(&source, key, page, (next, *id), unit, &code),
++                    Some(_) => cache.publish(&source, key, page, unit, Some(moves), &code),
+                     None => cache.publish(&source, key, page, unit, Some(moves), &code),
+                 };
+                 match published {

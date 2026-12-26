@@ -24,11 +24,13 @@ use emu_x86gen::{FlagsAt, Key, Point};
 use serde_json::Value;
 use tear_host::{Choice, Failure, Hosts, Sent, Test, TestInfo, World};
 
-use super::{Act, Answer, BlocksTest, CPUS, Doing, EXIT, LINES, Machine, MachineHost, Outcome, REGION, Slot, fail, key};
+use super::{
+    Act, Answer, BlocksTest, CPUS, Doing, EXIT, LINES, Machine, MachineHost, Mix, Outcome, PLACES, REGION, Slot, fail, is_from, key,
+};
 
 const NO_ORDER: &str = "store-without-order";
 const EARLY: &str = "marks-before-order";
-const LATE_DEATH: &str = "alive-after-unmark";
+pub(super) const LATE_DEATH: &str = "alive-after-unmark";
 const ACROSS: &str = "read-across-reuse";
 
 /// A line's points, which no other line's block has: from the entry on, from the exit on, and from a place between that and the stub.
@@ -95,6 +97,13 @@ impl Truth {
     pub fn written(&self, id: BlockId, entry: u32, len: u32) {
         let (key, page, points) = self.next.take().expect("the model said what it publishes");
         self.blocks.borrow().insert(entry, Known { id, key, len, page, points });
+    }
+
+    /// The number of a copy's page, which it may have got only as it was made.
+    pub fn numbered(&self, entry: u32, page: Option<PageId>) {
+        if let Some(b) = self.blocks.borrow().get_mut(&entry) {
+            b.page = b.page.or(page);
+        }
     }
 
     pub fn evicted(&self, gone: &Range<u32>) {
@@ -303,7 +312,7 @@ impl Machine {
                     return Ok(None);
                 }
                 self.settle(line, value)?;
-                self.goes_on(v, &inside, at, &format!("stores in a walk to line {line}"), |b| *b == key(line))?;
+                self.goes_on(v, &inside, at, &format!("stores in a walk to line {line}"), |b| is_from(b, line))?;
             }
             _ => {}
         }
@@ -354,15 +363,16 @@ impl Machine {
             })
         };
         for v in 0..CPUS {
-            let jumps = (0..LINES).filter_map(|l| Some((self.cpus[v].jumps[l]?, l)));
+            let jumps = (0..PLACES).filter_map(|p| Some((self.cpus[v].jumps[p]?, p)));
             let at = self.memory.at[v].get().into_iter().filter_map(|at| {
                 let b = self.memory.truth.at(at)?;
-                Some((at, (0..LINES).find(|&l| key(l) == b.key)?))
+                Some((at, (0..PLACES).find(|&p| key(p) == b.key)?))
             });
-            for (entry, line) in jumps.chain(at) {
-                let marked = self.cache.watched(key(line).frame) >> (line % 2) & 1 == 1;
-                let lives = lives(entry).is_some_and(|b| b.key == key(line));
+            for (entry, place) in jumps.chain(at) {
+                let marked = self.cache.watched(key(place).frame) >> (place % 2) & 1 == 1;
+                let lives = lives(entry).is_some_and(|b| b.key == key(place));
                 if !lives && !marked && !self.memory.forget[v].get() {
+                    let line = place % LINES;
                     let msg =
                         format!("vCPU {v} gets to the removed block of line {line} at {entry:#x}, isn't told, and nobody watches the line");
                     return Err(fail("untold", msg));
@@ -419,7 +429,7 @@ pub fn choices(m: &Machine, lines: usize, focus: Option<Focus>) -> Vec<Choice<Ac
             match &cpu.doing {
                 Doing::Outside if exposed(line) => add(20, Act::Store { v, line }),
                 Doing::Outside if last(line) => add(8, Act::Store { v, line }),
-                Doing::Inside(_) if exposed(line) && cpu.jumps[line].is_some() => add(12, Act::Find { v, line }),
+                Doing::Inside(_) if exposed(line) && cpu.jumps[line].is_some() => add(12, Act::Find { v, place: line }),
                 _ => {}
             }
         }
@@ -441,7 +451,7 @@ pub fn choices(m: &Machine, lines: usize, focus: Option<Focus>) -> Vec<Choice<Ac
                         add(much(Focus::TagInside, 1, if removing(page) { 30 } else { 8 }), Act::Write { v, page });
                     }
                     let own = m.memory.truth.at(at);
-                    for line in (0..lines).filter(|&l| focus.is_some() || own.as_ref().is_some_and(|b| b.key == key(l))) {
+                    for line in (0..lines).filter(|&l| focus.is_some() || own.as_ref().is_some_and(|b| is_from(&b.key, l))) {
                         add(1, Act::Walk { v, line });
                     }
                 }
@@ -457,7 +467,7 @@ pub struct ReadsTest(pub Focus);
 impl ReadsTest {
     fn base(&self) -> BlocksTest {
         // One page loses its last block sooner than two.
-        BlocksTest { first: self.0 == Focus::TagInside, once: false }
+        BlocksTest(if self.0 == Focus::TagInside { Mix::First } else { Mix::Links })
     }
 }
 
