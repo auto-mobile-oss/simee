@@ -319,7 +319,14 @@ fun services(app: App, config: Configuration): Map<String, Map<String, Answer>> 
 }
 
 /** ServiceManager's cache, holding a fake for every name but the ones an app can do without. */
-class FakeServices(private val answers: Map<String, Map<String, Answer>>) : HashMap<String, IBinder>() {
+class FakeServices : HashMap<String, IBinder>() {
+  /** Set once the app is known: reading its manifest asks services already. */
+  var answers: Map<String, Map<String, Answer>> = emptyMap()
+    set(value) {
+      field = value
+      clear()
+    }
+
   private val absent = setOf("content_capture", "autofill", "connectivity", "network_watchlist")
 
   override fun get(key: String): IBinder? = if (key in absent) null else super.get(key) ?: Fake(answers[key].orEmpty()).also { put(key, it) }
@@ -510,9 +517,11 @@ object ActivityProof {
     SystemProperties.set("debug.choreographer.vsync", "false")
     if (Looper.myLooper() == null) @Suppress("DEPRECATION") Looper.prepareMainLooper()
     val config = configuration()
+    val fakes = FakeServices()
+    field(ServiceManager::class.java, "sCache").set(null, fakes)
     val app = App(File(args[1]).absoluteFile, File(out, "data").apply { mkdirs() })
     step("parsed ${app.name}")
-    field(ServiceManager::class.java, "sCache").set(null, FakeServices(services(app, config)))
+    fakes.answers = services(app, config)
     val thread = bind(app, config)
     step("bound ${thread.application.javaClass.name}")
     val activity = launch(thread, app, args[2], config)

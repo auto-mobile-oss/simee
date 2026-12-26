@@ -40,7 +40,7 @@ jobs:
               > "out/$a.log" 2> "out/$a.err" || true
             tail -c 6000 "out/$a.log"
             echo "--- stderr"
-            tail -c 3000 "out/$a.err"
+            grep -vE "oat_file_manager|mmap dex" "out/$a.err" | tail -c 5000
           }
           one AppCompatProbeActivity --tap "AppCompat tap" --tap "AppCompat tap"
           one MainActivity
