@@ -23,7 +23,7 @@ name: x86 use
 #                           the rest
 #   tests: PACKAGE ...      whose tests have to pass on each of those branches; PACKAGE+N has EMU_X86_SHARED=N
 #   mistakes: NAME ...      of crates/emu-x86soft/tests/mistakes, which each branch's tests have to find
-#   speed: NAME             a measurement of crates/emu-x86run/tests/speed.rs, `rounds` times on each of those branches in turns
+#   speed: NAME[+N...]      a measurement of crates/emu-x86run/tests/speed.rs, or CRATE/FILE/NAME, with each EMU_X86_SHARED=N, `rounds` times on each of those branches in turns
 #   windows: idle echo      of the part `profile`: what to do under `perf`, by the names of `window_*` in x86-use.py; `load` does
 #   loads: a page fault,... the loads of .github/x86-use/load.c whose names have these words
 #
@@ -153,7 +153,10 @@ jobs:
               scripts/x86-coherence-mistakes.sh $MISTAKES && echo "TESTS $name mistakes: passed" || echo "TESTS $name mistakes: FAILED"
             fi
             if [ -n "$SPEED" ]; then
-              made=$(cargo test --locked --release -p simee-emu-x86run --test speed --no-run --message-format json | jq -r 'select(.executable != null and .target.name == "speed").executable')
+              # NAME of x86run's tests/speed.rs, or CRATE/FILE/NAME; +N+M: with EMU_X86_SHARED=N, and then M.
+              where=${SPEED%%+*}
+              case $where in */*/*) crate=${where%%/*} file=${where#*/} file=${file%/*} ;; *) crate=x86run file=speed ;; esac
+              made=$(cargo test --locked --release -p "simee-emu-$crate" --test "$file" --no-run --message-format json | jq -r --arg f "$file" 'select(.executable != null and .target.name == $f).executable')
               cp "$made" "speed-$name"
             fi
             if [ -n "$ONLY_TESTS" ]; then continue; fi
@@ -165,7 +168,11 @@ jobs:
           if [ -n "$SPEED" ]; then
             for round in $(seq "$ROUNDS"); do
               for emu in $EMUS; do
-                "./speed-${emu%%=*}" --ignored --nocapture --exact "$SPEED" | sed "s/^/SPEED $round ${emu%%=*} /"
+                name=${SPEED%%+*} runs=default
+                [[ $SPEED != *+* ]] || runs=${SPEED#*+}
+                for n in ${runs//+/ }; do
+                  ( [ "$n" = default ] || export EMU_X86_SHARED="$n"; lscpu | grep 'Model name'; "./speed-${emu%%=*}" --ignored --nocapture --exact "${name##*/}" ) | sed "s/^/SPEED $round ${emu%%=*} $n /"
+                done
               done
             done
           fi
