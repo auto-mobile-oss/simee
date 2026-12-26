@@ -1052,6 +1052,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("ca_debug", "null"),
     ("ca_debug_state", "[{id: number, option: string, label: string, on: any}]"),
     ("reset_keychain", "null"),
+    (
+        "keychain_items",
+        r#"{bundle_id: string, groups: [string], items?: [{class: string, group: string|null, account?: string, service?: string,
+            server?: string, label?: string, tag?: string, port?: number, accessible: string|null, synchronizable: boolean,
+            created: string|null, modified: string|null}], deleted?: [object], note?: string,
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     ("memory_warning", "null | {scope: \"device\", backend_used: \"native\", note?: string}"),
     ("notify", "null | {name: string, state: number|null, backend_used: \"native\"}"),
     // Android's enroll (#2473) answers what it did; every action says what it was (#4207).

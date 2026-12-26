@@ -52,6 +52,7 @@ mod ctrlproxy;
 mod golden;
 mod hardware_kb;
 pub(crate) mod helpers;
+mod keychain;
 mod park;
 mod paste;
 mod privacy;
@@ -6887,6 +6888,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "shake" => shake::call(s, p),
         // A typed Siri request (#2486): simee's in-device tool asks assistantd; stock has none.
         "siri" => siri::call(s, p),
+        "keychain_items" => keychain::call(s, p),
         // AutoMobile's prototype agent inserted at launch (#2528): native only, stock `unsupported`.
         "prototype_launch" => {
             let d = s.device(p)?;
@@ -8223,6 +8225,7 @@ mod tests {
                 }
                 "navigate_to" => p["screen"] = json!("Home"),
                 "nav_graph" => p["action"] = json!("read"),
+                "keychain_items" => p["action"] = json!("list"),
                 "explore" => p["mode"] = json!("hybrid"),
                 // It names a target or lists them all: this sweep lists.
                 "share_sheet" => {
@@ -9136,6 +9139,7 @@ mod tests {
         ("notify", &["com.apple.notifyd"]),
         ("memory_warning", &["com.apple.notifyd"]),
         ("reset_keychain", &["com.apple.securityd"]),
+        ("keychain_items", &["com.apple.securityd"]),
         ("defaults_read", &["com.apple.cfprefsd.xpc.daemon"]),
         ("defaults_write", &["com.apple.cfprefsd.xpc.daemon"]),
         ("install", &["com.apple.mobile.installd", "com.apple.lsd"]),

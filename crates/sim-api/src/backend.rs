@@ -315,6 +315,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // (`startUIRequestWithText:`, XCUISiriService's) to assistantd. Stock: none; simctl has no Siri
     // button or assistant command, so `backend: stock` answers `unsupported`.
     ("siri", Platform::Ios, Support::All, Support::Missing),
+    // `keychain_items` (#2518): simee's in-device tool, built with the app's own access groups, asks securityd. Native
+    // starts it through CoreSimulator, stock with `simctl spawn`: `simctl keychain` itself only empties the whole keychain.
+    ("keychain_items", Platform::Ios, Support::All, Support::All),
     // `prototype_launch` (#2528): AutoMobile's prototype agent inserted through CoreSimulator's
     // launch (`DYLD_INSERT_LIBRARIES`) and its handshake checked. Stock: none; no stock tool
     // builds, inserts or talks to the agent, so `backend: stock` answers `unsupported`.
@@ -600,6 +603,7 @@ mod tests {
                         include_str!("ios/shake.rs"),
                         include_str!("ios/siri.rs"),
                         include_str!("ios/ctrlproxy.rs"),
+                        include_str!("ios/keychain.rs"),
                         include_str!("ios/stock_apps.rs"),
                         include_str!("ios/stock_lifecycle.rs"),
                         include_str!("ios/stock_settings.rs"),

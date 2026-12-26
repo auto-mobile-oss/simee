@@ -39,15 +39,28 @@ fn simctl(d: &Device, what: &str, args: &[Option<&str>]) -> Result<String, Strin
 
 /// Runs `simctl <args>` on `d` for at most `limit`; the UDID goes where `args` has `None`. What it printed.
 pub(super) fn simctl_within(d: &Device, what: &str, args: &[Option<&str>], limit: Duration) -> Result<String, String> {
+    let out = run(d, what, args, limit)?;
+    if out.code != Some(0) {
+        return Err(format!("simctl {what}: {}", out.stderr.trim()));
+    }
+    Ok(out.stdout)
+}
+
+/// [`simctl_within`] for a `simctl spawn` of a program that says on stdout why it failed: what it
+/// printed, whatever it exited with, unless it printed nothing.
+pub(super) fn spawned(d: &Device, what: &str, args: &[Option<&str>], limit: Duration) -> Result<String, String> {
+    let out = run(d, what, args, limit)?;
+    if out.code != Some(0) && out.stdout.trim().is_empty() {
+        return Err(format!("simctl {what}: {}", out.stderr.trim()));
+    }
+    Ok(out.stdout)
+}
+
+fn run(d: &Device, what: &str, args: &[Option<&str>], limit: Duration) -> Result<crate::memtools::Output, String> {
     let udid = d.udid();
     let mut cmd = simctl_for(d);
     cmd.args(args.iter().map(|a| a.unwrap_or(&udid)));
-    let program = format!("simctl {what}");
-    let out = crate::memtools::run_command(cmd, &program, limit)?;
-    if out.code != Some(0) {
-        return Err(format!("{program}: {}", out.stderr.trim()));
-    }
-    Ok(out.stdout)
+    crate::memtools::run_command(cmd, &format!("simctl {what}"), limit)
 }
 
 /// `location` on iOS by the path `backend` asks for.
