@@ -36,7 +36,7 @@ on:
         description: What to measure
         default: nightly
         type: choice
-        options: [nightly, one-device, one-device-lavapipe, four-devices]
+        options: [nightly, one-device, one-device-lavapipe, two-devices, four-devices]
       runners:
         description: Runners to repeat it on, each with its own result
         default: "1"
@@ -219,6 +219,7 @@ jobs:
           case "$SUITE" in
             one-device) suite=(--scroll-apk "$RUNNER_TEMP/scroll.apk" --taps 60 --io) ;;
             one-device-lavapipe) suite=(--scroll-apk "$RUNNER_TEMP/scroll.apk") ;;
+            two-devices) suite=(--devices 2) ;;
             four-devices) suite=(--devices 4) ;;
             *) ;;
           esac

@@ -35,6 +35,7 @@ enter the history:
 ```bash
 gh workflow run bench-linux.yml -f suite=one-device     # adds --scroll-apk, --taps 60 and --io
 gh workflow run bench-linux.yml -f suite=one-device-lavapipe   # the board, `stock` and `stock-lavapipe` (-gpu lavapipe); frames only
+gh workflow run bench-linux.yml -f suite=two-devices    # --devices 2
 gh workflow run bench-linux.yml -f suite=four-devices   # --devices 4: boots, memory and idle CPU of four at once
 ```
 
