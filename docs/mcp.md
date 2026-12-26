@@ -322,6 +322,9 @@ turns one tool off. It answers `{added, removed, toolsets}`, and the client is t
   changes something when the client is read-only stays off; a toolset turned on without some of its tools lists them in `blocked`.
   `SIMEE_MCP_TOOLSETS` and `SIMEE_MCP_TOOLS` say where a client starts, not how far it may go: to fix the list,
   disable `set_tool_enabled` itself (`simee mcp --disable-tools set_tool_enabled`) or give the client `toolsets` in a policy.
+- **Not every client reads its list again.** Codex CLI 0.180.0 keeps the list it got at the start for the whole thread, so
+  a toolset turned on there can't be used: start the server with it in `SIMEE_MCP_TOOLSETS`
+  ([what each client does](mcp-clients.md#compatibility)).
 - **Unlike AutoMobile,** a tool that isn't listed is refused, not run by name, and the choice isn't kept across restarts.
 - **Whose list.** Over stdio it is the connection's, and over HTTP an `initialize` session's. The current revision has no sessions,
   so over HTTP the choice belongs to the token and the client's name together: two clients share a list only when both match.
