@@ -59,8 +59,19 @@ fn spin_limit(system_img: &Path, limit: u32, out: &mut Patch) -> Result<(), Stri
     let fs = emu_ext4::read::Reader::open(&file, base, len).map_err(|e| e.to_string())?;
     for path in ["/lib64/hw/vulkan.ranchu.so", "/lib64/libOpenglSystemCommon.so"] {
         let b = fs.read(path).map_err(|e| format!("{path}: {e}"))?;
-        let mut n = 0;
+        let (mut n, mut g) = (0, 0);
         for i in 3..b.len().saturating_sub(4) {
+            // mov qword [r64+0x148], 50000000: the count after a longer sleep was set. From 100000000 each sleep doubles.
+            let grow = std::env::var_os("EMU_GUEST_SPIN_GROW").is_some();
+            if grow && i >= 7 && b[i..i + 4] == 50_000_000u32.to_le_bytes() && b[i - 6] == 0xc7 && b[i - 4..i] == [0x48, 1, 0, 0] {
+                g += 1;
+                let (bytes, mut from) = (100_000_000u32.to_le_bytes(), 0);
+                for (off, k) in fs.byte_runs(path, i as u64, 4).map_err(|e| e.to_string())? {
+                    out.writes.push((base + off, bytes[from..from + k as usize].to_vec()));
+                    from += k as usize;
+                }
+                continue;
+            }
             // cmp r64, 50000001
             let cmp = b[i - 2..i] == [0x48, 0x3d] || ((b[i - 3] | 1) == 0x49 && b[i - 2] == 0x81 && b[i - 1] >= 0xf8);
             if b[i..i + 4] != 50_000_001u32.to_le_bytes() || !cmp {
@@ -73,7 +84,7 @@ fn spin_limit(system_img: &Path, limit: u32, out: &mut Patch) -> Result<(), Stri
                 from += k as usize;
             }
         }
-        eprintln!("emu: guest spin limit {limit}: {n} places in {path}");
+        eprintln!("emu: guest spin limit {limit}: {n} places, {g} longer, in {path}");
     }
     out.fixed.push("trial: the guest sleeps sooner while it waits for the host");
     Ok(())

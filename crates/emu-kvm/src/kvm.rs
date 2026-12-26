@@ -64,6 +64,16 @@ impl Kvm {
     /// Creates a VM. On arm64 its guest physical address space has `ipa_bits` bits, clamped to
     /// what the host supports.
     pub fn create_vm(&self, ipa_bits: u32) -> Result<Vm> {
+        let vm = self.create_plain_vm(ipa_bits)?;
+        // Trial only: how long the host polls for a halted vCPU, for this VM.
+        if let Some(ns) = std::env::var("EMU_HALT_POLL_NS").ok().and_then(|v| v.parse::<u64>().ok()) {
+            let r = vm.halt_poll(ns);
+            eprintln!("emu: halt polling {ns} ns: {r:?}");
+        }
+        Ok(vm)
+    }
+
+    fn create_plain_vm(&self, ipa_bits: u32) -> Result<Vm> {
         #[cfg(target_arch = "aarch64")]
         let fd = {
             let limit = self.ipa_limit();

@@ -64,6 +64,11 @@ pub struct Vm {
 }
 
 impl Vm {
+    pub(crate) fn halt_poll(&self, ns: u64) -> std::result::Result<(), kvm_ioctls::Error> {
+        let cap = kvm_bindings::kvm_enable_cap { cap: kvm_bindings::KVM_CAP_HALT_POLL, args: [ns, 0, 0, 0], ..Default::default() };
+        self.fd.enable_cap(&cap)
+    }
+
     pub(crate) fn new(fd: VmFd, memslots: usize) -> Vm {
         Vm {
             fd,

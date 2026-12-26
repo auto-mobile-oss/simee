@@ -18,9 +18,9 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: the same driver, with the guest sleeping after 200 or 2000 looks while it waits for the host
-  BUILDS: base=mesa:lavapipe-26.2.8-12 s200=mesa:lavapipe-26.2.8-12 s2000=mesa:lavapipe-26.2.8-12
-  ARM_ENV: s200=EMU_GUEST_SPIN=200 s2000=EMU_GUEST_SPIN=2000
+  # The first is what the others are compared with: the same driver, with the guest sleeping after 200 looks while it waits for the host, also without the host's halt polling, and with sleeps that double up to 1 ms
+  BUILDS: base=mesa:lavapipe-26.2.8-12 s200=mesa:lavapipe-26.2.8-12 nopoll=mesa:lavapipe-26.2.8-12 grow=mesa:lavapipe-26.2.8-12
+  ARM_ENV: s200=EMU_GUEST_SPIN=200 nopoll=EMU_GUEST_SPIN=200 nopoll=EMU_HALT_POLL_NS=0 grow=EMU_GUEST_SPIN=200 grow=EMU_GUEST_SPIN_GROW=1
   # Runs of simee-release.yml in auto-mobile-oss/gfxstream, for the builds that do not use the pinned one.
   RENDERERS: ""
   MODE: ""
