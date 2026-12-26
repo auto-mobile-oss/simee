@@ -215,7 +215,9 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   that file when it re-pins. The app's build fails when the file isn't exactly what the app packages,
   when an artifact declares no license, or when a license isn't in `protoviewer/license-config/licenses/`:
   read a new license first, then add its full text there and its pattern to `bazel/android/notices.py`'s
-  `SPDX`. The format is AboutLibraries', whose Gradle plugin made the list before (#4732).
+  `SPDX`. A POM doesn't say what a native library was built from, or that a project's own files name
+  another license: `WITHIN` in the same file lists those for an artifact and the version they were read
+  at, and the build fails when the version moves, until they are read again. The format is AboutLibraries', whose Gradle plugin made the list before (#4732).
 - **BUILD files.** Each module's `BUILD.bazel` calls one macro of `bazel/android/defs.bzl`:
   `android_jvm_module` (the `kotlin("jvm")` modules), `android_lib_module` or `android_app_module`.
   An APK's `versionName` is simee's

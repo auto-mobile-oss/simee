@@ -157,8 +157,9 @@ offline style; no bundled tile source or key; the APK size recorded (below).
   `markerId` in its context beside the authored entries (`PrototypeMapTap.stamp`). A simulated
   `map.markerTap {markerId}` runs the spec's `platform.on["map.markerTap"]` handlers, not the node's
   `onMarkerTap`, through the same stamp; `markerId` must be a non-blank string of at most 256
-  characters, else the simulation is refused. `prototype {action: simulate}` talks to CtrlProxy,
-  which has no map, so only a host that links the module can take one.
+  characters, else the simulation is refused. On Android `prototype {action: simulate}` talks to
+  CtrlProxy, which has no map, so simee can't send one to ProtoViewer: only the unit tests simulate a tap
+  so far (`PrototypeMapRuntimeTest`).
 - **No network.** The style (`PlainMapStyle`) is a flat background with no source, sprite or glyph
   URL. `mapStyle: "streets"` draws the same plain style with the "Offline map" chip iOS shows without
   network consent, because the contract names no tile source and none is bundled. Two locks sit
@@ -171,9 +172,11 @@ offline style; no bundled tile source or key; the APK size recorded (below).
   released when it leaves it (a screen change, the module closing, the activity going away on
   rotation, which composes a fresh one). `PrototypeMapLifecycle` forwards the host's lifecycle to the
   `MapView` in order and ends it once: pause, stop, destroy, and nothing after.
-- **License.** MapLibre Native is BSD-2-Clause. ProtoViewer's notices check allows it
-  (`license-config/licenses/BSD-2-Clause.json`), its licenses screen lists it, and `ondevice/NOTICE`
-  names it. ProtoViewer's manifest removes the Wi-Fi state permission MapLibre asks for; an app
+- **License.** MapLibre Native is BSD-2-Clause, and `libmaplibre.so` is built from other projects' code:
+  the ones its `LICENSES.core.md` lists, and ICU, glslang, PMTiles and others it leaves out. ProtoViewer's
+  licenses screen shows every text (`protoviewer/license-config/licenses/`), `ondevice/NOTICE` names them,
+  and a MapLibre bump fails the build until they are read again (`WITHIN` in `bazel/android/notices.py`).
+  ProtoViewer's manifest removes the Wi-Fi state permission MapLibre asks for; an app
   that links the module and has no location module should remove the two location ones too.
 - **What it pins.** MapLibre 13.8.0 asks for `androidx.fragment` 1.8.9, Gson 2.10.1 and Timber
   5.0.1. The build has one version of each artifact, so `fragment` went from 1.5.4 to 1.8.9 for every
@@ -187,8 +190,9 @@ offline style; no bundled tile source or key; the APK size recorded (below).
 | x86_64 | 6,851,168 B (6.53 MiB) | 20,816,014 B (19.85 MiB) | +13,964,846 B (+13.32 MiB) |
 
 Measured 2026-12-20 on a 4-core x86_64 Linux VM (JDK 21, Android SDK 37.1) with the Gradle build
-#4732 has since removed, before the changes above; "without" is main before the module. Bazel's
-APKs hold all four ABIs, so they grow by all four libraries. `libmaplibre.so` (9.6 to 13.7 MB, stored
+#4732 has since removed: "without" is main at 3ab85b8b, "with" the first version of this module, MapLibre
+13.8.0 as now. The Bazel build's APKs were not measured; they hold all four ABIs, so they grow by all four
+libraries. `libmaplibre.so` (9.6 to 13.7 MB, stored
 uncompressed) is nearly all of it. These are APK bytes, not Play's per-device download size, and
 not a row of `docs/benchmarks.md`: a size, measured once, for the owner's condition.
 

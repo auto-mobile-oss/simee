@@ -49,6 +49,10 @@ third_party_notices(
     licenses = [
         "license-config/licenses/Apache-2.0.json",
         "license-config/licenses/BSD-2-Clause.json",
+        "license-config/licenses/LicenseRef-MapLibre-Native-core.json",
+        "license-config/licenses/LicenseRef-MapLibre-Native-vendored.json",
+        "license-config/licenses/LicenseRef-MapLibre-gestures.json",
+        "license-config/licenses/LicenseRef-MapLibre-java.json",
     ],
     notices = "notices.json",
     deps = _DEPS,

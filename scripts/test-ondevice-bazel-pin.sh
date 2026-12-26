@@ -13,6 +13,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 root = Path(sys.argv.pop(1))
@@ -167,6 +168,17 @@ class Notices(unittest.TestCase):
         self.assertEqual(notices.problems([self.notice("")], {"g:a": "1"}, {"Apache-2.0": {}}), ["g:a declares no license"])
         mit = self.notice("<licenses><license><name>MIT</name></license></licenses>")
         self.assertEqual(notices.problems([mit], {"g:a": "1"}, {"Apache-2.0": {}}), ["g:a's license isn't reviewed: MIT"])
+
+    def test_code_inside_an_artifact_has_its_licenses_at_the_version_they_were_read(self):
+        with mock.patch.dict(notices.WITHIN, {"g:a": ("1", ["LicenseRef-Inside"])}):
+            got = self.notice(self.apache)
+            self.assertEqual(got["licenses"], ["Apache-2.0", "LicenseRef-Inside"])
+            reviewed = {"Apache-2.0": {}, "LicenseRef-Inside": {}}
+            self.assertEqual(notices.problems([got], {"g:a": "1"}, reviewed), [])
+            lacking = {**got, "licenses": ["Apache-2.0"]}
+            self.assertEqual(notices.problems([lacking], {"g:a": "1"}, reviewed), ["g:a lacks the license of code inside it: LicenseRef-Inside"])
+            newer = {**got, "artifactVersion": "2"}
+            self.assertIn("were read at 1, not 2", notices.problems([newer], {"g:a": "2"}, reviewed)[0])
 
 
 unittest.main(verbosity=1)

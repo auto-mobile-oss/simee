@@ -2366,7 +2366,9 @@
     "url": "https://github.com/maplibre/maplibre-native"
    },
    "licenses": [
-    "BSD-2-Clause"
+    "BSD-2-Clause",
+    "LicenseRef-MapLibre-Native-core",
+    "LicenseRef-MapLibre-Native-vendored"
    ],
    "funding": []
   },
@@ -2387,7 +2389,8 @@
     "url": "https://github.com/maplibre/maplibre-java"
    },
    "licenses": [
-    "Apache-2.0"
+    "Apache-2.0",
+    "LicenseRef-MapLibre-java"
    ],
    "funding": []
   },
@@ -2408,7 +2411,8 @@
     "url": "https://github.com/maplibre/maplibre-java"
    },
    "licenses": [
-    "Apache-2.0"
+    "Apache-2.0",
+    "LicenseRef-MapLibre-java"
    ],
    "funding": []
   },
@@ -2429,7 +2433,8 @@
     "url": "https://github.com/maplibre/maplibre-gestures-android"
    },
    "licenses": [
-    "BSD-2-Clause"
+    "BSD-2-Clause",
+    "LicenseRef-MapLibre-gestures"
    ],
    "funding": []
   }
