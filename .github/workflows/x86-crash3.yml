@@ -52,7 +52,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 >/dev/null
           ./emu -provision-renderer
-          gcc -O2 -static -Wall -o holes .github/x86-crash3/holes.c
+          gcc -O2 -static -Wl,-z,max-page-size=16384 -Wall -o holes .github/x86-crash3/holes.c
       - name: Run
         run: |
           read -ra args <<< "$ARGS"

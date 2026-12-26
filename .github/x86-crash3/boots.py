@@ -29,6 +29,16 @@ def adb(*args, limit=60):
         return (e.stdout or b"").decode("utf-8", "replace") + "\n(timed out)"
 
 
+def ask(command, limit=60):
+    """What `command` prints in the guest, tried again while adb can't say; an answer that never comes ends the job."""
+    for _ in range(6):
+        got = adb("shell", "{ " + command + "; } 2>&1; echo; echo ASKED", limit=limit)
+        if got.rstrip().endswith("ASKED"):
+            return got.rstrip()[: -len("ASKED")].strip()
+        time.sleep(5)
+    sys.exit(f"no answer to {command}: {got[-300:]}")
+
+
 def bad_processes(tombstones):
     """(process, fault address) of every runtime process that died of a SIGSEGV near null."""
     got = []
@@ -65,12 +75,12 @@ def boot(emu, arm, name, d):
             time.sleep(1)
         if row["boot_s"]:
             time.sleep(WATCH)
-        row["page"] = adb("shell", "getconf PAGE_SIZE").strip()
+        row["page"] = ask("getconf PAGE_SIZE") if row["boot_s"] else ""
         row["shipped_image"] = "boots as shipped" in (d / "log").read_text(errors="replace")
         adb("push", "holes", "/data/local/tmp/holes")
         (d / "holes.txt").write_text(adb("shell", "chmod 755 /data/local/tmp/holes; su 0 sh -c '/data/local/tmp/holes $(grep -l LinearAlloc /proc/[0-9]*/maps | cut -d/ -f3)'", limit=240))
         row["holes"] = [sum(int(n) for n in s) for s in zip(*re.findall(r"^HOLES .* subpages (\d+) (\d+) (\d+)", (d / "holes.txt").read_text(), re.M))]
-        (d / "tombstones.txt").write_text(adb("shell", "su 0 sh -c 'cat /data/tombstones/tombstone_??'", limit=120))
+        (d / "tombstones.txt").write_text(ask("su 0 sh -c 'cat /data/tombstones/tombstone_??'", limit=120) if row["boot_s"] else "")
         row["bad"] = bad_processes((d / "tombstones.txt").read_text())
         row["tombstones"] = len(re.findall(r"^signal ", (d / "tombstones.txt").read_text(), re.M))
         row["alive"] = p.poll() is None
@@ -93,6 +103,7 @@ def run(group, pairs):
     OUT.mkdir(exist_ok=True)
     emu = str(Path("emu").resolve())
     os.environ["EMU_X86_BOARD"] = "native"
+    subprocess.run([f"{os.environ['ANDROID_HOME']}/platform-tools/adb", "start-server"], capture_output=True)
     host = re.search(r"model name\s*: (.*)", Path("/proc/cpuinfo").read_text())[1]
     for n in range(pairs):
         for arm in ("shipped", "flat") if (n + group) % 2 else ("flat", "shipped"):
