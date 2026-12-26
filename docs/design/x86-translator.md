@@ -295,6 +295,17 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   6975P-C, four alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51848914956, 2026-12-25): the first boot took 70.7 s (70.0 to 72.5)
   against 72.0 (71.2 to 72.7), the second 36.6 (36.5 to 37.7) against 37.2 (36.3 to 38.0). That is inside the spread, and starting programs
   took as long. `work/4837-jump-index`.
+- **Regions emptied while the vCPUs run**, where an eviction stops them all: no gain in a boot. API 36 to completed on an EPYC 9V74, five alternated
+  rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51857899337, 2026-12-25): with 4 vCPUs 47.0 s (46.7 to 47.8) against 47.1 (46.4 to 48.0), with 1 vCPU 77.6
+  (75.9 to 78.8) against 77.8 (76.4 to 80.4). The stops it saves take all vCPUs together 0.12 s. But a region has to be cleared out sooner, 20 blocks in
+  one hold of the lock in place of 8, and the vCPUs waited 7.1 s for the lock in place of 5.6. Not booted again since links that have to wait take no
+  lock, and never with more than 4 vCPUs, where stopping them all may cost more. It is 260 lines more in the sources and 370 in tests and models. A split lock needs a way to stop everybody anyway. `work/4840-evict`.
+- **A chunk of 64 KiB for each vCPU's new code**, filled without the cache's lock: a boot with 4 vCPUs gained 3%, and one with 1 vCPU lost 3%. API 36
+  to completed on an EPYC 9V74, five alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51857899337, 2026-12-25): with 4 vCPUs 45.6 s (45.0 to
+  46.1) against 47.0 (46.7 to 47.8), with 1 vCPU 79.9 (79.7 to 83.2) against 77.6 (75.9 to 78.8). An EPYC 7763 and a Xeon 8573C showed the same two
+  signs. Most of the gain isn't the lock but where the code is. On an EPYC 7763 with 4 vCPUs (run 51863034736, five rounds) the chunks took 49.4 s,
+  chunks written under the lock 50.3, and one place for all 51.9. That two vCPUs' code shares cache lines is not why: another's code from the next
+  line on took 51.9 too. It is 335 lines more in the sources and 660 in tests and models, for records that no longer come in the order of their addresses. `work/4838-chunks`.
 - **A larger code cache.** Evictions are the largest reason why blocks are translated again. A first boot of API 36 with 4 vCPUs made 3.27 million
   for 1.51 million places in the guest's memory (counted, one boot, EPYC 7763, with user code at several addresses in shared blocks, run
   51888021550):
@@ -316,6 +327,10 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   gained nothing outside the spread: with 4 vCPUs 94.3 s (94.0 to 95.4) with 256 MiB and 93.5 (91.7 to 94.4) with 1 GiB (EPYC 7763), with one
   172.5 (166.6 to 175.3) and 167.0 (160.3 to 183.0) (Xeon 8370C). At the end of the boot all processes together had 3.9 GB in place of 2.7
   (proportional set).
+- **The seldom-used paths at a cold end of the region**, so that the in-line code of blocks lies closer together: counted, not built. In a first boot
+  of API 36 with 4 vCPUs (3.88 million blocks, EPYC 7763, run 51891635028, 2026-12-25), 90% of the fetches come from 402,000 cache lines. They still
+  need 402,000 if the entry for other pages stays in line, and 335,000 (17% fewer) if it moves away too. A model of the caches gives 0 to 1% fewer L1I
+  misses and 0 to 4% fewer L2 misses. The cache's records, point tables and removal would have to take a block as two ranges.
 - **MXCSR always loaded at an entry**, not only when it isn't there already: neither built nor measured in a boot.
 
 ### Interrupts
