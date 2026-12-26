@@ -76,8 +76,8 @@ mod cmd {
 }
 
 /// Where the guest sees host-visible blobs: virtio shared memory region 1, a window of `size`
-/// bytes the device maps blobs into at offsets the guest picks. Emu's own machine maps a blob's
-/// host pages into the VM at the region's guest-physical address (`HvWindow`); a vhost-user
+/// bytes the device maps blobs into at offsets the guest picks. Emu's own machines map a blob into
+/// the VM at the region's guest-physical address (`super::blob_window`); a vhost-user
 /// frontend owns the region itself and is sent the blob's fd to map (`SHMEM_MAP`).
 pub trait ShmWindow: Send + Sync {
     /// Whether [`ShmWindow::map`] needs the blob's host mapping (`stream_renderer_resource_map`).
@@ -103,32 +103,6 @@ pub trait ShmWindow: Send + Sync {
     }
     /// Blob `id` is gone: anything kept to map it again can go.
     fn forget(&self, _id: u32) {}
-}
-
-/// The host-visible region of emu's own machine: blobs mapped into the VM at `base + offset`.
-#[cfg(boots)]
-pub struct HvWindow {
-    pub base: u64,
-    /// The VM's stage-2 granule in bytes: 4 KiB on macOS 26, 16 KiB before; under KVM the host
-    /// kernel's page size (4, 16 or 64 KiB).
-    pub page: u32,
-}
-
-#[cfg(boots)]
-impl ShmWindow for HvWindow {
-    fn map(&self, _id: u32, host: Option<HostRange>, offset: u64, _len: usize) -> Result<(), String> {
-        let host = host.ok_or("no host mapping")?;
-        crate::hv::map_raw(host, self.base + offset)
-            .map_err(|e| format!("{}: {e}", if cfg!(target_os = "linux") { "KVM memory slot" } else { "hv_vm_map" }))
-    }
-
-    fn unmap(&self, offset: u64, len: usize) -> Result<(), String> {
-        crate::hv::unmap_raw(self.base + offset, len).map_err(|e| e.to_string())
-    }
-
-    fn page(&self) -> u32 {
-        self.page
-    }
 }
 
 pub struct GpuConfig {
@@ -383,9 +357,11 @@ struct Resource {
     /// can live in: the renderer keeps it until the thread has ended.
     ring_blob: bool,
     /// A custom buffer's guest backing (`addr`, `len`), kept since the device may write it: the
-    /// response page of address-space graphics the old way ([`legacy_asg`]). Other resources
-    /// keep none.
+    /// response page of address-space graphics the old way ([`legacy_asg`]), or a process pipe's
+    /// answer ([`PROCESS_PIPE`]). Other resources keep none.
     custom_backing: Option<Vec<(u64, u32)>>,
+    /// The guest opened its process pipe on this buffer.
+    process_pipe: bool,
 }
 
 /// Whether a blob of `size` bytes is a whole number of guest pages, the unit blobs are mapped into
@@ -403,6 +379,37 @@ fn is_custom_buffer(target: u32, bind: u32) -> bool {
     const PIPE_BUFFER: u32 = 0;
     const VIRGL_BIND_CUSTOM: u32 = 1 << 17;
     target == PIPE_BUFFER && bind == VIRGL_BIND_CUSTOM
+}
+
+/// What a guest process writes on a custom buffer to open its process pipe over virtio-gpu. It then
+/// writes a confirm word and reads 8 bytes: the number it sends the renderer (`rcSetPuid`) as the
+/// owner of its GL objects.
+///
+/// Over virtio-gpu the context id is that owner: the renderer frees what context N owns when N is
+/// destroyed. Google's renderer 37.3.10 still answers with a count of its own from 1, so a process
+/// it numbered N lost its GL contexts and surfaces, and drew black, when another process's context N
+/// went. The device answers [`NO_PROCESS_ID`] instead, as gfxstream itself does since 3e2c11b7,
+/// and `rcSetPuid` leaves the context id in place.
+const PROCESS_PIPE: &[u8] = b"pipe:GLProcessPipe\0";
+
+/// -1, the process id `rcSetPuid` ignores, as the two words the guest reads.
+const NO_PROCESS_ID: [u32; 2] = [u32::MAX; 2];
+
+/// Whether guest backing `backing` starts with `bytes`, across its entries.
+fn starts_with(mem: &GuestRam, backing: &[(u64, u32)], bytes: &[u8]) -> bool {
+    let mut rest = bytes;
+    for &(addr, len) in backing {
+        if rest.is_empty() {
+            break;
+        }
+        let (want, after) = rest.split_at(rest.len().min(len as usize));
+        let mut got = vec![0u8; want.len()];
+        if mem.read(addr, &mut got).is_err() || got != want {
+            return false;
+        }
+        rest = after;
+    }
+    rest.is_empty()
 }
 
 /// Writes `words` (little-endian) at the start of guest backing `backing`, across its entries.
@@ -1143,12 +1150,24 @@ impl Worker {
                 let offset = le64(req, 48);
                 let (id, level, stride, layer_stride) = (le32(req, 56), le32(req, 60), le32(req, 64), le32(req, 68));
                 let res = if h.typ == cmd::TRANSFER_TO_HOST_3D {
+                    if (b.x, b.w as usize) == (0, PROCESS_PIPE.len())
+                        && let Some(res) = self.resources.get_mut(&id)
+                        && res.custom_backing.as_deref().is_some_and(|page| starts_with(&self.mem, page, PROCESS_PIPE))
+                    {
+                        res.process_pipe = true;
+                    }
                     r.transfer_write(id, h.ctx_id, level, stride, layer_stride, b, offset)
                 } else {
                     let read = r.transfer_read(id, h.ctx_id, level, stride, layer_stride, b, offset, &[]);
                     // The renderer wrote the resource's guest memory itself, also when it failed halfway.
                     if self.mem.reports_writes() {
                         r.attached(id).into_iter().for_each(|range| self.mem.wrote_host(range));
+                    }
+                    let process_pipe = self.resources.get(&id).filter(|res| res.process_pipe && (b.x, b.w) == (0, 8));
+                    if let (Ok(()), Some(page)) = (&read, process_pipe.and_then(|res| res.custom_backing.as_deref()))
+                        && !write_words(&self.mem, page, &NO_PROCESS_ID)
+                    {
+                        return cmd::ERR_INVALID_RESOURCE_ID;
                     }
                     read
                 };
@@ -1732,6 +1751,53 @@ mod tests {
         assert_eq!(w.rings, HashSet::from([(1, 12)]));
         assert_eq!(w.ask(cmd::RESOURCE_UNREF, 0, &[12, 0]), cmd::OK_NODATA);
         assert_eq!((fake::render_threads(), w.rings.len()), (0, 0));
+    }
+
+    #[test]
+    fn a_process_pipe_over_virtio_gpu_gives_no_process_id() {
+        let mut w = worker(window());
+        w.ask(cmd::CTX_CREATE, 1, &[0, 0]);
+        // A buffer in two pieces, which the pipe's name and its answer both straddle.
+        let page = [(RAM_BASE + 0x5000, 3u32), (RAM_BASE + 0x9000, 4093)];
+        let mut buffer = |id: u32, bind: u32| {
+            assert_eq!(w.ask(cmd::RESOURCE_CREATE_3D, 1, &[id, 0, 64, bind, 4096, 1, 1, 0, 0, 0, 0, 0]), cmd::OK_NODATA);
+            let list: Vec<u32> = page.iter().flat_map(|&(at, len)| [at as u32, (at >> 32) as u32, len, 0]).collect();
+            assert_eq!(w.ask(cmd::RESOURCE_ATTACH_BACKING, 0, &[&[id, 2][..], &list].concat()), cmd::OK_NODATA);
+        };
+        let custom = 1 << 17;
+        buffer(10, custom);
+        buffer(11, custom);
+        buffer(12, 2);
+        let transfer = |w: &mut Worker, typ: u32, id: u32, len: usize| {
+            assert_eq!(w.ask(typ, 1, &[0, 0, 0, len as u32, 1, 1, 0, 0, id, 0, 0, 0]), cmd::OK_NODATA);
+        };
+        let put = |w: &Worker, bytes: &[u8]| {
+            let (first, rest) = bytes.split_at(3);
+            w.mem.write(page[0].0, first).expect("first");
+            w.mem.write(page[1].0, rest).expect("rest");
+        };
+        let send = |w: &mut Worker, id: u32, bytes: &[u8]| {
+            put(w, bytes);
+            transfer(w, cmd::TRANSFER_TO_HOST_3D, id, bytes.len());
+        };
+        // The answer, where the renderer (which writes nothing here) left its own number, 7.
+        let answer = |w: &mut Worker, id: u32, len: usize| {
+            put(w, &7u64.to_le_bytes());
+            transfer(w, cmd::TRANSFER_FROM_HOST_3D, id, len);
+            let mut got = [0u8; 8];
+            w.mem.read(page[0].0, &mut got[..3]).expect("first");
+            w.mem.read(page[1].0, &mut got[3..]).expect("rest");
+            u64::from_le_bytes(got)
+        };
+        for id in [10, 12] {
+            send(&mut w, id, PROCESS_PIPE);
+            send(&mut w, id, &100u32.to_le_bytes());
+        }
+        send(&mut w, 11, b"pipe:opengles\0");
+        assert_eq!(answer(&mut w, 10, 8), u64::MAX, "the id rcSetPuid ignores");
+        assert_eq!(answer(&mut w, 11, 8), 7, "the GLES encoder's stream is the renderer's");
+        assert_eq!(answer(&mut w, 12, 8), 7, "not a pipe's buffer");
+        assert_eq!(answer(&mut w, 10, 4), 7, "not a process id");
     }
 
     #[test]

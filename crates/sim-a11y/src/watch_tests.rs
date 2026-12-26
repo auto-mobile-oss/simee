@@ -195,6 +195,7 @@ fn obs(w: Window) -> Observation {
         automation: None,
         helper_ms: 1.0,
         turn: None,
+        card_hits: vec![],
     }
 }
 

@@ -1014,8 +1014,12 @@ JWKS file in step with the issuer's by hand or with a cron job; fetching it is a
 
 ### Security
 
+- The server heartbeats the broker sessions a client opens (`session_heartbeat` every 2 s) until `session_close` or the
+  client's connection ends; then the device is released about 10 s later. A session is also released 2 minutes after
+  the last call that carries its `owner`, so pass `owner` with each call ([session-broker.md](design/session-broker.md)
+  "When a session is released").
 - `session_open` with `mcp` over HTTP mints a bearer token for one session's device only, with no fleet
-  tools, that dies at `session_close` or the lease's end ([mcp-safety.md](mcp-safety.md) "A token for one
+  tools, that dies at `session_close` or the session's end ([mcp-safety.md](mcp-safety.md) "A token for one
   session's device").
 - A `--no-default-features` build has no TLS and no OAuth. Over HTTPS the token is protected from the
   network. Without TLS, for access from another

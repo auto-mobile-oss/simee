@@ -49,10 +49,11 @@ mod x86_ioapic;
 mod x86_ioapic_refused;
 mod x86_timers;
 mod x86cache;
+mod x86serialize;
 mod x86smp;
 
 fn main() {
-    let tests: Vec<Box<dyn tear_host::ErasedTest>> = vec![
+    let mut tests: Vec<Box<dyn tear_host::ErasedTest>> = vec![
         Box::new(flock::InstanceLockTest),
         Box::new(state_lock::StateLockTest),
         Box::new(redir::RedirTest),
@@ -75,6 +76,10 @@ fn main() {
         Box::new(x86cache::BlocksTest { first: false, once: false }),
         Box::new(x86cache::BlocksTest { first: true, once: false }),
         Box::new(x86cache::BlocksTest { first: true, once: true }),
+        Box::new(x86cache::reads::ReadsTest(x86cache::reads::Focus::Retire)),
+        Box::new(x86cache::reads::ReadsTest(x86cache::reads::Focus::Marks)),
+        Box::new(x86cache::reads::ReadsTest(x86cache::reads::Focus::TagInside)),
+        Box::new(x86cache::reads::ReadsTest(x86cache::reads::Focus::HostOffset)),
         Box::new(x86cache::GraceTest),
         Box::new(x86smp::SmpTest),
         Box::new(journal::JournalTest),
@@ -104,6 +109,7 @@ fn main() {
         Box::new(bundle::BundleTest),
         Box::new(image_caches::ImageCachesTest),
     ];
+    tests.extend(x86serialize::tests().map(|t| Box::new(t) as Box<dyn tear_host::ErasedTest>));
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");
         std::process::exit(1);

@@ -128,7 +128,8 @@
 //   {"t":"observe","v":1,"ms":..,"enabled_app_accessibility":bool,"automation":bool,
 //    "processes":[{"pid","bundle","role":"springboard"|"app","attempts","ms",
 //                  "error":string|null,"tree":node|null,
-//                  "truncated":["max_depth"|"max_nodes"|"max_remote_reads"], sorted, (left out when no cap was hit)}]}
+//                  "truncated":["max_depth"|"max_nodes"|"max_remote_reads"], sorted, (left out when no cap was hit)}],
+//    "card_hits":[{"cards":[<identifier>],"context":<n>}] (what shows at points of SpringBoard's cards, cardHits)}
 //   node: {"ax":"{pid=..} {uid=..}","pid","class","base","label","value","identifier","placeholder",
 //          "traits","frame":[x,y,w,h] (points),"type" (XCUIElementType),"interactive","native_focus",
 //          "window_context","window_display","vc","vc_title","url","remote":true (not read),
@@ -170,6 +171,9 @@ static int (*PerformAction)(AXUIElementRef, int);
 // Acting's: optional, so a runtime without them still observes (`act` answers unavailable).
 static int (*PerformActionWithValue)(AXUIElementRef, int, CFTypeRef);
 static int (*CopyAttributeValue)(AXUIElementRef, int, CFTypeRef *);
+// Hit testing's (cardHits): optional, so a runtime without them gives no hits.
+static int (*CopyParameterized)(AXUIElementRef, int, CFTypeRef, CFTypeRef *);
+static CFTypeRef (*ValueCreate)(int, const void *);
 // The elements the last observe read, by identity (only `observe` and `act` touch it, under
 // gRequestLock).
 static NSMutableDictionary<NSString *, id> *gElements;
@@ -255,6 +259,8 @@ static NSString *load(void) {
     PerformAction = dlsym(RTLD_DEFAULT, "AXUIElementPerformAction");
     PerformActionWithValue = dlsym(RTLD_DEFAULT, "AXUIElementPerformActionWithValue");
     CopyAttributeValue = dlsym(RTLD_DEFAULT, "AXUIElementCopyAttributeValue");
+    CopyParameterized = dlsym(RTLD_DEFAULT, "AXUIElementCopyParameterizedAttributeValue");
+    ValueCreate = dlsym(RTLD_DEFAULT, "AXValueCreate");
     AutomationEnabled = dlsym(RTLD_DEFAULT, "_AXSAutomationEnabled");
     SetAutomationEnabled = dlsym(RTLD_DEFAULT, "_AXSSetAutomationEnabled");
     if (!CreateAppElement) return @"_AXUIElementCreateAppElementWithPid";
@@ -596,6 +602,66 @@ static const useconds_t LABELS_LOAD_US = 700 * 1000;
 // How many times one observe lists the apps on screen: each time but the first only after a read.
 static const int MAX_LISTS = 4;
 
+// XCTest's kAXXCParameterizedAttributeContextIdForPoint: the window context drawn at a screen point.
+static const int CONTEXT_AT_POINT = 91506;
+// The points tried across and down each card, and the most asked about for one card.
+enum { CARD_GRID = 5, CARD_ALONE = 4, CARD_SHARED = 2 };
+
+// The cards of SpringBoard's switcher under `node` (sim_a11y's ios_windows): the app windows on an iPad.
+static void collectCards(NSDictionary *node, NSMutableArray<NSDictionary *> *out) {
+    NSString *name = text(node[@"identifier"]);
+    if ([name hasPrefix:@"card:"] && [node[@"frame"] count] == 4) [out addObject:node];
+    for (NSDictionary *child in node[@"children"]) collectCards(child, out);
+}
+
+static CGRect cardBox(NSDictionary *card) {
+    NSArray<NSNumber *> *f = card[@"frame"];
+    return (CGRect){{f[0].doubleValue, f[1].doubleValue}, {f[2].doubleValue, f[3].doubleValue}};
+}
+
+static BOOL inside(CGRect r, CGPoint p) {
+    return p.x >= r.origin.x && p.x < r.origin.x + r.size.width && p.y >= r.origin.y && p.y < r.origin.y + r.size.height;
+}
+
+// Which window shows at points of the cards of an app with several (#4745): each hit names the
+// cards the point is in and the context drawn there. Two windows of one size can't be told apart
+// otherwise: an app gives each from (0, 0) and says nothing of its scene.
+static NSArray<NSDictionary *> *cardHits(NSDictionary *home) {
+    NSMutableArray<NSDictionary *> *cards = [NSMutableArray array], *hits = [NSMutableArray array];
+    if (!CopyParameterized || !ValueCreate || !SystemWide || ![home[@"tree"] isKindOfClass:NSDictionary.class]) return hits;
+    collectCards(home[@"tree"], cards);
+    NSCountedSet<NSString *> *apps = [NSCountedSet set];
+    NSString *(^app)(NSDictionary *) = ^(NSDictionary *card) { return [card[@"identifier"] componentsSeparatedByString:@":sceneID:"][0]; };
+    for (NSDictionary *card in cards) [apps addObject:app(card)];
+    AXUIElementRef screen = NULL;
+    for (NSDictionary *card in cards) {
+        if ([apps countForObject:app(card)] < 2) continue;
+        if (!screen && !(screen = SystemWide())) break;
+        CGRect box = cardBox(card);
+        int alone = 0, shared = 0;
+        for (int i = 0; i < CARD_GRID * CARD_GRID; i++) {
+            CGPoint p = {box.origin.x + box.size.width * (i % CARD_GRID + 0.5) / CARD_GRID,
+                         box.origin.y + box.size.height * (i / CARD_GRID + 0.5) / CARD_GRID};
+            NSMutableArray<NSString *> *in = [NSMutableArray array];
+            for (NSDictionary *other in cards)
+                if (inside(cardBox(other), p)) [in addObject:other[@"identifier"]];
+            int *tried = in.count == 1 ? &alone : &shared;
+            if (*tried >= (in.count == 1 ? CARD_ALONE : CARD_SHARED)) continue;
+            ++*tried;
+            CFTypeRef at = ValueCreate(AX_VALUE_POINT, &p), found = NULL;
+            if (!at) continue;
+            if (CopyParameterized(screen, CONTEXT_AT_POINT, at, &found) == 0 && found) {
+                NSNumber *context = number((__bridge id)found);
+                if (context.unsignedIntValue) [hits addObject:@{@"cards": in, @"context": context}];
+            }
+            if (found) CFRelease(found);
+            CFRelease(at);
+        }
+    }
+    if (screen) CFRelease(screen);
+    return hits;
+}
+
 static NSDictionary *observe(NSDictionary *req) {
     double t0 = now_ms();
     NSNumber *wait = number(req[@"wait_ms"]);
@@ -644,7 +710,7 @@ static NSDictionary *observe(NSDictionary *req) {
     NSMutableArray *processes = [NSMutableArray array];
     if (home) [processes addObject:home];
     [processes addObjectsFromArray:apps];
-    return @{@"t": @"observe", @"v": @1, @"processes": processes, @"enabled_app_accessibility": @(enabledNow),
+    return @{@"t": @"observe", @"v": @1, @"processes": processes, @"card_hits": cardHits(home), @"enabled_app_accessibility": @(enabledNow),
              @"automation": @(automationOn()), @"ms": @(now_ms() - t0)};
 }
 

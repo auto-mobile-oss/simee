@@ -7,7 +7,7 @@ use emu_x86walk::By;
 
 use crate::access::canonical;
 use crate::system::DR6_BS;
-use crate::{Env, Flush, Step, Stop, deliver, step};
+use crate::{Env, Flush, Random, Step, Stop, deliver, step};
 
 /// DR7's L0 to G3 (SDM 20.2.4).
 pub(crate) const DR7_ENABLED: u64 = 0xff;
@@ -281,6 +281,9 @@ impl Env for Watch<'_> {
     }
     fn set_tsc_offset(&mut self, offset: u64) {
         self.env.set_tsc_offset(offset);
+    }
+    fn random(&mut self, from: Random) -> Option<u64> {
+        self.env.random(from)
     }
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         self.env.cpuid(leaf, subleaf)

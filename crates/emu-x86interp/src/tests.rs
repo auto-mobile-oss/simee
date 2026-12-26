@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use emu_x86cpu::{CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg, vector};
 use emu_x86dec::{Mode, Model, decode};
 
-use crate::{By, Env, Flush, Insn, Step, step};
+use crate::{By, Env, Flush, Insn, Random, Step, step};
 
 mod arithmetic;
 mod cpus;
@@ -13,6 +13,7 @@ mod delivery;
 mod forms;
 mod memory;
 mod programs;
+mod random;
 mod results;
 mod segments;
 mod strings;
@@ -55,6 +56,8 @@ pub(crate) struct Ram {
     pub tsc: u64,
     /// The offsets the counter was given.
     pub offsets: Vec<u64>,
+    /// What each random number is asked of, and is.
+    pub random: std::collections::VecDeque<(Random, Option<u64>)>,
 }
 
 type Operation = fn(&mut CpuState, Option<&mut [u8]>) -> Result<(), Exception>;
@@ -177,6 +180,11 @@ impl Env for Ram {
     fn set_tsc_offset(&mut self, offset: u64) {
         self.offsets.push(offset);
     }
+    fn random(&mut self, from: Random) -> Option<u64> {
+        let (of, number) = self.random.pop_front().expect("a number that the test has");
+        assert_eq!(from, of);
+        number
+    }
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         emu_x86cpu::CpuModel::android(39, None).cpuid(leaf, subleaf, 0, 1)
     }
@@ -237,7 +245,7 @@ pub(crate) fn mode_of(s: &CpuState) -> Mode {
 }
 
 pub(crate) fn insn(s: &CpuState, bytes: &[u8]) -> Insn {
-    decode(&Model::ANDROID_SHA_AES, mode_of(s), bytes, s.rip).unwrap_or_else(|e| panic!("{bytes:02x?}: {e:?}"))
+    decode(&Model::ANDROID_ALL, mode_of(s), bytes, s.rip).unwrap_or_else(|e| panic!("{bytes:02x?}: {e:?}"))
 }
 
 /// Decodes and runs one instruction at RIP.

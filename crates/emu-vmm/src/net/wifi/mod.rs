@@ -5,15 +5,16 @@
 //! `ro.boot.qemu.virtiowifi=1` and `vendor.net.wifi_mac_prefix` is set), so `wlan0` is
 //! `02:<port>:00:00:00`, and the radio's frames travel the virtio queues as hwsim's netlink
 //! messages (`hwsim`). On the host an embedded hostapd serves an open network, "AndroidWifi"
-//! (`ap`), and its data frames go to a second slirp with its own DHCP (`dhcp`). Android's
+//! (`ap`), and its data frames go to a second slirp with its own DHCP ([`dhcp`]). Android's
 //! setup app (`com.google.android.googlesdksetup`) saves the network, and the guest connects.
 //!
 //! Here the radio's device is on a virtio-mmio slot (the guest driver binds on either transport),
 //! the AP is this module, and the second slirp is a second [`crate::net::Nat`]: frames to the
 //! DHCP server are answered here, the rest go to the NAT.
 pub mod ap;
-pub mod dhcp;
 pub mod hwsim;
+
+use super::dhcp;
 
 /// The signal the guest sees, as stock reports it.
 pub const SIGNAL_DBM: i32 = -50;
@@ -54,12 +55,8 @@ impl Wifi {
         for o in out {
             match o {
                 ap::Out::Air(f) => to_guest.push(hwsim::frame(tx.transmitter, &f, MGMT_RATE, SIGNAL_DBM, ap::FREQ)),
-                ap::Out::Lan(eth) => match dhcp::request(&eth, &self.lease) {
-                    Some(req) => {
-                        if let Some(reply) = dhcp::answer(req, &self.lease) {
-                            to_guest.extend(self.from_lan(&reply));
-                        }
-                    }
+                ap::Out::Lan(eth) => match self.lease.serve(&eth) {
+                    Some(reply) => to_guest.extend(reply.and_then(|r| self.from_lan(&r))),
                     None => to_lan.push(eth),
                 },
             }

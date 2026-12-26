@@ -1,4 +1,5 @@
 """The client against a fake server: a unix socket that speaks the JSON-lines protocol."""
+import gc
 import json
 import os
 import socket
@@ -6,6 +7,7 @@ import socketserver
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from typing import Any, Callable, Dict, List
 
@@ -170,14 +172,95 @@ class ClientTests(unittest.TestCase):
 
         server = self.serve(handler)
         with simee.Client(server.path, timeout=5) as client:
-            with client.session({"platform": "android"}, ttl_s=120) as session:
+            with client.session({"platform": "android"}) as session:
                 session.call("tap", {"x": 10, "y": 20})
                 seen = client.observe(device=session.device, owner=session.owner)
         self.assertEqual(seen["elements"][0]["text"], "OK")
         methods = [(r["method"], r["params"]) for r in server.requests]
-        self.assertEqual(methods[0], ("session_open", {"requirements": {"platform": "android"}, "ttl_s": 120}))
+        self.assertEqual(methods[0], ("session_open", {"requirements": {"platform": "android"}}))
         self.assertEqual(methods[1], ("tap", {"device": "UDID-1", "owner": "session:s1", "x": 10, "y": 20}))
         self.assertEqual(methods[-1], ("session_close", {"session": "s1"}))
+
+    def session_server(self, beat: Callable[[Dict[str, Any]], Any] = ok) -> FakeServer:
+        def handler(request: Dict[str, Any]) -> Any:
+            if request["method"] == "session_open":
+                return ok(request, {"session": "s1", "device": "UDID-1", "owner": "session:s1"})
+            return beat(request) if request["method"] == "session_heartbeat" else ok(request)
+
+        return self.serve(handler)
+
+    def beats(self, server: FakeServer) -> int:
+        return sum(r["method"] == "session_heartbeat" for r in list(server.requests))
+
+    def wait_for_beats(self, server: FakeServer, count: int) -> None:
+        deadline = time.monotonic() + 10
+        while self.beats(server) < count:
+            self.assertLess(time.monotonic(), deadline, "no heartbeat came")
+            time.sleep(0.002)
+
+    def assert_quiet(self, server: FakeServer) -> None:
+        time.sleep(0.05)  # One on its way arrives.
+        sent = self.beats(server)
+        time.sleep(0.1)
+        self.assertEqual(self.beats(server), sent, "a heartbeat after the end")
+
+    def test_a_session_is_heartbeated_until_it_is_closed_even_during_a_call(self) -> None:
+        release = threading.Event()
+
+        def handler(request: Dict[str, Any]) -> Any:
+            if request["method"] == "session_open":
+                return ok(request, {"session": "s1", "device": "UDID-1", "owner": "session:s1"})
+            if request["method"] == "plan_run":
+                release.wait(10)
+            return ok(request)
+
+        server = self.serve(handler)
+        with simee.Client(server.path, timeout=20, heartbeat=0.005) as client:
+            with client.session({"platform": "android"}) as session:
+                plan = threading.Thread(target=session.call, args=("plan_run",))
+                plan.start()
+                self.wait_for_beats(server, 3)
+                self.assertTrue(plan.is_alive(), "the call is still running")
+                release.set()
+                plan.join()
+            self.assert_quiet(server)
+        beat = next(r for r in server.requests if r["method"] == "session_heartbeat")
+        self.assertEqual(beat["params"], {"session": "s1"})
+
+    def test_a_bare_session_open_is_heartbeated_until_the_client_closes(self) -> None:
+        server = self.session_server()
+        client = simee.Client(server.path, timeout=5, heartbeat=0.005)
+        client.session_open(requirements={"platform": "android"})
+        self.wait_for_beats(server, 2)
+        client.close()
+        self.assert_quiet(server)
+
+    def test_a_forgotten_client_stops_its_heartbeats(self) -> None:
+        server = self.session_server()
+        client = simee.Client(server.path, timeout=5, heartbeat=0.005)
+        client.session_open(requirements={"platform": "android"})
+        self.wait_for_beats(server, 1)
+        client._disconnect()
+        del client
+        gc.collect()
+        self.assert_quiet(server)
+
+    def test_heartbeats_go_on_after_a_failure_and_stop_when_the_session_ended(self) -> None:
+        answers = iter(["no server yet", "session_ended: session `s1` was released (idle_timeout)"])
+        server = self.session_server(lambda r: fail(r, next(answers)))
+        with simee.Client(server.path, timeout=5, heartbeat=0.005) as client:
+            client.session_open(requirements={"platform": "android"})
+            self.wait_for_beats(server, 2)
+            self.assert_quiet(server)
+            self.assertEqual(self.beats(server), 2)
+
+    def test_the_one_shot_windows_are_refused(self) -> None:
+        server = self.session_server()
+        with simee.Client(server.path, timeout=5) as client:
+            for params in ({"idle_s": 600}, {"one_shot": True, "idle_s": 600}):
+                with self.assertRaisesRegex(ValueError, "one-shot CLI"):
+                    client.call("session_open", {"requirements": {"platform": "android"}, **params})
+        self.assertEqual(server.requests, [])
 
     def test_the_default_endpoint_follows_the_server(self) -> None:
         if sys.platform == "win32":
