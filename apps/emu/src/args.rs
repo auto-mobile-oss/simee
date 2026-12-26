@@ -23,7 +23,8 @@ usage: emu -avd NAME [options]
 
 provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/Android/sdk):
   -provision API    install platform-tools, system-images;android-API;TAG;ABI (API: 36, 36.1, ...)
-                    and the gfxstream renderer (unless the SDK already has one)
+                    and the gfxstream renderer: Google's, unless the SDK already has one, and
+                    simee's own where that is the default (see -provision-renderer)
   -provision-package PACKAGE
                     install one package: platform-tools, build-tools;36.0.0, platforms;android-36
   -channel CHANNEL  with -provision and -list-images: also take images from beta, dev or canary
@@ -31,7 +32,7 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
                     install or update just the renderer: lib64 of the emulator package, into
                     $ANDROID_HOME/simee/renderer/<revision>, and the pinned gfxstream fork
                     release over it, into simee/renderer-fork/<tag> (SHA-256 checked); the
-                    fork's loads on Linux and Google's elsewhere, unless
+                    fork's loads on Linux and Apple silicon and Google's elsewhere, unless
                     SIMEE_RENDERER_SOURCE=prebuilt or fork says (a boot then runs that one or
                     fails); both then initialize the renderer once, so its Metal shaders are cached
                     before the first boot

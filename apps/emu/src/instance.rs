@@ -1258,7 +1258,8 @@ const NO_RENDERER_SDK: &str = "no gfxstream renderer in the SDK (emulator/lib64 
      emu -provision-renderer";
 
 /// Refuses a boot that can't reach `sys.boot_completed` for want of the renderer
-/// ([`emu_avd::gpu::renderer_gap`]), or whose renderer isn't the one `SIMEE_RENDERER_SOURCE` names,
+/// ([`emu_avd::gpu::renderer_gap`]), whose renderer isn't the one `SIMEE_RENDERER_SOURCE` names, or
+/// whose renderer can't share the memory a software driver needs ([`emu_avd::gpu::shared_memory_gap`]),
 /// before anything is created, unless `-no-renderer` asks for one that stops short (#2363). The
 /// error is the last line launchers show.
 #[cfg(boots)]
@@ -1269,7 +1270,18 @@ pub fn refuse_without_renderer(avd: &Avd, opts: &Opts) -> Result<()> {
     if let Some(why) = emu_avd::gpu::renderer_gap(renderer(avd).is_some(), no_gl_for(avd), avd.sdk_root.as_deref()) {
         bail!(why);
     }
-    named_source_refusal(avd, opts).map_or(Ok(()), |why| bail!(why))
+    if let Some(why) = named_source_refusal(avd, opts) {
+        bail!(why);
+    }
+    // A guest on the GLES pipe has no virtio-gpu to map the memory through.
+    #[cfg(hv_hvf)]
+    if let Some(lib64) = renderer(avd).filter(|_| !pipe_gles(avd)) {
+        let backend = emu_avd::gpu::resolve(opts.gpu.as_deref(), avd.get("hw.gpu.mode")).backend;
+        if let Some(why) = emu_avd::gpu::shared_memory_gap(backend, &lib64, || emu_gfxstream::makes_shared_memory(&lib64)) {
+            bail!(why);
+        }
+    }
+    Ok(())
 }
 
 /// Why a boot is refused when `SIMEE_RENDERER_SOURCE` names a renderer and another would load: a
