@@ -722,6 +722,7 @@ class Use:
             took = self.boot(f"{name}-{what[:6].strip()}", arm)
             if took is not None:
                 self.add(arm, f"{what}, s", took)
+                self.add(arm, f"{what}, steal until completed, s of CPU", steal() - self.steal_began)
                 self.add(arm, f"{what}, host CPU seconds", cpu_seconds(self.emu.pid))
                 if disk == "kept":
                     self.quiet(arm)
