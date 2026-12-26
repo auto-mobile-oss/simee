@@ -3,6 +3,7 @@ package dev.jasonpearson.automobile.ctrlproxy.prototype
 import dev.jasonpearson.automobile.protocol.PrototypeSpec
 import dev.jasonpearson.automobile.prototype.PrototypePlatformModule
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.serialization.json.JsonObject
 
 /**
  * A registered module that gives every runtime its own instance (#14257), so one prototype's state
@@ -12,6 +13,9 @@ import kotlinx.coroutines.CoroutineScope
 @InternalAutoMobilePrototypeApi
 interface PrototypePerRuntimeModule {
   fun session(scope: CoroutineScope): PrototypePlatformModule
+
+  /** Called on what [session] returned when its runtime closes; the registered module stays. */
+  fun detach() = Unit
 }
 
 /**
@@ -22,4 +26,16 @@ interface PrototypePerRuntimeModule {
 @InternalAutoMobilePrototypeApi
 interface PrototypeSpecAwareModule {
   fun configure(spec: PrototypeSpec)
+}
+
+/** A module that shows uploaded assets. The runtime calls [useAssets] once, before `configure`. */
+@InternalAutoMobilePrototypeApi
+interface PrototypeAssetAwareModule {
+  fun useAssets(source: PrototypeAssetSource?)
+}
+
+/** A module with a report of its own, shown by `inspect` as `modules.<name>.report` (#14277). */
+@InternalAutoMobilePrototypeApi
+interface PrototypePlatformReportSource {
+  val platformReport: JsonObject?
 }

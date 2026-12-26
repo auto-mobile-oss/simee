@@ -581,6 +581,9 @@ class PrototypeRuntime(
 
   /** Start streams only after the host has installed this runtime in its surface table. */
   fun startPlatformModules() {
+    platformRegistry.modules.filterIsInstance<PrototypeAssetAwareModule>().forEach {
+      it.useAssets(uploadAssets)
+    }
     configureSpecModules()
     platformDispatcher.subscribe()
     platformModulesStarted = true
@@ -761,6 +764,7 @@ class PrototypeRuntime(
     locationModules().forEach { it.detach() }
     sensorsModules().forEach { it.detach() }
     platformRegistry.modules.filterIsInstance<PrototypeWebViewModule>().forEach { it.close() }
+    platformRegistry.modules.filterIsInstance<PrototypePerRuntimeModule>().forEach { it.detach() }
     platformDispatcher.close()
     realtimeModule?.close()
     platformState.close()
