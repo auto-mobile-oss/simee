@@ -385,6 +385,8 @@ bytes behind it before the next is stored there. To stop every CPU for each bloc
 - **Link**: whoever comes through a link hasn't looked the target up. So one is made only to a block from before the last time that every CPU
   serialized. Links to newer ones wait in a list of the vCPU's; when it has 64, or one of them was taken 8 times, the vCPU notes the newest block's
   number, raises `serialized`, calls `membarrier(SYNC_CORE)` without the lock, and links what is still there.
+  That a link has to wait is said without the lock, from a copy of the number that it goes by. A copy that is behind has a link wait for longer, and one is
+  made only after another look, under the lock.
 
 Why a vCPU can't find a block and go in with a `stored` from before it: the block's number is `stored`'s value when it was published, less one. It remembers a
 smaller one, so the block isn't from before it.
