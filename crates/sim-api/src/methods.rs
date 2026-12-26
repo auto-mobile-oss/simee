@@ -33,7 +33,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a \
          1 s ring (with time spent in each thermal state), the load trend, and an admit/hold/backoff verdict with every reason; `hogs` lists host processes outside the devices that spin \
          (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), \
-         and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS without root, other users' processes are judged by respawns only, as `hogs_note` says)",
+         and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS another user's daemon counts with the processes it started, and one whose CPU time can't be read is judged by respawns only, as `hogs_note` says)",
     ),
     (
         "devtools",
@@ -3162,7 +3162,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          starts from an empty profile when the one in force is for another app or the whole device, and preset none ends it (for an app that isn't shaped it changes nothing). \
          An app already running when the shaper is injected has to be launched again; background URL sessions load in a system process, which it doesn't shape. \
          Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; \
-         loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
+         loss_pct means different things per platform: on iOS it isn't packet loss: injected, each new TCP connection has that chance of waiting a retransmission (1 s, doubling; it times out after 6) and each read or write that chance of a stall of 200 ms plus latency_ms, and that share of UDP datagrams is dropped; through the proxy, that share of new connections stalls 10 s and closes (docs/debugging.md). On Android it is the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
     ),
     (
         "network_state",
