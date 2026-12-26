@@ -1,0 +1,13 @@
+Found by: x86soft translate::tests::a_checked_run_ends_where_its_block_does
+
+--- a/crates/emu-x86soft/src/translate.rs
++++ b/crates/emu-x86soft/src/translate.rs
+@@ -521,7 +521,7 @@ impl Vcpu<'_> {
+             return None;
+         }
+         let pc = self.regs.get().rip;
+-        let left = self.enter(code, inside, |area, found| area.run_alone(&code.translator.code, &code.inner.memory, found, block));
++        let left = self.enter(code, inside, |area, found| area.run(&code.translator.code, &code.inner.memory, found, block));
+         let verdict = match trace.compare(self.regs.get(), self.bus.memory, &left) {
+             Verdict::Wrong(wrong) => Verdict::Wrong(format!("{wrong}\n{}", self.shown(code, inside, block, pc, trace.fault()))),
+             verdict => verdict,

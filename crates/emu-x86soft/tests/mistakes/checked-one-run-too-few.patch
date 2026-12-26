@@ -1,0 +1,14 @@
+Found by: x86soft translate::tests::blocks_are_linked_after_their_checked_runs
+Found by: x86soft translate::tests::a_block_that_is_translated_again_is_checked_again
+
+--- a/crates/emu-x86soft/src/translate.rs
++++ b/crates/emu-x86soft/src/translate.rs
+@@ -215,7 +215,7 @@ struct Runs {
+ impl Runs {
+     /// Whether it runs unchecked from now on. It stays so.
+     fn are_enough(self, check: u32) -> bool {
+-        self.count >= check && self.alone == 0
++        self.count + 1 >= check && self.alone == 0
+     }
+ }
+ 

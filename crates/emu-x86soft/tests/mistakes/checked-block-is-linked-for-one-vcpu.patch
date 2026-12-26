@@ -1,0 +1,13 @@
+Found by: x86soft translate::tests::a_link_waits_until_both_blocks_were_checked_on_every_vcpu
+
+--- a/crates/emu-x86soft/src/translate.rs
++++ b/crates/emu-x86soft/src/translate.rs
+@@ -352,7 +352,7 @@ impl Vcpu<'_> {
+         if let Some((from, _)) = self.ahead.from {
+             // Another block may have had its place there meanwhile.
+             passed.add(block, self.bus.cpu);
+-            if !passed.everywhere(from) || !passed.everywhere(block) {
++            if false {
+                 self.ahead.from = None;
+                 self.bus.counters.unlinked += 1;
+             }

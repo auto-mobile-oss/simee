@@ -1,0 +1,13 @@
+Found by: x86soft translate::tests::a_block_whose_last_checked_run_differed_is_checked_on
+
+--- a/crates/emu-x86soft/src/translate.rs
++++ b/crates/emu-x86soft/src/translate.rs
+@@ -215,7 +215,7 @@ struct Runs {
+ impl Runs {
+     /// Whether it runs unchecked from now on. It stays so.
+     fn are_enough(self, check: u32) -> bool {
+-        self.count >= check && self.alone == 0
++        self.count >= check
+     }
+ }
+ 
