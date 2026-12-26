@@ -138,6 +138,7 @@ const IOS: &[(&str, Early)] = &[
     ("failures_watch", |p| crate::ios_failures::Request::parse(p).map(drop)),
     ("cert_install", |p| crate::certs::ios_install(p).map(drop)),
     ("cert_remove", |p| crate::certs::removal(p).map(drop)),
+    ("keychain_items", |p| bundle_id(p).and_then(|_| sim_core::keychain::Call::parse(p)).map(drop)),
     ("db_list", |p| crate::db::ios_early("db_list", p)),
     ("db_tables", |p| crate::db::ios_early("db_tables", p)),
     ("db_query", |p| crate::db::ios_early("db_query", p)),
