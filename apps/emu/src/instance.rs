@@ -1401,9 +1401,9 @@ pub struct BootPlan {
     /// first-stage init loads from an archive after the ramdisk, or why there is none (the boot
     /// goes on; only a root shell can load it then). None without `-balloon` or in software mode.
     pub balloon_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
-    /// The x86 GPU driver (#4983, `emu_avd::balloon_driver::gpu`), loaded by first-stage init with
-    /// the balloon's, or why the image has none (the boot goes on as it was). None on arm64 (not
-    /// tried on a Mac) and on a kernel that loads it in time.
+    /// The x86 GPU driver (#4983, #5423, `emu_avd::balloon_driver::gpu`), loaded by first-stage init
+    /// with the balloon's, or why the image has none (the boot goes on as it was). None on arm64 and
+    /// on a board without virtio-gpu ([`pipe_gles`]).
     pub gpu_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
     /// The first stage's `/init` (#4826, `emu_avd::init_wait`): the image's own without a 2 s wait, or as shipped, or a setting that
     /// can't be read (the boot refuses to start). None on arm64 and on API 30 and older, which boot as they are.
@@ -1558,9 +1558,8 @@ impl BootPlan {
             // Neither x86 board has a balloon device to drive.
             balloon_driver: (opts.balloon && !avd.is_x86_64() && !as_shipped)
                 .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
-            gpu_driver: (avd.is_x86_64() && !as_shipped)
-                .then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string()).transpose())
-                .flatten(),
+            gpu_driver: (avd.is_x86_64() && !pipe_gles(avd) && !as_shipped)
+                .then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string())),
             init: None,
             timeouts: None,
             watch_adb: None,
@@ -4047,9 +4046,9 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(missing.to_string().contains("balloon   no driver at boot"), "{missing}");
     }
 
-    /// An x86_64 image on a 6.12 kernel gets its GPU driver from first-stage init (#4983), alone or
-    /// with the balloon's in one archive; arm64 and older kernels get nothing; a missing module is
-    /// a line on stderr and the boot goes on.
+    /// An x86_64 image gets its GPU driver from first-stage init (#4983, #5423), alone or with the
+    /// balloon's in one archive; arm64 and a board without virtio-gpu get nothing; a missing module
+    /// is a line on stderr and the boot goes on.
     #[test]
     fn x86_gpu_driver_is_appended_to_the_first_stage_module_list() {
         const GPU: &[u8] = b"\x7fELF\0vermagic=6.12.81-android16-6-gabc SMP preempt mod_unload x86_64\0";
@@ -4081,17 +4080,15 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         both.balloon_driver = Some(emu_avd::balloon_driver::find(&dir).map_err(|e| e.to_string()));
         assert_eq!(modules_load(&both), "virtio_mmio.ko\nvirtio_balloon.ko\nvirtio_dma_buf.ko\nvirtio-gpu.ko\n");
 
-        // arm64 is left alone until somebody has tried it on a Mac.
+        // arm64 is left alone: the one API 37 image tried on a Mac loads it in time (#4983).
         let arm = BootPlan::new(&s.env.load("phone").expect("load"), &Opts::default(), None);
         assert!(arm.gpu_driver.is_none());
 
-        // A 6.6 kernel loads it in time.
+        // An older kernel's too (#5423).
         let old = std::str::from_utf8(GPU).expect("utf8").replace("6.12.81", "6.6.66").into_bytes();
         emu_avd::testing::system_img_dlkm(&dir, &[("virtio-gpu.ko", &old), ("modules.dep", b"")]);
         let plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
-        assert!(plan.gpu_driver.is_none());
-        assert!(plan.initrd().expect("initrd").starts_with(&ramdisk));
-        assert_eq!(plan.initrd().expect("initrd").len(), ramdisk.len() + plan.bootconfig.encode().len());
+        assert_eq!(modules_load(&plan), "virtio_mmio.ko\nvirtio-gpu.ko\n");
 
         // A module missing: the plan says so and the boot goes on with the image's ramdisk.
         emu_avd::testing::system_img_dlkm(&dir, &[("modules.dep", b"")]);
