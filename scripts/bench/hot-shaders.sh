@@ -107,9 +107,18 @@ settings_scene() {
   record settings swipes 10
 }
 launcher_scene() { record launcher bench_jank "$evidence/$BENCH_ROUND-$ARM-jank.log" "$serial" "$BOOT_PID"; }
+# How long KVM polls before a halted vCPU sleeps, for the arm that is about to boot.
+host_poll=$(cat /sys/module/kvm/parameters/halt_poll_ns)
+halt_poll() {
+  local ns=$host_poll
+  case $1 in nopoll) ns=0 ;; poll50) ns=50000 ;; *) ;; esac
+  echo "$ns" | sudo tee /sys/module/kvm/parameters/halt_poll_ns >/dev/null
+  echo "$BENCH_ROUND $1 halt_poll_ns $(cat /sys/module/kvm/parameters/halt_poll_ns)" >>"$evidence/facts.txt"
+}
 # arm_flags ARM: how that arm boots.
 arm_flags() {
   local i
+  halt_poll "$1"
   want=libvulkan_lvp flags=(-accel on -gpu lavapipe)
   for i in "${!names[@]}"; do [ "${names[i]}" != "$1" ] || mode="emu:SIMEE_RENDERER=${dirs[i]}"; done
   [ "$profile" = 0 ] || mode="$mode,SIMEE_JITLOG=$jitlog"
