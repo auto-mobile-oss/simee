@@ -42,5 +42,5 @@ jobs:
           target/release/emu -provision-renderer
       - env:
           EMU_MAX_SUB: ${{ matrix.variant == 'jumps25s' && '3456' || '256' }}
-          PREP: ${{ matrix.variant == 'setting' && 'settings put global watchdog_timeout_millis 604800000' || '' }}
+          PREP: ${{ matrix.variant == 'setting' && 'settings put global system_server_watchdog_timeout_ms 604800000' || '' }}
         run: bash "$RUNNER_TEMP/days-ci.sh" target/release/emu "$ANDROID_HOME/platform-tools/adb" ci 10 "$RUNNER_TEMP/out"
