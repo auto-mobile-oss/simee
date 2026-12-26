@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The jobs of .github/workflows/x86-soft-images.yml.
 
+  An image can end in `*N`: N first boots, each from an AVD of its own, and nothing after them.
   plan   .github/x86-soft-images.txt as job outputs: a job a line, `<soft|kvm> <api>:<tag>[:<cores>x<MB>]...`
   run    one job, $RUN: each image from a fresh AVD, booted twice; a failed image once more from a new AVD
 """
@@ -20,7 +21,7 @@ PORT = "5554"
 SOFT_LINE = "guest CPU is simee's own x86-64 CPU"
 LATE = 90
 LIMIT = {"soft": 1200, "kvm": 300}
-FIELDS = "image shape cpu try boot result boot_s emu_s drawn settings late renderer kernels system_servers ages crashes anrs faults fatal mib note".split()
+FIELDS = "image shape cpu try boot result boot_s emu_s drawn settings late renderer kernels system_servers ages crashes tombstones dropped anrs faults fatal mib note".split()
 
 
 def plan():
@@ -57,7 +58,7 @@ def shot(path):
     return ok.returncode == 0
 
 
-def boot(emu, cpu, avd, d):
+def boot(emu, cpu, avd, once, d):
     d.mkdir(parents=True)
     log, logcat = d / "log", d / "logcat"
     cmd = [emu, "-avd", avd, "-port", PORT, "-profile", "full", "-no-audio", "-verbose", "-show-kernel", "-logcat-output", str(logcat)]
@@ -87,7 +88,8 @@ def boot(emu, cpu, avd, d):
         except OSError as e:
             maps, fds = str(e), []
         # A mapping made while the file is read can hide another: lavapipe's threads tell too.
-        maps += "".join(f"/{t.read_text()}" for t in Path(f"/proc/{p.pid}/task").glob("*/comm")).replace("/llvmpipe", "/libvulkan_lvp.so")
+        threads = subprocess.run(["ps", "-L", "-o", "comm=", "-p", str(p.pid)], capture_output=True, text=True).stdout
+        maps += "/libvulkan_lvp.so\n" if "llvmpipe" in threads else ""
         libs = sorted(set(re.findall(r"/([^/\s]*(?:vulkan_lvp\.so|swiftshader)[^/\s]*?)(?=[-\s\d]|$)", maps)))
         row["renderer"] = "lavapipe" if any("lvp" in l for l in libs) and len(libs) == 1 else ",".join(libs) or "none"
         (d / "process.txt").write_text(f"{libs}\nkvm fds: {[f for f in fds if 'kvm' in f]}\n")
@@ -103,17 +105,20 @@ def boot(emu, cpu, avd, d):
         (d / "settings.txt").write_text(adb("shell", "am start -W -a android.settings.SETTINGS", limit=120))
         time.sleep(15)
         row["settings"] = "yes" if shot(d / "settings.png") else "no"
+        if once:
+            time.sleep(15)
+    if row["boot_s"] != "-" and not once:
         # Later, back at the launcher: what a slow image shows once it has settled.
         adb("shell", "input keyevent KEYCODE_HOME")
         time.sleep(LATE)
         row["late"] = "yes" if shot(d / "late.png") else "no"
     if alive:
         (d / "state.txt").write_text(
-            adb("shell", "uptime; getprop; ps -A -o PID,PPID,ETIME,TIME,NAME; ls -l /data/anr /data/tombstones; dmesg | tail -300", limit=90)
+            adb("shell", "uptime; getprop; ps -A -o PID,PPID,ETIME,TIME,NAME; ls -l /data/anr; dmesg | tail -300", limit=90)
         )
         (d / "dropbox.txt").write_text(adb("shell", "dumpsys dropbox", limit=60))
-        if ">>> " in text(logcat):
-            (d / "tombstones.txt").write_text(adb("shell", "su 0 sh -c 'cat /data/tombstones/tombstone_0?'", limit=120))
+        # A user build has no su: its crashes are in the logcat and in the drop box alone.
+        (d / "tombstones.txt").write_text(adb("shell", "su 0 sh -c 'ls -l /data/tombstones; cat /data/tombstones/tombstone_0?'", limit=120))
         host = subprocess.run(f"cat /proc/loadavg; free -m; df -h /; top -H -b -n1 -p {p.pid} | head -60", shell=True, capture_output=True)
         (d / "host.txt").write_bytes(host.stdout)
         if m := re.search(r"VmHWM:\s+(\d+)", Path(f"/proc/{p.pid}/status").read_text() if p.poll() is None else ""):
@@ -139,6 +144,8 @@ def boot(emu, cpu, avd, d):
     row["ages"] = " ".join(f"{k}={v}" for k, v in ages.items())
     crashed = Counter(re.findall(r">>> (\S+) <<<", cat))
     row["crashes"] = ", ".join(f"{k} x{n}" for k, n in crashed.items()) or "none"
+    row["tombstones"] = len(re.findall(r" tombstone_\d+$", text(d / "tombstones.txt"), re.M))
+    row["dropped"] = len(re.findall(r"_TOMBSTONE\b", text(d / "dropbox.txt")))
     anrs = Counter(re.findall(r"ActivityManager: ANR in (\S+)", cat))
     row["anrs"] = ", ".join(f"{k} x{n}" for k, n in anrs.items()) or "none"
     fatal = Counter(re.findall(r"FATAL EXCEPTION: (.+)", cat))
@@ -168,11 +175,12 @@ def run():
     (out / "host.txt").write_text(host + "\n")
     print(env, host, flush=True)
     rows = open(out / "rows.jsonl", "a")
-    for at, spec in enumerate(job["images"]):
+    specs = [(i.split("*")[0], "*" in i) for i in job["images"] for _ in range(int((i + "*1").split("*")[1]))]
+    for at, (spec, once) in enumerate(specs):
         api, tag, *shape = spec.split(":")
         shape = shape[0] if shape else "4x4096"
         cores, mb = shape.split("x")
-        for attempt in (1, 2):
+        for attempt in (1,) if once else (1, 2):
             avd, results = f"a{attempt}-{int(time.time())}", []
             print(f"::group::{spec} on {cpu}, try {attempt}", flush=True)
             for channel in ("stable", "beta", "dev", "canary"):
@@ -186,8 +194,8 @@ def run():
             if not (Path(os.environ["ANDROID_AVD_HOME"]) / f"{avd}.ini").exists():
                 results.append({"boot": 0, "result": "NOT PROVISIONED", "note": got.strip().splitlines()[-1][:300]})
             else:
-                for n in (1, 2):
-                    results.append({"boot": n, **boot(emu, cpu, avd, out / f"{at}-{api}-{tag}-{shape}" / f"try{attempt}-boot{n}")})
+                for n in (1,) if once else (1, 2):
+                    results.append({"boot": n, **boot(emu, cpu, avd, once, out / f"{at}-{api}-{tag}-{shape}" / f"try{attempt}-boot{n}")})
                     if results[-1]["result"] == "refused":
                         break
             print("::endgroup::")
@@ -200,7 +208,7 @@ def run():
             if not any(r["result"] in ("FAIL", "NOT PROVISIONED") for r in results):
                 break
             bad = True
-        if job["images"][at + 1 : at + 2] != [spec]:
+        if specs[at + 1 : at + 2] != [(spec, once)]:
             subprocess.run(["rm", "-rf", f"{os.environ['ANDROID_HOME']}/system-images"])
     qemus = subprocess.run("find $ANDROID_HOME -iname '*qemu*' -not -path '*/system-images/*' | head; pgrep -a qemu; command -v qemu-system-x86_64", shell=True, capture_output=True, text=True).stdout
     print("qemu on this host:", qemus or "none")

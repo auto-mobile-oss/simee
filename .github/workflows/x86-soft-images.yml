@@ -12,19 +12,16 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 defaults:
   run:
     shell: bash
 
-env:
-  CARGO_TERM_COLOR: never
-  CARGO_NET_RETRY: 10
-
 jobs:
-  build:
+  plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 5
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
     steps:
@@ -33,16 +30,8 @@ jobs:
           persist-credentials: false
       - id: plan
         run: python3 -I .github/x86-soft-images.py plan
-      - uses: ./.github/actions/rust-toolchain
-      - run: cargo build --locked --profile dist -p simee-emu
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: emu
-          path: target/dist/emu
-          retention-days: 5
-          if-no-files-found: error
   images:
-    needs: build
+    needs: plan
     name: ${{ matrix.job.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -50,7 +39,7 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        job: ${{ fromJSON(needs.build.outputs.jobs) }}
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
     env:
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
       RUN: ${{ toJSON(matrix.job) }}
@@ -79,6 +68,9 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: emu
+          # The build of main 073ae9a66 that every run of this lane uses.
+          run-id: 51957724935
+          github-token: ${{ github.token }}
       - name: Packages
         run: |
           chmod +x emu
