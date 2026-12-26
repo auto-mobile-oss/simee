@@ -273,8 +273,9 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
         let frame = std::time::Duration::from_secs_f64(1.0 / f64::from(spec.vsync_hz.max(1)));
         crate::display::PostTicker::start_probed(spec.display.clone(), w, h, frame, POST_NOTICE_TAIL, probe)
     });
-    if BLOBS_AS_DESCRIPTORS {
-        flags |= blob_flags(std::env::var_os("ANDROID_EMU_VK_ICD").as_deref());
+    // A guest without a virtio-gpu maps no blobs, and only macOS boots one.
+    if !spec.pipe_gles {
+        flags |= blob_flags_here();
     }
     let fences = virtio::gpu::fence_handler();
     if let Some(t) = &ticker {
@@ -287,8 +288,13 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
         }),
         None => fences,
     };
-    r.init_with_features(spec.width, spec.height, flags, Some(&features), spec.verbose, fences)
-        .context("initializing the gfxstream renderer")?;
+    r.init_with_features(spec.width, spec.height, flags, Some(&features), spec.verbose, fences).with_context(|| {
+        let mut what = String::from("initializing the gfxstream renderer");
+        if cfg!(target_os = "macos") && flags & emu_gfxstream::flags::USE_SYSTEM_BLOB != 0 {
+            what.push_str(" with software Vulkan (emu -provision-renderer installs one that can share its memory with the guest)");
+        }
+        what
+    })?;
     // Host composition posts frames to the renderer's display. A post is only a notice: the
     // callback's pixels come from the renderer's GL readback, which is stale under Vulkan
     // composition (and unfilled with async readback), so they're copied only when the renderer
@@ -370,24 +376,33 @@ pub(crate) struct GpuPlace {
     pub(crate) page: u32,
 }
 
-/// Whether the renderer hands blobs over as descriptors, which hold their memory: under KVM, on both
-/// boards. On macOS a blob is a Metal allocation, which has none.
-const BLOBS_AS_DESCRIPTORS: bool = cfg!(target_os = "linux");
+/// [`blob_flags`] on this host with the driver `ANDROID_EMU_VK_ICD` names, which is set before the
+/// renderer loads (`emu_gfxstream::configure_environment`).
+fn blob_flags_here() -> u64 {
+    blob_flags(cfg!(target_os = "macos"), std::env::var_os("ANDROID_EMU_VK_ICD").as_deref())
+}
 
-/// How the renderer allocates the memory the guest maps, given the driver `ANDROID_EMU_VK_ICD` names
-/// (set before the renderer loads: `emu_gfxstream::configure_environment`). It always comes as
-/// descriptors, which [`blob_window`] maps.
+/// How the renderer allocates the memory the guest maps, on macOS or Linux with the driver `icd`. With
+/// any flag it comes as descriptors, which hold it and which [`blob_window`] maps.
+///
+/// Without one the guest gets the renderer's own pages: on macOS with a Metal driver, whose allocations
+/// have no descriptor and keep their pages ([`virtio::blob_window`]).
 ///
 /// On lavapipe it is shared memory the renderer allocates and the driver imports
 /// (`VK_EXT_external_memory_host`). Otherwise, where lavapipe can open `/dev/udmabuf`, the renderer
 /// asks it for a dma-buf per allocation, and the kernel pins the pages of those and by default
 /// refuses one over 64 MiB. Where it can't, the renderer picks shared memory by itself.
 ///
-/// Every other driver allocates its own: the renderer doesn't check that a driver can import before
-/// it follows the flag, so on one that can't, every allocation the guest maps would fail.
-fn blob_flags(icd: Option<&std::ffi::OsStr>) -> u64 {
+/// Every other driver on Linux allocates its own: the renderer doesn't check that a driver can import
+/// before it follows the flag, so on one that can't, every allocation the guest maps would fail. That is
+/// what should happen on macOS, where nothing says that such a driver's pages may be mapped.
+fn blob_flags(macos: bool, icd: Option<&std::ffi::OsStr>) -> u64 {
+    use emu_gfxstream::Icd;
     use emu_gfxstream::flags::{USE_EXTERNAL_BLOB, USE_SYSTEM_BLOB};
-    if icd.is_some_and(|name| name == emu_gfxstream::Icd::Lavapipe.name()) {
+    let is = |driver: Icd| icd.is_some_and(|name| name == driver.name());
+    if macos && (is(Icd::MoltenVk) || is(Icd::KosmicKrisp)) {
+        0
+    } else if macos || is(Icd::Lavapipe) {
         USE_EXTERNAL_BLOB | USE_SYSTEM_BLOB
     } else {
         USE_EXTERNAL_BLOB
@@ -395,7 +410,7 @@ fn blob_flags(icd: Option<&std::ffi::OsStr>) -> u64 {
 }
 
 /// The GPU's host-visible region ([`virtio::blob_window`]): each blob mapped through its own
-/// descriptor where there are any ([`BLOBS_AS_DESCRIPTORS`]), else from the renderer's pages.
+/// descriptor where the renderer has them ([`blob_flags`]), else from the renderer's pages.
 fn blob_window(place: GpuPlace, renderer: &Arc<emu_gfxstream::Renderer>) -> Arc<dyn virtio::gpu::ShmWindow> {
     use virtio::blob_window::{BlobWindow, HvWindow, Slots};
     let slots = Slots {
@@ -404,12 +419,17 @@ fn blob_window(place: GpuPlace, renderer: &Arc<emu_gfxstream::Renderer>) -> Arc<
         unmap: Box::new(|at, len| crate::hv::unmap_memory(at, len).map_err(|e| e.to_string())),
     };
     let window = HvWindow::new(place.shm.0, place.page, slots);
-    if !BLOBS_AS_DESCRIPTORS {
+    if blob_flags_here() == 0 {
         return Arc::new(window);
     }
     let (exporter, mapper) = (renderer.clone(), renderer.clone());
     let export = Box::new(move |id| exporter.export_blob(id).map(|(fd, _)| fd).map_err(|e| e.to_string()));
-    let pages = Box::new(move |id| mapper.map(id).map_err(|e| e.to_string()));
+    let pages = Box::new(move |id| {
+        if cfg!(target_os = "macos") {
+            return Err("the renderer's own pages of it may be someone else's once it frees them".into());
+        }
+        mapper.map(id).map_err(|e| e.to_string())
+    });
     Arc::new(BlobWindow::new(window, export, pages))
 }
 
@@ -853,7 +873,7 @@ mod tests {
     }
 
     #[test]
-    fn mapped_memory_is_the_renderers_own_only_on_lavapipe() {
+    fn a_software_driver_never_has_the_guest_map_its_own_memory() {
         use emu_gfxstream::flags::{USE_EXTERNAL_BLOB, USE_SYSTEM_BLOB};
         use emu_gfxstream::{Icd, named_driver_environment};
         let named = |manifest: &str| {
@@ -867,9 +887,15 @@ mod tests {
             (ours(Icd::SwiftShader), false),
             (named("/usr/share/vulkan/icd.d/radeon_icd.json"), false),
         ] {
-            let flags = blob_flags(icd.as_deref());
+            let flags = blob_flags(false, icd.as_deref());
             assert_ne!(flags & USE_EXTERNAL_BLOB, 0, "{icd:?}: always as descriptors");
             assert_eq!(flags & USE_SYSTEM_BLOB != 0, system, "{icd:?}");
+            // On macOS too, and any driver that isn't Metal's (#5219).
+            assert_eq!(blob_flags(true, icd.as_deref()), USE_EXTERNAL_BLOB | USE_SYSTEM_BLOB, "{icd:?}");
+        }
+        assert_eq!(blob_flags(true, None), USE_EXTERNAL_BLOB | USE_SYSTEM_BLOB);
+        for metal in [Icd::MoltenVk, Icd::KosmicKrisp] {
+            assert_eq!(blob_flags(true, ours(metal).as_deref()), 0, "{metal:?}: its allocations have no descriptor");
         }
     }
 

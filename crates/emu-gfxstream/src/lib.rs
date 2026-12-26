@@ -22,6 +22,8 @@ pub mod metal;
 pub mod metal4;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod pe;
+#[cfg(target_os = "macos")]
+mod shm;
 
 #[cfg(target_os = "macos")]
 pub use channel::{ChannelRead, ChannelWrite, RenderChannel};
@@ -191,7 +193,8 @@ pub mod flags {
     /// Host-visible blobs allocated so they can be exported as fds (`Renderer::export_blob`):
     /// what a frontend in another process needs to map them into its guest.
     pub const USE_EXTERNAL_BLOB: u64 = 1 << 6;
-    /// Host-visible blobs from system memory (shm) rather than the Vulkan driver.
+    /// Host-visible blobs from system memory (shm) rather than the Vulkan driver, which has to import it
+    /// (`VK_EXT_external_memory_host`). On macOS that memory has no name (`shm.rs`).
     pub const USE_SYSTEM_BLOB: u64 = 1 << 7;
     /// Vulkan composition and posting. On macOS the GL post worker hands work to an
     /// emulator-UI-thread hook that standalone hosts don't service (compose never completes).
@@ -667,6 +670,11 @@ impl Renderer {
     ) -> Result<()> {
         if INITIALIZED.swap(true, Ordering::SeqCst) {
             return Err(Error::AlreadyInitialized);
+        }
+        #[cfg(target_os = "macos")]
+        if renderer_flags & flags::USE_SYSTEM_BLOB != 0 {
+            // SAFETY: a function of the renderer, which is never unloaded and hasn't been started.
+            unsafe { shm::install(self.api.create_blob as *const c_void) }?;
         }
         VERBOSE.store(verbose, Ordering::Relaxed);
         let _ = FENCE_HANDLER.set(on_fence);

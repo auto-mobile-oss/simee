@@ -487,6 +487,48 @@ fn probe_host_pages_of_a_metal_buffer() {
     }
 }
 
+/// #5219: how a software Vulkan driver's memory reaches the guest. The renderer makes shared memory, the
+/// VM gets another mapping of it, and the renderer's own goes: the guest has the old contents still, whatever
+/// is made next, up to the page its blob ends in and nothing past the unmap.
+#[test]
+#[ignore = "needs Apple silicon and the hypervisor entitlement"]
+fn shared_memory_stays_the_guests_until_the_unmap() {
+    use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+    let (vm, _ram, g) = setup();
+    let make = |len: usize, v: u64| {
+        let name = c"/simee-test-5219";
+        // SAFETY: a NUL-terminated name, gone again at once; the descriptor is this test's.
+        let fd = unsafe {
+            let fd = libc::shm_open(name.as_ptr(), libc::O_CREAT | libc::O_EXCL | libc::O_RDWR, 0o600 as libc::c_uint);
+            assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+            libc::shm_unlink(name.as_ptr());
+            OwnedFd::from_raw_fd(fd)
+        };
+        // SAFETY: a size for the test's own descriptor.
+        assert_eq!(unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) }, 0);
+        let theirs = GuestRam::map_shared(0, len as u64, fd.as_fd(), 0).unwrap();
+        tag(theirs.host_range(0, len).unwrap(), v);
+        (fd, theirs)
+    };
+    let granule = (vm.granule_kib() as usize) << 10;
+    for len in [16 << 10, 1 << 20, 16 << 20] {
+        let (fd, theirs) = make(len, 0xaa);
+        let ours = GuestRam::map_shared(0, len as u64, fd.as_fd(), 0).unwrap();
+        // The blob ends a granule before its memory does.
+        let blob = if len > granule { len - granule } else { len };
+        Vm::map_raw(ours.host_range(0, blob).unwrap(), BLOB).unwrap();
+        drop((fd, theirs));
+        let others: Vec<_> = (0..32).map(|_| make(len, 0xbb)).collect();
+        assert_eq!(guest_reads(&g, blob), ["0xaa".to_string()].into(), "{len:#x}");
+        let end = BLOB + blob as u64;
+        assert!(g.try_run(LOAD, &[(0, end)]).is_err(), "{len:#x}: past its end");
+        drop(others);
+        Vm::unmap_raw(BLOB, blob).unwrap();
+        drop(ours);
+        assert!(g.try_run(LOAD, &[(0, BLOB)]).is_err(), "{len:#x}: after the unmap");
+    }
+}
+
 /// System-wide anonymous pages in bytes (`vm_stat`'s "Anonymous pages"): what the host's RAM
 /// really holds for every process, against which one process's counters can be checked.
 fn host_anonymous() -> u64 {
