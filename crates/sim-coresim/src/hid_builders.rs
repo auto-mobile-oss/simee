@@ -231,7 +231,10 @@ mod tests {
             for edge in edges {
                 messages.push(Message::Touch { points: &points[..1], target: TARGET_TOUCH, phase, edge, pencil: false });
             }
-            for target in [TARGET_TOUCH, TARGET_CARPLAY, sim_core::duo::digitizer_target(3)] {
+        }
+        // Whole gestures: a second finger the builder's last message left down is one that moves.
+        for target in [TARGET_TOUCH, TARGET_CARPLAY, sim_core::duo::digitizer_target(3)] {
+            for phase in [Phase::Down, Phase::Move, Phase::Up] {
                 messages.push(Message::Touch { points: &points, target, phase, edge: None, pencil: false });
             }
         }
