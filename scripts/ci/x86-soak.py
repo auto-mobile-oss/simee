@@ -11,6 +11,9 @@ camera, and files that must come back the same. The guest reboots every fifth ro
 --pressure: rounds without rotation, sound and camera, in which apps stay open while the test app's page, ART's collector in three
 processes and one that takes all memory run at once: Android ends processes for memory all the time.
 
+--starts: one boot on which so many processes start the graphics from two threads at once, or from one, and end (the app's
+Starts.java). starts.jsonl gets what each was told, and scripts/ci/x86-starts-check.py judges, by a rule that it states.
+
 An arm is soft (the translator), interpreter, check (every block compared with the interpreter), check@3 (each block's first 3 runs),
 kvm, kvm@12, which gives each vCPU's thread 12% of a CPU, or qemu, the patched one without KVM. Every arm asks for Android's timeouts stretched ten times
 (EMU_TIMEOUT_MULTIPLIER): without that any slow guest misses them. run.json says what the guest got.
@@ -68,6 +71,8 @@ EARLY = re.compile(r"Process=(.*?) sent seqno=\d+ while an earlier command is he
 SILENT = 300  # Seconds without an answer that make a device hung.
 MIB = 1 << 20
 RAM_KIB = 512 << 10
+# The numbers of the starts that go wrong on purpose, which count for nothing else.
+PLANTED = 900_001
 
 
 class Late(Exception):
@@ -260,6 +265,7 @@ class Soak:
         self.planted, self.logcat_by = False, None
         self.hangs = 0
         self.crashes, self.crashed, self.reports, self.known = None, 0, 0, set()
+        self.started, self.sums = 0, {"vulkan": 0, "egl": 0}
         self.lock = threading.Lock()
         self.over = threading.Event()
 
@@ -289,14 +295,14 @@ class Soak:
         commit = Path(self.emu_bin + ".commit")
         a = self.args
         run = {
-            "kind": "soak",
+            "kind": "starts" if a.starts else "soak",
             "arm": a.arm,
             "image": a.image,
             "cores": a.cores,
             "memory": a.memory,
             "shard": a.shard,
             "pressure": a.pressure,
-            "asked": {"boots": a.boots} if a.boots else {"tries": a.tries} if a.tries else {"minutes": a.minutes},
+            "asked": next({unit: n} for unit in ("boots", "tries", "starts", "minutes") if (n := getattr(a, unit))),
             "host_cpu": cpu[1] if cpu else "unknown",
             "emu": commit.read_text().strip() if commit.exists() else "",
             "timeouts": self.timeouts,
@@ -375,6 +381,9 @@ class Soak:
             return
         self.known |= found
         self.crashed += 1
+        if self.args.starts and self.crashed > 12:
+            # A crash that comes by the dozen is known by then, and Android's own copies of the last ones are taken at the end.
+            return
         n, before, self.until = self.crashed, self.until, min(time.monotonic() + 120 * min(self.slow, 6), self.end - 20)
         who = ", ".join(f"{name} ({pid})" for pid, name in sorted(found))
         print(f"crash {n}, during {what}: {who}", flush=True)
@@ -454,7 +463,9 @@ class Soak:
             cmd = [self.emu_bin, "-provision", api, "-tag", tag, "-abi", "x86_64", "-channel", channel, "-create-avd", self.avd]
             # Where KVM is usable emu fetches QEMU only for who says that the guest won't run on it.
             cmd += ["-no-golden", "-cores", str(a.cores), "-memory", str(a.memory)] + (["-accel", "off"] if self.kind == "qemu" else [])
-            got = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1200)
+            # On a host without KVM, this has it fetch no QEMU for an arm that never runs one.
+            env = {**os.environ, **({} if self.kind == "qemu" else settings(a.arm))}
+            got = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1200, env=env)
             said = got.stdout.decode(errors="replace")
             (self.out / "provision.log").write_text(said)
             if got.returncode == 0 and (self.kind != "qemu" or re.search(r"^(have|installed) QEMU ", said, re.M)):
@@ -872,6 +883,83 @@ class Soak:
             self.rounds += 1
             self.write_run()
 
+    def graphics(self, n):
+        """Processes that start the graphics and end, a hundred at a time, on one boot."""
+        if self.emu is None:
+            self.start()
+        if not self.install():
+            raise Gone("the app can't be installed")
+        self.batch(16)
+        if not self.planted:
+            self.batch(6, plant=True)
+        while self.started < n and time.monotonic() < self.work_end:
+            if self.batch(min(100, n - self.started)) is False:
+                raise Gone("the starts stopped")
+
+    def batch(self, count, plant=False):
+        """So many starts, or fewer: one that crashes or hangs ends them, for Android forgets a tombstone after 16 more processes."""
+        first = PLANTED if plant else self.started + 1
+        file, slow = f"files/starts-{first}", min(self.slow, 15)
+        limit, lines = int(20 * slow), []
+        start = f"am start -S -W -n {APP}/.Starts --ei first {first} --ei count {count} --ei wide {max(self.args.cores // 2, 1)}"
+        start += f" --ei limit {limit} --ei spread {1000 + 1000 * min(int(self.slow), 6)} --el vulkan {self.sums['vulkan']} --el egl {self.sums['egl']}"
+        start += " --ez plant true" if plant else " --ez on true" if self.crashed >= 12 else ""
+
+        def look():
+            said = self.shell(f"run-as {APP} cat {file}")
+            whole = [line for line in said[: said.rfind("\n") + 1].splitlines() if line.startswith("{")]
+            # What was seen stays seen if the next look comes to nothing.
+            lines[:] = whole if len(whole) > len(lines) else lines
+            return any(line.startswith('{"over"') for line in lines)
+
+        def do():
+            ok, note = started(self.shell(start))
+            if not ok:
+                return ok, note
+            had, moved = 0, time.monotonic()
+            while not look():
+                if len(lines) > had:
+                    had, moved = len(lines), time.monotonic()
+                if time.monotonic() - moved > 3 * limit:
+                    return False, f"no start in {3 * limit} s, after {had} of {count}"
+                time.sleep(min(1 + self.slow / 2, 10))
+            return True, f"from {first}"
+
+        # The time is for all of them: a batch that goes on isn't stuck.
+        began = time.monotonic()
+        ok = self.step("plant" if plant else "starts", 1800, do)
+        kinds = {}
+        with (self.out / "starts.jsonl").open("a") as f:
+            for line in lines:
+                one = json.loads(line)
+                if "over" in one:
+                    self.sums = {k: one[k] or self.sums[k] for k in self.sums}
+                    continue
+                kinds[one["how"]] = kinds.get(one["how"], 0) + 1
+                if not plant:
+                    self.started = max(self.started, one["n"])
+                f.write(json.dumps({"boot": self.boot, **one}) + "\n")
+        print(f"  {kinds} in {time.monotonic() - began:.0f} s, {self.started} in all", flush=True)
+        if set(kinds) - {"ok"}:
+            self.until = min(time.monotonic() + 120 * min(self.slow, 6), self.end - 20)
+            try:
+                with (self.out / f"told-{first}.tar").open("wb") as to:
+                    self.adb("exec-out", f"run-as {APP} tar -cf - files 2>/dev/null", to=to)
+            except Late as e:
+                print(f"what they were told: {e}", flush=True)
+        try:
+            self.shell(f"run-as {APP} sh -c 'rm -f files/told-* {file}'", seconds=30 * min(self.slow, 6))
+        except Late as e:
+            print(f"cleaning up: {e}", flush=True)
+        if plant:
+            self.planted = ok is True
+        if not ok and not lines:
+            # A number that may have been used isn't used again.
+            self.started += count
+        self.rounds += 1
+        self.write_run()
+        return ok
+
     def those(self):
         """The processes that a page needs, by what they are: WebView's GPU thread is one of the app's own."""
         found = {}
@@ -1251,6 +1339,9 @@ class Soak:
                 if self.args.tries:
                     self.tries(self.args.tries - self.rounds)
                     break
+                if self.args.starts:
+                    self.graphics(self.args.starts)
+                    break
                 if asked:
                     self.one_boot(self.boot + 1 == asked)
                     self.rounds += 1
@@ -1268,7 +1359,7 @@ class Soak:
                 print(f"boot {self.boot} is lost: {e}", flush=True)
                 self.lost(str(e))
         self.round = None
-        if not asked and not self.args.tries:
+        if not asked and not self.args.tries and not self.args.starts:
             for what, done in (("reboot", self.rebooted), ("stop", self.restarted)):
                 if not done:
                     self.note(what, None, 0, "no time for one in this run")
@@ -1299,17 +1390,18 @@ def main():
     much.add_argument("--minutes", type=int)
     much.add_argument("--boots", type=int)
     much.add_argument("--tries", type=int, help="of the app's page alone, on one boot")
+    much.add_argument("--starts", type=int, help="of the graphics, by a process each, on one boot")
     parse.add_argument("--wait", type=int, default=90, help="seconds that a page of --tries may take")
     parse.add_argument("--looks", type=int, default=100, help="of the pages that hang on a boot, how many are looked into; of the others, only where the app and emu are")
     parse.add_argument("--sleepers", help="sleepers.c, built: looks at a page of --tries that hangs")
     parse.add_argument("--pressure", action="store_true", help="little memory, and much to collect")
     parse.add_argument("--crash", action="store_true", help="the app crashes once more than is owned up to: the checker has to fail this")
-    parse.add_argument("--most", type=int, default=330, help="minutes that --boots or --tries may take")
+    parse.add_argument("--most", type=int, default=330, help="minutes that --boots, --tries or --starts may take")
     args = parse.parse_args()
     if not re.fullmatch(r"(soft|interpreter|check(@[1-9]\d?)?|qemu|kvm(@[1-9]\d?(all)?)?)(\+[1-8]cpu)?(\+\d{4,5}mb)?(\+ref[2-9])?(\+fork[1-9])?", args.arm):
         parse.error("--arm: soft, interpreter, check, check@<runs>, qemu, kvm, kvm@<percent> or kvm@<percent>all")
-    if (args.minutes or args.boots or args.tries or 0) < 1:
-        parse.error("--minutes, --boots or --tries: at least 1")
+    if (args.minutes or args.boots or args.tries or args.starts or 0) < 1:
+        parse.error("--minutes, --boots, --tries or --starts: at least 1")
     # Before anything is started or written: it isn't for a developer's Mac, nor beside another emulator.
     if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
         sys.exit("x86-soak.py runs on x86-64 Linux only")

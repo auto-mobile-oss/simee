@@ -1,0 +1,81 @@
+name: x86 starts
+
+# .github/x86-starts.sh on hosted runners, which have KVM; the script says what it does. It never gates anything.
+#
+# A push to x86-starts/<name> starts it: one job for each part that a line `parts: both-1 both-2` of the commit's message names.
+# `starts: 10000`, `image: 36:default` and `commit: <sha>` change what each of them does. The artifacts, unpacked beside each other, are what
+# scripts/ci/x86-starts-check.py judges together, with those of other machines.
+#
+# This lane's branch only, never for main as it is.
+on:
+  push:
+    branches: ['x86-starts/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-starts-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      parts: ${{ steps.plan.outputs.parts }}
+      starts: ${{ steps.plan.outputs.starts }}
+      image: ${{ steps.plan.outputs.image }}
+      commit: ${{ steps.plan.outputs.commit }}
+    steps:
+      - id: plan
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          setting() { sed -n "s/^$1: *//p" <<< "$MESSAGE" | head -n 1; }
+          parts=$(setting parts) starts=$(setting starts) image=$(setting image) commit=$(setting commit)
+          [[ $parts =~ ^(try|(both|kvm|soft|check)-[1-9])(\ (try|(both|kvm|soft|check)-[1-9]))*$ ]]
+          [[ $starts =~ ^[0-9]*$ && $image =~ ^[A-Za-z0-9_.:-]*$ && $commit =~ ^([0-9a-f]{40})?$ ]]
+          {
+            echo "parts=$(jq -Rc 'split(" ")' <<< "$parts")"
+            echo "starts=$starts"
+            echo "image=$image"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+
+  run:
+    needs: plan
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    env:
+      FOREGROUND: "1"
+      MINUTES: "325"
+      PART: ${{ matrix.part }}
+      STARTS: ${{ needs.plan.outputs.starts }}
+      IMAGE: ${{ needs.plan.outputs.image }}
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - run: X86_HIVE_DIR=$RUNNER_TEMP/starts .github/x86-starts.sh "$PART"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: starts-${{ matrix.part }}
+          path: ${{ runner.temp }}/starts/starts/
+          if-no-files-found: ignore

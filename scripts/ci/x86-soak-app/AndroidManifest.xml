@@ -4,13 +4,18 @@
   <uses-permission android:name="android.permission.CAMERA" />
   <uses-feature android:name="android.hardware.camera" android:required="false" />
   <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-  <application android:label="simee soak" android:debuggable="true" android:theme="@android:style/Theme.DeviceDefault.Light">
+  <application android:label="simee soak" android:debuggable="true" android:extractNativeLibs="true" android:theme="@android:style/Theme.DeviceDefault.Light">
     <activity android:name=".Main" android:exported="true" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+    <activity android:name=".Starts" android:exported="true" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+    <service android:name=".Start$A" android:process=":a" />
+    <service android:name=".Start$B" android:process=":b" />
+    <service android:name=".Start$C" android:process=":c" />
+    <service android:name=".Start$D" android:process=":d" />
     <service android:name=".Mill$One" android:process=":one" />
     <service android:name=".Mill$Two" android:process=":two" />
     <service android:name=".Mill$Hog" android:process=":hog" />
