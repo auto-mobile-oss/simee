@@ -121,6 +121,18 @@ Open Anyway the first time it runs (it is ad-hoc signed with the hypervisor enti
 `xattr -d com.apple.quarantine emu` on the extracted file. [The install line](#the-install-line)
 downloads with curl, which sets no quarantine, so its `emu` needs neither.
 
+## macOS: the Android renderer
+
+`emu -provision` and `simee tooling setup --platform android` install Google's gfxstream renderer (unless the SDK has the
+stock emulator, whose copy serves) and simee's own build of it, 2 MB, which `emu` uses by default. Without simee's,
+`emu` runs on Google's and says so. After an update of simee that names a newer build, get it with:
+
+```sh
+emu -provision-renderer
+```
+
+`export SIMEE_RENDERER_SOURCE=prebuilt` goes back to Google's ([details](android.md#the-forks-renderer-release-3098)).
+
 ## Windows: the installer
 
 The `.msi` installs for the current user only, with no administrator prompt, into

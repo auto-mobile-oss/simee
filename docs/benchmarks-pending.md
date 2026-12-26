@@ -466,7 +466,7 @@ conflict. Don't put tables, headings or text that depends on order here.
 
 - iOS `clone`'s rewrite of the template's UDID (#4970): `relocate_s` and the whole call against `simctl clone`, for a device with about 25,000 files and 4 GB, median of 3 on a quiet host. Only runs with builds beside them exist (`relocate_s` 7.5 and 8.8 s before the scan read files on several threads, 2.0 and 2.3 s after; the call 17.0 and 19.0 s, then 11.5 and 11.8 s).
 
-- simee's gfxstream build against Google's prebuilt on Apple silicon (#2102): boots, cold app launch, swipes
+- simee's gfxstream build, the default since 2026-12-26, against Google's prebuilt on Apple silicon (#2102): boots, cold app launch, swipes
   quiet and under CPU burners, idle host CPU and memory on API 30, 33, 35 and 36, with picture, video and reboot
   checks: `scripts/bench/renderer-default.sh --fork <release archive>` on a quiet Mac, 5 rounds. No run has
   been made on a device; the script's dry run and its tests on stubs are all there is.

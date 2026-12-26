@@ -140,6 +140,9 @@ pub enum How {
     Adb(emu_sdk::adb::Pin),
     /// `Sdk::install_renderer`.
     Renderer,
+    /// simee's own renderer alone (`Sdk::install_renderer_fork`): Google's is installed, or it
+    /// publishes none for this host.
+    Fork,
 }
 
 /// What resolving an item finds: its archive and how it installs, or nothing for this host.
@@ -244,7 +247,11 @@ fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, s
     };
     // The policy's id for a package is its SDK path (what `tooling_inventory` reports).
     let id = if item == IMAGE { d.path.as_str() } else { item };
-    let rev = d.revision.to_string();
+    // simee's renderer is released by tag, not by a revision number.
+    let rev = match &how {
+        How::Fork => emu_sdk::fork::pin().map_or_else(|_| d.revision.to_string(), |p| p.release),
+        _ => d.revision.to_string(),
+    };
     let info = json!({"package": d.path, "revision": rev, "channel": d.channel, "archive_bytes": d.size});
     let action = Action { class: Class::Download, id, revision: Some(&rev), in_use: None, unreferenced: false };
     // A dry run installs nothing, so it has nobody to ask; it says what a real run would ask.
@@ -260,10 +267,10 @@ fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, s
         }
         Gate::Go { .. } => {}
     }
-    // The pinned adb simee builds is not a Google package: no Google license covers it.
-    let terms = (!matches!(how, How::Adb(_))).then(|| (h.terms)(&d));
+    // The pinned adb and renderer simee builds are not Google packages: no Google license covers them.
+    let terms = (!matches!(how, How::Adb(_) | How::Fork)).then(|| (h.terms)(&d));
     let need = tooling_apply::space_needed(d.size);
-    if let Err(why) = tooling_apply::check_space((h.free)(h.sdk.root()), need, &format!("{} r{rev}", d.path)) {
+    if let Err(why) = tooling_apply::check_space((h.free)(h.sdk.root()), need, &format!("{} {}{rev}", d.path, if matches!(how, How::Fork) { "" } else { "r" })) {
         return result(item, "refused", json!({"reason": why, "package": d.path, "revision": rev, "space_needed": need}));
     }
     if o.dry_run {
@@ -305,8 +312,9 @@ fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, s
         How::Package => sdk.install_new(&d),
         How::Adb(pin) => sdk.install_adb_new(&d, pin),
         How::Renderer => sdk.install_renderer_new(&d, || (h.have)(item, o).is_some()).map(|i| i.map(|i| i.dir)),
+        How::Fork => own_renderer(&sdk).map(|i| Some(i.dir)),
     };
-    // simee's own renderer, laid over Google's, where that is the one that loads (Linux).
+    // simee's own renderer, laid over Google's, where that is the one that loads (Linux, Apple silicon).
     let fork = matches!(&installed, Ok(Some(_)) if matches!(how, How::Renderer)).then(|| install_fork(&sdk)).flatten();
     match installed {
         Ok(None) => have(item, (h.have)(item, o).unwrap_or_else(|| d.path.clone())),
@@ -328,17 +336,43 @@ fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, s
 /// why it isn't installed (Google's then runs). `None` where boots load Google's anyway.
 fn install_fork(sdk: &Sdk) -> Option<Value> {
     use emu_sdk::fork;
-    let host = emu_sdk::renderer::host();
     if fork::preference() != fork::Preference::Fork {
         return None;
     }
-    let pin = fork::pin().ok().filter(|p| p.asset_for(host).is_some())?;
-    let lavapipe = fork::lavapipe_pin().ok();
-    let lvp_base = fork::lavapipe_base_url();
-    Some(match sdk.install_renderer_fork(&pin, lavapipe.as_ref().map(|l| (l, lvp_base.as_str())), host, &fork::base_url()) {
+    let pin = fork::pin().ok().filter(|p| p.asset_for(emu_sdk::renderer::host()).is_some())?;
+    Some(match own_renderer(sdk) {
         Ok(i) => json!({"release": pin.release, "dir": i.lib64()}),
         Err(e) => json!({"release": pin.release, "reason": format!("{e}; `emu -provision-renderer` tries again")}),
     })
+}
+
+/// Fetches simee's pinned renderer, with its lavapipe where this host has one, and lays it over Google's.
+fn own_renderer(sdk: &Sdk) -> emu_sdk::Result<emu_sdk::fork::Installed> {
+    use emu_sdk::fork;
+    let lavapipe = fork::lavapipe_pin().ok();
+    let lvp_base = fork::lavapipe_base_url();
+    let lavapipe = lavapipe.as_ref().map(|l| (l, lvp_base.as_str()));
+    sdk.install_renderer_fork(&fork::pin()?, lavapipe, emu_sdk::renderer::host(), &fork::base_url())
+}
+
+/// The download of simee's pinned renderer when boots with source `prefer` should load it and
+/// `chosen`, what they load now, is another (Google's, or an older release of simee's). `size`
+/// counts the lavapipe that comes with it.
+fn missing_own_renderer(
+    root: &Path,
+    prefer: emu_sdk::fork::Preference,
+    chosen: Option<&emu_sdk::renderer::Choice>,
+) -> Option<Download> {
+    use emu_sdk::{fork, renderer::Source};
+    let pin = fork::pin().ok()?;
+    let there = chosen.is_some_and(|c| c.source == Source::Override || c.lib64 == fork::dir(root, &pin.release).join("lib64"));
+    if prefer != fork::Preference::Fork || there {
+        return None;
+    }
+    let host = emu_sdk::renderer::host();
+    let mut d = fork::download(&pin, pin.asset_for(host)?, &fork::base_url());
+    d.size += fork::lavapipe_pin().ok().and_then(|l| l.asset_for(host).map(|a| a.size)).unwrap_or(0);
+    Some(d)
 }
 
 /// The host's real lookups: what the SDK has, and which archive Google (or simee) publishes.
@@ -350,7 +384,10 @@ pub fn host_have(sdk: &Sdk, item: &str, o: &InstallOptions) -> Option<String> {
             sdk.is_installed(&emu_sdk::install_dir(&image)).then_some(image)
         }
         PLATFORM_TOOLS => sdk.is_installed(&emu_sdk::install_dir(PLATFORM_TOOLS)).then(|| "platform-tools".to_owned()),
-        _ => emu_sdk::renderer::choose_lenient(root).map(|c| c.lib64.display().to_string()),
+        // Google's alone isn't enough where boots should load simee's own.
+        _ => emu_sdk::renderer::choose_lenient(root)
+            .filter(|c| missing_own_renderer(root, emu_sdk::fork::preference(), Some(c)).is_none())
+            .map(|c| c.lib64.display().to_string()),
     }
 }
 
@@ -383,12 +420,17 @@ pub fn host_resolve(sdk: &Sdk, item: &str, o: &InstallOptions) -> Resolved {
             }
         }
         _ => {
+            let chosen = emu_sdk::renderer::choose_lenient(sdk.root());
+            let own = missing_own_renderer(sdk.root(), emu_sdk::fork::preference(), chosen.as_ref()).map(|d| (d, How::Fork));
+            if chosen.is_some() {
+                return Ok(own);
+            }
             if emu_sdk::renderer::sdk_arch_mismatch(sdk.root()).is_some() {
                 return Ok(None);
             }
             match sdk.manifest(&emu_sdk::repository_url()).and_then(|m| m.resolve(emu_sdk::renderer::PACKAGE, emu_sdk::renderer::host())) {
                 Ok(d) => Ok(Some((d, How::Renderer))),
-                Err(emu_sdk::Error::NoArchive(..)) => Ok(None),
+                Err(emu_sdk::Error::NoArchive(..)) => Ok(own),
                 Err(err) => Err(err.to_string()),
             }
         }

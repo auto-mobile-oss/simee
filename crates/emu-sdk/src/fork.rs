@@ -9,8 +9,8 @@
 //! install holds the backend alone. Fork installs live beside, never inside, `<sdk>/simee/renderer`:
 //! that directory's names are SDK revisions and its `current` link follows them.
 //!
-//! Which one loads is [`Preference`]: what `SIMEE_RENDERER_SOURCE` says, else the fork's on Linux and
-//! arm64 Windows and Google's elsewhere. A preferred source that isn't installed
+//! Which one loads is [`Preference`]: what `SIMEE_RENDERER_SOURCE` says, else the fork's on Linux,
+//! Apple silicon Macs and arm64 Windows and Google's elsewhere. A preferred source that isn't installed
 //! falls back to the other ([`crate::renderer::choose`]), except that a boot refuses to replace one
 //! named by `SIMEE_RENDERER_SOURCE` ([`crate::renderer::check_named_source`]).
 use std::fmt;
@@ -275,10 +275,14 @@ impl fmt::Display for Preference {
 }
 
 /// What `host` loads when nothing says: the fork's on Linux, whose lavapipe draws much faster
-/// there than Google's SwiftShader (#4160), and on arm64 Windows, where Google publishes none;
-/// Google's prebuilt elsewhere.
+/// there than Google's SwiftShader (#4160), on Apple silicon Macs, for its fixes (#2102), and on
+/// arm64 Windows, where Google publishes none; Google's prebuilt elsewhere (Intel Macs and x86_64
+/// Windows; emu boots no guest on an Intel Mac).
 pub fn default_preference(host: Host) -> Preference {
-    if host.os == "linux" || (host.os == "windows" && host.arch == "aarch64") { Preference::Fork } else { Preference::Prebuilt }
+    match (host.os, host.arch) {
+        ("linux", _) | ("macosx" | "windows", "aarch64") => Preference::Fork,
+        _ => Preference::Prebuilt,
+    }
 }
 
 /// The preference named by `value` (the text of [`SOURCE_ENV`]) on `host`. An empty or invalid
@@ -775,8 +779,8 @@ mod tests {
     }
 
     #[test]
-    fn the_fork_is_the_default_on_linux_and_where_google_ships_nothing() {
-        assert_eq!(default_preference(MAC), Preference::Prebuilt);
+    fn the_fork_is_the_default_on_linux_apple_silicon_and_where_google_ships_nothing() {
+        assert_eq!(default_preference(MAC), Preference::Fork);
         assert_eq!(default_preference(LINUX_X64), Preference::Fork);
         assert_eq!(default_preference(LINUX_ARM64), Preference::Fork);
         assert_eq!(default_preference(MAC_X64), Preference::Prebuilt);
@@ -785,9 +789,10 @@ mod tests {
         assert_eq!(preference_from(Some("fork"), MAC), (Preference::Fork, None));
         assert_eq!(preference_from(Some(" Prebuilt "), LINUX_ARM64), (Preference::Prebuilt, None));
         assert_eq!(preference_from(Some(""), LINUX_ARM64), (Preference::Fork, None));
-        assert_eq!(preference_from(None, MAC), (Preference::Prebuilt, None));
+        assert_eq!(preference_from(None, MAC), (Preference::Fork, None));
+        assert_eq!(preference_from(None, MAC_X64), (Preference::Prebuilt, None));
         let (p, why) = preference_from(Some("both"), MAC);
-        assert_eq!(p, Preference::Prebuilt, "an invalid value is the host's default");
+        assert_eq!(p, Preference::Fork, "an invalid value is the host's default");
         assert!(why.is_some_and(|w| w.contains("SIMEE_RENDERER_SOURCE")));
     }
 
@@ -1110,7 +1115,7 @@ mod tests {
             assert!(!sdk.downloads().join(format!("{file}.part")).exists(), "the archive is deleted");
             assert!(sdk.history_entries().iter().any(|h| h.package == HISTORY_PACKAGE && h.to.as_deref() == Some("simee-2026.12.27")));
 
-            // Google's prebuilt stays the default; the setting picks the fork; absent it, it falls back.
+            // Each preference picks its own.
             let c = renderer::choose_with(sdk.root(), None, Preference::Prebuilt).expect("ok").expect("choice");
             assert_eq!((c.source, c.lib64), (renderer::Source::SdkPackage, sdk.root().join("emulator/lib64")));
             let c = renderer::choose_with(sdk.root(), None, Preference::Fork).expect("ok").expect("choice");

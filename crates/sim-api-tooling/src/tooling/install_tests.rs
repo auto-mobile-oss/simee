@@ -250,3 +250,51 @@ fn the_param_must_be_a_boolean() {
     assert!(!opts(json!({})).accept_license);
     assert!(options(&json!({"accept_android_sdk_license": "yes"})).is_err());
 }
+
+/// A boot that should load simee's own renderer needs more than Google's: until the pinned release is
+/// installed the item isn't there, and what is fetched is that release alone, under no Google license.
+#[test]
+fn googles_renderer_alone_is_not_enough_where_simees_own_is_the_default() {
+    use emu_sdk::fork::{self, Preference};
+    use emu_sdk::renderer::{self, BACKEND};
+    let pin = fork::pin().expect("pin");
+    let Some(asset) = pin.asset_for(renderer::host()) else { return };
+    let dir = Tmp::new();
+    let root = dir.path().join("sdk");
+    let touch = |lib64: &Path| {
+        std::fs::create_dir_all(lib64).expect("mkdir");
+        std::fs::write(lib64.join(BACKEND), b"").expect("backend");
+    };
+    touch(&root.join("emulator/lib64"));
+    let choose = |prefer| renderer::choose_with(&root, None, prefer).expect("ok");
+    let missing = |prefer| missing_own_renderer(&root, prefer, choose(prefer).as_ref());
+
+    let d = missing(Preference::Fork).expect("Google's is all there is");
+    assert!(d.url.ends_with(&format!("{}/{}", pin.release, asset.file)) && d.size >= asset.size, "{d:?}");
+    assert!(missing(Preference::Prebuilt).is_none(), "Google's was asked for");
+    // An override is the user's own answer.
+    let other = dir.path().join("mine");
+    touch(&other);
+    let over = renderer::choose_with(&root, Some(&other), Preference::Fork).expect("ok");
+    assert!(missing_own_renderer(&root, Preference::Fork, over.as_ref()).is_none());
+
+    // The call names the release by its tag, and asks for no license.
+    let sdk = Sdk::new(root.clone()).expect("sdk");
+    let resolve = |_: &str, _: &InstallOptions| Ok(Some((d.clone(), How::Fork)));
+    let v = view(&sdk, dir.path(), &|_| Some(u64::MAX), &|_, _| None, &resolve);
+    let out = run(&v, &opts(json!({"items": [RENDERER_ID], "dry_run": true}))).expect("run");
+    assert_eq!(status(&out, 0), "would_install");
+    assert_eq!(out["results"][0]["revision"], pin.release.as_str());
+    assert!(out["results"][0]["license"].is_null() && out["needs_license"] == false, "{out}");
+
+    // An older release of simee's isn't the pinned one; the pinned one is.
+    let install = |tag: &str| {
+        let m = fork::Marker { release: tag.into(), asset: "a".into(), sha256: "0".repeat(64), base: "none".into(), lavapipe: None };
+        touch(&fork::dir(&root, tag).join("lib64"));
+        std::fs::write(fork::dir(&root, tag).join(fork::MARKER), m.to_string()).expect("marker");
+    };
+    install("simee-2020.01.01");
+    assert!(missing(Preference::Fork).is_some());
+    install(&pin.release);
+    assert!(missing(Preference::Fork).is_none());
+}

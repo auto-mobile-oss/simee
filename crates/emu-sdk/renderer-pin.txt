@@ -3,7 +3,7 @@
 # (crates/emu-sdk/src/fork.rs). A new release edits it, adds its macos-arm64 build to FORK_BUILDS
 # (crates/emu-gfxstream/src/lib.rs, whose doc says what to check first; a test fails without it)
 # and refreshes crates/emu-gfxstream/exports.txt. Google's prebuilt is
-# the default on macOS and x86_64 Windows and the fallback on x86_64 Linux; arm64 Linux and arm64 Windows have none.
+# the default on x86_64 Windows and the fallback on Apple silicon and x86_64 Linux; arm64 Linux and arm64 Windows have none.
 #
 # release: the fork's tag; the archives are its release assets.
 # commit, upstream: the fork's commit the tag builds and the google/gfxstream commit under it.
