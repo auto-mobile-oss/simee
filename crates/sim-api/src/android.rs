@@ -1358,7 +1358,7 @@ fn profile(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Valu
 }
 
 /// `screenshot`'s check, the same for both paths: the shape is valid and `path`'s directory exists.
-fn screenshot_check(p: &Value) -> Result<(), String> {
+pub(crate) fn screenshot_check(p: &Value) -> Result<(), String> {
     shot_shape(p)?;
     str_param(p, "path").map_or(Ok(()), shot_path_ready)
 }
@@ -1445,7 +1445,7 @@ struct InputRun {
 
 /// What `tap` reads from its parameters, for both paths: the touch samples and the stock command.
 /// [`refuse_early`] reads it too, so a bad tap is refused alike before and after a device unparks.
-fn tap_request(p: &Value) -> Result<(Vec<sim_core::gesture::Sample>, (String, Duration)), String> {
+pub(crate) fn tap_request(p: &Value) -> Result<(Vec<sim_core::gesture::Sample>, (String, Duration)), String> {
     Ok((tap_samples(p, TAP_HOLD)?, tap_stock_command(p)?))
 }
 
@@ -1625,7 +1625,7 @@ fn tap_stock_command(p: &Value) -> Result<(String, Duration), String> {
 
 /// `swipe`'s command. `settle` (a pause at the end that keeps a fling from starting) needs the
 /// display socket's own pacing, which `input swipe` has no way to ask for.
-fn swipe_stock_command(p: &Value) -> Result<(String, Duration), String> {
+pub(crate) fn swipe_stock_command(p: &Value) -> Result<(String, Duration), String> {
     if opt_bool(p, "settle")?.unwrap_or(false) {
         return Err("`settle` needs the native path: `adb shell input swipe` can't hold the finger at the end".into());
     }
@@ -1788,6 +1788,9 @@ pub(crate) fn refuse_early(method: &str, p: &Value) -> Result<(), String> {
     let p = crate::params::package_alias(p)?;
     let p = p.as_ref();
     let checked = || -> Result<(), String> {
+        if let Some(name) = crate::android_displays::named(p) {
+            return crate::android_displays::takes(method, name).and_then(|()| check(p));
+        }
         match crate::params::display(p)? {
             sim_core::duo::Display::Active => {}
             // The head unit's screen answers four methods and decides the rest after the device.
@@ -1802,6 +1805,9 @@ pub(crate) fn refuse_early(method: &str, p: &Value) -> Result<(), String> {
 fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
     let android = s.backend().clone();
     let d = android.device(udid)?;
+    if let Some(name) = crate::android_displays::named(p) {
+        return crate::android_displays::call(&android, &d, method, p, name);
+    }
     match crate::params::display(p)? {
         sim_core::duo::Display::Active => {}
         // `car` and `carplay` are one name: on an Android phone, the Android Auto head unit's screen.
@@ -4702,6 +4708,7 @@ mod tests {
         assert_eq!(out["signing"], auto["signing"]);
         assert_eq!((out["version"].as_str(), out["build"].as_str(), out["target_sdk"].as_u64()), (Some("1.4.2"), Some("42"), Some(34)));
         assert_eq!(out["debuggable"], true);
+        assert_eq!((&out["install_time"], &out["update_time"]), (&Value::Null, &json!("2026-12-02T17:30:00.000Z")), "in UTC: {out}");
         assert_eq!(out["launcher_activities"], json!(["com.example.app/.MainActivity"]));
         assert_eq!(out["signing"]["scheme"], "v3");
         assert_eq!(out["signing"]["certificates"][0]["sha256"].as_str().map(str::len), Some(64));
@@ -4914,6 +4921,11 @@ mod tests {
         assert_eq!(out["windowing_mode"], "multi-window", "{out}");
         assert_eq!(out["attempts"][0]["outcome"], "not_reached", "{out}");
         assert!(out["method"].as_str().is_some_and(|m| m.ends_with("WMShell moveToSideStage 12 1")), "{out}");
+
+        // An app that has no picture in picture stays out of it: the error says whose move it is.
+        let e = run(&mut s, "window_mode", json!({"task": 12, "mode": "pip"})).expect_err("no picture in picture");
+        assert!(e.contains("supportsPictureInPicture") && e.contains("in the background now"), "{e}");
+        std::fs::write(tools.join("activities.dump"), dump_with("multi-window", "[0,1200][1080,2400]")).expect("split again");
 
         // A start `am` refuses on a zero exit is a failed attempt, and the call says so.
         std::fs::write(tools.join("wm.refuse"), "").expect("refuse");
@@ -6021,6 +6033,59 @@ mod tests {
         // The parameters are Android's: iOS-only combinations and bad values are refused.
         let e = run(&mut s, "tap", json!({"x": 1, "y": 2, "wait_settled": "soon"})).expect_err("bad value");
         assert!(e.contains("wait_settled"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `display: virtual:<package>:<name>` and `overlay` (#4101): the display found by its key each
+    /// time, driven by the guest agent or by `input -d` and `screencap -d`, and never by the
+    /// built-in screen's socket and console.
+    #[test]
+    fn an_apps_display_is_tapped_and_shot_by_either_path() {
+        const PROBE: &str = "virtual:dev.simee.dispprobe:Second screen";
+        let (mut s, root, adb, emulator, agent) = agent_session("appdisplay");
+        adb.put("dumpsys.display", include_bytes!("../../sim-core/testdata/display-inventory/app-displays/api36-logical-displays.txt"));
+        let listed = include_bytes!("../../sim-core/testdata/display-inventory/app-displays/api36-surfaceflinger-displays.txt");
+        adb.put("dumpsys.sf-displays", listed);
+        let last = || agent.requests.lock().expect("requests").last().cloned().expect("a request");
+
+        let screen = run(&mut s, "screen", json!({"display": PROBE})).expect("screen");
+        assert_eq!((&screen["width"], &screen["height"]), (&json!(800), &json!(480)));
+
+        let native = run(&mut s, "tap", json!({"x": 700, "y": 40, "display": PROBE, "backend": "native"})).expect("native tap");
+        let sent = last();
+        assert_eq!((&sent["op"], &sent["display"], &sent["events"][0]["x"]), (&json!("motion"), &json!(2), &json!(700.0)));
+        let stock = run(&mut s, "tap", json!({"x": 700, "y": 40, "display": PROBE, "backend": "stock"})).expect("stock tap");
+        assert_eq!(sim_core::backend::parity_diff(&native, &stock, &[]), Vec::<String>::new());
+        let across = json!({"x1": 10, "y1": 400, "x2": 10, "y2": 100, "duration_ms": 200, "display": "overlay", "backend": "stock"});
+        run(&mut s, "swipe", across.clone()).expect("stock swipe");
+        for want in ["shell input touchscreen -d 2 tap 700 40", "shell input touchscreen -d 3 swipe 10 400 10 100 200"] {
+            assert!(adb.calls().iter().any(|c| c == want), "{want} in {:?}", adb.calls());
+        }
+        let mut native = across;
+        native["backend"] = json!("native");
+        native["settle"] = json!(true);
+        run(&mut s, "swipe", native).expect("native swipe");
+        assert_eq!(last()["display"], 3);
+        assert!(emulator.display.lock().expect("lines").is_empty(), "the built-in screen was not touched");
+
+        let native = run(&mut s, "screenshot", json!({"display": PROBE, "backend": "native"})).expect("native shot");
+        assert_eq!((&last()["op"], &last()["layer_stack"], &last()["width"]), (&json!("capture"), &json!(2), &json!(800)));
+        let stock = run(&mut s, "screenshot", json!({"display": PROBE, "backend": "stock"})).expect("stock shot");
+        assert_eq!((native["width"].as_u64(), &native["png"]), (Some(2), &stock["png"]));
+        assert!(adb.calls().iter().any(|c| c == "exec-out screencap -p -d 11529215046706542063"), "{:?}", adb.calls());
+
+        let e = run(&mut s, "tap", json!({"x": 1, "y": 2, "display": "virtual:dev.simee.dispprobe:Third"})).expect_err("no such display");
+        assert_eq!(e, format!("no display `virtual:dev.simee.dispprobe:Third`: the device has main, {PROBE}, overlay:1"));
+        let e = run(&mut s, "tap", json!({"x": 801, "y": 2, "display": PROBE})).expect_err("off it");
+        assert!(e.contains("800") && e.contains(PROBE), "{e}");
+        let e = run(&mut s, "scroll", json!({"x": 1, "y": 2, "dy": 100, "display": "overlay:1"})).expect_err("scroll");
+        assert!(e.contains("works with screen, screenshot, tap and swipe, not `scroll`"), "{e}");
+        // Android 11's SurfaceFlinger lists no virtual display: stock says so, and auto runs native.
+        adb.remove("dumpsys.sf-displays");
+        let e = run(&mut s, "screenshot", json!({"display": PROBE, "backend": "stock"})).expect_err("no id");
+        assert!(e.contains("use backend native"), "{e}");
+        let shot = run(&mut s, "screenshot", json!({"display": PROBE})).expect("auto");
+        assert_eq!(shot["backend_used"], "native");
         std::fs::remove_dir_all(root).ok();
     }
 

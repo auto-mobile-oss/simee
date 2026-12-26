@@ -36,6 +36,13 @@ pub(crate) fn android(adb: &sim_android::apps::Adb, package: &str) -> Result<Val
     }
     let mut v = sim_core::app_info::android_json(&pkg, Some(&signing));
     v["apk"] = json!(sources.base_apk);
+    // As iOS's: UTC, where the device can say what its local time was (#4207).
+    let local = [&pkg.first_install_time, &pkg.last_update_time].map(|t| t.as_deref().unwrap_or_default());
+    for (key, ms) in ["install_time", "update_time"].into_iter().zip(adb.local_times_ms(&local)) {
+        if let Some(ms) = ms {
+            v[key] = json!(sim_core::clock::iso8601(ms));
+        }
+    }
     if let Some(why) = &sources.signing_error {
         v["signing"]["unavailable"] = json!(why);
     }

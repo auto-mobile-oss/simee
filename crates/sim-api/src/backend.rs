@@ -345,6 +345,32 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("clipboard_set", Platform::Ios, Support::All, Support::All),
     ("add_media", Platform::Ios, Support::All, Support::All),
     ("cert_install", Platform::Ios, Support::All, Support::All),
+    // `location`, `appearance`, `content_size` and `push` on iOS (#2451). Native: CoreSimulator in
+    // process. Stock: `simctl location`, `ui appearance`, `ui content_size` and `push`. Android's
+    // have one path and refuse `backend`. `location`, `push` and `appearance` with a mode answer
+    // null, which the report can't stamp.
+    ("location", Platform::Ios, Support::All, Support::All),
+    ("appearance", Platform::Ios, Support::All, Support::All),
+    ("content_size", Platform::Ios, Support::All, Support::All),
+    ("push", Platform::Ios, Support::All, Support::All),
+    // The rest of the one-shot device calls: `simctl openurl` and `status_bar override|list|clear`.
+    // `clear_status_bar` answers null.
+    ("open_url", Platform::Ios, Support::All, Support::All),
+    ("status_bar", Platform::Ios, Support::All, Support::All),
+    ("clear_status_bar", Platform::Ios, Support::All, Support::All),
+    // An app's install, uninstall, launch and terminate on iOS (#2451): `simctl`'s of the same names.
+    ("install", Platform::Ios, Support::All, Support::All),
+    ("uninstall", Platform::Ios, Support::All, Support::All),
+    ("terminate", Platform::Ios, Support::All, Support::All),
+    ("launch", Platform::Ios, Support::All, Support::All),
+    // A simulator made, copied, shut down, erased and deleted (#2451): `simctl`'s of the same names.
+    // Both paths pick the type and runtime, and relocate a copy, the same way. `erase` and
+    // `delete` answer null, as a plain `shutdown` does; `shutdown {force}` is native only.
+    ("create", Platform::Ios, Support::All, Support::All),
+    ("clone", Platform::Ios, Support::All, Support::All),
+    ("shutdown", Platform::Ios, Support::All, Support::All),
+    ("erase", Platform::Ios, Support::All, Support::All),
+    ("delete", Platform::Ios, Support::All, Support::All),
     // `add_files` (#3047). Android: both push over adb and run `add_media`'s scan and media store
     // read; native asks simee's guest agent (the provider's `scan_file` call and a query as shell,
     // from API 30, the agent's floor), stock runs the guest's `content` command. iOS: native copies
@@ -354,8 +380,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("add_files", Platform::Ios, Support::All, Support::Missing),
     // `widgets` (#3050). Native: simee's guest agent from API 30 (the appwidget service's dump,
     // and bind and delete as its own host) and observe's frame for `read`. Stock: `dumpsys
-    // appwidget` and `uiautomator dump` for `list` and `read`; no shell command binds or deletes a
-    // widget, so stock refuses `bind` and `remove` in its check. `list` and `read` never fall back
+    // appwidget` and `uiautomator dump` for `list` and `read`; no shell command binds, places or
+    // deletes a widget, so stock refuses `bind`, `place` and `remove` in its check. `list` and `read` never fall back
     // after a native failure (`widgets` is classed as acting): only a failed native check, such as
     // no agent on this host, runs stock; a failed dump or observe frame is the error.
     ("widgets", Platform::Android, Support::Since(30), Support::All),
@@ -574,6 +600,9 @@ mod tests {
                         include_str!("ios/shake.rs"),
                         include_str!("ios/siri.rs"),
                         include_str!("ios/ctrlproxy.rs"),
+                        include_str!("ios/stock_apps.rs"),
+                        include_str!("ios/stock_lifecycle.rs"),
+                        include_str!("ios/stock_settings.rs"),
                         include_str!("ios/stock_tools.rs"),
                         include_str!("observe.rs"),
                         include_str!("focus_navigate.rs"),

@@ -50,10 +50,10 @@ class ProtoViewerCapabilitiesTest {
   }
 
   @Test
-  fun reportedCapabilitiesAcceptPermissionsWithoutAdvertisingNotifications() {
+  fun reportedCapabilitiesAcceptPermissionsAndAdvertiseNotifications() {
     val capabilities = protoViewerMcpAbout(42, "test").capabilities
     assertTrue("prototype_platform_permissions_v1" in capabilities)
-    assertTrue("prototype_platform_notifications_v1" !in capabilities)
+    assertTrue("prototype_platform_notifications_v1" in capabilities)
     assertTrue(
       PrototypeSpecValidator.validate(permissionsSpec, capabilities, library = true)
         is PrototypeSpecValidation.Success,

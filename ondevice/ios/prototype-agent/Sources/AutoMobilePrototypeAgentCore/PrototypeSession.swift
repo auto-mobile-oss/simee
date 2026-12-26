@@ -508,6 +508,17 @@ struct PrototypeSession {
         return run(decoded)
     }
 
+    /// Whether `effect` comes from the channel as it is declared now. A show or patch may replace a
+    /// channel's routes while a frame for the old ones waits; that frame must not run them.
+    func accepts(_ effect: PrototypeChannelEffect) -> Bool {
+        guard isShown, let now = spec?.channels?.objectFields?[effect.channel]?.objectFields else { return false }
+        // The URL and headers are bound to state and data when the channel connects.
+        func unbound(_ fields: [String: JSONValue]) -> JSONValue {
+            .object(fields.filter { $0.key != "url" && $0.key != "headers" })
+        }
+        return PrototypePatch.equal(unbound(now), unbound(effect.declaration))
+    }
+
     /// Applies one sink effect atomically through the normal session transition. The caller checks
     /// owner identity and the current declaration inside its exclusive section before entering here.
     /// A step that throws leaves the session as it was: no connection state without its event.
@@ -531,7 +542,9 @@ struct PrototypeSession {
             try setPlatformState(platform)
         }
         var events: [PrototypeEvent] = []
-        if let name = effect.eventName { events += try deliverPlatformEvent(name, data: effect.event) }
+        if let name = effect.eventName { events += try deliverPlatformEvent(
+            name, data: effect.event, simulated: effect.simulated
+        ) }
         events += try runChannelActions(effect.actions, event: effect.event)
         return events
     }

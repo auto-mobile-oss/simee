@@ -404,7 +404,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "[{identifier: string, name: string, model: string, product_family: string, screen_width: number, screen_height: number,
             screen_scale: number, platform: string, form_factor: string|null}]",
     ),
-    ("create", "{...@device_fields, admission?: @admission, device_picked?: string, system_image_picked?: string}"),
+    ("create", "{...@device_fields, admission?: @admission, backend_used?: string, fallback_reason?: string, device_picked?: string, system_image_picked?: string}"),
     ("delete", "null"),
     (
         "boot",
@@ -492,10 +492,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("scene_locate", "@scene_point"),
     ("scene_tap", "@scene_point"),
     ("settle", "{settle_s: number, ...@load, ...@ui_ready}"),
-    ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number}"),
+    ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number, posters_stopped?: number}"),
     (
         "clone",
-        "{...@device_fields, admission?: @admission, relocated?: {files: number, links: number, checkpointed: number, verified: number,
+        "{...@device_fields, admission?: @admission, backend_used?: string, fallback_reason?: string, relocated?: {files: number, links: number, checkpointed: number, verified: number,
             relocate_s: number, checkpoint_failed?: [string], reindexed?: [string]}}",
     ),
     (
@@ -521,7 +521,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             exported_from: string, version?: string|null, build?: string|null}",
     ),
     ("rename", "{device: string, name: string, previous: string, note?: string}"),
-    ("shutdown", "null | {already?: boolean, swept?: number, killed?: number}"),
+    ("shutdown", "null | {already?: boolean, swept?: number, killed?: number, backend_used?: string, fallback_reason?: string}"),
     ("erase", "null"),
     (
         "reset",
@@ -749,9 +749,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "install",
         "null|object",
     ),
-    ("uninstall", "null | {already?: boolean, data_kept?: boolean, unparked?: boolean, warning?: string}"),
+    ("uninstall", "null | {already?: boolean, data_kept?: boolean, unparked?: boolean, warning?: string, backend_used?: string, fallback_reason?: string}"),
     ("launch", "{pid: number|null, activity?: string, backend_used?: string, fallback_reason?: string}"),
-    ("terminate", "null | {already?: boolean, unparked?: boolean, warning?: string}"),
+    ("terminate", "null | {already?: boolean, unparked?: boolean, warning?: string, backend_used?: string, fallback_reason?: string}"),
     (
         "app_state",
         r#"{bundle_id: string, state: "foreground"|"background"|"suspended"|"terminated", running: boolean, pid: number|null,
@@ -827,7 +827,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "appearance",
-        "null | {mode: string, following?: boolean, backend_used?: \"native\"|\"stock\"}",
+        "null | {mode: string, following?: boolean, backend_used?: \"native\"|\"stock\", fallback_reason?: string}",
     ),
     (
         "device_resources",
@@ -860,12 +860,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     // The fields the call set, as given, and the path that set them.
     (
         "status_bar",
-        "null | {backend_used: \"native\"} | {overridden: boolean, overrides: object|null, backend_used?: \"native\"}",
+        "null | {backend_used: \"native\"|\"stock\", fallback_reason?: string} | {overridden: boolean, overrides: object|null, \
+         backend_used?: \"native\"|\"stock\", fallback_reason?: string}",
     ),
     ("clear_status_bar", "null"),
     (
         "content_size",
-        "null | {size: string|null, font_scale?: number|null, commands?: [string], shared_scale_with?: [string], backend_used?: \"native\"}",
+        "null | {size: string|null, font_scale?: number|null, commands?: [string], shared_scale_with?: [string], backend_used?: \"native\"|\"stock\", fallback_reason?: string}",
     ),
     (
         "display_density",

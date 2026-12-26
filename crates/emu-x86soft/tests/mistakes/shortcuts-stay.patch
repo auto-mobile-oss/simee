@@ -1,0 +1,12 @@
+Found by: reclaim no_store_is_lost_when_memory_is_reclaimed
+
+--- a/crates/emu-x86soft/src/mmu.rs
++++ b/crates/emu-x86soft/src/mmu.rs
+@@ -669,7 +669,6 @@ impl Env for Bus<'_> {
+             }
+             self.dropped.push_back((n, s.rip, what));
+         }
+-        self.shortcuts.forget();
+         self.here = None;
+         if self.code.is_some() && what != Flush::Nothing {
+             self.flushes.push(what);

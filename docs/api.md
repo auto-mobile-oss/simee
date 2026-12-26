@@ -264,6 +264,14 @@ captures the default display, while native captures the outer screen. `help` lis
 `"missing"` a path that has an issue and no code yet). A route of a method that has one path
 refuses `backend`: Android's `screenshot` with `display: car` is the head unit's.
 
+**Displays an app creates (Android, #4101).** `screen`, `screenshot`, `tap` and `swipe` also take the key of a display
+an app made or of a developer overlay display: `virtual:<package>:<name>` (`virtual:com.example.app:Second screen`) or
+`overlay:<n>` (`overlay` alone when there is one). `observe {display: "all"}` gives each display's `key`, and an unknown key's
+error lists the ones there are. The key names the same display after the app makes it again, when its id has changed.
+Points and sizes are that display's own pixels. Native goes through the guest agent (API 30 and later; private displays
+too); stock is `input touchscreen -d` and `screencap -d`, and on Android 11 `screencap` has no id for these displays, so a stock
+screenshot says to use native. Other methods refuse the key.
+
 | Method | Android native | Android stock | iOS native | iOS stock |
 | --- | --- | --- | --- | --- |
 | `screenshot` | the console's `screenshot` | `adb exec-out screencap -p` | the framebuffer | `xcrun simctl io screenshot` |
@@ -277,6 +285,22 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `app_ops` | missing (AppOpsManager from an `app_process` server) | `adb shell appops get\|set`, read back; its zero-exit failures are read from the output | n/a | n/a |
 | `notification_policy` | missing (NotificationManager from an `app_process` server) | `adb shell cmd notification allow_listener\|allow_dnd`, `pm grant\|revoke` POST_NOTIFICATIONS (API 33+; the POST_NOTIFICATION op below it, where `enabled: true` sets `default`), read back from `dumpsys package`, `settings get secure` and `dumpsys notification` | n/a | n/a |
 | `privacy` | missing (the guest agent's PackageManager calls) | `adb shell pm grant\|revoke`, `pm set\|clear-permission-flags`, `dumpsys package` and `appops`, read back | CoreSimulator's `setPrivacyAccessForService:` and `resetPrivacyAccessForService:`, read back from TCC.db and locationd's `clients.plist` | `simctl privacy grant\|revoke\|reset` (deny is revoke; the services simctl takes; a change needs a booted device), read back the same way |
+| `location` | n/a | n/a | CoreSimulator's `setLocationWithLatitude:andLongitude:` and `clearSimulatedLocation` | `simctl location set\|clear` |
+| `appearance` | n/a | n/a | CoreSimulator's `setUIInterfaceStyle:`; a read is `defaults` in the device | `simctl ui appearance` |
+| `content_size` | n/a | n/a | CoreSimulator's `setContentSizeCategory:` and `currentContentSizeCategory` | `simctl ui content_size` |
+| `push` | n/a | n/a | CoreSimulator's `sendPushNotificationForBundleID:jsonPayload:` | `simctl push`, the payload in a temporary file |
+| `open_url` | n/a | n/a | CoreSimulator's `openURL:` | `simctl openurl` |
+| `status_bar` | n/a | n/a | CoreSimulator's `overrideStatusBar...` calls and `currentStatusBarOverrides...` | `simctl status_bar override` and `list`; no Wi-Fi mode `not-supported` |
+| `clear_status_bar` | n/a | n/a | CoreSimulator's `clearStatusBarOverrides:` | `simctl status_bar clear` |
+| `install` (iOS) | n/a | n/a | CoreSimulator's `installApplication:withOptions:` | `simctl install` |
+| `uninstall` | n/a | n/a | CoreSimulator's `uninstallApplication:withOptions:` | `simctl uninstall`; whether the app is there is read from `simctl listapps` |
+| `launch` (iOS) | n/a | n/a | CoreSimulator's `launchApplicationWithID:options:` | `simctl launch`, the environment as `SIMCTL_CHILD_` variables |
+| `terminate` | n/a | n/a | CoreSimulator's `terminateApplicationWithID:` | `simctl terminate` |
+| `create` (iOS) | n/a | n/a | CoreSimulator's `createDeviceWithType:runtime:name:` | `simctl create`; simee picks the type and runtime on both |
+| `clone` (iOS) | n/a | n/a | CoreSimulator's `cloneDevice:name:` | `simctl clone`; simee relocates the copy on both |
+| `shutdown` | n/a | n/a | CoreSimulator's `shutdownWithError:`; `force` | `simctl shutdown`; no `force` |
+| `erase` | n/a | n/a | CoreSimulator's `eraseContentsAndSettingsWithError:` | `simctl erase` |
+| `delete` | n/a | n/a | CoreSimulator's `deleteDevice:` | `simctl delete` |
 | `notifications` | simee's guest agent dumping the notification service through its binder (API 30+), no adb shell | `adb shell dumpsys notification --noredact`, the `Notification List:` read into one notification type | Notification Center, opened with simee's input and read by `observe`'s helper | missing (simctl lists no notifications) |
 | `notification` | the list as `notifications`; the shade through `observe`'s UI reader (`global_action`, `act`) | the list as `notifications`; the shade opened with `cmd statusbar`, read by `uiautomator dump` and driven by `input` | Notification Center through `observe`'s helper and simee's HID | missing (simctl has no input) |
 | `notification_post` | the guest agent running the notification service's `post` shell command through its binder (API 30+), read back from the dump by tag; a `picture` is pushed over adb first | `adb shell cmd notification post [-S bigpicture --picture file://…] [-t title] <tag> <text>`, read back from `dumpsys notification` (`cmd` exits 0 on failure) | n/a | n/a |
@@ -535,7 +559,8 @@ simee explore emulator-5554 com.example.app --mode validate         # do the kno
 
 - **`explore` really presses.** A button that sends, buys or deletes does so: use a test account, or `--dry-run`
   first, which lists what would be pressed. It leaves text fields and switches alone, accepts permission prompts,
-  goes back from a screen with nothing left, and starts the app again when a press leaves it.
+  goes back from a screen with nothing left, and starts the app again when a press leaves it. On Android it puts an
+  open keyboard away first; it never presses one.
 - **To learn from your own calls instead**, `nav_graph {action: "record"}` keeps where each `tap`, `swipe`,
   `button`, `key`, `open_url` and `launch` sent to the device led, until `stop`. Each takes two or three screen reads longer.
 - **A screen's id is a name simee read off it**: its title, its selected tab or its activity. It is a guess, in
@@ -564,7 +589,7 @@ an element", and may name a field by the caption before it.
 
 | `kind` | What it is | How it is set |
 | --- | --- | --- |
-| `text` | A text field | Its text is replaced; an empty `value` clears it. |
+| `text` | A text field, or a chip that opens one where it stands (the hour and minute of Android's time picker) | Its text is replaced; an empty `value` clears it. A chip is tapped first. |
 | `switch` | A switch, checkbox or radio button, with `selected` | Tapped when it is in the other state. |
 | `wheel` | An iOS picker wheel | Turned a row at a time until it names `value`. |
 | `menu` | A spinner, a menu, or anything else that opens on a tap | Opened, and the choice with exactly that text tapped; a long list is scrolled. |
@@ -864,7 +889,8 @@ SystemUI, keyboard or background-kill policy. Overlay categories and force dark 
 older guest the fields read `null` and asking for one is an error. `rotate` with `lock` (true turns
 auto-rotate off: `accelerometer_rotation 0`) or `user_rotation` (0 upright, 1 90°, 2 180°, 3 270°
 clockwise: the side a locked display holds) sets those settings over adb instead of turning, and
-returns `{locked, user_rotation}` as read back. Only the stock path exists (#2428): `native`,
+returns `{locked, user_rotation}` as read back; a side set while auto-rotate is on turns nothing until the
+lock is on, and a `note` says so. Only the stock path exists (#2428): `native`,
 the same over the guest channel, is missing, so `auto` runs stock. `simee display-profile <device>
 [--cutout ..] [--nav-mode ..] [--oem ..] [--force-dark true|false] [--backend ..]` and `simee rotate
 <device> [--lock true|false] [--user-rotation 0-3]` call them.

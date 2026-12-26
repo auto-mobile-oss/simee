@@ -11,3 +11,4 @@
 - `fake.rs` (feature `testing`: a `Renderer` on a function table that only keeps the books of contexts, resources and ring threads, for `simee-emu-vmm`'s GPU device tests)
 - `metal.rs` (the `-gpu metal` present path (#356, docs/research/metal-present.md): a frame copied on the GPU from the renderer's color buffer into an IOSurface)
 - `metal4.rs` (keeps KosmicKrisp from the shared events a Metal 4 queue can't signal (#5215, docs/research/metal4-events.md))
+- `shm.rs` (macOS: the renderer's shared memory has no name, so none of it outlives the process (#5219))

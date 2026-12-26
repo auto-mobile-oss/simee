@@ -189,7 +189,7 @@ reason for each one. 2026-12-25, 2 vCPUs and 2 GB, gate off:
 | Phone | API 36 `google_apis` | 54 | 53 | `deviceSnapshot` ([#173](https://github.com/auto-mobile-oss/simee/issues/173)), which fails on every form factor |
 | Tablet | the same | 54 | 53 | none other |
 | Foldable | the same, as a Pixel Fold | 61 | 60 | none other, since emu folds on x86 (#5274, [its run](https://github.com/auto-mobile-oss/simee/actions/runs/51860907916)) |
-| TV | API 36 `android-tv` | 54 | 45 | rotation (2), `recentApps`, `phoneCall` (2), `openLink` and the lock screen, which a TV doesn't have; `systemTray` opens the panel and AutoMobile doesn't see it; in some runs also simee's `app_ops` step, since the image puts the `SCHEDULE_EXACT_ALARM` op back to `default` right after it is set |
+| TV | API 36 `android-tv` | 54 | 45 | rotation (2), `recentApps`, `phoneCall` (2), `openLink` and the lock screen, which a TV doesn't have; `systemTray` opens the panel and AutoMobile doesn't see it |
 | Watch | API 36 `android-wear-signed` | 54 | 48 | rotation (2), `recentApps` and `openLink`, which a watch doesn't have; `systemTray`: AutoMobile takes the watch face for an app |
 | Car | API 36.1 `android-automotive` | 54 | 49 | rotation (2); `recentApps` and `systemTray` open and AutoMobile doesn't see it |
 
@@ -202,7 +202,7 @@ fail, and `captureAudio` and `injectAudioInput` too, since emu has no gRPC servi
 
 These used other AutoMobile versions and shorter or longer tool lists, so their totals don't compare
 with the ones above: 38 of 41 (2026-11-24), 38 of 44 on API 37 (November), 40 of 41 on a folded
-Pixel Fold AVD without the audio tools, and 41 of 44 on a Linux host in software mode (2026-11-26, 0.0.96). On an arm64
+Pixel Fold AVD without the audio tools, and 41 of 44 on a Linux host in software mode, in QEMU (2026-11-26, 0.0.96). On an arm64
 host, tablet, foldable, watch, TV, car, XR and glasses images have not been rerun
 ([#3275](https://github.com/auto-mobile-oss/simee/issues/3275)).
 
@@ -254,12 +254,12 @@ was handled worse: a `tap` off the screen, which AutoMobile refuses
 number of nodes as CtrlProxy's tree on three screens
 ([#4462](https://github.com/auto-mobile-oss/simee/issues/4462)).
 
-Not covered at all: iOS 26.5 (its runtime isn't installed), physical devices, and images below API 29, which
+Not covered at all: iOS before 27.2 (no longer tested, [ios-versions.md](ios-versions.md)), physical devices, and images below API 29, which
 simee's emulator refuses.
 
 ## The full tool sweep, iOS 26.5
 
-Date: 2026-11-22. Device: `simee-harness` (D678D16A-EEDB-4AC6-BD22-FEE35C863FC8), iPhone 17, iOS 26.5,
+A record of that day: iOS 26.5 is no longer tested. Date: 2026-11-22. Device: `simee-harness` (D678D16A-EEDB-4AC6-BD22-FEE35C863FC8), iPhone 17, iOS 26.5,
 booted headless by simee. auto-mobile 0.0.95+g9064fa8e989a run from source (`bun src/index.ts --cli`)
 through one private daemon (its own socket, PID, lock, token, data, log and DB paths, same setup as
 `scripts/automobile-harness.sh`), with Xcode 26.6. The host load average ran from 470 to 730 during the sweep.

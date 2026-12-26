@@ -51,6 +51,7 @@ fun interface UrlOpener {
 class PrototypeLinksModule(private val opener: UrlOpener) : PrototypePlatformModule {
   override val name = "links"
   override val capability = "prototype_platform_links_v1"
+  override val supportsSimulation = true
   override val events = emptyFlow<PlatformEvent>()
   override val state = MutableStateFlow(JsonObject(emptyMap())).asStateFlow()
 

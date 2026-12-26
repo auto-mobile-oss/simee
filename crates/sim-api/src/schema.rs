@@ -1251,10 +1251,6 @@ fn property(method: &str, param: &Param) -> Value {
     if param.name == "frame" && matches!(method, "tap" | "swipe") {
         notes.push("observe's epoch:seq; a stale one is refused".to_owned());
     }
-    // Two backends (#2428): one note for every method that takes it.
-    if param.name == "backend" {
-        notes.push(sim_core::backend::Requested::NOTE.to_owned());
-    }
     if let Some(only) = param.only {
         notes.push(format!("{only} only"));
     }
@@ -1376,7 +1372,10 @@ mod tests {
         assert_eq!(tap["required"], json!(["device"]), "a point or a selector");
         assert_eq!(tap["properties"]["x"]["type"], "number");
         assert_eq!(tap["properties"]["hold_ms"]["type"], "integer");
-        assert_eq!(tap["properties"]["display"]["enum"], json!(["main", "outer", "inner", "carplay", "car"]));
+        // Android's app-created displays have keys of their own (#4101): the names, but no closed list.
+        assert_eq!(tap["properties"]["display"]["type"], "string");
+        assert_eq!(tap["properties"]["display"]["description"], "main|outer|inner|carplay|car|<key>");
+        assert_eq!(schema("scroll")["properties"]["display"]["enum"][0], "main");
         assert_eq!(tap["properties"]["device"]["description"], "UDID, name or `booted`");
         assert_eq!(schema("devices").get("required"), None, "every parameter is optional");
         assert_eq!(schema("help"), json!({"type": "object", "properties": {}}));
@@ -1399,14 +1398,14 @@ mod tests {
         assert_eq!(boot["properties"]["env"]["type"], "object");
         assert_eq!(boot["properties"]["settle_foreground"]["default"], true);
         // #223: leaving `profile` out applies none, so the schema names the profiles without defaulting to one.
-        let profiles = json!(["slim", "automobile"]);
+        let profiles = json!(["slim", "slim-wallpaper", "automobile"]);
         assert_eq!((boot["properties"]["profile"].get("default"), &boot["properties"]["profile"]["enum"]), (None, &profiles));
         assert_eq!(schema("boot_many")["properties"]["profile"]["enum"], profiles);
         // #871: `create` writes one before the first boot, as AutoMobile does; no default either.
         let create = schema("create");
         assert_eq!((create["properties"]["profile"].get("default"), &create["properties"]["profile"]["enum"]), (None, &profiles));
         assert_eq!(create["properties"]["profile"]["description"], "iOS only");
-        // `profile`'s `name(slim|automobile)` has no `?`: the dispatcher requires it.
+        // `profile`'s `name(slim|slim-wallpaper|automobile)` has no `?`: the dispatcher requires it.
         // A quoted single value on an optional parameter is its one choice, not a default.
         let quoted = parse_atom("kind?(\"x\")", None).expect("a parameter");
         assert_eq!((quoted.optional, quoted.choices, quoted.default), (true, vec![json!("x")], None));
@@ -1811,7 +1810,7 @@ mod tests {
         let boot = schema("boot");
         assert_eq!(
             (boot["properties"]["profile"].get("default"), &boot["properties"]["profile"]["enum"]),
-            (None, &json!(["slim", "automobile"]))
+            (None, &json!(["slim", "slim-wallpaper", "automobile"]))
         );
         #[cfg(target_os = "macos")]
         assert_ne!(

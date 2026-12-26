@@ -108,6 +108,8 @@
 //
 // And what no emulated input device sends (#4785): `pointer`'s mouse hover and `stylus`' tilt, as
 // {"v","op":"motion",..} (the `Motion` class says the fields).
+//   {"v","op":"capture","display":<logical id>,"layer_stack":<n>,"width","height"}
+//     -> {"ok":true,"width","height","png":<base64>}: a display's picture (the `Capture` class).
 //
 // And `tasks`' native path (#2483): the activity service's own dump through `svc` (as above,
 // `dumpsys activity activities`, and only that section), which ActivityTaskManagerService prints;
@@ -150,11 +152,18 @@
 // client. Replies {"ok":true,"result":<AUDIOFOCUS_REQUEST_*>,"held":<simee holds focus after>,
 // "was_held":<it did before>}. A failure is "requestAudioFocus|abandonAudioFocus: <exception>".
 //
+// And `locale`'s right-to-left switch (#164): Android works the layout direction out only when its
+// configuration gets locales, so `debug.force_rtl` alone moves nothing. As Developer options'
+// "Force RTL layout direction" does, this hands the configuration its own locales again:
+//   {"v","op":"direction"}
+// Replies {"ok":true,"rtl":<the direction in force after>}. A failure is "direction: <exception>".
+//
 // Lines on stdout (the log the host polls): "simee-settings ready pid=<pid> api=<sdk> version=<v>",
 // or "simee-settings error <code>: <why>" before exiting.
 
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.net.LocalServerSocket;
 import android.net.Uri;
 import android.net.LocalSocket;
@@ -216,6 +225,10 @@ public final class SimeeSettings {
     static final Object LOCK = new Object();
 
     public static void main(String[] args) {
+        if (args.length == 2 && args[0].equals("pin")) {
+            Pin.run(args[1]);
+            return;
+        }
         version = args.length > 0 ? args[0] : "dev";
         Thread.setDefaultUncaughtExceptionHandler((thread, e) -> fail("crash", "thread " + thread.getName() + ": " + describe(e), 5));
         LocalServerSocket server;
@@ -532,6 +545,12 @@ public final class SimeeSettings {
         if (op.equals("audio_focus")) {
             return AudioFocus.run(req);
         }
+        if (op.equals("direction")) {
+            return Direction.apply();
+        }
+        if (op.equals("capture")) {
+            return Capture.run(req);
+        }
         if (op.equals("motion")) {
             return Motion.run(req);
         }
@@ -663,6 +682,38 @@ public final class SimeeSettings {
     static JSONObject thrown(String call, Exception e) {
         String msg = e.getMessage();
         return error("failed", call + ": " + e.getClass().getName() + (msg == null ? "" : ": " + msg));
+    }
+
+    static final class Direction {
+        static JSONObject apply() throws Exception {
+            try {
+                Object am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null);
+                Method read = method(am, "getConfiguration", 0);
+                Configuration now = (Configuration) invoke(read, am);
+                // Nothing but the locales, whose setter takes the direction from them and the property.
+                Configuration change = new Configuration();
+                Configuration.class.getMethod("unset").invoke(change);
+                change.setLocales(now.getLocales());
+                // API 31 names the caller too.
+                Method update = method(am, "updatePersistentConfigurationWithAttribution", 3);
+                if (update != null) {
+                    invoke(update, am, change, Intents.SHELL_PACKAGE, null);
+                } else {
+                    update = method(am, "updatePersistentConfiguration", 1);
+                    if (update == null) {
+                        return error("failed", "direction: IActivityManager on API " + Build.VERSION.SDK_INT + " has no updatePersistentConfiguration");
+                    }
+                    invoke(update, am, change);
+                }
+                Configuration after = (Configuration) invoke(read, am);
+                JSONObject out = new JSONObject();
+                out.put("ok", true);
+                out.put("rtl", after.getLayoutDirection() == android.view.View.LAYOUT_DIRECTION_RTL);
+                return out;
+            } catch (Exception e) {
+                return thrown("direction", e);
+            }
+        }
     }
 
     static final class Intents {
@@ -1936,6 +1987,31 @@ public final class SimeeSettings {
         }
     }
 
+    /**
+     * A process of its own, run as an app's uid (#3050): asks the launcher to pin one of that app's
+     * widgets, which the appwidget service takes only from the app itself, in front.
+     */
+    static final class Pin {
+        static void run(String flat) {
+            String said;
+            try {
+                ComponentName provider = ComponentName.unflattenFromString(flat);
+                Object svc = systemService("appwidget", "com.android.internal.appwidget.IAppWidgetService$Stub");
+                if (!Boolean.TRUE.equals(invoke(Widgets.need(svc, "isRequestPinAppWidgetSupported", 0), svc))) {
+                    said = "unsupported";
+                } else {
+                    Object asked = invoke(Widgets.need(svc, "requestPinAppWidget", 4), svc, provider.getPackageName(), provider, null, null);
+                    said = Boolean.TRUE.equals(asked) ? "asked" : "error the appwidget service refused the request";
+                }
+            } catch (Throwable t) {
+                said = "error " + describe(t).replace('\n', ' ');
+            }
+            System.out.println("simee-pin " + said);
+            System.out.flush();
+            System.exit(0);
+        }
+    }
+
     // ---- logs (#2477) ---------------------------------------------------------------------------
 
     static final class Logs {
@@ -2294,9 +2370,103 @@ public final class SimeeSettings {
             at.pressure = (float) e.getDouble("pressure");
             at.size = 1f;
             at.setAxisValue(android.view.MotionEvent.AXIS_TILT, (float) req.getDouble("tilt"));
-            return android.view.MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1,
+            android.view.MotionEvent event = android.view.MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1,
                     new android.view.MotionEvent.PointerProperties[] {pointer}, new android.view.MotionEvent.PointerCoords[] {at},
                     0, req.getInt("buttons"), 1f, 1f, 0, 0, req.getInt("source"), 0);
+            int display = req.optInt("display", 0);
+            if (display != 0) {
+                android.view.InputEvent.class.getMethod("setDisplayId", int.class).invoke(event, display);
+            }
+            return event;
+        }
+    }
+
+    // ---- capture (#4101) -------------------------------------------------------------------------
+
+    /**
+     * One display's picture, an app's private one included, which no display API shows shell:
+     * Android 14's window manager captures any display by id, and before it SurfaceFlinger mirrors a
+     * layer stack into a display of the caller's.
+     */
+    static final class Capture {
+        /** How long the mirror gets to show its first frame. */
+        static final long FRAME_WAIT_MS = 2_000;
+
+        static JSONObject run(JSONObject req) throws Exception {
+            android.graphics.Bitmap shot;
+            try {
+                shot = Build.VERSION.SDK_INT >= 34 ? byWindowManager(req.getInt("display"))
+                        : byMirror(req.getInt("layer_stack"), req.getInt("width"), req.getInt("height"));
+            } catch (Exception e) {
+                return thrown("capture", e);
+            }
+            if (shot == null) {
+                return error("failed", "the guest gave no picture of display " + req.getInt("display"));
+            }
+            ByteArrayOutputStream png = new ByteArrayOutputStream();
+            shot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, png);
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("width", shot.getWidth());
+            out.put("height", shot.getHeight());
+            out.put("png", android.util.Base64.encodeToString(png.toByteArray(), android.util.Base64.NO_WRAP));
+            return out;
+        }
+
+        static android.graphics.Bitmap byWindowManager(int display) throws Exception {
+            Object wm = systemService("window", "android.view.IWindowManager$Stub");
+            Method capture = method(wm, "captureDisplay", 3);
+            if (capture == null) {
+                throw new IllegalStateException("API " + Build.VERSION.SDK_INT + "'s window manager has no captureDisplay this agent knows");
+            }
+            Object listener = capture.getParameterTypes()[2].getDeclaringClass().getMethod("createSyncCaptureListener").invoke(null);
+            invoke(capture, wm, display, null, listener);
+            Object buffer = invoke(listener.getClass().getMethod("getBuffer"), listener);
+            if (buffer == null) {
+                return null;
+            }
+            android.graphics.Bitmap shown = (android.graphics.Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
+            return shown == null ? null : shown.copy(android.graphics.Bitmap.Config.ARGB_8888, false);
+        }
+
+        static android.graphics.Bitmap byMirror(int stack, int width, int height) throws Exception {
+            Class<?> control = Class.forName("android.view.SurfaceControl");
+            android.graphics.Rect all = new android.graphics.Rect(0, 0, width, height);
+            try (android.media.ImageReader reader =
+                    android.media.ImageReader.newInstance(width, height, android.graphics.PixelFormat.RGBA_8888, 2)) {
+                IBinder mirror = (IBinder) control.getMethod("createDisplay", String.class, boolean.class).invoke(null, "simee", false);
+                try {
+                    control.getMethod("openTransaction").invoke(null);
+                    try {
+                        control.getMethod("setDisplaySurface", IBinder.class, android.view.Surface.class).invoke(null, mirror, reader.getSurface());
+                        control.getMethod("setDisplayProjection", IBinder.class, int.class, android.graphics.Rect.class, android.graphics.Rect.class)
+                                .invoke(null, mirror, 0, all, all);
+                        control.getMethod("setDisplayLayerStack", IBinder.class, int.class).invoke(null, mirror, stack);
+                    } finally {
+                        control.getMethod("closeTransaction").invoke(null);
+                    }
+                    long until = SystemClock.uptimeMillis() + FRAME_WAIT_MS;
+                    while (SystemClock.uptimeMillis() < until) {
+                        try (android.media.Image image = reader.acquireLatestImage()) {
+                            if (image != null) {
+                                return copy(image, width, height);
+                            }
+                        }
+                        Thread.sleep(5);
+                    }
+                    return null;
+                } finally {
+                    control.getMethod("destroyDisplay", IBinder.class).invoke(null, mirror);
+                }
+            }
+        }
+
+        static android.graphics.Bitmap copy(android.media.Image image, int width, int height) {
+            android.media.Image.Plane plane = image.getPlanes()[0];
+            android.graphics.Bitmap rows = android.graphics.Bitmap.createBitmap(
+                    plane.getRowStride() / plane.getPixelStride(), height, android.graphics.Bitmap.Config.ARGB_8888);
+            rows.copyPixelsFromBuffer(plane.getBuffer());
+            return android.graphics.Bitmap.createBitmap(rows, 0, 0, width, height);
         }
     }
 }

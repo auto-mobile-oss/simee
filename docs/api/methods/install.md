@@ -6,6 +6,6 @@
 - **Physical devices:** yes
 - **MCP toolsets:** `core`, `apps`
 - **MCP task:** yes (a Tasks client gets a task, not a blocked call)
-- **Parameters:** `device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, allow_destructive_recovery?, backend?(auto|native|stock); iOS: set?`
+- **Parameters:** `device, path | existing, if_changed?, reset_data?, backend?(auto|native|stock); Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, allow_destructive_recovery?; iOS: set?`
 
 Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer

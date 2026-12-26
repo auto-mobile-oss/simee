@@ -120,6 +120,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 
 import org.json.JSONObject;
 
@@ -1118,6 +1119,43 @@ public final class SimeeUi {
         return null;
     }
 
+    /** The key Compose offers a node's `Modifier.testTag` under (`ExtraDataTestTagKey`). */
+    static final String COMPOSE_TEST_TAG = TEST_TAG_KEYS[0];
+
+    /**
+     * A node's test tag. Compose doesn't send it with the node: it names the key among the extras
+     * the node offers (`getAvailableExtraData`) and fills it in for a reader that asks (`ask`, a
+     * call into the app; its answer is the extras then). One call for each node with a tag, and
+     * none when the app set `testTagsAsResourceId`: the resource id `rid` of a Compose node is
+     * then its tag, and Compose gives its nodes no other.
+     */
+    static String testTag(Map<String, ?> sent, List<String> offered, String rid, Function<String, Map<String, String>> ask) {
+        String tag = testTag(sent);
+        String key = tag == null ? testTagKey(offered) : null;
+        if (key == null) {
+            return tag;
+        }
+        return key.equals(COMPOSE_TEST_TAG) && rid != null ? rid : testTag(ask.apply(key));
+    }
+
+    /** The key a test tag is offered under, in `testTag`'s order; null when none is. */
+    static String testTagKey(List<String> offered) {
+        if (offered == null) {
+            return null;
+        }
+        for (String key : TEST_TAG_KEYS) {
+            if (offered.contains(key)) {
+                return key;
+            }
+        }
+        for (String key : offered) {
+            if (key != null && key.toLowerCase(Locale.ROOT).contains("testtag")) {
+                return key;
+            }
+        }
+        return null;
+    }
+
     /** What a guarded read gave: its value, or `skipped` when it ran out of time or its key is quarantined. */
     static final class Read<T> {
         final T value;
@@ -1780,7 +1818,6 @@ public final class SimeeUi {
         if (Build.VERSION.SDK_INT >= 34) {
             nat.put("container-title", nz(n.getContainerTitle()));
         }
-        nat.put("test-tag", testTag(extras(n)));
         AccessibilityNodeInfo.RangeInfo range = n.getRangeInfo();
         if (range != null) {
             TreeMap<String, Object> r = obj();
@@ -1822,6 +1859,8 @@ public final class SimeeUi {
         if (n.getDrawingOrder() != 0) {
             nat.put("drawing-order", (long) n.getDrawingOrder());
         }
+        // Last: asking for the tag reads the node again, and a frame's fields are of one read.
+        nat.put("test-tag", testTag(extras(n), offeredExtras(n), rid, key -> askExtra(n, key)));
         m.put("native", nat);
         return m;
     }
@@ -1838,6 +1877,24 @@ public final class SimeeUi {
         try {
             Bundle b = n.getExtras();
             return b == null ? null : nz(b.getCharSequence(name));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** The extras `n` has for a reader that asks (API 26); null when there are none or they can't be read. */
+    static List<String> offeredExtras(AccessibilityNodeInfo n) {
+        try {
+            return Build.VERSION.SDK_INT >= 26 ? n.getAvailableExtraData() : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** `n`'s extras once its app has been asked for `key`; null when the node is gone. */
+    static Map<String, String> askExtra(AccessibilityNodeInfo n, String key) {
+        try {
+            return n.refreshWithExtraData(key, new Bundle()) ? extras(n) : null;
         } catch (RuntimeException e) {
             return null;
         }
@@ -1991,6 +2048,28 @@ public final class SimeeUi {
         }
     }
 
+    static final java.util.regex.Pattern APP_DISPLAY = java.util.regex.Pattern.compile("virtual:([^,:]+),\\d+,(.+),\\d+");
+
+    /**
+     * The name `tap`, `swipe` and `screenshot` take for an overlay display or one an app created
+     * (#4101), which outlives its id: `overlay:<n>`, `virtual:<package>:<name>`. Null for a built-in
+     * display, and one a recording made as shell. `sim_core::display_inventory` reads the same.
+     */
+    static String displayKey(int id) {
+        try {
+            Object info = displayManager.getClass().getMethod("getDisplayInfo", int.class).invoke(displayManager, id);
+            String unique = (String) info.getClass().getField("uniqueId").get(info);
+            if (unique.startsWith("overlay:")) {
+                return unique;
+            }
+            java.util.regex.Matcher made = APP_DISPLAY.matcher(unique);
+            String key = made.matches() ? "virtual:" + made.group(1) + ":" + made.group(2) : unique;
+            return key.matches("virtual:[^,:]+:.+") && !key.startsWith("virtual:com.android.shell:") ? key : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /**
      * Each display a window is on that can be read, by id: id, real size (`getRealSize`, which is
      * the logical size: `wm size` applied and turned with the rotation, the pixels a tap is in),
@@ -2016,6 +2095,10 @@ public final class SimeeUi {
                 j.put("height", (long) size.y);
                 j.put("scale", m.densityDpi / 160.0);
                 j.put("rotation", (long) d.getRotation());
+                String key = displayKey(id);
+                if (key != null) {
+                    j.put("key", key);
+                }
                 out.put(id, j);
                 shown.put(id, d);
             } catch (Throwable t) {

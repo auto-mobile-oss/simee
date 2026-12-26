@@ -1,7 +1,7 @@
 name: x86 coverage
 
 # Which x86 instructions an Android guest executes, for simee's own CPU translator (#4832,
-# docs/research/x86-coverage.md): scripts/bench/x86-coverage.sh boots each image in software mode and
+# docs/research/x86-coverage.md): scripts/bench/x86-coverage.sh boots each image in QEMU's TCG and
 # counts every block with QEMU's own log and `hotblocks` plugin. By hand only, never a required
 # check: `gh workflow run x86-coverage.yml --ref <branch>`. The artifacts hold counts, nothing of
 # the images.

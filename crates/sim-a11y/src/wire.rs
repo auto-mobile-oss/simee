@@ -283,6 +283,10 @@ impl Message {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Display {
     pub id: i64,
+    /// Android: the name `tap`, `swipe` and `screenshot` take for an overlay display or one an app
+    /// created (`overlay:1`, `virtual:<package>:<name>`, #4101); absent for a built-in display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// Size in pixels as the display is turned.
     pub width: i32,
     pub height: i32,
@@ -458,6 +462,9 @@ pub struct Node {
     pub actions: Vec<String>,
     #[serde(default)]
     pub order: u32,
+    /// [`A11yNode::visible`]: only `false` is sent (#4264). Not hashed, as a field added after v1.
+    #[serde(default = "super::shown", skip_serializing_if = "super::is_shown")]
+    pub visible: bool,
     /// Platform-only fields: Android's `flags`, `text`, `desc`, `class`... (`docs/observe.md`).
     #[serde(default)]
     pub native: BTreeMap<String, Value>,
@@ -767,6 +774,7 @@ impl Node {
         n.checked = self.checked;
         n.heading = self.heading;
         n.actions = self.actions.clone();
+        n.visible = self.visible;
         n.native = self.native.clone();
         n
     }
@@ -796,6 +804,7 @@ impl Node {
                 heading: n.heading,
                 actions: n.actions.clone(),
                 order: at,
+                visible: n.visible,
                 native: n.native.clone(),
                 children,
             }
