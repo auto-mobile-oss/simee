@@ -280,7 +280,10 @@ class Use:
             self.emu = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, **env})
         self.completed = None
         if started := getattr(self, "started", None):
-            time.sleep(0.2)
+            # `perf` follows the threads there are: before the vCPU's own there is nothing to see.
+            until = time.monotonic() + 30
+            while not self.has_vcpu() and time.monotonic() < until:
+                time.sleep(0.05)
             started()
         while time.monotonic() - self.began < BOOT_LIMIT and self.emu.poll() is None:
             if b"emu: boot completed in" in self.log.read_bytes():
@@ -794,6 +797,10 @@ class Use:
         self.trying(arm, what, step)
         self.recorded(perf, arm, name, what, time.monotonic() - began, cpu_seconds(self.emu.pid) - before)
 
+    def has_vcpu(self):
+        names = [n for pid in children(self.emu.pid) for n in Path(f"/proc/{pid}/task").glob("*/comm")]
+        return any(n.exists() and n.read_text().startswith("vcpu") for n in names)
+
     def record(self):
         pids = ",".join(map(str, children(self.emu.pid)))
         perf = ["perf", "record", "-q", "-F", str(HERTZ), "-e", "cpu-clock", "-o", str(OUT / "perf.data"), "-p", pids]
@@ -821,6 +828,8 @@ class Use:
             if vcpu:
                 symbols[dso, symbol] = symbols.get((dso, symbol), 0) + n
         lines = [f"### {arm}: {what}: {took:.1f} s, {used:.1f} s of host CPU", ""]
+        if not threads.get("vCPUs"):
+            raise RuntimeError(f"{arm} {what}: perf saw no vCPU")
         lines += ["  ".join(f"{t} {n / HERTZ:.2f}" for t, n in sorted(threads.items(), key=lambda x: -x[1])[:12]), ""]
         lines += [f"{n / HERTZ:7.2f} s  {dso[:24]:24}  {symbol[:120]}" for (dso, symbol), n in sorted(symbols.items(), key=lambda x: -x[1])[:35]]
         with (OUT / "profiles.md").open("a") as to:
