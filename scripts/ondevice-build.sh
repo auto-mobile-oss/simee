@@ -192,6 +192,13 @@ xcode_version() {
   xcodebuild -version | awk 'NR == 1 { split($2, v, "."); print v[1] "." (v[2] == "" ? 0 : v[2]) }'
 }
 
+# The contract the prototype agent carries, as an untracked Swift file among its sources (#4056).
+write_prototype_contract() {
+  local agent="$root/ondevice/ios/prototype-agent" schemas="$root/ondevice/schemas"
+  "$agent/contract-swift.sh" "$agent/Sources/AutoMobilePrototypeAgentCore/PrototypeContractData.swift" \
+    "$schemas/prototype-spec-contract.json" "$schemas/prototype-platform-permissions.json"
+}
+
 # The prototype agent (ondevice/ios/prototype-agent, #2528), as upstream's
 # scripts/ios/prototype-agent-build.sh builds it: Loader.c and every Swift source of the agent and
 # its UIKit-free core in one module, plus the effect presets compiled to a metallib and embedded as
@@ -199,6 +206,7 @@ xcode_version() {
 # architecture and the iOS 17 simulator, then ad-hoc signed (a simulator loads an ad-hoc signed
 # library; code signing keeps it off physical devices). Prints `prototype-agent-dylib <path>`.
 build_prototype_agent() {
+  write_prototype_contract
   local dir=$1 src="$root/ondevice/ios/prototype-agent" sdk target gen
   mkdir -p "$dir"
   sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
@@ -349,6 +357,7 @@ build_ios() {
   # ondevice/test/fixtures).
   if ((run_tests)); then
     local pkg
+    write_prototype_contract
     for pkg in sdk-wire control-proxy prototype-agent; do
       swift test --package-path "$root/ondevice/ios/$pkg" --scratch-path "$out/ios/spm-$pkg" >&2
     done

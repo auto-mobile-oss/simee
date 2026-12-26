@@ -248,12 +248,12 @@ def main():
         "filegroup(\n    name = \"ondevice_test_data\",\n"
         '    srcs = glob([\n        "ondevice/benchmark/**",\n        "ondevice/schemas/**",\n        "ondevice/test/**",\n    ]),\n'
         '    visibility = ["//ondevice:__subpackages__"],\n)\n'
-        "\n# The JSON schemas the Android protocol module carries as Java resources.\n"
+        "\n# The JSON schemas the Android protocol module carries as Java resources and the iOS prototype agent as text.\n"
         "filegroup(\n    name = \"ondevice_schemas\",\n"
         '    srcs = [\n'
         + "".join(f'        "ondevice/schemas/prototype-{n}.json",\n' for n in ("asset-contract", "platform-permissions", "spec-contract"))
         + "    ],\n"
-        '    visibility = ["//ondevice/android/protocol:__pkg__"],\n)\n'
+        '    visibility = [\n        "//ondevice/android/protocol:__pkg__",\n        "//ondevice/ios/prototype-agent:__pkg__",\n    ],\n)\n'
     )
     for g, (srcs, d) in sorted(root_groups.items()):
         literal = [s for s in srcs if s.startswith('"')]

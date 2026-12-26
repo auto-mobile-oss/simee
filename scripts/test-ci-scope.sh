@@ -41,6 +41,9 @@ cases = [
     # time (#3951): a file that names one runs `linux` (#3945's empty_state.rs), one that doesn't doesn't.
     ("docs/android.md", {"linux"}),  # apps/emu's tests read it at run time
     ("ondevice/test/fixtures/prototype-bundle/corpus.json", {"linux", "ondevice"}),  # sim-prototype's tests
+    # ondevice/ links to both (#4056).
+    ("crates/sim-prototype/contract/prototype-spec-contract.json", {"lint", "mac", "desktop", "desktop_mac", "streaming", "streaming_mac", "arm64", "linux", "ondevice"}),
+    ("crates/sim-prototype/testdata/prototype-spec/corpus.json", {"lint", "mac", "desktop", "desktop_mac", "streaming", "streaming_mac", "arm64", "linux", "ondevice"}),
     # Read through `format!("{}/../../ondevice/..", env!("CARGO_MANIFEST_DIR"))` (#4008), a placeholder counting its directory.
     ("ondevice/test/fixtures/ime-commit-contract.json", {"linux", "ondevice"}),
     ("ondevice/test/fixtures/pinch-golden-vectors.json", {"linux", "ondevice"}),
