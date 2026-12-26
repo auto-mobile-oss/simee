@@ -4876,12 +4876,13 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     if trace.is_none() && log.is_none() && !crate::metrics::enabled() {
         return call_untraced(s, method, p);
     }
+    let refused = crate::metrics::refused();
     let started = std::time::Instant::now();
     let result = call_untraced(s, method, p);
     if let Some(trace) = trace {
         crate::call_trace::append(&trace, &crate::call_trace::line(method, p, started.elapsed(), &result));
     }
-    crate::metrics::record_call(method, started.elapsed(), &result);
+    crate::metrics::record_call(method, started.elapsed(), &result, refused);
     if let Some(log) = log {
         log.finish(method, p, started.elapsed(), &result);
     }
@@ -5092,10 +5093,15 @@ fn ensure_unparked(s: &mut Session, method: &str, p: &Value, passive: bool) -> R
         Ok((platform, query)) => {
             // Asked only of a call that would wake a parked device (#4541).
             let refuse = || crate::refuse_early::refuse(platform, method, p);
-            match platform {
+            let started = std::time::Instant::now();
+            let prior = match platform {
                 Platform::Ios => crate::ios::ensure_unparked(&mut s.ios, &query, method, passive, &refuse),
                 Platform::Android => crate::android_park::ensure_unparked(&mut s.android, &query, method, passive, &refuse),
+            };
+            if let Ok(Prior::Unparked { .. }) = prior {
+                crate::farm_metrics::unparked(platform, started.elapsed());
             }
+            prior
         }
         _ => Ok(Prior::Untouched),
     }
@@ -5428,10 +5434,15 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         let _ = t.booting();
     }
     let booted = booting.clone();
+    let timed =
+        booting.as_ref().and_then(|(udid, at)| crate::farm_metrics::Boot::begin(*at, udid, p, s.ios.set().ok()?, s.android.backend()));
     let result = match booting {
         Some((udid, platform)) if has_call_hooks() => boot_watched(s, p, udid, platform)?,
         _ => dispatch(s, method, p)?,
     };
+    if let Some(timed) = timed {
+        timed.done(&result);
+    }
     if let Some((udid, platform)) = booted {
         crate::storage::note_booted(s, platform, &[udid]);
     }
@@ -5943,6 +5954,8 @@ impl Booter for Fleet {
     }
 
     fn boot_many(&self, p: &Value, hook: &dyn BootHook) -> Result<Value, String> {
+        let set = self.ios_set.clone().ok().flatten();
+        let hook = &crate::farm_metrics::Timed::new(hook, p, self.clones.is_some(), set, &self.android);
         match &self.clones {
             Some(plan) => crate::ios::boot_many_cloning(&mut self.session().ios, p, hook, plan),
             None => boot_many_hooked(&mut self.session(), p, hook),

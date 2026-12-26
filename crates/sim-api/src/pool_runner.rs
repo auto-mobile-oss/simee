@@ -334,6 +334,14 @@ fn load_book(state: &Path, name: &str) -> Result<Book, String> {
     }
 }
 
+/// How many members of each pool are idle (warm, leased to the pool, waiting for a session), from
+/// the books alone. A pool whose book can't be read is left out.
+pub(crate) fn warm(state: &Path) -> Vec<(String, usize)> {
+    let idle = |b: Book| b.members.iter().filter(|r| r.member.state == MemberState::Idle && !r.member.lost).count();
+    let pools = names(state, None).unwrap_or_default();
+    pools.into_iter().filter_map(|n| load_book(state, &n).ok().map(|b| (n, idle(b)))).collect()
+}
+
 /// Writes `text` to `path` through a temp file beside it and a rename, so a reader sees the old
 /// file or the new one, never half of it.
 fn write_atomic(path: &Path, text: &[u8]) -> Result<(), String> {
