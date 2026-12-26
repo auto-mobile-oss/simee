@@ -5,17 +5,23 @@
 //! A pool's file is JSON, written by `pool_set` (#2466) or by hand:
 //! `{"platform": "android", "candidates": ["Pixel_A", "Pixel_B"], "warm_min": 2, "max": 3,
 //! "idle_ttl_s": 1800, "max_uses": 20, "park": true, "quarantine_after": 3}`. Only `platform`
-//! is required. `candidates` are the devices the pool may boot and hold; a pool never boots a
-//! device it wasn't given. `idle_ttl_s` and `quarantine_after` read as [`positive_seconds`] does:
+//! is required. `candidates` are devices that exist already, which the pool may boot and hold; with
+//! `requirements` (`session_open`'s: form factor, hardware, os) it also creates devices once no
+//! candidate is free, and only those does it reset or delete ([`Record::created`]). `reset` is the
+//! rung of the disposition ladder a member it created starts at after a session. `idle_ttl_s` and `quarantine_after` read as [`positive_seconds`] does:
 //! a typo (`0`, `-5`, `30abc`) falls back to the default.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::disposition::{self, Ladder, Outcome, Rung, Step};
 use super::pool::{DEFAULT_IDLE_TTL_S, DEFAULT_MAX_USES, Member, MemberState, Platform, Pool, positive_seconds};
+use super::requirement::Requirement;
 
-/// Default `quarantine_after`: consecutive failed boots before a member is left alone.
+/// Default `quarantine_after`: consecutive failures before a member is left alone.
 pub const DEFAULT_QUARANTINE_AFTER: u32 = 3;
+/// Default `reset`: what closing a session does already (`reset` with `apply`).
+pub const DEFAULT_RESET: Rung = Rung::CleanApps;
 
 /// The longest pool name.
 const MAX_NAME: usize = 48;
@@ -34,8 +40,12 @@ pub struct PoolConfig {
     pub platform: Platform,
     /// The devices the pool may boot and hold, in the order it takes them.
     pub candidates: Vec<String>,
-    /// Consecutive failed boots of one member before it is quarantined.
+    /// Consecutive failures of one member before it is quarantined.
     pub quarantine_after: u32,
+    /// What the devices the pool creates are; without it the pool creates none.
+    pub requirements: Option<Requirement>,
+    /// Where the disposition ladder starts for a created member a session gives back.
+    pub reset: Rung,
 }
 
 /// A number or a numeric string as the strict seconds parser reads it; `None` when absent.
@@ -61,10 +71,30 @@ impl PoolConfig {
             return Err(format!("`{name}` isn't a pool name: lowercase letters, digits, `_` and `-`, up to {MAX_NAME}"));
         }
         let v: Value = serde_json::from_str(text).map_err(|e| format!("pool `{name}`: {e}"))?;
-        let platform = match v.get("platform").and_then(Value::as_str) {
-            Some("android") => Platform::Android,
-            Some("ios") => Platform::Ios,
+        let requirements = match v.get("requirements") {
+            None | Some(Value::Null) => None,
+            Some(r) => Some(Requirement::from_json(r).map_err(|e| format!("pool `{name}`: {}", e.message))?),
+        };
+        if requirements.as_ref().is_some_and(|r| !r.apps.is_empty() || r.state.is_some()) {
+            return Err(format!("pool `{name}`: requirements takes no `apps` or `state`: a session asks for those"));
+        }
+        let required = requirements.as_ref().map(|r| match r.platform {
+            crate::platform::Platform::Android => Platform::Android,
+            crate::platform::Platform::Ios => Platform::Ios,
+        });
+        let platform = match (v.get("platform").and_then(Value::as_str), required) {
+            (Some("android"), None | Some(Platform::Android)) => Platform::Android,
+            (Some("ios"), None | Some(Platform::Ios)) => Platform::Ios,
+            (None, Some(p)) if v.get("platform").is_none_or(Value::is_null) => p,
+            (Some("android" | "ios"), _) => return Err(format!("pool `{name}`: platform and requirements.platform differ")),
             _ => return Err(format!("pool `{name}`: platform must be `android` or `ios`")),
+        };
+        let reset = match v.get("reset") {
+            None | Some(Value::Null) => DEFAULT_RESET,
+            Some(r) => r
+                .as_str()
+                .and_then(Rung::parse)
+                .ok_or_else(|| format!("pool `{name}`: reset must be `journal`, `clean_apps`, `baseline` or `destroy`"))?,
         };
         let mut pool = Pool::new(name);
         pool.warm_min = count(v.get("warm_min"), "warm_min")?.unwrap_or(0);
@@ -89,12 +119,13 @@ impl PoolConfig {
                 .collect::<Result<Vec<_>, _>>()?,
             Some(_) => return Err(format!("pool `{name}`: candidates is a list of device names")),
         };
-        Ok(PoolConfig { pool, platform, candidates, quarantine_after })
+        Ok(PoolConfig { pool, platform, candidates, quarantine_after, requirements, reset })
     }
 }
 
 /// The parameters `pool_set` takes besides the name.
-const SET_KEYS: &[&str] = &["platform", "candidates", "warm_min", "max", "idle_ttl_s", "max_uses", "park", "quarantine_after"];
+const SET_KEYS: &[&str] =
+    &["platform", "candidates", "requirements", "warm_min", "max", "idle_ttl_s", "reset", "max_uses", "park", "quarantine_after"];
 
 /// A whole positive number, or digits as AutoMobile's strict seconds parse reads them (`"030"` is
 /// 30, `" 1 "` is 1); `parse` would read a typo as the default, a `pool_set` refuses it. `limit`
@@ -148,7 +179,11 @@ impl PoolConfig {
             "max_uses": self.pool.max_uses,
             "park": self.pool.park,
             "quarantine_after": self.quarantine_after,
+            "reset": self.reset.name(),
         });
+        if let Some(r) = &self.requirements {
+            v["requirements"] = serde_json::json!(r);
+        }
         if let Some(max) = self.pool.max {
             v["max"] = max.into();
         }
@@ -156,19 +191,55 @@ impl PoolConfig {
     }
 }
 
-/// One member as the book keeps it: the policy's view and the boots that failed in a row.
+/// One member as the book keeps it: the policy's view, its failures in a row (a boot, a crash or a
+/// session it failed; a pass that finds it up clears them) and whose device it is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     #[serde(flatten)]
     pub member: Member,
     #[serde(default)]
     pub failures: u32,
+    /// The pool created the device, so it may erase and delete it.
+    #[serde(default)]
+    pub created: bool,
+    /// The created device's state after its first boot is recorded (`reset` with `capture`).
+    #[serde(default)]
+    pub baseline: bool,
+}
+
+/// The ladder's next step for a member a session gave back, `ladder` being the rungs run here.
+/// The session's own `reset` was its `clean_apps` rung and ended with `outcome`. A device the pool
+/// didn't create never goes further ([`disposition`]).
+pub fn release_step(config: &PoolConfig, member: &Record, outcome: Outcome, ladder: Option<Ladder>, now_s: u64) -> Step {
+    let s = disposition::Snapshot {
+        dirty: outcome != Outcome::Clean,
+        unreverted: Vec::new(),
+        created_by: member.created.then(|| format!("broker:{}", config.pool.name)),
+        booted: true,
+        forced: false,
+        start: config.reset,
+        // `max_uses` retires the member on the next pass instead ([`super::pool::plan`]).
+        max_uses: None,
+        uses: member.member.uses,
+        baseline_failures: 0,
+        now_ms: now_s.saturating_mul(1000),
+    };
+    if let Some(ladder) = ladder {
+        return disposition::next(&s, &ladder);
+    }
+    match disposition::next(&s, &Ladder::default()) {
+        Step::Run(Rung::Journal | Rung::CleanApps) => disposition::next(&s, &Ladder::default().record(Rung::CleanApps, outcome)),
+        step => step,
+    }
 }
 
 /// A pool's members, kept in `<state dir>/broker/pool-members/<name>.json` between passes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Book {
     pub members: Vec<Record>,
+    /// `pool_drain` ran: the pool boots nothing until `pool_set` sets it again.
+    #[serde(default)]
+    pub draining: bool,
 }
 
 impl Book {
@@ -192,11 +263,29 @@ impl Book {
 
     /// A new member, not yet booted.
     pub fn add(&mut self, id: &str, platform: Platform) {
-        self.members.push(Record { member: Member::new(id, MemberState::Creating, platform), failures: 0 });
+        let member = Member::new(id, MemberState::Creating, platform);
+        self.members.push(Record { member, failures: 0, created: false, baseline: false });
     }
 
-    /// A boot of `id` failed. Returns whether this made it quarantined.
-    pub fn boot_failed(&mut self, id: &str, quarantine_after: u32) -> bool {
+    /// A session took `id`, on or still off. Whether it was a member free to take.
+    pub fn assign(&mut self, id: &str) -> bool {
+        let free = |s| matches!(s, MemberState::Creating | MemberState::Warming | MemberState::Idle);
+        let Some(r) = self.get_mut(id).filter(|r| free(r.member.state)) else { return false };
+        r.member.state = MemberState::Assigned;
+        r.member.uses = r.member.uses.saturating_add(1);
+        true
+    }
+
+    /// `id` is ready for the next session from `now` on.
+    pub fn idle(&mut self, id: &str, now: u64) {
+        if let Some(r) = self.get_mut(id) {
+            r.member.state = MemberState::Idle;
+            r.member.idle_since_s = now;
+        }
+    }
+
+    /// `id` failed once more. Returns whether this made it quarantined.
+    pub fn failed(&mut self, id: &str, quarantine_after: u32) -> bool {
         let Some(r) = self.get_mut(id) else { return false };
         r.failures += 1;
         if r.failures >= quarantine_after.max(1) && r.member.state != MemberState::Quarantined {
@@ -289,11 +378,84 @@ mod tests {
     fn the_book_quarantines_after_repeated_failures() {
         let mut b = Book::default();
         b.add("a", Platform::Android);
-        assert!(!b.boot_failed("a", 2));
-        assert!(b.boot_failed("a", 2));
+        assert!(!b.failed("a", 2));
+        assert!(b.failed("a", 2));
         assert_eq!(b.members[0].member.state, MemberState::Quarantined);
-        assert!(!b.boot_failed("a", 2), "already quarantined");
-        assert!(!b.boot_failed("nope", 2));
+        assert!(!b.failed("a", 2), "already quarantined");
+        assert!(!b.failed("nope", 2));
+    }
+
+    #[test]
+    fn requirements_and_reset_parse_default_and_round_trip() {
+        let set = |v: Value| PoolConfig::render("p", &v);
+        let (c, text) = set(serde_json::json!({"platform": "ios"})).expect("renders");
+        assert_eq!((c.reset, c.requirements), (Rung::CleanApps, None));
+        assert!(text.contains(r#""reset": "clean_apps""#) && !text.contains("requirements"), "{text}");
+        // The platform comes from the requirements when only they name it.
+        let want = serde_json::json!({"platform": "android", "form_factor": "tablet"});
+        let (c, text) = set(serde_json::json!({"requirements": want, "reset": "destroy"})).expect("renders");
+        assert_eq!((c.platform, c.reset), (Platform::Android, Rung::Destroy));
+        assert_eq!(c.to_json()["requirements"], want);
+        assert_eq!(PoolConfig::parse("p", &text).expect("parses"), c);
+
+        let bad = |v: Value| set(v).expect_err("refused");
+        assert!(bad(serde_json::json!({"platform": "ios", "requirements": want})).contains("differ"));
+        assert!(bad(serde_json::json!({"platform": "tv", "requirements": want})).contains("must be"));
+        assert!(bad(serde_json::json!({"platform": "ios", "reset": "wipe"})).contains("reset must be"));
+        assert!(bad(serde_json::json!({"requirements": {"form_factor": "phone"}})).contains("platform"));
+        assert!(bad(serde_json::json!({"requirements": {"platform": "ios", "apps": ["com.x"]}})).contains("apps"));
+    }
+
+    #[test]
+    fn a_member_is_assigned_once_and_counts_the_use() {
+        let mut b = Book::default();
+        b.add("a", Platform::Ios);
+        b.idle("a", 5);
+        assert!(b.assign("a") && !b.assign("a") && !b.assign("nope"));
+        b.idle("a", 9);
+        assert_eq!((b.members[0].member.uses, b.members[0].member.idle_since_s), (1, 9));
+    }
+
+    #[test]
+    fn a_release_climbs_the_ladder_only_for_a_device_the_pool_created() {
+        let config = |reset: &str| {
+            PoolConfig::render("p", &serde_json::json!({"platform": "ios", "reset": reset})).expect("renders").0
+        };
+        let mut b = Book::default();
+        b.add("a", Platform::Ios);
+        let mut m = b.members.remove(0);
+        let done = |clean| Step::Done { clean, unreverted: vec![] };
+        // A device a person made is kept as the session left it, whatever `reset` says.
+        for reset in ["journal", "clean_apps", "baseline", "destroy"] {
+            let c = config(reset);
+            assert_eq!(release_step(&c, &m, Outcome::Clean, None, 0), done(true));
+            assert_eq!(release_step(&c, &m, Outcome::Dirty, None, 0), done(false));
+            assert_eq!(release_step(&c, &m, Outcome::Failed, None, 0), done(false));
+        }
+        m.created = true;
+        for (reset, outcome, want) in [
+            ("journal", Outcome::Clean, done(true)),
+            ("clean_apps", Outcome::Clean, done(true)),
+            ("clean_apps", Outcome::Dirty, Step::Run(Rung::Baseline)),
+            ("clean_apps", Outcome::Failed, Step::Run(Rung::Baseline)),
+            ("baseline", Outcome::Clean, Step::Run(Rung::Baseline)),
+            ("destroy", Outcome::Clean, Step::Run(Rung::Destroy)),
+        ] {
+            assert_eq!(release_step(&config(reset), &m, outcome, None, 0), want, "{reset} {outcome:?}");
+        }
+        // The erase fails twice: quarantined, with the caller's clock on it.
+        let c = config("clean_apps");
+        let once = Ladder::default().record(Rung::Baseline, Outcome::Failed);
+        assert_eq!(release_step(&c, &m, Outcome::Dirty, Some(once), 0), Step::Run(Rung::Baseline));
+        let twice = once.record(Rung::Baseline, Outcome::Failed);
+        assert!(matches!(release_step(&c, &m, Outcome::Dirty, Some(twice), 7), Step::Quarantine(q) if q.at_ms == 7000));
+    }
+
+    #[test]
+    fn a_book_of_an_older_simee_reads_with_nothing_created() {
+        let old = r#"{"members":[{"id":"a","state":"idle","platform":"ios","uses":2,"idle_since_s":1,"parked":false,"lost":false,"failures":1}]}"#;
+        let b: Book = serde_json::from_str(old).expect("parses");
+        assert!(!b.draining && !b.members[0].created && b.members[0].member.uses == 2);
     }
 
     #[test]

@@ -337,7 +337,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "clip" | "out" | "quality" | "benchmarks" if method == "demo_render" => Str,
         // pools, pool_run (#3435): a pool's name.
         "name" if matches!(method, "pools" | "pool_run") => Str,
-        // pool_set, pool_delete (#2466): the settings, and the delete's confirmation.
+        // pool_set, pool_drain, pool_delete (#2466): the settings, and the confirmations.
+        "requirements" if method == "pool_set" => Obj,
+        "reset" if method == "pool_set" => Str,
         "candidates" if method == "pool_set" => Strings,
         "warm_min" | "max" | "idle_ttl_s" | "max_uses" | "quarantine_after" if method == "pool_set" => Int,
         "park" if method == "pool_set" => Bool,

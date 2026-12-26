@@ -149,6 +149,7 @@ fn fleet_tools_are_named_by_prefix_and_by_name() {
         "create",
         "delete",
         "pools",
+        "pool_drain",
         "pool_delete",
         "farm_status",
         "session_open",

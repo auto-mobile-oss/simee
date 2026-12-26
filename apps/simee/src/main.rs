@@ -1365,12 +1365,19 @@ enum Cmd {
     /// Make or replace a device pool: writes its file after checking the settings.
     PoolSet {
         name: String,
-        /// `android` or `ios`.
+        /// `android` or `ios`; default the requirements' own.
         #[arg(long)]
-        platform: String,
+        platform: Option<String>,
         /// The devices the pool may boot and hold, in the order it takes them.
         #[arg(long = "candidate")]
         candidates: Vec<String>,
+        /// What the devices the pool creates are, as JSON: `{"platform":"ios","form_factor":"phone"}`.
+        /// Without it the pool creates none.
+        #[arg(long)]
+        requirements: Option<String>,
+        /// How far a created member is reset after a session: `journal`, `clean_apps`, `baseline` or `destroy`.
+        #[arg(long)]
+        reset: Option<String>,
         /// Members to keep booted or booting.
         #[arg(long)]
         warm_min: Option<u32>,
@@ -1386,11 +1393,19 @@ enum Cmd {
         /// Park idle members when the host is under pressure (default true).
         #[arg(long)]
         park: Option<bool>,
-        /// Failed boots in a row before a member is left alone.
+        /// Failures in a row before a member is left alone.
         #[arg(long)]
         quarantine_after: Option<u64>,
     },
-    /// Delete a device pool: shuts down its idle members and removes its files; refused while any member is assigned.
+    /// Empty a device pool and keep it empty until `pool-set` sets it again: devices it created are deleted, candidates shut
+    /// down; a member in use goes once its session ends.
+    PoolDrain {
+        name: String,
+        /// Confirm the drain.
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Delete a device pool: shuts down its idle members, deletes the devices it created and removes its files; refused while any member is assigned.
     PoolDelete {
         name: String,
         /// Confirm the delete.
@@ -4935,15 +4950,20 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Pools { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pools", json!({"name": name}))?)?)?,
-        Cmd::PoolSet { name, platform, candidates, warm_min, max, idle_ttl_s, max_uses, park, quarantine_after } => {
-            let mut params = json!({"name": name, "platform": platform, "warm_min": warm_min, "max": max, "idle_ttl_s": idle_ttl_s,
-                "max_uses": max_uses, "park": park, "quarantine_after": quarantine_after});
+        Cmd::PoolSet { name, platform, candidates, requirements, reset, warm_min, max, idle_ttl_s, max_uses, park, quarantine_after } => {
+            let requirements: Option<serde_json::Value> =
+                requirements.as_deref().map(serde_json::from_str).transpose().context("--requirements isn't JSON")?;
+            let mut params = json!({"name": name, "platform": platform, "requirements": requirements, "reset": reset,
+                "warm_min": warm_min, "max": max, "idle_ttl_s": idle_ttl_s, "max_uses": max_uses, "park": park, "quarantine_after": quarantine_after});
             if !candidates.is_empty() {
                 params["candidates"] = json!(candidates);
             }
             // An unset flag is left out, so the pool's file gets the default.
             params.as_object_mut().into_iter().for_each(|o| o.retain(|_, v| !v.is_null()));
             writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_set", params)?)?)?
+        }
+        Cmd::PoolDrain { name, confirm } => {
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_drain", json!({"name": name, "confirm": confirm}))?)?)?
         }
         Cmd::PoolDelete { name, confirm } => {
             writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_delete", json!({"name": name, "confirm": confirm}))?)?)?

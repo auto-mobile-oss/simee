@@ -37,6 +37,9 @@ pub const LONG_RUNNING: &[&str] = &[
     "build_app",
     // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).
     "car_start",
+    // Creates and boots a pool's devices, erases or deletes others (#2466).
+    "pool_run",
+    "pool_drain",
     // Boots a device when none matching is running (#3434).
     "session_open",
     // Installs Android Auto's splits (a large app): copying and optimizing take seconds (#3354).

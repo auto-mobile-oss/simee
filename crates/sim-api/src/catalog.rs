@@ -248,9 +248,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Runs the build code of the project it is given, on the host (#4784).
         "build_app" => Danger,
         "pool_run" => Act,
-        // `pool_set` writes the pool's file, replacing the one there; `pool_delete` shuts down its idle members and removes its files (#2466).
+        // `pool_set` writes the pool's file, replacing the one there; `pool_drain` lets its members go, deleting the devices it made; `pool_delete` does and removes its files (#2466).
         "pool_set" => Set,
-        "pool_delete" => Destroy,
+        "pool_drain" | "pool_delete" => Destroy,
         // `sessions` reads the store; opening takes a lease and may boot, closing resets the device (#3434), a heartbeat keeps it held (#5119).
         "sessions" => Read,
         "session_open" | "session_close" | "session_heartbeat" => Act,
@@ -808,6 +808,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "build_app"
         | "pool_run"
         | "pool_set"
+        | "pool_drain"
         | "pool_delete"
         | "session_open"
         | "session_close"

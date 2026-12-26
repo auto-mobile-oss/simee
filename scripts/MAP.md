@@ -88,6 +88,7 @@
 - `ondevice-test-failures.py` (the failed tests of a Bazel run of the on-device modules, their stacks and each target's counts, from the `test.xml` reports; `ondevice-build.sh --test` runs it when a run fails, since Bazel drops a log past 1 MB) (#5027)
 - `parity.sh`
 - `pf-shape.sh` (pf/dummynet, needs sudo); Android: `sign-run.sh` (the cargo runner: hypervisor entitlement)
+- `pool-check.sh` (device pools on real devices, #2466: per platform a pool of 4 it creates is warmed, loses two members, serves a session, is reaped, drained and deleted, under a state directory of its own)
 - `post-merge-verify.sh` (run by hand: rebuilds `origin/main` in a worktree of its own, runs `check.sh --quick` with every test, then restarts what `start NAME CMD` runs from that build; docs/development.md "What runs after a merge")
 - `publish.sh` (publishes every publishable workspace crate whose version is not yet on crates.io, safe to rerun; `--dry-run` packages without uploading; run by `release.yml`)
 - `pytests/` (Python unittests that `pythonTest` and `python3 -I -m unittest discover -s scripts/pytests` run: `test_ci_scope.py` runs `ci-scope.py check`, so a runner of Python tests, such as mek, checks the scopes too)

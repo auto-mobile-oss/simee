@@ -57,6 +57,7 @@ pub const CONFIRM: &[&str] = &[
     "perf_record_delete",
     "mem_artifact_delete",
     "recording_delete",
+    "pool_drain",
     "pool_delete",
     "perf_retention",
     "tooling_install",
@@ -80,6 +81,7 @@ const CONFIRMED_BY_SERVER: &[&str] = &[
     "tooling_cleanup",
     "reclaim",
     "create",
+    "pool_drain",
     "pool_delete",
 ];
 
