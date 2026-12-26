@@ -179,6 +179,7 @@ fn drive(test: &str, how: &How, mut g: Guest, floor: u32, beside: impl FnOnce(&G
     let test = format!("{test}{}{}", if how.pcid { "-pcid" } else { "" }, if how.running { "-running" } else { "" });
     let patience = std::env::var("SIMEE_X86_PATIENCE").ok().and_then(|n| n.parse().ok());
     g.patience = Duration::from_secs(patience.unwrap_or(240));
+    g.rounds = Some(ROUNDS);
     let ran = g.run_beside(|| beside(&g));
     let (rounds, bad) = (g.peek(ROUNDS), g.peek(BAD) as u32);
     println!("{test} {} {} vCPUs rounds {rounds} bad {bad}", how.name(), how.cpus);

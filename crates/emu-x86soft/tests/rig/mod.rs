@@ -146,6 +146,8 @@ pub struct Guest {
     pub runs: Vec<usize>,
     /// How long it may take.
     pub patience: Duration,
+    /// Where the guest counts its rounds, for the message about one that took longer.
+    pub rounds: Option<u64>,
 }
 
 /// Where the boot CPU begins: 64-bit code at [`CODE`], in ring 0.
@@ -240,7 +242,7 @@ impl Guest {
         let machine = Machine::new(config).expect("a machine");
         let ports = Arc::new(Ports::default());
         ports.machine.set(Arc::downgrade(&machine)).expect("set once");
-        let g = Guest { ram, ports, machine, runs: (0..size.cpus).collect(), patience: Duration::from_secs(60) };
+        let g = Guest { ram, ports, machine, runs: (0..size.cpus).collect(), patience: Duration::from_secs(60), rounds: None };
         g.ram.write(CODE, code).expect("in RAM");
         for (at, value) in [(ROOT, (ROOT + 0x1000) | 7), (ROOT + 0x1000, LARGE | 7), (ROOT + 0x1018, DEVICES | 7), (LARGE, TABLE | 7)] {
             g.word(at, value);
@@ -346,7 +348,8 @@ impl Guest {
     pub fn run_beside(&self, other: impl FnOnce() + Send) -> Ran {
         let (ran, late) = self.run_or_stop(other);
         let others: Vec<_> = self.runs[1..].iter().map(|&cpu| self.machine.counters(cpu)).collect();
-        assert!(!late, "the guest hangs: {ran:x?}, the others' {others:x?}");
+        let rounds = self.rounds.map_or(String::new(), |at| format!(" after {} rounds", self.peek(at)));
+        assert!(!late, "the guest hangs{rounds}: {ran:x?}, the others' {others:x?}");
         ran
     }
 
