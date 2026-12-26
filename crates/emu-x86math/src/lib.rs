@@ -17,7 +17,7 @@
 //! - [`check`] passes exactly when the whole access lies in the tagged page, and never on an empty
 //!   slot, for every table size;
 //! - [`line_mask`] has exactly the bits of the lines the range touches in its page;
-//! - [`displacement`] reaches its target, and is `None` only when 32 bits can't;
+//! - [`displacement()`] reaches its target, and is `None` only when 32 bits can't;
 //! - [`next_point`] and [`find_point`] read back what [`encode_point`] wrote, and answer any other
 //!   bytes with a point or an error;
 //! - blocks [`Regions`] places never overlap, and an eviction drops exactly the oldest of them;
