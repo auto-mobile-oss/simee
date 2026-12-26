@@ -1352,12 +1352,41 @@ fn the_automobile_view_of_every_display_is_a_frame_for_each() {
     assert_eq!(observe(&mut fake, json!({"view": "automobile", "display": "all"}))["other_displays"], json!([]));
 }
 
+/// #5457: on iOS, AutoMobile's iOS hierarchy, on `observe` and as a feed of its own; `raw` stays the default.
+#[test]
+fn ios_answers_the_automobile_view_on_observe_and_watch() {
+    let of = |text: &str| serde_json::from_str::<Value>(text).expect("json");
+    let before = of(include_str!("../../../sim-core/testdata/observe/ios-settings-26.5.json"));
+    let after = of(include_str!("../../../sim-core/testdata/observe/ios-settings-26.5-search.json"));
+    let mut fake = Fake::default();
+    let dev = device("ios-view");
+    let view = json!({"view": "automobile"});
+    let mut ask = |fake: &mut Fake, method: &str, p: Value| call(fake, Platform::Ios, &dev, method, &p).unwrap_or_else(|e| panic!("{e}"));
+    *fake.screen.lock().expect("lock") = Some(before.clone());
+    let raw = ask(&mut fake, "observe", json!({}));
+    assert!(raw.get("view").is_none() && !raw.to_string().contains("\"$\""), "the frame as read");
+    let seen = ask(&mut fake, "observe", view.clone());
+    assert_eq!(seen["view"], json!({"name": "automobile", "display": 0, "api": null}));
+    let text = seen["windows"].to_string();
+    assert!(text.contains(r#""class":"UISearchBar""#), "{text}");
+
+    *fake.first.lock().expect("lock") = Some(before);
+    let started = ask(&mut fake, "watch", view.clone());
+    let mut held = sim_a11y::wire::Frame::new(&started["frames"][0]).expect("a frame");
+    fake.send(Step::Diff(diff(2), after.clone()));
+    let next = ask(&mut fake, "watch", json!({"view": "automobile", "cursor": cursor(&started), "wait_ms": 5000}));
+    let d: sim_a11y::wire::DiffFrame = serde_json::from_value(next["frames"][0].clone()).expect("a diff");
+    held.apply(&d).expect("leads from the view held");
+    held.verify().expect("and its hashes hold");
+    assert_eq!(held.to_value()["windows"], sim_a11y::ios_automobile::view(&after).expect("view")["windows"]);
+    ask(&mut fake, "observe_stop", json!({}));
+}
+
 #[test]
 fn the_view_parameters_are_checked_where_they_would_mean_nothing() {
     let mut fake = Fake::default();
     for (platform, method, params, says) in [
         (Platform::Android, "observe", json!({"view": "tree"}), "`raw` or `automobile`"),
-        (Platform::Ios, "observe", json!({"view": "automobile"}), "Android's"),
         (Platform::Ios, "observe", json!({"display": 0}), "`display` is Android's"),
         (Platform::Ios, "watch", json!({"display": "all"}), "`display` is Android's"),
         (Platform::Android, "observe", json!({"display": "main"}), "`active` or `all`"),
