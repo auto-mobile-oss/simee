@@ -12,11 +12,17 @@
 //! After each change to an entry come an interrupt for everyone, who drop what they may have by INVLPG, INVPCID or a load of CR3, for the
 //! PCID that is away now or when it comes back, and their answers.
 //!
-//! **What is known beforehand.** The first word of a page says which one it is, whatever its frame is, and so where it has to be. The other vCPUs
+//! **What is known beforehand.** A word of each page says which one it is, whatever its frame is, and so where it has to be. The other vCPUs
 //! each have words of their own in every page and remember what they wrote last. With interrupts off, they look at one address: it is
 //! what it was or it faults, since nothing new comes there before they answered. So a word that isn't the last one written is
 //! a store that was lost, or a page that was given up. The words are written by plain and locked instructions, and by `rep stos`, and read
 //! by `rep movs` and `repe cmps` too.
+//!
+//! **Over two pages.** The end of each page and the beginning of the next one are a word too, whose halves count together. A store
+//! to it happens in both pages or, if one of them is away or read-only, in neither.
+//!
+//! **Pushed out.** Before some looks the program reads the page in one mode, and in the other one, under the same PCID, addresses that push
+//! the page's entry out of the TLB. What was made from the entry has to go too, since no later flush would find it.
 
 mod rig;
 
@@ -41,11 +47,27 @@ const ENTRIES: u64 = DIRECTORY + 0x1000;
 const FRAMES: u64 = 0x40_0000;
 const COPY: i32 = 0x2000;
 const POISON: u32 = 0xdead_beef;
+/// Where a page says which one it is.
+const NAME: i32 = 8;
 
 /// A page's word and its string for each vCPU: from here, times its number.
 const OWN: u64 = 0x400;
 const STRING: i32 = 0x100;
 const STRING_WORDS: i32 = 32;
+
+/// The word at the end of page n and the beginning of the next one is vCPU n % 3 + 1's.
+const PAIR: i32 = 0xffc;
+/// What it counts by.
+const BOTH_HALVES: u64 = 0x1_0000_0001;
+
+/// Addresses that share their set in the TLB with the page as far into the first 4 MiB from [`VA`]: one in each 4 MiB from here on.
+const OTHERS: u64 = VA + (OTHERS_AT << 21);
+const OTHERS_AT: u64 = 16;
+/// The TLB has four ways, so that is enough whichever goes first.
+const OTHERS_COUNT: u64 = 8;
+/// The page table for all of them, and the frame for all of its pages.
+const OTHERS_ENTRIES: u64 = ENTRIES + 0x1000 * TABLES;
+const OTHERS_FRAME: u64 = OTHERS_ENTRIES + 0x1000;
 
 /// Each vCPU's descriptor table, and the TSS after it, whose descriptor takes two places after the common ones.
 const DESCRIPTORS: u64 = 0x9000;
@@ -64,6 +86,9 @@ const MAY: i32 = 0x600;
 /// The same of its string.
 const LAST_STRING: i32 = 0x800;
 const MAY_STRING: i32 = 0xa00;
+/// The same of the word that begins at its end.
+const LAST_PAIR: i32 = 0xc00;
+const MAY_PAIR: i32 = 0xe00;
 
 const READY: u64 = SHARED;
 const ANSWERS: u64 = SHARED + 0x40;
@@ -79,6 +104,8 @@ const FAULTS: u64 = SHARED + 0x1c0;
 /// By table: its window. Then the empty one.
 const WHERE: u64 = SHARED + 0x200;
 const EMPTY: u64 = WHERE + 8 * TABLES;
+const PAIRS: u64 = SHARED + 0x240;
+const PUSHED: u64 = SHARED + 0x280;
 
 const FLUSH: u8 = 0x51;
 const TURN: u8 = 0x60;
@@ -277,6 +304,55 @@ fn expect(a: &mut CodeAssembler, value: AsmRegister64, last: i32, may: i32, what
     a.mov(qword_ptr(r12 + rbx * 8 + may), value)
 }
 
+/// Checks page rbx's word at `at`, and adds rsi to it, in one of three ways.
+fn count(a: &mut CodeAssembler, at: AsmRegister64, last: i32, may: i32, what: i32) -> Asm {
+    a.mov(rax, qword_ptr(at))?;
+    expect(a, rax, last, may, what)?;
+    a.lea(rcx, qword_ptr(rax + rsi))?;
+    a.mov(qword_ptr(r12 + rbx * 8 + may), rcx)?;
+    let [mut locked, mut exchanged, mut plain, mut written] = std::array::from_fn(|_| a.create_label());
+    a.mov(edx, r9d)?;
+    a.shr(edx, 30)?;
+    a.jz(locked)?;
+    a.cmp(edx, 1)?;
+    a.je(exchanged)?;
+    a.jmp(plain)?;
+    a.set_label(&mut locked)?;
+    a.lock().add(qword_ptr(at), rsi)?;
+    a.jmp(written)?;
+    a.set_label(&mut exchanged)?;
+    a.mov(rax, rcx)?;
+    a.xchg(qword_ptr(at), rax)?;
+    a.jmp(written)?;
+    a.set_label(&mut plain)?;
+    a.mov(qword_ptr(at), rcx)?;
+    a.set_label(&mut written)?;
+    a.mov(qword_ptr(r12 + rbx * 8 + last), rcx)
+}
+
+/// Reads the page at rdi, and in the other mode as many others as push its entry out. There an order may come. Changes rax, rdx and rsi.
+fn push_out(a: &mut CodeAssembler) -> Asm {
+    a.mov(rax, qword_ptr(rdi))?;
+    a.xor(eax, eax)?;
+    a.int(i32::from(TURN))?;
+    a.mov(edx, edi)?;
+    a.and(edx, 0x3f_f000)?;
+    a.add(edx, OTHERS as i32)?;
+    a.mov(esi, OTHERS_COUNT as i32)?;
+    let mut next = a.create_label();
+    a.set_label(&mut next)?;
+    a.mov(rax, qword_ptr(rdx))?;
+    a.add(edx, 1 << 22)?;
+    a.dec(esi)?;
+    a.jnz(next)?;
+    a.lock().inc(dword_ptr(PUSHED))?;
+    a.sti()?;
+    a.pause()?;
+    a.cli()?;
+    a.xor(eax, eax)?;
+    a.int(i32::from(TURN))
+}
+
 /// The others': r12 is its memory. A page fault goes on at `again`, whatever it was doing.
 fn program(a: &mut CodeAssembler, again: &mut CodeLabel) -> Asm {
     a.lea(r9, qword_ptr(r15 * 8 + 0x1234_5678))?;
@@ -291,7 +367,10 @@ fn program(a: &mut CodeAssembler, again: &mut CodeLabel) -> Asm {
     random(a)?;
     a.test(r9d, 0x1f00_0000)?;
     a.jnz(stays)?;
-    // To the other mode, and the other PCID.
+    // To the other mode, and maybe the other PCID.
+    a.mov(eax, r9d)?;
+    a.shr(eax, 29)?;
+    a.and(eax, 1)?;
     a.int(i32::from(TURN))?;
     a.set_label(&mut stays)?;
 
@@ -303,7 +382,12 @@ fn program(a: &mut CodeAssembler, again: &mut CodeLabel) -> Asm {
     a.and(ecx, PAGES as i32 - 1)?;
     a.shl(edi, 12)?;
     a.add(edi, VA as i32)?;
-    a.mov(rax, qword_ptr(rdi))?;
+    let mut look = a.create_label();
+    a.test(r9d, 0xe000)?;
+    a.jnz(look)?;
+    push_out(a)?;
+    a.set_label(&mut look)?;
+    a.mov(rax, qword_ptr(rdi + NAME))?;
     a.lea(rbx, qword_ptr(rax - 1))?;
     let (mut wrong, mut known) = (a.create_label(), a.create_label());
     a.cmp(rbx, (TABLES * PAGES) as i32)?;
@@ -329,33 +413,35 @@ fn program(a: &mut CodeAssembler, again: &mut CodeLabel) -> Asm {
     a.mov(ebp, r15d)?;
     a.shl(ebp, OWN.trailing_zeros())?;
     a.add(rbp, rdi)?;
-    // Its word or its string, never both: the second of two stores would find the page dirty.
-    let [mut string, mut whole, mut same, mut rewrite] = std::array::from_fn(|_| a.create_label());
-    a.test(r9d, 0x30_0000)?;
+    // One of its words or its string, never two of them: the second store would find the page dirty.
+    let [mut string, mut whole, mut same, mut rewrite, mut pair] = std::array::from_fn(|_| a.create_label());
+    a.mov(eax, r9d)?;
+    a.shr(eax, 20)?;
+    a.and(eax, 3)?;
     a.jz(string)?;
-    a.mov(rax, qword_ptr(rbp))?;
-    expect(a, rax, LAST, MAY, 2)?;
-    a.lea(rcx, qword_ptr(rax + 1))?;
-    a.mov(qword_ptr(r12 + rbx * 8 + MAY), rcx)?;
-    let [mut locked, mut exchanged, mut plain, mut written] = std::array::from_fn(|_| a.create_label());
-    a.mov(edx, r9d)?;
-    a.shr(edx, 30)?;
-    a.jz(locked)?;
-    a.cmp(edx, 1)?;
-    a.je(exchanged)?;
-    a.jmp(plain)?;
-    a.set_label(&mut locked)?;
-    a.lock().inc(qword_ptr(rbp))?;
-    a.jmp(written)?;
-    a.set_label(&mut exchanged)?;
-    a.mov(rax, rcx)?;
-    a.xchg(qword_ptr(rbp), rax)?;
-    a.jmp(written)?;
-    a.set_label(&mut plain)?;
-    a.mov(qword_ptr(rbp), rcx)?;
-    a.set_label(&mut written)?;
-    a.mov(qword_ptr(r12 + rbx * 8 + LAST), rcx)?;
+    a.cmp(eax, 1)?;
+    a.je(pair)?;
+    a.mov(esi, 1)?;
+    count(a, rbp, LAST, MAY, 2)?;
+    a.jmp(*again)?;
 
+    // Over the end of the page, if there is a next one in the table and the word is this vCPU's.
+    a.set_label(&mut pair)?;
+    a.mov(eax, ebx)?;
+    a.and(eax, PAGES as i32 - 1)?;
+    a.cmp(eax, PAGES as i32 - 1)?;
+    a.je(*again)?;
+    a.mov(eax, ebx)?;
+    a.xor(edx, edx)?;
+    a.mov(ecx, CPUS as i32 - 1)?;
+    a.div(ecx)?;
+    a.inc(edx)?;
+    a.cmp(edx, r15d)?;
+    a.jne(*again)?;
+    a.lea(rbp, qword_ptr(rdi + PAIR))?;
+    a.mov(rsi, BOTH_HALVES)?;
+    count(a, rbp, LAST_PAIR, MAY_PAIR, 7)?;
+    a.lock().inc(dword_ptr(PAIRS))?;
     a.jmp(*again)?;
 
     // Read by `rep movs`, compared with that by `repe cmps`, and written anew by `rep stos`.
@@ -402,6 +488,7 @@ fn program(a: &mut CodeAssembler, again: &mut CodeLabel) -> Asm {
     a.mov(eax, cs)?;
     a.test(eax, 3)?;
     a.jz(inside)?;
+    a.xor(eax, eax)?;
     a.int(i32::from(TURN))?;
     a.set_label(&mut inside)?;
     // The caller has a label for what comes next.
@@ -484,14 +571,18 @@ fn on_page_fault(a: &mut CodeAssembler, again: CodeLabel) -> Asm {
     a.iretq()
 }
 
-/// `int TURN`: goes back in the other mode, under the other PCID.
+/// `int TURN`: goes back in the other mode, under the other PCID if eax is 1, or the same if it is 0.
 fn on_turn(a: &mut CodeAssembler) -> Asm {
+    let mut same = a.create_label();
     a.push(rax)?;
     a.push(rcx)?;
     a.stac()?;
+    a.test(eax, eax)?;
+    a.jz(same)?;
     a.mov(rax, qword_ptr(r12 + CURRENT))?;
     a.xor(eax, 1)?;
     load(a)?;
+    a.set_label(&mut same)?;
     a.xor(qword_ptr(rsp + 24), i32::from(KCODE ^ UCODE))?;
     a.xor(qword_ptr(rsp + 32), AC)?;
     a.xor(qword_ptr(rsp + 48), i32::from(KDATA ^ UDATA))?;
@@ -561,12 +652,21 @@ fn prepare(g: &Guest) {
         g.word(DIRECTORY + 8 * table, (ENTRIES + 0x1000 * table) | 7);
         g.word(WHERE + 8 * table, table);
     }
+    for i in 0..2 * OTHERS_COUNT {
+        g.word(DIRECTORY + 8 * (OTHERS_AT + i), OTHERS_ENTRIES | 7);
+    }
+    for page in 0..PAGES {
+        g.word(OTHERS_ENTRIES + 8 * page, OTHERS_FRAME | 5);
+    }
     let string = 1 << 63;
     for page in 0..TABLES * PAGES {
         let frame = FRAMES + (page << 14);
         g.word(ENTRIES + 0x1000 * (page / PAGES) + 8 * (page % PAGES), frame | 7);
         for at in [frame, frame + COPY as u64] {
-            g.word(at, page + 1);
+            g.word(at + NAME as u64, page + 1);
+            // The first half of the word at its end, and the second one of that at the end of the page before.
+            g.word(at + PAIR as u64 - 4, (page + 1) << 56);
+            g.word(at, page << 24);
             for cpu in 1..CPUS as u64 {
                 let first = (page + 1) << 40 | cpu << 32;
                 g.word(at + OWN * cpu, first);
@@ -575,9 +675,17 @@ fn prepare(g: &Guest) {
                 }
             }
         }
+        let pair = ((page + 1) << 24) * BOTH_HALVES;
         for cpu in 1..CPUS as u64 {
             let (own, first) = (PRIVATE + (cpu << 14) + 8 * page, (page + 1) << 40 | cpu << 32);
-            for (at, value) in [(LAST, first), (MAY, first), (LAST_STRING, string | first), (MAY_STRING, string | first)] {
+            for (at, value) in [
+                (LAST, first),
+                (MAY, first),
+                (LAST_STRING, string | first),
+                (MAY_STRING, string | first),
+                (LAST_PAIR, pair),
+                (MAY_PAIR, pair),
+            ] {
                 g.word(own + at as u64, value);
             }
         }
@@ -611,13 +719,18 @@ fn run(mode: Mode, rounds: u32) -> Counters {
         "a string isn't what was read just before",
         "a string is neither the last nor the next one",
         "a fault at another address",
+        "a word over two pages isn't what was written last",
     ];
     let wrong = g.peek(WRONG) as u32 as usize;
     let values = [8, 16, 24, 32].map(|n| g.peek(WRONG + n));
-    assert_eq!(wrong, 0, "{mode:?}: {}: {values:x?}, {:?}", what[wrong.min(6)], ran.counters);
-    println!("{mode:?}: {rounds} changes, {} strings, {} faults, {:?}", g.peek(DONE), g.peek(FAULTS), ran.counters);
+    assert_eq!(wrong, 0, "{mode:?}: {}: {values:x?}, {:?}", what[wrong.min(7)], ran.counters);
+    let [strings, pairs, pushed, faults] = [DONE, PAIRS, PUSHED, FAULTS].map(|at| g.peek(at));
+    println!(
+        "{mode:?}: {rounds} changes, {strings} strings, {pairs} over two pages, {pushed} pushed out, {faults} faults, {:?}",
+        ran.counters
+    );
     assert_eq!(ran.ends, vec![End::Stopped; CPUS], "{mode:?}");
-    assert!(g.peek(DONE) > 0 && g.peek(FAULTS) > 0);
+    assert!(strings > 0 && pairs > 0 && pushed > 0 && faults > 0);
     ran.counters
 }
 
