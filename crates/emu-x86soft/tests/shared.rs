@@ -367,3 +367,87 @@ fn code_in_host_memory_is_never_shared() {
         assert_eq!(g.machine.counters(0).shared, 0, "{engine:?}: the rest of the guest is at one address");
     }
 }
+
+/// How long a run of a shared block takes, with `EMU_X86_SHARED` so large that none asks, or of the address's own, with 0.
+#[test]
+#[ignore = "a measurement"]
+fn speed_of_shared_blocks() {
+    const N: u32 = 5_000_000;
+    // In page 0: at 0x40 a loop of four blocks, at 0x80 a leaf, at 0xc0 a function that calls the leaf of page 2, at 0x100 one that calls
+    // 0x80, and from 0x400 on 128 leaves. Page 2 is a page of its own frame, with a leaf at 0x80.
+    let mut page = vec![0xccu8; 4096];
+    let looped = [0xb9, 0x40, 0x4b, 0x4c, 0, 0xeb, 0, 0xeb, 0, 0xeb, 0, 0xff, 0xc9, 0x75, 0xf6, 0xc3];
+    page[0x40..][..looped.len()].copy_from_slice(&looped);
+    let leaf = [0x8d, 0x41, 7, 0xc3];
+    page[0x80..][..4].copy_from_slice(&leaf);
+    let call = |at: i32, to: i32| [vec![0xe8], (to - at - 5).to_le_bytes().to_vec(), vec![0xc3]].concat();
+    page[0xc0..][..6].copy_from_slice(&call(0xc0, 0x2080));
+    page[0x100..][..6].copy_from_slice(&call(0x100, 0x80));
+    for i in 0..128 {
+        page[0x400 + 16 * i..][..4].copy_from_slice(&leaf);
+    }
+    let calls = |a: &mut CodeAssembler, at: u64, n: u32, to: Option<u64>| {
+        a.mov(ebx, n)?;
+        a.mov(r12d, 0x1234_5677)?;
+        let mut again = a.create_label();
+        a.set_label(&mut again)?;
+        a.mov(rax, at + to.unwrap_or(0x400))?;
+        if to.is_none() {
+            // xorshift32
+            for (left, by) in [(true, 13), (false, 17), (true, 5)] {
+                a.mov(edx, r12d)?;
+                if left {
+                    a.shl(edx, by)?
+                } else {
+                    a.shr(edx, by)?
+                }
+                a.xor(r12d, edx)?;
+            }
+            a.mov(edx, r12d)?;
+            a.and(edx, 127)?;
+            a.shl(edx, 4)?;
+            a.add(rax, rdx)?;
+        }
+        a.call(rax)?;
+        a.dec(ebx)?;
+        a.jnz(again)
+    };
+    for (what, to) in [
+        ("four blocks of a loop", Some(0x40)),
+        ("a call and return", Some(0x80)),
+        ("a call that calls another page", Some(0xc0)),
+        ("a call that calls its page", Some(0x100)),
+        ("calls of 128 leaves at random", None),
+    ] {
+        let n = if to == Some(0x40) { 1 } else { N };
+        let time = |at: Option<u64>| {
+            let g = guest(Engine::Translate, 8 << 20, &[0xc3], |a| {
+                // The first address has them, and then no other.
+                for from in [0x40, 0x80, 0xc0, 0x100].into_iter().chain((0..128).map(|i| 0x400 + 16 * i)) {
+                    if from != 0x40 {
+                        a.mov(rax, AT[0] + from)?;
+                        a.call(rax)?;
+                    }
+                }
+                if let Some(at) = at {
+                    calls(a, at, n, to)?;
+                }
+                exit(a)
+            });
+            g.ram.write(FRAME, &page).expect("in RAM");
+            g.ram.write(FRAME + 0x1000, &page).expect("in RAM");
+            g.word(PTES + 16, (FRAME + 0x1000) | 7);
+            let start = std::time::Instant::now();
+            let ran = g.run();
+            assert_eq!(ran.end, End::Stopped);
+            (start.elapsed().as_secs_f64(), ran.counters)
+        };
+        let mut each: Vec<f64> = (0..7).map(|_| (time(Some(AT[1])).0 - time(None).0) / f64::from(N) * 1e9).collect();
+        each.sort_by(f64::total_cmp);
+        let c = time(Some(AT[1])).1;
+        println!(
+            "{what}\t{:.2} ns\t({:.2} to {:.2})\tshared {} promoted {} lookups {} entries {}",
+            each[3], each[0], each[6], c.shared, c.promoted, c.lookups, c.entries
+        );
+    }
+}
