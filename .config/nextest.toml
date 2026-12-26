@@ -77,8 +77,9 @@ test-group = 'compute'
 
 # So do the x86-64 translator's: they decode, generate and run every opcode. Two to a CPU, five of them ran past 120 s
 # under `cargo llvm-cov` on a runner with four CPUs, two of them twice, and main was red (#5390).
+# The first override that matches counts, so simee-emu-x86soft's tests with several vCPUs stay in `vcpus` above.
 [[profile.default.overrides]]
-filter = 'package(simee-emu-x86cache) | package(simee-emu-x86dec) | package(simee-emu-x86diff) | package(simee-emu-x86gen) | package(simee-emu-x86run)'
+filter = 'package(simee-emu-x86cache) | package(simee-emu-x86dec) | package(simee-emu-x86diff) | package(simee-emu-x86gen) | package(simee-emu-x86run) | package(simee-emu-x86soft)'
 test-group = 'compute'
 
 # The Compose inspector agent's build test compiles the JVMTI agent for both ABIs with the host's
