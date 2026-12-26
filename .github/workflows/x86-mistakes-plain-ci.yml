@@ -30,8 +30,8 @@ jobs:
           exit $rc
       - if: ${{ !cancelled() }}
         run: |
-          grep -q 'fn compat(rounds: u32) {' crates/emu-x86soft/tests/coherence.rs
-          sed -i 's/^fn compat(rounds: u32) {/&\n    assert!(rounds == 0, "broken on purpose");/' crates/emu-x86soft/tests/coherence.rs
+          grep -q 'fn compats(rounds: u32) {' crates/emu-x86soft/tests/coherence.rs
+          sed -i 's/^fn compats(rounds: u32) {/&\n    assert!(rounds == 0, "broken on purpose");/' crates/emu-x86soft/tests/coherence.rs
           git -c user.name=ci -c user.email=ci@example.invalid commit -qam 'a broken test'
           name=$(grep -l '^Found by: coherence compat$' crates/emu-x86soft/tests/mistakes/*.patch | head -n 1 | xargs basename -s .patch)
           rc=0
