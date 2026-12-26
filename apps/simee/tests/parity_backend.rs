@@ -123,9 +123,22 @@ fn an_overlay_displays_screenshot_and_tap_agree_on_android() {
     while call("screen", display.clone()).is_err() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
+    // The overlay's launcher draws its first frame some time after the display is there: wait for a
+    // picture that is no longer one flat color and hasn't changed for two seconds (it shows the
+    // wallpaper alone for over half a second first).
+    let (mut last, deadline) = (None, std::time::Instant::now() + std::time::Duration::from_secs(30));
+    let mut same = 0;
+    while std::time::Instant::now() < deadline {
+        let now = call("screenshot", display.clone()).ok().map(|r| image(&r));
+        let drawn = now.as_ref().is_some_and(|f| f.rgba.chunks_exact(4).any(|pixel| pixel != &f.rgba[..4]));
+        same = if drawn && now.as_ref().map(|f| &f.rgba) == last.as_ref() { same + 1 } else { 0 };
+        if same == 4 {
+            break;
+        }
+        last = now.map(|f| f.rgba);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
     let checked = std::panic::catch_unwind(|| {
-        // The overlay's launcher draws its first frame after the display is there.
-        std::thread::sleep(std::time::Duration::from_secs(3));
         let run = parity("screenshot", &display);
         assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
         let (native, stock) = (image(&run.native), image(&run.stock));
@@ -1063,16 +1076,15 @@ fn lifecycle_native_and_stock_agree_on_ios() {
         assert_eq!((&copy["backend_used"], copy["relocated"].is_object()), (&json!(backend), true), "{copy}");
         let copy = [&copy["state"], &copy["runtime_id"], &copy["device_type_id"]].map(Clone::clone);
         drop(copied);
-        // Either path boots with the environment asked for, in every process launchd starts, and
-        // answers the same when the simulator already runs.
+        // Either path boots launchd with the environment asked for, and answers the same when the simulator already runs.
         let boot =
             json!({"device": made.0, "backend": backend, "env": {"SIMEE_PARITY": "booted here"}, "profile": "slim", "timeout_s": 240});
         let booted = call("boot", &boot).expect("boot");
         assert_eq!((&booted["backend_used"], &booted["was_booted"]), (&json!(backend), &json!(false)), "{booted}");
         assert_eq!(booted["profile"]["failed"], json!([]), "{booted}");
-        let has =
-            call("exec", &json!({"device": made.0, "program": "/bin/launchctl", "args": ["getenv", "SIMEE_PARITY"]})).expect("getenv");
-        assert_eq!(has["stdout"].as_str().map(str::trim), Some("booted here"), "{backend}: {has}");
+        // `launchctl getenv` in the device sees only what `setenv` added, not what launchd booted with.
+        let getenv = std::process::Command::new("xcrun").args(["simctl", "getenv", &made.0, "SIMEE_PARITY"]).output().expect("simctl");
+        assert_eq!(String::from_utf8_lossy(&getenv.stdout).trim(), "booted here", "{backend}: {getenv:?}");
         assert_eq!(call("boot", &boot).expect("boot again")["was_booted"], true);
         let disabled = booted["profile"]["disabled"].clone();
         let refused = ["erase", "delete"].map(|m| call(m, &on).is_err());
