@@ -221,13 +221,22 @@ public final class PrototypePlatformRegistry {
 
     public var supportsSimulation: Bool { modules.values.contains { $0.supportsSimulation } }
 
+    /// What an agent with a module that can be simulated advertises.
+    static let simulationCapabilities = [
+        PrototypeAgentProtocol.platformSimulationCapability,
+        PrototypeAgentProtocol.simulatePlatformRequest,
+        PrototypeAgentProtocol.platformOutcomesCapability,
+        PrototypeAgentProtocol.queueCallOutcomeRequest,
+    ]
+
+    /// `realtime`'s capabilities, when the presentation keeps that module: it isn't registered here, and
+    /// its frames can be simulated.
+    func realtimeCapabilities() -> [String] {
+        PrototypeRealtimeConfig.capabilities + (supportsSimulation ? [] : Self.simulationCapabilities)
+    }
+
     public var capabilities: [String] {
-        let simulation = supportsSimulation ? [
-            PrototypeAgentProtocol.platformSimulationCapability,
-            PrototypeAgentProtocol.simulatePlatformRequest,
-            PrototypeAgentProtocol.platformOutcomesCapability,
-            PrototypeAgentProtocol.queueCallOutcomeRequest,
-        ] : []
+        let simulation = supportsSimulation ? Self.simulationCapabilities : []
         let moduleCapabilities = modules.values.flatMap { module in
             (module as? PrototypeNotificationsModule)?.capabilities ?? [module.capability]
         } + (modules["media"] is PrototypeFakeMediaModule ? [PrototypeFakeMediaModule.queueCapability] : [])

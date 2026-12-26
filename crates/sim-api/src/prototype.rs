@@ -1,21 +1,23 @@
-//! `prototype` on Android (#3330): a prototype spec shown, patched, dismissed and inspected on a
-//! device through CtrlProxy's WebSocket protocol (`show_prototype`, `patch_prototype`,
-//! `dismiss_prototype`, `inspect_prototypes`), with the spec checked by `sim_prototype`'s validator
-//! before anything is sent and every landed spec kept in its revision store.
+//! `prototype` (#2529): a prototype spec shown, patched, dismissed and inspected on a device, through
+//! CtrlProxy's WebSocket protocol on Android (#3330) and the prototype agent in an app on an iOS
+//! simulator (`show_prototype`, `patch_prototype`, `dismiss_prototype`, `inspect_prototypes`), with the
+//! spec checked by `sim_prototype`'s validator before anything is sent and every landed spec kept in
+//! its revision store.
 //!
-//! One [`sim_android::ctrlproxy::Client`] per device lives in the process's [`State`] for that device,
-//! shared by every session (an MCP client's calls run on several, #4874), opened over
-//! an `adb forward` on the first call that needs the device. A dead connection is reported and
-//! dropped, never replayed: the request may have run, and the next call connects afresh. `status`
-//! answers from the host's own records; `await_event` reads the prototype's pushed events, kept in
-//! `sim_prototype`'s per-prototype buffers so each is delivered once.
+//! One [`Link`] per device lives in the process's [`State`] for that device, shared by every session
+//! (an MCP client's calls run on several, #4874), opened on the first call that needs the device: over
+//! an `adb forward` on Android, on iOS to the agent the last `prototype_launch` of this process
+//! inserted. A dead connection is reported and dropped, never replayed: the request may have run, and
+//! the next call connects afresh. `status` answers from the host's own records; `await_event` reads the
+//! prototype's pushed events, kept in `sim_prototype`'s per-prototype buffers so each is delivered once.
 //!
 //! `simulate` (#4049) steps a prototype's clock, delivers a platform event or queues the next platform
 //! call's outcome; `save`, `list_saved`, `delete_saved` and `clear_storage` keep prototypes on the device
-//! (#2530), and `assets` on `show` and `save` sends the files a spec names first.
+//! (#2530; the first three on Android only), and `assets` on `show` and `save` sends the files a spec
+//! names first.
 //!
-//! There is one path (native: the WebSocket). `adb` has no command that shows or patches a
-//! prototype, so `backend: stock` answers unsupported.
+//! There is one path per platform (native: the socket). `adb` and `simctl` have no command that shows or
+//! patches a prototype, so `backend: stock` answers unsupported.
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::{Ipv4Addr, TcpListener};
@@ -24,7 +26,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
-use sim_android::ctrlproxy::{Client, Error as CtrlError, Reply, Timeouts};
+use sim_android::ctrlproxy::{Client, Reply, Timeouts};
 use sim_android::{Android, Device};
 use sim_core::ctrlproxy::{Incoming, Request};
 use sim_core::platform::Platform;
@@ -36,8 +38,9 @@ use sim_prototype::{ValidationOptions, validate_spec, validate_value};
 
 use crate::params::{need_str, str_param};
 
-/// The methods this module serves.
-pub(crate) const METHODS: [&str; 1] = ["prototype"];
+mod link;
+
+use link::{Link, LinkError};
 
 /// How long `await_event` waits when `timeout_ms` doesn't say.
 const AWAIT_DEFAULT: Duration = Duration::from_secs(10);
@@ -50,9 +53,13 @@ const AWAIT_SLICE: Duration = Duration::from_millis(200);
 /// How long the state is free between two slices, so a waiting call gets it.
 const AWAIT_YIELD: Duration = Duration::from_millis(5);
 
-/// What `backend: stock` answers.
+/// What `backend: stock` answers on Android.
 const STOCK_UNSUPPORTED: &str = "prototype has no stock path: adb has no command that shows, patches or inspects a prototype; \
      they exist only in CtrlProxy's WebSocket protocol (the CtrlProxy app on the device, built by `scripts/ondevice-build.sh android`)";
+/// What `backend: stock` answers on iOS.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const IOS_STOCK_UNSUPPORTED: &str = "prototype has no stock path: `simctl` has no command that shows, patches or inspects a prototype; \
+     they exist only in the prototype agent that `prototype_launch` inserts into an app";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
@@ -140,14 +147,14 @@ pub(crate) struct State {
     revisions: sim_prototype::revisions::Revisions,
     events: sim_prototype::events::EventBuffers,
     shown: HashMap<String, BTreeSet<String>>,
-    clients: HashMap<String, Client>,
+    clients: HashMap<String, Link>,
 }
 
 impl State {
     /// Keeps `client` as `device`'s connection: a test's, or one a caller opened itself.
     #[cfg(test)]
-    pub(crate) fn adopt(&mut self, device: &str, client: Client) {
-        self.clients.insert(device.to_owned(), client);
+    pub(crate) fn adopt(&mut self, device: &str, client: impl Into<Link>) {
+        self.clients.insert(device.to_owned(), client.into());
     }
 }
 
@@ -166,6 +173,78 @@ pub(crate) fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, St
         (|_: &mut ()| Ok(plan), |_: &mut (), plan: Plan| run_shared(&shared, &d.info.udid, &plan, || connect(android, d))),
         (|_: &mut ()| Ok(()), |_: &mut (), ()| Err::<Value, String>(STOCK_UNSUPPORTED.into())),
     )
+}
+
+/// The prototype agents this process inserted: per simulator, the last launch's.
+#[cfg(target_os = "macos")]
+static AGENTS: LazyLock<Mutex<HashMap<String, Launched>>> = LazyLock::new(Mutex::default);
+
+/// An app `prototype_launch` started, and how to reach the agent in it.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug)]
+pub(crate) struct Launched {
+    pub bundle: String,
+    pub port: u16,
+    pub token: String,
+}
+
+/// Records that `app` runs on simulator `udid` with the agent in it: `prototype` talks to it from now on.
+#[cfg(target_os = "macos")]
+pub(crate) fn launched(udid: &str, app: Launched) {
+    lock(&AGENTS).insert(udid.to_owned(), app);
+    // The connection is to the last app's agent, which went with it or shows behind this one.
+    let shared = device_state(udid);
+    let mut state = lock(&shared);
+    state.clients.remove(udid);
+    state.shown.remove(udid);
+}
+
+/// `prototype` on an iOS simulator.
+#[cfg(target_os = "macos")]
+pub(crate) fn call_ios(udid: &str, p: &Value) -> Result<Value, String> {
+    let plan = parse(p)?;
+    if str_param(p, "backend") == Some("stock") {
+        return Err(IOS_STOCK_UNSUPPORTED.into());
+    }
+    refuse_saving(&plan)?;
+    let shared = device_state(udid);
+    crate::backend::run(
+        "prototype",
+        Platform::Ios,
+        p,
+        &mut (),
+        |_| None,
+        (|_: &mut ()| Ok(plan), |_: &mut (), plan: Plan| run_shared(&shared, udid, &plan, || connect_agent(udid))),
+        (|_: &mut ()| Ok(()), |_: &mut (), ()| Err::<Value, String>(IOS_STOCK_UNSUPPORTED.into())),
+    )
+}
+
+/// An iOS prototype lives in the app the agent is in: there is no home for one that is kept.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn refuse_saving(plan: &Plan) -> Result<(), String> {
+    match plan.action {
+        Action::Save | Action::ListSaved | Action::DeleteSaved => Err(format!(
+            "prototype: `{}` is Android only: an iOS prototype is drawn inside the app `prototype_launch` started and none is kept without it",
+            action_name(plan.action)
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// A connection to the agent in the app this process last launched with one on `udid`.
+#[cfg(target_os = "macos")]
+fn connect_agent(udid: &str) -> Result<Link, String> {
+    let app = lock(&AGENTS).get(udid).cloned().ok_or(
+        "prototype: no app here has the prototype agent: start yours with `prototype_launch` first, from the same server \
+         (`simee serve` or `simee mcp`)",
+    )?;
+    let t = Timeouts::default();
+    link::Agent::connect(app.port, &app.token, t.connect, t.call).map(Link::Agent).map_err(|e| {
+        format!(
+            "prototype: the prototype agent in {} doesn't answer ({e}): if the app has quit, start it with `prototype_launch` again",
+            app.bundle
+        )
+    })
 }
 
 fn parse(p: &Value) -> Result<Plan, String> {
@@ -382,11 +461,12 @@ fn now_ms() -> u64 {
 }
 
 /// A WebSocket to the device's CtrlProxy over `adb forward` on a free host port.
-fn connect(android: &Android, d: &Device) -> Result<Client, String> {
+fn connect(android: &Android, d: &Device) -> Result<Link, String> {
     let adb = d.adb_stock(android)?;
     let port =
         TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|l| l.local_addr()).map_err(|e| format!("no free host port: {e}"))?.port();
     Client::connect_forwarded(&adb, port, None, Timeouts::default())
+        .map(Link::from)
         .map_err(|e| format!("{e}; is the CtrlProxy app running on the device (`scripts/ondevice-build.sh android`)?"))
 }
 
@@ -401,7 +481,7 @@ fn event_key(device: &str, id: &str) -> EventKey {
 
 /// [`run`] on state other calls use too. A wait takes it in slices, so a `patch`, a `status` or a
 /// `dismiss` from another call runs while it waits.
-fn run_shared(shared: &Mutex<State>, device: &str, plan: &Plan, connect: impl Fn() -> Result<Client, String>) -> Result<Value, String> {
+fn run_shared(shared: &Mutex<State>, device: &str, plan: &Plan, connect: impl Fn() -> Result<Link, String>) -> Result<Value, String> {
     if plan.action != Action::AwaitEvent {
         return run(&mut lock(shared), device, plan.clone(), connect, now_ms());
     }
@@ -419,13 +499,7 @@ fn run_shared(shared: &Mutex<State>, device: &str, plan: &Plan, connect: impl Fn
 }
 
 /// Runs one call on `device`'s state, opening the connection with `connect` when it needs one.
-fn run(
-    state: &mut State,
-    device: &str,
-    plan: Plan,
-    connect: impl FnOnce() -> Result<Client, String>,
-    now_ms: u64,
-) -> Result<Value, String> {
+fn run(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Result<Link, String>, now_ms: u64) -> Result<Value, String> {
     // One connection serves every message of a call, files included.
     let mut connect = Some(connect);
     let connect = || connect.take().map_or_else(|| Err("prototype: the connection was lost during the call".into()), |c| c());
@@ -460,14 +534,14 @@ fn run(
 fn send(
     state: &mut State,
     device: &str,
-    connect: impl FnOnce() -> Result<Client, String>,
+    connect: impl FnOnce() -> Result<Link, String>,
     kind: &'static str,
     fields: Value,
 ) -> Result<Map<String, Value>, String> {
     exchange(state, device, connect, Request::new(kind, fields).map_err(|e| e.to_string())?).map(|r| r.body)
 }
 
-fn simulate(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Result<Client, String>) -> Result<Value, String> {
+fn simulate(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Result<Link, String>) -> Result<Value, String> {
     let id = plan.id;
     match plan.inject.ok_or("prototype: `simulate` has nothing to send")? {
         Injection::Clock(ms) => {
@@ -491,7 +565,7 @@ fn upload(
     state: &mut State,
     device: &str,
     files: &[Asset],
-    connect: &mut impl FnMut() -> Result<Client, String>,
+    connect: &mut impl FnMut() -> Result<Link, String>,
 ) -> Result<Vec<String>, String> {
     let encode = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
     for a in files {
@@ -519,7 +593,7 @@ fn upload(
 }
 
 /// Saves a spec on the device, with a home-screen shortcut when `pin` asks for one.
-fn save(state: &mut State, device: &str, plan: Plan, mut connect: impl FnMut() -> Result<Client, String>) -> Result<Value, String> {
+fn save(state: &mut State, device: &str, plan: Plan, mut connect: impl FnMut() -> Result<Link, String>) -> Result<Value, String> {
     let spec = plan.spec.ok_or("prototype: `save` needs `spec`")?;
     let id = spec.get("id").and_then(Value::as_str).ok_or("prototype: the spec has no `id`")?.to_owned();
     let uploaded = upload(state, device, &plan.assets, &mut connect)?;
@@ -546,14 +620,14 @@ fn save(state: &mut State, device: &str, plan: Plan, mut connect: impl FnMut() -
 
 /// `device`'s connection when it still answers. One that closed since the last call (the emulator or
 /// CtrlProxy restarted) is dropped: nothing was sent on it, so a new one loses nothing.
-fn live(state: &mut State, device: &str) -> Option<Client> {
+fn live(state: &mut State, device: &str) -> Option<Link> {
     let mut client = state.clients.remove(device)?;
     for _ in 0..PENDING_FRAMES {
         match client.next_event(PENDING_WAIT) {
             Ok(None) => return Some(client),
             Ok(Some(Incoming::Message { kind, body, .. })) if kind == "prototype_event" => record_event(state, device, &body),
             Ok(Some(_)) => {}
-            Err(CtrlError::Closed(_) | CtrlError::Io(_)) => return None,
+            Err(LinkError::Dead(_)) => return None,
             Err(_) => return Some(client),
         }
     }
@@ -562,13 +636,15 @@ fn live(state: &mut State, device: &str) -> Option<Client> {
 
 /// [`live`], or a new connection from `connect`. What this server showed may be gone with the old
 /// one, so the device is asked which of it is still there.
-fn open(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Client, String>) -> Result<Client, String> {
+fn open(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Link, String>) -> Result<Link, String> {
     if let Some(client) = live(state, device) {
         return Ok(client);
     }
     let mut client = connect()?;
     if state.shown.get(device).is_some_and(|ids| !ids.is_empty())
-        && let Ok(reply) = Request::new("inspect_prototypes", json!({})).map_err(CtrlError::from).and_then(|r| client.call(r))
+        && let Ok(request) = Request::new("inspect_prototypes", json!({}))
+        && let Ok(reply) = client.answer(request)
+        && reply.refusal().is_none()
         && let Some(there) = reply.body.get("prototypes").and_then(Value::as_array)
         && let Some(ids) = state.shown.get_mut(device)
     {
@@ -605,7 +681,7 @@ fn status(state: &mut State, device: &str, id: Option<&str>) -> Result<Value, St
     Ok(json!({
         "device": device,
         "connected": connection.is_some(),
-        "supported_commands": connection.map(|c| c.supported_commands().to_vec()),
+        "supported_commands": connection.map(|c| c.supported().to_vec()),
         "prototypes": prototypes,
     }))
 }
@@ -624,7 +700,7 @@ fn show(
     state: &mut State,
     device: &str,
     plan: Plan,
-    mut connect: impl FnMut() -> Result<Client, String>,
+    mut connect: impl FnMut() -> Result<Link, String>,
     now_ms: u64,
 ) -> Result<Value, String> {
     let spec = plan.spec.ok_or("prototype: `show` needs `spec`")?;
@@ -635,8 +711,14 @@ fn show(
     let request = Request::new("show_prototype", json!({"spec": spec})).map_err(|e| e.to_string())?;
     let reply = exchange(state, device, &mut connect, request)?;
     let key = store_key(device, &id);
-    state.revisions.record_show(&key, &spec, Shown { platform: Some(ShownOn::Android), ..Shown::default() }, now_ms);
-    state.shown.entry(device.to_owned()).or_default().insert(id.clone());
+    state.revisions.record_show(&key, &spec, Shown { platform: shown_on(state, device), ..Shown::default() }, now_ms);
+    let on_ios = shown_on(state, device) == Some(ShownOn::Ios);
+    let shown = state.shown.entry(device.to_owned()).or_default();
+    if on_ios {
+        // The agent holds one prototype: this one took the last one's place.
+        shown.clear();
+    }
+    shown.insert(id.clone());
     let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
     let mut out = json!({"id": id, "revision": revision, "device": Value::Object(reply.body)});
     if !uploaded.is_empty() {
@@ -649,7 +731,7 @@ fn patch(
     state: &mut State,
     device: &str,
     plan: Plan,
-    connect: impl FnOnce() -> Result<Client, String>,
+    connect: impl FnOnce() -> Result<Link, String>,
     now_ms: u64,
 ) -> Result<Value, String> {
     let id = plan.id.ok_or("prototype: `patch` needs `id`")?;
@@ -688,7 +770,7 @@ fn patch(
     // touches and no secure one, so what else changed is read before its number is built on.
     let mut known = latest.device_revision;
     let mut connect = Some(connect);
-    let mut open_once = || connect.take().map_or_else(|| Err("prototype: the connection to CtrlProxy is gone".into()), |c| c());
+    let mut open_once = || connect.take().map_or_else(|| Err("prototype: the connection was lost during the call".into()), |c| c());
     let mut asked_again = false;
     let landed = loop {
         let base = plan.base_revision.map(|_| known.unwrap_or(0));
@@ -696,7 +778,7 @@ fn patch(
         let fields = parse_patch_reply(&Value::Object(reply.body.clone()));
         let Some(why) = reply.refusal() else { break fields.revision };
         let Some(conflict) = fields.conflict.filter(|c| c.data.is_none()) else {
-            return Err(format!("prototype: CtrlProxy: {why}"));
+            return Err(format!("prototype: {}: {why}", peer(state, device)));
         };
         let held = held_state(state, device, &id, &mut open_once)?;
         let mut changed = conflict.state;
@@ -714,7 +796,7 @@ fn patch(
         for (name, value) in &changed {
             spec["state"][name] = value.clone();
         }
-        let held = Patched { platform: Some(ShownOn::Android), device_revision: Some(conflict.revision), session: None };
+        let held = Patched { platform: shown_on(state, device), device_revision: Some(conflict.revision), session: None };
         state.revisions.record_patch(&key, &spec, held, now_ms);
         let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
         let what = if secure.is_empty() {
@@ -731,7 +813,7 @@ fn patch(
         (Some(known), Some(landed)) if landed == known + 1 => Some(landed),
         (known, _) => known,
     };
-    state.revisions.record_patch(&key, &patched, Patched { platform: Some(ShownOn::Android), device_revision, session: None }, now_ms);
+    state.revisions.record_patch(&key, &patched, Patched { platform: shown_on(state, device), device_revision, session: None }, now_ms);
     let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
     Ok(json!({"id": id, "revision": revision, "device_revision": landed}))
 }
@@ -742,7 +824,7 @@ fn held_state(
     state: &mut State,
     device: &str,
     id: &str,
-    connect: impl FnOnce() -> Result<Client, String>,
+    connect: impl FnOnce() -> Result<Link, String>,
 ) -> Result<Option<Map<String, Value>>, String> {
     let reply = exchange(state, device, connect, Request::new("inspect_prototypes", json!({})).map_err(|e| e.to_string())?)?;
     let there = reply.body.get("prototypes").and_then(Value::as_array);
@@ -778,7 +860,7 @@ fn unkeyed(text: &str, device: &str) -> String {
     format!("prototype: {}", text.replace(&format!("{device}/"), ""))
 }
 
-fn dismiss(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Result<Client, String>) -> Result<Value, String> {
+fn dismiss(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Result<Link, String>) -> Result<Value, String> {
     let fields = match &plan.id {
         Some(id) => json!({"id": id}),
         None => json!({"all": true}),
@@ -794,7 +876,7 @@ fn dismiss(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -
     Ok(json!({"dismissed": gone}))
 }
 
-fn await_event(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Result<Client, String>) -> Result<Value, String> {
+fn await_event(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Result<Link, String>) -> Result<Value, String> {
     let id = plan.id.ok_or("prototype: `await_event` needs `id`")?;
     let shown = |state: &State| match state.shown.get(device) {
         Some(ids) if ids.contains(&id) => Ok(()),
@@ -804,7 +886,7 @@ fn await_event(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce
     let key = event_key(device, &id);
     let started = Instant::now();
     let end = started + plan.wait;
-    let mut client: Option<Client> = None;
+    let mut client: Option<Link> = None;
     let mut connect = Some(connect);
     let answer = loop {
         if let Some(event) = state.events.buffer(&key).take(&plan.filter) {
@@ -830,7 +912,7 @@ fn await_event(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce
         match reading.next_event(left) {
             Ok(Some(Incoming::Message { kind, body, .. })) if kind == "prototype_event" => record_event(state, device, &body),
             Ok(_) => {}
-            Err(e @ (CtrlError::Closed(_) | CtrlError::Io(_))) => {
+            Err(e @ LinkError::Dead(_)) => {
                 // Dead: dropped with the local, never put back, so the next call connects afresh.
                 client = None;
                 break Err(lost(&e));
@@ -868,11 +950,11 @@ fn record_event(state: &mut State, device: &str, body: &Map<String, Value>) {
     state.events.buffer(&event_key(device, id)).push(event);
 }
 
-fn lost(e: &CtrlError) -> String {
+fn lost(e: &LinkError) -> String {
     format!("prototype: {e}. The connection was dropped and nothing was replayed (the request may have run); the next call connects afresh")
 }
 
-/// One request on the device's CtrlProxy connection, for another module's method.
+/// One request on an Android device's CtrlProxy connection, for another module's method.
 pub(crate) fn ask(android: &Android, d: &Device, request: Request) -> Result<Map<String, Value>, String> {
     let shared = device_state(&d.info.udid);
     exchange(&mut lock(&shared), &d.info.udid, || connect(android, d), request)
@@ -880,24 +962,31 @@ pub(crate) fn ask(android: &Android, d: &Device, request: Request) -> Result<Map
         .map_err(|e| e.strip_prefix("prototype: ").unwrap_or(&e).to_owned())
 }
 
+/// Who answers on `device`'s connection.
+fn peer(state: &State, device: &str) -> &'static str {
+    state.clients.get(device).map_or("the device", Link::name)
+}
+
+fn shown_on(state: &State, device: &str) -> Option<ShownOn> {
+    state.clients.get(device).map(Link::shown_on)
+}
+
 /// Sends `request` on `device`'s connection (opened with `connect` when there is none) and waits
 /// for its reply. A connection that broke is dropped and reported.
-fn exchange(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Client, String>, request: Request) -> Result<Reply, String> {
+fn exchange(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Link, String>, request: Request) -> Result<Reply, String> {
     let reply = answer(state, device, connect, request)?;
     match reply.refusal() {
-        Some(why) => Err(format!("prototype: CtrlProxy: {why}")),
+        Some(why) => Err(format!("prototype: {}: {why}", peer(state, device))),
         None => Ok(reply),
     }
 }
 
 /// [`exchange`] that also returns a refusal's reply, for what it says beside the reason.
-fn answer(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Client, String>, request: Request) -> Result<Reply, String> {
+fn answer(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Link, String>, request: Request) -> Result<Reply, String> {
     let mut client = open(state, device, connect)?;
-    let supported = client.supported_commands();
-    if !supported.is_empty() && !supported.iter().any(|c| c == request.kind) {
-        let kind = request.kind;
+    if let Some(why) = client.lacks(request.kind) {
         state.clients.insert(device.to_owned(), client);
-        return Err(format!("prototype: this CtrlProxy doesn't decode `{kind}`: update the CtrlProxy app on the device"));
+        return Err(format!("prototype: {why}"));
     }
     let outcome = client.answer(request);
     for event in client.take_events() {
@@ -908,7 +997,7 @@ fn answer(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Clie
         }
     }
     match outcome {
-        Err(e @ (CtrlError::Closed(_) | CtrlError::Io(_))) => Err(lost(&e)),
+        Err(e @ LinkError::Dead(_)) => Err(lost(&e)),
         Err(e) => {
             state.clients.insert(device.to_owned(), client);
             Err(format!("prototype: {e}"))

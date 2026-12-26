@@ -2,6 +2,7 @@
 //! CtrlProxy's `connected` greeting, then answers each request from a recorded payload.
 #![allow(clippy::unwrap_used)]
 
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::thread::{self, JoinHandle};
 
@@ -381,7 +382,8 @@ fn a_dead_connection_is_reported_dropped_and_never_replayed() {
     let (second, seen) = fake(vec![], answering());
     let mut second = Some(second);
     let plan = parse(&json!({"action": "show", "spec": spec("one")})).unwrap();
-    let shown = run(&mut state, "emulator-5554", plan, || second.take().ok_or_else(|| "connected twice".to_owned()), 2_000).unwrap();
+    let shown = run(&mut state, "emulator-5554", plan, || second.take().map(Link::from).ok_or_else(|| "connected twice".to_owned()), 2_000)
+        .unwrap();
     assert_eq!(shown["revision"], 1);
     drop(state);
     assert_eq!(seen.join().unwrap().len(), 1);
@@ -403,7 +405,7 @@ fn a_connection_closed_between_calls_is_replaced_and_only_what_is_still_shown_is
     let (second, seen) = fake(vec![], answering());
     let mut second = Some(second);
     let plan = parse(&json!({"action": "inspect"})).unwrap();
-    run(&mut state, "emulator-5554", plan, || second.take().ok_or_else(|| "connected twice".to_owned()), 2_000).unwrap();
+    run(&mut state, "emulator-5554", plan, || second.take().map(Link::from).ok_or_else(|| "connected twice".to_owned()), 2_000).unwrap();
     let status = call(&mut state, json!({"action": "status"})).unwrap();
     assert_eq!((&status["connected"], status["prototypes"].as_array().unwrap().len()), (&json!(true), 1), "{status}");
     assert_eq!(status["prototypes"][0]["id"], "home", "{status}");
@@ -628,4 +630,131 @@ fn calls_on_other_threads_share_the_prototype_and_a_wait_lets_a_patch_in() {
     assert_eq!(gone["dismissed"], json!(["home"]));
     lock(&DEVICES).clear();
     seen.join().unwrap();
+}
+
+/// A fake prototype agent: takes one connection's `hello`, then answers each line from `reply`
+/// (nothing closes the socket).
+fn fake_agent(mut reply: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static) -> (link::Agent, Seen) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+        let hello: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(hello, json!({"type": "hello", "token": "t0"}));
+        let supported = [
+            "show_prototype",
+            "patch_prototype",
+            "dismiss_prototype",
+            "get_prototype_status",
+            "put_prototype_asset",
+            "simulate_prototype_platform",
+        ];
+        let hello = json!({"type": "hello_result", "agentVersion": "1", "protocolVersion": 1, "capabilities": supported});
+        writeln!(stream, "{hello}").unwrap();
+        let mut seen = Vec::new();
+        while let Some(Ok(line)) = lines.next() {
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let frames = reply(&request);
+            seen.push(request);
+            let Some(frames) = frames else { break };
+            for frame in frames {
+                writeln!(stream, "{frame}").unwrap();
+            }
+        }
+        seen
+    });
+    let wait = Duration::from_millis(500);
+    (link::Agent::connect(port, "t0", Duration::from_secs(5), wait).unwrap(), seen)
+}
+
+fn on_agent(agent: link::Agent) -> State {
+    let mut state = State::default();
+    state.adopt("emulator-5554", Link::Agent(agent));
+    state
+}
+
+#[test]
+fn an_ios_prototype_takes_the_same_calls_through_the_agent() {
+    let mut last = String::new();
+    let (agent, seen) = fake_agent(move |request| {
+        Some(match request["type"].as_str().unwrap() {
+            "show_prototype" => {
+                last = request["spec"]["id"].as_str().unwrap().to_owned();
+                // A pushed event may come before the reply.
+                vec![event(1, "emit", "tapped"), result(request, json!({}))]
+            }
+            "get_prototype_status" => vec![result(request, json!({"status": {"shown": true, "id": last, "lastSequence": 1}}))],
+            _ => vec![result(request, json!({}))],
+        })
+    });
+    let mut state = on_agent(agent);
+    let shown = call(&mut state, json!({"action": "show", "spec": spec("one")})).unwrap();
+    assert_eq!((shown["id"].as_str(), shown["revision"].as_u64()), (Some("home"), Some(1)), "{shown}");
+    let waited = call(&mut state, json!({"action": "await_event", "id": "home", "timeout_ms": 200})).unwrap();
+    assert_eq!(waited["event"]["name"], "tapped", "{waited}");
+
+    let mut other = spec("two");
+    other["id"] = json!("second");
+    call(&mut state, json!({"action": "show", "spec": other})).unwrap();
+    let status = call(&mut state, json!({"action": "status"})).unwrap();
+    let ids: Vec<_> = status["prototypes"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["second"], "the agent holds one prototype: the new one took the old one's place");
+    let inspected = call(&mut state, json!({"action": "inspect"})).unwrap();
+    assert_eq!(inspected["prototypes"][0]["id"], "second", "{inspected}");
+    assert!(inspected.get("status").is_none(), "the same shape as CtrlProxy's list: {inspected}");
+
+    drop(state);
+    let kinds: Vec<_> = seen.join().unwrap().iter().map(|r| r["type"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(kinds, ["show_prototype", "show_prototype", "get_prototype_status"]);
+}
+
+#[test]
+fn an_agent_that_shows_nothing_lists_nothing() {
+    let (agent, _seen) = fake_agent(|request| Some(vec![result(request, json!({"status": {"shown": false, "id": null}}))]));
+    let inspected = call(&mut on_agent(agent), json!({"action": "inspect"})).unwrap();
+    assert_eq!(inspected["prototypes"], json!([]), "{inspected}");
+}
+
+#[test]
+fn what_the_agent_lacks_is_named_and_nothing_is_sent() {
+    let (agent, seen) = fake_agent(|request| Some(vec![result(request, json!({}))]));
+    let mut state = on_agent(agent);
+    let e = call(&mut state, json!({"action": "simulate", "id": "home", "advance_time_ms": 100})).unwrap_err();
+    assert!(e.contains("this prototype agent doesn't decode `advance_prototype_clock`"), "{e}");
+    let plan = parse(&json!({"action": "list_saved"})).unwrap();
+    let e = refuse_saving(&plan).unwrap_err();
+    assert!(e.contains("`list_saved` is Android only"), "{e}");
+    assert!(refuse_saving(&parse(&json!({"action": "status"})).unwrap()).is_ok());
+    drop(state);
+    assert!(seen.join().unwrap().is_empty());
+}
+
+#[test]
+fn an_agents_refusal_names_the_agent_and_its_death_drops_the_connection() {
+    let mut answers = 0;
+    let (agent, _seen) = fake_agent(move |request| {
+        answers += 1;
+        (answers == 1).then(|| vec![result(request, json!({"success": false, "error": "No prototype is shown"}))])
+    });
+    let mut state = on_agent(agent);
+    let e = call(&mut state, json!({"action": "dismiss", "all": true})).unwrap_err();
+    assert!(e.contains("the prototype agent: No prototype is shown"), "{e}");
+    let e = call(&mut state, json!({"action": "dismiss", "all": true})).unwrap_err();
+    assert!(e.contains("closed the connection"), "{e}");
+    let e = call(&mut state, json!({"action": "dismiss", "all": true})).unwrap_err();
+    assert!(e.contains("no CtrlProxy to connect to"), "the next call connects afresh: {e}");
+}
+
+#[test]
+fn an_agent_that_stays_silent_keeps_its_connection() {
+    let mut answers = 0;
+    let (agent, _seen) = fake_agent(move |request| {
+        answers += 1;
+        Some(if answers == 1 { vec![] } else { vec![result(request, json!({}))] })
+    });
+    let mut state = on_agent(agent);
+    let e = call(&mut state, json!({"action": "dismiss", "all": true})).unwrap_err();
+    assert!(e.contains("didn't reply to dismiss_prototype"), "{e}");
+    call(&mut state, json!({"action": "dismiss", "all": true})).unwrap();
 }
