@@ -52,6 +52,9 @@ pub struct AcquisitionPhases {
     pub settle_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_ms: Option<u64>,
+    /// Restoring the requirement's `state` (#5455).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_ms: Option<u64>,
     /// Installing the requirement's `apps` (#2465).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apps_ms: Option<u64>,
@@ -69,6 +72,7 @@ impl AcquisitionPhases {
             ("boot_ms", self.boot_ms),
             ("settle_ms", self.settle_ms),
             ("ready_ms", self.ready_ms),
+            ("restore_ms", self.restore_ms),
             ("apps_ms", self.apps_ms),
             ("total_ms", self.total_ms),
         ]
@@ -76,6 +80,25 @@ impl AcquisitionPhases {
         .filter_map(|(k, v)| v.map(|v| (k, v)))
         .collect()
     }
+}
+
+/// What a session's device was put at before it was handed out (the requirement's `state`, #5455).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Baseline {
+    pub name: String,
+    pub kind: BaselineKind,
+    /// The golden's UDID, for a clone of one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub golden: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BaselineKind {
+    /// A `device_snapshot` of the device.
+    Snapshot,
+    /// The device is a clone of a golden, as cloned or reset to it.
+    Golden,
 }
 
 /// The acquisition half of a receipt.
@@ -93,6 +116,8 @@ pub struct Acquisition {
     pub completed_at_ms: Option<u64>,
     #[serde(flatten)]
     pub phases: AcquisitionPhases,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<Baseline>,
 }
 
 /// What a release reverted.
