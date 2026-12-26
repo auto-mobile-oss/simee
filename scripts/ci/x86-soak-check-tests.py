@@ -421,6 +421,16 @@ class Soak(Case):
         out = self.fails("java-crash", "IllegalStateException: row 17 of 20", logcat=START + MADE_UP_JAVA, files={"boot-1.dropbox": box})
         self.assertIn("| 1 **FAIL** |", self.row(out, "**java-crash**"))
 
+    LOST = "Drop box contents: 1 entries\n\n========================================\n2026-12-25 05:01:02 system_app_crash (contents lost)\n"
+
+    def test_a_dropbox_entry_without_contents_that_logcat_has_too(self):
+        out = self.fails("java-crash", "IllegalStateException: row 17 of 20", logcat=START + MADE_UP_JAVA, files={"boot-1.dropbox": self.LOST})
+        self.assertIn("| 1 **FAIL** |", self.row(out, "**java-crash**"))
+        self.assertNotIn("without a name", out)
+
+    def test_a_dropbox_entry_without_contents_that_nothing_else_tells_of(self):
+        self.fails("java-crash", "whose contents Android threw away", files={"boot-1.dropbox": self.LOST})
+
     def test_made_up_dropbox_alone(self):
         self.shard("kvm")
         self.shard("soft", files={"boot-1.dropbox": MADE_UP_DROPBOX, "anr/1-anr_2026": MADE_UP_ANR_FILE})

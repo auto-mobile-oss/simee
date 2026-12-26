@@ -279,6 +279,11 @@ def logcat(text, boot="-"):
     return out, bool(lines) and "Linux version" not in text and (kernel or not begins)
 
 
+# The rule of an entry of the dropbox that lost its contents, by its tag's end; a process with a name is in logcat too.
+LOST = (("native_crash", "native-crash"), ("_app_crash", "java-crash"), ("system_server_crash", "java-crash"), ("_anr", "anr"))
+NOBODY = "a process without a name"
+
+
 def dropbox(text, boot="-"):
     """(what failed, entries, entries the text says it has)"""
     out, entries = [], []
@@ -288,6 +293,11 @@ def dropbox(text, boot="-"):
         elif entries:
             entries[-1][2].append(line)
     for stamp, tag, body in entries:
+        # Android throws away what is in old entries: then nothing here says whose it was.
+        if f"{stamp} {tag} (contents lost)" in text:
+            if rule := next((r for end, r in LOST if tag.endswith(end)), None):
+                out.append(Event(rule, NOBODY, "contents lost", f"{tag}, whose contents Android threw away, and logcat has none of then", stamp[5:], boot, 0, seconds(stamp[5:])))
+            continue
         when, whole = stamp[5:], "\n".join(body)
         process = re.search(r"(?m)^Process: (\S+)", whole)
         pid = re.search(r"(?m)^PID: (\d+)", whole)
@@ -583,6 +593,9 @@ def logs(path, s):
             crashes.append(e)
         elif file.suffix != ".pb":
             s.bad(file.parent.name, f"{label(path)}: {file.parent.name}/{file.name} can't be read")
+    # Logcat has them at the same moment, and says whose they are.
+    named = [e for e in crashes if e.who != NOBODY]
+    crashes = named + [e for e in crashes if e.who == NOBODY and not any((k.rule, k.boot) == (e.rule, e.boot) and abs(k.at - e.at) < 15 for k in named)]
     crashes = once(crashes)
     if s.run.get("planted"):
         # The app's crashes on purpose. Only the first of each is; that they are there shows that these logs tell of crashes.
