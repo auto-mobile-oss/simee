@@ -1933,8 +1933,9 @@ fn whatever_is_invalidated_no_stale_block_runs() {
     // another mix.
     if (first, seeds) == (1, SEEDS) {
         assert!(walks >= seeds * WALKS as u64 && long * 4 > walks && faults * 4 < visits && across * 100 > visits);
-        assert!(!engines().contains(&Engine::Translate) || evictions > 40 && copied > 0);
+        assert!(!engines().contains(&Engine::Translate) || evictions > 40);
     }
+    assert!(!engines().contains(&Engine::Translate) || seeds < SEEDS || copied > 0, "no block was copied");
 }
 
 /// Lines of what happened before a wrong result.

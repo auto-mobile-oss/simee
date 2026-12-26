@@ -1607,6 +1607,7 @@ fn whatever_others_invalidate_no_stale_block_runs() {
     // Without these the test would be about nothing. How often they happen is up to the host, so little is asked for.
     if (first, seeds) == (1, SEEDS) {
         assert!(sums.midway > 0 && sums.between > 0 && sums.functions > 10 * sums.faults);
-        assert!(!engines().contains(&Engine::Translate) || evictions > 0 && invalidated > 0 && copied > 0);
+        assert!(!engines().contains(&Engine::Translate) || evictions > 0 && invalidated > 0);
     }
+    assert!(!engines().contains(&Engine::Translate) || seeds < SEEDS || copied > 0, "no block was copied");
 }
