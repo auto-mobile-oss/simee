@@ -15,6 +15,7 @@ contract with the code that runs here.
 - `enter.rs` (`Area::run` and `resume`: the entry, the stubs a block calls, and making the state exact again)
 - `fault.rs` (the signal handler: host faults that are the guest's, a full return stack, and passing on the rest)
 - `flags.rs` (the six arithmetic flags from a point's record)
+- `held.rs` (which slots of a vCPU's tables hold what, so that an invalidation goes to those and scans nothing; why code here may use vector registers)
 - `lib.rs` (`Error`, `Left`, `Blocks`)
 - `link.rs` (what an unlinked exit asks for, and the stack of return addresses: not built yet)
 - `ram.rs` (`Memory` and `HostPage`, guest physical memory)

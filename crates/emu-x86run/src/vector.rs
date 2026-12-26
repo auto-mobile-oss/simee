@@ -1,6 +1,6 @@
 //! One SSE, MMX or x87 instruction for the interpreter, on the CPU this runs on.
 //!
-//! The guest's instruction becomes a stub: the same bytes with the memory operand at [RDI] and a general
+//! The guest's instruction becomes a stub: the same bytes with the memory operand at `[RDI]` and a general
 //! register, if it has one, in EAX. XMM, MM and ST registers keep their names, since the guest's are all loaded
 //! around it. The decoder checks every stub before it can run: [`Stub::is`].
 //!
