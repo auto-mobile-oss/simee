@@ -21,8 +21,9 @@ import json
 import re
 import sys
 
-# A build with the profile of the same commit and settings loses next to nothing, and one with other settings nearly everything. 5% is
-# about 0.1 s of the 2 s that the profile takes off a boot with 4 vCPUs.
+# Measured: a build with a profile of the same commit, settings and host loses 0.00%. With a profile whose names have other hashes for three
+# of the translator's crates it lost 48%, and 28% with another cargo profile as well. If the gain shrinks with the share, 5% is about 0.1 s
+# of the 2 s that the profile takes off a boot with 4 vCPUs.
 LIMIT = 5.0
 
 WARNED = re.compile(r"(?:(\S+): )?.*(hash mismatch|no profile data available for function)\)? (\S+) Hash = ")
