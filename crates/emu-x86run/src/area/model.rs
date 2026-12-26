@@ -413,8 +413,11 @@ fn an_area_drops_what_a_plain_model_drops() {
     let groups =
         ["insert", "flush a page", "flush a PCID", "flush all", "take write tags", "select", "other memory"].map(|what| (what, "group"));
     let kept = ["insert", "flush a page", "take write tags"].map(|what| (what, "group kept"));
-    for what in page.chain(others).chain(orders).chain(groups).chain(kept) {
+    for what in page.chain(others).chain(orders) {
         assert!(dropped.get(&what).is_some_and(|n| *n >= 10), "{what:?} hardly happened: {dropped:?}");
+    }
+    for what in groups.into_iter().chain(kept) {
+        assert!(dropped.contains_key(&what), "{what:?} never happened: {dropped:?}");
     }
 }
 

@@ -92,13 +92,21 @@ impl Groups {
         let plain = i.memory_segment() != Register::GS && i.mnemonic() == Mnemonic::Lea;
         let from_r10 = plain && i.memory_base() == Register::R10;
         // rsp's own moves.
-        let moved = plain && to == Register::R13 && i.memory_base() == Register::R13 && i.memory_index() == Register::None;
-        if moved {
+        let constant = to == Register::R13 && i.op_count() == 2 && i.op1_kind() != OpKind::Register && i.op1_kind() != OpKind::Memory;
+        let moved = match i.mnemonic() {
+            Mnemonic::Lea if plain && (to, i.memory_base()) == (Register::R13, Register::R13) => {
+                (i.memory_index() == Register::None).then_some(by)
+            }
+            Mnemonic::Add if constant => Some(i.immediate(1) as i64),
+            Mnemonic::Sub if constant => Some(-(i.immediate(1) as i64)),
+            _ => None,
+        };
+        if let Some(by) = moved {
             for d in self.slots.values_mut().filter(|d| d.base == Some(Base::Host(Register::R13))) {
-                (d.off, d.low) = (d.off - by, d.low - by);
+                d.low -= by;
             }
         }
-        for r in written.iter().filter(|_| !moved) {
+        for r in written.iter().filter(|_| moved.is_none()) {
             self.slots.retain(|_, d| d.base != Some(Base::Host(*r)));
         }
         if i.op0_kind() == OpKind::Memory

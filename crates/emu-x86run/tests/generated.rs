@@ -647,11 +647,16 @@ fn instruction(r: &mut Random) -> Vec<u8> {
         if insn.mem().is_some() && insn.form().cpuid_features().contains(&Feature::SHA) && amd() {
             continue;
         }
-        let key = Key { pc: CODE, frame: CODE, mode: emu_x86cpu::CodeMode(2 | emu_x86cpu::CodeMode::SSE) };
-        if generate(HostCpu::default(), &offered(), &key, None, &b, &mut Unit::default()).is_ok() {
+        if taken(&b) {
             return b;
         }
     }
+}
+
+/// Whether the generator takes an instruction.
+fn taken(bytes: &[u8]) -> bool {
+    let key = Key { pc: CODE, frame: CODE, mode: CodeMode(2 | CodeMode::SSE) };
+    generate(HostCpu::default(), &offered(), &key, None, bytes, &mut Unit::default()).is_ok()
 }
 
 /// Three in a row that random programs hardly ever have: `sub` or `add` of two registers, a load that takes the host's flags,
@@ -706,7 +711,7 @@ fn grouped(r: &mut Random, place: Place, s: &mut CpuState) -> Vec<Vec<u8>> {
         &[0x48, 0x13],
         &[0x0f, 0x42],
     ];
-    let access = |r: &mut Random| {
+    let access = |r: &mut Random| loop {
         let mut code = ACCESSES[r.below(ACCESSES.len() as u64) as usize].to_vec();
         // REX.B for r10 and r12, behind the older prefixes.
         if base > 7 {
@@ -715,13 +720,15 @@ fn grouped(r: &mut Random, place: Place, s: &mut CpuState) -> Vec<Vec<u8>> {
         }
         let disp = r.below(reach) as i32 - if r.one_in(3) { reach as i32 / 2 } else { 0 };
         let disp = if r.one_in(3) { disp } else { disp & !7 };
-        // Now and then the base itself.
         code.push(0x80 | (r.below(8) as u8) << 3 | base as u8 & 7);
         if base & 7 == 4 {
             code.push(0x24);
         }
         code.extend(disp.to_le_bytes());
-        code
+        // Not ah to bh off rsp.
+        if taken(&code) {
+            break code;
+        }
     };
     (0..2 + r.below(14))
         .map(|_| match r.below(16) {
