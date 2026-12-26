@@ -828,7 +828,7 @@ class Use:
         print("\n=== PROFILE", *lines, "=== END", sep="\n", flush=True)
 
     def part_epyc1(self, arm, name):
-        """Both boots with 1 vCPU, all of each under `perf`, on an EPYC 9V74 alone."""
+        """Both boots with 1 vCPU, all of each under `perf`: on an EPYC 9V74 alone, or as `amd1` on any AMD host."""
         self.cpus = 1
         for disk in "virgin", "kept":
             self.disk(disk)
@@ -845,6 +845,8 @@ class Use:
             if disk == "virgin":
                 self.lived(arm, name)
             self.stop(arm)
+
+    part_amd1 = part_epyc1
 
     def part_profile(self, arm, name):
         def use(arm):
@@ -971,7 +973,7 @@ class Use:
                 self.window(arm, f"load-{self.round}", name.strip(), lambda name=name: self.lines(arm, "load", f"/data/local/tmp/load '{name.strip()}'", ", ns"))
 
     def run(self):
-        if (vendor := {"intel": "GenuineIntel", "amd": "AuthenticAMD", "epyc1": "EPYC 9V74"}.get(self.part)) and vendor not in Path("/proc/cpuinfo").read_text():
+        if (vendor := {"intel": "GenuineIntel", "amd": "AuthenticAMD", "epyc1": "EPYC 9V74", "amd1": "AuthenticAMD"}.get(self.part)) and vendor not in Path("/proc/cpuinfo").read_text():
             sys.exit(f"this host has {cpu_model()}: run the job again for another one")
         self.prepare()
         for self.round in range(1, self.rounds + 1):
