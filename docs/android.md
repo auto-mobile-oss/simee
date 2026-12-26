@@ -3392,8 +3392,8 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
 |---|---|---|---|---|
 | Automotive (`34-ext9`, Google APIs) | right | plays, with a fix to its allocator (`sim_core::vendor_fix`) | 0 of 1200 | boots |
 | Automotive (`34-ext9`, Play Store) | right | the decoder stops: its vendor partition is EROFS, which emu writes no fix to | not counted | refused |
-| Phones (`default`, `google_apis`, Play Store) | right | the decoder stops | 13 of 800 (`google_apis`) | refused |
-| Wear OS | drawn, but the first boot can say that Wear OS isn't responding, and the sensor service restarts twice | the decoder stops | not counted | refused |
+| Phones (`default`, `google_apis`, Play Store) | right | plays, with a fix to its Vulkan driver | 13 of 800 (`google_apis`) | refused |
+| Wear OS | drawn, but the first boot can say that Wear OS isn't responding, and the sensor service restarts twice | plays, with the same fix | not counted | refused |
 | google-xr | as before | as before | not counted | boots |
 | TV | there is no x86-64 image | | | |
 
@@ -3403,16 +3403,24 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
   that the GPU is done. A test program saw that on API 34, 35 and 36, for 33 to 183 of 200 fences.
   `screencap` was right in all 1200 captures on API 35 and 800 on API 36, so their ANGLE doesn't seem to
   destroy the fence early.
-- **Video on the phones:** the decoder stops because the image's allocator records no format for a YV12
-  buffer, as on API 35 (#1542). With `EMU_RENDERER_FEATURES=YuvCache:enabled` it plays, but the guest's
-  Vulkan driver then takes the V plane for U, so yellow shows as cyan in the guest's screenshots. Both
-  could be fixed in the image's vendor files, as Automotive's allocator is.
+- **Video:** the image's software decoder writes its pictures through the renderer's YUV cache and crashes without
+  it. Its pictures are YV12, and the allocator of every API 34 image records no format for them. Automotive's
+  Vulkan driver, like API 35's, tells ANGLE that missing format, and SurfaceFlinger aborts (#1542). So `emu` keeps
+  the cache off unless it can fix the allocator, and then the decoder is what stops. Automotive's allocator has a
+  field for the format, and the fix fills it in. The phones' and Wear OS's have no such field. Their driver
+  tells ANGLE Android's own format instead, so nothing aborts with the cache on, but without the recorded one it
+  takes the V plane for U: yellow showed as cyan wherever the guest draws the picture. Their fix is in the
+  driver (`YV12_COLORS_API34_X86`): with no recorded format it goes by Android's. Color bars were right in the host's
+  and the guest's pictures on `default`, `google_apis`, the Play Store images of extension levels 7, 10 and 12, and
+  Wear OS. Play Store r6 (September 2023) and level 10's r1 have an older build of the driver and get no fix. With
+  `EMU_GUEST_EGL=angle` they boot, but apps get no window surface from their ANGLE (`EGL_BAD_SURFACE`), so Settings, the
+  launcher and System UI crash over and over, with or without a fix. Update those images.
 - `EMU_GUEST_EGL=angle` boots a refused image as it is. `EMU_GUEST_EGL=emulation` and `-feature -GuestAngle`
   take any image off its ANGLE, so on Linux `emu` refuses the boot and names the setting to remove.
-- **When the fix can't be applied** (another build of the allocator, or `-writable-system`), `emu` says at
+- **When the fix can't be applied** (another build of the file, or `-writable-system`), `emu` says at
   boot that videos won't play.
-- **AutoMobile's harness** passes 47 of 54 steps on Automotive. Five of the failures are expected there. The
-  other two, `app_ops` and `content`, fail on the API 34 phone too.
+- **AutoMobile's harness** passes 53 of 54 steps on the phone (`google_apis`) and 49 of 54 on Automotive. The failures are the
+  ones expected on API 36 too.
 - **On the QEMU board** (`EMU_X86_BOARD=qemu`) `emu` refuses Automotive before API 36.
   That board has no sound card, and without one the car's audio service crashes at every start, so Android
   never finishes booting (34-ext9 and 35-ext15, 2 CPUs and 2048 MB; 36.1 boots). simee's own CPU runs
