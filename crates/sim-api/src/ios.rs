@@ -5135,6 +5135,9 @@ pub struct Profile {
     /// launchd labels (in the device's `system` domain) disabled and stopped: the labels of the
     /// profile's table in `sim_trace::launchd_profiles`, in order.
     pub disabled: &'static [&'static str],
+    /// PosterBoard stays on for the wallpaper: stop the poster extensions it leaves running once
+    /// the device is settled ([`stop_poster_extensions`]).
+    pub stops_posters: bool,
 }
 
 /// Profiles `boot {profile}` applies. Each job is disabled in the device's own launchd database
@@ -5161,10 +5164,21 @@ pub struct Profile {
 /// `automobile` is the set AutoMobile turns off in every simulator it creates (wallpaper, widgets
 /// and Live Activities; docs/research/automobile-ios-defaults.md): `create {profile}` writes it
 /// before the first boot, as AutoMobile does, and `boot {profile}` or `profile {name}` as above.
-pub const PROFILES: &[Profile] = &[Profile { name: "slim", disabled: &SLIM }, Profile { name: "automobile", disabled: &AUTOMOBILE }];
+///
+/// `slim-wallpaper` is `slim` with PosterBoard on (#2736), for a device whose screen should look
+/// like a person's.
+pub const PROFILES: &[Profile] = &[
+    Profile { name: "slim", disabled: &SLIM, stops_posters: false },
+    Profile { name: "slim-wallpaper", disabled: &SLIM_WALLPAPER, stops_posters: true },
+    Profile { name: "automobile", disabled: &AUTOMOBILE, stops_posters: false },
+];
 
 /// The `slim` profile's labels, from its table.
 const SLIM: [&str; sim_trace::launchd_profiles::SLIM.len()] = sim_trace::launchd_profiles::labels(sim_trace::launchd_profiles::SLIM);
+
+/// The `slim-wallpaper` profile's labels, from its table.
+const SLIM_WALLPAPER: [&str; sim_trace::launchd_profiles::SLIM_WALLPAPER.len()] =
+    sim_trace::launchd_profiles::labels(sim_trace::launchd_profiles::SLIM_WALLPAPER);
 
 /// The `automobile` profile's labels, from its table.
 const AUTOMOBILE: [&str; sim_trace::launchd_profiles::AUTOMOBILE.len()] =
@@ -5370,6 +5384,9 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
             // From the start of the boot call, the profile included.
             result["settled"] = json!(true);
             result["settle_s"] = json!(round(at));
+            if plan.profile.is_some_and(|p| p.stops_posters) {
+                result["profile"]["posters_stopped"] = json!(stop_poster_extensions(&udid));
+            }
         } else {
             result["settled"] = json!(false);
             result["settle_error"] = json!(not_settled(&settler, rule, plan.settle_timeout));
@@ -5612,6 +5629,20 @@ impl Launchctl for DeviceLaunchctl<'_> {
             })
             .collect()
     }
+}
+
+/// Stops the wallpaper gallery's poster extensions on the booted `udid` (SIGTERM) and returns how
+/// many. PosterBoard starts one per kind of wallpaper to draw its gallery and leaves them running,
+/// about 14 MB each; the one the current wallpaper needs starts again by itself. Only for a settled
+/// device: while the gallery is being drawn PosterBoard starts each again (135 times in 90 s,
+/// iOS 27.2). PosterBoard itself stays: started again, it draws the whole gallery again (#2736).
+fn stop_poster_extensions(udid: &str) -> usize {
+    use sim_coresim::procs;
+    let Some(root) = procs::launchd_sim(udid) else { return 0 };
+    let posters = procs::children(root)
+        .into_iter()
+        .filter(|&pid| procs::path(pid).is_some_and(|p| sim_trace::launchd_profiles::is_poster_extension(&p)));
+    posters.filter(|&pid| procs::terminate(pid).is_ok()).count()
 }
 
 /// [`apply_profile`] over `run`, with the ledger at `ledger`: read before, written after.
@@ -6393,6 +6424,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
             let mut r = apply_profile(&d, profile, undo)?.to_json(undo);
             r["name"] = json!(profile.name);
+            if profile.stops_posters && !undo {
+                r["posters_stopped"] = json!(stop_poster_extensions(&d.info().udid));
+            }
             Ok(r)
         }
         "clone" => {
@@ -9548,8 +9582,12 @@ mod tests {
         assert!(boot_plan(&json!({}), 1, false, none).expect("boot").profile.is_none(), "no profile unless named");
         assert_eq!(
             boot_plan(&json!({"profile": "lean"}), 1, false, none).expect_err("unknown"),
-            "unknown profile `lean` (slim, automobile)"
+            "unknown profile `lean` (slim, slim-wallpaper, automobile)"
         );
+        // #2736: the wallpaper's profile is slim's with PosterBoard on, and the only one that stops the gallery's extensions.
+        let wallpaper = boot_plan(&json!({"profile": "slim-wallpaper"}), 1, false, none).expect("boot").profile.expect("a profile");
+        assert_eq!(wallpaper.disabled, &slim.disabled[1..]);
+        assert_eq!(PROFILES.iter().filter(|p| p.stops_posters).map(|p| p.name).collect::<Vec<_>>(), ["slim-wallpaper"]);
         // #871: AutoMobile's defaults are their own profile, booted the same way.
         let automobile = boot_plan(&json!({"profile": "automobile"}), 1, false, none).expect("boot").profile.expect("a profile");
         assert_eq!(automobile.name, "automobile");

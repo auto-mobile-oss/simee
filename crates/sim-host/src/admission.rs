@@ -105,10 +105,11 @@ pub enum Profile {
 }
 
 impl Profile {
-    /// The profile a boot names (`profile` parameter): `slim` is the only one that changes the
-    /// cost; `automobile` and none cost the default's.
+    /// The profile a boot names (`profile` parameter): `slim` changes the cost, and so does
+    /// `slim-wallpaper`, whose wallpaper adds little once settled; `automobile` and none cost the
+    /// default's.
     pub fn named(name: Option<&str>) -> Profile {
-        if name == Some("slim") { Profile::Slim } else { Profile::Default }
+        if matches!(name, Some("slim" | "slim-wallpaper")) { Profile::Slim } else { Profile::Default }
     }
 
     /// The profile a running iOS device most likely has, when nothing records it: whichever
@@ -807,6 +808,7 @@ mod tests {
             (Profile::named(Some("slim")), Profile::named(Some("automobile")), Profile::named(None)),
             (Profile::Slim, Profile::Default, Profile::Default)
         );
+        assert_eq!(Profile::named(Some("slim-wallpaper")), Profile::Slim);
     }
 
     #[test]
