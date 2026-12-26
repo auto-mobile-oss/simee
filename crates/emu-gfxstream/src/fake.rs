@@ -134,6 +134,7 @@ pub fn renderer() -> Renderer {
         vk_trust: AtomicU8::new(VkTrust::Unchecked as u8),
         gl: AtomicBool::new(false),
         gl_composed: AtomicBool::new(false),
+        exports_blobs: AtomicBool::new(false),
         iovs: Mutex::new(IovStore::default()),
         #[cfg(target_os = "macos")]
         metal: OnceLock::new(),

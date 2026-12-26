@@ -84,6 +84,7 @@ extension PrototypeDeviceStatusModule: PrototypePlatformReportModeSource {}
 extension PrototypeLinksModule: PrototypePlatformReportModeSource {}
 extension PrototypeLocationModule: PrototypePlatformReportModeSource {}
 extension PrototypePermissionsModule: PrototypePlatformReportModeSource {}
+extension PrototypeRealtimeModule: PrototypePlatformReportModeSource {}
 extension PrototypeSensorsModule: PrototypePlatformReportModeSource {}
 extension PrototypeSettingsModule: PrototypePlatformReportModeSource {}
 extension PrototypeSoundModule: PrototypePlatformReportModeSource {}
@@ -94,11 +95,15 @@ extension PrototypePlatformRegistry {
     }
 
     func report(
-        runtime: PrototypePlatformReport.Runtime, inFlight: [String: UInt], appState: String? = nil
+        runtime: PrototypePlatformReport.Runtime, inFlight: [String: UInt], appState: String? = nil,
+        realtime: PrototypeRealtimeModule? = nil
     )
         -> PrototypePlatformReport
     {
-        let reports = modules.mapValues { module in
+        // Each presentation owns its channels, so their module is not in the registry.
+        var reported = modules
+        if let realtime { reported[realtime.name] = realtime }
+        let reports = reported.mapValues { module in
             let source = module as? any PrototypePlatformReportModeSource
             let mode = source?.platformReportMode
             let count = inFlight[module.name, default: 0]

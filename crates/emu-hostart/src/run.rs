@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use sim_core::child_wait::Pace;
 use sim_core::host_art::{self, Framework};
 use sim_core::host_test::{self, Run};
 
@@ -169,11 +170,12 @@ pub fn run(job: &Job<'_>) -> Result<Report> {
                     results.lock().unwrap_or_else(|p| p.into_inner()).push((i, outcome));
                 }));
             }
+            let pace = Pace::new(Duration::from_millis(20));
             while running.iter().any(|r| !r.is_finished()) {
                 if (job.canceled)() {
                     stop.store(true, Ordering::Relaxed);
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                pace.rest();
             }
         });
         let mut got = results.into_inner().unwrap_or_else(|p| p.into_inner());

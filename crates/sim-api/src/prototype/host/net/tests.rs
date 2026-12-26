@@ -257,7 +257,8 @@ fn a_stop_ends_what_waits() {
     let (_send, commands) = mpsc::channel();
     let open = opened(json!({"url": "ws://chat.test/"}));
     thread::scope(|s| {
-        let running = s.spawn(|| websocket(&net, &open, &Kept::until(9), &commands, &stop));
+        let (net, open, stopped) = (&net, &open, &stop);
+        let running = s.spawn(move || websocket(net, open, &Kept::until(9), &commands, stopped));
         thread::sleep(Duration::from_millis(100));
         stop.store(true, Ordering::Relaxed);
         running.join().unwrap().ok();

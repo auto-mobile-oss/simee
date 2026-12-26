@@ -1,6 +1,6 @@
 // Which hypervisor backend `emu-vmm` builds for this target (its `build.rs` decides the same):
 // `hv_hvf` (Hypervisor.framework on Apple silicon), `hv_kvm` (KVM on arm64 Linux), and `hv` for
-// either; `soft` for software mode (x86_64 Linux, QEMU's TCG); `boots` for any of them, the
+// either; `soft` for x86_64 Linux (KVM, simee's own CPU or QEMU); `boots` for any of them, the
 // targets `emu` can boot a guest on.
 //
 // Lets the binary find the gfxstream renderer's libraries at runtime: next to the binary (an SDK
@@ -86,7 +86,7 @@ fn backend_cfg() {
         println!("cargo::rustc-cfg=hv");
         println!("cargo::rustc-cfg={b}");
     }
-    // Software mode: x86_64 images on QEMU's TCG with emu's devices.
+    // x86_64 images on KVM, on simee's own x86-64 CPU without it, or in QEMU (`src/software.rs`).
     let soft = (os.as_str(), arch.as_str()) == ("linux", "x86_64");
     if soft {
         println!("cargo::rustc-cfg=soft");

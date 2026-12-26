@@ -21211,7 +21211,7 @@
                       "op": {
                         "rule": {
                           "kind": "enum",
-                          "values": ["sum", "min", "max"]
+                          "values": ["sum", "min", "max", "first"]
                         },
                         "optional": false
                       },

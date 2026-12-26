@@ -312,7 +312,7 @@ pub const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
 pub const SOFTWARE_BOOT_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// Whether a guest on this host runs in software mode: an x86_64 Linux host where emu finds no
-/// usable `/dev/kvm` (`emu`'s first test), so QEMU emulates the CPU.
+/// usable `/dev/kvm` (`emu`'s first test), so simee's own x86-64 CPU runs the guest.
 pub fn software_mode() -> bool {
     software_mode_on(std::env::consts::OS, std::env::consts::ARCH, kvm_usable)
 }
@@ -1485,10 +1485,11 @@ fn launch_check(mut cmd: Command, wait: Duration) -> Result<(), String> {
         text
     });
     let deadline = Instant::now() + wait;
+    let pace = sim_core::child_wait::Pace::new(Duration::from_millis(20));
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < deadline => pace.rest(),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -3296,10 +3297,11 @@ fn run_limited(mut cmd: Command, limit: Duration) -> Result<Finished, String> {
     let out = reader(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = reader(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let deadline = Instant::now() + limit;
+    let pace = sim_core::child_wait::Pace::new(Duration::from_millis(10));
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => sleep(Duration::from_millis(10)),
+            Ok(None) if Instant::now() < deadline => pace.rest(),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();

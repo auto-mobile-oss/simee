@@ -4,7 +4,8 @@ import Foundation
 @MainActor
 enum PrototypePlatformSimulation {
     static func callRefusal(
-        id: String, call: String, session: PrototypeSession, registry: PrototypePlatformRegistry
+        id: String, call: String, session: PrototypeSession, registry: PrototypePlatformRegistry,
+        realtime: PrototypeRealtimeModule? = nil
     )
         -> String?
     {
@@ -18,14 +19,16 @@ enum PrototypePlatformSimulation {
         guard spec.declaredPlatform.contains(name) else {
             return "Declare \(name) in requires.platform before simulation"
         }
-        guard let module = registry.modules[name] else { return "No module registered for \(call)" }
+        let resolved: (any PrototypePlatformModule)? = name == "realtime" ? realtime : registry.modules[name]
+        guard let module = resolved else { return "No module registered for \(call)" }
         guard module.supportsSimulation else { return "unsupported: platform module does not support simulation" }
         return nil
     }
 
     static func apply(
         id: String, event: String, data: JSONValue, session: PrototypeSession,
-        registry: PrototypePlatformRegistry, deliver: (PlatformEvent) -> Void
+        registry: PrototypePlatformRegistry, realtime: PrototypeRealtimeModule? = nil,
+        deliver: (PlatformEvent) -> Void
     )
         -> String?
     {
@@ -47,6 +50,12 @@ enum PrototypePlatformSimulation {
         }
         guard byteCount <= PrototypeLimits.maxEmitPayloadBytes else {
             return "simulate event payload exceeds the 4096-byte emit budget; reduce data"
+        }
+        if name == "realtime", let realtime {
+            // It delivers the frame itself, in order with real ones.
+            return realtime.simulate(PlatformEvent(event: event, data: data))
+                ? nil
+                : "unsupported: only realtime.frame {channel, data} on a declared channel can be simulated"
         }
         guard let module = registry.modules[name], module.supportsSimulation,
               module.simulate(PlatformEvent(event: event, data: data))

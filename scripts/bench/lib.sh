@@ -59,6 +59,8 @@ BENCH_SCRIPT=$0
 export BENCH_GATE_STATUS BENCH_SCRIPT
 # shellcheck source=quiet.sh
 . "$BENCH_DIR/quiet.sh"
+# shellcheck source=renderer-log.sh
+. "$BENCH_DIR/renderer-log.sh"
 
 # Devices no benchmark touches, whatever it is told: the owner's and CI's own (emulators by serial,
 # simulators by UDID). $BENCH_PROTECTED_DEVICES (space-separated) adds to them, never replaces them.
@@ -261,14 +263,25 @@ bench_sample() {
   bench_log "round $BENCH_ROUND $1 $2=$3"
 }
 
+# bench_renderer ARM LOG: records the renderer the boot that wrote LOG ran (log_renderer) under
+# ARM's column. bench_finish puts them in the result (`renderers`).
+bench_renderer() {
+  local r
+  r=$(log_renderer "$2")
+  printf '%s\t%s\n' "$1" "$r" >>"$BENCH_WORK/renderers.tsv"
+  bench_log "round $BENCH_ROUND $1 renderer: $r"
+}
+
 # Writes bench/results/<name>-<time>.json and prints the table. Optional: the arms' column order
 # (comma-separated) and a note printed under the table.
 bench_finish() {
   python3 -I "$BENCH_DIR/summarize.py" host >"$BENCH_WORK/host-end.json"
   local out
   out=${BENCH_RESULT:-$BENCH_OUT/$BENCH_NAME-$(date +%Y%m%d-%H%M%S).json}
+  local gfx_args=()
+  [ -s "$BENCH_WORK/renderers.tsv" ] && gfx_args=(--renderers "$BENCH_WORK/renderers.tsv")
   python3 -I "$BENCH_DIR/summarize.py" finish --name "$BENCH_NAME" --samples "$BENCH_SAMPLES" \
-    --host-start "$BENCH_WORK/host-start.json" --host-end "$BENCH_WORK/host-end.json" --out "$out" \
+    ${gfx_args[@]+"${gfx_args[@]}"} --host-start "$BENCH_WORK/host-start.json" --host-end "$BENCH_WORK/host-end.json" --out "$out" \
     --args "$BENCH_ARGS" --arms "${1:-}" --note "${2:-}"
 }
 
@@ -288,6 +301,29 @@ bench_checkpoint() {
 bench_budget_allows() {
   [ "$1" -gt 0 ] && [ "$4" -gt 0 ] || return 0
   [ $(($2 + $3)) -le $(($1 * 60)) ]
+}
+
+# bench_round_start: called before each round; status 1 when BENCH_DEADLINE (seconds since the epoch;
+# unset: none) is too close for one more, so the caller stops and finishes with the rounds it has. A
+# round is taken to need a quarter more than the longest so far, or BENCH_ROUND_ESTIMATE seconds
+# before the first, plus a minute to write the result and delete the devices.
+# bench_round_end: called after each round.
+BENCH_ROUND_LONGEST=0
+BENCH_ROUND_T0=0
+bench_round_start() {
+  local need=${BENCH_ROUND_ESTIMATE:-0} left
+  BENCH_ROUND_T0=$SECONDS
+  [ -n "${BENCH_DEADLINE:-}" ] || return 0
+  [ "$BENCH_ROUND_LONGEST" -gt 0 ] && need=$((BENCH_ROUND_LONGEST * 5 / 4))
+  left=$((BENCH_DEADLINE - $(date +%s)))
+  [ "$left" -ge $((need + 60)) ] && return 0
+  bench_log "round $BENCH_ROUND not started: it needs about $need s, and the deadline is in $left s"
+  return 1
+}
+bench_round_end() {
+  local took=$((SECONDS - BENCH_ROUND_T0))
+  [ "$took" -gt "$BENCH_ROUND_LONGEST" ] && BENCH_ROUND_LONGEST=$took
+  return 0
 }
 
 # with_timeout CMD...: CMD, killed after BENCH_CALL_TIMEOUT s (60). A hung call otherwise holds a
@@ -465,6 +501,53 @@ emu_ready() {
   fi
 }
 
+# The arms of the scripts that compare emu with the SDK emulator:
+#   emu, emu:K=V[,K=V]   this checkout's emu, with environment settings for an A/B arm
+#   stock                the SDK emulator as it starts with no -gpu. On a Mac 37.2.13 then draws on the
+#                        CPU, while emu draws on the GPU (#5426)
+#   stock-gpu            the SDK emulator with -gpu host: like for like with emu on a Mac. A boot whose
+#                        log doesn't say it ran on the host GPU ends the run
+# A new arm's name goes through these, not through a match on the word "stock".
+arm_tool() { # ARM: emu or stock
+  case ${1%%:*} in
+    emu) echo emu ;;
+    stock | stock-gpu) echo stock ;;
+    *) bench_die "arm $1: expected emu, stock, stock-gpu or emu:K=V" ;;
+  esac
+}
+arm_label() { # ARM: its column in the result
+  case $1 in
+    stock) echo "SDK emulator" ;;
+    stock-gpu) echo "SDK emulator (-gpu host)" ;;
+    *) echo "$1" ;;
+  esac
+}
+ARM_LABELS="emu,SDK emulator,SDK emulator (-gpu host)"
+# The arms a script compares unless it is told: on a Mac the SDK emulator both ways.
+android_arms() { if [ "$(uname -s)" = Darwin ]; then echo "emu stock stock-gpu"; else echo "emu stock"; fi; }
+# arms_ready ARMS: checks the arms' names, and that the SDK emulator is there if one needs it.
+arms_ready() {
+  local arm tool
+  for arm in $1; do
+    tool=$(arm_tool "$arm") || exit 2
+    [ "$tool" != stock ] || stock_ready
+  done
+}
+# arm_avd BASE ARMS ARM: the AVD ARM boots. The two tools keep their userdata apart in one AVD, so
+# BASE serves one arm of each; a second arm of the same tool gets an AVD of its own, or its first
+# boot wouldn't be a first boot and its warm ones would start from the other arm's caches.
+arm_avd() {
+  local arm n=0 tool
+  tool=$(arm_tool "$3")
+  for arm in $2; do
+    [ "$arm" != "$3" ] || break
+    [ "$(arm_tool "$arm")" != "$tool" ] || n=$((n + 1))
+  done
+  if [ "$n" = 0 ]; then echo "$1"; else echo "$1-$((n + 1))"; fi
+}
+# arm_avds BASE ARMS: every AVD the arms boot, one per line.
+arm_avds() { for arm in $2; do arm_avd "$1" "$2" "$arm"; done | sort -u; }
+
 stock_ready() {
   [ -x "$BENCH_STOCK" ] || bench_skip "no SDK emulator at $BENCH_STOCK (the stock baseline)"
 }
@@ -530,34 +613,41 @@ android_port() {
   port_free "$1" || bench_die "port $1 or $(($1 + 1)) is in use: pass --port with a free even port"
 }
 
-# emu_not_simees_renderer LOG: the line of emu's LOG that says it runs Google's renderer in place of
-# simee's own (its failed, or it is the default and isn't installed), if there is one. A number
-# measured on that isn't the arm's. An arm that asks for Google's by name prints no such line.
-emu_not_simees_renderer() {
-  grep -m1 -e "^emu: running Google's gfxstream renderer from" -e '^emu: gfxstream renderer from .*preferred but not installed' "$1"
+# guest_cpu LOG: what emu's LOG says runs an x86_64 guest's CPU, for a result's note: `guest CPU on KVM, on simee's own
+# x86 board`, `guest CPU is simee's own x86-64 CPU, ...` or `guest CPU on TCG (...)` (in QEMU). Nothing on other hosts.
+guest_cpu() {
+  sed -n -E 's/^emu: (.*, )?(guest CPU (on|is) .*)/\2/p' "$1" 2>/dev/null | head -1
 }
 
 # android_boot ARM AVD PORT LOG [emulator args]: starts emu or the SDK emulator and waits for
-# sys.boot_completed (BOOT_TIMEOUT s, default 600). ARM is emu, stock, or emu:K=V,K=V (env for an
-# A/B arm). Always -no-window -no-audio -no-boot-anim, and -no-snapshot-save unless SNAPSHOT_SAVE=1.
+# sys.boot_completed (BOOT_TIMEOUT s, default 600). ARM is one of arm_tool's (stock-gpu adds -gpu
+# host). Always -no-window -no-audio -no-boot-anim, and -no-snapshot-save unless SNAPSHOT_SAVE=1.
 # Sets BOOT_PID, BOOT_IDENT (its identity, recorded at launch: bench_pid_is), BOOT_S (launch to
 # sys.boot_completed), ADB_S (launch to adb listing the device), PEAK_RSS_MB; returns 1 when it
 # didn't boot. The identity is the start time and, for emu (which never re-execs), its command;
 # the stock launcher may exec the real emulator, so it is identified by start time alone. The
 # environment is stripped as scripts/android-bench.sh strips it (no Java on PATH), but for
-# SIMEE_RENDERER_SOURCE. Ends the run when emu used Google's renderer in place of simee's own.
+# SIMEE_RENDERER_SOURCE, EMU_X86_BOARD and EMU_QEMU (EMU_X86_BOARD=qemu runs an x86_64 guest in QEMU; an arm's own
+# settings win). BENCH_RENDERER=LIB64 has every emu arm load that lib64 (-renderer: a release that isn't
+# installed). Ends the run when emu used Google's renderer in place of simee's own, or stock-gpu didn't
+# draw on the host GPU.
 android_boot() {
   local arm=$1 avd=$2 port=$3 log=$4 bin t0 deadline serial="emulator-$3" tick=0 r track_cmd=""
   shift 4
   local envs=() own=()
-  case $arm in
-    stock*) bin=$BENCH_STOCK ;;
-    emu*)
+  case ${arm%%:*} in
+    stock) bin=$BENCH_STOCK ;;
+    stock-gpu)
+      bin=$BENCH_STOCK
+      own=(-gpu host)
+      ;;
+    emu)
       bin=$BENCH_EMU
       track_cmd=$bin
       own=(-verbose -profile full)
+      [ -z "${BENCH_RENDERER:-}" ] || own+=(-renderer "$BENCH_RENDERER")
       ;;
-    *) bench_die "arm $arm: expected emu, stock or emu:K=V" ;;
+    *) bench_die "arm $arm: expected emu, stock, stock-gpu or emu:K=V" ;;
   esac
   # The SDK emulator saves a quickboot snapshot on exit unless told not to; SNAPSHOT_SAVE=1 lets it.
   [ "${SNAPSHOT_SAVE:-0}" = 1 ] || own+=(-no-snapshot-save)
@@ -566,6 +656,7 @@ android_boot() {
   env -i HOME="$HOME" USER="${USER:-$(id -un)}" TMPDIR="${TMPDIR:-/tmp}" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
     ANDROID_HOME="$BENCH_SDK" ANDROID_SDK_ROOT="$BENCH_SDK" ${ANDROID_AVD_HOME:+ANDROID_AVD_HOME="$ANDROID_AVD_HOME"} \
     ${SIMEE_RENDERER_SOURCE:+SIMEE_RENDERER_SOURCE="$SIMEE_RENDERER_SOURCE"} \
+    ${EMU_X86_BOARD:+EMU_X86_BOARD="$EMU_X86_BOARD"} ${EMU_QEMU:+EMU_QEMU="$EMU_QEMU"} \
     ${envs[@]+"${envs[@]}"} "$bin" -avd "$avd" -port "$port" -no-window -no-audio -no-boot-anim \
     ${own[@]+"${own[@]}"} "$@" >"$log" 2>&1 &
   BOOT_PID=$!
@@ -590,6 +681,8 @@ android_boot() {
     if [ -n "$ADB_S" ] && [ "$("$BENCH_ADB" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
       BOOT_S=$(since "$t0")
       r=$(emu_not_simees_renderer "$log") && bench_die "$arm didn't run simee's renderer: $r"
+      [ "${arm%%:*}" != emu ] || [ -z "${BENCH_RENDERER:-}" ] || ! r=$(emu_not_renderer "$log" "$BENCH_RENDERER") || bench_die "$arm didn't load $BENCH_RENDERER: $r"
+      [ "${arm%%:*}" != stock-gpu ] || ! r=$(stock_gpu_wrong "$log") || bench_die "$arm didn't draw on the host GPU: $r"
       return 0
     fi
     sleep 0.25

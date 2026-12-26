@@ -155,8 +155,12 @@ discovery from Settings (unit-tested: Command Status, then Inquiry Complete with
   Secure Simple Pairing, EIR; no SCO, LE encryption, privacy, data length extension or extended
   advertising, so neither host sends commands for them. The Supported Commands bitmap is built
   from the table of commands the controller answers (`controller::COMMANDS`), so the two can't
-  disagree; anything else gets Unknown HCI Command (Command Status for vendor commands, which the
-  stack treats as "not supported"), and emu prints each such opcode once on stderr.
+  disagree; anything else gets a Command Complete with Unknown HCI Command, and emu prints each
+  such opcode once on stderr. Vendor commands are no exception, as in stock's rootcanal
+  ([#5287](https://github.com/auto-mobile-oss/simee/issues/5287)): Android 13 and later turn a
+  Command Status for one into a Command Complete with no bytes, and API 34's stack read the
+  capabilities' status (0xFD53) from whatever memory followed. When that byte was 0 it took the rest
+  as capabilities, asked for the audio buffers (0xFD5F) and aborted on the answer's length.
 - The public address is `BB:BB:BB` plus three bytes hashed from the AVD's disk paths: stable per
   AVD, different between AVDs.
 - Inquiry Complete comes right after the inquiry's Command Status rather than after the inquiry

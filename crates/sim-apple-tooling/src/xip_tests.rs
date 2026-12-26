@@ -33,18 +33,18 @@ fn cpio(entries: &[(&str, u32, u64, u64, &[u8])]) -> Vec<u8> {
     v
 }
 
+fn xz(data: &[u8]) -> Vec<u8> {
+    let mut w = lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(1)).unwrap();
+    w.write_all(data).unwrap();
+    w.finish().unwrap()
+}
+
 /// A pbzx stream cutting `payload` every `step` bytes; every third chunk is stored raw.
 fn pbzx(payload: &[u8], step: usize) -> Vec<u8> {
     let mut v = b"pbzx".to_vec();
     v.extend((step as u64).to_be_bytes());
     for (i, part) in payload.chunks(step).enumerate() {
-        let stored = if i % 3 == 2 {
-            part.to_vec()
-        } else {
-            let mut out = Vec::new();
-            lzma_rs::xz_compress(&mut &part[..], &mut out).unwrap();
-            out
-        };
+        let stored = if i % 3 == 2 { part.to_vec() } else { xz(part) };
         v.extend((part.len() as u64).to_be_bytes());
         v.extend((stored.len() as u64).to_be_bytes());
         v.extend(stored);
@@ -189,6 +189,30 @@ fn a_fresh_expansion_checks_each_directory_once() {
     rm(&dest);
 }
 
+#[test]
+fn small_and_large_files_and_one_replaced_while_it_waits_all_arrive() {
+    let dest = scratch("helpers");
+    let large = vec![7u8; SMALL as usize + 1];
+    let mut payload = odc("d", 0o040_755, 1, 2, b"");
+    for i in 0..200u64 {
+        payload.extend(odc(&format!("d/{i}"), 0o100_644, i + 2, 1, format!("file {i}").as_bytes()));
+        // The same name again: the later one wins, however far the helpers are.
+        payload.extend(odc("d/again", 0o100_600, i + 300, 1, format!("take {i}").as_bytes()));
+    }
+    payload.extend(odc("d/large", 0o100_644, 900, 1, &large));
+    payload.extend(odc(TRAILER, 0, 0, 1, b""));
+    let mut w = CpioWriter::new(dest.clone());
+    payload.chunks(1000).for_each(|c| w.feed(c).unwrap());
+    let stats = w.finish().unwrap();
+    assert_eq!(stats.files, 401);
+    for i in 0..200 {
+        assert_eq!(fs::read_to_string(dest.join(format!("d/{i}"))).unwrap(), format!("file {i}"));
+    }
+    assert_eq!(fs::read_to_string(dest.join("d/again")).unwrap(), "take 199");
+    assert!(fs::read(dest.join("d/large")).unwrap() == large);
+    rm(&dest);
+}
+
 /// Times writing a tree of Xcode's shape (11,000 directories, 126,000 files) from a decoded archive:
 /// `cargo test --release -p simee-apple-tooling expand_costs -- --ignored --nocapture`.
 #[test]
@@ -270,14 +294,22 @@ fn damaged_archives_say_what_is_wrong() {
 
 #[test]
 fn a_chunk_that_decodes_to_the_wrong_size_is_refused() {
-    let mut out = Vec::new();
-    lzma_rs::xz_compress(&mut &b"hello"[..], &mut out).unwrap();
+    let out = xz(b"hello");
     let mut v = b"pbzx".to_vec();
     v.extend(0u64.to_be_bytes());
     v.extend(9u64.to_be_bytes());
     v.extend((out.len() as u64).to_be_bytes());
-    v.extend(out);
+    v.extend(&out);
     assert!(matches!(fails(xar(&[("Content", &v)])), XipError::Pbzx(m) if m.contains("decoded to 5")));
+    // A dictionary larger than any chunk is refused before it is allocated: byte 14 is the LZMA2
+    // filter's, 40 means 4 GiB, and the block header's CRC-32 follows it.
+    let mut huge = out;
+    assert_eq!(&huge[12..16], [2, 0, 0x21, 1], "a block header of 12 bytes with the LZMA2 filter alone");
+    huge[16] = 40;
+    let crc = crc32fast::hash(&huge[12..20]);
+    huge[20..24].copy_from_slice(&crc.to_le_bytes());
+    let e = decode_chunk(Chunk { size: 1000, stored: huge }).unwrap_err().to_string();
+    assert!(e.contains("memory"), "{e}");
 }
 
 #[test]
@@ -360,8 +392,7 @@ fn a_deferred_directory_mode_does_not_follow_a_replacing_symlink() {
 
 #[test]
 fn a_chunk_that_expands_past_its_declared_size_is_stopped() {
-    let mut out = Vec::new();
-    lzma_rs::xz_compress(&mut &vec![0u8; 1 << 20][..], &mut out).unwrap();
+    let out = xz(&vec![0u8; 1 << 20]);
     let mut v = b"pbzx".to_vec();
     v.extend(0u64.to_be_bytes());
     v.extend(100u64.to_be_bytes());

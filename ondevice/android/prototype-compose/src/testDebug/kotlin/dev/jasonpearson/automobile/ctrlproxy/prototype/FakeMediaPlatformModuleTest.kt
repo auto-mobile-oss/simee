@@ -7,6 +7,7 @@ import dev.jasonpearson.automobile.prototype.PlatformCallResult
 import dev.jasonpearson.automobile.prototype.PlatformErrorCode
 import dev.jasonpearson.automobile.prototype.PlatformEvent
 import dev.jasonpearson.automobile.prototype.PrototypePlatform as Platform
+import dev.jasonpearson.automobile.prototype.PrototypePlatformModule
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
@@ -19,10 +20,11 @@ class FakeMediaPlatformModuleTest {
   private fun TestScope.runtime(
     module: FakeMediaPlatformModule,
     events: MutableList<PrototypeEvent> = mutableListOf(),
+    spec: PrototypeSpec = mediaSpec("main"),
   ): PrototypeRuntime {
     var sequence = 0L
     return PrototypeRuntime(
-        mediaSpec("main"),
+        spec,
         sink = { events += it },
         clock = { testScheduler.currentTime },
         nextSequence = { ++sequence },
@@ -40,6 +42,7 @@ class FakeMediaPlatformModuleTest {
   fun `the template advertises the media capability in fake mode`() {
     val module = FakeMediaPlatformModule()
     assertEquals("prototype_platform_media_v1", module.capability)
+    assertTrue("prototype_platform_media_queue_v1" in Platform(listOf(module)).capabilities)
     assertEquals(PrototypePlatformReport.Mode.FAKE, module.platformMode)
     assertTrue(Platform(listOf(module)).registry.capabilities.contains(module.capability))
   }
@@ -94,6 +97,73 @@ class FakeMediaPlatformModuleTest {
     val bad = mediaData("player" to JsonPrimitive("main"), "status" to JsonPrimitive("dancing"))
     assertFalse(runtime.simulatePlatformEvent("media.statusChanged", bad))
     assertEquals("ready", runtime.player()?.getValue("status")?.jsonPrimitive?.content)
+  }
+
+  @Test
+  fun `a three-item queue plays through as the host moves the clock`() = runTest {
+    val events = mutableListOf<PrototypeEvent>()
+    val runtime = runtime(FakeMediaPlatformModule(), events, queueSpec())
+    runCurrent()
+    assertEquals("one", runtime.player()?.getValue("currentItemId")?.jsonPrimitive?.content)
+    runtime.handle(PrototypeInteraction.Tap(listOf(mainAction("media.play"))))
+    runCurrent()
+    val clock = mediaData("player" to JsonPrimitive("main"), "advanceMs" to JsonPrimitive(1_500))
+    assertTrue(runtime.simulatePlatformEvent("media.statusChanged", clock))
+    runCurrent()
+    assertEquals("two", runtime.player()?.getValue("currentItemId")?.jsonPrimitive?.content)
+    assertEquals(500L, runtime.player()?.getValue("positionMs")?.jsonPrimitive?.long)
+    repeat(3) { assertTrue(runtime.simulatePlatformEvent("media.statusChanged", clock)) }
+    runCurrent()
+    assertEquals("three", runtime.player()?.getValue("currentItemId")?.jsonPrimitive?.content)
+    assertEquals("ended", runtime.player()?.getValue("status")?.jsonPrimitive?.content)
+    assertEquals(
+      listOf("two", "three"),
+      events
+        .mapNotNull { it.payload as? JsonObject }
+        .filter { it["event"] == JsonPrimitive("media.itemChanged") }
+        .map { it.getValue("data").jsonObject.getValue("itemId").jsonPrimitive.content },
+    )
+    assertEquals(
+      1,
+      events.count { (it.payload as? JsonObject)?.get("event") == JsonPrimitive("media.ended") },
+    )
+  }
+
+  @Test
+  fun `a data action that removes the current item moves the queue on`() = runTest {
+    val runtime = runtime(FakeMediaPlatformModule(), spec = queueSpec())
+    runCurrent()
+    val drop = PrototypeRemoveDataAction("/data/queue/0")
+    runtime.handle(PrototypeInteraction.Tap(listOf(drop)))
+    runCurrent()
+    assertEquals("two", runtime.player()?.getValue("currentItemId")?.jsonPrimitive?.content)
+    assertEquals(0, runtime.player()?.getValue("currentIndex")?.jsonPrimitive?.int)
+  }
+
+  @Test
+  fun `a queue call is refused by a module without the queue`() = runTest {
+    val session = FakeMediaPlatformModule().session(backgroundScope)
+    val module =
+      object : PrototypePlatformModule by session {
+        override val callCapabilities = emptySet<String>()
+      }
+    val runtime =
+      PrototypeRuntime(
+        queueSpec(),
+        sink = {},
+        clock = { testScheduler.currentTime },
+        nextSequence = { 1 },
+        requestScope = backgroundScope,
+        platform = Platform(listOf(module)),
+        warn = { error(it) },
+      )
+    runtime.startPlatformModules()
+    runtime.handle(PrototypeInteraction.Tap(listOf(mainAction("media.next", into = "/data/next"))))
+    runCurrent()
+    assertTrue(
+      runtime.current.spec.data.toString(),
+      "prototype_platform_media_queue_v1" in runtime.current.spec.data.toString(),
+    )
   }
 
   @Test
@@ -161,7 +231,9 @@ class FakeMediaPlatformSessionTest {
     )
     val missing = session.call(call("media.seek"))
     assertEquals(PlatformErrorCode.INVALID_ARGS, (missing as PlatformCallResult.Failure).error.code)
-    val foreign = session.call(call("media.next"))
+    val queueless = session.call(call("media.next"))
+    assertEquals("no_queue", (queueless as PlatformCallResult.Failure).error.message)
+    val foreign = session.call(call("media.rewind"))
     assertEquals(PlatformErrorCode.UNSUPPORTED, (foreign as PlatformCallResult.Failure).error.code)
   }
 
@@ -207,6 +279,30 @@ private fun mediaSpec(vararg players: String) =
           },
         )
       },
+  )
+
+/** One player over three one-second items in `/data/queue`. */
+private fun queueSpec(): PrototypeSpec {
+  val json =
+    """
+    {"id":"player","window":{"placement":{"type":"fullscreen"}},
+     "requires":{"platform":["media"]},
+     "data":{"queue":[
+       {"id":"one","title":"One","durationMs":1000,"source":{"sample":"tone440"}},
+       {"id":"two","title":"Two","durationMs":1000,"source":{"sample":"silence"}},
+       {"id":"three","title":"Three","durationMs":1000,"source":{"sample":"tone440"}}]},
+     "media":{"players":{"main":{"kind":"audio","queue":"/data/queue"}}},
+     "root":{"type":"text","text":"{platform:/media/players/main/currentItemId}"}}
+    """
+  return Json.decodeFromString<PrototypeSpec>(json)
+}
+
+/** A `media.*` action on the `main` player. */
+private fun mainAction(call: String, into: String? = null) =
+  PrototypePlatformAction(
+    call,
+    mapOf("player" to mediaData("value" to JsonPrimitive("main"))),
+    into,
   )
 
 private fun mediaData(vararg pairs: Pair<String, JsonElement>) = JsonObject(mapOf(*pairs))

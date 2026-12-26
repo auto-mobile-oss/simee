@@ -7,7 +7,8 @@
 #
 #   scripts/ci/mek-route.sh             wait, then write `done=,job,job,`: the jobs that needn't run here
 #   scripts/ci/mek-route.sh --checks JOB    the mek checks that stand for JOB; nothing for a job not routed here
-#   scripts/ci/mek-route.sh --verify    ci-ok: each routed job passed here or is in `done` (NEEDS_JSON)
+#   scripts/ci/mek-route.sh --verify    ci-ok, on every pull request: each routed job passed here or is in `done`
+#                                       (NEEDS_JSON). It doesn't read MEK_JOBS, which may have changed since mek-route ran
 #
 # A job is done when the change doesn't reach it (scripts/ci/job-scope.sh, the same rule the job itself uses) or
 # when every check that stands for it passed. mek decides on its own what a change reaches, so a check mek
@@ -26,11 +27,12 @@ routed=(linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm)
 
 # The checks (`report:` names in mek/pull-request.js) that stand for JOB. `name` has to pass whenever the job has
 # work; `name:scope` only when that scope of ci-scope.py is true; `name?` may be skipped by mek: it runs again,
-# with other features, crates the job's other checks cover.
+# with other features, crates the job's other checks cover. `linux-tls-off` has no other check, and its tests read
+# files that aren't Rust (docs/, ondevice/), which mek doesn't count for it, so a skip sends it to GitHub.
 checks() {
   case $1 in
     linux-lint) echo "linux-lint linux-doc linux-lint-codecs?" ;;
-    linux-tls-off) echo "linux-tls-off?" ;;
+    linux-tls-off) echo "linux-tls-off" ;;
     mac-cross-lint) echo "mac-lint:lint mac-doc:lint mac-lint-desktop:desktop" ;;
     windows-cross-lint) echo "windows-cross-lint" ;;
     wasm) echo "wasm" ;;
@@ -54,14 +56,14 @@ case ${1:-} in
     done_jobs=$(jq -r '."mek-route".outputs.done // ""' <<<"$needs") || exit 1
     route=$(jq -r '."mek-route".result // "missing"' <<<"$needs") || exit 1
     rc=0
-    for job in ${mine[@]+"${mine[@]}"}; do
+    for job in "${routed[@]}"; do
       result=$(jq -r --arg j "$job" '.[$j].result // "missing"' <<<"$needs") || exit 1
       if [[ $result == success ]]; then
         echo "$job: ran on GitHub"
       elif [[ $result == skipped && $route == success && $done_jobs == *",$job,"* ]]; then
         echo "$job: mek answered it, or the change doesn't reach it"
       else
-        echo "::error::$job: mek owns it (MEK_JOBS), it is $result here and mek-route ($route) doesn't list it as done"
+        echo "::error::$job is $result, and mek-route ($route) doesn't say that mek answered it"
         rc=1
       fi
     done

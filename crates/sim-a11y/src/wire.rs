@@ -462,6 +462,9 @@ pub struct Node {
     pub actions: Vec<String>,
     #[serde(default)]
     pub order: u32,
+    /// [`A11yNode::visible`]: only `false` is sent (#4264). Not hashed, as a field added after v1.
+    #[serde(default = "super::shown", skip_serializing_if = "super::is_shown")]
+    pub visible: bool,
     /// Platform-only fields: Android's `flags`, `text`, `desc`, `class`... (`docs/observe.md`).
     #[serde(default)]
     pub native: BTreeMap<String, Value>,
@@ -771,6 +774,7 @@ impl Node {
         n.checked = self.checked;
         n.heading = self.heading;
         n.actions = self.actions.clone();
+        n.visible = self.visible;
         n.native = self.native.clone();
         n
     }
@@ -800,6 +804,7 @@ impl Node {
                 heading: n.heading,
                 actions: n.actions.clone(),
                 order: at,
+                visible: n.visible,
                 native: n.native.clone(),
                 children,
             }

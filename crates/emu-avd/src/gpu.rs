@@ -208,6 +208,18 @@ pub fn renderer_gap(has_renderer: bool, no_gl: Option<NoGl>, sdk_root: Option<&s
     ))
 }
 
+/// Why a boot on software Vulkan is refused on macOS: the renderer has to share the memory the guest maps
+/// (#5219), and the one in `lib64` can't.
+pub fn shared_memory_gap(backend: Backend, lib64: &std::path::Path, can_share: impl FnOnce() -> bool) -> Option<String> {
+    (backend != Backend::Host && !can_share()).then(|| {
+        format!(
+            "software Vulkan on macOS needs a renderer that can share its memory with the guest, and the one in {} (Google's \
+             37.2.13 or older) can't: install one that does with emu -provision-renderer, or use -gpu host",
+            lib64.display()
+        )
+    })
+}
+
 /// How [`renderer_gap`]'s refusal is waived on purpose.
 const BOOT_ANYWAY: &str = "-no-renderer boots without it anyway";
 
@@ -218,6 +230,18 @@ mod tests {
     #[test]
     fn sim_cores_gpu_modes_are_these_modes() {
         assert_eq!(sim_core::android_hw::GPU_MODES, MODES);
+    }
+
+    #[test]
+    fn only_software_vulkan_needs_a_renderer_that_shares_memory() {
+        let lib64 = std::path::Path::new("/sdk/emulator/lib64");
+        let why = shared_memory_gap(Backend::Lavapipe, lib64, || false).expect("refused");
+        for want in ["emu -provision-renderer", "/sdk/emulator/lib64", "-gpu host"] {
+            assert!(why.contains(want), "{want}: {why}");
+        }
+        assert!(!why.contains('\n'), "one line: {why}");
+        assert_eq!(shared_memory_gap(Backend::Lavapipe, lib64, || true), None);
+        assert_eq!(shared_memory_gap(Backend::Host, lib64, || panic!("read")), None, "Metal's memory");
     }
 
     #[test]

@@ -1306,6 +1306,7 @@ pub fn run_host(dir: &Path, script: &str, timeout: Duration, cap: usize) -> Resu
     let err = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
+    let pace = sim_core::child_wait::Pace::new(Duration::from_millis(10));
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break Some(status);
@@ -1316,7 +1317,7 @@ pub fn run_host(dir: &Path, script: &str, timeout: Duration, cap: usize) -> Resu
             let _ = child.wait();
             break None;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        pace.rest();
     };
     let (stdout, out_full) = out.join().map_err(|_| "reading sqlite3's output failed")?;
     let (stderr, err_full) = err.join().map_err(|_| "reading sqlite3's errors failed")?;
