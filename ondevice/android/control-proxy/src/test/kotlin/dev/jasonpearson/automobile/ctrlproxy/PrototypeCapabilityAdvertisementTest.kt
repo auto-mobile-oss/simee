@@ -104,6 +104,7 @@ class PrototypeCapabilityAdvertisementTest {
         "prototype_platform_location_v1",
         "prototype_platform_media_queue_v1",
         "prototype_platform_media_v1",
+        "prototype_platform_notifications_v1",
         "prototype_platform_power_v1",
         "prototype_platform_sensors_v1",
         "prototype_platform_settings_v1",
@@ -113,7 +114,8 @@ class PrototypeCapabilityAdvertisementTest {
       overlay.registry.capabilities,
     )
     assertFalse("prototype_platform_permissions_v1" in commands(overlay))
-    assertFalse("prototype_platform_notifications_v1" in commands(overlay))
+    // The overlay posts as CtrlProxy.
+    assertTrue("prototype_platform_notifications_v1" in commands(overlay))
     assertFalse("prototype_platform_biometric_v1" in commands(overlay))
     assertFalse("prototype_platform_secureStorage_v1" in commands(overlay))
     assertTrue("prototype_platform_sensors_v1" in commands(overlay))
