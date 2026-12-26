@@ -12,6 +12,8 @@ use smoltcp::phy::{self, Checksum, DeviceCapabilities, Medium};
 use smoltcp::socket::tcp;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpListenEndpoint};
 
+use sim_core::http_proxy::Answer;
+
 use super::host::{self, Resolver, Stream};
 use super::packet::{self, Frame, Link};
 use super::redirect::{self, Listener, Redirects, Sock};
@@ -140,15 +142,33 @@ type Key = (SocketAddrV4, SocketAddrV4);
 enum TcpState {
     /// The host connect is in progress; the guest's latest SYN waits for its outcome.
     Connecting(Vec<u8>),
+    /// Connected to the proxy, which is being asked for a tunnel.
+    Tunneling(Box<Tunnel>),
     Open(SocketHandle),
     /// smoltcp is done with the connection (the guest sent FIN), but what the guest sent
     /// before it hasn't all reached the host yet: the rest, and how much of it went.
     Draining(Vec<u8>, usize),
 }
 
+/// A tunnel being asked for: the guest's SYN waits for the proxy's answer.
+struct Tunnel {
+    syn: Vec<u8>,
+    request: Vec<u8>,
+    /// How much of the request the proxy has.
+    sent: usize,
+    /// The answer so far.
+    head: Vec<u8>,
+    deadline: Instant,
+}
+
+/// How long a proxy may take to answer.
+const TUNNEL_WAIT: Duration = Duration::from_secs(30);
+
 struct TcpFlow {
     stream: Stream,
     state: TcpState,
+    /// While connecting: what to ask the proxy the host end is (`None`: it is the destination).
+    via: Option<Vec<u8>>,
     ready: PollFlags,
     /// The host closed its half (read returned 0).
     host_eof: bool,
@@ -167,6 +187,7 @@ impl TcpFlow {
         TcpFlow {
             stream,
             state,
+            via: None,
             ready: PollFlags::empty(),
             host_eof: false,
             write_blocked: false,
@@ -176,11 +197,18 @@ impl TcpFlow {
         }
     }
 
+    /// Whether the guest's SYN still waits for an answer.
+    fn pending(&self) -> bool {
+        matches!(self.state, TcpState::Connecting(_) | TcpState::Tunneling(_))
+    }
+
     /// What to wait for on the host socket. Nothing when there is no room for what it would
     /// deliver: a socket polled for an event the pass can't act on would wake it in a loop.
     fn interest(&self, sockets: &SocketSet<'_>) -> PollFlags {
         match self.state {
             TcpState::Connecting(_) => PollFlags::OUT,
+            TcpState::Tunneling(t) if t.sent < t.request.len() => PollFlags::OUT,
+            TcpState::Tunneling(_) => PollFlags::IN,
             TcpState::Open(h) => {
                 let s = sockets.get::<tcp::Socket>(h);
                 let mut ev = PollFlags::empty();
@@ -273,6 +301,8 @@ pub struct Engine {
     ping: HashMap<(Ipv4Addr, u16), PingFlow>,
     out: Emitter,
     resolver: Resolver,
+    /// Why the proxy last opened no tunnel, as said.
+    proxy_said: Option<String>,
     /// The DNS log (#651), behind its own lock: taken once from `cfg.flows`, so logging never
     /// touches the lock the TCP path takes.
     dns: sim_core::dns::SharedDnsLog,
@@ -332,7 +362,7 @@ fn shapes(c: &Conditions) -> bool {
 }
 
 impl Engine {
-    pub fn new(cfg: Config, shared: Arc<Shared>) -> Engine {
+    pub fn new(mut cfg: Config, shared: Arc<Shared>) -> Engine {
         let mut wire = Wire::new(false, Some(TO_GUEST));
         let mut c = IfaceConfig::new(HardwareAddress::Ethernet(EthernetAddress(cfg.gateway_mac)));
         c.random_seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
@@ -344,7 +374,13 @@ impl Engine {
         });
         // Accept segments to any destination: each flow's smoltcp socket stands in for it.
         iface.set_any_ip(true);
-        let dns = lock(&cfg.flows).dns.clone();
+        let (dns, servers) = {
+            let flows = lock(&cfg.flows);
+            (flows.dns.clone(), flows.dns_servers.clone())
+        };
+        if matches!(cfg.dns, super::Dns::System) && !servers.is_empty() {
+            cfg.dns = super::Dns::Fixed(servers);
+        }
         Engine {
             redirects: cfg.redirects.clone(),
             listeners: Vec::new(),
@@ -352,6 +388,7 @@ impl Engine {
             inbound_port: INBOUND_PORTS,
             loss: Loss::new(cfg.loss_seed.unwrap_or_else(shape::clock_seed)),
             resolver: Resolver::new(cfg.dns.clone()),
+            proxy_said: None,
             dns,
             out: Emitter { gateway_mac: cfg.gateway_mac, guest_mac: None, ip_id: 0, frames: Vec::new() },
             cfg,
@@ -493,6 +530,7 @@ impl Engine {
             .map(|f| f.deadline)
             .chain(self.ping.values().map(|f| f.deadline))
             .chain(self.inbound_udp.values().map(|f| f.deadline))
+            .chain(self.tcp.values().filter_map(|f| if let TcpState::Tunneling(t) = &f.state { Some(t.deadline) } else { None }))
             .chain(paused);
         for d in deadlines {
             let left = d.saturating_duration_since(now);
@@ -564,6 +602,7 @@ impl Engine {
         }
         self.poll_iface();
         self.service_connects();
+        self.service_tunnels();
         self.accept_inbound();
         self.service_tcp();
         self.poll_iface();
@@ -715,9 +754,9 @@ impl Engine {
         }
         match packet::parse(&frame) {
             Frame::Arp { request, target } => {
-                // smoltcp would answer for any address (any-IP): only the gateway's two
-                // are here, and the guest's own (a conflict probe) is not.
-                if !request || target == self.cfg.gateway || target == self.cfg.resolver {
+                // smoltcp would answer for any address (any-IP): only the gateway's and
+                // the resolvers' are here, and the guest's own (a conflict probe) is not.
+                if !request || target == self.cfg.gateway || self.resolver_at(target).is_some() {
                     self.wire.rx.push_back(frame);
                 }
             }
@@ -728,12 +767,18 @@ impl Engine {
         }
     }
 
+    /// Which resolver the guest reaches at `ip`, if any: they follow [`Config::resolver`].
+    fn resolver_at(&self, ip: Ipv4Addr) -> Option<usize> {
+        let i = usize::try_from(u32::from(ip).checked_sub(u32::from(self.cfg.resolver))?).ok()?;
+        (i < self.resolver.count()).then_some(i)
+    }
+
     /// Where a destination the guest asked for is on the host.
     fn host_addr(&mut self, dst: SocketAddrV4) -> Option<SocketAddr> {
         if *dst.ip() == self.cfg.gateway {
             Some(SocketAddr::new(self.cfg.loopback, dst.port()))
-        } else if *dst.ip() == self.cfg.resolver {
-            let r = self.resolver.server()?;
+        } else if let Some(i) = self.resolver_at(*dst.ip()) {
+            let r = self.resolver.server(i)?;
             Some(if dst.port() == 53 { r } else { SocketAddr::new(r.ip(), dst.port()) })
         } else {
             Some(SocketAddr::V4(dst))
@@ -747,6 +792,11 @@ impl Engine {
                     *held = frame;
                 }
             }
+            Some(TcpFlow { state: TcpState::Tunneling(t), .. }) => {
+                if syn {
+                    t.syn = frame;
+                }
+            }
             Some(_) => self.wire.rx.push_back(frame),
             None if syn => self.open_tcp(key, frame),
             // No flow (one from before a reset): smoltcp answers with RST.
@@ -757,7 +807,7 @@ impl Engine {
     fn open_tcp(&mut self, key: Key, syn: Vec<u8>) {
         // Past the caps the SYN finds no socket and smoltcp resets it, as for a refused connect.
         let limits = self.cfg.limits;
-        let connecting = self.tcp.values().filter(|f| matches!(f.state, TcpState::Connecting(_))).count();
+        let connecting = self.tcp.values().filter(|f| f.pending()).count();
         if self.tcp.len() >= limits.tcp || connecting >= limits.tcp_connecting {
             self.wire.rx.push_back(syn);
             return;
@@ -776,17 +826,68 @@ impl Engine {
         }
         // The guest's socket exists from this SYN on, whether or not the host's connect succeeds.
         let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        self.cfg.flows.lock().unwrap_or_else(|p| p.into_inner()).opened_tcp(key.0, key.1, ms);
+        // The host's own addresses (the gateway's, the resolvers') are never the proxy's to reach.
+        let outside = *key.1.ip() != self.cfg.gateway && self.resolver_at(*key.1.ip()).is_none();
+        let proxy = {
+            let mut flows = lock(&self.cfg.flows);
+            flows.opened_tcp(key.0, key.1, ms);
+            flows.proxy.clone().filter(|_| outside)
+        };
+        let to = proxy.as_ref().map_or(to, |p| p.addr);
+        let via = proxy.map(|p| p.connect(key.1));
         let connected = match sdk {
             Some(path) => host::connect_unix(&path).map(|s| (s, true)),
             None => host::connect(to),
         };
         match connected {
-            Ok((stream, true)) => self.accept_tcp(key, stream, syn),
+            Ok((stream, true)) => self.connected(key, stream, syn, via),
             Ok((stream, false)) => {
-                self.tcp.insert(key, TcpFlow::new(stream, TcpState::Connecting(syn)));
+                self.tcp.insert(key, TcpFlow { via, ..TcpFlow::new(stream, TcpState::Connecting(syn)) });
             }
             Err(_) => self.wire.rx.push_back(syn),
+        }
+    }
+
+    /// The host end connected: the destination itself, or the proxy to ask for it (`via`).
+    fn connected(&mut self, key: Key, stream: Stream, syn: Vec<u8>, via: Option<Vec<u8>>) {
+        let Some(request) = via else {
+            self.accept_tcp(key, stream, syn);
+            return;
+        };
+        let t = Tunnel { syn, request, sent: 0, head: Vec::new(), deadline: Instant::now() + TUNNEL_WAIT };
+        let f = TcpFlow { ready: PollFlags::OUT, ..TcpFlow::new(stream, TcpState::Tunneling(Box::new(t))) };
+        self.tcp.insert(key, f);
+    }
+
+    /// Asks proxies for the tunnels wanted and reads their answers: an open one's SYN is taken as
+    /// a connection's to the destination is, a refused one's finds no socket and is reset.
+    fn service_tunnels(&mut self) {
+        let now = Instant::now();
+        let due = |f: &TcpFlow| matches!(&f.state, TcpState::Tunneling(t) if !f.ready.is_empty() || t.deadline <= now);
+        let keys: Vec<Key> = self.tcp.iter().filter(|(_, f)| due(f)).map(|(k, _)| *k).collect();
+        for k in keys {
+            let Some(mut f) = self.tcp.remove(&k) else { continue };
+            f.ready = PollFlags::empty();
+            let TcpState::Tunneling(t) = &mut f.state else { continue };
+            let refused = match ask(&f.stream, t) {
+                Ok(true) => {
+                    let syn = std::mem::take(&mut t.syn);
+                    self.accept_tcp(k, f.stream, syn);
+                    continue;
+                }
+                Ok(false) if t.deadline > now => {
+                    self.tcp.insert(k, f);
+                    continue;
+                }
+                Ok(false) => format!("no answer in {} s", TUNNEL_WAIT.as_secs()),
+                Err(e) => e.to_string(),
+            };
+            // Once per answer in a row: a guest retries for as long as it wants the server.
+            if self.proxy_said.as_ref() != Some(&refused) {
+                eprintln!("emu: net: the HTTP proxy opened no tunnel to {}: {refused}", k.1);
+                self.proxy_said = Some(refused);
+            }
+            self.wire.rx.push_back(std::mem::take(&mut t.syn));
         }
     }
 
@@ -818,7 +919,7 @@ impl Engine {
             let Some(f) = self.tcp.remove(&k) else { continue };
             let TcpState::Connecting(syn) = f.state else { continue };
             match host::connect_result(&f.stream) {
-                Ok(()) => self.accept_tcp(k, f.stream, syn),
+                Ok(()) => self.connected(k, f.stream, syn, f.via),
                 // Refused or unreachable: the SYN finds no socket and smoltcp resets it.
                 Err(_) => self.wire.rx.push_back(syn),
             }
@@ -969,7 +1070,7 @@ impl Engine {
                     }
                     continue;
                 }
-                TcpState::Connecting(_) => continue,
+                TcpState::Connecting(_) | TcpState::Tunneling(_) => continue,
             };
             let s = self.sockets.get_mut::<tcp::Socket>(h);
             let stream = &f.stream;
@@ -1044,7 +1145,7 @@ impl Engine {
         let sockets = &mut self.sockets;
         self.tcp.retain(|_, f| {
             let h = match &f.state {
-                TcpState::Connecting(_) => return true,
+                TcpState::Connecting(_) | TcpState::Tunneling(_) => return true,
                 TcpState::Draining(rest, at) => {
                     let done = f.dead || *at >= rest.len();
                     if done && !f.dead && !f.host_shut {
@@ -1169,7 +1270,7 @@ impl Engine {
     }
 
     fn ping_out(&mut self, src: Ipv4Addr, dst: Ipv4Addr, ident: u16, message: &[u8]) {
-        if dst == self.cfg.gateway || dst == self.cfg.resolver {
+        if dst == self.cfg.gateway || self.resolver_at(dst).is_some() {
             let m = &mut self.scratch[..message.len()];
             m.copy_from_slice(message);
             packet::echo_reply(m, ident);
@@ -1289,6 +1390,39 @@ impl Engine {
 fn log_dns(dns: &sim_core::dns::SharedDnsLog, guest: SocketAddrV4, response: bool, msg: &[u8]) {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     dns.try_record(ms, guest, response, msg);
+}
+
+/// Sends what is left of `t`'s request and reads the proxy's answer, no further than its end:
+/// whether the tunnel is open (`false`: not yet).
+fn ask(stream: &Stream, t: &mut Tunnel) -> io::Result<bool> {
+    let (full, dead) = drain(stream, &t.request, &mut t.sent);
+    if dead {
+        return Err(io::Error::other("the proxy closed the connection"));
+    }
+    if full {
+        return Ok(false);
+    }
+    let mut buf = [0; 1024];
+    loop {
+        let n = match stream.peek(&mut buf) {
+            Ok(0) => return Err(io::Error::other("the proxy closed the connection")),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let had = t.head.len();
+        t.head.extend_from_slice(&buf[..n]);
+        let answer = sim_core::http_proxy::answer(&t.head);
+        // These bytes are here: reading them takes what was peeked.
+        let mine = if let Answer::Open(end) = answer { end - had } else { n };
+        (&mut &*stream).read_exact(&mut buf[..mine])?;
+        match answer {
+            Answer::Open(_) => return Ok(true),
+            Answer::Refused(why) => return Err(io::Error::other(why)),
+            Answer::More => {}
+        }
+    }
 }
 
 /// Writes what's left of a drained connection to the host, from `at`, until it's all gone or

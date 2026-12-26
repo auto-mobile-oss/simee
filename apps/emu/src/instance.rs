@@ -549,7 +549,7 @@ impl Instance {
             bt_netsim,
             ble: std::sync::Arc::new(emu_vmm::bt::ble::Ble::new(radio)),
             network: std::sync::Arc::new(std::sync::Mutex::new(opts.network)),
-            nat_flows: std::sync::Arc::default(),
+            nat_flows: std::sync::Arc::new(std::sync::Mutex::new(nat_flows(opts)?)),
             redirects: std::sync::Arc::default(),
             audio_tap: Default::default(),
             audio_inject: Default::default(),
@@ -681,6 +681,7 @@ impl Instance {
             redirects: self.redirects.clone(),
             sdk_socket: Some(emu_avd::sdk_socket(&self.avd.dir)),
             net_segment: opts.net_segment.clone(),
+            ethernet: !(opts.no_ethernet && plan.wifi && self.avd.profile().kind.form_factor == sim_core::form_factor::FormFactor::Tv),
             wifi: plan.wifi,
             car: self.car.clone(),
             sound: plan.sound.then_some(emu_vmm::audio::Options {
@@ -1914,6 +1915,77 @@ impl std::fmt::Display for BootPlan {
     }
 }
 
+/// What the guest's NATs start with (#3596): `-dns-server`'s servers, the HTTP proxy, and
+/// `-tcpdump`'s capture, running from the first packet.
+fn nat_flows(opts: &Opts) -> Result<sim_core::network::NatFlows> {
+    let flows = sim_core::network::NatFlows {
+        dns_servers: dns_servers(&opts.dns_servers, |m| eprintln!("emu: {m}")),
+        proxy: http_proxy(opts.http_proxy.as_deref(), std::env::var("http_proxy").ok().as_deref()),
+        ..Default::default()
+    };
+    if let Some(path) = &opts.tcpdump {
+        sim_core::pcap::create(path)
+            .and_then(|f| flows.capture.start(Box::new(f)))
+            .with_context(|| format!("-tcpdump {}", path.display()))?;
+    }
+    Ok(flows)
+}
+
+/// The address the host finds for `host`, an IPv4 one if it has any.
+pub(crate) fn resolve(host: &str, port: u16) -> Option<std::net::SocketAddr> {
+    use std::net::ToSocketAddrs as _;
+    let found: Vec<_> = (host, port).to_socket_addrs().ok().into_iter().flatten().collect();
+    found.iter().find(|a| a.is_ipv4()).or(found.first()).copied()
+}
+
+/// The proxy of `-http-proxy`, else of the `http_proxy` variable. As stock, one it can't use is said
+/// and the guest connects directly.
+fn http_proxy(flag: Option<&str>, var: Option<&str>) -> Option<sim_core::http_proxy::Proxy> {
+    let (text, from) = flag.map(|v| (v, "-http-proxy")).or(var.map(|v| (v, "http_proxy")))?;
+    if text.is_empty() {
+        return None;
+    }
+    match sim_core::http_proxy::Proxy::parse(text, resolve) {
+        Ok(p) => {
+            eprintln!("emu: the guest's TCP connections go through the HTTP proxy at {} ({from})", p.addr);
+            Some(p)
+        }
+        Err(e) => {
+            eprintln!("emu: ignoring {from}: {e}");
+            None
+        }
+    }
+}
+
+/// `-dns-server`'s servers as addresses: each an address (with a port, which stock doesn't take, for
+/// a resolver that isn't on 53) or a name the host resolves, IPv4 first. One that doesn't resolve is
+/// said and left out; with none left the host's own resolver serves.
+fn dns_servers(servers: &[String], say: impl Fn(String)) -> Vec<std::net::SocketAddr> {
+    let address = |s: &String| -> Option<std::net::SocketAddr> {
+        if let Ok(ip) = s.parse::<std::net::IpAddr>() {
+            return Some((ip, 53).into());
+        }
+        if let Ok(at) = s.parse() {
+            return Some(at);
+        }
+        resolve(s, 53)
+    };
+    let found: Vec<_> = servers
+        .iter()
+        .filter_map(|s| {
+            let at = address(s);
+            if at.is_none() {
+                say(format!("-dns-server: {s} doesn't resolve; left out"));
+            }
+            at
+        })
+        .collect();
+    if found.is_empty() && !servers.is_empty() {
+        say("-dns-server: no server left; the guest uses the host's".into());
+    }
+    found
+}
+
 /// Whether the guest gets Wi-Fi (#836): a virtio mac80211_hwsim radio, an open access point
 /// ("AndroidWifi") and its own NAT, as stock gives images that enable `VirtioWifi` (API 31 and
 /// later; older images' Wi-Fi is `virt_wifi` over the NIC, which simee doesn't offer). Off by
@@ -2748,6 +2820,46 @@ mod tests {
     use emu_avd::{Env, NewAvd};
 
     use super::*;
+
+    #[test]
+    fn dns_servers_are_addresses_and_one_that_does_not_resolve_is_left_out() {
+        let said = std::cell::RefCell::new(Vec::new());
+        let of = |s: &[&str]| {
+            let servers: Vec<String> = s.iter().map(|s| s.to_string()).collect();
+            super::dns_servers(&servers, |m| said.borrow_mut().push(m)).iter().map(|a| a.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(of(&["1.1.1.1", "127.0.0.1:5353", "2606:4700::1111"]), ["1.1.1.1:53", "127.0.0.1:5353", "[2606:4700::1111]:53"]);
+        assert_eq!(of(&["localhost"]), ["127.0.0.1:53"]);
+        assert!(of(&[]).is_empty() && said.borrow().is_empty());
+        // `.invalid` never resolves (RFC 2606).
+        assert_eq!(of(&["none.invalid", "8.8.8.8"]), ["8.8.8.8:53"]);
+        assert_eq!(said.borrow().len(), 1);
+        assert!(of(&["none.invalid"]).is_empty());
+        assert!(said.borrow().last().is_some_and(|m| m.contains("the host's")));
+    }
+
+    #[test]
+    fn the_flags_proxy_wins_over_the_variables_and_a_bad_one_is_none() {
+        let at = |flag, var| super::http_proxy(flag, var).map(|p| p.addr.to_string());
+        assert_eq!(at(Some("http://127.0.0.1:8888"), Some("127.0.0.1:1")).as_deref(), Some("127.0.0.1:8888"));
+        assert_eq!(at(None, Some("http://127.0.0.1:3128/")).as_deref(), Some("127.0.0.1:3128"));
+        assert_eq!(at(Some("nonsense"), None), None);
+        assert_eq!(at(None, Some("")), None);
+        assert_eq!(at(None, None), None);
+    }
+
+    #[test]
+    fn tcpdump_captures_from_the_start_and_refuses_a_file_that_is_not_a_capture() {
+        let path = std::env::temp_dir().join(format!("simee-tcpdump-{}.pcap", std::process::id()));
+        let opts = Opts { tcpdump: Some(path.clone()), ..Default::default() };
+        let flows = nat_flows(&opts).expect("starts");
+        assert!(flows.capture.stop());
+        std::fs::write(&path, b"a disk image").expect("write");
+        let e = nat_flows(&opts).expect_err("refused");
+        assert!(format!("{e:#}").contains("not a capture"), "{e:#}");
+        std::fs::remove_file(&path).expect("clean");
+        assert!(!nat_flows(&Opts::default()).expect("none").capture.stop());
+    }
 
     /// A fallback says what was passed over: where the fork is the default and isn't installed, a
     /// boot runs Google's and the plan line says why.
