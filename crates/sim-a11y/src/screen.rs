@@ -7,11 +7,12 @@
 //! currently shows, and the software keyboard. [`Detector`] settles a stream of observations into
 //! screens and transitions, each with a confidence.
 //!
-//! Every name and node this produces is *inferred*: a title or tab is what the screen shows, never
-//! the app's own route. [`ScreenName::inferred`] is always true, and [`Names`] lets the user rename.
+//! Every name and node the tree gives is *inferred*: a title or tab is what the screen shows, never
+//! the app's own route. Only a frame whose app embeds the AutoMobile SDK has that ([`sdk_identity`],
+//! #4553). [`Names`] lets the user rename.
 //!
-//! A name comes from the first tier that has one (#4475): the user's, then the foreground app
-//! window's accessibility pane title (Android: `View.setAccessibilityPaneTitle`, Compose
+//! A name comes from the first tier that has one (#4475): the user's, then the SDK's route, then the
+//! foreground app window's accessibility pane title (Android: `View.setAccessibilityPaneTitle`, Compose
 //! `semantics { paneTitle }`, which apps set to announce a screen or pane change; AutoMobile's
 //! `deriveAndroidScreenIdentity` takes it as its medium-confidence key after the SDK's route), then
 //! a heading or title bar, the selected tab and the activity, which are read off the layout.
@@ -45,6 +46,8 @@ pub struct ScreenFingerprint {
 pub enum NameSource {
     /// The user renamed it.
     User,
+    /// The app's own route, as its AutoMobile SDK last reported it (#4553).
+    SdkRoute,
     /// The foreground app window's accessibility pane title (`native.pane_title`, Android): text the
     /// app set to say which screen it is, not one read off the layout.
     PaneTitle,
@@ -61,6 +64,8 @@ pub enum NameSource {
 /// How likely a pane title is what a person calls the screen: above a title read off the layout
 /// (0.9), as the app declared it.
 pub const PANE_TITLE_CONFIDENCE: f32 = 0.95;
+/// How likely the SDK's route is what a person calls the screen: the app's own name for it.
+pub const SDK_ROUTE_CONFIDENCE: f32 = 0.98;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScreenName {
@@ -68,7 +73,7 @@ pub struct ScreenName {
     pub source: NameSource,
     /// 0 to 1: how likely the name is what a person calls the screen.
     pub confidence: f32,
-    /// A name read off the tree is a guess. Never shown as the app's route.
+    /// A name read off the tree is a guess, never shown as the app's route. False for the route itself.
     pub inferred: bool,
 }
 
@@ -221,8 +226,8 @@ fn first_package(n: &A11yNode) -> Option<&str> {
 }
 
 /// Where a detected screen's key came from, most trustworthy first (#4475). AutoMobile's tiers are the
-/// SDK's route (high confidence), then `[package, paneTitle]` (medium); simee has no SDK route here
-/// yet. [`identity`] falls back to the inferred fingerprint for a screen the [`Detector`] must key;
+/// SDK's route (high confidence), then `[package, paneTitle]` (medium); a tree alone has no route, so
+/// it is only in a frame's identity ([`stamp_sdk_route`]). [`identity`] falls back to the inferred fingerprint for a screen the [`Detector`] must key;
 /// what a frame says ([`identity_frame`], `screen_identity`) is AutoMobile's [`ScreenIdentity`]: none
 /// without a signal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,11 +240,12 @@ pub enum IdentityTier {
 }
 
 /// How an identity was made, AutoMobile's `ScreenIdentity.source`: `heuristic` is read off the
-/// accessibility tree, `sdk` (not produced yet, #4553) is the app's own route.
+/// accessibility tree, `sdk` is the app's own route (#4553).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IdentitySource {
     Heuristic,
+    Sdk,
 }
 
 /// The platform an identity was read on, AutoMobile's `ScreenIdentity.platform`.
@@ -266,10 +272,13 @@ pub struct IdentityComponents {
     /// The app's package or bundle id: AutoMobile's `bundleId`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle_id: Option<String>,
+    /// `source: sdk`: the route the app is on, AutoMobile's `navigationRoute`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation_route: Option<String>,
     /// The pane title (Android) or the navigation bar's title (iOS): AutoMobile's `navigationTitle`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navigation_title: Option<String>,
-    /// iOS: the selected tab's label or identifier.
+    /// iOS: the selected tab's label or identifier. `source: sdk`: the tab the route is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_tab: Option<String>,
     /// iOS: the class of the alert or sheet showing.
@@ -278,7 +287,7 @@ pub struct IdentityComponents {
     /// iOS: the first text of the alert, sheet or popover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modal_title: Option<String>,
-    /// iOS: `popover` when a popover is showing.
+    /// iOS: `popover` when a popover is showing. `source: sdk`: how the app says the route is presented.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<String>,
     /// iOS: the focused element's identifier, else its label, else its class.
@@ -343,6 +352,72 @@ pub fn pane_title_identity(package: &str, pane_title: &str) -> ScreenIdentity {
         key: pane_title_key_string(package, pane_title),
         components: pane_title_components(package, pane_title),
     }
+}
+
+/// What an app's AutoMobile SDK said of a navigation: a `navigation` event's fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SdkRoute {
+    pub destination: String,
+    pub arguments: BTreeMap<String, String>,
+    pub metadata: BTreeMap<String, String>,
+}
+
+/// AutoMobile's identity of a screen its app named (`deriveSdkNavigationScreenIdentity`): the key is
+/// the app, the route, the tab, the presentation and the arguments. `None` for a blank route.
+pub fn sdk_identity(platform: IdentityPlatform, app: &str, route: &SdkRoute) -> Option<ScreenIdentity> {
+    fn said(s: Option<&String>) -> Option<String> {
+        s.map(|s| s.trim()).filter(|s| !s.is_empty()).map(str::to_owned)
+    }
+    let destination = said(Some(&route.destination))?;
+    let meta = |k: &str| said(route.metadata.get(k));
+    let switched = || (route.metadata.get("type").map(String::as_str) == Some("tab_switch")).then(|| destination.clone());
+    let tab = said(route.arguments.get("tab")).or_else(|| meta("tab")).or_else(switched);
+    let presentation = meta("presentation").or_else(|| meta("modal")).or_else(|| meta("sheet"));
+    let mut key = vec![vec!["bundle".to_owned(), app.to_owned()], vec!["route".to_owned(), destination.clone()]];
+    key.extend(tab.iter().map(|t| vec!["tab".to_owned(), t.clone()]));
+    key.extend(presentation.iter().map(|p| vec!["presentation".to_owned(), p.clone()]));
+    let mut arguments: Vec<(String, String)> =
+        route.arguments.iter().filter_map(|(k, v)| Some((said(Some(k))?, said(Some(v))?))).filter(|(k, _)| k != "tab").collect();
+    // In JavaScript's order, by UTF-16 unit.
+    arguments.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+    key.extend(arguments.into_iter().map(|(k, v)| vec!["argument".to_owned(), k, v]));
+    Some(ScreenIdentity {
+        platform,
+        source: IdentitySource::Sdk,
+        confidence: IdentityConfidence::High,
+        key: serde_json::json!(key).to_string(),
+        components: IdentityComponents {
+            bundle_id: Some(app.to_owned()),
+            navigation_route: Some(destination),
+            selected_tab: tab,
+            presentation,
+            ..Default::default()
+        },
+    })
+}
+
+/// Puts the SDK's route in an observe frame's `screen_identity`, ahead of what its tree says, as
+/// AutoMobile's collectors do: `route` answers for the app in front. An iOS alert or sheet stays, as
+/// it is over whatever route the app is on.
+pub fn stamp_sdk_route(observe: &mut serde_json::Value, route: impl FnOnce(&str) -> Option<SdkRoute>) {
+    let says = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let (platform, app) = match observe.get("platform").and_then(|p| p.as_str()) {
+        Some("android") => (IdentityPlatform::Android, says(observe.pointer("/primary_window/app"))),
+        Some("ios") if observe.pointer("/screen_identity/components/modal_class").is_none() => {
+            (IdentityPlatform::Ios, crate::ios_identity::front_app(observe))
+        }
+        _ => return,
+    };
+    let Some(identity) = app.and_then(|app| sdk_identity(platform, &app, &route(&app)?)) else { return };
+    if let Some(members) = observe.as_object_mut() {
+        members.insert("screen_identity".into(), serde_json::json!(identity));
+    }
+}
+
+/// The route a frame's identity holds, when it is the SDK's.
+pub fn sdk_route_of(frame: &ObserveFrame) -> Option<&str> {
+    let identity = frame.screen_identity.as_ref().filter(|i| i.source == IdentitySource::Sdk)?;
+    identity.components.navigation_route.as_deref()
 }
 
 /// The key of the screen whose app window root is `root`: its pane title's, else its
@@ -440,10 +515,18 @@ pub fn foreground_app_window(frame: &ObserveFrame) -> Option<&Window> {
     frame.windows.get(foreground_app(frame.primary_window.as_ref(), &refs)?)
 }
 
-/// [`name`] of the foreground app window of an observe frame ([`foreground_app_window`]); `None`
-/// without one.
+/// The SDK's route, else [`name`] of the foreground app window of an observe frame
+/// ([`foreground_app_window`]); `None` without one.
 pub fn name_frame(frame: &ObserveFrame, activity: Option<&str>) -> Option<ScreenName> {
     let root = foreground_app_window(frame)?.root.as_ref()?;
+    if let Some(route) = sdk_route_of(frame) {
+        return Some(ScreenName {
+            name: route.to_owned(),
+            source: NameSource::SdkRoute,
+            confidence: SDK_ROUTE_CONFIDENCE,
+            inferred: false,
+        });
+    }
     Some(name(&root.to_a11y(), activity))
 }
 

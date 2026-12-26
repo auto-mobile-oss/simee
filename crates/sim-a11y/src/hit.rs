@@ -125,8 +125,10 @@ fn descend<'a, N: Hit>(
     path: &mut Vec<&'a N>,
 ) -> bool {
     // An element without a box (a grouping container) neither claims the pixel nor hides its
-    // children, nor does one scrolled out of sight.
-    let inside = node.out_of_sight() || node.bounds().is_none_or(|b| b.contains(x, y));
+    // children, nor does one of an empty box (iOS keeps the Home Screen's icons and Safari's toolbar
+    // buttons under a view of no size, #5134) or one scrolled out of sight.
+    let boxless = node.bounds().is_none_or(|b| b.width <= 0 || b.height <= 0);
+    let inside = boxless || node.out_of_sight() || node.bounds().is_none_or(|b| b.contains(x, y));
     if !inside || !shown(node) || node.native(ios_dupes::DUPLICATE_OF).is_some() {
         return false;
     }
@@ -134,7 +136,7 @@ fn descend<'a, N: Hit>(
     if node.children().iter().rev().any(|c| descend(c, x, y, shown, past, path)) {
         return true;
     }
-    if node.bounds().is_none() || node.out_of_sight() || past.is_some_and(|window| lays_out(node, window)) {
+    if boxless || node.out_of_sight() || past.is_some_and(|window| lays_out(node, window)) {
         path.pop();
         return false;
     }

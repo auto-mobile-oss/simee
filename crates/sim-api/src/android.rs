@@ -605,7 +605,11 @@ fn kill_request(p: &Value) -> Result<Kill<'_>, String> {
     let force = opt_bool(p, "force")?.unwrap_or(false);
     match (pid, str_param(p, "bundle_id")) {
         (Some(_), Some(_)) => Err("give `pid` or `bundle_id`, not both".into()),
-        (None, Some(package)) => Ok(Kill::Stop(package)),
+        // A stop ends the app, as only these two signals do: STOP or 0 must not.
+        (None, Some(package)) => match sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Linux)? {
+            9 | 15 => Ok(Kill::Stop(package)),
+            _ => Err("on Android `bundle_id` stops the app: any `signal` but SIGTERM and SIGKILL goes with `pid`".into()),
+        },
         (Some(pid), None) => {
             let signal = sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Linux)?;
             Ok(Kill::Signal { pid, signal, force })
@@ -1239,7 +1243,7 @@ impl crate::a11y::Target for A11yTarget<'_> {
     fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
         let (mut tree, source) = self.d.adb(self.android)?.screen_tree()?;
         crate::a11y::select_app(&mut tree, app)?;
-        Ok(crate::a11y::Reading { tree, source, scale: None })
+        Ok(crate::a11y::Reading { tree, source, scale: None, covered: None })
     }
 }
 
@@ -1248,7 +1252,12 @@ struct AuditTarget<'a>(A11yTarget<'a>);
 
 impl crate::a11y_audit::Target for AuditTarget<'_> {
     fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
-        crate::a11y::Target::read(&mut self.0, app)
+        let adb = self.0.d.adb(self.0.android)?;
+        let (mut tree, source, layers) = adb.screen_layers()?;
+        // Before an app's windows are picked: what covers them is another's.
+        let covered = layers.map(|layers| sim_core::a11y_contrast::covered(&tree, &layers));
+        crate::a11y::select_app(&mut tree, app)?;
+        Ok(crate::a11y::Reading { tree, source, scale: None, covered })
     }
 
     fn capture(&mut self) -> Result<sim_core::frame::Frame, String> {
@@ -1465,12 +1474,32 @@ struct ProxyKeyboard<'a> {
     d: &'a sim_android::Device,
 }
 
+impl ProxyKeyboard<'_> {
+    /// Where the keyboard to put back is noted: beside the AVD, or by serial for a physical device.
+    fn notes(&self) -> Option<std::path::PathBuf> {
+        self.d.state_dir().or_else(|| {
+            let serial: String = self.d.info.udid.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+            Some(crate::state_dir()?.join("ime").join(serial))
+        })
+    }
+}
+
 impl crate::ime_typing::Keyboard for ProxyKeyboard<'_> {
     fn ime(&mut self, p: Value) -> Result<Value, String> {
         crate::android_ime::run_ime(&self.d.adb(self.android)?, &sim_core::device_ime::ImeRequest::parse(&p)?)
     }
     fn ask(&mut self, r: sim_core::ctrlproxy::Request) -> Result<serde_json::Map<String, Value>, String> {
         crate::android_prototype::ask(self.android, self.d, r)
+    }
+    fn before(&mut self) -> Option<crate::ime_typing::Before> {
+        crate::ime_typing::Before::read(&self.notes()?)
+    }
+    fn remember(&mut self, before: Option<&crate::ime_typing::Before>) -> Result<(), String> {
+        let dir = self.notes().ok_or("there is no state directory to keep it in")?;
+        crate::ime_typing::Before::write(&dir, before).map_err(|e| e.to_string())
+    }
+    fn wait(&mut self, time: Duration) {
+        sleep(time);
     }
 }
 
@@ -5459,6 +5488,10 @@ mod tests {
         assert_eq!(run(&mut s, "kill", json!({"pid": 612, "force": true})), Ok(Value::Null));
         // An app stop rather than a signal.
         assert_eq!(run(&mut s, "kill", json!({"bundle_id": "com.example.app"})), Ok(Value::Null));
+        for signal in [json!("STOP"), json!(0)] {
+            let err = run(&mut s, "kill", json!({"bundle_id": "com.example.app", "signal": signal})).expect_err("not a stop");
+            assert!(err.contains("goes with `pid`"), "{err}");
+        }
         let signals: Vec<String> = adb.calls().into_iter().filter(|c| !c.starts_with("shell ps ")).collect();
         assert_eq!(signals, ["shell kill -15 4321", "shell kill -9 4400", "shell kill -15 612", "shell am force-stop com.example.app"]);
         assert_eq!(

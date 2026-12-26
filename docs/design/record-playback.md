@@ -242,7 +242,8 @@ stop. `schema_version` is 1; a reader refuses a higher version and says which si
   is the start of the oldest retained segment.
 - **Attachments** carry `t0_ns`/`t1_ns`: a Perfetto or xctrace capture placed on the timeline as a
   range track. `record_id` links to the perf store's record when one exists, so opening it in
-  Perfetto or Instruments uses `perf_record_open`.
+  Perfetto or Instruments uses `perf_record_open`. `source` says what made it: a `signposts`
+  collection's intervals are drawn by the Perfetto export too (#3305), a track per process.
 - **Markers** are events with `track: "marker"` (`{"type":"marker","args":{"label":...}}`), so
   they seek and scroll like any event; `markers` is only their count for listings. Deleting one
   appends `{"type":"marker_delete","args":{"of":<t>}}`; the file stays append-only.

@@ -194,6 +194,19 @@ fn a_drag_takes_elements_points_or_one_of_each() {
     assert_eq!(f.sent[1].1["to"], json!({"x": 5, "y": 6}));
     let e = f.call("drag_and_drop", json!({"device": "d", "from": {"text": "A"}, "to": {"text": "C"}})).expect_err("no C");
     assert!(e.contains("nothing was sent") && f.sent.len() == 2, "{e}");
+    // #5112: what is only on another display is said to be there.
+    let mut far = two();
+    let mut there = screen(vec![button("C", 100)])["windows"][0].clone();
+    (there["id"], there["display"]) = (json!(20), json!(2));
+    let mut display = far["displays"][0].clone();
+    display["id"] = json!(2);
+    far["displays"].as_array_mut().expect("displays").push(display);
+    far["windows"].as_array_mut().expect("windows").push(there);
+    let mut f = Fake::showing([far]);
+    let e = f.call("drag_and_drop", json!({"device": "d", "from": {"text": "A"}, "to": {"text": "C"}})).expect_err("elsewhere");
+    assert!(e.contains("display 2") && e.ends_with("On screen: \"A\", \"B\"") && f.sent.is_empty(), "{e}");
+    let e = f.call("swipe", json!({"device": "d", "direction": "up", "container": {"text": "C"}})).expect_err("elsewhere");
+    assert!(e.contains("display 2") && f.sent.is_empty(), "{e}");
     assert!(!wanted("drag_and_drop", &json!({"from": {"x": 1, "y": 2}, "to": {"x": 1}})), "points go straight through");
 }
 
@@ -308,4 +321,30 @@ fn an_ios_switch_under_the_keyboard_is_not_tapped() {
     let ask = json!({"device": "d", "selector": {"text": "Dark Appearance"}, "ensure_checked": true});
     let e = run(&mut f, Platform::Ios, "tap", &ask).expect_err("covered");
     assert!(f.sent.is_empty(), "{e}");
+}
+
+#[test]
+fn type_finds_a_field_by_its_hint_beside_a_caption_of_the_same_text() {
+    // #5113: the caption's text matches first, and typing needs the field.
+    let caption = || node("c", "text", "Phone", [0, 100, 90, 50], json!({"actions": [], "native": {"flags": ["visible_to_user"]}}));
+    let field = |value: &Value, focused: bool| {
+        let native = json!({"flags": ["visible_to_user", "clickable"], "hint": "Phone"});
+        let extra = json!({"label": null, "value": value, "hint": "Phone", "focused": focused, "focusable": true, "native": native});
+        node("f", "text_field", "", [100, 300, 800, 100], extra)
+    };
+    for value in [Value::Null, json!("123")] {
+        let mut f = Fake::showing([screen(vec![caption(), field(&value, false)]), screen(vec![caption(), field(&value, true)])]);
+        f.call("type", json!({"device": "d", "text": "555", "selector": {"text": "Phone"}, "mode": "keys"})).expect("typed");
+        assert_eq!((&f.sent[0].1["y"], f.sent[1].0.as_str()), (&json!(350), "type"), "{value}: {:?}", f.sent);
+        // One field has the hint, so it is unique and the first.
+        for certain in [json!({"text": "Phone", "selectionStrategy": "unique"}), json!({"text": "Phone", "index": 0})] {
+            let mut f = Fake::showing([screen(vec![caption(), field(&value, false)]), screen(vec![caption(), field(&value, true)])]);
+            f.call("type", json!({"device": "d", "text": "555", "selector": certain, "mode": "keys"})).expect("typed");
+            assert_eq!(f.sent[0].1["y"], json!(350), "{certain}");
+        }
+    }
+    // A tap by the same text is still the caption's.
+    let mut f = Fake::showing([screen(vec![caption(), field(&Value::Null, false)])]);
+    f.call("tap", json!({"device": "d", "selector": {"text": "Phone"}})).expect("tapped");
+    assert_eq!(f.sent[0].1["y"], json!(125));
 }
