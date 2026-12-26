@@ -74,6 +74,50 @@ const crates = reach.crates;
 const has = (name) => crates.includes(name);
 const codecs = ["simee/openh264", "simee/hevc", "simee/vp9", "simee/av1"];
 const emuCodecs = ["simee-emu/openh264", "simee-emu/hevc", "simee-emu/vp9", "simee-emu/av1"];
+// The tests Bazel runs on grotz (bazel.yml, docs/bazel.md), which mek leaves to it: the library tests of these crates and
+// `simee`'s binary tests. Not grotz's, so mek keeps them: integration tests, every other crate, and the tests below that
+// need the codecs, ffmpeg or curl, or that bazel/crate.bzl skips. ci.yml's `linux` still gates all of them. When a
+// crate gets a Bazel target, or loses it, change this list.
+const onGrotz = [
+  "simee-a11y",
+  "simee-android",
+  "simee-api",
+  "simee-api-camera",
+  "simee-api-core",
+  "simee-audio",
+  "simee-body",
+  "simee-bundle",
+  "simee-core",
+  "simee-debug",
+  "simee-emu-adbframe",
+  "simee-emu-avd",
+  "simee-emu-blockmath",
+  "simee-emu-erofsmath",
+  "simee-emu-ext4",
+  "simee-emu-guestclock",
+  "simee-emu-hvf",
+  "simee-emu-proto",
+  "simee-emu-rammap",
+  "simee-emu-sparse",
+  "simee-host",
+  "simee-hostclock",
+  "simee-mcp",
+  "simee-netshape",
+  "simee-plan",
+  "simee-png",
+  "simee-prefs-links",
+  "simee-prototype",
+  "simee-rtc",
+  "simee-trace",
+  "simee-whep-tests",
+];
+const notOnGrotz = [
+  `not ((kind(lib) & (${onGrotz.map((name) => `package(=${name})`).join(" + ")})) + binary_id(=simee::bin/simee))`,
+  "(package(=simee-api) & test(/^(record|scene_record|transcode|demo_render|demo_list|sdk_arm|sdk_arm_ios|host_test)::/))",
+  "(package(=simee-android) & test(/^ctrlproxy_apk::/))",
+  "(package(=simee-mcp) & test(/^docs_gen::/))",
+  "(package(=simee) & test(/every_simee_command_in_an_error_parses$/))",
+].join(" + ");
 // The macOS cross-lint's options: AGENTS.md's command, with no Apple SDK.
 const mac = {
   target: "aarch64-apple-darwin",
@@ -89,21 +133,20 @@ const jobs = [
   // median of 466 s, up to 941, over 23 merges, 2026-12-26); `rustdoc` writes none, and skips a crate that passed.
   rustdoc({ report: "linux-doc", when: rust, profile: "ci" }),
   lint({ report: "linux-lint-codecs", when: rust && (has("simee") || has("simee-emu")), profile: "ci", features: [...codecs, ...emuCodecs] }),
-  // linux: the reached crates' tests, with the codecs when the CLI is one of them, in two shares on two machines
-  // (every other test each, from one build). NEXTEST_PROFILE as ci.yml sets it: .config/nextest.toml's `ci` profile
-  // retries a failed test once, so a test that fails once on a loaded machine shows as FLAKY, not red.
-  ...["1/2", "2/2"].map((partition) =>
-    test({
-      when: rust && crates.length > 0,
-      profile: "ci",
-      threads: 8,
-      partition,
-      env: { SIMEE_REQUIRE_FFMPEG: "1", NEXTEST_PROFILE: "ci" },
-      ...(reach.everything ? {} : { packages: crates }),
-      ...(has("simee") ? { features: codecs } : {}),
-    }),
-  ),
+  // linux: the reached crates' tests that grotz doesn't run, with the codecs when the CLI is one of them.
+  // NEXTEST_PROFILE as ci.yml sets it: .config/nextest.toml's `ci` profile retries a failed test once, so a test that
+  // fails once on a loaded machine shows as FLAKY, not red. NEXTEST_NO_TESTS: grotz may have all of a change's tests.
+  test({
+    when: rust && crates.length > 0,
+    profile: "ci",
+    threads: 8,
+    filter: notOnGrotz,
+    env: { SIMEE_REQUIRE_FFMPEG: "1", NEXTEST_PROFILE: "ci", NEXTEST_NO_TESTS: "pass" },
+    ...(reach.everything ? {} : { packages: crates }),
+    ...(has("simee") ? { features: codecs } : {}),
+  }),
   // linux-tls-off: the crates with `tls` and `inspect` again, with `simee` out of the selection so both are off.
+  // grotz builds them with both on, so all their tests stay here.
   test({
     report: "linux-tls-off",
     when: rust && ["simee-netshape", "simee-mcp", "simee-api", "simee-api-stream", "simee-camera"].some(has),

@@ -3,8 +3,7 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 The arithmetic simee's x86-64 translator rests on, with no I/O and no dependencies, so Charon and Aeneas translate it to
-Lean and `verify/` proves it (docs/verification.md). `emu-x86gen`, `emu-x86cache` and `emu-x86run` are to call it; none
-of them exists yet.
+Lean and `verify/` proves it (docs/verification.md). `emu-x86gen`, `emu-x86cache` and `emu-x86run` call it.
 
 - `chunks.rs` (`Chunk`: the piece of a region that one vCPU fills with its blocks, `Regions::chunk`, which gives them out, and their numbers)
 - `displacement.rs` (32-bit branch displacements: `displacement` reaches its target or refuses, `patch` also wants 4-byte alignment, `align_padding` gives it)

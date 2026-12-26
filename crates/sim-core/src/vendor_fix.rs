@@ -17,8 +17,11 @@
 //! executable segment (`p_offset + p_filesz`), in the last 4K page the segment maps, so it is
 //! executable because the page is, not because the segment's file size covers it.
 //!
-//! API 35's x86_64 `default` image has another ([`FENCE_WAIT_API35_X86`], #4726): its Vulkan driver
-//! can wait forever on a fence that has signaled.
+//! The API 34 phones and Wear OS need another on x86_64 ([`YV12_COLORS_API34_X86`]): their driver imports a YV12
+//! buffer, but with U and V swapped.
+//!
+//! API 35's x86_64 `default` image and API 34's x86_64 phones, Wear OS and Automotive have one more
+//! ([`FENCE_WAIT_API35_X86`], #4726): their Vulkan driver can wait forever on a fence that has signaled.
 
 use sha2::{Digest, Sha256};
 
@@ -192,7 +195,7 @@ const X86_CAR_REST_AFTER: [u8; 15] = [
 
 /// API 34 `android-automotive` x86_64 (extension level 9, revision 6, and the same file in its Play Store
 /// image's revision 5): YV12 buffers get the `YV12` fourcc. The API 34 phone and Wear OS allocators
-/// keep no fourcc at all, and their Vulkan driver doesn't look for one.
+/// keep no fourcc at all: their Vulkan driver is fixed instead ([`YV12_COLORS_API34_X86`]).
 pub const ALLOCATOR_YV12_CAR34_X86: VendorFix = VendorFix {
     api: 34,
     path: "/bin/hw/android.hardware.graphics.allocator@3.0-service.ranchu",
@@ -202,6 +205,65 @@ pub const ALLOCATOR_YV12_CAR34_X86: VendorFix = VendorFix {
         Edit { at: X86_CAR_REST_AT, before: &X86_CAR_REST_BEFORE, after: &X86_CAR_REST_AFTER },
     ],
     what: "gralloc: YV12 buffers carry their DRM fourcc, so ANGLE can import decoded video (#5317)",
+};
+
+/// Where the API 34 phones' Vulkan driver has asked gralloc for a YUV buffer's DRM fourcc (`eax`), in
+/// `getAndroidHardwareBufferPropertiesANDROID`. It swaps U and V for `YV12`, `NV21` and `9997`; without a
+/// fourcc it goes on with U and V in order. These images' allocator records none, so a decoded YV12 picture has its colors
+/// swapped wherever the guest samples it. The fix decides by the buffer's own format when there is no
+/// fourcc: YV12 swaps. The nineteen bytes were the tests for no fourcc and for `P010`; a `P010` fourcc now
+/// gets where every fourcc the driver doesn't know gets, which logs it and swaps nothing either.
+const X86_SWAP_BEFORE: [u8; 19] = [
+    0x85, 0xc0, // test eax, eax
+    0x0f, 0x84, 0xc7, 0xfe, 0xff, 0xff, // je done                     no fourcc
+    0x3d, b'P', b'0', b'1', b'0', // cmp eax, 'P010'
+    0x0f, 0x84, 0xbc, 0xfe, 0xff, 0xff, // je done
+];
+const X86_SWAP_AFTER: [u8; 19] = [
+    0x85, 0xc0, // test eax, eax
+    0x75, 0x0f, // jne +15                     a fourcc: the next test, for 'NV21'
+    0x81, 0x7c, 0x24, 0x0c, b'Y', b'V', b'1', b'2', // cmp dword ptr [rsp+12], 'YV12'
+    0x74, 0x27, // je swap
+    0xe9, 0xbc, 0xfe, 0xff, 0xff, // jmp done
+];
+
+/// The same place in Wear OS's driver, which keeps the format in `r12d`.
+const X86_WEAR_SWAP_BEFORE: [u8; 19] = [
+    0x85, 0xc0, // test eax, eax
+    0x0f, 0x84, 0x19, 0xff, 0xff, 0xff, // je done
+    0x3d, b'P', b'0', b'1', b'0', // cmp eax, 'P010'
+    0x0f, 0x84, 0x0e, 0xff, 0xff, 0xff, // je done
+];
+const X86_WEAR_SWAP_AFTER: [u8; 19] = [
+    0x85, 0xc0, // test eax, eax
+    0x75, 0x0f, // jne +15
+    0x41, 0x81, 0xfc, b'Y', b'V', b'1', b'2', // cmp r12d, 'YV12'
+    0x74, 0x28, // je swap
+    0xe9, 0x0f, 0xff, 0xff, 0xff, // jmp done
+    0x90, // nop
+];
+
+/// What the fixes to API 34's Vulkan drivers do. With one of them the YUV cache can stay on, which the
+/// decoder needs to write its pictures.
+pub const YV12_COLORS_API34: &str = "Vulkan: a decoded YV12 picture keeps its colors when the guest draws it (#5317)";
+
+/// API 34 x86_64 `default` r4, `google_apis` r14 and `google_apis_playstore` r14, and the Play Store images of
+/// extension levels 8, 10 (r2), 11 and 12. Play Store r6 and level 10's r1 have an older build with the same code, and no
+/// fix: their apps can't draw at all on their ANGLE (docs/android.md).
+pub const YV12_COLORS_API34_X86: VendorFix = VendorFix {
+    api: 34,
+    path: "/lib64/libvulkan_enc.so",
+    sha256: "898c0bbc38077e4b19d112f6c66e2970f1e015fc440fae091974b8f06e40fefb",
+    edits: &[Edit { at: 0x1fc19a, before: &X86_SWAP_BEFORE, after: &X86_SWAP_AFTER }],
+    what: YV12_COLORS_API34,
+};
+
+/// API 34 x86_64 Wear OS r1.
+pub const YV12_COLORS_WEAR34_X86: VendorFix = VendorFix {
+    path: "/lib64/hw/vulkan.ranchu.so",
+    sha256: "64180ad163746b33a25457b2c7f9c74afca51b59a8425d20fdb5213876fc8d28",
+    edits: &[Edit { at: 0x86997, before: &X86_WEAR_SWAP_BEFORE, after: &X86_WEAR_SWAP_AFTER }],
+    ..YV12_COLORS_API34_X86
 };
 
 /// Where the guest Vulkan driver's fence wait has read the wall clock into the `timeval` at `[rsp]`
@@ -248,9 +310,36 @@ pub const FENCE_WAIT_API35_X86: VendorFix = VendorFix {
     what: "Vulkan: a fence wait with no timeout ends when the fence signals (#4726)",
 };
 
+/// The same wait in API 34's x86_64 phone and Automotive images, whose driver calls it in another library. Every
+/// image in the SDK's list has this build but the two older Play Store ones [`YV12_COLORS_API34_X86`] names.
+pub const FENCE_WAIT_API34_X86: VendorFix = VendorFix {
+    api: 34,
+    path: "/lib64/libandroidemu.so",
+    sha256: "6020e5b8057b9f9338016e0968e6cc3ed3e923d021f74bf35a23f32fd1d3aae5",
+    edits: &[Edit { at: 0x1_19d2, before: &X86_DEADLINE_BEFORE, after: &X86_DEADLINE_AFTER }],
+    ..FENCE_WAIT_API35_X86
+};
+
+/// The same wait in API 34 x86_64 Wear OS r1's driver.
+pub const FENCE_WAIT_WEAR34_X86: VendorFix = VendorFix {
+    api: 34,
+    sha256: YV12_COLORS_WEAR34_X86.sha256,
+    edits: &[Edit { at: 0x17_cba5, before: &X86_DEADLINE_BEFORE, after: &X86_DEADLINE_AFTER }],
+    ..FENCE_WAIT_API35_X86
+};
+
 /// Every fix emu knows.
-pub const FIXES: &[VendorFix] =
-    &[ALLOCATOR_YV12_API35, ALLOCATOR_YV12_XR34, ALLOCATOR_YV12_API35_X86, ALLOCATOR_YV12_CAR34_X86, FENCE_WAIT_API35_X86];
+pub const FIXES: &[VendorFix] = &[
+    ALLOCATOR_YV12_API35,
+    ALLOCATOR_YV12_XR34,
+    ALLOCATOR_YV12_API35_X86,
+    ALLOCATOR_YV12_CAR34_X86,
+    YV12_COLORS_API34_X86,
+    YV12_COLORS_WEAR34_X86,
+    FENCE_WAIT_API34_X86,
+    FENCE_WAIT_WEAR34_X86,
+    FENCE_WAIT_API35_X86,
+];
 
 /// The fixes for images of API level `api`: whether a boot reads the vendor partition at all.
 pub fn for_api(api: Option<u32>) -> impl Iterator<Item = &'static VendorFix> {
@@ -389,6 +478,27 @@ mod tests {
         assert_eq!((rest[6], rest[7]), (0x74, 2));
     }
 
+    #[test]
+    fn the_api_34_color_fix_swaps_for_yv12_without_a_fourcc_and_leaves_by_the_same_doors() {
+        let rel32 = |code: &[u8]| i64::from(i32::from_le_bytes(code.try_into().expect("4 bytes")));
+        // The offsets, from the first byte: the shipped code's "done", its test for 'NV21' right after these bytes, and its swap,
+        // which the driver's own `je` from that test names (0x1b bytes on from the test's end in both drivers).
+        for (b, a, nv21_je_end, cmp, wear) in
+            [(&X86_SWAP_BEFORE, &X86_SWAP_AFTER, 26, 4..12, false), (&X86_WEAR_SWAP_BEFORE, &X86_WEAR_SWAP_AFTER, 26, 4..11, true)]
+        {
+            let done = 8 + rel32(&b[4..8]);
+            assert_eq!(19 + rel32(&b[15..19]), done, "both of the shipped tests leave for the same place");
+            assert_eq!((a[..2].to_vec(), a[2], 4 + a[3]), (b[..2].to_vec(), 0x75, 19), "a fourcc: on to the 'NV21' test");
+            assert_eq!(&a[cmp.end - 4..cmp.end], b"YV12");
+            let je = cmp.end;
+            assert_eq!((a[je], je + 2 + usize::from(a[je + 1])), (0x74, nv21_je_end + 0x1b), "swap");
+            assert_eq!((a[je + 2], (je + 7) as i64 + rel32(&a[je + 3..je + 7])), (0xe9, done));
+            assert_eq!(a[je + 7..], if wear { vec![0x90] } else { vec![] });
+        }
+        assert_eq!(X86_SWAP_AFTER[4..8], [0x81, 0x7c, 0x24, 0x0c], "the format AHardwareBuffer_describe wrote");
+        assert_eq!(X86_WEAR_SWAP_AFTER[4..7], [0x41, 0x81, 0xfc], "r12d");
+    }
+
     /// The deadline the two versions of the driver's code compute, `now` and `timeout` in
     /// microseconds: (tv_sec, tv_nsec).
     fn deadlines(now: i64, timeout: u64) -> [(i64, i64); 2] {
@@ -452,7 +562,17 @@ mod tests {
         assert_eq!(edits(&past, &contents), None);
         // Only API 34 and 35 images are read for the fixes.
         assert_eq!(for_api(Some(35)).collect::<Vec<_>>(), vec![&ALLOCATOR_YV12_API35, &ALLOCATOR_YV12_API35_X86, &FENCE_WAIT_API35_X86]);
-        assert_eq!(for_api(Some(34)).collect::<Vec<_>>(), vec![&ALLOCATOR_YV12_XR34, &ALLOCATOR_YV12_CAR34_X86]);
+        assert_eq!(
+            for_api(Some(34)).collect::<Vec<_>>(),
+            vec![
+                &ALLOCATOR_YV12_XR34,
+                &ALLOCATOR_YV12_CAR34_X86,
+                &YV12_COLORS_API34_X86,
+                &YV12_COLORS_WEAR34_X86,
+                &FENCE_WAIT_API34_X86,
+                &FENCE_WAIT_WEAR34_X86
+            ]
+        );
         assert_eq!(for_api(Some(36)).count(), 0);
         assert_eq!(for_api(Some(33)).count(), 0);
         assert_eq!(for_api(None).count(), 0);

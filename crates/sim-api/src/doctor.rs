@@ -139,7 +139,8 @@ fn renderer_with(sdk: &Path, over: Option<&Path>) -> core::Renderer {
     let named = over.map(|d| (d.to_path_buf(), renderer::OVERRIDE_ENV));
     match renderer::choose_named(sdk, named) {
         Ok(Some(c)) => core::Renderer {
-            source: Some(format!("{} ({})", c.lib64.display(), c.reason)),
+            // With what was passed over: Google's runs where simee's own is the default and isn't installed.
+            source: Some(format!("{} ({})", c.lib64.display(), [vec![c.reason], c.skipped].concat().join("; "))),
             problem: None,
             bad_override: false,
             sdk_over_simee: (c.source == Source::SdkPackage)
@@ -206,6 +207,7 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
     let host = Host {
         os: Some(os),
         kvm: kvm(),
+        own_cpu: cfg!(all(target_os = "linux", target_arch = "x86_64")),
         whpx: whpx.as_ref().map(|r| r.state == sim_core::whpx::State::Enabled),
         whpx_state: whpx,
         chip: m.chip,
@@ -377,7 +379,10 @@ mod tests {
         assert!(Path::new(&simee_lib).ends_with("simee/renderer/36.1.1/lib64"), "{simee_lib}");
         assert!(both.source.is_some() && both.problem.is_none());
         let sdk_only = renderer(&sdk("simee-doctor-sdk", true, false));
-        assert!(sdk_only.source.is_some() && sdk_only.sdk_over_simee.is_none());
+        assert!(sdk_only.sdk_over_simee.is_none());
+        let own_missing = emu_sdk::fork::preference() == emu_sdk::fork::Preference::Fork;
+        let said = sdk_only.source.expect("the SDK's");
+        assert_eq!(said.contains("emu -provision-renderer"), own_missing, "{said}");
         let simee_only = renderer(&sdk("simee-doctor-simee", false, true));
         assert!(simee_only.source.as_deref().is_some_and(|s| s.contains("simee")) && simee_only.sdk_over_simee.is_none());
         assert!(renderer(&sdk("simee-doctor-none", false, false)).problem.is_some());

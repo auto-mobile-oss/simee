@@ -23,6 +23,8 @@ pub mod metal;
 pub mod metal4;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod pe;
+#[cfg(target_os = "macos")]
+mod shm;
 
 #[cfg(target_os = "macos")]
 pub use channel::{ChannelRead, ChannelWrite, RenderChannel};
@@ -193,7 +195,8 @@ pub mod flags {
     /// Host-visible blobs allocated so they can be exported as fds (`Renderer::export_blob`):
     /// what a frontend in another process needs to map them into its guest.
     pub const USE_EXTERNAL_BLOB: u64 = 1 << 6;
-    /// Host-visible blobs from system memory (shm) rather than the Vulkan driver.
+    /// Host-visible blobs from system memory (shm) rather than the Vulkan driver, which has to import it
+    /// (`VK_EXT_external_memory_host`). On macOS that memory has no name (`shm.rs`).
     pub const USE_SYSTEM_BLOB: u64 = 1 << 7;
     /// Vulkan composition and posting. On macOS the GL post worker hands work to an
     /// emulator-UI-thread hook that standalone hosts don't service (compose never completes).
@@ -516,6 +519,8 @@ pub struct Renderer {
     /// stock runs guests on the GLES encoder): a composed target's pixels are in its GL texture
     /// and its Vulkan image is stale, so frames are read through GL alone.
     gl_composed: AtomicBool,
+    /// Blobs come as descriptors ([`flags::USE_EXTERNAL_BLOB`]): set at init.
+    exports_blobs: AtomicBool,
     /// Iovec arrays the renderer may still point at.
     iovs: Mutex<IovStore>,
     /// The Metal present path ([`Renderer::last_posted_surface`]), set up on first use; `None`
@@ -643,6 +648,7 @@ impl Renderer {
             vk_trust: AtomicU8::new(VkTrust::Unchecked as u8),
             gl: AtomicBool::new(true),
             gl_composed: AtomicBool::new(false),
+            exports_blobs: AtomicBool::new(false),
             iovs: Mutex::new(IovStore::default()),
             #[cfg(target_os = "macos")]
             metal: OnceLock::new(),
@@ -670,8 +676,14 @@ impl Renderer {
         if INITIALIZED.swap(true, Ordering::SeqCst) {
             return Err(Error::AlreadyInitialized);
         }
+        #[cfg(target_os = "macos")]
+        if renderer_flags & flags::USE_SYSTEM_BLOB != 0 {
+            // SAFETY: a function of the renderer, which is never unloaded and hasn't been started.
+            unsafe { shm::install(self.api.create_blob as *const c_void) }?;
+        }
         VERBOSE.store(verbose, Ordering::Relaxed);
         let _ = FENCE_HANDLER.set(on_fence);
+        self.exports_blobs.store(renderer_flags & flags::USE_EXTERNAL_BLOB != 0, Ordering::Relaxed);
         let gl = renderer_flags & flags::USE_GLES != 0;
         self.gl.store(gl, Ordering::Relaxed);
         self.gl_composed.store(gl && renderer_flags & flags::VULKAN_NATIVE_SWAPCHAIN == 0, Ordering::Relaxed);
@@ -1455,6 +1467,14 @@ pub fn has_vulkan_readback(lib64: &Path) -> bool {
     macho::symbols(&lib64.join(BACKEND), &names).is_ok_and(|found| found.len() == names.len() && found.iter().all(Option::is_some))
 }
 
+/// Whether the renderer in `lib64` can take [`flags::USE_SYSTEM_BLOB`] here, read from its file before it is
+/// loaded: it calls `shm_open`, which Google's 37.2.13 doesn't. `true` for a file that can't be read, since
+/// the init looks again.
+#[cfg(target_os = "macos")]
+pub fn makes_shared_memory(lib64: &Path) -> bool {
+    macho::imports(&lib64.join(BACKEND), "shm_open").ok().flatten().unwrap_or(true)
+}
+
 impl Renderer {
     fn fb_api(&self) -> Result<FbApi> {
         let api = self.fb.get_or_init(|| {
@@ -1485,6 +1505,12 @@ impl Renderer {
     /// no color buffer's Vulkan image holds them): set at init.
     pub fn gl_composed(&self) -> bool {
         self.gl_composed.load(Ordering::Relaxed)
+    }
+
+    /// Whether it was initialized with [`flags::USE_EXTERNAL_BLOB`]: each blob the guest maps has a
+    /// descriptor ([`Renderer::export_blob`]).
+    pub fn exports_blobs(&self) -> bool {
+        self.exports_blobs.load(Ordering::Relaxed)
     }
 
     /// The renderer has a GL backend: [`Renderer::set_post_callback`] works only then.
@@ -2091,11 +2117,11 @@ pub struct ForkBuild {
 /// `fork_build_id_matches_the_real_library` compares a row with the library itself; Renderer compare's
 /// macOS job runs it on the pinned release whenever the pin changes.
 pub const FORK_BUILDS: &[ForkBuild] = &[ForkBuild {
-    release: "simee-2026.12.27",
-    archive_sha256: "2baea7326676dfbe954d769e0bdc3fb36240b23f18054500d282fe6c6664652e",
-    // 9D30EC0D-1651-3E48-A8DF-7C0873AED5BA. In this library (disassembled 2026-12-25),
+    release: "simee-2026.12.28",
+    archive_sha256: "c8b46da94c2ffc4f4bc793c47e905b88105286df06390cc497bb509e7d23720d",
+    // 5D81FA5B-F158-3D76-9506-928D8CE8756F. In this library (disassembled 2026-12-26),
     // set_gfxstream_vm_operations copies 80 bytes and set_gfxstream_address_space_ops 128.
-    uuid: 0x9d30_ec0d_1651_3e48_a8df_7c08_73ae_d5ba_u128.to_be_bytes(),
+    uuid: 0x5d81_fa5b_f158_3d76_9506_928d_8ce8_756f_u128.to_be_bytes(),
 }];
 
 /// Whether [`Renderer::run_ui_tasks_inline`] may write the renderer's window-ops table: only for
@@ -2217,7 +2243,7 @@ mod tests {
             assert_eq!(FORK_BUILDS.iter().filter(|o| o.uuid == b.uuid || o.release == b.release).count(), 1, "{b:?}");
         }
         // The id as `otool -l` prints it, in the order the load command holds it.
-        assert_eq!(FORK_BUILDS[0].uuid[..4], [0x9d, 0x30, 0xec, 0x0d]);
+        assert_eq!(FORK_BUILDS[0].uuid[..4], [0x5d, 0x81, 0xfa, 0x5b]);
         // A fork build nobody checked: refused, and the reason names the ones that were.
         let mut other = FORK_BUILDS[0].uuid;
         other[15] ^= 1;

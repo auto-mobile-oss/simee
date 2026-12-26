@@ -102,8 +102,9 @@ check "a non-number fraction is status 2" "$(VCPU0_FRACTION=abc status "$sum" "$
 # android-bench.sh records the verdict on its own line: a fake SDK (an adb that says the device is up
 # and booted, an emulator that prints its vCPU0 exit counts and waits) stands in for the guest.
 if command -v perl >/dev/null 2>&1; then
-  mkdir -p "$work/sdk/platform-tools" "$work/sdk/emulator" "$work/repo/scripts"
+  mkdir -p "$work/sdk/platform-tools" "$work/sdk/emulator" "$work/repo/scripts/bench"
   cp "$here/android-bench.sh" "$here/android-bench-summary.sh" "$work/repo/scripts/"
+  cp "$here/bench/renderer-log.sh" "$work/repo/scripts/bench/"
   cat >"$work/sdk/platform-tools/adb" <<'ADB'
 #!/bin/sh
 # Up only once the emulator has printed its line (WORK/up): on a loaded host adb could answer first.

@@ -1842,8 +1842,8 @@ fn a_start_still_running_at_the_limit_is_not_launched_again() {
     assert!(err.contains("still starting"), "{err}");
 }
 
-/// #4389: the budget follows the device's guest, not the host: a guest that names QEMU's TCG CPU
-/// gets the software budget, a KVM guest (the host's own model) and one that can't say get the
+/// #4389: the budget follows the device's guest, not the host: a guest that names simee's own CPU or
+/// QEMU's TCG CPU gets the software budget, a KVM guest (the host's own model) and one that can't say get the
 /// short one. Nothing here asks whether this host could open `/dev/kvm`.
 #[cfg(unix)]
 #[test]
@@ -1852,6 +1852,8 @@ fn the_start_budget_is_decided_per_device_from_its_guest() {
     let d = FakeDevice::new("budget");
     assert_eq!(d.adb.ui_start_budget(), d.adb.deadlines.ui_start, "a guest that can't say");
     d.set("cpuinfo", "model name\t: QEMU TCG CPU version 2.5+\n");
+    assert_eq!(d.adb.ui_start_budget(), SOFTWARE_UI_START, "in QEMU, `-accel off` on a KVM host");
+    d.set("cpuinfo", "model name\t: simee virtual x86-64 CPU\n");
     assert_eq!(d.adb.ui_start_budget(), SOFTWARE_UI_START, "`-accel off` on a KVM host");
     d.set("cpuinfo", "model name\t: Intel(R) Xeon(R) CPU @ 2.20GHz\n");
     assert_eq!(d.adb.ui_start_budget(), d.adb.deadlines.ui_start, "a KVM guest, whatever this client can open");

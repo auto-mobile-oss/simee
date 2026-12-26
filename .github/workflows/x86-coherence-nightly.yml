@@ -58,7 +58,7 @@ jobs:
           echo "$VCPUS vCPUs: $(grep -c ' vCPUs rounds .* bad 0$' "$RUNNER_TEMP/coherence.log") ways without a wrong answer, $(grep ' vCPUs rounds ' "$RUNNER_TEMP/coherence.log" | grep -vc ' bad 0$') with" |
             tee -a "$GITHUB_STEP_SUMMARY"
           if [[ $VCPUS != 8 ]]; then
-            cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test litmus --test mmstress --test smp --test unmap -- --test-threads=1 || rc=$?
+            cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test litmus --test mmstress --test reclaim --test smp --test unmap -- --test-threads=1 || rc=$?
           fi
           exit "$rc"
       - name: Random invalidations

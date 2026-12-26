@@ -1,11 +1,12 @@
 name: Software mode
 
-# Boots an API 36 x86_64 image in emu's software mode (QEMU with emu's devices, #55) on a hosted
+# Boots an API 36 x86_64 image in QEMU with emu's devices (EMU_X86_BOARD=qemu, #55) on a hosted
 # runner, and checks it the way a user would: `sys.boot_completed`, a screenshot over
 # display.sock, a tap and a clean stop through the console; on main and manual runs also the
-# launcher drawn. It runs twice: on the runner's KVM (x86_64 hosted runners expose /dev/kvm; QEMU by
-# EMU_X86_BOARD=qemu, since emu's own board is the default there), and
-# with `-accel off` in QEMU's TCG, as on a host without KVM. The KVM run then benchmarks emu
+# launcher drawn. It runs twice: on the runner's KVM (x86_64 hosted runners expose /dev/kvm), and
+# with `-accel off` in QEMU's TCG. Nobody gets either without naming QEMU: emu's own board is the default, on
+# KVM and without it on simee's own x86-64 CPU (#4841), and linux-x86-boot.yml boots both of those. The legs
+# stay for as long as emu can run a guest in QEMU. The KVM run then benchmarks emu
 # against the stock emulator on the same runner (scripts/bench/android-boot.sh). QEMU
 # 11.1 (Ubuntu's is older) is built once and cached, as are the system image and the SDK's Linux
 # renderer.
@@ -132,7 +133,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Which leg to run, KVM or TCG (-accel off), or both
+        description: Which leg to run, QEMU on KVM or its TCG (-accel off), or both
         type: choice
         options: [both, kvm, tcg]
         default: both
@@ -176,7 +177,7 @@ jobs:
         accel: ${{ fromJSON(inputs.mode == 'kvm' && '["kvm"]' || inputs.mode == 'tcg' && '["tcg"]' || '["kvm","tcg"]') }}
     env:
       # Every step's emu runs the guest in QEMU, the benchmark's too (scripts/android-bench.sh passes
-      # EMU_* on). Where KVM works emu would use its own board, which linux-x86-boot.yml tests.
+      # EMU_* on). Without it emu uses its own board, on KVM or on its own CPU: linux-x86-boot.yml tests those.
       EMU_X86_BOARD: qemu
     steps:
       # Everything outside the checkout lives under the runner's temp dir. The runner exports
@@ -331,7 +332,7 @@ jobs:
           EOF
           adb="$ANDROID_HOME/platform-tools/adb"
           "$adb" start-server
-          # The KVM run lets emu choose (auto) and checks it chose KVM; the TCG run turns KVM off.
+          # The KVM run lets emu choose QEMU's accelerator (auto) and checks it chose KVM; the TCG run turns KVM off.
           # The TCG run also streams logcat to a file, for the forced exit's tail check below.
           if [ "$ACCEL" = kvm ]; then accel=(); else accel=(-accel off -logcat-output "$RUNNER_TEMP/logcat.txt"); fi
           # CI is set, which would boot the lite profile (540x960); the check below wants the AVD's 720x1280.
@@ -429,7 +430,7 @@ jobs:
         run: |
           how="first boot, fresh user data"
           if [ "$GOLDEN_HIT" = true ]; then how="boot from the cached golden user data"; fi
-          printf '### Boot to sys.boot_completed under TCG (-accel off), %s: %.1f s (creating the AVD took %s s)\n' \
+          printf '### Boot to sys.boot_completed under QEMU TCG (EMU_X86_BOARD=qemu -accel off), %s: %.1f s (creating the AVD took %s s)\n' \
             "$how" "${EMU_BOOT_S:-0}" "${AVD_CREATE_S:-0}" >> "$GITHUB_STEP_SUMMARY"
       # Main on a miss: pack what the create step built, then drop this family's older entries.
       - name: Pack the golden user data

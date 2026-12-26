@@ -340,7 +340,7 @@ enum Cmd {
         #[arg(long)]
         device: Option<String>,
         /// iOS: write a named set of daemons off before the first boot (`automobile`: wallpaper,
-        /// widgets and Live Activities, as AutoMobile provisions a simulator; or `slim`).
+        /// widgets and Live Activities, as AutoMobile provisions a simulator; or `slim` or `slim-wallpaper`).
         #[arg(long)]
         profile: Option<String>,
         /// Link the new device to this one (`simee link`); a link that fails deletes it again.
@@ -413,7 +413,7 @@ enum Cmd {
         /// the efficiency cores doesn't count). Default: foreground.
         #[arg(long, value_enum)]
         settle_cpu: Option<SettleCpu>,
-        /// iOS: turn off a named set of daemons once booted (`slim`, or `automobile`: AutoMobile's defaults).
+        /// iOS: turn off a named set of daemons once booted (`slim`, `slim-wallpaper`, or `automobile`: AutoMobile's defaults).
         #[arg(long)]
         profile: Option<String>,
         /// Android: play the device's audio on the host's default output (silent otherwise).
@@ -495,7 +495,7 @@ enum Cmd {
         /// iOS: which CPU each settle wait judges: `all`, or `foreground`. Default: foreground.
         #[arg(long, value_enum)]
         settle_cpu: Option<SettleCpu>,
-        /// iOS: turn off a named set of daemons on each device (`slim`, or `automobile`: AutoMobile's defaults).
+        /// iOS: turn off a named set of daemons on each device (`slim`, `slim-wallpaper`, or `automobile`: AutoMobile's defaults).
         #[arg(long)]
         profile: Option<String>,
         /// Android: the first console port to hand out (default 5554).
@@ -608,7 +608,7 @@ enum Cmd {
     /// composables): totals, the nodes that re-ran most, and what the source couldn't see. Drive
     /// the app meanwhile.
     UiUpdates(UiUpdatesArgs),
-    /// Turn a named set of daemons off on a booted device (`slim`, iOS also `automobile`; Android: packages, `pm disable-user`), or back on with --undo.
+    /// Turn a named set of daemons off on a booted device (`slim`, iOS also `slim-wallpaper` and `automobile`; Android: packages, `pm disable-user`), or back on with --undo.
     Profile {
         device: String,
         name: String,
@@ -6183,6 +6183,9 @@ fn boot_line(d: &Value) -> String {
                 }
                 if let Some(v) = p.get("verified") {
                     line.push_str(&format!(" verified={}", text(v)));
+                }
+                if let Some(n) = p.get("posters_stopped") {
+                    line.push_str(&format!(" posters_stopped={n}"));
                 }
             }
         }

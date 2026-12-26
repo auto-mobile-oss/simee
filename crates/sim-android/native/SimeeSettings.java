@@ -152,11 +152,18 @@
 // client. Replies {"ok":true,"result":<AUDIOFOCUS_REQUEST_*>,"held":<simee holds focus after>,
 // "was_held":<it did before>}. A failure is "requestAudioFocus|abandonAudioFocus: <exception>".
 //
+// And `locale`'s right-to-left switch (#164): Android works the layout direction out only when its
+// configuration gets locales, so `debug.force_rtl` alone moves nothing. As Developer options'
+// "Force RTL layout direction" does, this hands the configuration its own locales again:
+//   {"v","op":"direction"}
+// Replies {"ok":true,"rtl":<the direction in force after>}. A failure is "direction: <exception>".
+//
 // Lines on stdout (the log the host polls): "simee-settings ready pid=<pid> api=<sdk> version=<v>",
 // or "simee-settings error <code>: <why>" before exiting.
 
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.net.LocalServerSocket;
 import android.net.Uri;
 import android.net.LocalSocket;
@@ -538,6 +545,9 @@ public final class SimeeSettings {
         if (op.equals("audio_focus")) {
             return AudioFocus.run(req);
         }
+        if (op.equals("direction")) {
+            return Direction.apply();
+        }
         if (op.equals("capture")) {
             return Capture.run(req);
         }
@@ -672,6 +682,38 @@ public final class SimeeSettings {
     static JSONObject thrown(String call, Exception e) {
         String msg = e.getMessage();
         return error("failed", call + ": " + e.getClass().getName() + (msg == null ? "" : ": " + msg));
+    }
+
+    static final class Direction {
+        static JSONObject apply() throws Exception {
+            try {
+                Object am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null);
+                Method read = method(am, "getConfiguration", 0);
+                Configuration now = (Configuration) invoke(read, am);
+                // Nothing but the locales, whose setter takes the direction from them and the property.
+                Configuration change = new Configuration();
+                Configuration.class.getMethod("unset").invoke(change);
+                change.setLocales(now.getLocales());
+                // API 31 names the caller too.
+                Method update = method(am, "updatePersistentConfigurationWithAttribution", 3);
+                if (update != null) {
+                    invoke(update, am, change, Intents.SHELL_PACKAGE, null);
+                } else {
+                    update = method(am, "updatePersistentConfiguration", 1);
+                    if (update == null) {
+                        return error("failed", "direction: IActivityManager on API " + Build.VERSION.SDK_INT + " has no updatePersistentConfiguration");
+                    }
+                    invoke(update, am, change);
+                }
+                Configuration after = (Configuration) invoke(read, am);
+                JSONObject out = new JSONObject();
+                out.put("ok", true);
+                out.put("rtl", after.getLayoutDirection() == android.view.View.LAYOUT_DIRECTION_RTL);
+                return out;
+            } catch (Exception e) {
+                return thrown("direction", e);
+            }
+        }
     }
 
     static final class Intents {

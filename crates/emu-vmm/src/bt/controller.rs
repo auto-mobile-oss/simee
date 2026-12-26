@@ -217,9 +217,9 @@ impl Controller {
         let p = &rest[..rest.len().min(usize::from(len))];
         match self.answer(opcode, p) {
             Some(events) => (events, None),
-            // Android's stack probes vendor commands and accepts Command Status for them; for
-            // the rest it expects Command Complete.
-            None if op::is_vendor(opcode) => (vec![hci::command_status(opcode, status::UNKNOWN_COMMAND)], Some(opcode)),
+            // Vendor commands too, as stock's controller answers them. Android 13 and later hand a
+            // Command Status for one to its callback as a Command Complete with no bytes, and API
+            // 34's callback reads a status from it anyway (#5287).
             None => (vec![hci::command_complete(opcode, &[status::UNKNOWN_COMMAND])], Some(opcode)),
         }
     }
@@ -639,10 +639,14 @@ mod tests {
         let (events, unknown) = c.command(&cmd(0x2022, &[0; 6]));
         assert_eq!(unknown, Some(0x2022));
         assert_eq!(events, [vec![0x0e, 0x04, 0x01, 0x22, 0x20, 0x01]]);
-        // LE Get Vendor Capabilities: Command Status, which Android's stack reads as "none".
+        // Vendor commands the same (#5287): LE Get Vendor Capabilities, which Android then reads as
+        // "none", and Get Dynamic Audio Buffer.
         let (events, unknown) = c.command(&cmd(0xFD53, &[]));
         assert_eq!(unknown, Some(0xFD53));
-        assert_eq!(events, [vec![0x0f, 0x04, 0x01, 0x01, 0x53, 0xfd]]);
+        assert_eq!(events, [vec![0x0e, 0x04, 0x01, 0x53, 0xfd, 0x01]]);
+        let (events, unknown) = c.command(&cmd(0xFD5F, &[0x01]));
+        assert_eq!(unknown, Some(0xFD5F));
+        assert_eq!(events, [vec![0x0e, 0x04, 0x01, 0x5f, 0xfd, 0x01]]);
         // A runt packet: nothing.
         assert_eq!(c.command(&[0x03]), (Vec::new(), None));
         // Host Number Of Completed Packets: no event at all.

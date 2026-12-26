@@ -2,7 +2,7 @@
 # Android boot: emu against the SDK emulator on one new AVD, cold and warm.
 #
 #   scripts/bench/android-boot.sh [--image DIR | --api N [--tag TAG] [--abi ABI]] [--cores N] [--ram MB]
-#                                 [--lcd WxH@DPI] [--arms "emu stock"] [--snapshot]
+#                                 [--lcd WxH@DPI] [--arms "emu stock stock-gpu"] [--snapshot]
 #                                 [--port N] [--rounds N] [--quick] [--out DIR]
 #
 # Each round creates an AVD (emu -create-avd, --cores vCPUs (4), --ram MB (2048)) and boots it with
@@ -17,10 +17,14 @@
 # --snapshot adds the SDK emulator restoring its quickboot snapshot (one boot that saves it, then
 # the measured boot), for reference.
 #
-# Arms: emu, stock, or emu:K=V[,K=V] for an A/B arm of emu with EMU_* settings (android-bench.sh
+# Arms: emu; stock (the SDK emulator with no -gpu, which on a Mac draws on the CPU); stock-gpu (the
+# SDK emulator with -gpu host); or emu:K=V[,K=V] for an A/B arm of emu with EMU_* settings (android-bench.sh
 # passes only EMU_* and SIMEE_RENDERER_SOURCE through), e.g. --arms "emu:EMU_VCPU_WAKE=targeted emu:EMU_VCPU_WAKE=none".
-# On x86_64 Linux with KVM emu runs the guest on its own board; EMU_X86_BOARD=qemu in the environment
-# (or an arm emu:EMU_X86_BOARD=qemu) measures it in QEMU, and the result's note says so.
+# Default: "emu stock stock-gpu" on a Mac, "emu stock" elsewhere. A second arm of one tool gets an AVD
+# of its own, so its cold boot is a first boot too. The result names the renderer each arm ran.
+# On x86_64 Linux emu runs the guest on its own board, on KVM or without it on simee's own CPU;
+# EMU_X86_BOARD=qemu in the environment (or an arm emu:EMU_X86_BOARD=qemu) measures it in QEMU. The
+# result's note says what ran it.
 #
 # --api N picks system-images/android-N/TAG/ABI (--tag default, --abi the host's: x86_64 on an
 # x86_64 host, else arm64-v8a) in place of --image.
@@ -33,7 +37,7 @@ set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 image=system-images/android-36/google_apis/arm64-v8a
 lcd=""
-arms="emu stock"
+arms=$(android_arms)
 snapshot=0
 port=5720
 api=""
@@ -103,35 +107,40 @@ if [ -n "$api" ]; then
 fi
 android_env
 image_dir "$image"
-case " $arms " in *" stock "*) stock_ready ;; *) ;; esac
+arms_ready "$arms"
 [ "$snapshot" = 1 ] && stock_ready
 android_port "$port"
 bench_start android-boot
 emu_ready
 
 read -r -a arm_list <<<"$arms"
-label() { if [[ $1 == stock ]]; then echo "SDK emulator"; else echo "$1"; fi; }
 field() { printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
+# What ran the guest's CPU in each emu arm, for the note.
+cpus=""
 # One boot through android-bench.sh; records its numbers under PHASE.
 bench_boot() {
-  local arm=$1 avd=$2 phase=$3 kind=emu envs=() line state extra=()
+  local arm=$1 avd=$2 phase=$3 kind=emu envs=() line state extra=() log
   shift 3
+  log="bench-$BENCH_ROUND-$phase-${arm%%:*}-$$"
   case $arm in
-    stock) kind=stock ;;
+    stock | stock-gpu) kind=$arm ;;
     emu:*) IFS=, read -r -a envs <<<"${arm#emu:}" ;;
     *) ;;
   esac
-  [ "$phase" = warm ] && [ "$kind" = stock ] && extra=(-no-snapshot-load)
-  line=$(env ${envs[@]+"${envs[@]}"} PORT="$port" BENCH_BOOT="$([ "$phase" = cold ] && echo first || echo warm)" BENCH_GROUP="$image:$arm:$$" "$BENCH_REPO/scripts/android-bench.sh" \
-    "bench-$BENCH_ROUND-$phase-${arm%%:*}-$$" "$avd" "$kind" ${extra[@]+"${extra[@]}"} | tail -1)
+  [ "$phase" = warm ] && [ "$kind" != emu ] && extra=(-no-snapshot-load)
+  line=$(env ${envs[@]+"${envs[@]}"} BENCH_EMU="$BENCH_EMU" PORT="$port" BENCH_BOOT="$([ "$phase" = cold ] && echo first || echo warm)" BENCH_GROUP="$image:$arm:$$" "$BENCH_REPO/scripts/android-bench.sh" \
+    "$log" "$avd" "$kind" ${extra[@]+"${extra[@]}"} | tail -1)
   state=$(field state "$line")
-  local a
-  a=$(label "$arm")
-  [ "$state" != wrong-renderer ] || bench_die "$arm didn't run simee's renderer (scripts/android-bench.sh says why above)"
+  local a cpu
+  a=$(arm_label "$arm")
+  cpu=$(guest_cpu "$BENCH_REPO/bench/$log.log")
+  if [ "$kind" = emu ] && [ -n "$cpu" ] && [[ $cpus != *" $a: $cpu."* ]]; then cpus+=" $a: $cpu."; fi
+  [ "$state" != wrong-renderer ] || bench_die "$arm ran the wrong renderer (scripts/android-bench.sh says which above)"
   if [ "$state" != booted ]; then
     bench_sample "$a" "$phase: launch until sys.boot_completed, s" "${state:-failed}"
     return 1
   fi
+  bench_renderer "$a" "$BENCH_REPO/bench/$log.log"
   bench_sample "$a" "$phase: launch until sys.boot_completed, s" "$(field boot_s "$line")"
   bench_sample "$a" "$phase: launch until adb lists the device, s" "$(field adb_s "$line")"
   bench_sample "$a" "$phase: peak RSS of the process tree, MB" "$(field peak_rss_mb "$line")"
@@ -146,17 +155,18 @@ bench_boot() {
 }
 
 for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
+  bench_round_start || break
   avd="bench-boot-$$-$BENCH_ROUND"
   avd_args=(-cores "$cores" -memory "$ram")
   [ -n "$lcd" ] && avd_args+=(-lcd "$lcd")
-  avd_create "$avd" "$IMAGE_DIR" "${avd_args[@]}"
+  for a in $(arm_avds "$avd" "$arms"); do avd_create "$a" "$IMAGE_DIR" "${avd_args[@]}"; done
   order=("${arm_list[@]}")
   if [ $((BENCH_ROUND % 2)) = 0 ]; then
     order=()
     for ((i = ${#arm_list[@]} - 1; i >= 0; i--)); do order+=("${arm_list[i]}"); done
   fi
-  for arm in "${order[@]}"; do bench_boot "$arm" "$avd" cold; done
-  for arm in "${order[@]}"; do bench_boot "$arm" "$avd" warm; done
+  for arm in "${order[@]}"; do bench_boot "$arm" "$(arm_avd "$avd" "$arms" "$arm")" cold; done
+  for arm in "${order[@]}"; do bench_boot "$arm" "$(arm_avd "$avd" "$arms" "$arm")" warm; done
   if [ "$snapshot" = 1 ]; then
     if SNAPSHOT_SAVE=1 android_boot stock "$avd" "$port" "$BENCH_WORK/snap-save.log"; then
       android_stop "$BOOT_PID" "$port"
@@ -166,6 +176,7 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
       android_stop "$BOOT_PID" "$port"
     fi
   fi
-  avd_delete "$avd"
+  for a in $(arm_avds "$avd" "$arms"); do avd_delete "$a"; done
+  bench_round_end
 done
-bench_finish "emu,SDK emulator" "Image: $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), $cores vCPUs, $ram MB. Boots with -no-window -no-audio -no-boot-anim -no-snapshot-save (scripts/android-bench.sh); per-boot logs in bench/.${EMU_X86_BOARD:+ emu with EMU_X86_BOARD=$EMU_X86_BOARD.}"
+bench_finish "$ARM_LABELS" "Image: $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), $cores vCPUs, $ram MB. Boots with -no-window -no-audio -no-boot-anim -no-snapshot-save (scripts/android-bench.sh); per-boot logs in bench/.$cpus"

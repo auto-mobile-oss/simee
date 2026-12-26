@@ -1105,7 +1105,8 @@ that does nothing else (about five minutes with four CPUs):
 SIMEE_X86_FULL=1 cargo test --release -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1
 ```
 
-The same variable has `litmus.rs`, `mmstress.rs`, `smp.rs` and `unmap.rs` beside it run all of their rounds.
+The same variable has `litmus.rs`, `mmstress.rs`, `reclaim.rs`, `smp.rs` and `unmap.rs` beside it run all of their rounds. `reclaim.rs` is the one to run
+after a change to a TLB: whether a store is ever lost while a kernel moves, cleans and reclaims memory.
 `SIMEE_X86_CPUS=8` runs it with that many vCPUs, and `EMU_X86_CHECK=1` compares every block with the interpreter.
 
 `x86-coherence-nightly.yml` runs all of these every night, and a tenth of the coherence tests' rounds with 8 vCPUs. It also makes sure
@@ -1383,7 +1384,7 @@ that failed on fewer than 5 % of pull request runs and can't be split into short
 | `post-merge-mac.yml` | `lint-test` (macOS tests, lints, desktop and on-device build, scoped to the pushed range) | pull requests run it only with the `ci:mac` label or a macOS-only path (#4220) | push to main, on a free `simee-mac` runner else hosted `macos-26` |
 | `post-merge-kvm-x86.yml` | `kvm-x86` (the KVM notify-cost benchmark) | 0 of 65, under a minute | push to main, nightly |
 | `mcp-conformance.yml` | `conformance` (the `linux` job runs the same test on a pull request) | 0 of 131, 1-2 min | push to main |
-| `software-mode.yml` | `boot (kvm)`, `boot (tcg)`: QEMU on KVM (`EMU_X86_BOARD=qemu`) and on TCG; simee's own board is `linux-x86-boot.yml`, which pull requests run | KVM 0 of 124, 7-8 min; TCG 1 of 133, 5-6 min | push to main that reaches its build (`paths`) |
+| `software-mode.yml` | `boot (kvm)`, `boot (tcg)`: QEMU (`EMU_X86_BOARD=qemu`) on KVM and in TCG; simee's own board is `linux-x86-boot.yml`, which pull requests run | KVM 0 of 124, 7-8 min; TCG 1 of 133, 5-6 min | push to main that reaches its build (`paths`) |
 | `website.yml` | `build` (then `deploy`) | 1 of 111, 2.5 min median, 12-17 min p90 | push to main that touches the site (`paths`) |
 | `post-merge-desktop-windows.yml` | `desktop-windows` | 2 of 73 (2.7 %), 15 min, Windows | push to main, nightly |
 | `post-merge-desktop-linux.yml` | `desktop-linux` (x86_64 and arm64) | 2 of 165 (about 1.5 %), about 6 min | push to main, nightly |
@@ -1836,15 +1837,19 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   | nothing from mek in 150 s, or not all of it in 600 s | the job runs on GitHub then |
 
   A job `MEK_JOBS` doesn't name starts at once, as it does with `MEK_JOBS` empty. To hand one over, add its name to the
-  repository variable `MEK_JOBS` (comma-separated); to take it back, remove it. Neither needs a commit, and a run
-  that has started keeps what it read. A push to main, the nightly run and a dispatch run every job on GitHub.
+  repository variable `MEK_JOBS` (comma-separated); to take it back, remove it. Neither needs a commit, and both are
+  safe while runs are queued or running: on every pull request `ci-ok` wants each of these jobs passed on GitHub or
+  listed by `mek-route` as answered, whatever the variable says by then. A push to main, the nightly run and a dispatch run every job on GitHub.
 
 The pipeline runs `ci.yml`'s Linux Rust jobs, each cargo command on a warm slot of its own, and no other machine job.
 The jobs, for the `MEK_JOBS` switch:
 
 - `linux-lint`: `lint` and `rustdoc` with profile `ci`, and `lint` with the codec features. `rustdoc` checks private
   items' docs too, as `scripts/check.sh` does.
-- `linux` (a shadow: **don't name it in `MEK_JOBS` yet**): the two `test` partitions. It leaves out `simee-emu-kvm`'s KVM tests, which need `/dev/kvm`.
+- `linux` (a shadow: **don't name it in `MEK_JOBS`**, mek has only part of its tests): `test`, only the tests Bazel
+  doesn't run on grotz ([bazel.md](bazel.md)): about 4,780 of 15,334 when a change reaches every crate (2026-12-26).
+  Grotz has the other 10,550, the library tests of the crates in `mek/pull-request.js`'s `onGrotz` and `simee`'s binary
+  tests; `ci.yml` runs and gates all of them. It leaves out `simee-emu-kvm`'s KVM tests, which need `/dev/kvm`.
 - `linux-tls-off`: `test` on its five packages.
 - `mac-cross-lint`: `lint` and `docs` for `aarch64-apple-darwin`, and the desktop's `lint`.
 - `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.

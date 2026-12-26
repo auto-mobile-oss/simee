@@ -137,8 +137,9 @@ fdeflate = { version = "=0.3.7", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 # Brotli bodies in inspected flows (sim-netshape's `capture`, #4858): URLSession and Chrome ask for `br`.
 brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
-# xz decoding for the in-process xip reader (sim-apple-tooling's `xip`, #3662): pure Rust, no C.
-lzma-rs = { version = "0.3", default-features = false }
+# xz decoding for the in-process xip reader (sim-apple-tooling's `xip`, #3662): pure Rust, no C, and no
+# unsafe code without its `optimization` feature, which gained nothing on Xcode's files.
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
 # Reading the SDK's zip archives (emu-sdk's `archive`, #3671): one code path on every host, so
 # Windows (no `unzip`) and minimal Linux images provision too. Inflate through flate2 above.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

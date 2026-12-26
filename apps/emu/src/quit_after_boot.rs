@@ -30,7 +30,7 @@ pub fn parse(value: &str) -> Result<u32, String> {
     value.parse::<u32>().ok().filter(|&s| s > 0).ok_or_else(|| BAD_VALUE.to_string())
 }
 
-/// The QEMU board (software mode without KVM) doesn't act on the flag. `refusal` says so when it was
+/// The QEMU board (`EMU_X86_BOARD=qemu`) doesn't act on the flag. `refusal` says so when it was
 /// asked for: `Ok` after that line on stderr, or with `-strict-flags` an error, since booting anyway
 /// would leave the script that asked waiting on a guest that never exits.
 #[cfg_attr(not(soft), allow(dead_code))]
