@@ -153,7 +153,8 @@ mod tests {
         unsafe extern "C" fn ours(_pid: libc::pid_t) -> libc::pid_t {
             -5219
         }
-        let theirs = libc::getsid as *const () as usize;
+        // Read once: the compiler may otherwise look it up in the table again when it has been replaced.
+        let theirs = std::hint::black_box(libc::getsid as *const () as usize);
         assert!(ask() >= 0, "libc's");
         let here = ask as *const c_void;
         for _ in 0..2 {
