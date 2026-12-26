@@ -189,6 +189,16 @@ final class PrototypeRealtimeTests: XCTestCase {
         XCTAssertEqual(shown.transport.opens.map(\.request.lastEventID), [nil, "41"], "a simulated id is not the server's")
     }
 
+    /// The host sends only what the agent advertises.
+    func testRealtimeAdvertisesThatItsFramesCanBeSimulated() {
+        let registry = PrototypePlatformRegistry(modules: [])
+        XCTAssertFalse(registry.capabilities.contains("simulate_prototype_platform"))
+        XCTAssertTrue(registry.realtimeCapabilities().contains("simulate_prototype_platform"))
+        let media = PrototypePlatformRegistry(modules: [PrototypeTestPlatformModule()])
+        let all = media.capabilities + media.realtimeCapabilities()
+        XCTAssertEqual(all.filter { $0 == "simulate_prototype_platform" }.count, 1)
+    }
+
     func testASimulatedFrameIsRoutedLikeAServersWithoutAConnection() async throws {
         let shown = try Shown(spec("""
         {"kind":"websocket","url":"wss://e.com","connect":"manual",

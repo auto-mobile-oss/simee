@@ -4,8 +4,8 @@
 //! insert theirs: `DYLD_INSERT_LIBRARIES` in the environment CoreSimulator launches the app with.
 //! Each launch gets its own loopback port and token (`sim_core::prototype_agent`); the call then
 //! connects to the agent and checks its handshake, so a launch that answers has an agent ready for
-//! the prototype methods. The connection is closed again: the agent keeps listening, and a
-//! client connects with the `port` and `token` the result carries.
+//! `prototype`, which connects with the `port` and `token` this process remembers ([`remember`]). The
+//! handshake's own connection is closed: the agent keeps listening, for another client too.
 //!
 //! Simulator only: code signing keeps an injected library out of a physical device's apps. No
 //! stock tool inserts a library into a launch and talks to it (`simctl launch` passes
@@ -75,6 +75,14 @@ pub(super) fn launch(
     let pid = start(env)?;
     let handshake = handshake(port, &token, within).map_err(|e| format!("the app launched (pid {pid}) but {e}"))?;
     Ok(json!({"pid": pid, "prototype": handshake.to_json(port, &token)}))
+}
+
+/// Tells `prototype` how to reach the agent [`launch`] answered with.
+pub(super) fn remember(udid: &str, bundle: &str, launched: &Value) {
+    let agent = &launched["prototype"];
+    if let (Some(port), Some(token)) = (agent["port"].as_u64().and_then(|p| u16::try_from(p).ok()), agent["token"].as_str()) {
+        crate::prototype::launched(udid, crate::prototype::Launched { bundle: bundle.to_owned(), port, token: token.to_owned() });
+    }
 }
 
 /// A loopback port nothing listens on now, for the agent to listen on. Simulator apps share the
