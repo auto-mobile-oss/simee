@@ -16,6 +16,7 @@ use emu_x86math::{BLOCK_ALIGN, Placement, Previous, Regions, START, encode_point
 use crate::books::{Books, Exit, New, pack};
 use crate::index::{Found, Index};
 use crate::lines::Lines;
+use crate::log::Kind;
 use crate::once::Once;
 use crate::table::Table;
 use crate::{Exclusive, Grace, Host, Inside, Timed, Wait, Waiting};
@@ -315,15 +316,18 @@ impl Cache {
 
         let mut books = self.books();
         if books.frames.get(&key.frame).is_none_or(|f| f.changed > source.changes) {
+            books.log.say(Kind::Changed, 0, (packed.pc, packed.place), (0, len), unit.source_len);
             return Err(Refused::Changed);
         }
         // A slow store that found no mark, because it looked before this translator set them, may have changed the bytes after they were
         // read. It will see the marks, but only after others can see what it stored. One that isn't counted here either finds the marks at
         // its first look, and waits for the lock before it stores, or was over before, and `changed` tells.
         if self.lines.is_being_stored_to(key.frame) {
+            books.log.say(Kind::Changed, 0, (packed.pc, packed.place), (0, len), unit.source_len);
             return Err(Refused::Changed);
         }
         if let Some(b) = self.table.find(packed) {
+            books.log.say(Kind::Raced, b.id.0, (packed.pc, packed.place), (b.entry, len), unit.source_len);
             return Ok(b.id);
         }
         if !books.has_numbers(exits.len()) {
@@ -331,18 +335,23 @@ impl Cache {
         }
         // Somebody asked after the page had lost this number. With two in use, vCPUs would fail one block's check or the other's.
         if unit.outer.is_some() && !page.is_some_and(|p| books.keep_number(packed, p)) {
+            books.log.say(Kind::Changed, 0, (packed.pc, packed.place), (0, len), unit.source_len);
             return Err(Refused::Changed);
         }
         if let Some((next, number)) = beyond {
             // One can take the other's away, if both pages are without blocks. There is room for both then.
             let own = unit.outer.and(page).is_none_or(|p| books.keep_number(next, number) && books.keep_number(packed, p));
             if !own || !books.keep_number(next, number) {
+                books.log.say(Kind::Changed, 0, (packed.pc, packed.place), (0, len), unit.source_len);
                 return Err(Refused::Changed);
             }
         }
         let entry = match books.regions.place(len) {
             Placement::At(at) => at,
-            Placement::Full => return Err(Refused::Full(Evictions(books.evictions))),
+            Placement::Full => {
+                books.log.say(Kind::Full, 0, (packed.pc, packed.place), (0, len), unit.source_len);
+                return Err(Refused::Full(Evictions(books.evictions)));
+            }
             Placement::Never => return Err(Refused::Broken),
         };
         // The place stays empty then, so that this ends with the region.
@@ -369,6 +378,7 @@ impl Cache {
         // fetched ahead, is what the vCPU sees to then.
         host.write(id, entry, &unit.code);
         books.publish(&self.table, packed, id, entry);
+        books.log.say(Kind::Made, id.0, (packed.pc, packed.place), (entry, len), unit.source_len);
         Ok(id)
     }
 

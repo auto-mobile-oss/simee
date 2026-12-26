@@ -603,12 +603,14 @@ impl Vcpu<'_> {
             return Err(Some(plain));
         }
         let before = self.bus.counters.spent.enter(Part::Translating);
+        emu_x86cache::log::begin(self.bus.cpu);
         let mut made = cache.shared_form(&place.key, alone).map_or(Made::Never, |key| self.make(code, &key));
         self.bus.counters.shared += u64::from(matches!(made, Made::Block));
         if let Made::Never = made {
             made = self.make(code, &place.key);
             self.bus.counters.promoted += u64::from(own && matches!(made, Made::Block));
         }
+        emu_x86cache::log::end();
         self.bus.counters.spent.leave(before);
         match made {
             Made::Block => {}
@@ -668,6 +670,7 @@ impl Vcpu<'_> {
                     len = most;
                     continue;
                 }
+                emu_x86cache::log::source(&ahead.source.0[..usize::from(ahead.unit.source_len).min(len)]);
                 match cache.publish_across(&source, key, page, across.map(|(next, page, ..)| (next, *page)), &ahead.unit, &code) {
                     Ok(_) => break,
                     Err(Refused::Full(seen)) => {

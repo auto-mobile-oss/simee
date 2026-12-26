@@ -18,6 +18,7 @@ use emu_x86gen::{ExitKind, Key};
 use emu_x86math::{REGIONS, Regions, line_mask};
 
 use crate::index::{self, Index};
+use crate::log::{Kind, Log};
 use crate::table::{Packed, Table, Writer};
 use crate::{BlockId, Host, Link, Linked, PageId, Patch};
 
@@ -177,6 +178,7 @@ pub struct Books {
     told: Vec<u64>,
     /// The next pages of the living blocks that have a [`New::beyond`], by [`BlockId`].
     beyond: HashMap<u64, Packed, BuildHasherDefault<Mix>>,
+    pub log: Log,
 }
 
 /// A hash for keys made of 64-bit words. A guest that makes them collide slows only itself down.
@@ -251,6 +253,7 @@ impl Books {
             waiting: Vec::new(),
             told: Vec::new(),
             beyond: HashMap::default(),
+            log: Log::new(),
         }
     }
 
@@ -430,13 +433,15 @@ impl Books {
 
     /// Nobody finds the block or gets to it through a link any more. Links from region `going` aren't
     /// patched: nobody runs them again.
-    fn remove(&mut self, table: &Table, b: At, going: Option<usize>, host: &dyn Host) -> Range<u32> {
+    fn remove(&mut self, table: &Table, b: At, going: Option<usize>, host: &dyn Host, evicted: bool) -> Range<u32> {
         let r = *self.block(b);
         let (key, id, gone) = {
             let b = self.indexed(b);
             (b.packed(), b.id(), b.entry()..b.entry() + b.len())
         };
         table.remove(&mut self.writer, key, id);
+        let why = if evicted { Kind::Evicted } else { Kind::Written };
+        self.log.say(why, id.0, (key.pc, key.place), (gone.start, gone.end - gone.start), r.source_len);
         let mut e = r.incoming;
         while let Some(at) = e.get() {
             let exit = self.exit(at);
@@ -474,7 +479,7 @@ impl Books {
             let r = *self.block(at);
             b = r.next;
             if line_mask(self.indexed(at).packed().pc, r.source_len.into()) & lines != 0 {
-                gone.push(self.remove(table, at, None, host));
+                gone.push(self.remove(table, at, None, host, false));
             }
         }
         gone
@@ -553,7 +558,7 @@ impl Books {
                 if !self.owes(key.frame()) {
                     self.waiting.push(key.frame());
                 }
-                self.remove(table, At::new(r, i), going, host);
+                self.remove(table, At::new(r, i), going, host, true);
             }
             for e in 0..usize::from(exits) {
                 let e = At::new(r, exits_at as usize + e);
@@ -575,6 +580,7 @@ impl Books {
     /// Empties the oldest region, whose blocks are all cleared out. Which one it was.
     pub fn empty_oldest(&mut self) -> u32 {
         let oldest = self.regions.evict();
+        self.log.say(Kind::Emptied, 0, (0, 0), (oldest * self.regions.region_size(), 0), 0);
         let region = &mut self.region[oldest as usize];
         debug_assert_eq!(self.cleared, region.blocks.len());
         region.blocks.clear();
