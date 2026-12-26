@@ -207,25 +207,33 @@ pub fn runs_without_gl(vulkan_only: bool, lib64: &std::path::Path) -> bool {
     vulkan_only && !gl_requested() && emu_gfxstream::has_vulkan_readback(lib64)
 }
 
+/// Whether a blob's memory stays as long as the guest can reach it, whatever the driver does when it
+/// is freed ([`virtio::blob_window`]): emu's own mapping of its descriptor does, and so do Metal's pages.
+fn blobs_stay(features: &str) -> bool {
+    BLOBS_AS_DESCRIPTORS || emu_gfxstream::metal_memory(features).is_ok()
+}
+
 /// Has the renderer put Vulkan memory in the blocks the guest maps it through, where it does, with
 /// `enable` ([`emu_gfxstream::Renderer::enable_direct_memory`]). When that fails the renderer would
 /// map nothing and call it success (#5317), so an API 34 guest gets the renderer feature to turn off
-/// that sends it to blobs. That was checked on macOS, with a driver whose memory is Metal's (`metal`,
-/// [`emu_gfxstream::metal_memory`]): a blob there is the renderer's own pages too
-/// ([`virtio::blob_window`]). Otherwise the guest keeps the feature, nothing is shared, and the log says
-/// what doesn't work, as for older guests, which can't do without.
+/// that sends it to blobs, as newer guests. Only where a blob's memory stays while the guest has it
+/// ([`blobs_stay`]): otherwise the guest keeps the feature, nothing is shared, and the log
+/// says what doesn't work, as for older guests, which can't do without. On Linux blobs are the only way,
+/// so there is nothing to report.
 fn without_direct_memory<E: std::fmt::Display>(
     maps: VulkanMaps,
-    metal: bool,
+    blobs_stay: bool,
     enable: impl FnOnce() -> std::result::Result<(), E>,
 ) -> Option<&'static str> {
     if maps == VulkanMaps::Blobs {
         return None;
     }
     let why = enable().err()?;
-    let blobs = maps == VulkanMaps::BlocksOrBlobs && metal && cfg!(target_os = "macos");
-    let then = if blobs { "the guest maps it through virtio-gpu" } else { "what apps write there never reaches the GPU" };
-    eprintln!("emu: Vulkan memory can't be shared through the address space device ({why}): {then}");
+    let blobs = maps == VulkanMaps::BlocksOrBlobs && blobs_stay;
+    if !blobs || cfg!(target_os = "macos") {
+        let then = if blobs { "the guest maps it through virtio-gpu" } else { "what apps write there never reaches the GPU" };
+        eprintln!("emu: Vulkan memory can't be shared through the address space device ({why}): {then}");
+    }
     blobs.then_some("GlDirectMem")
 }
 
@@ -278,8 +286,7 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     let features = |off: &[&str]| renderer_features(spec.virtual_queue, spec.pipe_gles, &spec.image_features, off, extra.as_deref());
     let mut off = spec.features_off.clone();
     let wanted = features(&off);
-    let metal = emu_gfxstream::metal_memory(&wanted).is_ok();
-    off.extend(without_direct_memory(spec.vulkan_maps, metal, || r.enable_direct_memory(&wanted)));
+    off.extend(without_direct_memory(spec.vulkan_maps, blobs_stay(&wanted), || r.enable_direct_memory(&wanted)));
     let features = features(&off);
     // Without GL there's no post callback: fences wake the ticker, and it notices each change of
     // the posted color buffer (a plain load in the renderer). Host composition cycles through
@@ -922,12 +929,21 @@ mod tests {
         }
         let cant = || Err("an unknown build");
         assert_eq!(without_direct_memory(VulkanMaps::Blocks, true, cant), None, "its vkAllocateMemory needs the feature");
-        assert_eq!(without_direct_memory(VulkanMaps::BlocksOrBlobs, true, cant), cfg!(target_os = "macos").then_some("GlDirectMem"));
-        assert_eq!(without_direct_memory(VulkanMaps::BlocksOrBlobs, false, cant), None, "a software driver's blobs are no better");
+        assert_eq!(without_direct_memory(VulkanMaps::BlocksOrBlobs, true, cant), Some("GlDirectMem"), "on every host");
+        assert_eq!(without_direct_memory(VulkanMaps::BlocksOrBlobs, false, cant), None, "blobs whose memory is reused are no better");
         // Newer guests map blobs: the renderer isn't touched.
         assert_eq!(without_direct_memory(VulkanMaps::Blobs, true, || -> Result<(), &str> { panic!("asked") }), None);
         let f = renderer_features(false, false, &[], &["GlDirectMem"], None);
         assert!(f.rfind("GlDirectMem:disabled") > f.rfind("GlDirectMem:enabled"), "the last one wins: {f}");
+    }
+
+    /// Linux has no way to share a block, so API 34 maps blobs there, whichever renderer it is (#5317).
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn api_34_maps_blobs_on_linux() {
+        let r = emu_gfxstream::fake::renderer();
+        let off = |api| without_direct_memory(VulkanMaps::of_api(Some(api)), blobs_stay(""), || r.enable_direct_memory(""));
+        assert_eq!([off(33), off(34), off(35)], [None, Some("GlDirectMem"), None]);
     }
 
     #[test]

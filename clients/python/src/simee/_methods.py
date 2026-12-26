@@ -182,15 +182,15 @@ class Methods:
         params.update(extra)
         return self.call("device_types", {k: v for k, v in params.items() if v is not None})
 
-    def create(self, *, name: str, accept_android_sdk_license: Optional[bool] = None, admission: Optional[Literal["ignore", "refuse"]] = None, boot: Optional[bool] = None, companion: Optional[str] = None, confirm: Optional[bool] = None, cores: Optional[int] = None, created_by: Optional[str] = None, device: Optional[Literal["pixel_fold", "surface_duo"]] = None, device_type: Optional[str] = None, disk_mb: Optional[int] = None, form_factor: Optional[str] = None, heap_mb: Optional[int] = None, install: Optional[bool] = None, kind: Optional[str] = None, lcd: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, profile: Optional[Literal["slim", "automobile"]] = None, ram_mb: Optional[int] = None, runtime: Optional[str] = None, set: Optional[str] = None, system_image: Optional[str] = None, **extra: Any) -> Any:
+    def create(self, *, name: str, accept_android_sdk_license: Optional[bool] = None, admission: Optional[Literal["ignore", "refuse"]] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, boot: Optional[bool] = None, companion: Optional[str] = None, confirm: Optional[bool] = None, cores: Optional[int] = None, created_by: Optional[str] = None, device: Optional[Literal["pixel_fold", "surface_duo"]] = None, device_type: Optional[str] = None, disk_mb: Optional[int] = None, form_factor: Optional[str] = None, heap_mb: Optional[int] = None, install: Optional[bool] = None, kind: Optional[str] = None, lcd: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, profile: Optional[Literal["slim", "automobile"]] = None, ram_mb: Optional[int] = None, runtime: Optional[str] = None, set: Optional[str] = None, system_image: Optional[str] = None, **extra: Any) -> Any:
         """Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. iOS: profile writes that set of daemons off before the first boot (`automobile`: wallpaper, widgets and Live Activities, as AutoMobile provisions a simulator; returned as `profile` with `applied` and `reason` on every runtime: `true` on iOS 18.6 and newer (measured to read the file), `false` when nothing was written (iOS 18.0, whose launchd doesn't read that file, or a failed write, also `preset_error`) and `null` on runtimes not measured (iOS 18.1 to 18.5, iOS 17 and older, tvOS, watchOS, xrOS), where the file is written but `boot` with the profile applies it for certain). Android hardware (#2515): lcd (`WIDTHxHEIGHT` or `WIDTHxHEIGHT@DPI`), ram_mb, cores, heap_mb (`vm.heapSize`) and disk_mb (the data partition) replace the form factor's defaults in the new AVD's `config.ini`, each checked against a range first. created_by tags the new device with who made it (`test`, `lane`: lowercase letters, digits, - and _), what `reclaim {created_by}` selects (#1495): an AVD's `config.ini` `simee.created_by`, a simulator's `storage_mark` tag; returned as `created_by`, and a tag that can't be written deletes the new device again. companion links the new device to that one as `link {devices, kind}` does (kind as there, inferred when left out), returned as `link`; the companion must exist first, and a link that fails deletes the new device again. Returns the device with `admission`, what booting it would do to the host (as `admission_check`); admission refuse fails fast, creating nothing, unless the verdict is admit. Android `install: true` (#2374) installs the system image first when it is missing, as `tooling_install` does (its download policy, free-space check and progress): the image needs a person's yes, so without `confirm: true` nothing is installed or created and the reply is `{needs_confirmation: true, install}` with what would be fetched; repeat the call with `confirm: true` after asking. The download also needs the package's license accepted (`accept_android_sdk_license: true`, or `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1`, or an acceptance remembered for the SDK root): without it nothing is installed or created and the reply is `{needs_license: true, install}` naming the license and its URL (as `tooling_install` does). `boot: true` boots the device once it is created, the way `boot` does (admission with the call's `admission` and `admission_timeout_s`, the boot recorded for `storage`, progress and cancel), and returns the boot's result as `boot`; a boot that fails leaves the device and says so Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"name": name, "accept_android_sdk_license": accept_android_sdk_license, "admission": admission, "boot": boot, "companion": companion, "confirm": confirm, "cores": cores, "created_by": created_by, "device": device, "device_type": device_type, "disk_mb": disk_mb, "form_factor": form_factor, "heap_mb": heap_mb, "install": install, "kind": kind, "lcd": lcd, "platform": platform, "profile": profile, "ram_mb": ram_mb, "runtime": runtime, "set": set, "system_image": system_image}
+        params: Dict[str, Any] = {"name": name, "accept_android_sdk_license": accept_android_sdk_license, "admission": admission, "backend": backend, "boot": boot, "companion": companion, "confirm": confirm, "cores": cores, "created_by": created_by, "device": device, "device_type": device_type, "disk_mb": disk_mb, "form_factor": form_factor, "heap_mb": heap_mb, "install": install, "kind": kind, "lcd": lcd, "platform": platform, "profile": profile, "ram_mb": ram_mb, "runtime": runtime, "set": set, "system_image": system_image}
         params.update(extra)
         return self.call("create", {k: v for k, v in params.items() if v is not None})
 
-    def delete(self, *, device: str, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+    def delete(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Delete a device. Every link it is in goes first (each peer's copy, CoreSimulator's pair), so none is left broken: returns null, or `unlinked` (the link ids) and `teardown` as `unlink` returns them when it had links; an unlink that fails leaves the device in place Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "platform": platform, "set": set}
+        params: Dict[str, Any] = {"device": device, "backend": backend, "platform": platform, "set": set}
         params.update(extra)
         return self.call("delete", {k: v for k, v in params.items() if v is not None})
 
@@ -326,9 +326,9 @@ class Methods:
         params.update(extra)
         return self.call("device_resources", {k: v for k, v in params.items() if v is not None})
 
-    def clone(self, *, device: str, name: str, admission: Optional[Literal["ignore", "refuse"]] = None, created_by: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+    def clone(self, *, device: str, name: str, admission: Optional[Literal["ignore", "refuse"]] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, created_by: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Create a device as a copy of a shut-down one. iOS: a simulator (data, settings, apps; APFS clones of its files); Android: an AVD from a golden that has booted under simee (copy-on-write clones of its disks). A booted-once template's copies skip the first-boot work. iOS: the copy is then relocated (#3278): the template's UDID in its data (the LaunchServices store, symlinks, system databases) becomes the copy's in every file and link outside `var/db/diagnostics`, each SQLite log checkpointed first and each rewritten database checked (integrity_check, REINDEX when it fails); `relocated` says what changed, and a copy that can't be relocated is deleted and the call fails, naming the file, the step and the OS error. `boot_many {clone_from}` relocates its clones the same way. created_by tags the copy as `create`'s does (#1495); the template's own tag never carries over. Returns the copy with `admission`, as `create` does Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "name": name, "admission": admission, "created_by": created_by, "platform": platform, "set": set}
+        params: Dict[str, Any] = {"device": device, "name": name, "admission": admission, "backend": backend, "created_by": created_by, "platform": platform, "set": set}
         params.update(extra)
         return self.call("clone", {k: v for k, v in params.items() if v is not None})
 
@@ -368,15 +368,15 @@ class Methods:
         params.update(extra)
         return self.call("app_import", {k: v for k, v in params.items() if v is not None})
 
-    def shutdown(self, *, device: str, force: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops what's left of its launchd_sim tree, re-parented ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL) Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "force": force, "platform": platform, "set": set}
+    def shutdown(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, force: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how many), killed (of those, by SIGKILL) Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "backend": backend, "force": force, "platform": platform, "set": set}
         params.update(extra)
         return self.call("shutdown", {k: v for k, v in params.items() if v is not None})
 
-    def erase(self, *, device: str, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+    def erase(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Erase content and settings (shut down first). Android: simee's user data (the userdata, cache and metadata disks in `<avd>/simee/`) is removed and cloned again from the image's golden when one has the AVD's shape, so the next boot is warm; without one the next boot is a first boot. The AVD keeps its name and config, and the stock emulator's own files are left alone (its `-wipe-data` clears them) Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "platform": platform, "set": set}
+        params: Dict[str, Any] = {"device": device, "backend": backend, "platform": platform, "set": set}
         params.update(extra)
         return self.call("erase", {k: v for k, v in params.items() if v is not None})
 
@@ -926,9 +926,9 @@ class Methods:
         params.update(extra)
         return self.call("repair_input", {k: v for k, v in params.items() if v is not None})
 
-    def open_url(self, *, device: str, url: str, accept_prompt: Optional[bool] = None, bundle_id: Optional[str] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, route: Optional[Literal["auto", "app"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+    def open_url(self, *, device: str, url: str, accept_prompt: Optional[bool] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, bundle_id: Optional[str] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, route: Optional[Literal["auto", "app"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers "Open in ...?" Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "url": url, "accept_prompt": accept_prompt, "bundle_id": bundle_id, "package": package, "platform": platform, "route": route, "set": set}
+        params: Dict[str, Any] = {"device": device, "url": url, "accept_prompt": accept_prompt, "backend": backend, "bundle_id": bundle_id, "package": package, "platform": platform, "route": route, "set": set}
         params.update(extra)
         return self.call("open_url", {k: v for k, v in params.items() if v is not None})
 
@@ -938,9 +938,9 @@ class Methods:
         params.update(extra)
         return self.call("install", {k: v for k, v in params.items() if v is not None})
 
-    def uninstall(self, *, bundle_id: str, device: str, keep_data: Optional[bool] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, signing_sha256: Optional[List[Any]] = None, user: Optional[Any] = None, **extra: Any) -> Any:
+    def uninstall(self, *, bundle_id: str, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, keep_data: Optional[bool] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, signing_sha256: Optional[List[Any]] = None, user: Optional[Any] = None, **extra: Any) -> Any:
         """Uninstall an app (Android: the package name; `pm uninstall`). keep_data: `-k`; signing_sha256: the certificates it must have Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"bundle_id": bundle_id, "device": device, "keep_data": keep_data, "package": package, "platform": platform, "set": set, "signing_sha256": signing_sha256, "user": user}
+        params: Dict[str, Any] = {"bundle_id": bundle_id, "device": device, "backend": backend, "keep_data": keep_data, "package": package, "platform": platform, "set": set, "signing_sha256": signing_sha256, "user": user}
         params.update(extra)
         return self.call("uninstall", {k: v for k, v in params.items() if v is not None})
 
@@ -950,9 +950,9 @@ class Methods:
         params.update(extra)
         return self.call("launch", {k: v for k, v in params.items() if v is not None})
 
-    def terminate(self, *, bundle_id: str, device: str, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, user: Optional[Any] = None, **extra: Any) -> Any:
+    def terminate(self, *, bundle_id: str, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, user: Optional[Any] = None, **extra: Any) -> Any:
         """Terminate an app (Android: `am force-stop`) Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"bundle_id": bundle_id, "device": device, "package": package, "platform": platform, "set": set, "user": user}
+        params: Dict[str, Any] = {"bundle_id": bundle_id, "device": device, "backend": backend, "package": package, "platform": platform, "set": set, "user": user}
         params.update(extra)
         return self.call("terminate", {k: v for k, v in params.items() if v is not None})
 
@@ -998,9 +998,9 @@ class Methods:
         params.update(extra)
         return self.call("app_info", {k: v for k, v in params.items() if v is not None})
 
-    def appearance(self, *, device: str, follow_host: Optional[bool] = None, mode: Optional[Literal["light", "dark", "auto"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+    def appearance(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, follow_host: Optional[bool] = None, mode: Optional[Literal["light", "dark", "auto"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used} Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "follow_host": follow_host, "mode": mode, "platform": platform, "set": set}
+        params: Dict[str, Any] = {"device": device, "backend": backend, "follow_host": follow_host, "mode": mode, "platform": platform, "set": set}
         params.update(extra)
         return self.call("appearance", {k: v for k, v in params.items() if v is not None})
 
@@ -1010,9 +1010,9 @@ class Methods:
         params.update(extra)
         return self.call("screen_awake", {k: v for k, v in params.items() if v is not None})
 
-    def location(self, *, device: str, clear: Optional[bool] = None, latitude: Optional[float] = None, longitude: Optional[float] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+    def location(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, clear: Optional[bool] = None, latitude: Optional[float] = None, longitude: Optional[float] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "clear": clear, "latitude": latitude, "longitude": longitude, "platform": platform, "set": set}
+        params: Dict[str, Any] = {"device": device, "backend": backend, "clear": clear, "latitude": latitude, "longitude": longitude, "platform": platform, "set": set}
         params.update(extra)
         return self.call("location", {k: v for k, v in params.items() if v is not None})
 
@@ -1028,27 +1028,27 @@ class Methods:
         params.update(extra)
         return self.call("privacy", {k: v for k, v in params.items() if v is not None})
 
-    def push(self, *, bundle_id: str, device: str, payload: Dict[str, Any], package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+    def push(self, *, bundle_id: str, device: str, payload: Dict[str, Any], backend: Optional[Literal["auto", "native", "stock"]] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Deliver a push to an app. iOS: an APNs payload (object). Android: an FCM message, {data, notification}: delivered to the app's Firebase receiver (com.google.android.c2dm.intent.RECEIVE) as Google Play services delivers one, as root (adbd's or `su 0`, which google_apis images have); data values are sent as strings, and notification's fields (FCM v1's names: title, body, channel_id, ..., sent as gcm.n.<field>, channel_id as gcm.n.android_channel_id) make it a notification message the Firebase SDK shows as the app's own while the app is in the background. It is delivered as a normal-priority message, and a force-stopped app gets nothing, as with real FCM Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"bundle_id": bundle_id, "device": device, "payload": payload, "package": package, "platform": platform, "set": set}
+        params: Dict[str, Any] = {"bundle_id": bundle_id, "device": device, "payload": payload, "backend": backend, "package": package, "platform": platform, "set": set}
         params.update(extra)
         return self.call("push", {k: v for k, v in params.items() if v is not None})
 
-    def status_bar(self, *, device: str, battery_level: Optional[int] = None, battery_state: Optional[str] = None, cellular_bars: Optional[int] = None, cellular_mode: Optional[str] = None, data_network: Optional[str] = None, hide_notifications: Optional[bool] = None, operator: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, read: Optional[bool] = None, set: Optional[str] = None, time: Optional[str] = None, wifi_bars: Optional[int] = None, wifi_mode: Optional[str] = None, **extra: Any) -> Any:
+    def status_bar(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, battery_level: Optional[int] = None, battery_state: Optional[str] = None, cellular_bars: Optional[int] = None, cellular_mode: Optional[str] = None, data_network: Optional[str] = None, hide_notifications: Optional[bool] = None, operator: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, read: Optional[bool] = None, set: Optional[str] = None, time: Optional[str] = None, wifi_bars: Optional[int] = None, wifi_mode: Optional[str] = None, **extra: Any) -> Any:
         """Override status bar. read: true sets nothing and answers {overridden, overrides}: on iOS the overrides in place, by the parameters that set them; on Android whether demo mode is on, with overrides null, since SystemUI doesn't say what its demo mode shows. Android: SystemUI's demo mode, which replaces the whole status bar: time as a time of day (HH:MM); data_network lte-a shows LTE+, 5g-uwb and 5g-uc 5G+, hide no type, wifi the Wi-Fi icon; Wi-Fi's 0-3 bars scale to Android's 0-4; searching and failed show no bars; charging and charged show the battery plugged in; no operator (the demo status bar has no carrier name); hide_notifications hides the notification icons (false shows them) Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "battery_level": battery_level, "battery_state": battery_state, "cellular_bars": cellular_bars, "cellular_mode": cellular_mode, "data_network": data_network, "hide_notifications": hide_notifications, "operator": operator, "platform": platform, "read": read, "set": set, "time": time, "wifi_bars": wifi_bars, "wifi_mode": wifi_mode}
+        params: Dict[str, Any] = {"device": device, "backend": backend, "battery_level": battery_level, "battery_state": battery_state, "cellular_bars": cellular_bars, "cellular_mode": cellular_mode, "data_network": data_network, "hide_notifications": hide_notifications, "operator": operator, "platform": platform, "read": read, "set": set, "time": time, "wifi_bars": wifi_bars, "wifi_mode": wifi_mode}
         params.update(extra)
         return self.call("status_bar", {k: v for k, v in params.items() if v is not None})
 
-    def clear_status_bar(self, *, device: str, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+    def clear_status_bar(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Remove status bar overrides (Android: leaves demo mode) Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "platform": platform, "set": set}
+        params: Dict[str, Any] = {"device": device, "backend": backend, "platform": platform, "set": set}
         params.update(extra)
         return self.call("clear_status_bar", {k: v for k, v in params.items() if v is not None})
 
-    def content_size(self, *, device: str, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, size: Optional[Any] = None, **extra: Any) -> Any:
+    def content_size(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, size: Optional[Any] = None, **extra: Any) -> Any:
         """Dynamic Type size (name or 0-11); without size it only reads the one in force. Android: `settings put system font_scale` at the size's scale (large 1.0, extra-large 1.15, extra-extra-large 1.3, up to 2.0; docs/api.md "Android settings"), or size reset (Android only) to delete it; returns {size, font_scale, commands} as read back Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "platform": platform, "set": set, "size": size}
+        params: Dict[str, Any] = {"device": device, "backend": backend, "platform": platform, "set": set, "size": size}
         params.update(extra)
         return self.call("content_size", {k: v for k, v in params.items() if v is not None})
 
