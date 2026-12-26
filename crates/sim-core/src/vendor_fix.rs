@@ -316,6 +316,14 @@ pub const FENCE_WAIT_API35_X86: VendorFix = VendorFix {
     what: "Vulkan: a fence wait with no timeout ends when the fence signals (#4726)",
 };
 
+/// The same wait in API 34 x86_64 Wear OS r1's driver, byte for byte.
+pub const FENCE_WAIT_WEAR34_X86: VendorFix = VendorFix {
+    api: 34,
+    sha256: YV12_COLORS_WEAR34_X86.sha256,
+    edits: &[Edit { at: 0x17_cba5, before: &X86_DEADLINE_BEFORE, after: &X86_DEADLINE_AFTER }],
+    ..FENCE_WAIT_API35_X86
+};
+
 /// Every fix emu knows.
 pub const FIXES: &[VendorFix] = &[
     ALLOCATOR_YV12_API35,
@@ -325,6 +333,7 @@ pub const FIXES: &[VendorFix] = &[
     YV12_COLORS_API34_X86,
     YV12_COLORS_API34_PLAY_X86,
     YV12_COLORS_WEAR34_X86,
+    FENCE_WAIT_WEAR34_X86,
     FENCE_WAIT_API35_X86,
 ];
 
@@ -556,7 +565,8 @@ mod tests {
                 &ALLOCATOR_YV12_CAR34_X86,
                 &YV12_COLORS_API34_X86,
                 &YV12_COLORS_API34_PLAY_X86,
-                &YV12_COLORS_WEAR34_X86
+                &YV12_COLORS_WEAR34_X86,
+                &FENCE_WAIT_WEAR34_X86
             ]
         );
         assert_eq!(for_api(Some(36)).count(), 0);
