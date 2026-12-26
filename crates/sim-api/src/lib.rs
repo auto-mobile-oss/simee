@@ -296,7 +296,7 @@ use transport::{Listener, Stream};
 pub use android_logs::end_all as end_android_log_streams;
 pub use camera::{source_device, stop_feeds};
 pub use device_sampler::{DeviceSampler, sample_device};
-pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};
+pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app, table_hash};
 pub use ios::{flush_input, track_input};
 #[cfg(target_os = "macos")]
 pub use ios::{shutdown_device, upright_turn};
@@ -482,7 +482,7 @@ pub fn default_device_set() -> Result<Option<String>, String> {
 }
 pub use inspect::reveals_secrets;
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
-pub use outputs::output_schema;
+pub use outputs::{output_def, output_schema, output_schema_with_refs};
 pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks};
 pub use schema::{check_known, input_schema};
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
