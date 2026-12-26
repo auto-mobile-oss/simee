@@ -429,20 +429,8 @@ entered by the jump cache when that has it.
 
   About half of the blocks made in a boot are copies. Doing all of a copy under the lock boots as fast, but 4 vCPUs then wait 13% longer for the
   lock: 12.7 s against 11.2 s, all vCPUs together, means of 6 boots of each (Intel Xeon 6973P-C, 2026-12-25).
-- **One block for all addresses is for later.** It would address its page relative to a register, and save a boot more than copies do, but cost
-  each run of a user block 0.2 to 1.8 cycles (small mixes, Xeon 8573C and EPYC 7763). Derived from counts of blocks and runs on a Xeon 6975P-C and
-  times per block on an EPYC 9V74 and 7763, not booted:
-
-  | | zygote (47.8 s) | second boot's end | first boot's end |
-  |---|---|---|---|
-  | user blocks at another address | 1.19 million | 2.03 million | 3.51 million |
-  | runs of user blocks | 0.87 billion | 4.8 billion | 11.8 billion |
-  | sharing saves | 2.3 to 2.5 s | 3.9 to 4.2 s | 6.8 to 7.3 s |
-  | sharing costs | 0.06 to 0.5 s | 0.3 to 2.9 s | 0.8 to 7.1 s |
-  | it stops paying at | 8 cycles | 2.5 cycles | 1.8 cycles |
-  | copies save, by the same estimate | 1.6 s | 2.7 s | 4.7 s |
-
-  The cost goes on after the boot and the gain doesn't, so sharing needs a way to give hot blocks today's form first.
+- **One block for all addresses** starts programs faster than copies do, but boots with 1 vCPU got slower with it on AMD: "Tried, and left out"
+  has the figures.
 - **New code, and links taken away**: a CPU may have old bytes of the code cache, fetched ahead, until it executes a serializing instruction
   (SDM volume 3A, 11.1.3; APM volume 2, 7.6.1). Section 4.1 is how every way to new code has one.
 - **Translate at first execution.** Interpreting first would need to win back more than a translation costs, and how
