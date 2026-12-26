@@ -195,8 +195,14 @@ options:
                     devices (Linux KVM; for farms; needs /sys/kernel/mm/ksm/run = 1)
   -camera-back S    the back camera's source: emulated (the test card), webcam0 (the host's first
                     camera; webcam1, ...), none, or a simee source id (pattern:testcard, qr:TEXT,
-                    text:TEXT, image:PATH, solid:COLOR, webcam:NAME); default hw.camera.back
+                    text:TEXT, image:PATH, solid:COLOR, webcam:NAME, or an id -webcam-list
+                    prints); default hw.camera.back
   -camera-front S   the same for the front camera (default hw.camera.front)
+  -webcam-list      print the host's cameras and exit
+  -camera-hq-edge   leave the guest camera HAL's high quality edge processing on (off by default)
+  -screen MODE      touch or multi-touch (the guest gets a touch screen) or no-touch (it gets
+                    none), instead of hw.screen
+  -vsync-rate HZ    the display's refresh rate, 1 to 240, instead of hw.lcd.vsync
   -prop NAME=VALUE  a boot property for the guest's qemu-props, as stock's (repeatable; after the
                     AVD's boot.prop, and a repeated NAME replaces the earlier value). Recent images'
                     qemu-props set most names as vendor.NAME and SELinux decides which it may set,
@@ -248,6 +254,10 @@ const SOFTWARE_MODE: bool = cfg!(soft);
 pub struct Opts {
     pub avd: Option<String>,
     pub list_avds: bool,
+    /// `-webcam-list`: the host's cameras, as stock prints them.
+    pub webcam_list: bool,
+    /// `-screen` and `-vsync-rate`: `config.ini` keys this launch replaces ([`Opts::load`]).
+    pub hw: Vec<(&'static str, String)>,
     pub version: bool,
     pub help: bool,
     pub accel_check: bool,
@@ -268,6 +278,8 @@ pub struct Opts {
     pub logcat_output: Option<String>,
     pub verbose: bool,
     pub no_boot_anim: bool,
+    /// `-camera-hq-edge`: the guest's camera HAL keeps its high quality edge processing.
+    pub camera_hq_edge: bool,
     /// `-debug-boot`: this boot appends `emu_avd::debug_boot`'s ramdisk (a user image made
     /// debuggable for one boot).
     pub debug_boot: bool,
@@ -438,6 +450,37 @@ fn image_path(flag: &str, v: &str) -> Result<std::path::PathBuf> {
     std::path::absolute(v).map_err(|e| anyhow::anyhow!("-{flag} {v}: {e}"))
 }
 
+/// Whether the host has a camera with this id.
+fn host_camera(id: &str) -> bool {
+    emu_vmm::pipe::camera::host_cameras().is_ok_and(|all| all.iter().any(|c| c.id == id))
+}
+
+/// A `-camera-back` or `-camera-front` value as a source. The bare id `-webcam-list` prints, which
+/// stock takes, is a webcam by itself unless it holds a `:`, which reads as a kind of source: that
+/// one becomes `webcam:<id>`. `known` says whether the host has a camera with that id.
+fn camera_value(v: String, known: impl Fn(&str) -> bool) -> String {
+    if emu_vmm::pipe::camera::parse_link(&v).is_err() && known(&v) { format!("webcam:{v}") } else { v }
+}
+
+/// `-webcam-list`'s output, stock 37.2.13's lines.
+pub fn webcam_list(cameras: &[emu_vmm::pipe::camera::HostCamera]) -> String {
+    let mut out = String::from("List of web cameras connected to the computer:\n");
+    for (i, c) in cameras.iter().enumerate() {
+        let format = match c.formats.first().map(|f| f.pixel_format.as_str()) {
+            Some("420v" | "420f") => "NV12",
+            Some("2vuy") => "UYVY",
+            Some("yuvs") => "YUYV",
+            Some(other) => other,
+            None => "unknown",
+        };
+        out += &format!(
+            " Camera '{}' can be specified by label as 'webcam{i}' or by id as '{}' and will use pixel format '{format}'\n",
+            c.name, c.id
+        );
+    }
+    out
+}
+
 /// `-partition-size`'s MB as bytes, refused in stock's words.
 fn partition_bytes(v: &str) -> Result<u64> {
     const MB: std::ops::RangeInclusive<u64> = 10..=8_796_093_022_207;
@@ -486,6 +529,21 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
         match flag {
             "avd" => o.avd = Some(value(flag)?),
             "list-avds" => o.list_avds = true,
+            "webcam-list" => o.webcam_list = true,
+            "screen" => {
+                let v = value(flag)?;
+                if !matches!(v.as_str(), "touch" | "multi-touch" | "no-touch") {
+                    bail!("Invalid value for -screen <mode> parameter: {v}\nValid values are: touch, multi-touch, or no-touch");
+                }
+                o.hw.push(("hw.screen", v));
+            }
+            "vsync-rate" => {
+                let v = value(flag)?;
+                if !v.parse().is_ok_and(|hz: u32| emu_avd::VSYNC_HZ.contains(&hz)) {
+                    bail!("-vsync-rate {v}: a rate in Hz, {} to {}", emu_avd::VSYNC_HZ.start(), emu_avd::VSYNC_HZ.end());
+                }
+                o.hw.push(("hw.lcd.vsync", v));
+            }
             "version" => o.version = true,
             "help" | "h" => o.help = true,
             "accel-check" => o.accel_check = true,
@@ -563,6 +621,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "logcat-output" => o.logcat_output = Some(value(flag)?),
             "verbose" | "debug-init" => o.verbose = true,
             "no-boot-anim" => o.no_boot_anim = true,
+            "camera-hq-edge" => o.camera_hq_edge = true,
             "debug-boot" => o.debug_boot = true,
             "unmodified-image" => o.unmodified_image = true,
             "no-window" => o.no_window = true,
@@ -670,7 +729,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "refresh" => o.refresh = true,
             "prop" => o.props.push(parse_prop(&value(flag)?)?),
             "camera-back" | "camera-front" => {
-                let v = value(flag)?;
+                let v = camera_value(value(flag)?, host_camera);
                 if let Err(e) = emu_vmm::pipe::camera::parse_link(&v) {
                     bail!("invalid -{flag} value '{v}': {e}");
                 }
@@ -791,10 +850,14 @@ impl Opts {
     }
 
     /// The AVD `name` with this launch's image features: `ANDROID_EMULATOR_FEATURES`'s, then
-    /// `-feature`'s.
+    /// `-feature`'s, and the `config.ini` values its flags replace (in memory only).
     pub fn load(&self, env: &emu_avd::Env, name: &str) -> Result<emu_avd::Avd> {
         let (named, _) = guest_flags::split_features(env_features());
-        Ok(env.load(name)?.with_features(named.into_iter().chain(self.features.iter().cloned())))
+        let mut avd = env.load(name)?.with_features(named.into_iter().chain(self.features.iter().cloned()));
+        if !self.hw.is_empty() {
+            std::sync::Arc::make_mut(&mut avd.config).extend(self.hw.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+        }
+        Ok(avd)
     }
 
     /// What each camera links to at start: its flag, else `hw.camera.back` / `hw.camera.front`
@@ -1337,6 +1400,47 @@ mod tests {
         }
         let o = p("-avd x -strict-flags -port 5570");
         assert!(o.strict_flags && o.ignored.is_empty());
+    }
+
+    #[test]
+    fn screen_and_vsync_rate_replace_the_avds_values() {
+        let o = p("-avd x -screen no-touch -vsync-rate 30 -camera-hq-edge -strict-flags");
+        assert!(o.camera_hq_edge);
+        assert_eq!(o.hw, [("hw.screen", "no-touch".to_string()), ("hw.lcd.vsync", "30".to_string())]);
+        assert!(err("-avd x -screen bogus").starts_with("Invalid value for -screen <mode> parameter: bogus"));
+        for bad in ["0", "241", "fast"] {
+            assert!(err(&format!("-avd x -vsync-rate {bad}")).contains(&format!("-vsync-rate {bad}")));
+        }
+    }
+
+    #[test]
+    fn webcam_list_prints_stocks_lines_and_a_listed_id_is_a_camera() {
+        use emu_vmm::pipe::camera::{CameraKind, Format, HostCamera};
+        assert!(p("-webcam-list").webcam_list);
+        assert_eq!(webcam_list(&[]), "List of web cameras connected to the computer:\n");
+        let cam = |name: &str, id: &str, pixel_format: &str| HostCamera {
+            id: id.into(),
+            name: name.into(),
+            kind: CameraKind::BuiltIn,
+            is_virtual: false,
+            manufacturer: None,
+            model: None,
+            transport: None,
+            path: None,
+            formats: vec![Format { width: 640, height: 480, pixel_format: pixel_format.into(), max_fps: None }],
+        };
+        let two = webcam_list(&[cam("Built-in", "1F06-D5", "420v"), cam("USB", "usb-1", "MJPG")]);
+        assert_eq!(
+            two.lines().skip(1).collect::<Vec<_>>(),
+            [
+                " Camera 'Built-in' can be specified by label as 'webcam0' or by id as '1F06-D5' and will use pixel format 'NV12'",
+                " Camera 'USB' can be specified by label as 'webcam1' or by id as 'usb-1' and will use pixel format 'MJPG'",
+            ]
+        );
+        assert_eq!(camera_value("1F06-D5".into(), |_| true), "1F06-D5", "a webcam's id by itself");
+        assert_eq!(camera_value("usb-1:1.0".into(), |id| id == "usb-1:1.0"), "webcam:usb-1:1.0");
+        assert_eq!(camera_value("usb-1:1.0".into(), |_| false), "usb-1:1.0", "unknown: parsing refuses it");
+        assert_eq!(camera_value("webcam0".into(), |_| true), "webcam0", "a source already");
     }
 
     #[test]
