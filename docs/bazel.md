@@ -38,6 +38,12 @@ so the check finished 3 to 4 minutes after `ci-ok`). Nothing else reads the comp
 request. Without the secrets, for example on a fork's pull request, Bazel builds on the runner with
 no cache.
 
+Before its first test the job spent 65 of its 160 s fetching (2026-12-26, two pull requests). So main keeps in
+GitHub's cache what Bazel fetches, unpacked (the rules, the crates' sources, the Rust toolchain, whose `sha256s` in
+`MODULE.bazel` make that possible) with `MODULE.bazel.lock`, and pull requests start from it. The job also hides the
+runner's Swift compiler, which rules_swift asks for its abilities for 23 s though nothing here uses it, and checks the
+BUILD files beside `bazel test`, not before it. In tinkworks/rust-build the first two took the job from 84 s to 27 s.
+
 ## What it covers
 
 - **BUILD files from Cargo.** `scripts/bazel-gen.py` writes every crate's `BUILD.bazel` and the

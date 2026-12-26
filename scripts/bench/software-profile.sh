@@ -2,7 +2,7 @@
 # Android software mode (Linux without KVM): a smaller screen and a 30 Hz display, alone and
 # together, on one AVD.
 #
-#   scripts/bench/software-profile.sh --qemu QEMU (or EMU_QEMU) [--image DIR]
+#   scripts/bench/software-profile.sh [--qemu QEMU] [--image DIR]
 #                                     [--arms "default lcd540 vsync30 lite shipped"]
 #                                     [--memory MB] [--settle S] [--window S] [--port N]
 #                                     [--rounds N] [--quick] [--out DIR]
@@ -28,17 +28,21 @@
 # proportional set size (shared guest RAM counted once) and its peak resident size sampled during
 # the boot.
 #
-# Needs an x86_64 Linux host with no /dev/kvm, QEMU 11 or newer (--qemu), the renderer
+# The guest runs on simee's own x86-64 CPU, as `emu -avd` runs it here. --qemu QEMU, or EMU_X86_BOARD=qemu
+# with EMU_QEMU, runs it in that QEMU's TCG (11.1 or newer).
+#
+# Needs an x86_64 Linux host with no /dev/kvm, the renderer
 # (`emu -provision-renderer`) and the API 36 default x86_64 image (--image, default
 # system-images/android-36/default/x86_64 under $ANDROID_HOME). --quick: one round of the default
 # and lite arms with --settle 20 --window 20, a smoke test and not a number to publish.
-# Reproduces docs/android.md's software-lite table.
+# Reproduces docs/android.md's software-lite table, which was measured with --qemu.
 set -uo pipefail
 # Provisioning downloads Android SDK packages under the Android SDK License (https://developer.android.com/studio/terms);
 # this unattended script accepts it (#3029).
 export SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
 . "$(dirname "$0")/lib.sh"
-qemu=${EMU_QEMU:-}
+qemu=""
+[ "${EMU_X86_BOARD:-}" != qemu ] || qemu=${EMU_QEMU:-missing}
 image=system-images/android-36/default/x86_64
 arms="default lcd540 vsync30 lite"
 memory=1536
@@ -90,7 +94,7 @@ settle=${settle:-240}
 window=${window:-60}
 if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then bench_skip "software mode is measured on x86_64 Linux"; fi
 if [ -e /dev/kvm ]; then bench_skip "this host has /dev/kvm; software mode is for hosts without it"; fi
-if [ -z "$qemu" ] || [ ! -x "$qemu" ]; then bench_skip "needs --qemu or EMU_QEMU: qemu-system-x86_64, 11 or newer"; fi
+if [ -n "$qemu" ] && [ ! -x "$qemu" ]; then bench_skip "--qemu (or EMU_QEMU, with EMU_X86_BOARD=qemu) must name a qemu-system-x86_64, 11.1 or newer"; fi
 android_env
 image_dir "$image"
 android_port "$port"
@@ -155,8 +159,9 @@ swipe_run() {
 
 # warm_up AVD LOG: the AVD's first boot after it was made, then a minute settling; not counted.
 warm_up() {
-  android_boot "$qemu_env" "$1" "$port" "$2" || bench_die "$1's first boot failed; see $2"
-  bench_log "$1: first boot ${BOOT_S}s (not counted)"
+  android_boot emu "$1" "$port" "$2" || bench_die "$1's first boot failed; see $2"
+  cpu=$(guest_cpu "$2")
+  bench_log "$1: first boot ${BOOT_S}s (not counted); $cpu"
   sleep 60
   android_stop "$BOOT_PID" "$port"
 }
@@ -171,9 +176,11 @@ done
 # Only the arms that run are recorded (--quick runs two).
 arm_csv=${arm_list[0]}
 for a in "${arm_list[@]:1}"; do arm_csv+=",$a"; done
+# For every emu below: the boots, and the golden's that -create-avd makes itself.
+unset EMU_X86_BOARD EMU_QEMU
+[ -z "$qemu" ] || export EMU_X86_BOARD=qemu EMU_QEMU="$qemu"
 avd="bench-profile-$$"
 avd_create "$avd" "$IMAGE_DIR" -cores 4 -memory "$memory" -lcd 720x1280@320
-qemu_env="emu:EMU_QEMU=$qemu"
 BENCH_ROUND=0
 apply_arm default
 warm_up "$avd" "$BENCH_WORK/first-boot.log"
@@ -183,7 +190,7 @@ for a in "${arm_list[@]}"; do
     # As a user runs it: -create-avd builds (or clones) the golden user data of this screen size.
     shipped_avd="bench-profile-shipped-$$"
     if ! env ANDROID_HOME="$BENCH_SDK" ANDROID_SDK_ROOT="$BENCH_SDK" ${ANDROID_AVD_HOME:+ANDROID_AVD_HOME="$ANDROID_AVD_HOME"} \
-      EMU_QEMU="$qemu" "$BENCH_EMU" -create-avd "$shipped_avd" -sysdir "$IMAGE_DIR" -cores 4 -memory "$memory" \
+      "$BENCH_EMU" -create-avd "$shipped_avd" -sysdir "$IMAGE_DIR" -cores 4 -memory "$memory" \
       -profile software-lite >"$BENCH_WORK/create-shipped.log" 2>&1; then
       cat "$BENCH_WORK/create-shipped.log" >&2
       bench_die "emu -create-avd -profile software-lite failed"
@@ -204,7 +211,7 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     boot_avd=$avd
     if [ "$a" = shipped ]; then boot_avd=$shipped_avd; else apply_arm "$a"; fi
     t0=$(now)
-    if ! android_boot "$qemu_env" "$boot_avd" "$port" "$BENCH_WORK/boot-$BENCH_ROUND-$a.log"; then
+    if ! android_boot emu "$boot_avd" "$port" "$BENCH_WORK/boot-$BENCH_ROUND-$a.log"; then
       bench_sample "$a" "warm boot: launch until sys.boot_completed, s" never
       android_stop "$BOOT_PID" "$port"
       continue
@@ -228,4 +235,4 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     android_stop "$BOOT_PID" "$port"
   done
 done
-bench_finish "$arm_csv" "Image: $IMAGE_DIR, AVD 4 vCPUs, $memory MB; warm boots (one uncounted first boot) with -no-window -no-audio -no-boot-anim -no-snapshot-save; QEMU $("$qemu" --version | head -1)."
+bench_finish "$arm_csv" "Image: $IMAGE_DIR, AVD 4 vCPUs, $memory MB; warm boots (one uncounted first boot) with -no-window -no-audio -no-boot-anim -no-snapshot-save; $cpu${qemu:+, $("$qemu" --version | head -1)}."

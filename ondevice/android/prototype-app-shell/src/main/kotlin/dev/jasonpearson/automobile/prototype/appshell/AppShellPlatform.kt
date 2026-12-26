@@ -3,10 +3,12 @@ package dev.jasonpearson.automobile.prototype.appshell
 import androidx.activity.ComponentActivity
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidBiometricSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidLocationSource
+import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidNotificationSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPermissionsSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBiometricModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLocationModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePermissionsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureStorageModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeShaderCapabilities
@@ -22,6 +24,7 @@ fun appShellPlatform(activity: ComponentActivity): PrototypePlatform =
     listOf(
       PrototypeLocationModule(AndroidLocationSource(activity)),
       PrototypeBiometricModule(AndroidBiometricSource(activity)),
+      PrototypeNotificationsModule(AndroidNotificationSource(activity)),
       PrototypePermissionsModule(AndroidPermissionsSource(activity)),
       PrototypeSecureStorageModule.fileBacked(activity),
     ),

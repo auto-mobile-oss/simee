@@ -138,6 +138,13 @@ class PrototypeSensorsModule(
 
   override fun availability() = PlatformAvailability.Ready
 
+  /** A shake carries nothing, so there is nothing to set but the event itself. */
+  override suspend fun simulate(event: PlatformEvent): Boolean {
+    if (event.name != "sensors.shake" || closed) return false
+    require(event.data.isEmpty()) { "invalid_args: sensors.shake carries no data" }
+    return true
+  }
+
   override suspend fun call(call: PlatformCall) =
     PlatformCallResult.Failure(PlatformError(PlatformErrorCode.UNSUPPORTED, "Sensors has no calls"))
 

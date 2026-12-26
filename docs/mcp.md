@@ -159,7 +159,7 @@ crate:
   (`settle_foreground?(true)`), which platform reads a parameter (`iOS: device_type`), and its unit
   from its name (`_ms` milliseconds, `_s` seconds, `_pct` percent; `x`/`y` device pixels on `tap`,
   `swipe`, `scroll` (and its `dx`/`dy`), `pinch` and `multi_touch` (and their distances and spacing), `touch`, `stylus`, `pointer` and `vision`). Choices on an optional parameter have no default unless
-  one is written: leaving `profile?(slim|automobile)` out applies none (a quoted single value,
+  one is written: leaving `profile?(slim|slim-wallpaper|automobile)` out applies none (a quoted single value,
   `kind?("x")`, is the one value an optional parameter takes, likewise with no default). A test
   checks every advertised `default` against what the dispatchers do without the key (the options
   each parses the parameters into, with the key and without), so a default the server doesn't apply
@@ -189,7 +189,7 @@ crate:
   `audio_capture_start`, `stream_start`, `stream_stop` and `network_har` (it replaces the file it writes) are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `reset`, `device_snapshot`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`, `push_file`, `pull_file`,
-  `reset_keychain`, `keystore`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`, `plan_run`, `plan_suite`, `host_test`, `build_app`, `sdk_request`,
+  `reset_keychain`, `keychain_items` (`action: list`, its default, only reads), `keystore`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`, `plan_run`, `plan_suite`, `host_test`, `build_app`, `sdk_request`,
   `unlink`, `perf_baseline`, `perf_record_delete`, `mem_artifact_delete`, `perf_retention`, `recording_export`, `recording_delete`, `pool_delete`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_images` (it installs or removes system images), `tooling_setup`, `tooling_xcode` (`action: remove` moves an Xcode to the Trash; a pin, a list and a dry run don't), `reclaim` (`perf_retention`: a shorter retention deletes history, so a call that names a limit confirms; one that only reads doesn't). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
   is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL

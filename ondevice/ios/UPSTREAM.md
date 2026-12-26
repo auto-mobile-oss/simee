@@ -42,6 +42,7 @@ under "Changes from upstream", with simee's own unit tests:
 | `Sources/AutoMobilePrototypeAgent` | the UIKit and SwiftUI half and `Loader.c`, the load-time constructor that starts the agent |
 | `Sources/AutoMobilePrototypeAgentCore` | the UIKit-free core: spec decoding, conditions, the session, the wire protocol and its handshake |
 | `Sources/PrivacyInfo.xcprivacy` | the privacy manifest |
+| `contract-swift.sh` | simee's (#4056): writes `PrototypeContractData.swift`, the contract as text, before each build. Upstream commits two such files |
 | `Package.swift`, `BUILD.bazel`, `Tests/` | simee's: the core as a library and its unit tests on the Mac (#4059), run with the runner's |
 | `Shaders/PrototypeEffects.metal` | the effect presets, compiled to a metallib and embedded in the dylib as base64 |
 
@@ -73,7 +74,9 @@ AutoMobile's iOS fixture apps (#2488), imported from `ios/` at the same commit,
 The sources, resources and Info.plist files are unchanged, but for the Playground's Embedded Prototype
 screen: `EmbeddedPrototypeDemo.swift` and its row in `DemosTab.swift` are left out. It links the whole
 prototype renderer, one Swift module that took 65 s of the 74 s the fixtures added to a build with
-nothing cached (2026-12-24), and simee builds the renderer through `prototype-agent`.
+nothing cached (2026-12-24), and simee builds the renderer through `prototype-agent`. simee added the
+Playground's Device Events screen (`DeviceEventsDemo.swift`), with its row, the `automobile` URL scheme
+and the Face ID usage text (#4207).
 
 Not imported: the Xcode projects, `project.yml`, `Configurations/` and `CameraPosterInjection/build.sh`, whose settings are in the `BUILD.bazel` files (no
 signing identity or team: a simulator build is ad-hoc signed); the SDK's and `highlight-core`'s

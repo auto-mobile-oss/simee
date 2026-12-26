@@ -85,7 +85,8 @@ plain=()
 while IFS= read -r line; do plain+=("$line"); done < <(for name in "${mine[@]}"; do tests_of "$name"; done | sort -u)
 broken=0
 for found in "${plain[@]}"; do
-  log=$logs/mistake-none-${found//[ \/]/-}.log
+  # An artifact's files can't have a colon in their names (#5357).
+  log=$logs/mistake-none-${found//[ \/:]/-}.log
   # Also when no test has that name.
   if ! run_test "$found" "$log" || ! grep -q '^test result: ok\. 1 passed' "$log"; then
     broken=1

@@ -8,12 +8,15 @@
 //!   memory lives as long as the guest can reach it (#5053, #5056). KVM follows the host's mapping:
 //!   with the renderer's own pages in the VM, a touch after the free makes `KVM_RUN` answer `EFAULT`,
 //!   which ends the VM, or reaches whatever emu has put at that address since.
-//! - On macOS [`HvWindow`] maps the renderer's own pages: a Metal allocation has no descriptor.
-//!   Hypervisor.framework keeps the pages it mapped: a guest still read the old contents after a Metal
+//! - On macOS with a software Vulkan driver (lavapipe), or any whose memory isn't Metal's
+//!   (`emu_gfxstream::metal_memory`), it is the same (#5219). The driver would take memory from `malloc`, which stays mapped in the process after a free and is given out again: at
+//!   every size tried, 256 bytes to 64 MiB, the next allocation got it. So the renderer makes shared
+//!   memory for the driver to import, and what it doesn't export isn't mapped.
+//! - On macOS with a Metal driver [`HvWindow`] maps the renderer's own pages: a Metal allocation has no
+//!   descriptor. Hypervisor.framework keeps the pages it mapped: a guest still read the old contents after a Metal
 //!   buffer (16 KiB to 16 MiB) was released and a new one was written at its address, and it reads
 //!   nothing after the unmap (M3 Max, macOS 26.6.2, 2026-12-25; the `probe_host_pages` tests of
-//!   `emu-hvf/tests/discard_probe.rs`). Memory from `malloc` stays mapped in the process when it is
-//!   freed, so this doesn't speak for a software driver that allocates there.
+//!   `emu-hvf/tests/discard_probe.rs`).
 //!
 //! [`BlobFds`], the descriptors and the check of their size, also serves the window a vhost-user
 //! frontend owns (`crate::vhost_user::ShmemWindow`).
@@ -70,10 +73,15 @@ impl BlobFds {
 /// Refuses a mapping of `len` bytes that `fd` doesn't back to its last page. `mmap` takes one of a
 /// memfd at any length, and an access past the end then fails: in a KVM guest, `KVM_RUN` does.
 ///
-/// The size is where `SEEK_END` lands, which the kernel documents for a dma-buf and which a memfd
-/// answers too. That moves the file position, which no mapping uses.
+/// On Linux the size is where `SEEK_END` lands, which the kernel documents for a dma-buf and which a
+/// memfd answers too. That moves the file position, which no mapping uses. macOS can't seek in shared
+/// memory, and `fstat` has its size.
 fn check_size(fd: BorrowedFd<'_>, len: u64) -> Result<(), String> {
-    let size = rustix::fs::seek(fd, rustix::fs::SeekFrom::End(0)).map_err(|e| format!("the size of the blob's descriptor: {e}"))?;
+    #[cfg(target_os = "macos")]
+    let size = rustix::fs::fstat(fd).map(|s| u64::try_from(s.st_size).unwrap_or(0));
+    #[cfg(not(target_os = "macos"))]
+    let size = rustix::fs::seek(fd, rustix::fs::SeekFrom::End(0));
+    let size = size.map_err(|e| format!("the size of the blob's descriptor: {e}"))?;
     if size == 0 {
         return Err("the blob's descriptor reports no size".into());
     }
@@ -229,7 +237,10 @@ impl ShmWindow for BlobWindow {
             return self.map_pages(id, offset, len, &why);
         }
         let at = self.window.base + offset;
-        let memory = Arc::new(self.fds.map(id, len, |fd| GuestRam::map_shared(at, len as u64, fd, 0).map_err(|e| e.to_string()))?);
+        // The guest maps 4 KiB pages where this host's may be 16 KiB. The rest of the last one is the
+        // blob's too, and the VM isn't given it.
+        let whole = emu_peermem::round_up(len as u64, rustix::param::page_size() as u64).ok_or("past the end of the address space")?;
+        let memory = Arc::new(self.fds.map(id, len, |fd| GuestRam::map_shared(at, whole, fd, 0).map_err(|e| e.to_string()))?);
         let host = Arc::new(RamRange::new(memory.clone(), at, len).ok_or("no host mapping")?);
         self.window.put(offset, len, Some(memory), |at| (self.window.slots.map)(host, at))
     }
@@ -363,6 +374,18 @@ mod tests {
         refuse.store(false, Ordering::Relaxed);
         w.unmap(0x8000, LEN).expect("unmapped");
         assert_eq!(first_byte(&w, 0x8000), None);
+    }
+
+    /// A blob of one guest page, on a host whose pages may be larger.
+    #[test]
+    fn a_blob_ends_where_the_guest_was_told() {
+        let (mut w, _, _) = window();
+        w.window.slots.map = Box::new(|host, at| {
+            assert_eq!((at, host.range().len()), (BASE + 0x1000, PAGE));
+            Ok(())
+        });
+        w.map(7, None, 0x1000, PAGE).expect("mapped");
+        assert_eq!(first_byte(&w, 0x1000), Some(7));
     }
 
     /// A VM that keeps the memory's owner lets go of it when it unmaps, and then nobody has it.

@@ -18,6 +18,8 @@ adb_bin=${ANDROID_HOME:?}/platform-tools/adb
 port=5554 bad=0 pid=
 # An image whose GL needs a host GLES, which emu has none of on Linux (#2239, #2270).
 refused="this image draws with the host's GL"
+# An Automotive image before API 36, which needs a sound card that QEMU's board hasn't got.
+not_in_qemu="isn't available on the QEMU board"
 mkdir -p "$out"
 adb() { timeout 20 "$adb_bin" -s "emulator-$port" "$@"; }
 trap '[ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true' EXIT
@@ -118,7 +120,7 @@ for spec in "$@"; do
       row=$(printf -- '-\tno\t-\t-\t-\tprovision: %s' "$(tail -1 "$out/provision.log" | cut -c1-200)")
     fi
     printf '%s:%s\t%s\t%s\t%s\n' "$api" "$tag" "$shape" "$board" "$row" | tee -a "$out/boots.tsv"
-    if [ "$ok" = 0 ] || grep -q "$refused" <<<"$row"; then
+    if [ "$ok" = 0 ] || grep -q -e "$refused" -e "$not_in_qemu" <<<"$row"; then
       :
     elif [ "$board" = qemu ]; then
       if [ "$ok" = 2 ]; then

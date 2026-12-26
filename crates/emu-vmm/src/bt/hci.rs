@@ -88,11 +88,6 @@ pub mod op {
     pub const LE_REMOVE_DEVICE_FROM_FILTER_ACCEPT_LIST: u16 = 0x2012;
     pub const LE_RAND: u16 = 0x2018;
     pub const LE_READ_SUPPORTED_STATES: u16 = 0x201C;
-
-    /// The vendor-specific group (OGF 0x3F), e.g. Android's LE Get Vendor Capabilities (0xFD53).
-    pub fn is_vendor(op: u16) -> bool {
-        op >> 10 == 0x3f
-    }
 }
 
 /// Event codes.
@@ -158,7 +153,5 @@ mod tests {
         assert_eq!(command_complete(op::RESET, &[status::SUCCESS]), [0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00]);
         assert_eq!(command_status(op::INQUIRY, status::SUCCESS), [0x0f, 0x04, 0x00, 0x01, 0x01, 0x04]);
         assert_eq!(other(ev::INQUIRY_COMPLETE, &[0]), [0x01, 0x01, 0x00]);
-        assert!(op::is_vendor(0xFD53));
-        assert!(!op::is_vendor(op::LE_RAND));
     }
 }

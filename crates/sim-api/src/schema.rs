@@ -463,6 +463,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "none" if method == "screen_lock" => Bool,
         // keystore (#2517): the KeyStore alias to delete.
         "alias" if method == "keystore" => Str,
+        // keychain_items (#2518): which items, by their attributes.
+        "class" | "account" | "server" | "group" if method == "keychain_items" => Str,
         "lock" if method == "rotate" => Bool,
         "user_rotation" => Int,
         "quality" => Int,
@@ -1398,14 +1400,14 @@ mod tests {
         assert_eq!(boot["properties"]["env"]["type"], "object");
         assert_eq!(boot["properties"]["settle_foreground"]["default"], true);
         // #223: leaving `profile` out applies none, so the schema names the profiles without defaulting to one.
-        let profiles = json!(["slim", "automobile"]);
+        let profiles = json!(["slim", "slim-wallpaper", "automobile"]);
         assert_eq!((boot["properties"]["profile"].get("default"), &boot["properties"]["profile"]["enum"]), (None, &profiles));
         assert_eq!(schema("boot_many")["properties"]["profile"]["enum"], profiles);
         // #871: `create` writes one before the first boot, as AutoMobile does; no default either.
         let create = schema("create");
         assert_eq!((create["properties"]["profile"].get("default"), &create["properties"]["profile"]["enum"]), (None, &profiles));
         assert_eq!(create["properties"]["profile"]["description"], "iOS only");
-        // `profile`'s `name(slim|automobile)` has no `?`: the dispatcher requires it.
+        // `profile`'s `name(slim|slim-wallpaper|automobile)` has no `?`: the dispatcher requires it.
         // A quoted single value on an optional parameter is its one choice, not a default.
         let quoted = parse_atom("kind?(\"x\")", None).expect("a parameter");
         assert_eq!((quoted.optional, quoted.choices, quoted.default), (true, vec![json!("x")], None));
@@ -1810,7 +1812,7 @@ mod tests {
         let boot = schema("boot");
         assert_eq!(
             (boot["properties"]["profile"].get("default"), &boot["properties"]["profile"]["enum"]),
-            (None, &json!(["slim", "automobile"]))
+            (None, &json!(["slim", "slim-wallpaper", "automobile"]))
         );
         #[cfg(target_os = "macos")]
         assert_ne!(

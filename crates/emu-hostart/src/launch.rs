@@ -10,6 +10,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use sim_core::child_wait::Pace;
 use sim_core::host_art::{self, Framework, Input};
 use sim_core::host_test::Ending;
 use sim_core::hostfs::CommandExt as _;
@@ -17,7 +18,7 @@ use sim_core::hostfs::CommandExt as _;
 use crate::runtime::Runtime;
 use crate::{Error, Result, runner};
 
-/// How often the wait looks at the child, the clock and the caller's cancel.
+/// How often the wait looks at the child, the clock and the caller's cancel, at the least.
 const POLL: Duration = Duration::from_millis(20);
 
 /// One process to run.
@@ -176,9 +177,10 @@ const READERS_GRACE: Duration = Duration::from_secs(2);
 
 fn join_readers(readers: Vec<std::thread::JoinHandle<()>>) {
     let until = Instant::now() + READERS_GRACE;
+    let pace = Pace::new(Duration::from_millis(5));
     for r in readers {
         while !r.is_finished() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(5));
+            pace.rest();
         }
         // A reader still blocked is left behind with what it read so far; it ends with the pipe.
         if r.is_finished() {
@@ -230,6 +232,7 @@ pub fn supervise(
     let deadline = started + timeout;
     let mut timed_out = false;
     let mut was_canceled = false;
+    let pace = Pace::new(POLL);
     let status = loop {
         match ended(&mut child, leftovers) {
             Ok(Some(status)) => break Some(status),
@@ -248,7 +251,7 @@ pub fn supervise(
             }
             break None;
         }
-        std::thread::sleep(POLL);
+        pace.rest();
     };
     join_readers(readers);
     let ending = match status {

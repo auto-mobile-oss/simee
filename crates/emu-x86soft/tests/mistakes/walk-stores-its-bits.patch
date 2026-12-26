@@ -1,0 +1,18 @@
+Found by: reclaim no_store_is_lost_when_memory_is_reclaimed
+
+--- a/crates/emu-x86soft/src/mmu.rs
++++ b/crates/emu-x86soft/src/mmu.rs
+@@ -65,7 +65,12 @@ impl emu_x86walk::Memory for Tables<'_, '_> {
+     fn compare_exchange(&mut self, at: u64, old: u64, new: u64) -> bool {
+         *self.stored = true;
+         let mut done = false;
+-        let mut write = || done = emu_x86walk::Memory::compare_exchange(&mut &*self.memory, at, old, new);
++        let mut write = || {
++            while !done {
++                let now = emu_x86walk::Memory::read(&mut &*self.memory, at).unwrap_or(old);
++                done = emu_x86walk::Memory::compare_exchange(&mut &*self.memory, at, now, new);
++            }
++        };
+         match self.code {
+             None => write(),
+             Some(code) => {

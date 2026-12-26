@@ -1,23 +1,27 @@
 #!/usr/bin/env bash
 # Boots an x86_64 Android device the way docs/install.md "Linux: Android with KVM" tells a user to, on a
-# host with KVM and no QEMU, with nothing naming a board (#4826):
+# host with no QEMU, with nothing naming a board (#4826) or a CPU:
 #
-#   scripts/ci/x86-user-boot.sh <simee> <output dir>
+#   scripts/ci/x86-user-boot.sh <simee> <output dir> [kvm|soft]
 #
+# `soft` is a host without a usable /dev/kvm, where simee's own x86-64 CPU runs the guest (#4841).
 # `emu` is the one beside <simee>. `simee tooling setup` installs platform-tools, the API 36 google_apis
 # image and the renderer into $ANDROID_HOME, `simee create` makes a device, `simee boot` starts it, adb
 # reads `sys.boot_completed`, and `simee shutdown` stops it. Fails unless emu's own process holds the
-# guest's KVM vCPUs (simee's own x86 board; QEMU's are in QEMU's process), and if a QEMU was on the host,
-# was fetched, or ran at any time. Every wait is bounded.
+# guest's KVM vCPUs (simee's own x86 board; QEMU's are in QEMU's process) or, with `soft`, holds no KVM file
+# and emu's log names simee's own CPU, and if a QEMU was on the host, was fetched, or ran at any time.
+# Every wait is bounded.
 #
 # It accepts no license: SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1 in the environment does (docs/cli.md).
 set -euo pipefail
-simee=$(realpath "${1:?simee}") out=${2:?output dir}
+simee=$(realpath "${1:?simee}") out=${2:?output dir} cpu=${3:-kvm}
+# A first boot on simee's own CPU takes minutes; `simee boot` itself gives up after 900 s there.
+case $cpu in kvm) boot_s=400 ;; soft) boot_s=930 ;; *) echo "usage: $0 <simee> <output dir> [kvm|soft]" >&2 && exit 2 ;; esac
 emu=$(dirname "$simee")/emu
 adb_bin=${ANDROID_HOME:?}/platform-tools/adb
 name=user
 mkdir -p "$out"
-unset EMU_X86_BOARD EMU_QEMU
+unset EMU_X86_BOARD EMU_X86_CPU EMU_QEMU
 watcher="" pid=
 fail() {
   echo "::error::$1"
@@ -49,6 +53,7 @@ no_qemu() {
   [ -z "$found" ] || fail "$1 there is a QEMU: $found"
 }
 
+if [ "$cpu" = soft ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then fail "/dev/kvm is usable: this host isn't one without KVM"; fi
 no_qemu "before setup"
 # Process names, ten times a second from here to the end: a QEMU that starts and dies counts too.
 while :; do
@@ -79,12 +84,12 @@ echo "::group::Create and boot"
 run create.txt 60 "$simee" create "$name" --platform android --system-image 36
 start=$(date +%s%3N)
 rc=0
-timeout 400 "$simee" boot "$name" >"$out/boot.txt" 2>&1 </dev/null || rc=$?
+timeout "$boot_s" "$simee" boot "$name" >"$out/boot.txt" 2>&1 </dev/null || rc=$?
 ms=$(($(date +%s%3N) - start))
 cat "$out/boot.txt"
 pid=$(pgrep -o -f -- "/emu -avd $name " || true)
 cp "${ANDROID_AVD_HOME:?}/$name.avd/simee/emu.log" "$out/emu.log" 2>/dev/null || true
-[ "$rc" = 0 ] || fail "simee boot exited $rc (124: not done in 400 s)"
+[ "$rc" = 0 ] || fail "simee boot exited $rc (124: not done in $boot_s s)"
 [ -n "$pid" ] || fail "simee boot succeeded, and no emu runs $name"
 serial=$(sed -n "s/^emu: $name on \(emulator-[0-9]*\) .*/\1/p" "$out/emu.log")
 [ -n "$serial" ] || fail "emu.log names no serial"
@@ -103,8 +108,13 @@ echo "::group::What runs the guest"
 readlink "/proc/$pid/exe"
 # The kernel names a VM's files: anon_inode:kvm-vm, anon_inode:kvm-vcpu:0.
 find "/proc/$pid/fd" -type l -printf '%l\n' 2>/dev/null | grep '^anon_inode:kvm-' | sort | tee "$out/kvm-files.txt" || true
-grep -q '^anon_inode:kvm-vm' "$out/kvm-files.txt" || fail "emu's process has no KVM VM: the guest isn't on simee's own board"
-grep -q '^anon_inode:kvm-vcpu' "$out/kvm-files.txt" || fail "emu's process has no KVM vCPU: the guest isn't on simee's own board"
+if [ "$cpu" = soft ]; then
+  [ ! -s "$out/kvm-files.txt" ] || fail "emu's process has a KVM VM: the guest isn't on simee's own CPU"
+  grep "guest CPU is simee's own x86-64 CPU" "$out/emu.log" || fail "emu's log doesn't say that simee's own CPU runs the guest"
+else
+  grep -q '^anon_inode:kvm-vm' "$out/kvm-files.txt" || fail "emu's process has no KVM VM: the guest isn't on simee's own board"
+  grep -q '^anon_inode:kvm-vcpu' "$out/kvm-files.txt" || fail "emu's process has no KVM vCPU: the guest isn't on simee's own board"
+fi
 echo "::endgroup::"
 
 echo "::group::Shut down"
@@ -123,4 +133,4 @@ wait "$watcher" 2>/dev/null || true
 watcher=
 [ ! -s "$out/qemu-processes.txt" ] || fail "a QEMU ran: $(sort -u "$out/qemu-processes.txt" | tr '\n' ' ')"
 echo "::endgroup::"
-echo "API 36 booted with simee boot in $ms ms on simee's own x86 board, no QEMU"
+echo "API 36 booted with simee boot in $ms ms on simee's own x86 board ($cpu), no QEMU"

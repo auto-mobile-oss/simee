@@ -10,8 +10,8 @@
 # (its own first frames aren't counted), swiped the same way, and its frame stats are read.
 #
 # janky_pct is gfxinfo's "Janky frames" (frames that missed their deadline); p50/p90/p99 are its
-# frame-time percentiles in ms; host_cpu_pct is the CPU time of the PID and its children (software
-# mode's QEMU is emu's child) over the run's elapsed time, from /proc/uptime where the host has it
+# frame-time percentiles in ms; host_cpu_pct is the CPU time of the PID and its children (with
+# EMU_X86_BOARD=qemu, QEMU is emu's child) over the run's elapsed time, from /proc/uptime where the host has it
 # (some hosts step their wall clock).
 #
 # A run that can't measure fails: it prints why on stderr and exits 1 (adb failing, no screen size,

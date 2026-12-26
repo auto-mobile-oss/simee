@@ -118,7 +118,7 @@ mod tests {
     }
 
     fn sha(bytes: &[u8]) -> String {
-        sha1_smol::Sha1::from(bytes).digest().to_string()
+        crate::sha1_hex(bytes)
     }
 
     #[test]

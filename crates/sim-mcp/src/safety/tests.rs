@@ -238,6 +238,13 @@ fn a_confirmation_names_the_app_given_as_package() {
     assert_eq!(one, "delete the key `session` in the keystore of `com.example` on `ci-2`: data encrypted with it can't be read again");
     let all = what_it_does("keystore", &json!({"action": "reset", "bundle_id": "com.example", "all": true}), &target, None, &[]);
     assert!(all.starts_with("delete every key in the keystore of `com.example`"), "{all}");
+    let delete = json!({"action": "delete", "bundle_id": "com.example", "class": "generic_password", "account": "ana"});
+    assert_eq!(destructive_args("keychain_items", &delete), Some(Destructive::Deletes));
+    assert_eq!(destructive_args("keychain_items", &json!({"bundle_id": "com.example"})), None);
+    let some = what_it_does("keychain_items", &delete, &target, None, &[]);
+    assert_eq!(some, "delete the keychain items with class `generic_password`, account `ana` of `com.example` on `ci-2`");
+    let all = what_it_does("keychain_items", &json!({"action": "delete", "bundle_id": "com.example", "all": true}), &target, None, &[]);
+    assert_eq!(all, "delete every keychain item of `com.example` on `ci-2`");
     assert_eq!(what_it_does("uninstall", &json!({}), &target, None, &[]), "uninstall `?` from `ci-2`, with its data");
 }
 

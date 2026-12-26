@@ -15,3 +15,4 @@ portable device bundles: manifest, LZ4 chunks, directory or tar (`lib.rs`), the 
 - `store.rs` (the content-addressed chunk store (`chunks/<aa>/<blake3>`, one LZ4 block each), deltas against a base disk and hole detection (#171))
 - `tar.rs` (the single-file form: a plain ustar archive of the bundle directory, read and written entry by entry)
 - `tests.rs` (tests of the bundle's export and import over a directory and a tar)
+- `threads.rs` (work on disks spread over threads: pieces in any order, results in file order, and one BLAKE3 of a file from its pieces)

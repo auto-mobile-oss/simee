@@ -28,7 +28,7 @@ impl Session {
 
 /// No simulator here to hand camera surfaces into: a feed's readers get bytes.
 #[cfg(unix)]
-pub(crate) fn camera_surfaces(_udid: &str) -> Option<std::sync::Arc<dyn sim_camera::feed::SurfaceLink>> {
+pub(crate) fn camera_surfaces(_udid: &str, _data_dir: &std::path::Path) -> Option<std::sync::Arc<dyn sim_camera::feed::SurfaceLink>> {
     None
 }
 

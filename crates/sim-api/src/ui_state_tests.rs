@@ -17,6 +17,9 @@ struct Form {
     /// How far the notes at the end are scrolled in.
     scrolled: bool,
     notes: String,
+    /// The minutes: a checkable chip, and a text field in its place once tapped.
+    minutes: String,
+    typing: bool,
     deaf: bool,
     /// Typing brings up a keyboard over all below the name, and whether it goes when told to.
     keyboard: Option<bool>,
@@ -40,6 +43,8 @@ impl Default for Form {
             row: 1,
             scrolled: false,
             notes: String::new(),
+            minutes: "00".into(),
+            typing: false,
             deaf: false,
             keyboard: None,
             keys: false,
@@ -81,6 +86,12 @@ impl Form {
             [0, 700, 200, 100],
             json!({"actions": [], "native": {"flags": ["visible_to_user"]}})
         )]);
+        let chip = json!({"checked": false, "native": {"flags": ["visible_to_user", "clickable", "focusable", "checkable"]}});
+        let minutes = if self.typing {
+            input("minutes", 1_105, &self.minutes, &["focused"])
+        } else {
+            node("chip", "button", "Minutes", [0, 1_105, 900, 90], chip)
+        };
         let bullets = "\u{2022}".repeat(self.secret.len());
         let mut all = vec![
             caption(self.name, 0),
@@ -91,6 +102,7 @@ impl Form {
             spinner,
             caption("Size", 850),
             node("size", "slider", "", [0, 900, 900, 200], wheel),
+            minutes,
             caption("The end", 1_200),
         ];
         if self.scrolled {
@@ -149,6 +161,7 @@ impl Io for Form {
                     ("name", "set_text" | "clear_text") if !self.deaf => self.text = (self.format)(text),
                     ("secret", "set_text") => self.secret = text.to_owned(),
                     ("notes", "set_text") => self.notes = text.to_owned(),
+                    ("minutes", "set_text") => self.minutes = text.to_owned(),
                     ("size", "increment") => self.row = (self.row + 1).min(3),
                     ("size", "decrement") => self.row = self.row.saturating_sub(1),
                     ("name", _) => {}
@@ -170,6 +183,7 @@ impl Io for Form {
                     }
                     (500..600, false) => self.news = !self.news,
                     (700..800, false) => self.open = true,
+                    (1_105..1_195, false) => self.typing = !self.deaf,
                     other => panic!("a tap at {other:?}"),
                 }
                 Ok(Value::Null)
@@ -229,6 +243,22 @@ fn a_secure_field_is_typed_each_time_and_says_it_cant_be_read() {
         assert!(!r["fields"][0].to_string().contains("observed"), "{r}");
     }
     assert_eq!((f.secret.as_str(), f.sent.len()), ("hush", 2));
+}
+
+#[test]
+fn a_chip_that_opens_a_text_field_is_typed_into() {
+    let ask = json!([{"selector": on("Minutes"), "value": "30"}]);
+    let mut f = Form::default();
+    let r = f.fill(ask.clone());
+    assert_eq!((&r["set"], &r["changed"], &r["fields"][0]["kind"]), (&json!(true), &json!(1), &json!("text")), "{r}");
+    assert_eq!((f.minutes.as_str(), f.methods()), ("30", vec!["tap", "act"]));
+
+    // A chip that only turns on and off.
+    let mut f = Form { deaf: true, ..Form::default() };
+    let r = f.fill(ask);
+    let e = r["fields"][0]["error"].as_str().expect("an error");
+    assert!(e.contains("no text field opened") && e.contains("give `selected`"), "{e}");
+    assert_eq!(f.methods(), ["tap"], "nothing is typed");
 }
 
 #[test]
@@ -331,6 +361,7 @@ fn what_is_no_field_and_a_value_for_a_switch_are_refused_untouched() {
     for (ask, why) in [
         (json!({"selector": on("The end"), "value": "x"}), "stands before none"),
         (json!({"selector": on("Newsletter"), "value": "on"}), "give `selected`"),
+        (json!({"selector": on("Minutes"), "value": "On"}), "give `selected`"),
         (json!({"selector": on("The end"), "selected": true}), "not a toggle"),
     ] {
         let r = f.fill(json!([ask]));

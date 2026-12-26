@@ -54,6 +54,10 @@ sim-host.workspace = true
 sim-mcp.workspace = true
 toml_edit.workspace = true
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The in-device program `tests/parity_backend.rs` adds a keychain item with.
+sim-netshape.workspace = true
+
 [target.'cfg(windows)'.dev-dependencies]
 # The pipe's access list, read back in `tests/transport.rs`.
 sim-winpipe.workspace = true

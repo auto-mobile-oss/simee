@@ -9,6 +9,7 @@ import dev.jasonpearson.automobile.prototype.PlatformError
 import dev.jasonpearson.automobile.prototype.PlatformErrorCode
 import dev.jasonpearson.automobile.prototype.PlatformEvent
 import dev.jasonpearson.automobile.prototype.PrototypePlatformModule
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,7 +67,7 @@ enum class DeviceStatusKind(val moduleName: String) {
 class PrototypeDeviceStatusModule(
   kind: DeviceStatusKind,
   private val source: PrototypeDeviceStatusSource,
-) : PrototypePlatformModule {
+) : PrototypePlatformModule, PrototypePerRuntimeModule {
   override val name = kind.moduleName
   override val capability = "prototype_platform_${name}_v1"
   private val changed = "$name.changed"
@@ -85,6 +86,9 @@ class PrototypeDeviceStatusModule(
       }
     }
   }
+
+  override fun session(scope: CoroutineScope): PrototypePlatformModule =
+    PrototypeStatusSession(this, debounceMs, scope)
 
   override fun availability() = PlatformAvailability.Ready
 

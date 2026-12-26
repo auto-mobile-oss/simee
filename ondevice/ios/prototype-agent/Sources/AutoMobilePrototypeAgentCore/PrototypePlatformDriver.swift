@@ -13,7 +13,8 @@ final class PrototypePlatformDriver {
     private var subscriptions: [String: Task<Void, Never>] = [:]
     private var observing = false
     private var outcomes = PrototypePlatformOutcomes()
-    var onComplete: ((String, PlatformCallResult, Int) -> Void)?
+    /// The call, its result, how long it took and whether the host chose the result.
+    var onComplete: ((String, PlatformCallResult, Int, Bool) -> Void)?
     var onEvent: ((PlatformEvent) -> Void)?
     var onState: (([String: JSONValue]) -> Void)?
 
@@ -23,7 +24,10 @@ final class PrototypePlatformDriver {
     }
 
     func simulate(id: String, event: String, data: JSONValue, session: PrototypeSession) -> String? {
-        PrototypePlatformSimulation.apply(id: id, event: event, data: data, session: session, registry: registry) {
+        PrototypePlatformSimulation.apply(
+            id: id, event: event, data: data, session: session, registry: registry, realtime: realtime,
+            refresh: { onState?(registry.snapshot) }
+        ) {
             onState?(registry.snapshot)
             onEvent?($0)
         }
@@ -34,15 +38,23 @@ final class PrototypePlatformDriver {
             id: id,
             call: call,
             session: session,
-            registry: registry
+            registry: registry,
+            realtime: realtime
         ) {
             return refusal
         }
         return outcomes.enqueue(call: call, outcome: outcome)
     }
 
+    /// A write changed `/data`: a queued player's items follow it.
+    func dataChanged(_ spec: PrototypeSpec?) {
+        if registry.configureMedia(for: spec) { onState?(registry.snapshot) }
+    }
+
+    /// What the host queued and set ends with the show.
     func clearOutcomes() {
         outcomes.clear()
+        registry.clearSimulation()
     }
 
     func subscribe() {
@@ -77,6 +89,7 @@ final class PrototypePlatformDriver {
         _ spec: PrototypeSpec,
         previousLocationBlock: JSONValue?,
         previousSensorsBlock: JSONValue?,
+        previousSpec: PrototypeSpec? = nil,
         previousSessionID: Int,
         sessionID: Int,
         snapshot: () -> [String: JSONValue]
@@ -84,13 +97,16 @@ final class PrototypePlatformDriver {
         throws -> PrototypeSpec
     {
         resetSessionEvents()
+        registry.clearSimulation()
         registry.configure(locationBlock: spec.locationBlock)
         registry.configure(sensorsBlock: spec.sensorsBlock, sessionID: sessionID)
+        registry.configureMedia(for: spec)
         do {
             return try spec.replacingPlatform(snapshot())
         } catch {
             registry.configure(locationBlock: previousLocationBlock)
             registry.configure(sensorsBlock: previousSensorsBlock, sessionID: previousSessionID)
+            registry.configureMedia(for: previousSpec)
             subscribe()
             throw error
         }
@@ -101,6 +117,7 @@ final class PrototypePlatformDriver {
     func resetSessionEvents() {
         for (name, module) in registry.modules
             where module is PrototypeSensorsModule || module is PrototypeLocationModule
+            || module is PrototypeFakeMediaModule
         {
             subscriptions.removeValue(forKey: name)?.cancel()
         }
@@ -147,17 +164,21 @@ final class PrototypePlatformDriver {
             let result: PlatformCallResult
             let name = job.call.moduleName
             let resolved: (any PrototypePlatformModule)? = name == "realtime" ? realtime : registry.modules[name]
+            var simulated = scriptedResult != nil
             if let scriptedResult { result = scriptedResult }
             else if let module = resolved {
                 switch module.availability() {
                 case .ready:
                     if let invalid = Self.invalidArguments(job.call) { result = invalid }
-                    else { result = await module.call(job.call) }
+                    else {
+                        simulated = (module as? any PrototypeSimulatedModule)?.simulating == true
+                        result = await module.call(job.call)
+                    }
                 case let .unavailable(reason): result = .failure(.unavailable, reason)
                 case .needsPermission: result = .failure(.permissionDenied, "Permission is required")
                 }
             } else { result = .failure(.unsupported, "Platform module is not registered") }
-            self?.finish(id, result)
+            self?.finish(id, result, simulated: simulated)
         }
     }
 
@@ -186,12 +207,12 @@ final class PrototypePlatformDriver {
         return nil
     }
 
-    private func finish(_ id: String, _ result: PlatformCallResult) {
+    private func finish(_ id: String, _ result: PlatformCallResult, simulated: Bool = false) {
         guard calls[id] != nil else { return }
         let duration = max(0, clock.nowMilliseconds - (started[id] ?? clock.nowMilliseconds))
         cancel(id)
         onState?(registry.snapshot)
-        onComplete?(id, result, duration)
+        onComplete?(id, result, duration, simulated)
     }
 
     private func cancel(_ id: String) {

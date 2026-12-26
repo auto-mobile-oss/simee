@@ -6,6 +6,7 @@ struct DemosTab: View {
     @State private var shouldOpenTapAtTargets = false
     @State private var didCheckDeepLink = false
     @State private var showStatusSheet = false
+    @State private var links = OpenedLinks.shared
     /// Scene-stored so a restored scene reopens the State Restoration demo (#14098).
     @SceneStorage("demos.showStateRestoration") private var showStateRestoration = false
 
@@ -214,6 +215,19 @@ struct DemosTab: View {
                     }
                 }
 
+                Section("Device") {
+                    Button {
+                        links.showDeviceEvents = true
+                    } label: {
+                        DemoRow(
+                            title: "Device Events",
+                            description: "Biometric answers, shakes and opened URLs",
+                            icon: "iphone.radiowaves.left.and.right"
+                        )
+                    }
+                    .accessibilityIdentifier("open_device_events")
+                }
+
                 Section("Lifecycle") {
                     Button {
                         showStateRestoration = true
@@ -253,6 +267,10 @@ struct DemosTab: View {
             .navigationTitle("Demos")
             .navigationDestination(isPresented: $shouldOpenTapAtTargets) {
                 TapAtTargetsDemo()
+                    .font(nil)
+            }
+            .navigationDestination(isPresented: $links.showDeviceEvents) {
+                DeviceEventsDemo()
                     .font(nil)
             }
             .navigationDestination(isPresented: $showStateRestoration) {

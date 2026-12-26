@@ -25,11 +25,13 @@ method_steps=(
   'ime|ime {device} current ;; expect ^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$ ;; ime {device} list ;; expect ^\* '
   'launch,foreground|launch {device} {settings} --activity {settings_activity} --extras {"simee_harness":"1"} --flag FLAG_ACTIVITY_NEW_TASK --wait-foreground ;; foreground {device} ;; expect ^bundle_id: {settings}$'
   'settings|settings {device} put system simee_harness 1 ;; settings {device} get system simee_harness ;; expect ^1$ ;; settings {device} delete system simee_harness ;; settings {device} get system simee_harness ;; expect ^null$'
-  # Set, read back, then back to `default`, the mode a fresh image has.
-  'app_ops,notification_policy|app-ops {device} {settings} --op SCHEDULE_EXACT_ALARM --mode deny ;; expect "mode": "deny" ;; app-ops {device} {settings} --op SCHEDULE_EXACT_ALARM --mode default ;; expect "mode": "default" ;; notification-policy {device} ;; expect "dnd_access"'
+  # Set, read back, then back to `default`, the mode a fresh image has. An op any app has: Android puts
+  # SCHEDULE_EXACT_ALARM back to `default` for an app that never asked for that permission, as Settings on API 34.
+  'app_ops,notification_policy|app-ops {device} {settings} --op VIBRATE --mode ignore ;; expect "mode": "ignore" ;; app-ops {device} {settings} --op VIBRATE --mode default ;; expect "mode": "default" ;; notification-policy {device} ;; expect "dnd_access"'
   # `users` lists (it creates none), and launch runs as the user it names.
   'users,launch|users {device} ;; expect "current": {user} ;; launch {device} {settings} --user {user} ;; expect ^[0-9]+$'
-  'content|content {device} query content://settings/system --projection name ;; expect ^name=font_scale$'
+  # A row every image has. font_scale isn't one: API 34 has none until the text size is set.
+  'content|content {device} query content://settings/system --projection name ;; expect ^name=screen_brightness_mode$'
   # A throwaway PIN, set and cleared in one step, so the device is left with no lock.
   'screen_lock,foreground|screen-lock {device} --pin 7391 ;; foreground {device} ;; expect ^secure: true$ ;; screen-lock {device} --none --old 7391 ;; foreground {device} ;; expect ^secure: false$'
 )

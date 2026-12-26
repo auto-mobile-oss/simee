@@ -189,7 +189,7 @@ reason for each one. 2026-12-25, 2 vCPUs and 2 GB, gate off:
 | Phone | API 36 `google_apis` | 54 | 53 | `deviceSnapshot` ([#173](https://github.com/auto-mobile-oss/simee/issues/173)), which fails on every form factor |
 | Tablet | the same | 54 | 53 | none other |
 | Foldable | the same, as a Pixel Fold | 61 | 60 | none other, since emu folds on x86 (#5274, [its run](https://github.com/auto-mobile-oss/simee/actions/runs/51860907916)) |
-| TV | API 36 `android-tv` | 54 | 45 | rotation (2), `recentApps`, `phoneCall` (2), `openLink` and the lock screen, which a TV doesn't have; `systemTray` opens the panel and AutoMobile doesn't see it; in some runs also simee's `app_ops` step, since the image puts the `SCHEDULE_EXACT_ALARM` op back to `default` right after it is set |
+| TV | API 36 `android-tv` | 54 | 45 | rotation (2), `recentApps`, `phoneCall` (2), `openLink` and the lock screen, which a TV doesn't have; `systemTray` opens the panel and AutoMobile doesn't see it |
 | Watch | API 36 `android-wear-signed` | 54 | 48 | rotation (2), `recentApps` and `openLink`, which a watch doesn't have; `systemTray`: AutoMobile takes the watch face for an app |
 | Car | API 36.1 `android-automotive` | 54 | 49 | rotation (2); `recentApps` and `systemTray` open and AutoMobile doesn't see it |
 
@@ -202,7 +202,7 @@ fail, and `captureAudio` and `injectAudioInput` too, since emu has no gRPC servi
 
 These used other AutoMobile versions and shorter or longer tool lists, so their totals don't compare
 with the ones above: 38 of 41 (2026-11-24), 38 of 44 on API 37 (November), 40 of 41 on a folded
-Pixel Fold AVD without the audio tools, and 41 of 44 on a Linux host in software mode (2026-11-26, 0.0.96). On an arm64
+Pixel Fold AVD without the audio tools, and 41 of 44 on a Linux host in software mode, in QEMU (2026-11-26, 0.0.96). On an arm64
 host, tablet, foldable, watch, TV, car, XR and glasses images have not been rerun
 ([#3275](https://github.com/auto-mobile-oss/simee/issues/3275)).
 
@@ -618,7 +618,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `simctl location <udid> clear` (`features/utility/MockLocationClear.ts:199`) | clear simulated location | `location {clear: true}` | covered | #2536 |
 | `simctl addmedia <udid> <paths>` (`server/iosSimulatorMediaClient.ts:17`) | import photos/videos | `add_media` | covered (native and stock) | - |
 | `simctl pbcopy <udid>` (`daemon/sessionBroker/iosResetNativePorts.ts:60`); pbpaste only in comments | clipboard set/clear | `clipboard_set`, `clipboard_get` | covered (native and stock) | - |
-| `simctl keychain <udid> reset` (`utils/ios-cmdline-tools/IosSimulatorControlBackend.ts:31`) | clear keychain | `reset_keychain` | covered | #2518 (items) |
+| `simctl keychain <udid> reset` (`utils/ios-cmdline-tools/IosSimulatorControlBackend.ts:31`) | clear keychain | `reset_keychain` | covered | |
 | `simctl spawn <udid> log show ...` (`server/IosSimulatorSessionLogProvider.ts:166`) | unified log window, app logs | `logs` (`last?`, `since?`, `predicate?`, `regex?`, `stream?`, `backend?`) | covered: `since` is `log show --start` through CoreSimulator (native) or `simctl spawn` (stock) | #2477, #2536, #139 |
 | `simctl spawn <udid> launchctl list` (`utils/ios-cmdline-tools/IosCrashBackend.ts:45`) | find app pid, running state | `app_state`, `wait_for_app_state`, `processes` | covered |  |
 | `simctl spawn <udid> launchctl kill SIGKILL` / crash app (`features/action/IosAppLifecycle.ts:69`) | crash or kill app | `crash_app`, `background_app` (`kill?`), `kill` (iOS: pid) | covered |  |
@@ -696,7 +696,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `get_permission` (Android WebSocketRequest.kt:432) | Read (or request) one runtime permission's state | `privacy {action: read}` | covered (read; requesting is the app's) | #2470 |
 | `get_current_focus` (Android WebSocketRequest.kt:444; iOS RequestType.swift:55) | Current accessibility focus | `observe` (frame `focus`) | covered | - |
 | `get_traversal_order` (Android WebSocketRequest.kt:448; iOS RequestType.swift:56) | Accessibility traversal order | `observe` (node `order`) | covered | - |
-| `add_highlight` (Android WebSocketRequest.kt:456; iOS RequestType.swift:57) | Draw a highlight over the screen | `highlight` (host-drawn shapes: `rect`, `circle`, `hand_drawn_circle`, `label`) | covered: the method exists; its desktop check is open | #2525 |
+| `add_highlight` (Android WebSocketRequest.kt:456; iOS RequestType.swift:57) | Draw a highlight over the screen | `highlight` (host-drawn shapes: `rect`, `circle`, `hand_drawn_circle`, `label`) | covered: screenshots, Linux streams and the desktop draw it; macOS streams and recordings don't yet | #2525 |
 | `request_accessibility_focus / request_magic_tap / get_voiceover_state / set_voiceover_state` (iOS RequestType.swift:58) | iOS VoiceOver focus, magic tap and VoiceOver on/off state | `accessibility` (`voiceover` sets and reads) | partial: no VoiceOver focus or magic tap | #673 |
 | `request_accessibility_audit` (iOS RequestType.swift:68) | XCUITest accessibility audit | `a11y_audit`, `contrast_check` | partial: simee's own rules, not Apple's audit | #672 |
 | `request_sdk_trigger / request_sdk_observation / request_sdk_action / request_sdk_web_snapshot / request_sdk_web_action / get_sdk_capabilities` (Android WebSocketRequest.kt:688; iOS RequestType.swift:60) | In-app AutoMobile SDK relay: triggers, observations, actions, WebView snapshot and actions, capabilities | `sdk_request`, `sdk_capabilities`, `sdk_events` | covered | #2478, #2482 |
@@ -708,7 +708,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `clear_preferences` (Android WebSocketRequest.kt:770; iOS RequestType.swift:76) | Clear a store | `prefs_batch` (delete ops) or `prefs_delete` | partial: no clear-whole-store call; delete each key in one `prefs_batch` | unverified |
 | `list_data_stores / get_data_store` (Android WebSocketRequest.kt:701) | Android DataStore list and read | `prefs_stores`, `prefs_read` | covered | - |
 | `subscribe_storage / unsubscribe_storage` (Android WebSocketRequest.kt:719) | Push on storage changes | `prefs_watch` | covered | - |
-| `delete_keychain_item` (iOS RequestType.swift:77) | Delete one keychain item | `reset_keychain` (every item only) | partial: no single-item delete | #2518 |
+| `delete_keychain_item` (iOS RequestType.swift:77) | Delete one keychain item | `keychain_items` (`delete` by class, service, account and group) | covered | #2518 |
 | `set_network_mock_rules` (Android WebSocketRequest.kt:829; iOS RequestType.swift:80) | Mock responses by rule | `network_mock` | covered | - |
 | `set_network_error_simulation` (Android WebSocketRequest.kt:850; iOS RequestType.swift:82) | Simulate network errors | `network_mock`, `network_shape` | covered: HTTP errors, timeouts and TLS failures by mock rule, refused connections and DNS failures by `network_shape`'s `fail`, for a count or a time | - |
 | `set_network_fault_rules` (iOS RequestType.swift:81) | Per-rule network faults | `network_mock` | partial: responses, delays, timeouts and TLS failures by rule, with `limit` and `duration_s`; no per-rule bandwidth, dropped bytes or closed connection | #4769 |
