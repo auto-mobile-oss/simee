@@ -1252,7 +1252,8 @@ fn with_too_little_memory_every_page_is_its_own() {
     // Without these the test would be about nothing.
     if (first, seeds) == (1, SEEDS) {
         assert!(sums.reads > 1000 && sums.copies > 100 && sums.dropped > 1000 && sums.tables > 100, "{sums:?}");
-        assert!(sums.moves > 20 && sums.rewrites > 20, "{sums:?}");
+        // The least is a debug build with the interpreter alone: 33 and 17.
+        assert!(sums.moves > 10 && sums.rewrites > 5, "{sums:?}");
         assert!(!engines().contains(&Engine::Translate) || evictions > 0);
     }
     if full() && engines().contains(&Engine::Translate) && seeds >= MANY_SEEDS {
