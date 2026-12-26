@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn a_saved_frame_reopens_on_the_displays_there_are() {
-        let display = |position, size, scale, primary| rune::Display { id: None, key: None, name: None, position, size, scale, primary };
+        let display = |position, size, scale, primary| rune::Display { id: None, name: None, position, size, scale, primary };
         let laptop = display((0, 0), (3024, 1964), 2.0, true);
         let monitor = display((3024, 0), (3840, 2160), 1.5, false);
         let m = monitors(&[laptop.clone(), monitor.clone()]);
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn a_dropped_pane_s_window_opens_inside_the_work_area() {
-        let display = |position, size, scale, primary| rune::Display { id: None, key: None, name: None, position, size, scale, primary };
+        let display = |position, size, scale, primary| rune::Display { id: None, name: None, position, size, scale, primary };
         let monitor = display((0, 0), (1920, 1080), 1.0, true);
         // A drop at the bottom-right corner: the window whole on the display, not past its edges.
         assert_eq!(open_under((1915, 1075), (500.0, 400.0), std::slice::from_ref(&monitor)), (1920 - 500, 1080 - 400));

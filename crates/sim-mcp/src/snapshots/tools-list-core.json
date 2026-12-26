@@ -537,7 +537,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned). display <key>: one of observe's (Android). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car|<key>); iOS: set?, panel?. Toolsets: core, observe.",
+      "description": "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car|<key>); iOS: set?, panel?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {

@@ -1001,7 +1001,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "screen",
         "device, display?(main|outer|inner|carplay|car|<key>); iOS: set?, panel?",
-        "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned). display <key>: one of observe's (Android)",
+        "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned)",
     ),
     (
         "safe_area",
@@ -1017,7 +1017,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "screenshot",
         "device, path?, display?(main|outer|inner|carplay|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
-        "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG \
+        "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start; <key>: a display `observe` lists (Android). For an agent, a scaled JPEG \
          (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) \
          shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; format hash answers only `hash`, text that changes when the pixels do, for a caller that polls: compare it with another from the same device, shape and backend; a resized image adds \
          image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take \
