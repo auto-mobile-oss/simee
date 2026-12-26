@@ -140,8 +140,8 @@ internal constructor(
   }
 
   /**
-   * Android shows notifications of one group as a group only under a summary. Two or more get one;
-   * a summary whose group has shrunk to one is removed.
+   * Android shows notifications of one group as a group only under a summary. Two or more get one,
+   * which stays while any is left: removing a summary removes its notifications too.
    */
   @SuppressLint("MissingPermission")
   private fun syncGroups(
@@ -161,7 +161,7 @@ internal constructor(
     service.activeNotifications
       .mapNotNull { it.tag }
       .filter { it.startsWith(summaries) }
-      .filter { groups[it.removePrefix(summaries)].orEmpty().size < 2 }
+      .filter { groups[it.removePrefix(summaries)].isNullOrEmpty() }
       .forEach { manager.cancel(it, NOTIFICATION_ID) }
     val group = latest?.group ?: return
     if (groups[group].orEmpty().size < 2) return

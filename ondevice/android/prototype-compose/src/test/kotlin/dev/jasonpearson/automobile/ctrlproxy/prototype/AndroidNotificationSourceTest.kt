@@ -76,7 +76,7 @@ class AndroidNotificationSourceTest {
   }
 
   @Test
-  fun `two notifications of a group get a summary that goes with the pair`() {
+  fun `two notifications of a group get a summary that goes with the last one`() {
     overlay.post(request("a", "g"), emptyMap())
     assertNull(posted("proto-group:p:g"))
     overlay.post(request("b", "g"), emptyMap())
@@ -85,9 +85,13 @@ class AndroidNotificationSourceTest {
     assertEquals(posted("proto:p:a")?.group, summary.group)
     assertEquals(2, overlay.snapshot("p").posted.size)
 
+    // Android removes what is left of a group with its summary, so that stays for b.
     overlay.cancel("p", setOf("a"))
-    assertNull(posted("proto-group:p:g"))
+    overlay.post(request("c"), emptyMap())
+    assertNotNull(posted("proto-group:p:g"))
     assertNotNull(posted("proto:p:b"))
+    overlay.cancel("p", setOf("b"))
+    assertNull(posted("proto-group:p:g"))
   }
 
   @Test
