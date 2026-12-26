@@ -23,8 +23,8 @@ minutes. On `ubuntu-latest` it:
    `scripts/bench/linux-kvm.sh --arms "native emu stock" --rounds 5 --port 5700 --no-quiet-gate`: emu on its own
    x86 board (column `emu-native`, no QEMU, what emu runs on KVM by default; #4812, #4826), emu with QEMU
    (`emu-kvm`, `EMU_X86_BOARD=qemu`) and the SDK's stock emulator (`SDK emulator`, the release and SHA-256
-   `software-mode.yml` pins, from an SDK of its own that links the same image), one after the other in every round, the
-   order reversed every other round;
+   `software-mode.yml` pins, from an SDK of its own that links the same image), one after the other in every round, each
+   round starting one arm later;
 4. appends the table, `summarize.py check`'s verdict and the runner's profile to
    the job summary, and uploads `bench/results/` as the `bench-linux-kvm` artifact;
 5. on `main` only, for the nightly suite, the `history` job records the run (see "History and regressions").
@@ -37,7 +37,15 @@ gh workflow run bench-linux.yml -f suite=one-device     # adds --scroll-apk, --t
 gh workflow run bench-linux.yml -f suite=four-devices   # --devices 4: boots, memory and idle CPU of four at once
 ```
 
-GitHub picks the runner's CPU, so a second CPU model is a second run, and the two are never averaged.
+GitHub picks the runner's CPU. `-f runners=6 -f rounds=3` repeats a suite on six runners at once, which is what
+[the protocol](bench-protocol.md) asks of a published row from a shared machine; each has its own artifact.
+Values of different runners are never averaged with each other. `scripts/bench/paired.py` compares the arms inside each
+round of each runner and prints the table's rows from those changes:
+
+```bash
+gh run download <run> -D results
+python3 -I scripts/bench/paired.py --base emu-native $(find results -name 'linux-kvm-*.json' ! -name '*.host.json')
+```
 
 ## What the script measures
 

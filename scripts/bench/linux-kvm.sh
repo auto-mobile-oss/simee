@@ -51,8 +51,8 @@
 # Arms: `emu` (the default; its column is `emu-kvm`), emu with QEMU running the CPU (EMU_X86_BOARD=qemu); `native`, emu on
 # its own x86 board, no QEMU (EMU_X86_BOARD=native; column `emu-native`, #4812); and `stock`, the SDK
 # emulator at $ANDROID_HOME/emulator/emulator (column `SDK emulator`). With several, each round runs every
-# arm in turn, the order alternating from round to round (emu, stock; stock, emu; ...), so drift on
-# the runner falls on both arms alike. --api/--tag pick system-images/android-N/TAG/x86_64 (TAG
+# arm in turn, each round starting one arm later (emu, stock; stock, emu; ...), so drift on
+# the runner falls on every arm alike. --api/--tag pick system-images/android-N/TAG/x86_64 (TAG
 # default); --gpu MODE passes -gpu MODE to every arm's boots (emu renders on SwiftShader in software
 # mode either way; the stock emulator picks its own renderer without it).
 #
@@ -216,7 +216,7 @@ if [ "$dry" = 1 ]; then
   cat <<EOF
 linux-kvm.sh plan (dry run: nothing is built, created or booted)
   image         $image
-  arms          ${arm_list[*]}$([ ${#arm_list[@]} -gt 1 ] && echo " (order alternating each round: ${arm_list[*]}, then reversed)")
+  arms          ${arm_list[*]}$([ ${#arm_list[@]} -gt 1 ] && echo " (in turn, each round starting one arm later)")
   AVD           bench-kvm-<pid>-<round>-<arm>, one per arm per round: emu -create-avd -no-golden -cores $cores -memory $ram -lcd $lcd
   devices       $devices$([ "$devices" -gt 1 ] && echo " at once, each on its own AVD: steps 1 to 4 for all of them together, then 7")
   ports         console $port, adb $((port + 1))$([ "$devices" -gt 1 ] && echo ", to console $((port + 2 * devices - 2))")
@@ -671,11 +671,9 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     break
   fi
   round_start=$SECONDS
-  order=("${arm_list[@]}")
-  if [ $((BENCH_ROUND % 2)) = 0 ]; then
-    order=()
-    for ((i = ${#arm_list[@]} - 1; i >= 0; i--)); do order+=("${arm_list[i]}"); done
-  fi
+  # Each round starts one arm later, so over as many rounds as arms each has every place once.
+  order=()
+  for ((i = 0; i < ${#arm_list[@]}; i++)); do order+=("${arm_list[(i + BENCH_ROUND - 1) % ${#arm_list[@]}]}"); done
   for arm in "${order[@]}"; do
     if [ "$devices" = 1 ]; then measure "$arm"; else measure_many "$arm"; fi
   done
