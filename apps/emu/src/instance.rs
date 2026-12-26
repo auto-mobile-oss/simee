@@ -2628,7 +2628,7 @@ fn asked_off_angle(var: Option<&str>, feature: Option<bool>, default: &str) -> O
 }
 
 /// What a boot on x86-64 Linux says when the image's videos won't play in it. The image's allocator records no format for a decoded
-/// picture, so emu has to fix the allocator (`fixed`: [`software_vendor_fixed`]) or the decoder stops ([`software_renderer_features`]).
+/// picture, so emu has to fix the allocator, or the Vulkan driver on API 34's phones (`fixed`: [`software_vendor_fixed`]) or the decoder stops ([`software_renderer_features`]).
 /// API 34's images that ask for ANGLE themselves (google-xr) have another allocator.
 #[cfg(any(soft, test))]
 fn video_gap(api: Option<u32>, image: AngleImage, fixed: bool, ephemeral: bool) -> Option<String> {
@@ -2636,9 +2636,9 @@ fn video_gap(api: Option<u32>, image: AngleImage, fixed: bool, ephemeral: bool) 
         return None;
     }
     let why = if ephemeral {
-        "emu has no fix for this build of the image's graphics allocator"
+        "emu has no fix for this build of the image's graphics files"
     } else {
-        "emu fixes the image's graphics allocator only in a system disk whose writes are discarded: drop -writable-system"
+        "emu fixes the image's graphics files only in a system disk whose writes are discarded: drop -writable-system"
     };
     Some(format!("videos won't play on this boot (#5317): {why}"))
 }
@@ -2657,7 +2657,8 @@ fn own_angle_fault(api: Option<u32>, image: AngleImage) -> &'static str {
     match api {
         _ if image.glasses => "its own ANGLE can't draw the paired phone's picture",
         Some(34) if cfg!(target_arch = "x86_64") => {
-            "on its own ANGLE a phone's screenshot can be unfinished (EMU_GUEST_EGL=angle boots it like that)"
+            "on its own ANGLE a screenshot can be unfinished, and Automotive's Play Store image plays no videos \
+             (EMU_GUEST_EGL=angle boots it like that)"
         }
         Some(34) => "its own ANGLE hasn't been checked on arm64 Linux (EMU_GUEST_EGL=angle tries it)",
         _ => "its own ANGLE can't draw Android's screen",
