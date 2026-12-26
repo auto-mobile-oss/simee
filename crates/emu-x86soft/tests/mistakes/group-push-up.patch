@@ -1,5 +1,5 @@
 Found by: groups the_stacks_known_moves
-Found by: emu-x86gen/lib tests::groups::random_groups_keep_the_rules
+Found by: x86gen tests::groups::random_groups_keep_the_rules
 
 --- a/crates/emu-x86gen/src/group.rs
 +++ b/crates/emu-x86gen/src/group.rs

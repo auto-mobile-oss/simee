@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Whether the tests of crates/emu-x86soft with several vCPUs still find the mistakes they are known to find (#4838): each patch in
-# tests/mistakes is one, and begins with a line `Found by: FILE TEST` for each test that has to fail; one of another crate's is
-# `Found by: CRATE/FILE TEST`, with `lib` for FILE where it is a unit test. It is applied, those tests run, and it is taken back. Before the first one all of those tests run without a mistake: one that fails anyway would find everything.
-# x86-64 Linux only.
+# tests/mistakes is one, and begins with a line `Found by: FILE TEST` for each test that has to fail. It is applied, those tests run, and
+# it is taken back. Before the first one all of those tests run without a mistake: one that fails anyway would find everything.
+# FILE is one of crates/emu-x86soft/tests; or `x86run`, `x86cache` or `x86soft` for a unit test of that crate; or `x86run/run` for one in
+# its tests/run.rs. x86-64 Linux only.
 #
 #   scripts/x86-coherence-mistakes.sh [NAME ...]          all of them without a name
 #   SHARD=1/3 scripts/x86-coherence-mistakes.sh           the second third
@@ -61,16 +62,15 @@ tests_of() {
 
 # Runs the test $1, `FILE TEST`, with its output in the file $2. 0: it passed, 1: it failed or took too long, 2: it doesn't compile.
 run_test() {
-  local file test crate=emu-x86soft
+  local file test where
   read -r file test <<<"$1"
-  if [[ $file == */* ]]; then
-    crate=${file%/*}
-    file=${file#*/}
-  fi
-  local target=(-p "simee-$crate" --test "$file")
-  [[ $file != lib ]] || target=(-p "simee-$crate" --lib)
-  cargo test --locked --release "${target[@]}" --no-run || return 2
-  timeout 10m cargo test --locked --release "${target[@]}" -- --exact --nocapture --test-threads=1 "$test" >"$2" 2>&1 || return 1
+  case $file in
+    x86*/*) where=(-p "simee-emu-${file%/*}" --test "${file#*/}") ;;
+    x86*) where=(-p "simee-emu-$file" --lib) ;;
+    *) where=(-p simee-emu-x86soft --test "$file") ;;
+  esac
+  cargo test --locked --release "${where[@]}" --no-run || return 2
+  timeout 10m cargo test --locked --release "${where[@]}" -- --exact --nocapture --test-threads=1 "$test" >"$2" 2>&1 || return 1
 }
 
 for name in "${mine[@]}"; do
@@ -110,8 +110,8 @@ for name in "${mine[@]}"; do
   applied=$patch
   for found in "${tests[@]}"; do
     rc=0
-    log=${found%% *}
-    run_test "$found" "$logs/mistake-$name-${log//\//-}.log" || rc=$?
+    file=${found%% *}
+    run_test "$found" "$logs/mistake-$name-${file//\//-}.log" || rc=$?
     case $rc in
       1) said=yes ;;
       0) said="**no**" ;;

@@ -1,5 +1,5 @@
 Found by: groups a_page_isnt_dirty_before_its_store
-Found by: emu-x86run/groups a_check_that_can_not_pass_leaves_for_the_block_without_groups
+Found by: x86run/groups a_check_that_can_not_pass_leaves_for_the_block_without_groups
 
 --- a/crates/emu-x86gen/src/mem.rs
 +++ b/crates/emu-x86gen/src/mem.rs

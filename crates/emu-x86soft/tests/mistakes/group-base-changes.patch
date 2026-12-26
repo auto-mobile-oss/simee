@@ -1,5 +1,5 @@
 Found by: groups a_register_that_changes_ends_its_group
-Found by: emu-x86gen/lib tests::groups::what_is_in_a_group
+Found by: x86gen tests::groups::what_is_in_a_group
 
 --- a/crates/emu-x86gen/src/group.rs
 +++ b/crates/emu-x86gen/src/group.rs

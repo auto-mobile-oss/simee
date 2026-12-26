@@ -1,5 +1,5 @@
-Found by: emu-x86run/groups a_page_that_goes_between_two_accesses_isnt_used_again
-Found by: emu-x86soft/lib translate::tests::a_checked_block_may_lose_the_page_of_a_group
+Found by: x86run/groups a_page_that_goes_between_two_accesses_isnt_used_again
+Found by: x86soft translate::tests::a_checked_block_may_lose_the_page_of_a_group
 
 --- a/crates/emu-x86gen/src/mem.rs
 +++ b/crates/emu-x86gen/src/mem.rs

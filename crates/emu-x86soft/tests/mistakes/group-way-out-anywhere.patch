@@ -1,4 +1,4 @@
-Found by: emu-x86cache/lib tests::the_block_without_groups_is_reached_by_its_own_kind_of_exit_only
+Found by: x86cache tests::the_block_without_groups_is_reached_by_its_own_kind_of_exit_only
 
 --- a/crates/emu-x86cache/src/books.rs
 +++ b/crates/emu-x86cache/src/books.rs

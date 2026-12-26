@@ -25,7 +25,7 @@ patch broken good nonsense
 patch moved old bad
 sed -i.bak '1s/$/\nFound by: smp other/' "$mistakes/found.patch" && rm "$mistakes/found.patch.bak"
 patch other good worse
-sed -i.bak '1s/.*/Found by: emu-x86run\/groups page\nFound by: emu-x86cache\/lib tests::link/' "$mistakes/other.patch" && rm "$mistakes/other.patch.bak"
+sed -i.bak '1s/.*/Found by: x86run\/groups page\nFound by: x86cache tests::link/' "$mistakes/other.patch" && rm "$mistakes/other.patch.bak"
 # The test fails for `bad` alone, and with PLAIN=fails always. With PLAIN=gone nothing has its name, which cargo calls a success.
 cat >"$tmp/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
@@ -56,7 +56,7 @@ row() { sed -n "s#^| $1 | ${2:-coherence remap} | \(.*\) |\$#\1#p" <<<"$out"; }
 run found
 check "a mistake that is found by both of its tests" "$rc $(row found) $(row found "smp other")" "0 yes yes"
 run other
-check "a mistake that other crates' tests find" "$rc $(row other "emu-x86run/groups page") $(row other "emu-x86cache/lib tests::link")" "0 yes yes"
+check "a mistake that other crates' tests find" "$rc $(row other "x86run/groups page") $(row other "x86cache tests::link")" "0 yes yes"
 run
 check "one of them is not found" "$rc" 1
 check "the one that is" "$(row found)" yes

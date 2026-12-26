@@ -1,4 +1,4 @@
-Found by: emu-x86run/groups what_happens_to_other_pages_leaves_a_group_alone
+Found by: x86run/groups what_happens_to_other_pages_leaves_a_group_alone
 
 --- a/crates/emu-x86run/src/enter.rs
 +++ b/crates/emu-x86run/src/enter.rs

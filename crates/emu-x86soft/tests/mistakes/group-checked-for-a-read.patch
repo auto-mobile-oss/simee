@@ -1,6 +1,6 @@
 Found by: groups a_store_to_code_in_a_group
 Found by: groups each_access_has_its_own_fault
-Found by: emu-x86gen/lib tests::groups::random_groups_keep_the_rules
+Found by: x86gen tests::groups::random_groups_keep_the_rules
 
 --- a/crates/emu-x86gen/src/mem.rs
 +++ b/crates/emu-x86gen/src/mem.rs

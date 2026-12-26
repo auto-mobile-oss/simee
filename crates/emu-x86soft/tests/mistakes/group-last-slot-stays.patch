@@ -1,4 +1,4 @@
-Found by: emu-x86run/groups each_of_four_groups_has_its_own_slot
+Found by: x86run/groups each_of_four_groups_has_its_own_slot
 
 --- a/crates/emu-x86run/src/area.rs
 +++ b/crates/emu-x86run/src/area.rs
