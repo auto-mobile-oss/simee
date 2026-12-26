@@ -45,7 +45,7 @@
 # boot"), and that boot has no time.
 #
 # A boot that fails leaves what it takes to see why in <out>/failed-boots/<phase>-<round>-<arm>[-<device>]/: the emulator's
-# log, the guest's console, what adb says, the emulator's threads and (emu's arms) a screenshot.
+# log, the guest's console, log, kernel log and crash dumps, what adb says, the emulator's threads and (emu's arms) a screenshot.
 #
 # --rounds defaults to 5 here (lib.sh's default is 3). The runner's host
 # profile (lscpu, memory, /dev/kvm, load) is recorded before anything is measured and merged into
@@ -371,6 +371,11 @@ keep_failed_boot() {
     with_timeout "$BENCH_ADB" devices -l
     BENCH_CALL_TIMEOUT=10 with_timeout "$BENCH_ADB" -s "emulator-$4" shell 'getprop | grep -e boot -e init.svc' 2>&1
   } >"$dir/adb.txt"
+  with_timeout "$BENCH_ADB" -s "emulator-$4" root >/dev/null 2>&1
+  sleep 2
+  with_timeout "$BENCH_ADB" -s "emulator-$4" shell 'logcat -d -b all' >"$dir/logcat.txt" 2>&1
+  with_timeout "$BENCH_ADB" -s "emulator-$4" shell 'dmesg; df /data; ls -l /data/tombstones /data/system | head -80' >"$dir/dmesg.txt" 2>&1
+  with_timeout "$BENCH_ADB" -s "emulator-$4" shell 'for t in $(ls -t /data/tombstones/* | grep -v pb$ | head -4); do echo "== $t"; head -60 $t; done' >"$dir/tombstones.txt" 2>&1
   # shellcheck disable=SC2046 # one argument per PID
   ps -L -o pid,tid,time,stat,wchan:32,comm $(printf -- '-p %s ' $(tree_pids "$5")) >"$dir/threads.txt" 2>&1
   [ "$2" = stock ] || BENCH_CALL_TIMEOUT=20 with_timeout "$BENCH_SIMEE" screenshot "$3" "$dir/screen.png" >"$dir/screenshot.txt" 2>&1
