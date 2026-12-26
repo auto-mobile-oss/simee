@@ -279,6 +279,14 @@ pub struct Opts {
     pub metal_present: bool,
     /// `-netspeed`, `-netdelay` (`-netfast`: both unlimited, the default).
     pub network: sim_core::network::Conditions,
+    /// `-dns-server NAME|IP[,...]`: up to four, in the order the guest's resolver aliases take.
+    pub dns_servers: Vec<String>,
+    /// `-tcpdump FILE`: the guest's packets, in libpcap's format, from the first.
+    pub tcpdump: Option<std::path::PathBuf>,
+    /// `-http-proxy [http://][USER:PASSWORD@]HOST:PORT`: else the `http_proxy` variable, as stock.
+    pub http_proxy: Option<String>,
+    /// `-no-ethernet`: no eth0, on an Android TV device that has Wi-Fi; nothing elsewhere, as stock.
+    pub no_ethernet: bool,
     /// `-net-segment dir=PATH,subnet=N,member=K`: the segment NIC (#539), checked.
     pub net_segment: Option<emu_proto::segment::SegmentSpec>,
     /// `-bt-netsim GROUP`: the netsim group the `bluetooth` port joins (#435).
@@ -561,6 +569,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
                     bail!("invalid -netdelay parameter '{v}'");
                 }
             }
+            "dns-server" => {
+                let (servers, note) = stock_flags::parse_dns_servers(&value(flag)?).map_err(anyhow::Error::msg)?;
+                o.dns_servers = servers;
+                o.notices.extend(note);
+            }
+            "tcpdump" => o.tcpdump = Some(value(flag)?.into()),
+            "http-proxy" => o.http_proxy = Some(value(flag)?),
+            "no-ethernet" => o.no_ethernet = true,
             "netfast" => o.network = Default::default(),
             "balloon" => o.balloon = true,
             "ksm" => o.ksm = true,
@@ -1241,8 +1257,8 @@ mod tests {
 
     #[test]
     fn unsupported_and_harmless_flags_are_ignored_with_their_value() {
-        let o = p("-avd x -snapshot snap -dns-server 8.8.8.8 -http-proxy h:1 -feature -HVF -no-skin -port 5570");
-        assert_eq!(o.ignored, ["-snapshot snap", "-dns-server 8.8.8.8", "-http-proxy h:1", "-feature -HVF", "-no-skin"]);
+        let o = p("-avd x -snapshot snap -cache-size 66 -feature -HVF -no-skin -port 5570");
+        assert_eq!(o.ignored, ["-snapshot snap", "-cache-size 66", "-feature -HVF", "-no-skin"]);
         assert_eq!(o.port, Some(5570), "a switch takes no value");
         // A value the table doesn't expect stays with its flag.
         assert_eq!(p("-avd x -no-skin tty0").ignored, ["-no-skin tty0"]);
@@ -1253,8 +1269,19 @@ mod tests {
     }
 
     #[test]
+    fn network_flags_are_acted_on() {
+        let o = p("-avd x -dns-server 1.1.1.1,dns.test -tcpdump /tmp/out.pcap -http-proxy h:1 -no-ethernet -strict-flags");
+        assert_eq!(o.http_proxy.as_deref(), Some("h:1"));
+        assert_eq!(o.dns_servers, ["1.1.1.1", "dns.test"]);
+        assert_eq!(o.tcpdump.as_deref(), Some(std::path::Path::new("/tmp/out.pcap")));
+        assert!(o.no_ethernet && o.ignored.is_empty() && o.notices.is_empty());
+        assert_eq!(p("-avd x -dns-server 1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5").notices.len(), 1);
+        assert!(err("-avd x -dns-server ,").contains("-dns-server takes"));
+    }
+
+    #[test]
     fn default_mode_warns_about_harmless_and_unsupported_flags_and_refuses_boot_flags() {
-        assert!(parse("-avd x -no-skin -dns-server 1.1.1.1".split(' ').map(String::from)).is_ok());
+        assert!(parse("-avd x -no-skin -cache-size 66".split(' ').map(String::from)).is_ok());
         for f in ["-sdcard c", "-initdata i", "-cache c", "-datadir d", "-fuchsia"] {
             let e = err(&format!("-avd x -no-skin {f} -port 5570"));
             let name = f.split(' ').next().expect("name");
@@ -1278,8 +1305,8 @@ mod tests {
 
     #[test]
     fn strict_flags_refuses_every_ignored_flag_by_name() {
-        let e = err("-avd x -strict-flags -dns-server 8.8.8.8 -no-skin -datadir /d -fuchsia");
-        for f in ["-dns-server 8.8.8.8", "-no-skin", "-datadir /d", "-fuchsia"] {
+        let e = err("-avd x -strict-flags -cache-size 66 -no-skin -datadir /d -fuchsia");
+        for f in ["-cache-size 66", "-no-skin", "-datadir /d", "-fuchsia"] {
             assert!(e.contains(f), "{f}: {e}");
         }
         let o = p("-avd x -strict-flags -port 5570");
