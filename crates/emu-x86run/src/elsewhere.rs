@@ -136,6 +136,10 @@ impl Area {
         match self.never {}
     }
 
+    pub fn shown(&self, _va: u64) -> String {
+        match self.never {}
+    }
+
     pub fn hold_interrupt(&mut self, _waits: bool) {
         match self.never {}
     }

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Timed, Wait};
-use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
+use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, Exception, rflags};
 use emu_x86dec::{Fault, MAX_LEN, Mode, Model};
 use emu_x86gen::{Beyond, HostCpu, Key, Point, Unit, generate, generate_across};
 use emu_x86interp::{Stop, deliver};
@@ -258,6 +258,7 @@ enum Made {
 impl Vcpu<'_> {
     /// Runs blocks from RIP on, until one asks for something that the loop has to see to.
     pub(crate) fn translated(&mut self, code: Code<'_>) -> Result<(), Stop> {
+        self.bus.limit_known();
         self.pass_on();
         if !suits(self.regs.get()) {
             self.because(Why::State);
@@ -443,6 +444,8 @@ impl Vcpu<'_> {
         let Some((left, verdict)) = ran else { return Ok(()) };
         if let Some(verdict) = &verdict {
             self.ahead.checks.add(verdict);
+            self.bus.counters.checked += 1;
+            self.bus.counters.checked_in_part += u64::from(matches!(verdict, Verdict::Partly(_)));
         }
         if let Some(Verdict::Wrong(wrong)) = &verdict {
             assert!(!alone && code.inner.mail.len() > 1, "{wrong}");
@@ -460,12 +463,40 @@ impl Vcpu<'_> {
     /// be gone.
     fn compared(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block, check: bool) -> Option<(Left, Option<Verdict>)> {
         let trace = check.then(|| Trace::new(self.regs.get(), &mut self.bus));
+        // It may have found that a page is another one by now.
+        self.pass_on();
         if self.bus.has_unsettled() {
             return None;
         }
+        let pc = self.regs.get().rip;
         let left = self.start_inside(code, inside, block);
-        let verdict = trace.map(|t| t.compare(self.regs.get(), self.bus.memory, &left));
+        let verdict = trace.map(|t| match t.compare(self.regs.get(), self.bus.memory, &left) {
+            Verdict::Wrong(wrong) => Verdict::Wrong(format!("{wrong}\n{}", self.shown(code, inside, block, pc, t.fault()))),
+            verdict => verdict,
+        });
         Some((left, verdict))
+    }
+
+    /// What tells a stale TLB entry from a block that is at the wrong address, for a report. `pc` is where the vCPU was as `block` began,
+    /// and `fault` the access that stopped the interpreter.
+    fn shown(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block, pc: u64, fault: Option<(u64, Exception)>) -> String {
+        let Registers::Area(area) = &self.regs else { unreachable!("a translator has areas") };
+        let s = area.registers();
+        let cache = &code.translator.cache;
+        let mut text = match cache.key_at(inside, block.entry) {
+            Some(key) => format!("block {} at {:x} is of {key:x?}", block.id.0, block.entry),
+            None => format!("no block is at {:x}, where block {} was", block.entry, block.id.0),
+        };
+        if !cache.still_has(inside, block.entry) {
+            text += ", forgotten by now";
+        }
+        text += &format!("\nthe interpreter's fault: {fault:x?}\nthe last invalidation: {:x?}", self.bus.last_dropped());
+        for (what, va) in [("the block", Some(pc)), ("the fault", fault.map(|f| f.0))] {
+            if let Some(va) = va {
+                text += &format!("\n{what}'s page, {va:x}: {}; generated code's TLB: {}", self.bus.shown(s, va), area.shown(va));
+            }
+        }
+        text
     }
 
     /// Does to the area's TLB what instructions and exceptions did to the interpreter's.
@@ -661,6 +692,151 @@ mod tests {
         assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("register 0: 2 interpreted, 1 generated")), "{said:?}");
     }
 
+    /// Another vCPU has changed the page's entry in memory, and its `invlpg` here is still to come: both may use the page until then. When
+    /// only generated code goes on after that, it is a mistake.
+    #[test]
+    fn a_checked_block_may_use_a_page_until_its_invlpg() {
+        const AT: u64 = 0x8_0000;
+        const DATA: u64 = 0x9_1000;
+        let mut r = Rig::new(1);
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
+        // mov eax, [rsi]; ret
+        assert!(r.inner.memory.write(AT, &[0x8b, 0x06, 0xc3]));
+        assert!(r.inner.memory.write(DATA, &[7]));
+        let entry_at = TABLE + (DATA >> 12) * 8;
+        // Accessed before, so that no walk has to set the bit.
+        assert!(r.inner.memory.write(entry_at, &(DATA | PRESENT | WRITABLE | USER | ACCESSED).to_le_bytes()));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        let run = |cpu: &mut Vcpu<'_>, from: u64| {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[0], s.gpr[4], s.gpr[6]) = (AT, 1, 0x9_0800, from);
+            assert!(cpu.translated(code).is_ok());
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[0])
+        };
+        // The first misses are the interpreter's.
+        for _ in 0..4 {
+            run(&mut cpu, 0x9_2000);
+        }
+        assert_eq!(run(&mut cpu, 0x9_2000), (0, 0));
+        cpu.regs.get_mut().rip = AT;
+        let place = cpu.place().expect("mapped");
+        let block = cpu.find(code, &place, false).ok().expect("a block").entry;
+        // As generated code finds the page when the interpreter, just before it, found none.
+        let inside = cpu.bus.inside.take().expect("it went in");
+        {
+            let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
+            let found = Found { code, inside: &inside, bus: RefCell::new(&mut cpu.bus), removals: Cell::new(cpu.ahead.removals) };
+            assert!(matches!(found.fill(area, block, DATA, Access { kind: Operation::Read, by: By::Supervisor }, None), Filled::Entry));
+        }
+        cpu.bus.inside = Some(inside);
+        assert!(r.inner.memory.write(entry_at, &[0; 8]));
+        assert_eq!(run(&mut cpu, DATA), (0, 7));
+        // It would have lost the page to others that need its slot.
+        cpu.bus.tlb.flush(Flush::All);
+        assert_eq!(run(&mut cpu, DATA), (0, 7));
+
+        // An `invlpg` that generated code's TLB never hears of.
+        let s = cpu.regs.get_mut().clone();
+        Env::flush(&mut cpu.bus, &s, Flush::Page { va: DATA, pcid: 0 });
+        cpu.bus.flushes.clear();
+        let missed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu, DATA)));
+        let said = missed.expect_err("a page that was dropped is used");
+        assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("went where the interpreter didn't")), "{said:?}");
+    }
+
+    /// A block that is found where nothing is mapped any more: a mistake from this vCPU's `invlpg` on, and not before.
+    #[test]
+    fn a_block_at_an_address_that_is_not_mapped_is_a_mistake() {
+        const AT: u64 = 0x8_0000;
+        const ALIAS: u64 = 0x9_1000;
+        let mut r = Rig::new(1);
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
+        // mov eax, 7; ret
+        assert!(r.inner.memory.write(AT, &[0xb8, 7, 0, 0, 0, 0xc3]));
+        let entry_at = TABLE + (ALIAS >> 12) * 8;
+        assert!(r.inner.memory.write(entry_at, &(AT | PRESENT | WRITABLE | USER | ACCESSED).to_le_bytes()));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        cpu.regs.get_mut().rip = ALIAS;
+        let place = cpu.place().expect("mapped");
+        let block = cpu.find(code, &place, false).ok().expect("a block");
+        // As if a lookup had found it.
+        let run = |cpu: &mut Vcpu<'_>| {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[0], s.gpr[4]) = (ALIAS, 0, 0x9_0800);
+            assert!(cpu.checked(code, block, &place).is_ok());
+            cpu.regs.get_mut().gpr[0]
+        };
+        // The interpreter's TLB may lose it at any time.
+        for _ in 0..2 {
+            assert_eq!(run(&mut cpu), 7);
+            cpu.bus.tlb.flush(Flush::All);
+        }
+        assert!(r.inner.memory.write(entry_at, &[0; 8]));
+        assert_eq!(run(&mut cpu), 7);
+
+        let s = cpu.regs.get_mut().clone();
+        Env::flush(&mut cpu.bus, &s, Flush::Page { va: ALIAS, pcid: 0 });
+        cpu.pass_on();
+        let missed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu)));
+        let said = missed.expect_err("nothing is mapped there");
+        let said = said.downcast_ref::<String>().expect("a report");
+        for part in
+            ["went where the interpreter didn't", "is of Key { pc: 91000", "the block's page, 91000", "known: nothing", "Page { va: 91000"]
+        {
+            assert!(said.contains(part), "{part} isn't in: {said}");
+        }
+        assert!(!said.contains("forgotten"), "it is there: {said}");
+    }
+
+    /// The same for the block's own page, which the store in the block is the first to find changed.
+    #[test]
+    fn a_checked_block_stays_in_its_page() {
+        const AT: u64 = 0x8_0000;
+        const OTHER: u64 = 0x8_8000;
+        let mut r = Rig::new(1);
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
+        // inc dword [rip + 0xfa]; mov eax, 1 or 2; ret
+        let code_of = |n: u8| [0xff, 0x05, 0xfa, 0, 0, 0, 0xb8, n, 0, 0, 0, 0xc3];
+        assert!(r.inner.memory.write(AT, &code_of(1)) && r.inner.memory.write(OTHER, &code_of(2)));
+        let entry_at = TABLE + (AT >> 12) * 8;
+        let set = |frame: u64| assert!(r.inner.memory.write(entry_at, &(frame | PRESENT | WRITABLE | USER | ACCESSED).to_le_bytes()));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        let run = |cpu: &mut Vcpu<'_>| {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[0], s.gpr[4]) = (AT, 0, 0x9_0800);
+            for _ in 0..8 {
+                assert!(cpu.translated(code).is_ok());
+                if cpu.regs.get_mut().rip == 0 {
+                    return cpu.regs.get_mut().gpr[0];
+                }
+            }
+            panic!("it stays at {:#x}", cpu.regs.get_mut().rip);
+        };
+        for _ in 0..4 {
+            assert_eq!(run(&mut cpu), 1);
+        }
+        let s = cpu.regs.get_mut().clone();
+        // Known without its dirty bit, so that the store walks.
+        set(AT);
+        Env::flush(&mut cpu.bus, &s, Flush::All);
+        cpu.pass_on();
+        cpu.regs.get_mut().rip = AT;
+        assert!(cpu.place().is_some());
+        set(OTHER);
+        assert_eq!(run(&mut cpu), 1);
+        assert_eq!(run(&mut cpu), 2, "the store has found the other page");
+    }
+
     /// `xor` leaves AF open (SDM volume 2, XOR), and `syscall` has it in R11.
     #[test]
     fn a_flag_that_is_open_is_not_compared_in_r11() {
@@ -691,6 +867,10 @@ mod tests {
         assert_eq!(cpu.regs.get_mut().rip, AT + 0x100);
         // So a block did it.
         assert!(cpu.ahead.checks.report().contains("past what only the machine can do"), "{}", cpu.ahead.checks.report());
+        // Each round compares one run at most, and one with `syscall` only in part.
+        let counters = cpu.bus.counters;
+        assert!((1..=8).contains(&counters.checked), "{counters:?}");
+        assert!((1..=counters.checked).contains(&counters.checked_in_part), "{counters:?}");
     }
 
     /// Runs each of `all`, then a `ret`, checked, on 100 elements at `to`: zeros, but for a 1 in RAX to look for. Answers the counts left.
