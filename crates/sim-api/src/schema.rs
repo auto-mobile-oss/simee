@@ -467,6 +467,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "none" if method == "screen_lock" => Bool,
         // keystore (#2517): the KeyStore alias to delete.
         "alias" if method == "keystore" => Str,
+        // keychain_items (#2518): which items, by their attributes.
+        "class" | "account" | "server" | "group" if method == "keychain_items" => Str,
         "lock" if method == "rotate" => Bool,
         "user_rotation" => Int,
         "quality" => Int,

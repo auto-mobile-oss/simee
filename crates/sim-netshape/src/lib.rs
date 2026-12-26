@@ -451,7 +451,8 @@ pub fn read_profile(udid: &str) -> Profile {
     std::fs::read_to_string(profile_path(udid)).map(|t| Profile::from_conf(&t)).unwrap_or_default()
 }
 
-fn fnv1a(text: &str) -> u64 {
+/// FNV-1a, 64 bits: what names a cached build after its source.
+pub fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
 }
 

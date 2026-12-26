@@ -1106,6 +1106,8 @@ pub fn screen(s: &State) -> El {
     let device = crate::vision_nav::layer(device, s);
     // The dev overlays (#190): inert layers over the screen, nothing when they're off.
     let device = crate::overlays::layer(device, s);
+    // The `highlight` method's shapes (#2525).
+    let device = crate::highlights::layer(device, s);
     // The Accessibility pane's outline of the hovered or selected element (#671).
     let device = crate::a11y_pane::layer(device, s);
     // Option held over a phone or a tablet: the two touch points (#1176).

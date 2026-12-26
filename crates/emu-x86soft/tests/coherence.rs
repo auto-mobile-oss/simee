@@ -179,9 +179,12 @@ fn drive(test: &str, how: &How, mut g: Guest, floor: u32, beside: impl FnOnce(&G
     let test = format!("{test}{}{}", if how.pcid { "-pcid" } else { "" }, if how.running { "-running" } else { "" });
     let patience = std::env::var("SIMEE_X86_PATIENCE").ok().and_then(|n| n.parse().ok());
     g.patience = Duration::from_secs(patience.unwrap_or(240));
+    g.rounds = Some(ROUNDS);
+    let begin = Instant::now();
     let ran = g.run_beside(|| beside(&g));
+    let took = begin.elapsed().as_secs_f64();
     let (rounds, bad) = (g.peek(ROUNDS), g.peek(BAD) as u32);
-    println!("{test} {} {} vCPUs rounds {rounds} bad {bad}", how.name(), how.cpus);
+    println!("{test} {} {} vCPUs rounds {rounds} in {took:.1} s bad {bad}", how.name(), how.cpus);
     let first = || {
         let [which, found_wanted, at, cpu] = [0, 8, 16, 24].map(|n| g.peek(BAD + n));
         let (found, wanted) = (found_wanted as u32, found_wanted >> 32);
@@ -1995,7 +1998,6 @@ fn devices(rounds: u32) {
         put(&g, frame(1), 0);
         g.word(PTES, frame(1) | 7);
         drive("device", &how, g, rounds, |g| {
-            let late = Instant::now() + g.patience + Duration::from_secs(10);
             let mut random = 1u32;
             let mut pause = |most: u32| {
                 random = random.wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039);
@@ -2017,6 +2019,8 @@ fn devices(rounds: u32) {
                 }
             };
             for n in 1..=rounds {
+                // After the rig has stopped a guest that hangs.
+                let late = Instant::now() + 2 * g.patience + Duration::from_secs(10);
                 while g.ports.said.lock().expect("no panic").len() < n as usize {
                     if Instant::now() > late {
                         return;
