@@ -231,6 +231,9 @@ for ARM in "${order[@]}"; do
   if BOOT_TIMEOUT=$((limit * 2)) android_boot "$mode" "$avd_base-$ARM" "$port" "$evidence/0-$ARM-emu.log" "${flags[@]}"; then
     bench_log "$ARM: first boot ${BOOT_S}s (not measured)"
     echo "0 $ARM first boot $BOOT_S" >>"$evidence/facts.txt"
+    # A trial of nothing: stop before the long part.
+    if [ "$ARM" = sleep ]; then grep -q 'sleeps while it waits' "$evidence/0-$ARM-emu.log" || bench_die "the sleep arm is as shipped"
+    else grep -q 'sleeps while it waits' "$evidence/0-$ARM-emu.log" && bench_die "the $ARM arm is changed"; fi
     sleep 60
     kill -0 "$BOOT_PID" 2>/dev/null || problem "emu died after its first boot"
   else problem "the first boot failed"; fi
