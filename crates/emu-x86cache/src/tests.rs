@@ -1047,13 +1047,14 @@ fn a_copy_is_the_block_as_it_was_published_at_the_other_address() {
     for i in 0..3 {
         assert_eq!(r.m.goes(new + 8 + i * 4), new + (31 - i) * 4, "not where the first one's was linked to");
     }
+    let blocks = [r.find(&here).expect("there"), copy];
     let inside = r.grace.enter(0).expect("nobody stops it");
     let point = |at| r.cache.point(&inside, at).map(|(k, p)| (k, p.guest));
     assert_eq!(point(new + 8), Some((there, 3)));
     assert_eq!(point(old + 8), Some((here, 3)));
     // The vCPU puts this one in its table, and the copy's code compares its own page's.
     let numbers = [&here, &there].map(|k| r.cache.page(k));
-    assert_eq!([r.find(&here).expect("there"), copy].map(|b| r.cache.page_of(&inside, b)), numbers);
+    assert_eq!(blocks.map(|b| r.cache.page_of(&inside, b)), numbers);
     assert_ne!(numbers[0], numbers[1]);
     drop(inside);
 

@@ -106,7 +106,7 @@ fn a_copy_of_a_linked_block_goes_to_its_own_next_one() {
         bytes.splice(5..5, [0xeb, 0x03, 0xcc, 0xcc, 0xcc]);
         bytes
     };
-    let order = |n: u32| if n % 2 == 0 { [HERE, THERE] } else { [THERE, HERE] };
+    let order = |n: u32| if n.is_multiple_of(2) { [HERE, THERE] } else { [THERE, HERE] };
     let right: Vec<u32> =
         (0..ROUNDS).flat_map(|n| [order(n), order(n)].concat().into_iter().map(move |at| answer(number(n), at))).collect();
     for engine in engines() {
