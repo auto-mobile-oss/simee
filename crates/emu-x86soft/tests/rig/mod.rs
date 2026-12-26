@@ -85,9 +85,13 @@ pub struct Ports {
     pub told: AtomicU8,
     /// What a device writes, and the memory it does that to.
     pub writes: OnceLock<(Arc<GuestRam>, Vec<Write>)>,
+    /// What the test does itself at every other port: the port and the value.
+    pub hook: OnceLock<Hook>,
     machine: OnceLock<Weak<Machine>>,
     asked: AtomicU64,
 }
+
+pub type Hook = Box<dyn Fn(u32, u32) + Send + Sync>;
 
 impl Ports {
     pub fn machine(&self) -> Arc<Machine> {
@@ -130,7 +134,11 @@ impl Board for Ports {
                     self.machine().ram_written(*at, bytes.len() as u64);
                 }
             }
-            _ => {}
+            port => {
+                if let Some(hook) = self.hook.get() {
+                    hook(port, from.iter().rev().fold(0, |all, b| all << 8 | u32::from(*b)));
+                }
+            }
         }
     }
     fn eoi(&self, vector: u8) {
