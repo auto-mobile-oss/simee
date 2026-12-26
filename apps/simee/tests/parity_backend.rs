@@ -123,22 +123,9 @@ fn an_overlay_displays_screenshot_and_tap_agree_on_android() {
     while call("screen", display.clone()).is_err() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    // The overlay's launcher draws its first frame some time after the display is there: wait for a
-    // picture that is no longer one flat color and hasn't changed for two seconds (it shows the
-    // wallpaper alone for over half a second first).
-    let (mut last, deadline) = (None, std::time::Instant::now() + std::time::Duration::from_secs(30));
-    let mut same = 0;
-    while std::time::Instant::now() < deadline {
-        let now = call("screenshot", display.clone()).ok().map(|r| image(&r));
-        let drawn = now.as_ref().is_some_and(|f| f.rgba.chunks_exact(4).any(|pixel| pixel != &f.rgba[..4]));
-        same = if drawn && now.as_ref().map(|f| &f.rgba) == last.as_ref() { same + 1 } else { 0 };
-        if same == 4 {
-            break;
-        }
-        last = now.map(|f| f.rgba);
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    }
     let checked = std::panic::catch_unwind(|| {
+        // The overlay's launcher draws its first frame after the display is there.
+        std::thread::sleep(std::time::Duration::from_secs(3));
         let run = parity("screenshot", &display);
         assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
         let (native, stock) = (image(&run.native), image(&run.stock));
@@ -1747,6 +1734,9 @@ fn signposts_native_and_stock_agree_on_ios() {
     let mut session = sim_api::Session::default();
     let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method}: {e}"));
     call("launch", json!({"device": udid, "bundle_id": "com.apple.Preferences"}));
+    // A launch answers before the app has drawn, and a swipe over its blank first screen scrolls nothing.
+    let drawn = call("wait_for", json!({"device": udid, "selector": {"text": "General"}, "timeout_ms": 30_000}));
+    assert_eq!(drawn["matched"], true, "{drawn}");
     let mut kinds = Vec::new();
     for backend in ["native", "stock"] {
         let started = call(
@@ -1757,12 +1747,15 @@ fn signposts_native_and_stock_agree_on_ios() {
         for (from, to) in [(700, 250), (250, 700), (700, 250), (250, 700)] {
             call("swipe", json!({"device": udid, "x1": 200, "y1": from, "x2": 200, "y2": to, "duration_ms": 300}));
         }
+        // The last swipe's deceleration ends before the collection does.
+        call("wait_for", json!({"device": udid, "for": "stable", "timeout_ms": 10_000}));
         let stopped = call("signposts", json!({"device": udid, "action": "stop"}));
         let names: std::collections::BTreeSet<String> = stopped["kinds"]
             .as_array()
             .expect("kinds")
             .iter()
-            .filter(|k| k["name"] == "UpdateSequence" || k["category"] == "ScrollView")
+            // Not `UpdateCycle.Stalls`: whether an update stalls is the host's load, not the path's.
+            .filter(|k| k["category"] == "UpdateCycle" || k["category"] == "ScrollView")
             .map(|k| format!("{}/{}", k["category"].as_str().unwrap_or(""), k["name"].as_str().unwrap_or("")))
             .collect();
         assert!(names.contains("UpdateCycle/UpdateSequence"), "{backend}: {stopped}");
