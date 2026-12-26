@@ -1,0 +1,288 @@
+1	soft-base	first boot, s	221.37639491599975
+1	soft-base	first boot, host CPU seconds	413.25
+1	soft-base	the host's own other guests took, s of CPU	0.050000000000000044
+1	soft-base	to stop, s	0.17291305200024
+1	soft-base	all vCPUs' counters at the end of first: blocks, thousands	6160.171
+1	soft-base	all vCPUs' counters at the end of first: lookups, thousands	32426.043
+1	soft-base	all vCPUs' counters at the end of first: entries, thousands	62765.863
+1	soft-base	second boot, s	83.94154298600006
+1	soft-base	second boot, host CPU seconds	194.25
+1	soft-base	from a completed boot until it uses less than a core, s	45.39455546900035
+1	soft-base	adb push of 200 MB, MiB/s	105.5835268226669
+1	soft-base	adb push of 200 MB, MiB/s	94.14550283020472
+1	soft-base	adb push of 200 MB, MiB/s	106.23012589043238
+1	soft-base	the host's own other guests took, s of CPU	0.020000000000000018
+1	soft-base	to stop, s	0.37402608900038103
+1	soft-base	all vCPUs' counters at the end of econd: blocks, thousands	6137.413
+1	soft-base	all vCPUs' counters at the end of econd: lookups, thousands	42163.715
+1	soft-base	all vCPUs' counters at the end of econd: entries, thousands	84066.636
+1	soft-head	first boot, s	220.30239311100013
+1	soft-head	first boot, host CPU seconds	415.12
+1	soft-head	the host's own other guests took, s of CPU	0.050000000000000044
+1	soft-head	to stop, s	0.22986535500012906
+1	soft-head	all vCPUs' counters at the end of first: blocks, thousands	6192.176
+1	soft-head	all vCPUs' counters at the end of first: lookups, thousands	32489.927
+1	soft-head	all vCPUs' counters at the end of first: entries, thousands	64066.065
+1	soft-head	second boot, s	81.22316104099991
+1	soft-head	second boot, host CPU seconds	188.41
+1	soft-head	from a completed boot until it uses less than a core, s	50.431617964
+1	soft-head	adb push of 200 MB, MiB/s	106.69504202814431
+1	soft-head	adb push of 200 MB, MiB/s	95.33191309883277
+1	soft-head	adb push of 200 MB, MiB/s	100.45958386045774
+1	soft-head	the host's own other guests took, s of CPU	0.030000000000000027
+1	soft-head	to stop, s	0.26994382200018663
+1	soft-head	all vCPUs' counters at the end of econd: blocks, thousands	6085.721
+1	soft-head	all vCPUs' counters at the end of econd: lookups, thousands	42137.371
+1	soft-head	all vCPUs' counters at the end of econd: entries, thousands	83864.225
+2	soft-base	first boot, s	221.7444921080005
+2	soft-base	first boot, host CPU seconds	411.9
+2	soft-base	the host's own other guests took, s of CPU	0.050000000000000044
+2	soft-base	to stop, s	0.223187840000719
+2	soft-base	all vCPUs' counters at the end of first: blocks, thousands	6208.546
+2	soft-base	all vCPUs' counters at the end of first: lookups, thousands	32309.689
+2	soft-base	all vCPUs' counters at the end of first: entries, thousands	62939.243
+2	soft-base	second boot, s	79.92869295700075
+2	soft-base	second boot, host CPU seconds	182.97
+2	soft-base	from a completed boot until it uses less than a core, s	45.41184487999999
+2	soft-base	adb push of 200 MB, MiB/s	102.68735403496385
+2	soft-base	adb push of 200 MB, MiB/s	113.54321304244257
+2	soft-base	adb push of 200 MB, MiB/s	90.17815722539392
+2	soft-base	the host's own other guests took, s of CPU	0.030000000000000027
+2	soft-base	to stop, s	0.2205373970000437
+2	soft-base	all vCPUs' counters at the end of econd: blocks, thousands	6118.405
+2	soft-base	all vCPUs' counters at the end of econd: lookups, thousands	44202.506
+2	soft-base	all vCPUs' counters at the end of econd: entries, thousands	86479.363
+2	soft-head	first boot, s	219.89106533599988
+2	soft-head	first boot, host CPU seconds	411.14
+2	soft-head	the host's own other guests took, s of CPU	0.050000000000000044
+2	soft-head	to stop, s	0.27906045199961227
+2	soft-head	all vCPUs' counters at the end of first: blocks, thousands	6207.38
+2	soft-head	all vCPUs' counters at the end of first: lookups, thousands	31987.705
+2	soft-head	all vCPUs' counters at the end of first: entries, thousands	63159.924
+2	soft-head	second boot, s	79.77539176600021
+2	soft-head	second boot, host CPU seconds	181.63
+2	soft-head	from a completed boot until it uses less than a core, s	45.42293052499963
+2	soft-head	adb push of 200 MB, MiB/s	104.62952337349704
+2	soft-head	adb push of 200 MB, MiB/s	98.42915620192716
+2	soft-head	adb push of 200 MB, MiB/s	104.99238601255868
+2	soft-head	the host's own other guests took, s of CPU	0.029999999999999805
+2	soft-head	to stop, s	0.42054172299958736
+2	soft-head	all vCPUs' counters at the end of econd: blocks, thousands	6124.906
+2	soft-head	all vCPUs' counters at the end of econd: lookups, thousands	42560.108
+2	soft-head	all vCPUs' counters at the end of econd: entries, thousands	84634.66
+3	soft-base	first boot, s	221.26260830999945
+3	soft-base	first boot, host CPU seconds	416.06
+3	soft-base	the host's own other guests took, s of CPU	0.08000000000000007
+3	soft-base	to stop, s	0.3433135889999903
+3	soft-base	all vCPUs' counters at the end of first: blocks, thousands	6167.654
+3	soft-base	all vCPUs' counters at the end of first: lookups, thousands	32008.895
+3	soft-base	all vCPUs' counters at the end of first: entries, thousands	62775.646
+3	soft-base	second boot, s	84.3324525650005
+3	soft-base	second boot, host CPU seconds	194.92
+3	soft-base	from a completed boot until it uses less than a core, s	45.44519170100011
+3	soft-base	adb push of 200 MB, MiB/s	92.83495901205065
+3	soft-base	adb push of 200 MB, MiB/s	102.73249877850986
+3	soft-base	adb push of 200 MB, MiB/s	97.48184469856511
+3	soft-base	the host's own other guests took, s of CPU	0.040000000000000036
+3	soft-base	to stop, s	0.4337071610007115
+3	soft-base	all vCPUs' counters at the end of econd: blocks, thousands	6123.617
+3	soft-base	all vCPUs' counters at the end of econd: lookups, thousands	43061.243
+3	soft-base	all vCPUs' counters at the end of econd: entries, thousands	85709.709
+3	soft-head	first boot, s	225.55172407200007
+3	soft-head	first boot, host CPU seconds	419.09
+3	soft-head	the host's own other guests took, s of CPU	0.06000000000000005
+3	soft-head	to stop, s	0.2746640960003788
+3	soft-head	all vCPUs' counters at the end of first: blocks, thousands	6186.747
+3	soft-head	all vCPUs' counters at the end of first: lookups, thousands	31874.861
+3	soft-head	all vCPUs' counters at the end of first: entries, thousands	62838.466
+3	soft-head	second boot, s	80.6808424689998
+3	soft-head	second boot, host CPU seconds	187.34
+3	soft-head	from a completed boot until it uses less than a core, s	45.380206621999605
+3	soft-head	adb push of 200 MB, MiB/s	105.19691274116634
+3	soft-head	adb push of 200 MB, MiB/s	99.60232298435173
+3	soft-head	adb push of 200 MB, MiB/s	97.36876719349695
+3	soft-head	the host's own other guests took, s of CPU	0.029999999999999805
+3	soft-head	to stop, s	0.27323662000071636
+3	soft-head	all vCPUs' counters at the end of econd: blocks, thousands	6144.207
+3	soft-head	all vCPUs' counters at the end of econd: lookups, thousands	42351.765
+3	soft-head	all vCPUs' counters at the end of econd: entries, thousands	84933.55
+4	soft-base	first boot, s	219.88571788199988
+4	soft-base	first boot, host CPU seconds	408.27
+4	soft-base	the host's own other guests took, s of CPU	0.06000000000000005
+4	soft-base	to stop, s	0.24099367999951937
+4	soft-base	all vCPUs' counters at the end of first: blocks, thousands	6183.722
+4	soft-base	all vCPUs' counters at the end of first: lookups, thousands	31667.259
+4	soft-base	all vCPUs' counters at the end of first: entries, thousands	62307.339
+4	soft-base	second boot, s	78.86246195199965
+4	soft-base	second boot, host CPU seconds	182.65
+4	soft-base	from a completed boot until it uses less than a core, s	50.3973098409997
+4	soft-base	adb push of 200 MB, MiB/s	111.06840327375718
+4	soft-base	adb push of 200 MB, MiB/s	84.16629524430442
+4	soft-base	adb push of 200 MB, MiB/s	106.35595786089941
+4	soft-base	the host's own other guests took, s of CPU	0.040000000000000036
+4	soft-base	to stop, s	0.3227524350004387
+4	soft-base	all vCPUs' counters at the end of econd: blocks, thousands	6134.756
+4	soft-base	all vCPUs' counters at the end of econd: lookups, thousands	42272.08
+4	soft-base	all vCPUs' counters at the end of econd: entries, thousands	84688.801
+4	soft-head	first boot, s	227.0211223999995
+4	soft-head	first boot, host CPU seconds	420.38
+4	soft-head	the host's own other guests took, s of CPU	0.050000000000000266
+4	soft-head	to stop, s	0.22138938900025096
+4	soft-head	all vCPUs' counters at the end of first: blocks, thousands	6144.582
+4	soft-head	all vCPUs' counters at the end of first: lookups, thousands	31880.869
+4	soft-head	all vCPUs' counters at the end of first: entries, thousands	62757.194
+4	soft-head	second boot, s	82.62343645100009
+4	soft-head	second boot, host CPU seconds	192.87
+4	soft-head	from a completed boot until it uses less than a core, s	45.39928697599953
+4	soft-head	adb push of 200 MB, MiB/s	102.47174950573252
+4	soft-head	adb push of 200 MB, MiB/s	101.11014285790193
+4	soft-head	adb push of 200 MB, MiB/s	106.83678866871442
+4	soft-head	the host's own other guests took, s of CPU	0.029999999999999805
+4	soft-head	to stop, s	0.32617356100035977
+4	soft-head	all vCPUs' counters at the end of econd: blocks, thousands	6143.125
+4	soft-head	all vCPUs' counters at the end of econd: lookups, thousands	43347.079
+4	soft-head	all vCPUs' counters at the end of econd: entries, thousands	85268.071
+5	soft-base	first boot, s	214.54272870100067
+5	soft-base	first boot, host CPU seconds	401.3
+5	soft-base	the host's own other guests took, s of CPU	0.04999999999999982
+5	soft-base	to stop, s	0.38645620999977837
+5	soft-base	all vCPUs' counters at the end of first: blocks, thousands	6176.894
+5	soft-base	all vCPUs' counters at the end of first: lookups, thousands	30756.884
+5	soft-base	all vCPUs' counters at the end of first: entries, thousands	61196.651
+5	soft-base	second boot, s	77.29007943200031
+5	soft-base	second boot, host CPU seconds	179.93
+5	soft-base	from a completed boot until it uses less than a core, s	40.33446914100023
+5	soft-base	adb push of 200 MB, MiB/s	101.71915415288109
+5	soft-base	adb push of 200 MB, MiB/s	105.83874167051992
+5	soft-base	adb push of 200 MB, MiB/s	118.98530453135909
+5	soft-base	the host's own other guests took, s of CPU	0.020000000000000018
+5	soft-base	to stop, s	0.3732449909994102
+5	soft-base	all vCPUs' counters at the end of econd: blocks, thousands	6143.553
+5	soft-base	all vCPUs' counters at the end of econd: lookups, thousands	45557.079
+5	soft-base	all vCPUs' counters at the end of econd: entries, thousands	87687.308
+5	soft-head	first boot, s	216.38946138899973
+5	soft-head	first boot, host CPU seconds	405.04
+5	soft-head	the host's own other guests took, s of CPU	0.06999999999999984
+5	soft-head	to stop, s	0.28196762000061426
+5	soft-head	all vCPUs' counters at the end of first: blocks, thousands	6146.993
+5	soft-head	all vCPUs' counters at the end of first: lookups, thousands	31985.956
+5	soft-head	all vCPUs' counters at the end of first: entries, thousands	64843.796
+5	soft-head	second boot, s	77.54068502300015
+5	soft-head	second boot, host CPU seconds	177.9
+5	soft-head	from a completed boot until it uses less than a core, s	50.397981984999205
+5	soft-head	adb push of 200 MB, MiB/s	95.0820032788139
+5	soft-head	adb push of 200 MB, MiB/s	110.20369644598915
+5	soft-head	adb push of 200 MB, MiB/s	99.4373780448478
+5	soft-head	the host's own other guests took, s of CPU	0.029999999999999805
+5	soft-head	to stop, s	0.37136934399950405
+5	soft-head	all vCPUs' counters at the end of econd: blocks, thousands	6113.188
+5	soft-head	all vCPUs' counters at the end of econd: lookups, thousands	41725.925
+5	soft-head	all vCPUs' counters at the end of econd: entries, thousands	84092.524
+6	soft-base	first boot, s	225.73835952300033
+6	soft-base	first boot, host CPU seconds	421.75
+6	soft-base	the host's own other guests took, s of CPU	0.06000000000000005
+6	soft-base	to stop, s	0.27135859000009077
+6	soft-base	all vCPUs' counters at the end of first: blocks, thousands	6158.771
+6	soft-base	all vCPUs' counters at the end of first: lookups, thousands	33562.666
+6	soft-base	all vCPUs' counters at the end of first: entries, thousands	64549.849
+6	soft-base	second boot, s	80.73501204900003
+6	soft-base	second boot, host CPU seconds	186.94
+6	soft-base	from a completed boot until it uses less than a core, s	50.4617438209998
+6	soft-base	adb push of 200 MB, MiB/s	95.16794717081743
+6	soft-base	adb push of 200 MB, MiB/s	102.9345128308501
+6	soft-base	adb push of 200 MB, MiB/s	102.5582540613149
+6	soft-base	the host's own other guests took, s of CPU	0.03000000000000025
+6	soft-base	to stop, s	0.32190925699978834
+6	soft-base	all vCPUs' counters at the end of econd: blocks, thousands	6136.612
+6	soft-base	all vCPUs' counters at the end of econd: lookups, thousands	43002.787
+6	soft-base	all vCPUs' counters at the end of econd: entries, thousands	85145.475
+6	soft-head	first boot, s	222.785961607
+6	soft-head	first boot, host CPU seconds	407.69
+6	soft-head	the host's own other guests took, s of CPU	0.040000000000000036
+6	soft-head	to stop, s	0.2821807580003224
+6	soft-head	all vCPUs' counters at the end of first: blocks, thousands	6152.85
+6	soft-head	all vCPUs' counters at the end of first: lookups, thousands	32284.451
+6	soft-head	all vCPUs' counters at the end of first: entries, thousands	62679.547
+6	soft-head	second boot, s	78.55954835600005
+6	soft-head	second boot, host CPU seconds	182.07
+6	soft-head	from a completed boot until it uses less than a core, s	50.396229220999885
+6	soft-head	adb push of 200 MB, MiB/s	119.32582016565212
+6	soft-head	adb push of 200 MB, MiB/s	110.82667997825797
+6	soft-head	adb push of 200 MB, MiB/s	103.31053586107605
+6	soft-head	the host's own other guests took, s of CPU	0.029999999999999805
+6	soft-head	to stop, s	0.3262737309996737
+6	soft-head	all vCPUs' counters at the end of econd: blocks, thousands	6090.169
+6	soft-head	all vCPUs' counters at the end of econd: lookups, thousands	42413.976
+6	soft-head	all vCPUs' counters at the end of econd: entries, thousands	84089.722
+7	soft-base	first boot, s	225.95714630199927
+7	soft-base	first boot, host CPU seconds	419.2
+7	soft-base	the host's own other guests took, s of CPU	0.05999999999999961
+7	soft-base	to stop, s	0.1770221130000209
+7	soft-base	all vCPUs' counters at the end of first: blocks, thousands	6178.432
+7	soft-base	all vCPUs' counters at the end of first: lookups, thousands	33394.978
+7	soft-base	all vCPUs' counters at the end of first: entries, thousands	65797.338
+7	soft-base	second boot, s	81.07284248300039
+7	soft-base	second boot, host CPU seconds	188.38
+7	soft-base	from a completed boot until it uses less than a core, s	45.38782824700047
+7	soft-base	adb push of 200 MB, MiB/s	91.78784082834561
+7	soft-base	adb push of 200 MB, MiB/s	86.26566544532675
+7	soft-base	adb push of 200 MB, MiB/s	99.41868364627882
+7	soft-base	the host's own other guests took, s of CPU	0.03000000000000025
+7	soft-base	to stop, s	0.31929264800055535
+7	soft-base	all vCPUs' counters at the end of econd: blocks, thousands	6148.573
+7	soft-base	all vCPUs' counters at the end of econd: lookups, thousands	44597.861
+7	soft-base	all vCPUs' counters at the end of econd: entries, thousands	87234.132
+7	soft-head	first boot, s	241.71367117599948
+7	soft-head	first boot, host CPU seconds	453.99
+7	soft-head	the host's own other guests took, s of CPU	0.08999999999999986
+7	soft-head	to stop, s	0.37369190199933655
+7	soft-head	all vCPUs' counters at the end of first: blocks, thousands	6162.39
+7	soft-head	all vCPUs' counters at the end of first: lookups, thousands	32387.106
+7	soft-head	all vCPUs' counters at the end of first: entries, thousands	63486.587
+7	soft-head	second boot, s	88.14028932200017
+7	soft-head	second boot, host CPU seconds	206.01
+7	soft-head	from a completed boot until it uses less than a core, s	50.42660270600027
+7	soft-head	adb push of 200 MB, MiB/s	86.85560979507231
+7	soft-head	adb push of 200 MB, MiB/s	107.03543250273553
+7	soft-head	adb push of 200 MB, MiB/s	100.87444062994844
+7	soft-head	the host's own other guests took, s of CPU	0.040000000000000036
+7	soft-head	to stop, s	0.47816888299894345
+7	soft-head	all vCPUs' counters at the end of econd: blocks, thousands	6159.829
+7	soft-head	all vCPUs' counters at the end of econd: lookups, thousands	44080.227
+7	soft-head	all vCPUs' counters at the end of econd: entries, thousands	87381.891
+8	soft-base	first boot, s	229.03648423499908
+8	soft-base	first boot, host CPU seconds	426.82
+8	soft-base	the host's own other guests took, s of CPU	0.06999999999999984
+8	soft-base	to stop, s	0.2719679729998461
+8	soft-base	all vCPUs' counters at the end of first: blocks, thousands	6188.116
+8	soft-base	all vCPUs' counters at the end of first: lookups, thousands	32489.132
+8	soft-base	all vCPUs' counters at the end of first: entries, thousands	62964.826
+8	soft-base	second boot, s	83.18959528699997
+8	soft-base	second boot, host CPU seconds	194.51
+8	soft-base	from a completed boot until it uses less than a core, s	45.40279102800014
+8	soft-base	adb push of 200 MB, MiB/s	98.35404844171286
+8	soft-base	adb push of 200 MB, MiB/s	90.84226680084878
+8	soft-base	adb push of 200 MB, MiB/s	99.2828418096608
+8	soft-base	the host's own other guests took, s of CPU	0.03000000000000025
+8	soft-base	to stop, s	0.22059715500108723
+8	soft-base	all vCPUs' counters at the end of econd: blocks, thousands	6157.319
+8	soft-base	all vCPUs' counters at the end of econd: lookups, thousands	44941.483
+8	soft-base	all vCPUs' counters at the end of econd: entries, thousands	87304.249
+8	soft-head	first boot, s	237.02061144300023
+8	soft-head	first boot, host CPU seconds	449.11
+8	soft-head	the host's own other guests took, s of CPU	0.06000000000000005
+8	soft-head	to stop, s	0.1806094519997714
+8	soft-head	all vCPUs' counters at the end of first: blocks, thousands	6193.381
+8	soft-head	all vCPUs' counters at the end of first: lookups, thousands	32416.296
+8	soft-head	all vCPUs' counters at the end of first: entries, thousands	63501.593
+8	soft-head	second boot, s	80.27405857700069
+8	soft-head	second boot, host CPU seconds	186.23
+8	soft-head	from a completed boot until it uses less than a core, s	50.44516832299996
+8	soft-head	adb push of 200 MB, MiB/s	102.63780039972853
+8	soft-head	adb push of 200 MB, MiB/s	100.4097245922655
+8	soft-head	adb push of 200 MB, MiB/s	97.95181755287996
+8	soft-head	the host's own other guests took, s of CPU	0.029999999999999805
+8	soft-head	to stop, s	0.2775301940000645
+8	soft-head	all vCPUs' counters at the end of econd: blocks, thousands	6139.544
+8	soft-head	all vCPUs' counters at the end of econd: lookups, thousands	43670.561
+8	soft-head	all vCPUs' counters at the end of econd: entries, thousands	86520.022

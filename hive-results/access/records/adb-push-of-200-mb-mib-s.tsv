@@ -1,0 +1,16 @@
+1	soft-base	adb push of 200 MB, MiB/s	105.5835268226669	
+2	soft-base	adb push of 200 MB, MiB/s	102.68735403496385	
+3	soft-base	adb push of 200 MB, MiB/s	97.48184469856511	
+4	soft-base	adb push of 200 MB, MiB/s	106.35595786089941	
+5	soft-base	adb push of 200 MB, MiB/s	105.83874167051992	
+6	soft-base	adb push of 200 MB, MiB/s	102.5582540613149	
+7	soft-base	adb push of 200 MB, MiB/s	91.78784082834561	
+8	soft-base	adb push of 200 MB, MiB/s	98.35404844171286	
+1	soft-head	adb push of 200 MB, MiB/s	100.45958386045774	
+2	soft-head	adb push of 200 MB, MiB/s	104.62952337349704	
+3	soft-head	adb push of 200 MB, MiB/s	99.60232298435173	
+4	soft-head	adb push of 200 MB, MiB/s	102.47174950573252	
+5	soft-head	adb push of 200 MB, MiB/s	99.4373780448478	
+6	soft-head	adb push of 200 MB, MiB/s	110.82667997825797	
+7	soft-head	adb push of 200 MB, MiB/s	100.87444062994844	
+8	soft-head	adb push of 200 MB, MiB/s	100.4097245922655	

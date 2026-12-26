@@ -1,0 +1,33 @@
+round	arm	name	gate	load	seconds	steal_s	steal_percent
+1	soft-base	access-soft-base-1-first	passed after 26 s	1.9150390625	221.6	0.05	0.006
+1	soft-base	access-soft-base-1-second	passed after 21 s	1.8759765625	156.9	0.02	0.003
+1	soft-head	access-soft-head-1-first	passed after 21 s	1.85546875	220.6	0.05	0.006
+1	soft-head	access-soft-head-1-second	passed after 21 s	1.92529296875	157.8	0.03	0.005
+2	soft-base	access-soft-base-2-first	passed after 5 s	1.9697265625	222.0	0.05	0.006
+2	soft-base	access-soft-base-2-second	passed after 16 s	1.98388671875	151.1	0.03	0.005
+2	soft-head	access-soft-head-2-first	passed after 10 s	1.96044921875	220.2	0.05	0.006
+2	soft-head	access-soft-head-2-second	passed after 30 s	1.8828125	151.3	0.03	0.005
+3	soft-base	access-soft-base-3-first	passed after 26 s	1.83642578125	221.7	0.08	0.009
+3	soft-base	access-soft-base-3-second	passed after 26 s	1.86572265625	156.5	0.04	0.006
+3	soft-head	access-soft-head-3-first	passed after 30 s	1.8515625	225.9	0.06	0.007
+3	soft-head	access-soft-head-3-second	passed after 20 s	1.8603515625	152.1	0.03	0.005
+4	soft-base	access-soft-base-4-first	passed after 15 s	1.97900390625	220.2	0.06	0.007
+4	soft-base	access-soft-base-4-second	passed after 20 s	1.9482421875	155.1	0.04	0.006
+4	soft-head	access-soft-head-4-first	passed after 10 s	1.98095703125	227.3	0.05	0.005
+4	soft-head	access-soft-head-4-second	passed after 16 s	1.9521484375	154.1	0.03	0.005
+5	soft-base	access-soft-base-5-first	passed after 5 s	1.880859375	215.0	0.05	0.006
+5	soft-base	access-soft-base-5-second	passed after 20 s	1.8408203125	143.1	0.02	0.003
+5	soft-head	access-soft-head-5-first	passed after 25 s	1.9677734375	216.7	0.07	0.008
+5	soft-head	access-soft-head-5-second	passed after 26 s	1.8544921875	153.9	0.03	0.005
+6	soft-base	access-soft-base-6-first	passed after 10 s	1.87451171875	226.1	0.06	0.007
+6	soft-base	access-soft-base-6-second	passed after 20 s	1.93896484375	157.5	0.03	0.005
+6	soft-head	access-soft-head-6-first	passed after 11 s	1.87353515625	223.1	0.04	0.004
+6	soft-head	access-soft-head-6-second	passed after 21 s	1.91796875	154.3	0.03	0.005
+7	soft-base	access-soft-base-7-first	passed	1.935546875	226.2	0.06	0.007
+7	soft-base	access-soft-base-7-second	passed after 21 s	1.90087890625	153.4	0.03	0.005
+7	soft-head	access-soft-head-7-first	passed after 15 s	1.87353515625	242.1	0.09	0.009
+7	soft-head	access-soft-head-7-second	passed after 20 s	1.9638671875	165.6	0.04	0.006
+8	soft-base	access-soft-base-8-first	passed after 11 s	1.97412109375	229.4	0.07	0.008
+8	soft-base	access-soft-base-8-second	passed after 31 s	1.70703125	155.0	0.03	0.005
+8	soft-head	access-soft-head-8-first	passed after 21 s	1.8564453125	237.3	0.06	0.006
+8	soft-head	access-soft-head-8-second	passed after 31 s	1.96533203125	157.3	0.03	0.005

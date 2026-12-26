@@ -1,0 +1,16 @@
+1	soft-base	first boot, host CPU seconds	413.25	
+2	soft-base	first boot, host CPU seconds	411.9	
+3	soft-base	first boot, host CPU seconds	416.06	
+4	soft-base	first boot, host CPU seconds	408.27	
+5	soft-base	first boot, host CPU seconds	401.3	
+6	soft-base	first boot, host CPU seconds	421.75	
+7	soft-base	first boot, host CPU seconds	419.2	
+8	soft-base	first boot, host CPU seconds	426.82	
+1	soft-head	first boot, host CPU seconds	415.12	
+2	soft-head	first boot, host CPU seconds	411.14	
+3	soft-head	first boot, host CPU seconds	419.09	
+4	soft-head	first boot, host CPU seconds	420.38	
+5	soft-head	first boot, host CPU seconds	405.04	
+6	soft-head	first boot, host CPU seconds	407.69	
+7	soft-head	first boot, host CPU seconds	453.99	
+8	soft-head	first boot, host CPU seconds	449.11	

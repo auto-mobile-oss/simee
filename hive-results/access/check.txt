@@ -1,0 +1,5 @@
+publishable     /workspaces/x86-hive/out/access/records/first-boot-s.json
+publishable     /workspaces/x86-hive/out/access/records/first-boot-host-cpu-seconds.json
+publishable     /workspaces/x86-hive/out/access/records/second-boot-s.json
+publishable     /workspaces/x86-hive/out/access/records/second-boot-host-cpu-seconds.json
+publishable     /workspaces/x86-hive/out/access/records/adb-push-of-200-mb-mib-s.json

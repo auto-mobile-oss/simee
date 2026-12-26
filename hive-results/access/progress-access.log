@@ -1,0 +1,1366 @@
+--- 2026-12-26T17:41:01Z access
+[17:41:01] access on 6.1.189, 4 CPUs, 15 GB, 36G free; tree 6d82bc63111df4492cee668a09df732aa384eaca
+[17:41:01] packages
+[17:41:18] files
+[17:41:23] build-base
+[17:45:46] build-head
+[17:50:09] provision-access
+SDK: /workspaces/x86-hive/sdk
+license: Android SDK Preview License Agreement (android-sdk-preview-license): https://dl.google.com/android/repository/repository2-3.xml (accepted by env)
+installing platform-tools r37.0.3
+downloading https://dl.google.com/android/repository/platform-tools_r37.0.3-linux.zip (9.6 MB)
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100 9346k  100 9346k    0     0  36.5M      0 --:--:-- --:--:-- --:--:-- 36.6M
+verifying platform-tools_r37.0.3-linux.zip
+unpacking platform-tools_r37.0.3-linux.zip
+installed platform-tools r37.0.3 at /workspaces/x86-hive/sdk/platform-tools
+license: Android Software Development Kit License Agreement (android-sdk-license): https://developer.android.com/studio/terms (accepted by env)
+installing system-images;android-36;default;x86_64 r2
+downloading https://dl.google.com/android/repository/sys-img/android/x86_64-36_r02.zip (844.2 MB)
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0 22  805M   22  178M    0     0   198M      0  0:00:04 --:--:--  0:00:04  198M 54  805M   54  438M    0     0   230M      0  0:00:03  0:00:01  0:00:02  230M 86  805M   86  699M    0     0   241M      0  0:00:03  0:00:02  0:00:01  241M100  805M  100  805M    0     0   244M      0  0:00:03  0:00:03 --:--:--  244M
+verifying x86_64-36_r02.zip
+unpacking x86_64-36_r02.zip
+x86_64/encryptionkey.img: 0.1 MB written, 18.8 MB of zeros left as holes
+x86_64/system.img: 1.60 GB written, 300.7 MB of zeros left as holes
+x86_64/vendor.img: 100.9 MB written, 3.0 MB of zeros left as holes
+installed system-images;android-36;default;x86_64 r2 at /workspaces/x86-hive/sdk/system-images/android-36/default/x86_64
+no QEMU needed: EMU_X86_CPU=soft runs guests on simee's own x86-64 CPU (unset it to fetch one)
+SDK: /workspaces/x86-hive/sdk
+installing renderer r37.3.10 (lib64 of the emulator package)
+downloading https://dl.google.com/android/repository/emulator-linux_x64-16970787.zip (350.1 MB)
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0 43  333M   43  146M    0     0   168M      0  0:00:01 --:--:--  0:00:01  168M100  333M  100  333M    0     0   210M      0  0:00:01  0:00:01 --:--:--  210M
+verifying emulator-linux_x64-16970787.zip
+unpacking emulator-linux_x64-16970787.zip
+installed renderer r37.3.10 at /workspaces/x86-hive/sdk/simee/renderer/37.3.10/lib64 (267.2 MB on disk, from a 350.1 MB archive)
+emu will use /workspaces/x86-hive/sdk/simee/renderer/37.3.10/lib64 (simee's r37.3.10: the SDK has none)
+installing renderer fork simee-2026.12.28 (gfxstream-backend-simee-2026.12.28-linux-x86_64.tar.gz, 2.6 MB)
+  with lavapipe lavapipe-26.2.8-12 (lavapipe-26.2.8-12-linux-x86_64.tar.gz, 21.1 MB)
+downloading https://github.com/auto-mobile-oss/gfxstream/releases/download/simee-2026.12.28/gfxstream-backend-simee-2026.12.28-linux-x86_64.tar.gz (2.6 MB)
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+100 2562k  100 2562k    0     0  5475k      0 --:--:-- --:--:-- --:--:-- 5475k
+verifying gfxstream-backend-simee-2026.12.28-linux-x86_64.tar.gz
+unpacking gfxstream-backend-simee-2026.12.28-linux-x86_64.tar.gz
+downloading https://github.com/auto-mobile-oss/mesa/releases/download/lavapipe-26.2.8-12/lavapipe-26.2.8-12-linux-x86_64.tar.gz (21.1 MB)
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+100 20.1M  100 20.1M    0     0  45.4M      0 --:--:-- --:--:-- --:--:-- 45.4M
+verifying lavapipe-26.2.8-12-linux-x86_64.tar.gz
+unpacking lavapipe-26.2.8-12-linux-x86_64.tar.gz
+installed renderer fork simee-2026.12.28 at /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (over simee r37.3.10)
+emu will use /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (simee's gfxstream release simee-2026.12.28 (preferred; rest of lib64 from simee r37.3.10))
+SDK: /workspaces/x86-hive/sdk
+have renderer r37.3.10 (/workspaces/x86-hive/sdk/simee/renderer/37.3.10/lib64)
+have renderer fork simee-2026.12.28 (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64, over simee r37.3.10)
+emu will use /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (simee's gfxstream release simee-2026.12.28 (preferred; rest of lib64 from simee r37.3.10))
+created bench at /workspaces/x86-hive/avd/bench.avd
+[17:50:27] measuring: {"arms": "soft-base soft-head", "rounds": "8", "windows": "", "loads": "", "gate": "yes", "prepare": "soft-base"}
+[17:54:12] prepare: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[17:55:27] 0 soft-base | from a completed boot until it uses less than a core, s = 60.21
+[17:56:46] 0 soft-base | to stop, s = 8.398e-05
+[17:56:47] 0 soft-base | all vCPUs' counters at the end of epare: blocks, thousands = 9462
+[17:56:47] 0 soft-base | all vCPUs' counters at the end of epare: lookups, thousands = 7.158e+04
+[17:56:47] 0 soft-base | all vCPUs' counters at the end of epare: entries, thousands = 1.481e+05
+[17:58:09] warm-soft-base: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[17:58:09] warm-up, not counted: soft-base: 80.3 s
+[17:58:09] 0 soft-base | to stop, s = 0.1807
+[17:58:09] 0 soft-base | all vCPUs' counters at the end of -base: blocks, thousands = 4257
+[17:58:09] 0 soft-base | all vCPUs' counters at the end of -base: lookups, thousands = 2.035e+04
+[17:58:09] 0 soft-base | all vCPUs' counters at the end of -base: entries, thousands = 3.708e+04
+[17:58:12] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.42, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[17:59:48] warm-soft-head: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[17:59:48] warm-up, not counted: soft-head: 81.1 s
+[17:59:48] 0 soft-head | to stop, s = 0.1386
+[17:59:48] 0 soft-head | all vCPUs' counters at the end of -head: blocks, thousands = 4239
+[17:59:48] 0 soft-head | all vCPUs' counters at the end of -head: lookups, thousands = 1.986e+04
+[17:59:48] 0 soft-head | all vCPUs' counters at the end of -head: entries, thousands = 3.64e+04
+[17:59:49] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.91, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:03:56] access-soft-base-1-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:03:56] 1 soft-base | first boot, s = 221.4
+[18:03:56] 1 soft-base | first boot, host CPU seconds = 413.2
+[18:03:56] 1 soft-base | the host's own other guests took, s of CPU = 0.05
+[18:03:56] 1 soft-base | to stop, s = 0.1729
+[18:03:56] 1 soft-base | all vCPUs' counters at the end of first: blocks, thousands = 6160
+[18:03:56] 1 soft-base | all vCPUs' counters at the end of first: lookups, thousands = 3.243e+04
+[18:03:56] 1 soft-base | all vCPUs' counters at the end of first: entries, thousands = 6.277e+04
+[18:03:58] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.62, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:05:43] access-soft-base-1-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:05:43] 1 soft-base | second boot, s = 83.94
+[18:05:43] 1 soft-base | second boot, host CPU seconds = 194.2
+[18:06:43] 1 soft-base | from a completed boot until it uses less than a core, s = 45.39
+[18:06:48] 1 soft-base | adb push of 200 MB, MiB/s = 105.6
+[18:06:51] 1 soft-base | adb push of 200 MB, MiB/s = 94.15
+[18:06:52] 1 soft-base | adb push of 200 MB, MiB/s = 106.2
+[18:06:55] BROKEN 1 soft-base asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[18:06:55] 1 soft-base | the host's own other guests took, s of CPU = 0.02
+[18:06:56] 1 soft-base | to stop, s = 0.374
+[18:06:56] 1 soft-base | all vCPUs' counters at the end of econd: blocks, thousands = 6137
+[18:06:56] 1 soft-base | all vCPUs' counters at the end of econd: lookups, thousands = 4.216e+04
+[18:06:56] 1 soft-base | all vCPUs' counters at the end of econd: entries, thousands = 8.407e+04
+[18:06:56] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.59, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:10:57] access-soft-head-1-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:10:57] 1 soft-head | first boot, s = 220.3
+[18:10:57] 1 soft-head | first boot, host CPU seconds = 415.1
+[18:10:57] 1 soft-head | the host's own other guests took, s of CPU = 0.05
+[18:10:57] 1 soft-head | to stop, s = 0.2299
+[18:10:57] 1 soft-head | all vCPUs' counters at the end of first: blocks, thousands = 6192
+[18:10:57] 1 soft-head | all vCPUs' counters at the end of first: lookups, thousands = 3.249e+04
+[18:10:57] 1 soft-head | all vCPUs' counters at the end of first: entries, thousands = 6.407e+04
+[18:10:59] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.69, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:12:41] access-soft-head-1-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:12:41] 1 soft-head | second boot, s = 81.22
+[18:12:41] 1 soft-head | second boot, host CPU seconds = 188.4
+[18:13:46] 1 soft-head | from a completed boot until it uses less than a core, s = 50.43
+[18:13:50] 1 soft-head | adb push of 200 MB, MiB/s = 106.7
+[18:13:53] 1 soft-head | adb push of 200 MB, MiB/s = 95.33
+[18:13:55] 1 soft-head | adb push of 200 MB, MiB/s = 100.5
+[18:13:57] BROKEN 1 soft-head asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[18:13:57] 1 soft-head | the host's own other guests took, s of CPU = 0.03
+[18:13:58] 1 soft-head | to stop, s = 0.2699
+[18:13:58] 1 soft-head | all vCPUs' counters at the end of econd: blocks, thousands = 6086
+[18:13:58] 1 soft-head | all vCPUs' counters at the end of econd: lookups, thousands = 4.214e+04
+[18:13:58] 1 soft-head | all vCPUs' counters at the end of econd: entries, thousands = 8.386e+04
+
+=== TABLE
+## access, 1 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | soft-base | soft-head | soft-head / soft-base |  |
+|---|---|---|---|---|
+| first boot, s | 221.4 (221.4) | 220.3 (220.3) | 1.00 | too few rounds |
+| first boot, host CPU seconds | 413.2 (413.2) | 415.1 (415.1) | 1.00 | too few rounds |
+| second boot, s | 83.94 (83.94) | 81.22 (81.22) | 0.97 | too few rounds |
+| second boot, host CPU seconds | 194.2 (194.2) | 188.4 (188.4) | 0.97 | too few rounds |
+| adb push of 200 MB, MiB/s | 105.6 (105.6) | 100.5 (100.5) | 0.95 | too few rounds |
+| *Only to explain:* | | | | |
+| the host's own other guests took, s of CPU | 0.035 (0.035) | 0.04 (0.04) | 1.14 |  |
+| to stop, s | 0.2735 (0.2735) | 0.2499 (0.2499) | 0.91 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | 6160 (6160) | 6192 (6192) | 1.01 |  |
+| all vCPUs' counters at the end of first: lookups, thousands | 3.243e+04 (3.243e+04) | 3.249e+04 (3.249e+04) | 1.00 |  |
+| all vCPUs' counters at the end of first: entries, thousands | 6.277e+04 (6.277e+04) | 6.407e+04 (6.407e+04) | 1.02 |  |
+| from a completed boot until it uses less than a core, s | 45.39 (45.39) | 50.43 (50.43) | 1.11 |  |
+| all vCPUs' counters at the end of econd: blocks, thousands | 6137 (6137) | 6086 (6086) | 0.99 |  |
+| all vCPUs' counters at the end of econd: lookups, thousands | 4.216e+04 (4.216e+04) | 4.214e+04 (4.214e+04) | 1.00 |  |
+| all vCPUs' counters at the end of econd: entries, thousands | 8.407e+04 (8.407e+04) | 8.386e+04 (8.386e+04) | 1.00 |  |
+
+
+**Host: renderer**
+
+- soft-base: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x2)
+- soft-head: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x2)
+
+**The guest's CPU, as emu says**
+
+- soft-base: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x2)
+- soft-head: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x2)
+
+**emu's trouble**
+
+- soft-base: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x2)
+- soft-head: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x2)
+
+**Guest: clock source**
+
+- soft-base: tsc
+- soft-head: tsc
+
+**Guest: ro.hw_timeout_multiplier**
+
+- soft-base: 10
+- soft-head: 10
+
+**Guest: CPU flags**
+
+- soft-base: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities
+- soft-head: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities
+
+**Guest: CPUs, memory**
+
+- soft-base: 4 MemTotal:        2019572 kB
+- soft-head: 4 MemTotal:        2019568 kB
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft-base` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: base = ea98abeb727b6832badc5d49567445efeeb32674 head = 059f43cac616152cb94cedaed7fbd34cc00bdbdc
+
+**The host**: 4 boots, all behind the quiet gate, 4 of them after a wait; most steal in one: 0.01 % of the CPU time (access-soft-base-1-first). Each boot is in boots.tsv.
+
+**What didn't work**
+
+- round 1, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 1, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+=== END
+
+=== CHECK
+NOT publishable first-boot-s.json: 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable first-boot-host-cpu-seconds.json: 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable second-boot-s.json: 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable second-boot-host-cpu-seconds.json: 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable adb-push-of-200-mb-mib-s.json: 1 round (publishing needs 3 or more, and --quick is a smoke test)
+=== END
+[18:13:59] RULE first boot, s: 221.38 -> 220.30, -1.07 (-0.49 %), by chance -1.07 to -1.07 in 9 of 10; each round's difference -1.07: NOT DONE: 1 of 8 rounds have both
+[18:13:59] RULE second boot, s: 83.94 -> 81.22, -2.72 (-3.24 %), by chance -2.72 to -2.72 in 9 of 10; each round's difference -2.72: NOT DONE: 1 of 8 rounds have both
+[18:13:59] RULE adb push of 200 MB, MiB/s: 105.58 -> 100.46, -5.12 (-4.85 %), by chance -5.12 to -5.12 in 9 of 10; each round's difference -5.12: nothing to look into
+[18:13:59] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.32, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:17:49] access-soft-head-2-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:17:49] 2 soft-head | first boot, s = 219.9
+[18:17:49] 2 soft-head | first boot, host CPU seconds = 411.1
+[18:17:49] 2 soft-head | the host's own other guests took, s of CPU = 0.05
+[18:17:49] 2 soft-head | to stop, s = 0.2791
+[18:17:49] 2 soft-head | all vCPUs' counters at the end of first: blocks, thousands = 6207
+[18:17:49] 2 soft-head | all vCPUs' counters at the end of first: lookups, thousands = 3.199e+04
+[18:17:49] 2 soft-head | all vCPUs' counters at the end of first: entries, thousands = 6.316e+04
+[18:17:52] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.11, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:19:42] access-soft-head-2-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:19:42] 2 soft-head | second boot, s = 79.78
+[18:19:42] 2 soft-head | second boot, host CPU seconds = 181.6
+[18:20:42] 2 soft-head | from a completed boot until it uses less than a core, s = 45.42
+[18:20:47] 2 soft-head | adb push of 200 MB, MiB/s = 104.6
+[18:20:49] 2 soft-head | adb push of 200 MB, MiB/s = 98.43
+[18:20:51] 2 soft-head | adb push of 200 MB, MiB/s = 105
+[18:20:53] BROKEN 2 soft-head asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[18:20:53] 2 soft-head | the host's own other guests took, s of CPU = 0.03
+[18:20:54] 2 soft-head | to stop, s = 0.4205
+[18:20:54] 2 soft-head | all vCPUs' counters at the end of econd: blocks, thousands = 6125
+[18:20:54] 2 soft-head | all vCPUs' counters at the end of econd: lookups, thousands = 4.256e+04
+[18:20:54] 2 soft-head | all vCPUs' counters at the end of econd: entries, thousands = 8.463e+04
+[18:20:54] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.14, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:24:41] access-soft-base-2-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:24:41] 2 soft-base | first boot, s = 221.7
+[18:24:41] 2 soft-base | first boot, host CPU seconds = 411.9
+[18:24:41] 2 soft-base | the host's own other guests took, s of CPU = 0.05
+[18:24:41] 2 soft-base | to stop, s = 0.2232
+[18:24:41] 2 soft-base | all vCPUs' counters at the end of first: blocks, thousands = 6209
+[18:24:41] 2 soft-base | all vCPUs' counters at the end of first: lookups, thousands = 3.231e+04
+[18:24:41] 2 soft-base | all vCPUs' counters at the end of first: entries, thousands = 6.294e+04
+[18:24:43] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.55, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:26:19] access-soft-base-2-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:26:19] 2 soft-base | second boot, s = 79.93
+[18:26:19] 2 soft-base | second boot, host CPU seconds = 183
+[18:27:19] 2 soft-base | from a completed boot until it uses less than a core, s = 45.41
+[18:27:23] 2 soft-base | adb push of 200 MB, MiB/s = 102.7
+[18:27:25] 2 soft-base | adb push of 200 MB, MiB/s = 113.5
+[18:27:27] 2 soft-base | adb push of 200 MB, MiB/s = 90.18
+[18:27:29] BROKEN 2 soft-base asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[18:27:29] 2 soft-base | the host's own other guests took, s of CPU = 0.03
+[18:27:30] 2 soft-base | to stop, s = 0.2205
+[18:27:30] 2 soft-base | all vCPUs' counters at the end of econd: blocks, thousands = 6118
+[18:27:30] 2 soft-base | all vCPUs' counters at the end of econd: lookups, thousands = 4.42e+04
+[18:27:30] 2 soft-base | all vCPUs' counters at the end of econd: entries, thousands = 8.648e+04
+
+=== TABLE
+## access, 2 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | soft-base | soft-head | soft-head / soft-base |  |
+|---|---|---|---|---|
+| first boot, s | 221.6 (221.4, 221.7) | 220.1 (220.3, 219.9) | 0.99 | too few rounds |
+| first boot, host CPU seconds | 412.6 (413.2, 411.9) | 413.1 (415.1, 411.1) | 1.00 | too few rounds |
+| second boot, s | 81.94 (83.94, 79.93) | 80.5 (81.22, 79.78) | 0.98 | too few rounds |
+| second boot, host CPU seconds | 188.6 (194.2, 183) | 185 (188.4, 181.6) | 0.98 | too few rounds |
+| adb push of 200 MB, MiB/s | 104.1 (105.6, 102.7) | 102.5 (100.5, 104.6) | 0.98 | too few rounds |
+| *Only to explain:* | | | | |
+| the host's own other guests took, s of CPU | 0.0375 (0.035, 0.04) | 0.04 (0.04, 0.04) | 1.07 |  |
+| to stop, s | 0.2477 (0.2735, 0.2219) | 0.2999 (0.2499, 0.3498) | 1.21 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | 6184 (6160, 6209) | 6200 (6192, 6207) | 1.00 |  |
+| all vCPUs' counters at the end of first: lookups, thousands | 3.237e+04 (3.243e+04, 3.231e+04) | 3.224e+04 (3.249e+04, 3.199e+04) | 1.00 |  |
+| all vCPUs' counters at the end of first: entries, thousands | 6.285e+04 (6.277e+04, 6.294e+04) | 6.361e+04 (6.407e+04, 6.316e+04) | 1.01 |  |
+| from a completed boot until it uses less than a core, s | 45.4 (45.39, 45.41) | 47.93 (50.43, 45.42) | 1.06 |  |
+| all vCPUs' counters at the end of econd: blocks, thousands | 6128 (6137, 6118) | 6105 (6086, 6125) | 1.00 |  |
+| all vCPUs' counters at the end of econd: lookups, thousands | 4.318e+04 (4.216e+04, 4.42e+04) | 4.235e+04 (4.214e+04, 4.256e+04) | 0.98 |  |
+| all vCPUs' counters at the end of econd: entries, thousands | 8.527e+04 (8.407e+04, 8.648e+04) | 8.425e+04 (8.386e+04, 8.463e+04) | 0.99 |  |
+
+
+**Host: renderer**
+
+- soft-base: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x4)
+- soft-head: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x4)
+
+**The guest's CPU, as emu says**
+
+- soft-base: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x4)
+- soft-head: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x4)
+
+**emu's trouble**
+
+- soft-base: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x4)
+- soft-head: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x4)
+
+**Guest: clock source**
+
+- soft-base: tsc (x2)
+- soft-head: tsc (x2)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- soft-base: 10 (x2)
+- soft-head: 10 (x2)
+
+**Guest: CPU flags**
+
+- soft-base: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x2)
+- soft-head: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x2)
+
+**Guest: CPUs, memory**
+
+- soft-base: 4 MemTotal:        2019572 kB; 4 MemTotal:        2019564 kB
+- soft-head: 4 MemTotal:        2019568 kB; 4 MemTotal:        2019572 kB
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft-base` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: base = ea98abeb727b6832badc5d49567445efeeb32674 head = 059f43cac616152cb94cedaed7fbd34cc00bdbdc
+
+**The host**: 8 boots, all behind the quiet gate, 8 of them after a wait; most steal in one: 0.01 % of the CPU time (access-soft-base-1-first). Each boot is in boots.tsv.
+
+**What didn't work**
+
+- round 1, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 1, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+=== END
+
+=== CHECK
+NOT publishable first-boot-s.json: 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable first-boot-host-cpu-seconds.json: 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable second-boot-s.json: 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable second-boot-host-cpu-seconds.json: 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable adb-push-of-200-mb-mib-s.json: 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+=== END
+[18:27:31] RULE first boot, s: 221.56 -> 220.10, -1.46 (-0.66 %), by chance -1.85 to -1.07 in 9 of 10; each round's difference -1.07 -1.85: NOT DONE: 2 of 8 rounds have both
+[18:27:31] RULE second boot, s: 81.94 -> 80.50, -1.44 (-1.75 %), by chance -2.72 to -0.15 in 9 of 10; each round's difference -2.72 -0.15: NOT DONE: 2 of 8 rounds have both
+[18:27:31] RULE adb push of 200 MB, MiB/s: 104.14 -> 102.54, -1.59 (-1.53 %), by chance -5.12 to +1.94 in 9 of 10; each round's difference -5.12 +1.94: nothing to look into
+[18:27:31] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.79, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:31:38] access-soft-base-3-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:31:38] 3 soft-base | first boot, s = 221.3
+[18:31:38] 3 soft-base | first boot, host CPU seconds = 416.1
+[18:31:38] 3 soft-base | the host's own other guests took, s of CPU = 0.08
+[18:31:38] 3 soft-base | to stop, s = 0.3433
+[18:31:38] 3 soft-base | all vCPUs' counters at the end of first: blocks, thousands = 6168
+[18:31:38] 3 soft-base | all vCPUs' counters at the end of first: lookups, thousands = 3.201e+04
+[18:31:38] 3 soft-base | all vCPUs' counters at the end of first: entries, thousands = 6.278e+04
+[18:31:42] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.83, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:33:32] access-soft-base-3-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:33:32] 3 soft-base | second boot, s = 84.33
+[18:33:32] 3 soft-base | second boot, host CPU seconds = 194.9
+[18:34:32] 3 soft-base | from a completed boot until it uses less than a core, s = 45.45
+[18:34:37] 3 soft-base | adb push of 200 MB, MiB/s = 92.83
+[18:34:39] 3 soft-base | adb push of 200 MB, MiB/s = 102.7
+[18:34:41] 3 soft-base | adb push of 200 MB, MiB/s = 97.48
+[18:34:44] BROKEN 3 soft-base asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[18:34:44] 3 soft-base | the host's own other guests took, s of CPU = 0.04
+[18:34:44] 3 soft-base | to stop, s = 0.4337
+[18:34:44] 3 soft-base | all vCPUs' counters at the end of econd: blocks, thousands = 6124
+[18:34:44] 3 soft-base | all vCPUs' counters at the end of econd: lookups, thousands = 4.306e+04
+[18:34:44] 3 soft-base | all vCPUs' counters at the end of econd: entries, thousands = 8.571e+04
+[18:34:45] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.06, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:39:01] access-soft-head-3-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:39:01] 3 soft-head | first boot, s = 225.6
+[18:39:01] 3 soft-head | first boot, host CPU seconds = 419.1
+[18:39:01] 3 soft-head | the host's own other guests took, s of CPU = 0.06
+[18:39:01] 3 soft-head | to stop, s = 0.2747
+[18:39:01] 3 soft-head | all vCPUs' counters at the end of first: blocks, thousands = 6187
+[18:39:01] 3 soft-head | all vCPUs' counters at the end of first: lookups, thousands = 3.187e+04
+[18:39:01] 3 soft-head | all vCPUs' counters at the end of first: entries, thousands = 6.284e+04
+[18:39:04] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.60, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:40:45] access-soft-head-3-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:40:45] 3 soft-head | second boot, s = 80.68
+[18:40:45] 3 soft-head | second boot, host CPU seconds = 187.3
+[18:41:45] 3 soft-head | from a completed boot until it uses less than a core, s = 45.38
+[18:41:49] 3 soft-head | adb push of 200 MB, MiB/s = 105.2
+[18:41:51] 3 soft-head | adb push of 200 MB, MiB/s = 99.6
+[18:41:53] 3 soft-head | adb push of 200 MB, MiB/s = 97.37
+[18:41:56] BROKEN 3 soft-head asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[18:41:56] 3 soft-head | the host's own other guests took, s of CPU = 0.03
+[18:41:56] 3 soft-head | to stop, s = 0.2732
+[18:41:56] 3 soft-head | all vCPUs' counters at the end of econd: blocks, thousands = 6144
+[18:41:56] 3 soft-head | all vCPUs' counters at the end of econd: lookups, thousands = 4.235e+04
+[18:41:56] 3 soft-head | all vCPUs' counters at the end of econd: entries, thousands = 8.493e+04
+
+=== TABLE
+## access, 3 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | soft-base | soft-head | soft-head / soft-base |  |
+|---|---|---|---|---|
+| first boot, s | 221.4 (221.4, 221.7, 221.3) | 220.3 (220.3, 219.9, 225.6) | 1.00 | level or not shown |
+| first boot, host CPU seconds | 413.2 (413.2, 411.9, 416.1) | 415.1 (415.1, 411.1, 419.1) | 1.00 | level or not shown |
+| second boot, s | 83.94 (83.94, 79.93, 84.33) | 80.68 (81.22, 79.78, 80.68) | 0.96 | level or not shown |
+| second boot, host CPU seconds | 194.2 (194.2, 183, 194.9) | 187.3 (188.4, 181.6, 187.3) | 0.96 | level or not shown |
+| adb push of 200 MB, MiB/s | 102.7 (105.6, 102.7, 97.48) | 100.5 (100.5, 104.6, 99.6) | 0.98 | level or not shown |
+| *Only to explain:* | | | | |
+| the host's own other guests took, s of CPU | 0.04 (0.035, 0.04, 0.06) | 0.04 (0.04, 0.04, 0.045) | 1.00 |  |
+| to stop, s | 0.2735 (0.2735, 0.2219, 0.3885) | 0.274 (0.2499, 0.3498, 0.274) | 1.00 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | 6168 (6160, 6209, 6168) | 6192 (6192, 6207, 6187) | 1.00 |  |
+| all vCPUs' counters at the end of first: lookups, thousands | 3.231e+04 (3.243e+04, 3.231e+04, 3.201e+04) | 3.199e+04 (3.249e+04, 3.199e+04, 3.187e+04) | 0.99 |  |
+| all vCPUs' counters at the end of first: entries, thousands | 6.278e+04 (6.277e+04, 6.294e+04, 6.278e+04) | 6.316e+04 (6.407e+04, 6.316e+04, 6.284e+04) | 1.01 |  |
+| from a completed boot until it uses less than a core, s | 45.41 (45.39, 45.41, 45.45) | 45.42 (50.43, 45.42, 45.38) | 1.00 |  |
+| all vCPUs' counters at the end of econd: blocks, thousands | 6124 (6137, 6118, 6124) | 6125 (6086, 6125, 6144) | 1.00 |  |
+| all vCPUs' counters at the end of econd: lookups, thousands | 4.306e+04 (4.216e+04, 4.42e+04, 4.306e+04) | 4.235e+04 (4.214e+04, 4.256e+04, 4.235e+04) | 0.98 |  |
+| all vCPUs' counters at the end of econd: entries, thousands | 8.571e+04 (8.407e+04, 8.648e+04, 8.571e+04) | 8.463e+04 (8.386e+04, 8.463e+04, 8.493e+04) | 0.99 |  |
+
+
+**Host: renderer**
+
+- soft-base: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x6)
+- soft-head: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x6)
+
+**The guest's CPU, as emu says**
+
+- soft-base: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x6)
+- soft-head: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x6)
+
+**emu's trouble**
+
+- soft-base: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x6)
+- soft-head: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x6)
+
+**Guest: clock source**
+
+- soft-base: tsc (x3)
+- soft-head: tsc (x3)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- soft-base: 10 (x3)
+- soft-head: 10 (x3)
+
+**Guest: CPU flags**
+
+- soft-base: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x3)
+- soft-head: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x3)
+
+**Guest: CPUs, memory**
+
+- soft-base: 4 MemTotal:        2019572 kB; 4 MemTotal:        2019564 kB; 4 MemTotal:        2019568 kB
+- soft-head: 4 MemTotal:        2019568 kB; 4 MemTotal:        2019572 kB (x2)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft-base` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: base = ea98abeb727b6832badc5d49567445efeeb32674 head = 059f43cac616152cb94cedaed7fbd34cc00bdbdc
+
+**The host**: 12 boots, all behind the quiet gate, 12 of them after a wait; most steal in one: 0.01 % of the CPU time (access-soft-base-3-first). Each boot is in boots.tsv.
+
+**What didn't work**
+
+- round 1, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 1, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 3, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 3, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+=== END
+
+=== CHECK
+publishable     first-boot-s.json
+publishable     first-boot-host-cpu-seconds.json
+publishable     second-boot-s.json
+publishable     second-boot-host-cpu-seconds.json
+publishable     adb-push-of-200-mb-mib-s.json
+=== END
+[18:41:57] RULE first boot, s: 221.38 -> 220.30, -1.07 (-0.49 %), by chance -1.85 to +4.29 in 9 of 10; each round's difference -1.07 -1.85 +4.29: NOT DONE: 3 of 8 rounds have both
+[18:41:57] RULE second boot, s: 83.94 -> 80.68, -3.26 (-3.88 %), by chance -3.65 to -0.15 in 9 of 10; each round's difference -2.72 -0.15 -3.65: NOT DONE: 3 of 8 rounds have both
+[18:41:57] RULE adb push of 200 MB, MiB/s: 102.69 -> 100.46, -2.23 (-2.17 %), by chance -5.12 to +2.12 in 9 of 10; each round's difference -5.12 +1.94 +2.12: nothing to look into
+[18:41:58] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.34, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:45:55] access-soft-head-4-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:45:55] 4 soft-head | first boot, s = 227
+[18:45:55] 4 soft-head | first boot, host CPU seconds = 420.4
+[18:45:55] 4 soft-head | the host's own other guests took, s of CPU = 0.05
+[18:45:55] 4 soft-head | to stop, s = 0.2214
+[18:45:55] 4 soft-head | all vCPUs' counters at the end of first: blocks, thousands = 6145
+[18:45:55] 4 soft-head | all vCPUs' counters at the end of first: lookups, thousands = 3.188e+04
+[18:45:55] 4 soft-head | all vCPUs' counters at the end of first: entries, thousands = 6.276e+04
+[18:45:58] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.51, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:47:36] access-soft-head-4-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:47:36] 4 soft-head | second boot, s = 82.62
+[18:47:36] 4 soft-head | second boot, host CPU seconds = 192.9
+[18:48:37] 4 soft-head | from a completed boot until it uses less than a core, s = 45.4
+[18:48:41] 4 soft-head | adb push of 200 MB, MiB/s = 102.5
+[18:48:43] 4 soft-head | adb push of 200 MB, MiB/s = 101.1
+[18:48:44] 4 soft-head | adb push of 200 MB, MiB/s = 106.8
+[18:48:47] BROKEN 4 soft-head asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[18:48:47] 4 soft-head | the host's own other guests took, s of CPU = 0.03
+[18:48:48] 4 soft-head | to stop, s = 0.3262
+[18:48:48] 4 soft-head | all vCPUs' counters at the end of econd: blocks, thousands = 6143
+[18:48:48] 4 soft-head | all vCPUs' counters at the end of econd: lookups, thousands = 4.335e+04
+[18:48:48] 4 soft-head | all vCPUs' counters at the end of econd: entries, thousands = 8.527e+04
+[18:48:48] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.54, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:52:43] access-soft-base-4-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:52:43] 4 soft-base | first boot, s = 219.9
+[18:52:43] 4 soft-base | first boot, host CPU seconds = 408.3
+[18:52:43] 4 soft-base | the host's own other guests took, s of CPU = 0.06
+[18:52:43] 4 soft-base | to stop, s = 0.241
+[18:52:44] 4 soft-base | all vCPUs' counters at the end of first: blocks, thousands = 6184
+[18:52:44] 4 soft-base | all vCPUs' counters at the end of first: lookups, thousands = 3.167e+04
+[18:52:44] 4 soft-base | all vCPUs' counters at the end of first: entries, thousands = 6.231e+04
+[18:52:46] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.72, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:54:25] access-soft-base-4-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:54:25] 4 soft-base | second boot, s = 78.86
+[18:54:25] 4 soft-base | second boot, host CPU seconds = 182.7
+[18:55:30] 4 soft-base | from a completed boot until it uses less than a core, s = 50.4
+[18:55:34] 4 soft-base | adb push of 200 MB, MiB/s = 111.1
+[18:55:36] 4 soft-base | adb push of 200 MB, MiB/s = 84.17
+[18:55:38] 4 soft-base | adb push of 200 MB, MiB/s = 106.4
+[18:55:41] BROKEN 4 soft-base asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[18:55:41] 4 soft-base | the host's own other guests took, s of CPU = 0.04
+[18:55:41] 4 soft-base | to stop, s = 0.3228
+[18:55:41] 4 soft-base | all vCPUs' counters at the end of econd: blocks, thousands = 6135
+[18:55:41] 4 soft-base | all vCPUs' counters at the end of econd: lookups, thousands = 4.227e+04
+[18:55:41] 4 soft-base | all vCPUs' counters at the end of econd: entries, thousands = 8.469e+04
+
+=== TABLE
+## access, 4 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | soft-base | soft-head | soft-head / soft-base |  |
+|---|---|---|---|---|
+| first boot, s | 221.3 (221.4, 221.7, 221.3, 219.9) | 222.9 (220.3, 219.9, 225.6, 227) | 1.01 | level or not shown |
+| first boot, host CPU seconds | 412.6 (413.2, 411.9, 416.1, 408.3) | 417.1 (415.1, 411.1, 419.1, 420.4) | 1.01 | level or not shown |
+| second boot, s | 81.94 (83.94, 79.93, 84.33, 78.86) | 80.95 (81.22, 79.78, 80.68, 82.62) | 0.99 | level or not shown |
+| second boot, host CPU seconds | 188.6 (194.2, 183, 194.9, 182.7) | 187.9 (188.4, 181.6, 187.3, 192.9) | 1.00 | level or not shown |
+| adb push of 200 MB, MiB/s | 104.1 (105.6, 102.7, 97.48, 106.4) | 101.5 (100.5, 104.6, 99.6, 102.5) | 0.97 | level or not shown |
+| *Only to explain:* | | | | |
+| the host's own other guests took, s of CPU | 0.045 (0.035, 0.04, 0.06, 0.05) | 0.04 (0.04, 0.04, 0.045, 0.04) | 0.89 |  |
+| to stop, s | 0.2777 (0.2735, 0.2219, 0.3885, 0.2819) | 0.2739 (0.2499, 0.3498, 0.274, 0.2738) | 0.99 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | 6176 (6160, 6209, 6168, 6184) | 6189 (6192, 6207, 6187, 6145) | 1.00 |  |
+| all vCPUs' counters at the end of first: lookups, thousands | 3.216e+04 (3.243e+04, 3.231e+04, 3.201e+04, 3.167e+04) | 3.193e+04 (3.249e+04, 3.199e+04, 3.187e+04, 3.188e+04) | 0.99 |  |
+| all vCPUs' counters at the end of first: entries, thousands | 6.277e+04 (6.277e+04, 6.294e+04, 6.278e+04, 6.231e+04) | 6.3e+04 (6.407e+04, 6.316e+04, 6.284e+04, 6.276e+04) | 1.00 |  |
+| from a completed boot until it uses less than a core, s | 45.43 (45.39, 45.41, 45.45, 50.4) | 45.41 (50.43, 45.42, 45.38, 45.4) | 1.00 |  |
+| all vCPUs' counters at the end of econd: blocks, thousands | 6129 (6137, 6118, 6124, 6135) | 6134 (6086, 6125, 6144, 6143) | 1.00 |  |
+| all vCPUs' counters at the end of econd: lookups, thousands | 4.267e+04 (4.216e+04, 4.42e+04, 4.306e+04, 4.227e+04) | 4.246e+04 (4.214e+04, 4.256e+04, 4.235e+04, 4.335e+04) | 1.00 |  |
+| all vCPUs' counters at the end of econd: entries, thousands | 8.52e+04 (8.407e+04, 8.648e+04, 8.571e+04, 8.469e+04) | 8.478e+04 (8.386e+04, 8.463e+04, 8.493e+04, 8.527e+04) | 1.00 |  |
+
+
+**Host: renderer**
+
+- soft-base: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x8)
+- soft-head: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x8)
+
+**The guest's CPU, as emu says**
+
+- soft-base: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x8)
+- soft-head: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x8)
+
+**emu's trouble**
+
+- soft-base: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x8)
+- soft-head: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x8)
+
+**Guest: clock source**
+
+- soft-base: tsc (x4)
+- soft-head: tsc (x4)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- soft-base: 10 (x4)
+- soft-head: 10 (x4)
+
+**Guest: CPU flags**
+
+- soft-base: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x4)
+- soft-head: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x4)
+
+**Guest: CPUs, memory**
+
+- soft-base: 4 MemTotal:        2019572 kB (x2); 4 MemTotal:        2019564 kB; 4 MemTotal:        2019568 kB
+- soft-head: 4 MemTotal:        2019568 kB; 4 MemTotal:        2019572 kB (x3)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft-base` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: base = ea98abeb727b6832badc5d49567445efeeb32674 head = 059f43cac616152cb94cedaed7fbd34cc00bdbdc
+
+**The host**: 16 boots, all behind the quiet gate, 16 of them after a wait; most steal in one: 0.01 % of the CPU time (access-soft-base-3-first). Each boot is in boots.tsv.
+
+**What didn't work**
+
+- round 1, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 1, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 3, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 3, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 4, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 4, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+=== END
+
+=== CHECK
+publishable     first-boot-s.json
+publishable     first-boot-host-cpu-seconds.json
+publishable     second-boot-s.json
+publishable     second-boot-host-cpu-seconds.json
+publishable     adb-push-of-200-mb-mib-s.json
+=== END
+[18:55:42] RULE first boot, s: 221.32 -> 222.93, +1.61 (+0.73 %), by chance -1.85 to +5.71 in 9 of 10; each round's difference -1.07 -1.85 +4.29 +7.14: NOT DONE: 4 of 8 rounds have both
+[18:55:42] RULE second boot, s: 81.94 -> 80.95, -0.98 (-1.20 %), by chance -3.46 to +2.53 in 9 of 10; each round's difference -2.72 -0.15 -3.65 +3.76: NOT DONE: 4 of 8 rounds have both
+[18:55:42] RULE adb push of 200 MB, MiB/s: 104.14 -> 101.47, -2.67 (-2.56 %), by chance -5.12 to +2.03 in 9 of 10; each round's difference -5.12 +1.94 +2.12 -3.88: nothing to look into
+[18:55:42] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.04, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[18:59:22] access-soft-base-5-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:59:22] 5 soft-base | first boot, s = 214.5
+[18:59:22] 5 soft-base | first boot, host CPU seconds = 401.3
+[18:59:22] 5 soft-base | the host's own other guests took, s of CPU = 0.05
+[18:59:22] 5 soft-base | to stop, s = 0.3865
+[18:59:23] 5 soft-base | all vCPUs' counters at the end of first: blocks, thousands = 6177
+[18:59:23] 5 soft-base | all vCPUs' counters at the end of first: lookups, thousands = 3.076e+04
+[18:59:23] 5 soft-base | all vCPUs' counters at the end of first: entries, thousands = 6.12e+04
+[18:59:25] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.57, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[19:01:03] access-soft-base-5-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:01:03] 5 soft-base | second boot, s = 77.29
+[19:01:03] 5 soft-base | second boot, host CPU seconds = 179.9
+[19:01:58] 5 soft-base | from a completed boot until it uses less than a core, s = 40.33
+[19:02:02] 5 soft-base | adb push of 200 MB, MiB/s = 101.7
+[19:02:04] 5 soft-base | adb push of 200 MB, MiB/s = 105.8
+[19:02:06] 5 soft-base | adb push of 200 MB, MiB/s = 119
+[19:02:08] BROKEN 5 soft-base asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[19:02:08] 5 soft-base | the host's own other guests took, s of CPU = 0.02
+[19:02:09] 5 soft-base | to stop, s = 0.3732
+[19:02:09] 5 soft-base | all vCPUs' counters at the end of econd: blocks, thousands = 6144
+[19:02:09] 5 soft-base | all vCPUs' counters at the end of econd: lookups, thousands = 4.556e+04
+[19:02:09] 5 soft-base | all vCPUs' counters at the end of econd: entries, thousands = 8.769e+04
+[19:02:09] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.99, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[19:06:11] access-soft-head-5-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:06:11] 5 soft-head | first boot, s = 216.4
+[19:06:11] 5 soft-head | first boot, host CPU seconds = 405
+[19:06:11] 5 soft-head | the host's own other guests took, s of CPU = 0.07
+[19:06:11] 5 soft-head | to stop, s = 0.282
+[19:06:11] 5 soft-head | all vCPUs' counters at the end of first: blocks, thousands = 6147
+[19:06:11] 5 soft-head | all vCPUs' counters at the end of first: lookups, thousands = 3.199e+04
+[19:06:11] 5 soft-head | all vCPUs' counters at the end of first: entries, thousands = 6.484e+04
+[19:06:14] waiting for a quiet host (1 of 900 s): load: the 1-minute load is 2.82, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[19:07:57] access-soft-head-5-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:07:57] 5 soft-head | second boot, s = 77.54
+[19:07:57] 5 soft-head | second boot, host CPU seconds = 177.9
+[19:09:02] 5 soft-head | from a completed boot until it uses less than a core, s = 50.4
+[19:09:06] 5 soft-head | adb push of 200 MB, MiB/s = 95.08
+[19:09:08] 5 soft-head | adb push of 200 MB, MiB/s = 110.2
+[19:09:10] 5 soft-head | adb push of 200 MB, MiB/s = 99.44
+[19:09:13] BROKEN 5 soft-head asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[19:09:13] 5 soft-head | the host's own other guests took, s of CPU = 0.03
+[19:09:13] 5 soft-head | to stop, s = 0.3714
+[19:09:13] 5 soft-head | all vCPUs' counters at the end of econd: blocks, thousands = 6113
+[19:09:13] 5 soft-head | all vCPUs' counters at the end of econd: lookups, thousands = 4.173e+04
+[19:09:13] 5 soft-head | all vCPUs' counters at the end of econd: entries, thousands = 8.409e+04
+
+=== TABLE
+## access, 5 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | soft-base | soft-head | soft-head / soft-base |  |
+|---|---|---|---|---|
+| first boot, s | 221.3 (221.4, 221.7, 221.3, 219.9, 214.5) | 220.3 (220.3, 219.9, 225.6, 227, 216.4) | 1.00 | level or not shown |
+| first boot, host CPU seconds | 411.9 (413.2, 411.9, 416.1, 408.3, 401.3) | 415.1 (415.1, 411.1, 419.1, 420.4, 405) | 1.01 | level or not shown |
+| second boot, s | 79.93 (83.94, 79.93, 84.33, 78.86, 77.29) | 80.68 (81.22, 79.78, 80.68, 82.62, 77.54) | 1.01 | level or not shown |
+| second boot, host CPU seconds | 183 (194.2, 183, 194.9, 182.7, 179.9) | 187.3 (188.4, 181.6, 187.3, 192.9, 177.9) | 1.02 | level or not shown |
+| adb push of 200 MB, MiB/s | 105.6 (105.6, 102.7, 97.48, 106.4, 105.8) | 100.5 (100.5, 104.6, 99.6, 102.5, 99.44) | 0.95 | level or not shown |
+| *Only to explain:* | | | | |
+| the host's own other guests took, s of CPU | 0.04 (0.035, 0.04, 0.06, 0.05, 0.035) | 0.04 (0.04, 0.04, 0.045, 0.04, 0.05) | 1.00 |  |
+| to stop, s | 0.2819 (0.2735, 0.2219, 0.3885, 0.2819, 0.3799) | 0.274 (0.2499, 0.3498, 0.274, 0.2738, 0.3267) | 0.97 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | 6177 (6160, 6209, 6168, 6184, 6177) | 6187 (6192, 6207, 6187, 6145, 6147) | 1.00 |  |
+| all vCPUs' counters at the end of first: lookups, thousands | 3.201e+04 (3.243e+04, 3.231e+04, 3.201e+04, 3.167e+04, 3.076e+04) | 3.199e+04 (3.249e+04, 3.199e+04, 3.187e+04, 3.188e+04, 3.199e+04) | 1.00 |  |
+| all vCPUs' counters at the end of first: entries, thousands | 6.277e+04 (6.277e+04, 6.294e+04, 6.278e+04, 6.231e+04, 6.12e+04) | 6.316e+04 (6.407e+04, 6.316e+04, 6.284e+04, 6.276e+04, 6.484e+04) | 1.01 |  |
+| from a completed boot until it uses less than a core, s | 45.41 (45.39, 45.41, 45.45, 50.4, 40.33) | 45.42 (50.43, 45.42, 45.38, 45.4, 50.4) | 1.00 |  |
+| all vCPUs' counters at the end of econd: blocks, thousands | 6135 (6137, 6118, 6124, 6135, 6144) | 6125 (6086, 6125, 6144, 6143, 6113) | 1.00 |  |
+| all vCPUs' counters at the end of econd: lookups, thousands | 4.306e+04 (4.216e+04, 4.42e+04, 4.306e+04, 4.227e+04, 4.556e+04) | 4.235e+04 (4.214e+04, 4.256e+04, 4.235e+04, 4.335e+04, 4.173e+04) | 0.98 |  |
+| all vCPUs' counters at the end of econd: entries, thousands | 8.571e+04 (8.407e+04, 8.648e+04, 8.571e+04, 8.469e+04, 8.769e+04) | 8.463e+04 (8.386e+04, 8.463e+04, 8.493e+04, 8.527e+04, 8.409e+04) | 0.99 |  |
+
+
+**Host: renderer**
+
+- soft-base: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x10)
+- soft-head: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x10)
+
+**The guest's CPU, as emu says**
+
+- soft-base: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x10)
+- soft-head: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x10)
+
+**emu's trouble**
+
+- soft-base: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x10)
+- soft-head: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x10)
+
+**Guest: clock source**
+
+- soft-base: tsc (x5)
+- soft-head: tsc (x5)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- soft-base: 10 (x5)
+- soft-head: 10 (x5)
+
+**Guest: CPU flags**
+
+- soft-base: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x5)
+- soft-head: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x5)
+
+**Guest: CPUs, memory**
+
+- soft-base: 4 MemTotal:        2019572 kB (x2); 4 MemTotal:        2019564 kB; 4 MemTotal:        2019568 kB; 4 MemTotal:        2019580 kB
+- soft-head: 4 MemTotal:        2019568 kB; 4 MemTotal:        2019572 kB (x4)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft-base` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: base = ea98abeb727b6832badc5d49567445efeeb32674 head = 059f43cac616152cb94cedaed7fbd34cc00bdbdc
+
+**The host**: 20 boots, all behind the quiet gate, 20 of them after a wait; most steal in one: 0.01 % of the CPU time (access-soft-base-3-first). Each boot is in boots.tsv.
+
+**What didn't work**
+
+- round 1, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 1, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 3, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 3, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 4, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 4, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 5, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 5, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+=== END
+
+=== CHECK
+publishable     first-boot-s.json
+publishable     first-boot-host-cpu-seconds.json
+publishable     second-boot-s.json
+publishable     second-boot-host-cpu-seconds.json
+publishable     adb-push-of-200-mb-mib-s.json
+=== END
+[19:09:14] RULE first boot, s: 221.26 -> 220.30, -0.96 (-0.43 %), by chance -1.85 to +7.14 in 9 of 10; each round's difference -1.07 -1.85 +4.29 +7.14 +1.85: NOT DONE: 5 of 8 rounds have both
+[19:09:14] RULE second boot, s: 79.93 -> 80.68, +0.75 (+0.94 %), by chance -3.65 to +3.76 in 9 of 10; each round's difference -2.72 -0.15 -3.65 +3.76 +0.25: NOT DONE: 5 of 8 rounds have both
+[19:09:14] RULE adb push of 200 MB, MiB/s: 105.58 -> 100.46, -5.12 (-4.85 %), by chance -6.40 to +2.12 in 9 of 10; each round's difference -5.12 +1.94 +2.12 -3.88 -6.40: nothing to look into
+[19:09:14] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.21, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[19:13:07] access-soft-head-6-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:13:07] 6 soft-head | first boot, s = 222.8
+[19:13:07] 6 soft-head | first boot, host CPU seconds = 407.7
+[19:13:07] 6 soft-head | the host's own other guests took, s of CPU = 0.04
+[19:13:08] 6 soft-head | to stop, s = 0.2822
+[19:13:08] 6 soft-head | all vCPUs' counters at the end of first: blocks, thousands = 6153
+[19:13:08] 6 soft-head | all vCPUs' counters at the end of first: lookups, thousands = 3.228e+04
+[19:13:08] 6 soft-head | all vCPUs' counters at the end of first: entries, thousands = 6.268e+04
+[19:13:10] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.68, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[19:14:49] access-soft-head-6-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:14:49] 6 soft-head | second boot, s = 78.56
+[19:14:49] 6 soft-head | second boot, host CPU seconds = 182.1
+[19:15:54] 6 soft-head | from a completed boot until it uses less than a core, s = 50.4
+[19:15:58] 6 soft-head | adb push of 200 MB, MiB/s = 119.3
+[19:16:00] 6 soft-head | adb push of 200 MB, MiB/s = 110.8
+[19:16:02] 6 soft-head | adb push of 200 MB, MiB/s = 103.3
+[19:16:04] BROKEN 6 soft-head asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[19:16:04] 6 soft-head | the host's own other guests took, s of CPU = 0.03
+[19:16:05] 6 soft-head | to stop, s = 0.3263
+[19:16:05] 6 soft-head | all vCPUs' counters at the end of econd: blocks, thousands = 6090
+[19:16:05] 6 soft-head | all vCPUs' counters at the end of econd: lookups, thousands = 4.241e+04
+[19:16:05] 6 soft-head | all vCPUs' counters at the end of econd: entries, thousands = 8.409e+04
+[19:16:05] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.22, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[19:20:01] access-soft-base-6-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:20:01] 6 soft-base | first boot, s = 225.7
+[19:20:01] 6 soft-base | first boot, host CPU seconds = 421.8
+[19:20:01] 6 soft-base | the host's own other guests took, s of CPU = 0.06
+[19:20:01] 6 soft-base | to stop, s = 0.2714
+[19:20:02] 6 soft-base | all vCPUs' counters at the end of first: blocks, thousands = 6159
+[19:20:02] 6 soft-base | all vCPUs' counters at the end of first: lookups, thousands = 3.356e+04
+[19:20:02] 6 soft-base | all vCPUs' counters at the end of first: entries, thousands = 6.455e+04
+[19:20:04] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.84, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[19:21:45] access-soft-base-6-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:21:45] 6 soft-base | second boot, s = 80.74
+[19:21:45] 6 soft-base | second boot, host CPU seconds = 186.9
+[19:22:50] 6 soft-base | from a completed boot until it uses less than a core, s = 50.46
+[19:22:55] 6 soft-base | adb push of 200 MB, MiB/s = 95.17
+[19:22:57] 6 soft-base | adb push of 200 MB, MiB/s = 102.9
+[19:22:59] 6 soft-base | adb push of 200 MB, MiB/s = 102.6
+[19:23:01] BROKEN 6 soft-base asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[19:23:01] 6 soft-base | the host's own other guests took, s of CPU = 0.03
+[19:23:02] 6 soft-base | to stop, s = 0.3219
+[19:23:02] 6 soft-base | all vCPUs' counters at the end of econd: blocks, thousands = 6137
+[19:23:02] 6 soft-base | all vCPUs' counters at the end of econd: lookups, thousands = 4.3e+04
+[19:23:02] 6 soft-base | all vCPUs' counters at the end of econd: entries, thousands = 8.515e+04
+
+=== TABLE
+## access, 6 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | soft-base | soft-head | soft-head / soft-base |  |
+|---|---|---|---|---|
+| first boot, s | 221.3 (221.4, 221.7, 221.3, 219.9, 214.5, 225.7) | 221.5 (220.3, 219.9, 225.6, 227, 216.4, 222.8) | 1.00 | level or not shown |
+| first boot, host CPU seconds | 412.6 (413.2, 411.9, 416.1, 408.3, 401.3, 421.8) | 413.1 (415.1, 411.1, 419.1, 420.4, 405, 407.7) | 1.00 | level or not shown |
+| second boot, s | 80.33 (83.94, 79.93, 84.33, 78.86, 77.29, 80.74) | 80.23 (81.22, 79.78, 80.68, 82.62, 77.54, 78.56) | 1.00 | level or not shown |
+| second boot, host CPU seconds | 185 (194.2, 183, 194.9, 182.7, 179.9, 186.9) | 184.7 (188.4, 181.6, 187.3, 192.9, 177.9, 182.1) | 1.00 | level or not shown |
+| adb push of 200 MB, MiB/s | 104.1 (105.6, 102.7, 97.48, 106.4, 105.8, 102.6) | 101.5 (100.5, 104.6, 99.6, 102.5, 99.44, 110.8) | 0.97 | level or not shown |
+| *Only to explain:* | | | | |
+| the host's own other guests took, s of CPU | 0.0425 (0.035, 0.04, 0.06, 0.05, 0.035, 0.045) | 0.04 (0.04, 0.04, 0.045, 0.04, 0.05, 0.035) | 0.94 |  |
+| to stop, s | 0.2893 (0.2735, 0.2219, 0.3885, 0.2819, 0.3799, 0.2966) | 0.2891 (0.2499, 0.3498, 0.274, 0.2738, 0.3267, 0.3042) | 1.00 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | 6172 (6160, 6209, 6168, 6184, 6177, 6159) | 6170 (6192, 6207, 6187, 6145, 6147, 6153) | 1.00 |  |
+| all vCPUs' counters at the end of first: lookups, thousands | 3.216e+04 (3.243e+04, 3.231e+04, 3.201e+04, 3.167e+04, 3.076e+04, 3.356e+04) | 3.199e+04 (3.249e+04, 3.199e+04, 3.187e+04, 3.188e+04, 3.199e+04, 3.228e+04) | 0.99 |  |
+| all vCPUs' counters at the end of first: entries, thousands | 6.277e+04 (6.277e+04, 6.294e+04, 6.278e+04, 6.231e+04, 6.12e+04, 6.455e+04) | 6.3e+04 (6.407e+04, 6.316e+04, 6.284e+04, 6.276e+04, 6.484e+04, 6.268e+04) | 1.00 |  |
+| from a completed boot until it uses less than a core, s | 45.43 (45.39, 45.41, 45.45, 50.4, 40.33, 50.46) | 47.91 (50.43, 45.42, 45.38, 45.4, 50.4, 50.4) | 1.05 |  |
+| all vCPUs' counters at the end of econd: blocks, thousands | 6136 (6137, 6118, 6124, 6135, 6144, 6137) | 6119 (6086, 6125, 6144, 6143, 6113, 6090) | 1.00 |  |
+| all vCPUs' counters at the end of econd: lookups, thousands | 4.303e+04 (4.216e+04, 4.42e+04, 4.306e+04, 4.227e+04, 4.556e+04, 4.3e+04) | 4.238e+04 (4.214e+04, 4.256e+04, 4.235e+04, 4.335e+04, 4.173e+04, 4.241e+04) | 0.98 |  |
+| all vCPUs' counters at the end of econd: entries, thousands | 8.543e+04 (8.407e+04, 8.648e+04, 8.571e+04, 8.469e+04, 8.769e+04, 8.515e+04) | 8.436e+04 (8.386e+04, 8.463e+04, 8.493e+04, 8.527e+04, 8.409e+04, 8.409e+04) | 0.99 |  |
+
+
+**Host: renderer**
+
+- soft-base: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x12)
+- soft-head: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x12)
+
+**The guest's CPU, as emu says**
+
+- soft-base: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x12)
+- soft-head: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x12)
+
+**emu's trouble**
+
+- soft-base: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x12)
+- soft-head: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x12)
+
+**Guest: clock source**
+
+- soft-base: tsc (x6)
+- soft-head: tsc (x6)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- soft-base: 10 (x6)
+- soft-head: 10 (x6)
+
+**Guest: CPU flags**
+
+- soft-base: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x6)
+- soft-head: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x6)
+
+**Guest: CPUs, memory**
+
+- soft-base: 4 MemTotal:        2019572 kB (x2); 4 MemTotal:        2019564 kB (x2); 4 MemTotal:        2019568 kB; 4 MemTotal:        2019580 kB
+- soft-head: 4 MemTotal:        2019568 kB; 4 MemTotal:        2019572 kB (x5)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft-base` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: base = ea98abeb727b6832badc5d49567445efeeb32674 head = 059f43cac616152cb94cedaed7fbd34cc00bdbdc
+
+**The host**: 24 boots, all behind the quiet gate, 24 of them after a wait; most steal in one: 0.01 % of the CPU time (access-soft-base-3-first). Each boot is in boots.tsv.
+
+**What didn't work**
+
+- round 1, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 1, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 3, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 3, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 4, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 4, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 5, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 5, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 6, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 6, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+=== END
+
+=== CHECK
+publishable     first-boot-s.json
+publishable     first-boot-host-cpu-seconds.json
+publishable     second-boot-s.json
+publishable     second-boot-host-cpu-seconds.json
+publishable     adb-push-of-200-mb-mib-s.json
+=== END
+[19:23:03] RULE first boot, s: 221.32 -> 221.54, +0.22 (+0.10 %), by chance -1.67 to +4.98 in 9 of 10; each round's difference -1.07 -1.85 +4.29 +7.14 +1.85 -2.95: NOT DONE: 6 of 8 rounds have both
+[19:23:03] RULE second boot, s: 80.33 -> 80.23, -0.10 (-0.13 %), by chance -3.18 to +2.09 in 9 of 10; each round's difference -2.72 -0.15 -3.65 +3.76 +0.25 -2.18: NOT DONE: 6 of 8 rounds have both
+[19:23:03] RULE adb push of 200 MB, MiB/s: 104.14 -> 101.47, -2.67 (-2.56 %), by chance -5.76 to +3.08 in 9 of 10; each round's difference -5.12 +1.94 +2.12 -3.88 -6.40 +8.27: nothing to look into
+[19:26:49] access-soft-base-7-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:26:49] 7 soft-base | first boot, s = 226
+[19:26:49] 7 soft-base | first boot, host CPU seconds = 419.2
+[19:26:49] 7 soft-base | the host's own other guests took, s of CPU = 0.06
+[19:26:49] 7 soft-base | to stop, s = 0.177
+[19:26:49] 7 soft-base | all vCPUs' counters at the end of first: blocks, thousands = 6178
+[19:26:49] 7 soft-base | all vCPUs' counters at the end of first: lookups, thousands = 3.339e+04
+[19:26:49] 7 soft-base | all vCPUs' counters at the end of first: entries, thousands = 6.58e+04
+[19:26:52] waiting for a quiet host (1 of 900 s): load: the 1-minute load is 2.66, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[19:28:33] access-soft-base-7-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:28:33] 7 soft-base | second boot, s = 81.07
+[19:28:33] 7 soft-base | second boot, host CPU seconds = 188.4
+[19:29:33] 7 soft-base | from a completed boot until it uses less than a core, s = 45.39
+[19:29:38] 7 soft-base | adb push of 200 MB, MiB/s = 91.79
+[19:29:40] 7 soft-base | adb push of 200 MB, MiB/s = 86.27
+[19:29:42] 7 soft-base | adb push of 200 MB, MiB/s = 99.42
+[19:29:45] BROKEN 7 soft-base asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[19:29:45] 7 soft-base | the host's own other guests took, s of CPU = 0.03
+[19:29:45] 7 soft-base | to stop, s = 0.3193
+[19:29:45] 7 soft-base | all vCPUs' counters at the end of econd: blocks, thousands = 6149
+[19:29:45] 7 soft-base | all vCPUs' counters at the end of econd: lookups, thousands = 4.46e+04
+[19:29:45] 7 soft-base | all vCPUs' counters at the end of econd: entries, thousands = 8.723e+04
+[19:29:46] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.41, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[19:34:03] access-soft-head-7-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:34:03] 7 soft-head | first boot, s = 241.7
+[19:34:03] 7 soft-head | first boot, host CPU seconds = 454
+[19:34:03] 7 soft-head | the host's own other guests took, s of CPU = 0.09
+[19:34:03] 7 soft-head | to stop, s = 0.3737
+[19:34:03] 7 soft-head | all vCPUs' counters at the end of first: blocks, thousands = 6162
+[19:34:03] 7 soft-head | all vCPUs' counters at the end of first: lookups, thousands = 3.239e+04
+[19:34:03] 7 soft-head | all vCPUs' counters at the end of first: entries, thousands = 6.349e+04
+[19:34:06] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.74, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[19:35:55] access-soft-head-7-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:35:55] 7 soft-head | second boot, s = 88.14
+[19:35:55] 7 soft-head | second boot, host CPU seconds = 206
+[19:37:00] 7 soft-head | from a completed boot until it uses less than a core, s = 50.43
+[19:37:05] 7 soft-head | adb push of 200 MB, MiB/s = 86.86
+[19:37:07] 7 soft-head | adb push of 200 MB, MiB/s = 107
+[19:37:09] 7 soft-head | adb push of 200 MB, MiB/s = 100.9
+[19:37:12] BROKEN 7 soft-head asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[19:37:12] 7 soft-head | the host's own other guests took, s of CPU = 0.04
+[19:37:12] 7 soft-head | to stop, s = 0.4782
+[19:37:12] 7 soft-head | all vCPUs' counters at the end of econd: blocks, thousands = 6160
+[19:37:12] 7 soft-head | all vCPUs' counters at the end of econd: lookups, thousands = 4.408e+04
+[19:37:12] 7 soft-head | all vCPUs' counters at the end of econd: entries, thousands = 8.738e+04
+
+=== TABLE
+## access, 7 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | soft-base | soft-head | soft-head / soft-base |  |
+|---|---|---|---|---|
+| first boot, s | 221.4 (221.4, 221.7, 221.3, 219.9, 214.5, 225.7, 226) | 222.8 (220.3, 219.9, 225.6, 227, 216.4, 222.8, 241.7) | 1.01 | level or not shown |
+| first boot, host CPU seconds | 413.2 (413.2, 411.9, 416.1, 408.3, 401.3, 421.8, 419.2) | 415.1 (415.1, 411.1, 419.1, 420.4, 405, 407.7, 454) | 1.00 | level or not shown |
+| second boot, s | 80.74 (83.94, 79.93, 84.33, 78.86, 77.29, 80.74, 81.07) | 80.68 (81.22, 79.78, 80.68, 82.62, 77.54, 78.56, 88.14) | 1.00 | level or not shown |
+| second boot, host CPU seconds | 186.9 (194.2, 183, 194.9, 182.7, 179.9, 186.9, 188.4) | 187.3 (188.4, 181.6, 187.3, 192.9, 177.9, 182.1, 206) | 1.00 | level or not shown |
+| adb push of 200 MB, MiB/s | 102.7 (105.6, 102.7, 97.48, 106.4, 105.8, 102.6, 91.79) | 100.9 (100.5, 104.6, 99.6, 102.5, 99.44, 110.8, 100.9) | 0.98 | level or not shown |
+| *Only to explain:* | | | | |
+| the host's own other guests took, s of CPU | 0.045 (0.035, 0.04, 0.06, 0.05, 0.035, 0.045, 0.045) | 0.04 (0.04, 0.04, 0.045, 0.04, 0.05, 0.035, 0.065) | 0.89 |  |
+| to stop, s | 0.2819 (0.2735, 0.2219, 0.3885, 0.2819, 0.3799, 0.2966, 0.2482) | 0.3042 (0.2499, 0.3498, 0.274, 0.2738, 0.3267, 0.3042, 0.4259) | 1.08 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | 6177 (6160, 6209, 6168, 6184, 6177, 6159, 6178) | 6162 (6192, 6207, 6187, 6145, 6147, 6153, 6162) | 1.00 |  |
+| all vCPUs' counters at the end of first: lookups, thousands | 3.231e+04 (3.243e+04, 3.231e+04, 3.201e+04, 3.167e+04, 3.076e+04, 3.356e+04, 3.339e+04) | 3.199e+04 (3.249e+04, 3.199e+04, 3.187e+04, 3.188e+04, 3.199e+04, 3.228e+04, 3.239e+04) | 0.99 |  |
+| all vCPUs' counters at the end of first: entries, thousands | 6.278e+04 (6.277e+04, 6.294e+04, 6.278e+04, 6.231e+04, 6.12e+04, 6.455e+04, 6.58e+04) | 6.316e+04 (6.407e+04, 6.316e+04, 6.284e+04, 6.276e+04, 6.484e+04, 6.268e+04, 6.349e+04) | 1.01 |  |
+| from a completed boot until it uses less than a core, s | 45.41 (45.39, 45.41, 45.45, 50.4, 40.33, 50.46, 45.39) | 50.4 (50.43, 45.42, 45.38, 45.4, 50.4, 50.4, 50.43) | 1.11 |  |
+| all vCPUs' counters at the end of econd: blocks, thousands | 6137 (6137, 6118, 6124, 6135, 6144, 6137, 6149) | 6125 (6086, 6125, 6144, 6143, 6113, 6090, 6160) | 1.00 |  |
+| all vCPUs' counters at the end of econd: lookups, thousands | 4.306e+04 (4.216e+04, 4.42e+04, 4.306e+04, 4.227e+04, 4.556e+04, 4.3e+04, 4.46e+04) | 4.241e+04 (4.214e+04, 4.256e+04, 4.235e+04, 4.335e+04, 4.173e+04, 4.241e+04, 4.408e+04) | 0.98 |  |
+| all vCPUs' counters at the end of econd: entries, thousands | 8.571e+04 (8.407e+04, 8.648e+04, 8.571e+04, 8.469e+04, 8.769e+04, 8.515e+04, 8.723e+04) | 8.463e+04 (8.386e+04, 8.463e+04, 8.493e+04, 8.527e+04, 8.409e+04, 8.409e+04, 8.738e+04) | 0.99 |  |
+
+
+**Host: renderer**
+
+- soft-base: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x14)
+- soft-head: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x14)
+
+**The guest's CPU, as emu says**
+
+- soft-base: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x14)
+- soft-head: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x14)
+
+**emu's trouble**
+
+- soft-base: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x14)
+- soft-head: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x14)
+
+**Guest: clock source**
+
+- soft-base: tsc (x7)
+- soft-head: tsc (x7)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- soft-base: 10 (x7)
+- soft-head: 10 (x7)
+
+**Guest: CPU flags**
+
+- soft-base: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x7)
+- soft-head: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x7)
+
+**Guest: CPUs, memory**
+
+- soft-base: 4 MemTotal:        2019572 kB (x3); 4 MemTotal:        2019564 kB (x2); 4 MemTotal:        2019568 kB; 4 MemTotal:        2019580 kB
+- soft-head: 4 MemTotal:        2019568 kB (x2); 4 MemTotal:        2019572 kB (x5)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft-base` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: base = ea98abeb727b6832badc5d49567445efeeb32674 head = 059f43cac616152cb94cedaed7fbd34cc00bdbdc
+
+**The host**: 28 boots, all behind the quiet gate, 27 of them after a wait; most steal in one: 0.01 % of the CPU time (access-soft-base-3-first). Each boot is in boots.tsv.
+
+**What didn't work**
+
+- round 1, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 1, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 3, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 3, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 4, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 4, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 5, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 5, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 6, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 6, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 7, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 7, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+=== END
+
+=== CHECK
+publishable     first-boot-s.json
+publishable     first-boot-host-cpu-seconds.json
+publishable     second-boot-s.json
+publishable     second-boot-host-cpu-seconds.json
+publishable     adb-push-of-200-mb-mib-s.json
+=== END
+[19:37:13] RULE first boot, s: 221.38 -> 222.79, +1.41 (+0.64 %), by chance -2.95 to +5.76 in 9 of 10; each round's difference -1.07 -1.85 +4.29 +7.14 +1.85 -2.95 +15.76: NOT DONE: 7 of 8 rounds have both
+[19:37:13] RULE second boot, s: 80.74 -> 80.68, -0.05 (-0.07 %), by chance -3.26 to +2.69 in 9 of 10; each round's difference -2.72 -0.15 -3.65 +3.76 +0.25 -2.18 +7.07: NOT DONE: 7 of 8 rounds have both
+[19:37:13] RULE adb push of 200 MB, MiB/s: 102.69 -> 100.87, -1.81 (-1.77 %), by chance -5.98 to +3.39 in 9 of 10; each round's difference -5.12 +1.94 +2.12 -3.88 -6.40 +8.27 +9.09: nothing to look into
+[19:37:14] waiting for a quiet host (1 of 900 s): load: the 1-minute load is 2.59, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[19:41:31] access-soft-head-8-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:41:31] 8 soft-head | first boot, s = 237
+[19:41:31] 8 soft-head | first boot, host CPU seconds = 449.1
+[19:41:31] 8 soft-head | the host's own other guests took, s of CPU = 0.06
+[19:41:31] 8 soft-head | to stop, s = 0.1806
+[19:41:31] 8 soft-head | all vCPUs' counters at the end of first: blocks, thousands = 6193
+[19:41:31] 8 soft-head | all vCPUs' counters at the end of first: lookups, thousands = 3.242e+04
+[19:41:31] 8 soft-head | all vCPUs' counters at the end of first: entries, thousands = 6.35e+04
+[19:41:34] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.25, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[19:43:25] access-soft-head-8-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:43:25] 8 soft-head | second boot, s = 80.27
+[19:43:25] 8 soft-head | second boot, host CPU seconds = 186.2
+[19:44:30] 8 soft-head | from a completed boot until it uses less than a core, s = 50.45
+[19:44:35] 8 soft-head | adb push of 200 MB, MiB/s = 102.6
+[19:44:37] 8 soft-head | adb push of 200 MB, MiB/s = 100.4
+[19:44:39] 8 soft-head | adb push of 200 MB, MiB/s = 97.95
+[19:44:42] BROKEN 8 soft-head asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[19:44:42] 8 soft-head | the host's own other guests took, s of CPU = 0.03
+[19:44:42] 8 soft-head | to stop, s = 0.2775
+[19:44:42] 8 soft-head | all vCPUs' counters at the end of econd: blocks, thousands = 6140
+[19:44:42] 8 soft-head | all vCPUs' counters at the end of econd: lookups, thousands = 4.367e+04
+[19:44:42] 8 soft-head | all vCPUs' counters at the end of econd: entries, thousands = 8.652e+04
+[19:44:42] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.33, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[19:48:42] access-soft-base-8-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:48:42] 8 soft-base | first boot, s = 229
+[19:48:42] 8 soft-base | first boot, host CPU seconds = 426.8
+[19:48:42] 8 soft-base | the host's own other guests took, s of CPU = 0.07
+[19:48:42] 8 soft-base | to stop, s = 0.272
+[19:48:42] 8 soft-base | all vCPUs' counters at the end of first: blocks, thousands = 6188
+[19:48:42] 8 soft-base | all vCPUs' counters at the end of first: lookups, thousands = 3.249e+04
+[19:48:42] 8 soft-base | all vCPUs' counters at the end of first: entries, thousands = 6.296e+04
+[19:48:45] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.94, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[19:50:39] access-soft-base-8-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:50:39] 8 soft-base | second boot, s = 83.19
+[19:50:39] 8 soft-base | second boot, host CPU seconds = 194.5
+[19:51:39] 8 soft-base | from a completed boot until it uses less than a core, s = 45.4
+[19:51:43] 8 soft-base | adb push of 200 MB, MiB/s = 98.35
+[19:51:46] 8 soft-base | adb push of 200 MB, MiB/s = 90.84
+[19:51:48] 8 soft-base | adb push of 200 MB, MiB/s = 99.28
+[19:51:50] BROKEN 8 soft-base asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+[19:51:50] 8 soft-base | the host's own other guests took, s of CPU = 0.03
+[19:51:51] 8 soft-base | to stop, s = 0.2206
+[19:51:51] 8 soft-base | all vCPUs' counters at the end of econd: blocks, thousands = 6157
+[19:51:51] 8 soft-base | all vCPUs' counters at the end of econd: lookups, thousands = 4.494e+04
+[19:51:51] 8 soft-base | all vCPUs' counters at the end of econd: entries, thousands = 8.73e+04
+
+=== TABLE
+## access, 8 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | soft-base | soft-head | soft-head / soft-base |  |
+|---|---|---|---|---|
+| first boot, s | 221.6 (221.4, 221.7, 221.3, 219.9, 214.5, 225.7, 226, 229) | 224.2 (220.3, 219.9, 225.6, 227, 216.4, 222.8, 241.7, 237) | 1.01 | level or not shown |
+| first boot, host CPU seconds | 414.7 (413.2, 411.9, 416.1, 408.3, 401.3, 421.8, 419.2, 426.8) | 417.1 (415.1, 411.1, 419.1, 420.4, 405, 407.7, 454, 449.1) | 1.01 | level or not shown |
+| second boot, s | 80.9 (83.94, 79.93, 84.33, 78.86, 77.29, 80.74, 81.07, 83.19) | 80.48 (81.22, 79.78, 80.68, 82.62, 77.54, 78.56, 88.14, 80.27) | 0.99 | level or not shown |
+| second boot, host CPU seconds | 187.7 (194.2, 183, 194.9, 182.7, 179.9, 186.9, 188.4, 194.5) | 186.8 (188.4, 181.6, 187.3, 192.9, 177.9, 182.1, 206, 186.2) | 1.00 | level or not shown |
+| adb push of 200 MB, MiB/s | 102.6 (105.6, 102.7, 97.48, 106.4, 105.8, 102.6, 91.79, 98.35) | 100.7 (100.5, 104.6, 99.6, 102.5, 99.44, 110.8, 100.9, 100.4) | 0.98 | level or not shown |
+| *Only to explain:* | | | | |
+| the host's own other guests took, s of CPU | 0.045 (0.035, 0.04, 0.06, 0.05, 0.035, 0.045, 0.045, 0.05) | 0.0425 (0.04, 0.04, 0.045, 0.04, 0.05, 0.035, 0.065, 0.045) | 0.94 |  |
+| to stop, s | 0.2777 (0.2735, 0.2219, 0.3885, 0.2819, 0.3799, 0.2966, 0.2482, 0.2463) | 0.2891 (0.2499, 0.3498, 0.274, 0.2738, 0.3267, 0.3042, 0.4259, 0.2291) | 1.04 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | 6178 (6160, 6209, 6168, 6184, 6177, 6159, 6178, 6188) | 6175 (6192, 6207, 6187, 6145, 6147, 6153, 6162, 6193) | 1.00 |  |
+| all vCPUs' counters at the end of first: lookups, thousands | 3.237e+04 (3.243e+04, 3.231e+04, 3.201e+04, 3.167e+04, 3.076e+04, 3.356e+04, 3.339e+04, 3.249e+04) | 3.214e+04 (3.249e+04, 3.199e+04, 3.187e+04, 3.188e+04, 3.199e+04, 3.228e+04, 3.239e+04, 3.242e+04) | 0.99 |  |
+| all vCPUs' counters at the end of first: entries, thousands | 6.286e+04 (6.277e+04, 6.294e+04, 6.278e+04, 6.231e+04, 6.12e+04, 6.455e+04, 6.58e+04, 6.296e+04) | 6.332e+04 (6.407e+04, 6.316e+04, 6.284e+04, 6.276e+04, 6.484e+04, 6.268e+04, 6.349e+04, 6.35e+04) | 1.01 |  |
+| from a completed boot until it uses less than a core, s | 45.41 (45.39, 45.41, 45.45, 50.4, 40.33, 50.46, 45.39, 45.4) | 50.4 (50.43, 45.42, 45.38, 45.4, 50.4, 50.4, 50.43, 50.45) | 1.11 |  |
+| all vCPUs' counters at the end of econd: blocks, thousands | 6137 (6137, 6118, 6124, 6135, 6144, 6137, 6149, 6157) | 6132 (6086, 6125, 6144, 6143, 6113, 6090, 6160, 6140) | 1.00 |  |
+| all vCPUs' counters at the end of econd: lookups, thousands | 4.363e+04 (4.216e+04, 4.42e+04, 4.306e+04, 4.227e+04, 4.556e+04, 4.3e+04, 4.46e+04, 4.494e+04) | 4.249e+04 (4.214e+04, 4.256e+04, 4.235e+04, 4.335e+04, 4.173e+04, 4.241e+04, 4.408e+04, 4.367e+04) | 0.97 |  |
+| all vCPUs' counters at the end of econd: entries, thousands | 8.609e+04 (8.407e+04, 8.648e+04, 8.571e+04, 8.469e+04, 8.769e+04, 8.515e+04, 8.723e+04, 8.73e+04) | 8.478e+04 (8.386e+04, 8.463e+04, 8.493e+04, 8.527e+04, 8.409e+04, 8.409e+04, 8.738e+04, 8.652e+04) | 0.98 |  |
+
+
+**Host: renderer**
+
+- soft-base: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x16)
+- soft-head: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x16)
+
+**The guest's CPU, as emu says**
+
+- soft-base: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x16)
+- soft-head: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x16)
+
+**emu's trouble**
+
+- soft-base: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x16)
+- soft-head: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x16)
+
+**Guest: clock source**
+
+- soft-base: tsc (x8)
+- soft-head: tsc (x8)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- soft-base: 10 (x8)
+- soft-head: 10 (x8)
+
+**Guest: CPU flags**
+
+- soft-base: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x8)
+- soft-head: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x8)
+
+**Guest: CPUs, memory**
+
+- soft-base: 4 MemTotal:        2019572 kB (x3); 4 MemTotal:        2019564 kB (x2); 4 MemTotal:        2019568 kB (x2); 4 MemTotal:        2019580 kB
+- soft-head: 4 MemTotal:        2019568 kB (x3); 4 MemTotal:        2019572 kB (x5)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft-base` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: base = ea98abeb727b6832badc5d49567445efeeb32674 head = 059f43cac616152cb94cedaed7fbd34cc00bdbdc
+
+**The host**: 32 boots, all behind the quiet gate, 31 of them after a wait; most steal in one: 0.01 % of the CPU time (access-soft-base-3-first). Each boot is in boots.tsv.
+
+**What didn't work**
+
+- round 1, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 1, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 3, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 3, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 4, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 4, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 5, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 5, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 6, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 6, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 7, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 7, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 8, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 8, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+=== END
+
+=== CHECK
+publishable     first-boot-s.json
+publishable     first-boot-host-cpu-seconds.json
+publishable     second-boot-s.json
+publishable     second-boot-host-cpu-seconds.json
+publishable     adb-push-of-200-mb-mib-s.json
+=== END
+[19:51:52] RULE first boot, s: 221.56 -> 224.17, +2.61 (+1.18 %), by chance -1.85 to +8.17 in 9 of 10; each round's difference -1.07 -1.85 +4.29 +7.14 +1.85 -2.95 +15.76 +7.98: FAILS
+[19:51:52] RULE second boot, s: 80.90 -> 80.48, -0.43 (-0.53 %), by chance -2.92 to +1.72 in 9 of 10; each round's difference -2.72 -0.15 -3.65 +3.76 +0.25 -2.18 +7.07 -2.92: PASSES
+[19:51:52] RULE adb push of 200 MB, MiB/s: 102.62 -> 100.67, -1.96 (-1.91 %), by chance -5.12 to +2.72 in 9 of 10; each round's difference -5.12 +1.94 +2.12 -3.88 -6.40 +8.27 +9.09 +2.06: nothing to look into
+[19:51:52] the disk of the second boots is there: made by one first boot of `soft-base` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+[19:57:01] counted-soft-count-base-1: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:57:31] 1 soft-count-base | to stop, s = 0.2434
+[19:57:31] 1 soft-count-base | all vCPUs' counters at the end of ase-1: blocks, thousands = 9451
+[19:57:31] 1 soft-count-base | all vCPUs' counters at the end of ase-1: lookups, thousands = 5.27e+04
+[19:57:31] 1 soft-count-base | all vCPUs' counters at the end of ase-1: entries, thousands = 9.855e+04
+
+=== COUNT soft-count-base
+emu: simee's own x86-64 CPU: vcpu0 Counters { tlb_misses: 13190570, walks: 13190570, blocks: 2423465, refused: 1375, lookups: 13601546, entries: 25743240, interpreted: 3920518, polls_taken: 126167, invalidated: 8335, watched_writes: 2780, beside_code: 33884, let_through: 31962, return_misses: 0, evictions: 69, split_locks: 0, yields: 6402, checked: 0, checked_in_part: 0, in_part: [0, 0, 0, 0], rec
+=== END
+[20:02:29] counted-soft-count-head-1: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:02:59] 1 soft-count-head | to stop, s = 0.2449
+[20:02:59] 1 soft-count-head | all vCPUs' counters at the end of ead-1: blocks, thousands = 9372
+[20:02:59] 1 soft-count-head | all vCPUs' counters at the end of ead-1: lookups, thousands = 4.952e+04
+[20:02:59] 1 soft-count-head | all vCPUs' counters at the end of ead-1: entries, thousands = 9.459e+04
+
+=== COUNT soft-count-head
+emu: simee's own x86-64 CPU: vcpu0 Counters { tlb_misses: 12384089, walks: 12384090, blocks: 2348682, refused: 1566, lookups: 12900727, entries: 24614959, interpreted: 3897843, polls_taken: 121258, invalidated: 9712, watched_writes: 2822, beside_code: 34075, let_through: 31988, return_misses: 0, evictions: 68, split_locks: 0, yields: 6596, checked: 0, checked_in_part: 0, in_part: [0, 0, 0, 0], rec
+=== END
+
+=== TABLE
+## counted, 1 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | soft-count-base | soft-count-head |
+|---|---|---|
+| *Only to explain:* | | |
+| to stop, s | 0.2434 (0.2434) | 0.2449 (0.2449) |
+| all vCPUs' counters at the end of ase-1: blocks, thousands | 9451 (9451) | none |
+| all vCPUs' counters at the end of ase-1: lookups, thousands | 5.27e+04 (5.27e+04) | none |
+| all vCPUs' counters at the end of ase-1: entries, thousands | 9.855e+04 (9.855e+04) | none |
+| all vCPUs' counters at the end of ead-1: blocks, thousands | none | 9372 (9372) |
+| all vCPUs' counters at the end of ead-1: lookups, thousands | none | 4.952e+04 (4.952e+04) |
+| all vCPUs' counters at the end of ead-1: entries, thousands | none | 9.459e+04 (9.459e+04) |
+
+
+**Host: renderer**
+
+- soft-count-base: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64
+- soft-count-head: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64
+
+**The guest's CPU, as emu says**
+
+- soft-count-base: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held
+- soft-count-head: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held
+
+**emu's trouble**
+
+- soft-count-base: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command)
+- soft-count-head: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft-base` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: base = ea98abeb727b6832badc5d49567445efeeb32674 head = 059f43cac616152cb94cedaed7fbd34cc00bdbdc
+
+**The host**: 2 boots, all behind the quiet gate, 2 of them after a wait; most steal in one: 0.01 % of the CPU time (counted-soft-count-base-1). Each boot is in boots.tsv.
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+
+=== END
+
+=== TABLE
+## access, 8 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | soft-base | soft-head | soft-head / soft-base |  |
+|---|---|---|---|---|
+| first boot, s | 221.6 (221.4, 221.7, 221.3, 219.9, 214.5, 225.7, 226, 229) | 224.2 (220.3, 219.9, 225.6, 227, 216.4, 222.8, 241.7, 237) | 1.01 | level or not shown |
+| first boot, host CPU seconds | 414.7 (413.2, 411.9, 416.1, 408.3, 401.3, 421.8, 419.2, 426.8) | 417.1 (415.1, 411.1, 419.1, 420.4, 405, 407.7, 454, 449.1) | 1.01 | level or not shown |
+| second boot, s | 80.9 (83.94, 79.93, 84.33, 78.86, 77.29, 80.74, 81.07, 83.19) | 80.48 (81.22, 79.78, 80.68, 82.62, 77.54, 78.56, 88.14, 80.27) | 0.99 | level or not shown |
+| second boot, host CPU seconds | 187.7 (194.2, 183, 194.9, 182.7, 179.9, 186.9, 188.4, 194.5) | 186.8 (188.4, 181.6, 187.3, 192.9, 177.9, 182.1, 206, 186.2) | 1.00 | level or not shown |
+| adb push of 200 MB, MiB/s | 102.6 (105.6, 102.7, 97.48, 106.4, 105.8, 102.6, 91.79, 98.35) | 100.7 (100.5, 104.6, 99.6, 102.5, 99.44, 110.8, 100.9, 100.4) | 0.98 | level or not shown |
+| *Only to explain:* | | | | |
+| the host's own other guests took, s of CPU | 0.045 (0.035, 0.04, 0.06, 0.05, 0.035, 0.045, 0.045, 0.05) | 0.0425 (0.04, 0.04, 0.045, 0.04, 0.05, 0.035, 0.065, 0.045) | 0.94 |  |
+| to stop, s | 0.2777 (0.2735, 0.2219, 0.3885, 0.2819, 0.3799, 0.2966, 0.2482, 0.2463) | 0.2891 (0.2499, 0.3498, 0.274, 0.2738, 0.3267, 0.3042, 0.4259, 0.2291) | 1.04 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | 6178 (6160, 6209, 6168, 6184, 6177, 6159, 6178, 6188) | 6175 (6192, 6207, 6187, 6145, 6147, 6153, 6162, 6193) | 1.00 |  |
+| all vCPUs' counters at the end of first: lookups, thousands | 3.237e+04 (3.243e+04, 3.231e+04, 3.201e+04, 3.167e+04, 3.076e+04, 3.356e+04, 3.339e+04, 3.249e+04) | 3.214e+04 (3.249e+04, 3.199e+04, 3.187e+04, 3.188e+04, 3.199e+04, 3.228e+04, 3.239e+04, 3.242e+04) | 0.99 |  |
+| all vCPUs' counters at the end of first: entries, thousands | 6.286e+04 (6.277e+04, 6.294e+04, 6.278e+04, 6.231e+04, 6.12e+04, 6.455e+04, 6.58e+04, 6.296e+04) | 6.332e+04 (6.407e+04, 6.316e+04, 6.284e+04, 6.276e+04, 6.484e+04, 6.268e+04, 6.349e+04, 6.35e+04) | 1.01 |  |
+| from a completed boot until it uses less than a core, s | 45.41 (45.39, 45.41, 45.45, 50.4, 40.33, 50.46, 45.39, 45.4) | 50.4 (50.43, 45.42, 45.38, 45.4, 50.4, 50.4, 50.43, 50.45) | 1.11 |  |
+| all vCPUs' counters at the end of econd: blocks, thousands | 6137 (6137, 6118, 6124, 6135, 6144, 6137, 6149, 6157) | 6132 (6086, 6125, 6144, 6143, 6113, 6090, 6160, 6140) | 1.00 |  |
+| all vCPUs' counters at the end of econd: lookups, thousands | 4.363e+04 (4.216e+04, 4.42e+04, 4.306e+04, 4.227e+04, 4.556e+04, 4.3e+04, 4.46e+04, 4.494e+04) | 4.249e+04 (4.214e+04, 4.256e+04, 4.235e+04, 4.335e+04, 4.173e+04, 4.241e+04, 4.408e+04, 4.367e+04) | 0.97 |  |
+| all vCPUs' counters at the end of econd: entries, thousands | 8.609e+04 (8.407e+04, 8.648e+04, 8.571e+04, 8.469e+04, 8.769e+04, 8.515e+04, 8.723e+04, 8.73e+04) | 8.478e+04 (8.386e+04, 8.463e+04, 8.493e+04, 8.527e+04, 8.409e+04, 8.409e+04, 8.738e+04, 8.652e+04) | 0.98 |  |
+
+
+**Host: renderer**
+
+- soft-base: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x16)
+- soft-head: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.28/lib64 (x16)
+
+**The guest's CPU, as emu says**
+
+- soft-base: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x16)
+- soft-head: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x16)
+
+**emu's trouble**
+
+- soft-base: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x16)
+- soft-head: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x16)
+
+**Guest: clock source**
+
+- soft-base: tsc (x8)
+- soft-head: tsc (x8)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- soft-base: 10 (x8)
+- soft-head: 10 (x8)
+
+**Guest: CPU flags**
+
+- soft-base: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x8)
+- soft-head: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x8)
+
+**Guest: CPUs, memory**
+
+- soft-base: 4 MemTotal:        2019572 kB (x3); 4 MemTotal:        2019564 kB (x2); 4 MemTotal:        2019568 kB (x2); 4 MemTotal:        2019580 kB
+- soft-head: 4 MemTotal:        2019568 kB (x3); 4 MemTotal:        2019572 kB (x5)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft-base` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: base = ea98abeb727b6832badc5d49567445efeeb32674 head = 059f43cac616152cb94cedaed7fbd34cc00bdbdc
+
+**The host**: 32 boots, all behind the quiet gate, 31 of them after a wait; most steal in one: 0.01 % of the CPU time (access-soft-base-3-first). Each boot is in boots.tsv.
+
+**What didn't work**
+
+- round 1, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 1, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 2, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 3, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 3, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 4, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 4, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 5, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 5, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 6, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 6, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 7, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 7, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 8, soft-base, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+- round 8, soft-head, asking the guest: RuntimeError: adb shell dumpsys SurfaceFlinger | grep -m1 -i 'GLES:': exit 1: 
+=== END
+
+=== CHECK
+publishable     first-boot-s.json
+publishable     first-boot-host-cpu-seconds.json
+publishable     second-boot-s.json
+publishable     second-boot-host-cpu-seconds.json
+publishable     adb-push-of-200-mb-mib-s.json
+=== END
+[20:03:01] RULE first boot, s: 221.56 -> 224.17, +2.61 (+1.18 %), by chance -1.85 to +8.17 in 9 of 10; each round's difference -1.07 -1.85 +4.29 +7.14 +1.85 -2.95 +15.76 +7.98: FAILS
+[20:03:01] RULE second boot, s: 80.90 -> 80.48, -0.43 (-0.53 %), by chance -2.92 to +1.72 in 9 of 10; each round's difference -2.72 -0.15 -3.65 +3.76 +0.25 -2.18 +7.07 -2.92: PASSES
+[20:03:01] RULE adb push of 200 MB, MiB/s: 102.62 -> 100.67, -1.96 (-1.91 %), by chance -5.12 to +2.72 in 9 of 10; each round's difference -5.12 +1.94 +2.12 -3.88 -6.40 +8.27 +9.09 +2.06: nothing to look into
+[20:03:01] the results: /workspaces/x86-hive/out/access (table.md, check.txt, boots.tsv, records/)
+HIVE DONE 0

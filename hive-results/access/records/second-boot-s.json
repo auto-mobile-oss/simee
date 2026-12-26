@@ -1,0 +1,227 @@
+{
+ "benchmark": "x86-use-access",
+ "args": "access",
+ "note": "soft-base: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held; soft-head: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held. The disk of the second boots: made by one first boot of `soft-base` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it. The builds: base = ea98abeb727b6832badc5d49567445efeeb32674 head = 059f43cac616152cb94cedaed7fbd34cc00bdbdc",
+ "host_start": {
+  "date": "2026-12-26T17:59:49Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "kvm": false,
+  "load1": 2.91,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "6d82bc631"
+ },
+ "host_end": {
+  "date": "2026-12-26T19:51:51Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "kvm": false,
+  "load1": 2.0,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "6d82bc631"
+ },
+ "record": {
+  "bench": "x86-use-access",
+  "bench_version": "x86-use.py@619fe3ad32b6",
+  "rounds": 8,
+  "args": "access",
+  "date": "2026-12-26T17:59:49Z",
+  "commit": "6d82bc631",
+  "model": "x86_64",
+  "chip": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "cores": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "kvm": false,
+  "load1_start": 2.91,
+  "load1_end": 2.0,
+  "load_source": "loadavg",
+  "thermal_start": "unavailable",
+  "thermal_end": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "passed before each of 32 boots, 31 after a wait",
+  "load": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": true,
+  "not_publishable": [],
+  "noisy": []
+ },
+ "arms": [
+  "soft-base",
+  "soft-head"
+ ],
+ "medians": {
+  "soft-base": {
+   "second boot, s": 80.90392726600021
+  },
+  "soft-head": {
+   "second boot, s": 80.47745052300024
+  }
+ },
+ "spread": {
+  "soft-base": {
+   "second boot, s": {
+    "n": 8,
+    "p50": 80.90392726600021,
+    "p95": 84.19563421235034,
+    "iqr": 3.715447005999522,
+    "stddev": 2.503692356348019,
+    "rel_iqr": 0.04592418602602169,
+    "budget": 0.1,
+    "noisy": false
+   }
+  },
+  "soft-head": {
+   "second boot, s": {
+    "n": 8,
+    "p50": 80.47745052300024,
+    "p95": 86.20939081715015,
+    "iqr": 2.101798979999785,
+    "stddev": 3.2433831543782117,
+    "rel_iqr": 0.026116619827551524,
+    "budget": 0.1,
+    "noisy": false
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "soft-base",
+   "metric": "second boot, s",
+   "value": 83.94154298600006,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft-base",
+   "metric": "second boot, s",
+   "value": 79.92869295700075,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft-base",
+   "metric": "second boot, s",
+   "value": 84.3324525650005,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "soft-base",
+   "metric": "second boot, s",
+   "value": 78.86246195199965,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "soft-base",
+   "metric": "second boot, s",
+   "value": 77.29007943200031,
+   "load1": null
+  },
+  {
+   "round": 6,
+   "arm": "soft-base",
+   "metric": "second boot, s",
+   "value": 80.73501204900003,
+   "load1": null
+  },
+  {
+   "round": 7,
+   "arm": "soft-base",
+   "metric": "second boot, s",
+   "value": 81.07284248300039,
+   "load1": null
+  },
+  {
+   "round": 8,
+   "arm": "soft-base",
+   "metric": "second boot, s",
+   "value": 83.18959528699997,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft-head",
+   "metric": "second boot, s",
+   "value": 81.22316104099991,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft-head",
+   "metric": "second boot, s",
+   "value": 79.77539176600021,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft-head",
+   "metric": "second boot, s",
+   "value": 80.6808424689998,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "soft-head",
+   "metric": "second boot, s",
+   "value": 82.62343645100009,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "soft-head",
+   "metric": "second boot, s",
+   "value": 77.54068502300015,
+   "load1": null
+  },
+  {
+   "round": 6,
+   "arm": "soft-head",
+   "metric": "second boot, s",
+   "value": 78.55954835600005,
+   "load1": null
+  },
+  {
+   "round": 7,
+   "arm": "soft-head",
+   "metric": "second boot, s",
+   "value": 88.14028932200017,
+   "load1": null
+  },
+  {
+   "round": 8,
+   "arm": "soft-head",
+   "metric": "second boot, s",
+   "value": 80.27405857700069,
+   "load1": null
+  }
+ ]
+}
