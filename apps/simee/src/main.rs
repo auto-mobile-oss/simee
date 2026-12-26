@@ -7639,8 +7639,9 @@ mod tests {
         assert_eq!(parse(&["list", "--set", "/farm/set"]).set.as_deref(), Some("/farm/set"));
         assert_eq!(parse(&["list"]).set, None);
         let cwd = std::env::current_dir().expect("cwd");
-        assert_eq!(set_arg("sets/a"), cwd.join("sets/a").display().to_string());
-        assert_eq!(set_arg("/farm/set"), "/farm/set");
+        assert_eq!(set_arg("sets/a"), cwd.join("sets").join("a").display().to_string());
+        let whole = if cfg!(windows) { r"D:\farm\set" } else { "/farm/set" };
+        assert_eq!(set_arg(whole), whole);
         assert_eq!(set_arg(""), "", "the default set, over the environment's");
         assert_eq!(with_set(json!({"device": "booted"}), Some("/s")), json!({"device": "booted", "set": "/s"}));
         assert_eq!(with_set(json!({"set": "/mine"}), Some("/s")), json!({"set": "/mine"}));

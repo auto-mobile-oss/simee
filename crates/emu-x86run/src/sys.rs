@@ -12,6 +12,8 @@ use emu_x86dec::{Feature, Model};
 use crate::Error;
 
 pub(crate) const PAGE: usize = 4096;
+/// What one entry of a page directory maps.
+pub(crate) const LARGE_PAGE: usize = 2 << 20;
 
 /// A range of this process's addresses, unmapped when dropped.
 #[derive(Debug)]
@@ -29,6 +31,30 @@ impl Mapping {
     /// Addresses with nothing behind them: an access faults.
     pub fn reserve(len: usize) -> Result<Mapping, Error> {
         Self::new(len, libc::PROT_NONE, libc::MAP_NORESERVE)
+    }
+
+    /// [`Mapping::reserve`] at a multiple of [`LARGE_PAGE`], so that a file placed at its start can have large pages.
+    pub fn reserve_for_large_pages(len: usize) -> Result<Mapping, Error> {
+        let mut all = std::mem::ManuallyDrop::new(Self::reserve(len + LARGE_PAGE)?);
+        let before = all.ptr.addr().next_multiple_of(LARGE_PAGE) - all.ptr.addr();
+        let ptr = all.ptr.wrapping_add(before);
+        // SAFETY: whole pages of the mapping above, at both ends of what is kept. Nothing uses them, and nobody else unmaps them.
+        unsafe {
+            if before > 0 {
+                libc::munmap(all.ptr.cast(), before);
+            }
+            libc::munmap(ptr.wrapping_add(len).cast(), LARGE_PAGE - before);
+        }
+        (all.ptr, all.len) = (ptr, len);
+        Ok(std::mem::ManuallyDrop::into_inner(all))
+    }
+
+    /// Has the kernel put the large page at `at` in one piece, whatever its settings for large pages say (Linux 6.1). It keeps what
+    /// is there, and an access meanwhile waits. False when it doesn't, and then the pages stay as they are.
+    pub fn collapse(&self, at: usize) -> bool {
+        assert!(at.is_multiple_of(LARGE_PAGE) && LARGE_PAGE <= self.len && at <= self.len - LARGE_PAGE, "outside the mapping");
+        // SAFETY: advice on pages of this mapping, which changes neither what is there nor who may use it.
+        unsafe { libc::madvise(self.ptr.add(at).cast(), LARGE_PAGE, libc::MADV_COLLAPSE) == 0 }
     }
 
     /// Zeroes, committed as they are touched.

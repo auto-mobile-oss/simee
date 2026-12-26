@@ -22,6 +22,10 @@ event gets the lowest free slot. When a Metal 4 queue is told to signal an event
 It came out the same on every run that day. Setting the value from the CPU works for all of them. Whether another Mac,
 another macOS or a restart changes which page is affected hasn't been checked.
 
+In a macOS virtual machine (GitHub's `macos-26-arm64` runners) the test of this failed on both tries in both runs that
+landed there, with a new process each time: the signal had not arrived after 10 s. It passes on the physical runner, and
+skips in a virtual machine.
+
 ## Why it freezes a device
 
 KosmicKrisp, the Vulkan driver of API 35 devices, is built on Metal 4 and makes a shared event for each fence and
