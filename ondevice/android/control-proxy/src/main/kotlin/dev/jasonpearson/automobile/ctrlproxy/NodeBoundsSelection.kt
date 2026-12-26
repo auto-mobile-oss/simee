@@ -66,12 +66,13 @@ internal data class NodeBoundsConstraint(
 internal fun findNodesBySelector(
   root: AccessibilityNodeInfo,
   selector: NodeSelector,
+  testTags: TestTagReader = TestTagReader(),
 ): List<AccessibilityNodeInfo> {
   val matches = mutableListOf<AccessibilityNodeInfo>()
-  if (matchesSelector(root, selector)) matches += root
+  if (matchesSelector(root, selector, testTags)) matches += root
   for (index in 0 until root.childCount) {
     val child = root.getChild(index) ?: continue
-    val found = findNodesBySelector(child, selector)
+    val found = findNodesBySelector(child, selector, testTags)
     matches += found
     if (found.none { it === child }) child.recycle()
   }

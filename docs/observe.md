@@ -444,8 +444,7 @@ simee's own rules, past AutoMobile's:
   no `extras` flag, so nodes kept only for their extras would go without a word. The read is
   refused and names `observe_stop`; the next `observe` starts the current server.
 
-What simee's reader can't give AutoMobile's rules: a node's `containerTitle` (API 34) isn't read, a
-node's extras are one flag (so below API 30 an all-false androidx bitmask doesn't keep a node as it
+What simee's reader can't give AutoMobile's rules: a node's extras are one flag (so below API 30 an all-false androidx bitmask doesn't keep a node as it
 would there), and inverted bounds read as zero-area rather than off-screen. Where the port differs
 otherwise:
 
