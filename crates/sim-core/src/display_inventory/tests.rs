@@ -385,3 +385,66 @@ fn a_foldable_keeps_its_inner_and_cover_roles() {
     assert_eq!(roles(&i), vec![Role::Inner, Role::Cover]);
     assert!(i.postures.contains(&Posture::Opened));
 }
+
+const APP_LOGICAL: &str = include_str!("../../testdata/display-inventory/app-displays/api36-logical-displays.txt");
+const APP_SF: &str = include_str!("../../testdata/display-inventory/app-displays/api36-surfaceflinger-displays.txt");
+const PROBE: &str = "virtual:dev.simee.dispprobe:Second screen";
+
+#[test]
+fn an_apps_display_and_an_overlay_are_named_and_the_built_in_one_is_not() {
+    let got = app_displays(APP_LOGICAL);
+    let shown: Vec<_> = got.iter().map(|d| (d.key.as_str(), d.name.as_str(), d.size)).collect();
+    assert_eq!(shown, [(PROBE, "Second screen", size(800, 480)), ("overlay:1", "Superposición #1", size(1280, 720))]);
+    assert!(got.iter().all(|d| d.id != 0 && d.layer_stack == d.id), "{got:?}");
+}
+
+#[test]
+fn an_app_display_is_as_the_window_manager_turned_it() {
+    let line = |marker: &str, real: &str| {
+        format!(
+            "    {marker}=DisplayInfo{{\"Overlay #1\", displayId 4, real {real}, type OVERLAY, uniqueId \"overlay:1\", layerStack 9}}\n"
+        )
+    };
+    // The base comes second here: the override still wins.
+    let dump = line("mOverrideDisplayInfo", "720 x 1280") + &line("mBaseDisplayInfo", "1280 x 720");
+    let got = app_displays(&dump);
+    assert_eq!((got.len(), got[0].id, got[0].layer_stack, got[0].size), (1, 4, 9, size(720, 1280)));
+    assert_eq!(app_displays("mOverrideDisplayInfo=null\nmBaseDisplayInfo=DisplayInfo{}\n"), []);
+}
+
+#[test]
+fn a_recordings_display_and_a_shared_key_name_nothing() {
+    let line = |id: u32, unique: &str| {
+        format!(
+            "mBaseDisplayInfo=DisplayInfo{{\"x\", displayId {id}, real 10 x 20, type VIRTUAL, uniqueId \"{unique}\", layerStack {id}}}\n"
+        )
+    };
+    let dump =
+        line(1, "virtual:com.android.shell,2000,scrcpy,0") + &line(2, "virtual:a.b,10001,Two,0") + &line(3, "virtual:a.b,10001,Two,1");
+    assert_eq!(app_displays(&dump), []);
+}
+
+#[test]
+fn a_display_is_found_by_key_and_a_wrong_one_is_told_the_keys() {
+    let all = || app_displays(APP_LOGICAL);
+    assert_eq!(find_app_display(all(), PROBE).unwrap().size, size(800, 480));
+    // `overlay` is the only one.
+    assert_eq!(find_app_display(all(), "overlay").unwrap().key, "overlay:1");
+    let e = find_app_display(all(), "overlay:2").unwrap_err();
+    assert_eq!(e, format!("no display `overlay:2`: the device has main, {PROBE}, overlay:1"));
+    assert!(find_app_display(Vec::new(), "overlay").unwrap_err().contains("only main"));
+    let mut two = all();
+    two.push(AppDisplay { key: "overlay:2".into(), ..two[1].clone() });
+    let e = find_app_display(two, "overlay").unwrap_err();
+    assert_eq!(e, "`overlay` could be any of 2 overlay displays: name one of overlay:1, overlay:2");
+}
+
+#[test]
+fn surface_flingers_id_is_by_unique_id_or_by_an_overlays_name() {
+    let ids: Vec<_> = app_displays(APP_LOGICAL).iter().map(|d| surface_flinger_id(APP_SF, d)).collect();
+    assert_eq!(ids, [Some(11529215046706542063), Some(11529215046398269798)]);
+    let overlay = &app_displays(APP_LOGICAL)[1];
+    assert_eq!(surface_flinger_id(&format!("{APP_SF}\n{APP_SF}"), overlay), None, "two of the name");
+    // Android 11 lists only the physical one, in another form.
+    assert_eq!(surface_flinger_id("Display 8141241408256768 (HWC display 0): port=0\n  name=\"Superposición #1\"\n", overlay), None);
+}
