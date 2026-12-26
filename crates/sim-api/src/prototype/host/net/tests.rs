@@ -36,7 +36,7 @@ fn head_of(c: &mut TcpStream) -> String {
 }
 
 fn net(names: &[(&str, SocketAddr)]) -> Net {
-    let mut net = Net::new();
+    let mut net = Net::new(Mocks::default());
     net.known = names.iter().map(|(n, a)| ((*n).to_owned(), *a)).collect();
     net
 }

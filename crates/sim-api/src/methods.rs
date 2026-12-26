@@ -2235,7 +2235,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "prototype",
-        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, backend?(auto|native|stock); iOS: set?",
+        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage|define_backend|clear_backend|backend_log|publish), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, mock_backends?, backend_id?, definition?, since?, room?, frame?, backend?(auto|native|stock); iOS: set?",
         "A prototype spec shown, patched, dismissed and read on the device: on Android through CtrlProxy's WebSocket \
          (the CtrlProxy app must be running; the host reaches it over an `adb forward`), on an iOS simulator through the prototype agent \
          in the app the same server's last `prototype_launch` started, whose window draws over it, one prototype at a time. show: spec (an object, JSON text or a file \
@@ -2259,7 +2259,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          carry simulated: true, and inspect shows the module's mode as simulated. A module that can't simulate answers unsupported (permissions.changed, webview.navigate, a module the prototype's host lacks). save: spec, label? (default the spec's id), icon? (an \
          asset's id) and pin? keep it on the device, and ask the launcher for a home-screen shortcut, which a person confirms; a refused pin is pin_error, the save stands. \
          list_saved and delete_saved (id) go with it; these three are Android only. clear_storage (id) drops the values a prototype stored. assets on show and save: [{id, path}], host files sent first: images \
-         (4 MiB), fonts (2 MiB), .agsl shaders, and video, audio (64 MiB) and WebVTT; iOS takes images only. One connection per device, kept between calls; a broken one is reported and dropped, never \
+         (4 MiB), fonts (2 MiB), .agsl shaders, and video, audio (64 MiB) and WebVTT; iOS takes images only. define_backend (#2532): backend_id and definition (an object, JSON text or a file path) make a server \
+         in this process that answers the spec's requests to https://<backend_id>.mock.automobile.invalid and its channels to wss:// there (`via` host, the default), with \
+         no network: {collections?: {name: [items with id]}, routes?: [{method, path, status?, headers?, body?, delayMs?}], faults?: [{path, method?, status, every|rate}], \
+         latencyMs?: {min, max}, seed?, rooms?: [{path: '/rooms/:id', onConnect?: [frame], echo?, relay?, timeline?: [{afterMs, frame}]}], broadcasts?: {collection: \
+         {room: '/rooms/{item:/room}', frame, on?: [POST|PUT|PATCH]}}, actors?: [{on: {route: 'POST /path/:id'}|every+maxRuns, afterMs?, do: [{afterMs?, append|update|remove: \
+         collection, id?, value?}]}]}; it replaces the device's backend of that id and closes its channels, and returns {backend: {id, origin, collections, ...}}. mock_backends on show: \
+         {backend_id: definition}, defined first. backend_log (backend_id, since?): {backend_log}, the requests and room frames seen, the latest 200. publish (backend_id, room, frame) \
+         speaks to a room as the other side: {backend: {delivered}}. clear_backend (backend_id) removes one. One connection per device, kept between calls; a broken one is reported and dropped, never \
          replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb and simctl \
          have no command for a prototype. Returns {backend_used}",
     ),

@@ -354,7 +354,7 @@ fn encoded(target: &str) -> String {
 }
 
 /// A path without its `.` and `..` segments.
-fn without_dots(path: &str) -> String {
+pub(crate) fn without_dots(path: &str) -> String {
     let mut kept: Vec<&str> = Vec::new();
     let last = path.rsplit('/').next().unwrap_or_default();
     for segment in path.split('/').skip(1) {

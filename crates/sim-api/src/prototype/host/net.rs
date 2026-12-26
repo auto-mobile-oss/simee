@@ -17,13 +17,16 @@ use sim_prototype::host::{
     Answered, Call, EventStream, Open, Problem, Url, decode_body, describes_body, encode_body, header_problem, max_frame_bytes,
     max_response_bytes, open_timeout, redirected, too_large,
 };
+use sim_prototype::mock;
 use tungstenite::client::ClientRequestBuilder;
 use tungstenite::protocol::frame::CloseFrame;
 use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::{Error as WsError, HandshakeError, Message, WebSocket};
 
+use super::mocks::Mocks;
+
 /// How long a read waits before the stop flag, the deadline and what is to be sent are looked at.
-const TICK: Duration = Duration::from_millis(20);
+pub(super) const TICK: Duration = Duration::from_millis(20);
 /// The longest a write may block on a server that reads nothing.
 const WRITE: Duration = Duration::from_secs(10);
 /// How often a WebSocket is pinged; one still owed an answer by then is taken for gone.
@@ -40,16 +43,19 @@ const CTRL_PROXY_PORT: u16 = 8765;
 /// Where connections may go.
 pub(super) struct Net {
     policy: Strict,
+    /// What answers under the mock backends' name, which never gets here to be connected to.
+    mocks: Mocks,
     /// Names a test serves itself, on a loopback address the policy refuses.
     #[cfg(test)]
     pub known: std::collections::HashMap<String, SocketAddr>,
 }
 
 impl Net {
-    pub fn new() -> Net {
+    pub fn new(mocks: Mocks) -> Net {
         let policy = Strict { daemon_ports: DAEMON_PORTS.chain([CTRL_PROXY_PORT]).collect() };
         Net {
             policy,
+            mocks,
             #[cfg(test)]
             known: std::collections::HashMap::new(),
         }
@@ -124,7 +130,7 @@ fn broke() -> Problem {
 }
 
 /// When to give up: at a deadline, or when what asked no longer wants an answer.
-struct End<'a> {
+pub(super) struct End<'a> {
     at: Instant,
     /// What running out of time is reported as.
     late: String,
@@ -132,7 +138,7 @@ struct End<'a> {
 }
 
 impl End<'_> {
-    fn left(&self) -> Result<Duration, Problem> {
+    pub(super) fn left(&self) -> Result<Duration, Problem> {
         if self.stop.load(Ordering::Relaxed) {
             return Err(Problem::new("cancelled", "Request was cancelled."));
         }
@@ -252,6 +258,9 @@ pub(super) fn call(net: &Net, call: &Call, stop: &AtomicBool) -> Result<Answered
     if let Some(problem) = header_problem(&call.headers, false) {
         return Err(problem);
     }
+    if let Some(target) = mock::target(&call.url) {
+        return net.mocks.call(target, call, &end);
+    }
     let ask = Ask { method: call.method.clone(), headers: call.headers.clone(), always: Vec::new(), body: encode_body(call) };
     let Reached { mut conn, head, rest, method } = send(net, url, ask, &end, "invalid_response")?;
     let mut answered = Answered { status: head.status, headers: head.joined(), body: serde_json::Value::Null };
@@ -321,6 +330,9 @@ pub(super) fn events(net: &Net, open: &Open, tells: &dyn Tells, stop: &AtomicBoo
         }
         always.push(("Last-Event-ID".into(), id.clone()));
     }
+    if let Some(target) = mock::target(&open.url) {
+        return net.mocks.channel(target, open, tells, None, stop);
+    }
     let ask = Ask { method: "GET".into(), headers: open.headers.clone(), always, body: None };
     let Reached { mut conn, head, rest, method } = send(net, url, ask, &end, "network")?;
     let stream = head.header("content-type").is_some_and(|t| t.to_ascii_lowercase().starts_with("text/event-stream"));
@@ -368,9 +380,16 @@ pub(super) fn websocket(
     commands: &mpsc::Receiver<Command>,
     stop: &AtomicBool,
 ) -> Result<Closed, Problem> {
+    let url = Url::parse(&open.url, &["ws", "wss"])?;
+    if let Some(problem) = header_problem(&open.headers, true) {
+        return Err(problem);
+    }
+    if let Some(target) = mock::target(&open.url) {
+        return net.mocks.channel(target, open, tells, Some(commands), stop);
+    }
     let mut socket = {
         let end = opening(stop, "WebSocket");
-        let (socket, protocol) = upgrade(net, open, &end)?;
+        let (socket, protocol) = upgrade(net, &url, open, &end)?;
         tells.opened(protocol.as_deref());
         socket
     };
@@ -445,12 +464,8 @@ fn settled(sent: Result<(), WsError>) -> Result<(), Problem> {
     }
 }
 
-fn upgrade(net: &Net, open: &Open, end: &End) -> Result<(WebSocket<Polled>, Option<String>), Problem> {
-    let url = Url::parse(&open.url, &["ws", "wss"])?;
-    if let Some(problem) = header_problem(&open.headers, true) {
-        return Err(problem);
-    }
-    let conn = net.dial(&url, end)?;
+fn upgrade(net: &Net, url: &Url, open: &Open, end: &End) -> Result<(WebSocket<Polled>, Option<String>), Problem> {
+    let conn = net.dial(url, end)?;
     let uri = format!("{}://{}{}", url.scheme, url.authority(), url.target);
     let uri = uri.parse().map_err(|_| Problem::new("invalid_url", "The URL can't be sent."))?;
     let mut request = ClientRequestBuilder::new(uri);

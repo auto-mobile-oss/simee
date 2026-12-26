@@ -688,6 +688,65 @@ fn what_a_prototype_asks_of_the_host_is_answered_between_calls() {
     seen.join().unwrap();
 }
 
+/// #2532: a mock backend answers what the shown prototype sends to its name, on the connection it asked over.
+#[test]
+fn a_mock_backend_answers_a_shown_prototype() {
+    const DEVICE: &str = "emulator-2533";
+    const URL: &str = "https://shop.mock.automobile.invalid/cats";
+    let (tell, told) = std::sync::mpsc::channel();
+    let (client, seen) = fake(vec![], move |request| {
+        Some(match request["type"].as_str().unwrap() {
+            "show_prototype" => vec![
+                result(request, json!({})),
+                json!({"type": "prototype_request", "requestId": "a1", "prototypeId": "home", "method": "GET", "url": URL}),
+            ],
+            "prototype_response" => {
+                tell.send(request.clone()).unwrap();
+                vec![]
+            }
+            _ => vec![result(request, json!({}))],
+        })
+    });
+    let shared = device_state(DEVICE);
+    lock(&shared).adopt(DEVICE, client);
+    let on = |p: Value| run_shared(&shared, DEVICE, &parse(&p)?, || Err("no CtrlProxy to connect to".into()));
+    let mut asking = spec("one");
+    let load = json!([{"type": "request", "method": "GET", "url": URL, "into": "/data/cats"}]);
+    asking["root"] = json!({"type": "button", "label": "Load", "onTap": load});
+    on(json!({"action": "show", "spec": asking, "mock_backends": {"shop": {"collections": {"cats": [{"id": 1}]}}}})).unwrap();
+    let answer = told.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!((&answer["requestId"], &answer["body"]), (&json!("a1"), &json!([{"id": 1}])));
+
+    let log = on(json!({"action": "backend_log", "backend_id": "shop"})).unwrap();
+    assert_eq!(log["backend_log"], json!([{"seq": 1, "method": "GET", "path": "/cats", "query": {}, "status": 200}]));
+    let file = std::env::temp_dir().join(format!("simee-mock-{}.json", std::process::id()));
+    std::fs::write(&file, r#"{"rooms": [{"path": "/r"}]}"#).unwrap();
+    let defined = on(json!({"action": "define_backend", "backend_id": "chat", "definition": file.to_str().unwrap()})).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!((&defined["backend"]["id"], &defined["backend"]["rooms"]), (&json!("chat"), &json!(1)));
+    let said = on(json!({"action": "publish", "backend_id": "chat", "room": "/r", "frame": {"a": 1}})).unwrap();
+    assert_eq!(said["backend"]["delivered"], 0);
+    assert_eq!(on(json!({"action": "status"})).unwrap()["mock_backends"], json!(["chat", "shop"]));
+    let cleared = on(json!({"action": "clear_backend", "backend_id": "chat"})).unwrap();
+    assert_eq!(cleared["backend"], json!({"id": "chat", "origin": "https://chat.mock.automobile.invalid", "cleared": true}));
+    for (wrong, why) in [
+        (json!({"action": "publish", "backend_id": "chat", "room": "/r", "frame": 1}), "no mock backend \"chat\""),
+        (json!({"action": "publish", "backend_id": "chat", "room": "r", "frame": 1}), "`publish` needs `room`"),
+        (json!({"action": "define_backend", "backend_id": "chat"}), "`define_backend` needs `definition`"),
+        (json!({"action": "define_backend", "backend_id": "chat", "definition": {"x": 1}}), "at chat.x: unknown key"),
+        (json!({"action": "backend_log", "id": "chat"}), "takes the backend's `backend_id`"),
+        (json!({"action": "clear_backend"}), "`clear_backend` needs `backend_id`"),
+        (json!({"action": "status", "backend_id": "chat"}), "`backend_id` is for `action: define_backend`"),
+        (json!({"action": "show", "spec": spec("one"), "mock_backends": []}), "`mock_backends` is an object"),
+    ] {
+        let e = on(wrong).unwrap_err();
+        assert!(e.contains(why), "{e}");
+    }
+    lock(&DEVICES).remove(DEVICE);
+    drop(shared);
+    seen.join().unwrap();
+}
+
 /// A fake prototype agent: takes one connection's `hello`, then answers each line from `reply`
 /// (nothing closes the socket).
 fn fake_agent(mut reply: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static) -> (link::Agent, Seen) {
