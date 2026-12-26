@@ -276,8 +276,8 @@ The other disk flags (#3592), measured against stock 37.2.13 on an API 30 AVD (g
   the display's rate (the developer option "Force peak refresh rate"), unless something set it before. The setting stays in the AVD's
   user data; `settings put system min_refresh_rate 0`
   turns it off for good. With `-unmodified-image` emu leaves it alone.
-  simee's gestures move the finger at least once a frame of the AVD's `hw.lcd.vsync` too: every 8 ms or less at 120 Hz, every 17 ms up to
-  60 Hz. That holds for swipes on any display, scrolls, drags, pinches and other multi-finger gestures, the pen and a touchpad. The display
+  simee's gestures move the finger at least once a frame of the AVD's `hw.lcd.vsync` too: every 8 ms or less at 120 Hz; up to 60 Hz their
+  plans are as they were (17 ms, a drag 50 ms). That holds for swipes on any display, scrolls, drags, pinches and other multi-finger gestures, the pen and a touchpad. The display
   socket sends every client the display's rate, not 60 frames a second at most, and a trace's frames are judged against that rate.
   Drawing twice as often costs CPU, and without KVM the guest can't keep up with 120 Hz: each frame takes longer there, so leave
   such an AVD at 60 Hz unless the test needs the rate.

@@ -194,16 +194,18 @@ pub fn edge_swipe(edge: ScreenEdge, (width, height): (f64, f64), inset: f64, at:
 pub const FRAME: Duration = Duration::from_millis(17);
 
 /// How many moves, at most `step` apart, take the place of one that comes `delay` after the sample before it. A longer wait than
-/// planned moves have ([`FRAME`], stretched to fit a short gesture) is a hold, such as the long press before a drag, and stays one.
+/// any planned move has (a drag's, [`DRAG_PATH_MOVE_INTERVAL_MS`]) is a hold, such as the long press before a drag, and stays one.
+///
+/// [`DRAG_PATH_MOVE_INTERVAL_MS`]: crate::multitouch::DRAG_PATH_MOVE_INTERVAL_MS
 pub(crate) fn pieces(delay: Duration, step: Duration) -> u32 {
-    if step.is_zero() || step >= FRAME || delay > FRAME * 3 / 2 {
+    if step.is_zero() || step >= FRAME || delay > Duration::from_millis(crate::multitouch::DRAG_PATH_MOVE_INTERVAL_MS) {
         return 1;
     }
     u32::try_from(delay.as_nanos().div_ceil(step.as_nanos())).unwrap_or(1).max(1)
 }
 
 /// `samples` for a display that draws a frame every `step`: more moves along the same path, in the same time. A plan's own moves
-/// are a 60 Hz frame apart, and a drag is drawn no more often than the finger moves. Unchanged at 60 Hz and below.
+/// are a 60 Hz frame apart or more, and a drag is drawn no more often than the finger moves. Unchanged at 60 Hz and below.
 pub fn finer(samples: &[Sample], step: Duration) -> Vec<Sample> {
     let mut out: Vec<Sample> = Vec::with_capacity(samples.len());
     for s in samples {
