@@ -857,6 +857,28 @@ class Use:
 
     part_amd1 = part_epyc1
 
+    def part_pulls(self, arm, name):
+        """Transfers with 1 vCPU, 40 of each in one second boot: `ab` has three, which can all be slow ones."""
+        self.cpus = 1
+
+        def use(arm):
+            data = Path(os.environ["RUNNER_TEMP"]) / "64m"
+            if not data.exists():
+                data.write_bytes(os.urandom(64 << 20))
+            for what, args in ("push", (str(data), "/data/local/tmp/64m")), ("pull", ("/data/local/tmp/64m", str(data) + ".back")):
+                each = []
+                for _ in range(40):
+                    began = time.monotonic()
+                    adb(what, *args)
+                    each.append(64 / (time.monotonic() - began))
+                say(f"{arm} {self.round} {what}: {' '.join(str(round(x)) for x in each)}")
+                self.add(arm, f"adb {what}, MiB/s, median of 40", statistics.median(each))
+                self.add(arm, f"adb {what}, MiB/s, fourth lowest of 40", sorted(each)[3])
+                self.add(arm, f"adb {what}, of 40 under 220 MiB/s" if what == "pull" else "adb push, of 40 under 130 MiB/s",
+                         sum(x < (220 if what == "pull" else 130) for x in each))
+
+        self.used(arm, name, use)
+
     def part_profile(self, arm, name):
         def use(arm):
             self.api = Api(str(BIN / "simee"))
