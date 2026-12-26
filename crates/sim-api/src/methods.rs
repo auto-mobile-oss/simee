@@ -3172,13 +3172,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "network_flows",
-        "device, since?, seq?, host?, process?, method?, status?, min_ms?, limit?, page?, frames_after?, bodies?, reveal?; iOS: set?",
-        "Connections through the device's proxy: host, bytes, duration, outcome (iOS: and the `process`/`pid` that opened it, when a listing came while its connection was open); with network_inspect on, one per request with \
+        "device, since?, seq?, host?, process?, method?, status?, min_ms?, limit?, page?, frames_after?, bodies?, reveal?; iOS: bundle_id?, set?",
+        "Connections through the device's proxy: host, bytes, duration, outcome (iOS: and the `process`/`pid` that opened it, with its app's `bundle_id`, when a listing came while its connection was open); with network_inspect on, one per request with \
          status, url, headers, protocol and body sizes. Each carries `proxy_id`, the same for every flow of one proxy start and new on a \
          restart (`seq` begins again then). Credential headers (Authorization, Cookie, Set-Cookie, API keys, \
          tokens) read [redacted] and bodies are left out unless reveal: true (in MCP, not a read: confirmed, and refused to a \
          read-only client). since: only flows after that seq. seq: that flow (its bodies with reveal). host: only flows to that host or \
-         its subdomains; process: only flows of a process whose name contains it (both ignore case); method: GET, ...; status: \"404\", a class \
+         its subdomains; process: only flows of a process whose name contains it (both ignore case); \
+         bundle_id (iOS): only that app's flows, its extensions' and web views' too, but not a background URLSession's, which nsurlsessiond sends; method: GET, ...; status: \"404\", a class \
          (\"5xx\") or \"failed\" (not answered, or 4xx or 5xx); min_ms: only requests that took at least that long; limit: only the newest that many. \
          They apply to the listing, not to what the log keeps. The log keeps the newest 500 flows, so a busy device's own traffic can push the app's out: page: true answers \
          {flows, first_seq (the oldest seq still logged), next_seq, dropped (flows after since that left the log unseen)} instead of the bare \
@@ -3246,7 +3247,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "network_stats",
-        "device, since?, host?, process?, method?, status?, min_ms?, min_requests?; iOS: set?",
+        "device, since?, host?, process?, method?, status?, min_ms?, min_requests?; iOS: bundle_id?, set?",
         "The device's logged requests summed by host and endpoint: {requests, errors (not answered, or 4xx or 5xx), error_rate (0-1), avg_ms, p50_ms, \
          p95_ms, bytes_up, bytes_down, hosts: [{scheme, host, port, the same sums, endpoints: [{method, path, the same sums}]}], next_seq, dropped}, \
          busiest first. An endpoint is a method and a path without its query, its ids (digits, a UUID, 8 or more hex digits) as {id}. Times are of \
