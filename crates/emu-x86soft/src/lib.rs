@@ -378,6 +378,8 @@ pub struct Counters {
     pub polls_taken: u64,
     pub invalidated: u64,
     pub watched_writes: u64,
+    /// Of these, stores to pages whose blocks there the cache had retired, before the vCPUs knew.
+    pub after_retired: u64,
     /// Stores to a page that holds code, but not to a line that does.
     pub beside_code: u64,
     /// How often translated code was let make one itself. Then it did, unless its own block was gone meanwhile.
