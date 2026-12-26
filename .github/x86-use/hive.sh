@@ -263,5 +263,5 @@ fi
 say "measuring: $SETTINGS"
 # Whoever waits for this run is not a foreign process.
 BENCH_QUIET_ALLOW_PIDS="$$ ${BENCH_QUIET_ALLOW_PIDS:-}" python3 -B -u .github/x86-use.py "$part"
-case $part in pulls | check) out=out ;; *) out=out-steal ;; esac
+case $part in pulls | check) out="out" ;; *) out="out-steal" ;; esac
 say "the results: $work/$out/$part (thrown/, table.md, check.txt, boots.tsv, records/)"
