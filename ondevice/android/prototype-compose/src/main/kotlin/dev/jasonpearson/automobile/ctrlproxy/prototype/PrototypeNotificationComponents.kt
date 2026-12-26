@@ -36,7 +36,9 @@ class PrototypeNotificationActivity : Activity() {
 
   private fun show(taskId: Int?) {
     val task =
-      getSystemService(ActivityManager::class.java).appTasks.firstOrNull { it.id() == taskId }
+      getSystemService(ActivityManager::class.java).appTasks.firstOrNull {
+        taskId != null && it.id() == taskId
+      }
     if (task != null) {
       try {
         task.moveToFront()
@@ -50,8 +52,9 @@ class PrototypeNotificationActivity : Activity() {
   }
 
   @Suppress("DEPRECATION")
-  private fun ActivityManager.AppTask.id(): Int =
-    if (Build.VERSION.SDK_INT >= 29) taskInfo.taskId else taskInfo.id
+  private fun ActivityManager.AppTask.id(): Int? = taskInfo?.let {
+    if (Build.VERSION.SDK_INT >= 29) it.taskId else it.id
+  }
 }
 
 private fun respond(context: Context, response: PrototypeNotificationResponse) {
