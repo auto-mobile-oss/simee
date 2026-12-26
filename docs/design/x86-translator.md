@@ -1170,6 +1170,9 @@ and without the profile, second boots, six alternated rounds, `EMU_TIMEOUT_MULTI
 | 4 | 35.5 s (35.4 to 35.8) | 33.5 s (32.9 to 34.0) | 97.8 s to 92.0 |
 | 1 | 60.7 s (58.3 to 64.2) | 55.4 s (54.3 to 58.1) | 60.5 s to 55.2 |
 
+On KVM, where the translator doesn't run, nothing changes: the same two builds take 7.4 s each with 4 vCPUs (7.2 to 7.7 s without the profile, 7.3 to 7.5 with
+it), also in six alternated rounds, on a hosted runner with an EPYC 9V45 (run 51984405716, 2026-12-26).
+
 The profile came from the image that was booted, so what another image gains isn't known. `cargo install` builds without one. What didn't run in that boot
 (30,054 of 32,947 functions) is compiled as code that seldom runs.
 
