@@ -2091,11 +2091,11 @@ pub struct ForkBuild {
 /// `fork_build_id_matches_the_real_library` compares a row with the library itself; Renderer compare's
 /// macOS job runs it on the pinned release whenever the pin changes.
 pub const FORK_BUILDS: &[ForkBuild] = &[ForkBuild {
-    release: "simee-2026.12.27",
-    archive_sha256: "2baea7326676dfbe954d769e0bdc3fb36240b23f18054500d282fe6c6664652e",
-    // 9D30EC0D-1651-3E48-A8DF-7C0873AED5BA. In this library (disassembled 2026-12-25),
+    release: "simee-2026.12.28",
+    archive_sha256: "c8b46da94c2ffc4f4bc793c47e905b88105286df06390cc497bb509e7d23720d",
+    // 5D81FA5B-F158-3D76-9506-928D8CE8756F. In this library (disassembled 2026-12-26),
     // set_gfxstream_vm_operations copies 80 bytes and set_gfxstream_address_space_ops 128.
-    uuid: 0x9d30_ec0d_1651_3e48_a8df_7c08_73ae_d5ba_u128.to_be_bytes(),
+    uuid: 0x5d81_fa5b_f158_3d76_9506_928d_8ce8_756f_u128.to_be_bytes(),
 }];
 
 /// Whether [`Renderer::run_ui_tasks_inline`] may write the renderer's window-ops table: only for
@@ -2217,7 +2217,7 @@ mod tests {
             assert_eq!(FORK_BUILDS.iter().filter(|o| o.uuid == b.uuid || o.release == b.release).count(), 1, "{b:?}");
         }
         // The id as `otool -l` prints it, in the order the load command holds it.
-        assert_eq!(FORK_BUILDS[0].uuid[..4], [0x9d, 0x30, 0xec, 0x0d]);
+        assert_eq!(FORK_BUILDS[0].uuid[..4], [0x5d, 0x81, 0xfa, 0x5b]);
         // A fork build nobody checked: refused, and the reason names the ones that were.
         let mut other = FORK_BUILDS[0].uuid;
         other[15] ^= 1;
