@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - name: Programs and APKs
         run: |
-          gh run download 52013102846 -n fps-bins -D bins
+          gh run download 51982093200 -n fps-bins -D bins
           gh run download 51797311094 -n ondevice-android-apks -D apks
           chmod +x bins/*
           sudo apt-get update -q
