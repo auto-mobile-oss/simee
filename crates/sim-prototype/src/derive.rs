@@ -98,8 +98,9 @@ fn collect(entry: &Raw, data: Option<&Value>, state: &Raw) -> Option<Value> {
     if let Some(sort) = object(collection.get("sort")) {
         rows.sort_by(|a, b| compare_rows(a, b, sort));
     }
-    if let Some(limit) = collection.get("limit").and_then(Value::as_u64) {
-        rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    // `1.0` is a whole number too, as in the other runtimes. The validator bounds the limit.
+    if let Some(limit) = collection.get("limit").and_then(Value::as_f64).filter(|n| n.fract() == 0.0 && *n >= 0.0) {
+        rows.truncate(limit as usize);
     }
     let Some(reduce) = object(entry.get("reduce")) else {
         return Some(Value::Array(rows.into_iter().map(|row| Value::Object(row.clone())).collect()));
@@ -302,6 +303,8 @@ pub(crate) fn inner_derive_collision_error(node: &Raw, path: &str, rows: Option<
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     /// Equal by value: the fixtures write `3`, a reduction may give `3.0`.
