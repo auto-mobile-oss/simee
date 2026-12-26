@@ -355,14 +355,14 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
     VendorFix {
         api: 36,
         path: "/lib64/hw/vulkan.ranchu.so",
-        sha256: "165f2e34a2eb51781f9384fca12c17a8d53b86adda141f716f308f6ab312f8bf",
-        edits: &looks([0x12_91b2, 0x12_932c, 0x12_9740, 0x12_9a72, 0x12_9b43, 0x12_9c72, 0x12_9dc6, 0x12_9f82, 0x12_a0d6]),
+        sha256: "85b07a0e50ca242965619808690af90e4a85e1459df879bf72d2de2441a4d797",
+        edits: &looks([0x12_c1b2, 0x12_c32c, 0x12_c740, 0x12_ca72, 0x12_cb43, 0x12_cc72, 0x12_cdc6, 0x12_cf82, 0x12_d0d6]),
         what: "Vulkan sleeps while it waits for the host (#5470)",
     },
     VendorFix {
         api: 36,
         path: "/lib64/libOpenglSystemCommon.so",
-        sha256: "8649607670c5e6e025d32f7a1c19b209f5747b65e33d00c5b99b0f13c42a234d",
+        sha256: "559a4a51929f46733fbed0ce12b43fc0e79cbffefe20be410dbf15955682fbe9",
         edits: &looks([0xfbd2, 0xfd4c, 0x1_0160, 0x1_0492, 0x1_0563, 0x1_0692, 0x1_07e6, 0x1_09a2, 0x1_0af6]),
         what: "GLES sleeps while it waits for the host (#5470)",
     },
