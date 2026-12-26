@@ -17,19 +17,23 @@ You can mix the two: boot with simee, install with Xcode.
 
 ### Faster to a usable device, in less memory
 
-| | emu | SDK emulator |
+| | emu, on the Mac's GPU | SDK emulator, software graphics (likely) |
 | --- | --- | --- |
 | Cold boot, until `sys.boot_completed` | 9.5 s | 22.9 s |
 | Warm boot, until `sys.boot_completed` | 3.5 s | 17.1 s |
 | Peak RSS, process tree, cold / warm | 3.76 / 2.09 GB | 4.99 / 3.78 GB |
-| Janky frames swiping the launcher, Pixel Tablet / phone | 0% / 0.25% | 5.6% / 6.2% |
 
 Medians of 3 boots of one API 36 AVD; the setup is in [benchmarks.md](benchmarks.md). They were measured on
 a Mac with Google's build of the renderer, which was emu's default there until 2026-12-26; simee's own build,
 the default since, hasn't been measured against it yet.
 
-Guest code runs at the same speed under both, since both execute it natively on the CPU. The
-difference is the work the emulator does around the guest:
+The SDK emulator ran with no window and its default graphics. In 37.2.13.0 that is drawing on the CPU
+(lavapipe and SwANGLE). The runs kept no log of the renderer, so this is the likely case, not a recorded
+one. A rerun with `-gpu host` is due ([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)).
+
+Guest code runs at the same speed under both, since both execute it natively on the CPU. Part of the
+difference may be the SDK emulator drawing on the CPU. The rest is the work the emulator does around the
+guest:
 
 - **Interrupts stay in the kernel.** The stock board emulates its interrupt controller in
   userspace. emu uses Hypervisor.framework's, so acknowledging an interrupt or reading the
