@@ -22,11 +22,16 @@ from x86_use import APKS, AVDS, BIN, OUT, Api, adb, cpu_seconds, say, shell  # n
 base.ARMS["soft"] = ({"EMU_X86_CPU": "soft"}, [], False, r"guest CPU i[ns] simee's own x86-64 CPU")
 IMAGE = os.environ["APKSIM_IMAGE"]
 PORT = 7400
-TESTAPP, PLAYGROUND = "dev.apksim.composeapp", "dev.jasonpearson.automobile.playground"
+base.ARMS["soft-120"] = base.ARMS["soft"]
+# What is measured: its name in the table, its APK, its package. The first and third are debug builds, which ART only
+# interprets and JIT compiles. The second is the first one's code as a release build, compiled ahead of time on the device.
 APPS = {
-    TESTAPP: ("apksim's test app", "apksim-testapp.apk", f"{TESTAPP}/.MainActivity"),
-    PLAYGROUND: ("simee's playground", "playground-app-debug.apk", f"{PLAYGROUND}/.MainActivity"),
+    "debug": ("test app, debug", "apksim-testapp.apk", "dev.apksim.composeapp"),
+    "release": ("test app, release", "apksim-testapp-release.apk", "dev.apksim.composeapp"),
+    "playground": ("playground, debug", "playground-app-debug.apk", "dev.jasonpearson.automobile.playground"),
 }
+# simee's disks and what is on each: the two builds of the test app are one package, signed with different keys.
+DISKS = {"kept": ("debug", "playground"), "release": ("release",)}
 STAGES = {"apksim": 60, "apksim-120": 120}
 
 
@@ -45,9 +50,24 @@ class Simee:
     def __init__(self, use):
         self.use, self.api, self.pid, self.package = use, Api(str(BIN / "simee")), use.emu.pid, None
 
-    def start(self, package):
-        self.package = package
-        shell(f"am force-stop {package}; am start -W -n {APPS[package][2]}")
+    def start(self, app):
+        """Tried again for a while: until the user is unlocked, a completed boot's package manager says there is no such activity."""
+        self.package = APPS[app][2]
+        end = time.monotonic() + 180
+        while True:
+            try:
+                return shell(f"am force-stop {self.package}; am start -W -n {self.package}/.MainActivity")
+            except RuntimeError as e:
+                if "does not exist" not in str(e) or time.monotonic() > end:
+                    raise
+                time.sleep(0.5)
+
+    def shows(self, text):
+        return text in json.dumps(self.api("observe"))
+
+    def guest(self):
+        """The button is half under the navigation bar: its upper edge."""
+        self.api("tap", x=360, y=1165)
 
     def tap_text(self, text, wait=0):
         try:
@@ -101,9 +121,15 @@ class Apksim:
     def __init__(self, use, hertz):
         self.use, self.hertz, self.name, self.pid = use, hertz, "apksim-bench", None
 
-    def start(self, package):
+    def shows(self, text):
+        return text in self.ask("nodes")
+
+    def guest(self):
+        self.tap_text("Continue as Guest")
+
+    def start(self, app):
         self.close()
-        apk = APPS[package][1]
+        apk = APPS[app][1]
         cmd = ["docker", "run", "-d", "--name", self.name, "--security-opt", "no-new-privileges", "-p", f"127.0.0.1:{PORT}:{PORT}"]
         cmd += ["-v", f"{APKS}:/work:ro", "-v", "apksim-cache:/opt/apksim/work/cache", IMAGE, "--device", "360x640@2"]
         cmd += ["--control", str(PORT), "--control-bind", "0.0.0.0", f"/work/{apk}"]
@@ -173,52 +199,67 @@ class Apksim:
 
 class Fps(base.Use):
     def prepare(self):
-        """The disk of all measured boots, with both apps used once, and apksim's cache the same way."""
+        """The disks of all measured boots, with their apps used once, and apksim's cache the same way."""
         self.name = "prepare"
-        self.disk("virgin")
-        if self.boot("prepare", "kvm") is None:
-            sys.exit("KVM's boot, which makes the disk, failed")
-        time.sleep(45)
-        for _, apk, _ in APPS.values():
-            adb("install", "-r", "-g", str(APKS / apk))
-        shell("svc power stayon true; settings put system screen_off_timeout 1800000; settings put secure immersive_mode_confirmations confirmed")
-        device = Simee(self)
-        try:
-            self.once(device, "kvm")
-        finally:
-            device.close()
-        shell("input keyevent KEYCODE_HOME; sync")
-        time.sleep(15)
-        shell("sync; reboot -p", check=False)
-        try:
-            self.emu.wait(60)
-        except subprocess.TimeoutExpired:
-            pass
-        self.stop("kvm")
+        for disk, apps in DISKS.items():
+            self.disk("virgin")
+            if self.boot(f"prepare-{disk}", "kvm") is None:
+                sys.exit("KVM's boot, which makes the disk, failed")
+            time.sleep(45)
+            for app in apps:
+                adb("install", "-r", "-g", str(APKS / APPS[app][1]))
+            shell("svc power stayon true; settings put system screen_off_timeout 1800000; settings put secure immersive_mode_confirmations confirmed")
+            if disk == "release":
+                said = shell(f"cmd package compile -m speed -f {APPS['release'][2]}").strip()
+                state = re.findall(r"\[status=([\w-]+)\]", shell(f"dumpsys package {APPS['release'][2]}"))
+                say(f"compile the release build: {said} {state}")
+                if "speed" not in state:
+                    sys.exit("the release build isn't compiled")
+            device = Simee(self)
+            try:
+                self.once(device, "kvm", apps)
+            finally:
+                device.close()
+            shell("input keyevent KEYCODE_HOME; sync")
+            time.sleep(15)
+            shell("sync; reboot -p", check=False)
+            try:
+                self.emu.wait(60)
+            except subprocess.TimeoutExpired:
+                pass
+            self.stop("kvm")
+            (AVDS / "bench.avd").rename(AVDS / f"bench.{disk}")
         device = Apksim(self, 60)
         try:
-            self.once(device, "apksim")
+            self.once(device, "apksim", APPS)
         finally:
             device.close()
-        self.samples.clear(), self.notes.clear(), self.broken.clear()
+        if self.broken:
+            sys.exit(f"preparing: {self.broken}")
+        self.samples.clear(), self.notes.clear()
         (OUT / "samples.tsv").unlink(missing_ok=True)
-        (AVDS / "bench.avd").rename(AVDS / "bench.kept")
 
-    def once(self, device, arm):
-        for package in APPS:
-            device.start(package)
-            self.trying(arm, f"first use of {package}", lambda: self.ready(device, package))
+    def once(self, device, arm, apps):
+        for app in apps:
+            device.start(app)
+            self.trying(arm, f"first use of {app}", lambda: self.ready(device, app))
             time.sleep(5)
-            self.trying(arm, "screenshot", lambda: device.shot(str(OUT / f"prepare-{arm}-{package.split('.')[1]}.png")))
+            self.trying(arm, "screenshot", lambda: device.shot(str(OUT / f"prepare-{arm}-{app}.png")))
 
-    def ready(self, device, package):
-        """Past the playground's first screens, if they show."""
-        time.sleep(6)
-        if package == PLAYGROUND:
-            device.tap_text("Skip")
+    def ready(self, device, app):
+        """Waits for the screen to measure, past the playground's first screens if they show."""
+        there = "TAP SCREEN" if app == "playground" else "Search places"
+        end = time.monotonic() + 90
+        while time.monotonic() < end:
             time.sleep(3)
-            device.tap_text("Continue as Guest")
-            time.sleep(4)
+            if device.shows(there):
+                return time.sleep(4)
+            if app == "playground":
+                if device.shows("Password"):
+                    device.guest()
+                elif device.shows("Skip"):
+                    device.tap_text("Skip")
+        raise RuntimeError(f"{app}: its screen never showed {there!r}")
 
     def window(self, arm, what, device, seconds, act):
         """Frames drawn while `act` goes on, over the time it took, `seconds` by its schedule."""
@@ -239,8 +280,8 @@ class Fps(base.Use):
 
         self.trying(arm, what, run)
 
-    def scenes(self, arm, device, package):
-        name = APPS[package][0]
+    def scenes(self, arm, device, app):
+        name = APPS[app][0]
 
         def swipes(began):
             for i in range(20):
@@ -255,49 +296,63 @@ class Fps(base.Use):
         for run in ("first", "second"):
             self.window(arm, f"{name}: swipes, {run} run", device, 26, swipes)
             time.sleep(2)
-        self.trying(arm, "screenshot", lambda: device.shot(str(OUT / f"{self.name}-{package.split('.')[1]}.png")))
+        self.trying(arm, "screenshot", lambda: device.shot(str(OUT / f"{self.name}-{app}.png")))
         self.window(arm, f"{name}: finger always moving", device, 16.8, drags)
         self.add(arm, f"{name}: memory after scrolling (PSS), MB", memory(device.pid))
-        if package == TESTAPP:
-            if device.tap_text("Shader", 15):
+        if app != "playground":
+            if device.tap_text("Shader", 10):
                 time.sleep(4)
                 self.window(arm, f"{name}: animated shader screen", device, 12, lambda began: None)
-                self.trying(arm, "screenshot", lambda: device.shot(str(OUT / f"{self.name}-shader.png")))
+                self.trying(arm, "screenshot", lambda: device.shot(str(OUT / f"{self.name}-{app}-shader.png")))
             else:
                 self.broken.append((self.round, arm, "shader", "its tab wasn't found"))
 
     def part_fps(self, arm, name):
-        self.name = name
         if arm in STAGES:
+            self.name = name
             device = Apksim(self, STAGES[arm])
             try:
-                for package in APPS:
-                    device.start(package)
-                    self.add(arm, f"from nothing to {APPS[package][0]}'s first frame, s", device.took)
-                    self.ready(device, package)
-                    time.sleep(4)
-                    self.scenes(arm, device, package)
+                for app in APPS:
+                    device.start(app)
+                    self.add(arm, f"from nothing to the {APPS[app][0]}'s first frame, s", device.took)
+                    self.measured(arm, device, app)
             finally:
                 device.close()
             return
-        self.disk("kept")
-        if self.boot(name, arm) is None:
-            self.stop(arm)
-            return
-        device = Simee(self)
+        for disk, apps in DISKS.items():
+            if arm == "soft-120" and disk != "release":
+                continue
+            self.name = f"{name}-{disk}"
+            self.disk(disk)
+            if arm == "soft-120":
+                config = AVDS / "bench.avd" / "config.ini"
+                kept = [x for x in config.read_text().splitlines() if not x.startswith("hw.lcd.vsync")]
+                config.write_text("\n".join([*kept, "hw.lcd.vsync=120"]) + "\n")
+            if self.boot(self.name, arm) is None:
+                self.stop(arm)
+                continue
+            device = Simee(self)
+            try:
+                device.start(apps[0])
+                self.add(arm, f"from nothing to the {APPS[apps[0]][0]}'s first frame, s", time.monotonic() - self.began)
+                rate = re.search(r"\brenderFrameRate ([\d.]+)", shell("dumpsys display"))
+                self.note(arm, "The guest's display", f"{rate[1] if rate else 'unknown'} Hz")
+                self.quiet(arm)
+                for app in apps:
+                    device.start(app)
+                    self.measured(arm, device, app)
+                self.lived(arm, self.name)
+            finally:
+                device.close()
+                self.stop(arm)
+
+    def measured(self, arm, device, app):
         try:
-            device.start(TESTAPP)
-            self.add(arm, f"from nothing to {APPS[TESTAPP][0]}'s first frame, s", time.monotonic() - self.began)
-            self.quiet(arm)
-            for package in APPS:
-                device.start(package)
-                self.ready(device, package)
-                time.sleep(4)
-                self.scenes(arm, device, package)
-            self.lived(arm, name)
-        finally:
-            device.close()
-            self.stop(arm)
+            self.ready(device, app)
+        except (RuntimeError, OSError) as e:
+            self.broken.append((self.round, arm, app, str(e)[:300]))
+            return
+        self.scenes(arm, device, app)
 
     def run(self):
         self.prepare()

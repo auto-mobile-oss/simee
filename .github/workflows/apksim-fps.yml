@@ -3,7 +3,7 @@ name: apksim fps
 # Research only (docs/research/apksim-comparison.md): frame rate of the same apps on simee without KVM and on apksim, in turns
 # on one hosted runner. No quiet gate, so nothing here is for docs/benchmarks.md. Never merged: it runs on pushes to its branch.
 #
-# The head commit's message sets it: `rounds: 3`, `replicas: 0 1 2`, `arms: qemu soft apksim apksim-120 kvm`, `bins: RUN` (an
+# The head commit's message sets it: `rounds: 3`, `replicas: 0 1 2`, `arms: qemu soft soft-120 apksim apksim-120 kvm`, `bins: RUN` (an
 # earlier run's programs instead of a build).
 on:
   push:
@@ -36,7 +36,7 @@ jobs:
         run: |
           python3 -I - <<'PY'
           import json, os, re
-          found = {"arms": "qemu soft apksim apksim-120 kvm", "rounds": "1", "replicas": "0", "bins": ""}
+          found = {"arms": "qemu soft soft-120 apksim apksim-120 kvm", "rounds": "1", "replicas": "0", "bins": ""}
           for line in os.environ["MESSAGE"].splitlines():
               key, colon, value = line.partition(":")
               if colon and key.strip() in found:
@@ -114,6 +114,7 @@ jobs:
           bins/emu -provision-renderer
           bins/emu -provision-package 'build-tools;36.0.0'
           bins/emu -provision-package 'platforms;android-36'
+          python3 -I .github/apksim-fps/release_apk.py apks/apksim-testapp.apk apks/apksim-testapp-release.apk "$ANDROID_HOME/build-tools/36.0.0" "$RUNNER_TEMP/release-apk"
           mv "$ANDROID_AVD_HOME/bench.avd" "$ANDROID_AVD_HOME/bench.virgin"
           "$ANDROID_HOME/platform-tools/adb" start-server
       - name: Measure
