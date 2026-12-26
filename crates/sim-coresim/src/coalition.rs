@@ -49,7 +49,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn this_processs_coalition_used_at_least_what_it_did() {
+    fn its_own_coalition_used_at_least_what_this_process_did() {
         let me = std::process::id() as i32;
         let id = of(me).expect("a coalition");
         let own = crate::procs::usage(me).expect("usage").cpu_ns;

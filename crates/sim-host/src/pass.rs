@@ -185,6 +185,8 @@ mod tests {
         // Marked refused, though it would answer: only what the reader remembers can say no.
         r.known.get_mut(&me.pid).expect("known").refused = true;
         assert!(r.usage(&me).is_none(), "not asked");
-        assert!(r.usage(&procs::Proc { uid: me.uid + 1, ..me }).is_some(), "asked under another user");
+        let mut other = me;
+        other.uid += 1;
+        assert!(r.usage(&other).is_some(), "asked under another user");
     }
 }
