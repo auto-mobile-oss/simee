@@ -1268,9 +1268,13 @@ Against patched QEMU on GitHub's hosted runners, 2026-12-25 and 26, 4 vCPUs, med
 
 - **Boots.** API 36 on an EPYC 7763, first and second boot to `sys.boot_completed`: 113 and 57.7 s, against QEMU's 158 and 83.4 s
   ([run 51850924050](https://github.com/auto-mobile-oss/simee/actions/runs/51850924050)).
-- **Also faster:** frames while scrolling, file transfers, installs, `dex2oat`. Memory and idle CPU are lower.
-- **Slower:** starting programs from `adb shell` (`echo`, `getprop`, `pm`, `am`, `dumpsys`) and the stock path of `observe`, which starts one each
-  time; the first run of new code; random memory loads and setting memory; page faults and `mprotect`; some Java work (maps, sorting, first runs).
+- **The build that ships**, without copied blocks, 5 rounds behind the quiet gate on [hosted runners](https://github.com/auto-mobile-oss/simee/actions/runs/51993431363) (EPYC 7763 and 9V74), and
+  all but boots, frames, app starts, idle CPU and memory on a cloud VM (Xeon at 3.6 GHz) too:
+  - **Faster:** boots, frames while scrolling and swiping, app starts, file transfers, installs, `dex2oat`, floating point, copying and setting memory, page faults,
+    system calls, `mprotect`. Memory and idle CPU are lower.
+  - **Slower on both:** code that another process has run before, loaded by a new one at another address (what copied blocks are for; code that nothing has run
+    since the boot is faster than in QEMU); random loads in 64 MiB; a bytecode interpreter's step where the operations are close together.
+  - **Slower on the EPYC only:** starting programs from `adb shell` (`echo`, `getprop`, `pm`, `dumpsys`), SHA-256 in C, four `md5sum` at once.
 - **Crashes:** three in 345 rounds of soak on the API 36 Play Store image, in WebView, in ART's garbage collector in the Google app and in Google Maps, all
   unexplained; none in 401 rounds on KVM beside it ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). The soaks of API 36 `default` and Google TV had none.
   The one in WebView may be the image's own fault: its Vulkan driver refuses some valid binds on KVM too, and refusing one there on purpose
@@ -1283,7 +1287,7 @@ Against patched QEMU on GitHub's hosted runners, 2026-12-25 and 26, 4 vCPUs, med
   ([the table](../android.md#images-tried-on-simees-own-cpu)). On a slow host the car and audio services of Automotive API 34 and 35 can miss time
   limits that `emu` can't change; KVM with its vCPUs slowed misses them too ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)).
 
-So #4841's "faster on every row" and "no crash" are not reached. A quiet host has to repeat the comparison ([what is owed](../benchmarks-pending.md)).
+So #4841's "faster on every row" and "no crash" are not reached. The numbers need more runners before they are published ([what is owed](../benchmarks-pending.md)).
 
 ### A release with a profile
 
