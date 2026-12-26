@@ -14,6 +14,7 @@ pub mod axserver;
 pub mod axwatch;
 mod bundle;
 mod carplay;
+pub mod coalition;
 mod display;
 mod dtuhid;
 mod error;

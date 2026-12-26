@@ -718,73 +718,18 @@ pub struct Report {
 pub const AVAILABLE: bool = cfg!(target_os = "macos");
 const UNAVAILABLE: &str = "per-device attribution reads libproc, which only macOS has";
 
-/// Reads observations from the host: keeps each device process's arguments, by pid and start
-/// time, so a process's are read once.
+/// Reads observations from the host.
 #[derive(Default)]
 pub struct Reader {
     #[cfg(target_os = "macos")]
-    argv: HashMap<i32, (u64, Vec<String>, String, Option<String>)>,
+    pass: crate::pass::Reader,
 }
 
 impl Reader {
     /// One pass over the host's processes; `None` where they can't be read.
     #[cfg(target_os = "macos")]
     pub fn observe(&mut self) -> Option<Observation> {
-        use sim_coresim::procs;
-        let at_ns = procs::now_ns();
-        let counters_of = |u: procs::Usage| Counters {
-            start_ns: u.start_ns,
-            cpu_ns: u.cpu_ns,
-            child_cpu_ns: u.reaped_children_cpu_ns,
-            resident_bytes: u.resident_bytes,
-            footprint_bytes: u.footprint_bytes,
-            disk_read_bytes: u.disk_read_bytes,
-            disk_written_bytes: u.disk_written_bytes,
-            energy_nj: u.energy_nj,
-        };
-        let table = procs::list();
-        let mut read: HashMap<i32, Counters> = HashMap::new();
-        let mut procs_out = Vec::with_capacity(table.len());
-        // A simulator's own children are read for the app label they were started under (#666).
-        let simulators: HashSet<i32> = table.iter().filter(|r| r.name() == "launchd_sim").map(|r| r.pid).collect();
-        for row in &table {
-            let name = row.name();
-            let (mut argv, mut exe, mut app) = (Vec::new(), String::new(), None);
-            let device_child = simulators.contains(&row.ppid);
-            if (wants_argv(name) || device_child)
-                && let Some(c) = procs::usage(row.pid).map(counters_of)
-            {
-                (argv, exe, app) = match self.argv.get(&row.pid) {
-                    Some((start, a, e, app)) if *start == c.start_ns => (a.clone(), e.clone(), app.clone()),
-                    _ => {
-                        let b = procs::procargs(row.pid);
-                        // Only the processes that name a device keep their arguments.
-                        let (a, e) = if wants_argv(name) {
-                            (
-                                b.as_deref().map(argv_from_procargs).unwrap_or_default(),
-                                b.as_deref().map(exe_from_procargs).unwrap_or_default(),
-                            )
-                        } else {
-                            (Vec::new(), String::new())
-                        };
-                        let app = b.as_deref().filter(|_| device_child).and_then(sim_core::app_usage::app_of_procargs);
-                        self.argv.insert(row.pid, (c.start_ns, a.clone(), e.clone(), app.clone()));
-                        (a, e, app)
-                    }
-                };
-                read.insert(row.pid, c);
-            }
-            procs_out.push(Proc { pid: row.pid, ppid: row.ppid, name: name.to_owned(), argv, exe, app });
-        }
-        self.argv.retain(|pid, _| read.contains_key(pid));
-        let attribution = attribute(&procs_out);
-        let mut counters = HashMap::new();
-        for &pid in attribution.devices.iter().flat_map(|g| g.pids.iter()).chain(attribution.simee.iter()) {
-            if let Some(c) = read.get(&pid).copied().or_else(|| procs::usage(pid).map(counters_of)) {
-                counters.insert(pid, c);
-            }
-        }
-        Some(Observation { at_ns, attribution, counters, host_ticks: sim_coresim::host::cpu_ticks() })
+        Some(self.pass.devices().observation())
     }
 
     /// One pass over the host's processes; `None` where they can't be read.
