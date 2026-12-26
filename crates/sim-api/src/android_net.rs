@@ -807,7 +807,9 @@ mod tests {
         let port = on["proxy_port"].as_u64().expect("port");
         assert_eq!(on["guest_proxy"], json!(format!("10.0.2.2:{port}")));
         assert_eq!((on["inspecting"].clone(), on["body_limit"].clone()), (json!(true), json!(4096)));
-        assert!(on["ca"]["subject"].as_str().is_some_and(|s| s.starts_with("simee inspection CA ")), "{on}");
+        let label = on["ca"]["label"].as_str().expect("label");
+        assert!(label.starts_with("simee inspection CA "), "{on}");
+        assert_eq!(on["ca"]["subject"], json!(format!("CN={label}, O=simee")), "as inspect_ca says it");
         assert!(on["ca"].get("key").is_none() && !on.to_string().contains("PRIVATE KEY"), "never the key");
         assert!(on["trust"].as_str().is_some_and(|t| t.contains("user store")) && on.get("trust_note").is_none(), "{on}");
         assert!(adb.ca_trusted());
