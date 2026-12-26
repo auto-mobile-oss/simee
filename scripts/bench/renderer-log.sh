@@ -11,18 +11,22 @@ emu_not_simees_renderer() {
 }
 
 # log_renderer LOG: the renderer in one line: the SDK emulator's own choice where it prints one
-# (`vulkan=lavapipe gles=swangle`), then the Vulkan device both tools print (`on llvmpipe (...)`);
-# `not recorded` when LOG has neither.
+# (`vulkan=lavapipe gles=swangle`), then the Vulkan device both tools print (`on llvmpipe (...)`), then
+# the renderer library emu says it loaded, from the SDK's root (`from simee/renderer-fork/<release>`, simee's
+# own; `from simee/renderer/<version>` or `from emulator`, Google's). `not recorded` when LOG has none.
 log_renderer() {
-  local modes device
+  local modes device lib out
   modes=$(sed -n 's/.*emuglConfig_init: vulkan_mode_selected:\([^ ]*\) gles_mode_selected:\([^ ]*\).*/vulkan=\1 gles=\2/p' "$1" 2>/dev/null | head -1)
   device=$(sed -n 's/.*Selecting Vulkan device: \(.*\), Version.*/on \1/p' "$1" 2>/dev/null | head -1)
-  case "$modes|$device" in
-    '|') echo "not recorded" ;;
-    '|'*) echo "$device" ;;
-    *'|') echo "$modes" ;;
-    *) echo "$modes $device" ;;
+  lib=$(sed -n 's#^emu: gfxstream renderer from \([^ ]*\)/lib64 .*#\1#p' "$1" 2>/dev/null | head -1)
+  case $lib in
+    '') ;;
+    */simee/renderer*) lib="from simee/${lib##*/simee/}" ;;
+    *) lib="from ${lib##*/}" ;;
   esac
+  out="$modes $device $lib"
+  out=$(printf '%s\n' "$out" | sed 's/  */ /g; s/^ //; s/ $//')
+  echo "${out:-not recorded}"
 }
 
 # stock_gpu_wrong LOG: for the SDK emulator started with -gpu host: prints what it ran and

@@ -43,6 +43,10 @@ echo "nothing here" >"$work/none.log"
 check "log_renderer: the SDK emulator's software choice" "$(is "vulkan=lavapipe gles=swangle on llvmpipe (LLVM 21.1.4, 128 bits)" "$(log_renderer "$work/soft.log")")"
 check "log_renderer: its host GPU choice" "$(is "vulkan=host gles=host on Apple M3 Max" "$(log_renderer "$work/gpu.log")")"
 check "log_renderer: emu's Vulkan device" "$(is "on Apple M3 Max" "$(log_renderer "$work/emu.log")")"
+for l in "/s/simee/renderer-fork/simee-1/lib64 (simee's release)|on Apple M3 Max from simee/renderer-fork/simee-1" "/s/simee/renderer/37.3.10/lib64 (r37.3.10)|on Apple M3 Max from simee/renderer/37.3.10" "/s/emulator/lib64 (r37.2.13)|on Apple M3 Max from emulator"; do
+  { echo "emu: gfxstream renderer from ${l%%|*}" && cat "$work/emu.log"; } >"$work/lib.log"
+  check "log_renderer: and its renderer library, ${l##* from }" "$(is "${l#*|}" "$(log_renderer "$work/lib.log")")"
+done
 check "log_renderer: a log that doesn't say, and a missing one" "$(is "not recorded|not recorded" "$(log_renderer "$work/none.log")|$(log_renderer "$work/gone.log")")"
 check "stock_gpu_wrong: not on the host GPU" "$(stock_gpu_wrong "$work/gpu.log" >/dev/null || echo ok)"
 for l in soft half none; do
