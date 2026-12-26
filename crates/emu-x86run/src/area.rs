@@ -329,7 +329,7 @@ impl Area {
             next_space: 1,
             pcid: 0,
             kernel: CodePages::new(),
-            dice: 1,
+            dice: DICE,
             both: (1 << VIEWS) - 1,
             memory: 0,
             resume: None,
@@ -1095,12 +1095,21 @@ impl Area {
         self.put(own::RETURN_SP, sp as u64);
     }
 
+    /// For the tests: from here on the same jumps go from full lines as in a new area.
+    #[doc(hidden)]
+    pub fn throw_dice_anew(&mut self) {
+        self.dice = DICE;
+    }
+
     /// The return stack's addresses, for the tests.
     #[doc(hidden)]
     pub fn returns_left(&self) -> usize {
         (self.here.top - self.get(own::RETURN_SP) as usize) / 8
     }
 }
+
+/// What [`roll`] begins with: anything but 0, which it never leaves.
+const DICE: u32 = 1;
 
 /// One of the places in a line of a jump cache, by chance (xorshift32).
 fn roll(dice: &mut u32) -> usize {

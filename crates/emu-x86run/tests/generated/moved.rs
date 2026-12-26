@@ -192,6 +192,8 @@ impl Cpu {
             self.seen = seen;
         }
         self.area.take_requests();
+        // Which jump goes when its line is full: the same ones in both runs that are compared.
+        self.area.throw_dice_anew();
     }
 
     /// Runs the program again with blocks made where it is, and says what was counted otherwise. `before`: what had been when it ran first,
