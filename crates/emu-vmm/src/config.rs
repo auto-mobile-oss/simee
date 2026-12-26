@@ -136,6 +136,8 @@ pub struct MachineConfig {
     /// `net-segment` (#539): a second NIC, `eth1`, on a link subnet whose frames are relayed to
     /// the other members' emu processes. `None`: the guest has the NAT's `eth0` alone.
     pub net_segment: Option<emu_proto::segment::SegmentSpec>,
+    /// eth0 and its NAT; false (`-no-ethernet`): the guest has Wi-Fi alone.
+    pub ethernet: bool,
     /// Wi-Fi (#836): a mac80211_hwsim radio whose `wlan0` associates with an access point,
     /// "AndroidWifi", in front of a second NAT.
     pub wifi: bool,

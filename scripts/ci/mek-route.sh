@@ -99,7 +99,7 @@ done
 ((${#waiting[@]})) || finish
 
 tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
+trap 'rm -f "$tmp" "$tmp.err"' EXIT
 
 # state NAME: the newest check `mek / NAME` of mek's App: pass, skip, red, none (no answer will come) or pending.
 state() {
@@ -142,9 +142,11 @@ judge() {
 }
 
 read_ok=0
+unread=
 start=$SECONDS
 while :; do
-  if gh api "repos/${GITHUB_REPOSITORY:-}/commits/${HEAD_SHA:-}/check-runs?app_id=$app&per_page=100" >"$tmp" 2>/dev/null; then read_ok=1; fi
+  unread=
+  if gh api "repos/${GITHUB_REPOSITORY:-}/commits/${HEAD_SHA:-}/check-runs?app_id=$app&per_page=100" >"$tmp" 2>"$tmp.err"; then read_ok=1; else unread="GitHub refused the last read of mek's checks ($(head -c 200 "$tmp.err" | tr '\n' ' ')). "; fi
   left=()
   if ((read_ok)); then
     for job in "${waiting[@]}"; do
@@ -169,11 +171,11 @@ while :; do
   ((${#waiting[@]})) || finish
   alive=$(jq -r --argjson app "$app" 'any(.check_runs[]?; .app.id == $app)' "$tmp" 2>/dev/null)
   if [[ $alive != true ]] && ((SECONDS - start >= ${MEK_ALIVE_WAIT:-150})); then
-    echo "::warning::mek posted nothing in ${MEK_ALIVE_WAIT:-150} s, so these run here: ${waiting[*]}"
+    echo "::warning::${unread}No check from mek in ${MEK_ALIVE_WAIT:-150} s, so these run here: ${waiting[*]}"
     finish
   fi
   if ((SECONDS - start >= ${MEK_ROUTE_WAIT:-600})); then
-    echo "::warning::mek didn't finish in ${MEK_ROUTE_WAIT:-600} s, so these run here: ${waiting[*]}"
+    echo "::warning::${unread}mek didn't finish in ${MEK_ROUTE_WAIT:-600} s, so these run here: ${waiting[*]}"
     finish
   fi
   sleep "$poll"
