@@ -10,10 +10,11 @@
 set -uo pipefail
 export SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
 . "$(dirname "$0")/lib.sh"
-port=5760 settle=45 window=20 profile=0 guestprof=0 names=() dirs=()
+port=5760 settle=45 window=20 profile=0 guestprof=0 names=() dirs=() envs=()
 while [ $# -gt 0 ]; do
   case $1 in
     --lib64) names+=("${2%%=*}"); dirs+=("${2#*=}"); shift 2 ;;
+    --env) envs+=("$2"); shift 2 ;; # ARM=VAR=VALUE
     --profile) profile=1; shift ;;
     --guest-profile) profile=1; guestprof=1; shift ;;
     *) bench_opt "$@"; shift "$BENCH_SHIFT" ;;
@@ -151,6 +152,7 @@ arm_flags() {
   local i
   want=libvulkan_lvp flags=(-accel on -gpu lavapipe)
   for i in "${!names[@]}"; do [ "${names[i]}" != "$1" ] || mode="emu:SIMEE_RENDERER=${dirs[i]}"; done
+  for i in "${envs[@]}"; do [ "${i%%=*}" != "$1" ] || mode="$mode,${i#*=}"; done
   [ "$profile" = 0 ] || mode="$mode,SIMEE_JITLOG=$jitlog"
 }
 measure() {
@@ -178,6 +180,7 @@ measure() {
     echo "$BENCH_ROUND $ARM renderer: $lib"
   } >>"$evidence/facts.txt"
   grep -q "$want" <<<"$lib" || problem "no $want loaded: $lib"
+  grep -E 'Gfxstream feature (Async|VulkanBatched)' "$log" | sort -u >>"$evidence/facts.txt"
   grep -m1 'guest CPU on' "$log" >>"$evidence/facts.txt"
   sha256sum "$(awk '/libvulkan_lvp/ { print $6; exit }' "/proc/$BOOT_PID/maps")" >>"$evidence/facts.txt"
   sleep "$settle"

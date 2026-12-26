@@ -18,12 +18,13 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: no comparison, what the guest spends its CPU on while scrolling
-  BUILDS: base=mesa:lavapipe-26.2.8-12
+  # The first is what the others are compared with: the same driver, with two renderer features that shorten the guest's waits
+  BUILDS: base=mesa:lavapipe-26.2.8-12 async=mesa:lavapipe-26.2.8-12 batch=mesa:lavapipe-26.2.8-12
+  ARM_ENV: async=EMU_RENDERER_FEATURES=AsyncComposeSupport:enabled batch=EMU_RENDERER_FEATURES=VulkanBatchedDescriptorSetUpdate:enabled
   # Runs of simee-release.yml in auto-mobile-oss/gfxstream, for the builds that do not use the pinned one.
   RENDERERS: ""
-  MODE: --guest-profile
-  ROUNDS: "1"
+  MODE: ""
+  ROUNDS: "3"
 
 jobs:
   driver:
@@ -73,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [0, 1, 2, 3]
+        replica: [0, 1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -145,6 +146,7 @@ jobs:
             sha256sum "$RUNNER_TEMP/arms/$n/lib64/libgfxstream_backend.so"
             args+=(--lib64 "$n=$RUNNER_TEMP/arms/$n/lib64")
           done
+          for e in $ARM_ENV; do args+=(--env "$e"); done
           set -o pipefail
           status=0
           # shellcheck disable=SC2086
