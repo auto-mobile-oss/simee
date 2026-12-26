@@ -169,7 +169,8 @@ jobs:
           ANDROID_AVD_HOME: ${{ runner.temp }}/pgo-avd
         run: |
           scripts/ci/apt-install.sh libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
-          scripts/release/pgo.sh boot
+          # `exec`, here and in the check: a step that runs out of time signals its shell alone, and the script has to end its emu.
+          exec scripts/release/pgo.sh boot
       - name: "Profile: emu with it"
         id: pgo-build
         if: steps.pgo-boot.outcome == 'success'
@@ -191,7 +192,7 @@ jobs:
           ANDROID_HOME: ${{ runner.temp }}/pgo-sdk
           ANDROID_SDK_ROOT: ${{ runner.temp }}/pgo-sdk
           ANDROID_AVD_HOME: ${{ runner.temp }}/pgo-avd
-        run: scripts/release/pgo.sh check
+        run: exec scripts/release/pgo.sh check
       # Never fails the leg, which would cancel the other targets' builds.
       - name: "Profile: which emu ships"
         if: matrix.target == 'x86_64-unknown-linux-gnu'
