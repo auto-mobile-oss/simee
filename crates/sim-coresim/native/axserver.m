@@ -148,6 +148,7 @@
 #import <fcntl.h>
 #import <sys/file.h>
 #import <sys/socket.h>
+#import <sys/sysctl.h>
 #import <pthread.h>
 #import <stdatomic.h>
 #import <sys/un.h>
@@ -383,10 +384,25 @@ typedef struct {
 
 static NSMutableDictionary *convert(NSDictionary *snap, pid_t owner, Walk *w, NSUInteger depth);
 
+// Whether `pid` is one of the daemons whose windows hold only the pointer or a drag's previews. They
+// have no accessibility server, so a read that asks them waits for its whole deadline: a helper's
+// first read took 8 s on every iPad whose pointer had been used.
+static BOOL drawsOnlyThePointer(pid_t pid) {
+    int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    struct kinfo_proc info = {0};
+    size_t size = sizeof info;
+    if (sysctl(mib, 4, &info, &size, NULL, 0) != 0 || size < sizeof info) return NO;
+    return !strcmp(info.kp_proc.p_comm, "pointeruid") || !strcmp(info.kp_proc.p_comm, "druid");
+}
+
 // The node a remote element is, with the tree its own process answers hung under it.
 static void readRemote(NSMutableDictionary *node, AXUIElementRef el, pid_t pid, Walk *w, NSUInteger depth) {
     NSString *key = identity(el);
     if ([w->seen containsObject:key]) {
+        node[@"remote"] = @YES;
+        return;
+    }
+    if (drawsOnlyThePointer(pid)) {
         node[@"remote"] = @YES;
         return;
     }

@@ -65,6 +65,40 @@ pub fn with(current: &str, owned: Owned<'_>, path: Option<&str>) -> String {
     out.join(":")
 }
 
+/// The network shaper's variable for the libraries it loads into its process as it starts (`:`-separated).
+pub const SHAPER_LOADS: &str = "SIMEE_INSERT";
+
+/// Makes a launch's environment reach the app on a device whose launchd was itself started with
+/// `boot` inserted (`network_shape {inject: "boot"}`): launchd then gives every process that list in
+/// place of the launch's (#5299). The libraries `boot` lacks go to [`SHAPER_LOADS`] when `boot` has
+/// `shaper`, this build's. One that `interposes` can't: dyld applies interposing only to what is
+/// inserted at the start. The error says which library the app wouldn't have had.
+pub fn past_boot(env: &mut Vec<(String, String)>, boot: &str, shaper: &str, interposes: impl Fn(&str) -> bool) -> Result<(), String> {
+    let asked = env.iter().find(|(k, _)| k == VAR).map(|(_, v)| v.clone()).unwrap_or_default();
+    let boot: Vec<&str> = entries(boot).collect();
+    let missing: Vec<&str> = entries(&asked).filter(|l| !boot.contains(l)).collect();
+    if boot.is_empty() || missing.is_empty() {
+        return Ok(());
+    }
+    let refused = |library: &str, why: &str| {
+        let name = library.rsplit('/').next().unwrap_or(library);
+        Err(format!(
+            "{name} can't be inserted into the app: the device was booted with the network shaper, whose list launchd gives \
+             every app, and {why}. Reboot the device (`shutdown`, then `boot`) and launch again"
+        ))
+    };
+    if !boot.contains(&shaper) {
+        return refused(missing[0], "that shaper is another build's, which loads no other library");
+    }
+    if let Some(l) = missing.iter().find(|l| interposes(l)) {
+        return refused(l, "this library replaces system functions, which only works from that list");
+    }
+    let named = missing.join(":");
+    env.retain(|(k, _)| k != SHAPER_LOADS);
+    env.push((SHAPER_LOADS.to_owned(), named));
+    Ok(())
+}
+
 /// Whether `value` holds any of `owned`'s libraries.
 pub fn holds(value: &str, owned: Owned<'_>) -> bool {
     entries(value).any(|e| owned.owns(e))
@@ -127,6 +161,29 @@ mod tests {
         assert_eq!(with(&messy, SHAPER, None), CAM);
         assert_eq!(with(&format!("{CP}:{CP}"), CARPLAY, Some(CP)), CP);
         assert_eq!(with(&format!("{CAM}:{CP}"), CARPLAY, Some(CAM)), CAM, "a path already there isn't added twice");
+    }
+
+    #[test]
+    fn a_launch_on_a_boot_injected_device_has_the_shaper_load_its_libraries() {
+        const TRACER: &str = "/cache/uitrace-01.dylib";
+        let asked = |libs: &str| vec![(VAR.to_owned(), libs.to_owned()), ("A".to_owned(), "b".to_owned())];
+        let run = |libs: &str, boot: &str| {
+            let mut env = asked(libs);
+            past_boot(&mut env, boot, NET, |l| l == CAM).map(|()| env)
+        };
+        // A device booted plainly, and a launch that adds nothing to the boot's list: as asked.
+        assert_eq!(run(TRACER, ""), Ok(asked(TRACER)));
+        assert_eq!(run(NET, NET), Ok(asked(NET)));
+        let mut none = Vec::new();
+        assert_eq!((past_boot(&mut none, NET, NET, |_| true), none.len()), (Ok(()), 0));
+        // What the boot's list lacks goes to the shaper, and only that.
+        let env = run(&format!("{NET}:{TRACER}:{CP}"), NET).expect("loaded");
+        assert_eq!(env.last(), Some(&(SHAPER_LOADS.to_owned(), format!("{TRACER}:{CP}"))));
+        // An interposing library, and a shaper that doesn't know the variable: refused, by name.
+        let e = run(&format!("{TRACER}:{CAM}"), NET).expect_err("interposes");
+        assert!(e.contains("libsimee-camera.dylib") && e.contains("Reboot"), "{e}");
+        let e = run(TRACER, "/cache/netshape-0001.dylib").expect_err("an older shaper");
+        assert!(e.contains("uitrace-01.dylib") && e.contains("another build"), "{e}");
     }
 
     #[test]
