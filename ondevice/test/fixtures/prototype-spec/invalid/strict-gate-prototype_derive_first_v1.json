@@ -1,0 +1,42 @@
+{
+  "spec": {
+    "id": "derived-first",
+    "window": {
+      "placement": {
+        "type": "fullscreen"
+      }
+    },
+    "data": {
+      "rows": [
+        {
+          "id": "a",
+          "name": "Alpha"
+        }
+      ]
+    },
+    "derive": {
+      "name": {
+        "collection": {
+          "of": {
+            "data": "/rows"
+          }
+        },
+        "reduce": {
+          "op": "first",
+          "field": "name"
+        }
+      }
+    },
+    "root": {
+      "type": "text",
+      "text": "{derived:name}"
+    }
+  },
+  "options": {
+    "supportedCapabilities": [
+      "prototype_data_model_v1",
+      "prototype_derive_v1"
+    ]
+  },
+  "expectedPath": "$"
+}

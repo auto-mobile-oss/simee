@@ -28,13 +28,13 @@
 - `notify.rs` (`Waker`/`Wakeup`: the pollable wakeup a thread asleep in `poll` is woken by; a socket pair on unix, loopback TCP on Windows)
 - `pipe/` (adb bridge, qemud services incl. `car.rs`, the vehicle HAL, and `xr.rs`, Android XR's `xr_service`)
 - `profile/` (the whole-system profiler's guest-memory half, #186: the arm64 and x86-64 page-table walks, the frame-pointer unwind, the sampler's schedule, overhead and budget behind the `VcpuRegs` trait a backend implements)
-- `qcow2.rs` (an overlay file of a patch's clusters over a raw image, how software mode's QEMU gets a disk's in-memory fixes, #4723)
+- `qcow2.rs` (an overlay file of a patch's clusters over a raw image, how a guest in QEMU gets a disk's in-memory fixes, #4723)
 - `ram_reports.rs` (tests only: that a device reports what it writes to guest RAM, `GuestRam::on_write`, before the guest can see that it is done)
-- `soft.rs` (software mode: QEMU's command line for stock's x86 board, the device set it serves, QEMU's supervision); `examples/soft_devices.rs` serves the whole software-mode device set. Everything but `machine.rs`, `hv/` and `virtio/gpu.rs` builds and tests on Linux: put device logic there, not behind the hypervisor.
+- `soft.rs` (the guest in QEMU, `EMU_X86_BOARD=qemu`: QEMU's command line for stock's x86 board, the device set it serves, QEMU's supervision); `examples/soft_devices.rs` serves that whole device set. Everything but `machine.rs`, `hv/` and `virtio/gpu.rs` builds and tests on Linux: put device logic there, not behind the hypervisor.
 - `telephony.rs` (the modem behind the guest's `modem` virtio-console port or `qemud:gsm` pipe, shared with the console's `sms` and `gsm` commands)
 - `vcpu.rs` (what every backend shares: stop protocol, exit counters, MMIO dispatch, x86 port I/O dispatch onto `x86::pio::PioBus`, syndrome decoding)
 - `vfio_user.rs` (serves a PCI function over vfio-user: the goldfish address space, and the goldfish pipe's carrier)
-- `vhost_user.rs` (serves a device to QEMU over vhost-user, for software mode on Linux; `examples/vhost_user_vsock.rs`)
+- `vhost_user.rs` (serves a device to QEMU over vhost-user, on Linux; `examples/vhost_user_vsock.rs`)
 - `virtio/` (mmio transport; `blob_window.rs` the GPU's blobs on emu's own boards: `HvWindow`, which blob the VM has where, from the renderer's pages on macOS, and `BlobWindow`, each through its own descriptor on Linux, with the descriptors and their size check that `vhost_user.rs` shares; `doorbell.rs` what a device's worker sleeps on, an eventfd KVM can ring on Linux; `pci.rs` the modern virtio-pci transport with MSI-X through `irq::MsiSink` and INTx as fallback; `transport.rs` the negotiation, status and activation both share; queue, blk, rng, vsock, gpu with `legacy_asg.rs` (API 31–33's address-space graphics on the renderer's protocol), input incl. XR's dual-mode mouse, console, snd; `deferred.rs` a device whose identity the guest finds before the device is built, the GPU while its renderer initializes, #2724)
 - `vmi/` (virtual machine introspection over `PhysMem`; `kva.rs` kernel virtual addresses with no vCPU: TTBR1 from `swapper_pg_dir`, TCR from `va_bits` and the page size, `read_kernel` across pages, the `kimage_voffset` cross-check, #3496)
 - `wake.rs`

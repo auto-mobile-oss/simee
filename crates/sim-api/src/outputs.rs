@@ -492,7 +492,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("scene_locate", "@scene_point"),
     ("scene_tap", "@scene_point"),
     ("settle", "{settle_s: number, ...@load, ...@ui_ready}"),
-    ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number}"),
+    ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number, posters_stopped?: number}"),
     (
         "clone",
         "{...@device_fields, admission?: @admission, backend_used?: string, fallback_reason?: string, relocated?: {files: number, links: number, checkpointed: number, verified: number,

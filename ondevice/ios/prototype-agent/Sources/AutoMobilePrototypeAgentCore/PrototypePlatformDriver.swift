@@ -23,7 +23,9 @@ final class PrototypePlatformDriver {
     }
 
     func simulate(id: String, event: String, data: JSONValue, session: PrototypeSession) -> String? {
-        PrototypePlatformSimulation.apply(id: id, event: event, data: data, session: session, registry: registry) {
+        PrototypePlatformSimulation.apply(
+            id: id, event: event, data: data, session: session, registry: registry, realtime: realtime
+        ) {
             onState?(registry.snapshot)
             onEvent?($0)
         }
@@ -34,11 +36,17 @@ final class PrototypePlatformDriver {
             id: id,
             call: call,
             session: session,
-            registry: registry
+            registry: registry,
+            realtime: realtime
         ) {
             return refusal
         }
         return outcomes.enqueue(call: call, outcome: outcome)
+    }
+
+    /// A write changed `/data`: a queued player's items follow it.
+    func dataChanged(_ spec: PrototypeSpec?) {
+        if registry.configureMedia(for: spec) { onState?(registry.snapshot) }
     }
 
     func clearOutcomes() {
@@ -77,6 +85,7 @@ final class PrototypePlatformDriver {
         _ spec: PrototypeSpec,
         previousLocationBlock: JSONValue?,
         previousSensorsBlock: JSONValue?,
+        previousSpec: PrototypeSpec? = nil,
         previousSessionID: Int,
         sessionID: Int,
         snapshot: () -> [String: JSONValue]
@@ -86,11 +95,13 @@ final class PrototypePlatformDriver {
         resetSessionEvents()
         registry.configure(locationBlock: spec.locationBlock)
         registry.configure(sensorsBlock: spec.sensorsBlock, sessionID: sessionID)
+        registry.configureMedia(for: spec)
         do {
             return try spec.replacingPlatform(snapshot())
         } catch {
             registry.configure(locationBlock: previousLocationBlock)
             registry.configure(sensorsBlock: previousSensorsBlock, sessionID: previousSessionID)
+            registry.configureMedia(for: previousSpec)
             subscribe()
             throw error
         }
@@ -101,6 +112,7 @@ final class PrototypePlatformDriver {
     func resetSessionEvents() {
         for (name, module) in registry.modules
             where module is PrototypeSensorsModule || module is PrototypeLocationModule
+            || module is PrototypeFakeMediaModule
         {
             subscriptions.removeValue(forKey: name)?.cancel()
         }

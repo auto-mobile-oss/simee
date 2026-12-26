@@ -547,6 +547,25 @@ pub(crate) const DERIVE: Gate = Gate {
     },
 };
 
+pub(crate) const DERIVE_FIRST: Gate = Gate {
+    capability: "prototype_derive_first_v1",
+    fields: |spec, _| {
+        record(spec.get("derive"))
+            .into_iter()
+            .flatten()
+            .filter(|(_, entry)| entry.as_object().is_some_and(crate::derive::reads_first))
+            .map(|(name, _)| format!("derive.{name}.reduce"))
+            .collect()
+    },
+    message: |fields, r| {
+        format!(
+            "The connected {} does not advertise prototype_derive_first_v1 required by {}. Nothing was shown. Update the connected renderer or repeat over a collection with limit 1.",
+            agent_or_proxy(r),
+            first(fields)
+        )
+    },
+};
+
 pub(crate) const FORMAT: Gate = Gate {
     capability: "prototype_format_v1",
     fields: |spec, _| {

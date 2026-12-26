@@ -152,7 +152,7 @@ final class PrototypeChannelController {
             text = raw
         }
         guard text.utf8.count <= PrototypeChannelLimits.maxSendBytes else {
-            return .failure(.platformError, "Send exceeds maxSendBytes")
+            return .failure(.platformError, "A send is limited to \(PrototypeChannelLimits.maxSendBytes) bytes")
         }
         if slot.status == "open" {
             return slot.connection?.send(text) == true ? .success(.object([:])) : .failure(.platformError, "network")
@@ -184,7 +184,6 @@ final class PrototypeChannelController {
 
     private func open(_ slot: Slot) async throws {
         guard !closing, slots[slot.id] === slot else { slot.queue = []; return }
-        guard !Task.isCancelled else { slot.status = "idle"; slot.queue = []; return }
         slot.generation += 1
         let generation = slot.generation
         let listener = PrototypeChannelListener(
@@ -239,9 +238,21 @@ final class PrototypeChannelController {
         try await callback(slot, "onOpen")
     }
 
-    private func received(_ slot: Slot, text: String, event: String?, id: String?) async throws {
+    /// A frame the host made up: decoded, counted and routed as a real one, whatever the connection's
+    /// status, and marked simulated.
+    func simulateFrame(_ channel: String, text: String, event: String?, id: String?) async throws {
+        guard !closing, let slot = slots[channel] else { return }
+        try await received(slot, text: text, event: event, id: id, simulated: true)
+    }
+
+    private func received(
+        _ slot: Slot, text: String, event: String?, id: String?, simulated: Bool = false
+    )
+        async throws
+    {
         let generation = slot.generation
-        if let id { slot.lastEventID = id }
+        // Only the server's own ids may be sent back to it.
+        if let id, !simulated { slot.lastEventID = id }
         dirty.insert(slot.id)
         defer {
             if isCurrent(slot, generation) { scheduleFlush() }
@@ -259,7 +270,8 @@ final class PrototypeChannelController {
         if let event { fields["event"] = .string(event) }
         if let id { fields["id"] = .string(id) }
         try await sink.commit(.init(
-            channel: slot.id, declaration: slot.declaration, eventName: "realtime.frame", event: .object(fields)
+            channel: slot.id, declaration: slot.declaration, eventName: "realtime.frame", event: .object(fields),
+            simulated: simulated
         ))
         guard isCurrent(slot, generation) else { slot.queue = []; return }
         if let actions = PrototypeChannelRoutes.match(slot.declaration["routes"], data: decoded, event: event) {
