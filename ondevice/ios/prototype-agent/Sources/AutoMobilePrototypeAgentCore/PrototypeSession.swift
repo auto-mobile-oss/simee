@@ -1935,11 +1935,12 @@ extension PrototypeSession {
     }
 
     mutating func completePlatformCall(
-        _ id: String, _ result: PlatformCallResult, durationMs: Int, atMs: Int = 0
+        _ id: String, _ result: PlatformCallResult, durationMs: Int, atMs: Int = 0, simulated: Bool = false
     )
         -> [PrototypeEvent]
     {
-        guard isShown, let pending = platformCalls.removeValue(forKey: id) else { return [] }
+        guard isShown, var pending = platformCalls.removeValue(forKey: id) else { return [] }
+        pending.simulated = simulated
         if let entry = PrototypeFeedbackEntry.entry(
             call: pending.job.call.call, args: pending.job.call.args, result: result,
             nodeId: pending.nodeId, timeMs: atMs
@@ -1961,7 +1962,7 @@ extension PrototypeSession {
             // Both the data limit and rebuilding the rendered tree must accept body plus metadata.
             if case let .success(written) = commitDataWrite(.set, path: into, value: value),
                case let .success(metaEvents) = commitDataWrite(
-                   .set, path: into + "__meta", value: platformMeta(result, durationMs: durationMs)
+                   .set, path: into + "__meta", value: platformMeta(pending, result, durationMs: durationMs)
                )
             {
                 events += written + metaEvents
@@ -1972,7 +1973,7 @@ extension PrototypeSession {
         }
         if case .failure = result, let into = pending.action.into,
            case let .success(written) = commitDataWrite(
-               .set, path: into + "__meta", value: platformMeta(result, durationMs: durationMs)
+               .set, path: into + "__meta", value: platformMeta(pending, result, durationMs: durationMs)
            ) { events += written }
         let failed: Bool
         if case .failure = result { failed = true } else { failed = false }
@@ -1991,8 +1992,13 @@ extension PrototypeSession {
         return events
     }
 
-    private func platformMeta(_ result: PlatformCallResult, durationMs: Int) -> JSONValue {
+    private func platformMeta(
+        _ pending: PrototypeInFlightPlatformCall, _ result: PlatformCallResult, durationMs: Int
+    )
+        -> JSONValue
+    {
         var fields: [String: JSONValue] = ["durationMs": .number(Double(max(0, durationMs)))]
+        if pending.simulated { fields["simulated"] = .bool(true) }
         if case let .success(value) = result, case let .bool(approximate)? = value.objectFields?["approximate"] {
             fields["approximate"] = .bool(approximate)
         }
@@ -2016,7 +2022,7 @@ extension PrototypeSession {
     )
         -> [PrototypeEvent]
     {
-        var fields = platformMeta(result, durationMs: durationMs).objectFields ?? [:]
+        var fields = platformMeta(pending, result, durationMs: durationMs).objectFields ?? [:]
         if pending.job.call.call.hasPrefix("clipboard.") {
             fields["op"] = .string(String(pending.job.call.call.dropFirst("clipboard.".count)))
             let copied = pending.job.call.args["text"]?.stringValue

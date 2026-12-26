@@ -4,7 +4,7 @@
 //! new capability was edited into six files. `cargo xtask prototype-models` writes these beside the
 //! spec models, and a test fails while a written file is stale.
 
-use serde_json::Value;
+use super::contract::Json;
 
 /// The file the lists come from.
 pub const SOURCE: &str = "crates/sim-prototype/contract/prototype-capabilities.json";
@@ -18,22 +18,23 @@ const RENDERERS: [&str; 4] = ["ctrlproxy", "renderer", "app_shell", "ios"];
 
 /// The written files: each one's path in the repository, and its text.
 pub fn render(source: &str) -> Result<Vec<(&'static str, String)>, String> {
-    let source: Value = serde_json::from_str(source).map_err(|e| format!("{SOURCE}: {e}"))?;
-    let rows = source["capabilities"].as_array().ok_or_else(|| format!("{SOURCE}: no `capabilities`"))?;
+    let source = Json::parse(source).map_err(|e| format!("{SOURCE}: {e}"))?;
+    let rows = source.get("capabilities").and_then(Json::items).ok_or_else(|| format!("{SOURCE}: no `capabilities`"))?;
     let mut lists: [Vec<&str>; 4] = Default::default();
     let mut last = "";
     for row in rows {
-        let name = row["name"].as_str().ok_or_else(|| format!("{SOURCE}: a capability has no `name`"))?;
+        let name = row.get("name").and_then(Json::text).ok_or_else(|| format!("{SOURCE}: a capability has no `name`"))?;
         if name <= last {
             return Err(format!("{SOURCE}: `{name}` comes after `{last}`: keep the names sorted, each once"));
         }
         last = name;
-        if !row["spec"].is_boolean() {
+        if !matches!(row.get("spec"), Some(Json::Bool(_))) {
             return Err(format!("{SOURCE}: `{name}` doesn't say whether a spec can need it (`spec`)"));
         }
-        for on in row["on"].as_array().ok_or_else(|| format!("{SOURCE}: `{name}` has no `on`"))? {
-            let at = RENDERERS.iter().position(|r| on == r);
-            let at = at.ok_or_else(|| format!("{SOURCE}: `{name}` is on {on}, which is none of {}", RENDERERS.join(", ")))?;
+        for on in row.get("on").and_then(Json::items).ok_or_else(|| format!("{SOURCE}: `{name}` has no `on`"))? {
+            let on = on.text().unwrap_or_default();
+            let at = RENDERERS.iter().position(|r| *r == on);
+            let at = at.ok_or_else(|| format!("{SOURCE}: `{name}` is on `{on}`, which is none of {}", RENDERERS.join(", ")))?;
             lists[at].push(name);
         }
     }
@@ -83,7 +84,11 @@ mod tests {
         let kotlin = &out[0].1;
         assert!(kotlin.contains("val CTRLPROXY: List<String> =\n    listOf(\n      \"a_v1\",\n      \"c_v1\",\n    )\n"), "{kotlin}");
         assert!(kotlin.contains("val RENDERER: List<String> =\n    listOf(\n      \"c_v1\",\n    )\n}\n"), "{kotlin}");
-        assert!(out[1].1.ends_with("enum PrototypeCapabilityLists {\n    static let agent = [\n        \"a_v1\",\n    ]\n}\n"), "{}", out[1].1);
+        assert!(
+            out[1].1.ends_with("enum PrototypeCapabilityLists {\n    static let agent = [\n        \"a_v1\",\n    ]\n}\n"),
+            "{}",
+            out[1].1
+        );
         assert_eq!(out[2].1, "{\n  \"template\": \"base\",\n  \"capabilities\": [\n    \"c_v1\"\n  ]\n}\n");
     }
 
