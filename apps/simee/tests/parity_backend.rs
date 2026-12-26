@@ -104,6 +104,48 @@ fn screenshot_native_and_stock_agree_on_android() {
     screenshot_parity(&avd);
 }
 
+/// An overlay display (#4101) shot and tapped both ways: one size, one picture. The overlay setting is
+/// put back as it was found.
+#[test]
+#[ignore = "needs a booted AVD (API 34+) in SIMEE_E2E_AVD"]
+fn an_overlay_displays_screenshot_and_tap_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_AVD", "a booted AVD");
+    };
+    const KEY: &str = "overlay_display_devices";
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p);
+    let had = call("settings", json!({"device": avd, "action": "get", "namespace": "global", "key": KEY})).expect("get");
+    call("settings", json!({"device": avd, "action": "put", "namespace": "global", "key": KEY, "value": "1280x720/213"})).expect("put");
+    let display = json!({"device": avd, "display": "overlay"});
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while call("screen", display.clone()).is_err() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let checked = std::panic::catch_unwind(|| {
+        // The overlay's launcher draws its first frame after the display is there.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let run = parity("screenshot", &display);
+        assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+        let (native, stock) = (image(&run.native), image(&run.stock));
+        assert_eq!((native.width, native.height), (1280, 720));
+        let differ = sim_core::backend::mean_pixel_difference(&native, &stock).expect("one size");
+        assert!(differ < 4.0, "the two screenshots differ by {differ:.3} per channel on average");
+        eprintln!("overlay display parity on {avd}: mean pixel difference {differ:.3}");
+        let tap = parity("tap", &json!({"device": avd, "display": "overlay", "x": 640, "y": 360}));
+        assert!(tap.diffs.is_empty(), "native and stock disagree: {:?}", tap.diffs);
+    });
+    let back = match had["value"].as_str() {
+        Some(value) => json!({"device": avd, "action": "put", "namespace": "global", "key": KEY, "value": value}),
+        None => json!({"device": avd, "action": "delete", "namespace": "global", "key": KEY}),
+    };
+    call("settings", back).expect("the setting put back");
+    if let Err(panic) = checked {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 #[test]
 #[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
 fn screenshot_native_and_stock_agree_on_ios() {

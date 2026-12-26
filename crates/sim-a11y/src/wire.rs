@@ -283,6 +283,10 @@ impl Message {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Display {
     pub id: i64,
+    /// Android: the name `tap`, `swipe` and `screenshot` take for an overlay display or one an app
+    /// created (`overlay:1`, `virtual:<package>:<name>`, #4101); absent for a built-in display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// Size in pixels as the display is turned.
     pub width: i32,
     pub height: i32,

@@ -362,7 +362,7 @@ pub fn agent_repeatable(request: &serde_json::Value) -> bool {
     let field = |k: &str| request.get(k).and_then(serde_json::Value::as_str).unwrap_or("");
     let verb = request.get("args").and_then(|a| a.get(0)).and_then(serde_json::Value::as_str).unwrap_or("");
     match field("op") {
-        "get" | "list" | "ping" | "clock" | "users" | "put" | "delete" => true,
+        "get" | "list" | "ping" | "clock" | "users" | "put" | "delete" | "capture" => true,
         "ime" => matches!(field("action"), "list" | "current" | "editor"),
         "svc" => match (field("call"), field("service")) {
             ("dump", _) => true,
