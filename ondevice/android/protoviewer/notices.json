@@ -1709,6 +1709,7 @@
    "website": "https://github.com/google/gson",
    "developers": [
     {
+     "name": "Google",
      "organisationUrl": "https://www.google.com"
     }
    ],

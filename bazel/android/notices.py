@@ -72,7 +72,8 @@ def notice(pom):
     out = {"uniqueId": ga, "artifactVersion": pom.version}
     out.update(fields(name=value("name") or ga, description=value("description"), website=value("url")))
     out["developers"] = [
-        fields(name=pom.expand(d.findtext("name") or "").strip(), organisationUrl=pom.expand(d.findtext("organizationUrl") or "").strip())
+        # Gson's developer is an organization with no name of its own.
+        fields(name=pom.expand(d.findtext("name") or d.findtext("organization") or "").strip(), organisationUrl=pom.expand(d.findtext("organizationUrl") or "").strip())
         for d in (developers if developers is not None else [])
     ]
     organization = fields(name=value("organization/name"), url=value("organization/url"))

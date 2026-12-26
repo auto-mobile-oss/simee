@@ -191,9 +191,9 @@ offline style; no bundled tile source or key; the APK size recorded (below).
 
 Measured 2026-12-20 on a 4-core x86_64 Linux VM (JDK 21, Android SDK 37.1) with the Gradle build
 #4732 has since removed: "without" is main at 3ab85b8b, "with" the first version of this module, MapLibre
-13.8.0 as now. The Bazel build's APKs were not measured; they hold all four ABIs, so they grow by all four
-libraries. `libmaplibre.so` (9.6 to 13.7 MB, stored
-uncompressed) is nearly all of it. These are APK bytes, not Play's per-device download size, and
+13.8.0 as now. `libmaplibre.so` (9.6 to 13.7 MB, stored uncompressed in those APKs) is nearly all of the
+growth. The growth of the Bazel build's APKs was not measured: they hold all four ABIs, so all four
+libraries, and compress them. These are APK bytes, not Play's per-device download size, and
 not a row of `docs/benchmarks.md`: a size, measured once, for the owner's condition.
 
 Not there yet: the stamped app shell template (it links no HTTP stack by an explicit rule and

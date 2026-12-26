@@ -155,6 +155,10 @@ class Notices(unittest.TestCase):
         self.assertEqual(got, {"uniqueId": "g:a", "artifactVersion": "1", "name": "A", "website": "https://a.example/1",
                                "developers": [{"name": "Ann"}], "licenses": ["Apache-2.0"], "funding": []})
 
+    def test_a_developer_without_a_name_goes_by_its_organization(self):
+        got = self.notice(self.apache + "<developers><developer><id>g</id><organization>Google</organization></developer></developers>")
+        self.assertEqual(got["developers"], [{"name": "Google"}])
+
     def test_a_library_is_shown_by_its_own_name_not_its_variants(self):
         module = pin.render({"g:a": "1", "g:a-android": "1", "g:b": "1"})
         shown = notices.shown_artifacts(["g:a-android:1@aar", "g:b:1"], notices.read_overrides(module))
