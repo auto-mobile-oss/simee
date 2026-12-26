@@ -231,7 +231,13 @@ fn a_recordings_audio_segments_go_into_the_webm_by_their_time() {
     rig.store
         .update("dev", &id, |m| {
             m.video.as_mut().unwrap().offset_ns = 500_000_000;
-            m.audio = Some(Audio { state: VideoState::Segments, codec: "pcm".into(), sample_rate: Some(rate), ..Audio::default() });
+            m.audio = Some(Audio {
+                state: VideoState::Segments,
+                codec: "pcm".into(),
+                sample_rate: Some(rate),
+                offset_ms: Some(55),
+                ..Audio::default()
+            });
         })
         .unwrap();
     assert_eq!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
@@ -249,6 +255,7 @@ fn a_recordings_audio_segments_go_into_the_webm_by_their_time() {
     let m = rig.manifest("dev", &id);
     let a = m.audio.unwrap();
     assert_eq!((a.state, a.codec.as_str(), a.bitrate_bps, a.sample_rate), (VideoState::Webm, "opus", 48_000, None));
+    assert_eq!(a.offset_ms, Some(55), "nothing was shifted, so the WebM's sound is as late as the PCM's");
     assert!(!dir.join("audio").exists(), "the WebM replaces audio/ too");
 }
 

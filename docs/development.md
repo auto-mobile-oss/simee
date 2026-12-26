@@ -1095,7 +1095,7 @@ every nextest run (`linux`, `linux-tls-off`, `linux-coverage`'s two runs, `lint-
 request that added or changed it, or file an issue naming the test; don't merge past it. A retry
 that passes is luck, not a pass.
 
-## The x86-64 CPU's coherence tests (#4838)
+## The x86-64 CPU's coherence tests (#4838, #4840)
 
 `crates/emu-x86soft/tests/coherence.rs` asks whether a guest ever runs or reads what a page used to hold. With the other tests it runs a
 hundredth of its rounds with 1 and 2 vCPUs. After a change to what happens to code that changes, run all of it on an x86-64 Linux host
@@ -1110,9 +1110,19 @@ The same variable has `litmus.rs`, `mmstress.rs`, `smp.rs` and `unmap.rs` beside
 
 `x86-coherence-nightly.yml` runs all of these every night, and a tenth of the coherence tests' rounds with 8 vCPUs. It also makes sure
 that the tests can fail: `scripts/x86-coherence-mistakes.sh` plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the
-tests that its first lines name. After a change to the block cache, the TLBs or `smc.rs`, run `scripts/x86-coherence-mistakes.sh --check`:
+tests that its first lines name. And it runs `invalidate.rs` and `invalidate_smp.rs`, random programs whose mappings and code change, from
+seeds that no night before had; `SIMEE_X86_INVALIDATE_SEED=N SIMEE_X86_INVALIDATE_SEEDS=1` runs the seed N that a failure names. After a
+change to the block cache, the TLBs or `smc.rs`, run `scripts/x86-coherence-mistakes.sh --check`:
 in a second, on any host, it says which patches don't apply any more. When the code under a patch has moved, make the same mistake there
 anew in the same change; for a new kind of store or flush, add one. A red night opens an issue, as for the others on main (`main-red.yml`).
+
+`crates/emu-x86run/tests/serialize.rs` asks whether the host's CPU ever runs old bytes of the code cache (docs/design/x86-translator.md, section 4.1).
+By itself it takes a few seconds. After a change to how a vCPU goes into translated code, run all of it on such a host, of both makers
+if you can (about ten minutes), and the Tear models `x86-serialize-*` and `python3 tear/x86-serialize.py` anywhere:
+
+```bash
+SIMEE_X86_FULL=1 cargo test --release -p simee-emu-x86run --test serialize -- --nocapture --test-threads=1
+```
 
 ## Test order (#4251)
 
@@ -1427,8 +1437,8 @@ failed job's log, else the first failing step) and lists the commits and pull re
 last green run of that workflow, because a coalesced run covers several merges. While the issue is
 open, a later red run comments only when its first failing test differs from the last one recorded
 there. Nothing closes the issue when main turns green: whoever fixes main closes it. The `Main red` workflow
-([`main-red.yml`](../.github/workflows/main-red.yml), `workflow_run` on CI, Windows, Website and the
-post-merge workflows, main only) calls the script for a failed run, with `issues: write` on that job
+([`main-red.yml`](../.github/workflows/main-red.yml), `workflow_run` on CI, Windows, Website, the
+scheduled `x86 images` and the post-merge workflows, main only) calls the script for a failed run, with `issues: write` on that job
 alone; its "Run workflow" button takes a run ID and is a dry run unless told otherwise. The script's stub-`gh` test
 (`scripts/ci/test-main-red-issue.sh`) runs in `scripts/check.sh`, `cargo xtask check` and the `checks` job.
 

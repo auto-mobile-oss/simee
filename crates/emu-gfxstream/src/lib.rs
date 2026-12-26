@@ -19,6 +19,7 @@ mod loader;
 mod macho;
 // Read on Windows, tested everywhere (a PE parser needs no Windows host).
 pub mod metal;
+pub mod metal4;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod pe;
 
@@ -1091,8 +1092,16 @@ pub fn configure_environment(emulator_dir: &Path, icd: Icd) -> Vec<String> {
         // respect to environment access.
         unsafe { std::env::set_var(k, v) };
     }
+    #[cfg(target_os = "macos")]
+    if icd == Icd::KosmicKrisp && std::env::var_os(METAL4_ANY_EVENT).is_none() {
+        metal4::install();
+    }
     notices
 }
+
+/// Set, KosmicKrisp gets events as macOS hands them out ([`metal4`]), for comparing.
+#[cfg(target_os = "macos")]
+const METAL4_ANY_EVENT: &str = "EMU_METAL4_ANY_EVENT";
 
 /// Whether the Vulkan driver manifest `manifest` is a lavapipe (Mesa's `lvp_icd*.json`):
 /// gfxstream has special cases for it, selected by `ANDROID_EMU_VK_ICD=lavapipe`.

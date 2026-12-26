@@ -68,8 +68,20 @@ pub fn unsupported(xcode: Option<Version>, runtime: Option<(u32, u32)>, default_
     None
 }
 
-/// [`unsupported`] as `ui_updates` says it, which has a source that needs no `xctrace`.
-pub fn refusal(xcode: Option<Version>, runtime: Option<(u32, u32)>, default_set: bool) -> Option<String> {
+/// What SwiftUI, UIKit and Core Animation load to write the SwiftUI instrument's data, under a runtime's
+/// root. Without it they write none, whatever `xctrace` does (#739).
+pub const SWIFTUI_TRACING: &str = "System/Library/PrivateFrameworks/SwiftUITracingSupport.framework";
+
+/// [`unsupported`] as `ui_updates` says it, which has a source that needs no `xctrace`, and whether the
+/// device's runtime has [`SWIFTUI_TRACING`].
+pub fn refusal(xcode: Option<Version>, runtime: Option<(u32, u32)>, default_set: bool, has_tracing: bool) -> Option<String> {
+    if !has_tracing {
+        return Some(
+            "this simulator runtime has no SwiftUITracingSupport.framework, which SwiftUI loads to write what Instruments' SwiftUI \
+             template records, so a recording of its apps is empty: use source `trace`"
+                .to_owned(),
+        );
+    }
     unsupported(xcode, runtime, default_set).map(|why| format!("{why}, or use source `trace`"))
 }
 
@@ -530,12 +542,14 @@ mod tests {
     #[test]
     fn refuses_only_what_was_measured() {
         let xcode = |major, minor| Some(Version { major, minor });
-        assert!(refusal(xcode(27, 2), Some((27, 2)), false).expect("custom set").contains("default device set"));
-        assert!(refusal(xcode(26, 6), Some((26, 5)), true).expect("known bad pair").contains("never finishes saving"));
-        assert_eq!(refusal(xcode(27, 2), Some((27, 2)), true), None);
-        assert_eq!(refusal(xcode(27, 2), Some((26, 5)), true), None);
+        assert!(refusal(xcode(27, 2), Some((27, 2)), false, true).expect("custom set").contains("default device set"));
+        assert!(refusal(xcode(26, 6), Some((26, 5)), true, true).expect("known bad pair").contains("never finishes saving"));
+        assert_eq!(refusal(xcode(27, 2), Some((27, 2)), true, true), None);
+        assert_eq!(refusal(xcode(27, 2), Some((26, 5)), true, true), None);
+        let empty = refusal(xcode(27, 2), Some((27, 2)), true, false).expect("a runtime that writes no data");
+        assert!(empty.contains("SwiftUITracingSupport") && empty.contains("source `trace`"), "{empty}");
         // An unknown version is tried, under the runner's deadline.
-        assert_eq!(refusal(None, None, true), None);
+        assert_eq!(refusal(None, None, true, true), None);
     }
 
     #[test]

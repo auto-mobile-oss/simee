@@ -1,13 +1,15 @@
 Found by: coherence remap
+Found by: invalidate whatever_is_invalidated_no_stale_block_runs
+Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
 
 --- a/crates/emu-x86run/src/area.rs
 +++ b/crates/emu-x86run/src/area.rs
-@@ -919,7 +919,7 @@
+@@ -913,7 +913,7 @@ impl Area {
              let goes = entry != 0
-                 && (entry ^ va) & !emu_x86walk::offset_mask(piece_of(entry)) & PAGE_MASK == 0
+                 && (entry ^ va) & !emu_x86walk::offset_mask(page_size(entry)) & PAGE_MASK == 0
                  && if entry & flag::GLOBAL != 0 { global } else { mine };
 -            if goes {
 +            if goes && false {
-                 self.code_pages(table).page[slot] = 0;
+                 self.drop_jumps(table, slot);
+                 self.code_pages(table).remove(slot);
                  self.put_page_number(table, slot, 0);
-                 self.drop_jumps(table, entry & PAGE_MASK);

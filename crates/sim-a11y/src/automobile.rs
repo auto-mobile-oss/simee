@@ -130,13 +130,13 @@ fn has_features(n: &A11yNode, rules: Rules) -> bool {
 }
 
 /// `ElementBounds.hasZeroArea`.
-fn zero_area(b: Option<Bounds>) -> bool {
+pub(super) fn zero_area(b: Option<Bounds>) -> bool {
     b.is_none_or(|b| b.width <= 0 || b.height <= 0)
 }
 
 /// `ElementBounds.isCompletelyOffscreen` against a screen `(width, height)`; no screen, or one
 /// without a size, filters nothing.
-fn offscreen(b: Option<Bounds>, screen: Option<(i32, i32)>) -> bool {
+pub(super) fn offscreen(b: Option<Bounds>, screen: Option<(i32, i32)>) -> bool {
     let (Some(b), Some((w, h))) = (b, screen) else { return false };
     if w <= 0 || h <= 0 {
         return false;
