@@ -580,11 +580,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "farm_ceiling",
-        "ceiling?, android?, ios?, android_vcpus?, by_form_factor?",
+        "ceiling?, android?, ios?, android_vcpus?, android_boots?, ios_boots?, by_form_factor?",
         "Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices, \
-         `by_form_factor` ({\"tablet\": 1}) of each form factor and `android_vcpus` vCPUs asked for by the running Android devices together, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is \
+         `by_form_factor` ({\"tablet\": 1}) of each form factor and `android_vcpus` vCPUs asked for by the running Android devices together, and `android_boots` and `ios_boots` boots of a platform in progress at once, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is \
          set by default). Each limit judges on its own: a boot past any is held (admission wait waits, refuse fails) with the reason. \
-         Returns ceiling, android, ios, android_vcpus, by_form_factor",
+         Returns ceiling, android, ios, android_vcpus, android_boots, ios_boots, by_form_factor",
     ),
     (
         "device_lease",
@@ -5104,7 +5104,7 @@ fn routed(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let (platform, form_factor, count) = check_params(p)?;
             let items = vec![Item { platform, form_factor: Some(form_factor), profile: Profile::Default, vcpus: None }; count];
             // Nothing says how many boot at once: all of them, the worst case.
-            serde_json::to_value(judge_now(s, &items, count)).map_err(|e| e.to_string())
+            serde_json::to_value(judge_boot(s, &items, count)).map_err(|e| e.to_string())
         }
         m if STEPPED.contains(&m) && has_call_hooks() => stepped(s, m, p),
         _ => dispatch(s, method, p),
@@ -5203,6 +5203,13 @@ fn judge_now(s: &mut Session, items: &[Item], concurrency: usize) -> Admission {
     observe(s);
     let mut a = host_admission(s, items, concurrency);
     crate::farm::cap(s, items, &mut a);
+    a
+}
+
+/// [`judge_now`] for a boot: the caps on boots in progress (#4244) apply too.
+fn judge_boot(s: &mut Session, items: &[Item], concurrency: usize) -> Admission {
+    let mut a = judge_now(s, items, concurrency);
+    crate::farm::cap_boots(s, items, &mut a);
     a
 }
 
@@ -5386,22 +5393,32 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let (doing, did) = phase_words(method);
     let subject = subject(method, p);
     call_step(doing, 0, 1, format!("{doing} {subject}"));
-    let mut a = judge_now(s, &items, 1);
+    let judge = |s: &mut Session, items: &[Item]| if method == "boot" { judge_boot(s, items, 1) } else { judge_now(s, items, 1) };
+    let mut a = judge(s, &items);
     gate(mode, &a)?;
+    let devices: Vec<String> = booting.iter().map(|(udid, _)| udid.clone()).collect();
+    // The boot's place under its platform's boots cap (#4244), held until it has booted.
+    let mut slot = None;
     let mut pacing = None;
     // A waiting boot takes its turn in the host's queue (#207), held until it has booted.
     let mut ticket = None;
     if mode == Mode::Wait && !items.is_empty() {
         let wait = wait_options(p)?;
-        let devices = booting.iter().map(|(udid, _)| udid.clone()).collect();
-        ticket = crate::farm::join(s, method, &items, devices);
+        ticket = crate::farm::join(s, method, &items, devices.clone());
         let paced = pace(
             &items,
             |_| true,
             &SystemClock::start(),
             wait,
             call_canceled,
-            |rest| crate::farm::queued(judge_now(s, rest, 1), ticket.as_ref()),
+            |rest| {
+                let judged = judge(s, rest);
+                let mut a = crate::farm::queued(s, rest, judged, ticket.as_ref());
+                if booting.is_some() && a.predicted.admissible > 0 {
+                    slot = crate::farm::start(s, method, rest, devices.clone(), 1, false, &mut a).1;
+                }
+                a
+            },
             |_| (),
             |step| progress(method, step),
         );
@@ -5417,6 +5434,9 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         pacing = Some(pacing_json(&paced));
         a = paced.last.unwrap_or(a);
+    } else if booting.is_some() {
+        slot = crate::farm::start(s, method, &items, devices, 1, mode == Mode::Ignore, &mut a).1;
+        gate(mode, &a)?;
     }
     if call_canceled() {
         return Err(format!("`{method}` was canceled before {doing} {subject}; nothing was done"));
@@ -5429,6 +5449,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         Some((udid, platform)) if has_call_hooks() => boot_watched(s, p, udid, platform)?,
         _ => dispatch(s, method, p)?,
     };
+    drop(slot);
     if let Some((udid, platform)) = booted {
         crate::storage::note_booted(s, platform, &[udid]);
     }
@@ -5593,7 +5614,7 @@ impl SetHost for LiveSet<'_> {
         }
         // The group's size as its concurrency: the cost judged is its members' sum.
         let n = items.len();
-        let a = judge_now(self.s, &items, n.max(1));
+        let a = judge_boot(self.s, &items, n.max(1));
         gate(mode, &a)?;
         if mode == Mode::Refuse || n == 0 {
             return Ok(Some(json!({"admission": a})));
@@ -5609,7 +5630,8 @@ impl SetHost for LiveSet<'_> {
             wait,
             call_canceled,
             |_| {
-                let mut a = crate::farm::queued(judge_now(s, &items, n), ticket.as_ref());
+                let judged = judge_boot(s, &items, n);
+                let mut a = crate::farm::queued(s, &items, judged, ticket.as_ref());
                 if a.predicted.admissible < n {
                     a.predicted.admissible = 0;
                 }
@@ -5793,21 +5815,27 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
     let concurrency = crate::params::concurrency(p)?;
     let tally = std::cell::RefCell::new(Tally { done: 0, failed: 0, total: targets.len() as u64 });
     tally.borrow().step("booting", format!("0 of {} devices booted", targets.len()));
-    let a = judge_now(s, &new(&targets), concurrency);
+    let mut a = judge_boot(s, &new(&targets), concurrency);
     gate(mode, &a)?;
+    let ids = |ts: &[Target]| -> Vec<String> { ts.iter().filter(|t| !t.running).map(|t| t.udid.clone()).collect() };
     if mode != Mode::Wait {
-        let result = boot_window(&fleet, p, &targets, concurrency, &mut tally.borrow_mut())?;
+        // No more at once than the platform's boots cap leaves room for (#4244).
+        let (at_once, _slot) = crate::farm::start(s, "boot_many", &new(&targets), ids(&targets), concurrency, mode == Mode::Ignore, &mut a);
+        gate(mode, &a)?;
+        let result = boot_window(&fleet, p, &targets, at_once, &mut tally.borrow_mut())?;
         return Ok(with_admission(result, &a, None));
     }
     let wait = wait_options(p)?;
     let clock = SystemClock::start();
     // The devices not running take their turn in the host's queue (#207), held until the last
     // chunk has booted; `concurrency` of them still boot at once within the turn.
-    let starting: Vec<String> = targets.iter().filter(|t| !t.running).map(|t| t.udid.clone()).collect();
+    let starting = ids(&targets);
     let ticket =
         std::cell::RefCell::new(if starting.is_empty() { None } else { crate::farm::join(s, "boot_many", &new(&targets), starting) });
     let session = std::cell::RefCell::new(s);
     let chunks = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+    // The next chunk's places under the platform's boots cap (#4244): how many boot at once.
+    let slot = std::cell::RefCell::new((concurrency, None));
     let starts = |u: &[Target]| u.iter().filter(|t| !t.running).count();
     let paced = pace(
         &units,
@@ -5817,10 +5845,17 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
         call_canceled,
         |rest| {
             let devices: Vec<Target> = rest.iter().flatten().cloned().collect();
-            let mut a = crate::farm::queued(judge_now(&mut session.borrow_mut(), &new(&devices), concurrency), ticket.borrow().as_ref());
+            let items = new(&devices);
+            let mut s = session.borrow_mut();
+            let judged = judge_boot(&mut s, &items, concurrency);
+            let mut a = crate::farm::queued(&s, &items, judged, ticket.borrow().as_ref());
             // Whole units only: what the host admits, in units that fit in it.
             let each: Vec<usize> = rest.iter().map(|u| starts(u)).collect();
             a.predicted.admissible = sim_core::link::whole_units(&each, a.predicted.admissible);
+            if a.predicted.admissible > 0 {
+                let want = concurrency.min(a.predicted.admissible);
+                *slot.borrow_mut() = crate::farm::start(&s, "boot_many", &items, ids(&devices), want, false, &mut a);
+            }
             a
         },
         |chunk| {
@@ -5829,7 +5864,15 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
             }
             let devices: Vec<Target> = chunk.iter().flatten().cloned().collect();
             chunks.borrow_mut().push(devices.iter().map(|t| t.udid.clone()).collect());
-            boot_window(&fleet, p, &devices, concurrency, &mut tally.borrow_mut())
+            let (at_once, held) = slot.replace((concurrency, None));
+            let result = boot_window(&fleet, p, &devices, at_once, &mut tally.borrow_mut());
+            // Under a cap the next chunk waits for a place again, ahead of the boots queued behind.
+            if held.is_some()
+                && let Some(t) = ticket.borrow_mut().as_mut()
+            {
+                let _ = t.waiting();
+            }
+            result
         },
         |step| progress("boot_many", step),
     );
@@ -9379,7 +9422,7 @@ pub(crate) mod tests {
         assert_eq!((android["verdict"].as_str(), android["admissible"].as_u64()), (Some("admit"), Some(10)), "{android}");
         assert_eq!(
             call(&mut a, "farm_ceiling", &json!({})).expect("read"),
-            json!({"ceiling": null, "android": null, "ios": null, "android_vcpus": null, "by_form_factor": {}})
+            json!({"ceiling": null, "android": null, "ios": null, "android_vcpus": null, "android_boots": null, "ios_boots": null, "by_form_factor": {}})
         );
         // Set by one client, read and applied by the other.
         assert_eq!(call(&mut a, "farm_ceiling", &json!({"ceiling": 3})).expect("set")["ceiling"], 3);
@@ -9493,6 +9536,65 @@ pub(crate) mod tests {
         assert_eq!(st["limits"], json!([{"scope": "android_vcpus", "used": 6, "limit": 8, "remaining": 2}]));
         assert!(call(&mut s, "farm_ceiling", &json!({"android_vcpus": "many"})).is_err());
         assert_eq!(call(&mut s, "farm_ceiling", &json!({"android_vcpus": 0})).expect("clear")["android_vcpus"], Value::Null);
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_boots_cap_counts_every_callers_boots_in_progress() {
+        let (mut s, root) = short_android_session("farm-boots");
+        fake_adb(&root);
+        let dir = farm_dir("boots");
+        s.fake_host = Some(fake_host(64, None));
+        s.fake_farm_dir = Some(dir.to_path_buf());
+        s.fake_running = Some(running_rows(3));
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
+        let set = call(&mut s, "farm_ceiling", &json!({"android_boots": 1})).expect("set");
+        assert_eq!((set["android_boots"].as_u64(), set["ios_boots"].clone()), (Some(1), Value::Null));
+        let limits = |s: &mut Session| call(s, "farm_status", &json!({})).expect("status")["limits"].clone();
+        let free = json!([{"scope": "android_boots", "used": 0, "limit": 1, "remaining": 1}]);
+        assert_eq!(limits(&mut s), free, "devices running aren't boots");
+        // Another process boots an Android device, not through the queue.
+        let other = sim_host::farm::Farm::at(&dir);
+        let entry = sim_host::farm::Entry { pid: 4242, method: "boot".into(), ..Default::default() };
+        let first = other.start(entry, Platform::Android, 1, 1, false).expect("start").expect("a place");
+        assert_eq!(limits(&mut s), json!([{"scope": "android_boots", "used": 1, "limit": 1, "remaining": 0}]));
+        let over = "cap android_boots: 1 Android boots are in progress and the farm's cap is 1 (farm_ceiling)";
+        for method in ["boot", "boot_many"] {
+            let err = call(&mut s, method, &json!({"device": "pixel", "devices": ["pixel"], "admission": "refuse"})).expect_err("refused");
+            assert!(err.starts_with(&format!("admission hold: {over}")), "{method}: {err}");
+        }
+        let check = |platform: &str| json!({"platform": platform, "count": 1});
+        assert_eq!(call(&mut s, "admission_check", &check("android")).expect("check")["verdict"], "hold");
+        assert_eq!(call(&mut s, "admission_check", &check("ios")).expect("check")["verdict"], "admit");
+        let wait = json!({"device": "pixel", "devices": ["pixel"], "admission": "wait", "admission_timeout_s": 0, "timeout_s": 1});
+        let err = call(&mut s, "boot", &wait).expect_err("held");
+        assert!(err.contains(over) && err.ends_with("nothing was booted"), "{err}");
+        let r = call(&mut s, "boot_many", &wait).expect("paced");
+        assert!(r["devices"][0]["error"].as_str().is_some_and(|e| e.contains(over)), "{r}");
+        // A boot past the cap under `ignore` goes ahead (and fails, with no emulator to run), then leaves.
+        let r = call(&mut s, "boot", &json!({"device": "pixel", "timeout_s": 1}));
+        assert!(r.as_ref().err().is_none_or(|e| !e.starts_with("admission")), "{r:?}");
+        // The other boot ends: both are admitted, and their places are given back.
+        drop(first);
+        for (method, mode) in [("boot", "refuse"), ("boot", "wait"), ("boot_many", "refuse"), ("boot_many", "wait")] {
+            let mut p = wait.clone();
+            p["admission"] = json!(mode);
+            let r = call(&mut s, method, &p);
+            assert!(!format!("{r:?}").contains("cap android_boots"), "{method} {mode}: {r:?}");
+            assert_eq!(limits(&mut s), free, "{method} {mode}");
+        }
+        // A queued boot already booting holds the next one only where no boots cap counts it.
+        let entry = sim_host::farm::Entry { pid: 4242, method: "boot".into(), ..Default::default() };
+        let mut head = other.join(entry).expect("join");
+        head.booting().expect("booting");
+        let r = call(&mut s, "boot", &wait);
+        assert!(!format!("{r:?}").contains("queue: "), "beside the head: {r:?}");
+        call(&mut s, "farm_ceiling", &json!({"android_boots": 0})).expect("clear");
+        let err = call(&mut s, "boot", &wait).expect_err("behind the head");
+        assert!(err.contains("queue: 1 boot ahead"), "{err}");
+        drop(head);
         std::fs::remove_dir_all(dir).ok();
         std::fs::remove_dir_all(root).ok();
     }

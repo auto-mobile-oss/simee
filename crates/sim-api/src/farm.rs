@@ -8,7 +8,7 @@ use sim_core::device::DeviceState;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 use sim_host::admission::{Admission, Item, Profile, verdict_name};
-use sim_host::farm::{Caps, Farm, MAX_CEILING, Queued, Running, Ticket};
+use sim_host::farm::{Booting, Caps, Farm, MAX_CEILING, Queued, Running, Ticket};
 use std::io;
 
 use crate::methods::Session;
@@ -139,6 +139,59 @@ pub(crate) fn cap(s: &mut Session, items: &[Item], a: &mut Admission) {
     apply(a, items, &kinds(&rows), rows.len(), ceiling, &caps);
 }
 
+/// The boots in progress the boots caps count. Ones that can't be read are none, said on stderr.
+fn booting(s: &Session) -> Booting {
+    let Some(farm) = farm(s) else { return Booting::default() };
+    farm.booting().unwrap_or_else(|e| {
+        sim_core::serve_log::warn(
+            "sim_api",
+            &format!("simee: the boots in progress in {} can't be read ({e}); judging without them", farm.dir().display()),
+        );
+        Booting::default()
+    })
+}
+
+/// `a`, the verdict on booting `items`, with the caps on boots in progress applied, when any is set.
+pub(crate) fn cap_boots(s: &Session, items: &[Item], a: &mut Admission) {
+    let caps = caps(s);
+    if items.iter().any(|i| caps.boots(i.platform).is_some()) {
+        sim_host::farm::apply_boot_caps(a, items, booting(s), &caps);
+    }
+}
+
+/// Counts the boot of `items` (one platform's, `want` of them at once) as in progress until the
+/// ticket drops, under that platform's boots cap: how many may boot at once, and the ticket. With
+/// no cap set (or none that can be written, said on stderr) that is `want` and no ticket. With no
+/// place free it is 0 and `a` is held, unless `over` (`admission: "ignore"`), which boots one anyway.
+pub(crate) fn start(
+    s: &Session,
+    method: &str,
+    items: &[Item],
+    devices: Vec<String>,
+    want: usize,
+    over: bool,
+    a: &mut Admission,
+) -> (usize, Option<Ticket>) {
+    let caps = caps(s);
+    let Some((platform, cap)) = items.first().and_then(|i| Some((i.platform, caps.boots(i.platform)?))) else { return (want, None) };
+    let Some(farm) = farm(s) else { return (want, None) };
+    match farm.start(sim_host::farm::entry(method, items, devices), platform, want, cap, over) {
+        Ok(Some(t)) => (t.boots(), Some(t)),
+        Ok(None) => {
+            // Taken since `a` was judged.
+            sim_host::farm::apply_boot_caps(a, items, Booting { android: cap, ios: cap }, &caps);
+            (0, None)
+        }
+        Err(e) => {
+            sim_core::serve_log::warn(
+                "sim_api",
+                &format!("simee: can't count a boot in {} ({e}); booting without the cap on boots", farm.dir().display()),
+            );
+            (want, None)
+        }
+    }
+}
+
 /// Applies the ceiling, over the `count` devices running, and the caps, over the `running` of them.
 fn apply(a: &mut Admission, items: &[Item], running: &[Running], count: usize, ceiling: Option<usize>, caps: &Caps) {
     if let Some(c) = ceiling {
@@ -161,9 +214,15 @@ pub(crate) fn join(s: &Session, method: &str, items: &[Item], devices: Vec<Strin
         .ok()
 }
 
-/// `a`, held while boots are queued before `ticket`'s.
-pub(crate) fn queued(a: Admission, ticket: Option<&Ticket>) -> Admission {
-    queued_by(a, ticket.map(|t| (t.farm_dir().to_owned(), t.ahead())))
+/// `a`, the verdict on booting `items`, held while boots are queued before `ticket`'s. Where every
+/// platform in `items` has a boots cap, that cap counts the ones already booting, and only the
+/// ones still waiting hold it: as many boot at once as the cap allows.
+pub(crate) fn queued(s: &Session, items: &[Item], a: Admission, ticket: Option<&Ticket>) -> Admission {
+    let Some(t) = ticket else { return a };
+    let caps = caps(s);
+    let beside = items.iter().all(|i| caps.boots(i.platform).is_some());
+    let ahead = t.ahead().map(|q| q.into_iter().filter(|q| !beside || q.booting_s.is_none()).collect());
+    queued_by(a, Some((t.farm_dir().to_owned(), ahead)))
 }
 
 /// [`queued`] given what the ticket's `ahead` read: a queue that can't be read holds `a` too,
@@ -206,11 +265,17 @@ fn cap_value(name: &str, v: &Value) -> Result<Option<usize>, String> {
     }
 }
 
-/// `caps` with `farm_ceiling`'s `android`, `ios`, `android_vcpus` and `by_form_factor` applied: a key given sets
+/// `caps` with `farm_ceiling`'s caps applied: a key given sets
 /// that cap (0 clears it), one left out stays. `None` when none was given.
 fn caps_param(p: &Value, mut caps: Caps) -> Result<Option<Caps>, String> {
     let mut given = false;
-    for (name, slot) in [("android", &mut caps.android), ("ios", &mut caps.ios), ("android_vcpus", &mut caps.android_vcpus)] {
+    for (name, slot) in [
+        ("android", &mut caps.android),
+        ("ios", &mut caps.ios),
+        ("android_vcpus", &mut caps.android_vcpus),
+        ("android_boots", &mut caps.android_boots),
+        ("ios_boots", &mut caps.ios_boots),
+    ] {
         if let Some(v) = p.get(name).filter(|v| !v.is_null()) {
             *slot = cap_value(name, v)?;
             given = true;
@@ -237,11 +302,14 @@ fn caps_param(p: &Value, mut caps: Caps) -> Result<Option<Caps>, String> {
 
 /// Whether `farm_ceiling` with these parameters sets a limit; with none given it only reads them.
 pub fn sets_limits(p: &Value) -> bool {
-    ["ceiling", "android", "ios", "android_vcpus", "by_form_factor"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()))
+    ["ceiling", "android", "ios", "android_vcpus", "android_boots", "ios_boots", "by_form_factor"]
+        .iter()
+        .any(|k| p.get(k).is_some_and(|v| !v.is_null()))
 }
 
 fn caps_json(c: &Caps) -> Value {
     json!({"android": c.android, "ios": c.ios, "android_vcpus": c.android_vcpus,
+        "android_boots": c.android_boots, "ios_boots": c.ios_boots,
         "by_form_factor": c.by_form_factor.iter().map(|(f, n)| (f.as_str().to_owned(), json!(n))).collect::<serde_json::Map<_, _>>()})
 }
 
@@ -263,9 +331,9 @@ fn set_ceiling(s: &Session, p: &Value) -> Result<Value, String> {
 }
 
 /// Every limit set with what counts against it: the host ceiling (`scope: "host"`), then each cap.
-fn limits(ceiling: Option<usize>, running: usize, caps: &Caps, kinds: &[Running]) -> Vec<Value> {
+fn limits(ceiling: Option<usize>, running: usize, caps: &Caps, kinds: &[Running], booting: Booting) -> Vec<Value> {
     let host = ceiling.map(|limit| json!({"scope": "host", "used": running, "limit": limit, "remaining": limit.saturating_sub(running)}));
-    host.into_iter().chain(caps.usage(kinds).iter().map(|u| json!(u))).collect()
+    host.into_iter().chain(caps.usage(kinds, booting).iter().map(|u| json!(u))).collect()
 }
 
 /// `farm_status`: the ceiling, the devices running, the boots queued (in order, with how long
@@ -280,6 +348,7 @@ fn status(s: &mut Session) -> Result<Value, String> {
     };
     let devices = running_rated(s);
     let kinds = kinds(&devices);
+    let booting = booting(s);
     crate::methods::observe(s);
     let platforms: &[Platform] = if cfg!(target_os = "macos") { &Platform::ALL } else { &[Platform::Android] };
     let headroom: Vec<Value> = platforms
@@ -289,14 +358,16 @@ fn status(s: &mut Session) -> Result<Value, String> {
             let mut one = crate::methods::host_admission(s, &[item], 1);
             let mut many = crate::methods::host_admission(s, &[item; HEADROOM_PROBE], 1);
             apply(&mut one, &[item], &kinds, devices.len(), ceiling, &caps);
+            sim_host::farm::apply_boot_caps(&mut one, &[item], booting, &caps);
             apply(&mut many, &[item; HEADROOM_PROBE], &kinds, devices.len(), ceiling, &caps);
+            sim_host::farm::apply_boot_caps(&mut many, &[item; HEADROOM_PROBE], booting, &caps);
             json!({"platform": platform, "form_factor": "phone", "admissible": many.predicted.admissible,
                 "verdict": verdict_name(one.verdict), "reasons": one.reasons})
         })
         .collect();
     Ok(json!({
         "ceiling": ceiling,
-        "limits": limits(ceiling, devices.len(), &caps, &kinds),
+        "limits": limits(ceiling, devices.len(), &caps, &kinds, booting),
         "running": devices.len(),
         "devices": devices,
         "queue": queue,

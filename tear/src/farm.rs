@@ -153,7 +153,7 @@ impl Host for FarmHost {
                     return Ok(json!({ "booted": false }));
                 }
                 let ahead = t.ahead().map_err(io)?;
-                let item = Item { platform: Platform::Android, form_factor: Some(FormFactor::Phone), profile: Profile::Default };
+                let item = Item { platform: Platform::Android, form_factor: Some(FormFactor::Phone), profile: Profile::Default, vcpus: None };
                 let mut a = admit(&calm(), &[item], 1, seed, &Limits::default());
                 farm::hold_for_queue(&mut a, &ahead);
                 let ceiling = app.farm.ceiling().map_err(io)?;
