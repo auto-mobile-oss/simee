@@ -178,7 +178,7 @@ class PrototypeShareModuleTest {
       "share",
       PrototypeWindow(PrototypeFullscreenPlacement()),
       root = PrototypeTextNode(text = "Share"),
-      requires = PrototypeRequires(platform = listOf("share")),
+      requires = PrototypeRequires(platform = listOf("share", "secureStorage")),
       state =
         mapOf(
           "status" to PrototypeScalar.Text("idle"),

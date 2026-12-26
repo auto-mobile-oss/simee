@@ -57,8 +57,15 @@ class AndroidShareSheetTest {
     assertNull(ShareInProgress.current.get())
   }
 
+  /**
+   * Real files at plain addresses. FileProvider keeps the first cache directory it saw for the
+   * whole process, and Robolectric gives each test its own, so only one test here can use the
+   * provider.
+   */
+  private val plainFiles = ProviderShareFiles(context, address = Uri::fromFile)
+
   private fun TestScope.sheet(
-    files: ShareFiles = ProviderShareFiles(context),
+    files: ShareFiles = plainFiles,
     starter: ShareActivityStarter = ShareActivityStarter { id ->
       steps += "sheet"
       activity =
@@ -178,7 +185,8 @@ class AndroidShareSheetTest {
 
   @Test
   fun `files go through the provider with a read grant and nothing else`() = runTest {
-    val result = open(content = PrototypeShareContent(streams = listOf(pdf(), pdf())))
+    val content = PrototypeShareContent(streams = listOf(pdf(), pdf()))
+    val result = open(sheet(ProviderShareFiles(context)), content)
     val send = sendIntent()
     assertEquals(Intent.ACTION_SEND_MULTIPLE, send.action)
     assertEquals("application/pdf", send.type)
@@ -222,9 +230,9 @@ class AndroidShareSheetTest {
   @Test
   fun `files an ended process left behind go with the next share`() {
     val old = File(shares, "old").apply { mkdirs() }
-    ProviderShareFiles(context) { old.lastModified() + 5 }.deleteOlderThan(10)
+    ProviderShareFiles(context, { old.lastModified() + 5 }).deleteOlderThan(10)
     assertTrue(old.exists())
-    ProviderShareFiles(context) { old.lastModified() + 50 }.deleteOlderThan(10)
+    ProviderShareFiles(context, { old.lastModified() + 50 }).deleteOlderThan(10)
     assertFalse(old.exists())
   }
 
@@ -282,11 +290,11 @@ class AndroidShareSheetTest {
             android.content.IntentSender::class.java,
           )
         }
-    assertEquals(context.packageName, sender.creatorPackage)
     sender.sendIntent(context, 0, null, null, null)
     shadowOf(Looper.getMainLooper()).idle()
     val sent = shadowOf(context as Application).broadcastIntents.single()
-    assertEquals(PrototypeShareReceiver::class.java.name, sent.component!!.className)
+    // Robolectric doesn't know a sender's creator, so what it sends is checked instead.
+    assertEquals(ComponentName(context, PrototypeShareReceiver::class.java), sent.component)
     assertEquals("id", sent.getStringExtra(PrototypeShareReceiver.EXTRA_SHARE_ID))
     val info =
       context.packageManager.getReceiverInfo(

@@ -221,6 +221,9 @@ internal interface ShareFiles {
 internal class ProviderShareFiles(
   private val context: Context,
   private val now: () -> Long = System::currentTimeMillis,
+  private val address: (File) -> Uri = {
+    FileProvider.getUriForFile(context, PrototypeShareFileProvider.authority(context), it)
+  },
 ) : ShareFiles {
   private val root
     get() = File(context.cacheDir, PrototypeShareFileProvider.DIRECTORY)
@@ -232,7 +235,7 @@ internal class ProviderShareFiles(
       if (!directory.isDirectory && !directory.mkdirs()) throw IOException("No share directory")
       val file = File(directory, stream.name)
       file.writeBytes(stream.bytes)
-      FileProvider.getUriForFile(context, PrototypeShareFileProvider.authority(context), file)
+      address(file)
     }
 
   override fun delete(shareId: String) {
