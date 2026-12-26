@@ -1844,7 +1844,10 @@ The jobs, for the `MEK_JOBS` switch:
 
 - `linux-lint`: `lint` and `rustdoc` with profile `ci`, and `lint` with the codec features. `rustdoc` checks private
   items' docs too, as `scripts/check.sh` does.
-- `linux` (a shadow: **don't name it in `MEK_JOBS` yet**): the two `test` partitions. It leaves out `simee-emu-kvm`'s KVM tests, which need `/dev/kvm`.
+- `linux` (a shadow: **don't name it in `MEK_JOBS`**, mek has only part of its tests): `test`, only the tests Bazel
+  doesn't run on grotz ([bazel.md](bazel.md)): about 4,780 of 15,334 when a change reaches every crate (2026-12-26).
+  Grotz has the other 10,550, the library tests of the crates in `mek/pull-request.js`'s `onGrotz` and `simee`'s binary
+  tests; `ci.yml` runs and gates all of them. It leaves out `simee-emu-kvm`'s KVM tests, which need `/dev/kvm`.
 - `linux-tls-off`: `test` on its five packages.
 - `mac-cross-lint`: `lint` and `docs` for `aarch64-apple-darwin`, and the desktop's `lint`.
 - `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.
