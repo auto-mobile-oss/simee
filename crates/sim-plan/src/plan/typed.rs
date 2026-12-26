@@ -1,6 +1,6 @@
 //! Run parameters where text is not enough (#5124).
 //!
-//! [`fill_typed`] gives a value that is only a placeholder (`x: ${x}`) the number, `true` or `false`,
+//! [`Plan::fill_typed`] gives a value that is only a placeholder (`x: ${x}`) the number, `true` or `false`,
 //! or word of its parameter, under the keys whose value has to be one before a step can be mapped.
 //! Every other string keeps its `${name}` until the step runs, so typed text and secrets reach a
 //! record as the plan wrote them.

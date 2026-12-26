@@ -2254,7 +2254,7 @@ fn rotate_asks_which_way_the_device_is_built() {
 fn an_expected_text_is_the_one_shown_in_its_case() {
     // #5120: the button shows "Save".
     for (kind, text, passes) in
-        [("textEquals", "Save", true), ("textEquals", "SAVE", false), ("textContains", "sav", true), ("textContains", "Saved", false)]
+        [("textEquals", "Save", true), ("textEquals", "SAVE", false), ("textContains", "ave", true), ("textContains", "Saved", false)]
     {
         let yaml = format!(
             "name: s\nsteps:\n  - tool: tapOn\n    text: Save\n    expectations:\n      - type: {kind}\n        text: {text}\n        timeoutMs: 200\n"
