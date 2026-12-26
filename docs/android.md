@@ -3253,8 +3253,9 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
   takes the V plane for U: yellow showed as cyan wherever the guest draws the picture. Their fix is in the
   driver (`YV12_COLORS_API34_X86`): with no recorded format it goes by Android's. Color bars were right in the host's
   and the guest's pictures on `default`, `google_apis`, the Play Store images of extension levels 7, 10 and 12, and
-  Wear OS. Play Store r6 and level 10's r1 have another build of the driver with the same code and the same
-  fix, which no boot has checked.
+  Wear OS. Play Store r6 (September 2023) and level 10's r1 have an older build of the driver and get no fix. With
+  `EMU_GUEST_EGL=angle` they boot, but apps get no window surface from their ANGLE (`EGL_BAD_SURFACE`), so Settings, the
+  launcher and System UI crash over and over, with or without a fix. Update those images.
 - `EMU_GUEST_EGL=angle` boots a refused image as it is. `EMU_GUEST_EGL=emulation` and `-feature -GuestAngle`
   take any image off its ANGLE, so on Linux `emu` refuses the boot and names the setting to remove.
 - **When the fix can't be applied** (another build of the file, or `-writable-system`), `emu` says at
