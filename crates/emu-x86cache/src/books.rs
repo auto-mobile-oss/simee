@@ -373,11 +373,13 @@ impl Books {
         BlockId(self.next_block)
     }
 
-    /// Every CPU has serialized since the code of the blocks before `stored` was.
-    pub fn may_be_linked(&mut self, stored: BlockId) {
+    /// Every CPU has serialized since the code of the blocks before `stored` was. Before which one that holds now: another may have
+    /// got further.
+    pub fn may_be_linked(&mut self, stored: BlockId) -> BlockId {
         if stored.is_after(self.linkable) {
             self.linkable = stored;
         }
+        self.linkable
     }
 
     pub fn publish(&mut self, table: &Table, key: Packed, id: BlockId, entry: u32) {
@@ -405,6 +407,7 @@ impl Books {
         let Some(arrives) = arrives.filter(|&a| was.target == to.key.pc && emu_x86math::patch(was.at.into(), a.into()).is_some()) else {
             return Linked::Never;
         };
+        // The look that counts: `Cache::link`'s, without the lock, only spares most links this one.
         if !self.linkable.is_after(target) {
             return Linked::Later;
         }

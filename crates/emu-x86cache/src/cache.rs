@@ -140,6 +140,8 @@ pub struct Cache {
     removals: AtomicU64,
     /// How many regions were emptied since [`Cache::take_evictions`].
     emptied: AtomicU32,
+    /// What `books` has for [`Books::may_be_linked`], or had: [`Cache::link`].
+    linkable: AtomicU32,
     cpus: usize,
     once: Once,
 }
@@ -190,6 +192,7 @@ impl Cache {
             index,
             removals: AtomicU64::new(0),
             emptied: AtomicU32::new(0),
+            linkable: AtomicU32::new(0),
             cpus,
             once: Once::new(cpus),
         })
@@ -379,7 +382,16 @@ impl Cache {
     /// Who goes through a link hasn't looked its target up, and so has had no reason to serialize since that code was stored
     /// ([`Host::write`]). So all have to, between the store and the link. One [`Host::serialize`] does for every block from before it, and
     /// that is why links to newer ones wait until there are some.
+    ///
+    /// Most ask for a block that was just made, and are told [`Linked::Later`] without the lock. So is one that can never be made: that
+    /// comes out when it is asked for again, or in [`Cache::link_all`].
     pub fn link(&self, link: Link, host: &dyn Host) -> Linked {
+        // Relaxed is enough, as nothing is read or done because of this number but to wait. A link that is made too early leads a CPU into
+        // old bytes, and no value here can bring that about: `Books::link` looks again, under the lock, at the number that is only
+        // raised under it, after every CPU has serialized. An old value here has a link wait that needn't any more.
+        if !BlockId(self.linkable.load(Relaxed)).is_after(link.to) {
+            return Linked::Later;
+        }
         self.books().link(link, host)
     }
 
@@ -389,7 +401,7 @@ impl Cache {
         // Without the lock. It takes the time of a few translations.
         host.serialize();
         let mut books = self.books();
-        books.may_be_linked(stored);
+        self.linkable.store(books.may_be_linked(stored).0, Relaxed);
         links.iter().filter(|&&link| books.link(link, host) == Linked::Done).count()
     }
 
@@ -434,6 +446,12 @@ impl Cache {
     #[cfg(test)]
     pub(crate) fn fall_behind(&self) {
         self.index.behind.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// [`Cache::link`]'s look without the lock lets every link pass.
+    #[cfg(test)]
+    pub(crate) fn hurry_links(&self) {
+        self.linkable.store(i32::MAX as u32, Relaxed);
     }
 
     #[cfg(test)]
