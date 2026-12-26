@@ -8,7 +8,7 @@
 #   .github/x86-use/hive.sh table PART   the table and the records again, from what is there
 #
 # PART is boot, ui, work (each: QEMU, simee's own CPU as shipped, and with copied blocks; 3 rounds) or pulls (transfers with 1 vCPU,
-# without QEMU; 8 rounds). Two more are about something else:
+# without QEMU; 8 rounds). Three more are about something else:
 #   check   what work/4837-check-links gains in a first boot whose blocks' first 3 runs are compared with the interpreter
 #           (EMU_X86_CHECK=3), against the commit it starts from; 3 rounds
 #   unpatched   QEMU 11.1.3 as its release is against the same with simee's patches, both built here by scripts/qemu-build.sh: both boots, idle,

@@ -58,7 +58,7 @@ PLAYGROUND = "dev.jasonpearson.automobile.playground/.MainActivity"
 SETTINGS = "com.android.settings/.Settings"
 FIXTURE = "dev.jasonpearson.automobile.killprofilefixture"
 # Seconds a boot may take.
-BOOT_LIMIT = {"check": 4 * 3600, "stock": 3600}.get(sys.argv[-1], 900)
+BOOT_LIMIT = {"check": 4 * 3600, "stock": 3600, "unpatched": 3600}.get(sys.argv[-1], 900)
 HERTZ = 499
 # How each arm is started, whether it may open /dev/kvm, and the line in which emu says what runs the guest's CPU.
 ARMS = {
