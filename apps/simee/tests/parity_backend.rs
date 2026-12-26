@@ -986,7 +986,7 @@ fn lifecycle_native_and_stock_agree_on_ios() {
         let made = Made(made["udid"].as_str().expect("udid").to_owned());
         let on = json!({"device": made.0, "backend": backend});
         let state = || {
-            let all = call("list", &json!({})).expect("list");
+            let all = call("devices", &json!({"platform": "ios"})).expect("devices");
             let found = all.as_array().expect("array").iter().find(|d| d["udid"] == made.0.as_str()).map(|d| d["state"].clone());
             found.unwrap_or(Value::Null)
         };
