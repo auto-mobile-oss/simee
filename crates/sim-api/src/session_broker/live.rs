@@ -72,7 +72,7 @@ impl Lease {
     }
 }
 
-/// Extends a device lease ([`crate::lease::keep`], or a test's).
+/// Extends a device lease ([`crate::lease::keep_session`], or a test's).
 pub(super) type Keep<'a> = &'a dyn Fn(&Lease) -> Result<(), String>;
 
 fn date(file: &File, ms: u64) -> io::Result<()> {

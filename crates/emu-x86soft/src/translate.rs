@@ -458,7 +458,10 @@ impl Vcpu<'_> {
         if let Some(verdict) = &verdict {
             self.ahead.checks.add(verdict);
             self.bus.counters.checked += 1;
-            self.bus.counters.checked_in_part += u64::from(matches!(verdict, Verdict::Partly(_)));
+            if let Verdict::Partly(why) = verdict {
+                self.bus.counters.checked_in_part += 1;
+                self.bus.counters.in_part[*why as usize] += 1;
+            }
         }
         if let Some(Verdict::Wrong(wrong)) = &verdict {
             assert!(!alone && code.inner.mail.len() > 1, "{wrong}");
@@ -950,6 +953,7 @@ mod tests {
         let counters = cpu.bus.counters;
         assert!((1..=8).contains(&counters.checked), "{counters:?}");
         assert!((1..=counters.checked).contains(&counters.checked_in_part), "{counters:?}");
+        assert_eq!(counters.in_part, [0, counters.checked_in_part, 0, 0], "a `syscall` is what only the machine can do");
     }
 
     /// Runs each of `all`, then a `ret`, checked, on 100 elements at `to`: zeros, but for a 1 in RAX to look for. Answers the counts left.

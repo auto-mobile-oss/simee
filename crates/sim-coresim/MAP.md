@@ -18,9 +18,11 @@ the service boundary: `Context` (service + device set), `Device` (lifecycle, app
 - `hinge.rs` (the iPhone Duo's hinge at any angle (#887): the in-device relay program feeding `locationd` vendor-defined HID events)
 - `host.rs` (kernel values for `sim-host`: `sysctlbyname` reads, thermal state and low-power mode, one call each, no process spawned)
 - `launchctl.rs` (the in-device `launchctl` helper's transport, #2740: runs `native/launchctl.c`, which makes launchd's routine calls for the environment, the job list and the system domain's jobs in well under a millisecond, over its stdin and stdout; the framing is `sim_core::launchctl_helper`'s, and a broken helper is killed)
+- `line_program.rs` (a program in the device that takes a line per event on stdin and answers each: started, written by its own thread, killed when it hangs; the hinge relay's and the Pencil's)
 - `nstat.rs` (NetworkStatistics, what `nettop` reads: when each TCP flow was opened). `rt.rs` holds the Objective-C runtime helpers.
 - `pair.rs` (watch-phone device pairs (#423): `SimDevicePair`s listed, checked, made, activated and removed in process)
 - `pasteboard.rs` (a device's pasteboard through CoreSimulator's `SimPasteboardInterface` and a host pasteboard of its own, #2535: read and write in a few ms, no `simctl`, the host's clipboard untouched)
+- `pencil.rs` (the Apple Pencil with pressure, tilt and hover, #4124: `native/pencil.m`, an in-device program that owns the virtual stylus digitizer, and where its tip was left)
 - `procs.rs` (host processes through libproc: the process table, a process's arguments and its CPU time split by QoS, instead of spawning `ps`)
 - `service.rs` (the service context: the developer directory, SimulatorKit loading, device sets and devices)
 - `surface_port.rs` (IOSurfaces between processes over Mach: how an emulator hands simee a frame without copying (`emu -gpu metal`, #356))

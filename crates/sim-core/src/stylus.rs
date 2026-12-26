@@ -66,6 +66,15 @@ pub struct PenSample {
     pub eraser: bool,
 }
 
+/// A tilt in radians from upright, checked: 0 to a quarter turn.
+pub fn tilt(radians: f64) -> Result<f64, String> {
+    use std::f64::consts::FRAC_PI_2;
+    if (0.0..=FRAC_PI_2).contains(&radians) {
+        return Ok(radians);
+    }
+    Err(format!("`tilt` must be from 0 (upright) to {FRAC_PI_2:.4} radians (flat), not {radians}"))
+}
+
 /// The console command's syntax.
 pub const USAGE: &str = "pen <x> <y> [hover|down|move|up|leave] [pressure <1-255>] [button] [eraser]";
 
