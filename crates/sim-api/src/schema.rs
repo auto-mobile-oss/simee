@@ -73,6 +73,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // integrity (#2514).
         "preset" if method == "integrity" => Str,
         "signals" if method == "integrity" => Obj,
+        // pool_set (#2466): how far a member goes after a session.
+        "reset" if method == "pool_set" => Str,
         "reset" if method == "integrity" => Bool,
         "fields" if method == "set_ui_state" => Objects,
         // An app's screens (#4035).
@@ -339,7 +341,6 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "name" if matches!(method, "pools" | "pool_run") => Str,
         // pool_set, pool_drain, pool_delete (#2466): the settings, and the confirmations.
         "requirements" if method == "pool_set" => Obj,
-        "reset" if method == "pool_set" => Str,
         "candidates" if method == "pool_set" => Strings,
         "warm_min" | "max" | "idle_ttl_s" | "max_uses" | "quarantine_after" if method == "pool_set" => Int,
         "park" if method == "pool_set" => Bool,

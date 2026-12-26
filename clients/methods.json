@@ -6152,7 +6152,7 @@
               "baseline",
               "destroy"
             ],
-            "type": "boolean"
+            "type": "string"
           },
           "warm_min": {
             "type": "integer"
