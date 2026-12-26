@@ -22,7 +22,7 @@ use std::time::Duration;
 use emu_x86cpu::{cr4, rflags};
 use iced_x86::IcedError;
 use iced_x86::code_asm::*;
-use rig::{CODE, DEVICE, Guest, KCODE, KERNEL_STACK, Size, UCODE, UDATA, assemble, engines, exit, full, gate, wrmsr};
+use rig::{CODE, DEVICE, Guest, KCODE, KERNEL_STACK, Size, UCODE, UDATA, assemble, engines, exit, full, gate, shares, wrmsr};
 use simee_emu_x86soft::{End, Engine};
 
 const PAGE: u64 = 4096;
