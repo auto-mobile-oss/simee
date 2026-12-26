@@ -144,6 +144,11 @@ impl Second {
         (s.host != 0).then_some(s)
     }
 
+    /// Where the page of RAM is that slot `i` leads to.
+    pub fn frame(&self, i: usize) -> u64 {
+        u64::from(self.frames[i]) << 12
+    }
+
     /// The slot in `set` for a new entry: a free one, or each in turn.
     pub fn victim(&mut self, set: usize) -> usize {
         let first = set * WAYS;

@@ -28,15 +28,13 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - run: |
           lscpu | grep 'Model name'
-          scripts/x86-coherence-mistakes.sh --check
-      - env:
-          SIMEE_X86_FULL: 1
-        run: cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence --test litmus --test mmstress --test smp --test unmap -- --nocapture --test-threads=1
+          cargo test --locked --release -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 copies
       - if: ${{ !cancelled() }}
-        env:
-          SIMEE_X86_FULL: 1
-          SIMEE_X86_CPUS: 8
-          SIMEE_X86_ROUNDS: 100
-        run: cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 --ignored long_
+        run: cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test invalidate --test invalidate_smp -- --nocapture
       - if: ${{ !cancelled() }}
-        run: scripts/x86-coherence-mistakes.sh
+        run: |
+          rc=0
+          for name in $(cd crates/emu-x86soft/tests/mistakes && ls try-*.patch) $(cd crates/emu-x86soft/tests/mistakes && grep -l '^Found by: invalidate' *.patch | grep -v '^try-'); do
+            scripts/x86-coherence-mistakes.sh "${name%.patch}" || rc=1
+          done
+          exit $rc

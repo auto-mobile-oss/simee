@@ -217,7 +217,7 @@ stop. `schema_version` is 1; a reader refuses a higher version and says which si
             "max_size": 1280, "max_size_requested": 1280, "offset_ns": 33000000, "tfdt_base_ns": 0,
             "fps_max": 30, "keyframe_interval_ms": 1000, "bytes": 4100000,
             "shared_encoder": false, "transcode": {"preset": "size", "tool": "ffmpeg 7.1", "seconds": 38}},
-  "audio": {"state": "webm", "codec": "opus", "bitrate_bps": 48000},
+  "audio": {"state": "webm", "codec": "opus", "bitrate_bps": 48000, "offset_ms": 55},
   "tracks": {
     "events": {"file": "events.jsonl", "count": 412},
     "logs": [{"source": "logcat", "file": "logs/logcat.jsonl", "count": 51230, "clock": "guest-monotonic"}],
@@ -242,7 +242,8 @@ stop. `schema_version` is 1; a reader refuses a higher version and says which si
   is the start of the oldest retained segment.
 - **Attachments** carry `t0_ns`/`t1_ns`: a Perfetto or xctrace capture placed on the timeline as a
   range track. `record_id` links to the perf store's record when one exists, so opening it in
-  Perfetto or Instruments uses `perf_record_open`.
+  Perfetto or Instruments uses `perf_record_open`. `source` says what made it: a `signposts`
+  collection's intervals are drawn by the Perfetto export too (#3305), a track per process.
 - **Markers** are events with `track: "marker"` (`{"type":"marker","args":{"label":...}}`), so
   they seek and scroll like any event; `markers` is only their count for listings. Deleting one
   appends `{"type":"marker_delete","args":{"of":<t>}}`; the file stays append-only.
@@ -303,6 +304,12 @@ the clone at `span - offset_ns`, in every pass. Everything
 that reads video (`recording_frame`, the player, export) adds `offset_ns` once, in `sim_recording::webm`'s
 `time_of(t_ns)`; nothing else does the arithmetic. Audio segments are placed in the WebM by the
 same offset.
+
+**`audio.offset_ms` is how late the sound is, and nothing is shifted by it** (owner decision, #1057). The
+tap's times are exact to 0.1 ms, but an iOS simulator takes about 55 ms from an app playing a sound to the tap hearing it
+(54.8 to 55.6 ms over three recordings of tone bursts in Safari, iPhone 17 Pro, iOS 27.2). The manifest of an iOS
+recording says so; a player that wants the two closer plays the audio that much earlier. An Android recording has
+no such member: it wasn't measured there.
 
 **Why not Perfetto's multi-clock model whole.** Perfetto keeps each source's clock and resolves at
 read time through a snapshot graph. Here every source is converted **once, at capture**, and the

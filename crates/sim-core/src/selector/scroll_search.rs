@@ -480,6 +480,11 @@ pub fn pick_container(frame: &ObserveFrame, way: Direction, explicit: Option<&Qu
     container_box(frame, way, explicit, fallback).map(|b| swipeable(frame, b))
 }
 
+/// The part of the screen a finger can swipe, for a gesture across no container.
+pub fn screen_area(frame: &ObserveFrame) -> Result<Bounds, Error> {
+    screen_bounds(frame).map(|b| swipeable(frame, b)).ok_or_else(|| Error::Invalid("the observe frame has no display size".into()))
+}
+
 /// `b` inside the screen less its system insets (AutoMobile's `insetSwipeBounds`); inside the screen
 /// when nothing of it is clear of them.
 fn swipeable(frame: &ObserveFrame, b: Bounds) -> Bounds {

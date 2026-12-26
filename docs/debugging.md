@@ -48,7 +48,9 @@ simee call network_clear '{"device":"…"}'
 
 `bundle_id` (iOS) shapes one app and its extensions and leaves the rest of the device alone: any value above, `rules`
 and `fail` included. The shaper in the app's own process does it, so the app must have started after the injection, and
-the shaping proxy stays off. A web view's pages and background URL sessions load in system processes, which stay online.
+the shaping proxy stays off. Background URL sessions load in a system process, which stays online. WebKit loads an app's web
+pages in a process of its own, which only `inject: "boot"` reaches: with it the app's web views are shaped too, and without it
+the answer's `warnings` says they aren't.
 
 `fail` makes calls fail as a dead server (`refused`) or a missing name (`dns`) would, on iOS and on
 Android under simee's `emu` (which needs no `inject`), for a number of calls or seconds (#4769).

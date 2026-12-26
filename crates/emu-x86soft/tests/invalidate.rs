@@ -12,7 +12,7 @@
 //! those is small enough that most changes are followed by just the invalidation that the manual asks for (5.10.4.2), or by none
 //! where it asks for none (5.10.4.3).
 //!
-//! `SIMEE_X86_INVALIDATE_SEEDS` is how many seeds to run, `SIMEE_X86_INVALIDATE_SEED` the first.
+//! `SIMEE_X86_INVALIDATE_SEEDS` is how many seeds to run, `SIMEE_X86_INVALIDATE_SEED` the first. It ends after three that were wrong.
 
 mod rig;
 
@@ -22,7 +22,7 @@ use std::time::Duration;
 use emu_x86cpu::{cr4, rflags};
 use iced_x86::IcedError;
 use iced_x86::code_asm::*;
-use rig::{CODE, DEVICE, Guest, KCODE, KERNEL_STACK, Size, UCODE, UDATA, assemble, engines, exit, gate, wrmsr};
+use rig::{CODE, DEVICE, Guest, KCODE, KERNEL_STACK, Size, UCODE, UDATA, assemble, engines, exit, full, gate, wrmsr};
 use simee_emu_x86soft::{End, Engine};
 
 const PAGE: u64 = 4096;
@@ -63,7 +63,7 @@ const AGAIN: u64 = 4;
 /// Four with code, one with data, and one in the upper half that all processes share. The first two are 16 MiB apart, which is the
 /// same place in the table of page numbers, and the third is 256 MiB from the first: the same in the jump cache too. All use the same
 /// places in the first TLBs.
-const REGIONS: [u64; 6] = [0x4040_0000, 0x4140_0000, 0x5040_0000, 0x4500_0000, 0x4840_0000, 0xffff_8000_4040_0000];
+const REGIONS: [u64; 6] = [0x2_4040_0000, 0x2_4140_0000, 0x2_5040_0000, 0x2_4500_0000, 0x2_4840_0000, 0xffff_8000_4040_0000];
 const LARGE: usize = 3;
 const DATA: usize = 4;
 const SHARED: usize = 5;
@@ -149,7 +149,7 @@ enum Kind {
     PatchAhead,
     /// `stac` or `clac`, some on a bit of the result so far. So a call comes back in one mode or the other.
     Access,
-    /// At the page's end, and goes on in the next one.
+    /// At the page's end, and goes on in the next one: behind its last instruction, or in the middle of that ([`Setup::over`]).
     Fall,
 }
 
@@ -208,6 +208,12 @@ struct Function {
     /// From the word at `far` to the one it reads.
     shift: i32,
     count: u8,
+}
+
+/// `xor rbx, constant`, the last instruction of [`Kind::Fall`].
+fn last_of_fall(constant: u32) -> [u8; 7] {
+    let [a, b, c, d] = constant.to_le_bytes();
+    [0x48, 0x81, 0xf3, a, b, c, d]
 }
 
 /// The bytes from its entry on, and where they return to. [`Kind::Fall`] has a `ret` before that, too.
@@ -627,6 +633,8 @@ struct Setup {
     /// Of a hundred pages, how many are the user's.
     user: usize,
     code_cache: u32,
+    /// How many bytes of [`Kind::Fall`]'s last instruction are in the next page, whichever that is.
+    over: usize,
     /// Where functions go by address, and in how many pages of it.
     regions: &'static [usize],
     pages: usize,
@@ -683,6 +691,8 @@ enum Found {
 #[derive(Clone)]
 struct World {
     functions: Vec<[Function; SLOTS]>,
+    /// The constant whose last bytes a page begins with: what is there of the instruction that begins in the page before.
+    heads: Vec<u32>,
     words: Vec<[u64; 8]>,
     /// By [`page_table`].
     tables: Vec<[u64; PAGES]>,
@@ -907,6 +917,8 @@ struct Program {
     /// How many functions were run, and how many page faults there were.
     visits: u64,
     faults: u64,
+    /// How many instructions went on in the next page.
+    across: u64,
     /// Walks through ten functions or more.
     long: u64,
     /// Walks thrown away.
@@ -961,6 +973,7 @@ fn make(seed: u64, walks: usize, traced: bool) -> Made {
         global: random.percent(50),
         // 64 KiB is the smallest there is: 16 regions of 4 KiB.
         code_cache: random.of(&[64 << 10, 64 << 10, 128 << 10, 256 << 10, 8 << 20, 8 << 20]),
+        over: random.of(&[0, 0, 1, 2, 3, 4, 5, 6]),
         regions: random.of(&[&WITH_CODE[..], &[0, 1], &[0, 1], &[0, 1, LARGE], &[0, 2, SHARED]]),
         pages: random.of(&[PAGES, PAGES, 4]),
         often: OFTEN.map(|(_, often)| often * random.of(&[0, 1, 1, 1, 4])),
@@ -982,17 +995,18 @@ fn make(seed: u64, walks: usize, traced: bool) -> Made {
     let slots = std::array::from_fn(|i| {
         let mut slot = Slot { kind: Kind::Fall, entry: 0, loads: random.percent(60), goes_on: random.percent(60), stops: [0; 2] };
         if let Some(kind) = kinds.get(i) {
-            (slot.kind, slot.entry) = (*kind, i * 0xb8 + i % 5 * 3);
+            (slot.kind, slot.entry) = (*kind, if i == 0 { setup.over } else { i * 0xb8 + i % 5 * 3 });
             // A call comes back from most of those at once, in another mode.
             slot.goes_on &= *kind != Kind::Access || random.percent(50);
         } else {
-            slot.entry = 4096 - encode(&slot, &Function::default()).0.len();
+            slot.entry = 4096 + setup.over - encode(&slot, &Function::default()).0.len();
         }
         slot.stops = encode(&slot, &Function::default()).1;
         slot
     });
     let world = World {
         functions: vec![[Function::default(); SLOTS]; CODE_FRAMES],
+        heads: (0..CODE_FRAMES).map(|_| random.next() as u32).collect(),
         words: (0..ALL_FRAMES).map(|_| std::array::from_fn(|_| random.next())).collect(),
         tables: vec![[0; PAGES]; PAGE_TABLES],
         directories: [[0; REGIONS.len()]; SPACES],
@@ -1051,7 +1065,9 @@ impl Maker {
 
     /// Where a function starts, from its page's start.
     fn entry(&mut self) -> i32 {
-        let slot = self.random.below(SLOTS);
+        // The one that goes on in the middle of an instruction more often than the others.
+        let last = self.setup.over > 0 && self.random.percent(10);
+        let slot = if last { SLOTS - 1 } else { self.random.below(SLOTS) };
         self.slots[slot].entry as i32
     }
 
@@ -1305,9 +1321,19 @@ impl Maker {
             return self.rewrite_over_the_end(frame);
         }
         let old = self.image(frame);
-        // One function, or all.
+        // One function, or all, or what is here of the one in the page before.
+        let head = self.setup.over > 0 && self.random.percent(30);
+        if head {
+            self.world.heads[frame] = self.random.next() as u32;
+            trace!(self, "frame {frame} begins with the end of {:x}", self.world.heads[frame]);
+        }
         let one = self.random.below(SLOTS);
-        for slot in if self.random.percent(30) { 0..SLOTS } else { one..one + 1 } {
+        let slots = match self.random.percent(30) {
+            _ if head => 0..0,
+            true => 0..SLOTS,
+            false => one..one + 1,
+        };
+        for slot in slots {
             let mut new = self.function(slot);
             if self.random.percent(50) {
                 new = Function { number: new.number, constant: new.constant, ..self.world.functions[frame][slot] };
@@ -1333,11 +1359,11 @@ impl Maker {
         }
     }
 
-    /// The last function of a page ends with a constant, and the first of the next begins `mov eax, number`.
+    /// The last function of a page ends with a constant, some of it perhaps in the next, whose first function begins `mov eax, number`. One
+    /// write changes the last three bytes of the one page and the first five of the other.
     fn rewrite_over_the_end(&mut self, frame: usize) {
         let (last, first) = (SLOTS - 1, 0);
-        let constant = self.random.next() as u32 & !0xff | self.world.functions[frame][last].constant & 0xff;
-        let number = self.random.next() as u32;
+        let over = self.setup.over;
         // Two pages side by side in memory, or by their addresses.
         let mut second = frame + 1;
         let mut at = FRAMES + frame as u64 * PAGE;
@@ -1353,14 +1379,20 @@ impl Maker {
             });
             (at, second) = found.unwrap_or((at, second));
         }
-        self.world.functions[frame][last].constant = constant;
-        self.world.functions[second][first].number = number;
-        trace!(self, "frame {frame}'s end and frame {second}'s start, through {at:x}: {constant:x}, {number:x}");
-        let bytes = u64::from(constant >> 8) | 0xb8 << 24 | u64::from(number) << 32;
+        // Other values for the bytes that it reaches.
+        let mut other = |old: &mut u32, reached: u32| *old = *old & !reached | self.random.next() as u32 & reached;
+        let lowest = |bytes: usize| ((1u64 << (8 * bytes.min(4))) - 1) as u32;
+        other(&mut self.world.functions[frame][last].constant, if over == 0 { !0xff } else { !0 });
+        other(&mut self.world.heads[second], lowest(9 - over));
+        other(&mut self.world.functions[second][first].number, lowest(4usize.saturating_sub(over)));
+        let mut bytes = [0; 8];
+        bytes[..3].copy_from_slice(&self.image(frame)[4093..]);
+        bytes[3..].copy_from_slice(&self.image(second)[..5]);
+        trace!(self, "frame {frame}'s end and frame {second}'s start, through {at:x}: {bytes:x?}");
         if device {
-            self.device(at - FRAMES + 4093, bytes.to_le_bytes().to_vec());
+            self.device(at - FRAMES + 4093, bytes.to_vec());
         } else {
-            self.emit(Op::Store8, [at + 4093, bytes, 0]);
+            self.emit(Op::Store8, [at + 4093, u64::from_le_bytes(bytes), 0]);
         }
     }
 
@@ -1500,7 +1532,8 @@ impl Maker {
             }
             let world = self.world.clone();
             let p = &self.program;
-            let (script, writes, trace, visits, faults) = (p.script.len(), p.writes.len(), p.trace.len(), p.visits, p.faults);
+            let (script, writes, trace) = (p.script.len(), p.writes.len(), p.trace.len());
+            let (visits, faults, across) = (p.visits, p.faults, p.across);
             let went = self.walk(start);
             if went.is_ok() {
                 return true;
@@ -1510,7 +1543,7 @@ impl Maker {
             p.script.truncate(script);
             p.writes.truncate(writes);
             p.trace.truncate(trace);
-            (p.visits, p.faults) = (visits, faults);
+            (p.visits, p.faults, p.across) = (visits, faults, across);
             p.thrown += 1;
         }
         false
@@ -1529,21 +1562,9 @@ impl Maker {
         let visits = self.program.visits;
         let mut pc = start.entry;
         while pc != DONE {
-            pc = match self.world.translate(&self.setup, pc, Access::Fetch, self.world.user, self.world.ac)? {
-                Found::Fault(code) => {
-                    trace!(self, "  {pc:x}: can't be fetched: {code:x}");
-                    self.fault(pc, code);
-                    self.pop()?
-                }
-                Found::Frame(frame) if frame < CODE_FRAMES => {
-                    // The manual promises the new bytes without a serializing instruction only at the address they were written
-                    // through (SDM 3A, "Self-Modifying Code").
-                    if self.world.written.iter().any(|(f, page)| *f == frame && *page != pc / PAGE) {
-                        return Err(Unclear::Written);
-                    }
-                    self.step(pc, frame)?
-                }
-                Found::Frame(_) => return Err(Unclear::Astray),
+            pc = match self.fetch(pc)? {
+                Some(frame) => self.step(pc, frame)?,
+                None => self.pop()?,
             };
         }
         let top = if self.world.user { USER_STACK } else { WALK_STACK };
@@ -1553,6 +1574,26 @@ impl Maker {
         self.program.results.push(self.world.rbx);
         self.program.long += u64::from(self.program.visits - visits >= 10);
         Ok(())
+    }
+
+    /// The frame that the code at `pc` is in, or `None` after a page fault.
+    fn fetch(&mut self, pc: u64) -> Result<Option<usize>, Unclear> {
+        match self.world.translate(&self.setup, pc, Access::Fetch, self.world.user, self.world.ac)? {
+            Found::Fault(code) => {
+                trace!(self, "  {pc:x}: can't be fetched: {code:x}");
+                self.fault(pc, code);
+                Ok(None)
+            }
+            Found::Frame(frame) if frame < CODE_FRAMES => {
+                // The manual promises the new bytes without a serializing instruction only at the address they were written
+                // through (SDM 3A, "Self-Modifying Code").
+                if self.world.written.iter().any(|(f, page)| *f == frame && *page != pc / PAGE) {
+                    return Err(Unclear::Written);
+                }
+                Ok(Some(frame))
+            }
+            Found::Frame(_) => Err(Unclear::Astray),
+        }
     }
 
     fn pop(&mut self) -> Result<u64, Unclear> {
@@ -1706,14 +1747,25 @@ impl Maker {
                 if slot.goes_on { Ok(from(f.near[0])) } else { self.pop() }
             }
             Kind::Fall => {
-                self.world.rbx ^= extended;
-                Ok(base + PAGE)
+                let (next, over) = (base + PAGE, self.setup.over);
+                let mut constant = f.constant;
+                if over > 0 {
+                    // Its fault is the next page's, and nothing of it has happened (SDM 3A, 5.7).
+                    let Some(second) = self.fetch(next)? else { return self.pop() };
+                    let mut insn = last_of_fall(constant);
+                    insn[7 - over..].copy_from_slice(&last_of_fall(self.world.heads[second])[7 - over..]);
+                    constant = u32::from_le_bytes([insn[3], insn[4], insn[5], insn[6]]);
+                    trace!(self, "    goes on in frame {second}: {constant:x}");
+                    self.program.across += 1;
+                }
+                self.world.rbx ^= constant as i32 as i64 as u64;
+                Ok(next + over as u64)
             }
         }
     }
 
     fn image(&self, frame: usize) -> Vec<u8> {
-        self.world.image(&self.slots, frame)
+        self.world.image(&self.slots, self.setup.over, frame)
     }
 }
 
@@ -1722,13 +1774,15 @@ fn word_at(va: u64) -> usize {
 }
 
 impl World {
-    /// The bytes of a frame.
-    fn image(&self, slots: &[Slot], frame: usize) -> Vec<u8> {
+    /// The bytes of a frame, which begins with `over` of an instruction in the page before.
+    fn image(&self, slots: &[Slot], over: usize, frame: usize) -> Vec<u8> {
         let mut page = vec![0xcc; 4096];
         if let Some(functions) = self.functions.get(frame) {
+            page[..over].copy_from_slice(&last_of_fall(self.heads[frame])[7 - over..]);
             for (slot, f) in slots.iter().zip(functions) {
                 let (bytes, _) = encode(slot, f);
-                page[slot.entry..slot.entry + bytes.len()].copy_from_slice(&bytes);
+                let here = bytes.len().min(4096 - slot.entry);
+                page[slot.entry..slot.entry + here].copy_from_slice(&bytes[..here]);
                 if slot.kind == Kind::Fall {
                     page[slot.entry - 1] = 0xc3;
                 }
@@ -1783,7 +1837,7 @@ fn guest(engine: Engine, driver: &[u8], made: &Made) -> Guest {
         g.word(at, entry);
     }
     for frame in 0..ALL_FRAMES {
-        write(FRAMES + frame as u64 * PAGE, &made.before.image(&made.slots, frame));
+        write(FRAMES + frame as u64 * PAGE, &made.before.image(&made.slots, made.setup.over, frame));
     }
     write(USER_DONE, &[0x0f, 0x05]);
     assert!(made.program.script.len() as u64 * 32 <= SCRIPT_END - SCRIPT, "the script is too long");
@@ -1806,7 +1860,7 @@ fn compare(g: &Guest, made: &Made, end: &End, late: bool) -> Option<(usize, Stri
     for frame in 0..ALL_FRAMES {
         let mut page = vec![0; 4096];
         g.ram.read(FRAMES + frame as u64 * PAGE, &mut page).expect("in RAM");
-        let should = made.after.image(&made.slots, frame);
+        let should = made.after.image(&made.slots, made.setup.over, frame);
         if let Some(i) = (0..4096).find(|i| page[*i] != should[*i]) {
             return Some((right, format!("frame {frame} has {:x} at {i:x} and not {:x}", page[i], should[i])));
         }
@@ -1821,33 +1875,39 @@ fn number(name: &str) -> Option<u64> {
 }
 
 const SEEDS: u64 = 16;
+/// In a [`full`] run.
+const MANY_SEEDS: u64 = 1000;
+/// So many wrong ones are enough.
+const MOST_WRONG: u64 = 3;
 const WALKS: usize = 200;
 const _: () = assert!(WALKS <= MOST_WALKS);
 
 #[test]
 fn whatever_is_invalidated_no_stale_block_runs() {
     let first = number("SIMEE_X86_INVALIDATE_SEED").unwrap_or(1);
-    let seeds = number("SIMEE_X86_INVALIDATE_SEEDS").unwrap_or(SEEDS);
+    let seeds = number("SIMEE_X86_INVALIDATE_SEEDS").unwrap_or(if full() { MANY_SEEDS } else { SEEDS });
     let driver = driver();
     let mut wrong = String::new();
-    let mut failed = 0;
+    let (mut failed, mut ran_seeds, mut across, mut copied) = (0, 0, 0, 0);
     let (mut walks, mut long, mut visits, mut faults, mut thrown, mut evictions, mut invalidated) = (0, 0, 0, 0, 0, 0, 0);
     for seed in first..first + seeds {
+        if failed >= MOST_WRONG {
+            break;
+        }
+        ran_seeds += 1;
         let made = make(seed, WALKS, false);
         walks += made.program.results.len() as u64;
         long += made.program.long;
+        across += made.program.across;
         (visits, faults, thrown) = (visits + made.program.visits, faults + made.program.faults, thrown + made.program.thrown);
         for engine in engines() {
             let g = guest(engine, &driver, &made);
             let (ran, late) = g.run_or_stop(|| ());
             evictions += ran.counters.evictions;
             invalidated += ran.counters.invalidated;
+            copied += ran.counters.copied;
             let Some((right, what)) = compare(&g, &made, &ran.end, late) else { continue };
             failed += 1;
-            // One tells more than all, and the first ones are enough to begin with.
-            if failed > 3 {
-                continue;
-            }
             let _ = writeln!(
                 wrong,
                 "seed {seed}, {engine:?}: {what}\n{:x?}\n{:?} {:?}{}",
@@ -1865,14 +1925,15 @@ fn whatever_is_invalidated_no_stale_block_runs() {
         }
     }
     println!(
-        "{walks} walks, {long} of them long, through {visits} functions with {faults} page faults; {thrown} thrown away; {evictions} evictions, {invalidated} blocks taken away"
+        "{walks} walks, {long} of them long, through {visits} functions, {across} into the next page in the middle of an instruction, with \
+         {faults} page faults; {thrown} thrown away; {evictions} evictions, {invalidated} blocks taken away, {copied} copied"
     );
-    assert!(failed == 0, "{failed} runs of {seeds} seeds were wrong\n{wrong}");
+    assert!(failed == 0, "{failed} runs of {ran_seeds} seeds were wrong\n{wrong}");
     // In the usual run the programs are about functions that run, not about faults, and some have a small cache. Other seeds may have
     // another mix.
     if (first, seeds) == (1, SEEDS) {
-        assert!(walks >= seeds * WALKS as u64 && long * 4 > walks && faults * 4 < visits);
-        assert!(!engines().contains(&Engine::Translate) || evictions > 40);
+        assert!(walks >= seeds * WALKS as u64 && long * 4 > walks && faults * 4 < visits && across * 100 > visits);
+        assert!(!engines().contains(&Engine::Translate) || evictions > 40 && copied > 0);
     }
 }
 

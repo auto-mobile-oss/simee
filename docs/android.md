@@ -78,7 +78,23 @@ SDK emulator flag is in [SDK emulator flags](#sdk-emulator-flags-3274).
 
 ## What emu changes in the Android image
 
-emu never writes to the SDK's image files. A few things it changes in memory, for the running device only.
+emu never writes to the SDK's image files. A few things it changes in memory, for the running device only. These are on by default,
+because they make a boot faster or keep known faults away.
+
+**To boot the image exactly as shipped,** start emu with `-unmodified-image`, or put `simee.image=unmodified` in the AVD's `config.ini`
+(`fast` is the default). It turns off everything in this section at once, and the log says
+`emu: the Android image boots as shipped, nothing of it changed in memory`. The CPU, the board and the renderer stay the same. What it costs:
+
+| What stays off | What you see |
+| --- | --- |
+| `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
+| The GPU driver in the first stage | x86_64, kernel 6.12 and later (API 37): a boot takes about 5 s longer, and surfaceflinger restarts once |
+| The fixes to vendor files | API 35, and XR's API 34: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
+| Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow |
+| The debug boot that brings in adb's key | API 29 and 30 Play Store images on arm64: a new AVD's adb says `unauthorized` |
+
+What would change the image is refused beside it, by name: `-debug-boot`, `-balloon`, `EMU_TIMEOUT_MULTIPLIER` above 1 and a CA
+declared for the AVD.
 
 **`/init`, to boot faster (#4826).** On x86_64 images of API 31 and later, emu changes two bytes of `/init`, the first program Android
 runs. As shipped, it waits twice, 1 s each time, for a link (`/dev/block/by-name/system`) that these images never make, then goes on
@@ -91,7 +107,7 @@ without it. emu sets the limit of that wait from 1000 ms to 0, so `/init` looks 
 - An `/init` that doesn't look as emu expects (another build, a custom `-ramdisk`) boots as shipped.
 - arm64 images don't have the wait, and emu leaves theirs alone.
 
-To turn it off, set `EMU_INIT_WAIT=stock` for one boot, or put `simee.init.wait=stock` in the AVD's `config.ini`. The variable goes
+To turn off only this, set `EMU_INIT_WAIT=stock` for one boot, or put `simee.init.wait=stock` in the AVD's `config.ini`. The variable goes
 first; `short` is the default. Why it isn't done without touching `/init`: [first-stage-wait.md](research/first-stage-wait.md).
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU ([software mode](#software-mode-linux-without-kvm)), the
@@ -266,9 +282,11 @@ with no QEMU (#4791, #4826). The steps are in [install.md](install.md#linux-andr
 board in [design/x86-machine-model.md](design/x86-machine-model.md), and what it shares with software
 mode (images, renderer, display profile) in [that section](#software-mode-linux-without-kvm). It
 needs KVM with ioeventfd, irqfd and `KVM_CAP_IMMEDIATE_EXIT` (Linux 4.13), and Linux 5.16 for the
-[guest clock](#guest-clock). CI boots API 36 on it on GitHub's runners. Not there yet: folding
-postures, `-balloon` and stdin for `-shell`. Its boot time and memory haven't been measured on a quiet
-host ([owed](benchmarks-pending.md)).
+[guest clock](#guest-clock). CI boots API 36 on it on GitHub's runners. A foldable folds as on a Mac
+(`fold`, `unfold` and `posture`; folded, the screen is the outer one's size), and on QEMU's board too
+(#5274). The size goes to the guest over adb, which on QEMU's board stays offline after a guest reboot
+until `adb reconnect offline`. Not there yet: `-balloon` and stdin for `-shell`. Its boot time and
+memory haven't been measured on a quiet host ([owed](benchmarks-pending.md)).
 
 **arm64.** The rest of this section. No Android image has been booted on arm64 KVM hardware yet.
 
@@ -990,7 +1008,7 @@ so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
 which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
 `libxshmfence`), released from
-simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-10`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-12`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -2234,6 +2252,19 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   software-drawn windows never post and its watchdog restarts it; stock doesn't offer slots to
   these images either (its `HostComposition ext` line, 2026-11-26).
 
+- **Over virtio-gpu, a guest process's number is the context its process pipe is on (#5285, #5288).**
+  From API 33 on, the renderer frees the GL objects of owner N when virtio-gpu context N is
+  destroyed. A guest process asks once for a number over a `GLProcessPipe`, and every thread sends
+  that number with `rcSetPuid` as the owner of what it makes. On API 33 each thread that uses GL has
+  a context of its own; the API 34 Automotive and API 35 images have one for the process.
+  Google's renderers 37.2.13 and 37.3.10 answer with a count of their own from 1: when context 21
+  went, the app numbered 21 lost its GL contexts and drew black. gfxstream since 3e2c11b7 (and
+  simee's fork release) answers -1, which leaves each thread's own context as the owner: a context
+  or surface made on a thread that had ended drew nothing on another thread, with no EGL error
+  (API 33, 2026-12-25). `virtio::gpu` answers with the pipe's context instead. It belongs to the
+  first thread of the process that used GL or Vulkan, and the guest keeps the pipe's buffer mapped, so it
+  lasts until the process ends, also when that thread ends before.
+
 - **API 29's first boot runs the host GLES on SwiftShader (#94).** On ANGLE's Metal backend a
   fresh API 29 `default` AVD (or `-wipe-data`) stops before the launcher: `sys.boot_completed`
   comes, then system_server's watchdog fires and restarts it, again and again (5 of 5 first
@@ -2435,7 +2466,9 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   conversion 11 ms; `Fast` (fdeflate) encodes in 11.5 ms for a file 1.7× larger, and a conversion
   loop per pixel format (no per-pixel `match`) takes 7.8 ms: 86 → 19 ms. The API passes the
   emulator's PNG straight through (with `path`, emu writes the file itself) instead of decoding
-  and re-encoding it, and the display socket's frame loop no longer clones the whole frame just
+  and re-encoding it. A smaller or JPEG screenshot is made by emu too: the console's `screenshot <path>
+  jpeg scale=0.5 80` (`png` or `jpeg`; `full`, `scale=` or `max=`; the quality) resizes and encodes the
+  capture emu holds, so no pixels go to another process (#5152). The display socket's frame loop no longer clones the whole frame just
   to read its size. The display socket's per-frame downscale (a box filter) went from 22.7 to
   7.2 ms at factor 2 (16.4 to 7.5 ms at 3): const-generic kernels for factors 2–4 and division by
   a reciprocal, identical output.

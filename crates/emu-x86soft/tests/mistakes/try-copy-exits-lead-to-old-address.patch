@@ -1,0 +1,17 @@
+Found by: invalidate whatever_is_invalidated_no_stale_block_runs
+Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
+
+--- a/crates/emu-x86cache/src/books.rs
++++ b/crates/emu-x86cache/src/books.rs
+@@ -420,7 +420,10 @@
+             *field = stub.wrapping_sub(at + 4).to_le_bytes();
+             // The other kinds have none.
+             let goes = matches!(e.kind, ExitKind::SamePage | ExitKind::OtherPage);
+-            let target = if goes { e.target.wrapping_add(by) } else { e.target };
++            let target = {
++                let _ = (goes, by);
++                e.target
++            };
+             copy.exits.push(Exit::new(at, stub, e.kind, target));
+         }
+         let end = region.blocks.get(at.index() + 1).map_or(region.spots.len(), |n| n.spots_at as usize);

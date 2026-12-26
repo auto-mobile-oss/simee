@@ -69,6 +69,13 @@ on the same AVD type and simulator type as above:
 | Not read back | 0 | 1: a Face ID match, which nothing on a fresh simulator asks for |
 | Time | under 1 minute | about 2 and a half minutes, most of it Settings and Safari starting |
 
+On other Android versions, the same rows on 2026-12-25 (M3 Max, Google APIs phone images):
+
+| | API 30 | API 35 |
+| --- | --- | --- |
+| Pass | 40 of 40, in 2 of 2 runs | 40 of 40, in 2 of 2 runs |
+| Time | about 1 minute | about 1 minute |
+
 One tool call of simee's server isn't counted: it lists the installed simulator runtimes in the background
 (`simctl runtime list`) for its storage figures, whichever device is in use. A pass says that simee does the
 job of the call as the harness makes it, not that every option of AutoMobile's tool has a counterpart.
@@ -169,12 +176,34 @@ job of the call as the harness makes it, not that every option of AutoMobile's t
 | `deviceSnapshot --action capture --snapshotName simee-harness --includeAppData false` | pass | not run | `simctl ui`, `simctl spawn defaults` | pass | `device_snapshot` |
 | `recentApps` | pass | not run | `simctl spawn notifyutil` | pass | `global_action` (`recents`) |
 
+### On emu's x86 board, by form factor
+
+`x86-images.yml`'s `harness` job runs the Android harness every week on emu's own x86 board on KVM (#4823), one hosted
+runner a form factor, with the same AutoMobile commit as above. The harness is told the form factor
+(`HARNESS_FORM_FACTOR`), so taps land on the screen and the Settings steps open that device's Settings app; a foldable
+gets seven more steps. The job fails on a failure that `scripts/ci/x86-harness-expected.tsv` doesn't expect; that file has the
+reason for each one. 2026-12-25, 2 vCPUs and 2 GB, gate off:
+
+| Form factor | Image | Steps | Pass | Expected failures |
+| --- | --- | --- | --- | --- |
+| Phone | API 36 `google_apis` | 54 | 53 | `deviceSnapshot` ([#173](https://github.com/auto-mobile-oss/simee/issues/173)), which fails on every form factor |
+| Tablet | the same | 54 | 53 | none other |
+| Foldable | the same, as a Pixel Fold | 61 | 60 | none other, since emu folds on x86 (#5274, [its run](https://github.com/auto-mobile-oss/simee/actions/runs/51860907916)) |
+| TV | API 36 `android-tv` | 54 | 45 | rotation (2), `recentApps`, `phoneCall` (2), `openLink` and the lock screen, which a TV doesn't have; `systemTray` opens the panel and AutoMobile doesn't see it; in some runs also simee's `app_ops` step, since the image puts the `SCHEDULE_EXACT_ALARM` op back to `default` right after it is set |
+| Watch | API 36 `android-wear-signed` | 54 | 48 | rotation (2), `recentApps` and `openLink`, which a watch doesn't have; `systemTray`: AutoMobile takes the watch face for an app |
+| Car | API 36.1 `android-automotive` | 54 | 49 | rotation (2); `recentApps` and `systemTray` open and AutoMobile doesn't see it |
+
+A step is one of the 45 AutoMobile calls or 9 method steps of the harness.
+([Run](https://github.com/auto-mobile-oss/simee/actions/runs/51861738075).) On QEMU's board (`board: qemu`) the same steps
+fail, and `captureAudio` and `injectAudioInput` too, since emu has no gRPC service there
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/51854348415)); a foldable's tap also timed out once.
+
 ### Older runs
 
 These used other AutoMobile versions and shorter or longer tool lists, so their totals don't compare
 with the ones above: 38 of 41 (2026-11-24), 38 of 44 on API 37 (November), 40 of 41 on a folded
-Pixel Fold AVD without the audio tools, and 41 of 44 on a Linux host in software mode (2026-11-26, 0.0.96). Tablet,
-foldable, watch, TV, car, XR and glasses images have not been rerun
+Pixel Fold AVD without the audio tools, and 41 of 44 on a Linux host in software mode (2026-11-26, 0.0.96). On an arm64
+host, tablet, foldable, watch, TV, car, XR and glasses images have not been rerun
 ([#3275](https://github.com/auto-mobile-oss/simee/issues/3275)).
 
 ## Every simee method, by hand

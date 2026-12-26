@@ -26,6 +26,7 @@ pub mod stock_scan;
 pub mod system_ca;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod unmodified;
 pub mod vendor_fix;
 
 use std::collections::BTreeMap;

@@ -28,6 +28,12 @@
 # `^playground-app-`; `.` installs every one). No APKs there is a note, never a failure; an install
 # that fails is a note too, since a fixture can need a form factor this device isn't (wear, tv).
 #
+# HARNESS_FORM_FACTOR=phone|tablet|foldable|tv|watch|auto fits the steps to an attached device of that
+# kind (scripts/ci/x86-harness.sh sets it): taps land on its screen, the steps that open Settings open
+# the app that is Settings there (a TV, a watch and a car have no com.android.settings), as its current
+# user (a car's is 10), and a foldable is also folded and unfolded. Unset, every device gets a phone's.
+# HARNESS_FAIL_SHOT=<serial> saves a screenshot and what the guest says is in front beside each failed tool's log.
+#
 # The audio tools (captureAudio, injectAudioInput) need emu's gRPC service, which is off unless
 # asked for: a device AutoMobile boots here gets SIMEE_EMU_GRPC=1; a running one must have been
 # started with `-grpc <port>` or SIMEE_EMU_GRPC=1 (its running-instance file then has grpc.port).
@@ -81,12 +87,19 @@ else
   fi
 fi
 
+# The real adb, for what the harness itself does to an attached device before AutoMobile has it.
+harness_adb() {
+  if [ -n "${ADB:-}" ]; then echo "$ADB"; else
+    command -v adb || echo "${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb"
+  fi
+}
+
 # Installs the built fixture APKs on an attached device, through adb: the one stock-tool step here,
 # for a device AutoMobile hasn't acquired yet (an @avd target has no serial until it boots).
 install_fixtures() {
   local serial=$1 dir=${SIMEE_FIXTURES_DIR:-$repo/ondevice/out/android} want=${HARNESS_FIXTURES:-^playground-app-}
-  local adb=${ADB:-} apk n=0
-  [ -n "$adb" ] || adb=$(command -v adb || echo "${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb")
+  local adb apk n=0
+  adb=$(harness_adb)
   [ -x "$adb" ] || {
     echo "note: no adb: fixtures not installed" >&2
     return 0
@@ -104,6 +117,30 @@ install_fixtures() {
   [ "$n" -gt 0 ] || echo "note: no fixture APKs matching $want in $dir (scripts/ondevice-build.sh android)" >&2
 }
 [[ "$target" == @* ]] || install_fixtures "$target"
+
+# What the steps need to know about the device: a phone's answers, unless HARNESS_FORM_FACTOR says to ask.
+tap_x=540 tap_y=1200
+settings_app=com.android.settings settings_activity=.Settings device_user=0
+if [ -n "${HARNESS_FORM_FACTOR:-}" ]; then
+  [[ "$target" != @* ]] || {
+    echo "HARNESS_FORM_FACTOR needs a running device (emulator-<port>), not $target" >&2
+    exit 2
+  }
+  ask() { "$(harness_adb)" -s "$target" shell "$@" </dev/null | tr -d '\r' || true; }
+  device_user=$(ask am get-current-user)
+  component=$(ask cmd package resolve-activity --brief --user "$device_user" -a android.settings.SETTINGS | tail -1)
+  size=$(ask wm size | sed -nE 's/^Physical size: ([0-9]+x[0-9]+)$/\1/p')
+  [[ "$device_user" =~ ^[0-9]+$ && "$component" == */* && "$size" == *x* ]] || {
+    echo "$target didn't say its user, Settings app and screen size: [$device_user] [$component] [$size]" >&2
+    exit 1
+  }
+  settings_app=${component%%/*} settings_activity=${component#*/}
+  # The middle of a screen the phone's point is off.
+  if [ "$tap_x" -ge "${size%x*}" ] || [ "$tap_y" -ge "${size#*x}" ]; then
+    tap_x=$((${size%x*} / 2)) tap_y=$((${size#*x} / 2))
+  fi
+  echo "form factor: $HARNESS_FORM_FACTOR, screen $size, taps at $tap_x,$tap_y, Settings $component, user $device_user"
+fi
 
 log=$(mktemp -d "${TMPDIR:-/tmp}/simee-am-run.XXXXXX")
 export SIMEE_CALL_TRACE=${SIMEE_CALL_TRACE:-$log/simee-calls.jsonl}
@@ -160,8 +197,8 @@ tools=(
   "pressButton --button home"
   # AutoMobile refuses a coordinate tap on a stale frame context: observe the home screen first.
   "observe"
-  "tapAt --x 540 --y 1200"
-  "launchApp --appId com.android.settings"
+  "tapAt --x $tap_x --y $tap_y"
+  "launchApp --appId $settings_app"
   "swipeOn --direction up"
   "rotate --orientation landscape --lockOrientation true"
   "rotate --orientation portrait"
@@ -191,7 +228,7 @@ tools=(
   "systemTray --action close"
   "openLink --url https://example.com"
   "pressButton --button home"
-  "multiTouch --action tap --x 540 --y 1200"
+  "multiTouch --action tap --x $tap_x --y $tap_y"
   "pinchOn --direction in"
   "videoRecording --action start"
   # Something to record: a stop right after the start can come before the encoder's first
@@ -202,6 +239,15 @@ tools=(
   "injectAudioInput --tone {\"frequencyHz\":440,\"durationMs\":500}"
   "deviceSnapshot --action capture --snapshotName simee-harness"
 )
+if [ "${HARNESS_FORM_FACTOR:-}" = foldable ]; then
+  tools+=(
+    "setPosture --posture closed"
+    "observe"
+    "setPosture --posture half_opened"
+    "setPosture --posture opened"
+    "observe"
+  )
+fi
 am_coverage_start
 am_run_tools "$session" "${tools[@]}"
 status=0
@@ -214,6 +260,7 @@ fi
 # The method steps (scripts/automobile-method-steps.sh, #3466).
 # shellcheck source=automobile-method-steps.sh
 . "$repo/scripts/automobile-method-steps.sh"
+[ "${HARNESS_FORM_FACTOR:-}" != foldable ] || method_steps+=("${foldable_method_steps[@]}")
 gated=${SIMEE_GATE_LOG:-}
 # Their own totals: these steps call simee directly, so they say nothing about AutoMobile's tools.
 steps_pass=0
@@ -221,6 +268,9 @@ steps_fail=0
 for row in "${method_steps[@]}"; do
   methods=${row%%|*}
   calls=${row#*|}
+  calls=${calls//\{settings\}/$settings_app}
+  calls=${calls//\{settings_activity\}/$settings_activity}
+  calls=${calls//\{user\}/$device_user}
   line="simee:$methods $calls"
   if [ -n "${HARNESS_ONLY:-}" ] && ! [[ "$line" =~ $HARNESS_ONLY ]]; then continue; fi
   step_out="$log/method-$(printf '%s' "$methods" | tr -c 'A-Za-z0-9' _).out"
@@ -254,6 +304,7 @@ for row in "${method_steps[@]}"; do
     one_rc=0
     "$simee_bin" "${argv[@]}" >"$last" 2>&1 || one_rc=$?
     printf '$ simee %s\n%s\n' "$call" "$(cat "$last")" >>"$step_out"
+    [ "$one_rc" -eq 0 ] || printf 'call failed: exit %s\n' "$one_rc" >>"$step_out"
     [ "$rc" -ne 0 ] || rc=$one_rc
   done
   verdict=$(method_step_verdict "$methods" "$rc" "$step_out" "$SIMEE_CALL_TRACE" "$trace_before" "$gated" "$gate_before" "$([[ "$step_device" == emulator-* ]] && echo "$step_device")")

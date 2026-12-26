@@ -1216,6 +1216,9 @@
           "hardware_keyboard": {
             "type": "string"
           },
+          "inserted": {
+            "type": "string"
+          },
           "keyboard_profile": {
             "type": "string"
           },

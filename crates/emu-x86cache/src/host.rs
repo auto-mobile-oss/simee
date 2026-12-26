@@ -1,5 +1,7 @@
 //! What the cache asks of the runtime.
 
+use emu_x86gen::Key;
+
 use crate::BlockId;
 
 /// Point the displacement at offset `at` to offset `to`: one store of [`emu_x86math::patch`].
@@ -27,6 +29,8 @@ pub trait Host {
     fn write(&self, id: BlockId, at: u32, code: &[u8]);
     /// The code at offset `at`, of a block that is there. Called without the lock: a field that is patched meanwhile is as before or after.
     fn read(&self, at: u32, into: &mut [u8]);
+    /// Block `id` is a copy of the living block of `from`: for a report of what went wrong. Called with the lock held.
+    fn copied(&self, _id: BlockId, _from: Key) {}
     fn patch(&self, patch: Patch);
     /// Returns when no thread can run what was there before the last `write` or `patch`: each that is in translated code has executed a
     /// serializing instruction since, and any other will before it goes in. Not called with the lock held: it takes a while.

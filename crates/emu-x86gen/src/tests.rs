@@ -39,3 +39,62 @@ pub fn block_on(host: HostCpu, key: &Key, source: &[u8]) -> Option<(Unit, Counts
     rules::check_flags(&unit, &TRACE.take());
     Some((unit, counts))
 }
+
+/// A block from the first 256 bytes, by the rule in emu-x86soft's `make`, is the one from all of them.
+#[test]
+fn the_first_bytes_are_enough_or_known_not_to_be() {
+    let picks: [&[u8]; 16] = [
+        &[0x90],
+        &[0x48, 0x89, 0xc3],
+        &[0x48, 0xb8, 1, 2, 3, 4, 5, 6, 7, 8],
+        &[0x48, 0x81, 0x84, 0x24, 0, 1, 0, 0, 4, 0, 0, 0],
+        &[0x66, 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0],
+        &[0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x48, 0x81, 0x43, 0x10, 1, 0, 0, 0],
+        &[0x2e, 0x2e, 0x2e, 0x48, 0x81, 0x84, 0x24, 0, 1, 0, 0, 4, 0, 0, 0],
+        &[0x48, 0x39, 0xc3],
+        &[0x74, 0x10],
+        &[0x0f, 0x84, 0, 1, 0, 0],
+        &[0xc3],
+        &[0x0f, 0xa2],
+        &[0x0f, 0x01, 0xcb],
+        &[0xfb],
+        &[0xe8, 0, 1, 0, 0],
+        &[0xf0, 0x48, 0x0f, 0xb1, 0x0b],
+    ];
+    let mut x = 7u64;
+    let mut random = move |n: u64| {
+        x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+        (x >> 33) % n
+    };
+    let (mut short, mut long) = (0, 0);
+    for round in 0..6_000 {
+        let mut source = Vec::new();
+        // Few that end a block, so that many reach the 256th byte.
+        while source.len() < 1024 {
+            let pick = if random(60) == 0 { 8 + random(8) } else { random(8) };
+            source.extend_from_slice(picks[pick as usize]);
+            if random(200) == 0 {
+                source.push(random(256) as u8);
+            }
+        }
+        source.truncate(1024);
+        let key = if round % 2 == 0 { user() } else { kernel() };
+        let make = |bytes: &[u8]| {
+            let mut unit = Unit::default();
+            generate(HostCpu::default(), &Model::ANDROID_SHA_AES, &key, Some(7), bytes, &mut unit).ok().map(|()| unit)
+        };
+        let (first, all) = (make(&source[..256]), make(&source));
+        let Some(first) = first else {
+            assert!(all.is_none(), "only the first bytes have no block");
+            continue;
+        };
+        let all = all.expect("a block from more bytes");
+        if usize::from(first.source_len) + 15 > 256 {
+            long += 1;
+            continue;
+        }
+        short += 1;
+        assert_eq!(format!("{first:?}"), format!("{all:?}"), "round {round}");
+    }
+    assert!(short > 500 && long > 500, "{short} from the first bytes, {long} again");
+}

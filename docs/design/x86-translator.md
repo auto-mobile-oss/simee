@@ -225,8 +225,15 @@ QEMU spent 27% of boot vCPU time here ([software-mode-profile.md](../research/so
 **A block** is up to 64 guest instructions inside one page. Its key is the virtual address, the physical page and the
 mode (code size, CPL, whether the kernel may touch user pages, alignment checks, flat segments, CR0.TS, EM and MP, CR4.OSFXSR, TSD and
 FSGSBASE: `emu_x86cpu::CodeMode`). Physical, so processes that share a library at one
-address share its code, as everything forked from zygote does. Virtual too, so RIP-relative addresses are constants. An
-instruction that crosses a page is interpreted; if the counters show hot ones, a block gets a second page in its key.
+address share its code, as everything forked from zygote does. Virtual too, so RIP-relative addresses are constants.
+
+**An instruction that goes on in the next page** is a block of its own, of its first page. Nobody watches the second page for it or tells
+it of a new mapping there. It looks each time it runs: the next page has to have the number it had, in the area's table, and the
+instruction's bytes there, read from RAM, have to be the same. If not, the interpreter runs it this time. The page keeps its number as
+long as the block is there, as a block's own page does. When those bytes have changed for good, the instruction stays the interpreter's
+until the block goes, with its first page or by eviction. Such instructions are few in the code and
+many in its time: a boot to completed ran 12 to 15 million (interpreted instructions with and without these blocks, 1 and 4 vCPUs).
+Such a block is never copied (section 4): at another address of its page another page may come next.
 
 | Exit | How | Cycles, measured |
 |---|---|---|
@@ -259,6 +266,37 @@ instruction that crosses a page is interpreted; if the counters show hot ones, a
   Intel's manual doesn't promise that another CPU can execute a jump while it is patched without
   synchronizing; other JITs rely on it. A build option links through pointers in data instead, which is
   defined, costs 0.2 to 0.4 cycles more warm (measured) and more when cold (estimated). The soak in piece 15 runs both.
+
+### Tried, and left out
+
+The branches have the code. The first three were booted: API 36 to completed on an EPYC 9V74, each added to the one before it, five alternated
+rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Medians in seconds, with the lowest and highest:
+
+| vCPUs | Before | SYSCALL's registers | and the miss | and `iretq`, `cld`, `std` | Patched QEMU |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 70.7 (65.6 to 78.1) | 67.0 (66.4 to 72.2) | 68.5 (66.4 to 70.1) | 70.0 (66.0 to 72.5) | 145.3 (120.5 to 165.1) |
+| 4 | 43.5 (42.7 to 44.6) | 43.3 (42.9 to 44.6) | 44.3 (42.7 to 45.0) | 44.0 (42.7 to 44.4) | 60.5 (59.1 to 67.9) |
+
+- **What decides SYSCALL compared register by register** at each of 52 million entries into translated code: 34 cycles to 12 in a loop (Xeon
+  6975P-C). No gain in a boot. `work/4837-learn-calls`.
+- **A miss that goes on right behind its call** once its entry is there, without the stub's second look: 87 ns to 74 for a miss with a walk
+  (Xeon 8573C). A boot has 20 million, so 0.25 s by arithmetic, and no gain could be measured. `work/4837-hand-over`. Rust called from the stub,
+  so that the block isn't left at all, would save part of the same, and needs a second `&mut Area` and a way for a panic across assembly.
+  Not booted.
+- **`iretq`, `cld` and `std` without the interpreter:** 0.7 million fewer interpreted instructions of 17 million. No gain in a boot.
+  `work/4837-iretq`.
+- **The outer entry right before the block**, so that it goes on without a jump: 0.2 to 1.3 cycles less for a link from another page (Xeon
+  6975P-C and EPYC 9V45), and 4 to 9 bytes more a block. The cache's records, and copies of blocks, would have to tell a block's first byte
+  from its start. Not booted. `work/x86-links-fall-final`.
+- **A second table twice as large** (2,048 sets of 4): about 20% fewer misses in a model of a boot's accesses. But loads scattered over 2,048
+  pages went from 72 to 83 cycles (EPYC 9V74), and a flush of everything from 10,400 to 18,700 (EPYC 7763). Not booted.
+  `work/x86-links-ways-final`.
+- **A jump cache index that mixes in higher address bits**, so that fewer addresses take each other's place: 1.2 to 1.5 cycles more for a hit
+  (EPYC 7763), and in a count of a boot 0.9 million lookups that found another address instead of 7.0 million. API 36 with 4 vCPUs on a Xeon
+  6975P-C, four alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51848914956, 2026-12-25): the first boot took 70.7 s (70.0 to 72.5)
+  against 72.0 (71.2 to 72.7), the second 36.6 (36.5 to 37.7) against 37.2 (36.3 to 38.0). That is inside the spread, and starting programs
+  took as long. `work/4837-jump-index`.
+- **MXCSR always loaded at an entry**, not only when it isn't there already: neither built nor measured in a boot.
 
 ### Interrupts
 
@@ -305,16 +343,23 @@ entered by the jump cache when that has it.
   byte is read, since a living block is up to date: its lines are marked as long as it lives, and a store takes the lock and removes it first.
   The block is found and its code read without the lock, as its region isn't emptied while the vCPU is inside; under the lock the vCPU looks
   whether it still lives, moves the code and publishes it. A model in Tear lets others in between, and plants a version that doesn't look.
-  Boots of API 36 with and without copies, 3 of each in turn on one hosted runner (AMD EPYC 9V74), 2026-12-25, the median and all three in seconds:
+  They pay where a program starts, whose blocks other processes have already. API 36 with 4 vCPUs on one hosted runner (AMD EPYC 7763), 4 rounds
+  in turn, 2026-12-25, run 51862017687, the median and all four:
 
-  | | without | with |
-  |---|---|---|
-  | zygote, 1 vCPU | 25.8 (25.8 25.8 26.9) | 24.4 (24.1 24.4 25.4) |
-  | zygote, 4 vCPUs | 19.7 (19.7 19.5 20.8) | 19.1 (19.1 19.2 18.1) |
-  | `sys.boot_completed`, 1 vCPU | 85.1 (84.9 85.1 88.4) | 83.0 (83.0 82.2 87.4) |
-  | `sys.boot_completed`, 4 vCPUs | 52.8 (52.8 52.6 53.9) | 52.1 (52.1 51.5 52.2) |
+  | | without | with | patched QEMU |
+  |---|---|---|---|
+  | `true`, 50 times in a shell, ms | 3829 (3826 3826 3833 3861) | 3157 (3151 3150 3181 3162) | 3274 (3174 3260 3365 3287) |
+  | `getprop`, ms | 172.9 (173.8 174.9 168.3 172.0) | 145.8 (144.5 146.0 145.5 147.3) | 144.8 (145.2 151.2 144.3 142.5) |
+  | `echo`, ms | 83.6 (84.5 82.6 82.3 84.7) | 69.5 (68.8 69.8 70.0 69.2) | 65.5 (63.4 67.0 66.4 64.5) |
+  | first boot, s | 94.3 (95.4 94.2 94.0 94.4) | 92.1 (93.3 92.0 91.5 92.2) | 148.8 (147.5 150.1 148.1 149.6) |
+  | second boot, s | 48.7 (46.9 48.2 49.2 49.3) | 47.2 (46.4 46.8 48.2 47.7) | 79.9 (76.0 79.3 82.5 80.4) |
+  | memory after the first boot, MB | 2709 | 2745 | 3495 |
 
-  About half of the blocks made until then are copies. Doing all of a copy under the lock boots as fast, but 4 vCPUs then wait 13% longer for the
+  Boots gain little: 5 of each on an Intel Xeon 6975P-C don't tell the two apart (run 51858763955, the same day). First boots took 122.2 s without
+  and 116.6 with on 1 vCPU, from 117.2 to 123.5 and from 113.0 to 122.8, and 68.8 and 67.6 s on 4. Second boots took 64.1 s with and
+  without on 1, and 38.3 and 39.8 s on 4.
+
+  About half of the blocks made in a boot are copies. Doing all of a copy under the lock boots as fast, but 4 vCPUs then wait 13% longer for the
   lock: 12.7 s against 11.2 s, all vCPUs together, means of 6 boots of each (Intel Xeon 6973P-C, 2026-12-25).
 - **One block for all addresses is for later.** It would address its page relative to a register, and save a boot more than copies do, but cost
   each run of a user block 0.2 to 1.8 cycles (small mixes, Xeon 8573C and EPYC 7763). Derived from counts of blocks and runs on a Xeon 6975P-C and
@@ -369,10 +414,16 @@ smaller one, so the block isn't from before it.
 - **The CPU's number is read after the instruction.** Moved from A to B between a read and the instruction, a thread would serialize on B and remember A. It
   comes from the thread's `rseq` area, as `sched_getcpu` may be a system call, from which a thread returns without serializing. Without that area it serializes each time.
 - **The instruction** is SERIALIZE where the CPU has it, or an IRETQ to the next instruction. CPUID would leave a VM.
-- **An assumption**: a kernel that uses FRED returns by ERETU, which orders no more than SYSRET does (SDM volume 3A, 8.4.2.4). On such a host nothing says
-  that a thread that is moved inside translated code serializes.
+- **An assumption**: a kernel that uses FRED returns by ERETU, which orders no more than SYSRET does (SDM volume 3A, 8.4.2.4). AMD has a CPUID bit
+  for FRED (APM volume 3), and says nothing about ERETU there or in volume 2. On such a host nothing says that a thread that is moved inside translated
+  code serializes.
 - **Another assumption**: where the host is a VM, its hypervisor may move a virtual CPU to another physical one. No number in the guest tells. We take it that
-  the physical CPU then has nothing old of the code: that the way into a guest serializes, or the hypervisor sees to it.
+  the physical CPU then has nothing old of the code: that the way into a guest serializes, or the hypervisor sees to it. Neither maker says that the way in or
+  out serializes what is fetched. AMD calls #VMEXIT serializing only for the write buffer (APM volume 2, 7.5).
+- **A third, which nothing rests on while links wait on AMD hosts too**: the APM lets a CPU go to new code without serializing, if one aligned store that leads to it
+  comes after the code's stores, since the CPU's fetches see stores in program order (volume 2, 7.6.1). That order is one processor's. For code
+  that one vCPU stored and another linked, after it saw it published, the same is our inference. A link made at once on an AMD host would need it. It would also
+  need a vCPU that comes out on another CPU, or by a fault, to serialize on its next way in: the Tear model found that, below.
 - **A signal's handler** returns by a system call, maybe on another CPU. So it never goes back into translated code: a fault leaves through a stub, as does a `call` that
   found the return stack full, which then goes in again through the test above.
 
@@ -555,10 +606,15 @@ launch without the two and 0.37 s with them, and init starts zygote at 13.64 and
 - `EMU_X86_CHECK=1` runs every block twice, interpreted, on a copy of the state with its stores kept aside, and generated,
   and compares them. It finds what random states don't reach. In any build: it takes a kernel to use it on, and a debug
   build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.
+  A mismatch ends the vCPU with what tells a stale TLB entry from a wrong block: the block's key, what it is a copy of, what the tables lead to now,
+  what each TLB has, and the last invalidations.
   Of one repeated string instruction it checks the first pages only, or a long one would take minutes. A block is checked up to its first
   access to host memory that is mapped for the guest, which the renderer writes to as well, and up to what no two
-  runs agree on, a clock or a random number. At the end it says how
-  many runs it compared only in part, and why.
+  runs agree on, a clock or a random number. The counters that `emu` prints at the end have how many runs it compared (`checked`), and
+  of how many not the end (`checked_in_part`). A log without a mismatch says nothing where `checked` is 0.
+  A CPU may use a page until its `invlpg`, also when another CPU has changed its entry in memory by then. The interpreter and
+  generated code don't throw out the same pages, so one alone would find such a change. While blocks are checked a vCPU therefore
+  remembers every page until an instruction drops it, for both. One that generated code uses after that is still found.
 - `EMU_X86_COUNT=1` has blocks count how they end and what they check, and the machine what it interprets and why:
   `Machine::profile`. "Counted" above means by this, in boots of API 36 to zygote on one vCPU with piece 14's branch merged in.
 
@@ -831,6 +887,8 @@ impl Cache {
     pub fn watch(&self, frame: u64, lines: u64) -> Watched;
     /// `page` is the number that `unit` compares at its outer entry. With `moves` it can be copied to other addresses.
     pub fn publish(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, moves: Option<&Moves>, host: &dyn Host) -> Result<BlockId, Refused>;
+    /// For a block that goes on in the next page: that page and its number. It can't be copied.
+    pub fn publish_across(&self, source: &Source, key: &Key, page: Option<PageId>, next: (&Key, PageId), unit: &Unit, host: &dyn Host) -> Result<BlockId, Refused>;
     /// Copies a living block of the same guest code from another virtual address to `key`'s.
     pub fn copy(&self, inside: &Inside<'_>, key: &Key, host: &dyn Host) -> Copied;
     /// The lines of the page that hold code.
@@ -1016,7 +1074,12 @@ pub struct Counters {
   Not that the instructions the generator emits compute `emu_x86math::check`: a test on a real CPU does that.
 - **Tear**: link, unlink, write, evict and run on 3 vCPUs (no jump lands in freed code; after a store to code and grace, no vCPU enters
   the old block); grace and exclusion (nobody waits for ever for vCPUs that answer their requests, nobody runs during an
-  exclusive step); the mailbox and `hlt` (no lost wake).
+  exclusive step); the mailbox and `hlt` (no lost wake). `x86-serialize-*` has the rules of section 4.1, with host CPUs that keep old code until they
+  serialize and threads that move between them: no vCPU gets to code that is newer than its CPU's last serializing instruction. Leaving out any one of
+  16 parts of the rules is found. The runtime's side is a copy there, a load or a store at a time, so a change to `CodeMemory::entering`, `left` or
+  `Area::obey` changes the model too. `tear/x86-serialize.py` tries every order of steps of a smaller form. Not modeled: the three assumptions, and memory orderings.
+- **A real CPU**: `crates/emu-x86run/tests/serialize.rs` leaves the same protections out in turn, and counts how often stale code runs. With all of them it never may.
+  A zero without them says only that this CPU wasn't caught. It is a copy of the rules as well.
 - **Neither**: the generator and `emu-x86run`. The differential tests are all that stands behind them.
 
 ## 9. The pieces

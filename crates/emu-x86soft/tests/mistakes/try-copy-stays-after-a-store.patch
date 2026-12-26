@@ -1,0 +1,21 @@
+Found by: coherence copies
+
+--- a/crates/emu-x86cache/src/books.rs
++++ b/crates/emu-x86cache/src/books.rs
+@@ -543,7 +543,15 @@
+         while let Some(at) = b.get() {
+             let r = *self.block(at);
+             b = r.next;
+-            if line_mask(self.indexed(at).packed().pc, r.source_len.into()) & lines != 0 {
++            let place = self.indexed(at).packed();
++            let mut older = r.next;
++            let mut is_copy = false;
++            while let Some(o) = older.get() {
++                let p = self.indexed(o).packed();
++                is_copy |= p.pc % 4096 == place.pc % 4096 && p.place == place.place;
++                older = self.block(o).next;
++            }
++            if !is_copy && line_mask(place.pc, r.source_len.into()) & lines != 0 {
+                 gone.push(self.remove(table, at, None, host));
+             }
+         }

@@ -3353,6 +3353,7 @@ dependencies = [
  "simee-trace",
  "simee-winpipe",
  "tungstenite",
+ "unicode-normalization",
 ]
 
 [[package]]

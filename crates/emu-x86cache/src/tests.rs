@@ -214,6 +214,84 @@ fn a_page_keeps_its_number_and_no_other_gets_it() {
     assert_eq!(seen.len(), count);
 }
 
+/// Without that the block compares a number that the page never has again.
+#[test]
+fn the_page_after_a_block_that_goes_on_there_keeps_its_number_as_long_as_the_block() {
+    let r = Rig::new(1 << 16);
+    let (k, next, u) = (key(1, 0xffe), key(2, 0), unit(16, 0, 2, &[]));
+    let numbers = || (r.cache.page(&k).expect("a number"), r.cache.page(&next).expect("a number"));
+    let publish = |(own, beyond)| r.cache.publish_across(&r.source(k.frame, 1 << 63), &k, Some(own), (&next, beyond), &u, &r.m);
+    let held = numbers();
+    // Between two that fill a region each, so that it is in the second.
+    r.publish(&key(3, 0), &unit(1024, 0, 5, &[])).expect("room");
+    publish(held).expect("room");
+    r.publish(&key(4, 0), &unit(1024, 0, 5, &[])).expect("room");
+    let _ = r.evict();
+    assert!(r.find(&k).is_some() && r.find(&key(3, 0)).is_none());
+    assert_eq!(numbers(), held);
+    let _ = r.evict();
+    assert_eq!(r.find(&k), None);
+    let now = numbers();
+    assert!(now.0 != held.0 && now.1 != held.1, "nothing holds them any more");
+    assert_eq!(publish(held), Err(Refused::Changed), "the pages have others now");
+    assert_eq!(publish((now.0, held.1)), Err(Refused::Changed), "the second has another now");
+
+    // The bytes of its own page change, and it goes.
+    publish(now).expect("room");
+    let _ = r.cache.written(k.frame, 1 << 63, &r.m);
+    let _ = r.evict();
+    assert_ne!(numbers().1, now.1);
+}
+
+/// The guest names pages until the next one more takes the numbers of those without blocks, and that is the page after the block's.
+#[test]
+fn neither_page_of_a_block_over_two_takes_the_others_number() {
+    let r = Rig::new(1 << 16);
+    let (k, next, u) = (key(1, 0xffe), key(2, 0), unit(16, 0, 2, &[]));
+    let beyond = r.cache.page(&next).expect("a number");
+    let _ = r.evict();
+    let own = r.cache.page(&k).expect("a number");
+    for n in 1..1 << 16 {
+        r.cache.page(&Key { pc: VA - n * 4096, ..next });
+    }
+    r.cache.publish_across(&r.source(k.frame, 1 << 63), &k, Some(own), (&next, beyond), &u, &r.m).expect("room");
+    assert_eq!((r.cache.page(&k), r.cache.page(&next)), (Some(own), Some(beyond)));
+}
+
+#[test]
+fn a_block_over_two_pages_is_not_copied() {
+    let r = Rig::new(1 << 16);
+    let (k, next, u) = (key(1, 0xffe), key(2, 0), unit(16, 0, 2, &[]));
+    let numbers = (r.cache.page(&k).expect("a number"), r.cache.page(&next).expect("a number"));
+    r.cache.publish_across(&r.source(k.frame, 1 << 63), &k, Some(numbers.0), (&next, numbers.1), &u, &r.m).expect("room");
+    assert_eq!(r.copy(&Key { pc: k.pc + (1 << 30), ..k }), Copied::Nothing);
+}
+
+/// Its address is in more than the places that are listed.
+#[test]
+fn a_block_that_says_it_cannot_be_moved_is_not_copied() {
+    let r = Rig::new(1 << 16);
+    let k = key(1, 0x40);
+    let (u, moves) = movable(&k, &unit(32, 0, 5, &[]));
+    let moves = Moves { pinned: true, ..moves };
+    r.cache.publish(&r.source(k.frame, !0), &k, r.cache.page(&k), &u, Some(&moves), &r.m).expect("room");
+    assert_eq!(r.copy(&elsewhere(k, 7)), Copied::Nothing);
+}
+
+/// A CPU may have old bytes of where its code is now, as with any other block.
+#[test]
+fn nothing_is_linked_to_a_copy_before_every_cpu_serialized() {
+    let r = Rig::new(1 << 16);
+    let (k, to) = (key(1, 0x40), key(1, 0x80));
+    r.publish_movable(&k, &unit(32, 0, 5, &[(ExitKind::SamePage, to.pc)])).expect("room");
+    r.publish_movable(&to, &unit(32, 0, 5, &[])).expect("room");
+    let Copied::Block(from) = r.copy(&elsewhere(k, 7)) else { panic!("it has a sibling") };
+    let Copied::Block(to) = r.copy(&elsewhere(to, 7)) else { panic!("it has a sibling") };
+    let link = Link { from: from.id, exit: 0, to: to.id };
+    assert_eq!(r.cache.link(link, &r.m), Linked::Later);
+    assert_eq!(r.cache.link_all(&[link], &r.m), 1);
+}
+
 #[test]
 fn a_number_outlives_evictions_before_its_block_is_published() {
     let r = Rig::new(1 << 16);
@@ -588,6 +666,22 @@ fn the_vcpus_are_told_once_for_many_retired_blocks() {
         })
         .collect();
     assert_eq!(orders.iter().enumerate().filter(|o| *o.1).map(|o| o.0).collect::<Vec<_>>(), [15], "512 blocks");
+}
+
+/// A report says what a block was of, with no points in it and after a store to its bytes too.
+#[test]
+fn what_a_block_is_of_is_known_without_points_and_after_it_is_forgotten() {
+    let r = Rig::new(1 << 16);
+    let k = key(1, 0);
+    r.publish(&k, &Unit { points: Vec::new(), ..unit(64, 0, 64, &[]) }).expect("room");
+    let host = r.entry(&k) + 1;
+    let inside = r.grace.enter(0).expect("nobody stops it");
+    assert_eq!((r.cache.key_at(&inside, host), r.cache.point(&inside, host)), (Some(k), None));
+    assert!(r.cache.still_has(&inside, host));
+    let _ = r.cache.written(k.frame, !0, &r.m);
+    assert_eq!(r.cache.key_at(&inside, host), Some(k));
+    assert!(!r.cache.still_has(&inside, host));
+    assert_eq!(r.cache.key_at(&inside, 0x8000), None);
 }
 
 /// A vCPU may come to a block by a link, and not see yet what was stored before that. This one doesn't at its first look.

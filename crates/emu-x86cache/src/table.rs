@@ -517,4 +517,63 @@ mod tests {
             over.store(true, Relaxed);
         });
     }
+
+    /// Blocks that come and go in place, in buckets that readers look in all the time, with the keys changing slots.
+    #[test]
+    fn changes_in_place_under_readers() {
+        let (t, mut w) = (Table::new(1000), Writer::default());
+        const EVER: u32 = 1 << 10;
+        // One that stays and seven others for each of 16 buckets, of which at most four are there.
+        let of: Vec<Vec<u64>> = (0..16).map(|b| keys(b + 1, b + 1).take(8).collect()).collect();
+        let ids: Vec<(usize, usize, Packed)> =
+            (0..16).flat_map(|b| (0..8).map(move |i| (b, i))).map(|(b, i)| (b, i, key(of[b][i]))).collect();
+        let id = |b: usize, i: usize, turn: u32| BlockId((turn % (1 << 20)) * EVER + (b * 8 + i) as u32);
+        let new = |b, i, turn| Block { id: id(b, i, turn), entry: (id(b, i, turn).0 ^ 0x5a5a) << 4 };
+        for (b, of) in of.iter().enumerate() {
+            t.insert(&mut w, key(of[0]), new(b, 0, 0));
+        }
+        let over = std::sync::atomic::AtomicBool::new(false);
+        let bad = std::sync::Mutex::new(std::collections::BTreeMap::<&str, u64>::new());
+        let looks = AtomicU64::new(0);
+        std::thread::scope(|s| {
+            for r in 0..3usize {
+                let (t, over, ids, bad, looks) = (&t, &over, &ids, &bad, &looks);
+                s.spawn(move || {
+                    let (mut n, mut at) = (0u64, r * 41);
+                    while !over.load(Relaxed) {
+                        at = (at + 1) % ids.len();
+                        n += 1;
+                        let (b, i, key) = ids[at];
+                        let wrong = match t.find(key) {
+                            None if i == 0 => "a block that stays was missed",
+                            Some(f) if f.id.0 % EVER != (b * 8 + i) as u32 => "another key's block",
+                            Some(f) if f.entry != (f.id.0 ^ 0x5a5a) << 4 => "half a block",
+                            _ => continue,
+                        };
+                        *bad.lock().expect("no panic").entry(wrong).or_default() += 1;
+                    }
+                    looks.fetch_add(n, Relaxed);
+                });
+            }
+            let mut there = [[None::<u32>; 8]; 16];
+            let mut x = 1u64;
+            let begin = std::time::Instant::now();
+            let mut turn = 0;
+            while turn % 1024 != 0 || begin.elapsed().as_millis() < 1500 {
+                turn += 1;
+                x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                let (b, i) = ((x >> 40) as usize % 16, 1 + (x >> 50) as usize % 7);
+                if let Some(was) = there[b][i].take() {
+                    t.remove(&mut w, key(of[b][i]), id(b, i, was));
+                } else if there[b].iter().flatten().count() < 4 {
+                    t.insert(&mut w, key(of[b][i]), new(b, i, turn));
+                    there[b][i] = Some(turn);
+                }
+            }
+            over.store(true, Relaxed);
+        });
+        let bad = bad.into_inner().expect("no panic");
+        assert!(looks.load(Relaxed) > 10_000 && w.spilled == 0);
+        assert!(bad.is_empty(), "{bad:?}");
+    }
 }

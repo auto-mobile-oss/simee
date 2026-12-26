@@ -21,6 +21,7 @@ pub mod audit;
 pub mod audit_baseline;
 pub mod automobile;
 pub mod ax;
+pub mod hidden_regions;
 mod hit;
 pub mod ios_act;
 pub mod ios_automation;
@@ -145,6 +146,17 @@ impl Role {
     pub fn is_control(self) -> bool {
         matches!(self, Role::Button | Role::TextField | Role::Switch | Role::Checkbox | Role::Radio | Role::Slider | Role::Link | Role::Tab)
     }
+}
+
+/// A window of an Android tree, from the bottom one up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    /// The observe frame's `kind`: `app`, `keyboard`, `system`...; `part` for one of several trees a
+    /// dump gives a single window, none of which is over another.
+    pub kind: String,
+    pub bounds: Bounds,
+    /// Which of the root's children its tree is; `None` when nothing of it was read.
+    pub child: Option<usize>,
 }
 
 /// One element of the screen's accessibility tree.

@@ -1,0 +1,13 @@
+Found by: coherence copies
+
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -340,7 +340,7 @@
+         let len = u32::try_from(unit.code.len()).map_err(|_| Refused::Broken)?;
+         let mut exits = exits(unit).ok_or(Refused::Broken)?;
+         let points = points(unit).ok_or(Refused::Broken)?;
+-        let spots: Option<Vec<u32>> = moves.filter(|m| !m.pinned).and_then(|m| m.spots.iter().map(|s| s.pack()).collect());
++        let spots: Option<Vec<u32>> = moves.and_then(|m| m.spots.iter().map(|s| s.pack()).collect());
+         let fits = lines != 0 && whole && exits.len() <= usize::from(u16::MAX) && unit.outer.is_none_or(|o| o < len);
+         if !fits || source.frame != key.frame || lines & !source.lines != 0 || unit.outer.is_some() && page.is_none() {
+             return Err(Refused::Broken);

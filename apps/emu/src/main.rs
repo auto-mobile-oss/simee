@@ -15,7 +15,8 @@ mod console;
 // Builds and tests everywhere; only a boot serves it.
 #[cfg_attr(not(hv), allow(dead_code))]
 mod display_server;
-#[cfg_attr(not(hv), allow(dead_code))]
+// Builds and tests everywhere; only a boot serves it.
+#[cfg_attr(not(boots), allow(dead_code))]
 mod fold;
 mod golden;
 // Builds and tests everywhere; only a boot on emu's own board serves it.
@@ -707,6 +708,7 @@ fn android_support(macos: Option<sim_core::support::Version>) -> std::result::Re
 /// image is missing files the boot reads.
 fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode> {
     let avd = opts.load(env, name)?;
+    instance::unmodified_image(&avd, opts)?;
     let renderer = if cfg!(boots) { instance::renderer(&avd) } else { None };
     #[cfg_attr(not(soft), allow(unused_mut))]
     let mut plan = instance::BootPlan::new(&avd, opts, renderer);
@@ -733,7 +735,7 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     for path in &missing {
         eprintln!("emu: missing {}", path.display());
     }
-    if let Some(line) = instance::dry_run_timeouts(opts)? {
+    if let Some(line) = instance::dry_run_timeouts(opts)?.filter(|_| plan.unmodified.is_none()) {
         println!("{line}");
     }
     let unsupported = instance::unsupported(&avd).filter(|_| !instance::allow_old_images());
@@ -821,21 +823,6 @@ fn grpc_services(inst: &instance::Instance, opts: &args::Opts) -> grpc::Services
         ("hw.lcd.density".into(), dpi.to_string()),
     ]);
     services
-}
-
-/// Once the guest has booted, a foldable tells it its posture (stock sends it after boot).
-#[cfg(hv)]
-fn announce_fold_at_boot(cfg: &mut emu_vmm::MachineConfig, fold: Option<std::sync::Arc<fold::Foldable>>) {
-    let Some(fold) = fold else { return };
-    let before = cfg.on_guest_event.take();
-    cfg.on_guest_event = Some(std::sync::Arc::new(move |event: &str| {
-        if let Some(f) = &before {
-            f(event);
-        }
-        if event == "bootcomplete" {
-            fold.announce();
-        }
-    }));
 }
 
 /// Software mode (#55): x86_64 AVDs on QEMU's TCG with emu's devices.
@@ -1027,7 +1014,7 @@ fn boot(
     println!("emu: {} on emulator-{} (adb port {})", avd.name, inst.console_port, inst.adb_port);
     let mut cfg = inst.machine_config(opts, launched)?;
     emu_vmm::launch::mark("boot plan built (disks, patches, command line)");
-    announce_fold_at_boot(&mut cfg, fold.clone());
+    fold::announce_at_boot(&mut cfg.on_guest_event, fold.as_ref());
     // The cheap checks passed (console port bound, the boot files exist) and `prepare` has set
     // the renderer's environment: bring the renderer up beside kernel load and VM setup. Nothing
     // fallible runs between here and `run`, which claims it (or, failing before the GPU, waits
@@ -1066,7 +1053,7 @@ fn boot(
                 }
                 inst.booted.store(false, Ordering::Release);
                 cfg = inst.machine_config(opts, launched)?;
-                announce_fold_at_boot(&mut cfg, fold.clone());
+                fold::announce_at_boot(&mut cfg.on_guest_event, fold.as_ref());
             }
             emu_vmm::StopReason::Fault(msg) => {
                 eprintln!("emu: guest fault: {msg}");

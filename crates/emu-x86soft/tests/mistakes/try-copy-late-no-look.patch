@@ -1,0 +1,13 @@
+Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
+
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -424,7 +424,7 @@
+         if let Some(b) = self.table.find(key) {
+             return Copied::Block(b);
+         }
+-        if check && !books.lives(&from) {
++        if check && false && !books.lives(&from) {
+             return Copied::Nothing;
+         }
+         let Some(page) = books.page(key) else { return Copied::Nothing };

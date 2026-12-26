@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `network`
-- **Parameters:** `device, since?, host?, process?, method?, status?, min_ms?, min_requests?; iOS: set?`
+- **Parameters:** `device, since?, host?, process?, method?, status?, min_ms?, min_requests?; iOS: bundle_id?, set?`
 
 The device's logged requests summed by host and endpoint: {requests, errors (not answered, or 4xx or 5xx), error_rate (0-1), avg_ms, p50_ms, p95_ms, bytes_up, bytes_down, hosts: [{scheme, host, port, the same sums, endpoints: [{method, path, the same sums}]}], next_seq, dropped}, busiest first. An endpoint is a method and a path without its query, its ids (digits, a UUID, 8 or more hex digits) as {id}. Times are of requests whose status was read, null when there is none: an undecrypted tunnel is counted, but its time is how long it stayed open. The filters are network_flows'; since sums only what came after that seq (next_seq - 1 of the last answer), dropped counts what left the 500-flow log unseen; min_requests leaves out endpoints with fewer
