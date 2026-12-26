@@ -235,6 +235,8 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
   away none of its harness tools run. Called directly, simee has a method for all but 4 of the 40
   Android tool calls in that harness and 3 of the 46 on iOS; most were run once, without reading the
   effect back ([the score and the gaps](docs/automobile-tool-matrix.md#harness-score)).
+- iOS is tested on 27.2 only. Older versions worked when they were last run
+  ([dates and results](docs/ios-versions.md)).
 - Automotive and Android XR images have their devices implemented but have not been booted.
 - iOS microphone injection still needs a loopback audio device.
 - Android system images below API 29 are refused with the reason; emu hasn't been brought up on

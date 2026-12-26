@@ -48,7 +48,12 @@ private constructor(
     var remainingSlots = slotCount
     var scopeOpen = false
     val reasons = linkedSetOf<String>()
+    val testTags = TestTagReader(options.isCancelled)
   }
+
+  /** Test tags for every scope: what asking apps for them may cost is one allowance too. */
+  val testTags: TestTagReader
+    get() = shared.testTags
 
   private val reasons = linkedSetOf<String>()
   private var finished = false
