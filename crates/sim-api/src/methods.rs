@@ -2233,7 +2233,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          exports its chain; returns {certificates (base64 DER, leaf first), attestation: what the leaf says (security levels, \
          challenge, app, root of trust) and the chain's names; no signature is checked}. It attests CtrlProxy, not the app under \
          test, whose own code must ask for its own: bundle_id with it is unsupported, and so is backend: stock (no stock tool \
-         exports a chain). An app's declared test scopes are `sdk_request` {kind: keystore.reset}. iOS: `reset_keychain`",
+         exports a chain). An app's declared test scopes are `sdk_request` {kind: keystore.reset}. iOS: `keychain_items`",
     ),
     (
         "prototype",
@@ -2392,6 +2392,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("ca_debug", "device, option, on, set?", "Render overlay (see ca_debug_state for names)"),
     ("ca_debug_state", "device, set?", "Every render overlay and whether it is on"),
     ("reset_keychain", "device, set?", "Delete every keychain item"),
+    (
+        "keychain_items",
+        "device, bundle_id, action?(list|delete), class?(generic_password|internet_password|certificate|key), account?, service?, server?, \
+         group?, all?, backend?(auto|native|stock), set?",
+        "One app's keychain items on a booted iOS simulator (#2518), with no code in the app. list (the default) answers {bundle_id, \
+         groups, items}: the keychain access groups the app's entitlements name (keychain-access-groups, its application identifier, \
+         its app groups) and every item in them: class, group, account, service, server, label, tag, port, accessible \
+         (when_unlocked, after_first_unlock and so on), synchronizable, created and modified. No item's secret is read or \
+         answered. class, account, service, server and group pick items: each one given must match exactly. delete needs one of \
+         them, or all: true for every item of the app, and answers {bundle_id, groups, deleted}, the items it deleted: none when \
+         nothing matched. An item in a group other apps share is deleted for them too. An account or tag that isn't UTF-8 reads as 0x and hex. \
+         An app whose entitlements name no group has no keychain (SecItemAdd answers -34018): a note says so. Items stay when an app is \
+         uninstalled. simee builds a small program with the app's own groups, once per set of groups (about a second; it needs \
+         Xcode), and runs it in the device, where securityd serves it those groups only. native starts it through CoreSimulator, \
+         stock with `simctl spawn` (`simctl keychain` itself can only empty the whole keychain: `reset_keychain`). Android: `keystore`",
+    ),
     (
         "memory_warning",
         "device; iOS: set?; Android: bundle_id?",
@@ -4744,7 +4760,7 @@ fn not_on_platform(platform: Platform, m: &str) -> String {
             "touch_latency" => Some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
             "audio_event" => Some(sim_core::audio_event::IOS_UNSUPPORTED_WHY),
             "ble_peripheral" => Some("a simulator has no Bluetooth radio"),
-            "keystore" => Some("iOS keeps one keychain for the device, which `reset_keychain` empties, and simulators attest no keys"),
+            "keystore" => Some("an iOS app's keychain items are `keychain_items`, and simulators attest no keys"),
             _ => None,
         },
     };

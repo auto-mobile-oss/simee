@@ -238,6 +238,76 @@ fn app_info_native_and_stock_agree_on_ios() {
     eprintln!("app_info parity on {udid} for {app}: {}", run.native);
 }
 
+/// Adds a password for `account` to the first access group a program is entitled to.
+#[cfg(target_os = "macos")]
+const KEYCHAIN_ADDER: &str = r#"
+#import <Foundation/Foundation.h>
+#import <Security/Security.h>
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        NSDictionary *item = @{
+            (__bridge id)kSecClass : (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrAccount : @(argv[argc - 1]),
+            (__bridge id)kSecAttrService : @"dev.simee.parity",
+            (__bridge id)kSecValueData : [@"secret" dataUsingEncoding:NSUTF8StringEncoding],
+        };
+        return SecItemAdd((__bridge CFDictionaryRef)item, NULL) == errSecSuccess ? 0 : 1;
+    }
+}
+"#;
+
+/// `keychain_items` both ways on an iOS simulator (#2518): CoreSimulator's spawn and `simctl spawn` of
+/// the same tool list an app's items alike, and each deletes the one it is told to. The app is
+/// `SIMEE_E2E_APP`, else Safari; the test's own items go into its first access group and out again.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn keychain_items_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_UDID", "a booted simulator");
+    };
+    let app = std::env::var("SIMEE_E2E_APP").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "com.apple.mobilesafari".to_owned());
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method}: {e}"));
+    let groups = call("keychain_items", json!({"device": udid, "bundle_id": app}))["groups"].clone();
+    let group = groups[0].as_str().expect("an app with a keychain access group").to_owned();
+    let entitlements = sim_core::keychain::entitlements(std::slice::from_ref(&group));
+    let flags = ["-framework", "Foundation", "-framework", "Security"];
+    let adder =
+        sim_netshape::entitled_tool(sim_netshape::Sdk::Ios, "keychain-parity-adder", KEYCHAIN_ADDER, &entitlements, &flags).expect("adder");
+    let ours = json!({"device": udid, "bundle_id": app, "service": "dev.simee.parity"});
+    let with = |extra: Value| {
+        let mut p = ours.clone();
+        p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+        p
+    };
+    call("keychain_items", with(json!({"action": "delete"})));
+    for account in ["native", "stock"] {
+        let ran = call("exec", json!({"device": udid, "program": adder, "args": [account]}));
+        assert_eq!(ran["exit_code"], 0, "{ran}");
+    }
+
+    let run = parity("keychain_items", &json!({"device": udid, "bundle_id": app}));
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    let run = parity("keychain_items", &ours);
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    let items = run.native["items"].as_array().expect("items");
+    assert_eq!(items.iter().map(|i| i["account"].as_str()).collect::<Vec<_>>(), [Some("native"), Some("stock")]);
+    assert!(items.iter().all(|i| i["group"] == group.as_str() && i["class"] == "generic_password"), "{items:?}");
+    assert!(!run.native.to_string().contains("secret"), "no secret is answered: {}", run.native);
+
+    for backend in ["native", "stock"] {
+        let gone = call("keychain_items", with(json!({"action": "delete", "account": backend, "backend": backend})));
+        assert_eq!(gone["backend_used"], backend);
+        assert_eq!(gone["deleted"].as_array().map(Vec::len), Some(1), "{gone}");
+        assert_eq!(gone["deleted"][0]["account"], backend);
+        let again = call("keychain_items", with(json!({"action": "delete", "account": backend, "backend": backend})));
+        assert_eq!(again["deleted"], json!([]), "deleting it again finds nothing");
+    }
+    assert_eq!(call("keychain_items", ours.clone())["items"], json!([]));
+}
+
 /// `app_info` both ways on an AVD simee's emu runs (#2643): simee's own adb client and the `adb`
 /// binary read the same `dumpsys package` and signing block. The app is `SIMEE_E2E_APP`, else
 /// Settings; auto prefers native.
