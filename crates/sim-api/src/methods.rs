@@ -355,7 +355,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "create",
-        "name, platform?(ios|android), form_factor?, boot?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime?(default: the newest installed runtime of the device type's OS; `26.5` and `iOS 26` match), profile?(slim|automobile), backend?(auto|native|stock), set?; Android: lcd?(WxH[@DPI]), ram_mb?, heap_mb?, cores?, disk_mb?, system_image?(default: the newest installed image that fits the form factor, the host ABI first; an API level such as `36` takes the default tag and the host ABI; giving one implies platform android), install?, confirm?, accept_android_sdk_license?, device?(pixel_fold|surface_duo)",
+        "name, platform?(ios|android), form_factor?, boot?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime?(default: the newest installed runtime of the device type's OS; `26.5` and `iOS 26` match), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; Android: lcd?(WxH[@DPI]), ram_mb?, heap_mb?, cores?, disk_mb?, system_image?(default: the newest installed image that fits the form factor, the host ABI first; an API level such as `36` takes the default tag and the host ABI; giving one implies platform android), install?, confirm?, accept_android_sdk_license?, device?(pixel_fold|surface_duo)",
         "Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. \
          iOS: profile writes that set of daemons off before the first boot (`automobile`: wallpaper, widgets and Live Activities, \
          as AutoMobile provisions a simulator; returned as `profile` with `applied` and `reason` on every runtime: `true` on iOS 18.6 and newer (measured to read the file), \
@@ -389,7 +389,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
-         settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; \
+         settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), set?; \
          Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?",
         "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
          ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest \
@@ -398,7 +398,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "boot_many",
         "devices?, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, park_spare?; iOS: clone_from?, count?, env?, shaped?, \
-         settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), \
+         settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), \
          set?; Android: first_port?(5554), balloon?, balloon_mib?",
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
          `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, \
@@ -659,14 +659,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "profile",
-        "device, name(slim|automobile; automobile: iOS), undo?; iOS: set?",
+        "device, name(slim|slim-wallpaper|automobile; slim alone on Android), undo?; iOS: set?",
         "Turn a named set of daemons off on a booted device (iOS: disabled in its launchd database and stopped; Android: packages \
          disabled for user 0, `pm disable-user`; both stay off across reboots), or with undo back on (iOS: from the next boot, \
          except the jobs another applied profile holds or that were disabled before, returned as `kept`; a shut-down device's \
          `create` preset is undone in its overrides file; Android: at once); returns how many changed, those that failed and \
          those that weren't loaded (Android: not on this image). \
          Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool, Google Partner Setup (saves CPU after a boot, not settle time). \
-         iOS's automobile: what AutoMobile turns off in every simulator it creates (PosterBoard, chronod, liveactivitiesd)",
+         iOS's automobile: what AutoMobile turns off in every simulator it creates (PosterBoard, chronod, liveactivitiesd). \
+         iOS's slim-wallpaper: slim with the wallpaper left on; it also stops the wallpaper gallery's idle extensions (`posters_stopped`, how many), \
+         here at once and in a boot that settles, once it has",
     ),
     (
         "device_resources",
@@ -699,7 +701,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "golden_ensure",
-        "device_type, runtime, name?, rebuild?(false), profile?(slim|automobile), timeout_s?, settle_cpu_pct?, settle_window_s?, \
+        "device_type, runtime, name?, rebuild?(false), profile?(slim|slim-wallpaper|automobile), timeout_s?, settle_cpu_pct?, settle_window_s?, \
          settle_foreground?(true), settle_timeout_s?, set?",
         "The golden of a device type on a runtime in the device set (#1100): the device farm clones are made from (`boot_many \
          {clone_from, count}`). Returns the recorded one while it is valid (`built: false`); otherwise creates it, boots it once \
@@ -1787,7 +1789,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, bundle_id, backend?(auto|native|stock); iOS: set?",
         "One installed app: version and build, install time, debuggable and its signing, its entry points and deep links. \
          Android (`package` is accepted for `bundle_id`): `dumpsys package` (versionName and versionCode as version and build, \
-         min_sdk, target_sdk, DEBUGGABLE, firstInstallTime and lastUpdateTime as the device prints them), the base APK's \
+         min_sdk, target_sdk, DEBUGGABLE, firstInstallTime and lastUpdateTime in UTC, or as the device prints them where its `date` can't convert), the base APK's \
          v2/v3 signing block read in three small ranges (each signer certificate's SHA-256), the launcher activities, every \
          activity intent filter and the deep links of its VIEW + BROWSABLE filters (`scheme://host/path`, a prefix ending in \
          `*`); backend: native reads them over simee's own adb client (no adb binary; devices simee's emu runs), stock through \
@@ -1924,7 +1926,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // An app's home-screen widgets (#3050).
     (
         "widgets",
-        "device, action?(list|bind|read|remove), bundle_id?, provider?, name?, id?, backend?(auto|native|stock)",
+        "device, action?(list|bind|read|place|remove), bundle_id?, provider?, name?, id?, backend?(auto|native|stock)",
         "Android's home-screen widgets (app widgets). list (the default) returns {count, providers: [{provider, package, \
          user, min, min_resize ({width, height, unit}: as the provider's XML declared them, dp for a layout, decoded from the dump's complex value on every release), update_period_ms, resize_mode, categories, \
          zombie}], widgets: [{id, provider, user, host: {package, id}, simee_bound}], skipped (provider rows simee couldn't read)}, only bundle_id's (package's) when given. bind \
@@ -1932,11 +1934,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          granting it the bind permission (the appwidget service's own call, as the guest agent makes it): the provider sees an instance; nothing is on the home \
          screen. read returns the widgets on screen {count, widgets: [{name, bounds, texts, class}]} from the accessibility \
          tree (the launcher's AppWidgetHostView, labeled with the widget's name; name filters, case-insensitive; the \
-         picker's previews are left out). remove (id) deletes an id simee bound and reads the dump back; a launcher's \
-         widget is refused (only its host can delete it: on Launcher3, drag it to the Remove target). Placing on the home \
-         screen is the launcher's (Launcher3: observe's Home `custom:Widgets`, then `custom:Add to home screen` on the \
-         widget's cell). backend: list and read have both paths (stock: `dumpsys appwidget` and `uiautomator dump`; \
-         native: simee's guest agent's appwidget dump, API 30+, and observe's frame, which needs no agent); bind and \
+         picker's previews are left out). place (provider) puts a widget on the home screen: it opens the app, asks the launcher as the app's own uid \
+         (a debuggable app, or an image with `su`), presses the launcher's add button and goes home, returning {id, provider, host, on_home_screen}. \
+         remove (id) deletes an id simee bound and reads the dump back; remove (name, from read) drags that widget on the home \
+         screen page in front onto Launcher3's Remove target (list has its id until the launcher's Undo message closes). backend: list and read have both paths (stock: `dumpsys appwidget` and `uiautomator dump`; \
+         native: simee's guest agent's appwidget dump, API 30+, and observe's frame, which needs no agent); bind, place and \
          remove are native only. list and read never fall back after a native failure (a failed dump or frame is the \
          error; only a failed native check, such as no agent on this host, runs stock). Bound ids and the shell's bind \
          grant persist, across reboots and into a golden or a bundle, until remove (by id; the grant has no shell command to revoke it: `cmd appwidget` has none on API 35). Not on iOS",

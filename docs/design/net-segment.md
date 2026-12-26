@@ -67,7 +67,7 @@ and those are resource overlays of a system image, which simee does not modify.
   directory listing, re-read at most once a second and only when a group frame is sent.
 - **The NIC** is a second `virtio-net` at mmio slot 15 (`layout::slots::SEGMENT`; the board's slots
   0–15 are otherwise empty). Linux names NICs in registration order, and the radio HAL configures
-  `eth0`, so the board describes slot 15 *after* every other slot (`BoardInfo::late_slot`) whenever
+  `eth0`, so the board describes slot 15 *after* every other slot (`BoardInfo::late_slots`) whenever
   a segment is joined. Without `-net-segment` the device tree is byte for byte what it was.
 - **Command line**: `emu -avd NAME -net-segment dir=PATH,subnet=N,member=K`. `-dry-run` shows the
   `segment` line. A guest in QEMU (`EMU_X86_BOARD=qemu` on x86_64 Linux) refuses it.

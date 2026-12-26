@@ -259,7 +259,7 @@ and `KEPT` in `crates/sim-trace/src/launchd_profiles.rs` ([ios.md](ios.md#launch
 | CPU of 8 devices together, 60 s after settle | 869 % | 25 % | 7 % |
 
 A slim device's home and lock screens have a black wallpaper, because PosterBoard is off: nothing
-else in the runtime draws one. Keeping it on was measured and rejected (#2736; smoke numbers,
+else in the runtime draws one. Leaving PosterBoard on, and nothing more, was measured and rejected (#2736; smoke numbers,
 iPhone 17 Pro, n=3, docs/benchmarks-pending.md). A golden built with PosterBoard on stores the
 runtime's default (dynamic) poster, and its clones, booted with every other slim job off, cost:
 
@@ -275,6 +275,34 @@ chosen: a static photo poster (simee's own gradient image, set through Photos' U
 cost the same on iOS 27.2 (909-965 MB, PosterBoard and extensions 237 MB, settle 42.9-46.5 s) and
 still rendered black on slim. That is too much farm density for a wallpaper, so `slim` keeps
 PosterBoard off.
+
+#### A slim device with its wallpaper
+
+`boot --profile slim-wallpaper --settle` keeps the wallpaper for much less. The gallery is only
+needed while PosterBoard draws its previews: PosterBoard starts one poster extension per kind of
+wallpaper and then leaves all of them running. Once the device has settled, simee stops the
+extensions (`profile.posters_stopped` in the answer). PosterBoard starts the one it shows again and
+leaves the rest off: still two processes after 5 minutes, a lock and wake, a switch between dark and
+light, and an app launch, with the wallpaper drawn right each time.
+
+| slim iPhone 17 Pro, iOS 27.2, medians of 3 (smoke) | footprint | processes | settle |
+| --- | --- | --- | --- |
+| PosterBoard off (`slim`) | 671 MB | 81 | 26.6 s |
+| PosterBoard on | 898 MB | 98 | 53.7 s |
+| PosterBoard on, extensions stopped (`slim-wallpaper`) | 706 MB | 83 | 53.7 s |
+
+So the wallpaper costs about 35 MB and two processes per device, plus the longer boot, whose CPU
+(214 against 75 CPU-seconds) goes to drawing the gallery once. Use it where screenshots should look
+like a stock device, and `slim` where boot time or density matters more. Things to know:
+
+- Without `settle` the extensions keep running. `simee profile <device> slim-wallpaper` on a booted
+  device stops them later.
+- Stop them only once the device has settled. Stopped as they start, PosterBoard starts them again
+  (135 times in 90 s), and stopping PosterBoard itself makes it load the whole gallery anew.
+- `pluginkit -e ignore` doesn't help: PosterBoard ignores it.
+- A device that had `slim` before keeps PosterBoard off until that profile is undone.
+- Measured on iOS 27.2 only. iOS 26.5's gallery is about the same size (above), but stopping it there
+  is untested.
 
 Where the disables live: `launchd_sim` keeps its `launchctl disable`/`enable` overrides on the
 host, in `/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>/disabled.plist` (an XML

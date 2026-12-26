@@ -39,6 +39,10 @@ commit; sign its `emu`) and pass it with `--baseline` (`--emu` for `android-rese
 scripts then alternate the builds. Rows marked "no script" say why: their method isn't
 recoverable from what was recorded, or they need something the repository doesn't hold.
 
+emu's rows measured on a Mac (M3 Max) up to 2026-12-26 ran Google's prebuilt renderer (37.x), which was the default
+there. Since then emu on Apple silicon loads simee's own build of it (#2102). The two haven't been compared
+yet ([pending](benchmarks-pending.md)); `SIMEE_RENDERER_SOURCE=prebuilt` runs a script on Google's again.
+
 | Benchmark | simee | Baseline (stock tool, unless it says simee) | Host, date | Reproduce |
 | --- | --- | --- | --- | --- |
 | [Android boot, API 36](#android-emu-against-the-sdk-emulator) | 9.5 s cold, 3.5 s warm, 2.09 GB | SDK emulator 22.9 s, 17.1 s, 3.78 GB | M3 Max, 2026-11-24 | `scripts/bench/android-boot.sh --snapshot` |
