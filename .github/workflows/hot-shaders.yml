@@ -18,9 +18,9 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: the same driver, without the host's halt polling and with the guest sleeping after 2,000, 20,000 and 200,000 looks
-  BUILDS: base=mesa:lavapipe-26.2.8-12 n2k=mesa:lavapipe-26.2.8-12 n20k=mesa:lavapipe-26.2.8-12 n200k=mesa:lavapipe-26.2.8-12
-  ARM_ENV: n2k=EMU_GUEST_SPIN=2000 n2k=EMU_HALT_POLL_NS=0 n20k=EMU_GUEST_SPIN=20000 n20k=EMU_HALT_POLL_NS=0 n200k=EMU_GUEST_SPIN=200000 n200k=EMU_HALT_POLL_NS=0
+  # The first is what the others are compared with: the same driver, with the guest sleeping after 20,000, 200,000 and 2,000,000 looks, and the host's halt polling off once Android has booted
+  BUILDS: base=mesa:lavapipe-26.2.8-12 b20k=mesa:lavapipe-26.2.8-12 b200k=mesa:lavapipe-26.2.8-12 b2m=mesa:lavapipe-26.2.8-12
+  ARM_ENV: b20k=EMU_GUEST_SPIN=20000 b20k=EMU_HALT_POLL_BOOTED_NS=0 b200k=EMU_GUEST_SPIN=200000 b200k=EMU_HALT_POLL_BOOTED_NS=0 b2m=EMU_GUEST_SPIN=2000000 b2m=EMU_HALT_POLL_BOOTED_NS=0
   # Runs of simee-release.yml in auto-mobile-oss/gfxstream, for the builds that do not use the pinned one.
   RENDERERS: ""
   MODE: ""

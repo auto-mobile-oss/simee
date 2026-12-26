@@ -49,6 +49,24 @@ pub fn open() -> Result<Kvm> {
     Ok(Kvm { kvm })
 }
 
+/// Trial only: the last VM made, for [`trial_booted`].
+static TRIAL_VM: std::sync::Mutex<Option<std::os::fd::OwnedFd>> = std::sync::Mutex::new(None);
+
+/// Trial only: Android has booted, so the host polls for a halted vCPU for
+/// `EMU_HALT_POLL_BOOTED_NS` from now on.
+pub fn trial_booted() {
+    let Some(ns) = std::env::var("EMU_HALT_POLL_BOOTED_NS").ok().and_then(|v| v.parse::<u64>().ok()) else { return };
+    let vm = TRIAL_VM.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(fd) = vm.as_ref() else { return };
+    let cap = kvm_bindings::kvm_enable_cap { cap: kvm_bindings::KVM_CAP_HALT_POLL, args: [ns, 0, 0, 0], ..Default::default() };
+    // `_IOW(KVMIO, 0xa3, struct kvm_enable_cap)`
+    const KVM_ENABLE_CAP: u32 = 0x4068_aea3;
+    // SAFETY: `fd` is a VM's descriptor we own, and the kernel only reads `cap`, which outlives the call.
+    let r = unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(fd), KVM_ENABLE_CAP as _, &cap) };
+    let err = (r != 0).then(std::io::Error::last_os_error);
+    eprintln!("emu: halt polling {ns} ns after boot: {r} {err:?}");
+}
+
 impl Kvm {
     /// Most vCPUs one VM may have on this host.
     pub fn max_vcpus(&self) -> usize {
@@ -69,6 +87,9 @@ impl Kvm {
         if let Some(ns) = std::env::var("EMU_HALT_POLL_NS").ok().and_then(|v| v.parse::<u64>().ok()) {
             let r = vm.halt_poll(ns);
             eprintln!("emu: halt polling {ns} ns: {r:?}");
+        }
+        if std::env::var_os("EMU_HALT_POLL_BOOTED_NS").is_some() {
+            *TRIAL_VM.lock().unwrap_or_else(|e| e.into_inner()) = vm.duplicate();
         }
         Ok(vm)
     }

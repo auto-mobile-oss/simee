@@ -711,6 +711,8 @@ impl Instance {
                 let locale = crate::locale::AtBoot::new(&self.avd, &opts.guest.locale, self.console_port);
                 Some(std::sync::Arc::new(move |event: &str| {
                     if event == "bootcomplete" {
+                        #[cfg(target_os = "linux")]
+                        emu_kvm::trial_booted();
                         // `-delay-adb`: held clients go to adbd now (the first-boot key push
                         // below needs adb too).
                         if let Some(adb) = &adb {
@@ -911,6 +913,8 @@ impl Instance {
             boot_props: plan.boot_props,
             on_guest_event: Some(std::sync::Arc::new(move |event: &str| {
                 if event == "bootcomplete" {
+                    #[cfg(target_os = "linux")]
+                    emu_kvm::trial_booted();
                     if let Some(adb) = &adb {
                         adb.open();
                     }

@@ -69,6 +69,11 @@ impl Vm {
         self.fd.enable_cap(&cap)
     }
 
+    pub(crate) fn duplicate(&self) -> Option<std::os::fd::OwnedFd> {
+        // SAFETY: the VM's descriptor is open for as long as `self`, which outlives this borrow.
+        unsafe { BorrowedFd::borrow_raw(self.fd.as_raw_fd()) }.try_clone_to_owned().ok()
+    }
+
     pub(crate) fn new(fd: VmFd, memslots: usize) -> Vm {
         Vm {
             fd,
