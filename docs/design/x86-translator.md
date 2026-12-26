@@ -152,15 +152,63 @@ Three kinds of operand, chosen when the block is translated:
 | **Stack** | the base is rsp: a third of all accesses hit it (measured) | one kept entry at a fixed place in GS: 2 cycles on a dependent load |
 | **Table** | everything else | the check above |
 
-- A group that crosses a page, or misses, goes to an out-of-line copy that makes each access on its own, in order, so
-  faults stay exact. Using one translation for a whole block is what a hardware TLB does; an invalidation can only
-  arrive between blocks.
+- A group's rules are below, in "One check for several accesses".
 - The stack entry is refilled from the table. It has no slot, so no tag of its own is safely empty. Its empty tag is
   `0x8000_0000_0000_0000`, a page that is never canonical, and its host page then points at a guard page: an access that
   matches faults on the host, and the interpreter runs the instruction, which raises #GP or #SS. Not tested yet.
-- Groups aren't built yet. An earlier check of the same block covers a third of the table's, 1.3 of 3.9 billion in a boot to zygote
-  (counted, section 7).
 - Later, if counts support it: one range entry for reads through the kernel's direct map (2 cycles, measured).
+
+### One check for several accesses
+
+**A group** is the accesses of one block off the same register at constant distances, as long as the register has the value it had at
+the first. `push`, `pop`, `call` and `add` or `sub` with a constant move rsp by a known distance, so they don't end a group of the stack.
+All of it lies within 512 bytes. The first access checks for all, the **covered** ones after it check nothing:
+
+```text
+first:   lea  r10, [base + low]            ; the group's lowest address
+         ...                               ; the check, against 4096 - (high - low), for a write if one of them writes
+         sub  r10, [base + low]            ; host less guest, by a lea
+         mov  gs:[GROUP], r10              ; not for the stack: its kept entry has the difference already
+covered: mov  r10, gs:[GROUP]
+         mov  rax, [r10 + base + disp]     ; its own point: it can fault on the host
+```
+
+It keeps the flags, so what stands before a covered access needs no `lahf`.
+
+**Why one check is enough.** No translation is for less than 4 KiB, and `emu_x86walk` decides by page, mode and direction, never by the
+address inside the page. A block has one mode between two instructions that change it, and those end a group. So all of a group is in one page, and
+what the first access was allowed, the others are. What could go wrong, one by one:
+
+- **(a) A fault.** The guest has to see it at the same instruction, with the same address, error code and registers. The group's check itself raises
+  nothing. When it fails, the slow path calls `MISS` for the *first access alone*, with its own address, size and direction, as without a group: a fault
+  is that access's. When `MISS` comes back, the group's check is made once more. If it fails again (the range crosses a page, the page may be read but
+  not written, it has code, or no entry can hold it), the block leaves at this instruction, which has done nothing yet, for a **block without groups**
+  at the same address. There each access has its own check, and so its own fault, at its own instruction. A covered access can't fault for the guest:
+  same page, same direction, and nothing between has changed the translation, or (c) has taken the difference away.
+- **(b) Reads and writes.** One write makes the first check one for a write, also when the first access is a read. That needs the page's dirty bit
+  set, which only a write may do: the slow path asks `MISS` for a read, so nothing is set too early. The second check then fails, and the block
+  without groups makes the write, which sets the bit. The next run finds the write tag. An access that reads and writes counts as a write.
+- **(c) An invalidation.** *Its own*: `invlpg`, a CR write and `invpcid` are the interpreter's and end the block, and so does an interrupt, which is
+  taken at a poll by leaving. *Another vCPU's* reaches this one as an interrupt, so the same holds, and until then the old translation may be
+  used (SDM volume 3A, 5.10.4 and 5.10.5). *The host's own* removals (a page gets watched, memory is unmapped, an entry has to make room) are made by the
+  vCPU itself, on its own area, in a stub that a block calls: a miss of another access, or a poll. **So the difference is never kept in a register over an
+  instruction.** It is in the area, and whatever drops the page's entry from the second table puts one there that no access gets through: 2^62, which makes any
+  canonical address one that isn't. The covered access then faults on the host at its point, and the interpreter runs that instruction with
+  the state before it. That is microseconds, and rare.
+- **(d) Code.** A page with code has no write tag, so a group that writes never gets past its check there. That goes for the block's own page and for a
+  page that is watched. A page that gets its first code while the group runs: the translator waits until this vCPU has polled or left, and it takes the
+  write tag away on its way, so with (c) no covered store comes after the bytes were read. A store beside code, which `MISS` allows once and
+  without an entry, fails the second check and is made by the block without groups.
+- **(e) Devices and memory of the host.** A device's page has no entry, so `MISS` doesn't come back and the interpreter runs the first access.
+  Memory that the machine maps for the guest has an entry like RAM. Taking it away again needs every vCPU to drop it first, which is (c).
+- **(f) The end of a page.** The check compares the lowest address's place in the page with 4096 less the whole range, so a range over a boundary fails it, though
+  each access by itself may be fine, and the block without groups runs. No access of a group crosses a page.
+- **(g) The register.** An instruction that writes it ends the group after its own access (`mov rbx, [rbx]`, `xadd`, `leave`), but for the known moves of rsp.
+  A covered access is made before its instruction changes anything, as every access is. The sum is without an index, a segment or a 32-bit address, and
+  wraps at 2^64 on both sides alike: guest base plus distance, plus the difference. An address that isn't canonical is in no entry, so the first access
+  misses, and its #GP or #SS is its own. The others are in the same page, so not canonical either, and are never reached. The host's instruction has r10
+  as its base, never rbp or rsp, so what the host raises is #GP.
+- **Locked accesses** may be a group's first but aren't covered: they need the check for a cache line anyway.
 
 ### A miss
 
