@@ -600,7 +600,8 @@ fn prepare(g: &Guest) {
 
 fn run(mode: Mode, rounds: u32) -> Counters {
     let mut g = guest(mode, rounds);
-    g.patience = Duration::from_secs(600);
+    // With an interpreter beside translated code a change takes about 50 µs.
+    g.patience = Duration::from_secs(u64::from(rounds / 5_000).max(600));
     let ran = g.run();
     let what = [
         "",
