@@ -179,7 +179,7 @@ final class PrototypeChannelTransportTests: XCTestCase {
 
     func testAWebSocketOpensTalksAndCloses() async throws {
         let (socket, heard, connection) = try open(
-            #"{"kind":"websocket","url":"wss://e.com/chat?room=1","protocols":["v1"],"headers":{"X-A":"b","Upgrade":"no"}}"#
+            #"{"kind":"websocket","url":"wss://e.com/chat?room=1","protocols":["v1"],"headers":{"X-A":"b"}}"#
         )
         XCTAssertFalse(connection.send("early"))
         try await eventually("asked") { !socket.sent.isEmpty }
@@ -208,11 +208,13 @@ final class PrototypeChannelTransportTests: XCTestCase {
             (#"{"kind":"sse","url":"http://e.com"}"#, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", 200),
             (#"{"kind":"websocket","url":"ws://e.com"}"#, "HTTP/1.1 101 Ok\r\nUpgrade: websocket\r\n\r\n", 101),
         ] {
-            let (socket, heard, _) = try open(declaration)
+            let (socket, heard, connection) = try open(declaration)
             socket.give(answer)
             try await eventually("closed") { socket.cancelled }
             XCTAssertEqual(heard.log, ["closed - - handshake_failed"], answer)
             XCTAssertEqual(heard.error?.status, status)
+            // Held until here: a connection nobody holds ends, as when its prototype goes.
+            connection.close(code: 1000, reason: "")
         }
     }
 
@@ -231,11 +233,12 @@ final class PrototypeChannelTransportTests: XCTestCase {
     }
 
     func testAFrameOverTheLimitClosesTheChannel() async throws {
-        let (socket, heard, _) = try open(#"{"kind":"websocket","url":"ws://e.com"}"#)
+        let (socket, heard, connection) = try open(#"{"kind":"websocket","url":"ws://e.com"}"#)
         socket.give(Data((Self.accepted + "\r\n").utf8) + Data([0x81, 33]))
         try await eventually("closed") { socket.cancelled }
         XCTAssertEqual(heard.log, ["opened", "closed - - too_large"])
         XCTAssertEqual(socket.sent.suffix(8).first, 0x88, "with a close frame")
+        XCTAssertFalse(connection.send("late"))
     }
 
     func testAClosedConnectionSaysNothingMore() async throws {
@@ -253,17 +256,19 @@ final class PrototypeChannelTransportTests: XCTestCase {
     func testAnAddressTheAppMayNotReachIsBlocked() async throws {
         let heard = Heard()
         let transport = PrototypeDeviceChannelTransport(dial: PrototypePinnedHttpClient().dial, clock: ManualClock())
-        _ = try transport.open(request(#"{"kind":"websocket","url":"wss://169.254.169.254/"}"#), listener: heard.listener)
+        let connection = try transport.open(request(#"{"kind":"websocket","url":"wss://169.254.169.254/"}"#), listener: heard.listener)
         try await eventually("closed") { !heard.log.isEmpty }
         XCTAssertEqual(heard.log, ["closed - - blocked_destination"])
+        XCTAssertFalse(connection.send("late"))
     }
 
     func testACleartextChannelNeedsTheAppsLeave() async throws {
         let heard = Heard()
         let transport = PrototypeDeviceChannelTransport(dial: { _ in throw URLError(.badURL) }, clock: ManualClock())
-        _ = try transport.open(request(#"{"kind":"websocket","url":"ws://e.com/"}"#), listener: heard.listener)
+        let connection = try transport.open(request(#"{"kind":"websocket","url":"ws://e.com/"}"#), listener: heard.listener)
         try await eventually("closed") { !heard.log.isEmpty }
         XCTAssertEqual(heard.error?.message, PrototypeURLErrorMapping.appTransportSecurityMessage)
+        XCTAssertFalse(connection.send("late"))
 
         let settings = try decodeJSON("""
         {"NSAllowsArbitraryLoads":true,"NSExceptionDomains":{
