@@ -6,7 +6,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::atomic::AtomicU64;
 use std::sync::{Mutex, PoisonError};
 
 use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Timed, Wait};
@@ -48,8 +47,6 @@ struct Slot {
 /// The blocks of all vCPUs.
 pub(crate) struct Translator {
     pub cache: Cache,
-    /// What [`Cache::removals`] was before somebody waited for every vCPU: nobody is in a block that was removed by then.
-    pub settled: AtomicU64,
     code: CodeMemory,
     /// By vCPU.
     areas: Box<[Slot]>,
@@ -71,7 +68,6 @@ impl Translator {
         let area = |_| Area::new(offered).map(|a| Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) });
         Ok(Translator {
             cache,
-            settled: AtomicU64::new(0),
             code,
             areas: (0..cpus).map(area).collect::<Result<_, _>>()?,
             cpu: HostCpu { count: wanted(), ..HostCpu::default() },

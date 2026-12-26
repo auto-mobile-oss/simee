@@ -5,8 +5,6 @@
 //!   which waits until no vCPU is in one.
 //! - A device's: [`Code::ram_written`], after the fact.
 
-use std::sync::atomic::Ordering::{Acquire, Release};
-
 use emu_x86cache::{Host, Inside, Removed};
 
 use crate::translate::Code;
@@ -19,11 +17,8 @@ impl Code<'_> {
 
     /// Returns once no vCPU can still be in one of the blocks. `cpu` as for `emu_x86cache::Grace::start`.
     pub fn settle(&self, removed: &Removed, cpu: Option<usize>) {
-        let before = self.translator.cache.removals();
-        removed.start(&self.inner.grace, cpu).wait(&|c| self.poke(c));
         if removed.has_told() {
-            // Release: whoever sees it sees what those vCPUs did in the blocks.
-            self.translator.settled.fetch_max(before, Release);
+            self.translator.cache.settle(&self.inner.grace, cpu, &|c| self.poke(c));
         }
     }
 
@@ -38,11 +33,7 @@ impl Code<'_> {
         let stored = |at, len| {
             self.store(at, len, || ());
             // Also when this one found no block: another store may have taken it away just now, and still wait for a vCPU that is in it.
-            let removals = self.translator.cache.removals();
-            if self.translator.settled.load(Acquire) < removals {
-                self.inner.grace.wait(None, &|c| self.poke(c));
-                self.translator.settled.fetch_max(removals, Release);
-            }
+            self.translator.cache.settle(&self.inner.grace, None, &|c| self.poke(c));
         };
         // Nearly every one is a few bytes of RAM without code: two looks at the page's marks, and no lock or list.
         if self.inner.memory.all_ram(at, len) {
