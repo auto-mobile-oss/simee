@@ -1,0 +1,103 @@
+name: x86 use on GitHub
+
+# simee's own x86-64 CPU against patched QEMU, in use, on GitHub's runners: `.github/x86-use/hive.sh`'s boot, ui and work with 5 rounds,
+# behind the quiet gate, by the rules at the top of `.github/x86-use.py`. One job builds; each part has a runner of its own that builds nothing and
+# runs both arms. This lane's branch only, never main. The rows go into docs/benchmarks.md's section "GitHub runner" (#453), and only
+# where `summarize.py check` (check.txt) calls them `GitHub runner`.
+#
+# The last commit's message may name the parts, `parts: boot ui`; without it all three run.
+on:
+  push:
+    branches: ['x86-use/github']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-use-github
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+  ARMS: qemu soft
+  ROUNDS: "5"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      parts: ${{ steps.plan.outputs.parts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re
+          asked = re.search(r"(?m)^parts: *([a-z ]+)$", os.environ["MESSAGE"])
+          parts = asked[1].split() if asked else ["boot", "ui", "work"]
+          assert set(parts) <= {"boot", "ui", "work"}, parts
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"parts={json.dumps(parts)}\n")
+          PY
+      - name: Build
+        run: X86_HIVE_DIR=$RUNNER_TEMP/x86-hive .github/x86-use/hive.sh build boot
+      - name: Pack
+        run: |
+          cd "$RUNNER_TEMP/x86-hive"
+          # Each machine needs the packages itself.
+          rm "done/packages"
+          cat bins/builds
+          tar -cf "$RUNNER_TEMP/built.tar" bins apks "done"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built
+          path: ${{ runner.temp }}/built.tar
+          retention-days: 14
+
+  use:
+    needs: build
+    runs-on: ubuntu-24.04
+    # GitHub takes a runner back after 360.
+    timeout-minutes: 356
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        part: ${{ fromJSON(needs.build.outputs.parts) }}
+    env:
+      PART: ${{ matrix.part }}
+    steps:
+      - name: When it has to end
+        run: |
+          echo "X86_USE_ENDS=$(($(date +%s) + 340 * 60))" >> "$GITHUB_ENV"
+          echo "X86_HIVE_DIR=$RUNNER_TEMP/x86-hive" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)|Hypervisor'; free -m; df -h /; ls -l /dev/kvm; uname -r
+      # Before anything of ours has run, and again at the end: is what the quiet gate waits for the host's own, or what an emulator left?
+      - name: What this host does by itself
+        run: python3 -I .github/x86-use/idle.py 150
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+          path: ${{ runner.temp }}
+      - run: mkdir -p "$X86_HIVE_DIR" && tar -xf "$RUNNER_TEMP/built.tar" -C "$X86_HIVE_DIR" && rm "$RUNNER_TEMP/built.tar"
+      - name: Use
+        run: .github/x86-use/hive.sh "$PART"
+      - name: What it does by itself afterwards
+        if: ${{ !cancelled() }}
+        run: python3 -I .github/x86-use/idle.py 150
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: use-${{ matrix.part }}
+          path: ${{ runner.temp }}/x86-hive/out-steal/
+          if-no-files-found: ignore
+          retention-days: 90

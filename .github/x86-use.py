@@ -28,6 +28,16 @@ Fixed on 2026-12-26, before the first run under the quiet gate:
   spells: a boot is like the one before it (0.65), which is why the pauses are long. That is too few boots to rule out a small effect. An arm that keeps more CPUs
   busy can lose more to steal, and would then be thrown away more often; the count for each arm is there to show it.
 - Steal counts over the whole boot, its idle minutes too. boots.tsv also has that of the time until Android had booted; no rule uses it.
+- GitHub's runners, written on 2026-12-26 before the first run there: `boot`, `ui` and `work` with ARMS="qemu soft" and ROUNDS=5 also run on them
+  (.github/workflows/x86-use-github.yml), all arms of a part in one job on one runner. The rows, the budgets, the quiet gate and its limit, the
+  steal rule and the verdicts are the ones above. 5 rounds is fixed: a cell of `boot` took up to 10 minutes on those hosts without the gate,
+  one of `ui` 8 and one of `work` 4.4, so 10 cells and what comes before them fit a job's 6 hours two times over. /dev/kvm is there, and its rights are
+  taken away before each boot of either arm. A job can't go on later: what isn't finished when X86_USE_ENDS comes (seconds since 1970) ends the part
+  without a verdict, as do a pause and a further try that wouldn't be done by then. A part that ended so, or as "host too noisy", or that failed before
+  its last round may start again from nothing, on another runner. The first run of a part that has all its rounds is the one that counts.
+- Hive and GitHub are never mixed: no row, median or verdict has rounds of both, and neither is run again because of what the other says. If both
+  finish, both are published, also where they disagree: Hive's in docs/benchmarks.md's section on Linux VMs, GitHub's in its section "GitHub runner"
+  with the CPU's name and a link to the run (#453). Where a complete run has rows that can't be published, it is said which and why.
 - `pulls`: copies pass if the median of all pulls, and that of all pushes, is at most 5 % below the first arm's, and the share
   of transfers under 70 % of the first arm's median is at most 5 percentage points above the first arm's.
 - `stock`: the SDK emulator's own `-accel off` beside `qemu` and `soft`. For every arm alike a boot is over when `getprop sys.boot_completed` answers
@@ -424,6 +434,8 @@ class Use:
         self.checked = ""
         # What makes the disk of all second boots.
         self.maker = self.set.get("prepare", "kvm")
+        # Seconds the longest try took, its waits for a quiet host included; before the first, more than any should.
+        self.longest = 20 * 60.0
         # Before each row's name.
         self.about_row = ""
         OUT.mkdir(parents=True, exist_ok=True)
@@ -1636,17 +1648,29 @@ class Use:
             for arm in self.arms[turn:] + self.arms[:turn]:
                 cell = cells / f"{self.round}-{arm}.json"
                 while not cell.exists():
+                    self.in_time()
                     self.one_try(cell, arm)
                 self.take(cell)
             (OUT / "host-end.json").write_text(json.dumps(host_now()))
             self.end()
+
+    def in_time(self, pause=0):
+        """Ends the part where another try, a quarter longer than the longest so far, wouldn't be done before the job must end."""
+        ends = float(os.environ.get("X86_USE_ENDS") or "inf")
+        if time.time() + pause + 1.25 * self.longest > ends:
+            (OUT / "host-end.json").write_text(json.dumps(host_now()))
+            self.again()
+            say("OUT OF TIME: not all rounds are there, so nothing here has a verdict or may be published")
+            sys.exit(5)
 
     def one_try(self, cell, arm):
         """Runs a cell, and keeps it or throws it away: by the steal of its boots, and nothing else."""
         n = len(self.thrown(cell.stem)) + 1
         all_before = self.samples, self.notes, self.broken, self.boots
         self.samples, self.notes, self.broken, self.boots = [], {}, [], []
+        began = time.monotonic()
         getattr(self, f"part_{self.part}")(arm, f"{self.part}-{arm}-{self.round}" + (f"-try{n}" if n > 1 else ""))
+        self.longest = max(self.longest, time.monotonic() - began)
         got = {"samples": self.samples, "notes": self.notes, "broken": self.broken, "boots": self.boots}
         self.samples, self.notes, self.broken, self.boots = all_before
         most = max((b["steal_percent"] for b in got["boots"]), default=0)
@@ -1664,6 +1688,7 @@ class Use:
         if n >= TRIES:
             (OUT / "host-end.json").write_text(json.dumps(host_now()))
             self.end_noisy([cell.stem])
+        self.in_time(60 * PAUSES[n - 1])
         say(f"again in {PAUSES[n - 1]} minutes")
         time.sleep(60 * PAUSES[n - 1])
 

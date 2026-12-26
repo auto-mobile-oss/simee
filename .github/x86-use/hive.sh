@@ -6,6 +6,9 @@
 #   .github/x86-use/hive.sh wait PART    wait up to 9 minutes for its end and print its last lines; 0 once it is done
 #   .github/x86-use/hive.sh PART         the same as start, in the foreground
 #   .github/x86-use/hive.sh table PART   the table and the records again, from what is there
+#   .github/x86-use/hive.sh build PART   only what PART needs built, in the foreground: for a machine that measures nothing itself
+#
+# .github/workflows/x86-use-github.yml runs boot, ui and work on GitHub's runners: one job builds, and each part has a job of its own.
 #
 # PART is boot, ui, work (each: QEMU, simee's own CPU as shipped, and with copied blocks; 3 rounds) or pulls (transfers with 1 vCPU,
 # without QEMU; 8 rounds). Three more are about something else:
@@ -41,7 +44,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 work=${X86_HIVE_DIR:-$HOME/x86-hive}
 command=${1:-}
 case $command in
-  start | wait | table) part=${2:-} ;;
+  start | wait | table | build) part=${2:-} ;;
   *) part=$command command=run ;;
 esac
 case $part in
@@ -84,7 +87,7 @@ case $command in
   *) ;;
 esac
 
-if [ "$command" = run ]; then
+if [ "$command" = run ] || [ "$command" = build ]; then
   exec 9>"$work/lock"
   flock -n 9 || {
     echo "another part is running here: $(cat "$work/running")" >&2
@@ -93,7 +96,8 @@ if [ "$command" = run ]; then
   echo $$ >"$work/running"
   # A pipe to `tee` could lose the last line: the file is written directly.
   echo "--- $(date -u +%FT%TZ) $part" >>"$log"
-  exec >>"$log" 2>&1
+  # A job on GitHub has a log of its own.
+  [ "${GITHUB_ACTIONS:-}" = true ] || exec >>"$log" 2>&1
   ended() {
     local code=$?
     trap - EXIT
@@ -255,8 +259,13 @@ elif [ "$part" = unpatched ]; then
 else
   step files files
   step build-soft build soft "$SOFT" -p simee-emu -p simee
-  step build-copies build copies "$COPIES" -p simee-emu
-  step provision provision "$work/bins/emu" "$work/bins/emu-copies"
+  emus=("$work/bins/emu")
+  if [[ " ${ARMS:-$arms} " == *" soft-copies "* ]]; then
+    step build-copies build copies "$COPIES" -p simee-emu
+    emus+=("$work/bins/emu-copies")
+  fi
+  if [ "$command" = build ]; then exit 0; fi
+  step provision provision "${emus[@]}"
 fi
 "$ANDROID_HOME/platform-tools/adb" start-server >/dev/null 2>&1 9>&-
 

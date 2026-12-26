@@ -28,6 +28,11 @@ rounds, has no noisy measure, and the host was not under thermal pressure or on 
 end. A run with `--load` (lib.sh: a busy host on purpose, BENCH_LOAD) records the load and is
 never publishable. Only publishable results go into the published tables; `check` says which are.
 
+A result measured on one of GitHub's own runners is a class of its own (#453): `host` records the run's address
+(`github_run`), and such a result is never `publishable`. When nothing else is wrong with it, `check` calls it
+`GitHub runner`: it may go into docs/benchmarks.md's "GitHub runner" section, with the CPU's name and a link to the run,
+and into no other table. `check` exits 0 when every result is publishable, 1 when one may go nowhere, else 3.
+
 Benchmarks written in Python load this file with importlib (python3 -I leaves the script's own
 directory off sys.path), so there is one copy of the format.
 """
@@ -48,6 +53,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 QUIET_SH = os.path.join(HERE, 'quiet.sh')
 BUDGETS = os.path.join(HERE, 'noise-budgets.tsv')
 MIN_ROUNDS = 3
+GITHUB_RUNNER = 'a GitHub runner: only for the "GitHub runner" section of docs/benchmarks.md, never another table (#453)'
 
 
 def _run(*cmd, timeout=20):
@@ -153,6 +159,14 @@ def _physical_cores():
     return len(cores) or os.cpu_count()
 
 
+def github_run(env=os.environ):
+    """The address of the run this is a job of, on one of GitHub's own runners; None anywhere else, a self-hosted runner included."""
+    if env.get('GITHUB_ACTIONS') != 'true' or env.get('RUNNER_ENVIRONMENT') != 'github-hosted':
+        return None
+    return (f"{env.get('GITHUB_SERVER_URL', 'https://github.com')}/{env.get('GITHUB_REPOSITORY', '?')}/actions/runs/"
+            f"{env.get('GITHUB_RUN_ID', '?')}/attempts/{env.get('GITHUB_RUN_ATTEMPT', '1')}")
+
+
 def host():
     h = {'date': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
     if sys.platform == 'darwin':
@@ -188,6 +202,8 @@ def host():
     if commit and _run('git', '-C', REPO, 'status', '--porcelain', '--untracked-files=no'):
         commit += '-dirty'
     h['simee_commit'] = commit or 'unknown'
+    if run := github_run():
+        h['github_run'] = run
     return h
 
 
@@ -299,6 +315,8 @@ def record(name, host_start, host_end, rounds, args, gate, script, noisy, failed
         reasons.append(f"thermal pressure at the end of the run ({e.get('thermal_detail')})")
     if e.get('power') == 'battery':
         reasons.append('on battery power at the end of the run')
+    if h.get('github_run'):
+        reasons.append(GITHUB_RUNNER)
     return {
         'bench': name, 'bench_version': script_version(script), 'rounds': rounds, 'args': args,
         'date': h.get('date'), 'commit': h.get('simee_commit'),
@@ -309,7 +327,7 @@ def record(name, host_start, host_end, rounds, args, gate, script, noisy, failed
         'thermal_start': h.get('thermal'), 'thermal_end': e.get('thermal'),
         'thermal_detail': h.get('thermal_detail'),
         'power_start': h.get('power'), 'power_end': e.get('power'), 'laptop': h.get('laptop'),
-        'quiet_gate': gate or 'not recorded', 'load': load,
+        'quiet_gate': gate or 'not recorded', 'load': load, 'github_run': h.get('github_run'),
         'memory_start': h.get('memory'), 'memory_end': e.get('memory'),
         'publishable': not reasons, 'not_publishable': reasons,
     }
@@ -397,8 +415,11 @@ def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''
         lines.append('BUSY HOST ON PURPOSE (--load): ' + json.dumps(rec['load']) + (f'; memory {mem}' if mem else ''))
     if noisy:
         lines.append('NOISY, spread over budget (keep out of the published tables): ' + '; '.join(noisy))
-    if rec['not_publishable']:
-        lines.append('NOT PUBLISHABLE: ' + '; '.join(rec['not_publishable']))
+    what, why = verdict(rec)
+    if what == 'GitHub runner':
+        lines.append('GITHUB RUNNER: ' + '; '.join(why))
+    elif why:
+        lines.append('NOT PUBLISHABLE: ' + '; '.join(why))
     return '\n'.join(lines)
 
 
@@ -417,25 +438,39 @@ def read_samples(path):
     return samples
 
 
+def verdict(rec):
+    """Where a record's result may be published, and why not elsewhere: `publishable`, `GitHub runner` (its own section only)
+    or `NOT publishable`."""
+    ok, why = rec['publishable'], list(rec['not_publishable'])
+    if rec.get('load') is not None:
+        # A --load run is a busy-host reading whatever its other fields say.
+        ok = False
+        if not any('busy host' in w for w in why):
+            why.append('a busy host on purpose (--load): never a docs/benchmarks.md row')
+    if rec.get('github_run'):
+        # So is a runner's, whatever `publishable` says.
+        others = [w for w in why if w != GITHUB_RUNNER]
+        if not others and (ok or why):
+            return 'GitHub runner', [f"only for that section of docs/benchmarks.md, with the CPU ({rec.get('chip')}) and {rec['github_run']}"]
+        return 'NOT publishable', others or ['no reason recorded']
+    return ('publishable' if ok else 'NOT publishable'), why
+
+
 def check(paths):
-    """Prints whether each result file is publishable; the status is 1 when any isn't."""
-    bad = 0
+    """Prints what each result file may be published as. The status is 1 when any may not be at all, else 3 when any is a
+    GitHub runner's, which only that section takes."""
+    found = set()
     for path in paths:
         try:
             with open(path) as f:
                 data = json.load(f)
             rec = data.get('record', data)
-            ok, why = rec['publishable'], list(rec['not_publishable'])
-            if rec.get('load') is not None:
-                # A --load run is a busy-host reading whatever its other fields say.
-                ok = False
-                if not any('busy host' in w for w in why):
-                    why.append('a busy host on purpose (--load): never a docs/benchmarks.md row')
+            what, why = verdict(rec)
         except (OSError, ValueError, KeyError) as e:
-            ok, why = False, [f'no host record ({e})']
-        print(f'{"publishable    " if ok else "NOT publishable"} {path}' + ('' if ok else ': ' + '; '.join(why)))
-        bad += not ok
-    return 1 if bad else 0
+            what, why = 'NOT publishable', [f'no host record ({e})']
+        print(f'{what:15} {path}' + ('' if what == 'publishable' else ': ' + '; '.join(why)))
+        found.add(what)
+    return 1 if 'NOT publishable' in found else 3 if 'GitHub runner' in found else 0
 
 
 def main():
