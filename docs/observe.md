@@ -1148,7 +1148,7 @@ anything. Nothing that answers a question about the screen sees a copy, though:
   2026-12-26): on Settings' Accessibility page both tools list "Motion" as a cell and a button inside it,
   and AutoMobile refuses a `unique` tap on it ("Target ambiguous: 2 matches") where simee taps the cell.
   simee keeps its rule, since the two are one row. On Settings' first page the rows aren't doubled, and
-  a `unique` tap on "General" works in both.
+  AutoMobile's `unique` tap on "General" works.
 - `a11y_tree`, `observe`, a diff and `act` on a copy's key still list and find the copy, as before.
 
 `act`'s press logic for a row read twice (#3447) is unchanged: it presses a copy through its twin.
