@@ -39,7 +39,8 @@ echo "$*" >>"$FAKE/emu.log"
 [ "$1" = -avd ] || exit 0
 case "${EMU_X86_BOARD-unset}${EMU_X86_CPU-unset} $*" in "unsetunset "*" -accel off "*) ;; *) exit 1 ;; esac
 echo "emu: guest CPU $(cat "$FAKE/cpu")"
-trap 'echo "emu: profile $(cat "$FAKE/wrote")"; mkdir -p "$(dirname "$LLVM_PROFILE_FILE")"; echo data >"${LLVM_PROFILE_FILE/\%p-%m/1}"; exit 143' TERM
+trap 'echo "emu: profile $(cat "$FAKE/wrote")"; [ -z "$LLVM_PROFILE_FILE" ] || { mkdir -p "$(dirname "$LLVM_PROFILE_FILE")"; echo data >"${LLVM_PROFILE_FILE/\%p-%m/1}"; }; exit 143' TERM
+echo $$ >"$FAKE/pid"
 [ -e "$FAKE/hangs" ] || echo "emu: boot completed in 1.0s"
 while :; do sleep 0.1; done
 FAKE
@@ -91,6 +92,19 @@ echo written >"$tmp/wrote"
 touch "$tmp/hangs"
 run boot && fail "a boot that never completes must fail"
 grep -q 'no boot in' "$tmp/said" || fail "it says so"
+gone() { ! kill -0 "$(cat "$tmp/pid")" 2>/dev/null; }
+gone || fail "and leaves no emu running"
+# A step that runs out of time: the runner stops the script, not what it started.
+rm "$tmp/pid"
+PGO_BOOT_LIMIT=60 "$pgo" boot >"$tmp/said" 2>&1 &
+script=$!
+for _ in $(seq 100); do
+  [ ! -s "$tmp/pid" ] || break
+  sleep 0.1
+done
+kill -TERM "$script"
+wait "$script" && fail "a stopped boot must fail"
+gone || fail "a stopped boot leaves no emu running"
 rm "$tmp/hangs"
 run build && fail "no build without a profile"
 run boot || fail "a boot again"
@@ -122,6 +136,35 @@ run build || fail "the last build"
 run test || fail "the tests"
 grep -q 'pgo/use|-Cprofile-use=.*|test .*-p simee-emu-x86run -p simee-emu-x86soft -p simee-emu-x86cache' "$tmp/cargo.log" || fail "the tests use that build's directory"
 grep -q '# plain' "$tmp/tree/target/t/dist/emu" || fail "until taken, the plain one is there"
+run check || fail "it boots"
+[ -s "$tmp/tree/target/pgo/check.log" ] || fail "with a log of its own"
+touch "$tmp/hangs"
+run check && fail "a check that never completes must fail"
+rm "$tmp/hangs"
+echo "on KVM, on simee's own x86 board" >"$tmp/cpu"
+run check && fail "a check on KVM must fail"
+echo "$ours" >"$tmp/cpu"
+
+# A copy that breaks off halfway, and a rename that fails: the plain one stays as it was, and nothing lies beside it.
+cp "$tmp/tree/target/t/dist/emu" "$tmp/plain"
+kept() {
+  run take && fail "take must fail when $1 does"
+  rm "$tmp/bin/$1"
+  grep -q 'the plain one stays' "$tmp/said" || fail "take says so when $1 fails"
+  cmp -s "$tmp/plain" "$tmp/tree/target/t/dist/emu" || fail "the plain one is whole when $1 fails"
+  [ "$(ls "$tmp/tree/target/t/dist")" = emu ] || fail "nothing is left when $1 fails"
+}
+cat >"$tmp/bin/cp" <<'FAKE'
+#!/bin/sh
+echo half >"$2"
+exit 1
+FAKE
+chmod +x "$tmp/bin/cp"
+kept cp
+printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/mv"
+chmod +x "$tmp/bin/mv"
+kept mv
 run take || fail "take"
 grep -q '# -Cprofile-use=' "$tmp/tree/target/t/dist/emu" || fail "the one with the profile is taken"
+[ -x "$tmp/tree/target/t/dist/emu" ] || fail "and can run"
 echo ok

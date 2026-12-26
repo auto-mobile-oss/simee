@@ -111,7 +111,7 @@ jobs:
           # Android devices only on Windows (docs/development.md "Windows"); Scoop installs this zip.
           - {target: x86_64-pc-windows-msvc, os: windows-latest}
     runs-on: ${{ matrix.os }}
-    # Linux x86_64: `emu` is built three times and boots once. Its steps' own limits, all reached, are under this one.
+    # Linux x86_64: `emu` is built three times and boots twice. Its steps' own limits, all reached, are under this one.
     timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 60 || matrix.target == 'x86_64-unknown-linux-gnu' && 120 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -164,9 +164,11 @@ jobs:
         timeout-minutes: 20
         env:
           SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+          ANDROID_HOME: ${{ runner.temp }}/pgo-sdk
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/pgo-sdk
+          ANDROID_AVD_HOME: ${{ runner.temp }}/pgo-avd
         run: |
           scripts/ci/apt-install.sh libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
-          export ANDROID_HOME="$RUNNER_TEMP/pgo-sdk" ANDROID_SDK_ROOT="$RUNNER_TEMP/pgo-sdk" ANDROID_AVD_HOME="$RUNNER_TEMP/pgo-avd"
           scripts/release/pgo.sh boot
       - name: "Profile: emu with it"
         id: pgo-build
@@ -180,15 +182,27 @@ jobs:
         continue-on-error: true
         timeout-minutes: 20
         run: scripts/release/pgo.sh test
+      - name: "Profile: API 36 boots with that build"
+        id: pgo-check
+        if: steps.pgo-test.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          ANDROID_HOME: ${{ runner.temp }}/pgo-sdk
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/pgo-sdk
+          ANDROID_AVD_HOME: ${{ runner.temp }}/pgo-avd
+        run: scripts/release/pgo.sh check
+      # Never fails the leg, which would cancel the other targets' builds.
       - name: "Profile: which emu ships"
         if: matrix.target == 'x86_64-unknown-linux-gnu'
+        continue-on-error: true
         timeout-minutes: 2
         env:
           TESTED: ${{ steps.pgo-test.outcome }}
-          STEPS: "counting build ${{ steps.pgo-counters.outcome }}, boot ${{ steps.pgo-boot.outcome }}, build ${{ steps.pgo-build.outcome }}, tests ${{ steps.pgo-test.outcome }}"
+          BOOTED: ${{ steps.pgo-check.outcome }}
+          STEPS: "counting build ${{ steps.pgo-counters.outcome }}, training boot ${{ steps.pgo-boot.outcome }}, build ${{ steps.pgo-build.outcome }}, tests ${{ steps.pgo-test.outcome }}, its boot ${{ steps.pgo-check.outcome }}"
         run: |
-          if [ "$TESTED" = success ]; then
-            scripts/release/pgo.sh take
+          if [ "$TESTED" = success ] && [ "$BOOTED" = success ] && scripts/release/pgo.sh take; then
             echo "emu for Linux x86_64 has a profile of a boot" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             echo "::warning::emu for Linux x86_64 ships without a profile, so boots without KVM take longer: $STEPS"
