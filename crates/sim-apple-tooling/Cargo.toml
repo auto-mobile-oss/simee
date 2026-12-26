@@ -23,7 +23,7 @@ testing = []
 # `xcode_pkg` and `xip`: the xar table of contents is zlib.
 flate2.workspace = true
 # `xip`: the pbzx chunks are xz streams.
-lzma-rs.workspace = true
+lzma-rust2.workspace = true
 # `xcode_pkg`: PackageInfo.
 roxmltree.workspace = true
 serde.workspace = true
@@ -37,6 +37,10 @@ toml_edit.workspace = true
 # `xip`: O_NOFOLLOW when writing through a hard link.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[dev-dependencies]
+crc32fast.workspace = true
+lzma-rust2 = { workspace = true, features = ["encoder"] }
 
 [lints]
 workspace = true
