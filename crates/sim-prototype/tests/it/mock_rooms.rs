@@ -19,6 +19,11 @@ fn frames(engine: &mut Engine, who: MemberId) -> Vec<String> {
     frames
 }
 
+/// The frames `who` got, read as JSON: the order of an object's keys is the build's.
+fn json_frames(engine: &mut Engine, who: MemberId) -> Vec<Value> {
+    frames(engine, who).iter().map(|frame| serde_json::from_str(frame).expect("JSON")).collect()
+}
+
 /// The room frames a backend saw: room, who from, data.
 fn seen(engine: &Engine) -> Vec<Value> {
     let log = engine.request_log(0).into_iter().map(|entry| entry.to_json());
@@ -53,10 +58,10 @@ fn every_actor_timeline_goes_as_it_says() {
 #[test]
 fn a_connection_is_greeted_with_params_and_query_bound() {
     let mut engine = backend(&json!({"rooms": [
-        {"path": "/rooms/:roomId", "onConnect": [{"type": "welcome", "room": "{params.roomId}", "me": "{query.user}"}, "hi"]},
+        {"path": "/rooms/:roomId", "onConnect": [{"type": "welcome", "room": "{params.roomId}", "me": "{query.user}"}, 1]},
     ]}));
     let who = join(&mut engine, "/rooms/general?user=ana");
-    assert_eq!(frames(&mut engine, who), [r#"{"type":"welcome","room":"general","me":"ana"}"#, "hi"]);
+    assert_eq!(json_frames(&mut engine, who), [json!({"type": "welcome", "room": "general", "me": "ana"}), json!(1)]);
     assert!(frames(&mut engine, who).is_empty(), "once");
     let refused = engine.join("/feed", BTreeMap::new()).expect_err("no such room");
     assert_eq!((refused.status, refused.message.as_str()), (404, "No mock room matches /feed."));
@@ -91,10 +96,10 @@ fn a_timeline_runs_for_each_connection_until_it_leaves() {
     let first = join(&mut engine, "/drivers/7");
     engine.advance(1000);
     let second = join(&mut engine, "/drivers/7");
-    assert_eq!(frames(&mut engine, first), [r#"{"lat":1,"driver":"7"}"#]);
+    assert_eq!(json_frames(&mut engine, first), [json!({"lat": 1, "driver": "7"})]);
     engine.leave(first);
     engine.advance(3000);
-    assert_eq!(frames(&mut engine, second), [r#"{"lat":1,"driver":"7"}"#]);
+    assert_eq!(json_frames(&mut engine, second), [json!({"lat": 1, "driver": "7"})]);
     engine.advance(4000);
     assert_eq!(frames(&mut engine, second), [r#"{"lat":2}"#]);
 }
