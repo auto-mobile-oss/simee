@@ -382,18 +382,19 @@ fn is_custom_buffer(target: u32, bind: u32) -> bool {
 }
 
 /// What a guest process writes on a custom buffer to open its process pipe over virtio-gpu. It then
-/// writes a confirm word and reads 8 bytes: the number it sends the renderer (`rcSetPuid`) as the
-/// owner of its GL objects.
+/// writes a confirm word and reads 8 bytes: the number every thread of the process sends the renderer
+/// (`rcSetPuid`) as the owner of the GL objects it makes.
 ///
-/// Over virtio-gpu the context id is that owner: the renderer frees what context N owns when N is
-/// destroyed. Google's renderer 37.3.10 still answers with a count of its own from 1, so a process
-/// it numbered N lost its GL contexts and surfaces, and drew black, when another process's context N
-/// went. The device answers [`NO_PROCESS_ID`] instead, as gfxstream itself does since 3e2c11b7,
-/// and `rcSetPuid` leaves the context id in place.
+/// Over virtio-gpu the renderer frees what owner N has when context N is destroyed, so the device
+/// answers with the context the pipe is on. The guest opens its pipe once, with its first GL
+/// connection, and keeps the buffer mapped, so that context lasts until the process has ended. The
+/// renderers' own answers don't fit:
+/// - Google's 37.3.10 gives a count of its own from 1, so a process it numbered N drew black when
+///   another process's context N went (#5285).
+/// - gfxstream since 3e2c11b7 gives -1, which `rcSetPuid` ignores. Each thread's context then owns
+///   what the thread made, and on API 33, where each GL thread has a context, a GL context or
+///   surface was gone when the thread that made it ended, though another thread drew with it (#5288).
 const PROCESS_PIPE: &[u8] = b"pipe:GLProcessPipe\0";
-
-/// -1, the process id `rcSetPuid` ignores, as the two words the guest reads.
-const NO_PROCESS_ID: [u32; 2] = [u32::MAX; 2];
 
 /// Whether guest backing `backing` starts with `bytes`, across its entries.
 fn starts_with(mem: &GuestRam, backing: &[(u64, u32)], bytes: &[u8]) -> bool {
@@ -1165,7 +1166,7 @@ impl Worker {
                     }
                     let process_pipe = self.resources.get(&id).filter(|res| res.process_pipe && (b.x, b.w) == (0, 8));
                     if let (Ok(()), Some(page)) = (&read, process_pipe.and_then(|res| res.custom_backing.as_deref()))
-                        && !write_words(&self.mem, page, &NO_PROCESS_ID)
+                        && !write_words(&self.mem, page, &[h.ctx_id, 0])
                     {
                         return cmd::ERR_INVALID_RESOURCE_ID;
                     }
@@ -1754,13 +1755,16 @@ mod tests {
     }
 
     #[test]
-    fn a_process_pipe_over_virtio_gpu_gives_no_process_id() {
+    fn a_process_pipe_over_virtio_gpu_answers_with_its_context() {
         let mut w = worker(window());
-        w.ask(cmd::CTX_CREATE, 1, &[0, 0]);
+        w.ask(cmd::CTX_CREATE, 5, &[0, 0]);
+        w.ask(cmd::CTX_CREATE, 6, &[0, 0]);
+        // Buffer 20 is another process's.
+        let ctx = |id: u32| if id == 20 { 6 } else { 5 };
         // A buffer in two pieces, which the pipe's name and its answer both straddle.
         let page = [(RAM_BASE + 0x5000, 3u32), (RAM_BASE + 0x9000, 4093)];
         let mut buffer = |id: u32, bind: u32| {
-            assert_eq!(w.ask(cmd::RESOURCE_CREATE_3D, 1, &[id, 0, 64, bind, 4096, 1, 1, 0, 0, 0, 0, 0]), cmd::OK_NODATA);
+            assert_eq!(w.ask(cmd::RESOURCE_CREATE_3D, ctx(id), &[id, 0, 64, bind, 4096, 1, 1, 0, 0, 0, 0, 0]), cmd::OK_NODATA);
             let list: Vec<u32> = page.iter().flat_map(|&(at, len)| [at as u32, (at >> 32) as u32, len, 0]).collect();
             assert_eq!(w.ask(cmd::RESOURCE_ATTACH_BACKING, 0, &[&[id, 2][..], &list].concat()), cmd::OK_NODATA);
         };
@@ -1768,8 +1772,9 @@ mod tests {
         buffer(10, custom);
         buffer(11, custom);
         buffer(12, 2);
+        buffer(20, custom);
         let transfer = |w: &mut Worker, typ: u32, id: u32, len: usize| {
-            assert_eq!(w.ask(typ, 1, &[0, 0, 0, len as u32, 1, 1, 0, 0, id, 0, 0, 0]), cmd::OK_NODATA);
+            assert_eq!(w.ask(typ, ctx(id), &[0, 0, 0, len as u32, 1, 1, 0, 0, id, 0, 0, 0]), cmd::OK_NODATA);
         };
         let put = |w: &Worker, bytes: &[u8]| {
             let (first, rest) = bytes.split_at(3);
@@ -1789,12 +1794,13 @@ mod tests {
             w.mem.read(page[1].0, &mut got[3..]).expect("rest");
             u64::from_le_bytes(got)
         };
-        for id in [10, 12] {
+        for id in [10, 12, 20] {
             send(&mut w, id, PROCESS_PIPE);
             send(&mut w, id, &100u32.to_le_bytes());
         }
         send(&mut w, 11, b"pipe:opengles\0");
-        assert_eq!(answer(&mut w, 10, 8), u64::MAX, "the id rcSetPuid ignores");
+        assert_eq!(answer(&mut w, 10, 8), 5, "the context the pipe is on");
+        assert_eq!(answer(&mut w, 20, 8), 6, "another process has its own");
         assert_eq!(answer(&mut w, 11, 8), 7, "the GLES encoder's stream is the renderer's");
         assert_eq!(answer(&mut w, 12, 8), 7, "not a pipe's buffer");
         assert_eq!(answer(&mut w, 10, 4), 7, "not a process id");

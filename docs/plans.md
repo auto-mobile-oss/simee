@@ -16,6 +16,10 @@ simee plan-cancel <run>
   against a fresh `observe` by AutoMobile's resolver (#4459, #4456), `sim_core::selector`, on Android and
   iOS alike. A selector that matches nothing fails the step and names itself. See
   [Finding an element](#finding-an-element).
+- `tapOn` and `sendKeys` look again every 100 ms until their element can be pressed, for 1.5 s, or for the step's
+  `searchUntil: {duration}` in ms (100 to 12000), as AutoMobile does (#5122). An `optional` tap on something absent takes that long.
+- `rotate` with an `orientation` on Android reads the screen once before the run, to tell a device built landscape (a tablet, a
+  car) from one built portrait (#5121).
 - `plan_run` blocks until the run ends (MCP runs it as a task). Give it a `run` name (lowercase
   letters, digits, `_`) and another connection can `plan_cancel` it: the step in progress finishes,
   then the run ends `canceled`. A `waitFor` in progress stops polling at once, and so does every
@@ -241,6 +245,9 @@ scroll search does, on Android and on iOS through the same step (`sim_core::sele
 - A `${param}` works in a step's selector and `waitFor`, and in `lookFor`, `container` and `direction`. `exact: true` brings the old
   comparison to `lookFor` too; its nodes off screen still have to scroll into the container.
 
+Without `lookFor` a `swipeOn` or `scroll` is one gesture across 80% of the same container, the `container` named or the
+scrollable that direction moves (#5123). `autoTarget: false` crosses the screen instead, less the system bars, as `swipeOnScreen` does.
+
 Not done: AutoMobile's web-view scroll into view, overlay and system-inset handling, and
 its accessibility focus on the target; `lookFor` on a plan's other devices.
 
@@ -367,12 +374,16 @@ steps:
 
 **`expectations:`** on a step are checked after its calls: `elementVisible` and `elementAbsent` with a
 `selector`, `textEquals` and `textContains` with the expected `text` and an optional `selector` that narrows it,
-each waiting up to `timeoutMs` (default 5000). A type outside these is recorded as not evaluated and the step goes on, as in
+each waiting up to `timeoutMs` (default 5000). The texts are what an element shows, never its description: `textEquals` is
+the whole text in its own case, `textContains` a part of it in any case (#5120). A type outside these is recorded as not evaluated and the step goes on, as in
 AutoMobile. `waitFor` takes `absent: {<selector>}` to wait for an element to go.
 
 The run's parameters fill `${name}` in a call's strings, in `expect`, in `expectations` and in the
 texts of `when`. A `${name}` the run has no value for fails the step it is in, naming it, before
 anything is sent to the device.
+
+A value that is only a placeholder takes the type its key needs (#5124): `x: ${x}`, `index: ${i}` and `timeoutMs: ${ms}` become
+numbers, `exactText: ${strict}` true or false, and a step's `retries` and `optional` do so too. A placeholder also stands bare inside `{...}` and `[...]`: `selector: {text: ${label}}`.
 
 **`include:`** puts another plan's steps in place of the step. The path is relative to the including
 plan's directory, `params` fill the `${name}` placeholders of the included steps (a name it doesn't

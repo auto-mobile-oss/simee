@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use sim_core::a11y::wire::ObserveFrame;
 use sim_core::explore::{Candidate, Mode, Strategy, Tried, back_button, candidates};
 use sim_core::platform::Platform;
-use sim_core::screen_graph::{Graph, METHODS, Sighting, Step, selector_at, selector_for, sight};
+use sim_core::screen_graph::{Graph, METHODS, Sighting, Step, route_may_lag, selector_at, selector_for, sight};
 use sim_core::selector::scroll_search::{Direction, Limits};
 
 use crate::by_selector::{Io, Target, parsed, scroll_to};
@@ -32,6 +32,9 @@ const START_MS: u64 = 300;
 const POLL_MS: u64 = 150;
 /// How long a screen has to stop changing.
 const SETTLE_MS: u64 = 4_000;
+/// How long a call's screen may keep the last one's route before that is taken as its own: AutoMobile's
+/// SDK sends its events every 500 ms.
+const ROUTE_MS: u64 = 1_200;
 /// How long a started app has to come to the front, and how long another may stay there first.
 const LAUNCH_MS: u64 = 15_000;
 const COVERED_MS: u64 = 3_000;
@@ -240,10 +243,17 @@ impl Nav<'_> {
     /// Reads where a call that was just sent led, and keeps it. Answers the screen and its id when the
     /// app in front has one.
     fn led_to(&mut self, before: Option<&ObserveFrame>, method: &str, p: &Value) -> Result<(Seen, Option<String>), String> {
+        let (sent, before_at) = (self.io.now_ms(), before.and_then(sight));
         self.io.sleep_ms(START_MS);
-        let seen = self.settled()?;
+        let mut seen = self.settled()?;
+        while before_at.as_ref().zip(seen.at.as_ref()).is_some_and(|(b, now)| route_may_lag(b, now))
+            && self.io.now_ms().saturating_sub(sent) < ROUTE_MS
+        {
+            self.io.sleep_ms(POLL_MS);
+            seen = self.settled()?;
+        }
         let Some(at) = seen.at.clone() else { return Ok((seen, None)) };
-        let from = before.and_then(sight).filter(|s| s.app == at.app);
+        let from = before_at.filter(|s| s.app == at.app);
         let (method, params) = before.map_or_else(|| (method.to_owned(), p.clone()), |f| by_name(f, method, p));
         let now = wall_now();
         let id = self.store.change(self.platform, &at.app, |g| {

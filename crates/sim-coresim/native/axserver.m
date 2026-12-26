@@ -972,6 +972,22 @@ static int setSwitches(const char *a, const char *b) {
     return 0;
 }
 
+// The bundle of the app on screen with this pid, or nil. An announcement's answer is kept for a second:
+// an app that announces in a burst (a timer, a list being read out) asks RunningBoard once, not once
+// each. Only the observer's thread calls it.
+static NSString *announcerBundle(pid_t pid) {
+    static pid_t askedPid;
+    static double askedAt;
+    static NSString *found;
+    if (pid == askedPid && now_ms() - askedAt < 1000) return found;
+    found = nil;
+    for (NSDictionary *app in visibleApps())
+        if ([app[@"pid"] isEqual:@(pid)]) found = app[@"bundle"];
+    askedPid = pid;
+    askedAt = now_ms();
+    return found;
+}
+
 // One notification, on the observer's thread.
 static void onNote(AXObserverRef observer, AXUIElementRef el, int n, CFTypeRef info, void *context) {
     @autoreleasepool {
@@ -1007,8 +1023,8 @@ static void onNote(AXObserverRef observer, AXUIElementRef el, int n, CFTypeRef i
             if (said) msg[@"text"] = said;
             if (pid > 0) {
                 msg[@"pid"] = @(pid);
-                for (NSDictionary *app in visibleApps())
-                    if ([app[@"pid"] isEqual:@(pid)] && app[@"bundle"]) msg[@"bundle"] = app[@"bundle"];
+                NSString *bundle = announcerBundle(pid);
+                if (bundle) msg[@"bundle"] = bundle;
             }
         } else {
             msg = [@{@"t": @"trigger", @"n": @(n), @"ms": @(now_ms())} mutableCopy];

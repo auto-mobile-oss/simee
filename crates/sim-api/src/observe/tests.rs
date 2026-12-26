@@ -1770,8 +1770,9 @@ fn a_busy_screen_outside_the_view_does_not_end_a_blocked_watch_until_its_time_or
     let (c, _) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), json!({"display": 1}));
     let sender = fake.clone();
     let busy = std::thread::spawn(move || {
+        // All within the first quarter of the wait: a loaded host still reads the last one in time.
         for seq in 2..=6 {
-            std::thread::sleep(Duration::from_millis(300));
+            std::thread::sleep(Duration::from_millis(100));
             sender.send(Step::Diff(diff(seq), two_displays(seq, &format!("Pay {seq}"), 0)));
         }
     });

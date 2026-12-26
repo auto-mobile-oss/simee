@@ -7443,9 +7443,10 @@ pub fn displays_of(s: &mut Session, info: &sim_core::device::DeviceInfo) -> Opti
     let (mut main, mut car) = (None, None);
     if info.state == DeviceState::Booted
         && let Ok(device) = s.ctx().and_then(|c| c.device(&info.udid).map_err(err))
+        && let Ok((screen, external)) = device.main_and_external_displays()
     {
-        main = device.display().and_then(|d| d.size()).ok().map(|size| (size, device.device_type().ok().map(|t| t.screen_scale)));
-        car = device.external_display().and_then(|d| d.size()).ok();
+        main = screen.size().ok().map(|size| (size, device.device_type().ok().map(|t| t.screen_scale)));
+        car = external.and_then(|d| d.size().ok());
     }
     serde_json::to_value(sim_core::framebuffer::phone_displays(main, car, Some(plan_size))).ok()
 }

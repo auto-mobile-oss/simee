@@ -1774,6 +1774,12 @@ impl Device {
         (w >= 1.0 && h >= 1.0).then_some((w as u32, h as u32))
     }
 
+    /// [`Device::display`] and [`Device::external_display`], if there is one, for the price of one of
+    /// them. The device must be booted.
+    pub fn main_and_external_displays(&self) -> Result<(Display, Option<Display>)> {
+        Display::main_and_external(&self.obj, self.main_screen())
+    }
+
     /// The external display (an iPhone's CarPlay screen once attached), not the main one.
     pub fn external_display(&self) -> Result<Display> {
         Display::external(&self.obj)
