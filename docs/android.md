@@ -2253,6 +2253,21 @@ for its deadline with a kick. `clock vtimer` stays a `KO` there: the TSC isn't t
 clock, so a recording maps the guest's stamps by its adb pair. `scripts/ci/x86-native-clock.sh` checks
 all of this from inside a guest whose four CPUs are busy reading four clocks.
 
+**A step of a day restarts Android's framework** ([#5037](https://github.com/auto-mobile-oss/simee/issues/5037)), and
+the apps that were open go with it. Each of its 256 jumps is 337 s of uptime, and Android's watchdog ends `system_server` when a thread
+looks blocked for 60 s. On API 36, one step of an hour and five of a day restarted it in 50 of 50 runs on KVM, mostly at each
+day's step; Hypervisor.framework does the same. Until a long step passes as sleep does (decided on 2026-12-26: the
+wall clock and `elapsedRealtime()` will move, uptime won't), raise the watchdog's limit around it:
+
+```bash
+adb -s emulator-5554 shell settings put global system_server_watchdog_timeout_ms 604800000
+# then `clock step 24h` on the console, and when it has answered:
+adb -s emulator-5554 shell settings delete global system_server_watchdog_timeout_ms
+```
+
+With that, 1 of 50 runs still restarted (API 36 `default` on KVM), and Android reported about 100 apps a run as not responding.
+`EMU_TIMEOUT_MULTIPLIER` doesn't help.
+
 Not yet verified on a device (#187's checks, which need a Mac):
 
 - an alarm 1 h ahead fires after `clock step 1h` in under a second;
