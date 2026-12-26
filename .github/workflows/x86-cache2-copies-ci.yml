@@ -1,0 +1,40 @@
+name: x86 cache2 mistakes ci
+
+# Temporary: whether the planted mistakes are still found with copies.
+on:
+  push:
+    branches: [x86-cache2-copies-ci]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-cache2-copies-ci
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+
+jobs:
+  mistakes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: |
+          lscpu | grep 'Model name'
+          cargo test --locked --release -p simee-emu-x86soft --test copies -- --nocapture
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked -p simee-emu-x86soft --test copies
+      - if: ${{ !cancelled() }}
+        run: |
+          rc=0
+          for name in $(cd crates/emu-x86soft/tests/mistakes && grep -lE '^Found by: (copies|x86cache) |^Found by: coherence copies' *.patch); do
+            scripts/x86-coherence-mistakes.sh "${name%.patch}" || rc=1
+          done
+          exit $rc
