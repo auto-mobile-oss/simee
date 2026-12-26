@@ -95,6 +95,13 @@ app. Its open files do: WebKit's stores are `Library/WebKit/<bundle id>/WebsiteD
 in the app's own data container (seen on iOS 27.2 for Safari and for two test apps, one networking process each). So under a
 profile for one app the shaper there reads the app's id off its own file descriptors, and only boot injection puts it there.
 
+**What a boot injection does to later launches (#5299).** `launchd_sim` was started with the shaper in
+`DYLD_INSERT_LIBRARIES`, and gives that value to every process in place of the one a launch asked for; `launchctl setenv`
+doesn't change it (iOS 27.2). Other variables arrive as the launch set them. So `launch` names its own libraries (the SwiftUI
+tracer, the navigation reader, a prototype's agent) in `SIMEE_INSERT`, and the shaper loads them as it starts. A library that
+interposes functions can't be added that way, so a launch that needs the microphone source's shim is refused. What inserts through `launchctl setenv` (the camera, CarPlay and
+icon drag shims) is refused too: `setenv` prints nothing and `getenv` still answers nothing.
+
 ## Limits found
 
 - **HTTP/2 + TLS setup latency is overcounted** (example.com at 500 ms RTT: about 3.1–3.3 s

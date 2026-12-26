@@ -712,15 +712,40 @@ fn refuse_being_updated(d: &Device, bundle: &str) -> Result<(), String> {
     with_being_updated(|b| b.refusal(&udid, bundle, Instant::now(), boot)).map_or(Ok(()), Err)
 }
 
+/// The libraries the device's launchd was itself started with (a boot injection's), as its
+/// `DYLD_INSERT_LIBRARIES` lists them: launchd gives them to every process. Empty for a plain boot.
+fn booted_libraries(udid: &str) -> String {
+    sim_coresim::procs::launchd_sim(udid)
+        .and_then(sim_coresim::procs::procargs)
+        .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
+        .and_then(|a| a.var(sim_core::dyld::VAR).map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// A launch's `env` as it has to be for its libraries to reach the app on this device, which may have
+/// been booted with the shaper (`sim_core::dyld::past_boot`), or why they can't.
+fn past_boot(d: &Device, env: &[(String, String)]) -> Result<LaunchEnv, String> {
+    let mut env = env.to_vec();
+    let booted_with = booted_libraries(&d.udid());
+    if !booted_with.is_empty() {
+        let shaper = shaper_sdk(d).and_then(sim_netshape::dylib)?;
+        // The in-app shim is the one library here that interposes (`native/app_shim.c`).
+        let interposes = |l: &str| l.rsplit('/').next().is_some_and(|n| n.starts_with("app_shim-"));
+        sim_core::dyld::past_boot(&mut env, &booted_with, &shaper.display().to_string(), interposes)?;
+    }
+    Ok(env)
+}
+
 /// Launches `bundle` with `args` and `env` (`restart` terminates a running instance first),
 /// refusing at once an app SpringBoard last refused as being updated: `launch`, and `ui_updates`'
 /// relaunch.
 fn launch_app(d: &Device, bundle: &str, args: &[String], env: &[(String, String)], restart: bool) -> Result<i32, String> {
     refuse_being_updated(d, bundle)?;
     let udid = d.udid();
+    let env = past_boot(d, env)?;
     settle_home_press(&udid);
     let boot = || sim_coresim::procs::launchd_sim(&udid);
-    d.launch_with(bundle, args, env, restart)
+    d.launch_with(bundle, args, &env, restart)
         .inspect(|&pid| crate::observe_ios::launched(&udid, pid))
         .inspect_err(|e| with_being_updated(|b| b.note(&udid, bundle, e, Instant::now(), boot)))
         .map_err(err)
@@ -778,11 +803,11 @@ type LaunchEnv = Vec<(String, String)>;
 fn relaunch_launch(running: &sim_debug::process::ProcArgs, tracer: &std::path::Path) -> Result<(Vec<String>, LaunchEnv), String> {
     let args = running.argv.iter().skip(1).cloned().collect();
     let mut env = Vec::new();
-    if let Some(inserted) = running.var("DYLD_INSERT_LIBRARIES") {
-        let kept: Vec<&str> = inserted.split(':').filter(|l| !l.is_empty() && !l.contains(crate::ui_trace::HELPER_NAME)).collect();
-        if !kept.is_empty() {
-            env.push(("DYLD_INSERT_LIBRARIES".to_owned(), kept.join(":")));
-        }
+    // Those the shaper loaded for it too, on a device booted with the shaper (`dyld::past_boot`).
+    let inserted = [sim_core::dyld::VAR, sim_core::dyld::SHAPER_LOADS].into_iter().filter_map(|v| running.var(v));
+    let kept: Vec<&str> = inserted.flat_map(sim_core::dyld::entries).filter(|l| !l.contains(crate::ui_trace::HELPER_NAME)).collect();
+    if !kept.is_empty() {
+        env.push((sim_core::dyld::VAR.to_owned(), kept.join(":")));
     }
     if let Some(profile) = running.var(sim_netshape::PROFILE_ENV) {
         env.push((sim_netshape::PROFILE_ENV.to_owned(), profile.to_owned()));
@@ -873,6 +898,8 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
             let (control, relaunched) = if relaunch && !matches!(control.ready(), Ok(true)) {
                 refuse_being_updated(&device, &app)?;
                 let (args, env) = relaunch_launch(&running, &ui_tracer(&device)?)?;
+                // Refused here, before the app is terminated.
+                past_boot(&device, &env)?;
                 let mut steps = DeviceRelaunch { device: &device, app: &app, args, env };
                 ui_trace::ensure_traced(&app, control, true, &mut steps, ui_trace::RELAUNCH_READY_TIMEOUT, &mut std::thread::sleep)?
             } else {

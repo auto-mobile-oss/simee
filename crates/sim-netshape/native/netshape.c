@@ -1741,6 +1741,22 @@ static const struct sockaddr *my_dnssd_get_address(dnssd_getaddrinfo_result_t re
 }
 DYLD_INTERPOSE(my_dnssd_get_address, dnssd_getaddrinfo_result_get_address)
 
+/// Loads the libraries a launch names in SIMEE_INSERT (`:`-separated). On a device booted with the
+/// shaper, launchd gives every process the shaper's DYLD_INSERT_LIBRARIES in place of the launch's own
+/// (#5299), and other variables as the launch had them.
+static void load_named(const char *list) {
+    char path[PATH_MAX];
+    while (*list) {
+        size_t n = strcspn(list, ":");
+        if (n && n < sizeof path) {
+            memcpy(path, list, n);
+            path[n] = 0;
+            if (!dlopen(path, RTLD_NOW | RTLD_GLOBAL)) fprintf(stderr, "simee: %s\n", dlerror());
+        }
+        list += n + (list[n] == ':');
+    }
+}
+
 __attribute__((constructor)) static void netshape_init(void) {
     pthread_atfork(NULL, NULL, after_fork);
     atomic_store_explicit(&g_ready, 1, memory_order_release);
@@ -1754,6 +1770,8 @@ __attribute__((constructor)) static void netshape_init(void) {
             close(fd);
         }
     }
+    const char *named = getenv("SIMEE_INSERT");
+    if (named) load_named(named);
 }
 
 #endif // NETSHAPE_INJECTED
