@@ -29,11 +29,12 @@ minutes. On `ubuntu-latest` it:
    the job summary, and uploads `bench/results/` as the `bench-linux-kvm` artifact;
 5. on `main` only, for the nightly suite, the `history` job records the run (see "History and regressions").
 
-A manual run picks a suite. `nightly` is the scheduled run. The other two answer #4812's remaining rows and never
+A manual run picks a suite. `nightly` is the scheduled run. The others answer #4812's remaining rows and never
 enter the history:
 
 ```bash
 gh workflow run bench-linux.yml -f suite=one-device     # adds --scroll-apk, --taps 60 and --io
+gh workflow run bench-linux.yml -f suite=one-device-lavapipe   # the board, `stock` and `stock-lavapipe` (-gpu lavapipe); frames only
 gh workflow run bench-linux.yml -f suite=four-devices   # --devices 4: boots, memory and idle CPU of four at once
 ```
 

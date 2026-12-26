@@ -53,7 +53,8 @@
 #
 # Arms: `emu` (the default; its column is `emu-kvm`), emu with QEMU running the CPU (EMU_X86_BOARD=qemu); `native`, emu on
 # its own x86 board, no QEMU (EMU_X86_BOARD=native; column `emu-native`, #4812); and `stock`, the SDK
-# emulator at $ANDROID_HOME/emulator/emulator (column `SDK emulator`). With several, each round runs every
+# emulator at $ANDROID_HOME/emulator/emulator (column `SDK emulator`); `stock-lavapipe` is the same with
+# `-gpu lavapipe`, the software renderer emu uses. What each arm drew with is in <out>/renderers.txt. With several, each round runs every
 # arm in turn, each round starting one arm later (emu, stock; stock, emu; ...), so drift on
 # the runner falls on every arm alike. --api/--tag pick system-images/android-N/TAG/x86_64 (TAG
 # default); --gpu MODE passes -gpu MODE to every arm's boots (emu renders on SwiftShader in software
@@ -208,7 +209,7 @@ case $gpu in *[!a-z0-9_]*) bench_die "--gpu $gpu: expected a mode such as swifts
 read -r -a arm_list <<<"$arms"
 [ ${#arm_list[@]} -gt 0 ] || bench_die "--arms needs one or more of emu, native and stock"
 for a in "${arm_list[@]}"; do
-  case $a in emu | native | stock) ;; *) bench_die "--arms: $a is not emu, native or stock" ;; esac
+  case $a in emu | native | stock | stock-lavapipe) ;; *) bench_die "--arms: $a is not emu, native, stock or stock-lavapipe" ;; esac
 done
 [ "$devices" -ge 1 ] || bench_die "--devices needs 1 or more"
 [ "$devices" = 1 ] || [ "$io$taps$scroll_apk" = 00 ] || bench_die "--devices $devices measures boots, memory and idle CPU only: no --io, --taps or --scroll-apk"
@@ -243,7 +244,7 @@ fi
 if ! { [ -r /dev/kvm ] && [ -w /dev/kvm ]; }; then bench_skip "no usable /dev/kvm (the workflow's enable-kvm step opens it)"; fi
 android_env
 image_dir "$image"
-case " ${arm_list[*]} " in *" stock "*) stock_ready ;; *) ;; esac
+case " ${arm_list[*]} " in *" stock"*) stock_ready ;; *) ;; esac
 for ((i = 0; i < devices; i++)); do android_port $((port + 2 * i)); done
 bench_start linux-kvm
 emu_ready
@@ -298,7 +299,7 @@ bench_log "runner profile recorded (load $(load1))"
 
 # The arms' columns: emu keeps `emu-kvm`, the name the nightly history records.
 label_of() {
-  case $1 in stock) echo "SDK emulator" ;; native) echo emu-native ;; *) echo emu-kvm ;; esac
+  case $1 in stock) echo "SDK emulator" ;; stock-lavapipe) echo "SDK emulator on lavapipe" ;; native) echo emu-native ;; *) echo emu-kvm ;; esac
 }
 field() { printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
 # pss_mb PID...: proportional set size of each process and its descendants, MB.
@@ -344,15 +345,30 @@ exit_rates() {
     NR == 1 { split($0, a); next }
     { split("all port_I/O MMIO halt host_interrupt", k); for (i = 1; i <= 5; i++) printf "%s %.0f\n", k[i], ($i - a[i]) / t }')
 }
+is_stock() { [[ $1 == stock* ]]; }
+# note_renderer ARM LOG: what the arm drew with and how much memory its guest got, once per arm, in <out>/renderers.txt:
+# the renderer's own lines in the emulator's log, and the guest's GLES, HWUI and Vulkan choices.
+note_renderer() {
+  local out="$BENCH_OUT/renderers.txt"
+  mkdir -p "$BENCH_OUT"
+  grep -qxF "== $(label_of "$1")" "$out" 2>/dev/null && return 0
+  {
+    echo "== $(label_of "$1")"
+    grep -iE 'Selecting Vulkan device|Graphics (Adapter|API)|Using ICD|ICD set|gpu mode|GPU emulation|Increasing RAM|swangle|swiftshader|lavapipe' "$2" | cut -c1-300 | head -20
+    BENCH_CALL_TIMEOUT=20 with_timeout "$BENCH_ADB" -s "emulator-$port" shell \
+      'dumpsys SurfaceFlinger | grep -m2 -E "GLES|RenderEngine"; getprop | grep -E "hwui.renderer|hardware.(egl|vulkan|gltransport)"; grep MemTotal /proc/meminfo'
+  } </dev/null 2>&1 | tee -a "$out" >&2
+}
 gpu_args=()
 [ -n "$gpu" ] && gpu_args=(-gpu "$gpu")
 # arm_how ARM PHASE: how android_boot is to start ARM (arm_boot) and its own arguments (arm_args).
 arm_how() {
   local arm=$1 phase=$2 how extra=()
   case $arm in
-    stock)
+    stock | stock-lavapipe)
       how=stock
       [ "$phase" = warm ] && extra=(-no-snapshot-load)
+      [ "$arm" = stock ] || extra+=(-gpu lavapipe)
       ;;
     # A QEMU that can't run: this arm must not start one.
     native) how="emu:EMU_X86_BOARD=native,EMU_QEMU=/nonexistent" ;;
@@ -379,7 +395,7 @@ keep_failed_boot() {
   with_timeout "$BENCH_ADB" -s "emulator-$4" shell 'for t in $(ls -t /data/tombstones/* | grep -v pb$ | head -4); do echo "== $t"; head -60 $t; done' >"$dir/tombstones.txt" 2>&1
   # shellcheck disable=SC2046 # one argument per PID
   ps -L -o pid,tid,time,stat,wchan:32,comm $(printf -- '-p %s ' $(tree_pids "$5")) >"$dir/threads.txt" 2>&1
-  [ "$2" = stock ] || BENCH_CALL_TIMEOUT=20 with_timeout "$BENCH_SIMEE" screenshot "$3" "$dir/screen.png" >"$dir/screenshot.txt" 2>&1
+  is_stock "$2" || BENCH_CALL_TIMEOUT=20 with_timeout "$BENCH_SIMEE" screenshot "$3" "$dir/screen.png" >"$dir/screenshot.txt" 2>&1
   bench_log "kept the failed boot's logs in $dir"
 }
 # boot ARM AVD PHASE: one boot with `-accel on`; records its two times and peak RSS under PHASE.
@@ -552,7 +568,7 @@ boot_all() {
   for ((i = 0; i < n; i++)); do
     [ -n "${done_at[i]}" ] || keep_failed_boot "$phase-$BENCH_ROUND-$arm-$i" "$arm" "${avds[i]}" $((port + 2 * i)) "${many_pids[i]}" "$BENCH_WORK/$phase-$BENCH_ROUND-$arm-$i.log"
   done
-  if [ "$arm" != stock ]; then
+  if ! is_stock "$arm"; then
     for ((i = 0; i < n; i++)); do
       avd=$(emu_not_simees_renderer "$BENCH_WORK/$phase-$BENCH_ROUND-$arm-$i.log") && bench_die "$arm didn't run simee's renderer: $avd"
     done
@@ -610,6 +626,7 @@ measure() {
     avd_delete "$avd"
     return 0
   fi
+  note_renderer "$arm" "$BENCH_WORK/warm-$BENCH_ROUND-$arm.log"
   bench_log "round $BENCH_ROUND $arm: settling ${settle} s"
   sleep "$settle"
   bench_sample "$label" "memory: RSS of the process tree, MB" "$(rss_mb "$BOOT_PID")"
@@ -627,14 +644,14 @@ measure() {
     "$(awk -v a="$c0" -v b="$c1" -v t0="$u0" -v t1="$u1" 'BEGIN { printf "%.1f", (b - a) * 100 / (t1 - t0) }')"
   # `simee screenshot` reads emu's display socket, so it is measured on emu's arms only; adb on every arm.
   : >"$BENCH_WORK/shots-simee.txt"
-  if [ "$arm" != stock ]; then
+  if ! is_stock "$arm"; then
     # A first call warms the path (the server's first frame); it isn't counted.
     with_timeout "$BENCH_SIMEE" screenshot "$avd" "$BENCH_WORK/shot.png" >/dev/null 2>&1
     time_calls "$shots" "$BENCH_SIMEE" screenshot "$avd" "$BENCH_WORK/shot.png" >"$BENCH_WORK/shots-simee.txt"
   fi
   time_calls "$shots" "$BENCH_ADB" -s "emulator-$port" exec-out screencap -p >"$BENCH_WORK/shots-adb.txt"
   for kind in simee adb; do
-    [ "$kind" = simee ] && [ "$arm" = stock ] && continue
+    [ "$kind" = simee ] && is_stock "$arm" && continue
     n=$(wc -l <"$BENCH_WORK/shots-$kind.txt")
     if [ "$n" -gt 0 ]; then
       bench_sample "$label" "screenshot via $kind: p50, ms" "$(pct 50 <"$BENCH_WORK/shots-$kind.txt")"
@@ -653,7 +670,7 @@ measure() {
     bench_sample "$label" "frames rendered" "$(jank_field frames "$jank_line")"
     [ -z "$scroll_apk" ] || scroll "$arm" "$label"
   fi
-  [ "$taps" = 0 ] || [ "$arm" = stock ] || tap_frames "$arm" "$label" "$avd"
+  [ "$taps" = 0 ] || is_stock "$arm" || tap_frames "$arm" "$label" "$avd"
   [ "$io" = 0 ] || disk_net "$label"
   android_stop "$BOOT_PID" "$port"
   avd_delete "$avd"
@@ -725,10 +742,10 @@ for arm in "${arm_list[@]}"; do
   metrics=("cold boot: launch until sys.boot_completed, s" "warm boot: launch until sys.boot_completed, s"
     "memory: RSS of the process tree, MB" "memory: PSS of the process tree, MB"
     "idle host CPU over ${window} s, % of one core" "screenshot via adb: p50, ms")
-  [ "$arm" != stock ] && metrics+=("screenshot via simee: p50, ms")
+  is_stock "$arm" || metrics+=("screenshot via simee: p50, ms")
   [ "$jank" -gt 0 ] && metrics+=("frame time p50, ms")
   [ "$jank" -gt 0 ] && [ -n "$scroll_apk" ] && metrics+=("Compose scroll: frame time p50, ms")
-  [ "$taps" -gt 0 ] && [ "$arm" != stock ] && metrics+=("tap to the first changed frame: median, ms")
+  [ "$taps" -gt 0 ] && ! is_stock "$arm" && metrics+=("tap to the first changed frame: median, ms")
   [ "$io" = 1 ] && metrics+=("disk read, MiB/s" "network to the guest, MiB/s")
   [ "$devices" = 1 ] || metrics=("$devices devices, cold boot: launch until all booted, s" "$devices devices, warm boot: launch until all booted, s"
     "$devices devices, memory: PSS of all, MB" "$devices devices, idle host CPU over ${window} s, % of one core")

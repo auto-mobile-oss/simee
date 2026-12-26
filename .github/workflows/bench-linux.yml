@@ -36,7 +36,7 @@ on:
         description: What to measure
         default: nightly
         type: choice
-        options: [nightly, one-device, four-devices]
+        options: [nightly, one-device, one-device-lavapipe, four-devices]
       runners:
         description: Runners to repeat it on, each with its own result
         default: "1"
@@ -70,7 +70,7 @@ jobs:
   # The Compose list the one-device suite scrolls: a release build of a sample with 500 rows.
   scroll-app:
     name: Compose sample
-    if: inputs.suite == 'one-device'
+    if: startsWith(inputs.suite, 'one-device')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -161,7 +161,7 @@ jobs:
       - run: target/release/emu -accel-check
       - if: env.SUITE == 'one-device'
         run: cargo build --locked --release -p simee-api --example input_latency
-      - if: env.SUITE == 'one-device'
+      - if: startsWith(env.SUITE, 'one-device')
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: scroll-app
@@ -204,6 +204,11 @@ jobs:
             2) arms="emu stock native" ;;
             *) arms="stock native emu" ;;
           esac
+          # simee's board against the stock emulator on the renderer nearest to simee's, and on its own choice.
+          if [ "$SUITE" = one-device-lavapipe ]; then
+            [ "$STOCK" = success ] || { echo "the stock emulator didn't install"; exit 1; }
+            arms=${arms/emu/stock-lavapipe}
+          fi
           if [ "$STOCK" = success ]; then
             export ANDROID_HOME="$RUNNER_TEMP/stock-sdk" ANDROID_SDK_ROOT="$RUNNER_TEMP/stock-sdk"
           else
@@ -213,6 +218,7 @@ jobs:
           suite=()
           case "$SUITE" in
             one-device) suite=(--scroll-apk "$RUNNER_TEMP/scroll.apk" --taps 60 --io) ;;
+            one-device-lavapipe) suite=(--scroll-apk "$RUNNER_TEMP/scroll.apk") ;;
             four-devices) suite=(--devices 4) ;;
             *) ;;
           esac
