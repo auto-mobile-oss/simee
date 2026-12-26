@@ -23,7 +23,8 @@ public class ProxyRace {
   public static void main(String[] args) throws Exception {
     Class<?> of = Class.forName(args[0]);
     int makers = Integer.parseInt(args[1]);
-    long until = System.nanoTime() + Long.parseLong(args[2]) * 1000000000L;
+    long began = System.nanoTime();
+    long until = began + Long.parseLong(args[2]) * 1000000000L;
     final InvocationHandler h = (p, m, a) -> null;
     final long[] counts = new long[makers];
     Thread[] ts = new Thread[makers];
@@ -37,12 +38,21 @@ public class ProxyRace {
       });
       ts[i].start();
     }
-    long gcs = 0;
-    while (System.nanoTime() < until) { Runtime.getRuntime().gc(); gcs++; }
+    long gcs = 0, said = began;
+    while (System.nanoTime() < until) {
+      Runtime.getRuntime().gc();
+      gcs++;
+      // A run that crashes has said how far it was.
+      if (System.nanoTime() - said >= 1000000000L) { said = System.nanoTime(); say("AT ", args[0], began, counts, gcs); }
+    }
     for (Thread t : ts) t.join();
+    say("DONE ", args[0], began, counts, gcs);
+  }
+  static void say(String what, String of, long began, long[] counts, long gcs) {
     long n = 0;
     for (long c : counts) n += c;
-    System.out.println("DONE " + args[0] + " proxies=" + n + " methods=" + n * 200 + " gcs=" + gcs);
+    System.out.println(what + of + " ms=" + (System.nanoTime() - began) / 1000000 + " proxies=" + n + " gcs=" + gcs);
+    System.out.flush();
   }
 }
 '''
