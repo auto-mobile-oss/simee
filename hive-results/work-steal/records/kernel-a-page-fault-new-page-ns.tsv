@@ -1,0 +1,10 @@
+1	qemu	kernel: a page fault, new page, ns	18328.403	
+2	qemu	kernel: a page fault, new page, ns	15507.942	
+3	qemu	kernel: a page fault, new page, ns	14996.032	
+4	qemu	kernel: a page fault, new page, ns	15168.873	
+5	qemu	kernel: a page fault, new page, ns	16284.674	
+1	soft	kernel: a page fault, new page, ns	10594.779	
+2	soft	kernel: a page fault, new page, ns	11233.306	
+3	soft	kernel: a page fault, new page, ns	13679.131	
+4	soft	kernel: a page fault, new page, ns	10910.091	
+5	soft	kernel: a page fault, new page, ns	9817.919	

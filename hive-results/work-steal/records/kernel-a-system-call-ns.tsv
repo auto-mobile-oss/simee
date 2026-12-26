@@ -1,0 +1,10 @@
+1	qemu	kernel: a system call, ns	512.946	
+2	qemu	kernel: a system call, ns	476.157	
+3	qemu	kernel: a system call, ns	519.926	
+4	qemu	kernel: a system call, ns	556.003	
+5	qemu	kernel: a system call, ns	915.669	
+1	soft	kernel: a system call, ns	303.388	
+2	soft	kernel: a system call, ns	349.322	
+3	soft	kernel: a system call, ns	360.234	
+4	soft	kernel: a system call, ns	373.405	
+5	soft	kernel: a system call, ns	302.9	

@@ -1,0 +1,10 @@
+1	qemu	adb shell echo, ms	150.63207450020855	
+2	qemu	adb shell echo, ms	141.7778274999364	
+3	qemu	adb shell echo, ms	140.82935499936866	
+4	qemu	adb shell echo, ms	143.15244349927525	
+5	qemu	adb shell echo, ms	136.93243299985625	
+1	soft	adb shell echo, ms	121.28137600029731	
+2	soft	adb shell echo, ms	131.36813749952125	
+3	soft	adb shell echo, ms	119.46699549935147	
+4	soft	adb shell echo, ms	146.0783780003112	
+5	soft	adb shell echo, ms	134.0087560001848	

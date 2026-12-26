@@ -1,0 +1,10 @@
+1	qemu	a shell loop of 100,000, ms	7503.952148999815	
+2	qemu	a shell loop of 100,000, ms	9029.80095300154	
+3	qemu	a shell loop of 100,000, ms	7363.078333000885	
+4	qemu	a shell loop of 100,000, ms	6699.746815000253	
+5	qemu	a shell loop of 100,000, ms	7275.008425000124	
+1	soft	a shell loop of 100,000, ms	2789.97743599939	
+2	soft	a shell loop of 100,000, ms	2870.6948710005236	
+3	soft	a shell loop of 100,000, ms	2854.022272998918	
+4	soft	a shell loop of 100,000, ms	3010.8764820015494	
+5	soft	a shell loop of 100,000, ms	2602.7100600003905	

@@ -1,0 +1,11 @@
+round	arm	name	gate	load	steal_percent_until_booted	seconds	steal_s	steal_percent	host_mb_first	host_mb_last	changes	least_available_mb	stalled_for_memory_s
+1	qemu	work-qemu-1	passed after 25 s	1.91357421875	0.046	310.8	0.44	0.035	8035	8035	0	2925	0.05
+1	soft	work-soft-1	passed after 6 s	1.94775390625	0.032	215.0	0.22	0.026	8035	8035	0	3707	0.03
+2	soft	work-soft-2	passed after 15 s	1.97607421875	0.037	215.4	0.22	0.026	8035	8035	0	3703	0.0
+2	qemu	work-qemu-2	passed after 15 s	1.90966796875	0.446	355.2	6.14	0.432	8035	8035	0	2971	0.01
+3	qemu	work-qemu-3	passed after 20 s	1.89501953125	0.049	315.2	0.45	0.036	8035	8035	0	2961	0.02
+3	soft	work-soft-3	passed after 11 s	1.85205078125	0.039	225.6	0.26	0.029	8035	8035	0	3707	0.0
+4	soft	work-soft-4	passed after 11 s	1.84912109375	0.035	217.8	0.28	0.032	8035	8035	0	3700	0.0
+4	qemu	work-qemu-4	passed after 20 s	1.93603515625	0.038	317.3	0.38	0.03	8035	8035	0	2944	0.01
+5	qemu	work-qemu-5	passed after 5 s	1.98046875	0.048	334.4	0.4	0.03	8035	8035	0	2889	0.02
+5	soft	work-soft-5-try2	passed	0.06689453125	0.017	228.2	0.12	0.013	8035	8035	0	3697	0.0

@@ -1,0 +1,1724 @@
+--- 2026-12-26T20:11:29Z work
+[20:11:29] work on 6.1.189, 4 CPUs, 7 GB, 35G free; tree 0ae72560775c7e8c8ac20ab599144f1bec65ec17
+[20:11:29] provision-work
+SDK: /workspaces/x86-hive/sdk
+have platform-tools
+have system-images;android-36;default;x86_64
+have QEMU 11.1 (/workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64)
+have renderer (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64: simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+have renderer fork simee-2026.12.27 (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64, over simee r37.3.10)
+emu will use /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+SDK: /workspaces/x86-hive/sdk
+have renderer r37.3.10 (/workspaces/x86-hive/sdk/simee/renderer/37.3.10/lib64)
+have renderer fork simee-2026.12.27 (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64, over simee r37.3.10)
+emu will use /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+SDK: /workspaces/x86-hive/sdk
+have build-tools;36.0.0
+SDK: /workspaces/x86-hive/sdk
+have platforms;android-36
+created bench at /workspaces/x86-hive/avd/bench.avd
+[20:11:30] measuring: {"arms": "qemu soft", "rounds": "5", "windows": "", "loads": "", "gate": "yes", "prepare": "soft", "check": "3"}
+[20:12:31] the host has 8035 MB, and had 8035 before it was asked for more
+[20:16:06] prepare: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:17:21] 0 soft | from a completed boot until it uses less than a core, s = 60.16
+[20:18:40] 0 soft | to stop, s = 1.448e-05
+[20:18:40] 0 soft | all vCPUs' counters at the end of epare: blocks, thousands = 9398
+[20:18:40] 0 soft | all vCPUs' counters at the end of epare: lookups, thousands = 7.214e+04
+[20:18:40] 0 soft | all vCPUs' counters at the end of epare: entries, thousands = 1.482e+05
+[20:21:01] warm-qemu: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:21:01] warm-up, not counted: qemu: 138.9 s
+[20:21:11] 0 qemu | to stop, s = 10.3
+[20:21:12] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.14, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:23:00] warm-soft: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:23:00] warm-up, not counted: soft: 77.5 s
+[20:23:00] 0 soft | to stop, s = 0.1191
+[20:23:00] 0 soft | all vCPUs' counters at the end of -soft: blocks, thousands = 4170
+[20:23:00] 0 soft | all vCPUs' counters at the end of -soft: lookups, thousands = 2.011e+04
+[20:23:00] 0 soft | all vCPUs' counters at the end of -soft: entries, thousands = 3.644e+04
+[20:23:02] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.91, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:25:05] work-qemu-1: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:26:26] 1 qemu | from a completed boot until it uses less than a core, s = 65.55
+[20:26:30] 1 qemu | adb shell echo, ms = 150.6
+[20:26:32] 1 qemu | adb shell getprop, ms = 205.7
+[20:26:35] 1 qemu | adb shell pm list packages, ms = 488.5
+[20:26:38] 1 qemu | adb shell am start, ms = 492.8
+[20:26:40] 1 qemu | adb shell dumpsys activity, ms = 285.5
+[20:26:44] 1 qemu | adb push, MiB/s = 46.22
+[20:26:48] 1 qemu | adb pull, MiB/s = 54.09
+[20:27:20] 1 qemu | a shell loop of 100,000, ms = 7504
+[20:27:25] 1 qemu | 4 md5 of 64 MiB at once, ms = 1215
+[20:27:48] 1 qemu | integer: xorshift and multiply, ns = 2.522
+[20:27:48] 1 qemu | integer: the same on 4 threads, ns = 3.301
+[20:27:48] 1 qemu | integer: 64 bit division, ns = 12.5
+[20:27:48] 1 qemu | integer: quicksort, an element, ns = 177.5
+[20:27:48] 1 qemu | integer: libc's qsort, an element, ns = 581.7
+[20:27:48] 1 qemu | integer: a call and return, ns = 8.257
+[20:27:48] 1 qemu | integer: a call through a table, ns = 11.47
+[20:27:48] 1 qemu | integer: a bytecode interpreter's step, ns = 12.54
+[20:27:48] 1 qemu | integer: a bytecode step, operations 32 bytes apart, ns = 8.098
+[20:27:48] 1 qemu | strings: repe cmpsw of 16 characters, ns = 111.7
+[20:27:48] 1 qemu | strings: the same in a loop, ns = 219.6
+[20:27:48] 1 qemu | integer: a SHA-256 round in C, ns = 7.055
+[20:27:48] 1 qemu | floating point: scalar, a step of an orbit, ns = 90.8
+[20:27:48] 1 qemu | floating point: SSE matrix product, a multiply-add, ns = 15.23
+[20:27:48] 1 qemu | floating point: the same on 4 threads, ns = 15.88
+[20:27:48] 1 qemu | floating point: libm's sin, exp and pow, ns = 955.4
+[20:27:48] 1 qemu | memory: copy 32 MiB, a KiB, ns = 492
+[20:27:48] 1 qemu | memory: copy 4 KiB, a KiB, ns = 461.9
+[20:27:48] 1 qemu | memory: copy 64 bytes, ns = 49.88
+[20:27:48] 1 qemu | memory: set 32 MiB, a KiB, ns = 139.8
+[20:27:48] 1 qemu | memory: strlen and strchr of 1 KiB, ns = 4834
+[20:27:48] 1 qemu | kernel: a system call, ns = 512.9
+[20:27:48] 1 qemu | kernel: clock_gettime, ns = 81.23
+[20:27:48] 1 qemu | kernel: a byte through a pipe to a process and back, ns = 4.033e+05
+[20:27:48] 1 qemu | kernel: a page fault, new page, ns = 1.833e+04
+[20:27:48] 1 qemu | kernel: mprotect twice, ns = 2.264e+04
+[20:27:48] 1 qemu | kernel: fork and exit, ns = 3.44e+07
+[20:27:48] 1 qemu | kernel: fork and exec of true, ns = 1.246e+08
+[20:27:48] 1 qemu | threads: an atomic add, alone, ns = 13.73
+[20:27:48] 1 qemu | threads: an atomic add, 4 at once, ns = 104.3
+[20:27:48] 1 qemu | threads: a mutex, 4 at once, ns = 639.6
+[20:27:48] 1 qemu | memory: a random load in 256 KiB, ns = 9.772
+[20:27:48] 1 qemu | memory: a random load in 4 MiB, ns = 23.48
+[20:27:48] 1 qemu | memory: a random load in 64 MiB, ns = 131
+[20:27:49] 1 qemu | new code: dlopen, ms = 16.07
+[20:27:49] 1 qemu | new code: first run, a function, ns = 1.019e+05
+[20:27:49] 1 qemu | new code: second run, ns = 4.247e+04
+[20:27:49] 1 qemu | new code: later runs, ns = 759.3
+[20:27:49] 1 qemu | new code: dlopen, ms = 3.19
+[20:27:49] 1 qemu | new code: first run, a function, ns = 974.8
+[20:27:49] 1 qemu | new code: second run, ns = 851
+[20:27:49] 1 qemu | new code: later runs, ns = 739.8
+[20:27:49] 1 qemu | new code: dlopen, ms = 2.679
+[20:27:49] 1 qemu | new code: first run, a function, ns = 974.2
+[20:27:49] 1 qemu | new code: second run, ns = 699.4
+[20:27:49] 1 qemu | new code: later runs, ns = 735.4
+[20:27:55] 1 qemu | java: hash maps and strings, first pass, ms = 75.53
+[20:27:55] 1 qemu | java: hash maps and strings, later passes, ms = 24.73
+[20:27:55] 1 qemu | java: sorting strings, first pass, ms = 45.28
+[20:27:55] 1 qemu | java: sorting strings, later passes, ms = 43.32
+[20:27:55] 1 qemu | java: arithmetic on arrays, first pass, ms = 59.29
+[20:27:55] 1 qemu | java: arithmetic on arrays, later passes, ms = 21.97
+[20:27:55] 1 qemu | java: allocating trees, first pass, ms = 30.82
+[20:27:55] 1 qemu | java: allocating trees, later passes, ms = 11.79
+[20:28:01] 1 qemu | adb install of a 4 MB app, s = 1.597
+[20:28:05] 1 qemu | adb install of a 39 MB app, s = 2.182
+[20:28:09] 1 qemu | dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s = 4.065
+[20:28:09] qemu dev.jasonpearson.automobile.killprofilefixture: Job running. To cancel it, run 'pm art cancel 9c01c22d-714b-4824-a966-9e83a9b259ef' in a separate shell. [dev.jasonpearson.automobile.killprofilefixture] DexContainerFileDexoptResult{dexContainerFile=/data/app/~~4EWHEVpIWN3QsxnWwVFq1Q==/dev.jasonpearson.automobile.killprofilefixture-WgTJ-nUh7a7IA26zvg5Gdg==/base.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=verify, status=PERFORMED, dex2oatWallTimeMillis=3358, dex2oatCpuTimeMillis=5580, sizeBytes=11377184, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[20:28:27] 1 qemu | dex2oat: the launcher to `speed`, s = 18.26
+[20:28:27] qemu com.android.launcher3: Job running. To cancel it, run 'pm art cancel 1191d698-da1b-4c47-8c50-2471fe7e51d6' in a separate shell. [com.android.launcher3] DexContainerFileDexoptResult{dexContainerFile=/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=speed, status=PERFORMED, dex2oatWallTimeMillis=17770, dex2oatCpuTimeMillis=58580, sizeBytes=19757172, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[20:28:27] 1 qemu | the guest's clock against the host's, % = 99.81
+[20:28:27] 1 qemu | the host's own other guests took, s of CPU = 0.44
+[20:28:38] 1 qemu | to stop, s = 10.45
+[20:28:40] waiting for a quiet host (1 of 900 s): load: the 1-minute load is 2.12, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:29:54] work-soft-1: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:30:49] 1 soft | from a completed boot until it uses less than a core, s = 40.33
+[20:30:53] 1 soft | adb shell echo, ms = 121.3
+[20:30:55] 1 soft | adb shell getprop, ms = 220.2
+[20:30:58] 1 soft | adb shell pm list packages, ms = 433.3
+[20:31:01] 1 soft | adb shell am start, ms = 624.7
+[20:31:03] 1 soft | adb shell dumpsys activity, ms = 323.8
+[20:31:06] 1 soft | adb push, MiB/s = 90.94
+[20:31:08] 1 soft | adb pull, MiB/s = 92.55
+[20:31:19] 1 soft | a shell loop of 100,000, ms = 2790
+[20:31:23] 1 soft | 4 md5 of 64 MiB at once, ms = 1169
+[20:31:46] 1 soft | integer: xorshift and multiply, ns = 1.68
+[20:31:46] 1 soft | integer: the same on 4 threads, ns = 1.953
+[20:31:46] 1 soft | integer: 64 bit division, ns = 8.005
+[20:31:46] 1 soft | integer: quicksort, an element, ns = 122.2
+[20:31:46] 1 soft | integer: libc's qsort, an element, ns = 423.3
+[20:31:46] 1 soft | integer: a call and return, ns = 4.915
+[20:31:46] 1 soft | integer: a call through a table, ns = 10.21
+[20:31:46] 1 soft | integer: a bytecode interpreter's step, ns = 84.28
+[20:31:46] 1 soft | integer: a bytecode step, operations 32 bytes apart, ns = 14.56
+[20:31:46] 1 soft | strings: repe cmpsw of 16 characters, ns = 33.5
+[20:31:46] 1 soft | strings: the same in a loop, ns = 87.61
+[20:31:46] 1 soft | integer: a SHA-256 round in C, ns = 6.136
+[20:31:46] 1 soft | floating point: scalar, a step of an orbit, ns = 14.99
+[20:31:46] 1 soft | floating point: SSE matrix product, a multiply-add, ns = 0.375
+[20:31:46] 1 soft | floating point: the same on 4 threads, ns = 0.455
+[20:31:46] 1 soft | floating point: libm's sin, exp and pow, ns = 134.9
+[20:31:46] 1 soft | memory: copy 32 MiB, a KiB, ns = 381.4
+[20:31:46] 1 soft | memory: copy 4 KiB, a KiB, ns = 185.8
+[20:31:46] 1 soft | memory: copy 64 bytes, ns = 24.44
+[20:31:46] 1 soft | memory: set 32 MiB, a KiB, ns = 85.54
+[20:31:46] 1 soft | memory: strlen and strchr of 1 KiB, ns = 2187
+[20:31:46] 1 soft | kernel: a system call, ns = 303.4
+[20:31:46] 1 soft | kernel: clock_gettime, ns = 77.64
+[20:31:46] 1 soft | kernel: a byte through a pipe to a process and back, ns = 2.98e+05
+[20:31:46] 1 soft | kernel: a page fault, new page, ns = 1.059e+04
+[20:31:46] 1 soft | kernel: mprotect twice, ns = 1.15e+04
+[20:31:46] 1 soft | kernel: fork and exit, ns = 2.227e+07
+[20:31:46] 1 soft | kernel: fork and exec of true, ns = 1.272e+08
+[20:31:46] 1 soft | threads: an atomic add, alone, ns = 7.138
+[20:31:46] 1 soft | threads: an atomic add, 4 at once, ns = 60.6
+[20:31:46] 1 soft | threads: a mutex, 4 at once, ns = 410.5
+[20:31:46] 1 soft | memory: a random load in 256 KiB, ns = 13.95
+[20:31:46] 1 soft | memory: a random load in 4 MiB, ns = 67.95
+[20:31:46] 1 soft | memory: a random load in 64 MiB, ns = 215
+[20:31:47] 1 soft | new code: dlopen, ms = 18.56
+[20:31:47] 1 soft | new code: first run, a function, ns = 3.926e+04
+[20:31:47] 1 soft | new code: second run, ns = 1.236e+04
+[20:31:47] 1 soft | new code: later runs, ns = 809.7
+[20:31:47] 1 soft | new code: dlopen, ms = 1.912
+[20:31:47] 1 soft | new code: first run, a function, ns = 2.708e+04
+[20:31:47] 1 soft | new code: second run, ns = 1.279e+04
+[20:31:47] 1 soft | new code: later runs, ns = 598.1
+[20:31:48] 1 soft | new code: dlopen, ms = 2.094
+[20:31:48] 1 soft | new code: first run, a function, ns = 2.527e+04
+[20:31:48] 1 soft | new code: second run, ns = 1.166e+04
+[20:31:48] 1 soft | new code: later runs, ns = 679.9
+[20:31:52] 1 soft | java: hash maps and strings, first pass, ms = 73.76
+[20:31:52] 1 soft | java: hash maps and strings, later passes, ms = 20.02
+[20:31:52] 1 soft | java: sorting strings, first pass, ms = 35.91
+[20:31:52] 1 soft | java: sorting strings, later passes, ms = 33.03
+[20:31:52] 1 soft | java: arithmetic on arrays, first pass, ms = 66.08
+[20:31:52] 1 soft | java: arithmetic on arrays, later passes, ms = 4.998
+[20:31:52] 1 soft | java: allocating trees, first pass, ms = 31.16
+[20:31:52] 1 soft | java: allocating trees, later passes, ms = 7.888
+[20:31:56] 1 soft | adb install of a 4 MB app, s = 1.122
+[20:31:59] 1 soft | adb install of a 39 MB app, s = 1.73
+[20:32:03] 1 soft | dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s = 3.714
+[20:32:03] soft dev.jasonpearson.automobile.killprofilefixture: Job running. To cancel it, run 'pm art cancel 0f8c5fdf-7ab7-49a1-8d10-a586c3bfd21b' in a separate shell. [dev.jasonpearson.automobile.killprofilefixture] DexContainerFileDexoptResult{dexContainerFile=/data/app/~~MfkdFW9porUQFqdzHkV5Pw==/dev.jasonpearson.automobile.killprofilefixture-0gCRGFnlBPHUQAGVzCjdgw==/base.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=verify, status=PERFORMED, dex2oatWallTimeMillis=2761, dex2oatCpuTimeMillis=4390, sizeBytes=11377184, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[20:32:19] 1 soft | dex2oat: the launcher to `speed`, s = 15.84
+[20:32:19] soft com.android.launcher3: Job running. To cancel it, run 'pm art cancel af7214fd-0884-4882-8eb7-9ba315e83c93' in a separate shell. [com.android.launcher3] DexContainerFileDexoptResult{dexContainerFile=/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=speed, status=PERFORMED, dex2oatWallTimeMillis=15443, dex2oatCpuTimeMillis=52440, sizeBytes=19757172, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[20:32:19] 1 soft | the guest's clock against the host's, % = 100
+[20:32:19] 1 soft | the host's own other guests took, s of CPU = 0.22
+[20:32:20] 1 soft | to stop, s = 0.2172
+[20:32:20] 1 soft | all vCPUs' counters at the end of oft-1: blocks, thousands = 9020
+[20:32:20] 1 soft | all vCPUs' counters at the end of oft-1: lookups, thousands = 6.046e+04
+[20:32:20] 1 soft | all vCPUs' counters at the end of oft-1: entries, thousands = 1.204e+05
+
+=== TABLE
+## work, 1 of 5 rounds, on Intel(R) Xeon(R) Processor @ 3.60GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | qemu | soft | soft / qemu |  |
+|---|---|---|---|---|
+| adb shell echo, ms | 150.6 (150.6) | 121.3 (121.3) | 0.81 | not all rounds yet |
+| adb shell pm list packages, ms | 488.5 (488.5) | 433.3 (433.3) | 0.89 | not all rounds yet |
+| adb push, MiB/s | 46.22 (46.22) | 90.94 (90.94) | 1.97 | not all rounds yet |
+| adb pull, MiB/s | 54.09 (54.09) | 92.55 (92.55) | 1.71 | not all rounds yet |
+| adb install of a 39 MB app, s | 2.182 (2.182) | 1.73 (1.73) | 0.79 | not all rounds yet |
+| dex2oat: the launcher to `speed`, s | 18.26 (18.26) | 15.84 (15.84) | 0.87 | not all rounds yet |
+| a shell loop of 100,000, ms | 7504 (7504) | 2790 (2790) | 0.37 | not all rounds yet |
+| 4 md5 of 64 MiB at once, ms | 1215 (1215) | 1169 (1169) | 0.96 | not all rounds yet |
+| integer: a bytecode interpreter's step, ns | 12.54 (12.54) | 84.28 (84.28) | 6.72 | not all rounds yet |
+| integer: a SHA-256 round in C, ns | 7.055 (7.055) | 6.136 (6.136) | 0.87 | not all rounds yet |
+| floating point: SSE matrix product, a multiply-add, ns | 15.23 (15.23) | 0.375 (0.375) | 0.02 | not all rounds yet |
+| floating point: libm's sin, exp and pow, ns | 955.4 (955.4) | 134.9 (134.9) | 0.14 | not all rounds yet |
+| memory: a random load in 64 MiB, ns | 131 (131) | 215 (215) | 1.64 | not all rounds yet |
+| kernel: a system call, ns | 512.9 (512.9) | 303.4 (303.4) | 0.59 | not all rounds yet |
+| kernel: a page fault, new page, ns | 1.833e+04 (1.833e+04) | 1.059e+04 (1.059e+04) | 0.58 | not all rounds yet |
+| kernel: fork and exec of true, ns | 1.246e+08 (1.246e+08) | 1.272e+08 (1.272e+08) | 1.02 | not all rounds yet |
+| new code: first run, a function, ns | 974.8 (974.8) | 2.708e+04 (2.708e+04) | 27.78 | not all rounds yet |
+| java: arithmetic on arrays, first pass, ms | 59.29 (59.29) | 66.08 (66.08) | 1.11 | not all rounds yet |
+| java: arithmetic on arrays, later passes, ms | 21.97 (21.97) | 4.998 (4.998) | 0.23 | not all rounds yet |
+| java: hash maps and strings, later passes, ms | 24.73 (24.73) | 20.02 (20.02) | 0.81 | not all rounds yet |
+| *Only to explain:* | | | | |
+| from a completed boot until it uses less than a core, s | 65.55 (65.55) | 40.33 (40.33) | 0.62 |  |
+| adb shell getprop, ms | 205.7 (205.7) | 220.2 (220.2) | 1.07 |  |
+| adb shell am start, ms | 492.8 (492.8) | 624.7 (624.7) | 1.27 |  |
+| adb shell dumpsys activity, ms | 285.5 (285.5) | 323.8 (323.8) | 1.13 |  |
+| integer: xorshift and multiply, ns | 2.522 (2.522) | 1.68 (1.68) | 0.67 |  |
+| integer: the same on 4 threads, ns | 3.301 (3.301) | 1.953 (1.953) | 0.59 |  |
+| integer: 64 bit division, ns | 12.5 (12.5) | 8.005 (8.005) | 0.64 |  |
+| integer: quicksort, an element, ns | 177.5 (177.5) | 122.2 (122.2) | 0.69 |  |
+| integer: libc's qsort, an element, ns | 581.7 (581.7) | 423.3 (423.3) | 0.73 |  |
+| integer: a call and return, ns | 8.257 (8.257) | 4.915 (4.915) | 0.60 |  |
+| integer: a call through a table, ns | 11.47 (11.47) | 10.21 (10.21) | 0.89 |  |
+| integer: a bytecode step, operations 32 bytes apart, ns | 8.098 (8.098) | 14.56 (14.56) | 1.80 |  |
+| strings: repe cmpsw of 16 characters, ns | 111.7 (111.7) | 33.5 (33.5) | 0.30 |  |
+| strings: the same in a loop, ns | 219.6 (219.6) | 87.61 (87.61) | 0.40 |  |
+| floating point: scalar, a step of an orbit, ns | 90.8 (90.8) | 14.99 (14.99) | 0.17 |  |
+| floating point: the same on 4 threads, ns | 15.88 (15.88) | 0.455 (0.455) | 0.03 |  |
+| memory: copy 32 MiB, a KiB, ns | 492 (492) | 381.4 (381.4) | 0.78 |  |
+| memory: copy 4 KiB, a KiB, ns | 461.9 (461.9) | 185.8 (185.8) | 0.40 |  |
+| memory: copy 64 bytes, ns | 49.88 (49.88) | 24.44 (24.44) | 0.49 |  |
+| memory: set 32 MiB, a KiB, ns | 139.8 (139.8) | 85.54 (85.54) | 0.61 |  |
+| memory: strlen and strchr of 1 KiB, ns | 4834 (4834) | 2187 (2187) | 0.45 |  |
+| kernel: clock_gettime, ns | 81.23 (81.23) | 77.64 (77.64) | 0.96 |  |
+| kernel: a byte through a pipe to a process and back, ns | 4.033e+05 (4.033e+05) | 2.98e+05 (2.98e+05) | 0.74 |  |
+| kernel: mprotect twice, ns | 2.264e+04 (2.264e+04) | 1.15e+04 (1.15e+04) | 0.51 |  |
+| kernel: fork and exit, ns | 3.44e+07 (3.44e+07) | 2.227e+07 (2.227e+07) | 0.65 |  |
+| threads: an atomic add, alone, ns | 13.73 (13.73) | 7.138 (7.138) | 0.52 |  |
+| threads: an atomic add, 4 at once, ns | 104.3 (104.3) | 60.6 (60.6) | 0.58 |  |
+| threads: a mutex, 4 at once, ns | 639.6 (639.6) | 410.5 (410.5) | 0.64 |  |
+| memory: a random load in 256 KiB, ns | 9.772 (9.772) | 13.95 (13.95) | 1.43 |  |
+| memory: a random load in 4 MiB, ns | 23.48 (23.48) | 67.95 (67.95) | 2.89 |  |
+| new code: dlopen, ms | 3.19 (3.19) | 2.094 (2.094) | 0.66 |  |
+| new code: second run, ns | 851 (851) | 1.236e+04 (1.236e+04) | 14.53 |  |
+| new code: later runs, ns | 739.8 (739.8) | 679.9 (679.9) | 0.92 |  |
+| java: hash maps and strings, first pass, ms | 75.53 (75.53) | 73.76 (73.76) | 0.98 |  |
+| java: sorting strings, first pass, ms | 45.28 (45.28) | 35.91 (35.91) | 0.79 |  |
+| java: sorting strings, later passes, ms | 43.32 (43.32) | 33.03 (33.03) | 0.76 |  |
+| java: allocating trees, first pass, ms | 30.82 (30.82) | 31.16 (31.16) | 1.01 |  |
+| java: allocating trees, later passes, ms | 11.79 (11.79) | 7.888 (7.888) | 0.67 |  |
+| adb install of a 4 MB app, s | 1.597 (1.597) | 1.122 (1.122) | 0.70 |  |
+| dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s | 4.065 (4.065) | 3.714 (3.714) | 0.91 |  |
+| the guest's clock against the host's, % | 99.81 (99.81) | 100 (100) | 1.00 |  |
+| the host's own other guests took, s of CPU | 0.44 (0.44) | 0.22 (0.22) | 0.50 |  |
+| to stop, s | 10.45 (10.45) | 0.2172 (0.2172) | 0.02 |  |
+| all vCPUs' counters at the end of oft-1: blocks, thousands | none | 9020 (9020) |  |  |
+| all vCPUs' counters at the end of oft-1: lookups, thousands | none | 6.046e+04 (6.046e+04) |  |  |
+| all vCPUs' counters at the end of oft-1: entries, thousands | none | 1.204e+05 (1.204e+05) |  |  |
+
+
+**Host: renderer**
+
+- qemu: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64
+- soft: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64
+
+**The guest's CPU, as emu says**
+
+- qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held
+- soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held
+
+**Guest: clock source**
+
+- qemu: tsc
+- soft: tsc
+
+**Guest: ro.hw_timeout_multiplier**
+
+- qemu: 10
+- soft: 10
+
+**Guest: CPU flags**
+
+- qemu: fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush acpi mmx fxsr sse sse2 ss ht syscall nx mmxext pdpe1gb rdtscp lm 3dnowext 3dnow nopl cpuid pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a 3dnowprefetch vmmcall fsgsbase bmi1 avx2 smep bmi2 mpx rdseed adx smap clflushopt clwb sha_ni xsaveopt xgetbv1 xsaveerptr wbnoinvd arat npt vgif umip pku ospke vaes rdpid
+- soft: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities
+
+**Guest: CPUs, memory**
+
+- qemu: 4 MemTotal:        2019376 kB
+- soft: 4 MemTotal:        2019584 kB
+
+**Guest: renderer**
+
+- qemu: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu
+- soft: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu
+
+**the load's clock against the host's**
+
+- qemu: 0.97
+- soft: 0.98
+
+**emu's trouble**
+
+- qemu: emu: /workspaces/x86-hive/sdk/simee/qemu/simee-#.12.24.1/bin/qemu-system-x86_64 -nodefaults -no-user-config -display none -M pc,memory-backend=mem -accel tcg,th; emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-as.sock","type":"unix"},"x-no-posted-writes":true}: war; emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-pipe.sock","type":"unix"},"x-no-posted-writes":true,"ad; emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command)
+- soft: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28
+
+**The host**: 2 boots, all behind the quiet gate, 2 of them after a wait; most steal in one: 0.04 % of the CPU time (work-qemu-1). Each boot is in boots.tsv.
+
+**Thrown away for steal**, over 1.0 % in a boot (cells, not boots): qemu 0, soft 0
+
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+NOT publishable adb-shell-echo-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable adb-shell-pm-list-packages-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable adb-push-mib-s.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable adb-pull-mib-s.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable adb-install-of-a-39-mb-app-s.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable dex2oat-the-launcher-to-speed-s.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable a-shell-loop-of-100-000-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable 4-md5-of-64-mib-at-once-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable integer-a-bytecode-interpreter-s-step-ns.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable integer-a-sha-256-round-in-c-ns.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable floating-point-sse-matrix-product-a-multiply-add-ns.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable floating-point-libm-s-sin-exp-and-pow-ns.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable memory-a-random-load-in-64-mib-ns.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable kernel-a-system-call-ns.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable kernel-a-page-fault-new-page-ns.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable kernel-fork-and-exec-of-true-ns.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable new-code-first-run-a-function-ns.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable java-arithmetic-on-arrays-first-pass-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable java-arithmetic-on-arrays-later-passes-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable java-hash-maps-and-strings-later-passes-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+=== END
+[20:32:23] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.54, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:33:46] work-soft-2: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:34:41] 2 soft | from a completed boot until it uses less than a core, s = 40.32
+[20:34:45] 2 soft | adb shell echo, ms = 131.4
+[20:34:47] 2 soft | adb shell getprop, ms = 221
+[20:34:50] 2 soft | adb shell pm list packages, ms = 438.4
+[20:34:54] 2 soft | adb shell am start, ms = 812.7
+[20:34:56] 2 soft | adb shell dumpsys activity, ms = 356.9
+[20:35:00] 2 soft | adb push, MiB/s = 53.74
+[20:35:02] 2 soft | adb pull, MiB/s = 97.63
+[20:35:13] 2 soft | a shell loop of 100,000, ms = 2871
+[20:35:18] 2 soft | 4 md5 of 64 MiB at once, ms = 1130
+[20:35:41] 2 soft | integer: xorshift and multiply, ns = 1.772
+[20:35:41] 2 soft | integer: the same on 4 threads, ns = 2.691
+[20:35:41] 2 soft | integer: 64 bit division, ns = 8.16
+[20:35:41] 2 soft | integer: quicksort, an element, ns = 121.8
+[20:35:41] 2 soft | integer: libc's qsort, an element, ns = 389
+[20:35:41] 2 soft | integer: a call and return, ns = 4.727
+[20:35:41] 2 soft | integer: a call through a table, ns = 9.015
+[20:35:41] 2 soft | integer: a bytecode interpreter's step, ns = 79.18
+[20:35:41] 2 soft | integer: a bytecode step, operations 32 bytes apart, ns = 10.4
+[20:35:41] 2 soft | strings: repe cmpsw of 16 characters, ns = 32.11
+[20:35:41] 2 soft | strings: the same in a loop, ns = 83.68
+[20:35:41] 2 soft | integer: a SHA-256 round in C, ns = 5.76
+[20:35:41] 2 soft | floating point: scalar, a step of an orbit, ns = 15.02
+[20:35:41] 2 soft | floating point: SSE matrix product, a multiply-add, ns = 0.392
+[20:35:41] 2 soft | floating point: the same on 4 threads, ns = 0.462
+[20:35:41] 2 soft | floating point: libm's sin, exp and pow, ns = 115.9
+[20:35:41] 2 soft | memory: copy 32 MiB, a KiB, ns = 392.7
+[20:35:41] 2 soft | memory: copy 4 KiB, a KiB, ns = 191.3
+[20:35:41] 2 soft | memory: copy 64 bytes, ns = 24.93
+[20:35:41] 2 soft | memory: set 32 MiB, a KiB, ns = 89.06
+[20:35:41] 2 soft | memory: strlen and strchr of 1 KiB, ns = 2317
+[20:35:41] 2 soft | kernel: a system call, ns = 349.3
+[20:35:41] 2 soft | kernel: clock_gettime, ns = 77.83
+[20:35:41] 2 soft | kernel: a byte through a pipe to a process and back, ns = 2.054e+05
+[20:35:41] 2 soft | kernel: a page fault, new page, ns = 1.123e+04
+[20:35:41] 2 soft | kernel: mprotect twice, ns = 1.079e+04
+[20:35:41] 2 soft | kernel: fork and exit, ns = 2.028e+07
+[20:35:41] 2 soft | kernel: fork and exec of true, ns = 1.457e+08
+[20:35:41] 2 soft | threads: an atomic add, alone, ns = 7.404
+[20:35:41] 2 soft | threads: an atomic add, 4 at once, ns = 60.76
+[20:35:41] 2 soft | threads: a mutex, 4 at once, ns = 399
+[20:35:41] 2 soft | memory: a random load in 256 KiB, ns = 10.83
+[20:35:41] 2 soft | memory: a random load in 4 MiB, ns = 92.09
+[20:35:41] 2 soft | memory: a random load in 64 MiB, ns = 227.1
+[20:35:42] 2 soft | new code: dlopen, ms = 26.13
+[20:35:42] 2 soft | new code: first run, a function, ns = 2.985e+04
+[20:35:42] 2 soft | new code: second run, ns = 1.221e+04
+[20:35:42] 2 soft | new code: later runs, ns = 668.5
+[20:35:42] 2 soft | new code: dlopen, ms = 5.163
+[20:35:42] 2 soft | new code: first run, a function, ns = 2.808e+04
+[20:35:42] 2 soft | new code: second run, ns = 1.456e+04
+[20:35:42] 2 soft | new code: later runs, ns = 613.3
+[20:35:43] 2 soft | new code: dlopen, ms = 3.509
+[20:35:43] 2 soft | new code: first run, a function, ns = 2.484e+04
+[20:35:43] 2 soft | new code: second run, ns = 1.404e+04
+[20:35:43] 2 soft | new code: later runs, ns = 795.4
+[20:35:47] 2 soft | java: hash maps and strings, first pass, ms = 70.13
+[20:35:47] 2 soft | java: hash maps and strings, later passes, ms = 22.67
+[20:35:47] 2 soft | java: sorting strings, first pass, ms = 32.88
+[20:35:47] 2 soft | java: sorting strings, later passes, ms = 37.84
+[20:35:47] 2 soft | java: arithmetic on arrays, first pass, ms = 41.22
+[20:35:47] 2 soft | java: arithmetic on arrays, later passes, ms = 5.428
+[20:35:47] 2 soft | java: allocating trees, first pass, ms = 29.28
+[20:35:47] 2 soft | java: allocating trees, later passes, ms = 8.175
+[20:35:51] 2 soft | adb install of a 4 MB app, s = 1.024
+[20:35:55] 2 soft | adb install of a 39 MB app, s = 1.735
+[20:35:58] 2 soft | dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s = 3.716
+[20:35:58] soft dev.jasonpearson.automobile.killprofilefixture: Job running. To cancel it, run 'pm art cancel 3785ecdd-198d-4b0d-96d5-ac4389a602c5' in a separate shell. [dev.jasonpearson.automobile.killprofilefixture] DexContainerFileDexoptResult{dexContainerFile=/data/app/~~X40_FUfKEnbcxibQ3c2BYQ==/dev.jasonpearson.automobile.killprofilefixture-FLHYaZJq2c-CtsQoInTyPg==/base.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=verify, status=PERFORMED, dex2oatWallTimeMillis=3087, dex2oatCpuTimeMillis=4820, sizeBytes=11377184, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[20:36:13] 2 soft | dex2oat: the launcher to `speed`, s = 14.74
+[20:36:13] soft com.android.launcher3: Job running. To cancel it, run 'pm art cancel 9f9a4c2c-a417-4feb-964b-90f12f2caf8d' in a separate shell. [com.android.launcher3] DexContainerFileDexoptResult{dexContainerFile=/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=speed, status=PERFORMED, dex2oatWallTimeMillis=14313, dex2oatCpuTimeMillis=47520, sizeBytes=19757172, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[20:36:13] 2 soft | the guest's clock against the host's, % = 100
+[20:36:13] 2 soft | the host's own other guests took, s of CPU = 0.22
+[20:36:14] 2 soft | to stop, s = 0.2693
+[20:36:14] 2 soft | all vCPUs' counters at the end of oft-2: blocks, thousands = 9044
+[20:36:14] 2 soft | all vCPUs' counters at the end of oft-2: lookups, thousands = 5.837e+04
+[20:36:14] 2 soft | all vCPUs' counters at the end of oft-2: entries, thousands = 1.176e+05
+[20:36:15] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.45, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:38:25] work-qemu-2: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:39:55] 2 qemu | from a completed boot until it uses less than a core, s = 75.6
+[20:40:00] 2 qemu | adb shell echo, ms = 141.8
+[20:40:02] 2 qemu | adb shell getprop, ms = 232.5
+[20:40:05] 2 qemu | adb shell pm list packages, ms = 490
+[20:40:10] 2 qemu | adb shell am start, ms = 711.6
+[20:40:12] 2 qemu | adb shell dumpsys activity, ms = 559.2
+[20:40:19] 2 qemu | adb push, MiB/s = 28.36
+[20:40:23] 2 qemu | adb pull, MiB/s = 46.37
+[20:41:01] 2 qemu | a shell loop of 100,000, ms = 9030
+[20:41:06] 2 qemu | 4 md5 of 64 MiB at once, ms = 1148
+[20:41:28] 2 qemu | integer: xorshift and multiply, ns = 2.488
+[20:41:28] 2 qemu | integer: the same on 4 threads, ns = 3.164
+[20:41:28] 2 qemu | integer: 64 bit division, ns = 12.98
+[20:41:28] 2 qemu | integer: quicksort, an element, ns = 161.8
+[20:41:28] 2 qemu | integer: libc's qsort, an element, ns = 539.7
+[20:41:28] 2 qemu | integer: a call and return, ns = 7.708
+[20:41:28] 2 qemu | integer: a call through a table, ns = 11.87
+[20:41:28] 2 qemu | integer: a bytecode interpreter's step, ns = 13.31
+[20:41:28] 2 qemu | integer: a bytecode step, operations 32 bytes apart, ns = 8.895
+[20:41:28] 2 qemu | strings: repe cmpsw of 16 characters, ns = 143.5
+[20:41:28] 2 qemu | strings: the same in a loop, ns = 233.1
+[20:41:28] 2 qemu | integer: a SHA-256 round in C, ns = 6.725
+[20:41:28] 2 qemu | floating point: scalar, a step of an orbit, ns = 86.29
+[20:41:28] 2 qemu | floating point: SSE matrix product, a multiply-add, ns = 15.26
+[20:41:28] 2 qemu | floating point: the same on 4 threads, ns = 15.65
+[20:41:28] 2 qemu | floating point: libm's sin, exp and pow, ns = 911.1
+[20:41:28] 2 qemu | memory: copy 32 MiB, a KiB, ns = 575.4
+[20:41:28] 2 qemu | memory: copy 4 KiB, a KiB, ns = 461.2
+[20:41:28] 2 qemu | memory: copy 64 bytes, ns = 50.17
+[20:41:28] 2 qemu | memory: set 32 MiB, a KiB, ns = 137.4
+[20:41:28] 2 qemu | memory: strlen and strchr of 1 KiB, ns = 4593
+[20:41:28] 2 qemu | kernel: a system call, ns = 476.2
+[20:41:28] 2 qemu | kernel: clock_gettime, ns = 91.56
+[20:41:28] 2 qemu | kernel: a byte through a pipe to a process and back, ns = 3.721e+05
+[20:41:28] 2 qemu | kernel: a page fault, new page, ns = 1.551e+04
+[20:41:28] 2 qemu | kernel: mprotect twice, ns = 2.787e+04
+[20:41:28] 2 qemu | kernel: fork and exit, ns = 2.786e+07
+[20:41:28] 2 qemu | kernel: fork and exec of true, ns = 1.297e+08
+[20:41:28] 2 qemu | threads: an atomic add, alone, ns = 14
+[20:41:28] 2 qemu | threads: an atomic add, 4 at once, ns = 96.36
+[20:41:28] 2 qemu | threads: a mutex, 4 at once, ns = 618.8
+[20:41:28] 2 qemu | memory: a random load in 256 KiB, ns = 14.05
+[20:41:28] 2 qemu | memory: a random load in 4 MiB, ns = 27.51
+[20:41:28] 2 qemu | memory: a random load in 64 MiB, ns = 129.6
+[20:41:29] 2 qemu | new code: dlopen, ms = 13.08
+[20:41:29] 2 qemu | new code: first run, a function, ns = 9.784e+04
+[20:41:29] 2 qemu | new code: second run, ns = 4.247e+04
+[20:41:29] 2 qemu | new code: later runs, ns = 1093
+[20:41:29] 2 qemu | new code: dlopen, ms = 3.654
+[20:41:29] 2 qemu | new code: first run, a function, ns = 1275
+[20:41:29] 2 qemu | new code: second run, ns = 979.7
+[20:41:29] 2 qemu | new code: later runs, ns = 944.6
+[20:41:29] 2 qemu | new code: dlopen, ms = 5.841
+[20:41:29] 2 qemu | new code: first run, a function, ns = 1372
+[20:41:29] 2 qemu | new code: second run, ns = 1051
+[20:41:29] 2 qemu | new code: later runs, ns = 1010
+[20:41:36] 2 qemu | java: hash maps and strings, first pass, ms = 79.79
+[20:41:36] 2 qemu | java: hash maps and strings, later passes, ms = 30.16
+[20:41:36] 2 qemu | java: sorting strings, first pass, ms = 44.84
+[20:41:36] 2 qemu | java: sorting strings, later passes, ms = 42.47
+[20:41:36] 2 qemu | java: arithmetic on arrays, first pass, ms = 61.08
+[20:41:36] 2 qemu | java: arithmetic on arrays, later passes, ms = 22.89
+[20:41:36] 2 qemu | java: allocating trees, first pass, ms = 31.04
+[20:41:36] 2 qemu | java: allocating trees, later passes, ms = 16.35
+[20:41:42] 2 qemu | adb install of a 4 MB app, s = 1.993
+[20:41:47] 2 qemu | adb install of a 39 MB app, s = 2.504
+[20:41:52] 2 qemu | dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s = 4.86
+[20:41:52] qemu dev.jasonpearson.automobile.killprofilefixture: Job running. To cancel it, run 'pm art cancel a162ecd7-49b0-4c45-99a6-5ebe495e8b52' in a separate shell. [dev.jasonpearson.automobile.killprofilefixture] DexContainerFileDexoptResult{dexContainerFile=/data/app/~~exAlItNjBh5GEEUIIXG54Q==/dev.jasonpearson.automobile.killprofilefixture-c9SwSoJ6MzoeToWb2rxs1g==/base.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=verify, status=PERFORMED, dex2oatWallTimeMillis=3857, dex2oatCpuTimeMillis=6470, sizeBytes=11377184, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[20:42:15] 2 qemu | dex2oat: the launcher to `speed`, s = 23.32
+[20:42:15] qemu com.android.launcher3: Job running. To cancel it, run 'pm art cancel 8f0adf29-1d0d-452e-9a7f-ae8a89c549ee' in a separate shell. [com.android.launcher3] DexContainerFileDexoptResult{dexContainerFile=/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=speed, status=PERFORMED, dex2oatWallTimeMillis=22899, dex2oatCpuTimeMillis=76160, sizeBytes=19757172, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[20:42:15] 2 qemu | the guest's clock against the host's, % = 99.84
+[20:42:15] 2 qemu | the host's own other guests took, s of CPU = 6.13
+[20:42:25] 2 qemu | to stop, s = 10.4
+
+=== TABLE
+## work, 2 of 5 rounds, on Intel(R) Xeon(R) Processor @ 3.60GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | qemu | soft | soft / qemu |  |
+|---|---|---|---|---|
+| adb shell echo, ms | 146.2 (150.6, 141.8) | 126.3 (121.3, 131.4) | 0.86 | not all rounds yet |
+| adb shell pm list packages, ms | 489.3 (488.5, 490) | 435.9 (433.3, 438.4) | 0.89 | not all rounds yet |
+| adb push, MiB/s | 37.29 (46.22, 28.36) | 72.34 (90.94, 53.74) | 1.94 | not all rounds yet |
+| adb pull, MiB/s | 50.23 (54.09, 46.37) | 95.09 (92.55, 97.63) | 1.89 | not all rounds yet |
+| adb install of a 39 MB app, s | 2.343 (2.182, 2.504) | 1.732 (1.73, 1.735) | 0.74 | not all rounds yet |
+| dex2oat: the launcher to `speed`, s | 20.79 (18.26, 23.32) | 15.29 (15.84, 14.74) | 0.74 | not all rounds yet |
+| a shell loop of 100,000, ms | 8267 (7504, 9030) | 2830 (2790, 2871) | 0.34 | not all rounds yet |
+| 4 md5 of 64 MiB at once, ms | 1182 (1215, 1148) | 1150 (1169, 1130) | 0.97 | not all rounds yet |
+| integer: a bytecode interpreter's step, ns | 12.93 (12.54, 13.31) | 81.73 (84.28, 79.18) | 6.32 | not all rounds yet |
+| integer: a SHA-256 round in C, ns | 6.89 (7.055, 6.725) | 5.948 (6.136, 5.76) | 0.86 | not all rounds yet |
+| floating point: SSE matrix product, a multiply-add, ns | 15.24 (15.23, 15.26) | 0.3835 (0.375, 0.392) | 0.03 | not all rounds yet |
+| floating point: libm's sin, exp and pow, ns | 933.3 (955.4, 911.1) | 125.4 (134.9, 115.9) | 0.13 | not all rounds yet |
+| memory: a random load in 64 MiB, ns | 130.3 (131, 129.6) | 221 (215, 227.1) | 1.70 | not all rounds yet |
+| kernel: a system call, ns | 494.6 (512.9, 476.2) | 326.4 (303.4, 349.3) | 0.66 | not all rounds yet |
+| kernel: a page fault, new page, ns | 1.692e+04 (1.833e+04, 1.551e+04) | 1.091e+04 (1.059e+04, 1.123e+04) | 0.65 | not all rounds yet |
+| kernel: fork and exec of true, ns | 1.272e+08 (1.246e+08, 1.297e+08) | 1.364e+08 (1.272e+08, 1.457e+08) | 1.07 | not all rounds yet |
+| new code: first run, a function, ns | 1173 (974.8, 1372) | 2.758e+04 (2.708e+04, 2.808e+04) | 23.51 | not all rounds yet |
+| java: arithmetic on arrays, first pass, ms | 60.18 (59.29, 61.08) | 53.65 (66.08, 41.22) | 0.89 | not all rounds yet |
+| java: arithmetic on arrays, later passes, ms | 22.43 (21.97, 22.89) | 5.213 (4.998, 5.428) | 0.23 | not all rounds yet |
+| java: hash maps and strings, later passes, ms | 27.45 (24.73, 30.16) | 21.35 (20.02, 22.67) | 0.78 | not all rounds yet |
+| *Only to explain:* | | | | |
+| from a completed boot until it uses less than a core, s | 70.58 (65.55, 75.6) | 40.32 (40.33, 40.32) | 0.57 |  |
+| adb shell getprop, ms | 219.1 (205.7, 232.5) | 220.6 (220.2, 221) | 1.01 |  |
+| adb shell am start, ms | 602.2 (492.8, 711.6) | 718.7 (624.7, 812.7) | 1.19 |  |
+| adb shell dumpsys activity, ms | 422.3 (285.5, 559.2) | 340.3 (323.8, 356.9) | 0.81 |  |
+| integer: xorshift and multiply, ns | 2.505 (2.522, 2.488) | 1.726 (1.68, 1.772) | 0.69 |  |
+| integer: the same on 4 threads, ns | 3.232 (3.301, 3.164) | 2.322 (1.953, 2.691) | 0.72 |  |
+| integer: 64 bit division, ns | 12.74 (12.5, 12.98) | 8.082 (8.005, 8.16) | 0.63 |  |
+| integer: quicksort, an element, ns | 169.6 (177.5, 161.8) | 122 (122.2, 121.8) | 0.72 |  |
+| integer: libc's qsort, an element, ns | 560.7 (581.7, 539.7) | 406.2 (423.3, 389) | 0.72 |  |
+| integer: a call and return, ns | 7.982 (8.257, 7.708) | 4.821 (4.915, 4.727) | 0.60 |  |
+| integer: a call through a table, ns | 11.67 (11.47, 11.87) | 9.61 (10.21, 9.015) | 0.82 |  |
+| integer: a bytecode step, operations 32 bytes apart, ns | 8.497 (8.098, 8.895) | 12.48 (14.56, 10.4) | 1.47 |  |
+| strings: repe cmpsw of 16 characters, ns | 127.6 (111.7, 143.5) | 32.8 (33.5, 32.11) | 0.26 |  |
+| strings: the same in a loop, ns | 226.4 (219.6, 233.1) | 85.65 (87.61, 83.68) | 0.38 |  |
+| floating point: scalar, a step of an orbit, ns | 88.55 (90.8, 86.29) | 15 (14.99, 15.02) | 0.17 |  |
+| floating point: the same on 4 threads, ns | 15.77 (15.88, 15.65) | 0.4585 (0.455, 0.462) | 0.03 |  |
+| memory: copy 32 MiB, a KiB, ns | 533.7 (492, 575.4) | 387 (381.4, 392.7) | 0.73 |  |
+| memory: copy 4 KiB, a KiB, ns | 461.6 (461.9, 461.2) | 188.6 (185.8, 191.3) | 0.41 |  |
+| memory: copy 64 bytes, ns | 50.02 (49.88, 50.17) | 24.69 (24.44, 24.93) | 0.49 |  |
+| memory: set 32 MiB, a KiB, ns | 138.6 (139.8, 137.4) | 87.3 (85.54, 89.06) | 0.63 |  |
+| memory: strlen and strchr of 1 KiB, ns | 4713 (4834, 4593) | 2252 (2187, 2317) | 0.48 |  |
+| kernel: clock_gettime, ns | 86.4 (81.23, 91.56) | 77.74 (77.64, 77.83) | 0.90 |  |
+| kernel: a byte through a pipe to a process and back, ns | 3.877e+05 (4.033e+05, 3.721e+05) | 2.517e+05 (2.98e+05, 2.054e+05) | 0.65 |  |
+| kernel: mprotect twice, ns | 2.525e+04 (2.264e+04, 2.787e+04) | 1.114e+04 (1.15e+04, 1.079e+04) | 0.44 |  |
+| kernel: fork and exit, ns | 3.113e+07 (3.44e+07, 2.786e+07) | 2.128e+07 (2.227e+07, 2.028e+07) | 0.68 |  |
+| threads: an atomic add, alone, ns | 13.86 (13.73, 14) | 7.271 (7.138, 7.404) | 0.52 |  |
+| threads: an atomic add, 4 at once, ns | 100.3 (104.3, 96.36) | 60.68 (60.6, 60.76) | 0.60 |  |
+| threads: a mutex, 4 at once, ns | 629.2 (639.6, 618.8) | 404.7 (410.5, 399) | 0.64 |  |
+| memory: a random load in 256 KiB, ns | 11.91 (9.772, 14.05) | 12.39 (13.95, 10.83) | 1.04 |  |
+| memory: a random load in 4 MiB, ns | 25.5 (23.48, 27.51) | 80.02 (67.95, 92.09) | 3.14 |  |
+| new code: dlopen, ms | 4.516 (3.19, 5.841) | 3.628 (2.094, 5.163) | 0.80 |  |
+| new code: second run, ns | 951.1 (851, 1051) | 1.32e+04 (1.236e+04, 1.404e+04) | 13.88 |  |
+| new code: later runs, ns | 875.1 (739.8, 1010) | 674.2 (679.9, 668.5) | 0.77 |  |
+| java: hash maps and strings, first pass, ms | 77.66 (75.53, 79.79) | 71.95 (73.76, 70.13) | 0.93 |  |
+| java: sorting strings, first pass, ms | 45.06 (45.28, 44.84) | 34.4 (35.91, 32.88) | 0.76 |  |
+| java: sorting strings, later passes, ms | 42.89 (43.32, 42.47) | 35.44 (33.03, 37.84) | 0.83 |  |
+| java: allocating trees, first pass, ms | 30.93 (30.82, 31.04) | 30.22 (31.16, 29.28) | 0.98 |  |
+| java: allocating trees, later passes, ms | 14.07 (11.79, 16.35) | 8.032 (7.888, 8.175) | 0.57 |  |
+| adb install of a 4 MB app, s | 1.795 (1.597, 1.993) | 1.073 (1.122, 1.024) | 0.60 |  |
+| dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s | 4.462 (4.065, 4.86) | 3.715 (3.714, 3.716) | 0.83 |  |
+| the guest's clock against the host's, % | 99.83 (99.81, 99.84) | 100 (100, 100) | 1.00 |  |
+| the host's own other guests took, s of CPU | 3.285 (0.44, 6.13) | 0.22 (0.22, 0.22) | 0.07 |  |
+| to stop, s | 10.43 (10.45, 10.4) | 0.2432 (0.2172, 0.2693) | 0.02 |  |
+| all vCPUs' counters at the end of oft-1: blocks, thousands | none | 9020 (9020) |  |  |
+| all vCPUs' counters at the end of oft-1: lookups, thousands | none | 6.046e+04 (6.046e+04) |  |  |
+| all vCPUs' counters at the end of oft-1: entries, thousands | none | 1.204e+05 (1.204e+05) |  |  |
+| all vCPUs' counters at the end of oft-2: blocks, thousands | none | 9044 (9044) |  |  |
+| all vCPUs' counters at the end of oft-2: lookups, thousands | none | 5.837e+04 (5.837e+04) |  |  |
+| all vCPUs' counters at the end of oft-2: entries, thousands | none | 1.176e+05 (1.176e+05) |  |  |
+
+
+**Host: renderer**
+
+- qemu: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x2)
+- soft: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x2)
+
+**The guest's CPU, as emu says**
+
+- qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held (x2)
+- soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x2)
+
+**Guest: clock source**
+
+- qemu: tsc (x2)
+- soft: tsc (x2)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- qemu: 10 (x2)
+- soft: 10 (x2)
+
+**Guest: CPU flags**
+
+- qemu: fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush acpi mmx fxsr sse sse2 ss ht syscall nx mmxext pdpe1gb rdtscp lm 3dnowext 3dnow nopl cpuid pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a 3dnowprefetch vmmcall fsgsbase bmi1 avx2 smep bmi2 mpx rdseed adx smap clflushopt clwb sha_ni xsaveopt xgetbv1 xsaveerptr wbnoinvd arat npt vgif umip pku ospke vaes rdpid (x2)
+- soft: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x2)
+
+**Guest: CPUs, memory**
+
+- qemu: 4 MemTotal:        2019376 kB; 4 MemTotal:        2019380 kB
+- soft: 4 MemTotal:        2019584 kB; 4 MemTotal:        2019568 kB
+
+**Guest: renderer**
+
+- qemu: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x2)
+- soft: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x2)
+
+**the load's clock against the host's**
+
+- qemu: 0.97 (x2)
+- soft: 0.98 (x2)
+
+**emu's trouble**
+
+- qemu: emu: /workspaces/x86-hive/sdk/simee/qemu/simee-#.12.24.1/bin/qemu-system-x86_64 -nodefaults -no-user-config -display none -M pc,memory-backend=mem -accel tcg,th (x2); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-as.sock","type":"unix"},"x-no-posted-writes":true}: war (x2); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-pipe.sock","type":"unix"},"x-no-posted-writes":true,"ad (x2); emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x2)
+- soft: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x2)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28
+
+**The host**: 4 boots, all behind the quiet gate, 4 of them after a wait; most steal in one: 0.43 % of the CPU time (work-qemu-2). Each boot is in boots.tsv.
+
+**Thrown away for steal**, over 1.0 % in a boot (cells, not boots): qemu 0, soft 0
+
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+NOT publishable adb-shell-echo-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable adb-shell-pm-list-packages-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable adb-push-mib-s.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable adb-pull-mib-s.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable adb-install-of-a-39-mb-app-s.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable dex2oat-the-launcher-to-speed-s.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable a-shell-loop-of-100-000-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable 4-md5-of-64-mib-at-once-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable integer-a-bytecode-interpreter-s-step-ns.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable integer-a-sha-256-round-in-c-ns.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable floating-point-sse-matrix-product-a-multiply-add-ns.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable floating-point-libm-s-sin-exp-and-pow-ns.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable memory-a-random-load-in-64-mib-ns.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable kernel-a-system-call-ns.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable kernel-a-page-fault-new-page-ns.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable kernel-fork-and-exec-of-true-ns.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable new-code-first-run-a-function-ns.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable java-arithmetic-on-arrays-first-pass-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable java-arithmetic-on-arrays-later-passes-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable java-hash-maps-and-strings-later-passes-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+=== END
+[20:42:28] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.65, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:44:30] work-qemu-3: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:45:50] 3 qemu | from a completed boot until it uses less than a core, s = 65.53
+[20:45:54] 3 qemu | adb shell echo, ms = 140.8
+[20:45:56] 3 qemu | adb shell getprop, ms = 227.5
+[20:45:59] 3 qemu | adb shell pm list packages, ms = 471.1
+[20:46:02] 3 qemu | adb shell am start, ms = 481
+[20:46:03] 3 qemu | adb shell dumpsys activity, ms = 266.7
+[20:46:08] 3 qemu | adb push, MiB/s = 47.09
+[20:46:11] 3 qemu | adb pull, MiB/s = 54.33
+[20:46:43] 3 qemu | a shell loop of 100,000, ms = 7363
+[20:46:48] 3 qemu | 4 md5 of 64 MiB at once, ms = 1230
+[20:47:10] 3 qemu | integer: xorshift and multiply, ns = 2.595
+[20:47:10] 3 qemu | integer: the same on 4 threads, ns = 2.878
+[20:47:10] 3 qemu | integer: 64 bit division, ns = 13.23
+[20:47:10] 3 qemu | integer: quicksort, an element, ns = 159.4
+[20:47:10] 3 qemu | integer: libc's qsort, an element, ns = 558.5
+[20:47:10] 3 qemu | integer: a call and return, ns = 8.158
+[20:47:10] 3 qemu | integer: a call through a table, ns = 12.52
+[20:47:10] 3 qemu | integer: a bytecode interpreter's step, ns = 13.66
+[20:47:10] 3 qemu | integer: a bytecode step, operations 32 bytes apart, ns = 8.552
+[20:47:10] 3 qemu | strings: repe cmpsw of 16 characters, ns = 110.9
+[20:47:10] 3 qemu | strings: the same in a loop, ns = 230.7
+[20:47:10] 3 qemu | integer: a SHA-256 round in C, ns = 7.445
+[20:47:10] 3 qemu | floating point: scalar, a step of an orbit, ns = 102.6
+[20:47:10] 3 qemu | floating point: SSE matrix product, a multiply-add, ns = 15.26
+[20:47:10] 3 qemu | floating point: the same on 4 threads, ns = 16.43
+[20:47:10] 3 qemu | floating point: libm's sin, exp and pow, ns = 1279
+[20:47:10] 3 qemu | memory: copy 32 MiB, a KiB, ns = 528
+[20:47:10] 3 qemu | memory: copy 4 KiB, a KiB, ns = 487.1
+[20:47:10] 3 qemu | memory: copy 64 bytes, ns = 50.91
+[20:47:10] 3 qemu | memory: set 32 MiB, a KiB, ns = 142.5
+[20:47:10] 3 qemu | memory: strlen and strchr of 1 KiB, ns = 5040
+[20:47:10] 3 qemu | kernel: a system call, ns = 519.9
+[20:47:10] 3 qemu | kernel: clock_gettime, ns = 85.14
+[20:47:10] 3 qemu | kernel: a byte through a pipe to a process and back, ns = 4.209e+05
+[20:47:10] 3 qemu | kernel: a page fault, new page, ns = 1.5e+04
+[20:47:10] 3 qemu | kernel: mprotect twice, ns = 2.436e+04
+[20:47:10] 3 qemu | kernel: fork and exit, ns = 3.797e+07
+[20:47:10] 3 qemu | kernel: fork and exec of true, ns = 1.433e+08
+[20:47:10] 3 qemu | threads: an atomic add, alone, ns = 14.22
+[20:47:10] 3 qemu | threads: an atomic add, 4 at once, ns = 94.25
+[20:47:10] 3 qemu | threads: a mutex, 4 at once, ns = 650.9
+[20:47:10] 3 qemu | memory: a random load in 256 KiB, ns = 13.39
+[20:47:10] 3 qemu | memory: a random load in 4 MiB, ns = 25.55
+[20:47:10] 3 qemu | memory: a random load in 64 MiB, ns = 157.9
+[20:47:11] 3 qemu | new code: dlopen, ms = 14.77
+[20:47:11] 3 qemu | new code: first run, a function, ns = 1.068e+05
+[20:47:11] 3 qemu | new code: second run, ns = 4.086e+04
+[20:47:11] 3 qemu | new code: later runs, ns = 998.6
+[20:47:11] 3 qemu | new code: dlopen, ms = 3.523
+[20:47:11] 3 qemu | new code: first run, a function, ns = 1112
+[20:47:11] 3 qemu | new code: second run, ns = 1169
+[20:47:11] 3 qemu | new code: later runs, ns = 945.2
+[20:47:12] 3 qemu | new code: dlopen, ms = 3.475
+[20:47:12] 3 qemu | new code: first run, a function, ns = 1432
+[20:47:12] 3 qemu | new code: second run, ns = 1195
+[20:47:12] 3 qemu | new code: later runs, ns = 983.3
+[20:47:18] 3 qemu | java: hash maps and strings, first pass, ms = 80.07
+[20:47:18] 3 qemu | java: hash maps and strings, later passes, ms = 30.04
+[20:47:18] 3 qemu | java: sorting strings, first pass, ms = 54.24
+[20:47:18] 3 qemu | java: sorting strings, later passes, ms = 55.44
+[20:47:18] 3 qemu | java: arithmetic on arrays, first pass, ms = 59
+[20:47:18] 3 qemu | java: arithmetic on arrays, later passes, ms = 23.41
+[20:47:18] 3 qemu | java: allocating trees, first pass, ms = 33.75
+[20:47:18] 3 qemu | java: allocating trees, later passes, ms = 10.87
+[20:47:24] 3 qemu | adb install of a 4 MB app, s = 1.976
+[20:47:29] 3 qemu | adb install of a 39 MB app, s = 2.444
+[20:47:33] 3 qemu | dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s = 4.513
+[20:47:33] qemu dev.jasonpearson.automobile.killprofilefixture: Job running. To cancel it, run 'pm art cancel ce07a01b-4f9e-4c96-8b89-1576ed9590cc' in a separate shell. [dev.jasonpearson.automobile.killprofilefixture] DexContainerFileDexoptResult{dexContainerFile=/data/app/~~Y6tScadQ-r9V_1XZe2JE5A==/dev.jasonpearson.automobile.killprofilefixture-iezgCqTd5DL8zSFqhhi2Tw==/base.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=verify, status=PERFORMED, dex2oatWallTimeMillis=3625, dex2oatCpuTimeMillis=6100, sizeBytes=11377184, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[20:47:53] 3 qemu | dex2oat: the launcher to `speed`, s = 19.77
+[20:47:53] qemu com.android.launcher3: Job running. To cancel it, run 'pm art cancel 28dfe283-e3b3-4522-bb27-01ba1d0f9a70' in a separate shell. [com.android.launcher3] DexContainerFileDexoptResult{dexContainerFile=/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=speed, status=PERFORMED, dex2oatWallTimeMillis=19308, dex2oatCpuTimeMillis=63250, sizeBytes=19757172, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[20:47:53] 3 qemu | the guest's clock against the host's, % = 99.94
+[20:47:53] 3 qemu | the host's own other guests took, s of CPU = 0.44
+[20:48:04] 3 qemu | to stop, s = 10.45
+[20:48:05] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.19, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:49:26] work-soft-3: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:50:31] 3 soft | from a completed boot until it uses less than a core, s = 50.37
+[20:50:35] 3 soft | adb shell echo, ms = 119.5
+[20:50:37] 3 soft | adb shell getprop, ms = 224.4
+[20:50:40] 3 soft | adb shell pm list packages, ms = 458.5
+[20:50:44] 3 soft | adb shell am start, ms = 550.9
+[20:50:45] 3 soft | adb shell dumpsys activity, ms = 292.8
+[20:50:48] 3 soft | adb push, MiB/s = 85.58
+[20:50:50] 3 soft | adb pull, MiB/s = 99.63
+[20:51:02] 3 soft | a shell loop of 100,000, ms = 2854
+[20:51:06] 3 soft | 4 md5 of 64 MiB at once, ms = 1125
+[20:51:29] 3 soft | integer: xorshift and multiply, ns = 1.774
+[20:51:29] 3 soft | integer: the same on 4 threads, ns = 2.016
+[20:51:29] 3 soft | integer: 64 bit division, ns = 8.055
+[20:51:29] 3 soft | integer: quicksort, an element, ns = 123.4
+[20:51:29] 3 soft | integer: libc's qsort, an element, ns = 419.5
+[20:51:29] 3 soft | integer: a call and return, ns = 4.843
+[20:51:29] 3 soft | integer: a call through a table, ns = 9.724
+[20:51:29] 3 soft | integer: a bytecode interpreter's step, ns = 77.51
+[20:51:29] 3 soft | integer: a bytecode step, operations 32 bytes apart, ns = 7.6
+[20:51:29] 3 soft | strings: repe cmpsw of 16 characters, ns = 32
+[20:51:29] 3 soft | strings: the same in a loop, ns = 83.87
+[20:51:29] 3 soft | integer: a SHA-256 round in C, ns = 5.802
+[20:51:29] 3 soft | floating point: scalar, a step of an orbit, ns = 15.86
+[20:51:29] 3 soft | floating point: SSE matrix product, a multiply-add, ns = 0.386
+[20:51:29] 3 soft | floating point: the same on 4 threads, ns = 0.511
+[20:51:29] 3 soft | floating point: libm's sin, exp and pow, ns = 124.5
+[20:51:29] 3 soft | memory: copy 32 MiB, a KiB, ns = 447.8
+[20:51:29] 3 soft | memory: copy 4 KiB, a KiB, ns = 203.4
+[20:51:29] 3 soft | memory: copy 64 bytes, ns = 27.9
+[20:51:29] 3 soft | memory: set 32 MiB, a KiB, ns = 86.34
+[20:51:29] 3 soft | memory: strlen and strchr of 1 KiB, ns = 2201
+[20:51:29] 3 soft | kernel: a system call, ns = 360.2
+[20:51:29] 3 soft | kernel: clock_gettime, ns = 83.21
+[20:51:29] 3 soft | kernel: a byte through a pipe to a process and back, ns = 2.623e+05
+[20:51:29] 3 soft | kernel: a page fault, new page, ns = 1.368e+04
+[20:51:29] 3 soft | kernel: mprotect twice, ns = 1.147e+04
+[20:51:29] 3 soft | kernel: fork and exit, ns = 2.046e+07
+[20:51:29] 3 soft | kernel: fork and exec of true, ns = 1.498e+08
+[20:51:29] 3 soft | threads: an atomic add, alone, ns = 7.108
+[20:51:29] 3 soft | threads: an atomic add, 4 at once, ns = 59.84
+[20:51:29] 3 soft | threads: a mutex, 4 at once, ns = 385.8
+[20:51:29] 3 soft | memory: a random load in 256 KiB, ns = 13.95
+[20:51:29] 3 soft | memory: a random load in 4 MiB, ns = 33.69
+[20:51:29] 3 soft | memory: a random load in 64 MiB, ns = 210.4
+[20:51:30] 3 soft | new code: dlopen, ms = 11.66
+[20:51:30] 3 soft | new code: first run, a function, ns = 3.334e+04
+[20:51:30] 3 soft | new code: second run, ns = 1.273e+04
+[20:51:30] 3 soft | new code: later runs, ns = 463.1
+[20:51:30] 3 soft | new code: dlopen, ms = 1.979
+[20:51:30] 3 soft | new code: first run, a function, ns = 2.629e+04
+[20:51:30] 3 soft | new code: second run, ns = 1.253e+04
+[20:51:30] 3 soft | new code: later runs, ns = 522.9
+[20:51:31] 3 soft | new code: dlopen, ms = 2.042
+[20:51:31] 3 soft | new code: first run, a function, ns = 3.708e+04
+[20:51:31] 3 soft | new code: second run, ns = 1.569e+04
+[20:51:31] 3 soft | new code: later runs, ns = 666.5
+[20:51:35] 3 soft | java: hash maps and strings, first pass, ms = 77.46
+[20:51:35] 3 soft | java: hash maps and strings, later passes, ms = 21.52
+[20:51:35] 3 soft | java: sorting strings, first pass, ms = 34.12
+[20:51:35] 3 soft | java: sorting strings, later passes, ms = 33.48
+[20:51:35] 3 soft | java: arithmetic on arrays, first pass, ms = 41.67
+[20:51:35] 3 soft | java: arithmetic on arrays, later passes, ms = 5.084
+[20:51:35] 3 soft | java: allocating trees, first pass, ms = 30.39
+[20:51:35] 3 soft | java: allocating trees, later passes, ms = 9.458
+[20:51:39] 3 soft | adb install of a 4 MB app, s = 1.069
+[20:51:43] 3 soft | adb install of a 39 MB app, s = 1.748
+[20:51:47] 3 soft | dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s = 3.894
+[20:51:47] soft dev.jasonpearson.automobile.killprofilefixture: Job running. To cancel it, run 'pm art cancel e10f514a-5e19-426c-8b69-bdafcbfa057c' in a separate shell. [dev.jasonpearson.automobile.killprofilefixture] DexContainerFileDexoptResult{dexContainerFile=/data/app/~~sxM-Yysdy0RkNdxKPZENRw==/dev.jasonpearson.automobile.killprofilefixture-NfheqlFg7McWdlpDLTbKrg==/base.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=verify, status=PERFORMED, dex2oatWallTimeMillis=3225, dex2oatCpuTimeMillis=4940, sizeBytes=11377184, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[20:52:01] 3 soft | dex2oat: the launcher to `speed`, s = 13.75
+[20:52:01] soft com.android.launcher3: Job running. To cancel it, run 'pm art cancel cd25a642-8aac-4e9d-8aef-e8776f0ba317' in a separate shell. [com.android.launcher3] DexContainerFileDexoptResult{dexContainerFile=/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=speed, status=PERFORMED, dex2oatWallTimeMillis=13348, dex2oatCpuTimeMillis=43620, sizeBytes=19757172, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[20:52:01] 3 soft | the guest's clock against the host's, % = 99.93
+[20:52:01] 3 soft | the host's own other guests took, s of CPU = 0.26
+[20:52:01] 3 soft | to stop, s = 0.2698
+[20:52:01] 3 soft | all vCPUs' counters at the end of oft-3: blocks, thousands = 9019
+[20:52:01] 3 soft | all vCPUs' counters at the end of oft-3: lookups, thousands = 5.987e+04
+[20:52:01] 3 soft | all vCPUs' counters at the end of oft-3: entries, thousands = 1.188e+05
+
+=== TABLE
+## work, 3 of 5 rounds, on Intel(R) Xeon(R) Processor @ 3.60GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | qemu | soft | soft / qemu |  |
+|---|---|---|---|---|
+| adb shell echo, ms | 141.8 (150.6, 141.8, 140.8) | 121.3 (121.3, 131.4, 119.5) | 0.86 | not all rounds yet |
+| adb shell pm list packages, ms | 488.5 (488.5, 490, 471.1) | 438.4 (433.3, 438.4, 458.5) | 0.90 | not all rounds yet |
+| adb push, MiB/s | 46.22 (46.22, 28.36, 47.09) | 85.58 (90.94, 53.74, 85.58) | 1.85 | not all rounds yet |
+| adb pull, MiB/s | 54.09 (54.09, 46.37, 54.33) | 97.63 (92.55, 97.63, 99.63) | 1.80 | not all rounds yet |
+| adb install of a 39 MB app, s | 2.444 (2.182, 2.504, 2.444) | 1.735 (1.73, 1.735, 1.748) | 0.71 | not all rounds yet |
+| dex2oat: the launcher to `speed`, s | 19.77 (18.26, 23.32, 19.77) | 14.74 (15.84, 14.74, 13.75) | 0.75 | not all rounds yet |
+| a shell loop of 100,000, ms | 7504 (7504, 9030, 7363) | 2854 (2790, 2871, 2854) | 0.38 | not all rounds yet |
+| 4 md5 of 64 MiB at once, ms | 1215 (1215, 1148, 1230) | 1130 (1169, 1130, 1125) | 0.93 | not all rounds yet |
+| integer: a bytecode interpreter's step, ns | 13.31 (12.54, 13.31, 13.66) | 79.18 (84.28, 79.18, 77.51) | 5.95 | not all rounds yet |
+| integer: a SHA-256 round in C, ns | 7.055 (7.055, 6.725, 7.445) | 5.802 (6.136, 5.76, 5.802) | 0.82 | not all rounds yet |
+| floating point: SSE matrix product, a multiply-add, ns | 15.26 (15.23, 15.26, 15.26) | 0.386 (0.375, 0.392, 0.386) | 0.03 | not all rounds yet |
+| floating point: libm's sin, exp and pow, ns | 955.4 (955.4, 911.1, 1279) | 124.5 (134.9, 115.9, 124.5) | 0.13 | not all rounds yet |
+| memory: a random load in 64 MiB, ns | 131 (131, 129.6, 157.9) | 215 (215, 227.1, 210.4) | 1.64 | not all rounds yet |
+| kernel: a system call, ns | 512.9 (512.9, 476.2, 519.9) | 349.3 (303.4, 349.3, 360.2) | 0.68 | not all rounds yet |
+| kernel: a page fault, new page, ns | 1.551e+04 (1.833e+04, 1.551e+04, 1.5e+04) | 1.123e+04 (1.059e+04, 1.123e+04, 1.368e+04) | 0.72 | not all rounds yet |
+| kernel: fork and exec of true, ns | 1.297e+08 (1.246e+08, 1.297e+08, 1.433e+08) | 1.457e+08 (1.272e+08, 1.457e+08, 1.498e+08) | 1.12 | not all rounds yet |
+| new code: first run, a function, ns | 1372 (974.8, 1372, 1432) | 2.808e+04 (2.708e+04, 2.808e+04, 3.334e+04) | 20.47 | not all rounds yet |
+| java: arithmetic on arrays, first pass, ms | 59.29 (59.29, 61.08, 59) | 41.67 (66.08, 41.22, 41.67) | 0.70 | not all rounds yet |
+| java: arithmetic on arrays, later passes, ms | 22.89 (21.97, 22.89, 23.41) | 5.084 (4.998, 5.428, 5.084) | 0.22 | not all rounds yet |
+| java: hash maps and strings, later passes, ms | 30.04 (24.73, 30.16, 30.04) | 21.52 (20.02, 22.67, 21.52) | 0.72 | not all rounds yet |
+| *Only to explain:* | | | | |
+| from a completed boot until it uses less than a core, s | 65.55 (65.55, 75.6, 65.53) | 40.33 (40.33, 40.32, 50.37) | 0.62 |  |
+| adb shell getprop, ms | 227.5 (205.7, 232.5, 227.5) | 221 (220.2, 221, 224.4) | 0.97 |  |
+| adb shell am start, ms | 492.8 (492.8, 711.6, 481) | 624.7 (624.7, 812.7, 550.9) | 1.27 |  |
+| adb shell dumpsys activity, ms | 285.5 (285.5, 559.2, 266.7) | 323.8 (323.8, 356.9, 292.8) | 1.13 |  |
+| integer: xorshift and multiply, ns | 2.522 (2.522, 2.488, 2.595) | 1.772 (1.68, 1.772, 1.774) | 0.70 |  |
+| integer: the same on 4 threads, ns | 3.164 (3.301, 3.164, 2.878) | 2.016 (1.953, 2.691, 2.016) | 0.64 |  |
+| integer: 64 bit division, ns | 12.98 (12.5, 12.98, 13.23) | 8.055 (8.005, 8.16, 8.055) | 0.62 |  |
+| integer: quicksort, an element, ns | 161.8 (177.5, 161.8, 159.4) | 122.2 (122.2, 121.8, 123.4) | 0.76 |  |
+| integer: libc's qsort, an element, ns | 558.5 (581.7, 539.7, 558.5) | 419.5 (423.3, 389, 419.5) | 0.75 |  |
+| integer: a call and return, ns | 8.158 (8.257, 7.708, 8.158) | 4.843 (4.915, 4.727, 4.843) | 0.59 |  |
+| integer: a call through a table, ns | 11.87 (11.47, 11.87, 12.52) | 9.724 (10.21, 9.015, 9.724) | 0.82 |  |
+| integer: a bytecode step, operations 32 bytes apart, ns | 8.552 (8.098, 8.895, 8.552) | 10.4 (14.56, 10.4, 7.6) | 1.22 |  |
+| strings: repe cmpsw of 16 characters, ns | 111.7 (111.7, 143.5, 110.9) | 32.11 (33.5, 32.11, 32) | 0.29 |  |
+| strings: the same in a loop, ns | 230.7 (219.6, 233.1, 230.7) | 83.87 (87.61, 83.68, 83.87) | 0.36 |  |
+| floating point: scalar, a step of an orbit, ns | 90.8 (90.8, 86.29, 102.6) | 15.02 (14.99, 15.02, 15.86) | 0.17 |  |
+| floating point: the same on 4 threads, ns | 15.88 (15.88, 15.65, 16.43) | 0.462 (0.455, 0.462, 0.511) | 0.03 |  |
+| memory: copy 32 MiB, a KiB, ns | 528 (492, 575.4, 528) | 392.7 (381.4, 392.7, 447.8) | 0.74 |  |
+| memory: copy 4 KiB, a KiB, ns | 461.9 (461.9, 461.2, 487.1) | 191.3 (185.8, 191.3, 203.4) | 0.41 |  |
+| memory: copy 64 bytes, ns | 50.17 (49.88, 50.17, 50.91) | 24.93 (24.44, 24.93, 27.9) | 0.50 |  |
+| memory: set 32 MiB, a KiB, ns | 139.8 (139.8, 137.4, 142.5) | 86.34 (85.54, 89.06, 86.34) | 0.62 |  |
+| memory: strlen and strchr of 1 KiB, ns | 4834 (4834, 4593, 5040) | 2201 (2187, 2317, 2201) | 0.46 |  |
+| kernel: clock_gettime, ns | 85.14 (81.23, 91.56, 85.14) | 77.83 (77.64, 77.83, 83.21) | 0.91 |  |
+| kernel: a byte through a pipe to a process and back, ns | 4.033e+05 (4.033e+05, 3.721e+05, 4.209e+05) | 2.623e+05 (2.98e+05, 2.054e+05, 2.623e+05) | 0.65 |  |
+| kernel: mprotect twice, ns | 2.436e+04 (2.264e+04, 2.787e+04, 2.436e+04) | 1.147e+04 (1.15e+04, 1.079e+04, 1.147e+04) | 0.47 |  |
+| kernel: fork and exit, ns | 3.44e+07 (3.44e+07, 2.786e+07, 3.797e+07) | 2.046e+07 (2.227e+07, 2.028e+07, 2.046e+07) | 0.59 |  |
+| threads: an atomic add, alone, ns | 14 (13.73, 14, 14.22) | 7.138 (7.138, 7.404, 7.108) | 0.51 |  |
+| threads: an atomic add, 4 at once, ns | 96.36 (104.3, 96.36, 94.25) | 60.6 (60.6, 60.76, 59.84) | 0.63 |  |
+| threads: a mutex, 4 at once, ns | 639.6 (639.6, 618.8, 650.9) | 399 (410.5, 399, 385.8) | 0.62 |  |
+| memory: a random load in 256 KiB, ns | 13.39 (9.772, 14.05, 13.39) | 13.95 (13.95, 10.83, 13.95) | 1.04 |  |
+| memory: a random load in 4 MiB, ns | 25.55 (23.48, 27.51, 25.55) | 67.95 (67.95, 92.09, 33.69) | 2.66 |  |
+| new code: dlopen, ms | 3.523 (3.19, 5.841, 3.523) | 2.094 (2.094, 5.163, 2.042) | 0.59 |  |
+| new code: second run, ns | 1051 (851, 1051, 1195) | 1.273e+04 (1.236e+04, 1.404e+04, 1.273e+04) | 12.11 |  |
+| new code: later runs, ns | 983.3 (739.8, 1010, 983.3) | 668.5 (679.9, 668.5, 522.9) | 0.68 |  |
+| java: hash maps and strings, first pass, ms | 79.79 (75.53, 79.79, 80.07) | 73.76 (73.76, 70.13, 77.46) | 0.92 |  |
+| java: sorting strings, first pass, ms | 45.28 (45.28, 44.84, 54.24) | 34.12 (35.91, 32.88, 34.12) | 0.75 |  |
+| java: sorting strings, later passes, ms | 43.32 (43.32, 42.47, 55.44) | 33.48 (33.03, 37.84, 33.48) | 0.77 |  |
+| java: allocating trees, first pass, ms | 31.04 (30.82, 31.04, 33.75) | 30.39 (31.16, 29.28, 30.39) | 0.98 |  |
+| java: allocating trees, later passes, ms | 11.79 (11.79, 16.35, 10.87) | 8.175 (7.888, 8.175, 9.458) | 0.69 |  |
+| adb install of a 4 MB app, s | 1.976 (1.597, 1.993, 1.976) | 1.069 (1.122, 1.024, 1.069) | 0.54 |  |
+| dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s | 4.513 (4.065, 4.86, 4.513) | 3.716 (3.714, 3.716, 3.894) | 0.82 |  |
+| the guest's clock against the host's, % | 99.84 (99.81, 99.84, 99.94) | 100 (100, 100, 99.93) | 1.00 |  |
+| the host's own other guests took, s of CPU | 0.44 (0.44, 6.13, 0.44) | 0.22 (0.22, 0.22, 0.26) | 0.50 |  |
+| to stop, s | 10.45 (10.45, 10.4, 10.45) | 0.2693 (0.2172, 0.2693, 0.2698) | 0.03 |  |
+| all vCPUs' counters at the end of oft-1: blocks, thousands | none | 9020 (9020) |  |  |
+| all vCPUs' counters at the end of oft-1: lookups, thousands | none | 6.046e+04 (6.046e+04) |  |  |
+| all vCPUs' counters at the end of oft-1: entries, thousands | none | 1.204e+05 (1.204e+05) |  |  |
+| all vCPUs' counters at the end of oft-2: blocks, thousands | none | 9044 (9044) |  |  |
+| all vCPUs' counters at the end of oft-2: lookups, thousands | none | 5.837e+04 (5.837e+04) |  |  |
+| all vCPUs' counters at the end of oft-2: entries, thousands | none | 1.176e+05 (1.176e+05) |  |  |
+| all vCPUs' counters at the end of oft-3: blocks, thousands | none | 9019 (9019) |  |  |
+| all vCPUs' counters at the end of oft-3: lookups, thousands | none | 5.987e+04 (5.987e+04) |  |  |
+| all vCPUs' counters at the end of oft-3: entries, thousands | none | 1.188e+05 (1.188e+05) |  |  |
+
+
+**Host: renderer**
+
+- qemu: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x3)
+- soft: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x3)
+
+**The guest's CPU, as emu says**
+
+- qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held (x3)
+- soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x3)
+
+**Guest: clock source**
+
+- qemu: tsc (x3)
+- soft: tsc (x3)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- qemu: 10 (x3)
+- soft: 10 (x3)
+
+**Guest: CPU flags**
+
+- qemu: fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush acpi mmx fxsr sse sse2 ss ht syscall nx mmxext pdpe1gb rdtscp lm 3dnowext 3dnow nopl cpuid pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a 3dnowprefetch vmmcall fsgsbase bmi1 avx2 smep bmi2 mpx rdseed adx smap clflushopt clwb sha_ni xsaveopt xgetbv1 xsaveerptr wbnoinvd arat npt vgif umip pku ospke vaes rdpid (x3)
+- soft: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x3)
+
+**Guest: CPUs, memory**
+
+- qemu: 4 MemTotal:        2019376 kB; 4 MemTotal:        2019380 kB (x2)
+- soft: 4 MemTotal:        2019584 kB; 4 MemTotal:        2019568 kB (x2)
+
+**Guest: renderer**
+
+- qemu: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x3)
+- soft: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x3)
+
+**the load's clock against the host's**
+
+- qemu: 0.97 (x3)
+- soft: 0.98 (x3)
+
+**emu's trouble**
+
+- qemu: emu: /workspaces/x86-hive/sdk/simee/qemu/simee-#.12.24.1/bin/qemu-system-x86_64 -nodefaults -no-user-config -display none -M pc,memory-backend=mem -accel tcg,th (x3); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-as.sock","type":"unix"},"x-no-posted-writes":true}: war (x3); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-pipe.sock","type":"unix"},"x-no-posted-writes":true,"ad (x3); emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x3)
+- soft: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x3)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28
+
+**The host**: 6 boots, all behind the quiet gate, 6 of them after a wait; most steal in one: 0.43 % of the CPU time (work-qemu-2). Each boot is in boots.tsv.
+
+**Thrown away for steal**, over 1.0 % in a boot (cells, not boots): qemu 0, soft 0
+
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+NOT publishable adb-shell-echo-ms.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable adb-shell-pm-list-packages-ms.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable adb-push-mib-s.json: the quiet gate did not run (only 3 of 5 rounds are there); noisy: adb push, MiB/s (qemu) IQR/p50 0.20 over its budget 0.15; adb push, MiB/s (soft) IQR/p50 0.22 over its budget 0.15
+NOT publishable adb-pull-mib-s.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable adb-install-of-a-39-mb-app-s.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable dex2oat-the-launcher-to-speed-s.json: the quiet gate did not run (only 3 of 5 rounds are there); noisy: dex2oat: the launcher to `speed`, s (qemu) IQR/p50 0.13 over its budget 0.10
+NOT publishable a-shell-loop-of-100-000-ms.json: the quiet gate did not run (only 3 of 5 rounds are there); noisy: a shell loop of 100,000, ms (qemu) IQR/p50 0.11 over its budget 0.10
+NOT publishable 4-md5-of-64-mib-at-once-ms.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable integer-a-bytecode-interpreter-s-step-ns.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable integer-a-sha-256-round-in-c-ns.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable floating-point-sse-matrix-product-a-multiply-add-ns.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable floating-point-libm-s-sin-exp-and-pow-ns.json: the quiet gate did not run (only 3 of 5 rounds are there); noisy: floating point: libm's sin, exp and pow, ns (qemu) IQR/p50 0.19 over its budget 0.15
+NOT publishable memory-a-random-load-in-64-mib-ns.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable kernel-a-system-call-ns.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable kernel-a-page-fault-new-page-ns.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable kernel-fork-and-exec-of-true-ns.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable new-code-first-run-a-function-ns.json: the quiet gate did not run (only 3 of 5 rounds are there); noisy: new code: first run, a function, ns (qemu) IQR/p50 0.17 over its budget 0.15
+NOT publishable java-arithmetic-on-arrays-first-pass-ms.json: the quiet gate did not run (only 3 of 5 rounds are there); noisy: java: arithmetic on arrays, first pass, ms (soft) IQR/p50 0.30 over its budget 0.10
+NOT publishable java-arithmetic-on-arrays-later-passes-ms.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable java-hash-maps-and-strings-later-passes-ms.json: the quiet gate did not run (only 3 of 5 rounds are there)
+=== END
+[20:52:04] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.19, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:53:26] work-soft-4: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:54:21] 4 soft | from a completed boot until it uses less than a core, s = 40.29
+[20:54:25] 4 soft | adb shell echo, ms = 146.1
+[20:54:28] 4 soft | adb shell getprop, ms = 253.5
+[20:54:31] 4 soft | adb shell pm list packages, ms = 435.8
+[20:54:34] 4 soft | adb shell am start, ms = 528.6
+[20:54:36] 4 soft | adb shell dumpsys activity, ms = 302.5
+[20:54:39] 4 soft | adb push, MiB/s = 85.49
+[20:54:41] 4 soft | adb pull, MiB/s = 84.61
+[20:54:53] 4 soft | a shell loop of 100,000, ms = 3011
+[20:54:58] 4 soft | 4 md5 of 64 MiB at once, ms = 1179
+[20:55:21] 4 soft | integer: xorshift and multiply, ns = 1.781
+[20:55:21] 4 soft | integer: the same on 4 threads, ns = 1.907
+[20:55:21] 4 soft | integer: 64 bit division, ns = 8.093
+[20:55:21] 4 soft | integer: quicksort, an element, ns = 120.2
+[20:55:21] 4 soft | integer: libc's qsort, an element, ns = 405.8
+[20:55:21] 4 soft | integer: a call and return, ns = 4.699
+[20:55:21] 4 soft | integer: a call through a table, ns = 9.261
+[20:55:21] 4 soft | integer: a bytecode interpreter's step, ns = 77.43
+[20:55:21] 4 soft | integer: a bytecode step, operations 32 bytes apart, ns = 14.84
+[20:55:21] 4 soft | strings: repe cmpsw of 16 characters, ns = 32.04
+[20:55:21] 4 soft | strings: the same in a loop, ns = 84.49
+[20:55:21] 4 soft | integer: a SHA-256 round in C, ns = 5.767
+[20:55:21] 4 soft | floating point: scalar, a step of an orbit, ns = 15.07
+[20:55:21] 4 soft | floating point: SSE matrix product, a multiply-add, ns = 0.368
+[20:55:21] 4 soft | floating point: the same on 4 threads, ns = 0.515
+[20:55:21] 4 soft | floating point: libm's sin, exp and pow, ns = 120.4
+[20:55:21] 4 soft | memory: copy 32 MiB, a KiB, ns = 381.5
+[20:55:21] 4 soft | memory: copy 4 KiB, a KiB, ns = 191.2
+[20:55:21] 4 soft | memory: copy 64 bytes, ns = 24.61
+[20:55:21] 4 soft | memory: set 32 MiB, a KiB, ns = 83.75
+[20:55:21] 4 soft | memory: strlen and strchr of 1 KiB, ns = 2080
+[20:55:21] 4 soft | kernel: a system call, ns = 373.4
+[20:55:21] 4 soft | kernel: clock_gettime, ns = 77.55
+[20:55:21] 4 soft | kernel: a byte through a pipe to a process and back, ns = 2.332e+05
+[20:55:21] 4 soft | kernel: a page fault, new page, ns = 1.091e+04
+[20:55:21] 4 soft | kernel: mprotect twice, ns = 1.242e+04
+[20:55:21] 4 soft | kernel: fork and exit, ns = 2.092e+07
+[20:55:21] 4 soft | kernel: fork and exec of true, ns = 1.268e+08
+[20:55:21] 4 soft | threads: an atomic add, alone, ns = 7.128
+[20:55:21] 4 soft | threads: an atomic add, 4 at once, ns = 61.58
+[20:55:21] 4 soft | threads: a mutex, 4 at once, ns = 398.4
+[20:55:21] 4 soft | memory: a random load in 256 KiB, ns = 10.14
+[20:55:21] 4 soft | memory: a random load in 4 MiB, ns = 33.72
+[20:55:21] 4 soft | memory: a random load in 64 MiB, ns = 225.5
+[20:55:22] 4 soft | new code: dlopen, ms = 16.09
+[20:55:22] 4 soft | new code: first run, a function, ns = 3.23e+04
+[20:55:22] 4 soft | new code: second run, ns = 1.211e+04
+[20:55:22] 4 soft | new code: later runs, ns = 489.8
+[20:55:22] 4 soft | new code: dlopen, ms = 1.994
+[20:55:22] 4 soft | new code: first run, a function, ns = 2.393e+04
+[20:55:22] 4 soft | new code: second run, ns = 1.413e+04
+[20:55:22] 4 soft | new code: later runs, ns = 675.7
+[20:55:23] 4 soft | new code: dlopen, ms = 1.973
+[20:55:23] 4 soft | new code: first run, a function, ns = 2.41e+04
+[20:55:23] 4 soft | new code: second run, ns = 1.426e+04
+[20:55:23] 4 soft | new code: later runs, ns = 524.3
+[20:55:27] 4 soft | java: hash maps and strings, first pass, ms = 83.76
+[20:55:27] 4 soft | java: hash maps and strings, later passes, ms = 24.7
+[20:55:27] 4 soft | java: sorting strings, first pass, ms = 42.78
+[20:55:27] 4 soft | java: sorting strings, later passes, ms = 38.15
+[20:55:27] 4 soft | java: arithmetic on arrays, first pass, ms = 77.37
+[20:55:27] 4 soft | java: arithmetic on arrays, later passes, ms = 6.032
+[20:55:27] 4 soft | java: allocating trees, first pass, ms = 33.96
+[20:55:27] 4 soft | java: allocating trees, later passes, ms = 9.264
+[20:55:32] 4 soft | adb install of a 4 MB app, s = 1.08
+[20:55:35] 4 soft | adb install of a 39 MB app, s = 1.583
+[20:55:38] 4 soft | dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s = 3.445
+[20:55:38] soft dev.jasonpearson.automobile.killprofilefixture: Job running. To cancel it, run 'pm art cancel c3e3e555-f8a1-4bf4-a711-495593aa74e5' in a separate shell. [dev.jasonpearson.automobile.killprofilefixture] DexContainerFileDexoptResult{dexContainerFile=/data/app/~~ysdV_MfKwbH-uLPzRyd2Lw==/dev.jasonpearson.automobile.killprofilefixture-kDv8XJ1RpzJrZdRlMjO5jQ==/base.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=verify, status=PERFORMED, dex2oatWallTimeMillis=2777, dex2oatCpuTimeMillis=4140, sizeBytes=11377184, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[20:55:52] 4 soft | dex2oat: the launcher to `speed`, s = 13.52
+[20:55:52] soft com.android.launcher3: Job running. To cancel it, run 'pm art cancel 9822df22-5b77-4c88-a0c3-2b05622da663' in a separate shell. [com.android.launcher3] DexContainerFileDexoptResult{dexContainerFile=/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=speed, status=PERFORMED, dex2oatWallTimeMillis=13121, dex2oatCpuTimeMillis=43580, sizeBytes=19757172, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[20:55:52] 4 soft | the guest's clock against the host's, % = 99.91
+[20:55:52] 4 soft | the host's own other guests took, s of CPU = 0.28
+[20:55:52] 4 soft | to stop, s = 0.2683
+[20:55:52] 4 soft | all vCPUs' counters at the end of oft-4: blocks, thousands = 9057
+[20:55:52] 4 soft | all vCPUs' counters at the end of oft-4: lookups, thousands = 5.922e+04
+[20:55:52] 4 soft | all vCPUs' counters at the end of oft-4: entries, thousands = 1.194e+05
+[20:55:54] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.70, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:57:54] work-qemu-4: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:59:19] 4 qemu | from a completed boot until it uses less than a core, s = 70.54
+[20:59:23] 4 qemu | adb shell echo, ms = 143.2
+[20:59:26] 4 qemu | adb shell getprop, ms = 216
+[20:59:28] 4 qemu | adb shell pm list packages, ms = 420.7
+[20:59:31] 4 qemu | adb shell am start, ms = 414.3
+[20:59:33] 4 qemu | adb shell dumpsys activity, ms = 347.5
+[20:59:37] 4 qemu | adb push, MiB/s = 46.07
+[20:59:41] 4 qemu | adb pull, MiB/s = 58.99
+[21:00:10] 4 qemu | a shell loop of 100,000, ms = 6700
+[21:00:15] 4 qemu | 4 md5 of 64 MiB at once, ms = 1245
+[21:00:37] 4 qemu | integer: xorshift and multiply, ns = 2.408
+[21:00:37] 4 qemu | integer: the same on 4 threads, ns = 3.083
+[21:00:37] 4 qemu | integer: 64 bit division, ns = 12.76
+[21:00:37] 4 qemu | integer: quicksort, an element, ns = 163.2
+[21:00:37] 4 qemu | integer: libc's qsort, an element, ns = 571.6
+[21:00:37] 4 qemu | integer: a call and return, ns = 7.961
+[21:00:37] 4 qemu | integer: a call through a table, ns = 11.47
+[21:00:37] 4 qemu | integer: a bytecode interpreter's step, ns = 12.62
+[21:00:37] 4 qemu | integer: a bytecode step, operations 32 bytes apart, ns = 8.139
+[21:00:37] 4 qemu | strings: repe cmpsw of 16 characters, ns = 114.5
+[21:00:37] 4 qemu | strings: the same in a loop, ns = 241.5
+[21:00:37] 4 qemu | integer: a SHA-256 round in C, ns = 7.098
+[21:00:37] 4 qemu | floating point: scalar, a step of an orbit, ns = 85.89
+[21:00:37] 4 qemu | floating point: SSE matrix product, a multiply-add, ns = 15.26
+[21:00:37] 4 qemu | floating point: the same on 4 threads, ns = 15.7
+[21:00:37] 4 qemu | floating point: libm's sin, exp and pow, ns = 1100
+[21:00:37] 4 qemu | memory: copy 32 MiB, a KiB, ns = 579.2
+[21:00:37] 4 qemu | memory: copy 4 KiB, a KiB, ns = 496.2
+[21:00:37] 4 qemu | memory: copy 64 bytes, ns = 51.86
+[21:00:37] 4 qemu | memory: set 32 MiB, a KiB, ns = 143.6
+[21:00:37] 4 qemu | memory: strlen and strchr of 1 KiB, ns = 4801
+[21:00:37] 4 qemu | kernel: a system call, ns = 556
+[21:00:37] 4 qemu | kernel: clock_gettime, ns = 85.52
+[21:00:37] 4 qemu | kernel: a byte through a pipe to a process and back, ns = 7.991e+05
+[21:00:37] 4 qemu | kernel: a page fault, new page, ns = 1.517e+04
+[21:00:37] 4 qemu | kernel: mprotect twice, ns = 1.501e+04
+[21:00:37] 4 qemu | kernel: fork and exit, ns = 3.07e+07
+[21:00:37] 4 qemu | kernel: fork and exec of true, ns = 9.909e+07
+[21:00:37] 4 qemu | threads: an atomic add, alone, ns = 13.39
+[21:00:37] 4 qemu | threads: an atomic add, 4 at once, ns = 99.54
+[21:00:37] 4 qemu | threads: a mutex, 4 at once, ns = 645
+[21:00:37] 4 qemu | memory: a random load in 256 KiB, ns = 13.38
+[21:00:37] 4 qemu | memory: a random load in 4 MiB, ns = 28.02
+[21:00:37] 4 qemu | memory: a random load in 64 MiB, ns = 132.4
+[21:00:38] 4 qemu | new code: dlopen, ms = 12.28
+[21:00:38] 4 qemu | new code: first run, a function, ns = 1.005e+05
+[21:00:38] 4 qemu | new code: second run, ns = 3.88e+04
+[21:00:38] 4 qemu | new code: later runs, ns = 838
+[21:00:38] 4 qemu | new code: dlopen, ms = 2.778
+[21:00:38] 4 qemu | new code: first run, a function, ns = 1044
+[21:00:38] 4 qemu | new code: second run, ns = 1051
+[21:00:38] 4 qemu | new code: later runs, ns = 804
+[21:00:38] 4 qemu | new code: dlopen, ms = 2.56
+[21:00:38] 4 qemu | new code: first run, a function, ns = 1046
+[21:00:38] 4 qemu | new code: second run, ns = 969.6
+[21:00:38] 4 qemu | new code: later runs, ns = 794.3
+[21:00:44] 4 qemu | java: hash maps and strings, first pass, ms = 72.88
+[21:00:44] 4 qemu | java: hash maps and strings, later passes, ms = 27.59
+[21:00:44] 4 qemu | java: sorting strings, first pass, ms = 41.27
+[21:00:44] 4 qemu | java: sorting strings, later passes, ms = 41.54
+[21:00:44] 4 qemu | java: arithmetic on arrays, first pass, ms = 60.24
+[21:00:44] 4 qemu | java: arithmetic on arrays, later passes, ms = 23.42
+[21:00:44] 4 qemu | java: allocating trees, first pass, ms = 31.24
+[21:00:44] 4 qemu | java: allocating trees, later passes, ms = 11.5
+[21:00:50] 4 qemu | adb install of a 4 MB app, s = 1.837
+[21:00:55] 4 qemu | adb install of a 39 MB app, s = 2.697
+[21:01:00] 4 qemu | dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s = 4.293
+[21:01:00] qemu dev.jasonpearson.automobile.killprofilefixture: Job running. To cancel it, run 'pm art cancel 3e280107-2c9d-41e6-8871-d3a8a1f3647f' in a separate shell. [dev.jasonpearson.automobile.killprofilefixture] DexContainerFileDexoptResult{dexContainerFile=/data/app/~~bIp4ieNoBZVOe5Tgyz_prA==/dev.jasonpearson.automobile.killprofilefixture-mCQyFyTONjGY58ewQmGrQA==/base.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=verify, status=PERFORMED, dex2oatWallTimeMillis=3357, dex2oatCpuTimeMillis=5740, sizeBytes=11377184, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[21:01:21] 4 qemu | dex2oat: the launcher to `speed`, s = 21.13
+[21:01:21] qemu com.android.launcher3: Job running. To cancel it, run 'pm art cancel 3ecae70a-0064-4244-8ad1-e7756ef0bf2c' in a separate shell. [com.android.launcher3] DexContainerFileDexoptResult{dexContainerFile=/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=speed, status=PERFORMED, dex2oatWallTimeMillis=20629, dex2oatCpuTimeMillis=67360, sizeBytes=19757172, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[21:01:21] 4 qemu | the guest's clock against the host's, % = 99.92
+[21:01:21] 4 qemu | the host's own other guests took, s of CPU = 0.37
+[21:01:31] 4 qemu | to stop, s = 10.45
+
+=== TABLE
+## work, 4 of 5 rounds, on Intel(R) Xeon(R) Processor @ 3.60GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | qemu | soft | soft / qemu |  |
+|---|---|---|---|---|
+| adb shell echo, ms | 142.5 (150.6, 141.8, 140.8, 143.2) | 126.3 (121.3, 131.4, 119.5, 146.1) | 0.89 | not all rounds yet |
+| adb shell pm list packages, ms | 479.8 (488.5, 490, 471.1, 420.7) | 437.1 (433.3, 438.4, 458.5, 435.8) | 0.91 | not all rounds yet |
+| adb push, MiB/s | 46.14 (46.22, 28.36, 47.09, 46.07) | 85.53 (90.94, 53.74, 85.58, 85.49) | 1.85 | not all rounds yet |
+| adb pull, MiB/s | 54.21 (54.09, 46.37, 54.33, 58.99) | 95.09 (92.55, 97.63, 99.63, 84.61) | 1.75 | not all rounds yet |
+| adb install of a 39 MB app, s | 2.474 (2.182, 2.504, 2.444, 2.697) | 1.732 (1.73, 1.735, 1.748, 1.583) | 0.70 | not all rounds yet |
+| dex2oat: the launcher to `speed`, s | 20.45 (18.26, 23.32, 19.77, 21.13) | 14.25 (15.84, 14.74, 13.75, 13.52) | 0.70 | not all rounds yet |
+| a shell loop of 100,000, ms | 7434 (7504, 9030, 7363, 6700) | 2862 (2790, 2871, 2854, 3011) | 0.39 | not all rounds yet |
+| 4 md5 of 64 MiB at once, ms | 1223 (1215, 1148, 1230, 1245) | 1150 (1169, 1130, 1125, 1179) | 0.94 | not all rounds yet |
+| integer: a bytecode interpreter's step, ns | 12.96 (12.54, 13.31, 13.66, 12.62) | 78.35 (84.28, 79.18, 77.51, 77.43) | 6.04 | not all rounds yet |
+| integer: a SHA-256 round in C, ns | 7.076 (7.055, 6.725, 7.445, 7.098) | 5.784 (6.136, 5.76, 5.802, 5.767) | 0.82 | not all rounds yet |
+| floating point: SSE matrix product, a multiply-add, ns | 15.26 (15.23, 15.26, 15.26, 15.26) | 0.3805 (0.375, 0.392, 0.386, 0.368) | 0.02 | not all rounds yet |
+| floating point: libm's sin, exp and pow, ns | 1028 (955.4, 911.1, 1279, 1100) | 122.4 (134.9, 115.9, 124.5, 120.4) | 0.12 | not all rounds yet |
+| memory: a random load in 64 MiB, ns | 131.7 (131, 129.6, 157.9, 132.4) | 220.3 (215, 227.1, 210.4, 225.5) | 1.67 | not all rounds yet |
+| kernel: a system call, ns | 516.4 (512.9, 476.2, 519.9, 556) | 354.8 (303.4, 349.3, 360.2, 373.4) | 0.69 | not all rounds yet |
+| kernel: a page fault, new page, ns | 1.534e+04 (1.833e+04, 1.551e+04, 1.5e+04, 1.517e+04) | 1.107e+04 (1.059e+04, 1.123e+04, 1.368e+04, 1.091e+04) | 0.72 | not all rounds yet |
+| kernel: fork and exec of true, ns | 1.272e+08 (1.246e+08, 1.297e+08, 1.433e+08, 9.909e+07) | 1.364e+08 (1.272e+08, 1.457e+08, 1.498e+08, 1.268e+08) | 1.07 | not all rounds yet |
+| new code: first run, a function, ns | 1209 (974.8, 1372, 1432, 1046) | 2.758e+04 (2.708e+04, 2.808e+04, 3.334e+04, 2.41e+04) | 22.81 | not all rounds yet |
+| java: arithmetic on arrays, first pass, ms | 59.76 (59.29, 61.08, 59, 60.24) | 53.88 (66.08, 41.22, 41.67, 77.37) | 0.90 | not all rounds yet |
+| java: arithmetic on arrays, later passes, ms | 23.15 (21.97, 22.89, 23.41, 23.42) | 5.256 (4.998, 5.428, 5.084, 6.032) | 0.23 | not all rounds yet |
+| java: hash maps and strings, later passes, ms | 28.81 (24.73, 30.16, 30.04, 27.59) | 22.1 (20.02, 22.67, 21.52, 24.7) | 0.77 | not all rounds yet |
+| *Only to explain:* | | | | |
+| from a completed boot until it uses less than a core, s | 68.04 (65.55, 75.6, 65.53, 70.54) | 40.32 (40.33, 40.32, 50.37, 40.29) | 0.59 |  |
+| adb shell getprop, ms | 221.7 (205.7, 232.5, 227.5, 216) | 222.7 (220.2, 221, 224.4, 253.5) | 1.00 |  |
+| adb shell am start, ms | 486.9 (492.8, 711.6, 481, 414.3) | 587.8 (624.7, 812.7, 550.9, 528.6) | 1.21 |  |
+| adb shell dumpsys activity, ms | 316.5 (285.5, 559.2, 266.7, 347.5) | 313.1 (323.8, 356.9, 292.8, 302.5) | 0.99 |  |
+| integer: xorshift and multiply, ns | 2.505 (2.522, 2.488, 2.595, 2.408) | 1.773 (1.68, 1.772, 1.774, 1.781) | 0.71 |  |
+| integer: the same on 4 threads, ns | 3.123 (3.301, 3.164, 2.878, 3.083) | 1.985 (1.953, 2.691, 2.016, 1.907) | 0.64 |  |
+| integer: 64 bit division, ns | 12.87 (12.5, 12.98, 13.23, 12.76) | 8.074 (8.005, 8.16, 8.055, 8.093) | 0.63 |  |
+| integer: quicksort, an element, ns | 162.5 (177.5, 161.8, 159.4, 163.2) | 122 (122.2, 121.8, 123.4, 120.2) | 0.75 |  |
+| integer: libc's qsort, an element, ns | 565.1 (581.7, 539.7, 558.5, 571.6) | 412.6 (423.3, 389, 419.5, 405.8) | 0.73 |  |
+| integer: a call and return, ns | 8.059 (8.257, 7.708, 8.158, 7.961) | 4.785 (4.915, 4.727, 4.843, 4.699) | 0.59 |  |
+| integer: a call through a table, ns | 11.67 (11.47, 11.87, 12.52, 11.47) | 9.492 (10.21, 9.015, 9.724, 9.261) | 0.81 |  |
+| integer: a bytecode step, operations 32 bytes apart, ns | 8.345 (8.098, 8.895, 8.552, 8.139) | 12.48 (14.56, 10.4, 7.6, 14.84) | 1.50 |  |
+| strings: repe cmpsw of 16 characters, ns | 113.1 (111.7, 143.5, 110.9, 114.5) | 32.07 (33.5, 32.11, 32, 32.04) | 0.28 |  |
+| strings: the same in a loop, ns | 231.9 (219.6, 233.1, 230.7, 241.5) | 84.18 (87.61, 83.68, 83.87, 84.49) | 0.36 |  |
+| floating point: scalar, a step of an orbit, ns | 88.55 (90.8, 86.29, 102.6, 85.89) | 15.04 (14.99, 15.02, 15.86, 15.07) | 0.17 |  |
+| floating point: the same on 4 threads, ns | 15.79 (15.88, 15.65, 16.43, 15.7) | 0.4865 (0.455, 0.462, 0.511, 0.515) | 0.03 |  |
+| memory: copy 32 MiB, a KiB, ns | 551.7 (492, 575.4, 528, 579.2) | 387.1 (381.4, 392.7, 447.8, 381.5) | 0.70 |  |
+| memory: copy 4 KiB, a KiB, ns | 474.5 (461.9, 461.2, 487.1, 496.2) | 191.3 (185.8, 191.3, 203.4, 191.2) | 0.40 |  |
+| memory: copy 64 bytes, ns | 50.54 (49.88, 50.17, 50.91, 51.86) | 24.77 (24.44, 24.93, 27.9, 24.61) | 0.49 |  |
+| memory: set 32 MiB, a KiB, ns | 141.2 (139.8, 137.4, 142.5, 143.6) | 85.94 (85.54, 89.06, 86.34, 83.75) | 0.61 |  |
+| memory: strlen and strchr of 1 KiB, ns | 4817 (4834, 4593, 5040, 4801) | 2194 (2187, 2317, 2201, 2080) | 0.46 |  |
+| kernel: clock_gettime, ns | 85.33 (81.23, 91.56, 85.14, 85.52) | 77.74 (77.64, 77.83, 83.21, 77.55) | 0.91 |  |
+| kernel: a byte through a pipe to a process and back, ns | 4.121e+05 (4.033e+05, 3.721e+05, 4.209e+05, 7.991e+05) | 2.477e+05 (2.98e+05, 2.054e+05, 2.623e+05, 2.332e+05) | 0.60 |  |
+| kernel: mprotect twice, ns | 2.35e+04 (2.264e+04, 2.787e+04, 2.436e+04, 1.501e+04) | 1.148e+04 (1.15e+04, 1.079e+04, 1.147e+04, 1.242e+04) | 0.49 |  |
+| kernel: fork and exit, ns | 3.255e+07 (3.44e+07, 2.786e+07, 3.797e+07, 3.07e+07) | 2.069e+07 (2.227e+07, 2.028e+07, 2.046e+07, 2.092e+07) | 0.64 |  |
+| threads: an atomic add, alone, ns | 13.86 (13.73, 14, 14.22, 13.39) | 7.133 (7.138, 7.404, 7.108, 7.128) | 0.51 |  |
+| threads: an atomic add, 4 at once, ns | 97.95 (104.3, 96.36, 94.25, 99.54) | 60.68 (60.6, 60.76, 59.84, 61.58) | 0.62 |  |
+| threads: a mutex, 4 at once, ns | 642.3 (639.6, 618.8, 650.9, 645) | 398.7 (410.5, 399, 385.8, 398.4) | 0.62 |  |
+| memory: a random load in 256 KiB, ns | 13.38 (9.772, 14.05, 13.39, 13.38) | 12.39 (13.95, 10.83, 13.95, 10.14) | 0.93 |  |
+| memory: a random load in 4 MiB, ns | 26.53 (23.48, 27.51, 25.55, 28.02) | 50.83 (67.95, 92.09, 33.69, 33.72) | 1.92 |  |
+| new code: dlopen, ms | 3.357 (3.19, 5.841, 3.523, 2.778) | 2.068 (2.094, 5.163, 2.042, 1.994) | 0.62 |  |
+| new code: second run, ns | 1051 (851, 1051, 1195, 1051) | 1.339e+04 (1.236e+04, 1.404e+04, 1.273e+04, 1.413e+04) | 12.74 |  |
+| new code: later runs, ns | 893.6 (739.8, 1010, 983.3, 804) | 596.4 (679.9, 668.5, 522.9, 524.3) | 0.67 |  |
+| java: hash maps and strings, first pass, ms | 77.66 (75.53, 79.79, 80.07, 72.88) | 75.61 (73.76, 70.13, 77.46, 83.76) | 0.97 |  |
+| java: sorting strings, first pass, ms | 45.06 (45.28, 44.84, 54.24, 41.27) | 35.01 (35.91, 32.88, 34.12, 42.78) | 0.78 |  |
+| java: sorting strings, later passes, ms | 42.89 (43.32, 42.47, 55.44, 41.54) | 35.66 (33.03, 37.84, 33.48, 38.15) | 0.83 |  |
+| java: allocating trees, first pass, ms | 31.14 (30.82, 31.04, 33.75, 31.24) | 30.78 (31.16, 29.28, 30.39, 33.96) | 0.99 |  |
+| java: allocating trees, later passes, ms | 11.65 (11.79, 16.35, 10.87, 11.5) | 8.719 (7.888, 8.175, 9.458, 9.264) | 0.75 |  |
+| adb install of a 4 MB app, s | 1.906 (1.597, 1.993, 1.976, 1.837) | 1.074 (1.122, 1.024, 1.069, 1.08) | 0.56 |  |
+| dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s | 4.403 (4.065, 4.86, 4.513, 4.293) | 3.715 (3.714, 3.716, 3.894, 3.445) | 0.84 |  |
+| the guest's clock against the host's, % | 99.88 (99.81, 99.84, 99.94, 99.92) | 99.96 (100, 100, 99.93, 99.91) | 1.00 |  |
+| the host's own other guests took, s of CPU | 0.44 (0.44, 6.13, 0.44, 0.37) | 0.24 (0.22, 0.22, 0.26, 0.28) | 0.55 |  |
+| to stop, s | 10.45 (10.45, 10.4, 10.45, 10.45) | 0.2688 (0.2172, 0.2693, 0.2698, 0.2683) | 0.03 |  |
+| all vCPUs' counters at the end of oft-1: blocks, thousands | none | 9020 (9020) |  |  |
+| all vCPUs' counters at the end of oft-1: lookups, thousands | none | 6.046e+04 (6.046e+04) |  |  |
+| all vCPUs' counters at the end of oft-1: entries, thousands | none | 1.204e+05 (1.204e+05) |  |  |
+| all vCPUs' counters at the end of oft-2: blocks, thousands | none | 9044 (9044) |  |  |
+| all vCPUs' counters at the end of oft-2: lookups, thousands | none | 5.837e+04 (5.837e+04) |  |  |
+| all vCPUs' counters at the end of oft-2: entries, thousands | none | 1.176e+05 (1.176e+05) |  |  |
+| all vCPUs' counters at the end of oft-3: blocks, thousands | none | 9019 (9019) |  |  |
+| all vCPUs' counters at the end of oft-3: lookups, thousands | none | 5.987e+04 (5.987e+04) |  |  |
+| all vCPUs' counters at the end of oft-3: entries, thousands | none | 1.188e+05 (1.188e+05) |  |  |
+| all vCPUs' counters at the end of oft-4: blocks, thousands | none | 9057 (9057) |  |  |
+| all vCPUs' counters at the end of oft-4: lookups, thousands | none | 5.922e+04 (5.922e+04) |  |  |
+| all vCPUs' counters at the end of oft-4: entries, thousands | none | 1.194e+05 (1.194e+05) |  |  |
+
+
+**Host: renderer**
+
+- qemu: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x4)
+- soft: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x4)
+
+**The guest's CPU, as emu says**
+
+- qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held (x4)
+- soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x4)
+
+**Guest: clock source**
+
+- qemu: tsc (x4)
+- soft: tsc (x4)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- qemu: 10 (x4)
+- soft: 10 (x4)
+
+**Guest: CPU flags**
+
+- qemu: fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush acpi mmx fxsr sse sse2 ss ht syscall nx mmxext pdpe1gb rdtscp lm 3dnowext 3dnow nopl cpuid pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a 3dnowprefetch vmmcall fsgsbase bmi1 avx2 smep bmi2 mpx rdseed adx smap clflushopt clwb sha_ni xsaveopt xgetbv1 xsaveerptr wbnoinvd arat npt vgif umip pku ospke vaes rdpid (x4)
+- soft: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x4)
+
+**Guest: CPUs, memory**
+
+- qemu: 4 MemTotal:        2019376 kB; 4 MemTotal:        2019380 kB (x3)
+- soft: 4 MemTotal:        2019584 kB; 4 MemTotal:        2019568 kB (x2); 4 MemTotal:        2019564 kB
+
+**Guest: renderer**
+
+- qemu: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x4)
+- soft: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x4)
+
+**the load's clock against the host's**
+
+- qemu: 0.97 (x4)
+- soft: 0.98 (x4)
+
+**emu's trouble**
+
+- qemu: emu: /workspaces/x86-hive/sdk/simee/qemu/simee-#.12.24.1/bin/qemu-system-x86_64 -nodefaults -no-user-config -display none -M pc,memory-backend=mem -accel tcg,th (x4); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-as.sock","type":"unix"},"x-no-posted-writes":true}: war (x4); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-pipe.sock","type":"unix"},"x-no-posted-writes":true,"ad (x4); emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x4)
+- soft: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x4)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28
+
+**The host**: 8 boots, all behind the quiet gate, 8 of them after a wait; most steal in one: 0.43 % of the CPU time (work-qemu-2). Each boot is in boots.tsv.
+
+**Thrown away for steal**, over 1.0 % in a boot (cells, not boots): qemu 0, soft 0
+
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+NOT publishable adb-shell-echo-ms.json: the quiet gate did not run (only 4 of 5 rounds are there); noisy: adb shell echo, ms (soft) IQR/p50 0.11 over its budget 0.10
+NOT publishable adb-shell-pm-list-packages-ms.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable adb-push-mib-s.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable adb-pull-mib-s.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable adb-install-of-a-39-mb-app-s.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable dex2oat-the-launcher-to-speed-s.json: the quiet gate did not run (only 4 of 5 rounds are there); noisy: dex2oat: the launcher to `speed`, s (qemu) IQR/p50 0.11 over its budget 0.10
+NOT publishable a-shell-loop-of-100-000-ms.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable 4-md5-of-64-mib-at-once-ms.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable integer-a-bytecode-interpreter-s-step-ns.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable integer-a-sha-256-round-in-c-ns.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable floating-point-sse-matrix-product-a-multiply-add-ns.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable floating-point-libm-s-sin-exp-and-pow-ns.json: the quiet gate did not run (only 4 of 5 rounds are there); noisy: floating point: libm's sin, exp and pow, ns (qemu) IQR/p50 0.20 over its budget 0.15
+NOT publishable memory-a-random-load-in-64-mib-ns.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable kernel-a-system-call-ns.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable kernel-a-page-fault-new-page-ns.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable kernel-fork-and-exec-of-true-ns.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable new-code-first-run-a-function-ns.json: the quiet gate did not run (only 4 of 5 rounds are there); noisy: new code: first run, a function, ns (qemu) IQR/p50 0.30 over its budget 0.15
+NOT publishable java-arithmetic-on-arrays-first-pass-ms.json: the quiet gate did not run (only 4 of 5 rounds are there); noisy: java: arithmetic on arrays, first pass, ms (soft) IQR/p50 0.51 over its budget 0.10
+NOT publishable java-arithmetic-on-arrays-later-passes-ms.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable java-hash-maps-and-strings-later-passes-ms.json: the quiet gate did not run (only 4 of 5 rounds are there); noisy: java: hash maps and strings, later passes, ms (qemu) IQR/p50 0.11 over its budget 0.10
+=== END
+[21:01:35] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.15, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[21:03:24] work-qemu-5: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[21:04:49] 5 qemu | from a completed boot until it uses less than a core, s = 70.51
+[21:04:53] 5 qemu | adb shell echo, ms = 136.9
+[21:04:56] 5 qemu | adb shell getprop, ms = 207.3
+[21:04:58] 5 qemu | adb shell pm list packages, ms = 421.6
+[21:05:01] 5 qemu | adb shell am start, ms = 541.6
+[21:05:03] 5 qemu | adb shell dumpsys activity, ms = 373
+[21:05:09] 5 qemu | adb push, MiB/s = 36.26
+[21:05:12] 5 qemu | adb pull, MiB/s = 70.97
+[21:05:42] 5 qemu | a shell loop of 100,000, ms = 7275
+[21:05:49] 5 qemu | 4 md5 of 64 MiB at once, ms = 1858
+[21:06:12] 5 qemu | integer: xorshift and multiply, ns = 2.772
+[21:06:12] 5 qemu | integer: the same on 4 threads, ns = 3.611
+[21:06:12] 5 qemu | integer: 64 bit division, ns = 12.38
+[21:06:12] 5 qemu | integer: quicksort, an element, ns = 163.4
+[21:06:12] 5 qemu | integer: libc's qsort, an element, ns = 549.8
+[21:06:12] 5 qemu | integer: a call and return, ns = 7.791
+[21:06:12] 5 qemu | integer: a call through a table, ns = 11.76
+[21:06:12] 5 qemu | integer: a bytecode interpreter's step, ns = 12.95
+[21:06:12] 5 qemu | integer: a bytecode step, operations 32 bytes apart, ns = 8.415
+[21:06:12] 5 qemu | strings: repe cmpsw of 16 characters, ns = 110.1
+[21:06:12] 5 qemu | strings: the same in a loop, ns = 224.9
+[21:06:12] 5 qemu | integer: a SHA-256 round in C, ns = 7.027
+[21:06:12] 5 qemu | floating point: scalar, a step of an orbit, ns = 89.39
+[21:06:12] 5 qemu | floating point: SSE matrix product, a multiply-add, ns = 15.26
+[21:06:12] 5 qemu | floating point: the same on 4 threads, ns = 18.11
+[21:06:12] 5 qemu | floating point: libm's sin, exp and pow, ns = 994.1
+[21:06:12] 5 qemu | memory: copy 32 MiB, a KiB, ns = 530.5
+[21:06:12] 5 qemu | memory: copy 4 KiB, a KiB, ns = 854.6
+[21:06:12] 5 qemu | memory: copy 64 bytes, ns = 76.95
+[21:06:12] 5 qemu | memory: set 32 MiB, a KiB, ns = 141.4
+[21:06:12] 5 qemu | memory: strlen and strchr of 1 KiB, ns = 4991
+[21:06:12] 5 qemu | kernel: a system call, ns = 915.7
+[21:06:12] 5 qemu | kernel: clock_gettime, ns = 86.03
+[21:06:12] 5 qemu | kernel: a byte through a pipe to a process and back, ns = 3.135e+05
+[21:06:12] 5 qemu | kernel: a page fault, new page, ns = 1.628e+04
+[21:06:12] 5 qemu | kernel: mprotect twice, ns = 2.521e+04
+[21:06:12] 5 qemu | kernel: fork and exit, ns = 2.428e+07
+[21:06:12] 5 qemu | kernel: fork and exec of true, ns = 1.047e+08
+[21:06:12] 5 qemu | threads: an atomic add, alone, ns = 13.6
+[21:06:12] 5 qemu | threads: an atomic add, 4 at once, ns = 102
+[21:06:12] 5 qemu | threads: a mutex, 4 at once, ns = 928.7
+[21:06:12] 5 qemu | memory: a random load in 256 KiB, ns = 10.44
+[21:06:12] 5 qemu | memory: a random load in 4 MiB, ns = 58.09
+[21:06:12] 5 qemu | memory: a random load in 64 MiB, ns = 148.9
+[21:06:13] 5 qemu | new code: dlopen, ms = 14.27
+[21:06:13] 5 qemu | new code: first run, a function, ns = 1.009e+05
+[21:06:13] 5 qemu | new code: second run, ns = 3.81e+04
+[21:06:13] 5 qemu | new code: later runs, ns = 1010
+[21:06:13] 5 qemu | new code: dlopen, ms = 3.985
+[21:06:13] 5 qemu | new code: first run, a function, ns = 1154
+[21:06:13] 5 qemu | new code: second run, ns = 985.2
+[21:06:13] 5 qemu | new code: later runs, ns = 1051
+[21:06:13] 5 qemu | new code: dlopen, ms = 3.418
+[21:06:13] 5 qemu | new code: first run, a function, ns = 1188
+[21:06:13] 5 qemu | new code: second run, ns = 926.6
+[21:06:13] 5 qemu | new code: later runs, ns = 905.5
+[21:06:20] 5 qemu | java: hash maps and strings, first pass, ms = 93.42
+[21:06:20] 5 qemu | java: hash maps and strings, later passes, ms = 36.68
+[21:06:20] 5 qemu | java: sorting strings, first pass, ms = 50.31
+[21:06:20] 5 qemu | java: sorting strings, later passes, ms = 72.44
+[21:06:20] 5 qemu | java: arithmetic on arrays, first pass, ms = 57.36
+[21:06:20] 5 qemu | java: arithmetic on arrays, later passes, ms = 24.42
+[21:06:20] 5 qemu | java: allocating trees, first pass, ms = 33.98
+[21:06:20] 5 qemu | java: allocating trees, later passes, ms = 12.77
+[21:06:26] 5 qemu | adb install of a 4 MB app, s = 2.218
+[21:06:32] 5 qemu | adb install of a 39 MB app, s = 2.974
+[21:06:38] 5 qemu | dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s = 5.302
+[21:06:38] qemu dev.jasonpearson.automobile.killprofilefixture: Job running. To cancel it, run 'pm art cancel 320d14e6-01a3-42de-bcac-750a2687f270' in a separate shell. [dev.jasonpearson.automobile.killprofilefixture] DexContainerFileDexoptResult{dexContainerFile=/data/app/~~YoJM9xGrbac4vTx64Kgyrg==/dev.jasonpearson.automobile.killprofilefixture-j9lcnFSS6olKMNbalOyaGg==/base.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=verify, status=PERFORMED, dex2oatWallTimeMillis=3854, dex2oatCpuTimeMillis=7180, sizeBytes=11377184, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[21:07:04] 5 qemu | dex2oat: the launcher to `speed`, s = 26.34
+[21:07:04] qemu com.android.launcher3: Job running. To cancel it, run 'pm art cancel eb0bd7fa-d5ca-4fd6-b763-34601a1acca1' in a separate shell. [com.android.launcher3] DexContainerFileDexoptResult{dexContainerFile=/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=speed, status=PERFORMED, dex2oatWallTimeMillis=25913, dex2oatCpuTimeMillis=86370, sizeBytes=19757172, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[21:07:04] 5 qemu | the guest's clock against the host's, % = 99.91
+[21:07:04] 5 qemu | the host's own other guests took, s of CPU = 0.39
+[21:07:15] 5 qemu | to stop, s = 10.39
+[21:07:16] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.29, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[21:08:39] work-soft-5: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[21:09:40] 5 soft | from a completed boot until it uses less than a core, s = 45.35
+[21:09:44] 5 soft | adb shell echo, ms = 133
+[21:09:46] 5 soft | adb shell getprop, ms = 228.7
+[21:09:49] 5 soft | adb shell pm list packages, ms = 467.6
+[21:09:53] 5 soft | adb shell am start, ms = 612
+[21:09:55] 5 soft | adb shell dumpsys activity, ms = 377
+[21:09:59] 5 soft | adb push, MiB/s = 59.19
+[21:10:01] 5 soft | adb pull, MiB/s = 83.26
+[21:10:17] 5 soft | a shell loop of 100,000, ms = 4063
+[21:10:25] 5 soft | 4 md5 of 64 MiB at once, ms = 1861
+[21:10:48] 5 soft | integer: xorshift and multiply, ns = 1.786
+[21:10:48] 5 soft | integer: the same on 4 threads, ns = 2.189
+[21:10:48] 5 soft | integer: 64 bit division, ns = 8.586
+[21:10:48] 5 soft | integer: quicksort, an element, ns = 136.7
+[21:10:48] 5 soft | integer: libc's qsort, an element, ns = 490.2
+[21:10:48] 5 soft | integer: a call and return, ns = 5.833
+[21:10:48] 5 soft | integer: a call through a table, ns = 11.99
+[21:10:48] 5 soft | integer: a bytecode interpreter's step, ns = 103.8
+[21:10:48] 5 soft | integer: a bytecode step, operations 32 bytes apart, ns = 8.393
+[21:10:48] 5 soft | strings: repe cmpsw of 16 characters, ns = 40.15
+[21:10:48] 5 soft | strings: the same in a loop, ns = 97.77
+[21:10:48] 5 soft | integer: a SHA-256 round in C, ns = 6.851
+[21:10:48] 5 soft | floating point: scalar, a step of an orbit, ns = 15.75
+[21:10:48] 5 soft | floating point: SSE matrix product, a multiply-add, ns = 0.472
+[21:10:48] 5 soft | floating point: the same on 4 threads, ns = 0.801
+[21:10:48] 5 soft | floating point: libm's sin, exp and pow, ns = 136.8
+[21:10:48] 5 soft | memory: copy 32 MiB, a KiB, ns = 524.1
+[21:10:48] 5 soft | memory: copy 4 KiB, a KiB, ns = 224.3
+[21:10:48] 5 soft | memory: copy 64 bytes, ns = 30
+[21:10:48] 5 soft | memory: set 32 MiB, a KiB, ns = 117.9
+[21:10:48] 5 soft | memory: strlen and strchr of 1 KiB, ns = 2493
+[21:10:48] 5 soft | kernel: a system call, ns = 358.9
+[21:10:48] 5 soft | kernel: clock_gettime, ns = 87.38
+[21:10:48] 5 soft | kernel: a byte through a pipe to a process and back, ns = 2.19e+05
+[21:10:48] 5 soft | kernel: a page fault, new page, ns = 1.419e+04
+[21:10:48] 5 soft | kernel: mprotect twice, ns = 9798
+[21:10:48] 5 soft | kernel: fork and exit, ns = 1.423e+07
+[21:10:48] 5 soft | kernel: fork and exec of true, ns = 1.585e+08
+[21:10:48] 5 soft | threads: an atomic add, alone, ns = 7.332
+[21:10:48] 5 soft | threads: an atomic add, 4 at once, ns = 64.83
+[21:10:48] 5 soft | threads: a mutex, 4 at once, ns = 591.8
+[21:10:48] 5 soft | memory: a random load in 256 KiB, ns = 19.61
+[21:10:48] 5 soft | memory: a random load in 4 MiB, ns = 107.9
+[21:10:48] 5 soft | memory: a random load in 64 MiB, ns = 362.6
+[21:10:49] 5 soft | new code: dlopen, ms = 19.57
+[21:10:49] 5 soft | new code: first run, a function, ns = 3.669e+04
+[21:10:49] 5 soft | new code: second run, ns = 1.679e+04
+[21:10:49] 5 soft | new code: later runs, ns = 974.9
+[21:10:50] 5 soft | new code: dlopen, ms = 3.291
+[21:10:50] 5 soft | new code: first run, a function, ns = 3.59e+04
+[21:10:50] 5 soft | new code: second run, ns = 1.419e+04
+[21:10:50] 5 soft | new code: later runs, ns = 899.1
+[21:10:50] 5 soft | new code: dlopen, ms = 2.179
+[21:10:50] 5 soft | new code: first run, a function, ns = 3.017e+04
+[21:10:50] 5 soft | new code: second run, ns = 1.308e+04
+[21:10:50] 5 soft | new code: later runs, ns = 839.3
+[21:10:56] 5 soft | java: hash maps and strings, first pass, ms = 155.7
+[21:10:56] 5 soft | java: hash maps and strings, later passes, ms = 40.88
+[21:10:56] 5 soft | java: sorting strings, first pass, ms = 60.73
+[21:10:56] 5 soft | java: sorting strings, later passes, ms = 61.94
+[21:10:56] 5 soft | java: arithmetic on arrays, first pass, ms = 73.02
+[21:10:56] 5 soft | java: arithmetic on arrays, later passes, ms = 8.807
+[21:10:56] 5 soft | java: allocating trees, first pass, ms = 53.49
+[21:10:56] 5 soft | java: allocating trees, later passes, ms = 16.45
+[21:11:02] 5 soft | adb install of a 4 MB app, s = 1.641
+[21:11:07] 5 soft | adb install of a 39 MB app, s = 2.365
+[21:11:12] 5 soft | dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s = 4.696
+[21:11:12] soft dev.jasonpearson.automobile.killprofilefixture: Job running. To cancel it, run 'pm art cancel e56194a2-fd86-4e01-adc8-5a4cc9b36728' in a separate shell. [dev.jasonpearson.automobile.killprofilefixture] DexContainerFileDexoptResult{dexContainerFile=/data/app/~~OEuxdrzjOVG_UB2ssRKwvw==/dev.jasonpearson.automobile.killprofilefixture-NPYhOTIsZs512-dUMRuLrA==/base.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=verify, status=PERFORMED, dex2oatWallTimeMillis=3652, dex2oatCpuTimeMillis=5920, sizeBytes=11377184, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[21:11:29] 5 soft | dex2oat: the launcher to `speed`, s = 17.22
+[21:11:29] soft com.android.launcher3: Job running. To cancel it, run 'pm art cancel 66fd3299-a22b-4a48-bcf5-51d0ab715ce3' in a separate shell. [com.android.launcher3] DexContainerFileDexoptResult{dexContainerFile=/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=speed, status=PERFORMED, dex2oatWallTimeMillis=16769, dex2oatCpuTimeMillis=56080, sizeBytes=19757172, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[21:11:29] 5 soft | the guest's clock against the host's, % = 99.97
+[21:11:29] 5 soft | the host's own other guests took, s of CPU = 11.48
+[21:11:29] 5 soft | to stop, s = 0.1693
+[21:11:29] 5 soft | all vCPUs' counters at the end of oft-5: blocks, thousands = 9189
+[21:11:29] 5 soft | all vCPUs' counters at the end of oft-5: lookups, thousands = 6.398e+04
+[21:11:29] 5 soft | all vCPUs' counters at the end of oft-5: entries, thousands = 1.23e+05
+[21:11:29] THROWN AWAY 5-soft, try 1 of 6: 1.18 % steal in a boot, over 1.0 %
+[21:11:29] again in 10 minutes
+[21:22:42] work-soft-5-try2: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[21:23:43] 5 soft | from a completed boot until it uses less than a core, s = 45.34
+[21:23:46] 5 soft | adb shell echo, ms = 134
+[21:23:49] 5 soft | adb shell getprop, ms = 228.8
+[21:23:52] 5 soft | adb shell pm list packages, ms = 419.1
+[21:23:55] 5 soft | adb shell am start, ms = 629.1
+[21:23:57] 5 soft | adb shell dumpsys activity, ms = 305.4
+[21:24:00] 5 soft | adb push, MiB/s = 77.68
+[21:24:02] 5 soft | adb pull, MiB/s = 137.5
+[21:24:13] 5 soft | a shell loop of 100,000, ms = 2603
+[21:24:19] 5 soft | 4 md5 of 64 MiB at once, ms = 1578
+[21:24:42] 5 soft | integer: xorshift and multiply, ns = 1.702
+[21:24:42] 5 soft | integer: the same on 4 threads, ns = 2.233
+[21:24:42] 5 soft | integer: 64 bit division, ns = 8.028
+[21:24:42] 5 soft | integer: quicksort, an element, ns = 120.2
+[21:24:42] 5 soft | integer: libc's qsort, an element, ns = 393.5
+[21:24:42] 5 soft | integer: a call and return, ns = 4.852
+[21:24:42] 5 soft | integer: a call through a table, ns = 9.299
+[21:24:42] 5 soft | integer: a bytecode interpreter's step, ns = 80.85
+[21:24:42] 5 soft | integer: a bytecode step, operations 32 bytes apart, ns = 14.17
+[21:24:42] 5 soft | strings: repe cmpsw of 16 characters, ns = 31.8
+[21:24:42] 5 soft | strings: the same in a loop, ns = 86.71
+[21:24:42] 5 soft | integer: a SHA-256 round in C, ns = 5.747
+[21:24:42] 5 soft | floating point: scalar, a step of an orbit, ns = 14.97
+[21:24:42] 5 soft | floating point: SSE matrix product, a multiply-add, ns = 0.368
+[21:24:42] 5 soft | floating point: the same on 4 threads, ns = 0.775
+[21:24:42] 5 soft | floating point: libm's sin, exp and pow, ns = 110.7
+[21:24:42] 5 soft | memory: copy 32 MiB, a KiB, ns = 389.2
+[21:24:42] 5 soft | memory: copy 4 KiB, a KiB, ns = 187.3
+[21:24:42] 5 soft | memory: copy 64 bytes, ns = 25.21
+[21:24:42] 5 soft | memory: set 32 MiB, a KiB, ns = 88.75
+[21:24:42] 5 soft | memory: strlen and strchr of 1 KiB, ns = 2231
+[21:24:42] 5 soft | kernel: a system call, ns = 302.9
+[21:24:42] 5 soft | kernel: clock_gettime, ns = 79.06
+[21:24:42] 5 soft | kernel: a byte through a pipe to a process and back, ns = 1.496e+05
+[21:24:42] 5 soft | kernel: a page fault, new page, ns = 9818
+[21:24:42] 5 soft | kernel: mprotect twice, ns = 1.067e+04
+[21:24:42] 5 soft | kernel: fork and exit, ns = 1.833e+07
+[21:24:42] 5 soft | kernel: fork and exec of true, ns = 1.245e+08
+[21:24:42] 5 soft | threads: an atomic add, alone, ns = 7.096
+[21:24:42] 5 soft | threads: an atomic add, 4 at once, ns = 67.85
+[21:24:42] 5 soft | threads: a mutex, 4 at once, ns = 505.1
+[21:24:42] 5 soft | memory: a random load in 256 KiB, ns = 14.27
+[21:24:42] 5 soft | memory: a random load in 4 MiB, ns = 70.33
+[21:24:42] 5 soft | memory: a random load in 64 MiB, ns = 225.1
+[21:24:42] 5 soft | new code: dlopen, ms = 14.42
+[21:24:42] 5 soft | new code: first run, a function, ns = 2.839e+04
+[21:24:42] 5 soft | new code: second run, ns = 1.452e+04
+[21:24:42] 5 soft | new code: later runs, ns = 737.4
+[21:24:43] 5 soft | new code: dlopen, ms = 2.086
+[21:24:43] 5 soft | new code: first run, a function, ns = 2.619e+04
+[21:24:43] 5 soft | new code: second run, ns = 1.453e+04
+[21:24:43] 5 soft | new code: later runs, ns = 707.4
+[21:24:43] 5 soft | new code: dlopen, ms = 1.798
+[21:24:43] 5 soft | new code: first run, a function, ns = 2.66e+04
+[21:24:43] 5 soft | new code: second run, ns = 1.403e+04
+[21:24:43] 5 soft | new code: later runs, ns = 725.7
+[21:24:48] 5 soft | java: hash maps and strings, first pass, ms = 71.48
+[21:24:48] 5 soft | java: hash maps and strings, later passes, ms = 37.35
+[21:24:48] 5 soft | java: sorting strings, first pass, ms = 35.12
+[21:24:48] 5 soft | java: sorting strings, later passes, ms = 46.67
+[21:24:48] 5 soft | java: arithmetic on arrays, first pass, ms = 54.23
+[21:24:48] 5 soft | java: arithmetic on arrays, later passes, ms = 5.117
+[21:24:48] 5 soft | java: allocating trees, first pass, ms = 29.68
+[21:24:48] 5 soft | java: allocating trees, later passes, ms = 8.298
+[21:24:52] 5 soft | adb install of a 4 MB app, s = 1.274
+[21:24:56] 5 soft | adb install of a 39 MB app, s = 1.889
+[21:25:00] 5 soft | dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s = 3.873
+[21:25:00] soft dev.jasonpearson.automobile.killprofilefixture: Job running. To cancel it, run 'pm art cancel 8bcf01a6-1a82-48b6-a45c-36842453aeb2' in a separate shell. [dev.jasonpearson.automobile.killprofilefixture] DexContainerFileDexoptResult{dexContainerFile=/data/app/~~f3wCSqH7m9SwRS6drFMjZQ==/dev.jasonpearson.automobile.killprofilefixture-RK1ADeLvrjmyr3u5y1gyIg==/base.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=verify, status=PERFORMED, dex2oatWallTimeMillis=3072, dex2oatCpuTimeMillis=4970, sizeBytes=11377184, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[21:25:19] 5 soft | dex2oat: the launcher to `speed`, s = 18.74
+[21:25:19] soft com.android.launcher3: Job running. To cancel it, run 'pm art cancel e09b1ac0-3b7d-49fc-a2e6-14162b8d6151' in a separate shell. [com.android.launcher3] DexContainerFileDexoptResult{dexContainerFile=/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk, primaryAbi=true, abi=x86_64, actualCompilerFilter=speed, status=PERFORMED, dex2oatWallTimeMillis=18216, dex2oatCpuTimeMillis=62040, sizeBytes=19757172, sizeBeforeBytes=0, extendedStatusFlags=[]} Final Status: PERFORMED
+[21:25:19] 5 soft | the guest's clock against the host's, % = 99.91
+[21:25:19] 5 soft | the host's own other guests took, s of CPU = 0.12
+[21:25:19] 5 soft | to stop, s = 0.1169
+[21:25:19] 5 soft | all vCPUs' counters at the end of -try2: blocks, thousands = 9063
+[21:25:19] 5 soft | all vCPUs' counters at the end of -try2: lookups, thousands = 6.494e+04
+[21:25:19] 5 soft | all vCPUs' counters at the end of -try2: entries, thousands = 1.239e+05
+
+=== TABLE
+## work, 5 of 5 rounds, on Intel(R) Xeon(R) Processor @ 3.60GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | qemu | soft | soft / qemu |  |
+|---|---|---|---|---|
+| adb shell echo, ms | 141.8 (150.6, 141.8, 140.8, 143.2, 136.9) | 131.4 (121.3, 131.4, 119.5, 146.1, 134) | 0.93 | level or not shown |
+| adb shell pm list packages, ms | 471.1 (488.5, 490, 471.1, 420.7, 421.6) | 435.8 (433.3, 438.4, 458.5, 435.8, 419.1) | 0.93 | too noisy |
+| adb push, MiB/s | 46.07 (46.22, 28.36, 47.09, 46.07, 36.26) | 85.49 (90.94, 53.74, 85.58, 85.49, 77.68) | 1.86 | too noisy |
+| adb pull, MiB/s | 54.33 (54.09, 46.37, 54.33, 58.99, 70.97) | 97.63 (92.55, 97.63, 99.63, 84.61, 137.5) | 1.80 | **better** |
+| adb install of a 39 MB app, s | 2.504 (2.182, 2.504, 2.444, 2.697, 2.974) | 1.735 (1.73, 1.735, 1.748, 1.583, 1.889) | 0.69 | too noisy |
+| dex2oat: the launcher to `speed`, s | 21.13 (18.26, 23.32, 19.77, 21.13, 26.34) | 14.74 (15.84, 14.74, 13.75, 13.52, 18.74) | 0.70 | too noisy |
+| a shell loop of 100,000, ms | 7363 (7504, 9030, 7363, 6700, 7275) | 2854 (2790, 2871, 2854, 3011, 2603) | 0.39 | **better** |
+| 4 md5 of 64 MiB at once, ms | 1230 (1215, 1148, 1230, 1245, 1858) | 1169 (1169, 1130, 1125, 1179, 1578) | 0.95 | level or not shown |
+| integer: a bytecode interpreter's step, ns | 12.95 (12.54, 13.31, 13.66, 12.62, 12.95) | 79.18 (84.28, 79.18, 77.51, 77.43, 80.85) | 6.12 | **worse** |
+| integer: a SHA-256 round in C, ns | 7.055 (7.055, 6.725, 7.445, 7.098, 7.027) | 5.767 (6.136, 5.76, 5.802, 5.767, 5.747) | 0.82 | **better** |
+| floating point: SSE matrix product, a multiply-add, ns | 15.26 (15.23, 15.26, 15.26, 15.26, 15.26) | 0.375 (0.375, 0.392, 0.386, 0.368, 0.368) | 0.02 | **better** |
+| floating point: libm's sin, exp and pow, ns | 994.1 (955.4, 911.1, 1279, 1100, 994.1) | 120.4 (134.9, 115.9, 124.5, 120.4, 110.7) | 0.12 | **better** |
+| memory: a random load in 64 MiB, ns | 132.4 (131, 129.6, 157.9, 132.4, 148.9) | 225.1 (215, 227.1, 210.4, 225.5, 225.1) | 1.70 | **worse** |
+| kernel: a system call, ns | 519.9 (512.9, 476.2, 519.9, 556, 915.7) | 349.3 (303.4, 349.3, 360.2, 373.4, 302.9) | 0.67 | too noisy |
+| kernel: a page fault, new page, ns | 1.551e+04 (1.833e+04, 1.551e+04, 1.5e+04, 1.517e+04, 1.628e+04) | 1.091e+04 (1.059e+04, 1.123e+04, 1.368e+04, 1.091e+04, 9818) | 0.70 | **better** |
+| kernel: fork and exec of true, ns | 1.246e+08 (1.246e+08, 1.297e+08, 1.433e+08, 9.909e+07, 1.047e+08) | 1.272e+08 (1.272e+08, 1.457e+08, 1.498e+08, 1.268e+08, 1.245e+08) | 1.02 | too noisy |
+| new code: first run, a function, ns | 1188 (974.8, 1372, 1432, 1046, 1188) | 2.708e+04 (2.708e+04, 2.808e+04, 3.334e+04, 2.41e+04, 2.66e+04) | 22.80 | too noisy |
+| java: arithmetic on arrays, first pass, ms | 59.29 (59.29, 61.08, 59, 60.24, 57.36) | 54.23 (66.08, 41.22, 41.67, 77.37, 54.23) | 0.91 | too noisy |
+| java: arithmetic on arrays, later passes, ms | 23.41 (21.97, 22.89, 23.41, 23.42, 24.42) | 5.117 (4.998, 5.428, 5.084, 6.032, 5.117) | 0.22 | **better** |
+| java: hash maps and strings, later passes, ms | 30.04 (24.73, 30.16, 30.04, 27.59, 36.68) | 22.67 (20.02, 22.67, 21.52, 24.7, 37.35) | 0.75 | too noisy |
+| *Only to explain:* | | | | |
+| from a completed boot until it uses less than a core, s | 70.51 (65.55, 75.6, 65.53, 70.54, 70.51) | 40.33 (40.33, 40.32, 50.37, 40.29, 45.34) | 0.57 |  |
+| adb shell getprop, ms | 216 (205.7, 232.5, 227.5, 216, 207.3) | 224.4 (220.2, 221, 224.4, 253.5, 228.8) | 1.04 |  |
+| adb shell am start, ms | 492.8 (492.8, 711.6, 481, 414.3, 541.6) | 624.7 (624.7, 812.7, 550.9, 528.6, 629.1) | 1.27 |  |
+| adb shell dumpsys activity, ms | 347.5 (285.5, 559.2, 266.7, 347.5, 373) | 305.4 (323.8, 356.9, 292.8, 302.5, 305.4) | 0.88 |  |
+| integer: xorshift and multiply, ns | 2.522 (2.522, 2.488, 2.595, 2.408, 2.772) | 1.772 (1.68, 1.772, 1.774, 1.781, 1.702) | 0.70 |  |
+| integer: the same on 4 threads, ns | 3.164 (3.301, 3.164, 2.878, 3.083, 3.611) | 2.016 (1.953, 2.691, 2.016, 1.907, 2.233) | 0.64 |  |
+| integer: 64 bit division, ns | 12.76 (12.5, 12.98, 13.23, 12.76, 12.38) | 8.055 (8.005, 8.16, 8.055, 8.093, 8.028) | 0.63 |  |
+| integer: quicksort, an element, ns | 163.2 (177.5, 161.8, 159.4, 163.2, 163.4) | 121.8 (122.2, 121.8, 123.4, 120.2, 120.2) | 0.75 |  |
+| integer: libc's qsort, an element, ns | 558.5 (581.7, 539.7, 558.5, 571.6, 549.8) | 405.8 (423.3, 389, 419.5, 405.8, 393.5) | 0.73 |  |
+| integer: a call and return, ns | 7.961 (8.257, 7.708, 8.158, 7.961, 7.791) | 4.843 (4.915, 4.727, 4.843, 4.699, 4.852) | 0.61 |  |
+| integer: a call through a table, ns | 11.76 (11.47, 11.87, 12.52, 11.47, 11.76) | 9.299 (10.21, 9.015, 9.724, 9.261, 9.299) | 0.79 |  |
+| integer: a bytecode step, operations 32 bytes apart, ns | 8.415 (8.098, 8.895, 8.552, 8.139, 8.415) | 14.17 (14.56, 10.4, 7.6, 14.84, 14.17) | 1.68 |  |
+| strings: repe cmpsw of 16 characters, ns | 111.7 (111.7, 143.5, 110.9, 114.5, 110.1) | 32.04 (33.5, 32.11, 32, 32.04, 31.8) | 0.29 |  |
+| strings: the same in a loop, ns | 230.7 (219.6, 233.1, 230.7, 241.5, 224.9) | 84.49 (87.61, 83.68, 83.87, 84.49, 86.71) | 0.37 |  |
+| floating point: scalar, a step of an orbit, ns | 89.39 (90.8, 86.29, 102.6, 85.89, 89.39) | 15.02 (14.99, 15.02, 15.86, 15.07, 14.97) | 0.17 |  |
+| floating point: the same on 4 threads, ns | 15.88 (15.88, 15.65, 16.43, 15.7, 18.11) | 0.511 (0.455, 0.462, 0.511, 0.515, 0.775) | 0.03 |  |
+| memory: copy 32 MiB, a KiB, ns | 530.5 (492, 575.4, 528, 579.2, 530.5) | 389.2 (381.4, 392.7, 447.8, 381.5, 389.2) | 0.73 |  |
+| memory: copy 4 KiB, a KiB, ns | 487.1 (461.9, 461.2, 487.1, 496.2, 854.6) | 191.2 (185.8, 191.3, 203.4, 191.2, 187.3) | 0.39 |  |
+| memory: copy 64 bytes, ns | 50.91 (49.88, 50.17, 50.91, 51.86, 76.95) | 24.93 (24.44, 24.93, 27.9, 24.61, 25.21) | 0.49 |  |
+| memory: set 32 MiB, a KiB, ns | 141.4 (139.8, 137.4, 142.5, 143.6, 141.4) | 86.34 (85.54, 89.06, 86.34, 83.75, 88.75) | 0.61 |  |
+| memory: strlen and strchr of 1 KiB, ns | 4834 (4834, 4593, 5040, 4801, 4991) | 2201 (2187, 2317, 2201, 2080, 2231) | 0.46 |  |
+| kernel: clock_gettime, ns | 85.52 (81.23, 91.56, 85.14, 85.52, 86.03) | 77.83 (77.64, 77.83, 83.21, 77.55, 79.06) | 0.91 |  |
+| kernel: a byte through a pipe to a process and back, ns | 4.033e+05 (4.033e+05, 3.721e+05, 4.209e+05, 7.991e+05, 3.135e+05) | 2.332e+05 (2.98e+05, 2.054e+05, 2.623e+05, 2.332e+05, 1.496e+05) | 0.58 |  |
+| kernel: mprotect twice, ns | 2.436e+04 (2.264e+04, 2.787e+04, 2.436e+04, 1.501e+04, 2.521e+04) | 1.147e+04 (1.15e+04, 1.079e+04, 1.147e+04, 1.242e+04, 1.067e+04) | 0.47 |  |
+| kernel: fork and exit, ns | 3.07e+07 (3.44e+07, 2.786e+07, 3.797e+07, 3.07e+07, 2.428e+07) | 2.046e+07 (2.227e+07, 2.028e+07, 2.046e+07, 2.092e+07, 1.833e+07) | 0.67 |  |
+| threads: an atomic add, alone, ns | 13.73 (13.73, 14, 14.22, 13.39, 13.6) | 7.128 (7.138, 7.404, 7.108, 7.128, 7.096) | 0.52 |  |
+| threads: an atomic add, 4 at once, ns | 99.54 (104.3, 96.36, 94.25, 99.54, 102) | 60.76 (60.6, 60.76, 59.84, 61.58, 67.85) | 0.61 |  |
+| threads: a mutex, 4 at once, ns | 645 (639.6, 618.8, 650.9, 645, 928.7) | 399 (410.5, 399, 385.8, 398.4, 505.1) | 0.62 |  |
+| memory: a random load in 256 KiB, ns | 13.38 (9.772, 14.05, 13.39, 13.38, 10.44) | 13.95 (13.95, 10.83, 13.95, 10.14, 14.27) | 1.04 |  |
+| memory: a random load in 4 MiB, ns | 27.51 (23.48, 27.51, 25.55, 28.02, 58.09) | 67.95 (67.95, 92.09, 33.69, 33.72, 70.33) | 2.47 |  |
+| new code: dlopen, ms | 3.523 (3.19, 5.841, 3.523, 2.778, 3.985) | 2.086 (2.094, 5.163, 2.042, 1.994, 2.086) | 0.59 |  |
+| new code: second run, ns | 1051 (851, 1051, 1195, 1051, 985.2) | 1.404e+04 (1.236e+04, 1.404e+04, 1.273e+04, 1.413e+04, 1.452e+04) | 13.36 |  |
+| new code: later runs, ns | 983.3 (739.8, 1010, 983.3, 804, 1010) | 668.5 (679.9, 668.5, 522.9, 524.3, 725.7) | 0.68 |  |
+| java: hash maps and strings, first pass, ms | 79.79 (75.53, 79.79, 80.07, 72.88, 93.42) | 73.76 (73.76, 70.13, 77.46, 83.76, 71.48) | 0.92 |  |
+| java: sorting strings, first pass, ms | 45.28 (45.28, 44.84, 54.24, 41.27, 50.31) | 35.12 (35.91, 32.88, 34.12, 42.78, 35.12) | 0.78 |  |
+| java: sorting strings, later passes, ms | 43.32 (43.32, 42.47, 55.44, 41.54, 72.44) | 37.84 (33.03, 37.84, 33.48, 38.15, 46.67) | 0.87 |  |
+| java: allocating trees, first pass, ms | 31.24 (30.82, 31.04, 33.75, 31.24, 33.98) | 30.39 (31.16, 29.28, 30.39, 33.96, 29.68) | 0.97 |  |
+| java: allocating trees, later passes, ms | 11.79 (11.79, 16.35, 10.87, 11.5, 12.77) | 8.298 (7.888, 8.175, 9.458, 9.264, 8.298) | 0.70 |  |
+| adb install of a 4 MB app, s | 1.976 (1.597, 1.993, 1.976, 1.837, 2.218) | 1.08 (1.122, 1.024, 1.069, 1.08, 1.274) | 0.55 |  |
+| dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s | 4.513 (4.065, 4.86, 4.513, 4.293, 5.302) | 3.716 (3.714, 3.716, 3.894, 3.445, 3.873) | 0.82 |  |
+| the guest's clock against the host's, % | 99.91 (99.81, 99.84, 99.94, 99.92, 99.91) | 99.93 (100, 100, 99.93, 99.91, 99.91) | 1.00 |  |
+| the host's own other guests took, s of CPU | 0.44 (0.44, 6.13, 0.44, 0.37, 0.39) | 0.22 (0.22, 0.22, 0.26, 0.28, 0.12) | 0.50 |  |
+| to stop, s | 10.45 (10.45, 10.4, 10.45, 10.45, 10.39) | 0.2683 (0.2172, 0.2693, 0.2698, 0.2683, 0.1169) | 0.03 |  |
+| all vCPUs' counters at the end of oft-1: blocks, thousands | none | 9020 (9020) |  |  |
+| all vCPUs' counters at the end of oft-1: lookups, thousands | none | 6.046e+04 (6.046e+04) |  |  |
+| all vCPUs' counters at the end of oft-1: entries, thousands | none | 1.204e+05 (1.204e+05) |  |  |
+| all vCPUs' counters at the end of oft-2: blocks, thousands | none | 9044 (9044) |  |  |
+| all vCPUs' counters at the end of oft-2: lookups, thousands | none | 5.837e+04 (5.837e+04) |  |  |
+| all vCPUs' counters at the end of oft-2: entries, thousands | none | 1.176e+05 (1.176e+05) |  |  |
+| all vCPUs' counters at the end of oft-3: blocks, thousands | none | 9019 (9019) |  |  |
+| all vCPUs' counters at the end of oft-3: lookups, thousands | none | 5.987e+04 (5.987e+04) |  |  |
+| all vCPUs' counters at the end of oft-3: entries, thousands | none | 1.188e+05 (1.188e+05) |  |  |
+| all vCPUs' counters at the end of oft-4: blocks, thousands | none | 9057 (9057) |  |  |
+| all vCPUs' counters at the end of oft-4: lookups, thousands | none | 5.922e+04 (5.922e+04) |  |  |
+| all vCPUs' counters at the end of oft-4: entries, thousands | none | 1.194e+05 (1.194e+05) |  |  |
+| all vCPUs' counters at the end of -try2: blocks, thousands | none | 9063 (9063) |  |  |
+| all vCPUs' counters at the end of -try2: lookups, thousands | none | 6.494e+04 (6.494e+04) |  |  |
+| all vCPUs' counters at the end of -try2: entries, thousands | none | 1.239e+05 (1.239e+05) |  |  |
+
+
+**Host: renderer**
+
+- qemu: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x5)
+- soft: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x5)
+
+**The guest's CPU, as emu says**
+
+- qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held (x5)
+- soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x5)
+
+**Guest: clock source**
+
+- qemu: tsc (x5)
+- soft: tsc (x5)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- qemu: 10 (x5)
+- soft: 10 (x5)
+
+**Guest: CPU flags**
+
+- qemu: fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush acpi mmx fxsr sse sse2 ss ht syscall nx mmxext pdpe1gb rdtscp lm 3dnowext 3dnow nopl cpuid pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a 3dnowprefetch vmmcall fsgsbase bmi1 avx2 smep bmi2 mpx rdseed adx smap clflushopt clwb sha_ni xsaveopt xgetbv1 xsaveerptr wbnoinvd arat npt vgif umip pku ospke vaes rdpid (x5)
+- soft: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x5)
+
+**Guest: CPUs, memory**
+
+- qemu: 4 MemTotal:        2019376 kB; 4 MemTotal:        2019380 kB (x3); 4 MemTotal:        2019384 kB
+- soft: 4 MemTotal:        2019584 kB; 4 MemTotal:        2019568 kB (x2); 4 MemTotal:        2019564 kB; 4 MemTotal:        2019572 kB
+
+**Guest: renderer**
+
+- qemu: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x5)
+- soft: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x5)
+
+**the load's clock against the host's**
+
+- qemu: 0.97 (x5)
+- soft: 0.98 (x5)
+
+**emu's trouble**
+
+- qemu: emu: /workspaces/x86-hive/sdk/simee/qemu/simee-#.12.24.1/bin/qemu-system-x86_64 -nodefaults -no-user-config -display none -M pc,memory-backend=mem -accel tcg,th (x5); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-as.sock","type":"unix"},"x-no-posted-writes":true}: war (x5); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-pipe.sock","type":"unix"},"x-no-posted-writes":true,"ad (x5); emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x5)
+- soft: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x5)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28
+
+**The host**: 10 boots, all behind the quiet gate, 9 of them after a wait; most steal in one: 0.43 % of the CPU time (work-qemu-2). Each boot is in boots.tsv.
+
+**Thrown away for steal**, over 1.0 % in a boot (cells, not boots): qemu 0, soft 1
+
+- round 5, soft, try 1: 1.18 %
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+publishable     adb-shell-echo-ms.json
+NOT publishable adb-shell-pm-list-packages-ms.json: noisy: adb shell pm list packages, ms (qemu) IQR/p50 0.14 over its budget 0.10
+NOT publishable adb-push-mib-s.json: noisy: adb push, MiB/s (qemu) IQR/p50 0.22 over its budget 0.15
+publishable     adb-pull-mib-s.json
+NOT publishable adb-install-of-a-39-mb-app-s.json: noisy: adb install of a 39 MB app, s (qemu) IQR/p50 0.10 over its budget 0.10
+NOT publishable dex2oat-the-launcher-to-speed-s.json: noisy: dex2oat: the launcher to `speed`, s (qemu) IQR/p50 0.17 over its budget 0.10; dex2oat: the launcher to `speed`, s (soft) IQR/p50 0.14 over its budget 0.10
+publishable     a-shell-loop-of-100-000-ms.json
+publishable     4-md5-of-64-mib-at-once-ms.json
+publishable     integer-a-bytecode-interpreter-s-step-ns.json
+publishable     integer-a-sha-256-round-in-c-ns.json
+publishable     floating-point-sse-matrix-product-a-multiply-add-ns.json
+publishable     floating-point-libm-s-sin-exp-and-pow-ns.json
+publishable     memory-a-random-load-in-64-mib-ns.json
+NOT publishable kernel-a-system-call-ns.json: noisy: kernel: a system call, ns (soft) IQR/p50 0.16 over its budget 0.15
+publishable     kernel-a-page-fault-new-page-ns.json
+NOT publishable kernel-fork-and-exec-of-true-ns.json: noisy: kernel: fork and exec of true, ns (qemu) IQR/p50 0.20 over its budget 0.15
+NOT publishable new-code-first-run-a-function-ns.json: noisy: new code: first run, a function, ns (qemu) IQR/p50 0.27 over its budget 0.15
+NOT publishable java-arithmetic-on-arrays-first-pass-ms.json: noisy: java: arithmetic on arrays, first pass, ms (soft) IQR/p50 0.45 over its budget 0.10
+publishable     java-arithmetic-on-arrays-later-passes-ms.json
+NOT publishable java-hash-maps-and-strings-later-passes-ms.json: noisy: java: hash maps and strings, later passes, ms (soft) IQR/p50 0.14 over its budget 0.10
+=== END
+[21:25:21] the results: /workspaces/x86-hive/out-steal/work (thrown/, table.md, check.txt, boots.tsv, records/)
+HIVE DONE 0

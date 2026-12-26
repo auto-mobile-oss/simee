@@ -1,0 +1,10 @@
+1	qemu	adb push, MiB/s	46.215150028179316	
+2	qemu	adb push, MiB/s	28.35893356301175	
+3	qemu	adb push, MiB/s	47.094831545052024	
+4	qemu	adb push, MiB/s	46.06967007799816	
+5	qemu	adb push, MiB/s	36.257760057867614	
+1	soft	adb push, MiB/s	90.93997342662335	
+2	soft	adb push, MiB/s	53.7369999450252	
+3	soft	adb push, MiB/s	85.5762330271845	
+4	soft	adb push, MiB/s	85.4912552878054	
+5	soft	adb push, MiB/s	77.68188223194318	
