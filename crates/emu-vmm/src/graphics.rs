@@ -207,23 +207,28 @@ pub fn runs_without_gl(vulkan_only: bool, lib64: &std::path::Path) -> bool {
     vulkan_only && !gl_requested() && emu_gfxstream::has_vulkan_readback(lib64)
 }
 
+/// Whether a blob's memory stays as long as the guest can reach it, whatever the driver does when it
+/// is freed ([`virtio::blob_window`]): emu's own mapping of its descriptor does, and so do Metal's pages.
+fn blobs_stay(features: &str) -> bool {
+    blob_flags_here(features) & emu_gfxstream::flags::USE_EXTERNAL_BLOB != 0 || emu_gfxstream::metal_memory(features).is_ok()
+}
+
 /// Has the renderer put Vulkan memory in the blocks the guest maps it through, where it does, with
 /// `enable` ([`emu_gfxstream::Renderer::enable_direct_memory`]). When that fails the renderer would
 /// map nothing and call it success (#5317), so an API 34 guest gets the renderer feature to turn off
-/// that sends it to blobs. That was checked on macOS, with a driver whose memory is Metal's (`metal`,
-/// [`emu_gfxstream::metal_memory`]): a blob there is the renderer's own pages too
-/// ([`virtio::blob_window`]). Otherwise the guest keeps the feature, nothing is shared, and the log says
-/// what doesn't work, as for older guests, which can't do without.
+/// that sends it to blobs, as newer guests. Only where a blob's memory stays while the guest has it
+/// ([`blobs_stay`]), and on macOS, where that was checked: otherwise the guest keeps the feature, nothing
+/// is shared, and the log says what doesn't work, as for older guests, which can't do without.
 fn without_direct_memory<E: std::fmt::Display>(
     maps: VulkanMaps,
-    metal: bool,
+    blobs_stay: bool,
     enable: impl FnOnce() -> std::result::Result<(), E>,
 ) -> Option<&'static str> {
     if maps == VulkanMaps::Blobs {
         return None;
     }
     let why = enable().err()?;
-    let blobs = maps == VulkanMaps::BlocksOrBlobs && metal && cfg!(target_os = "macos");
+    let blobs = maps == VulkanMaps::BlocksOrBlobs && blobs_stay && cfg!(target_os = "macos");
     let then = if blobs { "the guest maps it through virtio-gpu" } else { "what apps write there never reaches the GPU" };
     eprintln!("emu: Vulkan memory can't be shared through the address space device ({why}): {then}");
     blobs.then_some("GlDirectMem")
@@ -278,8 +283,7 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     let features = |off: &[&str]| renderer_features(spec.virtual_queue, spec.pipe_gles, &spec.image_features, off, extra.as_deref());
     let mut off = spec.features_off.clone();
     let wanted = features(&off);
-    let metal = emu_gfxstream::metal_memory(&wanted).is_ok();
-    off.extend(without_direct_memory(spec.vulkan_maps, metal, || r.enable_direct_memory(&wanted)));
+    off.extend(without_direct_memory(spec.vulkan_maps, blobs_stay(&wanted), || r.enable_direct_memory(&wanted)));
     let features = features(&off);
     // Without GL there's no post callback: fences wake the ticker, and it notices each change of
     // the posted color buffer (a plain load in the renderer). Host composition cycles through
@@ -298,7 +302,7 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     });
     // A guest without a virtio-gpu maps no blobs, and only macOS boots one.
     if !spec.pipe_gles {
-        flags |= blob_flags_here();
+        flags |= blob_flags_here(&features);
     }
     let fences = virtio::gpu::fence_handler();
     if let Some(t) = &ticker {
@@ -311,12 +315,11 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
         }),
         None => fences,
     };
-    r.init_with_features(spec.width, spec.height, flags, Some(&features), spec.verbose, fences).with_context(|| {
-        let mut what = String::from("initializing the gfxstream renderer");
-        if cfg!(target_os = "macos") && flags & emu_gfxstream::flags::USE_SYSTEM_BLOB != 0 {
-            what.push_str(" with software Vulkan (emu -provision-renderer installs one that can share its memory with the guest)");
-        }
-        what
+    r.init_with_features(spec.width, spec.height, flags, Some(&features), spec.verbose, fences).map_err(|e| {
+        // Only for want of shared memory on macOS (`refuse_without_renderer` finds the usual case earlier).
+        let old = matches!(e, emu_gfxstream::Error::Unavailable(_));
+        let fix = if old { " (emu -provision-renderer installs one that can)" } else { "" };
+        anyhow::Error::new(e).context(format!("initializing the gfxstream renderer{fix}"))
     })?;
     // Host composition posts frames to the renderer's display. A post is only a notice: the
     // callback's pixels come from the renderer's GL readback, which is stale under Vulkan
@@ -400,18 +403,20 @@ pub(crate) struct GpuPlace {
 }
 
 /// [`blob_flags`] on this host with the driver `ANDROID_EMU_VK_ICD` names, which is set before the
-/// renderer loads (`emu_gfxstream::configure_environment`).
-fn blob_flags_here() -> u64 {
-    blob_flags(cfg!(target_os = "macos"), std::env::var_os("ANDROID_EMU_VK_ICD").as_deref())
+/// renderer loads (`emu_gfxstream::configure_environment`), and the renderer's `features`.
+fn blob_flags_here(features: &str) -> u64 {
+    let metal = emu_gfxstream::metal_memory(features).is_ok();
+    blob_flags(cfg!(target_os = "macos"), metal, std::env::var_os("ANDROID_EMU_VK_ICD").as_deref())
 }
 
 /// How the renderer allocates the memory the guest maps, on macOS or Linux with the driver `icd`. With
 /// any flag it comes as descriptors, which hold it and which [`blob_window`] maps.
 ///
-/// Without one the guest gets the renderer's own pages: on macOS with a Metal driver, whose allocations
-/// have no descriptor and keep their pages ([`virtio::blob_window`]).
+/// Without one the guest gets the renderer's own pages: on macOS where they are Metal's (`metal`,
+/// [`emu_gfxstream::metal_memory`]), whose allocations have no descriptor and keep their pages
+/// ([`virtio::blob_window`]).
 ///
-/// On lavapipe it is shared memory the renderer allocates and the driver imports
+/// On lavapipe, and on macOS with MoltenVK where its memory isn't Metal's, it is shared memory the renderer allocates and the driver imports
 /// (`VK_EXT_external_memory_host`). Otherwise, where lavapipe can open `/dev/udmabuf`, the renderer
 /// asks it for a dma-buf per allocation, and the kernel pins the pages of those and by default
 /// refuses one over 64 MiB. Where it can't, the renderer picks shared memory by itself.
@@ -419,13 +424,11 @@ fn blob_flags_here() -> u64 {
 /// Every other driver on Linux allocates its own: the renderer doesn't check that a driver can import
 /// before it follows the flag, so on one that can't, every allocation the guest maps would fail. That is
 /// what should happen on macOS, where nothing says that such a driver's pages may be mapped.
-fn blob_flags(macos: bool, icd: Option<&std::ffi::OsStr>) -> u64 {
-    use emu_gfxstream::Icd;
+fn blob_flags(macos: bool, metal: bool, icd: Option<&std::ffi::OsStr>) -> u64 {
     use emu_gfxstream::flags::{USE_EXTERNAL_BLOB, USE_SYSTEM_BLOB};
-    let is = |driver: Icd| icd.is_some_and(|name| name == driver.name());
-    if macos && (is(Icd::MoltenVk) || is(Icd::KosmicKrisp)) {
+    if macos && metal {
         0
-    } else if macos || is(Icd::Lavapipe) {
+    } else if macos || icd.is_some_and(|name| name == emu_gfxstream::Icd::Lavapipe.name()) {
         USE_EXTERNAL_BLOB | USE_SYSTEM_BLOB
     } else {
         USE_EXTERNAL_BLOB
@@ -442,7 +445,7 @@ fn blob_window(place: GpuPlace, renderer: &Arc<emu_gfxstream::Renderer>) -> Arc<
         unmap: Box::new(|at, len| crate::hv::unmap_memory(at, len).map_err(|e| e.to_string())),
     };
     let window = HvWindow::new(place.shm.0, place.page, slots);
-    if blob_flags_here() == 0 {
+    if !renderer.exports_blobs() {
         return Arc::new(window);
     }
     let (exporter, mapper) = (renderer.clone(), renderer.clone());
@@ -943,7 +946,7 @@ mod tests {
         let cant = || Err("an unknown build");
         assert_eq!(without_direct_memory(VulkanMaps::Blocks, true, cant), None, "its vkAllocateMemory needs the feature");
         assert_eq!(without_direct_memory(VulkanMaps::BlocksOrBlobs, true, cant), cfg!(target_os = "macos").then_some("GlDirectMem"));
-        assert_eq!(without_direct_memory(VulkanMaps::BlocksOrBlobs, false, cant), None, "a software driver's blobs are no better");
+        assert_eq!(without_direct_memory(VulkanMaps::BlocksOrBlobs, false, cant), None, "blobs whose memory is reused are no better");
         // Newer guests map blobs: the renderer isn't touched.
         assert_eq!(without_direct_memory(VulkanMaps::Blobs, true, || -> Result<(), &str> { panic!("asked") }), None);
         let f = renderer_features(false, false, &[], &["GlDirectMem"], None);
@@ -977,15 +980,17 @@ mod tests {
             (ours(Icd::SwiftShader), false),
             (named("/usr/share/vulkan/icd.d/radeon_icd.json"), false),
         ] {
-            let flags = blob_flags(false, icd.as_deref());
+            let flags = blob_flags(false, false, icd.as_deref());
             assert_ne!(flags & USE_EXTERNAL_BLOB, 0, "{icd:?}: always as descriptors");
             assert_eq!(flags & USE_SYSTEM_BLOB != 0, system, "{icd:?}");
             // On macOS too, and any driver that isn't Metal's (#5219).
-            assert_eq!(blob_flags(true, icd.as_deref()), USE_EXTERNAL_BLOB | USE_SYSTEM_BLOB, "{icd:?}");
+            assert_eq!(blob_flags(true, false, icd.as_deref()), USE_EXTERNAL_BLOB | USE_SYSTEM_BLOB, "{icd:?}");
         }
-        assert_eq!(blob_flags(true, None), USE_EXTERNAL_BLOB | USE_SYSTEM_BLOB);
-        for metal in [Icd::MoltenVk, Icd::KosmicKrisp] {
-            assert_eq!(blob_flags(true, ours(metal).as_deref()), 0, "{metal:?}: its allocations have no descriptor");
+        assert_eq!(blob_flags(true, false, None), USE_EXTERNAL_BLOB | USE_SYSTEM_BLOB);
+        for icd in [Icd::MoltenVk, Icd::KosmicKrisp] {
+            assert_eq!(blob_flags(true, true, ours(icd).as_deref()), 0, "{icd:?}: Metal's have no descriptor");
+            let without = blob_flags(true, false, ours(icd).as_deref());
+            assert_eq!(without, USE_EXTERNAL_BLOB | USE_SYSTEM_BLOB, "{icd:?}: its memory isn't Metal's");
         }
     }
 

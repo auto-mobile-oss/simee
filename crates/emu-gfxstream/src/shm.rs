@@ -58,6 +58,17 @@ unsafe extern "C" fn nameless(_name: *const c_char, flags: c_int) -> c_int {
 /// `symbol` is an address in a library that was loaded with `RTLD_NOW` and stays loaded, none of whose code
 /// is making shared memory now.
 pub unsafe fn install(symbol: *const c_void) -> Result<()> {
+    let ours: ShmOpen = nameless;
+    // SAFETY: the caller's promise, and `nameless` takes what `shm_open` does.
+    unsafe { replace(symbol, libc::shm_open as *const () as usize, ours as *const () as usize) }
+}
+
+/// Has the library that `symbol` is in call `ours` where it calls the function `theirs` of another. An
+/// error when it doesn't call that.
+///
+/// # Safety
+/// As for [`install`], and `ours` can be called as `theirs`.
+unsafe fn replace(symbol: *const c_void, theirs: usize, ours: usize) -> Result<()> {
     let missing = || Error::Unavailable("it can't make shared memory on macOS".into());
     // SAFETY: an all-zero Dl_info is a valid out-parameter; dladdr fills it for an address inside a loaded image.
     let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
@@ -65,8 +76,6 @@ pub unsafe fn install(symbol: *const c_void) -> Result<()> {
     if symbol.is_null() || unsafe { libc::dladdr(symbol, &mut info) } == 0 || info.dli_fbase.is_null() {
         return Err(missing());
     }
-    let nameless: ShmOpen = nameless;
-    let (theirs, ours) = (libc::shm_open as *const () as usize, nameless as *const () as usize);
     let mut found = false;
     for (segment, section) in POINTERS {
         let mut size: c_ulong = 0;
@@ -137,6 +146,30 @@ mod tests {
         }
         assert_eq!(make(libc::O_RDWR), -1, "nothing to open");
     }
+
+    /// On the test program itself, whose table dyld has made read-only, with a function no other test calls.
+    #[test]
+    fn a_library_calls_what_takes_the_place_of_its_function() {
+        unsafe extern "C" fn ours(_pid: libc::pid_t) -> libc::pid_t {
+            -5219
+        }
+        // SAFETY: no preconditions. The address is read anew for each call.
+        let ask = || unsafe { std::hint::black_box(libc::getsid as unsafe extern "C" fn(libc::pid_t) -> libc::pid_t)(0) };
+        let theirs = libc::getsid as *const () as usize;
+        assert!(ask() >= 0, "libc's");
+        let here = ask_here as *const c_void;
+        for _ in 0..2 {
+            // SAFETY: this program stays, and `ours` is called as `getsid` is.
+            unsafe { replace(here, theirs, ours as *const () as usize) }.expect("it calls getsid");
+            assert_eq!(ask(), -5219);
+        }
+        // SAFETY: as above, with what was there.
+        unsafe { replace(here, ours as *const () as usize, theirs) }.expect("put back");
+        assert!(ask() >= 0, "libc's again");
+    }
+
+    /// Something of this program's own.
+    fn ask_here() {}
 
     #[test]
     fn a_library_that_never_asks_for_shared_memory_is_refused() {

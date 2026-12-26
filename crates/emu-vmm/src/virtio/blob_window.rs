@@ -8,8 +8,8 @@
 //!   memory lives as long as the guest can reach it (#5053, #5056). KVM follows the host's mapping:
 //!   with the renderer's own pages in the VM, a touch after the free makes `KVM_RUN` answer `EFAULT`,
 //!   which ends the VM, or reaches whatever emu has put at that address since.
-//! - On macOS with a software Vulkan driver (lavapipe) it is the same (#5219). The driver would take
-//!   memory from `malloc`, which stays mapped in the process after a free and is given out again: at
+//! - On macOS with a software Vulkan driver (lavapipe), or any whose memory isn't Metal's
+//!   (`emu_gfxstream::metal_memory`), it is the same (#5219). The driver would take memory from `malloc`, which stays mapped in the process after a free and is given out again: at
 //!   every size tried, 256 bytes to 64 MiB, the next allocation got it. So the renderer makes shared
 //!   memory for the driver to import, and what it doesn't export isn't mapped.
 //! - On macOS with a Metal driver [`HvWindow`] maps the renderer's own pages: a Metal allocation has no

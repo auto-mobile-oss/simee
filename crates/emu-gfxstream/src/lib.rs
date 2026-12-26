@@ -519,6 +519,8 @@ pub struct Renderer {
     /// stock runs guests on the GLES encoder): a composed target's pixels are in its GL texture
     /// and its Vulkan image is stale, so frames are read through GL alone.
     gl_composed: AtomicBool,
+    /// Blobs come as descriptors ([`flags::USE_EXTERNAL_BLOB`]): set at init.
+    exports_blobs: AtomicBool,
     /// Iovec arrays the renderer may still point at.
     iovs: Mutex<IovStore>,
     /// The Metal present path ([`Renderer::last_posted_surface`]), set up on first use; `None`
@@ -646,6 +648,7 @@ impl Renderer {
             vk_trust: AtomicU8::new(VkTrust::Unchecked as u8),
             gl: AtomicBool::new(true),
             gl_composed: AtomicBool::new(false),
+            exports_blobs: AtomicBool::new(false),
             iovs: Mutex::new(IovStore::default()),
             #[cfg(target_os = "macos")]
             metal: OnceLock::new(),
@@ -680,6 +683,7 @@ impl Renderer {
         }
         VERBOSE.store(verbose, Ordering::Relaxed);
         let _ = FENCE_HANDLER.set(on_fence);
+        self.exports_blobs.store(renderer_flags & flags::USE_EXTERNAL_BLOB != 0, Ordering::Relaxed);
         let gl = renderer_flags & flags::USE_GLES != 0;
         self.gl.store(gl, Ordering::Relaxed);
         self.gl_composed.store(gl && renderer_flags & flags::VULKAN_NATIVE_SWAPCHAIN == 0, Ordering::Relaxed);
@@ -1463,6 +1467,14 @@ pub fn has_vulkan_readback(lib64: &Path) -> bool {
     macho::symbols(&lib64.join(BACKEND), &names).is_ok_and(|found| found.len() == names.len() && found.iter().all(Option::is_some))
 }
 
+/// Whether the renderer in `lib64` can take [`flags::USE_SYSTEM_BLOB`] here, read from its file before it is
+/// loaded: it calls `shm_open`, which Google's 37.2.13 doesn't. `true` for a file that can't be read, since
+/// the init looks again.
+#[cfg(target_os = "macos")]
+pub fn makes_shared_memory(lib64: &Path) -> bool {
+    macho::imports(&lib64.join(BACKEND), "shm_open").ok().flatten().unwrap_or(true)
+}
+
 impl Renderer {
     fn fb_api(&self) -> Result<FbApi> {
         let api = self.fb.get_or_init(|| {
@@ -1493,6 +1505,12 @@ impl Renderer {
     /// no color buffer's Vulkan image holds them): set at init.
     pub fn gl_composed(&self) -> bool {
         self.gl_composed.load(Ordering::Relaxed)
+    }
+
+    /// Whether it was initialized with [`flags::USE_EXTERNAL_BLOB`]: each blob the guest maps has a
+    /// descriptor ([`Renderer::export_blob`]).
+    pub fn exports_blobs(&self) -> bool {
+        self.exports_blobs.load(Ordering::Relaxed)
     }
 
     /// The renderer has a GL backend: [`Renderer::set_post_callback`] works only then.
