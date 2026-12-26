@@ -16,6 +16,9 @@
 //! (#2530; the first three on Android only), and `assets` on `show` and `save` sends the files a spec
 //! names first.
 //!
+//! `define_backend`, `clear_backend`, `backend_log`, `publish` and `mock_backends` on `show` (#2532) keep the
+//! mock backends its requests and channels may name, in this process ([`host::mocks`]).
+//!
 //! There is one path per platform (native: the socket). `adb` and `simctl` have no command that shows or
 //! patches a prototype, so `backend: stock` answers unsupported.
 
@@ -32,14 +35,18 @@ use sim_core::ctrlproxy::{Incoming, Request};
 use sim_core::platform::Platform;
 use sim_prototype::conflict::parse_patch_reply;
 use sim_prototype::events::{EventFilter, EventKey, PrototypeEvent};
+use sim_prototype::mock::MockBackendDefinition;
 use sim_prototype::patch::{PatchOptions, apply_patch, patch_touches_state};
 use sim_prototype::revisions::{Operation, Patched, Platform as ShownOn, Revision, Shown};
 use sim_prototype::{ValidationOptions, validate_spec, validate_value};
 
 use crate::params::{need_str, str_param};
 
+mod host;
 mod link;
 
+use host::Host;
+use host::mocks::{self, Mocks};
 use link::{Link, LinkError};
 
 /// How long `await_event` waits when `timeout_ms` doesn't say.
@@ -50,6 +57,10 @@ const AWAIT_MAX: Duration = Duration::from_secs(300);
 /// How long a wait holds the device's state before it lets another call in: an event to await often
 /// follows a patch made from a second call.
 const AWAIT_SLICE: Duration = Duration::from_millis(200);
+/// How long a read holds the device's state while a call or a channel made for a prototype is under
+/// way, and while none is: what a server sent waits that long for the device.
+const HOST_SLICE: Duration = Duration::from_millis(20);
+const HOST_IDLE_SLICE: Duration = Duration::from_millis(50);
 /// How long the state is free between two slices, so a waiting call gets it.
 const AWAIT_YIELD: Duration = Duration::from_millis(5);
 
@@ -74,10 +85,14 @@ enum Action {
     ListSaved,
     DeleteSaved,
     ClearStorage,
+    DefineBackend,
+    ClearBackend,
+    BackendLog,
+    Publish,
 }
 
 /// Every action, by its name.
-const ACTIONS: [(&str, Action); 11] = [
+const ACTIONS: [(&str, Action); 15] = [
     ("show", Action::Show),
     ("patch", Action::Patch),
     ("dismiss", Action::Dismiss),
@@ -89,6 +104,10 @@ const ACTIONS: [(&str, Action); 11] = [
     ("list_saved", Action::ListSaved),
     ("delete_saved", Action::DeleteSaved),
     ("clear_storage", Action::ClearStorage),
+    ("define_backend", Action::DefineBackend),
+    ("clear_backend", Action::ClearBackend),
+    ("backend_log", Action::BackendLog),
+    ("publish", Action::Publish),
 ];
 
 /// One file for the device, read and checked.
@@ -107,6 +126,14 @@ enum Injection {
     Outcome(String, Value),
 }
 
+/// What is asked of a mock backend.
+#[derive(Clone, Debug, PartialEq)]
+enum Mocked {
+    Clear,
+    Log(u64),
+    Publish(String, Value),
+}
+
 /// One call's parameters, read and checked before the device is touched.
 #[derive(Clone, Debug)]
 struct Plan {
@@ -122,6 +149,10 @@ struct Plan {
     label: Option<String>,
     icon: Option<String>,
     pin: bool,
+    /// The mock backends to define, by id.
+    backends: Vec<(String, MockBackendDefinition)>,
+    /// The mock backend an action is on, and what is asked of it.
+    mocked: Option<(String, Mocked)>,
 }
 
 /// How long a kept connection is read for what came since the last call, and how many frames of it.
@@ -148,9 +179,40 @@ pub(crate) struct State {
     events: sim_prototype::events::EventBuffers,
     shown: HashMap<String, BTreeSet<String>>,
     clients: HashMap<String, Link>,
+    /// The shown prototypes whose spec asks the host to make calls or keep channels.
+    hosted: BTreeSet<String>,
+    /// What is done for them, on the open connection.
+    host: Option<Host>,
+    /// The mock backends their requests and channels may name.
+    mocks: Mocks,
 }
 
 impl State {
+    /// Whether a prototype shown on `device` may ask the host for something.
+    fn wants_host(&self, device: &str) -> bool {
+        self.shown.get(device).is_some_and(|ids| ids.iter().any(|id| self.hosted.contains(id)))
+    }
+
+    /// Takes note of what `id`'s spec, now on `device`, asks of the host, and stops what prototypes
+    /// it took the place of had started.
+    fn note_host(&mut self, device: &str, id: &str, spec: &Value) {
+        if sim_prototype::host::uses_host(spec) {
+            self.hosted.insert(id.to_owned());
+            self.start_host();
+        } else {
+            self.hosted.remove(id);
+        }
+        if let Some(host) = self.host.as_mut() {
+            let shown = self.shown.get(device);
+            host.cancel(|prototype| shown.is_none_or(|ids| !ids.contains(prototype)));
+        }
+    }
+
+    /// The host's side of the open connection.
+    fn start_host(&mut self) -> &mut Host {
+        self.host.get_or_insert_with(|| Host::new(self.mocks.clone()))
+    }
+
     /// Keeps `client` as `device`'s connection: a test's, or one a caller opened itself.
     #[cfg(test)]
     pub(crate) fn adopt(&mut self, device: &str, client: impl Into<Link>) {
@@ -197,6 +259,7 @@ pub(crate) fn launched(udid: &str, app: Launched) {
     let mut state = lock(&shared);
     state.clients.remove(udid);
     state.shown.remove(udid);
+    state.host = None;
 }
 
 /// `prototype` on an iOS simulator.
@@ -280,6 +343,12 @@ fn parse(p: &Value) -> Result<Plan, String> {
         ("label", &[Action::Save]),
         ("icon", &[Action::Save]),
         ("pin", &[Action::Save]),
+        ("mock_backends", &[Action::Show]),
+        ("backend_id", &[Action::DefineBackend, Action::ClearBackend, Action::BackendLog, Action::Publish]),
+        ("definition", &[Action::DefineBackend]),
+        ("since", &[Action::BackendLog]),
+        ("room", &[Action::Publish]),
+        ("frame", &[Action::Publish]),
     ];
     for (key, actions) in only {
         if present(key) && !actions.contains(&action) {
@@ -302,6 +371,8 @@ fn parse(p: &Value) -> Result<Plan, String> {
         label: None,
         icon: None,
         pin: false,
+        backends: Vec::new(),
+        mocked: None,
     };
     match action {
         Action::Show | Action::Save => {
@@ -311,6 +382,11 @@ fn parse(p: &Value) -> Result<Plan, String> {
             plan.spec =
                 Some(load_spec(p.get("spec").filter(|v| !v.is_null()).ok_or_else(|| format!("prototype: `{name}` needs `spec`"))?)?);
             plan.assets = assets(p.get("assets"))?;
+            match p.get("mock_backends") {
+                None | Some(Value::Null) => {}
+                Some(Value::Object(all)) => plan.backends = mocks::check(all).map_err(|e| format!("prototype: {e}"))?,
+                Some(_) => return Err("prototype: `mock_backends` is an object, {backend_id: definition}".into()),
+            }
             plan.pin = flag("pin")?;
             plan.label = str_param(p, "label").map(str::to_owned);
             if plan.label.as_ref().is_some_and(|l| l.is_empty() || l.encode_utf16().count() > 120) {
@@ -342,6 +418,27 @@ fn parse(p: &Value) -> Result<Plan, String> {
         }
         Action::DeleteSaved | Action::ClearStorage => {
             plan.id.as_ref().ok_or_else(|| format!("prototype: `{name}` needs `id`, the prototype's"))?;
+        }
+        Action::DefineBackend | Action::ClearBackend | Action::BackendLog | Action::Publish => {
+            if plan.id.is_some() {
+                return Err(format!("prototype: `{name}` takes the backend's `backend_id`, not `id`"));
+            }
+            let backend = str_param(p, "backend_id").ok_or_else(|| format!("prototype: `{name}` needs `backend_id`"))?.to_owned();
+            let ask = match action {
+                Action::ClearBackend => Mocked::Clear,
+                Action::BackendLog => Mocked::Log(whole(p, "since")?.unwrap_or(0)),
+                Action::Publish => {
+                    let room = str_param(p, "room").filter(|r| r.starts_with('/')).ok_or("prototype: `publish` needs `room`, a path")?;
+                    Mocked::Publish(room.to_owned(), p.get("frame").ok_or("prototype: `publish` needs `frame`")?.clone())
+                }
+                _ => {
+                    let given = p.get("definition").filter(|v| !v.is_null()).ok_or("prototype: `define_backend` needs `definition`")?;
+                    let all = Map::from_iter([(backend, definition(given)?)]);
+                    plan.backends = mocks::check(&all).map_err(|e| format!("prototype: {e}"))?;
+                    return Ok(plan);
+                }
+            };
+            plan.mocked = Some((backend, ask));
         }
         Action::Simulate => {
             plan.id.as_ref().ok_or("prototype: `simulate` needs `id`, the prototype it reaches")?;
@@ -456,6 +553,17 @@ pub(crate) fn load_spec(v: &Value) -> Result<Value, String> {
     }
 }
 
+/// A mock backend's definition: an object, JSON text or the path of a file.
+fn definition(v: &Value) -> Result<Value, String> {
+    let Some(s) = v.as_str() else { return Ok(v.clone()) };
+    let text = if s.trim_start().starts_with('{') {
+        s.to_owned()
+    } else {
+        std::fs::read_to_string(s).map_err(|e| format!("prototype: can't read the definition file {s}: {e}"))?
+    };
+    serde_json::from_str(&text).map_err(|e| format!("prototype: the definition isn't JSON: {e}"))
+}
+
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
@@ -481,9 +589,16 @@ fn event_key(device: &str, id: &str) -> EventKey {
 
 /// [`run`] on state other calls use too. A wait takes it in slices, so a `patch`, a `status` or a
 /// `dismiss` from another call runs while it waits.
-fn run_shared(shared: &Mutex<State>, device: &str, plan: &Plan, connect: impl Fn() -> Result<Link, String>) -> Result<Value, String> {
+fn run_shared(shared: &Arc<Mutex<State>>, device: &str, plan: &Plan, connect: impl Fn() -> Result<Link, String>) -> Result<Value, String> {
     if plan.action != Action::AwaitEvent {
-        return run(&mut lock(shared), device, plan.clone(), connect, now_ms());
+        let mut state = lock(shared);
+        let answer = run(&mut state, device, plan.clone(), connect, now_ms());
+        if let Some(host) = state.host.as_mut().filter(|h| !h.pumped) {
+            host.pumped = true;
+            let (shared, device, serial) = (shared.clone(), device.to_owned(), host.serial);
+            std::thread::spawn(move || pump(&shared, &device, serial));
+        }
+        return answer;
     }
     let started = Instant::now();
     loop {
@@ -495,6 +610,69 @@ fn run_shared(shared: &Mutex<State>, device: &str, plan: &Plan, connect: impl Fn
             return Ok(answer);
         }
         std::thread::sleep(AWAIT_YIELD);
+    }
+}
+
+/// Serves the prototypes on `device` between calls: reads what they ask of the host and sends what
+/// came of it, until none asks for anything or the connection `serial` names is gone.
+fn pump(shared: &Mutex<State>, device: &str, serial: u64) {
+    loop {
+        {
+            let mut state = lock(shared);
+            let Some(host) = state.host.as_ref().filter(|h| h.serial == serial) else { return };
+            let slice = if host.busy() { HOST_SLICE } else { HOST_IDLE_SLICE };
+            if !host.busy() && !state.wants_host(device) {
+                state.host = None;
+                return;
+            }
+            serve(&mut state, device, slice);
+        }
+        std::thread::sleep(AWAIT_YIELD);
+    }
+}
+
+/// One round of [`pump`]: a wait of up to `slice` for the device, and every frame that is ready.
+fn serve(state: &mut State, device: &str, slice: Duration) {
+    let Some(mut client) = state.clients.remove(device) else {
+        state.host = None;
+        return;
+    };
+    let mut wait = slice;
+    for _ in 0..PENDING_FRAMES {
+        match client.next_event(wait) {
+            Ok(None) | Err(LinkError::Failed(_)) => break,
+            Ok(Some(frame)) => on_frame(state, device, frame),
+            Err(LinkError::Dead(_)) => {
+                state.host = None;
+                return;
+            }
+        }
+        wait = PENDING_WAIT;
+    }
+    if answer_host(state, &mut client) {
+        state.clients.insert(device.to_owned(), client);
+    }
+}
+
+/// Sends the device what its prototypes' calls and channels gave. False when the connection is gone.
+fn answer_host(state: &mut State, client: &mut Link) -> bool {
+    let frames = state.host.as_mut().map(Host::frames).unwrap_or_default();
+    for frame in frames {
+        if let Err(LinkError::Dead(_)) = client.push(&frame) {
+            state.host = None;
+            return false;
+        }
+    }
+    true
+}
+
+/// A frame the device sent unasked: a prototype's event is kept, what it asks of the host is done.
+fn on_frame(state: &mut State, device: &str, frame: Incoming) {
+    let Incoming::Message { kind, body, .. } = frame else { return };
+    if kind == "prototype_event" {
+        record_event(state, device, &body);
+    } else if sim_prototype::host::is_for_host(&kind) {
+        state.start_host().handle(&kind, &body);
     }
 }
 
@@ -527,7 +705,25 @@ fn run(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Re
             Ok(json!({"id": plan.id, "cleared": body.get("cleared").cloned().unwrap_or(json!(0))}))
         }
         Action::AwaitEvent => await_event(state, device, plan, connect),
+        Action::DefineBackend | Action::ClearBackend | Action::BackendLog | Action::Publish => {
+            mocked(&state.mocks, plan).map_err(|e| format!("prototype: {e}"))
+        }
     }
+}
+
+/// An action on a mock backend, which is this process's alone: the device isn't asked.
+fn mocked(mocks: &Mocks, plan: Plan) -> Result<Value, String> {
+    let Some((id, ask)) = plan.mocked else {
+        let id = plan.backends.first().map(|(id, _)| id.clone()).ok_or("there is no backend to define")?;
+        mocks.define(plan.backends)?;
+        return Ok(json!({"backend": mocks.describe(&id)?}));
+    };
+    let origin = sim_prototype::mock::origin(&id);
+    Ok(match ask {
+        Mocked::Clear => json!({"backend": {"id": id, "origin": origin, "cleared": mocks.clear(&id)}}),
+        Mocked::Log(since) => json!({"backend_log": mocks.log(&id, since)?}),
+        Mocked::Publish(room, frame) => json!({"backend": {"id": id, "origin": origin, "delivered": mocks.publish(&id, &room, &frame)?}}),
+    })
 }
 
 /// One request of `kind`, and the fields of its reply.
@@ -625,9 +821,11 @@ fn live(state: &mut State, device: &str) -> Option<Link> {
     for _ in 0..PENDING_FRAMES {
         match client.next_event(PENDING_WAIT) {
             Ok(None) => return Some(client),
-            Ok(Some(Incoming::Message { kind, body, .. })) if kind == "prototype_event" => record_event(state, device, &body),
-            Ok(Some(_)) => {}
-            Err(LinkError::Dead(_)) => return None,
+            Ok(Some(frame)) => on_frame(state, device, frame),
+            Err(LinkError::Dead(_)) => {
+                state.host = None;
+                return None;
+            }
             Err(_) => return Some(client),
         }
     }
@@ -649,6 +847,9 @@ fn open(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Link, 
         && let Some(ids) = state.shown.get_mut(device)
     {
         ids.retain(|id| there.iter().any(|p| p["id"] == id.as_str()));
+    }
+    if state.wants_host(device) {
+        state.start_host();
     }
     Ok(client)
 }
@@ -683,6 +884,7 @@ fn status(state: &mut State, device: &str, id: Option<&str>) -> Result<Value, St
         "connected": connection.is_some(),
         "supported_commands": connection.map(|c| c.supported().to_vec()),
         "prototypes": prototypes,
+        "mock_backends": state.mocks.ids(),
     }))
 }
 
@@ -705,6 +907,7 @@ fn show(
 ) -> Result<Value, String> {
     let spec = plan.spec.ok_or("prototype: `show` needs `spec`")?;
     let id = spec.get("id").and_then(Value::as_str).ok_or("prototype: the spec has no `id`")?.to_owned();
+    state.mocks.define(plan.backends).map_err(|e| format!("prototype: {e}"))?;
     // A new showing starts a new event sequence; events of the old one never reach a wait.
     state.events.buffer(&event_key(device, &id)).start_epoch();
     let uploaded = upload(state, device, &plan.assets, &mut connect)?;
@@ -719,6 +922,7 @@ fn show(
         shown.clear();
     }
     shown.insert(id.clone());
+    state.note_host(device, &id, &spec);
     let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
     let mut out = json!({"id": id, "revision": revision, "device": Value::Object(reply.body)});
     if !uploaded.is_empty() {
@@ -814,6 +1018,7 @@ fn patch(
         (known, _) => known,
     };
     state.revisions.record_patch(&key, &patched, Patched { platform: shown_on(state, device), device_revision, session: None }, now_ms);
+    state.note_host(device, &id, &patched);
     let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
     Ok(json!({"id": id, "revision": revision, "device_revision": landed}))
 }
@@ -872,6 +1077,10 @@ fn dismiss(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -
     };
     for id in &gone {
         state.events.release(&event_key(device, id));
+        state.hosted.remove(id);
+        if let Some(host) = state.host.as_mut() {
+            host.cancel(|prototype| prototype == id);
+        }
     }
     Ok(json!({"dismissed": gone}))
 }
@@ -909,12 +1118,19 @@ fn await_event(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce
                 continue;
             }
         };
-        match reading.next_event(left) {
-            Ok(Some(Incoming::Message { kind, body, .. })) if kind == "prototype_event" => record_event(state, device, &body),
-            Ok(_) => {}
+        // What a server sends a channel goes on to the device while this waits.
+        let slice = if state.host.is_some() { left.min(HOST_SLICE) } else { left };
+        match reading.next_event(slice) {
+            Ok(frame) => {
+                if let Some(frame) = frame {
+                    on_frame(state, device, frame);
+                }
+                answer_host(state, reading);
+            }
             Err(e @ LinkError::Dead(_)) => {
                 // Dead: dropped with the local, never put back, so the next call connects afresh.
                 client = None;
+                state.host = None;
                 break Err(lost(&e));
             }
             Err(e) => {
@@ -989,15 +1205,14 @@ fn answer(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Link
         return Err(format!("prototype: {why}"));
     }
     let outcome = client.answer(request);
-    for event in client.take_events() {
-        if let Incoming::Message { kind, body, .. } = event
-            && kind == "prototype_event"
-        {
-            record_event(state, device, &body);
-        }
+    for frame in client.take_events() {
+        on_frame(state, device, frame);
     }
     match outcome {
-        Err(e @ LinkError::Dead(_)) => Err(lost(&e)),
+        Err(e @ LinkError::Dead(_)) => {
+            state.host = None;
+            Err(lost(&e))
+        }
         Err(e) => {
             state.clients.insert(device.to_owned(), client);
             Err(format!("prototype: {e}"))

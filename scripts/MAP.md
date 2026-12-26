@@ -56,6 +56,7 @@
 - `check-map.py`: checks every crate's `MAP.md` against its modules (#1763); `check-map-baseline.txt` lists the modules that predate it and only shrinks
 - `check-merge.sh` (pre-push checks `check.sh` can't see from the branch alone: every workspace's lockfile resolves offline, and the branch merged with a moved `origin/main` still builds)
 - `check-new-crates.sh` (lists publishable workspace crates crates.io has never heard of and stops with the steps (a first version is published by hand), #1430; `--strict` also fails when the index can't be asked)
+- `check-package-files.py`: fails a published crate whose `include` leaves out a file it compiles in, a module or its build script, which otherwise shows only when a release builds the packages; reads the sources and `cargo package --list`, compiles nothing; CI's `checks` job runs it
 - `check-porting-map.py`: fails when a simee method named in docs/automobile-tool-matrix.md's porting map is not in `METHODS` (#2537); CI's `checks` job runs it
 - `check-tmp-leaks.sh` (runs the workspace tests with a private `$TMPDIR` and fails when they leave `simee-*`, `sa-*`, `tlc-*`, `emu-*` or `sim-*` directories behind; the tests step of the pre-push checks, #2754)
 - `chrome-fetch.sh` (the same for the Chrome for Testing build `simee-whep-tests` plays streams in)
@@ -119,6 +120,7 @@
 - `test-tlala-fetch.sh`: `tlala-fetch.sh` against a mirror serving a wrong archive (refused, nothing cached)
 - `test-check-devtools-absent.sh`: `check-devtools-absent.sh` on fixture binaries
 - `test-capture-fixture.sh`: `capture-fixture.py` with a fake adb (scrubbing, JSON still parses, the record) and `check-fixture-provenance.py` on a fixture tree
+- `test-check-package-files.sh`: `check-package-files.py` on a small workspace written by the test
 - `test-check-rustdoc-fresh.sh`: `check-rustdoc-fresh.py` on workflows written by the test (a job that removes the doc directory passes, one that doesn't is named) and on the committed `ci.yml`
 - `test-check-feature-unification.sh`: `check-feature-unification.py` on unit graphs written by the test
 - `test-check-map.sh`: `check-map.py` on a fixture tree

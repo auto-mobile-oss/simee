@@ -334,10 +334,10 @@ What to know before you rely on it ([all of it](android.md#limits-of-simees-own-
 - **Automotive images of API 34 and 35 boot and draw, but on a slow host their car and audio services can time out** and take
   the launcher and other apps down ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). Those limits can't be changed. QEMU
   doesn't run these images at all.
-- **Some things are slower than in the QEMU that ran the guest before**: starting programs from `adb shell` (`getprop`,
-  `pm`, `am`, `dumpsys`) and the stock path of `observe`, the first run of new code, random memory loads and
-  setting memory, page faults and `mprotect`, and some Java work (maps, sorting, first runs). Boots, frames while
-  scrolling, file transfers and installs are faster, and memory and idle CPU lower. No quiet host has measured either yet
+- **Some things are slower than in the QEMU that ran the guest before**: code that another process has run before, in a program
+  that starts, random loads in a large area of memory, and some interpreters; on some hosts also starting programs from `adb shell`
+  (`getprop`, `pm`, `dumpsys`). Boots, frames while scrolling, app starts, file transfers and installs are faster, and memory and idle
+  CPU lower. There are no published numbers yet
   ([what is owed](benchmarks-pending.md)).
 - **The console's `clock` changes and `profile start` don't work** without KVM.
 - The host's CPU needs SSE4.2, POPCNT and CMPXCHG16B. On one without, `emu` says so and uses QEMU.
