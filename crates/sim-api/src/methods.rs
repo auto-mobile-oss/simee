@@ -381,7 +381,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "delete",
-        "device; iOS: set?",
+        "device; iOS: backend?(auto|native|stock), set?",
         "Delete a device. Every link it is in goes first (each peer's copy, CoreSimulator's pair), so none is left broken: \
          returns null, or `unlinked` (the link ids) and `teardown` as `unlink` returns them when it had links; \
          an unlink that fails leaves the device in place",
@@ -789,14 +789,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "shutdown",
-        "device; iOS: set?, force?",
+        "device; iOS: backend?(auto|native|stock), set?, force?",
         "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: \
          true asks the service whatever the state, then stops what's left of its launchd_sim tree, re-parented \
          ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL)",
     ),
     (
         "erase",
-        "device; iOS: set?",
+        "device; iOS: backend?(auto|native|stock), set?",
         "Erase content and settings (shut down first). Android: simee's user data (the userdata, cache and metadata disks in \
          `<avd>/simee/`) is removed and cloned again from the image's golden when one has the AVD's shape, so the next boot is \
          warm; without one the next boot is a first boot. The AVD keeps its name and config, and the stock emulator's own files \

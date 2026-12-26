@@ -362,6 +362,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("uninstall", Platform::Ios, Support::All, Support::All),
     ("terminate", Platform::Ios, Support::All, Support::All),
     ("launch", Platform::Ios, Support::All, Support::All),
+    // A simulator's shutdown, erase and delete (#2451): `simctl`'s of the same names. `erase` and
+    // `delete` answer null, as a plain `shutdown` does; `shutdown {force}` is native only.
+    ("shutdown", Platform::Ios, Support::All, Support::All),
+    ("erase", Platform::Ios, Support::All, Support::All),
+    ("delete", Platform::Ios, Support::All, Support::All),
     // `add_files` (#3047). Android: both push over adb and run `add_media`'s scan and media store
     // read; native asks simee's guest agent (the provider's `scan_file` call and a query as shell,
     // from API 30, the agent's floor), stock runs the guest's `content` command. iOS: native copies
@@ -592,6 +597,7 @@ mod tests {
                         include_str!("ios/siri.rs"),
                         include_str!("ios/ctrlproxy.rs"),
                         include_str!("ios/stock_apps.rs"),
+                        include_str!("ios/stock_lifecycle.rs"),
                         include_str!("ios/stock_settings.rs"),
                         include_str!("ios/stock_tools.rs"),
                         include_str!("observe.rs"),

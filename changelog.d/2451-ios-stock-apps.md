@@ -1,4 +1,4 @@
 ---
 kind: added
 ---
-iOS: `install`, `uninstall`, `launch` and `terminate` take `backend: auto|native|stock`. Stock runs `simctl` (#2451).
+iOS: `install`, `uninstall`, `launch`, `terminate`, `shutdown`, `erase` and `delete` take `backend: auto|native|stock`. Stock runs `simctl` (#2451).

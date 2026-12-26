@@ -60,6 +60,7 @@ mod rows;
 mod shake;
 mod siri;
 mod stock_apps;
+mod stock_lifecycle;
 mod stock_settings;
 mod stock_tools;
 mod text;
@@ -4078,6 +4079,61 @@ pub fn shutdown_device(device: &Device) -> Result<(), String> {
     device.shutdown().map_err(err)
 }
 
+/// `shutdown` around `down`, which stops the device. A device that is off is already shut down
+/// (#4205): nothing to stop, nothing to journal. The cleanups still run: a device stopped behind
+/// simee's back (or by a failed call) can have left a hinge, camera feed or vision head behind.
+fn stop(d: &Device, down: impl FnOnce(&Device) -> Result<Value, String>) -> Result<Value, String> {
+    let udid = d.udid();
+    if stock_lifecycle::is_off(d) {
+        return Ok(already_off(&udid));
+    }
+    end_hinge(&udid);
+    let done = down(d)?;
+    after_stop(&udid);
+    Ok(done)
+}
+
+/// `erase` around `wipe`, which takes `<data>/` and the device's `links.json` with it: the links are
+/// kept (docs/design/device-links.md, "Persistence").
+fn erase(d: &Device, wipe: impl FnOnce(&Device) -> Result<(), String>) -> Result<Value, String> {
+    let udid = d.udid();
+    let links_dir = std::path::PathBuf::from(d.data_path()).join("simee");
+    let links_file = crate::links::records::LINKS_FILE;
+    let kept = std::fs::read_to_string(links_dir.join(links_file)).ok();
+    end_hinge(&udid);
+    let done = wipe(d);
+    if let Some(text) = kept {
+        sim_android::StateLock::take(&links_dir, links_file)
+            .and_then(|_lock| sim_android::write_state_file(&links_dir, links_file, Some(&text)))
+            .map_err(|e| format!("{} was erased but its links weren't kept: {e}", d.info().name))?;
+    }
+    done?;
+    after_stop(&udid);
+    Ok(Value::Null)
+}
+
+/// `delete` around `remove`, which deletes the device: what simee kept for it goes too.
+fn delete(d: &Device, remove: impl FnOnce(&Device) -> Result<(), String>) -> Result<Value, String> {
+    let udid = d.udid();
+    end_hinge(&udid);
+    remove(d)?;
+    // The shaper's profile goes with its device.
+    let _ = sim_netshape::remove_profile(&udid);
+    crate::camera::ios_stopped(&udid);
+    forget_vision(&udid);
+    // The service leaves launchd_sim's directory (its log, ~1-3 MB, and the disables)
+    // behind, and the one it wrote a boot's `disabled_jobs` to (launchd's own on iOS
+    // 18.0); both are keyed by the UDID, so nothing reads them again.
+    if !udid.is_empty() {
+        for plist in [sim_core::launchd::disabled_plist_path(&udid), sim_core::launchd::boot_plist_path(&udid)] {
+            if let Some(dir) = plist.parent() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+    Ok(Value::Null)
+}
+
 /// How advice names `device` in a command: its UDID, plus `--set <set>` when it isn't in the
 /// default set (#2381).
 fn device_arg(device: &Device) -> String {
@@ -6176,32 +6232,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
             Ok(v)
         }
-        "delete" => {
-            let d = s.device(p)?;
-            // It must be shut down first, as Android's `delete` demands; a stuck state names a way out (#2381).
-            let info = d.info();
-            if let Some(why) = sim_core::device_stuck::delete_refusal(&info.name, &device_arg(&d), d.state()) {
-                return Err(why);
-            }
-            let udid = info.udid;
-            end_hinge(&udid);
-            s.ctx()?.delete(&d).map_err(err)?;
-            // The shaper's profile goes with its device.
-            let _ = sim_netshape::remove_profile(&udid);
-            crate::camera::ios_stopped(&udid);
-            forget_vision(&udid);
-            // The service leaves launchd_sim's directory (its log, ~1-3 MB, and the disables)
-            // behind, and the one it wrote a boot's `disabled_jobs` to (launchd's own on iOS
-            // 18.0); both are keyed by the UDID, so nothing reads them again.
-            if !udid.is_empty() {
-                for plist in [sim_core::launchd::disabled_plist_path(&udid), sim_core::launchd::boot_plist_path(&udid)] {
-                    if let Some(dir) = plist.parent() {
-                        let _ = std::fs::remove_dir_all(dir);
-                    }
-                }
-            }
-            Ok(Value::Null)
-        }
+        "delete" => stock_lifecycle::delete(s, p),
         "boot" => {
             crate::android::reject_android_hw("boot", p)?;
             // One deadline for the connect, the boot call and the wait (#2380).
@@ -6375,39 +6406,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             ),
         ),
         // A device that stops (or is erased, which removes its socket) takes its camera feed with it.
-        "shutdown" | "erase" => {
-            let d = s.device(p)?;
-            // A device that is off is already shut down (#4205): nothing to stop, nothing to journal.
-            // The cleanups still run: a device stopped behind simee's back (or by a failed call) can
-            // have left a hinge, camera feed or vision head behind.
-            if method == "shutdown" && d.state() == DeviceState::Shutdown {
-                return Ok(already_off(&d.info().udid));
-            }
-            // Erasing wipes `<data>/`, the device's `links.json` with it: keep the links
-            // (docs/design/device-links.md, "Persistence").
-            let links_dir = std::path::PathBuf::from(d.data_path()).join("simee");
-            let links_file = crate::links::records::LINKS_FILE;
-            let kept = if method == "erase" { std::fs::read_to_string(links_dir.join(links_file)).ok() } else { None };
-            end_hinge(&d.info().udid);
-            let done = if method == "shutdown" {
-                if opt_bool(p, "force")?.unwrap_or(false) {
-                    force_shutdown(&d)
-                } else {
-                    sim_core::already::settle(shutdown_device(&d).map(|()| Value::Null), sim_core::already::already_shut_down)
-                        .map_err(|e| with_way_out(&d, e))
-                }
-            } else {
-                ok(d.erase())
-            };
-            if let Some(text) = kept {
-                sim_android::StateLock::take(&links_dir, links_file)
-                    .and_then(|_lock| sim_android::write_state_file(&links_dir, links_file, Some(&text)))
-                    .map_err(|e| format!("{} was erased but its links weren't kept: {e}", d.info().name))?;
-            }
-            let done = done?;
-            after_stop(&d.info().udid);
-            Ok(done)
-        }
+        "shutdown" => stock_lifecycle::shutdown(s, p),
+        "erase" => stock_lifecycle::erase(s, p),
         "screen" => {
             let (w, h) = screen_size(s, p)?;
             Ok(json!({"width": w, "height": h}))

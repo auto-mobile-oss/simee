@@ -521,7 +521,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             exported_from: string, version?: string|null, build?: string|null}",
     ),
     ("rename", "{device: string, name: string, previous: string, note?: string}"),
-    ("shutdown", "null | {already?: boolean, swept?: number, killed?: number}"),
+    ("shutdown", "null | {already?: boolean, swept?: number, killed?: number, backend_used?: string, fallback_reason?: string}"),
     ("erase", "null"),
     (
         "reset",

@@ -913,13 +913,13 @@ fn status_bar_native_and_stock_agree_on_ios() {
     }
     call("clear_status_bar", "native", json!({}));
     let opened = ["native", "stock"].map(|backend| {
-        let mut r = call("open_url", backend, json!({"url": "prefs:root=General"}));
+        let mut r = call("open_url", backend, json!({"url": "calshow:0"}));
         assert_eq!(r["backend_used"], backend);
         r["backend_used"].take();
         r
     });
     assert_eq!(opened[0], opened[1]);
-    call("terminate", "", json!({"bundle_id": "com.apple.Preferences"}));
+    call("terminate", "", json!({"bundle_id": "com.apple.mobilecal"}));
 }
 
 /// `launch`, `terminate`, `uninstall` and `install` answer alike by both paths (#2451): a running Settings
@@ -958,6 +958,54 @@ fn app_calls_native_and_stock_agree_on_ios() {
         answer["backend_used"].take();
     }
     assert_eq!(answers[0], answers[1]);
+}
+
+/// `shutdown`, `erase` and `delete` by both paths (#2451), each on a simulator this makes and
+/// deletes: the same answers and the same state after each, and the same refusals of a booted one.
+#[test]
+#[ignore = "makes and boots two simulators: set SIMEE_E2E_IOS_TYPE to a device type, such as iPhone 17"]
+fn lifecycle_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(device_type) = std::env::var("SIMEE_E2E_IOS_TYPE").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_IOS_TYPE", "a device type");
+    };
+    fn call(method: &str, p: &Value) -> Result<Value, String> {
+        sim_api::call_method(&mut sim_api::Session::default(), method, p)
+    }
+    /// Deletes the simulator however the test ends.
+    struct Made(String);
+    impl Drop for Made {
+        fn drop(&mut self) {
+            let _ = call("shutdown", &json!({"device": self.0}));
+            let _ = call("delete", &json!({"device": self.0}));
+        }
+    }
+    let answers = ["native", "stock"].map(|backend| {
+        let name = format!("simee-parity-{backend}-{}", std::process::id());
+        let made = call("create", &json!({"platform": "ios", "name": name, "device_type": device_type})).expect("create");
+        let made = Made(made["udid"].as_str().expect("udid").to_owned());
+        let on = json!({"device": made.0, "backend": backend});
+        let state = || {
+            let all = call("list", &json!({})).expect("list");
+            let found = all.as_array().expect("array").iter().find(|d| d["udid"] == made.0.as_str()).map(|d| d["state"].clone());
+            found.unwrap_or(Value::Null)
+        };
+        call("boot", &json!({"device": made.0})).expect("boot");
+        let refused = ["erase", "delete"].map(|m| call(m, &on).is_err());
+        let mut out = vec![json!(refused), state()];
+        for method in ["shutdown", "shutdown", "erase", "delete"] {
+            let mut answer = call(method, &on).unwrap_or_else(|e| panic!("{backend} {method}: {e}"));
+            if let Some(o) = answer.as_object_mut() {
+                assert_eq!(o.remove("backend_used"), Some(json!(backend)), "{method}");
+            }
+            out.extend([answer, state()]);
+        }
+        out
+    });
+    eprintln!("lifecycle parity: {:?}", answers[0]);
+    assert_eq!(answers[0], answers[1]);
+    assert_eq!(answers[0][0], json!([true, true]), "a booted simulator is neither erased nor deleted");
+    assert_eq!(answers[0].last(), Some(&Value::Null), "deleted");
 }
 
 /// `wake_and_unlock` on a simulator (#2450): the lock button locks it, and the native path (Home,

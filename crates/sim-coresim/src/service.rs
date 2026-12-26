@@ -667,6 +667,11 @@ impl Context {
         done.map_err(|e| rt::service_error("rename", &e))
     }
 
+    /// Whether this CoreSimulator has what [`Context::delete`] calls.
+    pub fn can_delete(&self) -> Result<()> {
+        rt::require(&self.set, sel!(deleteDevice:error:))
+    }
+
     /// Deletes a device and its data.
     pub fn delete(&self, device: &Device) -> Result<()> {
         rt::require(&self.set, sel!(deleteDevice:error:))?;
@@ -962,6 +967,8 @@ pub enum SimCall {
     Uninstall,
     Terminate,
     Launch,
+    Shutdown,
+    Erase,
 }
 
 impl SimCall {
@@ -984,6 +991,8 @@ impl SimCall {
             SimCall::Uninstall => sel!(uninstallApplication:withOptions:error:),
             SimCall::Terminate => sel!(terminateApplicationWithID:error:),
             SimCall::Launch => sel!(launchApplicationWithID:options:error:),
+            SimCall::Shutdown => sel!(shutdownWithError:),
+            SimCall::Erase => sel!(eraseContentsAndSettingsWithError:),
         }
     }
 }
