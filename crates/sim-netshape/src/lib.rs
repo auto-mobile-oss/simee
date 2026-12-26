@@ -142,7 +142,9 @@ pub struct Profile {
     /// Download and upload bandwidth in kilobits per second.
     pub down_kbps: u32,
     pub up_kbps: u32,
-    /// Percent of new connections that time out.
+    /// The injected shaper, TCP: percent chance that a new connection waits a retransmission, and that
+    /// a read or write stalls for one; UDP: percent of datagrams dropped. The proxy: percent of new
+    /// connections that stall and close.
     pub loss_pct: u32,
     /// When non-zero, shaped sockets bind to source ports `[port_base, port_base + port_count)`
     /// (default count 1000), so a host pf/dummynet rule can shape exactly these flows.
@@ -181,7 +183,7 @@ impl ProfileFail {
 /// The largest `loss_pct`.
 pub const MAX_LOSS_PCT: u32 = 100;
 
-/// `loss_pct` is a percentage of connections: 0 to 100.
+/// `loss_pct` is a percentage: 0 to 100.
 pub fn check_loss(loss_pct: u32) -> Result<(), String> {
     if loss_pct > MAX_LOSS_PCT { Err(format!("`loss_pct` {loss_pct} is out of range; it takes 0 to {MAX_LOSS_PCT}")) } else { Ok(()) }
 }

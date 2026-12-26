@@ -106,7 +106,8 @@ pub struct Spec {
 
 /// What the resource list depends on: each device and whether it is running.
 fn list_fingerprint(backend: &dyn Backend) -> Option<u64> {
-    let devices = backend.call("devices", &json!({})).ok()?;
+    // Brief: this runs every second or two, and the rest of a row takes a look at each device.
+    let devices = backend.call("devices", &json!({"brief": true})).ok()?;
     let rows: Vec<String> = devices.as_array()?.iter().map(|d| format!("{}={}", d["udid"], d["state"])).collect();
     Some(hash_str(&rows.join(",")))
 }
@@ -1013,7 +1014,7 @@ mod tests {
         );
         assert_eq!(run.updates("simee://devices/phone"), [4000]);
         assert_eq!(fake.called("processes").len(), 3);
-        assert_eq!(fake.called("devices").len(), 5, "the list, once a second");
+        assert_eq!(fake.called("devices"), vec![json!({"brief": true}); 5], "the list, once a second, with no look at each device");
         assert!(run.sent.iter().all(|(_, m, _)| m != "notifications/resources/list_changed"), "no device came or went");
     }
 

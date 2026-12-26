@@ -19,6 +19,8 @@ pub mod admission;
 pub mod farm;
 pub mod hogs;
 pub mod parse;
+#[cfg(target_os = "macos")]
+mod pass;
 pub mod ring;
 pub mod sysfs;
 pub mod threads;
@@ -450,8 +452,9 @@ pub struct Report {
     /// Why `hogs` is always empty here (set where the host's processes can't be read).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hogs_unavailable: Option<&'static str>,
-    /// Set when some host processes' CPU time can't be read (macOS without root: other users'
-    /// processes, the system daemons among them): those are judged by respawns only.
+    /// Set when some host processes' CPU time can't be read (macOS without root: another user's
+    /// process in a coalition with others, such as a `sudo` command): those are judged by respawns
+    /// only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hogs_note: Option<String>,
     /// Set while the ring covers less than 15 minutes: the 15 minute average (and under 5 minutes
@@ -499,7 +502,7 @@ pub fn report_with(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds, hogs
         hogs_unavailable: (!hogs::AVAILABLE).then_some(hogs::UNAVAILABLE),
         hogs_note: (unreadable > 0).then(|| {
             format!(
-                "the CPU time of {unreadable} host processes (other users', the system daemons among them) needs root to read: \
+                "the CPU time of {unreadable} host processes (other users', in no coalition of their own) needs root to read: \
                  they are reported when they respawn, not when they spin"
             )
         }),
@@ -636,7 +639,7 @@ impl Shared {
         if !self.state.lock().unwrap_or_else(|e| e.into_inner()).parked {
             return;
         }
-        let (s, o, h) = (src.sample(), src.observe(), src.procs());
+        let (s, (o, h)) = (src.sample(), src.processes());
         // Throttling shows only as a rise in the kernel's counter, and one sample has no rise:
         // without a second one, a throttled host would be told to admit on its first check.
         let second = s.thermal.throttle_count.is_some().then(|| {
@@ -661,9 +664,9 @@ impl Shared {
         if !self.state.lock().unwrap_or_else(|e| e.into_inner()).due(now) {
             return;
         }
-        let (s, o, h) = {
+        let (s, (o, h)) = {
             let mut src = self.source.lock().unwrap_or_else(|e| e.into_inner());
-            (src.sample(), src.observe(), src.procs())
+            (src.sample(), src.processes())
         };
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.parked || st.stopped {
@@ -716,27 +719,32 @@ pub struct Sampler {
 trait Source: Send {
     /// One host snapshot.
     fn sample(&mut self) -> Snapshot;
-    /// One pass over the host's processes (`None` where they can't be read).
-    fn observe(&mut self) -> Option<usage::Observation>;
-    /// One pass over the host's processes for [`hogs`] (`None` where they can't be read).
-    fn procs(&mut self) -> Option<hogs::Table> {
-        None
-    }
+    /// One pass over the host's processes, for the devices' usage and for [`hogs`] (`None` where
+    /// they can't be read).
+    fn processes(&mut self) -> (Option<usage::Observation>, Option<hogs::Table>);
 }
 
 /// The live host: sysctls or procfs, and libproc.
 #[derive(Default)]
-struct Live(usage::Reader, hogs::Reader);
+struct Live {
+    #[cfg(target_os = "macos")]
+    pass: pass::Reader,
+    #[cfg(not(target_os = "macos"))]
+    hogs: hogs::Reader,
+}
 
 impl Source for Live {
     fn sample(&mut self) -> Snapshot {
         sample()
     }
-    fn observe(&mut self) -> Option<usage::Observation> {
-        self.0.observe()
+    #[cfg(target_os = "macos")]
+    fn processes(&mut self) -> (Option<usage::Observation>, Option<hogs::Table>) {
+        let pass = self.pass.everything();
+        (Some(pass.observation()), pass.into_table())
     }
-    fn procs(&mut self) -> Option<hogs::Table> {
-        self.1.read()
+    #[cfg(not(target_os = "macos"))]
+    fn processes(&mut self) -> (Option<usage::Observation>, Option<hogs::Table>) {
+        (None, self.hogs.read())
     }
 }
 
@@ -912,13 +920,14 @@ mod tests {
         fn sample(&mut self) -> Snapshot {
             fixture()
         }
-        fn observe(&mut self) -> Option<usage::Observation> {
+        fn processes(&mut self) -> (Option<usage::Observation>, Option<hogs::Table>) {
             self.n += 1;
-            Some(usage::Observation {
+            let o = usage::Observation {
                 at_ns: u64::from(self.n) * 10_000_000,
                 host_ticks: Some([self.n * 5, 0, self.n * 5, 0]),
                 ..usage::Observation::default()
-            })
+            };
+            (Some(o), None)
         }
     }
 
@@ -1017,9 +1026,9 @@ mod tests {
             }
             s
         }
-        fn observe(&mut self) -> Option<usage::Observation> {
+        fn processes(&mut self) -> (Option<usage::Observation>, Option<hogs::Table>) {
             self.observes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            None
+            (None, None)
         }
     }
 
@@ -1104,17 +1113,14 @@ mod tests {
             s.load = Some(Load { one: 0.1, five: 0.1, fifteen: 0.1 });
             s
         }
-        fn observe(&mut self) -> Option<usage::Observation> {
-            None
-        }
-        fn procs(&mut self) -> Option<hogs::Table> {
+        fn processes(&mut self) -> (Option<usage::Observation>, Option<hogs::Table>) {
             let t = self.0.now().as_secs();
             let row = |pid, name: &str, cpu: u64| hogs::Row {
                 proc: usage::Proc { pid, ppid: 1, name: name.into(), ..usage::Proc::default() },
                 start: 1,
                 cpu_ns: Some(cpu),
             };
-            Some(hogs::Table::new(t * 1_000_000_000, t, vec![row(10, "bluetoothd", t * 800_000_000), row(11, "idle", 0)]))
+            (None, Some(hogs::Table::new(t * 1_000_000_000, t, vec![row(10, "bluetoothd", t * 800_000_000), row(11, "idle", 0)])))
         }
     }
 
@@ -1229,8 +1235,8 @@ mod tests {
         fn sample(&mut self) -> Snapshot {
             self.inner.sample()
         }
-        fn observe(&mut self) -> Option<usage::Observation> {
-            let o = self.inner.observe();
+        fn processes(&mut self) -> (Option<usage::Observation>, Option<hogs::Table>) {
+            let o = self.inner.processes();
             if let Some(go) = self.go.take() {
                 let _ = self.sampled.send(());
                 let _ = go.recv();
