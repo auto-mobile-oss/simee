@@ -466,7 +466,8 @@ pub(crate) fn delete(t: &mut dyn Methods, state: &Path, name: &str, confirm: boo
     // A lost member's device is gone from the host, so its lease can't be read and nobody holds it.
     for r in book.members.iter().filter(|r| !r.member.lost) {
         if let Some(holder) = leased_by_other(t, name, &r.member.id) {
-            return Err(format!("{} is leased by {holder}: nothing shut down, pool `{name}` kept", r.member.id));
+            let said = format!("{} is leased by {holder}: nothing shut down, pool `{name}` kept", r.member.id);
+            return Err(sim_core::error_detail::coded("device_owned_by_other", said));
         }
     }
     let owner = owner_name(name);

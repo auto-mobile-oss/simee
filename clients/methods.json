@@ -2,13 +2,17 @@
   "methods": [
     {
       "deprecated": null,
-      "description": "List methods with the platforms each supports",
+      "description": "List methods with the platforms each supports. `errors: true` lists the error codes instead: [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry",
       "input_schema": {
-        "properties": {},
+        "properties": {
+          "errors": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "name": "help",
-      "parameters": "",
+      "parameters": "errors?",
       "platforms": [
         "Android",
         "iOS"

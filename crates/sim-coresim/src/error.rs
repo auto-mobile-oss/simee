@@ -26,6 +26,10 @@ pub enum Error {
     /// The service reported an error for an operation.
     #[error("{op} failed: {message}")]
     Service { op: &'static str, message: String },
+    /// The connection an operation runs over dropped: the device may be up, so a new one can serve
+    /// the next call.
+    #[error("control_connection_lost: {op} failed: {message}")]
+    Disconnected { op: &'static str, message: String },
     /// No device matched.
     #[error("no device matches `{0}`")]
     NotFound(String),

@@ -130,6 +130,20 @@ pub enum Code {
 }
 
 impl Code {
+    /// Every code: a new one goes here and in `error_detail::CODES`.
+    pub const ALL: [Code; 10] = [
+        Code::InvalidRequirement,
+        Code::UnsupportedHardware,
+        Code::MissingRuntime,
+        Code::RuntimeIncompatible,
+        Code::SessionCap,
+        Code::DeviceCap,
+        Code::HostHold,
+        Code::HostBackoff,
+        Code::AppUnavailable,
+        Code::NotReady,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Code::InvalidRequirement => "invalid_requirement",

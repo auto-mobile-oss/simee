@@ -6247,8 +6247,54 @@ fn explained(mut runtimes: Vec<sim_core::device::RuntimeInfo>, detail: bool) -> 
     runtimes
 }
 
+/// Whether a call of `method` that worked shows its device was booted.
+fn needs_booted(method: &str) -> bool {
+    INPUT_METHODS.contains(&method)
+        || matches!(method, "boot" | "launch" | "screenshot" | "foreground" | "wait_idle" | "wake_and_unlock" | "open_url" | "rotate")
+}
+
+/// The devices, as calls name them, that a call found booted in this process ([`explain_gone`]).
+static SEEN_BOOTED: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
 /// Dispatches one device method.
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    let result = dispatch(s, method, p);
+    let query = str_param(p, "device").unwrap_or("booted");
+    match result {
+        Ok(v) => {
+            let mut seen = SEEN_BOOTED.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(method, "shutdown" | "erase" | "delete") {
+                // Stopped on purpose, under whatever name the other calls give it.
+                seen.clear();
+            } else if needs_booted(method) && !seen.contains(query) {
+                seen.insert(query.to_owned());
+            }
+            Ok(v)
+        }
+        Err(e) if needs_booted(method) && method != "boot" => Err(explain_gone(s, method, p, e)),
+        Err(e) => Err(e),
+    }
+}
+
+/// `error` of a `method` that needs its device booted, when it no longer is: `device_lost` if an
+/// earlier call found it booted, else `device_not_booted`.
+fn explain_gone(s: &mut Session, method: &str, p: &Value, error: String) -> String {
+    use sim_core::error_detail::{Class, classify, coded, lost};
+    if classify(&error).class == Class::Request {
+        return error;
+    }
+    let off = |d: &Device| matches!(d.state(), DeviceState::Shutdown | DeviceState::ShuttingDown);
+    let Some(d) = s.device(p).ok().filter(off) else { return error };
+    // Once: the next call finds a device that isn't booted.
+    let was_up = SEEN_BOOTED.lock().unwrap_or_else(|e| e.into_inner()).remove(str_param(p, "device").unwrap_or("booted"));
+    match classify(&error).class {
+        _ if was_up => lost(&d.info().name, method, error),
+        Class::Internal => coded("device_not_booted", error),
+        _ => error,
+    }
+}
+
+fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let ok = |r: sim_coresim::Result<()>| r.map(|()| Value::Null).map_err(err);
     if (INPUT_METHODS.contains(&method) || matches!(method, "screen" | "screenshot")) && p.get("display").is_some_and(|v| !v.is_null()) {
         refuse_absent_display(s, p)?;

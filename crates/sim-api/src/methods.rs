@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
+use sim_core::error_detail::coded;
 use sim_core::form_factor::{FormFactor, Kind, matrix};
 use sim_core::platform::Platform;
 use sim_host::Verdict;
@@ -19,7 +20,12 @@ use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step
 /// (method, parameters, description). `device` is a UDID, a name, or `booted`. [`platforms`]
 /// says which platforms' devices each method works on.
 pub const METHODS: &[(&str, &str, &str)] = &[
-    ("help", "", "List methods with the platforms each supports"),
+    (
+        "help",
+        "errors?",
+        "List methods with the platforms each supports. `errors: true` lists the error codes instead: \
+         [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry",
+    ),
     (
         "identity",
         "",
@@ -5187,13 +5193,33 @@ thread_local! {
 /// The refusal `admission: "refuse"` fails with: the verdict and every reason.
 fn gate(mode: Mode, a: &Admission) -> Result<(), String> {
     if mode == Mode::Refuse && a.verdict != Verdict::Admit {
-        return Err(format!(
+        let said = format!(
             "admission {}: {} (nothing was done; admission \"ignore\" goes ahead anyway)",
             verdict_name(a.verdict),
             a.reasons.join("; ")
-        ));
+        );
+        return Err(coded(refusal_code(a), said));
     }
     Ok(())
+}
+
+/// The error code of an admission that isn't `admit`: the farm's ceiling alone is `device_cap`, else
+/// the host's verdict is what holds it.
+fn refusal_code(a: &Admission) -> &'static str {
+    if !a.reasons.is_empty() && a.reasons.iter().all(|r| r.starts_with("ceiling: ")) {
+        "device_cap"
+    } else if a.verdict == Verdict::Backoff {
+        "host_backoff"
+    } else {
+        "host_hold"
+    }
+}
+
+/// A boot whose wait for admission ended with nothing booted: `what` says how.
+fn never_admitted<R>(paced: &Paced<R>, last: &Admission, what: &str) -> String {
+    let said =
+        format!("admission: {what} {} s ({}: {}); nothing was booted", paced.waited_s, verdict_name(last.verdict), last.reasons.join("; "));
+    if paced.canceled { said } else { coded(refusal_code(last), said) }
 }
 
 /// The admission verdict on starting `items` on this host now, the farm's ceiling included
@@ -5406,12 +5432,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         if paced.timed_out || paced.canceled {
             let last = paced.last.as_ref().unwrap_or(&a);
             let what = if paced.canceled { "canceled after waiting" } else { "the host didn't admit the boot within" };
-            return Err(format!(
-                "admission: {what} {} s ({}: {}); nothing was booted",
-                paced.waited_s,
-                verdict_name(last.verdict),
-                last.reasons.join("; ")
-            ));
+            return Err(never_admitted(&paced, last, what));
         }
         pacing = Some(pacing_json(&paced));
         a = paced.last.unwrap_or(a);
@@ -5622,12 +5643,7 @@ impl SetHost for LiveSet<'_> {
             } else {
                 format!("the host didn't admit {name} and the devices linked to it within")
             };
-            return Err(format!(
-                "admission: {what} {} s ({}: {}); nothing was booted",
-                paced.waited_s,
-                verdict_name(last.verdict),
-                last.reasons.join("; ")
-            ));
+            return Err(never_admitted(&paced, last, &what));
         }
         if let Some(t) = self.ticket.as_mut() {
             let _ = t.booting();
@@ -6544,6 +6560,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             crate::scene_layout::annotate(s, p, &mut out);
             Ok(out)
         }
+        "help" if opt_bool(p, "errors")?.unwrap_or(false) => Ok(sim_core::error_detail::table_json()),
         "help" => Ok(help_table().clone()),
         "identity" => Ok(crate::identity().clone()),
         m if m == crate::certs::HOST_METHOD => crate::certs::host_report(),
@@ -8870,7 +8887,8 @@ pub(crate) mod tests {
         assert_eq!(gate(Mode::Refuse, &admits), Ok(()));
         let err = gate(Mode::Refuse, &holds).expect_err("refused");
         assert!(
-            err.starts_with("admission hold: thermal: ") && err.ends_with("(nothing was done; admission \"ignore\" goes ahead anyway)"),
+            err.starts_with("host_hold: admission hold: thermal: ")
+                && err.ends_with("(nothing was done; admission \"ignore\" goes ahead anyway)"),
             "{err}"
         );
         let mode = |m: &str, p: Value| admission_mode(m, &p);
@@ -8898,7 +8916,7 @@ pub(crate) mod tests {
             p
         };
         let err = call(&mut s, "create", &create(json!({"admission": "refuse"}))).expect_err("refused");
-        assert!(err.starts_with("admission hold: thermal: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: thermal: "), "{err}");
         assert!(s.android.devices().is_empty(), "a refusal creates nothing");
         assert!(call(&mut s, "create", &create(json!({"admission": "wait"}))).is_err());
         // Ignore (the default) creates it and says what booting it would do.
@@ -8909,7 +8927,7 @@ pub(crate) mod tests {
         assert!(a["reasons"][0].as_str().is_some_and(|r| r.starts_with("thermal: ")), "{a}");
         // Clone judges the template's kind before it copies anything.
         let err = call(&mut s, "clone", &json!({"device": "fold", "name": "copy", "admission": "refuse"})).expect_err("refused");
-        assert!(err.starts_with("admission hold: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: "), "{err}");
         s.fake_host = Some(fake_host(64, None));
         let err = call(&mut s, "clone", &json!({"device": "fold", "name": "copy", "admission": "refuse"})).expect_err("never booted");
         assert_eq!(err, "fold has no simee user data yet (boot it once with emu, then stop it)", "admitted: the clone itself answers");
@@ -8930,11 +8948,11 @@ pub(crate) mod tests {
             p
         };
         let err = call(&mut s, "boot_many", &many(json!({"admission": "refuse"}))).expect_err("refused");
-        assert!(err.starts_with("admission hold: thermal: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: thermal: "), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "admission": "refuse"})).expect_err("refused");
-        assert!(err.starts_with("admission hold: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: "), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "admission": "wait", "admission_timeout_s": 0})).expect_err("timed out");
-        assert!(err.starts_with("admission: the host didn't admit the boot within 0 s (hold: thermal: "), "{err}");
+        assert!(err.starts_with("host_hold: admission: the host didn't admit the boot within 0 s (hold: thermal: "), "{err}");
         // Waiting past the timeout starts nothing and says so per device.
         let r = call(&mut s, "boot_many", &many(json!({"admission": "wait", "admission_timeout_s": 0}))).expect("paced");
         assert_eq!((r["failed"].as_u64(), r["pacing"]["timed_out"].as_bool()), (Some(1), Some(true)), "{r}");
@@ -8968,12 +8986,12 @@ pub(crate) mod tests {
         let _fake = fake_emulator(s.android.backend(), "pixel");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "companions": true, "timeout_s": 20, "admission": "refuse"}))
             .expect_err("the group is refused");
-        assert!(err.starts_with("admission hold: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: "), "{err}");
         assert!(s.android.backend().device("other").expect("other").running.is_none(), "nothing was started");
         // A wait that times out waits for the whole group, and starts none of it.
         let err = call(&mut s, "boot", &json!({"device": "pixel", "companions": true, "admission": "wait", "admission_timeout_s": 0}))
             .expect_err("timed out");
-        assert!(err.starts_with("admission: the host didn't admit pixel and the devices linked to it within 0 s"), "{err}");
+        assert!(err.starts_with("host_hold: admission: the host didn't admit pixel and the devices linked to it within 0 s"), "{err}");
         assert!(err.ends_with("nothing was booted"), "{err}");
         // Pin: `ignore` judges nothing up front; the companion's own boot is what fails here (no emulator to run).
         let r = call(&mut s, "boot", &json!({"device": "pixel", "companions": true, "timeout_s": 1})).expect("the device runs");
@@ -8998,7 +9016,7 @@ pub(crate) mod tests {
         // The phone boots first and its headset after it: the two are judged together.
         let err = call(&mut s, "boot", &json!({"device": "pixel", "companions": true, "timeout_s": 20, "admission": "refuse"}))
             .expect_err("two devices past a ceiling of one");
-        assert!(err.starts_with("admission hold: ceiling: 2 more devices"), "{err}");
+        assert!(err.starts_with("device_cap: admission hold: ceiling: 2 more devices"), "{err}");
         for name in ["pixel", "other"] {
             assert!(s.android.backend().device(name).expect(name).running.is_none(), "{name} was not started");
         }
@@ -9046,13 +9064,13 @@ pub(crate) mod tests {
         // The headset's phone boots before it: both are judged first, so a refusal starts neither.
         let err = call(&mut s, "boot", &json!({"device": "other", "companions": true, "timeout_s": 20, "admission": "refuse"}))
             .expect_err("refused");
-        assert!(err.starts_with("admission hold: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: "), "{err}");
         for name in ["pixel", "other"] {
             assert!(s.android.backend().device(name).expect(name).running.is_none(), "{name} was not started");
         }
         // Pin: the same call with no companions is refused the same way.
         let alone = call(&mut s, "boot", &json!({"device": "other", "admission": "refuse"})).expect_err("refused");
-        assert!(alone.starts_with("admission hold: "), "{alone}");
+        assert!(alone.starts_with("host_hold: admission hold: "), "{alone}");
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -9074,7 +9092,9 @@ pub(crate) mod tests {
         let err = call(&mut s, "boot", &json!({"device": "other", "companions": true, "timeout_s": 20, "admission": "refuse"}))
             .expect_err("two devices past a ceiling of one");
         assert!(
-            err.starts_with("admission hold: ceiling: 2 more devices would make 2 running devices, over the farm's ceiling of 1"),
+            err.starts_with(
+                "device_cap: admission hold: ceiling: 2 more devices would make 2 running devices, over the farm's ceiling of 1"
+            ),
             "{err}"
         );
         for name in ["pixel", "other"] {
@@ -9473,9 +9493,9 @@ pub(crate) mod tests {
         call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
         call(&mut s, "farm_ceiling", &json!({"ceiling": 1})).expect("set");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "admission": "refuse"})).expect_err("refused");
-        assert!(err.starts_with("admission hold: ceiling: 1 devices run and the farm's ceiling is 1"), "{err}");
+        assert!(err.starts_with("device_cap: admission hold: ceiling: 1 devices run and the farm's ceiling is 1"), "{err}");
         let err = call(&mut s, "boot_many", &json!({"devices": ["pixel"], "admission": "refuse"})).expect_err("refused");
-        assert!(err.starts_with("admission hold: ceiling: "), "{err}");
+        assert!(err.starts_with("device_cap: admission hold: ceiling: "), "{err}");
         assert!(s.android.backend().device("pixel").expect("pixel").running.is_none(), "nothing was started");
         std::fs::remove_dir_all(dir).ok();
         std::fs::remove_dir_all(root).ok();
@@ -9504,7 +9524,7 @@ pub(crate) mod tests {
         first.booting().expect("booting");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "admission": "wait", "admission_timeout_s": 0})).expect_err("held");
         assert!(
-            err.starts_with("admission: the host didn't admit the boot within 0 s (hold: queue: 1 boot ahead of this one (first: pid 4242's boot of X, booting for "),
+            err.starts_with("host_hold: admission: the host didn't admit the boot within 0 s (hold: queue: 1 boot ahead of this one (first: pid 4242's boot of X, booting for "),
             "{err}"
         );
         let r = call(&mut s, "boot_many", &json!({"devices": ["pixel"], "admission": "wait", "admission_timeout_s": 0})).expect("paced");
@@ -10419,7 +10439,7 @@ pub(crate) mod tests {
     }
 
     /// A value of the type the schema gives a parameter, to get past its "missing" error.
-    fn dummy(schema: &Value) -> Value {
+    pub(crate) fn dummy(schema: &Value) -> Value {
         if let Some(first) = schema["enum"].get(0).or(schema["examples"].get(0)) {
             return first.clone();
         }

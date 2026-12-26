@@ -72,9 +72,10 @@ pub fn host_ports(lines: &[String], guest_port: u16) -> Vec<u16> {
 }
 
 /// A console's refusal as the reason a redirect wasn't made: names the console unless the reason
-/// already does (an I/O error from the console client starts `console <port>:`).
+/// already does (an I/O error from the console client starts `console <port>`, after its error code).
 pub fn unavailable_reason(console: u16, reason: &str) -> String {
-    if reason.starts_with("console ") { reason.to_owned() } else { format!("console {console}: {reason}") }
+    let text = crate::error_detail::prefix(reason).map_or(reason, |(_, text)| text);
+    if text.starts_with("console ") { reason.to_owned() } else { format!("console {console}: {reason}") }
 }
 
 #[cfg(test)]

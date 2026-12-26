@@ -241,7 +241,7 @@ Over MCP the server applies `refuse` to a call that doesn't say, so an agent can
 a loaded host by not asking:
 
 - The verdict comes back with the result (`admission` in `structuredContent`, `ok (admit)` in the
-  text), and a refusal is an error that says it (`admission hold: memory used is 88% ... (nothing was
+  text), and a refusal is an error that says it (`host_hold: admission hold: memory used is 88% ... (nothing was
   done)`).
 - An agent can ask for `wait`. It can't ask for `ignore`: that call is refused, saying the operator
   allows it (`simee mcp --admission ignore`, or `"admission": "ignore"` for a client in the policy
