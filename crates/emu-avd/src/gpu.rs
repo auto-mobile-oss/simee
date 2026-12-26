@@ -176,9 +176,9 @@ pub fn resolve_on(flag: Option<&str>, config_mode: Option<&str>, system: System)
 pub fn renderer_gap(has_renderer: bool, host_gl_missing: bool, sdk_root: Option<&std::path::Path>) -> Option<String> {
     if host_gl_missing {
         return Some(format!(
-            "this image draws with the host's GL, which simee has none of on Linux (#2239), and Android stops \
-             short of sys.boot_completed without graphics (#2270): use an image whose GLES is ANGLE, as phone images are from \
-             API 35 (emu -provision 36); {BOOT_ANYWAY}"
+            "this image draws with the host's GL, which simee has none of on Linux (#2239): the image's own ANGLE can't \
+             draw Android's screen here, and Android stops short of sys.boot_completed without graphics (#2270). Use a newer image, \
+             API {FIRST_API_ON_ANGLE} or later (emu -provision 36); {BOOT_ANYWAY}"
         ));
     }
     if has_renderer {
@@ -191,6 +191,10 @@ pub fn renderer_gap(has_renderer: bool, host_gl_missing: bool, sdk_root: Option<
          {BOOT_ANYWAY}"
     ))
 }
+
+/// The first API level whose phone images draw through their own ANGLE on this kind of Linux host
+/// (`default_egl` in `apps/emu/src/instance.rs`). API 34's were only checked on x86-64 (#5317).
+const FIRST_API_ON_ANGLE: u32 = if cfg!(target_arch = "x86_64") { 34 } else { 35 };
 
 /// How [`renderer_gap`]'s refusal is waived on purpose.
 const BOOT_ANYWAY: &str = "-no-renderer boots without it anyway";
@@ -220,7 +224,10 @@ mod tests {
         assert_eq!(renderer_gap(true, false, None), None);
         for has in [true, false] {
             let why = renderer_gap(has, true, None).expect("refused");
-            assert!(why.contains("#2239") && why.contains("API 35") && why.contains("-no-renderer"), "{why}");
+            assert!(
+                why.contains("#2239") && why.contains(&format!("API {FIRST_API_ON_ANGLE} or later")) && why.contains("-no-renderer"),
+                "{why}"
+            );
             assert!(!why.contains('\n'), "{why}");
         }
     }
