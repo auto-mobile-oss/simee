@@ -271,7 +271,7 @@ struct Held {
     advert: std::sync::Mutex<Option<console::Advertisement>>,
     /// The instance's logcat spool, once it has one (a forced exit drains it).
     logcat: std::sync::OnceLock<emu_vmm::virtio::console::Spool>,
-    /// Software mode's QEMU pid while it runs, 0 otherwise: a forced exit kills it.
+    /// The pid of the QEMU that runs the guest (`EMU_X86_BOARD=qemu`), 0 without one: a forced exit kills it.
     #[cfg(soft)]
     qemu_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
@@ -755,8 +755,7 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
 
 /// What can boot a guest, for the hosts that can't.
 #[cfg(not(boots))]
-const NO_BOOT: &str =
-    "simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or x86_64 Linux (with KVM, or in QEMU without it)";
+const NO_BOOT: &str = "simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or x86_64 Linux (with KVM or without)";
 /// Intel Macs build and run everything but the VMM: say why this one can't boot (#240).
 #[cfg(all(not(boots), target_os = "macos"))]
 const INTEL_MAC: &str = " (this Intel Mac is not supported yet: the hypervisor backend is Apple silicon only)";
@@ -823,7 +822,7 @@ fn grpc_services(inst: &instance::Instance, opts: &args::Opts) -> grpc::Services
     services
 }
 
-/// Software mode (#55): x86_64 AVDs on QEMU's TCG with emu's devices.
+/// x86_64 AVDs on Linux, on KVM, on simee's own x86-64 CPU or in QEMU (`software`).
 #[cfg(soft)]
 fn boot(
     env: &emu_avd::Env,

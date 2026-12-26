@@ -89,10 +89,16 @@ name and that screen's coordinates.
 - Hosts: the SDK emulator runs on Intel Macs, Linux and Windows with hardware virtualization.
   emu needs Apple silicon or x86_64 Linux. On Linux with a usable `/dev/kvm` it runs the guest on its
   own x86 board, whose speed against the SDK emulator has no published numbers yet
-  ([what is owed](benchmarks-pending.md)). Without KVM it needs QEMU 11.1 or newer, boots in 168 s
-  against the SDK emulator's 2302 s there, and draws about 7 frames a second
+  ([what is owed](benchmarks-pending.md)). Without KVM it runs the guest on simee's own x86-64 CPU, which
+  has no published numbers yet either. With the guest in QEMU, the default through v0.5.1, emu booted in
+  168 s against the SDK emulator's 2302 s, and drew about 7 frames a second
   ([benchmarks](benchmarks.md#android-software-mode-linux-without-kvm)). It can't boot a guest on
   Intel Macs or Windows yet, and no Android image has been booted on arm64 Linux with KVM.
+- Android on Linux without KVM, on simee's own CPU: on the API 36 Play Store image, two crashes in 3.2 hours of continuous
+  use are unexplained ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). Against the QEMU it replaces, it is slower
+  at starting programs from `adb shell`, at the first run of new code, at random memory loads and setting memory, at page
+  faults and `mprotect`, and at some Java work. Changing the guest's clock and the profiler don't work on it, as in QEMU.
+  `EMU_X86_BOARD=qemu` brings QEMU back for one release ([the limits](android.md#limits-of-simees-own-cpu)).
 - Android coverage: VM snapshots are the one AutoMobile harness tool that fails on API 36
   ([the score](automobile-tool-matrix.md#harness-score)). Automotive and XR images have not been
   booted.

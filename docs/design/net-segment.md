@@ -70,7 +70,7 @@ and those are resource overlays of a system image, which simee does not modify.
   `eth0`, so the board describes slot 15 *after* every other slot (`BoardInfo::late_slot`) whenever
   a segment is joined. Without `-net-segment` the device tree is byte for byte what it was.
 - **Command line**: `emu -avd NAME -net-segment dir=PATH,subnet=N,member=K`. `-dry-run` shows the
-  `segment` line. Software mode (x86_64 Linux under QEMU) refuses it.
+  `segment` line. A guest in QEMU (`EMU_X86_BOARD=qemu` on x86_64 Linux) refuses it.
 
 ## Defaults taken
 
@@ -83,8 +83,8 @@ Where the issue left a choice, the simplest fit with the existing code:
 5. **Socket path limit**: 100 bytes (macOS's `sun_path`), checked when the segment is planned and again on the resolved path (`/tmp` is `/private/tmp` on a Mac), so a
    long directory is refused with a reason instead of failing at boot.
 6. **MTU 1500**: macOS's `net.local.dgram.maxdgram` is 2048 by default, so jumbo frames aren't relayed.
-7. **Apple silicon and simee's x86 board on KVM**; a guest in QEMU (x86_64 Linux without KVM, `-accel off` or
-   `EMU_X86_BOARD=qemu`) refuses the flag. The x86 board takes the flag and gives the second NIC a PCI slot, but no
+7. **Apple silicon and simee's x86 board**, on KVM or simee's own CPU; a guest in QEMU
+   (`EMU_X86_BOARD=qemu`) refuses the flag. The x86 board takes the flag and gives the second NIC a PCI slot, but no
    guest has been booted with `-net-segment` on it.
 8. **Where segments live**: `$XDG_RUNTIME_DIR/simee/seg`, else `~/.simee/run/seg`, both per user; emu accepts any path that passes its checks.
 9. **Guest address by command, not by image change**: simee doesn't edit system images.

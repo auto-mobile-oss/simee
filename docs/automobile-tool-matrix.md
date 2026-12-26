@@ -202,7 +202,7 @@ fail, and `captureAudio` and `injectAudioInput` too, since emu has no gRPC servi
 
 These used other AutoMobile versions and shorter or longer tool lists, so their totals don't compare
 with the ones above: 38 of 41 (2026-11-24), 38 of 44 on API 37 (November), 40 of 41 on a folded
-Pixel Fold AVD without the audio tools, and 41 of 44 on a Linux host in software mode (2026-11-26, 0.0.96). On an arm64
+Pixel Fold AVD without the audio tools, and 41 of 44 on a Linux host in software mode, in QEMU (2026-11-26, 0.0.96). On an arm64
 host, tablet, foldable, watch, TV, car, XR and glasses images have not been rerun
 ([#3275](https://github.com/auto-mobile-oss/simee/issues/3275)).
 

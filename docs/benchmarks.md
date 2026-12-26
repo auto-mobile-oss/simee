@@ -48,10 +48,10 @@ recoverable from what was recorded, or they need something the repository doesn'
 | [NAT throughput](#idle-host-cpu) | 610 MB/s up, 2.1 GB/s down | not measured | M3 Max, 2026-11-25 | `scripts/bench/android-net.sh --mode throughput` |
 | [Frame pacing](#frame-pacing) | 0% / 0.25% janky | SDK emulator 5.6% / 6.2% | M3 Max, 2026-11-25 | `scripts/bench/android-frames.sh --device tablet\|phone` |
 | [Software mode on KVM, API 36 x86_64](#android-software-mode-on-kvm-githubs-x86_64-runner) (emu on its QEMU board, not today's default) | 28.8 s cold, 16.6 s warm, 2.27 GB | SDK emulator 37.3.10 30.3 s, 19.2 s, 3.00 GB | GitHub `ubuntu-latest` VM (4-vCPU Xeon 8573C), 2026-11-27 | `EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320` |
-| [Software mode, CPU model](#android-software-mode-linux-without-kvm) | zygote 49.4 s | | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "tcg:…"` |
-| [Software mode, boot](#boot-to-sysboot_completed-with-emus-devices) | 168 s, 0.75 cores idle | SDK emulator `-accel off` 2302 s, 1.09 cores | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "emu stock"` |
-| [Software mode, `emu -avd`](#software-mode-through-emu--avd) | 161 s, tap 60.8 ms, screenshot 36.9 ms | SDK emulator unusable | 4-vCPU Xeon VM, 2026-11-26 | `android-frames.sh`, `api-steps.sh --android` |
-| [Software mode, software-lite profile](#software-mode-a-smaller-screen-and-30-hz) | 0.53 cores idle, 2.01 cores swiping, p90 frame 200 ms | default profile 0.59, 2.43, 300 ms | 4-vCPU Xeon VM, 2026-11-28 | `scripts/bench/software-profile.sh --rounds 3 --arms "default lcd540 vsync30 lite shipped"` (the software-lite numbers are the `shipped` arm) |
+| [Software mode, CPU model](#android-software-mode-linux-without-kvm) (plain QEMU) | zygote 49.4 s | | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "tcg:…"` |
+| [Software mode, boot](#boot-to-sysboot_completed-with-emus-devices) (guest in QEMU, not today's default) | 168 s, 0.75 cores idle | SDK emulator `-accel off` 2302 s, 1.09 cores | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "emu stock"` |
+| [Software mode, `emu -avd`](#software-mode-through-emu--avd) (guest in QEMU, not today's default) | 161 s, tap 60.8 ms, screenshot 36.9 ms | SDK emulator unusable | 4-vCPU Xeon VM, 2026-11-26 | `android-frames.sh`, `api-steps.sh --android`, with `EMU_X86_BOARD=qemu` |
+| [Software mode, software-lite profile](#software-mode-a-smaller-screen-and-30-hz) (guest in QEMU, not today's default) | 0.53 cores idle, 2.01 cores swiping, p90 frame 200 ms | default profile 0.59, 2.43, 300 ms | 4-vCPU Xeon VM, 2026-11-28 | `scripts/bench/software-profile.sh --qemu <qemu-system-x86_64> --rounds 3 --arms "default lcd540 vsync30 lite shipped"` (the software-lite numbers are the `shipped` arm) |
 | [Cloud agent hosts](#cloud-agent-hosts) | fingerprints; Hive worker cold build 179 s, test run 173 s; software-mode runs not publishable yet | | Claude Code cloud session, 2026-11-30; Hive worker, 2026-11-28 and 2026-12-04 | `scripts/bench/cloud-host.sh`, `scripts/bench/cargo-host.sh` |
 | [Android farm](#android-farm) | 8 settled in 266 s | not measured | not recorded, before 2026-11-24 | `scripts/bench/android-farm.sh` |
 | [Device bundles](#android-device-bundles) | 1225 MB, 7.2 s export, 6.7 s import | no stock tool | M3 Max, 2026-11-27 | `scripts/bench/android-bundle.sh` |
@@ -357,6 +357,11 @@ VM, so absolute times move between runs; the comparison is within one run.
 
 ## Android: software mode (Linux without KVM)
 
+Everything in this section ran the guest's CPU in QEMU, not what emu runs without KVM today. Since #4841
+that is simee's own x86-64 CPU, which has no publishable numbers yet
+([benchmarks-pending.md](benchmarks-pending.md)). With `EMU_X86_BOARD=qemu` in the environment, `emu` runs what was
+measured here.
+
 The CPU decision for hosts with no hardware virtualization
 ([#55](https://github.com/auto-mobile-oss/simee/issues/55)), measured on its motivating host: a
 Firecracker x86_64 guest (Ubuntu 22.04, 4 vCPUs of a Xeon at 2.2 GHz with AVX-512, 3.8 GiB RAM,
@@ -540,11 +545,11 @@ launcher swipes up and down, then the launcher's `dumpsys gfxinfo`; host CPU cov
 QEMU), and `scripts/ios-step-bench.py <socket> x86_36 20 360 600` through `simee serve` (20 calls
 of each step on an empty spot of the workspace, after a warm-up). Boot times are emu's own `boot
 completed` line. Medians of the 3 boots, the 9 jank runs, and the 3 step runs' medians.
-Reproduce on the same kind of host: `scripts/bench/android-frames.sh --image
+Reproduce on the same kind of host, with `EMU_X86_BOARD=qemu` exported: `scripts/bench/android-frames.sh --image
 system-images/android-36/default/x86_64 --arms "emu stock" --runs 3` and `scripts/bench/api-steps.sh
 --android --image system-images/android-36/default/x86_64`.
 
-| Measure | emu, software mode | The SDK emulator, `-accel off` (one boot) |
+| Measure | emu, software mode in QEMU | The SDK emulator, `-accel off` (one boot) |
 | --- | --- | --- |
 | Warm boot to `sys.boot_completed` | 161.0 s (156.2, 165.5, 161.0) | 850 s, then unusable (below) |
 | Launcher swipes: frame time p50 / p90 / p99 | 150 / 300 / 400 ms | not measurable |
@@ -685,13 +690,13 @@ five arms booted back to back.
 ## Cloud agent hosts
 
 The VMs agents run simee in: a Claude Code cloud session and a Hive worker, both x86_64 with no
-`/dev/kvm` and no GPU, so Android runs in software mode (QEMU's TCG with emu's devices,
-`-accel off`). These rows are kept apart from the M3 Max and GitHub-runner sections: each column is
+`/dev/kvm` and no GPU, so Android ran in software mode (QEMU's TCG with emu's devices,
+`-accel off`; without `--build-qemu` the command below boots on simee's own x86-64 CPU). These rows are kept apart from the M3 Max and GitHub-runner sections: each column is
 one VM on one day, and a cloud VM's neighbors are invisible to it. One command produces a host's
 fingerprint and its numbers ([#454](https://github.com/auto-mobile-oss/simee/issues/454)):
 
 ```bash
-scripts/bench/cloud-host.sh            # host-profile.sh, soft-host.sh --build-qemu, encode-linux.sh; summary.md
+scripts/bench/cloud-host.sh -- --build-qemu   # host-profile.sh, soft-host.sh --build-qemu, encode-linux.sh; summary.md
 ```
 
 Start it as one background command and leave the VM alone until it exits: the agent's own work is

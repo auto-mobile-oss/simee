@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # What a host without KVM and without a GPU (a cloud agent's VM, a CI container) can do with simee:
-# the release build of emu, a software-mode boot under QEMU's TCG, what a booted device costs idle,
-# and how fast a screenshot comes back.
+# the release build of emu, a boot with the guest's CPU emulated, what a booted device costs idle, and
+# how fast a screenshot comes back.
+#
+# The guest runs on simee's own x86-64 CPU, as `emu -avd` runs it on such a host, and no QEMU is needed.
+# --qemu BIN, --build-qemu, or EMU_X86_BOARD=qemu with EMU_QEMU run it in QEMU's TCG instead (runs before
+# simee's own CPU was the default, #4841, all did). The note under the table says which.
 #
 #   scripts/bench/soft-host.sh [--cache DIR] [--qemu BIN | --build-qemu] [--image DIR] [--memory MB]
 #                              [--lcd WxH@DPI] [--port N] [--calls N] [--emu BIN] [--simee BIN]
@@ -17,16 +21,16 @@
 #            The binaries of the last round are the ones the boot phase runs.
 #   qemu     once, when --build-qemu and there is no QEMU yet: QEMU 11.1.3 from its release tarball
 #            (the version and SHA-256 .github/workflows/software-mode.yml pins), configured as that
-#            workflow does. Software mode needs QEMU 11.1 or newer; Ubuntu 22.04 ships 6.2.
+#            workflow does. emu needs QEMU 11.1 or newer; Ubuntu 22.04 ships 6.2.
 #   image    once, when the system image isn't in --cache's SDK: `emu -provision` (a download from
 #            Google's repository: no credentials) and the renderer. Its time is network-bound.
 #   boot     each round, a new AVD (4 vCPUs, --memory MB, default 1536) under `emu -avd -accel off`:
 #            a cold boot (the first of the new userdata; --no-cold skips it), then a warm boot with
 #            launch until adb lists the device, until sys.boot_completed, peak RSS, steal over the
 #            boot (the host's /proc/stat), host CPU 60-120 s and 240-300 s after the boot (cores of
-#            emu plus QEMU), settled RSS, then the time per step through `simee serve` (tap,
+#            emu's process tree), settled RSS, then the time per step through `simee serve` (tap,
 #            screenshot, tap and screenshot: scripts/ios-step-bench.py, --calls each) and
-#            `adb exec-out screencap` (5 calls: it takes seconds under TCG).
+#            `adb exec-out screencap` (5 calls: it can take seconds).
 #
 # The host must be quiet: this script waits for the quiet-host gate (scripts/bench/quiet.sh, #468:
 # a 1-minute load below 0.5 per CPU, no foreign emulators or compilers) before it starts and again
@@ -38,13 +42,13 @@
 # Everything it downloads or builds lands in --cache (default ~/.cache/simee-bench: qemu/, sdk/);
 # nothing else on the host is touched, and the AVDs it creates are deleted by their own name.
 # Phases that can't run say why and the run goes on: no network for the image, less than the free
-# disk a phase needs. The note under the table lists them. QEMU is not one of them: unless
-# --skip-boot, a missing, too old or unbuildable QEMU (--qemu, EMU_QEMU, --build-qemu) is exit 2.
+# disk a phase needs. The note under the table lists them. QEMU is not one of them: where
+# it is to run the guest and unless --skip-boot, a missing, too old or unbuildable QEMU is exit 2.
 # It is checked before any build round, with scripts/qemu-deps.sh --for bench for --build-qemu.
 #
-# On a host with a usable /dev/kvm this still boots with `-accel off`: software mode, what a host
-# without KVM does. --quick: one round, short idle windows, 5 calls (a smoke test, not a number).
-# --skip-boot: build only (no QEMU, no image). Needs x86_64 Linux, python3, perl, curl, and cargo unless --emu and --simee are given.
+# On a host with a usable /dev/kvm this still boots with `-accel off`, what a host without KVM does.
+# --quick: one round, short idle windows, 5 calls (a smoke test, not a number).
+# --skip-boot: build only (no image). Needs x86_64 Linux, python3, perl, curl, and cargo unless --emu and --simee are given.
 # Reproduces docs/research/cloud-hosts.md; the boot and idle rows are the ones of
 # scripts/bench/software-mode.sh and api-steps.sh --android, taken the way a user starts a device.
 set -uo pipefail
@@ -58,6 +62,8 @@ QEMU_VERSION=11.1.3
 QEMU_SHA256=5a8289c7940dc77d3873c81a6c29ba3afe1446fc9d36e77fa1658cdbecb84b22
 
 cache=${SIMEE_BENCH_CACHE:-${HOME:-${TMPDIR:-/tmp}}/.cache/simee-bench}
+in_qemu=0 # 1: the boots run in QEMU, not on simee's own CPU
+[ "${EMU_X86_BOARD:-}" != qemu ] || in_qemu=1
 qemu=${EMU_QEMU:-}
 build_qemu=0
 image=system-images/android-36/default/x86_64
@@ -78,10 +84,12 @@ while [ $# -gt 0 ]; do
       ;;
     --qemu)
       qemu=$2
+      in_qemu=1
       shift 2
       ;;
     --build-qemu)
       build_qemu=1
+      in_qemu=1
       shift
       ;;
     --image)
@@ -133,7 +141,8 @@ done
 [ "$BENCH_QUICK" = 1 ] && calls=5
 if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then bench_skip "software mode is measured on x86_64 Linux"; fi
 if [ -z "$BENCH_EMU" ] && ! command -v cargo >/dev/null; then bench_skip "no cargo (or give --emu and --simee)"; fi
-[ -z "$qemu" ] && [ -x "$cache/qemu/bin/qemu-system-x86_64" ] && qemu=$cache/qemu/bin/qemu-system-x86_64
+[ "$in_qemu" = 1 ] || qemu=""
+[ "$in_qemu" = 1 ] && [ -z "$qemu" ] && [ -x "$cache/qemu/bin/qemu-system-x86_64" ] && qemu=$cache/qemu/bin/qemu-system-x86_64
 NOTES=()
 note() {
   NOTES+=("$*")
@@ -162,7 +171,7 @@ stat_now() { awk '/^cpu / { t = 0; for (i = 2; i <= 9; i++) t += $i; print $9, t
 steal_pct() {
   awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, " "); split(b, y, " "); t = y[2] - x[2]; printf "%.2f", t ? 100 * (y[1] - x[1]) / t : 0 }'
 }
-# cpu_window PID SECONDS: cores used by PID's tree (emu and its QEMU) over SECONDS.
+# cpu_window PID SECONDS: cores used by PID's tree (emu, and its QEMU if it has one) over SECONDS.
 cpu_window() {
   local c0 c1 t0
   c0=$(cpu_s "$1")
@@ -176,7 +185,7 @@ cpu_window() {
 stamp=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BENCH_OUT" "$cache"
 bench_refuse_protected_port "$port"
-# The boot phase needs QEMU: find out before the build rounds (about 25 minutes) whether it can be
+# Boots in QEMU need one: find out before the build rounds (about 25 minutes) whether it can be
 # had, not after (#4388). SIMEE_QEMU_DEPS names the checker (the tests of this script replace it).
 qemu_new_enough() { # BIN: its version is 11.1 or newer
   case $("$1" -version 2>/dev/null | sed -n 's/^QEMU emulator version \([0-9]*\.[0-9]*\).*/\1/p') in
@@ -187,11 +196,11 @@ qemu_new_enough() { # BIN: its version is 11.1 or newer
 if [ "$skip_boot" = 0 ] && [ -n "$qemu" ] && ! { [ -x "$qemu" ] && qemu_new_enough "$qemu"; }; then
   bench_die "$qemu (--qemu or EMU_QEMU) is missing or not QEMU 11.1 or newer; nothing was run. Fix it, or --skip-boot measures the build alone"
 fi
-if [ "$skip_boot" = 0 ] && [ -z "$qemu" ]; then
+if [ "$skip_boot" = 0 ] && [ "$in_qemu" = 1 ] && [ -z "$qemu" ]; then
   if [ "$build_qemu" = 1 ]; then
     "${SIMEE_QEMU_DEPS:-$BENCH_DIR/../qemu-deps.sh}" --for bench || bench_die "cannot build QEMU here (the line above installs what is missing); nothing was run. --skip-boot measures the build alone"
   else
-    bench_die "no QEMU 11.1 or newer: give --qemu or EMU_QEMU, or --build-qemu (scripts/qemu-build.sh builds one); --skip-boot measures the build alone"
+    bench_die "no QEMU 11.1 or newer: give --qemu or EMU_QEMU, or --build-qemu (scripts/qemu-build.sh builds one), or unset EMU_X86_BOARD to measure simee's own CPU; --skip-boot measures the build alone"
   fi
 fi
 bench_start soft-host
@@ -199,7 +208,7 @@ bench_start soft-host
 mkdir -p "$BENCH_WORK/bin"
 bench_log "host profile: $BENCH_OUT/soft-host-$stamp.profile.json"
 if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-  note "/dev/kvm is usable on this host; the boots still run with -accel off (software mode)"
+  note "/dev/kvm is usable on this host; the boots still run with -accel off"
 fi
 run_stat0=$(stat_now)
 
@@ -272,7 +281,7 @@ boot_ok=1
 qemu_bad=0 # QEMU was needed and could not be had: the run exits 2 after writing what it measured
 if [ "$skip_boot" = 1 ]; then
   boot_ok=0
-else
+elif [ "$in_qemu" = 1 ]; then
   if [ -z "$qemu" ] || [ ! -x "$qemu" ]; then
     if [ "$build_qemu" = 1 ]; then
       soft_gate
@@ -290,7 +299,7 @@ else
     case $qver in
       11.[1-9] | 11.[1-9][0-9] | 1[2-9].* | [2-9][0-9].*) ;;
       *)
-        note "$qemu is QEMU ${qver:-of unknown version}; software mode needs 11.1 or newer: the boot phase did not run"
+        note "$qemu is QEMU ${qver:-of unknown version}; emu needs 11.1 or newer: the boot phase did not run"
         boot_ok=0
         qemu_bad=1
         ;;
@@ -355,7 +364,9 @@ if [ "$boot_ok" = 1 ]; then
   android_port "$port"
   sock_dir
   serial=emulator-$port
-  arm="emu:EMU_QEMU=$qemu"
+  # Set and empty is unset to emu: simee's own CPU, whatever this environment names.
+  arm="emu:EMU_X86_BOARD="
+  [ "$in_qemu" = 0 ] || arm="emu:EMU_X86_BOARD=qemu,EMU_QEMU=$qemu"
   settle=60
   win=60
   [ "$BENCH_QUICK" = 1 ] && settle=10 && win=10
@@ -368,7 +379,7 @@ if [ "$boot_ok" = 1 ]; then
       BOOT_TIMEOUT=${BOOT_TIMEOUT:-2400}
       if android_boot "$arm" "$avd" "$port" "$BENCH_WORK/boot-cold-$BENCH_ROUND.log" -accel off; then
         bench_sample emu "cold boot (new userdata): launch until sys.boot_completed, s" "$BOOT_S"
-        bench_sample emu "cold boot (new userdata): peak RSS of emu and QEMU, MB" "$PEAK_RSS_MB"
+        bench_sample emu "cold boot (new userdata): peak RSS of the process tree, MB" "$PEAK_RSS_MB"
       else
         bench_sample emu "cold boot (new userdata): launch until sys.boot_completed, s" "over-${BOOT_TIMEOUT}"
       fi
@@ -382,10 +393,11 @@ if [ "$boot_ok" = 1 ]; then
       avd_delete "$avd"
       continue
     fi
+    cpu=$(guest_cpu "$BENCH_WORK/boot-warm-$BENCH_ROUND.log")
     bench_sample emu "warm boot: steal during the boot, % of CPU time" "$(steal_pct "$s0" "$(stat_now)")"
     bench_sample emu "warm boot: launch until adb lists the device, s" "$ADB_S"
     bench_sample emu "warm boot: launch until sys.boot_completed, s" "$BOOT_S"
-    bench_sample emu "warm boot: peak RSS of emu and QEMU, MB" "$PEAK_RSS_MB"
+    bench_sample emu "warm boot: peak RSS of the process tree, MB" "$PEAK_RSS_MB"
     sleep "$settle"
     bench_sample emu "idle host CPU ${settle}-$((settle + win)) s after boot, cores" "$(cpu_window "$BOOT_PID" "$win")"
     if [ "$BENCH_QUICK" != 1 ]; then
@@ -414,7 +426,7 @@ if [ "$boot_ok" = 1 ]; then
     fi
     "$BENCH_ADB" -s "$serial" exec-out screencap -p >/dev/null 2>&1
     : >"$BENCH_WORK/screencap.ms"
-    # A screencap takes seconds under TCG: five calls, not --calls.
+    # A screencap can take seconds on an emulated CPU: five calls, not --calls.
     for _ in $(seq 1 5); do
       t0=$(now)
       "$BENCH_ADB" -s "$serial" exec-out screencap -p >/dev/null 2>&1
@@ -428,7 +440,7 @@ fi
 BENCH_ROUND=1
 bench_sample emu "steal over the whole run, % of CPU time" "$(steal_pct "$run_stat0" "$(stat_now)")"
 "$BENCH_DIR/host-profile.sh" --window 5 >"$BENCH_OUT/soft-host-$stamp.profile-end.json" || bench_log "host-profile.sh failed"
-summary="Image $image, $memory MB guest, 4 vCPUs, QEMU ${qver:-none}, -accel off. Host profile: soft-host-$stamp.profile.json."
+summary="Image $image, $memory MB guest, 4 vCPUs, -accel off, ${cpu:-no boot}${qver:+, QEMU $qver}. Host profile: soft-host-$stamp.profile.json."
 [ ${#NOTES[@]} -gt 0 ] && summary="$summary Not measured or changed: $(printf '%s; ' "${NOTES[@]}")"
 bench_finish emu "$summary"
 if [ "$qemu_bad" = 1 ]; then

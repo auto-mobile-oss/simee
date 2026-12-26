@@ -88,7 +88,11 @@ pub enum Engine {
 /// The CPU to offer an Android guest on this host. With the SHA and AES instructions where the host has them: a first boot
 /// takes half the instructions then. And with RDRAND and RDSEED where it has those: init waits for random numbers otherwise.
 pub fn host_model(physical_bits: u8) -> CpuModel {
-    let mut model = CpuModel::android(physical_bits, Some(tsc_hz()));
+    with_hosts_instructions(CpuModel::android(physical_bits, Some(tsc_hz())))
+}
+
+/// `model` with what this host's CPU has of the instructions that not every guest is offered.
+fn with_hosts_instructions(mut model: CpuModel) -> CpuModel {
     if emu_x86run::sha_aes() {
         model = model.with_sha_aes();
     }
@@ -99,6 +103,14 @@ pub fn host_model(physical_bits: u8) -> CpuModel {
         model = model.with_rdseed();
     }
     model
+}
+
+/// Whether this host can run guests on [`Engine::Translate`]: its CPU has the instructions that a guest is offered, and the
+/// system lets a process make code. The error says what is missing.
+pub fn usable() -> Result<(), Error> {
+    // The counter's rate has no part in it, and takes time to measure.
+    let model = with_hosts_instructions(CpuModel::android(40, None));
+    Translator::new(decodes(&model), 1 << 20, 256, 1).map(drop)
 }
 
 /// The instructions that `model`'s CPUID says it has.

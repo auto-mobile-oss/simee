@@ -12,7 +12,7 @@
 # <sysdir> is relative to the SDK, e.g. system-images/android-36/default/x86_64. Environment:
 #   EMU          the emu binary (default: this checkout's target/release/emu)
 #   EMU_ARGS     more `-create-avd` flags (default: -memory 1536 -cores 4)
-#   ANDROID_HOME, ANDROID_AVD_HOME, EMU_QEMU as for emu; adb is $ANDROID_HOME/platform-tools/adb
+#   ANDROID_HOME, ANDROID_AVD_HOME, EMU_X86_BOARD, EMU_QEMU as for emu; adb is $ANDROID_HOME/platform-tools/adb
 #   BOOT_TIMEOUT seconds to wait for boot and for the launcher (default 1500)
 #
 # A median of three: run it three times with new names, e.g. for N in 1 2 3.

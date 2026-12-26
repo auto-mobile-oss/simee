@@ -59,18 +59,22 @@ impl Adb {
     }
 }
 
+/// What an emulated CPU's `model name` starts with: simee's own (`emu_x86cpu`'s brand string), and QEMU's TCG, which `emu`
+/// runs with `-cpu max`.
+const EMULATED: [&str; 2] = ["simee virtual x86-64 CPU", "QEMU TCG CPU"];
+
 /// Whether the guest's CPU is emulated, from its first `model name` line (`/proc/cpuinfo`): only
-/// QEMU's TCG names itself "QEMU TCG CPU ..." (emu runs it with `-cpu max`). A KVM guest runs the
+/// the [`EMULATED`] ones have these names. A KVM guest runs the
 /// host's model (`-cpu host`), or on a generic CPU says "QEMU Virtual CPU", which is not TCG. Nothing
-/// else in cpuinfo tells TCG from KVM (`hypervisor` is set in both), so this stays narrow: a guest
+/// else in cpuinfo tells an emulated CPU from KVM (`hypervisor` is set in both), so this stays narrow: a guest
 /// whose line says something else counts as accelerated. `None` when there is no line (an arm64 guest).
 pub fn cpu_emulated(cpuinfo: &str) -> Option<bool> {
     let model = cpuinfo.lines().find_map(|l| l.strip_prefix("model name").and_then(|r| r.split_once(':')).map(|(_, m)| m.trim()))?;
-    Some(model.starts_with("QEMU TCG CPU"))
+    Some(EMULATED.iter().any(|name| model.starts_with(name)))
 }
 
 impl Adb {
-    /// Whether this device's guest runs in software mode (TCG), asked of the guest, not the host:
+    /// Whether this device's guest runs in software mode (simee's own x86-64 CPU or QEMU's TCG), asked of the guest, not the host:
     /// `-accel off` on a KVM host is software, and a client that can't open `/dev/kvm` can still
     /// talk to a KVM guest (#4389). A guest that can't say counts as accelerated.
     pub fn software_guest(&self) -> bool {
@@ -218,6 +222,7 @@ mod tests {
     #[test]
     fn the_cpu_model_says_whether_the_guest_is_emulated() {
         assert_eq!(cpu_emulated("model name\t: QEMU TCG CPU version 2.5+\n"), Some(true));
+        assert_eq!(cpu_emulated("model name\t: simee virtual x86-64 CPU\n"), Some(true));
         assert_eq!(cpu_emulated("model name\t: QEMU Virtual CPU version 2.5+\n"), Some(false), "a KVM guest on a generic CPU");
         assert_eq!(cpu_emulated("processor\t: 0\nmodel name\t: Intel(R) Xeon(R) CPU\n"), Some(false));
         assert_eq!(cpu_emulated(""), None);

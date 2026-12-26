@@ -312,7 +312,7 @@ pub const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
 pub const SOFTWARE_BOOT_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// Whether a guest on this host runs in software mode: an x86_64 Linux host where emu finds no
-/// usable `/dev/kvm` (`emu`'s first test), so QEMU emulates the CPU.
+/// usable `/dev/kvm` (`emu`'s first test), so simee's own x86-64 CPU runs the guest.
 pub fn software_mode() -> bool {
     software_mode_on(std::env::consts::OS, std::env::consts::ARCH, kvm_usable)
 }

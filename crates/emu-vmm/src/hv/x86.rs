@@ -40,6 +40,12 @@ pub fn cpu() -> anyhow::Result<Cpu> {
     chosen(std::env::var_os(CPU_VAR).as_deref()).map_err(anyhow::Error::msg)
 }
 
+/// Whether simee's own CPU can run guests on this host, with translated code. The error says what is missing.
+#[cfg(hv_kvm_x86)]
+pub fn soft_usable() -> anyhow::Result<()> {
+    Ok(emu_x86soft::usable()?)
+}
+
 /// What [`CPU_VAR`]'s value `var` asks for.
 #[cfg(any(hv_kvm_x86, test))]
 fn chosen(var: Option<&std::ffi::OsStr>) -> Result<Cpu, String> {
