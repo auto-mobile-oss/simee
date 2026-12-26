@@ -173,7 +173,7 @@ class PrototypeRuntimeIsolationTest {
         ACTIVITY_IDENTITY_MODULES +
         setOf("permissions", "contacts", "calendar")) - expected
     assertTrue(
-      blocked.containsAll(setOf("camera", "map", "mediaLibrary", "audioRecorder", "notifications")),
+      blocked.containsAll(setOf("camera", "map", "mediaLibrary", "audioRecorder")),
     )
     blocked.forEach { name ->
       assertFalse("$name is registered", name in registered(platform))
@@ -201,6 +201,7 @@ class PrototypeRuntimeIsolationTest {
         "haptics",
         "sound",
         "location",
+        "notifications",
         "sensors",
         "connectivity",
         "battery",
@@ -211,15 +212,19 @@ class PrototypeRuntimeIsolationTest {
       )
     private val ACTIVITY_IDENTITY_MODULES = setOf("biometric", "secureStorage")
     private val ACTIVITY_MODULES = SERVICE_MODULES + ACTIVITY_IDENTITY_MODULES + "permissions"
-    private val SERVICE_PERMISSIONED_MODULES = setOf("location", "sensors")
-    private val ACTIVITY_PERMISSIONED_MODULES = setOf("location", "sensors", "permissions")
+    private val SERVICE_PERMISSIONED_MODULES = setOf("location", "notifications", "sensors")
+    private val ACTIVITY_PERMISSIONED_MODULES = SERVICE_PERMISSIONED_MODULES + "permissions"
     private val debugModules = if (BuildConfig.DEBUG) setOf("test", "media") else emptySet()
     /**
      * Per-call capabilities a registered module deliberately does not advertise, so the host
-     * refuses those calls: the debug fake media player has no queue until #14249 adds one.
+     * refuses those calls: the debug fake media player has no queue until #14249 adds one, and
+     * notifications are only posted at once (#4092).
      */
     private val EXEMPT_CALL_CAPABILITIES =
-      mapOf("media" to setOf("prototype_platform_media_queue_v1"))
+      mapOf(
+        "media" to setOf("prototype_platform_media_queue_v1"),
+        "notifications" to setOf("prototype_platform_notifications_scheduled_v1"),
+      )
     /** Of [debugModules], the ones whose calls need permissions: the fake media player has none. */
     private val debugPermissionedModules = if (BuildConfig.DEBUG) setOf("test") else emptySet()
 
