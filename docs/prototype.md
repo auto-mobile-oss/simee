@@ -57,8 +57,9 @@ field of the first row left after `where`, `sort` and `limit`, as it is in the d
 
 ## The corpus
 
-`crates/sim-prototype/testdata/prototype-spec/` is AutoMobile's shared corpus, copied unchanged
-at commit `c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (`NOTICE.md` has the license), plus simee's own `derive-first-*`: 496 valid
+`crates/sim-prototype/testdata/prototype-spec/` is AutoMobile's shared corpus, copied at commit
+`c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (`NOTICE.md` has the license), plus simee's own `derive-first-*`; `ondevice/`
+links to it and to the contract, so both sides read one copy (#4056). It holds 496 valid
 specs, 2189 invalid ones with the path (and for some, the message) each must be rejected at, 118
 patch cases and the revision case. AutoMobile's TypeScript, Kotlin and Swift validators all run
 it; this crate runs it in `tests/corpus.rs` and `tests/patch.rs`.

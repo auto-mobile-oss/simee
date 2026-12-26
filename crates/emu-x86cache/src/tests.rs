@@ -631,6 +631,29 @@ fn a_store_to_a_retired_block_waits_for_who_is_in_it() {
     assert!(!removed.has_told(), "once is enough");
 }
 
+/// The first store takes the block and the page's marks, and has yet to wait. So the second finds nothing, but the block may still run.
+#[test]
+fn a_store_waits_for_who_is_in_a_block_that_another_store_took_away() {
+    let r = Rig::new(1 << 16);
+    r.publish(&key(1, 0), &unit(512, 0, 64, &[])).expect("room");
+    let inside = std::cell::RefCell::new(r.grace.enter(1));
+    let poked = std::cell::RefCell::new(Vec::new());
+    let poke = |cpu| {
+        poked.borrow_mut().push(cpu);
+        // It leaves, or this would wait for good.
+        inside.take();
+    };
+    let page = key(1, 0).frame;
+    assert!(r.cache.store(page, 4, &r.m, || ()).1.has_told());
+    assert!(!r.cache.store(page, 4, &r.m, || ()).1.has_told() && r.cache.watched(page) == 0);
+    r.cache.settle(&r.grace, None, &poke);
+    assert_eq!(poked.take(), [1], "the block still runs");
+    // The first one needn't wait any more, nor any other.
+    *inside.borrow_mut() = r.grace.enter(1);
+    r.cache.settle(&r.grace, Some(0), &poke);
+    assert!(poked.take().is_empty());
+}
+
 /// With so many blocks as an Android guest's regions have.
 #[test]
 fn the_vcpus_are_told_once_for_many_retired_blocks() {
