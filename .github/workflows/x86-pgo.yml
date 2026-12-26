@@ -68,7 +68,23 @@ jobs:
           echo "BUILD $1: $((SECONDS - began)) s, $(stat -c %s "bins/$1/timed") bytes"
           B
           bash build.sh a
+          # `emu` ends by `_exit`, which writes no profile. Only the build that trains writes it there.
+          python3 -I - <<'P'
+          from pathlib import Path
+          p = Path("src/crates/emu-hvf/src/host.rs")
+          s = p.read_text()
+          assert s.count("libc::_exit(code)") == 1
+          p.write_text(s.replace("libc::_exit(code)", """{
+                  unsafe extern "C" {
+                      fn __llvm_profile_write_file() -> i32;
+                  }
+                  eprintln!("emu: the profile's writer said {}", __llvm_profile_write_file());
+                  libc::_exit(code)
+              }"""))
+          P
           RUSTFLAGS="-Cprofile-generate=$RUNNER_TEMP/other-profiles" bash build.sh train
+          git -C src checkout -q -- .
+          git -C src diff --quiet HEAD
       - name: The training boot
         run: |
           # The build without counters provisions: hashing the downloads would be most of the profile.
