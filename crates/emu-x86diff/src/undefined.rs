@@ -1,5 +1,5 @@
 //! What an instruction leaves undefined, which no comparison may look at. From SDM 2 (325383-093), each
-//! instruction's "Flags Affected" unless noted.
+//! instruction's "Flags Affected" unless noted. And what is defined but another each time: a random number.
 
 use emu_x86cpu::rflags::{AF, CF, OF, PF, SF, ZF};
 use emu_x86dec::{Insn, Mem, Op, Operand, Reg};
@@ -93,6 +93,12 @@ pub fn by(insn: &Insn, cl: Option<u8>) -> Undefined {
         Op::Aaa | Op::Aas => out.flags = OF | SF | ZF | PF,
         Op::Aam | Op::Aad => out.flags = OF | AF | CF,
         Op::Daa | Op::Das => out.flags = OF,
+        // A number that no other run gets, and CF, which says whether there was one. The other flags are 0, and what a number of 16 or
+        // 32 bits does to the rest of its register is as for any other.
+        Op::Rdrand | Op::Rdseed => {
+            out.flags = CF;
+            forget(&mut out, insn, bits);
+        }
         // BSWAP: "When the BSWAP instruction references a 16-bit register, the result is undefined."
         Op::Bswap if bits == 16 => forget(&mut out, insn, 16),
         _ => {}
@@ -297,6 +303,48 @@ mod tests {
             }
         }
         assert!(seen > 100_000, "{seen}");
+    }
+
+    /// Of a random number everything is compared but the number and CF.
+    #[test]
+    fn a_random_number_may_differ_and_nothing_beside_it() {
+        // rdrand and rdseed of ebx, bx and rbx
+        for (code, number) in [
+            (&[0x0f, 0xc7, 0xf3][..], 0xffff_ffff),
+            (&[0x0f, 0xc7, 0xfb], 0xffff_ffff),
+            (&[0x66, 0x0f, 0xc7, 0xf3], 0xffff),
+            (&[0x66, 0x0f, 0xc7, 0xfb], 0xffff),
+            (&[0x48, 0x0f, 0xc7, 0xf3], u64::MAX),
+            (&[0x48, 0x0f, 0xc7, 0xfb], u64::MAX),
+        ] {
+            let case = case(code);
+            let ended = |rbx: u64, rflags: u64| {
+                let end = End::Vector { vector: 3, code: None, address: None };
+                let mut o = Outcome { rip: case.end() + 1, rflags, ..Outcome::only(end) };
+                o.gpr[3] = rbx;
+                o
+            };
+            let differ =
+                |a: &Outcome, b: &Outcome| -> Vec<String> { crate::compare::compare(&case, a, b).into_iter().map(|d| d.what).collect() };
+            let one = ended(0x1234_5678_9abc_def0 & number, CF);
+            assert!(differ(&one, &ended(0, 0)).is_empty(), "{code:02x?}: there was none");
+            assert!(differ(&one, &ended(number, CF)).is_empty(), "{code:02x?}: another number");
+            if number != u64::MAX {
+                assert_eq!(differ(&one, &ended(one.gpr[3] | 1 << 63, CF)), ["rbx"], "{code:02x?}: the rest of the register");
+                assert_eq!(differ(&one, &ended(one.gpr[3] | (number + 1), CF)), ["rbx"], "{code:02x?}: a bit too many");
+            }
+            for flag in [PF, AF, ZF, SF, OF] {
+                assert_eq!(differ(&one, &ended(one.gpr[3], CF | flag)), ["flags"], "{code:02x?}: {flag:x}");
+            }
+            let mut other = one.clone();
+            other.gpr[0] = 1;
+            other.writes = vec![(0x4000, vec![1])];
+            assert_eq!(differ(&one, &other), ["rax", "memory"], "{code:02x?}");
+            // Nothing in a case may work with the number or CF: add rax, rbx; adc eax, eax.
+            for then in [&[0x48, 0x01, 0xd8][..], &[0x11, 0xc0]] {
+                assert!(is_used(&self::case(&[code, then].concat()).instructions()), "{code:02x?} {then:02x?}");
+            }
+        }
     }
 
     #[test]

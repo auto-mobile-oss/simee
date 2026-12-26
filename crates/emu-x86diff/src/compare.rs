@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use emu_x86cpu::rflags;
+use emu_x86cpu::{Segment, rflags};
 use emu_x86dec::Mode;
 
 use crate::accesses::{self, Access};
 use crate::case::{Case, FCW, FSW, FTW, MXCSR, NAMES, ST, XMM, hex};
 use crate::layout::home;
-use crate::outcome::{End, Outcome};
+use crate::outcome::{End, Outcome, System};
 use crate::undefined::{self, Undefined};
 
 /// One thing that differs, in the two engines' own values.
@@ -55,9 +55,8 @@ pub fn compare(case: &Case, first: &Outcome, second: &Outcome) -> Vec<Difference
     let wide = case.mode == Mode::Bits64;
     let address = if wide { u64::MAX } else { 0xffff_ffff };
     add("rip", number(first.rip & address), number(second.rip & address));
-    // A CPU sets RF in the image a fault pushes and clears it in a trap's (SDM 3A 19.3.1.1): it says
-    // which kind the vector was, not what the instruction did.
-    let flags = |o: &Outcome| o.rflags & rflags::DEFINED & !rflags::RF & !ignore.flags;
+    // RF too: a CPU sets it in the image a fault pushes and clears it in a trap's (SDM 3A 19.3.1.1).
+    let flags = |o: &Outcome| o.rflags & rflags::DEFINED & !ignore.flags;
     add("flags", number(flags(first)), number(flags(second)));
     for (n, name) in NAMES.iter().enumerate().take(if wide { 16 } else { 8 }) {
         let value = |o: &Outcome| o.gpr[n] & address & !ignore.gpr[n];
@@ -68,7 +67,10 @@ pub fn compare(case: &Case, first: &Outcome, second: &Outcome) -> Vec<Difference
     }
     add("fsbase", number(first.fs_base), number(second.fs_base));
     add("gsbase", number(first.gs_base), number(second.gs_base));
-    fpu(first, second, wide, &mut add);
+    // KVM's own copy of the registers, which is all there is after `hlt`, has no MXCSR.
+    if first.end != End::Halt {
+        fpu(first, second, wide, &mut add);
+    }
     let writes = |o: &Outcome| o.writes.iter().map(|(at, b)| format!("{at:x}:{}", hex(b))).collect::<Vec<_>>().join(" ");
     // The operand is where the registers still say: nothing runs after an instruction that leaves one undefined.
     let undefined = |at: u64| {
@@ -82,10 +84,8 @@ pub fn compare(case: &Case, first: &Outcome, second: &Outcome) -> Vec<Difference
         add("memory", writes(first), writes(second));
     }
     add("ports", format!("{:x?}", first.ports), format!("{:x?}", second.ports));
-    if let (Some(a), Some(b)) = (&first.system, &second.system)
-        && a != b
-    {
-        add("system registers", format!("{a:x?}"), format!("{b:x?}"));
+    if let (Some(a), Some(b)) = (&first.system, &second.system) {
+        add("system registers", format!("{:x?}", known(a)), format!("{:x?}", known(b)));
     }
     out
 }
@@ -102,6 +102,18 @@ pub fn changed(case: &Case, first: &Outcome, second: &Outcome) -> Vec<u64> {
     let left = |m: &BTreeMap<u64, u8>, at| m.get(&at).copied().or_else(|| case.byte(at));
     let all: BTreeSet<u64> = a.keys().chain(b.keys()).copied().collect();
     all.into_iter().filter(|&at| left(&a, at) != left(&b, at)).collect()
+}
+
+/// Without what the CPU model doesn't have, or nothing can read: the bits of TSX and of bus lock detection
+/// in DR6 and DR7, and the rest of an LDT that isn't there.
+fn known(system: &System) -> System {
+    let mut s = system.clone();
+    s.dr[4] |= 1 << 16 | 1 << 11;
+    s.dr[5] &= !(1 << 11);
+    if !s.ldt.present() {
+        s.ldt = Segment { selector: s.ldt.selector, ..Segment::default() };
+    }
+    s
 }
 
 /// The x87 and SSE registers. FOP, FIP and FDP aren't compared: AMD's CPUs store them only while an
@@ -156,8 +168,10 @@ mod tests {
         let a = ended(case.end() + 1);
         let mut b = a.clone();
         assert!(compare(&case, &a, &b).is_empty());
-        b.rflags = rflags::AF | rflags::RF;
-        assert!(compare(&case, &a, &b).is_empty(), "AF is undefined, RF says how it ended");
+        b.rflags = rflags::AF;
+        assert!(compare(&case, &a, &b).is_empty(), "AF is undefined");
+        b.rflags = rflags::RF;
+        assert_eq!(names(&case, &a, &b), ["flags"], "RF says how it ended");
         b.rflags = rflags::CF;
         b.gpr[9] = 1;
         b.writes = vec![(0x4000, vec![1])];

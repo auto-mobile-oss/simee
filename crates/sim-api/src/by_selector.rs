@@ -405,6 +405,7 @@ fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<
     loop {
         let frame = io.observe()?;
         let typed = parsed(&frame)?;
+        let mut absent = false;
         let missed = match pick(&typed, &target.query, goal) {
             Ok(found) => match found.tap_point(&typed) {
                 Ok(point) => {
@@ -414,12 +415,17 @@ fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<
                 Err(why) => format!("selector {}: {why}", target.name),
             },
             Err(e @ (lookup::Error::Invalid(_) | lookup::Error::Ambiguous { .. })) => return Err(lookup_error(&target.name, &e)),
-            Err(e) => lookup_error(&target.name, &elsewhere(&typed, &target.query, e)),
+            Err(e) => {
+                let e = elsewhere(&typed, &target.query, e);
+                absent = matches!(e, lookup::Error::NotFound);
+                lookup_error(&target.name, &e)
+            }
         };
         let spent = io.now_ms().saturating_sub(start);
         if spent >= search_ms {
             let waited = if search_ms > 0 { format!(" within {search_ms} ms") } else { String::new() };
-            return Err(format!("{missed}{waited}; nothing was sent. {}", on_screen(&typed)));
+            let hidden = if absent { hidden_content(&typed) } else { String::new() };
+            return Err(format!("{missed}{waited}; nothing was sent. {}{hidden}", on_screen(&typed)));
         }
         if io.canceled() {
             return Err(format!("{}: canceled while looking for {}", sim_android::ui::NOT_SENT, target.name));
@@ -451,6 +457,20 @@ fn on_screen(frame: &ObserveFrame) -> String {
     let texts: Vec<String> = texts.iter().take(SHOWN).map(|t| format!("{t:?}")).collect();
     let more = if more > 0 { format!(" and {more} more") } else { String::new() };
     format!("On screen: {}{more}", texts.join(", "))
+}
+
+/// Where an element that wasn't found may be all the same: the parts of the screen whose content the
+/// tree likely lacks (`hidden_regions`, #4474). Empty when there is none.
+fn hidden_content(frame: &ObserveFrame) -> String {
+    let regions: Vec<String> = frame
+        .hidden_regions
+        .iter()
+        .map(|r| format!("{}x{} at ({}, {}) in window {}", r.bounds.width, r.bounds.height, r.bounds.x, r.bounds.y, r.window))
+        .collect();
+    if regions.is_empty() {
+        return String::new();
+    }
+    format!(". It may be in content accessibility can't see (hidden_regions: {}): take a screenshot and aim in pixels", regions.join("; "))
 }
 
 /// `answer` with where the gesture went: `null` (a gesture with nothing to say) becomes an object.

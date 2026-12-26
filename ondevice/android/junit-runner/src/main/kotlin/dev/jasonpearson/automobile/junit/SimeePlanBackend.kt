@@ -31,6 +31,7 @@ internal class SimeePlanBackend(
   private val env: (String) -> String? = System::getenv,
   private val nowMs: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
   private val sleep: (Long) -> Unit = Thread::sleep,
+  private val heartbeatMs: Long = SimeeSessionHeartbeat.EVERY_MS,
 ) : PlanBackend {
 
   override fun execute(
@@ -81,10 +82,12 @@ internal class SimeePlanBackend(
       return runOn(Target(pinned, null), plan, parameters, options)
     }
     val timeoutMs = options.effectiveExecutePlanTimeoutMs()
-    val session = open(requirements(plan.text, options.apps), timeoutMs, options.maxRetries)
+    val session = open(requirements(plan.text, options.apps), timeoutMs)
     val id = session.text("session")
     try {
-      return runOn(Target(session.text("device"), session.text("owner")), plan, parameters, options)
+      return SimeeSessionHeartbeat(api, id, heartbeatMs).use {
+        runOn(Target(session.text("device"), session.text("owner")), plan, parameters, options)
+      }
     } finally {
       uninterrupted { close(id) }
     }
@@ -101,16 +104,13 @@ internal class SimeePlanBackend(
   }
 
   /** `session_open`, asked again while simee says the refusal is worth it, for [timeoutMs]. */
-  private fun open(requirements: JsonObject, timeoutMs: Long, retries: Int): JsonObject {
+  private fun open(requirements: JsonObject, timeoutMs: Long): JsonObject {
     val deadline = nowMs() + timeoutMs
-    // Nothing renews the lease, so it outlasts the plan's own time limit, once for each run of it.
-    val leaseMs = timeoutMs + retries.coerceAtLeast(0) * (timeoutMs + RESTART_MS) + STOP_MS + CALL_MS
     while (true) {
       val left = (deadline - nowMs()).coerceAtLeast(MIN_OPEN_MS)
       val params = buildJsonObject {
         put("requirements", requirements)
         put("timeout_s", TimeUnit.MILLISECONDS.toSeconds(left).coerceIn(1, MAX_SESSION_S))
-        put("ttl_s", TimeUnit.MILLISECONDS.toSeconds(leaseMs).coerceIn(1, MAX_SESSION_S))
       }
       try {
         return api.call("session_open", params, left + CALL_MS) as JsonObject
@@ -291,7 +291,7 @@ internal class SimeePlanBackend(
   }
 
   internal companion object {
-    /** The longest `ttl_s` and `timeout_s` of `session_open`. */
+    /** The longest `timeout_s` of `session_open`. */
     private const val MAX_SESSION_S = 3600L
     private const val MIN_OPEN_MS = 1_000L
     private const val CALL_MS = 30_000L

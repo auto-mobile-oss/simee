@@ -99,9 +99,15 @@ impl Iterator for Operands<'_> {
 
 impl Insn {
     /// `bytes` starts with the instruction.
+    #[inline]
     pub(crate) fn new(insn: Instruction, bytes: &[u8]) -> Self {
-        let mut own = [0; MAX_LEN];
-        own[..insn.len()].copy_from_slice(&bytes[..insn.len()]);
+        let mut all = [0; MAX_LEN + 1];
+        // A copy of a fixed length is a move or two, and one of the instruction's length a call.
+        match bytes.first_chunk::<MAX_LEN>() {
+            Some(most) => all[..MAX_LEN].copy_from_slice(most),
+            None => all[..bytes.len()].copy_from_slice(bytes),
+        }
+        let [own @ .., _] = (u128::from_le_bytes(all) & !(u128::MAX << (8 * insn.len()))).to_le_bytes();
         Self(insn, own)
     }
 
@@ -119,6 +125,14 @@ impl Insn {
     #[allow(clippy::len_without_is_empty)]
     pub const fn len(&self) -> usize {
         self.0.len()
+    }
+
+    /// The bytes it was decoded from as a number, the first in the low bits, and zeros after the last.
+    #[inline]
+    pub fn word(&self) -> u128 {
+        let mut all = [0; MAX_LEN + 1];
+        all[..MAX_LEN].copy_from_slice(&self.1);
+        u128::from_le_bytes(all)
     }
 
     /// The bytes it was decoded from.
@@ -183,6 +197,11 @@ impl Insn {
 
     /// The memory operand, if it has one (`movs` and `cmps` have two: see [`Insn::operands`]).
     pub fn mem(&self) -> Option<Mem> {
+        let i = &self.0;
+        // Nearly always the one that ModRM names: no need to make operands of the others.
+        if (0..i.op_count()).any(|n| i.op_kind(n) == OpKind::Memory) {
+            return Some(self.modrm_mem());
+        }
         self.operands().find_map(|o| if let Operand::Mem(m) = o { Some(m) } else { None })
     }
 

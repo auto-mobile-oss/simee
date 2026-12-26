@@ -13,7 +13,7 @@ use crate::flags::{ARITHMETIC, Flags, Source, given, needed, save};
 use crate::flow::{Cold, Flow};
 use crate::mem::{Access, Place};
 use crate::regs::{Home, RAX, RBP, RCX, RDI, RDX, RSI, RSP, SCRATCH, SCRATCH2, STACK, bit, home};
-use crate::{Gen, area};
+use crate::{APART, Gen, Tally, area};
 
 pub(crate) const READ: Access = Access { write: false, size: 8, locked: false };
 pub(crate) const WRITE: Access = Access { write: true, size: 8, locked: false };
@@ -32,43 +32,43 @@ pub(crate) struct Raw {
     /// ModRM, or 0 where there is none.
     pub modrm: u8,
     /// The last 8 bytes, a constant's place.
-    tail: [u8; 8],
+    tail: u64,
 }
 
 impl Raw {
-    pub fn new(bytes: &[u8]) -> Raw {
+    pub fn new(insn: &Insn) -> Raw {
+        let word = insn.word();
+        let mut bytes = word;
         let mut opcode = Opcode { lock: false, osize: false, rep: 0, w: false, map: 0, byte: 0 };
-        let mut at = 0;
         loop {
-            match bytes[at] {
+            match bytes as u8 {
                 0x66 => opcode.osize = true,
                 b @ (0xf2 | 0xf3) => opcode.rep = b,
                 0xf0 => opcode.lock = true,
                 0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x67 => {}
                 _ => break,
             }
-            at += 1;
+            bytes >>= 8;
         }
         let mut rex = 0;
-        if bytes[at] & 0xf0 == 0x40 {
-            rex = bytes[at];
-            at += 1;
+        if bytes as u8 & 0xf0 == 0x40 {
+            rex = bytes as u8;
+            bytes >>= 8;
         }
         opcode.w = rex & 8 != 0;
         // REX.W wins over 66 where that is the operand size, and it is in every map used here.
         opcode.osize &= !opcode.w;
-        if bytes[at] == 0x0f {
-            (opcode.map, at) = match bytes[at + 1] {
-                0x38 => (2, at + 2),
-                0x3a => (3, at + 2),
-                _ => (1, at + 1),
+        // An opcode and its ModRM byte.
+        let mut rest = bytes as u32;
+        if rest as u8 == 0x0f {
+            (opcode.map, rest) = match (rest >> 8) as u8 {
+                0x38 => (2, rest >> 16),
+                0x3a => (3, rest >> 16),
+                _ => (1, rest >> 8),
             };
         }
-        opcode.byte = bytes[at];
-        let mut tail = [0; 8];
-        let n = bytes.len().min(8);
-        tail[8 - n..].copy_from_slice(&bytes[bytes.len() - n..]);
-        Raw { opcode, rex, modrm: bytes.get(at + 1).copied().unwrap_or(0), tail }
+        opcode.byte = rest as u8;
+        Raw { opcode, rex, modrm: (rest >> 8) as u8, tail: (word << (128 - 8 * insn.len()) >> 64) as u64 }
     }
 
     /// The operand size without a byte-sized opcode: 2, 4 or 8.
@@ -95,17 +95,12 @@ impl Raw {
         self.modrm < 0xc0
     }
 
-    /// The constant that ends the instruction, `len` bytes of it.
-    fn imm(&self, len: u8) -> &[u8] {
-        &self.tail[8 - usize::from(len)..]
-    }
-
     /// The same, sign-extended.
     pub fn value(&self, len: u8) -> i64 {
         if len == 0 {
             return 0;
         }
-        i64::from_le_bytes(self.tail) >> (64 - 8 * u32::from(len))
+        self.tail as i64 >> (64 - 8 * u32::from(len))
     }
 }
 
@@ -183,6 +178,11 @@ pub(crate) enum Kind {
     },
     /// `rep movs`, or `rep stos`.
     String {
+        moves: bool,
+        size: u8,
+    },
+    /// `repe cmps`, or `repne scas`.
+    Compare {
         moves: bool,
         size: u8,
     },
@@ -377,6 +377,16 @@ impl Shape {
                 }
                 (self.kind, self.implicit) = (Kind::String { moves, size: sized }, bit(RCX) | bit(RSI) | bit(RDI));
             }
+            // `repe cmps` and `repne scas`. The other two prefixes are rare.
+            0xa6 | 0xa7 | 0xae | 0xaf if raw.opcode.rep == if byte < 0xa8 { 0xf3 } else { 0xf2 } => {
+                let moves = byte < 0xa8;
+                let plain = |m: emu_x86dec::Mem| m.addr_size == 8 && ![Reg::FS, Reg::GS].contains(&m.seg);
+                if !insn.operands().all(|o| if let Of::Mem(m) = o { plain(m) } else { true }) {
+                    return None;
+                }
+                let writes = bit(RCX) | bit(RDI) | if moves { bit(RSI) } else { 0 };
+                (self.kind, self.implicit) = (Kind::Compare { moves, size: sized }, writes);
+            }
             0xfa => self.kind = Kind::Hold,
             0xfb => self.kind = Kind::Release,
             // `pause` ends the block: the machine counts them, for a vCPU that waits for one that has no CPU to run on.
@@ -536,7 +546,7 @@ impl Shape {
     pub fn shows_flags(&self) -> bool {
         match self.kind {
             Kind::Push(_) | Kind::Pop | Kind::PopTo | Kind::PushFlags | Kind::PopFlags | Kind::Leave | Kind::LoadMxcsr => true,
-            Kind::Release | Kind::String { .. } | Kind::Flow(_) => true,
+            Kind::Release | Kind::String { .. } | Kind::Compare { .. } | Kind::Flow(_) => true,
             Kind::Selector(_) => self.memory.is_some(),
             Kind::Modrm => self.memory.is_some() || self.traps,
             Kind::Fixed
@@ -626,12 +636,14 @@ pub(crate) fn known_effect(insn: &Insn, raw: &Raw, s: &Shape) -> Option<(Effect,
 /// says the same of an x87 compare whose exception isn't masked (SDM 2A, FCOMI). A Xeon 8573C and an EPYC 9V74 set them all
 /// the same, and this is right for either.
 pub(crate) fn effect_by_tables(insn: &Insn, raw: &Raw, s: &Shape) -> (Effect, bool) {
-    let shift = |mask: u8| if s.imm == 1 { raw.tail[7] & mask != 0 } else { matches!(raw.opcode.byte, 0xd0 | 0xd1) };
+    let shift = |mask: u8| if s.imm == 1 { (raw.tail >> 56) as u8 & mask != 0 } else { matches!(raw.opcode.byte, 0xd0 | 0xd1) };
     let maybe_none = match insn.op() {
         Op::Shl | Op::Sal | Op::Shr | Op::Sar | Op::Rol | Op::Ror | Op::Rcl | Op::Rcr | Op::Shld | Op::Shrd => {
             !shift(if raw.opcode.w { 63 } else { 31 })
         }
         Op::Fcomi | Op::Fcomip | Op::Fucomi | Op::Fucomip => true,
+        // Nothing is compared when the count is 0 (SDM 2B, REP).
+        _ if matches!(s.kind, Kind::Compare { .. }) => true,
         _ => false,
     };
     let f = insn.flags();
@@ -719,6 +731,7 @@ impl Gen<'_> {
             Kind::Selector(n) => self.selector(d, n),
             Kind::Counter { aux } => self.counter(d, aux),
             Kind::String { moves, size } => self.string(d, moves, size),
+            Kind::Compare { moves, size } => self.compare(d, moves, size),
             Kind::Leave => {
                 // The frame's end is where rbp points, and rsp goes above what is popped there.
                 let from = self.check(Place::FRAME, READ);
@@ -869,7 +882,7 @@ impl Gen<'_> {
             } else {
                 self.touch();
             }
-            self.asm.modrm(opcode, reg, rm, bytes, d.raw.imm(s.imm));
+            self.asm.modrm(opcode, reg, rm, bytes, &d.raw.value(s.imm).to_le_bytes()[..usize::from(s.imm)]);
             if let Some(r) = swapped {
                 self.asm.bytes(&[0x86, 0xe0 | r << 3 | r]);
             }
@@ -1126,10 +1139,32 @@ impl Gen<'_> {
             // The ones before it may be nowhere by now.
             self.flags = Flags { host: false, saved: false, source: None };
         }
-        // `rdtscp` waits for the loads before it (SDM 2B, "RDTSCP"). lfence; rdtsc does that on hosts without it too.
-        self.asm.bytes(if aux { &[0x0f, 0xae, 0xe8, 0x0f, 0x31] } else { &[0x0f, 0x31] });
-        // shl rdx, 32; or rax, rdx; add rax, gs:[TSC_OFFSET]; mov rdx, rax; shr rdx, 32; mov eax, eax
-        self.asm.bytes(&[0x48, 0xc1, 0xe2, 32, 0x48, 0x09, 0xd0]);
+        // shl rdx, 32; or rax, rdx
+        const JOIN: [u8; 7] = [0x48, 0xc1, 0xe2, 32, 0x48, 0x09, 0xd0];
+        const ORDERED: [u8; 5] = [0x0f, 0xae, 0xe8, 0x0f, 0x31];
+        // `rdtsc` is ordered by a fence before it (SDM 2B, "RDTSC"), or by an instruction that serializes, which ends a block.
+        let ordered = aux || self.fenced || self.guest == 0;
+        self.tally(Tally::Time, 1);
+        self.tally(Tally::TimeInOrder, ordered.into());
+        if self.host.waits && ordered {
+            // mov r10, rax; and until APART counts later: lfence; rdtsc; .. mov rdx, rax; sub rdx, r10; cmp rdx, APART; jb
+            // On a CPU that is behind the difference is huge: moving there took longer.
+            const { assert!(APART < 128) };
+            self.asm.bytes(&ORDERED);
+            self.asm.bytes(&JOIN);
+            self.asm.bytes(&[0x49, 0x89, 0xc2]);
+            let again = self.asm.here();
+            self.asm.bytes(&ORDERED);
+            self.asm.bytes(&JOIN);
+            self.asm.bytes(&[0x48, 0x89, 0xc2, 0x4c, 0x29, 0xd2, 0x48, 0x83, 0xfa, APART, 0x72]);
+            let back = again.wrapping_sub(self.asm.here() + 1) as u8;
+            self.asm.bytes(&[back]);
+        } else {
+            // `rdtscp` waits for the loads before it (SDM 2B, "RDTSCP"). lfence; rdtsc does that on hosts without it too.
+            self.asm.bytes(if aux { &ORDERED } else { &ORDERED[3..] });
+            self.asm.bytes(&JOIN);
+        }
+        // add rax, gs:[TSC_OFFSET]; mov rdx, rax; shr rdx, 32; mov eax, eax
         self.asm.alu(Alu::Add, RAX, Rm::area(area::STATE + offset::TSC_OFFSET), 8);
         self.asm.bytes(&[0x48, 0x89, 0xc2, 0x48, 0xc1, 0xea, 32, 0x89, 0xc0]);
         if aux {
@@ -1170,6 +1205,63 @@ impl Gen<'_> {
             self.flags = flags;
             self.asm.land(early);
         }
+        self.interpret();
+    }
+
+    /// `repe cmps` or `repne scas`, whose flags are the last comparison's.
+    fn compare(&mut self, d: &Decoded, moves: bool, size: u8) {
+        self.flags.bring_back(&mut self.asm, self.counts);
+        // Any other way to them is by registers that change.
+        self.flags = Flags { host: true, saved: false, source: None };
+        self.compared(moves, size, 0);
+        self.after(d, None);
+    }
+
+    /// Calls [`area::stub::COMPARE`] with the guest's flags in the host's, where they are afterwards too.
+    fn compared(&mut self, moves: bool, size: u8, tries: u8) {
+        self.asm.constant(SCRATCH, self.table() as u64);
+        let word = area::access(self.mode, size.into(), false, false) | if moves { area::ACCESS_MOVES } else { 0 };
+        self.asm.constant(SCRATCH2, word.into());
+        self.point();
+        self.call(area::stub::COMPARE);
+        given(&self.asm);
+        let rcx = Rm::area(area::SPILL);
+        self.asm.store(rcx, RCX);
+        self.asm.mov(RCX, SCRATCH2);
+        // jrcxz past the jump
+        self.asm.bytes(&[0xe3, 5, 0xe9, 0, 0, 0, 0]);
+        let at = self.asm.here() - 4;
+        let on = self.asm.here();
+        self.out_of_line(Cold::Compare { at, on, moves, size, tries });
+        self.asm.load(RCX, rcx, 8);
+    }
+
+    /// It came back early, `tries` times before this one.
+    pub fn compare_again(&mut self, on: u32, moves: bool, size: u8, tries: u8) {
+        given(&self.asm);
+        let rcx = Rm::area(area::SPILL);
+        // Each page has been missed once, and one may have driven out the other.
+        if tries == 2 {
+            self.asm.load(RCX, rcx, 8);
+            self.interpret();
+            return;
+        }
+        // In line this would be one of the ways that are counted.
+        let mut uncounted = crate::Counts::default();
+        self.flags.clobber(true, &mut self.asm, &mut uncounted);
+        // rcx still has what r11 said.
+        self.asm.alu_imm(Alu::Cmp, Rm::Reg(RCX), 1, 4);
+        self.asm.mov(SCRATCH2, RCX);
+        self.asm.load(RCX, rcx, 8);
+        let refused = self.asm.jcc(E);
+        let flags = self.flags;
+        self.point();
+        self.call(area::stub::MISS);
+        self.flags.bring_back(&mut self.asm, &mut uncounted);
+        self.compared(moves, size, tries + 1);
+        self.asm.jmp_back(on);
+        self.asm.land(refused);
+        self.flags = flags;
         self.interpret();
     }
 

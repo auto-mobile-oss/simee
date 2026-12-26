@@ -188,7 +188,8 @@ nobody can present, which lapses at its TTL.
   Every call that presents the token renews it, but the gate writes the renewal only once more
   than half the TTL has passed, so an active client never renews by hand and a busy one doesn't
   write on every call. It survives a `simee serve` restart, because it belongs to the client,
-  not the process that served it.
+  not the process that served it. A lease under a session is kept by the session's own rules
+  instead ("When a session is released", below).
 - `bind: "connection"`: also ends when the connection that made it closes or its process exits
   (the holder lock, below). Refused from a one-shot CLI call, whose connection ends at once.
 - `bind: "pool"`: a pool holds an idle member under a lease owned by `pool:<name>`, so every
@@ -277,10 +278,51 @@ under its lease), `state`.
   stored receipt (ready, pending or failed) and never acquire a second device; the same id with
   different parameters is `request_id_conflict`. A new attempt needs a new id (AutoMobile's rule).
   A replay that finds the session ready returns a fresh token ("Delivery on replay", above).
-- Ending: `session_close`, the lease's expiry or holder exit, or the device lost (`device_lost`,
-  with a `device_incident`, #2469). Every end runs the same release: journal revert, then the
-  disposition (below), then the receipt is final.
-- A session outlives the process that opened it whenever its lease does (`ttl`).
+- Ending: `session_close`, its idle window or its owner's silence (next section), or the device lost
+  (`device_lost`, with a `device_incident`, #2469). Every end runs the same release: journal revert,
+  then the disposition (below), then the receipt is final.
+- A session outlives the process that opened it: any process may heartbeat it and call in it.
+
+### When a session is released
+
+A session has no fixed length (#5119, the owner's decision): it is kept while it is used, by the rules
+AutoMobile has (`sim_core::broker::liveness`).
+
+| What | Rule |
+| --- | --- |
+| Idle | Released 2 minutes after its last call ends |
+| A call in flight | Never released during it, however long it runs (`plan_run` is one call) |
+| Heartbeat | Its client sends `session_heartbeat {session}` every 2 s. It says the client is alive and doesn't move the idle window |
+| Owner gone | Released about 10 s after the last heartbeat: a 4 s lease, 4 s of grace, and a scan every 2 s |
+| One-shot CLI | No heartbeat. 2 minutes idle, or the window it asks for (`simee session-open --idle-s`), at most 60 minutes |
+
+- **A call in the session** is one that carries its `owner` (`session:<id>`), whatever it answers. Reads
+  count too, so a client that only looks sends `owner` as well. A subscription's own reads don't.
+- **Who heartbeats.** `simee mcp` for the sessions opened through it, while the client's connection (its MCP
+  session over HTTP) lasts, and for a session with a scoped token as long as the server runs. The Python
+  client, from `session_open` to `session_close` or the client's `close()`, and the Android JUnit runner. Any
+  other client of the socket sends its own.
+- **The one-shot CLI.** `session_open {one_shot: true}` says that the client exits after each call; `simee
+  session-open` and `simee call session_open` say it. `idle_s` (120-3600) is refused without it, and `simee mcp`
+  and the Python client refuse both. It is the client's word, as an owner's name is: the server can't
+  tell the CLI from another program on its socket.
+- **State.** `<state dir>/broker/live/<session>/` holds small files whose modification times are the dates: `calls`
+  (the last start or end of a call) and `heartbeat`. A call in flight holds a shared lock on `calls`, which the
+  kernel drops when its process dies, so a crash leaves nothing in flight and no pid is compared. Every process
+  sees both at once. A long call's process dates `calls` again every 2 s, so after a crash the idle window
+  starts at most that much early. The device lease under the session lasts twice the idle window (an hour at most) and a
+  call extends it when less than one window is left. With a 60-minute window it can end up to a minute before the session does.
+- **Releasing** needs an exclusive lock on `calls`, so it can't start during a call; a call that comes while its session
+  is being released fails with `session_ended`. `ending` is locked too, so two processes never reset one device.
+- **Who scans.** Every long-lived process (`simee serve`, `simee mcp`, the desktop's server), every 2 s while a session is
+  open. With none it looks at the store's date every 30 s; a session opened or used through it is seen at
+  once. So a session that another process opened and abandoned within that half minute can take 40 s. Every
+  `session_open`, `session_close` and `sessions` also releases what is due.
+- **A restart or a host asleep.** A process that starts, or whose scan comes over 4 s late, gives every owner the
+  whole 8 s again. Time asleep does count as idle.
+- **Limits.** With no long-lived process left (only one-shot commands, or an MCP server that exited), the device
+  is given back by the next session call. If `simee serve` is down for over 8 s while another long-lived process
+  runs, its clients' heartbeats don't arrive and that process releases their sessions.
 
 ### Pool
 
@@ -480,9 +522,10 @@ retried forever.
 
 | Method | Effect | Parameters | Result |
 | --- | --- | --- | --- |
-| `session_open` (task) | Act | requirements, request_id?, reissue?(false), owner?, pool?, ttl_s?(300), bind?, admission?(wait\|refuse), timeout_s?(600), backend?, apps? | session id, lease token, device, profile, receipt (`ready`), or a pending/failed receipt; with `reissue`, a fresh token for a ready session |
+| `session_open` (task) | Act | requirements, request_id?, reissue?(false), owner?, pool?, one_shot?(false), idle_s?(120), bind?, admission?(wait\|refuse), timeout_s?(600), backend?, apps? | session id, lease token, device, profile, receipt (`ready`), or a pending/failed receipt; with `reissue`, a fresh token for a ready session |
 | `session_status` | Read | session? \| request_id? | the receipt as it stands, never a token |
 | `session_close` (task) | Act | session, lease, disposition?, reply_budget_s?(30) | the final receipt, or `cleanup_pending` past the budget (the release goes on) |
+| `session_heartbeat` | Act | session | the session, or `session_ended` |
 | `sessions` | Read | state?, owner? | sessions with device, owner, state, age |
 | `session_requirement_check` | Read | requirements | normalized and resolved requirement, or the refusal code, without acquiring anything |
 | `broker_config` | Set | defaults?, limits?(session_cap, device_cap, reset_boots), strict?(false), retention_days? | the config in force |
@@ -494,7 +537,7 @@ retryable); `session_cap`, `device_cap`, `host_hold`, `host_backoff`, `catalog_u
 `broker_maintenance`, `broker_busy` (retryable).
 
 As built (#3434): the first cut of `session_open`, `session_close` and `sessions` (`sim-api`'s
-`session_broker`) takes `requirements`, `ttl_s` (1-3600) and `all`. It matches the `devices` rows
+`session_broker`) takes `requirements` and `all`. It matches the `devices` rows
 directly (there is no catalog or defaults source yet), takes the lease through `device_lease`,
 boots a shut-down match when `farm_status` admits it, and stores sessions and receipts as JSON
 lines in `<state dir>/broker/sessions.jsonl`. Every call runs `recovery::decide` over the open
@@ -507,7 +550,7 @@ iPhone or iPad also SpringBoard's screen reading) and the installs; each step is
 and a step that ends past it makes the open `not_ready`, never a late success. A step with no
 timeout of its own (`create`, `install`) isn't cut short, so the refusal can come late. The device
 goes back as it was found: apps the open installed uninstalled, a device it booted shut down, one it
-created deleted. The lease is taken for the deadline and set to `ttl_s` when the device is ready.
+created deleted. The lease is taken for the deadline and then kept by the session's rules, whose windows start when the device is ready.
 
 - **Created**: only when no device matches at all (every match held stays `device_cap`), under the
   host's verdict. `sim_core::broker::requirement::provision` picks the device type and runtime from
@@ -517,7 +560,7 @@ created deleted. The lease is taken for the deadline and set to `ttl_s` when the
   requirement reuses it, and `reclaim {created_by: "broker"}` removes the ones left.
 - **`apps`**: an entry with a path separator is a file to install (absolute, `if_changed`), any other
   an id that must be there. They stay out of the profile key. What the open added is in the session's
-  record, so a close, a lapse or a restart removes it even where the device has no baseline.
+  record, so the session's end removes it even where the device has no baseline.
 - **Close**: `clean` is the receipt's `outcome == clean`. A `reset` that ran and answered `clean:
   false` is `pending`, with what it left in `reset_left`.
 
@@ -531,7 +574,7 @@ and disconnects at release; the `command` kind runs `start` (environment `SIMEE_
 each is stopped after 120 s. The open reserves, runs `adb connect`, then leases the address; a
 failure after the reservation releases it. The reservation is in the session's record, so a
 restart checks its health (`adb -s <address> get-state`; an `offline`, `unauthorized` or missing device gets up to two `adb connect`s first) and a lost device fails the session and
-releases the reservation (`device_lost`), as a lapsed lease does; `session_close` releases it
+releases the reservation (`device_lost`); any other end of the session releases it too
 and skips the `reset` (the provider's release is the disposition, `provider_release`). `devices`
 lists a hosted device an open session holds as a full device row (the requirement's form factor, a phone when it names none; `available` from the last health check) with `remote: true` and its `provider`; `sessions`
 carries `remote`. One address is one device: a second open of it is `device_cap`. Not yet: pools of
@@ -768,7 +811,8 @@ does device work has a durable claimed state (`acquiring`, `releasing`, `resetti
 
 - **A lease held by a dead client.** A `ttl` lease lapses at `expires_at`; a `connection` lease
   ends when its holder is gone. The maintainer then releases it as `session_close` would:
-  revert, disposition, final receipt with `outcome: "owner_lapsed"` or `"owner_exited"`. If no
+  revert, disposition, final receipt with `outcome: "owner_lapsed"` or `"owner_exited"`. A session ends by its own
+  rules ("When a session is released"): `"idle_timeout"`, or `"owner_lapsed"` without a heartbeat. If no
   simee process is running when a client dies, the on-demand maintainer started by the client's
   last call does it, or the next process's first pass.
 - **`simee serve` restarts.** `ttl` leases and their sessions carry on: the client reconnects to
@@ -943,7 +987,7 @@ backups) stay off: rows are mapped by hand to `sim-core`'s types.
 | `simee serve` (JSON lines) | Per call, with `lease`; `bind: "connection"` ties a lease to the socket connection | The same fields in `devices`/`info` (`lease: {owner, session, expires_at}`) |
 | MCP | Leases the server took for a client are bound to that client's MCP session; the server adds the token to that client's later calls, so an agent never handles it | `simee://sessions` and `simee://leases` resources with change notifications; the policy pattern `@leased` (the devices this client holds), beside `@created`; `force` asks for confirmation |
 | Desktop | Any input on an unleased device takes an implicit lease (`owner: desktop`, 30 s, renewed by input, `journal: false`); watching takes none | A holder badge on the device; input disabled while another client holds it, with "Take over" (`force`, with confirmation, never past `journal`); a pool and session list (#2494) |
-| AutoMobile | `session_open` per test or agent session, `bind: "ttl"` renewed by its calls | Its own sessions; `device_owned_by_other` when it names a device it doesn't hold, including one a person is using in the desktop |
+| AutoMobile | `session_open` per test or agent session, kept by its calls and heartbeat | Its own sessions; `device_owned_by_other` when it names a device it doesn't hold, including one a person is using in the desktop |
 
 A refusal always names the holder's label, its session and when the lease ends, and how to take
 it (`force`), never the token. The MCP policy's argument allowlist gains `lease` and `backend` so
@@ -956,9 +1000,8 @@ Almost nothing of the broker:
 - **Its agent-facing tool layer** (tool names, response shaping, prompts) until its MCP server
   is a thin pass-through to `simee mcp`. Each tool call carries the session's lease.
 - **The execution owner's lifetime.** The process that runs a test or an agent session opens the
-  simee session, keeps its lease alive by calling (or `device_lease_renew` when idle longer than
-  half the TTL) and closes it; on its exit the TTL ends the lease. AutoMobile's keeper heartbeat
-  becomes this.
+  simee session, heartbeats it every 2 s (`session_heartbeat`, what AutoMobile's keeper sends today)
+  and closes it; on its exit the session is released about 10 s later.
 - **Its session config document** (`AUTOMOBILE_SESSION_CONFIG`), translated to `session_open`
   (or sent as is, through `from_automobile_v1`).
 

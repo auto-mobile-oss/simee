@@ -46,7 +46,7 @@ impl Rig {
     fn draining(toolsets: Toolsets, wrap: impl FnOnce(Arc<Fake>) -> Arc<dyn Backend>, safety: Arc<Safety>, drain: Arc<Drain>) -> Rig {
         let fake = Arc::new(Fake::with_devices());
         let backend = wrap(fake.clone());
-        let timing = Timing { watch: Pace::uniform(Duration::from_millis(20)), heartbeat: Duration::from_millis(40) };
+        let timing = Timing { watch: Pace::uniform(Duration::from_millis(20)), heartbeat: Duration::from_millis(40), ..Timing::default() };
         let (tx, rx) = channel::<String>();
         let tx = Mutex::new(tx);
         let sink: Sink = Arc::new(move |line| drop(tx.lock().expect("tx").send(line)));

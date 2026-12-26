@@ -13,14 +13,16 @@ pub use super::soft_x86::Engine;
 #[cfg(any(hv_kvm_x86, test))]
 use super::soft_x86::Running;
 use super::{ApicInfo, Eoi};
+use crate::clock::GuestClock;
 use crate::vcpu::{Cpus, ForceExit};
 use crate::x86::boot::LongModeState;
 use crate::x86::inject::Inject;
+use crate::x86::pio::{ClockNanos, GuestNanos};
 
 /// Names a guest's CPU on x86-64 Linux: `kvm`, as without it, `soft` for simee's own CPU, or `interpreter` for that one without
-/// translated code. For the `x86_boot` example: `emu` runs on KVM and doesn't read it.
+/// translated code. `emu` and the `x86_boot` example read it.
 #[cfg(hv_kvm_x86)]
-const CPU_VAR: &str = "EMU_X86_CPU";
+pub const CPU_VAR: &str = "EMU_X86_CPU";
 
 /// What runs the guest's instructions on x86-64 Linux.
 #[cfg(any(hv_kvm_x86, test))]
@@ -122,6 +124,15 @@ impl Hypervisor {
         backend!(self, hv => hv.injector())
     }
 
+    /// What the board's timers count: host time as `clock` moves it, or the counter behind the guest's TSC where that is ours.
+    pub fn board_time(&self, clock: Arc<GuestClock>) -> Arc<dyn GuestNanos> {
+        match self {
+            #[cfg(any(hv_kvm_x86, test))]
+            Hypervisor::Soft(hv) => hv.board_time(),
+            _ => Arc::new(ClockNanos::new(clock)),
+        }
+    }
+
     /// Runs each vCPU on a thread of its own, the boot CPU from `state`, until the machine stops. `eoi` gets the
     /// vector of each level-triggered interrupt the guest ends.
     pub fn start_vcpus(&self, cpus: &Arc<Cpus>, state: &LongModeState, eoi: Eoi) -> anyhow::Result<Vec<JoinHandle<()>>> {
@@ -133,7 +144,7 @@ impl Hypervisor {
 #[cfg(hv_kvm_x86)]
 impl Hypervisor {
     /// Lets `clock` drive the vCPUs' time. Elsewhere than on KVM it stays unbound, and its commands say so.
-    pub fn use_clock(&self, clock: &Arc<crate::clock::GuestClock>) {
+    pub fn use_clock(&self, clock: &Arc<GuestClock>) {
         match self {
             Hypervisor::Kvm(hv) => hv.use_clock(clock),
             Hypervisor::Soft(_) => {}
@@ -193,7 +204,14 @@ pub fn map_memory(host: Arc<dyn HostMemory>, ipa: u64) -> anyhow::Result<()> {
     map_on(super::soft_x86::current(), host, ipa, super::kvm_raw::map_raw)
 }
 
-/// Takes away what [`map_memory`] mapped. No vCPU reaches it once this returns.
+/// Maps pages that nobody here can keep, the renderer's own, at `ipa` of the running guest. simee's own CPU refuses them: it
+/// reads what it has mapped through the host's address, which an owner has to keep mapped ([`HostMemory`]).
+#[cfg(hv_kvm_x86)]
+pub fn map_pages(host: HostRange, ipa: u64) -> anyhow::Result<()> {
+    map_pages_on(super::soft_x86::current(), host, ipa, super::kvm_raw::map_raw)
+}
+
+/// Takes away what [`map_memory`] or [`map_pages`] mapped. No vCPU reaches it once this returns.
 #[cfg(hv_kvm_x86)]
 pub fn unmap_memory(ipa: u64, len: usize) -> anyhow::Result<()> {
     unmap_on(super::soft_x86::current(), ipa, len, super::kvm_raw::unmap_raw)
@@ -210,9 +228,29 @@ pub(crate) fn map_on<E: std::fmt::Display>(
     match soft {
         Running::Yes(machine) => Ok(machine.map_host(host, ipa)?),
         Running::Ended => anyhow::bail!("simee's own CPU has stopped"),
-        // The words `scripts/ci/x86-native-graphics.sh` looks for.
-        Running::Never => kvm(host.range(), ipa).map_err(|e| anyhow::anyhow!("KVM memory slot: {e}")),
+        Running::Never => on_kvm(host.range(), ipa, kvm),
     }
+}
+
+/// [`map_pages`] on `soft`, or by `kvm` where simee's own CPU never ran.
+#[cfg(any(hv_kvm_x86, test))]
+pub(crate) fn map_pages_on<E: std::fmt::Display>(
+    soft: Running,
+    host: HostRange,
+    ipa: u64,
+    kvm: impl FnOnce(HostRange, u64) -> Result<(), E>,
+) -> anyhow::Result<()> {
+    match soft {
+        Running::Yes(_) => anyhow::bail!("simee's own CPU maps only memory it can keep, not the renderer's pages"),
+        Running::Ended => anyhow::bail!("simee's own CPU has stopped"),
+        Running::Never => on_kvm(host, ipa, kvm),
+    }
+}
+
+#[cfg(any(hv_kvm_x86, test))]
+fn on_kvm<E: std::fmt::Display>(host: HostRange, ipa: u64, kvm: impl FnOnce(HostRange, u64) -> Result<(), E>) -> anyhow::Result<()> {
+    // The words `scripts/ci/x86-native-graphics.sh` looks for.
+    kvm(host, ipa).map_err(|e| anyhow::anyhow!("KVM memory slot: {e}"))
 }
 
 /// [`unmap_memory`] on `soft`, or by `kvm` where simee's own CPU never ran.
@@ -279,18 +317,25 @@ mod tests {
         assert!(unmap_on(hv.running(), AT, LEN / 2, no_unmap).is_err(), "not the whole mapping");
         unmap_on(hv.running(), AT, LEN, no_unmap).expect("unmapped");
         assert_eq!(Arc::strong_count(&blob), 1);
+        let host = blob.host_range(0, LEN).expect("in RAM");
+        let said = map_pages_on(hv.running(), host, AT, no_map).expect_err("nobody keeps these").to_string();
+        assert!(said.contains("the renderer's pages"), "{said}");
+        unmap_on(hv.running(), AT, LEN, no_unmap).expect_err("nothing was mapped");
+        map_pages_on(Running::Ended, host, AT, no_map).expect_err("no CPU");
 
         map_on(Running::Ended, owner(), AT, no_map).expect_err("no CPU");
         unmap_on(Running::Ended, AT, LEN, no_unmap).expect("it went with the machine");
 
-        let host = blob.host_range(0, LEN).expect("in RAM");
-        let mut asked = None;
-        map_on(Running::Never, owner(), AT, |range, at| {
-            asked = Some((range.as_ptr(), range.len(), at));
-            Ok::<_, String>(())
-        })
-        .expect("KVM's");
-        assert_eq!(asked, Some((host.as_ptr(), LEN, AT)));
+        for owned in [true, false] {
+            let mut asked = None;
+            let kvm = |range: HostRange, at| {
+                asked = Some((range, at));
+                Ok::<_, String>(())
+            };
+            let mapped = if owned { map_on(Running::Never, owner(), AT, kvm) } else { map_pages_on(Running::Never, host, AT, kvm) };
+            mapped.expect("KVM's");
+            assert_eq!(asked, Some((host, AT)));
+        }
         assert_eq!(Arc::strong_count(&blob), 1, "KVM keeps no owner");
         let said = map_on(Running::Never, owner(), AT, |_, _| Err("full")).expect_err("refused").to_string();
         assert_eq!(said, "KVM memory slot: full");
