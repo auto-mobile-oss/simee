@@ -26,7 +26,7 @@
 //! that wouldn't fit [`Options::max_bytes`] is refused saying so, rather than swapping the host.
 
 use std::collections::{BinaryHeap, HashMap};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, Seek, SeekFrom};
 
 use super::{Header, MAX_STRING, Reader, pretty, primitive_array, read_header, value_size};
 
@@ -261,7 +261,7 @@ impl Edges {
 }
 
 /// Retained sizes and dominators of the dump in `input`.
-pub fn analyze<R: Read + Seek>(mut input: R, opts: &Options) -> Result<Retained, String> {
+pub fn analyze<R: BufRead + Seek>(mut input: R, opts: &Options) -> Result<Retained, String> {
     let mut idx = Index::default();
     let header = walk(&mut input, Pass::Index, &mut idx, None, None)?;
     // Class objects: one per class dump, added to the objects here so ids are sorted together.
@@ -696,7 +696,7 @@ fn unknown_type(ty: u8, pos: u64) -> String {
 }
 
 /// One walk over the dump's records: pass 1 fills `idx`; pass 2 emits edges.
-fn walk<R: Read>(
+fn walk<R: BufRead>(
     input: &mut R,
     pass: Pass,
     idx: &mut Index,

@@ -7,12 +7,12 @@ use block2::{Block, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{class, msg_send, sel};
-use sim_core::frame::{Frame, RgbFrame};
+use sim_core::frame::Frame;
 use sim_core::framebuffer::{self, Port};
 use sim_core::hid::Orientation;
 use sim_core::pixels::bgra_to_rgba;
 use sim_core::screen_events::ScreenEvents;
-use sim_core::shot::{Stamp, hash_rows};
+use sim_core::shot::{Stamp, hash_rows, rgba_and_hash};
 
 use crate::error::{Error, Result};
 use crate::rt::{self, Obj};
@@ -316,19 +316,8 @@ impl Display {
     /// hash (as [`Display::content_hash`] gives it), from one fetch and one lock.
     pub fn capture_hashed(&self) -> Result<(Frame, Stamp, u64)> {
         let both = |bgra: &[u8], width: usize, height: usize, stride: usize| {
-            let hash = hash_rows(bgra, width * 4, height, stride)?;
-            Some((Frame { width: width as u32, height: height as u32, rgba: bgra_to_rgba(bgra, width, height, stride)? }, hash))
-        };
-        self.read(both).map(|((frame, hash), stamp)| (frame, stamp, hash))
-    }
-
-    /// [`Display::capture_hashed`] for a screenshot's PNG: the pixels come out as RGB, converted
-    /// from the BGRA rows in the one pass under the lock, not as RGBA for [`sim_core::frame::encode_rgba`]
-    /// to copy again.
-    pub fn capture_rgb_hashed(&self) -> Result<(RgbFrame, Stamp, u64)> {
-        let both = |bgra: &[u8], width: usize, height: usize, stride: usize| {
-            let hash = hash_rows(bgra, width * 4, height, stride)?;
-            Some((RgbFrame::from_bgra(bgra, width, height, stride)?, hash))
+            let (rgba, hash) = rgba_and_hash(bgra, width, height, stride)?;
+            Some((Frame { width: width as u32, height: height as u32, rgba }, hash))
         };
         self.read(both).map(|((frame, hash), stamp)| (frame, stamp, hash))
     }

@@ -1,4 +1,4 @@
-//! `session_open`, `session_close` and `sessions` (#3434): the broker's sessions over its pure
+//! `session_open`, `session_close`, `session_heartbeat` and `sessions` (#3434): the broker's sessions over its pure
 //! parts (`sim_core::broker`: the requirement model, receipts, crash recovery) and the method
 //! table (`devices`, `farm_status`, `boot`, `reset`, `device_lease` through [`Methods`]), so tests
 //! run a fake table and no device.
@@ -20,14 +20,19 @@
 //!   file lock, with its [`SessionReceipt`] (closed sessions stay as receipts until retention
 //!   prunes them). Every call first runs [`recover`]: the store's open sessions and the devices
 //!   `devices` lists go through `sim_core::broker::recovery::decide`. A live device is reattached
-//!   (its lease taken again if the table lost it); a missing one fails its session; a lapsed
-//!   lease closes it.
+//!   (its lease taken again if the table lost it); a missing one fails its session; one whose time
+//!   is up is closed.
+//! - A session lasts while it is used (#5119, `sim_core::broker::liveness`): it is released 2 minutes
+//!   after its last call ends, or about 10 s after its client's last `session_heartbeat`, never
+//!   during a call. A call in the session is one that carries its `owner`: [`enter`] notes it, in the
+//!   files of [`live`], and [`watch`] scans for sessions whose time is up. A one-shot CLI
+//!   (`one_shot`) sends no heartbeat, and may ask for a longer idle window (`idle_s`).
 //!
 //! - With `provider: "<name>"`, `session_open` leases a hosted device through a provider named in
 //!   `<state dir>/broker/providers.json` (#4122, `sim_core::broker::provider`) instead of matching
 //!   a local one: reserve, `adb connect`, then the lease on the adb address. The reservation is in
 //!   the session's record, so a restart can still check its health and release it. A device the
-//!   provider reports lost fails the session; `session_close` and a lapsed lease release it. No
+//!   provider reports lost fails the session; however the session ends, it is released. No
 //!   `provider` and no file: nothing here runs.
 //!
 //! Not yet: `state` of a requirement is recorded and not restored; `admission: wait` queues
@@ -44,6 +49,7 @@ use serde_json::{Value, json};
 use sim_api_core::Methods;
 use sim_core::broker::admission::Code;
 use sim_core::broker::artifacts;
+use sim_core::broker::liveness::{HEARTBEAT_MS, Lapse, MAX_ONE_SHOT_IDLE_MS, Rules, Seen, lapse};
 use sim_core::broker::pool::{Platform as PoolPlatform, Verdict};
 use sim_core::broker::provider::{Health, Providers, Reservation};
 use sim_core::broker::receipt::{
@@ -58,19 +64,25 @@ use sim_core::platform::{AndroidOs, Platform, SubPlatform};
 use crate::methods::Session;
 use crate::params::str_param;
 
+pub(crate) use live::Lease;
+use live::{Ending, InCall, Live};
 use prepare::{Deadline, Fail, Ready, Target};
 
-pub(crate) const METHODS: &[&str] = &["session_open", "session_close", "sessions"];
+pub(crate) const METHODS: &[&str] = &["session_open", "session_close", "session_heartbeat", "sessions"];
 
 pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
 }
 
 const NO_STATE: &str = "no state directory for the broker: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR";
-/// How long a session's lease lasts when `ttl_s` isn't given: the longest `device_lease` allows.
-const DEFAULT_TTL_S: u64 = 3600;
-/// The longest `ttl_s` and `timeout_s`.
+/// The longest `timeout_s`, and the longest a device lease can be asked for.
 const MAX_S: u64 = 3600;
+/// What the owner of a session's lease starts with; its id follows.
+const OWNER: &str = "session:";
+/// The answer to a `ttl_s`, which sessions had before #5119.
+const NO_TTL: &str = "a session has no `ttl_s`: it lasts while it is used. It is released 120 s after its last call ends, or about 10 s \
+                      after its client's last `session_heartbeat`; only a one-shot CLI session can ask for a longer idle window \
+                      (`one_shot` with `idle_s`, 120-3600). Nothing was done";
 /// How long an open may take when `timeout_s` isn't given.
 const DEFAULT_TIMEOUT_S: u64 = 600;
 const DAY_MS: u64 = 86_400_000;
@@ -94,8 +106,9 @@ struct Record {
     platform: Platform,
     requirement: Requirement,
     state: State,
-    /// When the lease lapses, milliseconds since the Unix epoch.
-    expires_at_ms: u64,
+    /// What releases it when nobody closes it.
+    #[serde(default = "before_rules")]
+    rules: Rules,
     receipt: SessionReceipt,
     /// Set when a provider hosts the device (#4122); absent in every record written before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,6 +122,15 @@ struct Record {
     /// The apps `session_open` put on the device that weren't there: the session's end removes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     installed: Vec<String>,
+    /// Why it ended: `session_close`, `idle_timeout`, `owner_lapsed` or `device_lost`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    close_reason: Option<String>,
+}
+
+/// The rules of a session opened before they were recorded: its client doesn't heartbeat, and had
+/// an hour.
+fn before_rules() -> Rules {
+    Rules { one_shot: true, idle_ms: MAX_ONE_SHOT_IDLE_MS }
 }
 
 /// The provider and reservation behind a hosted device.
@@ -129,11 +151,20 @@ fn yes() -> bool {
 /// The sessions file, under a lock for each change.
 struct Store {
     path: PathBuf,
+    live: Live,
 }
 
 impl Store {
     fn new(state: &Path) -> Store {
-        Store { path: state.join("broker").join("sessions.jsonl") }
+        Store { path: state.join("broker").join("sessions.jsonl"), live: Live::new(state) }
+    }
+
+    /// What was last seen of an open session: with no files (it is older than they are), its open.
+    fn seen(&self, r: &Record) -> Seen {
+        self.live.seen(&r.session).unwrap_or_else(|| {
+            let opened = r.receipt.acquisition.as_ref().map_or(0, |a| a.completed_at_ms.unwrap_or(a.started_at_ms));
+            Seen { call_ms: opened, heartbeat_ms: opened }
+        })
     }
 
     /// Reads the records, applies `f` and writes them back, all under the file lock.
@@ -260,7 +291,7 @@ fn profile_key(req: &Requirement) -> String {
 }
 
 fn owner_of(session: &str) -> String {
-    format!("session:{session}")
+    format!("{OWNER}{session}")
 }
 
 fn new_session_id(now_ms: u64) -> String {
@@ -292,6 +323,16 @@ pub(crate) fn open(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) ->
 fn open_with(t: &mut dyn Methods, state: &Path, providers: &mut dyn Providers, p: &Value, now_ms: u64) -> Result<Value, String> {
     let started = std::time::Instant::now();
     open_clocked(t, state, providers, p, &|| now_ms + started.elapsed().as_millis() as u64)
+}
+
+/// The rules `one_shot` and `idle_s` ask for.
+pub(crate) fn rules(p: &Value) -> Result<Rules, String> {
+    let one_shot = p.get("one_shot").and_then(Value::as_bool).unwrap_or(false);
+    let idle_s = match p.get("idle_s") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_u64().ok_or("idle_s must be a whole number of seconds")?),
+    };
+    Rules::new(one_shot, idle_s)
 }
 
 /// [`open_with`] on `clock` (milliseconds since the Unix epoch), so a test says how long a step took.
@@ -348,14 +389,17 @@ fn open_session(
             .filter(|t| (1..=MAX_S).contains(t))
             .ok_or_else(|| refuse(Code::InvalidRequirement, format!("{key} must be 1-{MAX_S}"))),
     };
-    let ttl_s = seconds("ttl_s", DEFAULT_TTL_S)?;
+    if p.get("ttl_s").is_some_and(|v| !v.is_null()) {
+        return Err(refuse(Code::InvalidRequirement, NO_TTL));
+    }
+    let rules = rules(p).map_err(|e| refuse(Code::InvalidRequirement, e))?;
     let limit_s = seconds("timeout_s", DEFAULT_TIMEOUT_S)?;
     prepare::check_apps(&req)?;
     let deadline = &Deadline { clock, at_ms: now_ms + limit_s * 1000, limit_s };
-    // The lease outlasts the open, whose end sets it to `ttl_s`.
-    let opening_ttl_s = (limit_s + 60).max(ttl_s).min(MAX_S);
+    // The lease outlasts the open, whose end sets it to the session's own ([`Lease`]).
+    let opening_ttl_s = (limit_s + 60).min(MAX_S);
     if let Some(name) = str_param(p, "provider") {
-        return open_remote(t, store, providers, name, &req, ttl_s, now_ms, deadline);
+        return open_remote(t, store, providers, name, &req, (rules, opening_ttl_s), now_ms, deadline);
     }
     let devices = list_devices(t, req.platform)?;
     let open_devices: Vec<String> = store.read()?.into_iter().filter(|r| r.state == State::Open).map(|r| r.device).collect();
@@ -383,7 +427,7 @@ fn open_session(
     candidates.sort_by_key(|d| !d.booted);
     let session = new_session_id(now_ms);
     let owner = owner_of(&session);
-    let opening = Opening { store, req: &req, session: &session, ttl_s, started_at_ms: now_ms, deadline, remote: None };
+    let opening = Opening { store, req: &req, session: &session, rules, started_at_ms: now_ms, deadline, remote: None };
     let mut verdict = Verdict::Admit;
     let mut reasons = Vec::new();
     let mut missing_app = None;
@@ -488,15 +532,17 @@ struct Opening<'a> {
     store: &'a Store,
     req: &'a Requirement,
     session: &'a str,
-    ttl_s: u64,
+    rules: Rules,
     started_at_ms: u64,
     deadline: &'a Deadline<'a>,
     remote: Option<Remote>,
 }
 
-/// Stores the session of a device made ready. Its lease runs `ttl_s` from here, not from the call.
+/// Stores the session of a device made ready. Its idle window and its client's first heartbeat run
+/// from here, not from the call.
 fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut ready: Ready) -> Result<Value, String> {
-    if let Err(e) = lease(t, target.id, "renew", target.owner, open.ttl_s) {
+    let held = Lease::new(target.id, target.owner, open.rules);
+    if let Err(e) = lease(t, target.id, "renew", target.owner, held.ttl_s()) {
         let left = prepare::give_back(t, target, &ready.installed);
         return Err(refuse(Code::DeviceCap, format!("{} was taken while it was made ready: {e}{}", target.id, join_reasons(&left))));
     }
@@ -510,7 +556,7 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
         platform: target.platform,
         requirement: open.req.clone(),
         state: State::Open,
-        expires_at_ms: done + open.ttl_s * 1000,
+        rules: open.rules,
         receipt: SessionReceipt {
             session: open.session.to_owned(),
             profile: profile_key(open.req),
@@ -529,8 +575,16 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
         artifacts: None,
         created: target.created,
         installed: ready.installed,
+        close_reason: None,
     };
-    open.store.update(|rs| rs.push(record.clone()))?;
+    // The files first: a scan that finds the record finds them too.
+    let stored = open.store.live.start(open.session, &held, done).and_then(|()| open.store.update(|rs| rs.push(record.clone())));
+    if let Err(e) = stored {
+        open.store.live.remove(open.session);
+        let left = prepare::give_back(t, target, &record.installed);
+        return Err(format!("{e}{}", join_reasons(&left)));
+    }
+    watch::start();
     Ok(record_json(&record))
 }
 
@@ -542,7 +596,7 @@ fn open_remote(
     providers: &mut dyn Providers,
     name: &str,
     req: &Requirement,
-    ttl_s: u64,
+    (rules, opening_ttl_s): (Rules, u64),
     now_ms: u64,
     deadline: &Deadline<'_>,
 ) -> Result<Value, String> {
@@ -564,7 +618,7 @@ fn open_remote(
         let _ = provider.release(&reservation);
         return Err(refuse(Code::MissingRuntime, format!("provider `{name}` connect: {e}")));
     }
-    if let Err(e) = lease(t, &reservation.address, "acquire", &owner, ttl_s) {
+    if let Err(e) = lease(t, &reservation.address, "acquire", &owner, opening_ttl_s) {
         let _ = provider.release(&reservation);
         return Err(refuse(Code::DeviceCap, format!("{}: {e}", reservation.address)));
     }
@@ -575,7 +629,7 @@ fn open_remote(
     let opened = match prepare::prepare(t, &target, &req.apps, deadline, &mut ready) {
         Ok(()) => {
             let remote = Some(Remote { provider: name.to_owned(), reservation: reservation.clone(), available: true });
-            commit(t, &Opening { store, req, session: &session, ttl_s, started_at_ms: now_ms, deadline, remote }, &target, ready)
+            commit(t, &Opening { store, req, session: &session, rules, started_at_ms: now_ms, deadline, remote }, &target, ready)
         }
         Err(fail) => Err(fail_refusal(fail, deadline, &prepare::give_back(t, &target, &ready.installed))),
     };
@@ -592,9 +646,16 @@ fn join_reasons(reasons: &[String]) -> String {
 fn record_json(r: &Record) -> Value {
     let mut out = json!({
         "session": r.session, "state": r.state, "device": r.device, "platform": r.platform, "owner": r.owner,
-        "requirement": r.requirement, "lease": {"owner": r.owner, "expires_at_ms": r.expires_at_ms},
+        "requirement": r.requirement, "lease": {"owner": r.owner},
+        "liveness": {"one_shot": r.rules.one_shot, "idle_s": r.rules.idle_ms / 1000},
         "admission": r.receipt.acquisition.as_ref().map(|a| a.admission), "receipt": r.receipt,
     });
+    if !r.rules.one_shot {
+        out["liveness"]["heartbeat_s"] = json!(HEARTBEAT_MS / 1000);
+    }
+    if let Some(why) = &r.close_reason {
+        out["close_reason"] = json!(why);
+    }
     if r.created {
         out["created"] = json!(true);
     }
@@ -640,18 +701,21 @@ pub(crate) fn remote_device_rows(state: &Path) -> Vec<Value> {
 }
 
 /// Resets the device under the session's lease, releases the lease and marks the record closed.
+/// `_ending` is the caller's right to: nobody else ends the session meanwhile.
 fn finish(
     t: &mut dyn Methods,
     store: &Store,
     providers: &mut dyn Providers,
     session: &str,
+    _ending: &Ending,
     now_ms: u64,
     outcome: &str,
 ) -> Result<Value, String> {
     let record =
         store.read()?.into_iter().find(|r| r.session == session).ok_or_else(|| format!("no session `{session}`: `sessions` lists them"))?;
     if record.state != State::Open {
-        return Err(format!("session `{session}` is already {}", serde_json::to_value(record.state).unwrap_or_default()));
+        let why = record.close_reason.as_ref().map(|w| format!(" ({w})")).unwrap_or_default();
+        return Err(format!("session `{session}` is already {}{why}", serde_json::to_value(record.state).unwrap_or_default()));
     }
     // Before the reset, which a recorder would slow or outlive (#668).
     if record.remote.is_none() {
@@ -696,9 +760,11 @@ fn finish(
     let closed = store.update(|rs| {
         let r = rs.iter_mut().find(|r| r.session == session)?;
         r.state = State::Closed;
+        r.close_reason = Some(outcome.to_owned());
         r.receipt.release = Some(receipt);
         Some(r.clone())
     })?;
+    store.live.remove(session);
     let closed = closed.ok_or_else(|| format!("session `{session}` vanished from the store"))?;
     let mut out = record_json(&closed);
     if let Some(c) = &closed.artifacts {
@@ -722,7 +788,6 @@ fn finish(
     if let Some(unclean) = unclean {
         out["reset_left"] = unclean;
     }
-    out["close_reason"] = json!(outcome);
     if let Err(e) = reset {
         out["reset_error"] = json!(e);
     }
@@ -746,7 +811,48 @@ fn close_with(t: &mut dyn Methods, state: &Path, providers: &mut dyn Providers, 
     let session = str_param(p, "session").ok_or("missing `session`: session_close needs the session to close")?;
     let store = Store::new(state);
     recover(t, &store, providers, now_ms)?;
-    finish(t, &store, providers, session, now_ms, "session_close")
+    let ending = store.live.end(session);
+    finish(t, &store, providers, session, &ending, now_ms, "session_close")
+}
+
+/// `session_heartbeat`: the session's client is alive. It doesn't move the idle window.
+fn heartbeat(state: &Path, p: &Value, now_ms: u64) -> Result<Value, String> {
+    let session = str_param(p, "session").ok_or("missing `session`: session_heartbeat needs the session its client holds")?;
+    let store = Store::new(state);
+    if !store.live.heartbeat(session, now_ms) {
+        let record = store.read()?.into_iter().find(|r| r.session == session);
+        match record {
+            None => return Err(format!("session_ended: no session `{session}`: `sessions` lists them")),
+            Some(r) if r.state != State::Open => {
+                let why = r.close_reason.map(|w| format!(" ({w})")).unwrap_or_default();
+                return Err(format!("session_ended: session `{session}` was released{why}: open another with `session_open`"));
+            }
+            // Open, from before sessions had these files: `recover` makes them.
+            Some(_) => {}
+        }
+    }
+    watch::start();
+    Ok(json!({"session": session}))
+}
+
+/// Notes a call that carries a session's `owner`, in flight until the returned value drops. Refused
+/// while the session is being released. A heartbeat isn't a call: it leaves the idle window alone.
+pub(crate) fn enter(method: &str, p: &Value) -> Result<Option<InCall<'static>>, String> {
+    let Some(session) = p.get("owner").and_then(Value::as_str).and_then(|o| o.strip_prefix(OWNER)) else { return Ok(None) };
+    if method == "session_heartbeat" {
+        return Ok(None);
+    }
+    let Some(state) = crate::state_dir() else { return Ok(None) };
+    let call = Live::new(&state).enter(session, &unix_now_ms, &crate::lease::keep_session)?;
+    if call.is_some() {
+        watch::start();
+    }
+    Ok(call)
+}
+
+/// Releases sessions on time in this process from now on (a server's; [`watch`]).
+pub(crate) fn watch_sessions() {
+    watch::start();
 }
 
 /// `sessions`.
@@ -763,8 +869,8 @@ fn list_with(t: &mut dyn Methods, state: &Path, providers: &mut dyn Providers, p
 }
 
 /// Runs the recovery decisions over the store's open sessions and the devices the table lists:
-/// reattaches a live device, fails a session whose device is gone, closes one whose lease lapsed.
-/// Closed sessions past the retention are dropped.
+/// reattaches a live device, fails a session whose device is gone, closes one whose time is up and
+/// that has no call in flight. Closed sessions past the retention are dropped.
 fn recover(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, now_ms: u64) -> Result<(), String> {
     let keep_ms = u64::from(DEFAULT_RETENTION_DAYS) * DAY_MS;
     let expired = |r: &Record| r.state != State::Open && r.receipt.ended_at_ms().is_some_and(|e| now_ms.saturating_sub(e) >= keep_ms);
@@ -776,9 +882,18 @@ fn recover(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, no
         })?;
     }
     let open: Vec<&Record> = records.iter().filter(|r| r.state == State::Open).collect();
+    store.live.sweep(&open.iter().map(|r| r.session.as_str()).collect::<Vec<_>>(), now_ms);
     if open.is_empty() {
         return Ok(());
     }
+    for r in &open {
+        // One opened before sessions had these files.
+        if store.live.seen(&r.session).is_none() {
+            store.live.start(&r.session, &Lease::new(&r.device, &r.owner, r.rules), store.seen(r).call_ms)?;
+        }
+    }
+    let since = watch::since();
+    let lapsed = |r: &Record| lapse(r.rules, store.seen(r), since, now_ms);
     let mut listed = Vec::new();
     for platform in [Platform::Android, Platform::Ios] {
         if open.iter().any(|r| r.platform == platform && r.remote.is_none()) {
@@ -823,7 +938,7 @@ fn recover(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, no
                 id: r.session.clone(),
                 device: r.device.clone(),
                 state: LeaseState::Active,
-                liveness: Liveness::Ttl { expires_at: r.expires_at_ms },
+                liveness: Liveness::Session { lapse: lapsed(r) },
                 op_holder_alive: false,
                 resumes: 0,
                 outcome: ReleaseOutcome::SessionClose,
@@ -864,24 +979,32 @@ fn recover(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, no
         }
     }
     for action in &actions {
-        if let Action::BeginRelease { lease, .. } = action
-            && !failed.contains(&lease.as_str())
-        {
-            // A lapsed lease: the session ends as a close would end it.
-            finish(t, store, providers, lease, now_ms, "owner_lapsed")?;
+        let Action::BeginRelease { lease: session, .. } = action else { continue };
+        if failed.contains(&session.as_str()) {
+            continue;
         }
+        // No claim: a call is in flight, or another process ends the session.
+        let Some(ending) = store.live.claim(session) else { continue };
+        // Looked at again with the claim held: a call may have come and gone, or the session ended.
+        let Some(r) = store.read()?.into_iter().find(|r| &r.session == session && r.state == State::Open) else { continue };
+        let Some(why) = lapsed(&r) else { continue };
+        let why = match why {
+            Lapse::Idle => "idle_timeout",
+            Lapse::OwnerGone => "owner_lapsed",
+        };
+        // It ends as a close would end it.
+        finish(t, store, providers, session, &ending, now_ms, why)?;
     }
-    let ended = |s: &str| {
-        actions.iter().any(|a| {
-            matches!(a, Action::FailSession { session, .. } if session == s)
-                || matches!(a, Action::BeginRelease { lease, .. } if lease == s)
-        })
-    };
-    for r in open.iter().filter(|r| !ended(&r.session)) {
-        // Reattach: the lease table may have lost the session's lease (a restart of the table).
-        if !held(t, &r.device) {
-            let left = r.expires_at_ms.saturating_sub(now_ms).div_ceil(1000).max(1);
-            let _ = lease(t, &r.device, "acquire", &r.owner, left);
+    for r in store.read()?.iter().filter(|r| r.state == State::Open) {
+        // Reattach: the lease table may have lost the session's lease (a restart of the table). Not
+        // for a session whose time is up, which another process may be releasing.
+        if lapsed(r).is_some() || held(t, &r.device) {
+            continue;
+        }
+        // Not while it is being closed either: its lease was just released.
+        let Some(_paused) = store.live.pause(&r.session) else { continue };
+        if store.read()?.iter().any(|now| now.session == r.session && now.state == State::Open) {
+            let _ = lease(t, &r.device, "acquire", &r.owner, Lease::new(&r.device, &r.owner, r.rules).ttl_s());
         }
     }
     Ok(())
@@ -892,6 +1015,7 @@ fn fail(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, sessi
     let record = store.update(|rs| {
         let r = rs.iter_mut().find(|r| r.session == session && r.state == State::Open)?;
         r.state = State::Failed;
+        r.close_reason = Some("device_lost".into());
         r.receipt.release = Some(Release {
             disposition: "none".into(),
             outcome: "destroyed".into(),
@@ -906,6 +1030,7 @@ fn fail(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, sessi
         Some(r.clone())
     })?;
     if let Some(r) = record {
+        store.live.remove(&r.session);
         let _ = lease(t, &r.device, "release", &r.owner, 1);
         if let Some(remote) = &r.remote {
             // The hosted device is gone, but its reservation may still cost: give it back.
@@ -924,12 +1049,15 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     match method {
         "session_open" => open(s, &state, p, unix_now_ms()),
         "session_close" => close(s, &state, p, unix_now_ms()),
+        "session_heartbeat" => heartbeat(&state, p, unix_now_ms()),
         "sessions" => list(s, &state, p, unix_now_ms()),
         other => Err(format!("unknown session method `{other}`")),
     }
 }
 
 mod host;
+mod live;
 mod prepare;
 #[cfg(test)]
 mod tests;
+mod watch;

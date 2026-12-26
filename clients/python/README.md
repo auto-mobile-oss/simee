@@ -24,7 +24,9 @@ with simee.Client() as client:
   extra keywords pass through, so a parameter newer than the client still works. `client.call(name,
   params)` calls any method by name.
 - `client.session(requirements)` opens a broker session (`session_open`) and closes it on exit;
-  `session.call(method, params)` fills in its device and owner.
+  `session.call(method, params)` fills in its device and owner. The client heartbeats an open session every
+  2 s from its own thread and connection. The server releases a session 2 minutes after the last call that
+  carries its owner ends (never during one), and about 10 s after the client's last heartbeat.
 - `client.call_binary("screenshot", {...})` asks for a result's bytes raw and returns
   `(result, data)`.
 - A failed call raises `simee.ApiError` (`.code` is the stable code a message starts with, if

@@ -172,6 +172,20 @@ pub(crate) fn holder_after_exit(device: &str) -> Option<String> {
     holder.conn.is_none_or(|c| device_lease::conn_process(c) != mine).then_some(holder.owner)
 }
 
+/// Extends the device lease under a broker session (#5119), or takes it again when it ended. An error
+/// when another owner has the device.
+pub(crate) fn keep_session(lease: &crate::session_broker::Lease) -> Result<(), String> {
+    with_table(|t| {
+        let now = now_ms();
+        match t.renew(&lease.device, &lease.owner, lease.ttl_ms, now) {
+            Err(device_lease::Refusal::NoLease) => t.acquire(&lease.device, &lease.owner, None, lease.ttl_ms, now),
+            renewed => renewed,
+        }
+        .map(|_| ())
+        .map_err(|r| r.message(&lease.device))
+    })?
+}
+
 /// `device_lease {device, action?(status), owner?, ttl_s?(60), persist?(false)}`. A lease that
 /// ends here (`release`, or `force` replacing another owner) gets back what its owner changed
 /// with `screen_awake` and `appearance` (#2463) before this answers: `restored` lists it. An

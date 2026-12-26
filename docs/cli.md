@@ -88,6 +88,11 @@ as a lease lives in the server). While it is held, other owners' mutating comman
 naming the holder, and reads still work. A command acts as the holder with `--owner ci` (or `SIMEE_LEASE_OWNER=ci`).
 See docs/api.md "Device leases and ordering".
 
+**A broker session (`session-open`, `session-close`, `sessions`).** `simee session-open '{"platform":"android"}'` gives a ready
+device and prints its `session` and `owner`; run the commands that use it with `--owner session:<id>`. The session is
+released, and its device reset, 2 minutes after the last of them ends, never during one. `--idle-s 1800` waits longer,
+60 minutes at most. `session-close <id>` ends it at once (docs/design/session-broker.md "When a session is released").
+
 ## Android
 
 **The Android SDK License (#3029, #3622).** `simee tooling install`, `simee create --install` and `emu -provision` download

@@ -33,6 +33,9 @@ pub struct GpuSpec {
     /// Renderer features the image's own feature list asks for, by gfxstream name (`YuvCache`;
     /// `sim_core::image_features::renderer_features`), each turned on as stock does.
     pub image_features: Vec<&'static str>,
+    /// Renderer features to turn off because the image's list leaves them out
+    /// (`sim_core::image_features::renderer_features_off`).
+    pub features_off: Vec<&'static str>,
     /// `-gpu metal`: posted frames are also copied on the GPU into shared IOSurfaces for clients
     /// that take them (`emu_gfxstream::metal`, issue #356), besides being read back. macOS only.
     pub metal_present: bool,

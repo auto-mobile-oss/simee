@@ -1,5 +1,5 @@
 //! The record methods on fake media (everywhere) and, in a Linux build with `openh264`, on
-//! the real encoder and the synthetic device display of `simee-whep-tests`.
+//! the real encoder and `simee-android`'s synthetic device display.
 
 #![allow(clippy::unwrap_used)]
 
@@ -1122,8 +1122,8 @@ mod segmenter {
 
 #[cfg(all(target_os = "linux", feature = "openh264"))]
 mod real_encoder {
+    use sim_android::synthetic_display::{BLUE, FakeDisplay};
     use sim_recording::recording::track::TrackReader;
-    use sim_whep_tests::display::{BLUE, FakeDisplay};
 
     use super::*;
     use crate::stream::{HostMedia, SystemClock};
@@ -2773,6 +2773,18 @@ mod audio_tap {
                 IndexLine { seq: 1, t_ns: 110_000_000, samples: 441, rate: 44_100 },
             ]
         );
+    }
+
+    #[test]
+    fn a_take_that_asked_for_audio_on_a_silent_device_says_so() {
+        let rig = Rig::new();
+        fake_audio(&rig.rec);
+        let id = id_of(&rig.start(json!({"audio": true})));
+        let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+        assert!(stopped.audio.is_none());
+        let said: Vec<&String> = stopped.warnings.iter().filter(|w| w.contains("audio")).collect();
+        assert_eq!(said, ["audio: no app played a sound while it recorded, so there is no audio track"]);
+        assert_eq!(stopped.state, State::Complete);
     }
 
     #[test]
