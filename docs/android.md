@@ -3443,7 +3443,7 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
 - **On the QEMU board** (`EMU_X86_BOARD=qemu`) `emu` refuses Automotive before API 36.
   That board has no sound card, and without one the car's audio service crashes at every start, so Android
   never finishes booting (34-ext9 and 35-ext15, 2 CPUs and 2048 MB; 36.1 boots). simee's own CPU runs
-  them without KVM. google-xr 34 and the API 34 phones boot in QEMU with 2048 MB. With 4096 MB no image does, whatever its API
+  them without KVM. google-xr 34, the API 34 phones and Wear OS 34 boot in QEMU with 2048 MB. With 4096 MB no image does, whatever its API
   level (`hostMalloc failed`, #4967).
 
 ### Post-boot tail of a golden clone (#2720)
