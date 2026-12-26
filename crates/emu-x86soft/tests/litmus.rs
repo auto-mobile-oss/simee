@@ -263,9 +263,17 @@ fn store_buffering(how: Store, between: Fence, place: Place) -> Vec<(Mode, usize
 #[test]
 fn store_buffering_without_a_fence_does_happen() {
     // Not that it must, but if it never does the other tests show nothing. The interpreter's instructions are too slow for it.
-    for (mode, count) in store_buffering(Store::Mov, Fence::None, Place::Line) {
-        assert!(count > 0 || cfg!(debug_assertions) || mode.engine == simee_emu_x86soft::Engine::Interpret || mode.mixed, "{mode:?}");
+    // Where other tests have the CPUs too, the two vCPUs may hardly meet: runs of 61,440 rounds had it from 4 to 2,314 times, and one never.
+    // So it is looked for again, each time with new threads.
+    const RUNS: u32 = 40;
+    for run in 1..=RUNS {
+        let met = store_buffering(Store::Mov, Fence::None, Place::Line);
+        if cfg!(debug_assertions) || met.iter().all(|(mode, count)| *count > 0 || mode.engine == Engine::Interpret || mode.mixed) {
+            return;
+        }
+        println!("run {run} of {RUNS}: not once");
     }
+    panic!("a load never passed an older store in {RUNS} runs");
 }
 
 /// This doesn't show that the interpreter has its fences: without them the weak outcome stays away too. From a guest's store to its load
