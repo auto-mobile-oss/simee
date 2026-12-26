@@ -791,8 +791,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "shutdown",
         "device; iOS: backend?(auto|native|stock), set?, force?",
         "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: \
-         true asks the service whatever the state, then stops what's left of its launchd_sim tree, re-parented \
-         ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL)",
+         true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how \
+         many), killed (of those, by SIGKILL)",
     ),
     (
         "erase",
