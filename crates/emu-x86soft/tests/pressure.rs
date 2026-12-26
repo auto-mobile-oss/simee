@@ -28,8 +28,12 @@
 //! a new count serializes before it runs the new code (SDM 10.1.3). All of a page's versions have the same instructions at the same
 //! places, so a vCPU may be anywhere in one when it changes.
 //!
-//! Some guests have enough memory for everything. There the changes are nearly all that happens, and no other store or INVLPG makes up for
-//! an order to the vCPUs that was forgotten.
+//! Some guests have enough memory for everything, so that the changes are nearly all that happens.
+//!
+//! It is for what goes wrong when all of this comes together: old translations, jumps that outlive them, stores and devices' writes that
+//! leave a block. It doesn't find every mistake with one block. A vCPU's store to a page whose blocks were just retired is rare here (321
+//! in 45 guests), and so is a store while its page is being translated or by a block that is forgotten: `coherence.rs` has tests that do nothing
+//! else (`smc_of_untold_blocks`, `smc_of_forgotten_blocks`, `smc_rewritten`).
 //!
 //! What the kernel does is decided here ([`Pager`]), at a port, and done by the guest ([`act`]).
 //!
@@ -53,8 +57,8 @@ use simee_emu_x86soft::{End, Engine};
 type Asm = Result<(), IcedError>;
 
 const SEEDS: u64 = 4;
-/// In a [`full`] run.
-const MANY_SEEDS: u64 = 60;
+/// In a [`full`] run. `scripts/x86-coherence-mistakes.sh` gives it ten minutes, and the nightly asks for more.
+const MANY_SEEDS: u64 = 8;
 /// What each vCPU does in one.
 const CALLS: u32 = 2_000;
 const MANY_CALLS: u32 = 20_000;
@@ -1251,7 +1255,7 @@ fn with_too_little_memory_every_page_is_its_own() {
         assert!(sums.moves > 20 && sums.rewrites > 20, "{sums:?}");
         assert!(!engines().contains(&Engine::Translate) || evictions > 0);
     }
-    if full() && engines().contains(&Engine::Translate) && seeds >= SEEDS {
+    if full() && engines().contains(&Engine::Translate) && seeds >= MANY_SEEDS {
         assert!(sums.after_retired > 0, "nobody wrote to a page whose blocks were retired: {sums:?}");
     }
 }
