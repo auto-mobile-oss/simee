@@ -4,12 +4,12 @@ Found by: x86gen tests::groups::random_groups_keep_the_rules
 
 --- a/crates/emu-x86gen/src/mem.rs
 +++ b/crates/emu-x86gen/src/mem.rs
-@@ -366,7 +366,7 @@ impl Gen<'_> {
+@@ -379,7 +379,7 @@ impl Gen<'_> {
+         self.tally(if self.kept { Tally::Stack } else { Tally::Table }, 1);
          *if self.kept { &mut self.counts.stack } else { &mut self.counts.table } += 1;
          self.flags.clobber(self.kept, &mut self.asm, self.counts);
-         let low = place.with(group.low);
--        let span = Span { len: (group.high - group.low) as u32, write: group.write };
-+        let span = Span { len: (group.high - group.low) as u32, write: access.write };
-         low.address(&mut self.asm);
+-        let span = Span { len: (group.high - group.low) as u16, write: group.write };
++        let span = Span { len: (group.high - group.low) as u16, write: access.write };
+         place.with(group.low).address(&mut self.asm);
          let at = self.passes(self.kept, span);
          let done = self.asm.here();

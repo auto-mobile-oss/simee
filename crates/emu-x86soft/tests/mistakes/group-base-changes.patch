@@ -3,12 +3,12 @@ Found by: x86gen tests::groups::what_is_in_a_group
 
 --- a/crates/emu-x86gen/src/group.rs
 +++ b/crates/emu-x86gen/src/group.rs
-@@ -110,7 +110,7 @@ impl Plan {
-             }
-             // The code after `stac` and `clac` looks in another table.
-             let all = matches!(d.shape.kind, Kind::Access(_));
--            for g in self.groups.iter_mut().filter(|g| all || writes & bit(g.base) != 0) {
-+            for g in self.groups.iter_mut().filter(|_| all) {
-                 g.open = false;
+@@ -118,7 +118,7 @@ impl Plan {
+                 // The code after `stac` and `clac` looks in another table.
+                 self.open = 0;
+             } else if self.open != 0 {
+-                self.open &= !d.shape.writes(&d.raw) | if by.is_some() { bit(RSP) } else { 0 };
++                self.open &= !0 | if by.is_some() { bit(RSP) } else { 0 };
              }
              guest += d.insn.len() as u16;
+         }
