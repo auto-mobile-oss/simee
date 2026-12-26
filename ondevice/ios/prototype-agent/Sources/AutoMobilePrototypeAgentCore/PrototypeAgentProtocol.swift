@@ -24,6 +24,11 @@ enum PrototypeAgentProtocol {
         "dismiss_prototype",
         "put_prototype_asset",
         "remove_prototype_asset",
+        "put_prototype_asset_begin",
+        "put_prototype_asset_chunk",
+        "put_prototype_asset_commit",
+        "put_prototype_asset_abort",
+        mediaCommitFileCapability,
         "get_prototype_status",
         patchRequest,
         patchCapability,
@@ -112,6 +117,9 @@ enum PrototypeAgentProtocol {
         advanceClockRequest,
         deadTapCapability,
     ]
+    /// `put_prototype_asset_commit` takes `file`, the name of a file the host left in the app's media folder
+    /// in place of chunks (#4053): only a host that shares the app's file system can.
+    static let mediaCommitFileCapability = "prototype_media_commit_file_v1"
     /// A same-id `show_prototype` replaces the prototype in place keeping pager pages and stack paths, and
     /// `reset: true` starts it fresh. Same name as the CtrlProxy capability; the host refuses
     /// `reset` on an agent that does not advertise it.
