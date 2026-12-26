@@ -27,7 +27,7 @@ use sim_core::scroll::WheelStopped;
 use sim_core::shot::{Lookup, ShotCache};
 use sim_core::vision::{self, VisionCommand, VisionState};
 use sim_core::worker::Workers;
-use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientation, StateWatch, StatusBar, WatchGesture};
+use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientation, StateWatch, WatchGesture};
 
 use crate::ios_logs::{LogPipe, LogSource, LogStreams};
 use crate::params::{
@@ -38,7 +38,7 @@ use crate::params::{
 use crate::pointer_mark::{self, PointerMark};
 use crate::refuse_early::{
     Route, TypeRequest, bundle_id, ca_debug_request, carplay_edge, exec_request, gesture_screen, key_usage, launch_flags, no_stock_keys,
-    open_url_route, opt_panel, select_request, status_bar_values, type_request, vision_command,
+    open_url_route, opt_panel, select_request, type_request, vision_command,
 };
 // The settle rule, its options and a result's load figures: shared with Android's `settle`.
 pub(crate) use crate::settle::options as settle_options;
@@ -2570,9 +2570,9 @@ const ASKS_FIRST: &str =
 /// unless approved already), so the link reaches the app as a universal link with no
 /// `apple-app-site-association` fetch. `app` is the app in the foreground once that app is in front
 /// (`route: app`), and `null` for `auto`, whose receiving app isn't known (#3135).
-fn open_url(s: &mut Session, p: &Value) -> Result<Value, String> {
+/// `open` hands the URL to the device: by CoreSimulator or `simctl` (`stock_settings.rs`).
+fn open_url(s: &mut Session, d: &Device, p: &Value, open: impl FnOnce(&Device, &str) -> Result<(), String>) -> Result<Value, String> {
     let url = need_str(p, "url")?;
-    let d = s.device(p)?;
     let route = open_url_route(p)?;
     let mut links = Value::Null;
     match route {
@@ -2585,13 +2585,13 @@ fn open_url(s: &mut Session, p: &Value) -> Result<Value, String> {
                 let set = sim_core::app_links::Call::parse(
                     &json!({"bundle_id": bundle, "action": "set", "domains": [domain], "state": "verified"}),
                 )?;
-                links = app_links(&d, &set)?;
+                links = app_links(d, &set)?;
             }
         }
     }
-    let read = |s: &mut Session| foreground(s, &d).ok().and_then(|f| f["bundle_id"].as_str().map(str::to_owned));
+    let read = |s: &mut Session| foreground(s, d).ok().and_then(|f| f["bundle_id"].as_str().map(str::to_owned));
     settle_home_press(&d.udid());
-    d.open_url(url).map_err(err)?;
+    open(d, url)?;
     // Only `route: app` knows which app to wait for; `auto` answers `app: null` at once.
     let wait_for = if let Route::App(bundle) = route { Some(bundle) } else { None };
     let deadline = Instant::now() + OPEN_URL_SETTLE;
@@ -6557,7 +6557,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(json!({"display": "carplay", "width": size.width, "height": size.height}))
         }
         // Universal links (#3052): `route: "app"` approves the app's domain in swcd first.
-        "open_url" => open_url(s, p),
+        "open_url" => stock_settings::open_url(s, p),
         // One path (#3052): swcd's database in process; simctl has no associated-domains command.
         "app_links" => crate::backend::run(
             "app_links",
@@ -6721,33 +6721,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             ),
         ),
         "push" => stock_settings::push(s, p),
-        "status_bar" => {
-            let read = crate::refuse_early::status_bar_read(p)?;
-            let device = s.device(p)?;
-            let now = device.status_bar().map_err(err)?;
-            let held = crate::refuse_early::StatusBarValues {
-                data_network: now.data_network,
-                wifi: now.wifi,
-                cellular: now.cellular,
-                operator: now.operator,
-                battery: now.battery,
-            };
-            if read {
-                return Ok(crate::refuse_early::status_bar_answer(now.time.as_deref(), &held));
-            }
-            let values = status_bar_values(p, &held)?;
-            let overrides = StatusBar {
-                time: str_param(p, "time").map(str::to_owned),
-                data_network: values.data_network,
-                wifi: values.wifi,
-                cellular: values.cellular,
-                operator: values.operator,
-                battery: values.battery,
-            };
-            device.override_status_bar(&overrides).map_err(err)?;
-            Ok(applied_answer(p, &crate::refuse_early::STATUS_BAR_KEYS))
-        }
-        "clear_status_bar" => ok(s.device(p)?.clear_status_bar()),
+        "status_bar" => stock_settings::status_bar(s, p),
+        "clear_status_bar" => stock_settings::clear_status_bar(s, p),
         "content_size" => stock_settings::content_size(s, p),
         // The pasteboard's plain text (#162), through the simctl helpers `type` pastes with. The
         // device is looked up first, so one the set lacks is named as every other method names it.

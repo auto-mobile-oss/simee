@@ -875,6 +875,53 @@ fn settings_native_and_stock_agree_on_ios() {
     call("appearance", json!({"mode": mode})).expect("mode put back");
 }
 
+/// `status_bar` set by each path and read by both, a half given alone kept over what is held,
+/// `clear_status_bar`, and `open_url` answering alike (#2451). The overrides in place go.
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn status_bar_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_UDID", "a booted simulator");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, backend: &str, mut p: Value| {
+        p["device"] = json!(udid);
+        if !backend.is_empty() {
+            p["backend"] = json!(backend);
+        }
+        sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {backend}: {e}"))
+    };
+    let read = || {
+        let run = parity("status_bar", &json!({"device": udid, "read": true}));
+        assert!(run.diffs.is_empty(), "native and stock disagree: {} / {}", run.native, run.stock);
+        run.native["overrides"].clone()
+    };
+    let all = json!({
+        "time": "9:41", "data_network": "5g-uwb", "wifi_mode": "searching", "wifi_bars": 2, "cellular_mode": "not-supported",
+        "cellular_bars": 3, "operator": "A, B: c", "battery_state": "discharging", "battery_level": 55
+    });
+    for backend in ["native", "stock"] {
+        call("clear_status_bar", backend, json!({}));
+        assert_eq!(read(), json!({}), "{backend} clears");
+        call("status_bar", backend, all.clone());
+        assert_eq!(read(), all, "{backend} sets");
+        call("status_bar", backend, json!({"wifi_bars": 1, "battery_state": "charged"}));
+        let mut next = all.clone();
+        (next["wifi_bars"], next["battery_state"]) = (json!(1), json!("charged"));
+        assert_eq!(read(), next, "{backend} keeps the half not given");
+    }
+    call("clear_status_bar", "native", json!({}));
+    let opened = ["native", "stock"].map(|backend| {
+        let mut r = call("open_url", backend, json!({"url": "prefs:root=General"}));
+        assert_eq!(r["backend_used"], backend);
+        r["backend_used"].take();
+        r
+    });
+    assert_eq!(opened[0], opened[1]);
+    call("terminate", "", json!({"bundle_id": "com.apple.Preferences"}));
+}
+
 /// `wake_and_unlock` on a simulator (#2450): the lock button locks it, and the native path (Home,
 /// a swipe up from the bottom edge) unlocks it; stock has no path, and a PIN is refused.
 #[test]

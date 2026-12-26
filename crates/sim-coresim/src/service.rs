@@ -12,6 +12,7 @@ use sim_core::boot_watch::{IfStuck, Overran, SERVICE, WATCHDOG, Watchdog, boot_c
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{apple_kind, apple_type_form_factor};
 use sim_core::hid::Orientation;
+use sim_core::ios_status_bar::StatusBar;
 use sim_core::platform::Platform;
 
 use crate::display::Display;
@@ -244,20 +245,6 @@ mod developer_dir_tests {
         assert!(msg.contains("/nonexistent/Xcode.app/Contents/SharedFrameworks/"), "{msg}");
         assert!(msg.contains("/nonexistent/Xcode.app/Contents/Developer/Library/PrivateFrameworks/"), "{msg}");
     }
-}
-
-/// Status bar overrides. Raw values follow the service's enums: data network 0 = hidden, 1 = Wi-Fi,
-/// 2 = 3G, 3 = 4G, 4 = LTE, 5 = LTE-A, 6 = LTE+, 7 = 5G, 8 = 5G+, 9 = 5G UWB, 10 = 5G UC; Wi-Fi and
-/// cellular modes 0 = not supported, 1 = searching, 2 = failed, 3 = active; battery state
-/// 0 = charging, 1 = charged, 2 = discharging.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StatusBar {
-    pub time: Option<String>,
-    pub data_network: Option<u64>,
-    pub wifi: Option<(u64, u64)>,
-    pub cellular: Option<(u64, u64)>,
-    pub operator: Option<String>,
-    pub battery: Option<(u64, u64)>,
 }
 
 /// Output of a process run inside the device.
@@ -967,6 +954,10 @@ pub enum SettingCall {
     ContentSize,
     ReadContentSize,
     Push,
+    OpenUrl,
+    StatusBar,
+    ReadStatusBar,
+    ClearStatusBar,
 }
 
 impl SettingCall {
@@ -978,6 +969,13 @@ impl SettingCall {
             SettingCall::ContentSize => sel!(setContentSizeCategory:error:),
             SettingCall::ReadContentSize => sel!(currentContentSizeCategory),
             SettingCall::Push => sel!(sendPushNotificationForBundleID:jsonPayload:error:),
+            SettingCall::OpenUrl => sel!(openURL:error:),
+            // One of five that came together.
+            SettingCall::StatusBar => sel!(overrideStatusBarTimeString:error:),
+            SettingCall::ReadStatusBar => {
+                sel!(currentStatusBarOverridesForTimeString:dataNetworkType:wiFiMode:wiFiBars:cellularMode:operatorName:cellularBars:batteryState:batteryLevel:showNotCharging:error:)
+            }
+            SettingCall::ClearStatusBar => sel!(clearStatusBarOverrides:error:),
         }
     }
 }

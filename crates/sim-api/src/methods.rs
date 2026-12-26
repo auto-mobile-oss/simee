@@ -1678,7 +1678,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "open_url",
-        "device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, set?",
+        "device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, backend?(auto|native|stock), set?",
         "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\"",
     ),
     (
@@ -1864,7 +1864,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "status_bar",
-        "device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?, read?; iOS: set?; Android: hide_notifications?:bool",
+        "device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?, read?; iOS: backend?(auto|native|stock), set?; Android: hide_notifications?:bool",
         "Override status bar. read: true sets nothing and answers {overridden, overrides}: on iOS the overrides in place, by the \
          parameters that set them; on Android whether demo mode is on, with overrides null, since SystemUI doesn't say what its \
          demo mode shows. Android: SystemUI's demo mode, which replaces the whole status bar: time as a time of day (HH:MM); \
@@ -1872,7 +1872,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Android's 0-4; searching and failed show no bars; charging and charged show the battery plugged in; no operator (the \
          demo status bar has no carrier name); hide_notifications hides the notification icons (false shows them)",
     ),
-    ("clear_status_bar", "device; iOS: set?", "Remove status bar overrides (Android: leaves demo mode)"),
+    ("clear_status_bar", "device; iOS: backend?(auto|native|stock), set?", "Remove status bar overrides (Android: leaves demo mode)"),
     (
         "content_size",
         "device, size?; iOS: backend?(auto|native|stock), set?",

@@ -204,6 +204,7 @@ pub mod ios_display;
 pub mod ios_error_text;
 pub mod ios_memory;
 pub mod ios_screen;
+pub mod ios_status_bar;
 pub mod ivf;
 pub mod journal;
 pub mod junit_xml;

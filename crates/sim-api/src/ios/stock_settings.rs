@@ -1,7 +1,9 @@
-//! `location`, `appearance`, `content_size` and `push` on iOS with two paths (#2451, #2428):
+//! `location`, `appearance`, `content_size`, `push`, `open_url`, `status_bar` and
+//! `clear_status_bar` on iOS with two paths (#2451, #2428):
 //!
 //! - native: CoreSimulator in process.
-//! - stock: `xcrun simctl location`, `ui appearance`, `ui content_size` and `push`.
+//! - stock: `xcrun simctl location`, `ui appearance`, `ui content_size`, `push`,
+//!   `openurl` and `status_bar`.
 //!
 //! Each of these changes the device, so `auto` runs stock only when native's check refuses: the
 //! CoreSimulator in use no longer has the call ([`Device::offers`]). Nothing has run by then.
@@ -14,8 +16,12 @@ use sim_core::platform::Platform;
 use sim_coresim::{Appearance, Device, SettingCall};
 
 use super::{Session, booted_with_simctl, simctl_for};
-use crate::params::{err, str_param};
-use crate::refuse_early::{content_size_request, location_request, push_request};
+use crate::params::{err, need_str, str_param};
+use crate::refuse_early::{
+    STATUS_BAR_KEYS, content_size_request, location_request, open_url_route, push_request, status_bar_answer, status_bar_read,
+    status_bar_values,
+};
+use sim_core::ios_status_bar::{self, StatusBar};
 
 /// How long one `simctl` run may take.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -199,6 +205,105 @@ pub(super) fn push(s: &mut Session, p: &Value) -> Result<Value, String> {
                 let file = file.display().to_string();
                 simctl(&d, "push", &[Some("push"), None, Some(bundle), Some(&file)]).map(|_| Value::Null).map_err(|e| failed(&d, e))
             },
+        ),
+    )
+}
+
+/// `open_url` on iOS by the path `backend` asks for: the same route and the same wait on both.
+pub(super) fn open_url(s: &mut Session, p: &Value) -> Result<Value, String> {
+    need_str(p, "url")?;
+    open_url_route(p)?;
+    crate::backend::run(
+        "open_url",
+        Platform::Ios,
+        p,
+        s,
+        |_| None,
+        (
+            |s: &mut Session| native_check(s, p, SettingCall::OpenUrl),
+            |s: &mut Session, d: Device| super::open_url(s, &d, p, |d, url| d.open_url(url).map_err(err)),
+        ),
+        (
+            |s: &mut Session| booted_with_simctl(s, p),
+            |s: &mut Session, d: Device| {
+                super::open_url(s, &d, p, |d, url| simctl(d, "openurl", &[Some("openurl"), None, Some(url)]).map(drop))
+            },
+        ),
+    )
+}
+
+/// The overrides in place, as `simctl status_bar list` says them.
+fn listed(d: &Device) -> Result<StatusBar, String> {
+    ios_status_bar::parse_list(&simctl(d, "status_bar list", &[Some("status_bar"), None, Some("list")])?)
+}
+
+/// `status_bar` on iOS by the path `backend` asks for. A set reads the overrides in place first: a
+/// value whose other half isn't given keeps the half it has.
+pub(super) fn status_bar(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let read = status_bar_read(p)?;
+    // Refused before a device is touched; what is held only fills in the halves.
+    status_bar_values(p, &StatusBar::default())?;
+    crate::backend::run(
+        "status_bar",
+        Platform::Ios,
+        p,
+        s,
+        |_| None,
+        (
+            |s: &mut Session| {
+                let d = native_check(s, p, SettingCall::ReadStatusBar)?;
+                if !read {
+                    d.offers(SettingCall::StatusBar).map_err(err)?;
+                }
+                Ok(d)
+            },
+            |_: &mut Session, d: Device| {
+                let held = d.status_bar().map_err(err)?;
+                if read {
+                    return Ok(status_bar_answer(&held));
+                }
+                d.override_status_bar(&status_bar_values(p, &held)?).map_err(err)?;
+                Ok(super::applied_answer(p, &STATUS_BAR_KEYS))
+            },
+        ),
+        (
+            |s: &mut Session| {
+                let d = booted_with_simctl(s, p)?;
+                let held = listed(&d)?;
+                let args = if read { Vec::new() } else { ios_status_bar::override_args(&status_bar_values(p, &held)?)? };
+                Ok((d, held, args))
+            },
+            |_: &mut Session, (d, held, args): (Device, StatusBar, Vec<String>)| {
+                if read {
+                    return Ok(status_bar_answer(&held));
+                }
+                // simctl refuses an `override` with nothing to set; there is nothing to do.
+                if !args.is_empty() {
+                    let mut all = vec![Some("status_bar"), None, Some("override")];
+                    all.extend(args.iter().map(|a| Some(a.as_str())));
+                    simctl(&d, "status_bar override", &all)?;
+                }
+                Ok(super::applied_answer(p, &STATUS_BAR_KEYS))
+            },
+        ),
+    )
+}
+
+/// `clear_status_bar` on iOS by the path `backend` asks for.
+pub(super) fn clear_status_bar(s: &mut Session, p: &Value) -> Result<Value, String> {
+    crate::backend::run(
+        "clear_status_bar",
+        Platform::Ios,
+        p,
+        s,
+        |_| None,
+        (
+            |s: &mut Session| native_check(s, p, SettingCall::ClearStatusBar),
+            |_: &mut Session, d: Device| d.clear_status_bar().map(|()| Value::Null).map_err(err),
+        ),
+        (
+            |s: &mut Session| booted_with_simctl(s, p),
+            |_: &mut Session, d: Device| simctl(&d, "status_bar clear", &[Some("status_bar"), None, Some("clear")]).map(|_| Value::Null),
         ),
     )
 }

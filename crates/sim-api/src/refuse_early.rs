@@ -20,6 +20,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sim_core::duo::Display;
 use sim_core::gesture::ScreenEdge;
+use sim_core::ios_status_bar::StatusBar;
 use sim_core::platform::Platform;
 
 use crate::params::{
@@ -123,7 +124,7 @@ const IOS: &[(&str, Early)] = &[
     }),
     ("location", |p| location_request(p).map(drop)),
     ("push", |p| push_request(p).map(drop)),
-    ("status_bar", |p| status_bar_read(p).and_then(|_| status_bar_values(p, &StatusBarValues::default())).map(drop)),
+    ("status_bar", |p| status_bar_read(p).and_then(|_| status_bar_values(p, &StatusBar::default())).map(drop)),
     ("content_size", |p| content_size_request(p).map(drop)),
     ("ca_debug", |p| ca_debug_request(p).map(drop)),
     ("exec", |p| exec_request(p).map(drop)),
@@ -354,18 +355,6 @@ pub(crate) fn exec_request(p: &Value) -> Result<&str, String> {
     need_str(p, "program")
 }
 
-/// What iOS `status_bar` overrides, by the number the service has for each name; `None` leaves an item
-/// as it is. The handler (macOS) reads every field.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct StatusBarValues {
-    pub data_network: Option<u64>,
-    pub wifi: Option<(u64, u64)>,
-    pub cellular: Option<(u64, u64)>,
-    pub operator: Option<String>,
-    pub battery: Option<(u64, u64)>,
-}
-
 /// What `status_bar` sets, on both platforms.
 pub(crate) const STATUS_BAR_KEYS: [&str; 10] = [
     "time",
@@ -393,11 +382,11 @@ pub(crate) fn status_bar_read(p: &Value) -> Result<bool, String> {
 
 /// `status_bar {read}`'s answer on iOS: the overrides in place, by the parameters that set them.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn status_bar_answer(time: Option<&str>, v: &StatusBarValues) -> Value {
+pub(crate) fn status_bar_answer(v: &StatusBar) -> Value {
     use sim_core::debug;
     let mut out = serde_json::Map::new();
     let name = |table: &[(&str, u64)], i: u64| table.iter().find(|(_, n)| *n == i).map_or_else(|| json!(i), |(name, _)| json!(name));
-    out.extend(time.map(|t| ("time".to_owned(), json!(t))));
+    out.extend(v.time.as_ref().map(|t| ("time".to_owned(), json!(t))));
     out.extend(v.data_network.map(|n| ("data_network".to_owned(), name(debug::IOS_DATA_NETWORKS, n))));
     for (what, unit, table, held) in [
         ("wifi_mode", "wifi_bars", debug::IOS_RADIO_MODES, v.wifi),
@@ -410,14 +399,14 @@ pub(crate) fn status_bar_answer(time: Option<&str>, v: &StatusBarValues) -> Valu
         }
     }
     out.extend(v.operator.as_ref().map(|o| ("operator".to_owned(), json!(o))));
-    json!({"overridden": !out.is_empty(), "overrides": out, "backend_used": "native"})
+    json!({"overridden": !out.is_empty(), "overrides": out})
 }
 
 /// `status_bar`'s values: names found in their tables, bars and a level within their bounds, and a
 /// time that reads as one. The service sets a radio's mode with its bars (and the operator), and a
 /// battery's state with its level: a part not given keeps what `held` (the overrides in force) has,
 /// else an active radio with full bars and a full battery off the charger (#4850).
-pub(crate) fn status_bar_values(p: &Value, held: &StatusBarValues) -> Result<StatusBarValues, String> {
+pub(crate) fn status_bar_values(p: &Value, held: &StatusBar) -> Result<StatusBar, String> {
     use sim_core::debug;
     let pick = |key: &str, table: &[(&str, u64)]| -> Result<Option<u64>, String> {
         match str_param(p, key) {
@@ -437,7 +426,8 @@ pub(crate) fn status_bar_values(p: &Value, held: &StatusBarValues) -> Result<Sta
         (mode.is_some() || level.is_some()).then(|| (mode.unwrap_or(m), level.unwrap_or(l)))
     };
     let (wifi_bars, cellular_bars, battery_level) = (level("wifi_bars", 3)?, level("cellular_bars", 4)?, level("battery_level", 100)?);
-    if let Some(time) = str_param(p, "time") {
+    let time = str_param(p, "time");
+    if let Some(time) = time {
         sim_core::input_check::status_time(time)?;
     }
     if p.get("hide_notifications").is_some_and(|v| !v.is_null()) {
@@ -453,7 +443,8 @@ pub(crate) fn status_bar_values(p: &Value, held: &StatusBarValues) -> Result<Sta
         .or_else(|| operator.as_ref().map(|_| held.cellular.unwrap_or(active)));
     // The service itself names a failed radio "No Service": not a name to keep for the next mode.
     let kept = || held.operator.clone().filter(|o| o != "No Service").unwrap_or_else(|| "Carrier".to_owned());
-    Ok(StatusBarValues {
+    Ok(StatusBar {
+        time: time.map(str::to_owned),
         data_network: pick("data_network", debug::IOS_DATA_NETWORKS)?,
         wifi: pair(pick("wifi_mode", debug::IOS_RADIO_MODES)?, wifi_bars, held.wifi, wifi_active),
         operator: operator.or_else(|| cellular.map(|_| kept())),
@@ -553,7 +544,7 @@ mod tests {
 
     #[test]
     fn a_status_bar_value_given_alone_is_applied_over_what_is_held() {
-        let unset = StatusBarValues::default();
+        let unset = StatusBar::default();
         let alone = |p: Value| status_bar_values(&p, &unset).expect("values");
         assert_eq!(alone(json!({"wifi_bars": 1})).wifi, Some((3, 1)));
         assert_eq!(alone(json!({"battery_level": 40})).battery, Some((0, 40)));
@@ -563,11 +554,11 @@ mod tests {
         // `simctl`'s own defaults: full bars, and "Carrier".
         let searching = alone(json!({"cellular_mode": "searching"}));
         assert_eq!((searching.cellular, searching.operator.as_deref()), (Some((1, 4)), Some("Carrier")));
-        let failed = StatusBarValues { cellular: Some((2, 4)), operator: Some("No Service".into()), ..StatusBarValues::default() };
+        let failed = StatusBar { cellular: Some((2, 4)), operator: Some("No Service".into()), ..StatusBar::default() };
         let back = status_bar_values(&json!({"cellular_mode": "active"}), &failed).expect("values");
         assert_eq!((back.cellular, back.operator.as_deref()), (Some((3, 4)), Some("Carrier")));
         // The rest of the item stays as it was, the operator too.
-        let held = StatusBarValues { cellular: Some((1, 4)), battery: Some((1, 55)), ..bars };
+        let held = StatusBar { cellular: Some((1, 4)), battery: Some((1, 55)), ..bars };
         let next = status_bar_values(&json!({"cellular_bars": 0, "battery_state": "charged"}), &held).expect("values");
         assert_eq!((next.cellular, next.operator.as_deref(), next.battery), (Some((1, 0)), Some("QA"), Some((2, 55))));
         assert_eq!((next.wifi, next.data_network), (None, None));
@@ -577,7 +568,7 @@ mod tests {
     #[test]
     fn status_bar_names_have_simctls_numbers() {
         use sim_core::debug::{BATTERY_STATES, DATA_NETWORKS, IOS_BATTERY_STATES, IOS_DATA_NETWORKS, IOS_RADIO_MODES, RADIO_MODES};
-        let value = |p: Value| status_bar_values(&p, &StatusBarValues::default()).expect("values");
+        let value = |p: Value| status_bar_values(&p, &StatusBar::default()).expect("values");
         assert_eq!(value(json!({"data_network": "5g"})).data_network, Some(11));
         assert_eq!(value(json!({"data_network": "3g"})).data_network, Some(6));
         assert_eq!(value(json!({"battery_state": "charging"})).battery, Some((1, 100)));
@@ -590,14 +581,14 @@ mod tests {
 
     #[test]
     fn a_status_bar_read_names_each_override_as_it_is_set() {
-        let unset = StatusBarValues::default();
+        let unset = StatusBar::default();
         let set = json!({"data_network": "lte", "wifi_mode": "active", "wifi_bars": 2, "battery_state": "charged", "battery_level": 80});
-        let answer = status_bar_answer(Some("9:41"), &status_bar_values(&set, &unset).expect("values"));
-        let mut overrides = set;
-        overrides["time"] = json!("9:41");
-        assert_eq!(answer, json!({"overridden": true, "overrides": overrides, "backend_used": "native"}));
-        let none = status_bar_answer(None, &status_bar_values(&json!({}), &unset).expect("none"));
-        assert_eq!(none, json!({"overridden": false, "overrides": {}, "backend_used": "native"}));
+        let mut set = set;
+        set["time"] = json!("9:41");
+        let answer = status_bar_answer(&status_bar_values(&set, &unset).expect("values"));
+        assert_eq!(answer, json!({"overridden": true, "overrides": set}));
+        let none = status_bar_answer(&status_bar_values(&json!({}), &unset).expect("none"));
+        assert_eq!(none, json!({"overridden": false, "overrides": {}}));
         assert!(crate::outputs::conforms(&crate::output_schema("status_bar").expect("schema"), &answer), "{answer}");
         assert_eq!(status_bar_read(&json!({"read": true})), Ok(true));
         assert_eq!(status_bar_read(&json!({"read": false, "time": "9:41"})), Ok(false));

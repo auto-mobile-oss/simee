@@ -42,11 +42,12 @@ pub use hinge::{HingeRelay, RELAY_ENTITLEMENTS, RELAY_SOURCE};
 pub use launchctl::{LAUNCHCTL_SOURCE, LaunchctlHelper};
 pub use pasteboard::{Contents as PasteboardContents, Pasteboard};
 pub use service::{
-    Appearance, BootOptions, CONNECT_WITHIN, Context, Device, ExecOutput, Running, SendDevice, SettingCall, StateWatch, StatusBar,
-    connect_within, developer_dir,
+    Appearance, BootOptions, CONNECT_WITHIN, Context, Device, ExecOutput, Running, SendDevice, SettingCall, StateWatch, connect_within,
+    developer_dir,
 };
 pub use sim_core::frame::Frame;
 pub use sim_core::hid::{Direction, Orientation, WatchGesture};
+pub use sim_core::ios_status_bar::StatusBar;
 pub use surface_port::{SurfaceInbox, SurfaceOutbox, SurfaceRing};
 pub use watch::FileWatch;
 

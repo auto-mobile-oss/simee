@@ -860,7 +860,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     // The fields the call set, as given, and the path that set them.
     (
         "status_bar",
-        "null | {backend_used: \"native\"} | {overridden: boolean, overrides: object|null, backend_used?: \"native\"}",
+        "null | {backend_used: \"native\"|\"stock\", fallback_reason?: string} | {overridden: boolean, overrides: object|null, \
+         backend_used?: \"native\"|\"stock\", fallback_reason?: string}",
     ),
     ("clear_status_bar", "null"),
     (
