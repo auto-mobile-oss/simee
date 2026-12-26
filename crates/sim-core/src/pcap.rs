@@ -3,8 +3,7 @@
 //! The NAT hands each Ethernet frame to a [`SharedCapture`]; with none running that costs one
 //! atomic load.
 
-use std::io::{self, Read as _, Write};
-use std::path::Path;
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -41,7 +40,10 @@ pub fn record(out: &mut Vec<u8>, at: Duration, frame: &[u8]) {
 /// Opens `path` for a capture: made for the owner only, or emptied when it is an earlier capture
 /// or already empty. Anything else that is there is refused, so a mistyped path never costs a disk
 /// image (stock overwrites it).
-pub fn create(path: &Path) -> io::Result<std::fs::File> {
+#[cfg(any(unix, windows))]
+pub fn create(path: &std::path::Path) -> io::Result<std::fs::File> {
+    use std::io::Read as _;
+
     use crate::hostfs::OpenOptionsExt as _;
     match std::fs::File::open(path) {
         Ok(f) => {

@@ -1918,11 +1918,9 @@ impl std::fmt::Display for BootPlan {
 /// What the guest's NATs start with (#3596): `-dns-server`'s servers, the HTTP proxy, and
 /// `-tcpdump`'s capture, running from the first packet.
 fn nat_flows(opts: &Opts) -> Result<sim_core::network::NatFlows> {
-    let flows = sim_core::network::NatFlows {
-        dns_servers: dns_servers(&opts.dns_servers, |m| eprintln!("emu: {m}")),
-        proxy: http_proxy(opts.http_proxy.as_deref(), std::env::var("http_proxy").ok().as_deref()),
-        ..Default::default()
-    };
+    let mut flows = sim_core::network::NatFlows::default();
+    flows.dns_servers = dns_servers(&opts.dns_servers, |m| eprintln!("emu: {m}"));
+    flows.proxy = http_proxy(opts.http_proxy.as_deref(), std::env::var("http_proxy").ok().as_deref());
     if let Some(path) = &opts.tcpdump {
         sim_core::pcap::create(path)
             .and_then(|f| flows.capture.start(Box::new(f)))
