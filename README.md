@@ -94,8 +94,8 @@ To boot x86_64 images faster, emu changes two bytes of Android's `/init`, in mem
 Software mode, for cloud and CI machines with no `/dev/kvm` and no GPU: emu runs the guest on simee's own
 x86-64 CPU, a translator in its own process, with no QEMU (from the release after v0.5.1; v0.5.1 uses QEMU).
 It is new. Three crashes of apps in guests are unexplained
-([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)), and some work, such as starting programs from
-`adb shell`, is slower than in QEMU: [the limits](docs/android.md#limits-of-simees-own-cpu).
+([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)), and some work, such as random loads in a
+large area of memory, is slower than in QEMU: [the limits](docs/android.md#limits-of-simees-own-cpu).
 `EMU_X86_BOARD=qemu` goes back to QEMU for one release.
 
 It has no published numbers yet ([what is owed](docs/benchmarks-pending.md)). These are QEMU's, with emu's
