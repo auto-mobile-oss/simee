@@ -91,6 +91,7 @@ pub mod content_provider;
 pub mod content_seed;
 pub mod contrast;
 pub mod coordinate_space;
+#[cfg(not(target_family = "wasm"))]
 pub mod core_data;
 pub mod coresim_leftovers;
 pub mod crop;
