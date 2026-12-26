@@ -134,7 +134,8 @@ jobs:
           bins/a/timed -provision 36 -tag default -abi x86_64 -no-renderer
           bins/a/timed -provision 36 -tag default -abi x86_64 -no-renderer -accel off
           bins/a/timed -create-avd bench -sysdir system-images/android-36/default/x86_64 -no-golden
-          bins/a/timed -provision-renderer
+          # Each build runs with the renderer it pins; without it, it takes SwiftShader and no arm compares.
+          for each in bins/*/timed; do "$each" -provision-renderer; done
           "$ANDROID_HOME/platform-tools/adb" start-server
       - name: Boots
         if: steps.probe.outputs.counts == 'yes'
