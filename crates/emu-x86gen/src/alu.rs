@@ -785,6 +785,11 @@ impl Gen<'_> {
     pub fn after(&mut self, d: &Decoded, source: Option<Source>) {
         if matches!(d.shape.flags, Effect::Full | Effect::Part) {
             given(&self.asm);
+            let o = d.raw.opcode;
+            self.counts.set_by = u32::from(o.byte)
+                | u32::from(o.map) << 8
+                | u32::from(d.raw.modrm >> 3 & 7) << 12
+                | u32::from(d.shape.memory.is_some()) << 16;
             self.flags = Flags { host: true, saved: false, source };
         } else {
             self.flags.after_change(d.shape.writes(&d.raw));
@@ -991,6 +996,7 @@ impl Gen<'_> {
     }
 
     pub fn move_stack(&mut self, by: i32) {
+        self.moved = self.moved.wrapping_add(by);
         self.asm.lea(STACK, Address { base: Some(STACK), index: None, disp: by }, 8);
     }
 

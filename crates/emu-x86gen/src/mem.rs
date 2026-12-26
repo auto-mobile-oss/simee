@@ -233,6 +233,38 @@ pub(crate) struct Miss {
 }
 
 impl Gen<'_> {
+    /// TEMPORARY. Whether an earlier check of the block could have been this one's too, and counts it.
+    fn covered(&mut self, place: Place, access: Access) -> bool {
+        let (stack, base, at) = match place {
+            Place::Stack(disp) => (true, 4, self.moved.wrapping_add(disp)),
+            Place::Other(sum) => match sum.simple() {
+                Some((base, disp)) => (false, base, disp),
+                None => return false,
+            },
+            _ => return false,
+        };
+        if access.locked {
+            return false;
+        }
+        let near = |s: &crate::Seen| s.base == base && s.at.abs_diff(at) < 512;
+        let ahead = self.seen.iter().any(near);
+        let covered = self.seen.iter().any(|s| near(s) && (s.write || !access.write));
+        let first = self.seen.iter_mut().find(|s| near(s));
+        let group = first.is_some_and(|s| !std::mem::replace(&mut s.used, true));
+        let c = &mut self.counts;
+        let (of, of_ahead, groups) = if stack {
+            (&mut c.stack_covered, &mut c.stack_covered_ahead, &mut c.stack_groups)
+        } else {
+            (&mut c.table_covered, &mut c.table_covered_ahead, &mut c.table_groups)
+        };
+        *of += u64::from(covered);
+        *of_ahead += u64::from(ahead);
+        *groups += u64::from(group);
+        // One group a stretch: what isn't the first of its own stretch joins it.
+        self.seen.push(crate::Seen { base, at, write: access.write, used: ahead });
+        ahead
+    }
+
     /// Checks an access and returns its operand on the host. Before anything of the instruction has
     /// changed the guest's state. Changes both scratch registers and the host's flags.
     pub fn check(&mut self, place: Place, access: Access) -> Rm {
@@ -250,7 +282,15 @@ impl Gen<'_> {
         if matches!(place, Place::Bit(..)) {
             self.flags.recorded(&mut self.asm, self.counts);
         }
+        let covered = self.covered(place, access);
+        self.counts.why = match place {
+            _ if covered => 4,
+            Place::Stack(_) => 2,
+            Place::Fixed(_) => 3,
+            _ => 1,
+        };
         self.flags.clobber(self.kept || matches!(place, Place::Bit(..)), &mut self.asm, self.counts);
+        self.counts.why = 0;
         let tag = if access.write { WRITE_TAG } else { READ_TAG };
         let limit = PAGE as u32 - u32::from(access.size);
         let was = self.asm.turn(match place {

@@ -192,6 +192,18 @@ pub struct Counts {
     pub restored: u64,
     /// Polls that left the flags alone.
     pub flagless: u64,
+    /// TEMPORARY. The block's number and one more, 0 for none.
+    pub block: u32,
+    /// The instruction that set the flags last: its opcode, map and digit.
+    pub set_by: u32,
+    /// What is about to change them: 1 table, 2 stack, 3 fixed, 4 the ones an earlier check covers, 5 a poll, 0 another.
+    pub why: u32,
+    pub table_covered: u64,
+    pub table_covered_ahead: u64,
+    pub table_groups: u64,
+    pub stack_covered: u64,
+    pub stack_covered_ahead: u64,
+    pub stack_groups: u64,
 }
 
 /// Every place the guest's flags can be had from now. One of them at least, unless nothing will look.
@@ -238,6 +250,7 @@ impl Flags {
             counts.recoverable += 1;
         } else {
             counts.saved += 1;
+            crate::size::saved(counts.block, counts.set_by, counts.why);
             let was = asm.turn(Part::Flags);
             save(asm);
             asm.turn(was);

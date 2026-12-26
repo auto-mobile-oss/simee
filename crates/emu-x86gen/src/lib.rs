@@ -421,6 +421,8 @@ fn generate_any(
         held: false,
         x87: false,
         fenced: false,
+        moved: 0,
+        seen: Vec::new(),
         cold,
     };
     if shared {
@@ -428,6 +430,8 @@ fn generate_any(
     }
     g.tally_block(&block);
     let counted = g.count_runs();
+    g.counts.block = counted.map_or(0, |n| n + 1);
+    g.counts.set_by = u32::MAX;
     let stood = *g.counts;
     if let Some(b) = beyond {
         g.goes_on(&b, block[0].insn.len() - source.len());
@@ -444,6 +448,7 @@ fn generate_any(
                 g.let_go();
             }
         }
+        g.forget(d);
         g.guest += d.insn.len() as u16;
     }
     // Of its own page.
@@ -568,10 +573,43 @@ struct Gen<'a> {
     x87: bool,
     /// The block has had an `lfence` or `mfence`.
     fenced: bool,
+    /// TEMPORARY. How far rsp is from where it was, and the accesses that a check can still be shared with.
+    moved: i32,
+    seen: Vec<Seen>,
     cold: Vec<OutOfLine>,
 }
 
+/// TEMPORARY.
+struct Seen {
+    base: u8,
+    at: i32,
+    write: bool,
+    used: bool,
+}
+
 impl Gen<'_> {
+    /// TEMPORARY. Drops the accesses whose base the instruction changed, except where rsp moved by a known distance.
+    fn forget(&mut self, d: &Decoded) {
+        let mut writes = d.shape.writes(&d.raw);
+        let o = d.raw.opcode;
+        if matches!(d.shape.kind, Kind::Access(_)) {
+            self.seen.clear();
+        }
+        let steps = matches!(d.shape.kind, Kind::Push(_) | Kind::Pop | Kind::PopTo | Kind::PushFlags | Kind::PopFlags);
+        if steps && !(d.shape.kind == Kind::Pop && d.shape.rm == regs::RSP) {
+            writes &= !(1 << regs::RSP);
+        } else if writes & 1 << regs::RSP != 0 {
+            // add or sub rsp, constant
+            let digit = d.raw.modrm >> 3 & 7;
+            if o.map == 0 && o.w && matches!(o.byte, 0x81 | 0x83) && d.raw.modrm >= 0xc0 && matches!(digit, 0 | 5) {
+                let by = d.raw.value(d.shape.imm) as i32;
+                self.moved = self.moved.wrapping_add(if digit == 0 { by } else { by.wrapping_neg() });
+                writes &= !(1 << regs::RSP);
+            }
+        }
+        self.seen.retain(|s| writes & 1 << s.base == 0);
+    }
+
     /// Counts the block's runs, in its own word.
     fn count_runs(&mut self) -> Option<u32> {
         let (n, at) = size::block()?;
@@ -604,6 +642,14 @@ impl Gen<'_> {
             cold_at,
             outer_at,
             (c.saved - stood.saved) as u32,
+            (c.table_covered - stood.table_covered) as u32,
+            (c.table_covered_ahead - stood.table_covered_ahead) as u32,
+            (c.table_groups - stood.table_groups) as u32,
+            (c.stack_covered - stood.stack_covered) as u32,
+            (c.stack_covered_ahead - stood.stack_covered_ahead) as u32,
+            (c.stack_groups - stood.stack_groups) as u32,
+            (c.restored - stood.restored) as u32,
+            (c.recomputed - stood.recomputed) as u32,
         ];
         w[size::PARTS..].copy_from_slice(&more);
         size::describe(n, &w);

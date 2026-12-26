@@ -102,7 +102,9 @@ impl Gen<'_> {
             let on = self.asm.here();
             self.out_of_line(Cold::Poll { at, on, spared: true });
         } else {
+            self.counts.why = 5;
             self.flags.clobber(checked, &mut self.asm, self.counts);
+            self.counts.why = 0;
             self.asm.alu_imm(Alu::Cmp, request, 0, 4);
             let at = self.asm.jcc(NE);
             let on = self.asm.here();
@@ -209,6 +211,7 @@ impl Gen<'_> {
         given(&self.asm);
         let was = self.asm.turn(Part::Outer);
         let at = self.asm.here();
+        self.asm.mark(Path::Outer);
         let table = if self.key.mode.cpl() == 3 { area::USER_PAGES } else { area::KERNEL_PAGES };
         self.tally(Tally::Outer, 1);
         self.asm.mov(SCRATCH2, RCX);

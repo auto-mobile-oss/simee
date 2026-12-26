@@ -31,9 +31,10 @@ pub(crate) enum Part {
 }
 pub const PARTS: usize = 18;
 /// Words of 4 bytes a block: the parts, then what `Block` has.
-pub const WORDS: usize = PARTS + 14;
+pub const WORDS: usize = PARTS + 22;
 const BLOCKS: usize = 6 << 20;
 const PATHS: usize = 80 << 20;
+const SAVES: usize = 16 << 20;
 
 /// A path out of line that can be marked as used.
 #[derive(Clone, Copy)]
@@ -48,6 +49,8 @@ pub(crate) enum Path {
     OuterWrong,
     ReturnedElsewhere,
     Interpret,
+    /// The entry from another page.
+    Outer,
 }
 
 struct Logs {
@@ -57,6 +60,8 @@ struct Logs {
     paths: Box<[AtomicU8]>,
     block: AtomicU32,
     path: AtomicU32,
+    saves: Box<[AtomicU64]>,
+    save: AtomicU32,
 }
 
 fn logs() -> Option<&'static Logs> {
@@ -69,6 +74,8 @@ fn logs() -> Option<&'static Logs> {
             paths: (0..PATHS).map(|_| AtomicU8::new(0)).collect(),
             block: AtomicU32::new(0),
             path: AtomicU32::new(0),
+            saves: (0..SAVES).map(|_| AtomicU64::new(0)).collect(),
+            save: AtomicU32::new(0),
         })
     })
     .as_ref()
@@ -87,6 +94,17 @@ pub(crate) fn path(what: Path) -> Option<(u64, u8)> {
     let to = l.paths.get(l.path.fetch_add(1, Relaxed) as usize)?;
     to.store(what as u8, Relaxed);
     Some((to.as_ptr().addr() as u64, what as u8 | 0x80))
+}
+
+/// Flags saved in block `block - 1`, set by the instruction `by`, because of `why`.
+pub(crate) fn saved(block: u32, by: u32, why: u32) {
+    if block == 0 {
+        return;
+    }
+    let Some(l) = logs() else { return };
+    if let Some(to) = l.saves.get(l.save.fetch_add(1, Relaxed) as usize) {
+        to.store(u64::from(block - 1) << 32 | u64::from(why) << 24 | u64::from(by & 0xff_ffff), Relaxed);
+    }
 }
 
 pub(crate) fn describe(n: u32, words: &[u32; WORDS]) {
@@ -113,4 +131,6 @@ pub fn dump() {
     l.runs[..blocks].iter().for_each(|r| put(&r.load(Relaxed).to_le_bytes()));
     l.words[..blocks * WORDS].iter().for_each(|w| put(&w.load(Relaxed).to_le_bytes()));
     l.paths[..paths].iter().for_each(|p| put(&[p.load(Relaxed)]));
+    let saves = (l.save.load(Relaxed) as usize).min(SAVES);
+    l.saves[..saves].iter().for_each(|s| put(&s.load(Relaxed).to_le_bytes()));
 }
