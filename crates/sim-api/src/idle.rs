@@ -105,17 +105,15 @@ fn setup_error(e: String, begun: Instant, timeout: Duration, step: &str) -> Stri
     }
 }
 
-/// A frame report read's failure, told apart (#4653, #4679): an adb timeout of a read given `left`,
+/// A frame report read's failure, told apart (#4653, #4679): an adb timeout (of the command, or of
+/// adbd taking it, as on a guest busy starting an app) of a read given `left`,
 /// which is all the wait had (under the adb query deadline), is a read cut short
 /// ([`sim_core::idle::ReadError::CutShort`]; `wait_calm` says from the time it had whether it hung
 /// or the wait ran out); anything else, a hang past the query deadline and a real adb failure
 /// included, is reported as adb said it.
 fn read_error(e: String, left: Duration, query: Duration) -> sim_core::idle::ReadError {
-    if sim_android::mem::timed_out(&e) && left <= query {
-        sim_core::idle::ReadError::CutShort
-    } else {
-        sim_core::idle::ReadError::Failed(e)
-    }
+    let timed_out = sim_android::mem::timed_out(&e) || e.contains(sim_android::adb::native::OPEN_TIMED_OUT);
+    if timed_out && left <= query { sim_core::idle::ReadError::CutShort } else { sim_core::idle::ReadError::Failed(e) }
 }
 
 /// What `criterion: jank` asks of a guest, each question given at most `limit` (and never more than
@@ -572,6 +570,10 @@ mod tests {
         for left in [1, 59, 92, 120, 139, 3000] {
             assert_eq!(read_error(timeout("92.49"), ms(left), ms(10_000)), CutShort, "left {left}");
         }
+        // adbd hadn't taken the command yet.
+        let opening = "`adb -s emulator-5554 shell dumpsys gfxinfo com.x` timed out waiting for adbd; stopped it";
+        assert_eq!(read_error(opening.into(), ms(92), ms(10_000)), CutShort);
+        assert_eq!(read_error(opening.into(), ms(30_000), ms(10_000)), Failed(opening.into()));
         // The adb query deadline ended it, not the wait: a hung adb.
         assert_eq!(read_error(timeout("10000"), ms(30_000), ms(10_000)), Failed(timeout("10000")));
         // Not a timeout.
