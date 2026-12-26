@@ -3265,7 +3265,9 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
   (#4726). In the ANR's trace the render thread is in that wait, called by ANGLE as it destroys a window. Of 23 fresh
   boots with the shipped driver 8 hung (3 of 16 on a quiet 4-CPU runner, 5 of 7 with four busy loops beside it), and
   Android said so in 3. With the fix (`FENCE_WAIT_WEAR34_X86`) none of 23 did, nor did 23 of Wear OS 36. The
-  phones' and Automotive's driver has the same code in `libandroidemu.so`, and gets the same fix.
+  phones' and Automotive's driver has the same code in `libandroidemu.so`, and gets the same fix. A test program that
+  waits on an imported sync fd in a loop hung within seconds in 15 of 15 runs on the three phone images, Automotive and Wear
+  OS, and in none of 15 with the fix.
 - `EMU_GUEST_EGL=angle` boots a refused image as it is. `EMU_GUEST_EGL=emulation` and `-feature -GuestAngle`
   take any image off its ANGLE, so on Linux `emu` refuses the boot and names the setting to remove.
 - **When the fix can't be applied** (another build of the file, or `-writable-system`), `emu` says at
