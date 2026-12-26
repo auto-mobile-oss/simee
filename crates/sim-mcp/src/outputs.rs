@@ -61,6 +61,7 @@ const FILES: &[(&str, Option<&[&str]>)] = &[
     ("plan_suite", Some(&["report"])),
     ("profile_vm", Some(&["raw", "folded", "trace"])),
     ("pull_file", Some(&["host_path"])),
+    ("record_stop", Some(&["path"])),
     ("recording_export", Some(&["path"])),
     ("recording_frame", Some(&["path"])),
     ("scene_record", Some(&["path"])),
@@ -94,6 +95,8 @@ impl Drop for Kept {
 pub struct Outputs {
     dir: Option<PathBuf>,
     inline_max: usize,
+    /// Where a call in a broker session leaves a file of this name ([`sim_api::session_output`]).
+    session: fn(&Value, &str) -> Option<PathBuf>,
     kept: Mutex<VecDeque<Kept>>,
 }
 
@@ -145,7 +148,7 @@ impl Outputs {
         if let Some(dir) = &dir {
             sweep(dir);
         }
-        Outputs { dir, inline_max, kept: Mutex::default() }
+        Outputs { dir, inline_max, session: sim_api::session_output, kept: Mutex::default() }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<Kept>> {
@@ -213,14 +216,22 @@ impl Outputs {
             serde_json::to_vec(value)
         }
         .ok()?;
-        let path = self.dir.as_ref()?.join(format!("{tool}-{}.json", crate::tasks::new_id()));
+        let name = format!("{tool}-{}.json", crate::tasks::new_id());
+        // A session's artifacts are its client's to keep and delete.
+        let session = (self.session)(args, &name);
+        let ours = session.is_none();
+        let path = match session {
+            Some(path) => path,
+            None => self.dir.as_ref()?.join(name),
+        };
         sim_core::private_file::write(&path, &json).map_err(|e| eprintln!("simee mcp: {e}; the result is sent inline")).ok()?;
-        let link = self.keep(owner, tool, args, path.clone(), true, format!("{tool} result"))?;
+        let link = self.keep(owner, tool, args, path.clone(), ours, format!("{tool} result"))?;
         let uri = link["uri"].as_str()?;
         let text = format!(
-            "The full result is {} bytes of JSON, kept for an hour: read the resource {uri} (add ?offset=…&length=… for a part), or on \
+            "The full result is {} bytes of JSON, kept {}: read the resource {uri} (add ?offset=…&length=… for a part), or on \
              this host the file {}. structuredContent holds it with its lists emptied and its long texts cut.",
             json.len(),
+            if ours { "for an hour" } else { "in the session's artifacts" },
             path.display()
         );
         Some((link, text, residue(value, schema)))
@@ -357,6 +368,29 @@ mod tests {
         let mut result = tools::result(tool, Ok(value), Era::Modern);
         outputs.attach("me", tool, &json!({}), &tools::output_schema(tool, Era::Modern), &mut result);
         result
+    }
+
+    #[test]
+    fn a_big_result_in_a_session_goes_to_its_artifacts() {
+        let (dir, art) = (Scratch::new("simee-outputs-own"), Scratch::new("simee-outputs-session"));
+        let to: &'static Path = Box::leak(art.join("").into_boxed_path());
+        static ART: OnceLock<&'static Path> = OnceLock::new();
+        ART.get_or_init(|| to);
+        let mut outputs = Outputs::at(Some(dir.join("")), 100);
+        outputs.session = |p, name| (p["owner"] == "session:s1").then(|| ART.get().expect("set").join(name));
+        let value = json!({"nodes": ["x".repeat(400)]});
+        let run = |outputs: &Outputs, args: Value| {
+            let mut result = tools::result("observe", Ok(value.clone()), Era::Modern);
+            outputs.attach("me", "observe", &args, &tools::output_schema("observe", Era::Modern), &mut result);
+            result["content"][0]["text"].as_str().expect("text").to_owned()
+        };
+        let text = run(&outputs, json!({"device": "a", "owner": "session:s1"}));
+        assert!(text.contains(&art.join("").display().to_string()) && text.contains("in the session's artifacts"), "{text}");
+        assert!(run(&outputs, json!({"device": "a"})).contains("kept for an hour"));
+        drop(outputs);
+        let left: Vec<_> = std::fs::read_dir(art.join("")).expect("dir").flatten().map(|f| f.path()).collect();
+        assert_eq!(left.len(), 1, "the session keeps its file");
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&left[0]).expect("file")).expect("json"), value);
     }
 
     fn link(result: &Value) -> String {

@@ -705,6 +705,9 @@
           "image_width": {
             "type": "number"
           },
+          "path": {
+            "type": "string"
+          },
           "width": {
             "type": "number"
           }

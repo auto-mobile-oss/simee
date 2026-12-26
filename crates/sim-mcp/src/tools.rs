@@ -39,6 +39,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "car_start",
     // Boots a device when none matching is running (#3434).
     "session_open",
+    // Resets the device, and on iOS waits up to 25 s for a crash report when the session captures them (#4283).
+    "session_close",
     // Installs Android Auto's splits (a large app): copying and optimizing take seconds (#3354).
     "car_prepare",
     // `await_event` waits up to 300 s for a prototype's tap or input (#3330).
@@ -757,7 +759,7 @@ fn output(tool: &str) -> Value {
         // The image is a block; the structure is the screen's size, and a shaped image's format
         // and size.
         "screenshot" => json!({"type": "object", "properties": {"width": number, "height": number, "format": {"type": "string"},
-            "image_width": number, "image_height": number}, "required": ["width", "height"]}),
+            "image_width": number, "image_height": number, "path": {"type": "string"}}, "required": ["width", "height"]}),
         _ => api_output(tool).unwrap_or_else(|| json!({})),
     };
     if tool == "recording_frame"
@@ -1162,7 +1164,7 @@ pub fn result_with(name: &str, outcome: Result<Value, String>, era: Era, short_t
     {
         // The structure is everything but the bytes: the screen's size, and a shaped image's
         // format and size (#200).
-        let meta: serde_json::Map<String, Value> = ["width", "height", "format", "image_width", "image_height"]
+        let meta: serde_json::Map<String, Value> = ["width", "height", "format", "image_width", "image_height", "path"]
             .into_iter()
             .filter_map(|k| Some((k.to_owned(), value.get(k)?.clone())))
             .collect();
