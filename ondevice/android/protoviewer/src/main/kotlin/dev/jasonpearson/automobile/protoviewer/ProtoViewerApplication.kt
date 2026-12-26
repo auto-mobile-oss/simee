@@ -107,6 +107,7 @@ class ProtoViewerApplication : Application() {
         settings =
           SharedPreferencesSettingsStore(app.getSharedPreferences("settings", MODE_PRIVATE)),
         blocklist = blocklist,
+        terms = SharedPreferencesTermsAcceptance(app.getSharedPreferences("terms", MODE_PRIVATE)),
         webDataWiper = AndroidPrototypeWebDataWiper(app),
         imageContext = app,
       )
@@ -170,6 +171,8 @@ class ProtoViewerServices(
     ::AndroidLocalNetworkPermission,
   val localNetworkGrant: LocalNetworkGrant = AndroidLocalNetworkGrant,
   val blocklist: ContentBlocklist,
+  val terms: TermsAcceptance = MemoryTermsAcceptance(),
+  val exportUris: ExportUris = FileProviderExportUris,
   private val webDataWiper: PrototypeWebDataWiper = PrototypeWebDataWiper {},
   imageContext: Context? = null,
 ) {

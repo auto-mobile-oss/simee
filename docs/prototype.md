@@ -96,6 +96,28 @@ next `show`. `status` reports the module's mode as `simulated`, and events and c
 this way carry `simulated: true`. A value the module doesn't have, or one out of range, is refused and
 changes nothing.
 
+## ProtoViewer
+
+ProtoViewer (`ondevice/android/protoviewer`) opens prototypes other people send, so it has two rules a
+developer tool wouldn't need (#4065). Both are Android only so far: iOS waits for its app (#4052).
+
+- **Terms before the first share.** The first Share shows a dialog that links to the terms of use; Accept
+  and share records the accepted version (`TERMS_VERSION`) and shares, and later shares don't ask. Cancel
+  shares nothing and the next Share asks again. Importing never asks. The library's settings rows open the
+  same page, which is bundled (`res/raw/terms_of_use.txt`) and needs no network. Raise `TERMS_VERSION` with
+  a material change to the text, and every user is asked once more.
+- **A web view held to its page.** In a release build (one that isn't debuggable) a `webView` loads the URL
+  its spec authored, that URL's redirects, a new `url` from state or data, `webview.back` and `webview.reload`.
+  Links to a `#fragment` of the page work. Any other link and every form is blocked, inside `allowedOrigins`
+  too: the status key reads `blocked` and `onBlockedNavigation` runs. A link the user tapped also opens in
+  the browser when it is `http` or `https` to a public host without credentials; a form never does, since
+  its URL can carry what was typed. Frames stay empty: subresources are served only as images, styles, fonts and
+  media, because WebView doesn't say which request is a frame's. A debug build follows links inside
+  `allowedOrigins`, as the spec says.
+
+Bazel builds ProtoViewer debuggable. For a build with the release rule, set `debuggable = False` in
+`ondevice/android/protoviewer/BUILD.bazel`.
+
 ## Input and errors
 
 `validate_spec` takes JSON text and decodes it strictly: no duplicate member names, no lone

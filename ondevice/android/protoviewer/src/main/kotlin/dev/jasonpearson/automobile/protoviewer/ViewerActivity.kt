@@ -365,7 +365,7 @@ private class ViewerContent(
               // Camera and microphone prompt only when the spec calls permissions.request.
               PrototypePermissionsModule(androidPrototypePermissionSources(activity)),
               secure?.let(::PrototypeSecureStorageModule),
-              PrototypeWebViewModule(webFetcher),
+              PrototypeWebViewModule(webFetcher, outside = webViewOutsideLinks(context)),
             ),
             AndroidPrototypeCaptureSupport(context),
           ),

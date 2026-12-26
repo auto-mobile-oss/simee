@@ -50,6 +50,10 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
 - ProtoViewer comes without its agent (owner decision, #2527:
   the Koog-based ProtoViewer agent is not ported). `OpenSourceLicensesTest` reads `../LICENSE`
   (`ondevice/android/LICENSE`) where upstream reads the repository root's.
+- ProtoViewer asks for its terms of use before the first share, and a release build pins its web view (#4065),
+  adapted from AutoMobile's open pull requests auto-mobile#19518 and #19515. Changed here: the terms are bundled
+  (`res/raw/terms_of_use.txt`, the pull request's text) and shown in the app, because their page isn't published, and a
+  tapped link on a pinned page opens in the browser.
 - Trimming the SDK to its in-app features is #2478.
 - #5363: a Compose `testTag` is asked for (`refreshWithExtraData`) on a node that offers one, so an app
   without `testTagsAsResourceId` has its tags (`TestTagReader`). The calls take at most 1 s of a snapshot.
