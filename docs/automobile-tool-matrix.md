@@ -189,7 +189,7 @@ reason for each one. 2026-12-25, 2 vCPUs and 2 GB, gate off:
 | Phone | API 36 `google_apis` | 54 | 53 | `deviceSnapshot` ([#173](https://github.com/auto-mobile-oss/simee/issues/173)), which fails on every form factor |
 | Tablet | the same | 54 | 53 | none other |
 | Foldable | the same, as a Pixel Fold | 61 | 60 | none other, since emu folds on x86 (#5274, [its run](https://github.com/auto-mobile-oss/simee/actions/runs/51860907916)) |
-| TV | API 36 `android-tv` | 54 | 45 | rotation (2), `recentApps`, `phoneCall` (2), `openLink` and the lock screen, which a TV doesn't have; `systemTray` opens the panel and AutoMobile doesn't see it; in some runs also simee's `app_ops` step, since the image puts the `SCHEDULE_EXACT_ALARM` op back to `default` right after it is set |
+| TV | API 36 `android-tv` | 54 | 45 | rotation (2), `recentApps`, `phoneCall` (2), `openLink` and the lock screen, which a TV doesn't have; `systemTray` opens the panel and AutoMobile doesn't see it |
 | Watch | API 36 `android-wear-signed` | 54 | 48 | rotation (2), `recentApps` and `openLink`, which a watch doesn't have; `systemTray`: AutoMobile takes the watch face for an app |
 | Car | API 36.1 `android-automotive` | 54 | 49 | rotation (2); `recentApps` and `systemTray` open and AutoMobile doesn't see it |
 

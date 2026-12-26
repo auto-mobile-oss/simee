@@ -67,18 +67,42 @@ jobs:
       - name: gold linker
         if: steps.grotz.outputs.config != ''
         run: command -v ld.gold || scripts/ci/apt-install.sh binutils-gold
-      # The BUILD files match Cargo's metadata.
-      - name: BUILD files
-        run: python3 scripts/bazel-gen.py --check
+      # What Bazel fetches before it can start: the rules, the crates' sources and the Rust toolchain, unpacked, and
+      # MODULE.bazel.lock, which says what each needs (git ignores it). Only main saves it; a pull request that
+      # changes one of these files starts from main's and fetches the rest.
+      - name: What Bazel fetched before
+        id: fetched
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &fetched |
+            ~/.cache/bazel-repos/contents
+            MODULE.bazel.lock
+          key: bazel-repos-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'ondevice/*/*.MODULE.bazel', 'Cargo.lock', 'bazel/*.patch') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && 'bazel-repos-' || '' }}
       # ubuntu-latest has bazelisk as `bazel`; .bazelversion picks the release.
       - name: bazel test
         env:
           CONFIG: ${{ steps.grotz.outputs.config }}
         run: |
+          # The BUILD files match Cargo's metadata: 12 s of Cargo, so it runs beside Bazel.
+          python3 scripts/bazel-gen.py --check > "$RUNNER_TEMP/gen" 2>&1 &
+          gen=$!
+          # rules_swift, which nothing here builds with, asks the runner's Swift compiler what it can do: 23 s.
+          sudo rm -f /usr/local/bin/swiftc
           start=$(date +%s)
+          failed=0
           # shellcheck disable=SC2086 # CONFIG is one flag or none
-          bazel test $CONFIG --noshow_progress //crates/... //apps/...
+          bazel test --repository_cache="$HOME/.cache/bazel-repos" $CONFIG --noshow_progress //crates/... //apps/... || failed=1
           echo "bazel=$(($(date +%s) - start))" >> "$RUNNER_TEMP/times"
+          wait "$gen" || { failed=1; echo "::error::The BUILD files don't match Cargo's metadata (scripts/bazel-gen.py --check):"; }
+          cat "$RUNNER_TEMP/gen"
+          exit "$failed"
+      - name: Keep what Bazel fetched
+        if: github.event_name == 'push' && steps.fetched.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *fetched
+          key: ${{ steps.fetched.outputs.cache-primary-key }}
       # Not on a pull request: the comparison is for main's and a dispatch's summary (docs/bazel.md).
       - name: cargo test, the same crates
         if: github.event_name != 'pull_request'
