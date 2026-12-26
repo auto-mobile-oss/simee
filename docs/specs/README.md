@@ -85,9 +85,6 @@ expected):
 
 Bounds: 3 clients, 2 calls each, 3 leases.
 
-Last run (TLC 2026.12.06 (rev ee917f6), JRE 21, 4.5 MB jar, Linux x86_64, `-workers auto`, 2026-12-09):
-safety config 1,453,372 states generated (556,474 distinct), depth 37, no error, about 6 s;
-liveness config the same state count, no error, about 26 s.
-
-Last run of `scripts/check-broker-lease.sh` (TLC v1.8.0, JRE 11, Linux, 2026-12-15): every config gave its
-expected result, 44 s in all.
+Last run of `scripts/check-broker-lease.sh` (tlala 0.1.1, M3 Max, macOS, 2026-12-25): every config gave its
+expected result, about 3 s in all. The safety and the liveness config each generated 1,453,372 states (556,474
+distinct), depth 37, no error: the counts of the last run with TLC.
