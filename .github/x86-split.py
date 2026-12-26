@@ -139,7 +139,7 @@ def region(who, comm, dso, symbol):
     return bench.group(dso.rsplit("/", 1)[-1], symbol).replace("guest code", "guest")
 
 
-SAMPLE = re.compile(r"^\s*(.*?)\s+(\d+)/(\d+)\s+(\d+\.\d+):\s+(\d+)\s+([\w:.]+?):?\s+([0-9a-f]+)\s+(.*?)\s+\(([^()]*(?:\([^()]*\))?[^()]*)\)\s*$")
+SAMPLE = re.compile(r"^\s*(.*?)\s+(\d+)/(\d+)\s+\[(\d+)\]\s+(\d+\.\d+):\s+(\d+)\s+([\w:.]+?):?\s+([0-9a-f]+)\s+(.*?)\s+\(([^()]*(?:\([^()]*\))?[^()]*)\)\s*$")
 
 
 class Split(bench.Bench):
@@ -181,7 +181,10 @@ class Split(bench.Bench):
         pins, others = {("1", ""): ([a], rest), ("2", "o"): ([a, b], rest), ("2", "s"): ([a, rest[0]], None), ("4", ""): ([a, rest[0], b, rest[1]], None)}[(several[1], several[2])] if several else ([], None)
         env = {"EMU_X86_BOARD": "qemu"} if who == "qemu" else {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_64", "EMU_X86_CPU": "soft"}
         turn = {k: v for k, v in IN_TURN[n % len(IN_TURN)].items() if k in self.counted}
-        events = [event(k, *v) for k, v in {**{k: v for k, v in ALWAYS.items() if k in self.counted}, **turn}.items()]
+        chosen = {**{k: v for k, v in ALWAYS.items() if k in self.counted}, **turn}
+        if who == "log":
+            chosen = {"cycles": ("cycles", SOME), "instructions": ("instructions", MANY), "code_l2_miss": (IN_TURN[0]["code_l2_miss"][0], FEW)}
+        events = [event(k, *v) for k, v in chosen.items()]
         name = f"{arm}-{n + 1}"
         data = self.out / f"{name}.data"
         perf = subprocess.Popen(["sudo", "perf", "record", "-q", "-a", "-k", "mono", "-m", "4M", *(x for e in events for x in ("-e", e)), "-o", str(data)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -241,9 +244,9 @@ class Split(bench.Bench):
     def read(self, arm, n, who, runs, data, turn, blocks, said):
         whose = {pid: i for i, r in enumerate(runs) for pid in r.get("pids", [])}
         total = [defaultdict(Counter) for _ in runs]
-        functions = defaultdict(Counter)
+        functions, symbols, places = defaultdict(Counter), defaultdict(Counter), defaultdict(list)
         idle, files, bad, lines = Counter(), Counter(), 0, 0
-        script = subprocess.Popen(["sudo", "perf", "script", "-i", str(data), "-F", "comm,pid,tid,time,period,event,ip,sym,dso"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
+        script = subprocess.Popen(["sudo", "perf", "script", "-i", str(data), "-F", "comm,pid,tid,cpu,time,period,event,ip,sym,dso"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
         for line in script.stdout:
             m = SAMPLE.match(line)
             lines += 1
@@ -252,7 +255,7 @@ class Split(bench.Bench):
                 if bad < 4:
                     print(f"not understood: {line.rstrip()[:200]}", flush=True)
                 continue
-            comm, pid, _, at, period, what, ip, symbol, dso = m.groups()
+            comm, pid, tid, cpu, at, period, what, ip, symbol, dso = m.groups()
             i = whose.get(int(pid))
             if i is None:
                 idle[what] += int(period)
@@ -263,8 +266,14 @@ class Split(bench.Bench):
             if what == "cycles" and VCPU.match(comm):
                 files[dso] += int(period)
             total[i][where][what] += int(period)
+            if where != "guest" and VCPU.match(comm):
+                symbols[f"{where}: {symbol[:120]}"][what] += int(period)
             if blocks and where == "guest":
                 functions[blocks.name(float(at), int(ip, 16))][what] += int(period)
+                if what in ("cycles", "code_l2_miss") and (found := blocks.find(float(at), int(ip, 16))):
+                    # When, which core, which thread of the guest's, the copy, the guest's place, whether it is the user's.
+                    core = next(n for n, c in enumerate(self.cores) if int(cpu) in c)
+                    places[what].append((float(at), core, int(tid), (found[0], found[3]), found[2], not found[1] >> 63))
         script.wait()
         for i, r in enumerate(runs):
             vcpu = [v for v in r["threads"].values() if VCPU.match(v[0])]
@@ -280,11 +289,33 @@ class Split(bench.Bench):
             if blocks:
                 row["functions"] = {k: {e: round(c / 1e9, 4) for e, c in v.items()} for k, v in sorted(functions.items(), key=lambda kv: -kv[1]["cycles"])[:4000]}
                 row["blocks"] = blocks.about()
+                row["shared"] = {what: shared(of) for what, of in places.items()}
+            row["symbols"] = {k: {e: round(c / 1e9, 4) for e, c in v.items()} for k, v in sorted(symbols.items(), key=lambda kv: -kv[1]["cycles"])[:250]}
             self.rows.append(row)
             print("ROW " + json.dumps(row), flush=True)
         print(f"{arm} {n + 1}: vCPUs' cycles by file { {k: round(c / 1e9, 1) for k, c in files.most_common(6)} }", flush=True)
         print(f"{arm} {n + 1}: {lines} samples, {bad} not understood, elsewhere {dict(idle)}, {said.strip()[-200:]}", flush=True)
         (self.out / "rows.json").write_text(json.dumps(self.rows))
+
+
+def shared(samples):
+    """Of all pairs of samples within a window of time: how many are of one copy of a block, and how many of two copies of one place in the
+    guest's memory. For the user's code and the kernel's, on one core by two threads, on two cores, and by one thread."""
+    found = {}
+    for window in (0.002, 0.02):
+        n = Counter()
+        bins = defaultdict(list)
+        for sample in samples:
+            bins[int(sample[0] / window)].append(sample)
+        for of in bins.values():
+            for i, (_, core, tid, copy, place, user) in enumerate(of):
+                for _, core2, tid2, copy2, place2, user2 in of[i + 1 :]:
+                    how = "one thread" if tid == tid2 else "one core" if core == core2 else "two cores"
+                    n[how, "pairs"] += 1
+                    if place == place2:
+                        n[how, ("user" if user else "kernel") + (", one copy" if copy == copy2 else ", two copies")] += 1
+        found[str(window)] = {", ".join(k): v for k, v in sorted(n.items())}
+    return {"samples": len(samples), **found}
 
 
 class Blocks:
