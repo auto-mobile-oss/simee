@@ -10,11 +10,12 @@
 set -uo pipefail
 export SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
 . "$(dirname "$0")/lib.sh"
-port=5760 settle=45 window=20 profile=0 names=() dirs=()
+port=5760 settle=45 window=20 profile=0 guestprof=0 names=() dirs=()
 while [ $# -gt 0 ]; do
   case $1 in
     --lib64) names+=("${2%%=*}"); dirs+=("${2#*=}"); shift 2 ;;
     --profile) profile=1; shift ;;
+    --guest-profile) profile=1; guestprof=1; shift ;;
     *) bench_opt "$@"; shift "$BENCH_SHIFT" ;;
   esac
 done
@@ -85,10 +86,48 @@ settings() {
     bench_sample "$ARM" "Settings scroll: frame time p$p, ms" "$(printf '%s\n' "$stats" | sed -n "s/^${p}th percentile: \([0-9]*\)ms.*/\1/p" | awk 'NR == 1 { v = $0 } END { print (v == "" ? "failed" : v) }')"
   done
 }
+# guest_record BASE NAME COMMAND...: that scene three times: untouched, under simpleperf in the guest, and with KVM's exits traced.
+guest_record() {
+  local t=$1 name=$2 rec k=/data/local/tmp/sp.data
+  shift 2
+  mark
+  "$@"
+  since_mark "$name, untouched"
+  "$BENCH_ADB" -s "$serial" root >/dev/null 2>&1
+  sleep 3
+  with_timeout "$BENCH_ADB" -s "$serial" wait-for-device
+  sh_ 'id; echo 0 >/proc/sys/kernel/kptr_restrict; echo -1 >/proc/sys/kernel/perf_event_paranoid; which simpleperf; cat /proc/stat' >"$t-guest0.txt"
+  "$BENCH_ADB" -s "$serial" shell "simpleperf record -a -e cpu-clock -f 997 -g --duration 120 -o $k" >"$t-simpleperf.txt" 2>&1 &
+  rec=$!
+  sleep 2
+  mark
+  "$@"
+  since_mark "$name, under simpleperf"
+  sh_ 'pkill -INT simpleperf'
+  wait "$rec" || true
+  sh_ 'cat /proc/stat; cat /proc/interrupts; ps -A -o PID,NAME' >"$t-guest1.txt"
+  timeout 300 "$BENCH_ADB" -s "$serial" shell "simpleperf report -i $k --sort comm,dso,symbol -n --percent-limit 0.05" 2>&1 | gzip >"$t-report.txt.gz"
+  timeout 600 "$BENCH_ADB" -s "$serial" shell "simpleperf report-sample -i $k --show-callchain | gzip" >"$t-samples.txt.gz" 2>"$t-samples-err.txt"
+  "$BENCH_ADB" -s "$serial" shell rm -f "$k"
+  [ "$(zcat "$t-samples.txt.gz" 2>/dev/null | grep -c '^sample:')" -gt 1000 ] || problem "$name: few guest samples"
+  # shellcheck disable=SC2024 # the redirect is this user's file on purpose
+  sudo "$PERF_BIN" record -e kvm:kvm_exit -a -m 4096 -o "$BENCH_WORK/kvm.data" >"$t-kvm-record.txt" 2>&1 &
+  rec=$!
+  sleep 1
+  k=$(now)
+  "$@"
+  echo "seconds $(awk -v a="$k" -v b="$(now)" 'BEGIN { print b - a }')" >"$t-exits.txt"
+  sudo pkill -INT -P "$rec" 2>/dev/null || sudo kill -INT "$rec"
+  wait "$rec" || true
+  sudo "$PERF_BIN" script -i "$BENCH_WORK/kvm.data" -F comm,trace 2>/dev/null | sed -E 's/rip 0x[0-9a-f]+//; s/^ +//' |
+    awk '{ i = index($0, "info1"); print (i ? substr($0, 1, i + 24) : $0) }' | sort | uniq -c | sort -rn | head -300 >>"$t-exits.txt"
+  sudo rm -f "$BENCH_WORK/kvm.data"
+}
 # record NAME COMMAND...: that scene under perf, as raw samples with one level of callers and more.
 record() {
   local name=$1 t="$evidence/$BENCH_ROUND-$ARM-$1" d="$BENCH_WORK/perf.data" rec
   shift
+  if [ "$guestprof" = 1 ]; then guest_record "$t" "$name" "$@"; return; fi
   # shellcheck disable=SC2024 # the redirect is this user's file on purpose
   sudo "$PERF_BIN" record -F 1499 -g -k mono -p "$BOOT_PID" -o "$d" >"$t-record.txt" 2>&1 &
   rec=$!
