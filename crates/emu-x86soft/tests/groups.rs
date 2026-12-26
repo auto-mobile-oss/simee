@@ -439,10 +439,10 @@ fn the_stacks_known_moves() {
             a.mov(rdx, qword_ptr(rsp))?;
             a.mov(rsi, qword_ptr(rsp + 8))
         });
-        // A locked one is in no group, and puts its page there too.
+        // A locked one is in no group, and puts its page there too. It changes nothing: some of these are in this code.
         same("a locked access to the other page", how, 1, &bases(4), |a| {
             a.push(rax)?;
-            a.lock().add(qword_ptr(rsp + 0x1010), rcx)?;
+            a.lock().or(qword_ptr(rsp + 0x1010), 0)?;
             a.mov(rdx, qword_ptr(rsp))?;
             a.mov(rsi, qword_ptr(rsp + 8))
         });
