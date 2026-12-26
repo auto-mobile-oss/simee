@@ -2235,9 +2235,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "prototype",
-        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, backend?(auto|native|stock)",
-        "Android only (#3330): a prototype spec shown, patched, dismissed and read on the device through CtrlProxy's WebSocket \
-         (the CtrlProxy app must be running; the host reaches it over an `adb forward`). show: spec (an object, JSON text or a file \
+        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, backend?(auto|native|stock); iOS: set?",
+        "A prototype spec shown, patched, dismissed and read on the device: on Android through CtrlProxy's WebSocket \
+         (the CtrlProxy app must be running; the host reaches it over an `adb forward`), on an iOS simulator through the prototype agent \
+         in the app the same server's last `prototype_launch` started, whose window draws over it, one prototype at a time. show: spec (an object, JSON text or a file \
          path) is validated first and sent as show_prototype; an invalid one is refused with its JSON path before anything is sent. \
          Returns {id, revision (the host's: 1 for the first show, one more for each show or landed patch), device}. patch: id and \
          patch (an array of add, replace, remove, test and replaceNode ops on /data and /state) apply to the stored spec on the host \
@@ -2257,10 +2258,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and location.request answers with it. sensors.shake, biometric.attemptFailed and notifications.opened, action, reply and dismissed deliver the event alone. Events and results made this way \
          carry simulated: true, and inspect shows the module's mode as simulated. A module that can't simulate answers unsupported (permissions.changed, webview.navigate, a module the prototype's host lacks). save: spec, label? (default the spec's id), icon? (an \
          asset's id) and pin? keep it on the device, and ask the launcher for a home-screen shortcut, which a person confirms; a refused pin is pin_error, the save stands. \
-         list_saved, delete_saved (id) and clear_storage (id: the values a prototype stored). assets on show and save: [{id, path}], host files sent first: images \
-         (4 MiB), fonts (2 MiB), .agsl shaders, and video, audio (64 MiB) and WebVTT. One connection per device, kept between calls; a broken one is reported and dropped, never \
-         replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb has \
-         no command for a prototype. iOS answers unsupported until its agent lands (#3321). Returns {backend_used}",
+         list_saved and delete_saved (id) go with it; these three are Android only. clear_storage (id) drops the values a prototype stored. assets on show and save: [{id, path}], host files sent first: images \
+         (4 MiB), fonts (2 MiB), .agsl shaders, and video, audio (64 MiB) and WebVTT; iOS takes images only. One connection per device, kept between calls; a broken one is reported and dropped, never \
+         replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb and simctl \
+         have no command for a prototype. Returns {backend_used}",
     ),
     (
         "clipboard_get",
@@ -4367,6 +4368,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "pool_run",
     "pool_set",
     "pool_delete",
+    // Through CtrlProxy on Android and the prototype agent on iOS (#2529).
+    "prototype",
     // Writes code from a prototype spec on the host; no device (#2533).
     "prototype_export",
     // Reads clip files on the host; no device (#3605).
@@ -4443,9 +4446,7 @@ const ANDROID_ONLY: &[&str] = &[
     "ble_peripheral",
     // An app's KeyStore keys and an attestation chain (#2517); iOS has the device's keychain (`reset_keychain`).
     "keystore",
-    // A prototype shown over CtrlProxy's WebSocket (#3330); iOS comes with its agent (#2528).
     "keyboard_profiles",
-    "prototype",
     // Audio focus changes and interruptions (#2953); iOS comes with the in-process shim (#2948).
     "audio_event",
     "push_file",
@@ -4741,7 +4742,6 @@ fn not_on_platform(platform: Platform, m: &str) -> String {
             "audio_event" => Some(sim_core::audio_event::IOS_UNSUPPORTED_WHY),
             "ble_peripheral" => Some("a simulator has no Bluetooth radio"),
             "keystore" => Some("iOS keeps one keychain for the device, which `reset_keychain` empties, and simulators attest no keys"),
-            "prototype" => Some("an iOS prototype needs its on-device agent (#2528, `prototype_launch` inserts it)"),
             _ => None,
         },
     };
@@ -7190,13 +7190,6 @@ pub(crate) mod tests {
         let err = not_on_platform(Platform::Ios, "audio_event");
         assert!(err.starts_with("`audio_event` isn't available on iOS devices (it works on Android): "), "{err}");
         assert!(err.contains("#2948"), "{err}");
-    }
-
-    #[test]
-    fn an_ios_prototype_is_unsupported_and_says_why() {
-        let err = not_on_platform(Platform::Ios, "prototype");
-        assert!(err.starts_with("`prototype` isn't available on iOS devices (it works on Android): "), "{err}");
-        assert!(err.contains("#2528"), "{err}");
     }
 
     #[test]
@@ -10719,7 +10712,7 @@ pub(crate) mod tests {
         ),
         (
             "prototype",
-            "its native path is CtrlProxy's WebSocket, which the fake emulator doesn't serve: android_prototype/tests.rs runs it on a fake CtrlProxy",
+            "its native path is CtrlProxy's WebSocket, which the fake emulator doesn't serve: prototype/tests.rs runs it on a fake CtrlProxy",
         ),
         (
             "haptics",

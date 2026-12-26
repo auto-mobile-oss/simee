@@ -1489,7 +1489,7 @@ impl crate::ime_typing::Keyboard for ProxyKeyboard<'_> {
         crate::android_ime::run_ime(&self.d.adb(self.android)?, &sim_core::device_ime::ImeRequest::parse(&p)?)
     }
     fn ask(&mut self, r: sim_core::ctrlproxy::Request) -> Result<serde_json::Map<String, Value>, String> {
-        crate::android_prototype::ask(self.android, self.d, r)
+        crate::prototype::ask(self.android, self.d, r)
     }
     fn before(&mut self) -> Option<crate::ime_typing::Before> {
         crate::ime_typing::Before::read(&self.notes()?)
@@ -2543,7 +2543,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         // An app's KeyStore keys and an attestation chain (#2517): `keystore_cli_v2` as the app's uid, and CtrlProxy.
         m if crate::android_keystore::METHODS.contains(&m) => crate::android_keystore::call(&android, &d, p),
         // A prototype shown, patched and read over CtrlProxy's WebSocket (#3330).
-        m if crate::android_prototype::METHODS.contains(&m) => crate::android_prototype::call(&android, &d, p),
+        "prototype" => crate::prototype::call(&android, &d, p),
         // Audio focus taken and given back (#2953): the guest agent's AudioService calls.
         m if crate::android_audio_event::METHODS.contains(&m) => crate::android_audio_event::call(&android, &d, p),
         // Two backends (#2589): native is `cmd activity compat` over simee's adb client, stock `am compat` through adb.
@@ -3445,7 +3445,7 @@ mod tests {
                         | "keystore"
                         // Needs a directory of APKs: `android_car_prepare.rs` runs it on a fake phone and through the fake adb.
                         | "car_prepare"
-                        // Native only, over CtrlProxy's WebSocket: `android_prototype/tests.rs` drives it on a fake CtrlProxy.
+                        // Native only, over CtrlProxy's WebSocket: `prototype/tests.rs` drives it on a fake CtrlProxy.
                         | "prototype"
                         // The same connection: `ime_typing_tests.rs` drives it on a fake one.
                         | "keyboard_profiles"

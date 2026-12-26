@@ -156,6 +156,7 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `keyboard_profiles` (#2516): CtrlProxy's input method, so native only.
     ("keyboard_profiles", Platform::Android, Support::All, Support::Missing),
     ("prototype", Platform::Android, Support::All, Support::Missing),
+    ("prototype", Platform::Ios, Support::All, Support::Missing),
     // `intent` and `app_links` (#2440). Native (#2617): simee's guest agent (the settings agent):
     // the intent's binder calls (`am`'s own: startActivityAsUser, broadcastIntent, startService)
     // from API 30, the agent's floor; `DomainVerificationManager` from API 31, where it starts
@@ -608,7 +609,8 @@ mod tests {
                         include_str!("focus_navigate.rs"),
                         include_str!("sdk_events.rs"),
                         include_str!("system_alert_ios.rs"),
-                        include_str!("ios/resources.rs")
+                        include_str!("ios/resources.rs"),
+                        include_str!("prototype.rs")
                     )
                 }
                 Platform::Android => {
@@ -626,7 +628,7 @@ mod tests {
                         include_str!("android_ctrlproxy.rs"),
                         include_str!("android_haptics.rs"),
                         include_str!("android_keystore.rs"),
-                        include_str!("android_prototype.rs"),
+                        include_str!("prototype.rs"),
                         include_str!("ble_peripheral.rs"),
                         include_str!("android_transfer.rs"),
                         include_str!("android_wake_unlock.rs"),
