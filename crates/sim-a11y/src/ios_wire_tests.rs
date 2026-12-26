@@ -351,3 +351,40 @@ fn a_measured_safe_area_is_the_displays() {
     let typed = wire::Frame::new(&v).and_then(|f| f.observe()).expect("a frame");
     assert_eq!(typed.displays[0].safe_area, Some(area));
 }
+
+/// #4264: a row scrolled out of its list says `visible: false`, in a frame and in a diff; the hash
+/// doesn't cover it, so a receiver that doesn't know the field still agrees.
+#[test]
+fn a_row_scrolled_out_of_its_list_is_not_visible() {
+    let shown = observe(KEYBOARD);
+    let mut hidden = observe(KEYBOARD);
+    let row = {
+        let mut n = &mut hidden.windows[0].root;
+        while !n.children.is_empty() {
+            n = &mut n.children[0];
+        }
+        n.visible = false;
+        n.id.clone()
+    };
+    let (before, after) = (frame(&shown, 1), frame(&hidden, 2));
+    let not_visible = |v: &Value| -> Vec<String> {
+        let windows = v["windows"].as_array().expect("windows");
+        let all = windows.iter().flat_map(|w| nodes(&w["root"]));
+        all.filter(|n| n.get("visible").is_some()).map(|n| format!("{}={}", n["id"].as_str().expect("id"), n["visible"])).collect()
+    };
+    assert!(not_visible(&before).iter().all(|n| n.ends_with("=false")), "only `false` is sent: {:?}", not_visible(&before));
+    assert!(not_visible(&after).contains(&format!("{row}=false")), "{:?}", not_visible(&after));
+    let hashes = |v: &Value| v["windows"].as_array().expect("windows").iter().map(|w| w["hash"].clone()).collect::<Vec<_>>();
+    assert_eq!(hashes(&before), hashes(&after));
+    let typed = ObserveFrame::from_value(&after).expect("typed");
+    let find = |root: &crate::wire::Node| root.walk().into_iter().find(|n| n.id == row).map(|n| (n.visible, n.to_a11y().visible));
+    assert!(typed.windows.iter().filter_map(|w| w.root.as_ref()).any(|root| find(root) == Some((false, false))));
+
+    let (from, to) = (Frame::new(&before).expect("frame"), Frame::new(&after).expect("frame"));
+    for (a, b) in [(&from, &to), (&to, &from)] {
+        let mut held = a.clone();
+        held.apply(&a.diff(b)).expect("applies");
+        held.verify().expect("hashes agree");
+        assert_eq!(held.diff(b).windows, crate::wire::WindowChanges::default(), "the receiver holds the row as it is now");
+    }
+}
