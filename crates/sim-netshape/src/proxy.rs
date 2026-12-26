@@ -164,6 +164,59 @@ pub struct Flow {
     /// proxy): where `Shared::record_at` copies the owner from. Not serialized.
     #[serde(skip)]
     pub conn: u64,
+    /// The `seq` of the flow this one sent again (`network_replay`); `None` for an app's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_of: Option<u64>,
+}
+
+/// The replays going out through a proxy, by their own port on the connection to it: what marks
+/// the flows it logs for them ([`Flow::replay_of`]) and tells the replay which they are.
+#[derive(Clone, Default)]
+pub struct Replays(Arc<Mutex<std::collections::HashMap<u16, Replaying>>>);
+
+#[derive(Default)]
+struct Replaying {
+    of: u64,
+    /// The flow logged for it, once it is.
+    logged: Option<u64>,
+}
+
+impl Replays {
+    /// A replay of flow `of` goes out from `port`: called before it sends anything.
+    pub fn begin(&self, port: u16, of: u64) {
+        if let Ok(mut m) = self.0.lock() {
+            m.insert(port, Replaying { of, logged: None });
+        }
+    }
+
+    fn of(&self, port: u16) -> Option<u64> {
+        self.0.lock().ok()?.get(&port).map(|r| r.of)
+    }
+
+    fn logged(&self, port: u16, seq: u64) {
+        if let Ok(mut m) = self.0.lock()
+            && let Some(r) = m.get_mut(&port)
+        {
+            r.logged.get_or_insert(seq);
+        }
+    }
+
+    /// Ends the replay from `port`: the `seq` of the flow logged for it, waiting up to `wait`, as
+    /// the proxy logs a request just after the answer it passed on.
+    pub fn end(&self, port: u16, wait: Duration) -> Option<u64> {
+        let until = Instant::now() + wait;
+        loop {
+            {
+                let mut m = self.0.lock().ok()?;
+                let logged = m.get(&port)?.logged;
+                if logged.is_some() || Instant::now() >= until {
+                    m.remove(&port);
+                    return logged;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -217,6 +270,7 @@ impl Flow {
             pid: None,
             process: None,
             conn: 0,
+            replay_of: None,
         }
     }
 
@@ -365,6 +419,7 @@ pub(crate) struct Shared {
     up_free_at: Mutex<Instant>,
     down_free_at: Mutex<Instant>,
     log: Mutex<Log>,
+    replays: Replays,
     stop: AtomicBool,
     connections: AtomicU64,
     /// This instance's [`Flow::proxy_id`].
@@ -557,6 +612,8 @@ impl Shared {
             (flow.pid, flow.process) = (Some(pid), Some(process));
         }
         flow.proxy_id = self.id;
+        let client_port = flow.client_port;
+        flow.replay_of = client_port.and_then(|p| self.replays.of(p));
         // Asked and copied before the log's lock: the observer may look up an owner. The copy leaves the
         // bodies out (they would be copied under no lock either, and no observer reads them).
         let mut seen = self.observer.lock().ok().and_then(|o| o.clone()).filter(|o| o.wanted()).map(|o| {
@@ -592,6 +649,9 @@ impl Shared {
             log.flows.push_back(flow);
             // Over the budget (bodies in flight count too): the oldest bodies go first.
             Self::free(&mut log, &self.budget, 0);
+        }
+        if let Some(port) = client_port.filter(|_| flow_seq != 0) {
+            self.replays.logged(port, flow_seq);
         }
         // Outside the log's lock: the observer may write a file.
         if let Some((observer, flow)) = seen {
@@ -798,6 +858,7 @@ impl Proxy {
             up_free_at: Mutex::new(now),
             down_free_at: Mutex::new(now),
             log: Mutex::new(Log::default()),
+            replays: Replays::default(),
             stop: AtomicBool::new(false),
             connections: AtomicU64::new(0),
             id: instance_id(),
@@ -939,6 +1000,11 @@ impl Proxy {
     pub fn record_ws_news(&self, seq: u64, delta: crate::ws::Delta) {
         self.shared.budget.add(delta.held);
         self.shared.ws_append(seq, self.shared.generation(), delta);
+    }
+
+    /// The replays going out through this proxy.
+    pub fn replays(&self) -> Replays {
+        self.shared.replays.clone()
     }
 
     /// One flow by its sequence number, with its bodies.

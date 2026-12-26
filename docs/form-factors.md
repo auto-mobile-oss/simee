@@ -211,8 +211,8 @@ docs/android.md "Fold and unfold frames"). The API's `screen`, `tap`,
 scales their points onto the frames, so a tap at an element's bounds hits it; a screenshot stays
 the 949×1840 frame. Unfolding resets the size, and so does stopping emu folded (`kill`, `adb emu
 kill`, SIGINT) before the guest goes, so the AVD boots under the stock emulator at its own size; a
-size emu couldn't reset (a crash) is recorded in `<avd>/simee/fold-wm-size` and reset at its next
-simee boot. A `wm size` simee didn't set is left alone.
+size emu couldn't reset (a crash, adb offline) stays recorded in `<avd>/simee/fold-wm-size` and is
+reset at the next unfold, stop or simee boot. A `wm size` simee didn't set is left alone.
 
 Checked on simee on 2026-11-26 (API 36 `google_apis` r7 image, Apple silicon host): a Pixel Fold
 AVD and a dual-screen AVD each booted, folded, half-opened, unfolded and rotated; Settings opened

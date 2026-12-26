@@ -1504,7 +1504,7 @@ fields start with `_`, as HAR requires of custom fields.
 **Replay.** `network_replay {device, flow}` (#648) sends the request flow `flow` (its `seq`)
 captured again, from the host, through the device's own proxy: the device's shaping profile
 (offline, loss, latency, rates, per-host rules) applies to the replay as it did to the original,
-and with inspection on the proxy decrypts and logs it as a new flow (the replay's TLS client trusts
+and with inspection on the proxy decrypts and logs it as a new flow, which the answer's `new_flow` names and whose `replay_of` is `flow` (the replay's TLS client trusts
 the simee CA as well as the public roots). It always speaks HTTP/1.1: an HTTP/2 request's
 pseudo-headers become the request line and `Host`; hop-by-hop headers (`Connection`, `Keep-Alive`,
 `TE`, `Transfer-Encoding`, `Upgrade`, `Proxy-*`) and the captured `Content-Length` go; the body is
