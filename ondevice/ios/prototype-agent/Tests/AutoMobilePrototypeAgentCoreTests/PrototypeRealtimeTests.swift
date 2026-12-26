@@ -183,7 +183,8 @@ final class PrototypeRealtimeTests: XCTestCase {
         )))
         shown.transport.opens[0].listener.closed(nil, nil, nil)
         await shown.settle()
-        try shown.timers.fire(XCTUnwrap(shown.timers.pending.first))
+        // The shorter one shows the frames that came.
+        try shown.timers.fire(XCTUnwrap(shown.timers.pending.last))
         await shown.settle()
         XCTAssertEqual(shown.transport.opens.map(\.request.lastEventID), [nil, "41"], "a simulated id is not the server's")
     }
