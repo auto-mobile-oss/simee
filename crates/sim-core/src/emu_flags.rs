@@ -69,6 +69,8 @@ pub const HARMLESS_VALUE: &[&str] = &[
     // Stock 37.2.13 with an AVD: the AVD's own files whatever `-datadir` says, and new user data
     // from the image's `data/` directory whatever `-initdata` says.
     "datadir",
+    // Where the stock window saves screenshots and bug reports.
+    "save-path",
     "initdata",
     "init-data",
     "skin",
@@ -176,15 +178,12 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
     "wifi-tap-script-down",
     "wifi-user-mode-options",
     "acpi-config",
-    "screen",
     "check-snapshot-loadable",
     "camera-delay-adjust",
     "netsim-args",
     "record-session",
-    "save-path",
     "ui-only",
     "systemui-renderer",
-    "vsync-rate",
     "gnss-file-path",
     "gnss-grpc-port",
     "multidisplay",
@@ -209,7 +208,6 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
 pub const UNSUPPORTED_SWITCH: &[&str] = &[
     "snapshot-list",
     "no-passive-gps",
-    "webcam-list",
     "force-snapshot-load",
     "netsim",
     "no-netsim",
@@ -219,7 +217,6 @@ pub const UNSUPPORTED_SWITCH: &[&str] = &[
     "fishtank",
     "hotplug-multi-display",
     "no-direct-adb",
-    "camera-hq-edge",
     "legacy-fake-camera",
     "vmnet-isolated",
     "vmnet-shared",
