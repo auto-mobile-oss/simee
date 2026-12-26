@@ -182,6 +182,9 @@ impl<'a> Vcpu<'a> {
         };
         self.inner.alarm.set(self.cpu, NEVER);
         self.bus.counters.spent.end();
+        if self.bus.cpu == 0 {
+            emu_x86gen::size::dump();
+        }
         self.publish_counters();
         let mut profile = self.count.as_ref().map(|count| count.report(&self.regs)).unwrap_or_default();
         if self.inner.translator.as_ref().is_some_and(|t| t.check != 0) {

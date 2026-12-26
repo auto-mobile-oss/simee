@@ -10,6 +10,7 @@ use crate::flags::{Flags, needed};
 use crate::link::Go;
 use crate::mem::{Miss, Place};
 use crate::regs::{Home, RCX, RSP, SCRATCH, SCRATCH2, bit, home};
+use crate::size::{Part, Path};
 use crate::{Gen, SHARED_EXIT, Tally, area};
 
 /// Where a block goes on.
@@ -131,6 +132,12 @@ impl Gen<'_> {
         while let Some(&OutOfLine { path, guest, flags, mode }) = self.cold.get(done) {
             done += 1;
             (self.guest, self.flags, self.mode) = (guest, flags, mode);
+            self.asm.turn(match path {
+                Cold::Miss(_) => Part::ColdMiss,
+                Cold::Poll { .. } => Part::ColdPoll,
+                Cold::Landing(_) => Part::ColdLanding,
+                _ => Part::ColdOther,
+            });
             match path {
                 Cold::Miss(m) => {
                     self.land_miss(&m);
@@ -143,6 +150,7 @@ impl Gen<'_> {
                         self.asm.mov(RCX, SCRATCH2);
                     }
                     self.recorded_point();
+                    self.asm.mark(Path::Poll);
                     self.call(area::stub::POLL);
                     self.asm.jmp_back(on);
                 }
@@ -153,6 +161,7 @@ impl Gen<'_> {
                 Cold::Landing(number) => {
                     let exit = self.exits[usize::from(number)];
                     self.asm.land(exit.at);
+                    self.asm.mark(Path::Landing);
                     self.asm.own_address(SCRATCH2, exit.target);
                     let mode = if self.key.mode.cpl() == 3 { self.key.mode.0 << 16 } else { 0 };
                     let whose = mode | if self.asm.shared { SHARED_EXIT } else { 0 };
@@ -362,12 +371,14 @@ impl Gen<'_> {
     fn canonical(&mut self) {
         // Nothing is saved here, which would change the address.
         self.flags.lose();
+        let was = self.asm.turn(Part::Indirect);
         self.asm.mov(SCRATCH, SCRATCH2);
         // sar r10, 47; inc r10: 0 or 1 for a canonical one.
         self.asm.modrm(Opcode::sized(0xc1, 8), 7, Rm::Reg(SCRATCH), Bytes::None, &[47]);
         self.asm.modrm(Opcode::sized(0xff, 8), 0, Rm::Reg(SCRATCH), Bytes::None, &[]);
         self.asm.alu_imm(Alu::Cmp, Rm::Reg(SCRATCH), 1, 8);
         let at = self.asm.jcc(A);
+        self.asm.turn(was);
         self.out_of_line(Cold::Interpret(at));
     }
 

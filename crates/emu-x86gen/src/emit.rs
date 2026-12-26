@@ -2,6 +2,7 @@
 //! the guest's own opcode with other operands, so all that has to be built is a prefix, REX, ModRM and a
 //! displacement (SDM 2A chapter 2), and nothing has to be looked up by form.
 
+use crate::size::{PARTS, Part, Path, path};
 use crate::{SHARED_PAGE, area};
 
 /// Host registers with a role, by the number instructions encode.
@@ -112,9 +113,30 @@ pub(crate) struct Asm<'a> {
     pub shared: bool,
     /// One of those was too far away, and the code is of no use.
     pub far: bool,
+    pub bill: [u32; PARTS],
+    pub now: Part,
+    pub since: u32,
 }
 
 impl Asm<'_> {
+    /// What comes from here on is for `part`. Answers what came before.
+    pub fn turn(&mut self, part: Part) -> Part {
+        let here = self.here();
+        self.bill[self.now as usize] += here - self.since;
+        self.since = here;
+        std::mem::replace(&mut self.now, part)
+    }
+
+    /// Says that a path ran. Changes [`SCRATCH2`](crate::regs::SCRATCH2), and leaves the flags.
+    pub fn mark(&mut self, what: Path) {
+        let Some((at, byte)) = path(what) else { return };
+        let was = self.turn(Part::Counting);
+        self.constant(11, at);
+        // mov byte ptr [r11], byte
+        self.bytes(&[0x41, 0xc6, 0x03, byte]);
+        self.turn(was);
+    }
+
     pub fn here(&self) -> u32 {
         self.code.len() as u32
     }

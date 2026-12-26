@@ -11,6 +11,7 @@ use crate::emit::{Address, Alu, Asm, Bytes, NE, Opcode, Rm};
 use crate::flags::{given, needed};
 use crate::flow::Cold;
 use crate::regs::{RCX, SCRATCH, SCRATCH2};
+use crate::size::{Part, Path};
 use crate::{Beyond, Exit, ExitKind, Gen, SHARED_INNER, Tally, area};
 
 /// How an exit leaves.
@@ -28,6 +29,7 @@ pub(crate) enum Go {
 impl Gen<'_> {
     /// Leaves for `target`, with the guest's flags in the host's.
     pub fn exit(&mut self, how: Go, target: u64) {
+        let was = self.asm.turn(Part::Exit);
         needed(&self.asm);
         // The displacement's four bytes are zeros for now.
         let (opcode, len) = match how {
@@ -40,22 +42,28 @@ impl Gen<'_> {
         if self.mode != self.key.mode && how != Go::Returned || self.asm.shared && self.leaves(target) {
             self.asm.low(opcode, len as usize + 4);
             self.out_of_line(Cold::Away(self.asm.here() - 4, target));
+            self.asm.turn(was);
             return;
         }
         let same = how != Go::Returned && page_tag(target) == page_tag(self.key.pc);
         let kind = if same { ExitKind::SamePage } else { ExitKind::OtherPage };
+        let exit = self.asm.turn(Part::Pad);
         pad(&mut self.asm, len);
+        self.asm.turn(exit);
         self.asm.low(opcode, len as usize + 4);
         let number = self.exits.len() as u16;
         self.exits.push(Exit { at: self.asm.here() - 4, kind, target });
         self.out_of_line(Cold::Landing(number));
+        self.asm.turn(was);
     }
 
     /// Leaves for the address in [`SCRATCH2`], with the guest's flags in the host's.
     pub fn indirect(&mut self) {
+        let was = self.asm.turn(Part::Indirect);
         needed(&self.asm);
         self.constant_mode();
         self.jump(area::stub::INDIRECT);
+        self.asm.turn(was);
     }
 
     /// What `INDIRECT` and a returned call take beside the address.
@@ -80,6 +88,7 @@ impl Gen<'_> {
     /// Asks whether somebody wants the vCPU, before the instruction being translated does anything.
     /// `checked`: a TLB check follows, which takes the host's flags anyway.
     pub fn poll(&mut self, checked: bool) {
+        let was = self.asm.turn(Part::Poll);
         self.tally(Tally::Poll, 1);
         let request = Rm::area(area::REQUEST);
         if !checked && self.flags.only_host() {
@@ -99,16 +108,19 @@ impl Gen<'_> {
             let on = self.asm.here();
             self.out_of_line(Cold::Poll { at, on, spared: false });
         }
+        self.asm.turn(was);
     }
 
     /// Where the callee's `ret` arrives, or another's: r11 is the address the guest returned to and r10 the
     /// mode it did so in. Goes on at `next` if they are this call's.
     pub fn returned(&mut self, next: u64) {
+        let was = self.asm.turn(Part::Returned);
         self.mode = self.key.mode;
         given(&self.asm);
         // It could compare the offset, but not whose page this is: another's word is in the area by now.
         if self.asm.shared {
             self.jump(area::stub::INDIRECT);
+            self.asm.turn(was);
             return;
         }
         let rcx = Rm::area(area::SPILL);
@@ -134,11 +146,13 @@ impl Gen<'_> {
         self.tally_with(RCX, Tally::Returned, 1);
         self.asm.load(RCX, rcx, 8);
         self.exit(Go::Returned, next);
+        self.asm.turn(was);
     }
 
     /// How a shared block begins: where the jump cache leads to, which comes with the block's address in [`SCRATCH2`], and [`SHARED_INNER`]
     /// bytes on, where its own page does. One run in some asks for a block of this address.
     pub fn shared_start(&mut self) {
+        let was = self.asm.turn(Part::SharedStart);
         given(&self.asm);
         let offset = (self.key.pc % PAGE) as u32;
         // lea r11, [r11 - offset]; mov gs:[PAGE_BASE], r11
@@ -155,6 +169,7 @@ impl Gen<'_> {
         self.asm.bytes(&[0xe3, 2, 0xeb, 5, 0xe9, 0, 0, 0, 0]);
         self.out_of_line(Cold::Own(self.asm.here() - 4));
         self.asm.mov(RCX, SCRATCH2);
+        self.asm.turn(was);
     }
 
     /// Goes on only if the next page is the one that `beyond` says and begins with the same `len` bytes. Before anything else in the block.
@@ -192,6 +207,7 @@ impl Gen<'_> {
     /// has here. Returns its offset.
     pub fn outer(&mut self, number: u32) -> u32 {
         given(&self.asm);
+        let was = self.asm.turn(Part::Outer);
         let at = self.asm.here();
         let table = if self.key.mode.cpl() == 3 { area::USER_PAGES } else { area::KERNEL_PAGES };
         self.tally(Tally::Outer, 1);
@@ -202,11 +218,13 @@ impl Gen<'_> {
         let same = self.asm.here() - 1;
         self.asm.mov(RCX, SCRATCH2);
         self.tally(Tally::OuterWrong, 1);
+        self.asm.mark(Path::OuterWrong);
         self.asm.constant(SCRATCH2, self.key.pc);
         self.indirect();
         self.asm.land_short(same);
         self.asm.mov(RCX, SCRATCH2);
         self.asm.jmp_back(0);
+        self.asm.turn(was);
         at
     }
 }

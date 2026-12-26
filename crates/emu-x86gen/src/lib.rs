@@ -225,6 +225,7 @@ mod group;
 mod link;
 mod mem;
 mod regs;
+pub mod size;
 mod vector;
 
 pub use count::Tally;
@@ -408,7 +409,7 @@ fn generate_any(
     counts.instructions += block.len() as u64;
     let mut g = Gen {
         host,
-        asm: Asm { code: &mut out.code, shared, far: false },
+        asm: Asm { code: &mut out.code, shared, far: false, bill: [0; size::PARTS], now: size::Part::Work, since: 0 },
         exits: &mut out.exits,
         points: &mut out.points,
         counts,
@@ -426,6 +427,8 @@ fn generate_any(
         g.shared_start();
     }
     g.tally_block(&block);
+    let counted = g.count_runs();
+    let stood = *g.counts;
     if let Some(b) = beyond {
         g.goes_on(&b, block[0].insn.len() - source.len());
     }
@@ -455,7 +458,12 @@ fn generate_any(
     g.counts.hot += u64::from(g.asm.here());
     g.mode = key.mode;
     let outer = page.filter(|_| !shared).map(|number| g.outer(number));
+    let hot = g.asm.here();
     g.finish();
+    g.asm.turn(size::Part::Work);
+    if let Some(n) = counted {
+        g.describe(n, &block, &stood, hot, outer.unwrap_or(hot));
+    }
     g.cold.clear();
     let far = g.asm.far;
     KEPT.set(Kept { block, cold: g.cold });
@@ -564,6 +572,43 @@ struct Gen<'a> {
 }
 
 impl Gen<'_> {
+    /// Counts the block's runs, in its own word.
+    fn count_runs(&mut self) -> Option<u32> {
+        let (n, at) = size::block()?;
+        let was = self.asm.turn(size::Part::Counting);
+        self.asm.constant(regs::SCRATCH2, at);
+        let word = emit::Rm::at(regs::SCRATCH2, 0);
+        self.asm.load(regs::SCRATCH, word, 8);
+        self.asm.lea(regs::SCRATCH, emit::Address { base: Some(regs::SCRATCH), index: None, disp: 1 }, 8);
+        self.asm.store(word, regs::SCRATCH);
+        self.asm.turn(was);
+        Some(n)
+    }
+
+    fn describe(&self, n: u32, block: &[Decoded], stood: &Counts, cold_at: u32, outer_at: u32) {
+        let mut w = [0; size::WORDS];
+        w[..size::PARTS].copy_from_slice(&self.asm.bill);
+        let c = &self.counts;
+        let more = [
+            self.asm.here(),
+            self.guest.into(),
+            block.len() as u32,
+            self.key.mode.0 | if self.asm.shared { CodeMode::SHARED } else { 0 },
+            self.key.frame as u32 | (self.key.pc % emu_x86math::PAGE) as u32,
+            self.exits.len() as u32,
+            self.points.len() as u32,
+            (c.table - stood.table) as u32,
+            (c.fixed - stood.fixed) as u32,
+            (c.stack - stood.stack) as u32,
+            count::shared(block) as u32,
+            cold_at,
+            outer_at,
+            (c.saved - stood.saved) as u32,
+        ];
+        w[size::PARTS..].copy_from_slice(&more);
+        size::describe(n, &w);
+    }
+
     /// From here on, a fault belongs to this guest instruction, with the flags where they are now.
     fn point(&mut self) {
         let flags = self.flags.record();

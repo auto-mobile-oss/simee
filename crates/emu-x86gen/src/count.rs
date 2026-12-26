@@ -86,7 +86,7 @@ impl Gen<'_> {
 }
 
 /// How many of the block's accesses have the base register and the direction of an earlier one within 512 bytes, with the register as it was.
-fn shared(block: &[Decoded]) -> i32 {
+pub(crate) fn shared(block: &[Decoded]) -> i32 {
     let mut seen: Vec<(u8, i32, bool)> = Vec::new();
     let mut count = 0;
     for d in block {

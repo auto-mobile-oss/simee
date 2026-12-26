@@ -26,6 +26,7 @@ use emu_x86math::{ENTRY, INDEX_SHIFT, PAGE, page_tag, tlb_offset};
 use crate::emit::{A, Address, Alu, Asm, Bytes, NE, Opcode, Rm};
 use crate::flow::Cold;
 use crate::regs::{Home, RBP, RSP, SCRATCH, SCRATCH2, STACK, home};
+use crate::size::{Part, Path};
 use crate::{Gen, Tally, area};
 
 /// `emu_x86math::tlb_mask`, which can't make a constant.
@@ -252,6 +253,11 @@ impl Gen<'_> {
         self.flags.clobber(self.kept || matches!(place, Place::Bit(..)), &mut self.asm, self.counts);
         let tag = if access.write { WRITE_TAG } else { READ_TAG };
         let limit = PAGE as u32 - u32::from(access.size);
+        let was = self.asm.turn(match place {
+            Place::Stack(_) => Part::Stack,
+            Place::Fixed(_) => Part::Fixed,
+            _ => Part::Address,
+        });
         let (at, operand) = match place {
             Place::Stack(_) => {
                 self.counts.stack += 1;
@@ -277,6 +283,7 @@ impl Gen<'_> {
                 place.address(&mut self.asm);
                 self.in_a_line(access);
                 let table = self.table();
+                self.asm.turn(Part::Table);
                 // mov r11, r10; shr r11, INDEX_SHIFT; and r11d, MASK; xor r10, gs:[r11 + tag]; cmp r10, limit; ja;
                 // add r10, gs:[r11 + page]
                 self.asm.template(
@@ -330,6 +337,7 @@ impl Gen<'_> {
                 (self.asm.here() - 12, Rm::at(SCRATCH, 0))
             }
         };
+        self.asm.turn(was);
         let miss = Miss { at, done: self.asm.here(), place, access };
         self.out_of_line(Cold::Miss(miss));
         if self.kept {
@@ -401,6 +409,11 @@ impl Gen<'_> {
     /// The call of `MISS`, which answers with the offset in the page and the host page. Its point is
     /// placed already.
     pub fn missed(&mut self, m: &Miss) {
+        self.asm.mark(match m.place {
+            Place::Stack(_) => Path::MissStack,
+            Place::Fixed(_) => Path::MissFixed,
+            _ => Path::MissTable,
+        });
         m.place.address(&mut self.asm);
         let kept = matches!(m.place, Place::Stack(_));
         let word = area::access(self.mode, m.access.size.into(), m.access.write, kept);

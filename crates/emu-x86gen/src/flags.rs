@@ -17,6 +17,7 @@ use emu_x86math::{FlagsAt, Term};
 use crate::area;
 use crate::emit::{Alu, Asm, Bytes, Opcode, RAX, Rm};
 use crate::regs::{Home, SCRATCH2, bit, home};
+use crate::size::Part;
 
 /// CF PF AF ZF SF OF in RFLAGS.
 pub(crate) const ARITHMETIC: u64 = 0x8d5;
@@ -237,7 +238,9 @@ impl Flags {
             counts.recoverable += 1;
         } else {
             counts.saved += 1;
+            let was = asm.turn(Part::Flags);
             save(asm);
+            asm.turn(was);
             self.saved = true;
         }
         self.host = false;
@@ -266,6 +269,7 @@ impl Flags {
             needed(asm);
             return;
         }
+        let was = asm.turn(Part::Flags);
         if let Some(source) = self.source {
             counts.recomputed += 1;
             source.emit(asm, temp);
@@ -274,6 +278,7 @@ impl Flags {
             counts.restored += 1;
             restore(asm, temp);
         }
+        asm.turn(was);
         given(asm);
         self.host = true;
     }
