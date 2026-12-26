@@ -716,6 +716,21 @@ impl Adb {
         Ok(AppSources { dumpsys, base_apk: base, signing_block, v1_signatures, signing_error })
     }
 
+    /// `times` as `dumpsys` prints them (`2026-12-02 11:30:00`, in the device's own zone) in Unix
+    /// milliseconds, by the device's `date`, which knows the zone and its daylight saving. `None`
+    /// for a text that is no such time, and for all of them where `date` takes no `-d`.
+    pub fn local_times_ms(&self, times: &[&str]) -> Vec<Option<u64>> {
+        let is_time = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b':' | b' '));
+        let asked: Vec<&str> = times.iter().copied().filter(|t| is_time(t)).collect();
+        if asked.is_empty() {
+            return vec![None; times.len()];
+        }
+        let command = asked.iter().map(|t| format!("date -d '{t}' +%s 2>/dev/null || echo -")).collect::<Vec<_>>().join("; ");
+        let out = self.shell(&command, self.deadlines.query).unwrap_or_default();
+        let mut read = out.lines().map(|l| l.trim().parse::<u64>().ok().and_then(|s| s.checked_mul(1000)));
+        times.iter().map(|t| if is_time(t) { read.next().flatten() } else { None }).collect()
+    }
+
     /// The signing of the APK at `apk` on the device: its v2/v3 block, or with none (`None`) the
     /// v1 signature files of an APK signed with that alone (#2675).
     fn signing(&self, apk: &str) -> Result<ApkSigning, String> {

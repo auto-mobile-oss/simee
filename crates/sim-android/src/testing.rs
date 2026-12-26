@@ -2011,6 +2011,8 @@ case "$2" in
       if [ -e "$d/compiled" ]; then printf 'Dexopt state:\n  [com.example.app]\n    path: /data/app/base.apk\n      arm64: [status=verify] [reason=cmdline] [primary-abi]\n'; exit 0; fi
       if [ -e "$d/dumpsys.package" ]; then cat "$d/dumpsys.package"
       else printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    versionName=1.0\n'; fi;;
+    # That dump's lastUpdateTime in Unix seconds, the device six hours behind UTC.
+    "date -d '2026-12-02 11:30:00' +%s 2>/dev/null || echo -") echo 1796232600;;
     # Scheduled work (#2513): the dumps are `dumpsys.jobscheduler` and `dumpsys.alarm` beside the
     # script (empty when absent); a job run prints what AOSP does: started, or why not.
     "dumpsys jobscheduler"*) if [ -e "$d/dumpsys.jobscheduler" ]; then cat "$d/dumpsys.jobscheduler"; fi;;

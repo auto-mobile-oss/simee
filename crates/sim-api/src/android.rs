@@ -4708,6 +4708,7 @@ mod tests {
         assert_eq!(out["signing"], auto["signing"]);
         assert_eq!((out["version"].as_str(), out["build"].as_str(), out["target_sdk"].as_u64()), (Some("1.4.2"), Some("42"), Some(34)));
         assert_eq!(out["debuggable"], true);
+        assert_eq!((&out["install_time"], &out["update_time"]), (&Value::Null, &json!("2026-12-02T17:30:00.000Z")), "in UTC: {out}");
         assert_eq!(out["launcher_activities"], json!(["com.example.app/.MainActivity"]));
         assert_eq!(out["signing"]["scheme"], "v3");
         assert_eq!(out["signing"]["certificates"][0]["sha256"].as_str().map(str::len), Some(64));
