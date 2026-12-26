@@ -30,7 +30,7 @@
     },
     {
       "deprecated": null,
-      "description": "Host health, sampled without forking: load averages and CPU count, memory pressure (macOS: the kernel's level; Linux: available memory and PSI), swap, free disk on the data volume, thermal state (macOS: the system thermal state; Linux: thermal zones, frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a 1 s ring (with time spent in each thermal state), the load trend, and an admit/hold/backoff verdict with every reason; `hogs` lists host processes outside the devices that spin (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS without root, other users' processes are judged by respawns only, as `hogs_note` says)",
+      "description": "Host health, sampled without forking: load averages and CPU count, memory pressure (macOS: the kernel's level; Linux: available memory and PSI), swap, free disk on the data volume, thermal state (macOS: the system thermal state; Linux: thermal zones, frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a 1 s ring (with time spent in each thermal state), the load trend, and an admit/hold/backoff verdict with every reason; `hogs` lists host processes outside the devices that spin (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS another user's daemon counts with the processes it started, and one whose CPU time can't be read is judged by respawns only, as `hogs_note` says)",
       "input_schema": {
         "properties": {},
         "type": "object"
@@ -161,10 +161,13 @@
     },
     {
       "deprecated": null,
-      "description": "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it)",
+      "description": "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups",
       "input_schema": {
         "properties": {
           "booted": {
+            "type": "boolean"
+          },
+          "brief": {
             "type": "boolean"
           },
           "form_factor": {
@@ -185,7 +188,7 @@
         "type": "object"
       },
       "name": "devices",
-      "parameters": "booted?, platform?(android|ios), form_factor?; iOS: set?",
+      "parameters": "booted?, platform?(android|ios), form_factor?, brief?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
