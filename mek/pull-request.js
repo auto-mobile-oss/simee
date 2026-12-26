@@ -116,7 +116,8 @@ const jobs = [
   check({ report: "wasm", when: rust && (has("simee-core") || has("simee-body")), target: "wasm32-unknown-unknown", packages: ["simee-core", "simee-body"] }),
   // mac-cross-lint (root workspace, then the desktop's)
   lint({ report: "mac-lint", when: rust, ...mac }),
-  rustdoc({ report: "mac-doc", when: rust, ...mac }),
+  // `docs`, not `rustdoc`: with a `cfg`, mek's `rustdoc` takes its own `with-cfg` for rustdoc and fails (2026-12-26).
+  docs({ report: "mac-doc", when: rust, ...mac }),
   lint({
     report: "mac-lint-desktop",
     when: desktop,

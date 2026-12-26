@@ -1846,7 +1846,7 @@ The jobs, for the `MEK_JOBS` switch:
   items' docs too, as `scripts/check.sh` does.
 - `linux` (a shadow: **don't name it in `MEK_JOBS` yet**): the two `test` partitions. It leaves out `simee-emu-kvm`'s KVM tests, which need `/dev/kvm`.
 - `linux-tls-off`: `test` on its five packages.
-- `mac-cross-lint`: `lint` and `rustdoc` for `aarch64-apple-darwin`, and the desktop's `lint`.
+- `mac-cross-lint`: `lint` and `docs` for `aarch64-apple-darwin`, and the desktop's `lint`.
 - `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.
 
 Cut, and in `mek/pull-request.js`'s history: `checks` (`format`, `features`, `check` for desktop,
