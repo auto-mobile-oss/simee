@@ -138,6 +138,8 @@ def boot(name, arm, after, then=None):
         died.append("it was no first boot")
     checked, part = (sum(int(n) for n in re.findall(rf"\b{what}: (\d+)", text)) for what in ("checked", "checked_in_part"))
     print(f"{name}: {checked} runs of blocks compared, {part} of them in part", flush=True)
+    forms = {what: sum(int(n) for n in re.findall(rf"\b{what}: (\d+)", text)) for what in ("blocks", "shared", "promoted", "shared_found")}
+    print(f"{name}: blocks made, and lookups that found a shared one: {forms}", flush=True)
     if not checked:
         died.append("it compared nothing")
     DIED.extend(f"{name}: {d}" for d in died)
