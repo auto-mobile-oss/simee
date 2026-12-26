@@ -86,6 +86,9 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
         }
         None => None,
     };
+    // The second NIC (`eth1`), and the SD card (`vdf`, after the other disks).
+    let card = cfg.disks.iter().map(|d| d.slot).filter(|s| *s == slots::SDCARD);
+    let late_slots: Vec<u32> = cfg.net_segment.iter().map(|_| slots::SEGMENT).chain(card).collect();
     let dtb = board::build(&board::BoardInfo {
         cpus: cfg.cpus,
         ram_bytes: cfg.ram_bytes,
@@ -95,7 +98,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
         cmdline: &cfg.cmdline,
         initrd,
         virtio_slots: VIRTIO_MMIO_SLOTS,
-        late_slot: cfg.net_segment.is_some().then_some(slots::SEGMENT),
+        late_slots: &late_slots,
         pci: cfg.gpu.is_some() || cfg.hda.is_some(),
         pci_intx: cfg.hda.is_some(),
         goldfish_pipe: cfg.gpu.is_some(),

@@ -218,6 +218,10 @@ public final class SimeeSettings {
     static final Object LOCK = new Object();
 
     public static void main(String[] args) {
+        if (args.length == 2 && args[0].equals("pin")) {
+            Pin.run(args[1]);
+            return;
+        }
         version = args.length > 0 ? args[0] : "dev";
         Thread.setDefaultUncaughtExceptionHandler((thread, e) -> fail("crash", "thread " + thread.getName() + ": " + describe(e), 5));
         LocalServerSocket server;
@@ -1938,6 +1942,31 @@ public final class SimeeSettings {
                 throw new IllegalStateException("IAppWidgetService on API " + Build.VERSION.SDK_INT + " has no " + name + " this agent knows");
             }
             return m;
+        }
+    }
+
+    /**
+     * A process of its own, run as an app's uid (#3050): asks the launcher to pin one of that app's
+     * widgets, which the appwidget service takes only from the app itself, in front.
+     */
+    static final class Pin {
+        static void run(String flat) {
+            String said;
+            try {
+                ComponentName provider = ComponentName.unflattenFromString(flat);
+                Object svc = systemService("appwidget", "com.android.internal.appwidget.IAppWidgetService$Stub");
+                if (!Boolean.TRUE.equals(invoke(Widgets.need(svc, "isRequestPinAppWidgetSupported", 0), svc))) {
+                    said = "unsupported";
+                } else {
+                    Object asked = invoke(Widgets.need(svc, "requestPinAppWidget", 4), svc, provider.getPackageName(), provider, null, null);
+                    said = Boolean.TRUE.equals(asked) ? "asked" : "error the appwidget service refused the request";
+                }
+            } catch (Throwable t) {
+                said = "error " + describe(t).replace('\n', ' ');
+            }
+            System.out.println("simee-pin " + said);
+            System.out.flush();
+            System.exit(0);
         }
     }
 

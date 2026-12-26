@@ -107,7 +107,7 @@ pub fn stock_text(text: &str) -> String {
 
 /// The hash `sdkmanager` records an acceptance of `text` under: the SHA-1 of its normalized form.
 pub fn stock_hash(normalized: &str) -> String {
-    sha1_smol::Sha1::from(normalized.as_bytes()).digest().to_string()
+    crate::sha1_hex(normalized.as_bytes())
 }
 
 /// What a front end offers for accepting a license.

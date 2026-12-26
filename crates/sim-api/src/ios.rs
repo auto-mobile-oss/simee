@@ -3250,14 +3250,23 @@ fn camera_target(d: &Device) -> crate::camera::IosTarget {
 /// How a simulator's camera feed hands frames to a shim of protocol 2 (#679): the shim checks a
 /// Mach name in to the device's launchd_sim, found here through the simulator service, and each
 /// frame goes across as an IOSurface from a ring the shim's buffers keep in use until it lets go.
-/// Devices of the default set only: another set's device gets bytes, as does a host where the
-/// lookup is missing (`Error::Unavailable`).
-pub(crate) fn camera_surfaces(udid: &str) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>> {
-    Some(Arc::new(CameraSurfaces { udid: udid.to_owned() }))
+/// `data_dir`, the device's, says which device set to find it in (#3279). A host where the lookup is
+/// missing (`Error::Unavailable`) sends bytes.
+pub(crate) fn camera_surfaces(udid: &str, data_dir: &Path) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    Some(Arc::new(CameraSurfaces { udid: udid.to_owned(), set: camera_set(data_dir, home.as_deref()) }))
+}
+
+/// The device set (`<set>/<udid>/data`) of the simulator whose data directory is `data_dir`; `None`:
+/// the default one.
+fn camera_set(data_dir: &Path, home: Option<&Path>) -> Option<String> {
+    let set = data_dir.parent()?.parent()?;
+    (!sim_core::device::is_default_device_set(set, home)).then(|| set.to_str().map(str::to_owned)).flatten()
 }
 
 struct CameraSurfaces {
     udid: String,
+    set: Option<String>,
 }
 
 /// Surfaces a shim may hold at once before frames are dropped: the newest it keeps, the one it
@@ -3267,7 +3276,7 @@ const CAMERA_SURFACES: usize = 8;
 impl sim_camera::feed::SurfaceLink for CameraSurfaces {
     fn open(&self, name: &str) -> sim_camera::Result<Box<dyn sim_camera::feed::SurfaceSink>> {
         let unavailable = |e: sim_coresim::Error| sim_camera::Error::Missing(format!("camera surfaces for {}: {e}", self.udid));
-        let ctx = Context::open(None).map_err(unavailable)?;
+        let ctx = Context::open(self.set.as_deref()).map_err(unavailable)?;
         let port = ctx.device(&self.udid).and_then(|d| d.look_up_port(name)).map_err(unavailable)?;
         Ok(Box::new(CameraSink {
             outbox: sim_coresim::SurfaceOutbox::from_send_right(port),
@@ -5135,6 +5144,9 @@ pub struct Profile {
     /// launchd labels (in the device's `system` domain) disabled and stopped: the labels of the
     /// profile's table in `sim_trace::launchd_profiles`, in order.
     pub disabled: &'static [&'static str],
+    /// PosterBoard stays on for the wallpaper: stop the poster extensions it leaves running once
+    /// the device is settled ([`stop_poster_extensions`]).
+    pub stops_posters: bool,
 }
 
 /// Profiles `boot {profile}` applies. Each job is disabled in the device's own launchd database
@@ -5161,10 +5173,21 @@ pub struct Profile {
 /// `automobile` is the set AutoMobile turns off in every simulator it creates (wallpaper, widgets
 /// and Live Activities; docs/research/automobile-ios-defaults.md): `create {profile}` writes it
 /// before the first boot, as AutoMobile does, and `boot {profile}` or `profile {name}` as above.
-pub const PROFILES: &[Profile] = &[Profile { name: "slim", disabled: &SLIM }, Profile { name: "automobile", disabled: &AUTOMOBILE }];
+///
+/// `slim-wallpaper` is `slim` with PosterBoard on (#2736), for a device whose screen should look
+/// like a person's.
+pub const PROFILES: &[Profile] = &[
+    Profile { name: "slim", disabled: &SLIM, stops_posters: false },
+    Profile { name: "slim-wallpaper", disabled: &SLIM_WALLPAPER, stops_posters: true },
+    Profile { name: "automobile", disabled: &AUTOMOBILE, stops_posters: false },
+];
 
 /// The `slim` profile's labels, from its table.
 const SLIM: [&str; sim_trace::launchd_profiles::SLIM.len()] = sim_trace::launchd_profiles::labels(sim_trace::launchd_profiles::SLIM);
+
+/// The `slim-wallpaper` profile's labels, from its table.
+const SLIM_WALLPAPER: [&str; sim_trace::launchd_profiles::SLIM_WALLPAPER.len()] =
+    sim_trace::launchd_profiles::labels(sim_trace::launchd_profiles::SLIM_WALLPAPER);
 
 /// The `automobile` profile's labels, from its table.
 const AUTOMOBILE: [&str; sim_trace::launchd_profiles::AUTOMOBILE.len()] =
@@ -5370,6 +5393,9 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
             // From the start of the boot call, the profile included.
             result["settled"] = json!(true);
             result["settle_s"] = json!(round(at));
+            if plan.profile.is_some_and(|p| p.stops_posters) {
+                result["profile"]["posters_stopped"] = json!(stop_poster_extensions(&udid));
+            }
         } else {
             result["settled"] = json!(false);
             result["settle_error"] = json!(not_settled(&settler, rule, plan.settle_timeout));
@@ -5612,6 +5638,20 @@ impl Launchctl for DeviceLaunchctl<'_> {
             })
             .collect()
     }
+}
+
+/// Stops the wallpaper gallery's poster extensions on the booted `udid` (SIGTERM) and returns how
+/// many. PosterBoard starts one per kind of wallpaper to draw its gallery and leaves them running,
+/// about 14 MB each; the one the current wallpaper needs starts again by itself. Only for a settled
+/// device: while the gallery is being drawn PosterBoard starts each again (135 times in 90 s,
+/// iOS 27.2). PosterBoard itself stays: started again, it draws the whole gallery again (#2736).
+fn stop_poster_extensions(udid: &str) -> usize {
+    use sim_coresim::procs;
+    let Some(root) = procs::launchd_sim(udid) else { return 0 };
+    let posters = procs::children(root)
+        .into_iter()
+        .filter(|&pid| procs::path(pid).is_some_and(|p| sim_trace::launchd_profiles::is_poster_extension(&p)));
+    posters.filter(|&pid| procs::terminate(pid).is_ok()).count()
 }
 
 /// [`apply_profile`] over `run`, with the ledger at `ledger`: read before, written after.
@@ -6393,6 +6433,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
             let mut r = apply_profile(&d, profile, undo)?.to_json(undo);
             r["name"] = json!(profile.name);
+            if profile.stops_posters && !undo {
+                r["posters_stopped"] = json!(stop_poster_extensions(&d.info().udid));
+            }
             Ok(r)
         }
         "clone" => {
@@ -8083,6 +8126,15 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_feed_finds_its_simulator_in_the_set_its_data_is_in() {
+        let home = Path::new("/Users/me");
+        let data = |set: &str| Path::new(set).join("0A0B/data");
+        assert_eq!(camera_set(&data("/Users/me/Library/Developer/CoreSimulator/Devices"), Some(home)), None);
+        assert_eq!(camera_set(&data("/farm/sims"), Some(home)).as_deref(), Some("/farm/sims"));
+        assert_eq!(camera_set(Path::new("/"), Some(home)), None);
+    }
+
+    #[test]
     fn the_clipboard_round_trips_unicode_and_a_garbled_set_is_an_error() {
         let board = Board { text: Default::default(), garble: false };
         let text = "\u{e9}t\u{e9} \u{65e5}\u{672c}\u{8a9e} \u{1f44b}\u{1f3fd}\ntwo  spaces";
@@ -9548,8 +9600,12 @@ mod tests {
         assert!(boot_plan(&json!({}), 1, false, none).expect("boot").profile.is_none(), "no profile unless named");
         assert_eq!(
             boot_plan(&json!({"profile": "lean"}), 1, false, none).expect_err("unknown"),
-            "unknown profile `lean` (slim, automobile)"
+            "unknown profile `lean` (slim, slim-wallpaper, automobile)"
         );
+        // #2736: the wallpaper's profile is slim's with PosterBoard on, and the only one that stops the gallery's extensions.
+        let wallpaper = boot_plan(&json!({"profile": "slim-wallpaper"}), 1, false, none).expect("boot").profile.expect("a profile");
+        assert_eq!(wallpaper.disabled, &slim.disabled[1..]);
+        assert_eq!(PROFILES.iter().filter(|p| p.stops_posters).map(|p| p.name).collect::<Vec<_>>(), ["slim-wallpaper"]);
         // #871: AutoMobile's defaults are their own profile, booted the same way.
         let automobile = boot_plan(&json!({"profile": "automobile"}), 1, false, none).expect("boot").profile.expect("a profile");
         assert_eq!(automobile.name, "automobile");

@@ -80,12 +80,16 @@ got=$(echo linux=true | GITHUB_EVENT_NAME=push bash "$script" --decide linux-cov
 check "a push runs linux-coverage" "$([[ $got == run=true ]] && echo ok || echo "$got")"
 # A job mek owns (MEK_JOBS) skips its steps on a pull request, and only there; a name that only
 # contains another job's doesn't count.
-got=$(echo linux=true | GITHUB_EVENT_NAME=pull_request MEK_JOBS=wasm,linux-lint bash "$script" --decide linux-lint)
+got=$(echo linux=true | GITHUB_EVENT_NAME=pull_request MEK_JOBS=wasm,linux bash "$script" --decide linux)
 check "a pull request skips a job mek owns" "$([[ $got == run=false ]] && echo ok || echo "$got")"
 for event in push merge_group; do
   got=$(echo linux=true | GITHUB_EVENT_NAME=$event MEK_JOBS=linux-lint bash "$script" --decide linux-lint)
   check "a $event still runs a job mek owns" "$([[ $got == run=true ]] && echo ok || echo "$got")"
 done
+got=$(echo linux=true | GITHUB_EVENT_NAME=pull_request MEK_JOBS=linux-lint bash "$script" --decide linux-lint)
+check "a job mek-route waits for has work once it starts: mek had no answer" "$([[ $got == run=true ]] && echo ok || echo "$got")"
+got=$(echo linux=false | GITHUB_EVENT_NAME=pull_request MEK_JOBS=linux-lint bash "$script" --decide linux-lint)
+check "and is still scoped" "$([[ $got == run=false ]] && echo ok || echo "$got")"
 got=$(echo linux=true | GITHUB_EVENT_NAME=pull_request MEK_JOBS=linux-lint bash "$script" --decide linux)
 check "mek owning linux-lint leaves linux alone" "$([[ $got == run=true ]] && echo ok || echo "$got")"
 got=$(echo linux=true | GITHUB_EVENT_NAME=pull_request MEK_JOBS=all bash "$script" --decide linux)
@@ -152,6 +156,7 @@ done
 verdict() { MEK_JOBS=$1 bash "$script" --mek-verdict; }
 check "no verdict for MEK_JOBS unset" "$([[ $(verdict '') == false ]] && echo ok)"
 check "no verdict when every job has its own check" "$([[ $(verdict ondevice-android) == false ]] && echo ok)"
+check "no verdict for the jobs mek-route waits for" "$([[ $(verdict linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,ondevice-android) == false ]] && echo ok)"
 check "the verdict stands for a job with no check of its own" "$([[ $(verdict ondevice-android,linux) == true ]] && echo ok)"
 check "the verdict stands for MEK_JOBS=all" "$([[ $(verdict all) == true ]] && echo ok)"
 cd "$root"
