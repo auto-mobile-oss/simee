@@ -262,6 +262,13 @@ private suspend fun invokeModule(
         PlatformErrorCode.UNSUPPORTED,
         "No module registered for ${action.call}",
       )
+  val needed = PrototypePlatformCalls.callCapability(action.call)
+  if (needed != null && needed != module.capability && needed !in module.callCapabilities) {
+    return PrototypePlatformDispatcher.failure(
+      PlatformErrorCode.UNSUPPORTED,
+      "${action.call} needs $needed, which the ${module.name} module here doesn't have",
+    )
+  }
   return when (val available = module.availability()) {
     is PlatformAvailability.Unavailable ->
       PrototypePlatformDispatcher.failure(PlatformErrorCode.UNAVAILABLE, available.reason)

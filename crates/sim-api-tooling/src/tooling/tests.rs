@@ -179,7 +179,7 @@ fn renderer_and_sdk_emulator_say_which_emu_loads() {
     let v = inventory(&f.scan(false), None).expect("inventory");
     let src = &v["renderer_source"];
     assert_eq!(src["installed"]["fork"], serde_json::json!([pin]));
-    // The source in force loads: the fork's on Linux, Google's elsewhere, unless SIMEE_RENDERER_SOURCE says.
+    // The source in force loads: the fork's on Linux and Apple silicon, Google's elsewhere, unless SIMEE_RENDERER_SOURCE says.
     let prefer = emu_sdk::fork::preference().to_string();
     assert_eq!((&src["selected"], &src["preference"]), (&serde_json::json!(prefer), &serde_json::json!(prefer)), "{src}");
     // Google's copy under the fork is the SDK package here, so simee's own isn't it.

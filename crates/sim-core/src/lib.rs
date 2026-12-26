@@ -71,6 +71,7 @@ pub mod car_state;
 pub mod car_templates;
 pub mod carplay;
 pub mod cert;
+pub mod child_wait;
 pub mod clipboard;
 pub mod clock;
 #[cfg(not(target_family = "wasm"))]
@@ -187,6 +188,7 @@ pub mod hitches;
 pub mod hostfs;
 pub use sim_trace::hprof;
 pub mod http_body;
+pub mod http_proxy;
 pub mod idle;
 pub mod idle_layers;
 pub mod image_features;
@@ -254,6 +256,7 @@ pub mod park;
 pub mod park_emu;
 pub mod paste;
 pub mod pasteboard;
+pub mod pcap;
 pub mod pencil;
 // Not on wasm: the store is files on the host.
 pub use sim_trace::choreographer;

@@ -263,6 +263,13 @@ pub struct NatFlows {
     pub dns: crate::dns::SharedDnsLog,
     /// What the NAT fails (#4769): simee's `network fail`.
     pub fail: Option<crate::net_fail::Failing>,
+    /// The packet capture the NATs write to (#3596): `-tcpdump`, the console's `network capture`.
+    pub capture: crate::pcap::SharedCapture,
+    /// The proxy the guest's TCP to the outside goes through; read for each connection.
+    pub proxy: Option<crate::http_proxy::Proxy>,
+    /// The DNS servers `-dns-server` names, behind 10.0.2.3 and the addresses after it; empty: the
+    /// host's own. Read when a NAT starts.
+    pub dns_servers: Vec<std::net::SocketAddr>,
 }
 
 /// One line of [`NatFlows::report`]: a TCP connection the guest opened, its ends as the guest

@@ -89,6 +89,8 @@
 //!   `+CTEC: DONE` (or `+CTEC: <index>` when it changes): indices, not bit masks. That is
 //!   stock's format; the values are emu's own (`+CTEC: 5,23`, `=?` lists `0,1,5`, where stock's
 //!   GSM-only modem answers `0,f` and `0,1,2,3`), and the RIL accepts them.
+//! - `AT+CRSM=192,...` (a SIM file's description) -> the GSM 11.11 header. Every radio on the
+//!   console port, API 31-35's reference RIL included, gets an FCP template ([`sim`], #5409).
 //! - Data (the reference RIL of the API 31-35 images too): `AT+CGDCONT=<cid>,...`, then
 //!   `ATD*99***1#`, which must answer `OK`: a failed dial fails the call and leaves its cid busy
 //!   in the RIL, so eleven retries end in `ACTIVE_PDP_CONTEXT_MAX_NUMBER_REACHED` and no data
@@ -672,6 +674,9 @@ impl Modem {
         let stat = if self.radio_on { state as u8 } else { 0 };
         let loc = format!("\"{:04X}\",\"{:08X}\",{}", self.lac, self.cell_id, self.act());
         match (query, n) {
+            // As stock: API 31-35's reference RIL sets `AT+CGREG=1`, asks once, and has the data
+            // technology from this answer only (`gsm.network.type` read Unknown without it).
+            (true, 1) if name != "CREG" => format!("+{name}: {n},{stat},{loc}"),
             (true, 0 | 1) => format!("+{name}: {n},{stat}"),
             (true, _) => format!("+{name}: {n},{stat},{loc}"),
             (false, 1) => format!("+{name}: {stat}"),
@@ -898,7 +903,7 @@ impl Modem {
             "+CGMI" => line("Android"),
             "+CGMM" => line("Emulator"),
             "+CGMR" => line("1.0"),
-            "+CRSM" => match args.and_then(|a| self.sim.crsm(a)) {
+            "+CRSM" => match args.and_then(|a| self.sim.crsm(a, self.reference_ril)) {
                 Some(l) => line(l),
                 None => Err(Fail::Cme(CME_BAD_PARAMS)),
             },

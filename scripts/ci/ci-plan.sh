@@ -48,10 +48,19 @@ filtered() {
 }
 
 add runner-scope true "no if: it always runs"
+# The jobs mek can answer through `mek-route` (scripts/ci/mek-route.sh): on a pull request each is skipped when mek did,
+# so a skip is right or wrong by what mek-route said, which this can't know yet. `mek-route.sh --verify` in ci-ok
+# judges them all, whatever MEK_JOBS says now: the variable can change while a run waits for runners, so this job, mek-route
+# and ci-ok may each have read another value.
+route_script="$(dirname "${BASH_SOURCE[0]}")/mek-route.sh"
+add mek-route false "skipped with MEK_JOBS empty; ci-ok's mek-route.sh --verify judges it"
+routed() { [[ $event == pull_request && -n $(bash "$route_script" --checks "$1") ]]; }
 add mac-route true "no if: it always runs"
 for j in checks script-tests linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm; do
   # Their scope is decided inside the job (scripts/ci/job-scope.sh), so a scoped-out one still succeeds.
-  filtered "$j" "the job runs; its steps read job-scope.sh"
+  if routed "$j"; then
+    add "$j" false "skipped when mek answered it; ci-ok's mek-route.sh --verify judges it"
+  else filtered "$j" "the job runs; its steps read job-scope.sh"; fi
 done
 for j in windows windows-openh264; do
   if asked "$j" && is windows; then

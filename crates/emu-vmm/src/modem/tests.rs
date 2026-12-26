@@ -578,6 +578,9 @@ fn radio_on_registers_home_on_lte() {
     // Query forms (n = 2): unsolMode,state,lac,ci,act.
     let q = parse_reg(&r.cmd("AT+CREG?", "CREG")).expect("CREG? parses");
     assert_eq!(q, (1, Some((3, 91, 7))));
+    // API 31-35's reference RIL asks with n = 1 and still reads the technology, as stock answers.
+    r.send("AT+CGREG=1");
+    assert_eq!(r.cmd("AT+CGREG?", "CGREG"), "1,1,\"0003\",\"0000005B\",7");
 }
 
 #[test]
@@ -646,6 +649,12 @@ fn sim_and_identity_queries() {
     // SIM file reads through CRSM: sw1,sw2,hex.
     let crsm = r.cmd("AT+CRSM=176,12258,0,0,10", "CRSM");
     assert_eq!(crsm, "144,0,98101430121181157002");
+    // A file's description: an FCP template on the console port (API 33 has no mobile data without
+    // one, #5409), the GSM header for the `qemud:gsm` RIL.
+    assert!(r.cmd("AT+CRSM=192,12258,0,0,15", "CRSM").starts_with("144,0,62"));
+    r.modem.set_reference_ril(true);
+    assert_eq!(r.cmd("AT+CRSM=192,12258,0,0,15", "CRSM"), "144,0,0000000A2FE2040011A0AA01020000");
+    r.modem.set_reference_ril(false);
     let cpinr = r.cmd("AT+CPINR=\"SIM PIN\"", "CPINR");
     let mut p = P::new(&cpinr);
     p.until(b',').expect("code");
