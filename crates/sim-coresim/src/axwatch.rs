@@ -66,6 +66,8 @@ pub struct Watch {
     reads: u64,
     /// The transient UI events not yet taken, oldest first (at most [`MAX_EVENTS`]).
     events: VecDeque<UiEvent>,
+    /// An event came that has not ended a [`Watch::next`] yet, nor been taken.
+    untold: bool,
 }
 
 /// The most transient UI events a watch holds for a caller that hasn't taken them; past it the
@@ -114,6 +116,7 @@ impl Watch {
             ended: None,
             reads: 1,
             events: VecDeque::new(),
+            untold: false,
         })
     }
 
@@ -137,6 +140,7 @@ impl Watch {
         while let Ok(event) = self.rx.try_recv() {
             self.take(event);
         }
+        self.untold = false;
         self.events.drain(..).collect()
     }
 
@@ -150,9 +154,10 @@ impl Watch {
     /// finish; the triggers it didn't answer wait for the next call). The exception is a read
     /// already due when the call comes: that one runs even when `until` has passed, so
     /// `next(Instant::now())` (a `watch {wait_ms: 0}`) reads a due change instead of always
-    /// answering `None` (#2180). A transient UI event ends the wait too: the call answers `None` as
-    /// one is held and no read is due, and [`Watch::take_events`] gives it. An error ends the watch
-    /// (the helper or its trigger stream is gone); start a new one.
+    /// answering `None` (#2180). A transient UI event ends the wait too: the call answers `None` when
+    /// one came since the last call and no read is due, and [`Watch::take_events`] gives it. Each
+    /// ends one wait, so a caller that never takes them still waits. An error ends the watch (the
+    /// helper or its trigger stream is gone); start a new one.
     pub fn next(&mut self, until: Instant) -> Result<Option<Change>> {
         let mut read_once = false;
         loop {
@@ -182,7 +187,7 @@ impl Watch {
                 }
                 continue;
             }
-            if !self.events.is_empty() {
+            if std::mem::take(&mut self.untold) {
                 return Ok(None);
             }
             let wake = [due, self.retry.due()].into_iter().flatten().fold(until, Instant::min);
@@ -203,6 +208,7 @@ impl Watch {
                         self.events.pop_front();
                     }
                     self.events.push_back(event);
+                    self.untold = true;
                 }
             }
             Event::Ended(why) => self.ended = Some(why),
@@ -416,6 +422,25 @@ mod tests {
         triggers.send(r#"{"t":"trigger","n":1001,"pid":9}"#.into()).expect("send");
         assert!(watch.next(Instant::now() + Duration::from_millis(300)).expect("next").is_none());
         assert_eq!(device.observes.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn an_event_nobody_takes_ends_one_wait_only() {
+        let (server, _device, triggers) = stand_in("axwatch-test-untaken");
+        let mut watch = Watch::over(server, fast()).expect("watch");
+        let say = |text: &str| triggers.send(format!(r#"{{"t":"event","type":"announcement","text":"{text}"}}"#)).expect("send");
+        say("Saved");
+        assert!(watch.next(Instant::now() + Duration::from_secs(5)).expect("next").is_none());
+        // Still held, but told: the next call waits its time out instead of answering at once.
+        let asked = Instant::now();
+        assert!(watch.next(asked + Duration::from_millis(300)).expect("next").is_none());
+        assert!(asked.elapsed() >= Duration::from_millis(300), "waited {:?}", asked.elapsed());
+        // A new one ends a wait again, and both are there to take.
+        say("Sent");
+        let asked = Instant::now();
+        assert!(watch.next(asked + Duration::from_secs(5)).expect("next").is_none());
+        assert!(asked.elapsed() < Duration::from_secs(2), "the new event ended the wait");
+        assert_eq!(watch.take_events().len(), 2);
     }
 
     #[test]

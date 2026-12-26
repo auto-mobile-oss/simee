@@ -193,10 +193,10 @@ Xcode steps are unchanged.
    timings and what was checked are in [farm.md](farm.md#what-a-slim-clone-still-holds-in-memory-2735).
 
 9. `watch`'s `events` on iOS (#3048, docs/observe.md "UI events"): checked on iOS 27.2 (24B8117,
-   iPhone 17, 2026-12-10) with `docs/research/announcements/`, which posts
-   `UIAccessibility.post(notification: .announcement, ...)` every 2 s with VoiceOver off: every
-   announcement made while `simee watch --events` ran arrived with its text and the app's bundle id,
-   a median 3.4 ms after the post. Not run on the other runtimes.
+   iPhone 17, 2026-12-25) with `docs/research/announcements/`, which posts
+   `UIAccessibility.post(notification: .announcement, ...)` every 2 s or every 0.1 s with VoiceOver
+   off: all 197 announcements made while `simee watch --events` ran arrived with their text and the
+   app's bundle id, at most 16 ms after the post. Not run on the other runtimes.
 10. Home-screen icon drags (#1841, #2811; measurements in docs/research/icon-lift.md), iPhone 17.
     iOS 26.5: `drag_and_drop`'s defaults move an icon; a first move between about 740 and 1,770 ms
     after the press doesn't. iOS 27.2: SpringBoard pauses every icon view and `canStartDrags`
