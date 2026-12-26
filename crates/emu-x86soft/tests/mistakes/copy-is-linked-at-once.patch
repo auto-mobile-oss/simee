@@ -7,7 +7,7 @@ Found by: x86cache tests::nothing_is_linked_to_a_copy_before_every_cpu_serialize
              return Linked::Never;
          };
 -        if !self.linkable.is_after(target) {
-+        if !self.linkable.is_after(target) && !(from.movable && to.movable) {
++        if !self.linkable.is_after(target) && !self.region[t.region()].blocks[t.index()].movable {
              return Linked::Later;
          }
          if let Some(n) = to.incoming.get() {
