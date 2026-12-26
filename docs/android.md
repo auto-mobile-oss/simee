@@ -88,7 +88,7 @@ because they make a boot faster or keep known faults away.
 | What stays off | What you see |
 | --- | --- |
 | `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
-| The GPU driver in the first stage | x86_64, kernel 6.12 and later (API 37): a boot takes about 5 s longer, and surfaceflinger restarts once |
+| The GPU driver in the first stage | x86_64, API 33 and later: on a busy host the graphics allocator can crash and the boot never ends (#5423); with kernel 6.12 and later (API 37) a boot takes about 5 s longer, and surfaceflinger restarts once |
 | The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
 | Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
 | The USB properties of API 36 watches | Wear OS 36 and 36.1: in some boots adb goes `offline` as Android finishes booting and stays so until the next boot |
@@ -132,7 +132,7 @@ its boots weren't counted.
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
-GPU driver loaded earlier ([x86, kernel 6.12 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
+GPU driver loaded earlier ([x86, API 33 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
 files (`sim_core::vendor_fix`, the `vendor` line of `-verbose`). `-debug-boot`, `-balloon` and a CA you declare add to the guest only
 when you ask for them.
 
@@ -3338,15 +3338,23 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
 
 ### The GPU driver in first-stage init, x86 (#4983)
 
-On an x86_64 image whose kernel is 6.12 or later (API 37), the kernel's memory self-test
-(`test_meminit.ko`) holds `dlkm_loader` for 1.7 to 3.8 s, so `virtio-gpu.ko` loads after
-surfaceflinger first wants a GPU; it aborts (`Could not initialize Vulkan RenderEngine!`) and init
-restarts it 5 s later. emu now adds `virtio-gpu.ko` and its dependencies to the ramdisk archive
-`-balloon` uses (`emu_avd::balloon_driver::gpu`), so first-stage init loads it before surfaceflinger
-starts. The rule reads the image: the module must be in `system_dlkm`, `vendor_dlkm` or vendor's
-`/lib/modules`, and its vermagic must name a 6.12 or later kernel (API 36's 6.6 spends 0.1 s in the
-test and needs nothing). A missing module or dependency is one line on stderr and the boot goes on as
-before. arm64 is left alone until somebody has tried it on a Mac. Not done: blocking the test with
+The image's `dlkm_loader` loads `virtio-gpu.ko` in the background while init starts the services that
+need it, and nothing makes them wait. Two things go wrong when the driver comes too late:
+
+- On a busy host, such as four devices starting at once, the boot never ends (#5423). The graphics
+  allocator opens the GPU once, when it starts, and keeps a null connection if that fails. Its first
+  allocation then crashes. init restarts it, but the composer's allocations keep failing, and
+  surfaceflinger aborts every 5 s.
+- With a 6.12 kernel (API 37), the kernel's memory self-test (`test_meminit.ko`) holds `dlkm_loader` for
+  1.7 to 3.8 s on any host (#4983). surfaceflinger aborts (`Could not initialize Vulkan RenderEngine!`)
+  and init restarts it 5 s later.
+
+So emu adds `virtio-gpu.ko` and its dependencies to the ramdisk archive `-balloon` uses
+(`emu_avd::balloon_driver::gpu`), and first-stage init loads it before any service starts. This is for
+every x86_64 image whose board has virtio-gpu (API 33 and later). The module comes from the image:
+`system_dlkm`, `vendor_dlkm` or vendor's `/lib/modules`. A missing module or dependency is one line on
+stderr and the boot goes on as before. arm64 is left alone: the one API 37 image tried on a Mac (Wear OS)
+loads the driver 0.6 s or more before surfaceflinger starts. Not done: blocking the test with
 `module_blacklist=test_meminit`, which makes `dlkm_loader` fail its last check and keeps
 `bt_vhci_forwarder` from starting.
 
