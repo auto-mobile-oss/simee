@@ -4,7 +4,7 @@
 //! changes, so any other build of the file (another image, a revision of the same one) is left as
 //! it ships.
 //!
-//! The fixes so far are API 35's and google-xr 34's YV12 buffers on ANGLE (#1542). The API 35 `google_apis` image's
+//! The fixes so far are YV12 buffers on ANGLE, on API 35, google-xr 34 and API 34 Automotive (#1542). The API 35 `google_apis` image's
 //! gralloc allocator (`android.hardware.graphics.allocator@3.0-service.ranchu`) records a DRM
 //! fourcc in each buffer's handle only for `YCBCR_420_888` (`YU12`); a YV12 buffer gets 0. The
 //! guest's Vulkan driver (`vulkan.ranchu`) reports that fourcc as the buffer's external format,

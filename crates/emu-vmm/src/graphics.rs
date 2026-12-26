@@ -239,7 +239,7 @@ fn without_direct_memory<E: std::fmt::Display>(
 
 /// Why [`init_renderer`] fails where the renderer has no host GL to run a GL backend on.
 const NEEDS_HOST_GL: &str = "this boot needs a renderer with host GL, which Linux has none of here: boot an image whose GLES is \
-     ANGLE (API 35 or newer, API 34 on x86-64), without EMU_RENDERER_GL, EMU_GL_COMPOSITION, EMU_READBACK=gl or EMU_GUEST_EGL=emulation";
+     ANGLE (API 35 or newer), without EMU_RENDERER_GL, EMU_GL_COMPOSITION, EMU_READBACK=gl or EMU_GUEST_EGL=emulation";
 
 fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     let r = emu_gfxstream::Renderer::load(&spec.lib64).context("loading the gfxstream renderer")?;

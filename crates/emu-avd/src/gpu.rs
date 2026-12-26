@@ -169,16 +169,16 @@ pub fn resolve_on(flag: Option<&str>, config_mode: Option<&str>, system: System)
 
 /// Why a boot can't reach `sys.boot_completed` for want of the host renderer (Android's
 /// hwcomposer needs it, #2270), as the one line emu exits with, naming the fix; `None` when
-/// nothing here stops it. `host_gl_missing`: the guest draws with the host's GL (its GLES isn't
-/// ANGLE) and the host's renderer runs without it, as on Linux (#2239). `sdk_root` is
+/// nothing here stops it. `own_angle_fault`: the guest draws with the host's GL (its GLES isn't
+/// ANGLE) and the host's renderer runs without it, as on Linux (#2239); what is wrong when the image
+/// draws on its own ANGLE instead. `sdk_root` is
 /// the SDK the renderer was looked for in. Every `-gpu` mode needs the renderer: `off` and
 /// `none` render on its lavapipe. `-no-renderer` boots anyway, for a boot that stops short.
-pub fn renderer_gap(has_renderer: bool, host_gl_missing: bool, sdk_root: Option<&std::path::Path>) -> Option<String> {
-    if host_gl_missing {
+pub fn renderer_gap(has_renderer: bool, own_angle_fault: Option<&str>, sdk_root: Option<&std::path::Path>) -> Option<String> {
+    if let Some(fault) = own_angle_fault {
         return Some(format!(
-            "this image draws with the host's GL, which simee has none of on Linux (#2239): the image's own ANGLE can't \
-             draw Android's screen here, and Android stops short of sys.boot_completed without graphics (#2270). Use a newer image, \
-             API {FIRST_API_ON_ANGLE} or later (emu -provision 36); {BOOT_ANYWAY}"
+            "this image draws with the host's GL, which simee has none of on Linux (#2239), and {fault}. Android stops short of \
+             sys.boot_completed without graphics (#2270): use a newer image, API 35 or later (emu -provision 36); {BOOT_ANYWAY}"
         ));
     }
     if has_renderer {
@@ -191,10 +191,6 @@ pub fn renderer_gap(has_renderer: bool, host_gl_missing: bool, sdk_root: Option<
          {BOOT_ANYWAY}"
     ))
 }
-
-/// The first API level whose phone images draw through their own ANGLE on this kind of Linux host
-/// (`default_egl` in `apps/emu/src/instance.rs`). API 34's were only checked on x86-64 (#5317).
-const FIRST_API_ON_ANGLE: u32 = if cfg!(target_arch = "x86_64") { 34 } else { 35 };
 
 /// How [`renderer_gap`]'s refusal is waived on purpose.
 const BOOT_ANYWAY: &str = "-no-renderer boots without it anyway";
@@ -211,21 +207,24 @@ mod tests {
     #[test]
     fn a_boot_without_the_renderer_is_refused_with_the_fix_and_the_sdk() {
         let sdk = std::path::Path::new("/sdk/here");
-        let why = renderer_gap(false, false, Some(sdk)).expect("refused");
+        let why = renderer_gap(false, None, Some(sdk)).expect("refused");
         for want in ["emu -provision-renderer", "/sdk/here", "SIMEE_RENDERER", "-no-renderer", "boot_completed"] {
             assert!(why.contains(want), "{want}: {why}");
         }
         assert!(!why.contains('\n'), "one line, the last a launcher shows: {why}");
-        assert!(renderer_gap(false, false, None).expect("refused").contains("ANDROID_HOME"));
+        assert!(renderer_gap(false, None, None).expect("refused").contains("ANDROID_HOME"));
     }
 
     #[test]
     fn a_boot_with_the_renderer_goes_ahead_unless_the_guest_needs_host_gl_the_host_lacks() {
-        assert_eq!(renderer_gap(true, false, None), None);
+        assert_eq!(renderer_gap(true, None, None), None);
         for has in [true, false] {
-            let why = renderer_gap(has, true, None).expect("refused");
+            let why = renderer_gap(has, Some("its own ANGLE is broken"), None).expect("refused");
             assert!(
-                why.contains("#2239") && why.contains(&format!("API {FIRST_API_ON_ANGLE} or later")) && why.contains("-no-renderer"),
+                why.contains("#2239")
+                    && why.contains("its own ANGLE is broken. ")
+                    && why.contains("API 35 or later")
+                    && why.contains("-no-renderer"),
                 "{why}"
             );
             assert!(!why.contains('\n'), "{why}");

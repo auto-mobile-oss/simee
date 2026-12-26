@@ -742,9 +742,9 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     }
     // The boot itself would refuse the image, or a renderer that isn't the one asked for by name;
     // `-no-renderer` boots it short of the home screen.
-    let no_gl = (instance::host_gl_missing(&avd) && !opts.no_renderer)
-        .then(|| emu_avd::gpu::renderer_gap(true, true, avd.sdk_root.as_deref()))
-        .flatten()
+    let no_gl = instance::no_gl_for(&avd)
+        .filter(|_| !opts.no_renderer)
+        .and_then(|fault| emu_avd::gpu::renderer_gap(true, Some(fault), avd.sdk_root.as_deref()))
         .or_else(|| instance::named_source_refusal(&avd, opts).filter(|_| cfg!(boots)));
     if let Some(why) = &no_gl {
         eprintln!("emu: {why}");
