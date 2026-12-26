@@ -3239,7 +3239,7 @@ installed() { printf 'package:android\npackage:com.android.systemui\npackage:com
 case "$2" in
     # The crash log since a start: `crash.log` beside the script.
     "logcat -b crash -d -v raw -T "*) cat "$d/crash.log" 2>/dev/null; true;;
-    "logcat -d -v epoch -t 500 "*) cat "$d/fully.drawn" 2>/dev/null; true;;
+    "logcat -d -v epoch -T 1798142250.250 -s "*) cat "$d/fully.drawn" 2>/dev/null; true;;
     "date +%s.%N") echo 1798142250.250000000;;
     "id") echo "uid=2000(shell) gid=2000(shell)";;
     "logcat -d -v brief -v uid"*) if [ -e "$d/logcat.work" ]; then cat "$d/logcat.work"; fi;;

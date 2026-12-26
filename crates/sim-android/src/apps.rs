@@ -634,8 +634,11 @@ impl Adb {
     /// The first `Fully drawn` time `package` logged since `since_ms`, waited for up to `wait`.
     fn await_fully_drawn(&self, package: &str, since_ms: u64, wait: Duration) -> Result<Option<u64>, String> {
         let deadline = Instant::now() + wait;
+        // From the start's time, not a count of lines: logcat counts before it filters, so an app
+        // that logs a lot as it starts would push the line out.
+        let read = format!("logcat -d -v epoch -T {}.{:03} -s ActivityTaskManager:I ActivityManager:I", since_ms / 1000, since_ms % 1000);
         loop {
-            let log = self.shell("logcat -d -v epoch -t 500 -s ActivityTaskManager:I ActivityManager:I", self.deadlines.query)?;
+            let log = self.shell(&read, self.deadlines.query)?;
             if let Some(report) = sim_core::fully_drawn::reports(&log, package, since_ms).first() {
                 return Ok(Some(report.ms));
             }
