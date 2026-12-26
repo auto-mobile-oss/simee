@@ -2648,7 +2648,7 @@ fn own_angle_fault(api: Option<u32>, image: AngleImage) -> &'static str {
     match api {
         _ if image.glasses => "its own ANGLE can't draw the paired phone's picture",
         Some(34) if cfg!(target_arch = "x86_64") => {
-            "on its own ANGLE videos don't play, and a phone's screenshot can be unfinished (EMU_GUEST_EGL=angle boots it like that)"
+            "on its own ANGLE a phone's screenshot can be unfinished (EMU_GUEST_EGL=angle boots it like that)"
         }
         Some(34) => "its own ANGLE hasn't been checked on arm64 Linux (EMU_GUEST_EGL=angle tries it)",
         _ => "its own ANGLE can't draw Android's screen",
@@ -2791,11 +2791,12 @@ fn software_renderer_features(avd: &Avd, fixed: bool) -> Vec<&'static str> {
     features
 }
 
-/// Whether software mode's boot of `plan` fixes the image's allocator, which the YUV cache needs.
+/// Whether software mode's boot of `plan` fixes the image's allocator or, on the API 34 phones, its Vulkan driver, which the YUV
+/// cache needs.
 #[cfg_attr(not(soft), allow(dead_code))]
 fn software_vendor_fixed(plan: &BootPlan) -> bool {
-    use sim_core::vendor_fix::{ALLOCATOR_YV12_API35_X86, ALLOCATOR_YV12_CAR34_X86};
-    let fixes = [ALLOCATOR_YV12_API35_X86.what, ALLOCATOR_YV12_CAR34_X86.what];
+    use sim_core::vendor_fix::{ALLOCATOR_YV12_API35_X86, ALLOCATOR_YV12_CAR34_X86, YV12_COLORS_API34};
+    let fixes = [ALLOCATOR_YV12_API35_X86.what, ALLOCATOR_YV12_CAR34_X86.what, YV12_COLORS_API34];
     system_is_ephemeral(plan) && matches!(&plan.vendor_fix, Some(Ok(p)) if p.fixed.iter().any(|f| fixes.contains(f)))
 }
 
@@ -2988,7 +2989,11 @@ mod tests {
         let fixed = |what| Some(Ok(emu_avd::vendor_fix::Patch { writes: vec![(9, vec![9])], fixed: vec![what] }));
         p.vendor_fix = fixed("another fix");
         assert!(!software_vendor_fixed(&p), "only the allocator's fix counts");
-        for fix in [sim_core::vendor_fix::ALLOCATOR_YV12_API35_X86, sim_core::vendor_fix::ALLOCATOR_YV12_CAR34_X86] {
+        for fix in [
+            sim_core::vendor_fix::ALLOCATOR_YV12_API35_X86,
+            sim_core::vendor_fix::ALLOCATOR_YV12_CAR34_X86,
+            sim_core::vendor_fix::YV12_COLORS_WEAR34_X86,
+        ] {
             p.vendor_fix = fixed(fix.what);
             assert!(software_vendor_fixed(&p), "{}", fix.what);
         }
@@ -3493,7 +3498,7 @@ mod tests {
         let plain = AngleImage::default();
         assert!(fault(33, plain).contains("can't draw Android's screen"));
         assert!(fault(36, AngleImage { glasses: true, ..plain }).contains("paired phone"));
-        assert_eq!(fault(34, plain).contains("videos"), cfg!(target_arch = "x86_64"));
+        assert_eq!(fault(34, plain).contains("screenshot"), cfg!(target_arch = "x86_64"));
         assert!(fault(34, plain).contains("EMU_GUEST_EGL=angle"));
     }
 
