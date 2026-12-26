@@ -396,6 +396,9 @@ pub struct Counters {
     pub checked: u64,
     /// Of these, the ones whose end wasn't compared, for a reason `check::Short` names.
     pub checked_in_part: u64,
+    /// `checked_in_part` by reason: a repeated instruction stopped elsewhere, past what only the machine can do, another result from
+    /// memory that others have too, past the last instruction followed.
+    pub in_part: [u64; check::Short::COUNT],
     /// With `EMU_X86_CHECK` and several vCPUs: blocks that differed from the interpreter, which another vCPU's store explains. Their next
     /// runs had the memory to themselves, and agreed.
     pub rechecked: u64,

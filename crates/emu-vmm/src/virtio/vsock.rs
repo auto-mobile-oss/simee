@@ -949,6 +949,22 @@ mod tests {
     }
 
     impl Guest {
+        /// What a reboot under a VMM that goes on does to the device (QEMU's board): a reset, then a driver with new rings.
+        fn reboot(&mut self) {
+            self.dev.reset();
+            for q in [&mut self.rx, &mut self.tx] {
+                self.mem.write(q.cfg.desc, &vec![0; (q.cfg.used - q.cfg.desc) as usize + 6 + usize::from(RING) * 8]).expect("rings");
+                *q = Driver::at(q.cfg.desc, RING);
+            }
+            (self.rx_seen, self.rx_posted, self.tx_pushed) = (0, 0, 0);
+            self.inbox.clear();
+            self.peers.clear();
+            let queues = vec![Some(self.rx.cfg), Some(self.tx.cfg), None];
+            let act = Activation { mem: self.mem.clone(), irq: self.irq.clone(), queues, features: self.dev.features() };
+            self.dev.activate(act).expect("activate");
+            self.post(RING);
+        }
+
         /// Posts `n` more rx buffers and tells the device. Buffers are used in order, so the
         /// descriptor the driver picks is always the one whose buffer this reuses.
         fn post(&mut self, n: u16) {
@@ -1327,6 +1343,13 @@ mod tests {
 
     /// An adb client on the bridge's port whose vsock connection the guest's adbd accepted.
     fn adb_guest() -> (Guest, TcpStream, Key) {
+        let (mut g, client, key) = adb_guest_asked();
+        g.send(OP_RESPONSE, key.0, key.1, &[]);
+        (g, client, key)
+    }
+
+    /// The same before the guest answers.
+    fn adb_guest_asked() -> (Guest, TcpStream, Key) {
         let mut port = 0;
         let mut g = guest_with(
             |registry, events| {
@@ -1339,9 +1362,21 @@ mod tests {
         let client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
         let (h, _) = g.recv();
         assert_eq!((h.op, h.dst_port), (OP_REQUEST, ADBD_VSOCK_PORT));
-        let key = (h.dst_port, h.src_port);
-        g.send(OP_RESPONSE, key.0, key.1, &[]);
-        (g, client, key)
+        (g, client, (h.dst_port, h.src_port))
+    }
+
+    /// The adb server's client is waiting for adbd when the guest reboots: the next boot's adbd gets it. It was forgotten with
+    /// its socket open, and the device stayed `offline` (#5275).
+    #[test]
+    fn an_adb_client_waiting_across_a_guest_reboot_reaches_the_next_boots_adbd() {
+        let (mut g, mut client, _) = adb_guest_asked();
+        client.write_all(b"CNXN").expect("write");
+        g.reboot();
+        let (h, _) = g.recv();
+        assert_eq!((h.op, h.dst_port), (OP_REQUEST, ADBD_VSOCK_PORT), "asked again");
+        g.send(OP_RESPONSE, h.dst_port, h.src_port, &[]);
+        let (_, d) = g.recv_where(|h| h.op == OP_RW);
+        assert_eq!(d, b"CNXN");
     }
 
     /// `adb push` end to end: a host client writes into the bridge, the guest reads 4 KiB

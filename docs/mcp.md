@@ -636,7 +636,7 @@ subscriptions together another, per connection or HTTP session), reading what it
 resource after another, and sleeping until the next read is due: 1 wake-up a second for a screen,
 the list, or both, and no CPU a test can see
 ([benchmarks.md](benchmarks.md#mcp-idle-subscription)). The reads themselves are what costs:
-a subscribed screen is one `screenshot` a second (more at a higher `SIMEE_MCP_SCREEN_FPS`), and
+a subscribed screen is one `screenshot {format: "hash"}` a second, which makes no image (more at a higher `SIMEE_MCP_SCREEN_FPS`), and
 a subscribed iOS `logs` keeps the device's log stream running for as long as someone reads it (it
 stops after 5 idle minutes) and reads its last 5 seconds from it, so only the first 5 seconds of
 a subscription (while the stream is younger than its window) run `log show` on the device. Each
@@ -1102,8 +1102,7 @@ takes milliseconds). Reproduce: `cargo test --release -p simee-mcp http_call_ove
   running (above).
 - The change notifications are polled, at each resource's pace above, and only for what a client
   subscribed to; a change shows up at the next read, not when it happens. A subscribed screen
-  costs a screenshot a read even when it doesn't change (no cheaper change probe exists in the
-  API), and an input made through simee's own tools doesn't bring the next read forward.
+  has its pixels hashed at each read even when it doesn't change, and an input made through simee's own tools doesn't bring the next read forward.
   A change between a client's last read and its subscription's baseline read isn't announced.
 - Over HTTP: OAuth checks JWT access tokens against a key file (no introspection, no key fetch by
   URL: [OAuth](#oauth)), TLS only in a build with the `tls` feature (on by default) and with certificates read at start,

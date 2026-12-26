@@ -57,7 +57,7 @@ pub(crate) struct Rig {
     clock: Arc<Hand>,
 }
 
-pub const ROOT: u64 = 0x1000;
+const ROOT: u64 = 0x1000;
 /// The page table of the first 2 MiB.
 pub(crate) const TABLE: u64 = 0x4000;
 const ALL: u64 = PRESENT | WRITABLE | USER;
@@ -588,60 +588,107 @@ fn a_block_that_did_something_else_is_noticed() {
     assert_eq!(compare(&s), Verdict::Partly(Short::Reach));
 }
 
-/// Host memory that is mapped for the guest, as a renderer's buffer is, changes under both of them. The same in RAM is a mistake.
-#[test]
-fn what_others_do_to_mapped_memory_is_no_mistake_of_a_block() {
-    use crate::check::{Short, Trace, Verdict};
-    use emu_x86run::Left;
+/// Host memory that is mapped for the guest, as a renderer's buffer is.
+const SHARED: u64 = 0xd000_0000;
 
-    // mov [rbx], eax; mov ecx, [rbx]; jmp to the first
-    let code = [0x89, 0x03, 0x8b, 0x0b, 0xeb, 0xfa];
-    for (at, window) in [(0xd000_0000, true), (0x9000, false)] {
-        let (r, mut s) = (Rig::new(1), kernel());
-        let other = Arc::new(GuestRam::new(0, 1 << 16).expect("RAM"));
-        r.inner.memory.map(Arc::new(emu_hvf::RamRange::new(other, 0, 1 << 16).expect("in it")), 0xd000_0000).expect("free");
-        let mut b = r.bus(0);
-        assert!(b.memory.write(0x8000, &code));
-        (s.rip, s.gpr[0], s.gpr[3]) = (0x8000, 5, at);
-        let trace = Trace::new(&s, &mut b);
-        assert_eq!(r.peek(at), 0);
-        assert_eq!(trace.compare(&s, &r.inner.memory, &Left::Interpret), Verdict::Same, "before the first access");
-
-        // Generated code stored 5, somebody else 6, and then it loaded that: after the store, before the jump, and back at the start.
-        r.word(at, 6);
-        for (rip, loaded) in [(0x8002, 0), (0x8004, 6), (0x8000, 6)] {
-            let mut end = s.clone();
-            (end.rip, end.gpr[1]) = (rip, loaded);
-            let verdict = trace.compare(&end, &r.inner.memory, &Left::Interpret);
-            if window {
-                assert_eq!(verdict, Verdict::Partly(Short::Window), "at {rip:x}");
-            } else {
-                assert!(matches!(verdict, Verdict::Wrong(_)), "at {rip:x}");
-            }
-        }
+/// What `code` at 0x8000 is taken for when it ends as `end` says, `ends` with a word in RAM at 0x9000 and one at [`SHARED`]. Both are 0
+/// before, and RAX is 5, RBX [`SHARED`], RSI 0x9000 and RSP 0xa000.
+fn beside_others(code: &[&[u8]], ends: [u32; 2], end: impl Fn(&mut CpuState)) -> crate::check::Verdict {
+    let (r, mut s) = (Rig::new(1), kernel());
+    let other = Arc::new(GuestRam::new(0, 1 << 16).expect("RAM"));
+    r.inner.memory.map(Arc::new(emu_hvf::RamRange::new(other, 0, 1 << 16).expect("in it")), SHARED).expect("free");
+    let mut b = r.bus(0);
+    assert!(b.memory.write(0x8000, &code.concat()));
+    (s.rip, s.gpr[0], s.gpr[3], s.gpr[6], s.gpr[4]) = (0x8000, 5, SHARED, 0x9000, 0xa000);
+    s.cr4 |= cr4::OSFXSR;
+    let trace = crate::check::Trace::new(&s, &mut b);
+    for (at, value) in [0x9000, SHARED].into_iter().zip(ends) {
+        assert!(b.memory.write(at, &value.to_le_bytes()));
     }
+    end(&mut s);
+    trace.compare(&s, &r.inner.memory, &emu_x86run::Left::NoBlock { from: None })
 }
 
-/// Up to a page that isn't there, whose fault is the interpreter's to raise.
+/// The renderer stores between the two, and generated code finds another value than the interpreter did. Only that, and what comes of it,
+/// may differ.
 #[test]
-fn a_rep_that_faults_half_way_is_checked_as_far_as_it_got() {
-    use crate::check::{Trace, Verdict};
-    use emu_x86run::Left;
+fn what_others_do_to_mapped_memory_is_no_mistake_of_a_block() {
+    use crate::check::{Short, Verdict};
+    const THEIRS: Verdict = Verdict::Partly(Short::Shared);
+    let wrong = |v: Verdict| matches!(v, Verdict::Wrong(_));
 
-    // rep movsd
-    let (r, mut s) = (Rig::new(1), kernel());
-    r.word(TABLE + 0xb * 8, 0);
-    let mut b = r.bus(0);
-    assert!(b.memory.write(0x8000, &[0xf3, 0xa5]) && b.memory.write(0x900c, &[7; 0xff4]));
-    (s.rip, s.gpr[1], s.gpr[6], s.gpr[7]) = (0x8000, 0xd6a, 0x900c, 0xa00c);
-    let trace = Trace::new(&s, &mut b);
-    assert_eq!(r.peek(0xa010), 0, "nobody saw that");
-    assert!(b.memory.write(0xa00c, &[7; 0xff4]));
-    (s.gpr[1], s.gpr[6], s.gpr[7]) = (0xd6a - 0x3fd, 0xa000, 0xb000);
-    assert_eq!(trace.compare(&s, &r.inner.memory, &Left::Interpret), Verdict::Same);
-    s.gpr[7] += 4;
-    s.gpr[1] += 0xd6a;
-    assert!(matches!(trace.compare(&s, &r.inner.memory, &Left::Interpret), Verdict::Wrong(_)), "it can't count up");
+    // mov [rsi], eax; inc edi; mov ecx, [rbx]; lea edx, [rcx + 1]; inc r8d; mov ecx, r8d; jmp to the first
+    let code: [&[u8]; 7] =
+        [&[0x89, 0x06], &[0xff, 0xc7], &[0x8b, 0x0b], &[0x8d, 0x51, 1], &[0x41, 0xff, 0xc0], &[0x44, 0x89, 0xc1], &[0xeb, 0xef]];
+    let end = |loaded: u64| {
+        move |s: &mut CpuState| {
+            (s.gpr[7], s.gpr[2], s.gpr[8], s.gpr[1]) = (1, loaded + 1, 1, 1);
+            s.rflags &= !rflags::ARITHMETIC;
+        }
+    };
+    assert_eq!(beside_others(&code, [5, 0], end(0)), Verdict::Same, "nobody stored there");
+    assert_eq!(beside_others(&code, [5, 7], end(7)), THEIRS);
+    // Before the access: a register, and a store.
+    assert!(wrong(beside_others(&code, [5, 7], |s| (end(7)(s), s.gpr[7] = 2).0)));
+    assert!(wrong(beside_others(&code, [6, 7], end(7))));
+    // After it, what doesn't come from there: ECX, too, is another value by then.
+    assert!(wrong(beside_others(&code, [5, 7], |s| (end(7)(s), s.gpr[8] = 2).0)));
+    assert!(wrong(beside_others(&code, [5, 7], |s| (end(7)(s), s.gpr[1] = 7).0)));
+    assert!(wrong(beside_others(&code, [5, 7], |s| (end(7)(s), s.rflags ^= rflags::ZF).0)));
+    assert!(wrong(beside_others(&code, [5, 7], |s| (end(7)(s), s.fpu.0[175] ^= 1).0)));
+    // Stopped before the access, as at a TLB miss, and wrong there. And it never goes elsewhere.
+    let at_the_load = |s: &mut CpuState| (s.rip, s.gpr[7]) = (0x8004, 1);
+    assert_eq!(beside_others(&code, [5, 7], at_the_load), Verdict::Same);
+    assert!(wrong(beside_others(&code, [5, 7], |s| (at_the_load(s), s.gpr[2] = 8).0)));
+    assert!(wrong(beside_others(&code, [5, 7], |s| (end(7)(s), s.rip = 0x8100).0)));
+
+    // The same without such memory: mov ecx, [rsi + 4] for the load.
+    let mut plain = code;
+    plain[2] = &[0x8b, 0x4e, 4];
+    let end_plain = |loaded: u64| move |s: &mut CpuState| (end(loaded)(s), s.rip = 0x8000).0;
+    plain[6] = &[0xeb, 0xee];
+    assert_eq!(beside_others(&plain, [5, 7], end_plain(0)), Verdict::Same);
+    assert!(wrong(beside_others(&plain, [5, 7], end_plain(7))));
+}
+
+/// Its value may decide on a jump, and go through RAM and back. A store there is seen by nobody but them.
+#[test]
+fn what_comes_of_mapped_memory_is_followed() {
+    use crate::check::{Short, Verdict};
+    const THEIRS: Verdict = Verdict::Partly(Short::Shared);
+    let wrong = |v: Verdict| matches!(v, Verdict::Wrong(_));
+
+    // inc edi; cmp [rbx], eax; je 0x8010, which the interpreter doesn't
+    let jump: [&[u8]; 3] = [&[0xff, 0xc7], &[0x39, 0x03], &[0x74, 0x0a]];
+    let equal = |s: &mut CpuState| {
+        (s.rip, s.gpr[7]) = (0x8010, 1);
+        s.rflags = s.rflags & !rflags::ARITHMETIC | rflags::ZF | rflags::PF;
+    };
+    assert_eq!(beside_others(&jump, [0, 5], equal), THEIRS);
+    assert!(wrong(beside_others(&jump, [0, 5], |s| (equal(s), s.gpr[7] = 2).0)), "what it did before the jump is known");
+    // add edi, 1 between them: the flags are its own then.
+    let own: [&[u8]; 3] = [&[0x39, 0x03], &[0x83, 0xc7, 1], &[0x74, 0x09]];
+    assert!(wrong(beside_others(&own, [0, 5], equal)), "a jump that has nothing to do with that memory");
+
+    // mov ecx, [rbx]; push rcx; pop rdx; mov [rsi], edx; jmp to itself
+    let through: [&[u8]; 5] = [&[0x8b, 0x0b], &[0x51], &[0x5a], &[0x89, 0x16], &[0xeb, 0xfe]];
+    let end = |s: &mut CpuState| (s.rip, s.gpr[1], s.gpr[2]) = (0x8006, 7, 7);
+    let pushed = beside_others(&through, [7, 7], end);
+    assert_eq!(pushed, THEIRS);
+    assert!(wrong(beside_others(&through, [7, 7], |s| (end(s), s.gpr[5] = 1).0)));
+
+    // mov [rbx], eax; mov ecx, [rbx]; jmp to itself: somebody else's 6 came after its 5
+    let store: [&[u8]; 3] = [&[0x89, 0x03], &[0x8b, 0x0b], &[0xeb, 0xfe]];
+    let end = |loaded: u64| move |s: &mut CpuState| (s.rip, s.gpr[1]) = (0x8004, loaded);
+    assert_eq!(beside_others(&store, [0, 5], end(5)), Verdict::Same);
+    assert_eq!(beside_others(&store, [0, 6], end(6)), THEIRS);
+    assert_eq!(beside_others(&store, [0, 6], end(5)), THEIRS);
+
+    // ldmxcsr [rbx]; jmp to itself. The table of what an instruction writes doesn't have MXCSR for it: then nothing is excused.
+    let unknown: [&[u8]; 2] = [&[0x0f, 0xae, 0x13], &[0xeb, 0xfe]];
+    let end = |loaded: u8| move |s: &mut CpuState| (s.rip, s.fpu.0[24], s.fpu.0[25]) = (0x8003, loaded, 0);
+    assert_eq!(beside_others(&unknown, [0, 0], end(0)), Verdict::Same);
+    assert!(wrong(beside_others(&unknown, [0, 1], end(1))));
 }
 
 /// The trace ends at the clock, and generated code reads it and comes back: a kernel measures its clock in such a loop.
@@ -656,16 +703,22 @@ fn a_loop_around_the_clock_is_checked_in_part() {
     for (first, goes_on) in [(clock, true), (device, false)] {
         let (r, mut s) = (Rig::new(1), kernel());
         let mut b = r.bus(0);
-        assert!(b.memory.write(0x8000, &[first, &[0xff, 0xce, 0xeb, 0u8.wrapping_sub(first.len() as u8 + 4)]].concat()));
+        let back = 0u8.wrapping_sub(first.len() as u8 + 4);
+        assert!(b.memory.write(0x8000, &[first, &[0xff, 0xce, 0xeb, back]].concat()));
         (s.rip, s.gpr[6]) = (0x8000, 9);
         let trace = Trace::new(&s, &mut b);
-        assert_eq!(trace.compare(&s, &r.inner.memory, &Left::Interpret), Verdict::Same);
+        let compare = |s: &CpuState, left| trace.compare(s, &r.inner.memory, &left);
+        assert_eq!(compare(&s, Left::Interpret), Verdict::Same);
         (s.gpr[0], s.gpr[6]) = (0x1234, 8);
-        let verdict = trace.compare(&s, &r.inner.memory, &Left::Interpret);
-        if goes_on {
-            assert_eq!(verdict, Verdict::Partly(Short::Reach));
-        } else {
-            assert!(matches!(verdict, Verdict::Wrong(_)), "it can't have gone past the device");
+        let jumped = compare(&s, Left::NoBlock { from: None });
+        assert!(if goes_on { jumped == Verdict::Partly(Short::Reach) } else { matches!(jumped, Verdict::Wrong(_)) }, "{jumped:?}");
+        assert!(matches!(compare(&s, Left::Interpret), Verdict::Wrong(_)), "it stopped there, and didn't come back");
+        // Nothing in the loop writes these.
+        let changes: [fn(&mut CpuState); 3] = [|s| s.gpr[9] ^= 1, |s| s.fpu.0[175] ^= 1, |s| s.rflags ^= rflags::IF];
+        for (n, change) in changes.iter().enumerate() {
+            let mut other = s.clone();
+            change(&mut other);
+            assert!(matches!(compare(&other, Left::NoBlock { from: None }), Verdict::Wrong(_)), "change {n}");
         }
     }
 }

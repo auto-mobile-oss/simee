@@ -202,7 +202,7 @@ fn deviceless(p: &Value) -> Result<Option<Value>, String> {
 
 /// The table's body for a device type id, or an error naming the nearest ids and how to list
 /// them all (#1567).
-fn named_body(id: &str) -> Result<Arc<Body>, String> {
+pub(crate) fn named_body(id: &str) -> Result<Arc<Body>, String> {
     body::get(id).ok_or_else(|| {
         let near = body::nearest(id, 3);
         let hint = if near.is_empty() {

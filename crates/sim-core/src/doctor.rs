@@ -128,6 +128,8 @@ pub struct Apple {
     pub core_simulator: Option<String>,
     /// The CoreSimulator the selected Xcode ships, when it could be read.
     pub xcode_core_simulator: Option<String>,
+    /// How many simulator helpers came with simee already built (#3666).
+    pub prebuilt_helpers: usize,
 }
 
 /// The permission an iOS audio capture needs (#4103).
@@ -452,6 +454,11 @@ fn apple(facts: &Facts, out: &mut Vec<Finding>) {
             None => out.push(unread(format!("CoreSimulator {sys} and the selected Xcode's {xc} can't be compared"))),
         },
     }
+    let helpers = match a.prebuilt_helpers {
+        0 => "simee builds its simulator helpers on first use, with this Xcode's compilers and simulator SDKs".to_owned(),
+        n => format!("{n} simulator helpers came with simee already built"),
+    };
+    out.push(row("xcode", "ios_helpers", Level::Info, helpers, None));
 }
 
 /// Whether an iOS audio capture will hear anything. An app allowed System Audio Recording Only reads

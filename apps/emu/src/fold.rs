@@ -705,7 +705,7 @@ mod tests {
 
     #[test]
     fn an_unfold_the_guest_never_heard_stays_recorded_and_is_sent_again() {
-        // adb is offline, as on QEMU's board after a guest reboot.
+        // adb is offline.
         let (fold, marker) = marked("failed-unfold");
         let (fold, seen) = recording_as(fold, false);
         fold.fold().expect("fold");

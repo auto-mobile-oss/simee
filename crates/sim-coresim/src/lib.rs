@@ -14,16 +14,20 @@ pub mod axserver;
 pub mod axwatch;
 mod bundle;
 mod carplay;
+pub mod coalition;
 mod display;
 mod dtuhid;
 mod error;
 mod hid;
+mod hid_builders;
 mod hinge;
 pub mod host;
 pub mod launchctl;
+mod line_program;
 pub mod nstat;
 mod pair;
 mod pasteboard;
+mod pencil;
 pub mod procs;
 mod rt;
 mod service;
@@ -41,6 +45,7 @@ pub use hid::{Hid, Refusal, track_sends, wait_sent};
 pub use hinge::{HingeRelay, RELAY_ENTITLEMENTS, RELAY_SOURCE};
 pub use launchctl::{LAUNCHCTL_SOURCE, LaunchctlHelper};
 pub use pasteboard::{Contents as PasteboardContents, Pasteboard};
+pub use pencil::{PENCIL_ENTITLEMENTS, PENCIL_SOURCE, Pencil};
 pub use service::{
     Appearance, BootOptions, CONNECT_WITHIN, Context, Device, ExecOutput, Running, SendDevice, StateWatch, StatusBar, connect_within,
     developer_dir,

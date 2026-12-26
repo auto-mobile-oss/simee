@@ -150,18 +150,19 @@ holds the verdict with a reason in the same shape as the others, such as
 hold, since the load check already weighs it. A device's own processes and simee's are never hogs.
 
 Hogs are read each second while `host` is being read, without forking: `/proc/<pid>/stat` on Linux;
-on macOS libproc's process table and one `proc_pid_rusage` per process (`hogs_read_cost` below
-measures a pass). Windows sets `hogs_unavailable`. A crash
+on macOS libproc's process table and one `proc_pid_rusage` per process, in the same pass that
+attributes the devices' usage (`hogs_read_cost` below measures it). Windows sets `hogs_unavailable`. A crash
 loop faster than one sample (a process that starts and exits between two seconds) reads as no
 respawns.
 
-What simee can't see without root: on macOS, `proc_pid_rusage` reads only the processes of the user
-simee runs as. Other users' processes, the system daemons among them (`bluetoothd`, `mds`,
-`WirelessRadioManagerd` run as root), are in the table with no CPU time, so they are reported when
-they respawn but not when they spin, and `hogs_note` says how many there are. `ps` and `top` read
-them because they are setuid root. Run `simee serve` as root to see them spin, or read
-`launchctl print system/com.apple.bluetoothd` (its `runs` count, readable without root) and
-Activity Monitor.
+Root daemons on macOS: `proc_pid_rusage` reads only the processes of the user simee runs as, so for
+`bluetoothd`, `mds`, `WirelessRadioManagerd` and the rest simee reads the CPU time of their
+*coalition*, which the kernel tells any user. launchd starts each daemon in a coalition of its own
+and what the daemon starts joins it, so its `cpu_pct` counts them together. Against `ps` (which is
+setuid root) the totals of `logd`, `mds`, `bluetoothd` and `WindowServer` agreed within 3%. What is
+left without a CPU time is another user's process in a coalition with one of yours, such as a `sudo`
+command in a terminal: it is reported when it respawns but not when it spins, and `hogs_note` says
+how many there are. Run `simee serve` as root to see those too.
 
 Measure the read cost with
 `cargo test -p simee-host --release --lib -- --ignored --nocapture hogs_read_cost`.

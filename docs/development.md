@@ -674,7 +674,7 @@ codesign -s - -f --entitlements scripts/hypervisor.entitlements ~/.cargo/bin/emu
 ```
 
 Or a binary archive from the [GitHub releases](https://github.com/auto-mobile-oss/simee/releases):
-`simee-vX.Y.Z-<target>.tar.gz` holds `simee` and `emu` (and on macOS `ios-camera/`, the iOS camera shim `camera_link` inserts) for `aarch64-apple-darwin` (emu already
+`simee-vX.Y.Z-<target>.tar.gz` holds `simee` and `emu` (and on macOS `ios-camera/`, the iOS camera shim `camera_link` inserts, and on Apple silicon `ios-helpers/`, the programs and libraries simee uses in a simulator, already built) for `aarch64-apple-darwin` (emu already
 signed), `x86_64-apple-darwin` (the CLI and the API build and start; iOS devices on Intel are
 unverified, [#241](https://github.com/auto-mobile-oss/simee/issues/241); `emu` lists, creates and
 provisions AVDs but can't boot one on an Intel Mac yet), `x86_64-unknown-linux-gnu` and
@@ -1111,7 +1111,8 @@ The same variable has `litmus.rs`, `mmstress.rs`, `smp.rs` and `unmap.rs` beside
 
 `x86-coherence-nightly.yml` runs all of these every night, and a tenth of the coherence tests' rounds with 8 vCPUs. It also makes sure
 that the tests can fail: `scripts/x86-coherence-mistakes.sh` plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the
-tests that its first lines name. And it runs `invalidate.rs` and `invalidate_smp.rs`, random programs whose mappings and code change, from
+tests that its first lines name. `x86cache` there is a unit test of `crates/emu-x86cache`.
+And it runs `invalidate.rs` and `invalidate_smp.rs`, random programs whose mappings and code change, from
 seeds that no night before had; `SIMEE_X86_INVALIDATE_SEED=N SIMEE_X86_INVALIDATE_SEEDS=1` runs the seed N that a failure names. After a
 change to the block cache, the TLBs or `smc.rs`, run `scripts/x86-coherence-mistakes.sh --check`:
 in a second, on any host, it says which patches don't apply any more. When the code under a patch has moved, make the same mistake there
