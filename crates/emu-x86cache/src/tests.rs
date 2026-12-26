@@ -267,6 +267,31 @@ fn a_block_over_two_pages_is_not_copied() {
     assert_eq!(r.copy(&Key { pc: k.pc + (1 << 30), ..k }), Copied::Nothing);
 }
 
+/// Its address is in more than the places that are listed.
+#[test]
+fn a_block_that_says_it_cannot_be_moved_is_not_copied() {
+    let r = Rig::new(1 << 16);
+    let k = key(1, 0x40);
+    let (u, moves) = movable(&k, &unit(32, 0, 5, &[]));
+    let moves = Moves { pinned: true, ..moves };
+    r.cache.publish(&r.source(k.frame, !0), &k, r.cache.page(&k), &u, Some(&moves), &r.m).expect("room");
+    assert_eq!(r.copy(&elsewhere(k, 7)), Copied::Nothing);
+}
+
+/// A CPU may have old bytes of where its code is now, as with any other block.
+#[test]
+fn nothing_is_linked_to_a_copy_before_every_cpu_serialized() {
+    let r = Rig::new(1 << 16);
+    let (k, to) = (key(1, 0x40), key(1, 0x80));
+    r.publish_movable(&k, &unit(32, 0, 5, &[(ExitKind::SamePage, to.pc)])).expect("room");
+    r.publish_movable(&to, &unit(32, 0, 5, &[])).expect("room");
+    let Copied::Block(from) = r.copy(&elsewhere(k, 7)) else { panic!("it has a sibling") };
+    let Copied::Block(to) = r.copy(&elsewhere(to, 7)) else { panic!("it has a sibling") };
+    let link = Link { from: from.id, exit: 0, to: to.id };
+    assert_eq!(r.cache.link(link, &r.m), Linked::Later);
+    assert_eq!(r.cache.link_all(&[link], &r.m), 1);
+}
+
 #[test]
 fn a_number_outlives_evictions_before_its_block_is_published() {
     let r = Rig::new(1 << 16);

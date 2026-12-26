@@ -63,7 +63,7 @@ const AGAIN: u64 = 4;
 /// Four with code, one with data, and one in the upper half that all processes share. The first two are 16 MiB apart, which is the
 /// same place in the table of page numbers, and the third is 256 MiB from the first: the same in the jump cache too. All use the same
 /// places in the first TLBs.
-const REGIONS: [u64; 6] = [0x4040_0000, 0x4140_0000, 0x5040_0000, 0x4500_0000, 0x4840_0000, 0xffff_8000_4040_0000];
+const REGIONS: [u64; 6] = [0x2_4040_0000, 0x2_4140_0000, 0x2_5040_0000, 0x2_4500_0000, 0x2_4840_0000, 0xffff_8000_4040_0000];
 const LARGE: usize = 3;
 const DATA: usize = 4;
 const SHARED: usize = 5;
@@ -1888,7 +1888,7 @@ fn whatever_is_invalidated_no_stale_block_runs() {
     let seeds = number("SIMEE_X86_INVALIDATE_SEEDS").unwrap_or(if full() { MANY_SEEDS } else { SEEDS });
     let driver = driver();
     let mut wrong = String::new();
-    let (mut failed, mut ran_seeds, mut across) = (0, 0, 0);
+    let (mut failed, mut ran_seeds, mut across, mut copied) = (0, 0, 0, 0);
     let (mut walks, mut long, mut visits, mut faults, mut thrown, mut evictions, mut invalidated) = (0, 0, 0, 0, 0, 0, 0);
     for seed in first..first + seeds {
         if failed >= MOST_WRONG {
@@ -1905,6 +1905,7 @@ fn whatever_is_invalidated_no_stale_block_runs() {
             let (ran, late) = g.run_or_stop(|| ());
             evictions += ran.counters.evictions;
             invalidated += ran.counters.invalidated;
+            copied += ran.counters.copied;
             let Some((right, what)) = compare(&g, &made, &ran.end, late) else { continue };
             failed += 1;
             let _ = writeln!(
@@ -1925,14 +1926,14 @@ fn whatever_is_invalidated_no_stale_block_runs() {
     }
     println!(
         "{walks} walks, {long} of them long, through {visits} functions, {across} into the next page in the middle of an instruction, with \
-         {faults} page faults; {thrown} thrown away; {evictions} evictions, {invalidated} blocks taken away"
+         {faults} page faults; {thrown} thrown away; {evictions} evictions, {invalidated} blocks taken away, {copied} copied"
     );
     assert!(failed == 0, "{failed} runs of {ran_seeds} seeds were wrong\n{wrong}");
     // In the usual run the programs are about functions that run, not about faults, and some have a small cache. Other seeds may have
     // another mix.
     if (first, seeds) == (1, SEEDS) {
         assert!(walks >= seeds * WALKS as u64 && long * 4 > walks && faults * 4 < visits && across * 100 > visits);
-        assert!(!engines().contains(&Engine::Translate) || evictions > 40);
+        assert!(!engines().contains(&Engine::Translate) || evictions > 40 && copied > 0);
     }
 }
 
