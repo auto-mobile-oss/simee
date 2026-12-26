@@ -76,15 +76,15 @@ fn matches(item: &Raw, clause: &Raw, state: &Raw) -> bool {
     }
 }
 
+/// Rows without a sortable value come last in either order, as both renderers put them.
 fn compare_rows(a: &Raw, b: &Raw, sort: &Raw) -> Ordering {
     let field = sort.get("field").and_then(Value::as_str).unwrap_or_default();
     let (left, right) = (a.get(field), b.get(field));
-    let comparison = match (left, right) {
-        (Some(l), Some(r)) if sortable(left) && sortable(right) => compare_values(l, r),
-        _ => f64::from(u8::from(sortable(right))) - f64::from(u8::from(sortable(left))),
+    let (Some(l), Some(r)) = (left.filter(|_| sortable(left)), right.filter(|_| sortable(right))) else {
+        return sortable(right).cmp(&sortable(left));
     };
-    let comparison = if sort.get("order").and_then(Value::as_str) == Some("desc") { -comparison } else { comparison };
-    comparison.partial_cmp(&0.0).unwrap_or(Ordering::Equal)
+    let order = compare_values(l, r).partial_cmp(&0.0).unwrap_or(Ordering::Equal);
+    if sort.get("order").and_then(Value::as_str) == Some("desc") { order.reverse() } else { order }
 }
 
 fn collect(entry: &Raw, data: Option<&Value>, state: &Raw) -> Option<Value> {
