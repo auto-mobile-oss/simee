@@ -359,3 +359,21 @@ pub use sim_trace::xctrace;
 pub mod xr;
 pub mod xvfb;
 pub mod yuv;
+
+/// Deliberately broken (never merged): a doc link to [`nothing_linux`] and a needless return.
+#[cfg(target_os = "linux")]
+pub fn broken_linux(x: i32) -> i32 {
+    return x;
+}
+/// Deliberately broken (never merged): a doc link to [`nothing_macos`] and a needless return.
+#[cfg(target_os = "macos")]
+pub fn broken_macos(x: i32) -> i32 {
+    return x;
+}
+/// Deliberately broken (never merged).
+#[cfg(windows)]
+pub fn broken_windows(x: i32) -> i32 {
+    return x;
+}
+#[cfg(target_family = "wasm")]
+compile_error!("deliberately broken (never merged)");

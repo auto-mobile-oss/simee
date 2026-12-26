@@ -729,3 +729,11 @@ mod tests {
         assert!(!is_simee_proxy(&ours.replace("127.0.0.1", "proxy.example.com")));
     }
 }
+
+#[cfg(test)]
+mod broken {
+    #[test]
+    fn deliberately_broken_never_merged() {
+        assert_eq!(1 + 1, 3);
+    }
+}

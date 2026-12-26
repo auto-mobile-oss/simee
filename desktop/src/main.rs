@@ -7379,3 +7379,8 @@ mod tests {
         assert!(boots.booted().is_empty());
     }
 }
+
+#[cfg(target_os = "macos")]
+pub fn broken_desktop(x: i32) -> i32 {
+    return x;
+}
