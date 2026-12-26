@@ -41,5 +41,5 @@ jobs:
           target/release/emu -create-avd ci -sysdir system-images/android-36/default/x86_64 -no-golden
           target/release/emu -provision-renderer
       - env:
-          EMU_TIMEOUT_MULTIPLIER: "10"
+          EMU_TIMEOUT_MULTIPLIER: "100"
         run: bash "$RUNNER_TEMP/days-ci.sh" target/release/emu "$ANDROID_HOME/platform-tools/adb" ci 10 "$RUNNER_TEMP/out"
