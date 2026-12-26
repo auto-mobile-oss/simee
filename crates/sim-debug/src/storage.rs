@@ -578,7 +578,7 @@ fn reports_in(dir: &Path, udid: &str, cache: &mut ReportCache, read: &dyn Fn(&Pa
 
 /// Crash reports on the host that belong to the device, newest first. Files already read and
 /// unchanged (path, size and time) aren't read again, nor looked at while their directory stands
-/// unchanged ([`listing`]).
+/// unchanged (`listing`).
 pub fn crash_reports(udid: &str) -> Vec<String> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<ReportCache>> = std::sync::OnceLock::new();
     let Some(home) = std::env::var_os("HOME") else { return Vec::new() };
@@ -625,7 +625,8 @@ mod tests {
         // Settled: the same answer without a look, until the recheck.
         let settled = made + REPORTS_SETTLE;
         assert_eq!(names(listing(&dir, "UDID", &mut cache, settled, &read)), ["a.ips", "b.ips"]);
-        write("b.ips", "edited in place");
+        // Another length: a coarse file clock can give both writes one time.
+        write("b.ips", "edited in place, longer");
         let before = reads.get();
         assert_eq!(names(listing(&dir, "UDID", &mut cache, settled + Duration::from_secs(1), &read)), ["a.ips", "b.ips"]);
         assert_eq!(reads.get(), before, "no file was read");
