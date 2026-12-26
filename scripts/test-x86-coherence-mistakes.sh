@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # x86-coherence-mistakes.sh in a small repository with a stub cargo: a mistake that is found, one that isn't, one that doesn't compile
-# and one whose code has moved.
+# and one whose code has moved. And a test that finds nothing, because it fails without a mistake or isn't there.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
@@ -24,16 +24,17 @@ patch missed good harmless
 patch broken good nonsense
 patch moved old bad
 sed -i.bak '1s/$/\nFound by: smp other/' "$mistakes/found.patch" && rm "$mistakes/found.patch.bak"
-# The test fails for `bad` alone.
+# The test fails for `bad` alone, and with PLAIN=fails always. With PLAIN=gone nothing has its name, which cargo calls a success.
 cat >"$tmp/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 code=$(<code)
 case " $* " in
   *" --no-run "*) [[ $code != nonsense ]] ;;
-  *" coherence "*" --exact "*" remap "*) [[ $code != bad && $SIMEE_X86_FULL == 1 ]] ;;
+  *" coherence "*" --exact "*" remap "*) [[ $code != bad && $SIMEE_X86_FULL == 1 && ${PLAIN:-} != fails ]] ;;
   *" smp "*" --exact "*" other "*) [[ $code != bad ]] ;;
   *) exit 9 ;;
-esac
+esac || exit 1
+[[ ${PLAIN:-} == gone ]] && echo "test result: ok. 0 passed; 0 failed" || echo "test result: ok. 1 passed; 0 failed"
 EOF
 # macOS has no `timeout`.
 printf '#!/usr/bin/env bash\nshift\nexec "$@"\n' >"$tmp/bin/timeout"
@@ -61,6 +62,11 @@ shard=0/2 run
 first=$(grep -c "coherence remap" <<<"$out")
 shard=1/2 run
 check "two halves are all of them" "$first $(grep -c "coherence remap" <<<"$out")" "2 2"
+for plain in fails gone; do
+  PLAIN=$plain run found
+  check "a test that finds nothing ($plain)" "$rc $(grep -c "^coherence remap doesn't pass without a mistake" <<<"$out") $(row found)" "1 1 "
+  check "the other test ($plain)" "$(grep -c "^smp other doesn" <<<"$out")" "$([[ $plain == gone ]] && echo 1 || echo 0)"
+done
 printf 'mine\n' >"$repo/code"
 run found
 check "with changes that aren't committed" "$rc" 2
