@@ -1,0 +1,7 @@
+NOT publishable /workspaces/x86-hive/out/boot/records/first-boot-s.json: the quiet gate did not run (steal: 10.92 % of the CPU time of a boot, over 1.0 %); noisy: first boot, s (soft) IQR/p50 0.14 over its budget 0.10
+NOT publishable /workspaces/x86-hive/out/boot/records/first-boot-host-cpu-seconds.json: the quiet gate did not run (steal: 10.92 % of the CPU time of a boot, over 1.0 %)
+NOT publishable /workspaces/x86-hive/out/boot/records/second-boot-s.json: the quiet gate did not run (steal: 10.92 % of the CPU time of a boot, over 1.0 %)
+NOT publishable /workspaces/x86-hive/out/boot/records/second-boot-host-cpu-seconds.json: the quiet gate did not run (steal: 10.92 % of the CPU time of a boot, over 1.0 %)
+NOT publishable /workspaces/x86-hive/out/boot/records/host-cpu-60-to-120-s-after-a-boot-cores.json: the quiet gate did not run (steal: 10.92 % of the CPU time of a boot, over 1.0 %); noisy: host CPU 60 to 120 s after a boot, cores (qemu) IQR/p50 0.43 over its budget 0.25; host CPU 60 to 120 s after a boot, cores (soft-copies) IQR/p50 2.98 over its budget 0.25
+NOT publishable /workspaces/x86-hive/out/boot/records/idle-host-cpu-240-to-300-s-after-a-boot-cores.json: the quiet gate did not run (steal: 10.92 % of the CPU time of a boot, over 1.0 %)
+NOT publishable /workspaces/x86-hive/out/boot/records/memory-proportional-set-of-all-processes-mb.json: the quiet gate did not run (steal: 10.92 % of the CPU time of a boot, over 1.0 %)
