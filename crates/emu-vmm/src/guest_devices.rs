@@ -110,7 +110,7 @@ pub(crate) fn virtio(cfg: &MachineConfig, slots: &mut Slots) -> Result<()> {
         slots[slots::WIFI as usize] = Some(Box::new(virtio::wifi::Wifi::new(nat(
             &cfg.network,
             &cfg.nat_flows,
-            crate::net::Config { sdk_socket: cfg.sdk_socket.clone(), ..Default::default() },
+            crate::net::Config { sdk_socket: cfg.sdk_socket.clone(), dhcp: None, ..Default::default() },
             true,
             "wifi",
             "wlan0 associates but reaches nothing",

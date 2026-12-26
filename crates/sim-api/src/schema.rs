@@ -341,16 +341,18 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "candidates" if method == "pool_set" => Strings,
         "warm_min" | "max" | "idle_ttl_s" | "max_uses" | "quarantine_after" if method == "pool_set" => Int,
         "park" if method == "pool_set" => Bool,
-        // session_open, session_close, sessions (#3434): the requirement, the lease's seconds, a session's id, closed ones too.
+        // session_open, session_close, session_heartbeat, sessions (#3434): the requirement, a one-shot client and
+        // its idle window (#5119), a session's id, closed ones too.
         "requirements" if method == "session_open" => Obj,
-        "ttl_s" if method == "session_open" => Int,
+        "one_shot" if method == "session_open" => Bool,
+        "idle_s" if method == "session_open" => Int,
         // session_open's scoped MCP endpoint (#4282): {toolsets?, tools_disabled?}, served by `simee mcp --http`.
         "mcp" if method == "session_open" => Obj,
         // session_open's hosted device (#4122): the provider's name in providers.json.
         "provider" if method == "session_open" => Str,
         // session_open's artifact directory (#4283): {dir, capture?}.
         "artifacts" if method == "session_open" => Obj,
-        "session" if method == "session_close" => Str,
+        "session" if matches!(method, "session_close" | "session_heartbeat") => Str,
         "all" if method == "sessions" => Bool,
         // sdk_request (#3338): its object payload, a deadline in ms, one of the app's processes.
         "payload" if method == "sdk_request" => Obj,
@@ -981,6 +983,7 @@ const OWN_REFUSAL: &[(&str, &[&str])] = &[
     ("button", &["display"]),
     ("mem_meminfo", &["app"]),
     ("prefs_read", &["app"]),
+    ("session_open", &["ttl_s"]),
 ];
 
 /// Refuses a parameter `method` doesn't take, with the closest one it does (`devicee` for `device`),
@@ -1650,6 +1653,7 @@ mod tests {
                 text(crate::navigation::Request::parse(method, &p))
             }
             (_, "share_sheet") => text(crate::share_sheet::Request::parse(p)),
+            (_, "session_open") => text(crate::session_broker::rules(p)),
             (_, "set_ui_state") => {
                 let mut p = p.clone();
                 p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);

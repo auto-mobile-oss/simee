@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 
 use super::automobile::{self as am, Captured, Rules};
 use super::wire::{self, Frame, Node, ObserveFrame, Window};
-use super::{A11yNode, Bounds, Role, keyboard};
+use super::{A11yNode, Bounds, Role, hidden_regions, keyboard};
 
 /// The name of AutoMobile's view in `view.name`, and the `view` parameter's value.
 pub const AUTOMOBILE: &str = "automobile";
@@ -319,6 +319,11 @@ fn automobile_of(observe: &Value, frame: &ObserveFrame, display: i64, api: Optio
         m.insert("primary_window".into(), json!(primary_window));
         m.insert("foreground_activity".into(), json!(activity));
         m.insert("keyboard".into(), keyboard);
+    }
+    // Read from the windows before pruning, as AutoMobile does: the rules drop the Compose hosts.
+    let regions: Vec<_> = hidden_regions::of_frame(observe).into_iter().filter(|r| on.iter().any(|w| w.id == r.window)).collect();
+    if let Some(m) = out.as_object_mut() {
+        hidden_regions::put(m, &regions);
     }
     // The identity of the primary window the view says, which `derive_into` took from what is left.
     wire::stamp_screen_identity(&mut out);

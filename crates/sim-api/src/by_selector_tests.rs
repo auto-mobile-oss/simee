@@ -98,6 +98,18 @@ fn a_miss_sends_nothing_and_says_what_is_there() {
 }
 
 #[test]
+fn a_miss_names_the_parts_of_the_screen_the_tree_cant_see() {
+    let mut s = screen(vec![button("Cancel", 100), button("Cancel all", 300)]);
+    s["hidden_regions"] =
+        json!([{"window": 7, "bounds": {"x": 0, "y": 400, "width": 1000, "height": 1500}, "reason": "r", "area_percent": 75}]);
+    let mut f = Fake::showing([s]);
+    let e = f.call("tap", json!({"device": "d", "selector": {"text": "Save"}})).expect_err("absent");
+    assert!(e.contains("\"Cancel all\". It may be") && e.contains("1000x1500 at (0, 400) in window 7"), "{e}");
+    let e = f.call("tap", json!({"device": "d", "selector": {"text": "Can", "selectionStrategy": "unique"}})).expect_err("two");
+    assert!(!e.contains("hidden_regions"), "found, twice: {e}");
+}
+
+#[test]
 fn search_ms_waits_for_the_element_and_gives_way_to_a_cancel() {
     let empty = || screen(vec![button("Loading", 100)]);
     let ask = json!({"device": "d", "selector": {"text": "Save"}, "search_ms": 1000});

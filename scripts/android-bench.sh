@@ -17,7 +17,8 @@
 # first or warm; a first boot differs several-fold) and `group=` (BENCH_GROUP, default the AVD),
 # by scripts/android-bench-summary.sh. `starved=yes` is either rule; `load_starved` is the load rule.
 # `stop_s` is seconds from the console's `kill` to the process exiting (`stop_overran=yes` when
-# emu printed that its shutdown overran and it exited anyway).
+# emu printed that its shutdown overran and it exited anyway). `state=wrong-renderer`, with exit 1,
+# is a boot on which emu said it runs Google's renderer in place of simee's own: not a result.
 set -uo pipefail
 label=${1:?usage: scripts/android-bench.sh <label> <avd> [emu|stock] [args...]}
 avd=${2:?avd}; kind=${3:-emu}; shift $(( $# >= 3 ? 3 : $# ))
@@ -42,9 +43,9 @@ load1() { if [ -r /proc/loadavg ]; then cut -d' ' -f1 /proc/loadavg; else sysctl
 ncpu=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)
 l0=$(load1)
 t0=$(now)
-# emu's own switches (EMU_RENDERER_GL=1, EMU_GUEST_EGL=...) pass through, for A/B runs.
+# emu's own switches (EMU_RENDERER_GL=1, EMU_GUEST_EGL=...) and SIMEE_RENDERER_SOURCE pass through, for A/B runs.
 emu_env=()
-while IFS= read -r kv; do emu_env+=("$kv"); done < <(env | grep '^EMU_' || true)
+while IFS= read -r kv; do emu_env+=("$kv"); done < <(env | grep -e '^EMU_' -e '^SIMEE_RENDERER_SOURCE=.' || true)
 env -i HOME="$HOME" USER="${USER:-$(id -un)}" TMPDIR="${TMPDIR:-/tmp}" PATH="/usr/bin:/bin:/usr/sbin:/sbin" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" \
   ${ANDROID_AVD_HOME:+ANDROID_AVD_HOME="$ANDROID_AVD_HOME"} ${emu_env[@]+"${emu_env[@]}"} \
   "$bin" -avd "$avd" -port "$port" -no-window -no-audio -no-boot-anim -no-snapshot-save ${own[@]+"${own[@]}"} "$@" > "$out/$label.log" 2>&1 &
@@ -70,6 +71,11 @@ while [ "$SECONDS" -lt "$deadline" ]; do
   sleep "${POLL:-0.15}"
 done
 t_boot=$(since "$t0")
+# As scripts/bench/lib.sh's emu_not_simees_renderer.
+wrong=$(grep -m1 -e "^emu: running Google's gfxstream renderer from" -e '^emu: gfxstream renderer from .*preferred but not installed' "$out/$label.log" 2>/dev/null) && {
+  state=wrong-renderer
+  echo "android-bench.sh: $label didn't run simee's renderer: $wrong" >&2
+}
 cpu_boot=$(cpu_s); l1=$(load1)
 # emu's own figure (seconds from its start to the guest's boot event), when it printed one.
 emu_s=$(sed -n 's/^emu: boot completed in \([0-9.]*\)s.*/\1/p' "$out/$label.log" 2>/dev/null | head -1)
@@ -104,4 +110,4 @@ case "${verdict:-n/a}" in starved) v0=yes ;; ok) v0=no ;; *) v0=n/a ;; esac
 [ "$v0" = yes ] && starved=yes
 line=${line/ load_starved=/ starved=$starved vcpu0_starved=$v0 load_starved=}
 echo "$line" | tee "$out/$label.result"
-exit 0
+[ "$state" != wrong-renderer ]
