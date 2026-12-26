@@ -2015,6 +2015,9 @@ case "$2" in
     # script (empty when absent); a job run prints what AOSP does: started, or why not.
     "dumpsys jobscheduler"*) if [ -e "$d/dumpsys.jobscheduler" ]; then cat "$d/dumpsys.jobscheduler"; fi;;
     "dumpsys alarm") if [ -e "$d/dumpsys.alarm" ]; then cat "$d/dumpsys.alarm"; fi;;
+    # The displays an app made (#4101): `dumpsys.display` and `dumpsys.sf-displays` beside the script.
+    "dumpsys display") if [ -e "$d/dumpsys.display" ]; then cat "$d/dumpsys.display"; fi;;
+    "dumpsys SurfaceFlinger --displays") if [ -e "$d/dumpsys.sf-displays" ]; then cat "$d/dumpsys.sf-displays"; fi;;
     # WorkManager's work (#2513): the broadcast it answers, and `logcat.work`, what it logged.
     # Home-screen widgets (#3050): no provider installed, nothing bound.
     "dumpsys appwidget") printf 'Providers:\n \nWidgets:\n \nHosts:\n \nGrants:\n';;
@@ -3890,6 +3893,14 @@ impl FakeSettingsAgent {
             "links" => Self::links(req),
             "content" => Self::content(req, rows, user),
             "ime" => Self::ime(req, rows, user),
+            "motion" => json!({"ok": true, "sent": req["events"].as_array().map_or(0, Vec::len)}),
+            // A display's picture (#4101): the 2x1 one the fake adb's `screencap` prints too.
+            "capture" => {
+                use base64::Engine;
+                let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
+                let png = base64::engine::general_purpose::STANDARD.encode(sim_core::frame::encode_png(&frame).expect("png"));
+                json!({"ok": true, "width": 2, "height": 1, "png": png})
+            }
             // `users`' native path (#2474): the same two users the fake adb's `pm list users` lists.
             "users" => json!({"ok": true, "current": 0, "users": [
                 {"id": 0, "name": "Owner", "flags": 0xc13, "running": true},

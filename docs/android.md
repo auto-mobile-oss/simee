@@ -89,7 +89,7 @@ because they make a boot faster or keep known faults away.
 | --- | --- |
 | `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
 | The GPU driver in the first stage | x86_64, kernel 6.12 and later (API 37): a boot takes about 5 s longer, and surfaceflinger restarts once |
-| The fixes to vendor files | API 35, and XR's API 34: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
+| The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
 | Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
 | The USB properties of API 36 watches | Wear OS 36 and 36.1: in some boots adb goes `offline` as Android finishes booting and stays so until the next boot |
 | The debug boot that brings in adb's key | API 29 and 30 Play Store images on arm64: a new AVD's adb says `unauthorized` |
@@ -345,7 +345,8 @@ Host requirements:
   and xcb libraries listed there. Without a renderer `emu` refuses the boot and names
   `emu -provision-renderer`; `-no-renderer` boots anyway, as far as Android gets without graphics
   ([#2270](https://github.com/auto-mobile-oss/simee/issues/2270)).
-- **An image whose GLES is ANGLE**: API 35 or newer, or an API 34 image that lists `GuestAngle`.
+- **An image whose GLES is ANGLE**: API 35 or newer, or an API 34 image that lists `GuestAngle`
+  (Automotive 34 without the Play Store only [on x86-64](#api-34-on-x86-64-linux)).
   Older ones draw with the host's GL, which this renderer comes without, so `emu` refuses them
   with that reason.
 
@@ -570,7 +571,8 @@ overrides it. A guest also needs bootconfig for the Vulkan-only renderer (`guest
 | Image | Guest GLES | Renderer | Why |
 |---|---|---|---|
 | API 29 to 33, every form factor | GLES encoder | GL, GL composition | their ANGLE finds no EGL config for SurfaceFlinger on the renderer's Vulkan (API 33 aborts "no suitable EGLConfig found" and restarts forever) |
-| API 34 phone, TV, Automotive (no `GuestAngle`) | GLES encoder | GL, GL composition | their 2024 ANGLE (2.1.24303) feeds a float vertex format to a `uvec2` shader input: black on every host driver, and MoltenVK drops the pipelines (#1290). Boot 15.8 s on the encoder against 9 to 10 s on ANGLE (research note; not in [benchmarks](benchmarks.md)). TV and Automotive 34 weren't checked on a device |
+| API 34 phone, TV, Wear, Automotive (no `GuestAngle`) | GLES encoder | GL, GL composition | their 2024 ANGLE (2.1.24303) feeds a float vertex format to a `uvec2` shader input: black on every host driver, and MoltenVK drops the pipelines (#1290). Boot 15.8 s on the encoder against 9 to 10 s on ANGLE (research note; not in [benchmarks](benchmarks.md)). TV and Automotive 34 weren't checked on a device |
+| API 34 Automotive (Google APIs) on x86-64 Linux | ANGLE | Vulkan-only | there is no host GL for the encoder, and its newer ANGLE (2.1.25633) draws right with the memory shared (#5317). The API 34 phones, Wear OS and the Play Store Automotive image stay refused there ([why](#api-34-on-x86-64-linux)) |
 | API 34 google-xr (`GuestAngle`) | ANGLE | Vulkan-only | its 2026 ANGLE draws with no pipeline errors |
 | API 35 | ANGLE | Vulkan-only | draws on ANGLE |
 | API 36 and newer | ANGLE, UI drawn with Skia on Vulkan (`VulkanVirtualQueue`) | Vulkan-only | as stock's `GuestAngle` mode |
@@ -1188,9 +1190,10 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   every device but the disks, and supervises QEMU. QEMU resets the machine itself when the guest
   reboots. `apps/emu/src/software.rs` is the boot. AVDs from arm64 images are refused with the
   reason, on KVM too: an x86_64 host has only x86 boards.
-- **Images:** the ones whose GLES is ANGLE: API 35 or newer, or an API 34 image that lists
-  `GuestAngle`. Older ones draw with the host's GL, which this board runs the renderer without, so
-  `emu` refuses them with that reason (`-no-renderer` boots them short of the home screen). Video
+- **Images:** the ones whose GLES is ANGLE: API 35 or newer, or an API 34 image that lists `GuestAngle` (google-xr);
+  Automotive from API 36, as QEMU has no sound card here ([API 34 on x86-64 Linux](#api-34-on-x86-64-linux)). The others draw with the host's GL, which this board runs the renderer without, so
+  `emu` refuses them with that reason (`-no-renderer` boots them short of the home screen; [API 34 on
+  x86-64 Linux](#api-34-on-x86-64-linux)). Video
   plays from API 36, and on API 35 images whose allocator emu knows how to fix
   (`sim_core::vendor_fix`): the fix is a few bytes over the vendor partition, given to QEMU as a small
   qcow2 overlay in the boot's temporary directory with the SDK's image as its backing file
@@ -3221,14 +3224,47 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
   API 33 shares nothing then, and emu says so on stderr.
 - On Linux the renderer gets no such functions, and API 34 always goes without `GlDirectMem` and maps
   blobs. emu maps each blob's own descriptor and keeps that mapping until KVM has let go of it, so the
-  guest never sees memory that was freed and used again. No image that boots on Linux by default needs
-  this: google-xr 34 maps blobs even with `GlDirectMem`, and the other API 34 images draw with the host's
-  GL, so emu refuses them ([above](#linux-hosts-with-kvm)).
-- With `EMU_GUEST_EGL=angle` the API 34 phone and Automotive images do boot on Linux. They were black
-  before; with the memory shared they draw the launcher and Settings (GitHub runner, KVM, lavapipe,
-  2026-12-26).
+  guest never sees memory that was freed and used again. google-xr 34 maps blobs even with
+  `GlDirectMem`.
 - Not done: API 33 on Linux with `EMU_GUEST_EGL=angle`, where the memory still isn't shared (it doesn't
   finish booting in any case), a guest in QEMU, and Windows hosts.
+
+### API 34 on x86-64 Linux
+
+There is no host GL on Linux for the GLES encoder, so an API 34 image boots only if its own ANGLE draws
+everything. The phones and Automotive were black until the memory was shared (above). What each does now,
+on GitHub runners with KVM and lavapipe, 2026-12-26:
+
+| API 34 image | Launcher, Settings, a WebView page | Video | Unfinished screenshots of a still screen | By default |
+|---|---|---|---|---|
+| Automotive (`34-ext9`, Google APIs) | right | plays, with a fix to its allocator (`sim_core::vendor_fix`) | 0 of 1200 | boots |
+| Automotive (`34-ext9`, Play Store) | right | the decoder stops: its vendor partition is EROFS, which emu writes no fix to | not counted | refused |
+| Phones (`default`, `google_apis`, Play Store) | right | the decoder stops | 13 of 800 (`google_apis`) | refused |
+| Wear OS | drawn, but the first boot can say that Wear OS isn't responding, and the sensor service restarts twice | the decoder stops | not counted | refused |
+| google-xr | as before | as before | not counted | boots |
+| TV | there is no x86-64 image | | | |
+
+- **The unfinished screenshots** come from the renderer, #5355. An app may export a `VkFence` as a sync
+  fd and destroy the fence at once. The export reaches the renderer through virtio-gpu and the destroy
+  through the ring, so the destroy can be first; the renderer then finds no fence to wait for and says
+  that the GPU is done. A test program saw that on API 34, 35 and 36, for 33 to 183 of 200 fences.
+  `screencap` was right in all 1200 captures on API 35 and 800 on API 36, so their ANGLE doesn't seem to
+  destroy the fence early.
+- **Video on the phones:** the decoder stops because the image's allocator records no format for a YV12
+  buffer, as on API 35 (#1542). With `EMU_RENDERER_FEATURES=YuvCache:enabled` it plays, but the guest's
+  Vulkan driver then takes the V plane for U, so yellow shows as cyan in the guest's screenshots. Both
+  could be fixed in the image's vendor files, as Automotive's allocator is.
+- `EMU_GUEST_EGL=angle` boots a refused image as it is. `EMU_GUEST_EGL=emulation` and `-feature -GuestAngle`
+  take any image off its ANGLE, so on Linux `emu` refuses the boot and names the setting to remove.
+- **When the fix can't be applied** (another build of the allocator, or `-writable-system`), `emu` says at
+  boot that videos won't play.
+- **AutoMobile's harness** passes 47 of 54 steps on Automotive. Five of the failures are expected there. The
+  other two, `app_ops` and `content`, fail on the API 34 phone too.
+- **On the QEMU board** (`-accel off`, or no KVM without `EMU_X86_CPU=soft`) `emu` refuses Automotive before API 36.
+  That board has no sound card, and without one the car's audio service crashes at every start, so Android
+  never finishes booting (34-ext9 and 35-ext15, 2 CPUs and 2048 MB; 36.1 boots). `EMU_X86_CPU=soft` runs the
+  image without KVM. google-xr 34 boots there with 2048 MB. With 4096 MB no image does, whatever its API
+  level (`hostMalloc failed`, #4967).
 
 ### Post-boot tail of a golden clone (#2720)
 

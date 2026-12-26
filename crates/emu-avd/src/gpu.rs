@@ -167,19 +167,35 @@ pub fn resolve_on(flag: Option<&str>, config_mode: Option<&str>, system: System)
     choice
 }
 
+/// Why a guest draws with the host's GL on a host that has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoGl {
+    /// Its image can't draw everything on its own ANGLE: what is wrong there.
+    Image(&'static str),
+    /// Its own ANGLE would draw, and this setting takes it off that.
+    Asked(&'static str),
+}
+
 /// Why a boot can't reach `sys.boot_completed` for want of the host renderer (Android's
 /// hwcomposer needs it, #2270), as the one line emu exits with, naming the fix; `None` when
-/// nothing here stops it. `host_gl_missing`: the guest draws with the host's GL (its GLES isn't
-/// ANGLE) and the host's renderer runs without it, as on Linux (#2239). `sdk_root` is
-/// the SDK the renderer was looked for in. Every `-gpu` mode needs the renderer: `off` and
+/// nothing here stops it. `no_gl`: the guest draws with the host's GL (its GLES isn't ANGLE) and the
+/// host's renderer runs without it, as on Linux (#2239). `sdk_root` is the SDK the renderer was looked for in. Every `-gpu` mode needs the renderer: `off` and
 /// `none` render on its lavapipe. `-no-renderer` boots anyway, for a boot that stops short.
-pub fn renderer_gap(has_renderer: bool, host_gl_missing: bool, sdk_root: Option<&std::path::Path>) -> Option<String> {
-    if host_gl_missing {
-        return Some(format!(
-            "this image draws with the host's GL, which simee has none of on Linux (#2239), and Android stops \
-             short of sys.boot_completed without graphics (#2270): use an image whose GLES is ANGLE, as phone images are from \
-             API 35 (emu -provision 36); {BOOT_ANYWAY}"
-        ));
+pub fn renderer_gap(has_renderer: bool, no_gl: Option<NoGl>, sdk_root: Option<&std::path::Path>) -> Option<String> {
+    match no_gl {
+        Some(NoGl::Image(fault)) => {
+            return Some(format!(
+                "this image draws with the host's GL, which simee has none of on Linux (#2239), and {fault}. Android stops short of \
+                 sys.boot_completed without graphics (#2270): use a newer image, API 35 or later (emu -provision 36); {BOOT_ANYWAY}"
+            ));
+        }
+        Some(NoGl::Asked(setting)) => {
+            return Some(format!(
+                "{setting} makes this image draw with the host's GL, which simee has none of on Linux (#2239). Android stops short of \
+                 sys.boot_completed without graphics (#2270): remove {setting} and the image draws on its own ANGLE; {BOOT_ANYWAY}"
+            ));
+        }
+        None => {}
     }
     if has_renderer {
         return None;
@@ -231,22 +247,30 @@ mod tests {
     #[test]
     fn a_boot_without_the_renderer_is_refused_with_the_fix_and_the_sdk() {
         let sdk = std::path::Path::new("/sdk/here");
-        let why = renderer_gap(false, false, Some(sdk)).expect("refused");
+        let why = renderer_gap(false, None, Some(sdk)).expect("refused");
         for want in ["emu -provision-renderer", "/sdk/here", "SIMEE_RENDERER", "-no-renderer", "boot_completed"] {
             assert!(why.contains(want), "{want}: {why}");
         }
         assert!(!why.contains('\n'), "one line, the last a launcher shows: {why}");
-        assert!(renderer_gap(false, false, None).expect("refused").contains("ANDROID_HOME"));
+        assert!(renderer_gap(false, None, None).expect("refused").contains("ANDROID_HOME"));
     }
 
     #[test]
     fn a_boot_with_the_renderer_goes_ahead_unless_the_guest_needs_host_gl_the_host_lacks() {
-        assert_eq!(renderer_gap(true, false, None), None);
+        assert_eq!(renderer_gap(true, None, None), None);
         for has in [true, false] {
-            let why = renderer_gap(has, true, None).expect("refused");
-            assert!(why.contains("#2239") && why.contains("API 35") && why.contains("-no-renderer"), "{why}");
+            let why = renderer_gap(has, Some(NoGl::Image("its own ANGLE is broken")), None).expect("refused");
+            assert!(
+                why.contains("#2239")
+                    && why.contains("its own ANGLE is broken. ")
+                    && why.contains("API 35 or later")
+                    && why.contains("-no-renderer"),
+                "{why}"
+            );
             assert!(!why.contains('\n'), "{why}");
         }
+        let why = renderer_gap(true, Some(NoGl::Asked("EMU_GUEST_EGL")), None).expect("refused");
+        assert!(why.contains("remove EMU_GUEST_EGL") && !why.contains("newer image") && !why.contains('\n'), "{why}");
     }
 
     #[test]

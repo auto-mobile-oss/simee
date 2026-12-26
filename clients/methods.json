@@ -985,6 +985,15 @@
             ],
             "type": "string"
           },
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "boot": {
             "type": "boolean"
           },
@@ -1077,7 +1086,7 @@
         "type": "object"
       },
       "name": "create",
-      "parameters": "name, platform?(ios|android), form_factor?, boot?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime?(default: the newest installed runtime of the device type's OS; `26.5` and `iOS 26` match), profile?(slim|automobile), set?; Android: lcd?(WxH[@DPI]), ram_mb?, heap_mb?, cores?, disk_mb?, system_image?(default: the newest installed image that fits the form factor, the host ABI first; an API level such as `36` takes the default tag and the host ABI; giving one implies platform android), install?, confirm?, accept_android_sdk_license?, device?(pixel_fold|surface_duo)",
+      "parameters": "name, platform?(ios|android), form_factor?, boot?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime?(default: the newest installed runtime of the device type's OS; `26.5` and `iOS 26` match), profile?(slim|automobile), backend?(auto|native|stock), set?; Android: lcd?(WxH[@DPI]), ram_mb?, heap_mb?, cores?, disk_mb?, system_image?(default: the newest installed image that fits the form factor, the host ABI first; an API level such as `36` takes the default tag and the host ABI; giving one implies platform android), install?, confirm?, accept_android_sdk_license?, device?(pixel_fold|surface_duo)",
       "platforms": [
         "Android",
         "iOS"
@@ -1088,6 +1097,15 @@
       "description": "Delete a device. Every link it is in goes first (each peer's copy, CoreSimulator's pair), so none is left broken: returns null, or `unlinked` (the link ids) and `teardown` as `unlink` returns them when it had links; an unlink that fails leaves the device in place",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -1110,7 +1128,7 @@
         "type": "object"
       },
       "name": "delete",
-      "parameters": "device; iOS: set?",
+      "parameters": "device; iOS: backend?(auto|native|stock), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -2248,7 +2266,6 @@
             "type": "boolean"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -2298,7 +2315,7 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native; iOS only",
+            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -2414,7 +2431,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -2468,6 +2484,15 @@
             ],
             "type": "string"
           },
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "created_by": {
             "type": "string"
           },
@@ -2497,7 +2522,7 @@
         "type": "object"
       },
       "name": "clone",
-      "parameters": "device, name, admission?(ignore|refuse), created_by?; iOS: set?",
+      "parameters": "device, name, admission?(ignore|refuse), created_by?; iOS: backend?(auto|native|stock), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -2790,9 +2815,18 @@
     },
     {
       "deprecated": null,
-      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops what's left of its launchd_sim tree, re-parented ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL)",
+      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how many), killed (of those, by SIGKILL)",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -2819,7 +2853,7 @@
         "type": "object"
       },
       "name": "shutdown",
-      "parameters": "device; iOS: set?, force?",
+      "parameters": "device; iOS: backend?(auto|native|stock), set?, force?",
       "platforms": [
         "Android",
         "iOS"
@@ -2830,6 +2864,15 @@
       "description": "Erase content and settings (shut down first). Android: simee's user data (the userdata, cache and metadata disks in `<avd>/simee/`) is removed and cloned again from the image's golden when one has the AVD's shape, so the next boot is warm; without one the next boot is a first boot. The AVD keeps its name and config, and the stock emulator's own files are left alone (its `-wipe-data` clears them)",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -2852,7 +2895,7 @@
         "type": "object"
       },
       "name": "erase",
-      "parameters": "device; iOS: set?",
+      "parameters": "device; iOS: backend?(auto|native|stock), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -3708,7 +3751,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -3802,7 +3844,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -3910,13 +3951,7 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "panel": {
@@ -3941,7 +3976,7 @@
         "type": "object"
       },
       "name": "screen",
-      "parameters": "device, display?(main|outer|inner|carplay|car); iOS: set?, panel?",
+      "parameters": "device, display?(main|outer|inner|carplay|car|<key>); iOS: set?, panel?",
       "platforms": [
         "Android",
         "iOS"
@@ -3982,11 +4017,10 @@
     },
     {
       "deprecated": null,
-      "description": "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; format hash answers only `hash`, text that changes when the pixels do, for a caller that polls: compare it with another from the same device, shape and backend; a resized image adds image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision or low acuity (blur) sees it, computed on the host, the same on both platforms; severity 0-1 (default 1) scales it. highlights: true draws the device's live `highlight` shapes over the image (before it is scaled) and adds `highlights`, how many. crop: only part of the screen: {x, y, width, height} in the units tap takes, or an element's selector ({\"text\": \"Save\"}; main display), found by a read just before the picture; padding (0-1000) widens it on every side. The image, width and height are then the part's, before any scaling, and `crop` says requested, shown (the part on the screen), clipped, pixels (its box in the whole screenshot), screen, scale (screenshot pixels per unit) and the element found. A part outside the screen is an error. backend: native (console, framebuffer) or stock (adb screencap, simctl io; main display only)",
+      "description": "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start; <key>: a display `observe` lists (Android). For an agent, a scaled JPEG (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; format hash answers only `hash`, text that changes when the pixels do, for a caller that polls: compare it with another from the same device, shape and backend; a resized image adds image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision or low acuity (blur) sees it, computed on the host, the same on both platforms; severity 0-1 (default 1) scales it. highlights: true draws the device's live `highlight` shapes over the image (before it is scaled) and adds `highlights`, how many. crop: only part of the screen: {x, y, width, height} in the units tap takes, or an element's selector ({\"text\": \"Save\"}; main display), found by a read just before the picture; padding (0-1000) widens it on every side. The image, width and height are then the part's, before any scaling, and `crop` says requested, shown (the part on the screen), clipped, pixels (its box in the whole screenshot), screen, scale (screenshot pixels per unit) and the element found. A part outside the screen is an error. backend: native (console, framebuffer) or stock (adb screencap, simctl io; main display only)",
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -4002,13 +4036,7 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "format": {
@@ -4071,7 +4099,7 @@
         "type": "object"
       },
       "name": "screenshot",
-      "parameters": "device, path?, display?(main|outer|inner|carplay|car), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
+      "parameters": "device, path?, display?(main|outer|inner|carplay|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -4131,7 +4159,7 @@
             "type": "boolean"
           },
           "backend": {
-            "description": "auto prefers native; Android only",
+            "description": "Android only",
             "enum": [
               "auto",
               "native",
@@ -4313,7 +4341,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -4512,7 +4539,7 @@
             "type": "boolean"
           },
           "backend": {
-            "description": "auto prefers native; Android only",
+            "description": "Android only",
             "enum": [
               "auto",
               "native",
@@ -4573,7 +4600,7 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native; Android only",
+            "description": "Android only",
             "enum": [
               "auto",
               "native",
@@ -5673,7 +5700,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -5722,7 +5748,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -5959,7 +5984,6 @@
             "type": "integer"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -6246,7 +6270,7 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native; iOS only",
+            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -6307,7 +6331,7 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native; iOS only",
+            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -6364,7 +6388,7 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native; iOS only",
+            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -6449,7 +6473,7 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native; Android only",
+            "description": "Android only",
             "enum": [
               "auto",
               "native",
@@ -6470,13 +6494,7 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "ensure_checked": {
@@ -6553,7 +6571,7 @@
         "type": "object"
       },
       "name": "tap",
-      "parameters": "device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
+      "parameters": "device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car|<key>), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -6568,7 +6586,7 @@
             "type": "number"
           },
           "backend": {
-            "description": "auto prefers native; Android only",
+            "description": "Android only",
             "enum": [
               "auto",
               "native",
@@ -6596,13 +6614,7 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "duration_ms": {
@@ -6703,7 +6715,7 @@
         "type": "object"
       },
       "name": "swipe",
-      "parameters": "device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
+      "parameters": "device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car|<key>), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -7233,7 +7245,7 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native; Android only",
+            "description": "Android only",
             "enum": [
               "auto",
               "native",
@@ -7316,7 +7328,7 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native; iOS only",
+            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -7416,7 +7428,7 @@
             ]
           },
           "backend": {
-            "description": "auto prefers native; Android only",
+            "description": "Android only",
             "enum": [
               "auto",
               "native",
@@ -7525,6 +7537,15 @@
             "description": "iOS only",
             "type": "boolean"
           },
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "bundle_id": {
             "description": "Android: or `package`",
             "type": "string"
@@ -7566,7 +7587,7 @@
         "type": "object"
       },
       "name": "open_url",
-      "parameters": "device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, set?",
+      "parameters": "device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, backend?(auto|native|stock), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -7582,7 +7603,6 @@
             "type": "boolean"
           },
           "backend": {
-            "description": "auto prefers native; Android only",
             "enum": [
               "auto",
               "native",
@@ -7663,7 +7683,7 @@
         "type": "object"
       },
       "name": "install",
-      "parameters": "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, allow_destructive_recovery?, backend?(auto|native|stock); iOS: set?",
+      "parameters": "device, path | existing, if_changed?, reset_data?, backend?(auto|native|stock); Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, allow_destructive_recovery?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -7674,6 +7694,15 @@
       "description": "Uninstall an app (Android: the package name; `pm uninstall`). keep_data: `-k`; signing_sha256: the certificates it must have",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "bundle_id": {
             "description": "Android: or `package`",
             "type": "string"
@@ -7722,7 +7751,7 @@
         "type": "object"
       },
       "name": "uninstall",
-      "parameters": "device, bundle_id; Android: user?, keep_data?, signing_sha256?; iOS: set?",
+      "parameters": "device, bundle_id; Android: user?, keep_data?, signing_sha256?; iOS: backend?(auto|native|stock), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -7745,7 +7774,6 @@
             "type": "array"
           },
           "backend": {
-            "description": "auto prefers native; Android only",
             "enum": [
               "auto",
               "native",
@@ -7835,7 +7863,7 @@
         "type": "object"
       },
       "name": "launch",
-      "parameters": "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?, backend?(auto|native|stock)",
+      "parameters": "device, bundle_id, restart?, malloc_stack_logging?, backend?(auto|native|stock); iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?",
       "platforms": [
         "Android",
         "iOS"
@@ -7846,6 +7874,15 @@
       "description": "Terminate an app (Android: `am force-stop`)",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "bundle_id": {
             "description": "Android: or `package`",
             "type": "string"
@@ -7883,7 +7920,7 @@
         "type": "object"
       },
       "name": "terminate",
-      "parameters": "device, bundle_id; Android: user?; iOS: set?",
+      "parameters": "device, bundle_id; Android: user?; iOS: backend?(auto|native|stock), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -7895,7 +7932,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -7945,7 +7981,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -8010,7 +8045,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -8064,7 +8098,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -8213,7 +8246,6 @@
             "type": "boolean"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -8267,7 +8299,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -8316,6 +8347,15 @@
       "description": "Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used}",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -8350,7 +8390,7 @@
         "type": "object"
       },
       "name": "appearance",
-      "parameters": "device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: set?",
+      "parameters": "device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: backend?(auto|native|stock), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -8362,7 +8402,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -8406,6 +8445,15 @@
       "description": "Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "clear": {
             "description": "give one of `latitude`, `clear`",
             "type": "boolean"
@@ -8439,7 +8487,7 @@
         "type": "object"
       },
       "name": "location",
-      "parameters": "device, latitude | clear, longitude?; iOS: set?",
+      "parameters": "device, latitude | clear, longitude?; iOS: backend?(auto|native|stock), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -8542,7 +8590,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -8595,6 +8642,15 @@
       "description": "Deliver a push to an app. iOS: an APNs payload (object). Android: an FCM message, {data, notification}: delivered to the app's Firebase receiver (com.google.android.c2dm.intent.RECEIVE) as Google Play services delivers one, as root (adbd's or `su 0`, which google_apis images have); data values are sent as strings, and notification's fields (FCM v1's names: title, body, channel_id, ..., sent as gcm.n.<field>, channel_id as gcm.n.android_channel_id) make it a notification message the Firebase SDK shows as the app's own while the app is in the background. It is delivered as a normal-priority message, and a force-stopped app gets nothing, as with real FCM",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "bundle_id": {
             "description": "Android: or `package`",
             "type": "string"
@@ -8629,7 +8685,7 @@
         "type": "object"
       },
       "name": "push",
-      "parameters": "device, bundle_id, payload; iOS: set?",
+      "parameters": "device, bundle_id, payload; iOS: backend?(auto|native|stock), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -8640,6 +8696,15 @@
       "description": "Override status bar. read: true sets nothing and answers {overridden, overrides}: on iOS the overrides in place, by the parameters that set them; on Android whether demo mode is on, with overrides null, since SystemUI doesn't say what its demo mode shows. Android: SystemUI's demo mode, which replaces the whole status bar: time as a time of day (HH:MM); data_network lte-a shows LTE+, 5g-uwb and 5g-uc 5G+, hide no type, wifi the Wi-Fi icon; Wi-Fi's 0-3 bars scale to Android's 0-4; searching and failed show no bars; charging and charged show the battery plugged in; no operator (the demo status bar has no carrier name); hide_notifications hides the notification icons (false shows them)",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "battery_level": {
             "type": "integer"
           },
@@ -8696,7 +8761,7 @@
         "type": "object"
       },
       "name": "status_bar",
-      "parameters": "device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?, read?; iOS: set?; Android: hide_notifications?:bool",
+      "parameters": "device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?, read?; iOS: backend?(auto|native|stock), set?; Android: hide_notifications?:bool",
       "platforms": [
         "Android",
         "iOS"
@@ -8707,6 +8772,15 @@
       "description": "Remove status bar overrides (Android: leaves demo mode)",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -8729,7 +8803,7 @@
         "type": "object"
       },
       "name": "clear_status_bar",
-      "parameters": "device; iOS: set?",
+      "parameters": "device; iOS: backend?(auto|native|stock), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -8740,6 +8814,15 @@
       "description": "Dynamic Type size (name or 0-11); without size it only reads the one in force. Android: `settings put system font_scale` at the size's scale (large 1.0, extra-large 1.15, extra-extra-large 1.3, up to 2.0; docs/api.md \"Android settings\"), or size reset (Android only) to delete it; returns {size, font_scale, commands} as read back",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -8763,7 +8846,7 @@
         "type": "object"
       },
       "name": "content_size",
-      "parameters": "device, size?; iOS: set?",
+      "parameters": "device, size?; iOS: backend?(auto|native|stock), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -8812,7 +8895,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -8849,7 +8931,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -8934,7 +9015,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -8987,7 +9067,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9024,7 +9103,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9067,7 +9145,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9125,7 +9202,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9194,7 +9270,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9263,7 +9338,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9332,7 +9406,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9402,7 +9475,6 @@
             "type": "number"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9460,7 +9532,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9519,7 +9590,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9568,7 +9638,6 @@
             "type": "boolean"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9634,7 +9703,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9685,7 +9753,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9747,7 +9814,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9791,7 +9857,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9839,7 +9904,6 @@
             "type": "boolean"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -9944,7 +10008,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -10007,7 +10070,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -10067,7 +10129,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -10112,7 +10173,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -10164,7 +10224,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -10240,7 +10299,6 @@
             "type": "boolean"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -10317,7 +10375,6 @@
             "type": "array"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -10411,7 +10468,7 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native; iOS only",
+            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -10453,7 +10510,7 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native; iOS only",
+            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -10558,7 +10615,7 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native; iOS only",
+            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -10607,7 +10664,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -11181,7 +11237,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -11281,7 +11336,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -11471,7 +11525,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -12136,7 +12189,7 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native; iOS only",
+            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -12337,7 +12390,7 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native; iOS only",
+            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -13039,7 +13092,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -13120,7 +13172,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -13317,7 +13368,6 @@
             "type": "object"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -13493,7 +13543,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -13747,7 +13796,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -13800,7 +13848,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -13860,7 +13907,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -13902,7 +13948,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -13952,7 +13997,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -14001,7 +14045,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -14087,7 +14130,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -14130,7 +14172,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -15479,7 +15520,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -15537,7 +15577,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -15593,7 +15632,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -15652,7 +15690,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -15724,7 +15761,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -15783,7 +15819,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -15876,7 +15911,7 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native; iOS only",
+            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -15918,7 +15953,7 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native; iOS only",
+            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -15971,7 +16006,7 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native; iOS only",
+            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -17099,7 +17134,7 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native; iOS only",
+            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -17151,7 +17186,6 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -17201,7 +17235,6 @@
             "type": "array"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -17265,7 +17298,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -17624,7 +17656,7 @@
       "input_schema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native; iOS only",
+            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -17880,7 +17912,6 @@
             "type": "string"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",

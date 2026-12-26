@@ -13,7 +13,7 @@ mod channel;
 mod direct;
 #[cfg(target_os = "linux")]
 mod elf;
-#[cfg(feature = "testing")]
+#[cfg(any(test, feature = "testing"))]
 pub mod fake;
 mod loader;
 #[cfg(target_os = "macos")]

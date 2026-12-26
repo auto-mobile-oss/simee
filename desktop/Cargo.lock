@@ -2401,12 +2401,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sha1_smol"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
-
-[[package]]
 name = "sha2"
 version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2684,7 +2678,7 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
- "sha1_smol",
+ "sha1",
  "sha2",
  "simee-a11y",
  "simee-emu-proto",
@@ -2835,7 +2829,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "sha1_smol",
+ "sha1",
  "sha2",
  "simee-apple-tooling",
  "simee-core",
