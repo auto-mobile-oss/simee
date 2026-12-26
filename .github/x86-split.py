@@ -12,6 +12,7 @@ a core each, `1x4` one on each hardware thread. `emu`'s other threads stay off t
 `shared`: with one block for code at several addresses, and with `EMU_X86_SHARED=0`, a block for each.
 `4p` has each vCPU's thread on a hardware thread of its own, and only those: all other threads go where the host puts them. A `t` at the end
 (`4t`, `4pt`) counts no events and traces why vCPUs' threads leave a CPU and where they go on; such boots' seconds don't count.
+An `n` at the end (`4n`, `4pn`) counts nothing and traces nothing: counting takes about a tenth of a boot.
 With `fetch` in $SPLIT_EVENTS every boot counts what instruction fetch costs, in place of events that take turns.
 """
 
@@ -207,7 +208,7 @@ class Tracer:
         script = out.with_suffix(".bt")
         script.write_text(TRACE.replace("CORES", " ".join(f"@core[(uint64){cpu}] = (uint64){n};" for n, of in enumerate(cores()) for cpu in of)))
         with out.open("wb") as to:
-            self.run = subprocess.Popen(["sudo", "BPFTRACE_MAX_MAP_KEYS=65536", "BPFTRACE_MAP_KEYS_MAX=65536", "bpftrace", "-f", "json", str(script)], stdout=to, stderr=subprocess.STDOUT)
+            self.run = subprocess.Popen(["sudo", "BPFTRACE_MAX_MAP_KEYS=65536", "bpftrace", "-f", "json", str(script)], stdout=to, stderr=subprocess.STDOUT)
         began = time.monotonic()
         while b"attached_probes" not in out.read_bytes():
             if self.run.poll() is not None or time.monotonic() - began > 60:
@@ -299,9 +300,9 @@ class Split(bench.Bench):
     def one(self, arm, n):
         who, what = arm.split("-")
         several = re.fullmatch(r"1x(\d)([os]?)", what)
-        alone = re.fullmatch(r"(\d)(p?)(t?)", what)
+        alone = re.fullmatch(r"(\d)(p?)([tn]?)", what)
         guests, vcpus = (int(several[1]), 1) if several else (1, int(alone[1]))
-        apart, traced = bool(alone and alone[2]), bool(alone and alone[3])
+        apart, traced = bool(alone and alone[2]), bool(alone and alone[3] == "t")
         avds = [self.disk(i) for i in range(guests)]
         subprocess.run("sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null", shell=True, check=True)
         (a, b), rest = self.cores[0], self.cores[1]
@@ -314,7 +315,7 @@ class Split(bench.Bench):
         if os.environ.get("SPLIT_EVENTS") == "fetch":
             every = {k: v for part in IN_TURN for k, v in part.items()}
             chosen = {**{k: v for k, v in ALWAYS.items() if k in self.counted}, **{k: every[k] for k in FETCH if k in self.counted}}
-        if traced:
+        if alone and alone[3]:
             chosen = {}
         if who == "log":
             chosen = {"cycles": ("cycles", SOME), "instructions": ("instructions", MANY), "code_l2_miss": (IN_TURN[0]["code_l2_miss"][0], FEW)}
@@ -355,6 +356,10 @@ class Split(bench.Bench):
                     r["failed"] = r["run"].poll() is not None
                     r["switches"] = switches(r["run"].pid)
             time.sleep(0.1)
+        for r in runs:
+            if "done" not in r:
+                print(f"{arm} {n + 1}: not booted in {bench.TIMEOUT * 2} s", flush=True)
+                r.update(done=time.monotonic(), failed=True, threads=threads(r["run"].pid), pids=tree(r["run"].pid), switches=switches(r["run"].pid))
         said, trace = "", tracer.stop() if tracer else None
         if perf:
             subprocess.run(["sudo", "pkill", "-INT", "-x", "perf"], check=False)
