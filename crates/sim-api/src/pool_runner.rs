@@ -32,8 +32,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sim_api_core::Methods;
-use sim_core::broker::pool::{Action, Liveness, Member, MemberState, Platform, Verdict, plan};
 use sim_core::broker::disposition::{Ladder, Outcome, Rung, Step};
+use sim_core::broker::pool::{Action, Liveness, Member, MemberState, Platform, Verdict, plan};
 use sim_core::broker::pool_state::{Book, PoolConfig, Record, release_step, valid_name};
 use sim_core::broker::requirement::{self, Requirement};
 use sim_core::hostfs::Unlocking;
@@ -135,15 +135,7 @@ fn refresh(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, now: u64, 
     }
 }
 
-fn refresh_member(
-    t: &mut dyn Methods,
-    config: &PoolConfig,
-    book: &mut Book,
-    id: &str,
-    listed: Option<&str>,
-    now: u64,
-    pass: &mut Pass,
-) {
+fn refresh_member(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, id: &str, listed: Option<&str>, now: u64, pass: &mut Pass) {
     let Some(r) = book.get_mut(id) else { return };
     match (r.member.state, listed) {
         (MemberState::Quarantined, _) => return,
@@ -215,12 +207,7 @@ fn drop_record(book: &mut Book, id: &str, pass: &mut Pass) {
 
 /// Runs `f` under the pool's own lease on `id`, so no session takes the device halfway through an
 /// erase or a delete.
-fn claimed<R>(
-    t: &mut dyn Methods,
-    pool: &str,
-    id: &str,
-    f: impl FnOnce(&mut dyn Methods, &str) -> Result<R, String>,
-) -> Result<R, String> {
+fn claimed<R>(t: &mut dyn Methods, pool: &str, id: &str, f: impl FnOnce(&mut dyn Methods, &str) -> Result<R, String>) -> Result<R, String> {
     let owner = owner_name(pool);
     let lease = |action: &str| json!({"device": id, "action": action, "owner": owner, "ttl_s": LEASE_S, "persist": true});
     t.call("device_lease", &lease("acquire")).map_err(|e| format!("lease {id}: {e}"))?;
@@ -834,14 +821,7 @@ pub(crate) fn assign(t: &mut dyn Methods, state: &Path, device: &str, owner: &st
 /// work. Whether a pool has it. Call it before the lease is released, so nobody takes the device
 /// halfway through.
 #[allow(dead_code)] // Called by `session_broker` when it closes a session (#2466).
-pub(crate) fn release(
-    t: &mut dyn Methods,
-    state: &Path,
-    device: &str,
-    owner: &str,
-    outcome: Outcome,
-    now: u64,
-) -> Result<bool, String> {
+pub(crate) fn release(t: &mut dyn Methods, state: &Path, device: &str, owner: &str, outcome: Outcome, now: u64) -> Result<bool, String> {
     // A clean device can wait for the next pass; one that isn't must not look idle until then.
     let wait = Duration::from_secs(if outcome == Outcome::Clean { 1 } else { 60 });
     let Some((name, _held, mut book)) = pool_of(state, device, wait)? else { return Ok(false) };

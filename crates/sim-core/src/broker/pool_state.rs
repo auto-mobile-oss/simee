@@ -418,9 +418,7 @@ mod tests {
 
     #[test]
     fn a_release_climbs_the_ladder_only_for_a_device_the_pool_created() {
-        let config = |reset: &str| {
-            PoolConfig::render("p", &serde_json::json!({"platform": "ios", "reset": reset})).expect("renders").0
-        };
+        let config = |reset: &str| PoolConfig::render("p", &serde_json::json!({"platform": "ios", "reset": reset})).expect("renders").0;
         let mut b = Book::default();
         b.add("a", Platform::Ios);
         let mut m = b.members.remove(0);
