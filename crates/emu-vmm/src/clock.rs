@@ -25,6 +25,13 @@ use emu_proto::guest_time::{self, GuestTime, Rate, Release, Status, StepPlan};
 /// How long a step lets the guest run after each sub-step to handle the timers that came due,
 /// at most: until every vCPU that ran is idle again with its timer re-armed past the sub-step.
 pub const SETTLE_MAX: Duration = Duration::from_millis(20);
+/// How much longer than [`SETTLE_MAX`] one step's sub-steps may wait in all for a guest that is still at
+/// work. Android's watchdog reads the clock a step moves: a thread that hasn't answered it when the next
+/// sub-step jumps looks minutes late, and the framework restarts (#5037).
+pub const SETTLE_SPARE: Duration = Duration::from_secs(5);
+/// How long every vCPU must stay idle before a sub-step counts as handled: work passes between vCPUs, and
+/// to the host's devices and back, with none of them running for a moment.
+pub const SETTLE_QUIET: Duration = Duration::from_millis(2);
 /// How long a hold waits for every vCPU to leave the guest before giving up.
 pub const HOLD_MAX: Duration = Duration::from_secs(1);
 /// How often a hold kicks vCPUs again while it waits (a kick that lands just before a vCPU
@@ -60,8 +67,9 @@ pub trait ClockBackend: Send + Sync {
     fn held(&self, guest: u64) {
         let _ = guest;
     }
-    /// Has halted vCPUs say what their timers are armed for ([`Gate::publish`]), where a halt doesn't
-    /// leave the guest by itself. Called over and over while a step waits for them.
+    /// Has halted vCPUs say what their timers are armed for ([`Gate::publish`]) and running ones that
+    /// they run ([`Gate::busy`]), where a halt doesn't leave the guest by itself. Called over and over
+    /// while a step waits for them.
     fn ask_timers(&self) {}
     /// Whether the host counter is the one the host's own monotonic clock is read from, so that
     /// [`GuestClock::vtimer`] places a guest time on it.
@@ -245,6 +253,14 @@ impl Gate {
             if deadline.is_none() {
                 s.off |= 1 << idx;
             }
+        }
+    }
+
+    /// vCPU `idx` runs again: what it said at its last halt no longer holds. Matters only while a step
+    /// collects.
+    pub fn busy(&self, idx: usize) {
+        if self.is_collecting() {
+            self.lock().published[idx] = None;
         }
     }
 
@@ -660,6 +676,7 @@ impl GuestClock {
     /// A step's sub-steps, from frozen time and back to it.
     fn substeps(&self, b: &Bound, plan: &StepPlan) -> Result<(u64, u64), ClockError> {
         let (mut substeps, mut crossed) = (0, 0);
+        let mut spare = std::env::var("EMU_SPARE_MS").ok().and_then(|v| v.parse().ok()).map_or(SETTLE_SPARE, Duration::from_millis);
         loop {
             let host = b.backend.host_ticks();
             let now = locked(&self.model).guest_at(host);
@@ -673,15 +690,35 @@ impl GuestClock {
                 m.resume(host);
             }
             self.try_release(b)?;
-            let start = Instant::now();
-            while !b.gate.settled(stop) && start.elapsed() < SETTLE_MAX {
-                b.backend.ask_timers();
-                std::thread::sleep(SETTLE_POLL);
-            }
+            spare = Self::settle(b, stop, spare);
             let floor = self.hold(b)?;
             locked(&self.model).freeze(b.backend.host_ticks(), floor);
         }
         Ok((substeps, crossed))
+    }
+
+    /// Lets the guest handle the timers due at `now`: until every vCPU has been idle, with its timer re-armed
+    /// past `now`, for [`SETTLE_QUIET`], for at most [`SETTLE_MAX`] and what is left of the step's `spare`
+    /// time. Returns what is left of it then.
+    fn settle(b: &Bound, now: u64, spare: Duration) -> Duration {
+        let start = Instant::now();
+        let mut idle_since = None;
+        let qmax = std::env::var("EMU_QUIET_US").ok().and_then(|v| v.parse().ok()).map_or(SETTLE_QUIET, Duration::from_micros);
+        let log = std::env::var_os("EMU_STEP_LOG").is_some();
+        loop {
+            b.backend.ask_timers();
+            std::thread::sleep(SETTLE_POLL);
+            let quiet = if b.gate.settled(now) { idle_since.get_or_insert_with(Instant::now).elapsed() } else {
+                idle_since = None;
+                Duration::ZERO
+            };
+            let waited = start.elapsed();
+            let done = idle_since.is_some() && quiet >= qmax;
+            if done || waited >= SETTLE_MAX + spare {
+                if log { eprintln!("emu: settle {} us, settled {done}", waited.as_micros()); }
+                return spare.saturating_sub(waited.saturating_sub(SETTLE_MAX));
+            }
+        }
     }
 
     /// The rate driver's work at host time now: holds the vCPUs for a slow rate's held part of

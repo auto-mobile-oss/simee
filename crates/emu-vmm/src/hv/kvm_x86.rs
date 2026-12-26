@@ -264,9 +264,8 @@ impl Hypervisor {
                     }
                     if let Some(gate) = gate
                         && gate.is_collecting()
-                        && vcpu.is_idle()?
                     {
-                        gate.publish(idx, vcpu.tsc_deadline()?);
+                        if vcpu.is_idle()? { gate.publish(idx, vcpu.tsc_deadline()?) } else { gate.busy(idx) }
                     }
                     continue;
                 }

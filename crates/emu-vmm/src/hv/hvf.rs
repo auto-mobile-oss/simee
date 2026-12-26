@@ -152,6 +152,11 @@ impl ClockBackend for HvfClock {
     fn apply_offset(&self, _offset: u64) -> Result<(), String> {
         Ok(())
     }
+
+    /// An idle vCPU waits inside the framework, so only a kick has it say so.
+    fn ask_timers(&self) {
+        self.wakers.control().kick(u64::MAX);
+    }
 }
 
 impl Hypervisor {
@@ -420,6 +425,16 @@ impl VcpuThread<'_> {
             match exit? {
                 Exit::Canceled => {
                     stats.canceled.fetch_add(1, Ordering::Relaxed);
+                    if let Some(gate) = gate
+                        && gate.is_collecting()
+                        && let Some((_, mem)) = self.hv.profiler.get()
+                    {
+                        if sampler::halted_in_wfi(mem.as_ref(), &Self::regs(vcpu)?) {
+                            gate.publish(idx, Self::armed(vcpu));
+                        } else {
+                            gate.busy(idx);
+                        }
+                    }
                 }
                 Exit::VtimerActivated => {
                     // Only seen without an in-kernel GIC; raise the PPI ourselves.
@@ -450,23 +465,25 @@ impl VcpuThread<'_> {
             bound.answer(self.idx, round, Some(sample), bound.now_ns().saturating_sub(t0));
             return;
         }
-        let regs = || -> Result<Regs, Error> {
-            Ok(Regs {
-                pc: vcpu.reg(Reg::PC)?,
-                fp: vcpu.reg(Reg::x(29))?,
-                pstate: vcpu.reg(Reg::CPSR)?,
-                translation: Translation {
-                    sctlr: vcpu.sys_reg(SysReg::SCTLR_EL1)?,
-                    tcr: vcpu.sys_reg(SysReg::TCR_EL1)?,
-                    ttbr0: vcpu.sys_reg(SysReg::TTBR0_EL1)?,
-                    ttbr1: vcpu.sys_reg(SysReg::TTBR1_EL1)?,
-                },
-            })
-        };
         let state =
             |r: Regs| if hint == IdleHint::Kick && sampler::halted_in_wfi(mem, &r) { VcpuState::Idle } else { VcpuState::Running(r) };
-        let sample = regs().ok().map(|r| sampler::sample(mem, self.idx as u32, t0, state(r), MAX_DEPTH));
+        let sample = Self::regs(vcpu).ok().map(|r| sampler::sample(mem, self.idx as u32, t0, state(r), MAX_DEPTH));
         bound.answer(self.idx, round, sample, bound.now_ns().saturating_sub(t0));
+    }
+
+    /// What finding the vCPU's instruction and walking its stack take.
+    fn regs(vcpu: &Vcpu) -> Result<Regs, Error> {
+        Ok(Regs {
+            pc: vcpu.reg(Reg::PC)?,
+            fp: vcpu.reg(Reg::x(29))?,
+            pstate: vcpu.reg(Reg::CPSR)?,
+            translation: Translation {
+                sctlr: vcpu.sys_reg(SysReg::SCTLR_EL1)?,
+                tcr: vcpu.sys_reg(SysReg::TCR_EL1)?,
+                ttbr0: vcpu.sys_reg(SysReg::TTBR0_EL1)?,
+                ttbr1: vcpu.sys_reg(SysReg::TTBR1_EL1)?,
+            },
+        })
     }
 
     /// The vtimer's armed deadline in guest ticks, read on this vCPU's thread.

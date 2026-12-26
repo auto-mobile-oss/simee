@@ -1,0 +1,45 @@
+name: Try 5037
+on:
+  push:
+    branches: ["try/5037-*"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  SIMEE_RENDERER_SOURCE: fork
+  SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+jobs:
+  days:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, fix]
+        n: [1, 2, 3, 4, 5]
+    steps:
+      - run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/enable-kvm
+      - uses: ./.github/actions/rust-toolchain
+      - run: cp scripts/ci/days-ci.sh "$RUNNER_TEMP/days-ci.sh"
+      - if: matrix.variant == 'base'
+        run: git checkout -q e7f3d2dda0946eb2978fe7fa18ca7f3fdedf0f92 -- crates apps
+      - run: cargo build --locked --release -p simee-emu
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
+      - run: |
+          target/release/emu -provision 36 -tag default -abi x86_64 -no-renderer
+          target/release/emu -create-avd ci -sysdir system-images/android-36/default/x86_64 -no-golden
+          target/release/emu -provision-renderer
+      - run: bash "$RUNNER_TEMP/days-ci.sh" target/release/emu "$ANDROID_HOME/platform-tools/adb" ci 10 "$RUNNER_TEMP/out"
