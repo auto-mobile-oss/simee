@@ -518,7 +518,8 @@ pub struct OnScreen {
 
 /// The widgets on screen in an accessibility tree: observe's frame (`windows[].root`) or an
 /// `A11yNode` tree (`uiautomator dump`'s), both with `label`, `value`, `bounds`, `native.class` and
-/// `children`. Only `name`'s when given (case-insensitive). The picker's previews are left out.
+/// `children`. Only `name`'s when given (case-insensitive). Left out: the picker's previews, and widgets on
+/// another page of the home screen, which the launcher keeps in the tree with no width.
 pub fn on_screen(tree: &Value, name: Option<&str>) -> Vec<OnScreen> {
     let mut out = Vec::new();
     match tree.get("windows").and_then(Value::as_array) {
@@ -539,6 +540,10 @@ fn walk(node: &Value, in_picker: bool, out: &mut Vec<OnScreen>) {
     let class = class_of(node);
     let in_picker = in_picker || class.ends_with(".WidgetCell");
     if class.ends_with("AppWidgetHostView") && !in_picker {
+        let empty = |side: &str| node["bounds"][side].as_f64().is_some_and(|v| v <= 0.0);
+        if empty("width") || empty("height") {
+            return;
+        }
         let mut texts = Vec::new();
         for child in node["children"].as_array().into_iter().flatten() {
             collect_texts(child, &mut texts);
@@ -823,6 +828,11 @@ mod tests {
         assert_eq!(named_center(&page(vec![one()]), "digital"), Ok((50.0, 120.0)));
         assert!(named_center(&page(vec![one()]), "Weather").expect_err("other").contains("Digital is"));
         assert!(named_center(&page(vec![one(), one()]), "Digital").expect_err("two").contains("2 widgets"));
+        // The one on another page has no width, and doesn't count.
+        let mut other_page = one();
+        other_page["bounds"]["width"] = json!(0);
+        assert_eq!(named_center(&page(vec![other_page.clone(), one()]), "Digital"), Ok((50.0, 120.0)));
+        assert!(named_center(&page(vec![other_page]), "Digital").expect_err("elsewhere").contains("show the home screen page"));
         let mut target = at(node("android.widget.TextView", Some("Quitar"), vec![]), 200, 60);
         target["identifier"] = json!("com.google.android.apps.nexuslauncher:id/delete_target_text");
         assert_eq!(remove_target(&page(vec![one(), target])), Some((250.0, 80.0)));
