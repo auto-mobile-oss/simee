@@ -132,6 +132,22 @@ exits() {
   sudo "$PERF_BIN" report -i "$d" --no-children -g none --sort comm,dso,sym --stdio 2>/dev/null | head -90 >"$t-host.txt"
   sudo "$PERF_BIN" report -i "$d" --no-children -G --sort sym --stdio --percent-limit 2 2>/dev/null | head -250 >"$t-stacks.txt"
   sudo rm -f "$d"
+  # A 2 kHz clock on QEMU's threads interrupts the guest; each such exit names the guest's instruction.
+  with_timeout "$BENCH_ADB" -s "$serial" root >/dev/null 2>&1; sleep 4
+  with_timeout "$BENCH_ADB" -s "$serial" wait-for-device
+  sh_ "echo 0 >/proc/sys/kernel/kptr_restrict; cat /proc/kallsyms" | gzip >"$t-kallsyms.txt.gz"
+  sh_ 'for p in /proc/[0-9]*; do n=$(tr "\\0" " " <$p/cmdline 2>/dev/null); [ -n "$n" ] || continue; echo "== ${p#/proc/} $n"; grep " r-xp " $p/maps; done' 2>/dev/null | gzip >"$t-maps.txt.gz"
+  sh_ top -b -n 1 -d 5 -m 25 >"$t-top.txt"
+  local scene
+  for scene in idle settings; do
+    s=
+    [ "$scene" = idle ] || { swipes 5 & s=$!; }
+    sudo "$PERF_BIN" record -F 1999 -e cpu-clock -p "$QEMU_PID" -o "$d.clock" sleep 12 >/dev/null 2>&1 & local c=$!
+    sudo "$PERF_BIN" record -e kvm:kvm_exit -p "$QEMU_PID" -o "$d" sleep 11 >/dev/null 2>&1
+    wait "$c"; [ -z "$s" ] || wait "$s"
+    sudo "$PERF_BIN" script -i "$d" -F comm,time,event,trace 2>/dev/null | gzip >"$t-rip-$scene.txt.gz"
+    sudo rm -f "$d" "$d.clock"
+  done
 }
 # arm_flags ARM: how that arm boots.
 arm_flags() {
