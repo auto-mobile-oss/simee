@@ -525,7 +525,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "scene_describe",
-        "device, width?(1280), height?(800), hinge?; iOS: set?",
+        "device?, body?, width?(1280), height?(800), hinge?; iOS: set?",
         "One device's 3D scene as the desktop's 3D view frames it in a slot of `width` x `height` pixels (#156), from the scene \
          `scene_set` keeps: `body` (the type's `id`, `name`, `source` published or generic with its `note`, `size_mm`, \
          `foldable`, `hinge_range`), `finish` (`choice` as `device_finish` saved it, surfaces and colors), `environment` (as \
@@ -535,11 +535,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          to clip space with depth 0 to 1), `eye_mm`, `fovy_deg`, `flat_screen` (where the flat view draws the screen: x, y, w, h) \
          and `screen_corners` (the live screen's corners in the slot, null when it faces away). `hinge` (degrees, within the \
          body's range) draws a foldable's hinge at that angle, else the one `scene_set` keeps for the device. A running device's screen size picks the screen (a folded \
-         foldable's cover) and the roll (landscape)",
+         foldable's cover) and the roll (landscape). `body` (a device type such as `iPhone-17-Pro` or `pixel_9`; `device_finish` with `bodies: true` \
+         lists them) describes that type with no device, upright and in its own color: `device` and `environment` are null",
     ),
     (
         "scene_render",
-        "device, width?(1280), height?(800), hinge?, transparent?, frame?(true), at_ms?, path?, renderer?(software|auto|gpu); iOS: set?",
+        "device?, body?, width?(1280), height?(800), hinge?, transparent?, frame?(true), at_ms?, path?, renderer?(software|auto|gpu); iOS: set?",
         "A software render of `scene_describe`'s scene as PNG (#156): the device's body in its finish under the scene's camera \
          and turn, with the device's screenshot on its screen while it runs (`frame` false, or a device that isn't running: dark \
          glass, and `frame_error` says why). On the stage's color, or `transparent`. PNG to `path`, else base64 in `png`, as \
@@ -550,7 +551,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          what it always drew; needs no window or GPU), `gpu` (the GPU renderer the desktop window registers: its environments, studio and case \
          color; from a process with none it goes to a running desktop's socket, else is refused) or `auto` (the GPU renderer when this process has one \
          that is ready, else software, with `renderer_note` saying why; never another process). `gpu` refuses `transparent`, `at_ms` and an open lens's \
-         depth of field (#3003), which `auto` draws in software. Answers `renderer`, the one that ran",
+         depth of field (#3003), which `auto` draws in software. Answers `renderer`, the one that ran. `body` (a device type, as in `scene_describe`) draws \
+         that type with no device: upright, in its own color, with dark glass, in software",
     ),
     (
         "scene_locate",
@@ -571,7 +573,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "farm_status",
         "iOS: set?",
-        "The farm on this host, shared by every simee process: `ceiling` (null: none), `running` and `devices` (every simulator and \
+        "The farm on this host, shared by every simee process with the same state directory (`dir`; one user's, unless `SIMEE_STATE_DIR` says otherwise): `ceiling` (null: none), `running` and `devices` (every simulator and \
          emulator running, as devices_usage labels them), `queue` (the boots waiting with admission wait, in order: position, pid, \
          method, devices, state waiting or booting, waited_s, booting_s) and `headroom` (per platform, how many more phones the host \
          admits now, ceiling included, and the verdict and reasons for one more)",
@@ -580,7 +582,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "farm_ceiling",
         "ceiling?, android?, ios?, by_form_factor?",
         "Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices and \
-         `by_form_factor` ({\"tablet\": 1}) of each form factor, for every simee process (0 clears one; one left out stays; none is \
+         `by_form_factor` ({\"tablet\": 1}) of each form factor, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is \
          set by default). Each limit judges on its own: a boot past any is held (admission wait waits, refuse fails) with the reason. \
          Returns ceiling, android, ios, by_form_factor",
     ),
@@ -7822,6 +7824,33 @@ pub(crate) mod tests {
         assert_eq!(crate::scene::snapshot(), before);
         call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #4335: a device type is described and drawn with no device at all.
+    #[test]
+    fn a_device_types_scene_needs_no_device() {
+        let _g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut s = Session::default();
+        let ask = json!({"body": "iPhone-17-Pro", "width": 320, "height": 200});
+        let d = call(&mut s, "scene_describe", &ask).expect("describe");
+        assert_eq!((&d["device"], &d["platform"], &d["body"]["id"]), (&Value::Null, &json!("ios"), &json!("iPhone-17-Pro")));
+        assert_eq!((&d["slot"], &d["turn"]), (&json!({"width": 320, "height": 200}), &json!({"flip": false, "spin": 0})));
+        let r = call(&mut s, "scene_render", &ask).expect("render");
+        assert_eq!(
+            (r["width"].as_u64(), r["height"].as_u64(), &r["frame"], &r["device"]),
+            (Some(320), Some(200), &json!(false), &Value::Null)
+        );
+        assert!(r["png"].as_str().is_some_and(|p| !p.is_empty()));
+        let refused = |s: &mut Session, more: Value| {
+            let mut p = ask.clone();
+            more.as_object().expect("keys").iter().for_each(|(k, v)| p[k] = v.clone());
+            call(s, "scene_render", &p).expect_err("refused")
+        };
+        assert!(refused(&mut s, json!({"device": "p"})).contains("not both"));
+        assert!(refused(&mut s, json!({"at_ms": 5})).contains("`at_ms` is a device's"));
+        assert!(refused(&mut s, json!({"renderer": "gpu"})).contains("isn't drawn on the GPU"));
+        assert!(refused(&mut s, json!({"body": "iphone-17-pro"})).contains("nearest: `iPhone-17-Pro`"));
+        assert!(refused(&mut s, json!({"hinge": 90})).contains("doesn't fold"));
     }
 
     /// #156: a device's scene is described and rendered from the scene `scene_set` keeps, with no
