@@ -16,13 +16,17 @@
 #   stock   the SDK emulator's own `-accel off` beside QEMU and simee's own CPU, both boots; 3 rounds
 #
 # One at a time on a machine. A second start goes on where the first one stopped: steps that are done and rounds that are finished stay.
-# Everything is below $X86_HIVE_DIR (~/x86-hive): progress-PART.log, whose last line is `HIVE DONE <exit code>`, and out/PART with
+# boot, ui, work, stock and unpatched run an arm's round again in which the host's other guests took too much, up to 6 times and after pauses
+# of 10 to 30 minutes. `HIVE DONE 3`: one had all 6, so the host is too noisy, and another start changes nothing.
+#
+# Everything is below $X86_HIVE_DIR (~/x86-hive): progress-PART.log, whose last line is `HIVE DONE <exit code>`, and out-steal/PART (out/PART for pulls and check) with
 # table.md, check.txt, records/, boots.tsv and samples.tsv.
 #
 # Between `start` and the end, leave the machine alone: every boot waits for scripts/bench/quiet.sh's gate, and a host that doesn't get quiet
 # ends the run. Which rows count, and when an arm is faster, stands at the top of .github/x86-use.py and was fixed before the first run.
 #
-# ROUNDS=N changes the number of rounds, which a published result needs 3 of. ARMS="qemu soft" leaves arms out.
+# ROUNDS=N changes the number of rounds, which a published result needs 3 of. ARMS="qemu soft" leaves arms out. The first start fixes both:
+# give the same ones to every later start.
 set -euo pipefail
 
 # What is compared. `soft` is also the build that starts QEMU.
@@ -259,4 +263,5 @@ fi
 say "measuring: $SETTINGS"
 # Whoever waits for this run is not a foreign process.
 BENCH_QUIET_ALLOW_PIDS="$$ ${BENCH_QUIET_ALLOW_PIDS:-}" python3 -B -u .github/x86-use.py "$part"
-say "the results: $work/out/$part (table.md, check.txt, boots.tsv, records/)"
+case $part in pulls | check) out=out ;; *) out=out-steal ;; esac
+say "the results: $work/$out/$part (thrown/, table.md, check.txt, boots.tsv, records/)"

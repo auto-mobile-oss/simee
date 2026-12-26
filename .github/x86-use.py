@@ -14,7 +14,20 @@ Fixed on 2026-12-26, before the first run under the quiet gate:
   `too noisy`. With 3 rounds, two arms that are the same lie apart by chance in 1 row of 10.
 - A boot during which the host's memory changed (Hive adds some while a machine runs), or that left less than 1 GB of it available, makes the row
   unfit to publish too. boots.tsv has both for each boot. Without its file in cells/ a round's arm runs again at the next start.
-- A boot in which the host's own other guests took more than 1 % of its CPU time makes the row unfit to publish.
+- A boot in which the host's own other guests took more than 1 % of its CPU time (steal) makes the row unfit to publish.
+- `boot`, `ui`, `work`, `stock` and `unpatched` repeat for steal; written on 2026-12-26 before any run used it. One arm in one round is a cell. A cell
+  with any boot over that 1 % is thrown away whole and run again, after a pause of 10 minutes, then 20, then 30 each time. Nothing but the
+  steal decides that: no result is looked at. A cell gets at most 6 tries, those before a restart included. After the sixth the part ends as "host too noisy", and none of
+  its rows is claimed or published. Every cell thrown away stays in thrown/ with its results and its steal, and table.md says how many each arm lost.
+  What was measured before this rule had none: `boot`, `ui`, `work` and `pulls` at 1e3f31597. Those cells are in out/, and these parts now use out-steal/. `pulls` and
+  `check` still don't repeat.
+- The number of rounds (ROUNDS, 3 or more) and the arms are fixed by a part's first start: another start with others is refused. Before the last round no row has
+  a verdict or may be published. With 5 rounds, two arms that are the same lie apart by chance in 1 row of 126.
+- Does steal come with the arm? In the 27 boots of `boot` and `work` at 1e3f31597 no such thing shows: 5 of 9 boots of `qemu` were over 1 %, 6 of 9 of `soft`
+  and 5 of 9 of `soft-copies`, and steal hardly goes with a boot's length (rank correlation 0.07 in `boot`, 0.20 in `work`). In `boot` it comes in
+  spells: a boot is like the one before it (0.65), which is why the pauses are long. That is too few boots to rule out a small effect. An arm that keeps more CPUs
+  busy can lose more to steal, and would then be thrown away more often; the count for each arm is there to show it.
+- Steal counts over the whole boot, its idle minutes too. boots.tsv also has that of the time until Android had booted; no rule uses it.
 - `pulls`: copies pass if the median of all pulls, and that of all pushes, is at most 5 % below the first arm's, and the share
   of transfers under 70 % of the first arm's median is at most 5 percentage points above the first arm's.
 - `stock`: the SDK emulator's own `-accel off` beside `qemu` and `soft`. For every arm alike a boot is over when `getprop sys.boot_completed` answers
@@ -49,7 +62,9 @@ ADB = str(HOME / "platform-tools/adb")
 AVDS = Path(os.environ["ANDROID_AVD_HOME"])
 SERIAL = "emulator-5554"
 WORK = Path(os.environ.get("USE_DIR", ".")).resolve()
-OUT = WORK / "out" / sys.argv[-1]
+# These run a cell again that lost too much to the host's other guests, by the rule at the top.
+REPEATING = sys.argv[-1] in ("boot", "ui", "work", "stock", "unpatched")
+OUT = WORK / ("out-steal" if REPEATING else "out") / sys.argv[-1]
 BIN = WORK / "bins"
 APKS = WORK / "apks"
 SUMMARIZE = "scripts/bench/summarize.py"
@@ -80,6 +95,9 @@ if sys.argv[-1] == "stock":
 # An SDK of the stock emulator's own, so that nothing else finds its libraries there.
 STOCK = WORK / "stock-sdk"
 MOST_STEAL = 1.0
+TRIES = 6
+# Minutes after each try that was thrown away.
+PAUSES = (10, 20, 30, 30, 30)
 LEAST_MB = 1024
 COUNT = {
     "unpatched": """first boot, s
@@ -197,6 +215,13 @@ def adb(*args, timeout=600, check=True):
 
 def shell(command, **more):
     return adb("shell", command, **more)
+
+
+def renderer(logcat):
+    """What draws the screen, and on which driver. SurfaceFlinger's dump has a line `GLES:` only where it draws with GL, and API 36 draws with Vulkan."""
+    found = [m[1] for m in (re.search(r"RenderEngine with (Skia\w+ Backend(?: \(\w+\))?)", logcat), re.search(r"ANGLE +: .*Renderer \((.*)\)", logcat)) if m]
+    props = [f"{p}={v}" for p in ("debug.renderengine.backend", "ro.hardware.egl", "ro.hardware.vulkan") if (v := shell(f"getprop {p}").strip())]
+    return "; ".join([*found, *props])[:300] or "neither the log nor the properties say"
 
 
 def children(pid):
@@ -403,6 +428,32 @@ class Use:
         self.about_row = ""
         OUT.mkdir(parents=True, exist_ok=True)
 
+    def fix(self, start):
+        """The arms and the number of rounds are those of the first start."""
+        file, now = OUT / "fixed.json", {"arms": self.arms, "rounds": self.rounds}
+        if not file.exists():
+            if start:
+                file.write_text(json.dumps(now))
+            return
+        fixed = json.loads(file.read_text())
+        if start and fixed != now:
+            sys.exit(f"{self.part} was started here with {fixed}, and this is {now}: go on with those, or keep {OUT} elsewhere and begin anew")
+        self.arms, self.rounds = fixed["arms"], fixed["rounds"]
+
+    # Cells that were thrown away.
+
+    def thrown(self, cell=None):
+        """What is in thrown/, of one cell or of all."""
+        found = sorted((OUT / "thrown").glob(f"{cell or '*'}-try*.json"))
+        return [json.loads(f.read_text()) for f in found]
+
+    def too_noisy(self):
+        """The cells that had all their tries, and no result."""
+        each = {}
+        for t in self.thrown():
+            each[t["cell"]] = each.get(t["cell"], 0) + 1
+        return [c for c, n in each.items() if n >= TRIES and not (OUT / "cells" / f"{c}.json").exists()]
+
     # What was measured.
 
     def add(self, arm, what, value):
@@ -454,6 +505,10 @@ class Use:
 
     def verdict(self, arm, what, ours, theirs):
         """By the rule at the top."""
+        if self.too_noisy():
+            return "host too noisy"
+        if self.round < self.rounds:
+            return "not all rounds yet"
         if len(ours) < 3 or len(theirs) < 3 or len(ours) != len(theirs):
             return "too few rounds"
         far = self.part == "stock" and (max(ours) <= min(theirs) / 2 or min(ours) >= 2 * max(theirs))
@@ -470,7 +525,7 @@ class Use:
     def table(self):
         counting = COUNT.get(self.part, "").splitlines()
         pairs = [(a, b) for a, b in AGAINST.items() if a in self.arms and b in self.arms]
-        text = [f"## {self.part}, {self.round} rounds, on {cpu_model()}, {os.cpu_count()} CPUs", ""]
+        text = [f"## {self.part}, {self.round} of {self.rounds} rounds, on {cpu_model()}, {os.cpu_count()} CPUs", ""]
         text += ["Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, "
                  "`soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before "
                  "the first run (the top of .github/x86-use.py).", ""]
@@ -503,6 +558,12 @@ class Use:
                      f"{worst['steal_percent']:.2f} % of the CPU time ({worst['name']}). Each boot is in boots.tsv."]
             if short := self.short_of_memory():
                 text += ["", f"**The host's memory**: not the same all through, or too little, in {'; '.join(short)}"]
+        if REPEATING:
+            thrown = self.thrown()
+            text += ["", f"**Thrown away for steal**, over {MOST_STEAL} % in a boot (cells, not boots): " + ", ".join(f"{a} {sum(t['arm'] == a for t in thrown)}" for a in self.arms), ""]
+            text += [f"- round {t['round']}, {t['arm']}, try {t['try']}: " + ", ".join(f"{b['steal_percent']:.2f} %" for b in t["boots"]) for t in thrown]
+            if noisy := self.too_noisy():
+                text += ["", f"**Host too noisy**: the part ended, since {', '.join(noisy)} had {TRIES} tries. Nothing here may be claimed or published."]
         text += ["", "**What didn't work**", ""]
         text += [f"- round {r}, {a}, {w}: {t}" for r, a, w, t in self.broken] or ["- nothing"]
         (OUT / "table.md").write_text("\n".join(text) + "\n")
@@ -534,6 +595,10 @@ class Use:
             gate = f"the host's memory changed or ran short in {len(short)} boots: {short[0]}"
         if steal_most > MOST_STEAL:
             gate = f"steal: {steal_most:.2f} % of the CPU time of a boot, over {MOST_STEAL} %"
+        if self.round < self.rounds:
+            gate = f"only {self.round} of {self.rounds} rounds are there"
+        if noisy := self.too_noisy():
+            gate = f"host too noisy: {', '.join(noisy)} had {TRIES} tries"
         env = {**os.environ, "BENCH_GATE_STATUS": gate, "BENCH_SCRIPT": str(Path(__file__).resolve())}
         note = "; ".join(f"{a}: {', '.join(t)}" for a, t in self.notes.get("The guest's CPU, as emu says", {}).items())
         note += "".join(f". {what}: {', '.join(t for f in arms.values() for t in f)}" for what, arms in self.notes.items() if what in ("The builds", "The disk of the second boots"))
@@ -622,6 +687,7 @@ class Use:
                 self.completed = time.monotonic()
                 break
             time.sleep(2 if self.part == "stock" else 0.05)
+        self.about_boot["steal_percent_until_booted"] = round(100 * (steal() - self.steal_began) / (time.monotonic() - self.began) / os.cpu_count(), 3)
         text = self.log.read_text(errors="replace")
         line = next((x.strip() for x in text.splitlines() if "guest CPU" in x), "no line about the CPU")
         if arm == "stock":
@@ -739,7 +805,7 @@ class Use:
             self.note(arm, "Guest: ro.hw_timeout_multiplier", shell("getprop ro.hw_timeout_multiplier").strip() or "unset")
             self.note(arm, "Guest: CPU flags", shell("grep -m1 flags /proc/cpuinfo | cut -d: -f2").strip())
             self.note(arm, "Guest: CPUs, memory", shell("nproc; grep MemTotal /proc/meminfo").replace("\n", " ").strip())
-            self.note(arm, "Guest: renderer", shell("dumpsys SurfaceFlinger | grep -m1 -i 'GLES:'").strip()[:200])
+            self.note(arm, "Guest: renderer", renderer(self.logcat.read_text(errors="replace") if self.logcat.exists() else shell("logcat -d")))
 
         self.trying(arm, "asking the guest", ask)
 
@@ -1527,6 +1593,9 @@ class Use:
     def run(self):
         if (vendor := {"intel": "GenuineIntel", "amd": "AuthenticAMD", "epyc1": "EPYC 9V74", "amd1": "AuthenticAMD"}.get(self.part)) and vendor not in Path("/proc/cpuinfo").read_text():
             sys.exit(f"this host has {cpu_model()}: run the job again for another one")
+        self.fix(start=True)
+        if noisy := self.too_noisy():
+            self.end_noisy(noisy)
         leftovers()
         if self.gated:
             grow()
@@ -1566,18 +1635,52 @@ class Use:
             turn = (self.round - 1) % len(self.arms)
             for arm in self.arms[turn:] + self.arms[:turn]:
                 cell = cells / f"{self.round}-{arm}.json"
-                if not cell.exists():
-                    all_before = self.samples, self.notes, self.broken, self.boots
-                    self.samples, self.notes, self.broken, self.boots = [], {}, [], []
-                    getattr(self, f"part_{self.part}")(arm, f"{self.part}-{arm}-{self.round}")
-                    got = {"samples": self.samples, "notes": self.notes, "broken": self.broken, "boots": self.boots}
-                    self.samples, self.notes, self.broken, self.boots = all_before
-                    part = cell.with_suffix(".part")
-                    part.write_text(json.dumps(got))
-                    part.rename(cell)
+                while not cell.exists():
+                    self.one_try(cell, arm)
                 self.take(cell)
             (OUT / "host-end.json").write_text(json.dumps(host_now()))
             self.end()
+
+    def one_try(self, cell, arm):
+        """Runs a cell, and keeps it or throws it away: by the steal of its boots, and nothing else."""
+        n = len(self.thrown(cell.stem)) + 1
+        all_before = self.samples, self.notes, self.broken, self.boots
+        self.samples, self.notes, self.broken, self.boots = [], {}, [], []
+        getattr(self, f"part_{self.part}")(arm, f"{self.part}-{arm}-{self.round}" + (f"-try{n}" if n > 1 else ""))
+        got = {"samples": self.samples, "notes": self.notes, "broken": self.broken, "boots": self.boots}
+        self.samples, self.notes, self.broken, self.boots = all_before
+        most = max((b["steal_percent"] for b in got["boots"]), default=0)
+        to = cell
+        if REPEATING and most > MOST_STEAL:
+            (OUT / "thrown").mkdir(exist_ok=True)
+            to = OUT / "thrown" / f"{cell.stem}-try{n}.json"
+            got = {"cell": cell.stem, "round": self.round, "arm": arm, "try": n, "ended": time.strftime("%FT%TZ", time.gmtime()), "most_steal_percent": most, **got}
+        part = to.with_suffix(".part")
+        part.write_text(json.dumps(got))
+        part.rename(to)
+        if to == cell:
+            return
+        say(f"THROWN AWAY {cell.stem}, try {n} of {TRIES}: {most:.2f} % steal in a boot, over {MOST_STEAL} %")
+        if n >= TRIES:
+            (OUT / "host-end.json").write_text(json.dumps(host_now()))
+            self.end_noisy([cell.stem])
+        say(f"again in {PAUSES[n - 1]} minutes")
+        time.sleep(60 * PAUSES[n - 1])
+
+    def end_noisy(self, cells):
+        """The table and the records of what is there, none of it fit to publish, and the end with exit code 3."""
+        self.again()
+        say(f"HOST TOO NOISY: {', '.join(cells)} had {TRIES} tries, each with a boot over {MOST_STEAL} % steal")
+        sys.exit(3)
+
+    def again(self):
+        """The table and the records from the files."""
+        self.samples, self.notes, self.broken, self.boots = [], {}, [], []
+        found = sorted((OUT / "cells").glob("*.json"))
+        self.round = max((int(cell.name.split("-", 1)[0]) for cell in found), default=0)
+        for one in found:
+            self.take(one)
+        self.end()
 
     def take(self, cell):
         got = json.loads(cell.read_text())
@@ -1616,10 +1719,7 @@ def cpu_model():
 if __name__ == "__main__":
     use = Use(sys.argv[-1])
     if sys.argv[1] == "table":
-        found = sorted((OUT / "cells").glob("*.json"))
-        use.round = max((int(cell.name.split("-", 1)[0]) for cell in found), default=0)
-        for one in found:
-            use.take(one)
-        use.end()
+        use.fix(start=False)
+        use.again()
     else:
         use.run()
