@@ -96,8 +96,8 @@ name and that screen's coordinates.
   168 s against the SDK emulator's 2302 s, and drew about 7 frames a second
   ([benchmarks](benchmarks.md#android-software-mode-linux-without-kvm)). It can't boot a guest on
   Intel Macs or Windows yet, and no Android image has been booted on arm64 Linux with KVM.
-- Android on Linux without KVM, on simee's own CPU: three crashes are unexplained, two in 3.2 hours of continuous use of the
-  API 36 Play Store image and one of `system_server` on the API 35 image with 16 KB pages ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). Against the QEMU it replaces, it is slower
+- Android on Linux without KVM, on simee's own CPU: three crashes are unexplained, in 345 rounds of continuous use of the
+  API 36 Play Store image ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). Against the QEMU it replaces, it is slower
   at starting programs from `adb shell`, at the first run of new code, at random memory loads and setting memory, at page
   faults and `mprotect`, and at some Java work. Changing the guest's clock and the profiler don't work on it, as in QEMU.
   `EMU_X86_BOARD=qemu` brings QEMU back for one release ([the limits](android.md#limits-of-simees-own-cpu)).
