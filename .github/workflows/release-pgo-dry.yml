@@ -1,0 +1,58 @@
+name: release pgo step timeout
+
+# What a step of release.yml that runs out of time leaves running, with the real scripts/release/pgo.sh and an emu that never boots.
+# This lane's branch only, never for main.
+on:
+  push:
+    branches: ['lane/x86-pgo-dry']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-pgo-dry
+  cancel-in-progress: true
+
+jobs:
+  timeouts:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      ANDROID_HOME: /tmp/pgo-sdk
+      ANDROID_AVD_HOME: /tmp/pgo-avd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          t=x86_64-unknown-linux-gnu
+          mkdir -p "target/$t/dist" "target/pgo/counters/$t/dist" "target/pgo/use/$t/dist"
+          printf '#!/bin/sh\nexit 0\n' > "target/$t/dist/emu"
+          # As emu: it ends on SIGTERM and SIGKILL, and never says that it booted.
+          printf '#!/bin/sh\necho "emu: fake"\nexec sleep 7777\n' | tee "target/pgo/counters/$t/dist/emu" > "target/pgo/use/$t/dist/emu"
+          chmod +x "target/$t/dist/emu" target/pgo/*/"$t"/dist/emu
+      - name: As a child of the step's shell
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          echo child
+          scripts/release/pgo.sh boot
+          echo done
+      - run: |
+          echo "LEFT by a child: $(pgrep -af 'sleep 7777|pgo.sh' | tr '\n' ';')"
+          pkill -KILL -f pgo.sh || true
+          pkill -KILL -f 'sleep 7777' || true
+      - name: With exec, boot
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          echo exec
+          exec scripts/release/pgo.sh boot
+      - run: |
+          echo "LEFT by exec boot: $(pgrep -af 'sleep 7777|pgo.sh' | tr '\n' ';')"
+      - name: With exec, check
+        continue-on-error: true
+        timeout-minutes: 1
+        run: exec scripts/release/pgo.sh check
+      - run: |
+          echo "LEFT by exec check: $(pgrep -af 'sleep 7777|pgo.sh' | tr '\n' ';')"
