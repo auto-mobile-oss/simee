@@ -18,7 +18,7 @@ use emu_x86walk::tlb::{Entry, Flush};
 
 use crate::code::Mark;
 use crate::held::{CodePages, JUMPS_IN_LINE, Owners, page_size};
-use crate::second::{PAGE_MASK, SPACES, Second, WAYS, flag, set_of, turn_of};
+use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
 use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
 
@@ -76,7 +76,7 @@ pub(crate) mod own {
     pub const SYSRET_CS: usize = RUNTIME + 0xb0;
     /// The miss stub has put something in `area::BOTH_TLB`. A byte, of 4 that are cleared.
     pub const BOTH: usize = RUNTIME + 0xc0;
-    /// Seven words that the stub for `rep movs` keeps registers in.
+    /// Seven words that the stubs for `rep movs` and `repe cmps` keep registers in.
     pub const KEEP: usize = RUNTIME + 0xc8;
     const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= X87_IMAGE);
     /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
@@ -618,6 +618,18 @@ impl Area {
             Flush::Page { va, pcid } => self.drop_page(va, pcid, true),
             Flush::PageNotGlobal { va, pcid } => self.drop_page(va, pcid, false),
         }
+    }
+
+    /// What this TLB has for the page `va` is in, for a report: each entry's space and frame, and which space is current.
+    pub fn shown(&self, va: u64) -> String {
+        let mut text = format!("space {} is current", self.spaces[usize::from(self.pcid)]);
+        for i in 0..SLOTS {
+            if let Some(s) = self.second.get(i).filter(|s| (s.va() ^ va) & PAGE_MASK == 0) {
+                let global = if s.has(flag::GLOBAL) { ", global" } else { "" };
+                text += &format!("; space {} has {:x}{global}", s.space(), self.second.frame(i));
+            }
+        }
+        text
     }
 
     fn put_space(&mut self, space: u16) {

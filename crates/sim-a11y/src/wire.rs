@@ -25,9 +25,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::hidden_regions::{self, HiddenRegion};
 use super::keyboard::{self, Keyboard, KeyboardWindow, View};
 use super::screen::{self, ScreenIdentity};
-use super::{A11yNode, Bounds, Role};
+use super::{A11yNode, Bounds, Layer, Role};
 
 /// The abstract socket the server listens on (`adb forward tcp:0 localabstract:simee-ui`).
 pub const SOCKET: &str = "simee-ui";
@@ -559,6 +560,10 @@ pub struct ObserveFrame {
     /// (`screen::identity_frame`), iOS's signals (`ios_identity`); `null` when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_identity: Option<ScreenIdentity>,
+    /// Android: the parts of a Compose screen whose content the tree likely lacks
+    /// ([`super::hidden_regions`]); left out when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_regions: Vec<HiddenRegion>,
     /// The view applied to this frame, when one was (`observe`'s and `watch`'s `view`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<ViewSpec>,
@@ -618,6 +623,11 @@ impl ObserveFrame {
     /// it has none, its window's app as `package`. Ids and reading order are numbered anew
     /// (`finish_windows`): an observe frame's `key`s aren't kept.
     pub fn a11y_tree(&self, display: i64, api: Option<u32>) -> A11yNode {
+        self.a11y_layers(display, api).0
+    }
+
+    /// [`ObserveFrame::a11y_tree`] with every window of the display, those it has no elements of too.
+    pub fn a11y_layers(&self, display: i64, api: Option<u32>) -> (A11yNode, Vec<Layer>) {
         use super::automobile::{self as am, Captured, Rules};
         let rules = Rules::for_api(api);
         let mut root = A11yNode::new(Role::Application);
@@ -658,6 +668,10 @@ impl ObserveFrame {
         let main = |id: Option<i64>| captured.iter().find(|c| Some(c.id) == id).and_then(|c| c.tree.native.get("package").cloned());
         let package = main(primary).or_else(|| main(on.iter().find(|w| w.active).map(|w| w.id)));
         captured.sort_by_key(|c| (c.layer, c.id));
+        let mut stack: Vec<&&Window> = on.iter().collect();
+        stack.sort_by_key(|w| (w.layer, w.id));
+        let layer = |w: &&Window| Layer { kind: w.kind.clone(), bounds: w.bounds, child: captured.iter().position(|c| c.id == w.id) };
+        let layers = stack.into_iter().map(layer).collect();
         root.children = captured.into_iter().map(|c| c.tree).collect();
         root.bounds = super::uiautomator::union(&root.children);
         if let Some(package) = package {
@@ -671,7 +685,7 @@ impl ObserveFrame {
             root.native.insert("truncation".into(), json!(reasons));
         }
         super::finish_windows(&mut root);
-        root
+        (root, layers)
     }
 }
 
@@ -888,6 +902,9 @@ pub struct DiffFrame {
     pub foreground_activity: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub screen_identity: Option<Option<ScreenIdentity>>,
+    /// The frame's `hidden_regions`, when they changed (empty: none now).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_regions: Option<Vec<HiddenRegion>>,
     /// A view frame's `incomplete`, when it changed (null: nothing is short now).
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub incomplete: Option<Option<String>>,
@@ -920,6 +937,7 @@ pub struct Derived {
     pub a11y_focus: Option<Option<Focus>>,
     pub foreground_activity: Option<Option<String>>,
     pub screen_identity: Option<Option<ScreenIdentity>>,
+    pub hidden_regions: Option<Vec<HiddenRegion>>,
 }
 
 impl Derived {
@@ -929,6 +947,7 @@ impl Derived {
         diff.a11y_focus = self.a11y_focus;
         diff.foreground_activity = self.foreground_activity;
         diff.screen_identity = self.screen_identity;
+        diff.hidden_regions = self.hidden_regions;
     }
 }
 
@@ -973,7 +992,19 @@ pub fn derive_into(observe: &mut Value) -> Result<(), String> {
         members.insert("foreground_activity".into(), json!(activity));
     }
     stamp_screen_identity(observe);
+    // AutoMobile's view has pruned what the regions are read from: its own are `observe_view`'s.
+    if !is_pruned(observe.get("view")) {
+        let regions = hidden_regions::of_frame(observe);
+        if let Some(members) = observe.as_object_mut() {
+            hidden_regions::put(members, &regions);
+        }
+    }
     Ok(())
+}
+
+/// Whether a frame's `view` is AutoMobile's tree, not the nodes as the reader read them.
+fn is_pruned(view: Option<&Value>) -> bool {
+    view.and_then(|v| v.get("name")).and_then(Value::as_str) == Some(super::observe_view::AUTOMOBILE)
 }
 
 /// The windows of an observe frame's JSON as AutoMobile's selection rules see them.
@@ -1055,6 +1086,7 @@ impl DiffFrame {
             && self.window_state.is_none()
             && self.foreground_activity.is_none()
             && self.screen_identity.is_none()
+            && self.hidden_regions.is_none()
             && self.incomplete.is_none()
             && self.truncation.is_none()
             && self.covered.is_none()
@@ -1372,6 +1404,23 @@ impl Held {
     }
 }
 
+/// A held node with the window its children are in.
+#[derive(Clone, Copy)]
+struct HeldElem<'a> {
+    window: &'a Held,
+    node: &'a HeldNode,
+}
+
+impl<'a> hidden_regions::Elem<'a> for HeldElem<'a> {
+    fn fields(self) -> &'a Map<String, Value> {
+        &self.node.fields
+    }
+
+    fn kids(self) -> impl Iterator<Item = Self> {
+        self.node.child_keys.iter().filter_map(move |k| Some(HeldElem { node: self.window.nodes.get(k)?, ..self }))
+    }
+}
+
 /// A member of a hashed object as [`Held::computed_hash`] writes it.
 enum Part<'a> {
     Value(&'a Value),
@@ -1612,6 +1661,9 @@ impl Frame {
                 }
             }
         }
+        if let Some(regions) = &diff.hidden_regions {
+            hidden_regions::put(&mut next.head, regions);
+        }
         if let Some(covered) = &diff.covered {
             if covered.is_empty() {
                 next.head.remove("covered");
@@ -1752,6 +1804,7 @@ impl Frame {
             window_state: changed("window_state").map(|w| serde_json::from_value(w).unwrap_or_default()),
             foreground_activity: changed("foreground_activity").map(|f| serde_json::from_value(f).unwrap_or_default()),
             screen_identity: changed("screen_identity").map(|i| serde_json::from_value(i).unwrap_or_default()),
+            hidden_regions: changed("hidden_regions").map(|r| serde_json::from_value(r).unwrap_or_default()),
             incomplete: changed("incomplete").map(|i| serde_json::from_value(i).unwrap_or_default()),
             truncation: changed("truncation").map(|t| serde_json::from_value(t).unwrap_or_default()),
             covered: changed("covered").map(|c| serde_json::from_value(c).unwrap_or_default()),
@@ -1860,7 +1913,17 @@ impl Frame {
         Some(screen::pane_title_identity(package, title))
     }
 
-    /// Puts `primary_window`, `a11y_focus`, `foreground_activity` and `screen_identity` in the envelope (Android's reader
+    /// The parts of the held Compose windows whose content the tree likely lacks
+    /// ([`super::hidden_regions`]).
+    pub fn hidden_regions(&self) -> Vec<HiddenRegion> {
+        let windows = self.order.iter().filter_map(|id| {
+            let w = self.windows[id].as_ref();
+            Some((*id, &w.fields, HeldElem { window: w, node: w.nodes.get(w.root.as_deref()?)? }))
+        });
+        hidden_regions::find(self.head.get("displays"), windows)
+    }
+
+    /// Puts `primary_window`, `a11y_focus`, `foreground_activity`, `screen_identity` and `hidden_regions` in the envelope (Android's reader
     /// doesn't send them: the client derives them as it does the keyboard), and answers what changed,
     /// for the diff that led here. An iOS frame has none of them: its reader sends `screen_identity`
     /// (`ios_wire::observe_frame`) and the frames' own diff carries it.
@@ -1893,6 +1956,14 @@ impl Frame {
         let identity = self.screen_identity();
         if set(&mut self.head, "screen_identity", json!(identity)) {
             changed.screen_identity = Some(identity);
+        }
+        if !is_pruned(self.head.get("view")) {
+            let regions = self.hidden_regions();
+            let held = self.head.get("hidden_regions").and_then(|r| Vec::deserialize(r).ok()).unwrap_or_default();
+            if regions != held {
+                hidden_regions::put(&mut self.head, &regions);
+                changed.hidden_regions = Some(regions);
+            }
         }
         changed
     }

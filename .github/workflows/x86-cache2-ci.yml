@@ -47,11 +47,17 @@ jobs:
           for t in x86-blocks x86-first-translation x86-beside-code x86-copies x86-retire x86-retired-marks x86-tag-inside x86-host-offset x86-grace; do
             scripts/tear.sh test --test "$t" --runs 5000 --seed 1 --time 4m || rc=1
           done
+          for t in amd intel moved leave fault barrier links count order cpu-order cpu-call fresh forget forget-order dead-exit evict; do
+            scripts/tear.sh test --test "x86-serialize-$t" --runs 1000 --seed 1 --time 1m || rc=1
+          done
           exit "${rc:-0}"
       - if: ${{ !cancelled() }}
         run: |
           for t in x86-blocks x86-first-translation x86-beside-code x86-copies x86-retire x86-retired-marks x86-tag-inside x86-host-offset x86-grace; do
             scripts/tear.sh plant --test "$t" --runs 1000 --seed 1 || rc=1
+          done
+          for t in amd intel moved leave fault barrier links count order cpu-order cpu-call fresh forget forget-order dead-exit evict; do
+            scripts/tear.sh plant --test "x86-serialize-$t" --runs 2000 --seed 1 || rc=1
           done
           exit "${rc:-0}"
       - if: ${{ !cancelled() }}

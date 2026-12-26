@@ -1,4 +1,5 @@
 Found by: coherence huge
+Found by: invalidate whatever_is_invalidated_no_stale_block_runs
 
 --- a/crates/emu-x86soft/src/mmu/tlb.rs
 +++ b/crates/emu-x86soft/src/mmu/tlb.rs

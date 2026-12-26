@@ -16,12 +16,12 @@ the Android emulator binary, a drop-in for the SDK's `emulator`: `args.rs` (SDK 
 - `locale.rs` (`-change-locale`, `-change-language` and `-change-country`: runs `sim_core::guest_flags`' commands through adb once the guest has booted)
 - `netsim.rs` (joining a netsimd (#1454, #435): the Bluetooth group, finding or starting its netsimd and connecting the `bluetooth` port)
 - `on_signal.rs` (shutdown signals (#388): SIGINT, SIGTERM and SIGHUP blocked in every thread and `sigwait`ed by one, a second exits at once with 128 + the signal)
-- `profile.rs` (which display a software-mode boot gives the guest (#1655): the AVD's own or the `software-lite` 540x960 at 30 Hz)
+- `profile.rs` (which display a boot on x86_64 Linux gives the guest (#1655): the AVD's own or the `software-lite` 540x960 at 30 Hz)
 - `provision.rs` (`-provision`, `-list-images`)
 - `quit_after_boot.rs` (`-quit-after-boot <timeout>`, #3594: exit 0 as soon as the guest reports boot completed, as stock 37.2.13 does; the timeout is checked as stock checks it and, as there, never ends a boot early; builds and tests on any host)
 - `renderer_check.rs` (whether simee's own gfxstream renderer loads and starts here, asked in child processes before a boot commits to it, and Google's in its place when it doesn't and nobody named one, #2102)
 - `report_console.rs` (`-report-console <socket>`, #3594: the bound console port sent to a script's TCP or Unix socket, as a client with retries or as a one-connection server, before the guest starts; `emu_proto::report_console` parses the value; builds and tests on any host)
 - `sdk_root.rs` (the SDK root `build.rs` bakes into rpaths, in the runtime's order: `ANDROID_HOME` when a directory, else `ANDROID_SDK_ROOT`; #2557)
-- `software.rs` (software mode's boot on x86_64 Linux: QEMU's TCG with emu's devices). Boots on Apple silicon, and x86_64 images on x86_64 Linux in software mode; elsewhere it lists, creates and provisions AVDs.
+- `software.rs` (the boot on x86_64 Linux: picks the board, simee's own on KVM in this process (`emu_vmm::x86::android`), or QEMU's with emu's devices without KVM, with `-accel off` or `EMU_X86_BOARD=qemu`, or simee's own on simee's own x86-64 CPU with `EMU_X86_CPU=soft`; finds the QEMU and says what is missing). Boots on Apple silicon, and x86_64 images on x86_64 Linux; elsewhere it lists, creates and provisions AVDs.
 - `stock_console.rs` (the stock console commands simee doesn't carry out (#4608): their help and the answers stock gives to missing or wrong arguments, checked against a transcript of the SDK emulator)
 - `vkprobe.rs` (the one-time check, in a child process, that gfxstream can bring up Vulkan on MoltenVK or KosmicKrisp, its verdict cached per renderer build)

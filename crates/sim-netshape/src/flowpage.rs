@@ -106,6 +106,8 @@ pub fn request_ms(f: &Flow) -> Option<u64> {
 pub struct Filter {
     pub host: Option<String>,
     pub process: Option<String>,
+    /// The app's whole id: an app's flows never bring in those of another whose id starts the same.
+    pub bundle_id: Option<String>,
     pub method: Option<String>,
     pub status: Option<Status>,
     pub min_ms: Option<u64>,
@@ -127,6 +129,7 @@ impl Filter {
             .is_none_or(|want| f.process.as_ref().is_some_and(|p| p.to_ascii_lowercase().contains(&want.to_ascii_lowercase())));
         host_ok
             && process_ok
+            && self.bundle_id.as_ref().is_none_or(|want| f.bundle_id.as_ref() == Some(want))
             && self.method.as_ref().is_none_or(|want| f.method.eq_ignore_ascii_case(want))
             && self.status.is_none_or(|want| want.keeps(f))
             && self.min_ms.is_none_or(|min| request_ms(f).is_some_and(|ms| ms >= min))
@@ -208,5 +211,14 @@ mod tests {
         assert!(!f.keeps(&flow("a.test", None)));
         assert!(Filter::default().keeps(&flow("a.test", None)));
         assert!(Filter::default().is_empty() && !f.is_empty());
+    }
+
+    #[test]
+    fn the_app_filter_wants_the_whole_id() {
+        let f = Filter { bundle_id: Some("com.example.app".into()), ..Filter::default() };
+        let of = |id: Option<&str>| Flow { bundle_id: id.map(str::to_owned), ..flow("a.test", Some("Demo")) };
+        assert!(f.keeps(&of(Some("com.example.app"))));
+        assert!(!f.keeps(&of(Some("com.example.app2"))));
+        assert!(!f.keeps(&of(None)), "a daemon's");
     }
 }

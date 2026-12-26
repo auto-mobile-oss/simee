@@ -75,6 +75,8 @@ emu-hostart.workspace = true
 emu-sparse.workspace = true
 # `import` reads a bundle's manifest to route it to its platform; iOS export and import.
 sim-bundle.workspace = true
+# `type {mode: "ime"}` compares what a field took with what was sent, in one spelling of its accents.
+unicode-normalization.workspace = true
 # `device:` camera sources are read here (`src/camera_device.rs`), not in sim-camera, which emu
 # links: emu reads them from this crate's server as a `feed:`.
 sim-camera.workspace = true

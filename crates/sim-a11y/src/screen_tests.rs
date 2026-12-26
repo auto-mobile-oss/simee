@@ -384,3 +384,48 @@ fn the_detector_tells_two_screens_apart_by_pane_title_and_keeps_each_ones_identi
     assert_ne!(d.screens()[0].identity.key, d.screens()[1].identity.key);
     assert_eq!(d.observe(&screen("Wi-Fi"), None).map(|t| (t.to, t.new_screen)), Some((first.to, false)), "a return is recognized");
 }
+
+// ---- The SDK's route (#4553) -----------------------------------------------------------------
+
+fn route(destination: &str, arguments: &[(&str, &str)], metadata: &[(&str, &str)]) -> SdkRoute {
+    let map = |m: &[(&str, &str)]| m.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+    SdkRoute { destination: destination.into(), arguments: map(arguments), metadata: map(metadata) }
+}
+
+/// AutoMobile's `deriveSdkNavigationScreenIdentity`.
+#[test]
+fn a_route_is_keyed_by_app_route_tab_presentation_and_arguments() {
+    let id = |r: &SdkRoute| sdk_identity(IdentityPlatform::Android, "com.a", r);
+    let plain = id(&route(" home ", &[], &[])).expect("named");
+    assert_eq!((plain.source, plain.confidence), (IdentitySource::Sdk, IdentityConfidence::High));
+    assert_eq!(plain.key, r#"[["bundle","com.a"],["route","home"]]"#);
+    let all = route("item", &[("z", "1"), ("tab", "Shop"), ("id", "7"), ("empty", " ")], &[("modal", "sheet"), ("tab", "Other")]);
+    let all = id(&all).expect("named");
+    assert_eq!(
+        all.key,
+        r#"[["bundle","com.a"],["route","item"],["tab","Shop"],["presentation","sheet"],["argument","id","7"],["argument","z","1"]]"#
+    );
+    assert_eq!((all.components.selected_tab.as_deref(), all.components.presentation.as_deref()), (Some("Shop"), Some("sheet")));
+    let switched = id(&route("Cart", &[], &[("type", "tab_switch")])).expect("named");
+    assert_eq!(switched.components.selected_tab.as_deref(), Some("Cart"));
+    assert_eq!(id(&route("  ", &[], &[])), None);
+}
+
+#[test]
+fn the_sdks_route_goes_before_the_tree_and_an_ios_alert_before_the_route() {
+    let mut f = serde_json::json!({"platform": "android", "primary_window": {"window": 1, "app": "com.a"}, "screen_identity": null});
+    stamp_sdk_route(&mut f, |app| (app == "com.b").then(|| route("home", &[], &[])));
+    assert!(f["screen_identity"].is_null(), "another app's route");
+    stamp_sdk_route(&mut f, |app| (app == "com.a").then(|| route("home", &[], &[])));
+    assert_eq!(f["screen_identity"]["components"], serde_json::json!({"bundle_id": "com.a", "navigation_route": "home"}));
+
+    let window = serde_json::json!({"id": 1, "kind": "app", "app": "com.a", "display": 0, "layer": 0, "focused": true, "active": true,
+        "bounds": {"x": 0, "y": 0, "width": 9, "height": 9}, "root": {"key": "a", "role": "group", "children": []}});
+    let ios = |identity: serde_json::Value| {
+        let mut f = serde_json::json!({"platform": "ios", "windows": [window], "screen_identity": identity});
+        stamp_sdk_route(&mut f, |app| (app == "com.a").then(|| route("home", &[], &[])));
+        f["screen_identity"]["source"].clone()
+    };
+    assert_eq!(ios(serde_json::Value::Null), "sdk");
+    assert_eq!(ios(serde_json::json!({"source": "heuristic", "components": {"modal_class": "UIAlertController"}})), "heuristic");
+}

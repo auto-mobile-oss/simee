@@ -4,7 +4,7 @@ name: Bench Linux matrix
 # runner with nested KVM: API level, image tag, vCPUs and RAM, and the stock emulator's renderer.
 # One job per cell, and both arms in that job on the same runner, their rounds alternating (emu,
 # stock; stock, emu; ...), a new AVD per arm per round (scripts/bench/linux-kvm.sh --arms "emu
-# stock"). The cells and why some are left out: scripts/bench/linux-matrix.py plan (its header and
+# stock"; its `emu` is emu with QEMU on KVM, as in the runs so far, and `native` is emu's own board). The cells and why some are left out: scripts/bench/linux-matrix.py plan (its header and
 # docs/research/linux-kvm-bench.md "The matrix").
 #
 # On demand, and on a push to bench/linux-matrix (so it can run before a merge). Never nightly,

@@ -15,7 +15,6 @@ use sim_core::device::DeviceState;
 use sim_core::device_stuck::BootStart;
 use sim_core::duo;
 use sim_core::form_factor::FormFactor;
-use sim_core::frame::encode_png;
 use sim_core::geometry::{Point, Size};
 use sim_core::gesture::{Sample, ScreenEdge, pace, pace_samples};
 use sim_core::hid::{Button, KeyEvent};
@@ -23,6 +22,7 @@ use sim_core::indigo::PointerButton;
 use sim_core::pointer::{self, Held, HeldPointer, Mover, PointerAction, Press};
 use sim_core::reuse::{BootKey, Reuse};
 use sim_core::rotation::{Epoch, Rotation};
+use sim_core::screenshot::{Format, Shape};
 use sim_core::scroll::WheelStopped;
 use sim_core::shot::{Lookup, ShotCache};
 use sim_core::vision::{self, VisionCommand, VisionState};
@@ -31,9 +31,9 @@ use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientat
 
 use crate::ios_logs::{LogPipe, LogSource, LogStreams};
 use crate::params::{
-    PointerRequest, button, crown_delta, display, err, need_bool, need_str, opt_bool, opt_edge, opt_form_factor, opt_orientation, opt_u64,
-    pairs, pencil_samples, png_result, pointer_request, remote_swipe_samples, screenshot_result, scroll_params, shot_shape, str_param,
-    strings, swipe_samples, tap_samples, touch_sample,
+    PointerRequest, button, crown_delta, display, err, image_result, need_bool, need_str, opt_bool, opt_edge, opt_form_factor,
+    opt_orientation, opt_u64, pairs, pencil_samples, pointer_request, remote_swipe_samples, screenshot_result, scroll_params, shot_shape,
+    str_param, strings, swipe_samples, tap_samples, touch_sample,
 };
 use crate::pointer_mark::{self, PointerMark};
 use crate::refuse_early::{
@@ -144,6 +144,14 @@ fn simee_proxy_set(device: &Device) -> Result<bool, String> {
     Ok(sim_netshape::is_simee_proxy(&out.stdout))
 }
 
+/// `trust` chooses how an Android image takes the CA; a simulator's keychain always takes it.
+fn refuse_trust(p: &Value) -> Result<(), String> {
+    match p.get("trust") {
+        None | Some(Value::Null) => Ok(()),
+        Some(_) => Err("`trust` is for Android images: on an iOS simulator simee puts the CA in the keychain itself, so omit it".into()),
+    }
+}
+
 /// The device's trust store, where trustd keeps the roots a user (or `simctl keychain
 /// add-root-cert`) added: one row per certificate, keyed by its SHA-256.
 fn trust_store(device: &Device) -> std::path::PathBuf {
@@ -157,6 +165,7 @@ fn trust_store(device: &Device) -> std::path::PathBuf {
 /// before.
 fn inspect_on(d: &Device, p: &Value) -> Result<Value, String> {
     let limit = crate::inspect::body_limit(p)?;
+    refuse_trust(p)?;
     #[cfg(not(feature = "inspect"))]
     {
         let _ = (d, limit);
@@ -547,6 +556,19 @@ fn sample(pid: i32) -> Option<sim_debug::process::Sample> {
     })
 }
 
+/// The app the process `pid` belongs to: the one whose bundle holds its executable (an extension's is
+/// the app it came with), or for WebKit's networking process, which an app with web views has to
+/// itself, the one whose website data it has open. `None` for a system daemon.
+fn app_of(pid: i32) -> Option<String> {
+    let path = sim_coresim::procs::path(pid)?;
+    if path.ends_with("/com.apple.WebKit.Networking") {
+        return sim_coresim::procs::open_files(pid).iter().find_map(|f| sim_debug::net::web_view_app(f)).map(str::to_owned);
+    }
+    let app = sim_debug::net::app_dir(&path)?;
+    let info = crate::app_info::info_plist(&std::fs::read(std::path::Path::new(app).join("Info.plist")).ok()?).ok()?;
+    info["CFBundleIdentifier"].as_str().map(str::to_owned)
+}
+
 /// `connections`: the internet sockets of the processes of `tree`, as `lsof -i` showed them. With
 /// `bytes`, each connected socket also gets the bytes `nettop` lists for its flow: one process
 /// spawn, only when a socket has a remote end, which is why it is asked for (a `nettop` that fails
@@ -651,7 +673,8 @@ fn app_pid(tree: &[i32], p: &Value) -> Result<i32, String> {
 /// The library `launch {ui_trace: true}` inserts into an app so `ui_updates` can have SwiftUI
 /// trace its updates (built on first use for the device's simulator SDK).
 fn ui_tracer(device: &Device) -> Result<std::path::PathBuf, String> {
-    sim_netshape::c_dylib(shaper_sdk(device)?, crate::ui_trace::HELPER_NAME, crate::ui_trace::HELPER_SOURCE, &[])
+    sim_netshape::Sdk::for_helper(&device.info().runtime_id)
+        .and_then(|sdk| sim_netshape::c_dylib(sdk, crate::ui_trace::HELPER_NAME, crate::ui_trace::HELPER_SOURCE, &[]))
         .map_err(|e| format!("the SwiftUI tracer can't be built for this device: {e}"))
 }
 
@@ -712,15 +735,40 @@ fn refuse_being_updated(d: &Device, bundle: &str) -> Result<(), String> {
     with_being_updated(|b| b.refusal(&udid, bundle, Instant::now(), boot)).map_or(Ok(()), Err)
 }
 
+/// The libraries the device's launchd was itself started with (a boot injection's), as its
+/// `DYLD_INSERT_LIBRARIES` lists them: launchd gives them to every process. Empty for a plain boot.
+fn booted_libraries(udid: &str) -> String {
+    sim_coresim::procs::launchd_sim(udid)
+        .and_then(sim_coresim::procs::procargs)
+        .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
+        .and_then(|a| a.var(sim_core::dyld::VAR).map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// A launch's `env` as it has to be for its libraries to reach the app on this device, which may have
+/// been booted with the shaper (`sim_core::dyld::past_boot`), or why they can't.
+fn past_boot(d: &Device, env: &[(String, String)]) -> Result<LaunchEnv, String> {
+    let mut env = env.to_vec();
+    let booted_with = booted_libraries(&d.udid());
+    if !booted_with.is_empty() {
+        let shaper = shaper_sdk(d).and_then(sim_netshape::dylib)?;
+        // The in-app shim is the one library here that interposes (`native/app_shim.c`).
+        let interposes = |l: &str| l.rsplit('/').next().is_some_and(|n| n.starts_with("app_shim-"));
+        sim_core::dyld::past_boot(&mut env, &booted_with, &shaper.display().to_string(), interposes)?;
+    }
+    Ok(env)
+}
+
 /// Launches `bundle` with `args` and `env` (`restart` terminates a running instance first),
 /// refusing at once an app SpringBoard last refused as being updated: `launch`, and `ui_updates`'
 /// relaunch.
 fn launch_app(d: &Device, bundle: &str, args: &[String], env: &[(String, String)], restart: bool) -> Result<i32, String> {
     refuse_being_updated(d, bundle)?;
     let udid = d.udid();
+    let env = past_boot(d, env)?;
     settle_home_press(&udid);
     let boot = || sim_coresim::procs::launchd_sim(&udid);
-    d.launch_with(bundle, args, env, restart)
+    d.launch_with(bundle, args, &env, restart)
         .inspect(|&pid| crate::observe_ios::launched(&udid, pid))
         .inspect_err(|e| with_being_updated(|b| b.note(&udid, bundle, e, Instant::now(), boot)))
         .map_err(err)
@@ -778,11 +826,11 @@ type LaunchEnv = Vec<(String, String)>;
 fn relaunch_launch(running: &sim_debug::process::ProcArgs, tracer: &std::path::Path) -> Result<(Vec<String>, LaunchEnv), String> {
     let args = running.argv.iter().skip(1).cloned().collect();
     let mut env = Vec::new();
-    if let Some(inserted) = running.var("DYLD_INSERT_LIBRARIES") {
-        let kept: Vec<&str> = inserted.split(':').filter(|l| !l.is_empty() && !l.contains(crate::ui_trace::HELPER_NAME)).collect();
-        if !kept.is_empty() {
-            env.push(("DYLD_INSERT_LIBRARIES".to_owned(), kept.join(":")));
-        }
+    // Those the shaper loaded for it too, on a device booted with the shaper (`dyld::past_boot`).
+    let inserted = [sim_core::dyld::VAR, sim_core::dyld::SHAPER_LOADS].into_iter().filter_map(|v| running.var(v));
+    let kept: Vec<&str> = inserted.flat_map(sim_core::dyld::entries).filter(|l| !l.contains(crate::ui_trace::HELPER_NAME)).collect();
+    if !kept.is_empty() {
+        env.push((sim_core::dyld::VAR.to_owned(), kept.join(":")));
     }
     if let Some(profile) = running.var(sim_netshape::PROFILE_ENV) {
         env.push((sim_netshape::PROFILE_ENV.to_owned(), profile.to_owned()));
@@ -873,6 +921,8 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
             let (control, relaunched) = if relaunch && !matches!(control.ready(), Ok(true)) {
                 refuse_being_updated(&device, &app)?;
                 let (args, env) = relaunch_launch(&running, &ui_tracer(&device)?)?;
+                // Refused here, before the app is terminated.
+                past_boot(&device, &env)?;
                 let mut steps = DeviceRelaunch { device: &device, app: &app, args, env };
                 ui_trace::ensure_traced(&app, control, true, &mut steps, ui_trace::RELAUNCH_READY_TIMEOUT, &mut std::thread::sleep)?
             } else {
@@ -929,7 +979,10 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
         "instruments" => {
             let tool = crate::xctrace::Xctrace::default();
             let runtime = sim_trace::xctrace::runtime_version(&info.runtime_id);
-            if let Some(why) = sim_trace::xctrace::refusal(tool.version(), runtime, default_set) {
+            // A root that can't be read is no evidence that the framework is missing.
+            let has_tracing =
+                device.runtime_root().map_or(true, |root| Path::new(&root).join(sim_trace::xctrace::SWIFTUI_TRACING).is_dir());
+            if let Some(why) = sim_trace::xctrace::refusal(tool.version(), runtime, default_set, has_tracing) {
                 return Err(why);
             }
             let seconds = window.as_secs_f64().ceil() as u64;
@@ -1126,6 +1179,15 @@ fn shape_steps(inject_mode: &str, proxy: bool, booted: bool, back: bool) -> Vec<
         steps.push(ShapeStep::Inject);
     }
     steps
+}
+
+/// What a profile for one app misses on a device whose boot didn't inject the shaper: WebKit loads an
+/// app's web pages in an ExtensionKit process, which gets no launchd injection (#5209).
+fn web_view_warning(profile: &sim_netshape::Profile, boot_injected: bool) -> Option<String> {
+    let app = profile.bundle_id.as_deref().filter(|_| !boot_injected)?;
+    Some(format!(
+        "`{app}`'s web views aren't shaped: they load in WebKit's own process, which only `inject: \"boot\"` (it reboots the device) reaches"
+    ))
 }
 
 /// The network shaper in launchd's `DYLD_INSERT_LIBRARIES`: any build of it.
@@ -1407,9 +1469,9 @@ struct Screens {
     shots: Shots,
 }
 
-/// The screenshot cache's key: which built-in screen (0 main, 1 inner), the format, and the turn
-/// that shows it upright (a kept image is of the screen as it faced then).
-type ShotKey = (usize, &'static str, Rotation);
+/// The screenshot cache's key: which built-in screen (0 main, 1 inner), the size and format, and the
+/// turn that shows it upright (a kept image is of the screen as it faced then).
+type ShotKey = (usize, Shape, Rotation);
 type Shots = Arc<std::sync::Mutex<ShotCache<ShotKey>>>;
 
 /// A framebuffer size (width, height) and the [`Epoch`] it was read at.
@@ -1474,11 +1536,11 @@ impl Screens {
         })
     }
 
-    /// The PNG screenshot of `display`, one of these, turned upright by `turn`: the kept one while
+    /// The screenshot of `display` at `shape`, one of these, turned upright by `turn`: the kept one while
     /// its surface still shows it, else the frame to encode (as stored, before the turn), with the
     /// cache to store the encoded bytes in.
-    fn shot(&self, display: &Display, turn: Rotation) -> Result<(Lookup<ShotKey>, Shots), String> {
-        let key = (usize::from(!std::ptr::eq(display, &self.main)), "png", turn);
+    fn shot(&self, display: &Display, shape: Shape, turn: Rotation) -> Result<(Lookup<ShotKey>, Shots), String> {
+        let key = (usize::from(!std::ptr::eq(display, &self.main)), shape, turn);
         let turns = TURNS.load(Ordering::Acquire);
         let found = self.shots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).lookup(key, turns, &mut Surfaced(display))?;
         Ok((found, self.shots.clone()))
@@ -1488,6 +1550,14 @@ impl Screens {
     /// fold ([`TURNS`]) or a change of interface orientation, whoever made it. A display with no surface yet is an error, and nothing is kept.
     fn size(&self, display: &Display) -> Result<(u32, u32), String> {
         self.size_under(display, display.ui_orientation())
+    }
+
+    /// [`Screens::size`] and the [`upright_turn`] of `display`, from one read of its interface
+    /// orientation, which is a call to the simulator service.
+    fn size_and_turn(&self, device: &Device, display: &Display) -> Result<((u32, u32), Rotation), String> {
+        let ui = display.ui_orientation();
+        let raw = self.size_under(display, ui)?;
+        Ok((raw, upright_turn_under(device, raw, ui)))
     }
 
     /// The pixels per point of `display`, one of these ([`Display::scale`]): read once, then kept.
@@ -2003,8 +2073,11 @@ fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
     match display(p)? {
         duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.size()).map_err(err),
         which => on_display(s, p, which, move |screens, d, device| {
-            let raw = screens.size(d)?;
-            Ok(if panel { raw } else { upright_turn(device, d, raw).turned(raw) })
+            if panel {
+                return screens.size(d);
+            }
+            let (raw, turn) = screens.size_and_turn(device, d)?;
+            Ok(turn.turned(raw))
         }),
     }
 }
@@ -2014,10 +2087,7 @@ fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
 /// so this answers with what iOS reported for the device type on a booted simulator
 /// ([`sim_core::ios_display`], source `measured`), else simee's screen model (`model`).
 fn safe_area(s: &mut Session, p: &Value) -> Result<Value, String> {
-    let (raw, turn) = on_display(s, p, duo::Display::Active, |screens, d, device| {
-        let raw = screens.size(d)?;
-        Ok((raw, upright_turn(device, d, raw)))
-    })?;
+    let (raw, turn) = on_display(s, p, duo::Display::Active, |screens, d, device| screens.size_and_turn(device, d))?;
     let info = s.device(p)?.info();
     let row = sim_core::ios_display::get(&info.device_type_id);
     let area = match row {
@@ -2318,36 +2388,35 @@ fn remember_interface(udid: &str, o: Orientation) {
 /// `screenshot`, upright ([`upright_turn`]). A built-in screen is looked up in its worker's cache (#114): an unchanged surface
 /// answers with the bytes encoded before; a miss is captured on the worker and encoded here, so the
 /// worker is free for input meanwhile, then kept. The CarPlay screen is captured and encoded per
-/// call, as before. A scaled or JPEG screenshot (#200) is captured and shaped per call too: the
-/// cache holds full-size PNGs, and decoding one to shrink it would cost more than a capture. So is
-/// one whose pixels another method wants ([`crate::params::shot_frame`]).
+/// call, as before. A scaled or JPEG screenshot (#200) is kept the same way (#5152), beside the
+/// full-size PNG. Raw rows, which cost no encoding and are as big as the screen, are not, nor is one
+/// whose pixels another method wants ([`crate::params::shot_frame`]).
 fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
-    let which = display(p)?;
-    if which == duo::Display::CarPlay || !shot_shape(p)?.is_default() || crate::params::frame_wanted(p) {
+    let (which, shape) = (display(p)?, shot_shape(p)?);
+    if which == duo::Display::CarPlay || shape.format == Format::Raw || crate::params::frame_wanted(p) {
         return screenshot_result(&capture(s, p)?, p);
     }
-    let looked = on_display(s, p, which, |screens, d, device| {
-        let turn = upright_turn(device, d, screens.size(d)?);
-        Ok((screens.shot(d, turn)?, turn))
+    let (looked, turn) = on_display(s, p, which, move |screens, d, device| {
+        let (_, turn) = screens.size_and_turn(device, d)?;
+        Ok((screens.shot(d, shape, turn)?, turn))
     })?;
     let shot = match looked {
-        ((Lookup::Hit(shot), _), _) => shot,
-        ((Lookup::Miss(frame, ticket), shots), turn) => {
+        (Lookup::Hit(shot), _) => shot,
+        (Lookup::Miss(frame, ticket), shots) => {
             // Turned here, off the worker, like the encode.
             let frame = sim_core::overlay::upright(frame, turn);
-            let png = encode_png(&frame)?;
-            // One image per screen and format: the screen at another turn is gone for good.
-            let same_screen = |a: &ShotKey, b: &ShotKey| (a.0, a.1) == (b.0, b.1);
-            shots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store_replacing(
-                ticket,
-                frame.width,
-                frame.height,
-                png,
-                same_screen,
-            )
+            let (width, height, bytes) = shape.render(&frame)?;
+            shots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store_replacing(ticket, width, height, bytes, replaces_shot)
         }
     };
-    png_result(shot.width, shot.height, shot.bytes.as_slice(), p)
+    let screen = turn.turned(shot.surface);
+    image_result(screen.0, screen.1, (shot.width, shot.height), shape.format, shot.bytes.as_slice(), p)
+}
+
+/// Whether the kept screenshot `kept` goes when `new` is kept: one full-size PNG and one picture of
+/// any other shape stay per screen. The screen at another turn is gone for good.
+fn replaces_shot(kept: &ShotKey, new: &ShotKey) -> bool {
+    (kept.0, kept.1.is_default()) == (new.0, new.1.is_default())
 }
 
 /// How long `simctl io screenshot` may take, as Android's `screencap` (#2428).
@@ -3027,7 +3096,7 @@ impl crate::a11y::Target for A11yTarget<'_> {
             let screen = sim_a11y::Bounds { x: 0, y: 0, width: width as i32, height: height as i32 };
             let tree = sim_core::foreground::ios_front_tree(&o, screen)?;
             let scale = device.device_type().ok().map(|t| t.screen_scale).filter(|s| *s > 0.0);
-            return Ok(crate::a11y::Reading { tree, source: "axserver", scale });
+            return Ok(crate::a11y::Reading { tree, source: "axserver", scale, covered: None });
         }
         let root = device.accessibility_tree().map_err(err)?;
         let points = root.frame.map(|f| f.width).filter(|w| *w > 0.0).ok_or("the accessibility tree has no application frame")?;
@@ -3036,7 +3105,7 @@ impl crate::a11y::Target for A11yTarget<'_> {
             return Err(format!("the screen is {width} px wide but the app's frame is {points} points: no usable scale"));
         }
         let tree = sim_a11y::ax::convert(&root, scale);
-        Ok(crate::a11y::Reading { tree, source: "ax", scale: Some(scale) })
+        Ok(crate::a11y::Reading { tree, source: "ax", scale: Some(scale), covered: None })
     }
 }
 
@@ -7103,6 +7172,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if let Some(fail) = &profile.fail {
                 out["fail"] = json!(sim_netshape::fail_report(&udid, fail, unix_ms()));
             }
+            if let Some(w) = web_view_warning(&profile, now.boot_injected) {
+                out["warnings"] = json!([w]);
+            }
             Ok(out)
         }
         "network_state" => {
@@ -7125,12 +7197,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "network_flows" => {
             let udid = s.device(p)?.info().udid;
-            crate::inspect::attribute(&udid, || device_tree(&udid).ok().map(|t| connections_in(&t, false)));
+            crate::inspect::attribute(&udid, || device_tree(&udid).ok().map(|t| connections_in(&t, false)), app_of);
             crate::inspect::flows(&udid, p, "no shaping proxy for this device; call network_shape or network_inspect")
         }
         "network_stats" => {
             let udid = s.device(p)?.info().udid;
-            crate::inspect::attribute(&udid, || device_tree(&udid).ok().map(|t| connections_in(&t, false)));
+            crate::inspect::attribute(&udid, || device_tree(&udid).ok().map(|t| connections_in(&t, false)), app_of);
             crate::inspect::stats(&udid, p, "no shaping proxy for this device; call network_shape or network_inspect")
         }
         "network_replay" => {
@@ -7511,9 +7583,10 @@ pub fn displays_of(s: &mut Session, info: &sim_core::device::DeviceInfo) -> Opti
     let (mut main, mut car) = (None, None);
     if info.state == DeviceState::Booted
         && let Ok(device) = s.ctx().and_then(|c| c.device(&info.udid).map_err(err))
+        && let Ok((screen, external)) = device.main_and_external_displays()
     {
-        main = device.display().and_then(|d| d.size()).ok().map(|size| (size, device.device_type().ok().map(|t| t.screen_scale)));
-        car = device.external_display().and_then(|d| d.size()).ok();
+        main = screen.size().ok().map(|size| (size, device.device_type().ok().map(|t| t.screen_scale)));
+        car = external.and_then(|d| d.size().ok());
     }
     serde_json::to_value(sim_core::framebuffer::phone_displays(main, car, Some(plan_size))).ok()
 }
@@ -7625,6 +7698,26 @@ impl crate::device_reset::Target for IosResetTarget<'_> {
 
 #[cfg(test)]
 mod tests {
+    /// #5152: agents ask for all kinds of sizes, and each kept picture is memory: a screen keeps its
+    /// full-size PNG and the last picture of any other shape.
+    #[test]
+    fn a_screen_keeps_its_png_and_one_other_picture() {
+        use sim_core::rotation::Rotation::{Deg0, Deg90};
+        use sim_core::screenshot::Shape;
+        let (png, half) = (Shape::default(), Shape::new(Some(0.5), None, Some("jpeg"), None).expect("half"));
+        let small = Shape::new(None, Some(1024), None, None).expect("small");
+        assert!(super::replaces_shot(&(0, half, Deg0), &(0, small, Deg0)));
+        assert!(super::replaces_shot(&(0, png, Deg0), &(0, png, Deg90)), "another turn");
+        assert!(!super::replaces_shot(&(0, png, Deg0), &(0, half, Deg0)));
+        assert!(!super::replaces_shot(&(1, half, Deg0), &(0, half, Deg0)), "the other screen's");
+    }
+
+    #[test]
+    fn inspecting_a_simulator_refuses_androids_trust() {
+        assert_eq!(refuse_trust(&json!({"on": true, "trust": null})), Ok(()));
+        assert!(refuse_trust(&json!({"on": true, "trust": "manual"})).is_err_and(|e| e.contains("Android") && e.contains("omit")));
+    }
+
     #[test]
     fn shutting_down_a_device_that_is_off_runs_the_hinge_camera_and_vision_cleanups() {
         use sim_core::already::StoppedCleanup::{Camera, Hinge, Vision};
@@ -9101,6 +9194,14 @@ mod tests {
         // A set with a runtime that has no shaper is refused before anything boots.
         assert!(shaper_sdks([ios.as_str(), &format!("{rt}watchOS-26-5")]).is_err());
         assert!(shaper_for(&shapers[..1], &tv).is_err(), "a device whose SDK wasn't built fails, not given the wrong build");
+    }
+
+    #[test]
+    fn one_apps_profile_says_when_web_views_are_missed() {
+        let app = sim_netshape::Profile { bundle_id: Some("com.example.app".into()), offline: true, ..Default::default() };
+        assert!(web_view_warning(&app, false).is_some_and(|w| w.starts_with("`com.example.app`'s web views") && w.contains("boot")));
+        assert_eq!(web_view_warning(&app, true), None);
+        assert_eq!(web_view_warning(&sim_netshape::Profile { offline: true, ..Default::default() }, false), None);
     }
 
     #[test]

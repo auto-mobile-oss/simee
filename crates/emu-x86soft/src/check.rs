@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use emu_x86cpu::{CpuState, Exception, Fpu, Segment, rflags, seg};
-use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
+use emu_x86dec::{Fault, Insn, MAX_LEN, Mode, Op, decode};
 use emu_x86interp::{By, Env, Flush, Random, Step, step};
 use emu_x86run::{Left, Memory};
 use emu_x86walk::{Access, Operation};
@@ -94,6 +94,8 @@ pub(crate) struct Trace {
     cut: Option<Short>,
     /// Generated code doesn't stop there.
     goes_on: bool,
+    /// The last access that the interpreter got no page for.
+    fault: Option<(u64, Exception)>,
 }
 
 struct At {
@@ -128,21 +130,22 @@ struct Aside<'a, 'b> {
     cut: bool,
     /// It was cut at mapped host memory. Generated code goes on there, unlike at a device.
     window: bool,
+    /// The page that the block is in: its linear address by 4 KiB, and its frame.
+    code: Option<(u64, u64)>,
+    fault: Option<(u64, Exception)>,
 }
 
 impl Trace {
     pub fn new(s: &CpuState, bus: &mut Bus<'_>) -> Trace {
         let mut s = s.clone();
-        let mut aside = Aside { bus, writes: Vec::new(), last: HashMap::new(), cut: false, window: false };
+        let mut aside = Aside { bus, writes: Vec::new(), last: HashMap::new(), cut: false, window: false, code: None, fault: None };
         let mut images = vec![s.fpu.clone()];
         let mut states = vec![At::new(&s, 0, 0, 0)];
         let mut path = Vec::new();
         let (mut open, mut repeats, mut short, mut goes_on) = (0, 0, None, false);
         while states.len() <= MOST {
-            let mut bytes = [0; MAX_LEN];
-            let Ok(have) = aside.fetch(&s, s.rip, &mut bytes) else { break };
-            let Ok(insn) = decode(aside.bus.decodes, Mode::Bits64, &bytes[..have], s.rip) else { break };
-            let (before, count) = (aside.writes.len(), s.gpr[1]);
+            let Some(insn) = aside.instruction(&s) else { break };
+            let before = aside.writes.len();
             // Each reads another time or another random number, or changes who runs next.
             aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Rdrand | Op::Rdseed | Op::Hlt);
             // What it pushes, or has in R11, is neither right nor wrong: AF after a shift, say.
@@ -150,8 +153,8 @@ impl Trace {
             goes_on = aside.cut && insn.op() != Op::Hlt;
             let ran = if aside.cut { Err(NOTHING) } else { step(&mut s, &mut aside, &insn) };
             if aside.cut || matches!(ran, Err(_) | Ok(Step::Unsupported)) {
-                // It ends at the element that can't be reached, with the ones before it done, and generated code too.
-                if (insn.rep() || insn.repne()) && s.gpr[1] != count {
+                if repeats_a_string(&insn) {
+                    // The elements before the one that failed are done.
                     states.push(At::new(&s, images.len() - 1, aside.writes.len(), open));
                     path.push(insn);
                 } else {
@@ -179,7 +182,11 @@ impl Trace {
         // Generated code may be further in a long `rep` than this.
         let at = if aside.window { Short::Window } else { Short::Reach };
         let cut = short.or(aside.cut.then_some(at)).or((states.len() > MOST).then_some(Short::Long));
-        Trace { states, path, images, writes: aside.writes, cut, goes_on: goes_on || aside.window }
+        Trace { states, path, images, writes: aside.writes, cut, goes_on: goes_on || aside.window, fault: aside.fault }
+    }
+
+    pub fn fault(&self) -> Option<(u64, Exception)> {
+        self.fault
     }
 
     /// Whether generated code that stopped with `s` has done the same.
@@ -200,7 +207,7 @@ impl Trace {
             return Verdict::Partly(why);
         }
         // In the middle of a `rep` each has stopped where it liked.
-        let rep = self.path.iter().any(|i| i.pc() == s.rip && (i.rep() || i.repne()) && matches!(i.bytes().last(), Some(0xa4..=0xab)));
+        let rep = self.path.iter().any(|i| i.pc() == s.rip && repeats_a_string(i));
         if rep && there.iter().any(|t| t.gpr[1] > s.gpr[1]) {
             return Verdict::Partly(Short::Rep);
         }
@@ -246,10 +253,33 @@ impl Trace {
     }
 }
 
+/// `movs`, `cmps`, `stos`, `lods` or `scas`, repeated.
+fn repeats_a_string(insn: &Insn) -> bool {
+    (insn.rep() || insn.repne()) && matches!(insn.bytes().last(), Some(0xa4..=0xa7 | 0xaa..=0xaf))
+}
+
 /// What an access answers that isn't made. The instruction doesn't count.
 const NOTHING: Exception = Exception::protection(0);
 
 impl Aside<'_, '_> {
+    fn translate(&mut self, s: &CpuState, at: u64, access: Access) -> Result<u64, Exception> {
+        self.bus.translate(s, at, access).inspect_err(|e| self.fault = Some((at, *e)))
+    }
+
+    /// The one at RIP, which may go on in the next page. `None` where it faults.
+    fn instruction(&mut self, s: &CpuState) -> Option<Insn> {
+        let mut bytes = [0; MAX_LEN];
+        let have = self.fetch(s, s.rip, &mut bytes).ok()?;
+        let first = decode(self.bus.decodes, Mode::Bits64, &bytes[..have], s.rip);
+        if have == MAX_LEN || !matches!(first, Err(Fault::NeedMore)) {
+            return first.ok();
+        }
+        let mut more = [0; MAX_LEN];
+        self.fetch(s, s.rip.wrapping_add(have as u64), &mut more).ok()?;
+        bytes[have..].copy_from_slice(&more[..MAX_LEN - have]);
+        decode(self.bus.decodes, Mode::Bits64, &bytes, s.rip).ok()
+    }
+
     /// Reads the bytes at `at` and answers where each is.
     fn get(&mut self, s: &CpuState, at: u64, access: Access, into: &mut [u8]) -> Result<Vec<u64>, Exception> {
         let room = (0x1000 - (at as usize & 0xfff)).min(into.len());
@@ -259,7 +289,7 @@ impl Aside<'_, '_> {
             if part.is_empty() {
                 continue;
             }
-            let place = self.bus.translate(s, at, access)?;
+            let place = self.translate(s, at, access)?;
             if self.bus.is_apic(place) || !self.bus.memory.read(place, part) {
                 self.cut = true;
                 return Err(NOTHING);
@@ -293,8 +323,19 @@ impl Aside<'_, '_> {
 }
 
 impl Env for Aside<'_, '_> {
+    /// A block comes from one page. If the guest gave that address to another one, the block's own store there may be the first to find it.
+    /// A block over two pages is a single instruction, whose bytes are all fetched before it stores.
     fn fetch(&mut self, s: &CpuState, at: u64, into: &mut [u8; 15]) -> Result<usize, Exception> {
-        self.bus.fetch(s, at, into)
+        let (number, offset) = (at >> 12, at & 0xfff);
+        let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
+        if self.code.is_none() {
+            self.code = Some((number, self.translate(s, at, Access { kind: Operation::Fetch, by })? & !0xfff));
+        }
+        let len = into.len().min(0x1000 - offset as usize);
+        match self.code {
+            Some((page, frame)) if page == number && self.bus.memory.read(frame + offset, &mut into[..len]) => Ok(len),
+            _ => self.bus.fetch(s, at, into),
+        }
     }
     fn read(&mut self, s: &CpuState, at: u64, by: By, into: &mut [u8]) -> Result<(), Exception> {
         self.get(s, at, Access { kind: Operation::Read, by }, into).map(|_| ())

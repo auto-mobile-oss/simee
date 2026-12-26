@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 
 use super::automobile::{self as am, Captured, Rules};
 use super::wire::{self, Frame, Node, ObserveFrame, Window};
-use super::{A11yNode, Bounds, Role, keyboard};
+use super::{A11yNode, Bounds, Role, hidden_regions, keyboard};
 
 /// The name of AutoMobile's view in `view.name`, and the `view` parameter's value.
 pub const AUTOMOBILE: &str = "automobile";
@@ -41,6 +41,9 @@ pub const MAX_COVERED_NODES_TOTAL: usize = 512;
 
 /// The name of the view [`on_display`] makes (`view.name`).
 pub const RAW: &str = "raw";
+
+/// The member of AutoMobile's tree of every display that holds the other displays' frames, by id.
+pub const OTHER_DISPLAYS: &str = "other_displays";
 
 /// The display a call asks for (`display?` of `observe` and `watch`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -155,15 +158,25 @@ fn on_display_of(observe: &Value, frame: &ObserveFrame, display: i64) -> Result<
 
 /// `observe` as `key` asks: AutoMobile's tree of one display ([`automobile`]), the reader's frame cut
 /// to one ([`on_display`]), or, with every display and no AutoMobile tree, the frame as it is.
-/// AutoMobile's tree of every display is refused: its rules (the occlusion scope, the primary
-/// window, the budget) are one display's, and a frame has one of each.
+/// AutoMobile's tree of every display (#4552) is the one of the display [`target_display`] picks,
+/// with every other display's in [`OTHER_DISPLAYS`]: its rules (the occlusion scope, the primary
+/// window, the budget) are one display's, so each display is a whole frame of its own.
 pub fn view_of(observe: &Value, key: ViewKey, api: Option<u32>) -> Result<Value, String> {
     let frame = typed_android(observe)?;
     match (key.display.resolve(&frame), key.automobile) {
         (None, false) => Ok(observe.clone()),
-        (None, true) => Err("`view: automobile` reads one display: AutoMobile's rules are a display's, with one primary window and \
-                             one occlusion scope; give `display` an id or `active`"
-            .to_owned()),
+        (None, true) => {
+            // A target the reader couldn't describe isn't in `displays`: the lowest that is.
+            let target = target_display(&frame);
+            let listed = |id: i64| frame.displays.iter().any(|d| d.id == id);
+            let main = if listed(target) { target } else { frame.displays.iter().map(|d| d.id).min().unwrap_or(target) };
+            let mut out = automobile_of(observe, &frame, main, api)?;
+            let mut ids: Vec<i64> = frame.displays.iter().map(|d| d.id).filter(|&d| d != main).collect();
+            ids.sort_unstable();
+            let others = ids.into_iter().map(|d| automobile_of(observe, &frame, d, api)).collect::<Result<Vec<_>, _>>()?;
+            out[OTHER_DISPLAYS] = Value::Array(others);
+            Ok(out)
+        }
         (Some(display), true) => automobile_of(observe, &frame, display, api),
         (Some(display), false) => on_display_of(observe, &frame, display),
     }
@@ -319,6 +332,11 @@ fn automobile_of(observe: &Value, frame: &ObserveFrame, display: i64, api: Optio
         m.insert("primary_window".into(), json!(primary_window));
         m.insert("foreground_activity".into(), json!(activity));
         m.insert("keyboard".into(), keyboard);
+    }
+    // Read from the windows before pruning, as AutoMobile does: the rules drop the Compose hosts.
+    let regions: Vec<_> = hidden_regions::of_frame(observe).into_iter().filter(|r| on.iter().any(|w| w.id == r.window)).collect();
+    if let Some(m) = out.as_object_mut() {
+        hidden_regions::put(m, &regions);
     }
     // The identity of the primary window the view says, which `derive_into` took from what is left.
     wire::stamp_screen_identity(&mut out);

@@ -1,0 +1,22 @@
+Found by: coherence copies
+
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -409,7 +409,7 @@
+     pub(crate) fn find_sibling(&self, _inside: &Inside<'_>, key: Packed, host: &dyn Host) -> Option<Sibling> {
+         let same = |k: Packed| k.place == key.place && k.pc % 4096 == key.pc % 4096;
+         let (at, from) =
+-            self.siblings.of(key).find_map(|at| Some((at, at.found(&self.index).filter(|b| b.is_alive() && same(b.packed()))?)))?;
++            self.siblings.of(key).find_map(|at| Some((at, at.found(&self.index).filter(|b| same(b.packed()))?)))?;
+         let mut code = vec![0; from.len() as usize];
+         // It is stored: that comes before the record.
+         host.read(from.entry(), &mut code);
+@@ -424,7 +424,7 @@
+         if let Some(b) = self.table.find(key) {
+             return Copied::Block(b);
+         }
+-        if check && !books.lives(&from) {
++        if check && false && !books.lives(&from) {
+             return Copied::Nothing;
+         }
+         let Some(page) = books.page(key) else { return Copied::Nothing };

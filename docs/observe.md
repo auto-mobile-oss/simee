@@ -435,6 +435,8 @@ simee's own rules, past AutoMobile's:
   (`WcagAudit.ts`, `isInputMethodElement`); `include_keyboard: true` audits it too. The status bar
   and navigation bar are audited, as AutoMobile audits them, so a server-read audit can find more
   than a dump's, which reads only the active window.
+  Contrast is read from the screenshot, so text that the keyboard or another window covers, even in part, is counted in
+  `not_evaluated` and not judged (`ContrastCoverage.ts`).
 - `biometric enroll` reads Settings' windows when it has one on screen, else every window but the
   keyboard's, so a keyboard key or a status bar text isn't taken for Settings' button (AutoMobile's
   lookups prefer the active window first, and leave keyboard keys out of a text match).
@@ -531,8 +533,11 @@ without a view applies the same rule to the reader's frame.
   `a11y_focus`, `primary_window`, `keyboard`, `foreground_activity` and `screen_identity` are those of the windows left (`primary_window`
   is the display's: AutoMobile's pick among them).
 - With `view: automobile`, `display` is the display of the tree, `active` when left out (this was display 0; the two
-  differ only while display 0 has no focused or active window and another display has). `all` is refused there: the
-  view's rules (one primary window, one occlusion scope, one node budget) are a display's.
+  differ only while display 0 has no focused or active window and another display has). The
+  view's rules (one primary window, one occlusion scope, one node budget) are a display's, so `all` (#4552, `observe` only) answers
+  the `active` display's frame with `other_displays`: a whole frame for each other display in `displays`, by id, all from the
+  same read. AutoMobile's `display: "all"` lists physical panels only; this has every display with a window. `watch` and `scope` take one display, and
+  `supplement` fills the `active` display's frame only.
 - Without `display`, `observe` and `watch` read every display as they did before the parameter: callers that name none
   (`act`, `tap`, `plan_run`, `screen_compare`, recordings, the desktop) are unchanged. A display the frame has no window on
   is a bad parameter, not an empty frame.
@@ -569,14 +574,45 @@ that changes them:
   and says it in the diff, so a diff that removes the node it named (TalkBack's focus leaving with its screen)
   applies, and the diff says `a11y_focus: null`.
 
+### Hidden regions (Android)
+
+`hidden_regions` (#4474) names the parts of a Compose screen whose content accessibility likely can't see, such as an
+`AndroidView` that hides its descendants (`no-hide-descendants`) or draws its own content. An element that isn't found
+may be in one. It is AutoMobile's `contentHiddenRegions`, worked out on the host from the nodes already read
+(`sim_a11y::hidden_regions`):
+
+```json
+"hidden_regions": [{"window": 1, "bounds": {"x": 0, "y": 478, "width": 1080, "height": 1672},
+                    "reason": "compose-interop-no-hide-descendants", "area_percent": 68}]
+```
+
+- A region is the outermost node under a Compose host (a class containing `ComposeView`) that has no text or
+  description, can't be clicked, long-clicked or scrolled, and has at most 25% of its box under direct children that show
+  something.
+- `bounds` is that node's box inside its host, its window and its display. `area_percent` is its share of that display,
+  rounded down. A region of 25% or less isn't reported.
+- It is a guess from the shape of the tree. A nearly empty page (Contacts with only "No contacts yet") is reported too,
+  as AutoMobile reports it. A region under a dialog or the keyboard is still reported.
+- `reason` is always `compose-interop-no-hide-descendants`.
+- `observe` and `watch` say the same: a diff carries the whole list when it changed, `[]` when there is none now.
+- `view: automobile` and `display` keep the regions of the windows they read, taken from the nodes before pruning, since
+  pruning drops the Compose hosts. `scope` keeps those of the windows it leaves.
+- The stock path applies the rule to the dump's nodes, so only to the windows a dump lists.
+- `tap`, `type` and `drag_and_drop` by selector name the regions in their error when nothing matches.
+- iOS frames have none.
+
+One difference from AutoMobile: from API 30 its extractor drops an empty node that says nothing before it looks for
+regions. simee reports such a node when it is large enough, since a view that hides everything can look like that.
+
 ### Naming the screen (Android)
 
 `sim_a11y::screen::name` and `name_frame` (#4475) name a screen from the first of these that has one, with the
-confidence the name carries (all are `inferred`: none is the app's own route):
+confidence the name carries (all but `sdk_route` are `inferred`: none of those is the app's own route):
 
 | Tier (`source`) | Confidence | What it is |
 | --- | --- | --- |
 | `user` | 1.0 | The user's rename. |
+| `sdk_route` | 0.98 | The route the app's AutoMobile SDK last reported, when the frame's `screen_identity` is the SDK's (#4553; `name_frame` and `explore`'s graph, not `name`, which has only a tree). |
 | `pane_title` | 0.95 | `native.pane_title` of the foreground app window ([`foreground_app_window`](#the-frames-own-fields-android): the primary window when it is an application window, else the focused, active or topmost application window of that app): the first non-blank one in document order, the keyboard's skipped. Apps set it (`setAccessibilityPaneTitle`, Compose `paneTitle`) to announce a screen or pane change; it is AutoMobile's `deriveAndroidScreenIdentity` second tier (`[package, paneTitle]`, medium confidence), after the SDK's route. A system window's (the status bar's "Status bar") never names the app's screen. |
 | `title` | 0.9 | A heading or title bar's text outside scrolling containers. |
 | `tab` | 0.6 | The selected tab's label. |
@@ -597,8 +633,14 @@ frames and diffs of both platforms. Android's (`view: raw`, `view: automobile`, 
                     "components": {"bundle_id": "com.android.settings", "navigation_title": "Network & internet"}}
 ```
 
-`platform`, `source`, `confidence` and `components` are AutoMobile's (`heuristic`: read off the tree; `sdk` is the app's own
-route, not produced yet, #4553). `confidence` is its word, `high`, `medium` or `low`, not a number (an earlier build of this field said `0.7`
+**The app's own route** (#4553; nothing connects an app's SDK yet: arming is #2479 and #2480): when the app in front embeds the AutoMobile SDK and is connected over the
+[SDK channel](design/sdk-channel.md), `observe` answers what its last `navigation` event named, ahead of the tree, as AutoMobile does
+(`deriveSdkNavigationScreenIdentity`): `source: sdk`, `confidence: high`, a `key` of the app, the route, the tab, the presentation and the
+arguments, and `components.navigation_route`. It holds while the process that reported it is connected: an app that restarted has the tree's
+identity until it reports again. An iOS alert or sheet stays the identity, as it is over whatever route the app is on. `watch` says the tree's
+identity only: poll `sdk_events` with `kinds: ["navigation"]` for routes as they change.
+
+`platform`, `source`, `confidence` and `components` are AutoMobile's (`heuristic`: read off the tree; `sdk`: the app's own route). `confidence` is its word, `high`, `medium` or `low`, not a number (an earlier build of this field said `0.7`
 for `medium` and had a `tier`; neither was released). It is read from the frame's own tree, the first pane title in document order of the foreground
 app window ([`foreground_app_window`](#the-frames-own-fields-android)) under the primary window's package, so observing costs no
 read and no walk beyond one window's nodes. **Without a pane title it is `null`**, as AutoMobile returns none: the inferred
@@ -665,7 +707,7 @@ signal. **A frame with no signal is `null`**, never a guess.
   (`snapshot.label`), its resource id its `identifier`. The keyboard's keys are not read (the keyboard is a window of its own).
 - It is stamped when the frame is built, so `watch` diffs say `screen_identity` when it moved and a receiver applies it as it does Android's.
 
-The SDK's route (AutoMobile's first tier) isn't a tier here yet: `sdk_events`' navigation events carry it (#4553).
+The SDK's route goes before these, except under an alert or sheet ([above](#naming-the-screen-android), #4553).
 
 ### Supplementing from uiautomator
 
@@ -718,8 +760,10 @@ Every observe frame is one envelope:
 | `primary_window` | object or null | Android: `{window, app}`, the window AutoMobile takes for the app in front (`pickPrimaryAppWindowId`, [below](#the-frames-own-fields-android)), else the active window; `app` is its package. Null with no window. Derived on the host. |
 | `window_state` | object | Android: `{package, class}` of the last window-state event the reader saw (a new activity or dialog in front). Left out until the reader has seen one. |
 | `foreground_activity` | string or null | Android: `<package>/<class>` of the activity in front, from `window_state` ([below](#the-frames-own-fields-android)); null when unknown. Derived on the host. |
-| `screen_identity` | object or null | AutoMobile's `screenIdentity`, the screen the device says it is showing: `{platform, source: "heuristic", confidence: "high"\|"medium"\|"low", key, components}`. Android: the foreground app window's pane title ([below](#naming-the-screen-android)), null when it sets none (always null on the stock `uiautomator` read, which can't see one). iOS: the navigation title, selected tab, alert or popover, focus and keyboard ([below](#screen-identity-on-ios)), null with no signal. Derived on the host from the tree already read. |
+| `screen_identity` | object or null | AutoMobile's `screenIdentity`, the screen the device says it is showing: `{platform, source: "heuristic"\|"sdk", confidence: "high"\|"medium"\|"low", key, components}`. Android: the foreground app window's pane title ([below](#naming-the-screen-android)), null when it sets none (always null on the stock `uiautomator` read, which can't see one). iOS: the navigation title, selected tab, alert or popover, focus and keyboard ([below](#screen-identity-on-ios)), null with no signal. Derived on the host from the tree already read, or in `observe` the route the app's AutoMobile SDK reported. |
+| `hidden_regions` | array | Android: the parts of a Compose screen whose content the tree likely lacks, `{window, bounds, reason, area_percent}` each ([below](#hidden-regions-android)). Left out when there is none. Derived on the host. |
 | `view` | object | `{name, display, api}` of the [view](#automobiles-view-android) applied to this frame, when one was (`name`: `automobile`, or `raw` for the reader's frame cut to a [display](#one-display-android)); absent on a frame as the reader read it. `api` is the device's API level the rules were chosen for (wrapper pruning is on from API 30); null says it couldn't be read, after two tries, and the API 30+ rules were assumed. |
+| `other_displays` | array | With `view: automobile` and `display: all`: the view of every display but the active one, by id, each a frame of this format |
 | `incomplete` | string | A view's reason a window it read has no tree: `active_window_null_root`, `app_window_null_root` or `no_app_window_root`. Absent when the tree isn't short. |
 | `covered` | array | A view's subtrees dropped for being covered (95% or more) by another window's nodes, outermost node of each (at most 64): `{window, node, label, bounds, by: {window, node, label}, nodes}`, `by` the node that covers it most and `nodes` the subtree's named nodes (a text, description, resource id or tag; written as a window's nodes, without children; at most 64 of a subtree and 512 of a view; a record the caps cut says how many it left out in `nodes_omitted`), which a selector reads. A tap that names only such a node is refused with the covering window named (#4527) instead of finding nothing. Absent when nothing was dropped. The list is capped, so a frame that dropped more says how many it leaves out in `covered_omitted`. |
 | `covered_omitted` | integer | How many dropped subtrees `covered` leaves out past its cap of 64 (#4539); absent when it holds them all. |
@@ -1287,9 +1331,9 @@ A diff frame:
       `id`, `order` or `children`, plus `child_keys`: the keys of its children, in order.
 - `order` (every window id, topmost first), `displays`, `focus` and `keyboard`, as in the envelope,
   each present only when it changed. Absent means unchanged. `focus: null` means no node has input
-  focus now. Android's `a11y_focus`, `primary_window`, `window_state` and `foreground_activity`, both platforms' `screen_identity`, and a
+  focus now. Android's `a11y_focus`, `primary_window`, `window_state` and `foreground_activity`, both platforms' `screen_identity`, Android's `hidden_regions`, and a
   view's `incomplete`, `truncation`, `covered` and `covered_omitted` follow the same rule: present when they changed, null (an
-  empty list for `truncation` and `covered`, 0 for `covered_omitted`) when there is none now. The reader sends `window_state`; the client
+  empty list for `hidden_regions`, `truncation` and `covered`, 0 for `covered_omitted`) when there is none now. The reader sends `window_state`; the client
   adds the others from what it holds, as it does `keyboard`.
   `order` must be present whenever a window is added or removed.
 

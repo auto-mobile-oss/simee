@@ -464,9 +464,11 @@ A selector is an object, with the keys and the rules a plan step has (AutoMobile
 | `className` | The Android or UIKit class, whole. |
 | `match`, `exactText`, `caseSensitive` | `exact`, `contains` or `regex`. Without `match` an exact text wins over one that contains it; case is ignored. |
 | `index`, `selectionStrategy` | Which of several: the `index`th, the best (`first`), or an error when there are two (`unique`). |
-| `container`, `sibling` | A selector for what holds the element, or stands beside it. |
+| `container`, `sibling` | A selector for what holds the element, or stands beside it. Of iOS views nested under one identifier, the outermost is the container. |
 
 - `search_ms` (at most 12000) looks again every 100 ms until the element shows: AutoMobile's `searchUntil`.
+- Only the main display is searched, as the gesture goes there. When just another display has a match, the error names it.
+- `type` takes a text field that matches before anything else, one whose hint has the text included: a caption may say the same.
 - A text never finds a key of the soft keyboard: on Android at all, on iOS while the app has a match.
 - `tap` presses the element's clickable owner at a point no keyboard or window covers. It answers `target {x, y, window, key, bounds, label?, identifier?}`.
 - `tap {ensure_checked}` needs a switch, a checkbox or a radio button, or a row that holds one. In the wanted state already it answers
@@ -476,6 +478,9 @@ A selector is an object, with the keys and the rules a plan step has (AutoMobile
   (after `clear`, through the same connection) and puts the user's keyboard back. `keyboard_profile` types like
   one of `keyboard_profiles` for the call. `mode: ime_keys` sends printable ASCII as the method's key events, for
   editors that react to keystrokes. Both need CtrlProxy running (`ctrlproxy {action: enable}`), and nothing changes without it.
+  A field that lost some of the text (a length limit, a filter) is an error that says what it holds; one that only formatted it
+  answers `inserted`, the text as it stands, with a `warning` when punctuation of it is gone. When the editor restarts before any of the text lands, it is sent again, twice at most.
+  The user's keyboard is noted in the AVD's `simee/ime_before.json` (a physical device's under simee's state directory) until it is back, so a call that was killed is made good by the next.
 - `type {selector}` takes the first text field among the matches (a row or a caption can have its name too), taps it unless it has the input focus, and types once it does; nothing is typed when it doesn't within 3 s.
 - `drag_and_drop`'s `from` and `to` are each a point or a selector. Both must be on one screen.
 - `swipe {direction}` moves the finger that way across 80% of `container`, else of the innermost list that scrolls that way, else of the
@@ -563,6 +568,7 @@ an element", and may name a field by the caption before it.
 | `menu` | A spinner, a menu, or anything else that opens on a tap | Opened, and the choice with exactly that text tapped; a long list is scrolled. |
 
 - The fields on screen go first, top to bottom. The rest are scrolled to, `direction` first (`down`), then back.
+- A keyboard that covers the next field is hidden before anything is scrolled.
 - The first field that can't be set ends the call; those after it are `not_attempted`. `set` is then false and the CLI exits non-zero.
 - Each field answers `{selector, kind, ok, changed, verified}`, with `error` when it isn't `ok`. `normalized: true` means the app
   formatted the text that was typed, and `observed` is what it holds. Formatting is AutoMobile's rule: spaces, the commas between
@@ -581,7 +587,7 @@ One call instead of a loop of `observe` calls (#4768): AutoMobile's `observe {wa
 | `appear` (default) | `selector` matches an element. |
 | `disappear` | Nothing matches `selector`, in a read of the app's window: one that failed, is empty or lacks that window's elements never counts (nor for `count_stable` and `stable`). |
 | `clickable` | The element is enabled, takes taps, and has a point no keyboard or window covers. |
-| `focused` | The element has the input focus; without `selector`, anything has. |
+| `focused` | The element has the input focus; without `selector`, anything on screen has. |
 | `text_equals` | The element shows exactly `text`, case included; without `selector`, anything on screen does. |
 | `count_stable` | The number of matches stayed the same for `quiet_ms`. |
 | `stable` | Everything on screen stayed the same for `quiet_ms`; no `selector`. |
@@ -1071,7 +1077,8 @@ says what an agent needs to choose and call it. The rest is here.
   only), where a call without them keeps its list. `since` is a Unix time in milliseconds (a session's start) and replaces
   `last`'s window; `regex` keeps the lines it matches on every read. Android: `buffer` is `main`, `system`, `crash`, `events`
   or `radio`, comma-separated, or `default` (main, system, crash, logcat's own, also what a routed read takes without one) or
-  `all`; `clear: true` empties those buffers and reads nothing (it takes no filter, `since` or `regex`). Native is simee's
+  `all`; `clear: true` empties those buffers and reads nothing (it takes no filter, `since` or `regex`). Before API 31 the
+  last 3 seconds of lines can stay, and the answer's `warning` says so. Native is simee's
   guest agent (the app_process server behind `settings`) reading logd's `logdr` socket and clearing through `logd` as logcat
   does, from API 30, the agent's floor; its entries are printed as `logcat -v threadtime` prints them (an events entry's tag
   name and values too). Stock is one `adb logcat -d -v threadtime -b ..` (`-t` from `since` or the window, `--uid` for an app
@@ -1211,7 +1218,7 @@ says what an agent needs to choose and call it. The rest is here.
 - `rename`, the fuller account the table row used to carry: Rename a device, running or not (iOS: `simctl rename`; Android: the AVD's display name, its id staying). The name is trimmed, at most 100 characters, with no control, format or invisible character (a zero-width space, a bidi override), not `booted` or a UDID's shape or any device's id (either platform), and unique among the platform's devices ignoring case. Returns `{device, name, previous}` (`note` when an Android device was running)
 - `frames`, the fuller account the table row used to carry: The always-on frame monitor (#665), host-side: nothing runs in the device. fps (frames presented in the last second), and over the last window_s (at most 10): frames, interval_p50_ms, interval_p95_ms and interval_p99_ms (frame intervals within animations), long (frames over 1.5 vsync intervals while the screen kept changing: an interval of at most 1 s between two of at most 50 ms; a still screen's lone frames, a blinking caret, are idle), idle_s, idle (no animation in the last second: nothing presented, or only slow ticks) and jank (none; some: 1 or more long frames; bad: 5 or more, the framerate HUD's colors), with vsync_hz, total, since_s and source. Android: every frame the guest posts, stamped on the host by emu and read over its console (`frames stats [window_s]`; simee's emu only). iOS: the framebuffer's frame callback, monitored in this process from the first call for the device (which waits 1 s for frames to count) while it stays booted, until two minutes pass with nothing reading it; on iOS 26.5 the callback ticks 10 times a second on a still screen, so a still screen there reads about 10 fps but idle, with no long frames. Android's console clamps a window over 10 s to 10 s (`window_s` in the answer says what it covered). iOS vsync is taken as 60 Hz
 - `frame_stats`, the fuller account the table row used to carry: An app's own frame report (#665 Tier B), read only when asked. Android: at most every 5 s per app (calls within that share the last read; age_ms says how old it is): `dumpsys gfxinfo` for the foreground app or bundle_id: total_frames, janky_frames, janky_pct, p50/p90/p95/p99_ms, missed_vsync, high_input_latency, slow_ui_thread, slow_bitmap_uploads, slow_draw_commands, deadline_missed, since the app's stats were last reset (percentiles and janky_pct are null when no frame was drawn since; `reset: true` zeroes the stats after the read, bypassing the 5 s share). iOS (#676): Core Animation `Commit` signposts from one in-device `log stream --signpost`, for `bundle_id` or `pid` (no foreground default); the same fields except `high_input_latency`, `slow_bitmap_uploads`, `slow_draw_commands` and `deadline_missed`, which are absent and named with their reasons in `unavailable`, plus `hitch_ms`, `worst_ms`, `idle_gaps`, `covered_s` and `streaming_s`; `window_s` (10 s by default) and `refresh_hz` (60 by default); no `reset`. docs/research/ios-app-frames.md
-- `record_start`, the fuller account the table row used to carry: Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000), transcode?(`size`|`fast`|`off`)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus), beside any audio_capture_start: iOS through a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each buffer stamped with the host time the sound card plays it. Living in the device's recorder owner process (the one that started the first take: `simee serve`, the desktop, the CLI, `simee mcp`; other processes' calls go to it); ended with record_stop, its lease or its owner's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only)
+- `record_start`, the fuller account the table row used to carry: Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000), transcode?(`size`|`fast`|`off`)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus; on iOS the manifest's `audio.offset_ms` is how late the simulator plays a sound, 55 ms as measured, and nothing is shifted by it), beside any audio_capture_start: iOS through a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each buffer stamped with the host time the sound card plays it. Living in the device's recorder owner process (the one that started the first take: `simee serve`, the desktop, the CLI, `simee mcp`; other processes' calls go to it); ended with record_stop, its lease or its owner's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only)
 - `recording_frame`, the fuller account the table row used to carry: The screen at a time in a recording, as screenshot returns it (written to path, else base64 in `png`; MCP offers no `path` and returns an image block), with `t_ns` of the frame actually shown: the last one at or before the time (the first for an earlier time, the last for a later one), `requested_t_ns` and `source` (segments or webm). H.264 segments decode with OpenH264 (a Linux build with the openh264 feature) or the host's ffmpeg; a WebM needs the host's ffmpeg; without one the answer is `unsupported` and says what to install. The last 8 decoded frames are kept in this process
 - `perf_series`, the fuller account the table row used to carry: A device's recorded metrics over `[from, to]` (Unix ms; default the last `last_s`, 900, seconds to now) at `step_s` seconds a point (default: about 600 points), from the tier that step picks, and the records that overlap the window. With `app` (a bundle id or package), each metric is that app's series (`cpu.pct`, `mem.footprint`, `energy.w`; the sampler's, see "Performance store"). See "Performance store"
 - `perf_metrics`, the fuller account the table row used to carry: Each device's recorded metrics (or one device's), with what each tier holds (`from`, `to`, `points`), its record count, the store's root and the retention
@@ -1358,7 +1365,7 @@ its Network page (docs/desktop.md "Settings window").
   the boot as unlocked (`verifiedbootstate orange`). Nothing on disk changes, neither the SDK's
   image nor the stock emulator's files. Taking the declaration back makes the next boot the
   image's own. The CA is trusted from the guest's next boot. `network_inspect` plans the patch
-  before it declares anything, and refuses an image that can't take it (software mode's x86_64
+  before it declares anything, and refuses an image that can't take it (x86_64
   images, a filesystem with no room), naming `trust: "manual"`. Checked on an API 36
   `google_apis_playstore` AVD (user build, no root): after `on` and a guest reboot, a stock app's
   `HttpsURLConnection` request to `https://example.com/` is decrypted (`inspect: "decrypted"`,
@@ -1406,7 +1413,7 @@ after the change, and the bodies already logged are dropped.
 `scheme`, `path`, `url`, `protocol` (`http/1.1`, `h2`), `request_headers` and `response_headers`
 (`[name, value]` pairs in order; HTTP/2's pseudo-headers are the method, path and status),
 `request_body_size` and `response_body_size`, `content_type`, `ttfb_ms` (to the response head),
-`inspect` and `inspect_note`. On iOS each flow also carries `client_port` (the app's own end of its connection to the proxy) and, when known, `pid` and `process`. The proxy keeps a table of its open connections by client port; each `network_flows` joins the unnamed ones to the device's open TCP `connections` (the socket whose local port is that port and whose remote is the proxy), while the tunnel is still open, and the flow copies the owner from its connection when it is logged, so recordings and HAR exports (`_simee.process`) carry it too. A connection that opened and closed between two listings is never named, and a client port shared by sockets of two processes isn't guessed. A reader that predates them, or a proxy with inspection off, sees
+`inspect` and `inspect_note`. On iOS each flow also carries `client_port` (the app's own end of its connection to the proxy) and, when known, `pid`, `process` and `bundle_id`: the app the process belongs to (an extension's is the app it came with, and WebKit's networking process has the app whose web pages it loads), absent for a system daemon such as `nsurlsessiond`. `bundle_id` as a parameter keeps that app's flows (`network_stats` takes it too, and Android refuses it). The proxy keeps a table of its open connections by client port; each `network_flows` joins the unnamed ones to the device's open TCP `connections` (the socket whose local port is that port and whose remote is the proxy), while the tunnel is still open, and the flow copies the owner from its connection when it is logged, so recordings and HAR exports (`_simee.process`) carry it too. A connection that opened and closed between two listings is never named, and a client port shared by sockets of two processes isn't guessed. A reader that predates them, or a proxy with inspection off, sees
 none of them. `since: <seq>` lists only newer flows.
 
 **WebSocket frames (#3202).** A `101 Switching Protocols` that answers `Upgrade: websocket` makes the
@@ -1501,7 +1508,7 @@ fields start with `_`, as HAR requires of custom fields.
 **Replay.** `network_replay {device, flow}` (#648) sends the request flow `flow` (its `seq`)
 captured again, from the host, through the device's own proxy: the device's shaping profile
 (offline, loss, latency, rates, per-host rules) applies to the replay as it did to the original,
-and with inspection on the proxy decrypts and logs it as a new flow (the replay's TLS client trusts
+and with inspection on the proxy decrypts and logs it as a new flow, which the answer's `new_flow` names and whose `replay_of` is `flow` (the replay's TLS client trusts
 the simee CA as well as the public roots). It always speaks HTTP/1.1: an HTTP/2 request's
 pseudo-headers become the request line and `Host`; hop-by-hop headers (`Connection`, `Keep-Alive`,
 `TE`, `Transfer-Encoding`, `Upgrade`, `Proxy-*`) and the captured `Content-Length` go; the body is
@@ -1801,8 +1808,9 @@ loaded host, so not in [benchmarks.md](benchmarks.md)): emu fell from about 4.1 
 core over 120 s, and `adb shell echo ok` answered 29-62 ms after the resume. It frees no memory.
 
 - **What it needs.** A device booted by simee's emu on Hypervisor.framework. The stock emulator has
-  no `clock` command and is refused; on KVM and in software mode emu answers `KO` (its clock is
-  unbound, #2571) and nothing is frozen.
+  no `clock` command and is refused; on arm64 KVM and in software mode emu answers `KO` (its clock is
+  unbound, #2571) and nothing is frozen. simee's own x86 board on KVM has the clock (#4824, Linux 5.16
+  or newer), but `park` hasn't been tried there.
 - **The record.** `<simee state>/parked/android/<avd>.json`: emu's PID, the park time, and the
   clock's `lead_ns` right after the freeze, and the guest's wall clock minus the host's
   (`wall_skew_ms`, read with `date +%s.%N` against the host's milliseconds, when adb answered;
@@ -2258,8 +2266,9 @@ was found and measured is in docs/research/swiftui-updates.md.
   (the export's root causes). `xctrace` only sees the default device set, so a device of another
   set is refused; so is a pair known never to finish saving (Xcode 26.6 with an iOS 26.5
   simulator). The recording has `duration_s` (rounded up to a second) plus 180 s to stop and
-  save; past that it is stopped and the call fails. Recording a simulator this way has not been
-  verified on a device yet (#724).
+  save; past that it is stopped and the call fails. A simulator runtime without Apple's
+  `SwiftUITracingSupport.framework`, which is every one so far, is refused: its apps write nothing for the
+  instrument to record (#739). Use `trace`.
 
 The app's work is the caller's to drive (`tap`, `swipe`) from another connection while the window
 is open. One window at a time per app, across processes (an agent through `simee mcp` and the

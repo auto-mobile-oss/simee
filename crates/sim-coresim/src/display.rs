@@ -7,12 +7,12 @@ use block2::{Block, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{class, msg_send, sel};
-use sim_core::frame::{Frame, RgbFrame};
+use sim_core::frame::Frame;
 use sim_core::framebuffer::{self, Port};
 use sim_core::hid::Orientation;
 use sim_core::pixels::bgra_to_rgba;
 use sim_core::screen_events::ScreenEvents;
-use sim_core::shot::{Stamp, hash_rows};
+use sim_core::shot::{Stamp, hash_rows, rgba_and_hash};
 
 use crate::error::{Error, Result};
 use crate::rt::{self, Obj};
@@ -99,21 +99,14 @@ impl Display {
     /// The main display and, on a device with two built-in screens (the iPhone Duo), the other
     /// one: [`sim_core::framebuffer::inner_port`].
     pub(crate) fn builtins(device: &AnyObject, screen: Option<(u32, u32)>) -> Result<(Self, Option<Self>)> {
-        let ports = framebuffer_ports(device)?;
-        let classes: Vec<Option<u16>> = ports.iter().map(|d| display_class(d)).collect();
-        let sizes = framebuffer::needs_sizes(&classes);
-        let described: Vec<Port> = ports
-            .iter()
-            .zip(&classes)
-            .map(|(d, &class)| Port {
-                class,
-                size: if sizes && class == Some(0) { Self { descriptor: d.clone() }.size().ok() } else { None },
-            })
-            .collect();
-        let at = |i: Option<usize>| i.and_then(|i| ports.get(i)).map(|d| Self { descriptor: d.clone() });
-        let main = at(framebuffer::main_port(&described, screen))
-            .ok_or_else(|| Error::NoDisplay("no framebuffer port; is the device booted?".into()))?;
-        Ok((main, at(framebuffer::inner_port(&described, screen))))
+        Ports::of(device)?.builtins(screen)
+    }
+
+    /// The main display and the external one, if any, from one look at the ports: each look is
+    /// several calls to the service, and `devices` takes one per booted iPhone.
+    pub(crate) fn main_and_external(device: &AnyObject, screen: Option<(u32, u32)>) -> Result<(Self, Option<Self>)> {
+        let ports = Ports::of(device)?;
+        Ok((ports.builtins(screen)?.0, ports.external()))
     }
 
     /// The screen's ID (`screenProperties.screenID`, 1 for the main screen), where the descriptor
@@ -184,11 +177,7 @@ impl Display {
     /// Finds an external display (an iPhone's TVOut screen, the CarPlay display once attached):
     /// a framebuffer that isn't class 0 and has rendered a surface.
     pub(crate) fn external(device: &AnyObject) -> Result<Self> {
-        framebuffer_ports(device)?
-            .into_iter()
-            .find(|d| display_class(d).is_some_and(|c| c != 0) && rt::object_prop(d, sel!(framebufferSurface)).is_ok())
-            .map(|descriptor| Self { descriptor })
-            .ok_or_else(|| Error::NoDisplay("no external display has rendered yet; attach CarPlay first".into()))
+        Ports::of(device)?.external().ok_or_else(|| Error::NoDisplay("no external display has rendered yet; attach CarPlay first".into()))
     }
 
     /// The current framebuffer surface (an `IOSurface`), if the device has rendered one.
@@ -316,19 +305,8 @@ impl Display {
     /// hash (as [`Display::content_hash`] gives it), from one fetch and one lock.
     pub fn capture_hashed(&self) -> Result<(Frame, Stamp, u64)> {
         let both = |bgra: &[u8], width: usize, height: usize, stride: usize| {
-            let hash = hash_rows(bgra, width * 4, height, stride)?;
-            Some((Frame { width: width as u32, height: height as u32, rgba: bgra_to_rgba(bgra, width, height, stride)? }, hash))
-        };
-        self.read(both).map(|((frame, hash), stamp)| (frame, stamp, hash))
-    }
-
-    /// [`Display::capture_hashed`] for a screenshot's PNG: the pixels come out as RGB, converted
-    /// from the BGRA rows in the one pass under the lock, not as RGBA for [`sim_core::frame::encode_rgba`]
-    /// to copy again.
-    pub fn capture_rgb_hashed(&self) -> Result<(RgbFrame, Stamp, u64)> {
-        let both = |bgra: &[u8], width: usize, height: usize, stride: usize| {
-            let hash = hash_rows(bgra, width * 4, height, stride)?;
-            Some((RgbFrame::from_bgra(bgra, width, height, stride)?, hash))
+            let (rgba, hash) = rgba_and_hash(bgra, width, height, stride)?;
+            Some((Frame { width: width as u32, height: height as u32, rgba }, hash))
         };
         self.read(both).map(|((frame, hash), stamp)| (frame, stamp, hash))
     }
@@ -456,6 +434,47 @@ fn framebuffer_ports(device: &AnyObject) -> Result<Vec<Obj>> {
         .filter_map(|port| rt::object_prop(port, sel!(descriptor)).ok())
         .filter(|d| rt::responds(d, sel!(framebufferSurface)))
         .collect())
+}
+
+/// A device's framebuffer ports, each with its display class, read once.
+struct Ports {
+    descriptors: Vec<Obj>,
+    classes: Vec<Option<u16>>,
+}
+
+impl Ports {
+    fn of(device: &AnyObject) -> Result<Self> {
+        let descriptors = framebuffer_ports(device)?;
+        let classes = descriptors.iter().map(|d| display_class(d)).collect();
+        Ok(Self { descriptors, classes })
+    }
+
+    /// See [`Display::builtins`].
+    fn builtins(&self, screen: Option<(u32, u32)>) -> Result<(Display, Option<Display>)> {
+        let (ports, classes) = (&self.descriptors, &self.classes);
+        let sizes = framebuffer::needs_sizes(classes);
+        let described: Vec<Port> = ports
+            .iter()
+            .zip(classes)
+            .map(|(d, &class)| Port {
+                class,
+                size: if sizes && class == Some(0) { Display { descriptor: d.clone() }.size().ok() } else { None },
+            })
+            .collect();
+        let at = |i: Option<usize>| i.and_then(|i| ports.get(i)).map(|d| Display { descriptor: d.clone() });
+        let main = at(framebuffer::main_port(&described, screen))
+            .ok_or_else(|| Error::NoDisplay("no framebuffer port; is the device booted?".into()))?;
+        Ok((main, at(framebuffer::inner_port(&described, screen))))
+    }
+
+    /// See [`Display::external`].
+    fn external(&self) -> Option<Display> {
+        self.descriptors
+            .iter()
+            .zip(&self.classes)
+            .find(|(d, class)| class.is_some_and(|c| c != 0) && rt::object_prop(d, sel!(framebufferSurface)).is_ok())
+            .map(|(d, _)| Display { descriptor: d.clone() })
+    }
 }
 
 fn display_class(descriptor: &AnyObject) -> Option<u16> {

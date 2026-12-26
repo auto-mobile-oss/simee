@@ -1381,3 +1381,19 @@ fn a_windows_truncation_reasons_reach_the_trees_root() {
     let clean = serde_json::to_value(frame_of(&[(2, "app", "com.example", true, true, None)])).expect("json");
     assert!(clean["windows"][0].get("truncation").is_none(), "an untruncated window sends none");
 }
+
+/// #5138: a keyboard whose window came without its tree still covers what is under it.
+#[test]
+fn the_layers_hold_a_window_without_a_tree_too() {
+    let line = include_str!("../testdata/a11y-observe-android-api36.jsonl").lines().nth(2).expect("the editing frame");
+    let mut frame: ObserveFrame = ObserveFrame::from_value(&serde_json::from_str(line).expect("json")).expect("frame");
+    let (tree, layers) = frame.a11y_layers(0, Some(36));
+    assert_eq!(tree, frame.a11y_tree(0, Some(36)));
+    let keyboard = |layers: &[crate::Layer]| layers.iter().find(|l| l.kind == "keyboard").cloned().expect("Gboard's window");
+    let child = keyboard(&layers).child.expect("its tree");
+    assert!(crate::is_keyboard_window(&tree.children[child]));
+    frame.windows.iter_mut().filter(|w| w.kind == "keyboard").for_each(|w| w.root = None);
+    let (tree, bare) = frame.a11y_layers(0, Some(36));
+    assert_eq!((keyboard(&bare).child, keyboard(&bare).bounds, bare.len()), (None, keyboard(&layers).bounds, layers.len()));
+    assert_eq!(bare.iter().filter(|l| l.child.is_some()).count(), tree.children.len());
+}

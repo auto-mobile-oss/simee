@@ -1383,7 +1383,8 @@ impl Device {
         let num = |i: usize| objects[i].as_ref().and_then(|o| o.downcast_ref::<NSNumber>()).map(|n| n.unsignedLongLongValue());
         let pair = |mode: usize, value: usize| num(mode).map(|m| (m, num(value).unwrap_or(0)));
         Ok(StatusBar {
-            time: text(0),
+            // Where clocks have 12 hours, the service keeps "9:41" with the space that comes before AM.
+            time: text(0).map(|t| t.trim_end_matches('\u{202f}').to_owned()),
             data_network: num(1),
             wifi: pair(2, 3),
             cellular: pair(4, 6),
@@ -1716,6 +1717,12 @@ impl Device {
         let info = device_type_info(&ty);
         let (w, h) = (info.screen_width.round(), info.screen_height.round());
         (w >= 1.0 && h >= 1.0).then_some((w as u32, h as u32))
+    }
+
+    /// [`Device::display`] and [`Device::external_display`], if there is one, for the price of one of
+    /// them. The device must be booted.
+    pub fn main_and_external_displays(&self) -> Result<(Display, Option<Display>)> {
+        Display::main_and_external(&self.obj, self.main_screen())
     }
 
     /// The external display (an iPhone's CarPlay screen once attached), not the main one.

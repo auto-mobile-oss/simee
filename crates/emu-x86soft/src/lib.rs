@@ -259,6 +259,7 @@ impl Machine {
         if engine == Engine::Translate {
             let mut translator = Translator::new(inner.decodes, code_cache, ram_pages, cpus)?;
             translator.cpu.tsc = inner.source.is_hosts();
+            translator.cpu.waits = Counter::new().waits();
             // Before anybody can send a vCPU something: its requests go to the area from the start.
             for (cpu, mail) in inner.mail.iter().enumerate() {
                 mail.bell.set_area(translator.area(cpu));
@@ -391,6 +392,10 @@ pub struct Counters {
     pub split_locks: u64,
     /// How often a loop of `pause`s gave up the CPU.
     pub yields: u64,
+    /// With `EMU_X86_CHECK`: the runs of blocks that were compared with the interpreter.
+    pub checked: u64,
+    /// Of these, the ones whose end wasn't compared, for a reason `check::Short` names.
+    pub checked_in_part: u64,
     /// With `EMU_X86_CHECK` and several vCPUs: blocks that differed from the interpreter, which another vCPU's store explains. Their next
     /// runs had the memory to themselves, and agreed.
     pub rechecked: u64,
