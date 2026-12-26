@@ -299,6 +299,7 @@ pub fn region_name(base: u64) -> String {
             USERDATA => "blk-userdata",
             METADATA => "blk-metadata",
             VENDOR => "blk-vendor",
+            SDCARD => "blk-sdcard",
             _ => return format!("virtio{slot}"),
         };
         return format!("virtio-{name}");

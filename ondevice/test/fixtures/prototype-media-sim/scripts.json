@@ -685,5 +685,976 @@
         }
       }
     }
+  },
+  {
+    "name": "a three-item queue plays through on one clock step",
+    "steps": [
+      {
+        "op": "loadQueue",
+        "player": "main",
+        "items": [
+          {
+            "id": "a",
+            "durationMs": 1000
+          },
+          {
+            "id": "b",
+            "durationMs": 2000
+          },
+          {
+            "id": "c",
+            "durationMs": 3000
+          }
+        ]
+      },
+      {
+        "op": "play",
+        "player": "main"
+      },
+      {
+        "op": "advance",
+        "ms": 7000
+      }
+    ],
+    "expected": {
+      "events": [
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": false,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": true,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "b",
+            "index": 1
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "c",
+            "index": 2
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ended",
+            "playing": false,
+            "positionMs": 3000
+          }
+        },
+        {
+          "name": "media.ended",
+          "payload": {
+            "player": "main"
+          }
+        }
+      ],
+      "state": {
+        "players": {
+          "main": {
+            "playing": false,
+            "positionMs": 3000,
+            "durationMs": 3000,
+            "buffering": false,
+            "status": "ended",
+            "rate": 1,
+            "currentItemId": "c",
+            "currentIndex": 2,
+            "shuffle": false,
+            "repeat": "off"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "repeat all wraps and repeat one stays on the item",
+    "steps": [
+      {
+        "op": "loadQueue",
+        "player": "main",
+        "items": [
+          {
+            "id": "a",
+            "durationMs": 1000
+          },
+          {
+            "id": "b",
+            "durationMs": 2000
+          },
+          {
+            "id": "c",
+            "durationMs": 3000
+          }
+        ]
+      },
+      {
+        "op": "play",
+        "player": "main"
+      },
+      {
+        "op": "setRepeat",
+        "player": "main",
+        "repeat": "all"
+      },
+      {
+        "op": "advance",
+        "ms": 6500
+      },
+      {
+        "op": "setRepeat",
+        "player": "main",
+        "repeat": "one"
+      },
+      {
+        "op": "advance",
+        "ms": 1700
+      }
+    ],
+    "expected": {
+      "events": [
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": false,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": true,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "b",
+            "index": 1
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "c",
+            "index": 2
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "a",
+            "index": 0
+          }
+        }
+      ],
+      "state": {
+        "players": {
+          "main": {
+            "playing": true,
+            "positionMs": 200,
+            "durationMs": 1000,
+            "buffering": false,
+            "status": "ready",
+            "rate": 1,
+            "currentItemId": "a",
+            "currentIndex": 0,
+            "shuffle": false,
+            "repeat": "one"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "next, previous and skipTo move the queue and unknown items are refused",
+    "steps": [
+      {
+        "op": "loadQueue",
+        "player": "main",
+        "items": [
+          {
+            "id": "a",
+            "durationMs": 1000
+          },
+          {
+            "id": "b",
+            "durationMs": 2000
+          },
+          {
+            "id": "c",
+            "durationMs": 3000
+          }
+        ]
+      },
+      {
+        "op": "play",
+        "player": "main"
+      },
+      {
+        "op": "next",
+        "player": "main"
+      },
+      {
+        "op": "advance",
+        "ms": 500
+      },
+      {
+        "op": "previous",
+        "player": "main"
+      },
+      {
+        "op": "skipTo",
+        "player": "main",
+        "itemId": "c"
+      },
+      {
+        "op": "skipTo",
+        "player": "main",
+        "itemId": "z",
+        "error": "item_not_found"
+      },
+      {
+        "op": "advance",
+        "ms": 2500
+      },
+      {
+        "op": "previous",
+        "player": "main"
+      },
+      {
+        "op": "next",
+        "player": "main"
+      },
+      {
+        "op": "next",
+        "player": "main"
+      }
+    ],
+    "expected": {
+      "events": [
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": false,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": true,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "b",
+            "index": 1
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "a",
+            "index": 0
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "c",
+            "index": 2
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "b",
+            "index": 1
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "c",
+            "index": 2
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": false,
+            "positionMs": 0
+          }
+        }
+      ],
+      "state": {
+        "players": {
+          "main": {
+            "playing": false,
+            "positionMs": 0,
+            "durationMs": 3000,
+            "buffering": false,
+            "status": "ready",
+            "rate": 1,
+            "currentItemId": "c",
+            "currentIndex": 2,
+            "shuffle": false,
+            "repeat": "off"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "the rate moves the playhead and not the sleep timer",
+    "steps": [
+      {
+        "op": "loadQueue",
+        "player": "main",
+        "items": [
+          {
+            "id": "a",
+            "durationMs": 1000
+          },
+          {
+            "id": "b",
+            "durationMs": 2000
+          },
+          {
+            "id": "c",
+            "durationMs": 3000
+          }
+        ]
+      },
+      {
+        "op": "play",
+        "player": "main"
+      },
+      {
+        "op": "setRate",
+        "player": "main",
+        "rate": 2
+      },
+      {
+        "op": "setSleepTimer",
+        "player": "main",
+        "ms": 1200
+      },
+      {
+        "op": "advance",
+        "ms": 1000
+      },
+      {
+        "op": "advance",
+        "ms": 1000
+      }
+    ],
+    "expected": {
+      "events": [
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": false,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": true,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "b",
+            "index": 1
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": false,
+            "positionMs": 1400
+          }
+        }
+      ],
+      "state": {
+        "players": {
+          "main": {
+            "playing": false,
+            "positionMs": 1400,
+            "durationMs": 2000,
+            "buffering": false,
+            "status": "ready",
+            "rate": 2,
+            "currentItemId": "b",
+            "currentIndex": 1,
+            "shuffle": false,
+            "repeat": "off"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "a sleep timer at the end of the item pauses there and play goes on with the next",
+    "steps": [
+      {
+        "op": "loadQueue",
+        "player": "main",
+        "items": [
+          {
+            "id": "a",
+            "durationMs": 1000
+          },
+          {
+            "id": "b",
+            "durationMs": 2000
+          },
+          {
+            "id": "c",
+            "durationMs": 3000
+          }
+        ]
+      },
+      {
+        "op": "play",
+        "player": "main"
+      },
+      {
+        "op": "setSleepTimer",
+        "player": "main",
+        "endOfItem": true
+      },
+      {
+        "op": "advance",
+        "ms": 4000
+      },
+      {
+        "op": "play",
+        "player": "main"
+      },
+      {
+        "op": "advance",
+        "ms": 100
+      }
+    ],
+    "expected": {
+      "events": [
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": false,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": true,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": false,
+            "positionMs": 1000
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": true,
+            "positionMs": 1000
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "b",
+            "index": 1
+          }
+        }
+      ],
+      "state": {
+        "players": {
+          "main": {
+            "playing": true,
+            "positionMs": 100,
+            "durationMs": 2000,
+            "buffering": false,
+            "status": "ready",
+            "rate": 1,
+            "currentItemId": "b",
+            "currentIndex": 1,
+            "shuffle": false,
+            "repeat": "off"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "a shuffle keeps the current item first",
+    "steps": [
+      {
+        "op": "loadQueue",
+        "player": "main",
+        "items": [
+          {
+            "id": "a",
+            "durationMs": 1000
+          },
+          {
+            "id": "b",
+            "durationMs": 2000
+          },
+          {
+            "id": "c",
+            "durationMs": 3000
+          }
+        ]
+      },
+      {
+        "op": "setShuffle",
+        "player": "main",
+        "shuffle": true
+      },
+      {
+        "op": "play",
+        "player": "main"
+      },
+      {
+        "op": "advance",
+        "ms": 1000
+      }
+    ],
+    "expected": {
+      "events": [
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": false,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": true,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "c",
+            "index": 2
+          }
+        }
+      ],
+      "state": {
+        "players": {
+          "main": {
+            "playing": true,
+            "positionMs": 0,
+            "durationMs": 3000,
+            "buffering": false,
+            "status": "ready",
+            "rate": 1,
+            "currentItemId": "c",
+            "currentIndex": 2,
+            "shuffle": true,
+            "repeat": "off"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "a host ends the current item and an error recovers on the next one",
+    "steps": [
+      {
+        "op": "loadQueue",
+        "player": "main",
+        "items": [
+          {
+            "id": "a",
+            "durationMs": 1000
+          },
+          {
+            "id": "b",
+            "durationMs": 2000
+          },
+          {
+            "id": "c",
+            "durationMs": 3000
+          }
+        ]
+      },
+      {
+        "op": "play",
+        "player": "main"
+      },
+      {
+        "op": "simulate",
+        "event": "media.ended",
+        "data": {
+          "player": "main"
+        }
+      },
+      {
+        "op": "simulate",
+        "event": "media.error",
+        "data": {
+          "player": "main",
+          "code": "network"
+        }
+      },
+      {
+        "op": "next",
+        "player": "main"
+      },
+      {
+        "op": "play",
+        "player": "main"
+      },
+      {
+        "op": "simulate",
+        "event": "media.statusChanged",
+        "data": {
+          "player": "main",
+          "advanceMs": 250
+        }
+      }
+    ],
+    "expected": {
+      "events": [
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": false,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": true,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "b",
+            "index": 1
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "error",
+            "playing": false,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.error",
+          "payload": {
+            "player": "main",
+            "code": "network"
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": false,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "c",
+            "index": 2
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": true,
+            "positionMs": 0
+          }
+        }
+      ],
+      "state": {
+        "players": {
+          "main": {
+            "playing": true,
+            "positionMs": 250,
+            "durationMs": 3000,
+            "buffering": false,
+            "status": "ready",
+            "rate": 1,
+            "currentItemId": "c",
+            "currentIndex": 2,
+            "shuffle": false,
+            "repeat": "off"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "editing the queue keeps the current item or moves to the next surviving one",
+    "steps": [
+      {
+        "op": "loadQueue",
+        "player": "main",
+        "items": [
+          {
+            "id": "a",
+            "durationMs": 1000
+          },
+          {
+            "id": "b",
+            "durationMs": 2000
+          },
+          {
+            "id": "c",
+            "durationMs": 3000
+          }
+        ]
+      },
+      {
+        "op": "play",
+        "player": "main"
+      },
+      {
+        "op": "advance",
+        "ms": 1500
+      },
+      {
+        "op": "syncQueue",
+        "player": "main",
+        "items": [
+          {
+            "id": "b",
+            "durationMs": 2000
+          },
+          {
+            "id": "c",
+            "durationMs": 3000
+          }
+        ]
+      },
+      {
+        "op": "syncQueue",
+        "player": "main",
+        "items": [
+          {
+            "id": "c",
+            "durationMs": 3000
+          }
+        ]
+      },
+      {
+        "op": "advance",
+        "ms": 100
+      }
+    ],
+    "expected": {
+      "events": [
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": false,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": true,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "b",
+            "index": 1
+          }
+        },
+        {
+          "name": "media.itemChanged",
+          "payload": {
+            "player": "main",
+            "itemId": "c",
+            "index": 0
+          }
+        }
+      ],
+      "state": {
+        "players": {
+          "main": {
+            "playing": true,
+            "positionMs": 100,
+            "durationMs": 3000,
+            "buffering": false,
+            "status": "ready",
+            "rate": 1,
+            "currentItemId": "c",
+            "currentIndex": 0,
+            "shuffle": false,
+            "repeat": "off"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "queue calls need a queue",
+    "steps": [
+      {
+        "op": "load",
+        "player": "main",
+        "durationMs": 1000
+      },
+      {
+        "op": "next",
+        "player": "main",
+        "error": "no_queue"
+      },
+      {
+        "op": "setRate",
+        "player": "main",
+        "rate": 0.5
+      },
+      {
+        "op": "play",
+        "player": "main"
+      },
+      {
+        "op": "advance",
+        "ms": 1000
+      }
+    ],
+    "expected": {
+      "events": [
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": false,
+            "positionMs": 0
+          }
+        },
+        {
+          "name": "media.statusChanged",
+          "payload": {
+            "player": "main",
+            "status": "ready",
+            "playing": true,
+            "positionMs": 0
+          }
+        }
+      ],
+      "state": {
+        "players": {
+          "main": {
+            "playing": true,
+            "positionMs": 500,
+            "durationMs": 1000,
+            "buffering": false,
+            "status": "ready",
+            "rate": 0.5
+          }
+        }
+      }
+    }
   }
 ]

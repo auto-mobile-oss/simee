@@ -132,8 +132,9 @@ pub trait Process: Send + Sync {
     /// Connects to the simee server on `socket` and handshakes (`peer`: another simee program of
     /// this build, like the desktop, whose executable differs); `None` when none answers.
     fn connect(&self, socket: &Path, peer: bool) -> Option<Box<dyn Peer>>;
-    /// How a simulator's feed hands frames to its shim as surfaces (#679); `None`: as bytes.
-    fn surfaces(&self, udid: &str) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>>;
+    /// How a simulator's feed hands frames to its shim as surfaces (#679); `None`: as bytes. `data_dir`
+    /// is the simulator's data directory, which says the device set it is in (#3279).
+    fn surfaces(&self, udid: &str, data_dir: &Path) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>>;
 }
 
 /// A connection to another simee server, after its handshake: one call.
@@ -648,7 +649,7 @@ fn feed_socket(_d: &Device, _facing: &str) -> Result<PathBuf, String> {
 fn serve_android(env: &Env, d: &Device, facing: &str, source: &str) -> Result<(PathBuf, Linked), String> {
     let socket = feed_socket(d, facing)?;
     let spec = SourceSpec::parse(source).map_err(|e| e.to_string())?;
-    let linked = env.feeds.link(&feed_key(d, facing), &socket, spec)?;
+    let linked = env.feeds.link(&feed_key(d, facing), &socket, None, spec)?;
     Ok((socket, linked))
 }
 
@@ -1054,8 +1055,9 @@ enum Linked {
 }
 
 /// Starts a feed: the key it is kept under (a simulator's camera, `<udid>:<facing>` ([`ios_key`]), or
-/// an Android camera's `android:<avd>:<facing>`), its socket and its source.
-type Serve = dyn Fn(&str, &Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync;
+/// an Android camera's `android:<avd>:<facing>`), its socket, a simulator's data directory, and its
+/// source.
+type Serve = dyn Fn(&str, &Path, Option<&Path>, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync;
 
 /// The feeds this process serves: one per linked simulator camera (`<udid>:<facing>`), one per
 /// Android camera linked to another device's screen (`android:<avd>:<facing>`).
@@ -1070,14 +1072,18 @@ pub struct Feeds {
 static FEEDS: OnceLock<Arc<Feeds>> = OnceLock::new();
 
 impl Feeds {
-    pub fn new(serve: impl Fn(&str, &Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync + 'static) -> Feeds {
+    pub fn new(
+        serve: impl Fn(&str, &Path, Option<&Path>, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync + 'static,
+    ) -> Feeds {
         Feeds { serve: Box::new(serve), live: Mutex::new(HashMap::new()), resumed: AtomicBool::new(false) }
     }
 
     /// This process's feeds: real ones, all reading one capture hub (so two cameras linked to one
     /// source share one capture), whose opener reads other devices' screens too.
     fn host(process: &'static dyn Process) -> Arc<Feeds> {
-        FEEDS.get_or_init(|| Arc::new(Feeds::new(move |key, socket, source| serve_host_feed(process, key, socket, source)))).clone()
+        FEEDS
+            .get_or_init(|| Arc::new(Feeds::new(move |key, socket, data, source| serve_host_feed(process, key, socket, data, source))))
+            .clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Box<dyn LiveFeed>>> {
@@ -1085,8 +1091,8 @@ impl Feeds {
     }
 
     /// Serves `source` to `udid`'s shim on `socket`: relinks its running feed live (every reader
-    /// moves without reconnecting), or starts one ([`Linked`] says which).
-    fn link(&self, udid: &str, socket: &Path, source: SourceSpec) -> Result<Linked, String> {
+    /// moves without reconnecting), or starts one ([`Linked`] says which). `data_dir`: a simulator's.
+    fn link(&self, udid: &str, socket: &Path, data_dir: Option<&Path>, source: SourceSpec) -> Result<Linked, String> {
         let stale = {
             let mut live = self.lock();
             // A feed whose socket is gone (the device was erased under it) or moved is started anew.
@@ -1102,7 +1108,7 @@ impl Feeds {
         if let Some(stale) = stale {
             sim_api_core::shutdown::forget(&stale.path());
         }
-        let feed = (self.serve)(udid, socket, source)?;
+        let feed = (self.serve)(udid, socket, data_dir, source)?;
         // The feed lives in a static, so it never drops on a signal's exit: the shutdown removes
         // its socket instead (its listener stays open until the process ends).
         sim_api_core::shutdown::remove_on_exit(&feed.path());
@@ -1135,7 +1141,13 @@ impl Feeds {
 }
 
 #[cfg(unix)]
-fn serve_host_feed(process: &dyn Process, key: &str, socket: &Path, source: SourceSpec) -> Result<Box<dyn LiveFeed>, String> {
+fn serve_host_feed(
+    process: &dyn Process,
+    key: &str,
+    socket: &Path,
+    data_dir: Option<&Path>,
+    source: SourceSpec,
+) -> Result<Box<dyn LiveFeed>, String> {
     static HUB: OnceLock<Arc<sim_camera::Hub>> = OnceLock::new();
     let hub = HUB.get_or_init(|| Arc::new(sim_camera::Hub::new(device::DeviceOpener::default()))).clone();
     let (w, h, fps) = FEED_SPEC;
@@ -1143,7 +1155,7 @@ fn serve_host_feed(process: &dyn Process, key: &str, socket: &Path, source: Sour
     // A simulator's shim of protocol 2 takes its frames as surfaces handed into the device (#679);
     // an Android camera's reader (emu) reads bytes.
     let udid = key.rsplit_once(':').map_or(key, |(udid, _)| udid);
-    let surfaces = if sim_core::device::is_udid(udid) { process.surfaces(udid) } else { None };
+    let surfaces = data_dir.filter(|_| sim_core::device::is_udid(udid)).and_then(|dir| process.surfaces(udid, dir));
     let feed = sim_camera::feed::Feed::serve_with(hub, socket, source, spec, surfaces).map_err(|e| match e {
         // This process holds no feed on the socket (`Feeds::link` relinks its own): another does.
         sim_camera::Error::Busy(_) if sim_camera::feed::is_served(socket) => {
@@ -1155,7 +1167,13 @@ fn serve_host_feed(process: &dyn Process, key: &str, socket: &Path, source: Sour
 }
 
 #[cfg(not(unix))]
-fn serve_host_feed(_process: &dyn Process, _key: &str, _socket: &Path, _source: SourceSpec) -> Result<Box<dyn LiveFeed>, String> {
+fn serve_host_feed(
+    _process: &dyn Process,
+    _key: &str,
+    _socket: &Path,
+    _data_dir: Option<&Path>,
+    _source: SourceSpec,
+) -> Result<Box<dyn LiveFeed>, String> {
     Err("a camera feed needs Unix sockets".into())
 }
 
@@ -1519,7 +1537,7 @@ fn serve_live(ios: &mut dyn IosHost, env: &Env, t: &IosTarget, links: &[(String,
     let relink = |facing: &str, source: &str| {
         SourceSpec::parse(source)
             .map_err(|e| e.to_string())
-            .and_then(|spec| env.feeds.link(&ios_key(&t.udid, facing), &socket_path(&t.data_dir, facing)?, spec))
+            .and_then(|spec| env.feeds.link(&ios_key(&t.udid, facing), &socket_path(&t.data_dir, facing)?, Some(&t.data_dir), spec))
     };
     // Feeds started here (stopped again on a failure) and feeds switched or restarted here with
     // their previous sources (switched back).

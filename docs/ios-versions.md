@@ -1,6 +1,11 @@
 # Supported iOS and tvOS versions
 
-What works on each installed simulator runtime, run feature by feature against a fresh device of
+**iOS 27.2 is the only iOS version simee is tested on now** (owner decision, 2026-12-26). The results
+below for iOS 18.0 through 27.1 were true on the dates given with them and are not run again, so a later
+change may have broken one of those versions without anyone noticing. simee doesn't refuse an older
+runtime for that; where it does refuse one, the method says so.
+
+What worked on each simulator runtime, run feature by feature against a fresh device of
 each. Measured 2026-11-26 on an Apple silicon Mac (M3 Max, macOS 26.6.2) with Xcode 26.6
 (17F113, CoreSimulator 1174.21). The host was heavily loaded by other work that day, so no timings
 are given here; see [benchmarks.md](benchmarks.md) for those.

@@ -82,8 +82,12 @@ extension PrototypeClipboardModule: PrototypePlatformReportModeSource {}
 extension PrototypeConnectivityModule: PrototypePlatformReportModeSource {}
 extension PrototypeDeviceStatusModule: PrototypePlatformReportModeSource {}
 extension PrototypeLinksModule: PrototypePlatformReportModeSource {}
-extension PrototypeLocationModule: PrototypePlatformReportModeSource {}
+extension PrototypeLocationModule: PrototypePlatformReportModeSource {
+    var platformReportMode: PrototypePlatformReport.Mode? { simulating ? .simulated : .real }
+}
+
 extension PrototypePermissionsModule: PrototypePlatformReportModeSource {}
+extension PrototypeRealtimeModule: PrototypePlatformReportModeSource {}
 extension PrototypeSensorsModule: PrototypePlatformReportModeSource {}
 extension PrototypeSettingsModule: PrototypePlatformReportModeSource {}
 extension PrototypeSoundModule: PrototypePlatformReportModeSource {}
@@ -94,11 +98,15 @@ extension PrototypePlatformRegistry {
     }
 
     func report(
-        runtime: PrototypePlatformReport.Runtime, inFlight: [String: UInt], appState: String? = nil
+        runtime: PrototypePlatformReport.Runtime, inFlight: [String: UInt], appState: String? = nil,
+        realtime: PrototypeRealtimeModule? = nil
     )
         -> PrototypePlatformReport
     {
-        let reports = modules.mapValues { module in
+        // Each presentation owns its channels, so their module is not in the registry.
+        var reported = modules
+        if let realtime { reported[realtime.name] = realtime }
+        let reports = reported.mapValues { module in
             let source = module as? any PrototypePlatformReportModeSource
             let mode = source?.platformReportMode
             let count = inFlight[module.name, default: 0]
@@ -106,7 +114,8 @@ extension PrototypePlatformRegistry {
             switch module.availability() {
             case .ready:
                 return PrototypePlatformReport.Module(
-                    availability: mode == .simulated ? .degraded : .ready,
+                    // The Simulator's haptics lack something; a value the host set is whole.
+                    availability: source?.platformReportReason == .simulator ? .degraded : .ready,
                     mode: mode, reason: source?.platformReportReason, inFlight: count, report: report
                 )
             case .needsPermission:

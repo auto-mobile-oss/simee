@@ -11,7 +11,7 @@
 //!
 //! A prefix is a binary class name (`android.graphics.Paint`); it covers nested classes too.
 
-use sha1_smol::Sha1;
+use sha1::{Digest, Sha1};
 
 const CRITICAL: &[u8] = b"Ldalvik/annotation/optimization/CriticalNative;";
 const FAST: &[u8] = b"Ldalvik/annotation/optimization/FastNative;";
@@ -151,8 +151,8 @@ pub fn patch(data: &[u8], prefixes: &[&str], real: &[(&str, &str)]) -> Result<Pa
     for t in &targets {
         out[*t..*t + 4].copy_from_slice(&fast.to_le_bytes());
     }
-    let sig = Sha1::from(&out[32..]).digest().bytes();
-    out[12..32].copy_from_slice(&sig);
+    let sig = Sha1::digest(&out[32..]);
+    out[12..32].copy_from_slice(&sig[..]);
     let sum = adler32(&out[12..]);
     out[8..12].copy_from_slice(&sum.to_le_bytes());
     Ok(Patched { dex: Some(out), changed: targets.len(), left: 0 })
@@ -160,7 +160,7 @@ pub fn patch(data: &[u8], prefixes: &[&str], real: &[(&str, &str)]) -> Result<Pa
 
 /// Whether `data`'s Adler-32 checksum and SHA-1 signature are right: what [`patch`] restores.
 pub fn header_ok(data: &[u8]) -> bool {
-    data.len() >= 32 && data[8..12] == adler32(&data[12..]).to_le_bytes() && data[12..32] == Sha1::from(&data[32..]).digest().bytes()
+    data.len() >= 32 && data[8..12] == adler32(&data[12..]).to_le_bytes() && data[12..32] == Sha1::digest(&data[32..])[..]
 }
 
 #[cfg(test)]

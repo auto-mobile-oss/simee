@@ -18,6 +18,17 @@
     <string>1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>dev.jasonpearson.automobile.Playground</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>automobile</string>
+            </array>
+        </dict>
+    </array>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <!-- The #5806 smoke uses this app as a simulator-only fixture provider. -->
@@ -33,6 +44,8 @@
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
+    <key>NSFaceIDUsageDescription</key>
+    <string>Playground shows the answer of Face ID on its Device Events screen.</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>Playground only reads Photos authorization status for permission testing.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>

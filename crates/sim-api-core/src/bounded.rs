@@ -6,8 +6,13 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use sim_core::child_wait::Pace;
+
 /// How long `doctor`'s probes may take each.
 pub const PROBE: Duration = Duration::from_secs(10);
+
+/// The longest rest between two looks at the child.
+const MOST: Duration = Duration::from_millis(20);
 
 /// Whether `cmd` exits 0 within `limit`; `None` when it couldn't be asked (it didn't start or
 /// ran past the limit, and was killed).
@@ -15,10 +20,11 @@ pub fn passes(mut cmd: Command, limit: Duration) -> Option<bool> {
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = cmd.spawn().ok()?;
     let deadline = Instant::now() + limit;
+    let pace = Pace::new(MOST);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status.success()),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < deadline => pace.rest(),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -39,10 +45,11 @@ pub fn stdout(mut cmd: Command, limit: Duration) -> Option<String> {
         bytes
     });
     let deadline = Instant::now() + limit;
+    let pace = Pace::new(MOST);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < deadline => pace.rest(),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();

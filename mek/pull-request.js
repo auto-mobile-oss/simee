@@ -1,11 +1,11 @@
 // What mek (tinkworks/mek) checks on a pull request to simee, beside ci.yml (tinkworks/mek#158).
-// `ci-ok` stays the required check, and nothing waits for this pipeline (the MEK_JOBS variable is unset).
+// `ci-ok` stays the required check. A job with a `report` posts a check of its own as it ends, `mek / <report>`,
+// and ci.yml's `mek-route` job takes those for the jobs the MEK_JOBS variable names: scripts/ci/mek-route.sh maps
+// each ci.yml job to its reports, so change both together. Without an answer the job runs on GitHub's runners.
 //
-// From January 2027 it runs ci.yml's Linux Rust jobs and nothing else on mek's machines, as shadows: a trial of
-// whether mek answers them sooner than ci.yml when each has a warm slot. The time of the `mek` check is then the
-// time of that set, so a job that isn't in it doesn't belong here while the trial runs. What was cut (the rest of
-// `checks`, `ondevice-android`, the Windows and KVM runs mek started on GitHub's runners) is in this file's history
-// and in docs/development.md "mek". Don't name a job that was cut in MEK_JOBS: ci.yml would skip it and mek's
+// It runs ci.yml's Linux Rust jobs and nothing else on mek's machines; `linux`'s tests are shadows, which nothing
+// waits for. What was cut (the rest of `checks`, `ondevice-android`, the Windows and KVM runs mek started on GitHub's
+// runners) is in this file's history and in docs/development.md "mek". Don't name a job that was cut in MEK_JOBS: ci.yml would skip it and mek's
 // verdict would pass without it.
 //
 // mek runs this on the files as they would be after the merge. The plan, repo-rules and lock-rules need no
@@ -74,6 +74,50 @@ const crates = reach.crates;
 const has = (name) => crates.includes(name);
 const codecs = ["simee/openh264", "simee/hevc", "simee/vp9", "simee/av1"];
 const emuCodecs = ["simee-emu/openh264", "simee-emu/hevc", "simee-emu/vp9", "simee-emu/av1"];
+// The tests Bazel runs on grotz (bazel.yml, docs/bazel.md), which mek leaves to it: the library tests of these crates and
+// `simee`'s binary tests. Not grotz's, so mek keeps them: integration tests, every other crate, and the tests below that
+// need the codecs, ffmpeg or curl, or that bazel/crate.bzl skips. ci.yml's `linux` still gates all of them. When a
+// crate gets a Bazel target, or loses it, change this list.
+const onGrotz = [
+  "simee-a11y",
+  "simee-android",
+  "simee-api",
+  "simee-api-camera",
+  "simee-api-core",
+  "simee-audio",
+  "simee-body",
+  "simee-bundle",
+  "simee-core",
+  "simee-debug",
+  "simee-emu-adbframe",
+  "simee-emu-avd",
+  "simee-emu-blockmath",
+  "simee-emu-erofsmath",
+  "simee-emu-ext4",
+  "simee-emu-guestclock",
+  "simee-emu-hvf",
+  "simee-emu-proto",
+  "simee-emu-rammap",
+  "simee-emu-sparse",
+  "simee-host",
+  "simee-hostclock",
+  "simee-mcp",
+  "simee-netshape",
+  "simee-plan",
+  "simee-png",
+  "simee-prefs-links",
+  "simee-prototype",
+  "simee-rtc",
+  "simee-trace",
+  "simee-whep-tests",
+];
+const notOnGrotz = [
+  `not ((kind(lib) & (${onGrotz.map((name) => `package(=${name})`).join(" + ")})) + binary_id(=simee::bin/simee))`,
+  "(package(=simee-api) & test(/^(record|scene_record|transcode|demo_render|demo_list|sdk_arm|sdk_arm_ios|host_test)::/))",
+  "(package(=simee-android) & test(/^ctrlproxy_apk::/))",
+  "(package(=simee-mcp) & test(/^docs_gen::/))",
+  "(package(=simee) & test(/every_simee_command_in_an_error_parses$/))",
+].join(" + ");
 // The macOS cross-lint's options: AGENTS.md's command, with no Apple SDK.
 const mac = {
   target: "aarch64-apple-darwin",
@@ -84,25 +128,27 @@ const mac = {
 };
 const jobs = [
   // linux-lint
-  lint({ when: rust, profile: "ci" }),
-  docs({ when: rust, profile: "ci" }),
-  lint({ when: rust && has("simee"), profile: "ci", features: [...codecs, ...emuCodecs] }),
-  // linux: the reached crates' tests, with the codecs when the CLI is one of them, in two shares on two machines
-  // (every other test each, from one build). NEXTEST_PROFILE as ci.yml sets it: .config/nextest.toml's `ci` profile
-  // retries a failed test once, so a test that fails once on a loaded machine shows as FLAKY, not red.
-  ...["1/2", "2/2"].map((partition) =>
-    test({
-      when: rust && crates.length > 0,
-      profile: "ci",
-      threads: 8,
-      partition,
-      env: { SIMEE_REQUIRE_FFMPEG: "1", NEXTEST_PROFILE: "ci" },
-      ...(reach.everything ? {} : { packages: crates }),
-      ...(has("simee") ? { features: codecs } : {}),
-    }),
-  ),
-  // linux-tls-off: the crates with `tls` and `inspect` again, with `simee` out of the selection so both are off.
+  lint({ report: "linux-lint", when: rust, profile: "ci" }),
+  // `rustdoc`, not `docs`: on a warm slot `cargo doc` merges every crate into the output of the job before it (a
+  // median of 466 s, up to 941, over 23 merges, 2026-12-26); `rustdoc` writes none, and skips a crate that passed.
+  rustdoc({ report: "linux-doc", when: rust, profile: "ci" }),
+  lint({ report: "linux-lint-codecs", when: rust && (has("simee") || has("simee-emu")), profile: "ci", features: [...codecs, ...emuCodecs] }),
+  // linux: the reached crates' tests that grotz doesn't run, with the codecs when the CLI is one of them.
+  // NEXTEST_PROFILE as ci.yml sets it: .config/nextest.toml's `ci` profile retries a failed test once, so a test that
+  // fails once on a loaded machine shows as FLAKY, not red. NEXTEST_NO_TESTS: grotz may have all of a change's tests.
   test({
+    when: rust && crates.length > 0,
+    profile: "ci",
+    threads: 8,
+    filter: notOnGrotz,
+    env: { SIMEE_REQUIRE_FFMPEG: "1", NEXTEST_PROFILE: "ci", NEXTEST_NO_TESTS: "pass" },
+    ...(reach.everything ? {} : { packages: crates }),
+    ...(has("simee") ? { features: codecs } : {}),
+  }),
+  // linux-tls-off: the crates with `tls` and `inspect` again, with `simee` out of the selection so both are off.
+  // grotz builds them with both on, so all their tests stay here.
+  test({
+    report: "linux-tls-off",
     when: rust && ["simee-netshape", "simee-mcp", "simee-api", "simee-api-stream", "simee-camera"].some(has),
     profile: "ci",
     threads: 8,
@@ -110,11 +156,13 @@ const jobs = [
     packages: ["simee-netshape", "simee-mcp", "simee-api", "simee-api-stream", "simee-camera"],
   }),
   // wasm
-  check({ when: rust && (has("simee-core") || has("simee-body")), target: "wasm32-unknown-unknown", packages: ["simee-core", "simee-body"] }),
+  check({ report: "wasm", when: rust && (has("simee-core") || has("simee-body")), target: "wasm32-unknown-unknown", packages: ["simee-core", "simee-body"] }),
   // mac-cross-lint (root workspace, then the desktop's)
-  lint({ when: rust, ...mac }),
-  docs({ when: rust, ...mac }),
+  lint({ report: "mac-lint", when: rust, ...mac }),
+  // `docs`, not `rustdoc`: with a `cfg`, mek's `rustdoc` takes its own `with-cfg` for rustdoc and fails (2026-12-26).
+  docs({ report: "mac-doc", when: rust, ...mac }),
   lint({
+    report: "mac-lint-desktop",
     when: desktop,
     workspace: "desktop",
     target: "aarch64-apple-darwin",
@@ -123,11 +171,12 @@ const jobs = [
     profile: "ci",
   }),
   // windows-cross-lint: the workspace's clippy for Windows through cargo-xwin.
-  lint({ when: rust, target: "x86_64-pc-windows-msvc", noDefaultFeatures: true, profile: "ci" }),
+  lint({ report: "windows-cross-lint", when: rust, target: "x86_64-pc-windows-msvc", noDefaultFeatures: true, profile: "ci" }),
 ];
 
 await Promise.all([
-  repoRules(),
+  // Needs no machine, so its check comes first: `mek-route` reads any check as the sign that mek is at work.
+  repoRules({ report: "repo-rules" }),
   // ci.yml's lock-rules job, which mek owns: duplicates and sources warn, in all four lock files, and
   // desktop/Cargo.lock stays in step with the root one (`lock-rules stale`) when a lockfile changed.
   lockRules({

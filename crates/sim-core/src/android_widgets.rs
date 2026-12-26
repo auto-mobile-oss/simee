@@ -16,9 +16,14 @@
 //!   `uiautomator dump`). A launcher hosts each in an `AppWidgetHostView` labeled with the widget's
 //!   name (Launcher3's `LauncherAppWidgetHostView`); [`on_screen`] gives each one's bounds and the
 //!   texts inside. The widget picker's previews (inside a `WidgetCell`) are left out.
-//! - **remove**: the native path only, and only an id simee's host bound (`delete` as its host). A
-//!   widget on a launcher's home screen belongs to the launcher's host; Launcher3 removes one only
-//!   by a drag to its Remove target, so it is refused with that said.
+//! - **place**: the native path only. An app may ask the launcher to pin one of its widgets
+//!   (`requestPinAppWidget`), and only the app itself, in front: simee opens the app, makes the
+//!   request as the app's own uid (`run-as` for a debuggable app, `su` on an image that has it) and
+//!   presses the launcher's add button ([`add_button`]). The widget is then the launcher's.
+//! - **remove**: the native path only. By `id`, an id simee's host bound (`delete` as its host). A
+//!   widget on a launcher's home screen belongs to the launcher's host, and nothing ties its id to
+//!   what is on screen, so it is removed by the `name` `read` gives: held, then dragged onto the
+//!   launcher's Remove target ([`remove_target`]).
 
 use serde_json::{Value, json};
 
@@ -37,12 +42,16 @@ pub enum Action {
     Bind { provider: Component },
     /// The widgets on screen, optionally only those whose name is `name` (case-insensitive).
     Read { name: Option<String> },
+    /// Put a widget of `provider` on the launcher's home screen.
+    Place { provider: Component },
     /// Delete a widget id simee's host bound.
     Remove { id: i32 },
+    /// Drag the widget named `name` on the launcher's page in front onto its Remove target.
+    RemoveNamed { name: String },
 }
 
 /// Every action, as `action` takes them.
-pub const ACTIONS: &[&str] = &["list", "bind", "read", "remove"];
+pub const ACTIONS: &[&str] = &["list", "bind", "read", "place", "remove"];
 
 impl Action {
     /// The request in `p`, checked before anything reaches the device.
@@ -62,13 +71,20 @@ impl Action {
                 Ok(Action::Bind { provider: Component::parse(&provider)? })
             }
             "read" => Ok(Action::Read { name: text("name")? }),
+            "place" => {
+                let provider = text("provider")?.ok_or("`place` needs `provider`: a provider's component from `list` (package/class)")?;
+                Ok(Action::Place { provider: Component::parse(&provider)? })
+            }
+            "remove" if p.get("name").is_some_and(|n| !n.is_null()) => {
+                if p.get("id").is_some_and(|n| !n.is_null()) {
+                    return Err("`remove` takes `id` (a widget simee bound) or `name` (one on the home screen), not both".to_owned());
+                }
+                Ok(Action::RemoveNamed { name: text("name")?.ok_or("`name` must be a non-empty string")? })
+            }
             "remove" => {
-                let id = p
-                    .get("id")
-                    .and_then(Value::as_i64)
-                    .and_then(|n| i32::try_from(n).ok())
-                    .filter(|n| *n > 0)
-                    .ok_or("`remove` needs `id`: a widget id from `list` that simee bound")?;
+                let id = p.get("id").and_then(Value::as_i64).and_then(|n| i32::try_from(n).ok()).filter(|n| *n > 0).ok_or(
+                    "`remove` needs `id` (a widget id from `list` that simee bound) or `name` (a widget on the home screen, from `read`)",
+                )?;
                 Ok(Action::Remove { id })
             }
             other => Err(format!("`action` must be one of {}, not `{other}`", ACTIONS.join(", "))),
@@ -84,6 +100,8 @@ impl Action {
     pub fn no_stock(&self) -> String {
         let what = match self {
             Action::Bind { .. } => "binds a widget (`appwidget` only grants and revokes the bind permission)",
+            Action::Place { .. } => "places a widget (only its own app may ask the launcher to)",
+            Action::RemoveNamed { .. } => "removes a widget from the home screen (the launcher does, by a drag)",
             _ => "deletes a widget id (only its host can)",
         };
         format!("no stock command {what}; use backend native (simee's guest agent, API 30 and newer)")
@@ -372,9 +390,118 @@ pub fn check_remove(dump: &Dump, id: i32) -> Result<(), String> {
     }
     Err(format!(
         "widget {id} belongs to {}'s host (id {}), not simee's: only its host can delete it. On a Launcher3 home screen, \
-         remove it by dragging it to the Remove target (`drag_and_drop`)",
+         `remove` with its `name` (from `read`) drags it to the Remove target",
         w.host_package, w.host_id
     ))
+}
+
+/// The provider `place` was given, as the dump lists it for the main user, whose uid makes the request.
+pub fn placeable<'a>(dump: &'a Dump, provider: &Component) -> Result<&'a Provider, String> {
+    let found = dump.providers.iter().find(|p| p.user == 0 && !p.zombie && p.component == *provider);
+    let found = found.ok_or_else(|| format!("no widget provider {} for the main user (`list` names them)", provider.flat()))?;
+    if found.category & 1 == 0 {
+        return Err(format!("{} isn't a home screen widget (its categories don't include home_screen)", provider.flat()));
+    }
+    Ok(found)
+}
+
+/// The script that asks the launcher to pin `provider` as its app's uid: `run-as` for a debuggable
+/// app, else `su <uid>`. `dex` is the guest agent's on the device and `class` its entry point.
+/// [`pin_answer`] reads what it prints. The dex is made read-only first: Android 14 and later abort a
+/// process loading one it could write (`adb push` leaves it mode 666).
+pub fn pin_script(provider: &Component, uid: u32, dex: &str, class: &str) -> String {
+    // A component is letters, digits, `.`, `_`, `$` and one `/`: single quotes keep its `$`.
+    let run = format!("CLASSPATH={dex} exec app_process /system/bin {class} pin \"$1\"");
+    let (package, flat) = (&provider.package, provider.flat());
+    format!(
+        "chmod 444 {dex}; if [ \"$(run-as {package} id -u 2>/dev/null)\" = {uid} ]; then run-as {package} sh -c '{run}' pin '{flat}' 2>&1; \
+         elif [ \"$(su {uid} id -u 2>/dev/null)\" = {uid} ]; then su {uid} sh -c '{run}' pin '{flat}' 2>&1; \
+         else echo 'simee-pin no-uid'; fi"
+    )
+}
+
+/// What [`pin_script`] printed: the request was made, or why it wasn't.
+pub fn pin_answer(text: &str, provider: &Component) -> Result<(), String> {
+    let said = text.lines().find_map(|l| l.trim().strip_prefix("simee-pin "));
+    match said {
+        Some("asked") => Ok(()),
+        Some("no-uid") => Err(format!(
+            "only {0} itself may ask the launcher for its widget, and simee can't run as it: it isn't debuggable (`run-as` refused) \
+             and the image has no `su`. Install a debuggable build, or use a userdebug system image (google_apis, not \
+             google_apis_playstore)",
+            provider.package
+        )),
+        Some("unsupported") => {
+            Err("this launcher doesn't take widgets apps ask it to pin (isRequestPinAppWidgetSupported is false)".to_owned())
+        }
+        Some(why) => Err(format!("asking the launcher for {}: {}", provider.flat(), why.trim_start_matches("error "))),
+        None => Err(format!("asking the launcher for {} said nothing simee knows: {}", provider.flat(), text.trim())),
+    }
+}
+
+/// The widget ids a host other than simee's holds for `provider`.
+pub fn placed_ids(dump: &Dump, provider: &Component) -> Vec<i32> {
+    dump.widgets.iter().filter(|w| !w.simee_bound() && w.provider.as_ref() == Some(provider)).map(|w| w.id).collect()
+}
+
+/// Every window's root in an observe frame.
+fn roots(frame: &Value) -> impl Iterator<Item = &Value> {
+    frame["windows"].as_array().into_iter().flatten().map(|w| &w["root"])
+}
+
+/// `node` and all below it, in reading order, not entering what `skip` names.
+fn flatten<'a>(node: &'a Value, skip: &dyn Fn(&Value) -> bool, out: &mut Vec<&'a Value>) {
+    if skip(node) {
+        return;
+    }
+    out.push(node);
+    node["children"].as_array().into_iter().flatten().for_each(|c| flatten(c, skip, out));
+}
+
+fn center(node: &Value) -> Option<(f64, f64)> {
+    let b = &node["bounds"];
+    let (w, h) = (b["width"].as_f64()?, b["height"].as_f64()?);
+    (w > 0.0 && h > 0.0).then_some((b["x"].as_f64()? + w / 2.0, b["y"].as_f64()? + h / 2.0))
+}
+
+/// The center of the button that adds the widget in Launcher3's pin dialog: the last button outside
+/// the widget's preview cell (cancel comes first), in the window that has one cell. By position, not
+/// text, so the device's language doesn't matter; Android 11's buttons have no resource id.
+pub fn add_button(frame: &Value) -> Option<(f64, f64)> {
+    let cell = |n: &Value| class_of(n).ends_with(".WidgetCell");
+    roots(frame).find_map(|root| {
+        let mut all = Vec::new();
+        flatten(root, &|_| false, &mut all);
+        if all.iter().filter(|n| cell(n)).count() != 1 {
+            return None;
+        }
+        let mut outside = Vec::new();
+        flatten(root, &cell, &mut outside);
+        let buttons: Vec<&&Value> = outside.iter().filter(|n| class_of(n) == "android.widget.Button" && n["enabled"] != false).collect();
+        (buttons.len() == 2).then(|| center(buttons[1])).flatten()
+    })
+}
+
+/// The center of Launcher3's Remove target, there while a widget is dragged.
+pub fn remove_target(frame: &Value) -> Option<(f64, f64)> {
+    roots(frame).find_map(|root| {
+        let mut all = Vec::new();
+        flatten(root, &|_| false, &mut all);
+        all.into_iter().find(|n| n["identifier"].as_str().is_some_and(|i| i.ends_with(":id/delete_target_text"))).and_then(center)
+    })
+}
+
+/// The center of the one widget named `name` on screen, or why there isn't one.
+pub fn named_center(frame: &Value, name: &str) -> Result<(f64, f64), String> {
+    match on_screen(frame, Some(name)).as_slice() {
+        [one] => center(&json!({"bounds": one.bounds})).ok_or_else(|| format!("the widget `{name}` has no bounds on screen")),
+        [] => {
+            let names: Vec<String> = on_screen(frame, None).into_iter().filter_map(|w| w.name).collect();
+            let there = if names.is_empty() { "no widget is".to_owned() } else { format!("{} is", names.join(", ")) };
+            Err(format!("no widget named `{name}` is on screen ({there}): show the home screen page that has it"))
+        }
+        many => Err(format!("{} widgets named `{name}` are on screen, and simee can't tell which you mean", many.len())),
+    }
 }
 
 /// One widget on screen.
@@ -391,7 +518,8 @@ pub struct OnScreen {
 
 /// The widgets on screen in an accessibility tree: observe's frame (`windows[].root`) or an
 /// `A11yNode` tree (`uiautomator dump`'s), both with `label`, `value`, `bounds`, `native.class` and
-/// `children`. Only `name`'s when given (case-insensitive). The picker's previews are left out.
+/// `children`. Only `name`'s when given (case-insensitive). Left out: the picker's previews, and widgets on
+/// another page of the home screen, which the launcher keeps in the tree with no width.
 pub fn on_screen(tree: &Value, name: Option<&str>) -> Vec<OnScreen> {
     let mut out = Vec::new();
     match tree.get("windows").and_then(Value::as_array) {
@@ -412,6 +540,10 @@ fn walk(node: &Value, in_picker: bool, out: &mut Vec<OnScreen>) {
     let class = class_of(node);
     let in_picker = in_picker || class.ends_with(".WidgetCell");
     if class.ends_with("AppWidgetHostView") && !in_picker {
+        let empty = |side: &str| node["bounds"][side].as_f64().is_some_and(|v| v <= 0.0);
+        if empty("width") || empty("height") {
+            return;
+        }
         let mut texts = Vec::new();
         for child in node["children"].as_array().into_iter().flatten() {
             collect_texts(child, &mut texts);
@@ -568,7 +700,7 @@ mod tests {
         assert!(Action::parse(&json!({"action": "bind", "provider": "com.example Widget"})).is_err());
         assert!(Action::parse(&json!({"action": "bind", "provider": "a/b; rm -rf /"})).is_err());
         assert!(Action::parse(&json!({"action": "remove", "id": -1})).is_err());
-        assert!(Action::parse(&json!({"action": "place"})).expect_err("unknown").contains("list, bind, read, remove"));
+        assert!(Action::parse(&json!({"action": "put"})).expect_err("unknown").contains("list, bind, read, place, remove"));
         assert!(Action::parse(&json!({"action": "list", "bundle_id": 3})).is_err());
         assert_eq!(Action::parse(&json!({"bundle_id": "com.a"})), Ok(Action::List { package: Some("com.a".into()) }));
         assert!(Action::List { package: None }.has_stock() && !Action::Remove { id: 1 }.has_stock());
@@ -633,5 +765,80 @@ mod tests {
         // A tree with no windows (uiautomator's) is walked from its root.
         assert_eq!(on_screen(&node("x", None, vec![placed]), None).len(), 1);
         assert_eq!(read_json(&got)["widgets"][0]["texts"], json!(["Thursday, December 10", "8:16"]));
+    }
+
+    fn frame(root: Value) -> Value {
+        json!({"windows": [{"root": {"children": []}}, {"root": root}]})
+    }
+
+    fn at(mut n: Value, x: i64, y: i64) -> Value {
+        n["bounds"] = json!({"x": x, "y": y, "width": 100, "height": 40});
+        n
+    }
+
+    #[test]
+    fn place_needs_a_home_screen_provider_of_the_main_user() {
+        let dump = parse_dump(DUMP).expect("dump");
+        let clock = Component::parse("com.google.android.deskclock/com.android.alarmclock.DigitalAppWidgetProvider").expect("component");
+        assert_eq!(Action::parse(&json!({"action": "place", "provider": clock.flat()})), Ok(Action::Place { provider: clock.clone() }));
+        assert!(Action::parse(&json!({"action": "place"})).expect_err("no provider").contains("`provider`"));
+        assert_eq!(placeable(&dump, &clock).expect("clock").uid, 10151);
+        let none = Component::parse("a.b/.C").expect("component");
+        assert!(placeable(&dump, &none).expect_err("unknown").contains("`list` names them"));
+        let mut other = dump.clone();
+        other.providers.iter_mut().for_each(|p| p.category = 2);
+        assert!(placeable(&other, &clock).expect_err("keyguard").contains("home screen"));
+        assert_eq!(placed_ids(&dump, &clock), [2]);
+        assert!(!Action::Place { provider: clock }.has_stock());
+    }
+
+    #[test]
+    fn the_pin_request_runs_as_the_app_and_its_answers_read() {
+        let c = Component::parse("a.b/a.b.Outer$Inner").expect("component");
+        let script = pin_script(&c, 10151, "/data/local/tmp/x.dex", "SimeeSettings");
+        assert!(script.starts_with("chmod 444 /data/local/tmp/x.dex; "), "{script}");
+        assert!(script.contains("run-as a.b sh -c 'CLASSPATH=/data/local/tmp/x.dex exec app_process /system/bin SimeeSettings pin \"$1\"' pin 'a.b/a.b.Outer$Inner'"), "{script}");
+        assert!(script.contains("su 10151 sh -c"), "{script}");
+        assert_eq!(pin_answer("WARNING: linker\nsimee-pin asked\n", &c), Ok(()));
+        assert!(pin_answer("simee-pin no-uid", &c).expect_err("uid").contains("debuggable"));
+        assert!(pin_answer("simee-pin unsupported", &c).expect_err("launcher").contains("launcher"));
+        assert!(
+            pin_answer("simee-pin error java.lang.IllegalStateException: x", &c).expect_err("thrown").contains("IllegalStateException")
+        );
+        assert!(pin_answer("Aborted", &c).expect_err("unknown").contains("Aborted"));
+    }
+
+    #[test]
+    fn the_add_button_is_the_last_outside_the_preview() {
+        let b = "android.widget.Button";
+        let cell = || node("com.android.launcher3.widget.WidgetCell", None, vec![at(node(b, Some("Add"), vec![]), 9, 9)]);
+        let bar = |n: Vec<Value>| node("android.widget.LinearLayout", None, n);
+        let buttons = || bar(vec![at(node(b, Some("Cancelar"), vec![]), 0, 800), at(node(b, Some("Añadir"), vec![]), 200, 800)]);
+        assert_eq!(add_button(&frame(bar(vec![cell(), buttons()]))), Some((250.0, 820.0)));
+        // The widget picker has many cells, and another app's dialog none.
+        assert_eq!(add_button(&frame(bar(vec![cell(), cell(), buttons()]))), None);
+        assert_eq!(add_button(&frame(buttons())), None);
+    }
+
+    #[test]
+    fn a_widget_is_removed_by_the_one_name_on_screen() {
+        let host = "com.android.launcher3.widget.LauncherAppWidgetHostView";
+        let one = || at(node(host, Some("Digital"), vec![]), 0, 100);
+        let page = |n: Vec<Value>| frame(node("android.widget.FrameLayout", None, n));
+        assert_eq!(named_center(&page(vec![one()]), "digital"), Ok((50.0, 120.0)));
+        assert!(named_center(&page(vec![one()]), "Weather").expect_err("other").contains("Digital is"));
+        assert!(named_center(&page(vec![one(), one()]), "Digital").expect_err("two").contains("2 widgets"));
+        // The one on another page has no width, and doesn't count.
+        let mut other_page = one();
+        other_page["bounds"]["width"] = json!(0);
+        assert_eq!(named_center(&page(vec![other_page.clone(), one()]), "Digital"), Ok((50.0, 120.0)));
+        assert!(named_center(&page(vec![other_page]), "Digital").expect_err("elsewhere").contains("show the home screen page"));
+        let mut target = at(node("android.widget.TextView", Some("Quitar"), vec![]), 200, 60);
+        target["identifier"] = json!("com.google.android.apps.nexuslauncher:id/delete_target_text");
+        assert_eq!(remove_target(&page(vec![one(), target])), Some((250.0, 80.0)));
+        assert_eq!(remove_target(&page(vec![one()])), None);
+
+        assert_eq!(Action::parse(&json!({"action": "remove", "name": "Digital"})), Ok(Action::RemoveNamed { name: "Digital".into() }));
+        assert!(Action::parse(&json!({"action": "remove", "name": "Digital", "id": 3})).expect_err("both").contains("not both"));
     }
 }

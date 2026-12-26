@@ -94,6 +94,7 @@ fn synthetic(frame: &ObserveFrame, record: &Value, e: usize) -> Option<Window> {
         hint: None,
         identifier: None,
         bounds: Some(bounds),
+        visible: true,
         enabled: None,
         focusable: None,
         focused: None,

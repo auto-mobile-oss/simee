@@ -12,7 +12,8 @@ name: Linux x86 boot
 # to an adb shell without the renderer, then with it to `sys.boot_completed` and a drawn launcher
 # (scripts/ci/x86-native-boot.sh and x86-native-graphics.sh say what they check). The `user` job goes
 # the documented way with nothing naming a board: `simee tooling setup`, `create`, `boot` and
-# `shutdown`, and fails if a QEMU is fetched or runs (scripts/ci/x86-user-boot.sh, #4826). Times on a
+# `shutdown`, and fails if a QEMU is fetched or runs (scripts/ci/x86-user-boot.sh, #4826): once on KVM, and
+# once with /dev/kvm gone, where simee's own x86-64 CPU runs the guest (#4841). Times on a
 # hosted runner aren't docs/benchmarks.md numbers (docs/research/bench-protocol.md).
 
 on:
@@ -55,7 +56,9 @@ on:
       - "crates/emu-vmm/src/clock.rs"
       - "crates/emu-guestclock/**"
       - "crates/emu-proto/src/guest_time.rs"
-      - "crates/emu-x86walk/**"
+      - "crates/emu-x86*/**"
+      - "!crates/emu-x86diff/**"
+      - "crates/emu-lapic/**"
       - "scripts/ci/png-drawn.py"
       - ".github/actions/enable-kvm/**"
       - ".github/workflows/linux-x86-boot.yml"
@@ -289,11 +292,16 @@ jobs:
             ${{ runner.temp }}/avd/*.avd/simee/console.log
           if-no-files-found: ignore
 
-  # What a user gets: EMU_X86_BOARD unset, no QEMU on the host, and the image, the device and the boot
+  # What a user gets, on KVM and without: no board named, no QEMU on the host, and the image, the device and the boot
   # all through `simee`.
   user:
+    name: user (${{ matrix.cpu }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [kvm, soft]
     env:
       # Accepts the Android SDK License for what the setup downloads, as the job above does.
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
@@ -308,7 +316,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/enable-kvm
+      - if: matrix.cpu == 'kvm'
+        uses: ./.github/actions/enable-kvm
+      - name: No KVM
+        if: matrix.cpu == 'soft'
+        run: sudo rm -f /dev/kvm
       - uses: ./.github/actions/rust-toolchain
       # `simee` is most of the workspace: main's entry of the same two crates, never saved here.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -324,12 +336,12 @@ jobs:
           sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
       - name: Set up, create, boot and shut down with simee
         timeout-minutes: 30
-        run: scripts/ci/x86-user-boot.sh target/release/simee user
+        run: scripts/ci/x86-user-boot.sh target/release/simee user ${{ matrix.cpu }}
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
           {
-            echo "## API 36 with \`simee boot\`, no board named and no QEMU"
+            echo "## API 36 with \`simee boot\`, no board named and no QEMU (${{ matrix.cpu == 'kvm' && 'KVM' || 'no KVM' }})"
             echo
             if [ -s user/boot-ms.txt ]; then
               echo "\`simee boot\` to \`sys.boot_completed\` over adb, a first boot: $(cat user/boot-ms.txt) ms"
@@ -340,7 +352,7 @@ jobs:
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-x86-user
+          name: linux-x86-user-${{ matrix.cpu }}
           path: |
             user/
             ${{ runner.temp }}/avd/*.avd/simee/console.log

@@ -26,7 +26,7 @@ const REFUSAL_PREFIX: &str = "refusing stock flags that change what boots";
 
 /// The error for the `Opts::ignored` entries (`-name` or `-name value`) that stock would boot
 /// something else with (`Class::Boot`), or None when there are none. emu refuses them by default:
-/// ignoring `-sdcard` or `-datadir` boots a different device than the script asked for.
+/// ignoring `-fuchsia` boots a different system than the script asked for.
 /// [`LENIENT_FLAG`] ignores them with a warning instead.
 pub fn boot_refusal(ignored: &[String]) -> Option<String> {
     let flags: Vec<&str> = ignored.iter().map(String::as_str).filter(|e| class_of_entry(e) == Class::Boot).collect();
@@ -63,6 +63,16 @@ pub struct Stock {
 }
 
 pub const HARMLESS_VALUE: &[&str] = &[
+    // Stock applies it only to a read-only boot from a snapshot (its `-help-wifi-mac-address`),
+    // which emu has none of.
+    "wifi-mac-address",
+    // Stock 37.2.13 with an AVD: the AVD's own files whatever `-datadir` says, and new user data
+    // from the image's `data/` directory whatever `-initdata` says.
+    "datadir",
+    // Where the stock window saves screenshots and bug reports.
+    "save-path",
+    "initdata",
+    "init-data",
     "skin",
     "skindir",
     "keyset",
@@ -157,12 +167,9 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
     // Its features outside `guest_flags::FEATURES`.
     "feature",
     "virtualscene-poster",
-    "dns-server",
-    "http-proxy",
     "snapshot",
     "snapstorage",
     "radio",
-    "cache-size",
     "gsm-modem",
     "wifi-client-port",
     "wifi-server-port",
@@ -170,17 +177,13 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
     "wifi-tap-script-up",
     "wifi-tap-script-down",
     "wifi-user-mode-options",
-    "tcpdump",
     "acpi-config",
-    "screen",
     "check-snapshot-loadable",
     "camera-delay-adjust",
     "netsim-args",
     "record-session",
-    "save-path",
     "ui-only",
     "systemui-renderer",
-    "vsync-rate",
     "gnss-file-path",
     "gnss-grpc-port",
     "multidisplay",
@@ -198,7 +201,6 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
     "virtio-console",
     "usb-passthrough",
     "unix-pipe",
-    "wifi-mac-address",
     "wifi-socket",
     "qemu-top-dir",
 ];
@@ -206,7 +208,6 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
 pub const UNSUPPORTED_SWITCH: &[&str] = &[
     "snapshot-list",
     "no-passive-gps",
-    "webcam-list",
     "force-snapshot-load",
     "netsim",
     "no-netsim",
@@ -216,16 +217,12 @@ pub const UNSUPPORTED_SWITCH: &[&str] = &[
     "fishtank",
     "hotplug-multi-display",
     "no-direct-adb",
-    "camera-hq-edge",
     "legacy-fake-camera",
-    "no-ethernet",
     "vmnet-isolated",
     "vmnet-shared",
     "qcow2-for-userdata",
     "share-vid",
 ];
-
-pub const BOOT_VALUE: &[&str] = &["initdata", "sdcard", "partition-size", "cache", "datadir", "encryption-key", "init-data"];
 
 pub const BOOT_SWITCH: &[&str] = &["fuchsia"];
 
@@ -233,8 +230,7 @@ pub const BOOT_SWITCH: &[&str] = &["fuchsia"];
 /// doesn't have: a typo, or a newer flag than this table.
 pub fn lookup(flag: &str) -> Option<Stock> {
     let of = |class, takes_value| Some(Stock { class, takes_value });
-    let tables: [(&[&str], Class, bool); 6] = [
-        (BOOT_VALUE, Class::Boot, true),
+    let tables: [(&[&str], Class, bool); 5] = [
         (BOOT_SWITCH, Class::Boot, false),
         (UNSUPPORTED_VALUE, Class::Unsupported, true),
         (UNSUPPORTED_SWITCH, Class::Unsupported, false),
@@ -297,6 +293,21 @@ pub fn parse_shell_serial(v: &str) -> Result<bool, String> {
     }
 }
 
+/// The most servers `-dns-server` takes, as stock.
+const DNS_SERVERS: usize = 4;
+
+/// `-dns-server <servers>` (#3596): one to four names or addresses, comma-separated, and what to
+/// say about any past the fourth, which stock drops too.
+pub fn parse_dns_servers(v: &str) -> Result<(Vec<String>, Option<String>), String> {
+    let mut servers: Vec<String> = v.split(',').map(|s| s.trim().to_owned()).collect();
+    if servers.iter().any(|s| s.is_empty() || s.contains(char::is_whitespace)) {
+        return Err(format!("-dns-server takes up to {DNS_SERVERS} names or addresses, comma-separated: {v:?}"));
+    }
+    let dropped = servers.split_off(servers.len().min(DNS_SERVERS));
+    let note = (!dropped.is_empty()).then(|| format!("-dns-server takes {DNS_SERVERS} servers: ignoring {}", dropped.join(",")));
+    Ok((servers, note))
+}
+
 /// `-id <name>` (#3594): the instance id discovery files show. Same alphabet as an AVD name, since
 /// it lands in an `.ini` line.
 pub fn parse_instance_id(v: &str) -> Result<String, String> {
@@ -326,6 +337,19 @@ mod tests {
     }
 
     #[test]
+    fn dns_servers_are_one_to_four_names_or_addresses() {
+        let names = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_dns_servers("1.1.1.1"), Ok((names(&["1.1.1.1"]), None)));
+        assert_eq!(parse_dns_servers("1.1.1.1, dns.test"), Ok((names(&["1.1.1.1", "dns.test"]), None)));
+        let (kept, note) = parse_dns_servers("a,b,c,d,e,f").expect("four of six");
+        assert_eq!(kept, names(&["a", "b", "c", "d"]));
+        assert!(note.is_some_and(|n| n.ends_with("ignoring e,f")));
+        for bad in ["", ",", "1.1.1.1,", "a b"] {
+            assert!(parse_dns_servers(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn serial_and_id_values_are_checked() {
         assert_eq!(parse_serialno("FARM-0042"), Ok("FARM-0042".into()));
         for bad in ["", "a b", "a\"b", &"x".repeat(65)] {
@@ -341,7 +365,7 @@ mod tests {
 
     #[test]
     fn a_flag_is_in_one_table_only() {
-        let all = [HARMLESS_VALUE, HARMLESS_SWITCH, UNSUPPORTED_VALUE, UNSUPPORTED_SWITCH, BOOT_VALUE, BOOT_SWITCH].concat();
+        let all = [HARMLESS_VALUE, HARMLESS_SWITCH, UNSUPPORTED_VALUE, UNSUPPORTED_SWITCH, BOOT_SWITCH].concat();
         let mut seen = std::collections::HashSet::new();
         for f in all {
             assert!(seen.insert(f), "-{f} is listed twice");
@@ -350,12 +374,12 @@ mod tests {
 
     #[test]
     fn lookup_classifies_each_kind() {
-        let s = lookup("sdcard").expect("sdcard");
-        assert_eq!((s.class, s.takes_value), (Class::Boot, true));
+        let s = lookup("initdata").expect("initdata");
+        assert_eq!((s.class, s.takes_value), (Class::Harmless, true));
         let s = lookup("fuchsia").expect("fuchsia");
         assert_eq!((s.class, s.takes_value), (Class::Boot, false));
         assert!(lookup("writable-system").is_none(), "emu implements -writable-system (#3593)");
-        let s = lookup("dns-server").expect("dns-server");
+        let s = lookup("radio").expect("radio");
         assert_eq!((s.class, s.takes_value), (Class::Unsupported, true));
         let s = lookup("no-snapshot").expect("no-snapshot");
         assert_eq!((s.class, s.takes_value), (Class::Harmless, false));
@@ -366,20 +390,20 @@ mod tests {
     #[test]
     fn boot_flags_are_refused_by_name_and_the_others_are_not() {
         let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(boot_refusal(&e(&["-no-skin", "-dns-server 8.8.8.8", "-qemu -m 2"])), None);
-        let m = boot_refusal(&e(&["-sdcard /k", "-no-skin", "-fuchsia"])).expect("refused");
-        assert!(m.contains("-sdcard /k -fuchsia") && !m.contains("-no-skin"), "{m}");
+        assert_eq!(boot_refusal(&e(&["-no-skin", "-radio r", "-qemu -m 2"])), None);
+        let m = boot_refusal(&e(&["-no-skin", "-fuchsia"])).expect("refused");
+        assert!(m.contains("-fuchsia") && !m.contains("-no-skin"), "{m}");
         assert!(m.contains(LENIENT_FLAG), "{m}");
-        for f in BOOT_VALUE.iter().chain(BOOT_SWITCH) {
+        for f in BOOT_SWITCH {
             assert!(boot_refusal(&e(&[&format!("-{f}")])).is_some(), "-{f}");
         }
     }
 
     #[test]
     fn the_flag_error_line_finds_either_refusal() {
-        let m = boot_refusal(&["-sdcard s".to_string()]).expect("refused");
+        let m = boot_refusal(&["-fuchsia".to_string()]).expect("refused");
         let out = format!("warning\nemu: error: {m}\n");
-        assert!(flag_error_line(&out).is_some_and(|l| l.contains("-sdcard s")));
+        assert!(flag_error_line(&out).is_some_and(|l| l.contains("-fuchsia")));
         assert_eq!(flag_error_line("unknown option: -x\nplease use -help"), Some("unknown option: -x"));
         assert_eq!(flag_error_line("booting"), None);
     }
@@ -401,9 +425,9 @@ mod tests {
 
     #[test]
     fn entries_are_classified_by_their_flag() {
-        assert_eq!(class_of_entry("-dns-server 8.8.8.8"), Class::Unsupported);
+        assert_eq!(class_of_entry("-radio r"), Class::Unsupported);
         assert_eq!(class_of_entry("-no-skin"), Class::Harmless);
-        assert_eq!(class_of_entry("-sdcard /k"), Class::Boot);
+        assert_eq!(class_of_entry("-fuchsia"), Class::Boot);
         assert_eq!(class_of_entry("-qemu -m 2048"), Class::Unsupported);
     }
 }

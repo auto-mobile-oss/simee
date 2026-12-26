@@ -492,7 +492,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("scene_locate", "@scene_point"),
     ("scene_tap", "@scene_point"),
     ("settle", "{settle_s: number, ...@load, ...@ui_ready}"),
-    ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number}"),
+    ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number, posters_stopped?: number}"),
     (
         "clone",
         "{...@device_fields, admission?: @admission, backend_used?: string, fallback_reason?: string, relocated?: {files: number, links: number, checkpointed: number, verified: number,
@@ -1052,6 +1052,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("ca_debug", "null"),
     ("ca_debug_state", "[{id: number, option: string, label: string, on: any}]"),
     ("reset_keychain", "null"),
+    (
+        "keychain_items",
+        r#"{bundle_id: string, groups: [string], items?: [{class: string, group: string|null, account?: string, service?: string,
+            server?: string, label?: string, tag?: string, port?: number, accessible: string|null, synchronizable: boolean,
+            created: string|null, modified: string|null}], deleted?: [object], note?: string,
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     ("memory_warning", "null | {scope: \"device\", backend_used: \"native\", note?: string}"),
     ("notify", "null | {name: string, state: number|null, backend_used: \"native\"}"),
     // Android's enroll (#2473) answers what it did; every action says what it was (#4207).

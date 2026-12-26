@@ -39,7 +39,14 @@ fn mac() -> Facts {
 fn linux(kvm: Option<Kvm>, arch: &str, abi: &str) -> Facts {
     let mut android = healthy_android();
     android.images = vec![Image { id: format!("system-images;android-36;google_apis;{abi}"), abi: abi.into() }];
-    Facts { host: Host { os: Some(HostOs::Linux), kvm, ..Host::default() }, arch: arch.into(), android, apple: None, audio: None, ..mac() }
+    Facts {
+        host: Host { os: Some(HostOs::Linux), kvm, own_cpu: arch == "x86_64", ..Host::default() },
+        arch: arch.into(),
+        android,
+        apple: None,
+        audio: None,
+        ..mac()
+    }
 }
 
 fn find<'a>(all: &'a [Finding], id: &str) -> &'a Finding {
@@ -116,8 +123,10 @@ fn linux_reports_kvm_not_a_macs_advice() {
 
     let none = findings(&linux(kvm(false, false), "x86_64", "x86_64"));
     let f = find(&none, "android");
-    assert_eq!(f.status, Level::Fail);
-    assert!(f.finding.contains("/dev/kvm is missing"), "{f:?}");
+    assert_eq!(f.status, Level::Warn, "guests boot there, on simee's own CPU");
+    assert!(f.finding.contains("simee's own x86-64 CPU") && f.finding.contains("/dev/kvm is missing"), "{f:?}");
+    let arm = findings(&linux(kvm(false, false), "aarch64", "arm64-v8a"));
+    assert_eq!(find(&arm, "android").status, Level::Fail, "nothing else runs an arm64 guest");
     assert!(matches!(&f.fix, Some(Fix::Command { command }) if command.contains("modprobe kvm")), "{f:?}");
 
     let denied = findings(&linux(kvm(true, false), "x86_64", "x86_64"));

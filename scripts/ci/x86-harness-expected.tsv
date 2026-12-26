@@ -25,7 +25,3 @@ watch	systemTray --action open	always	Could not return to the watch face from th
 tv	systemTray --action open	always	the tray remained closed	AutoMobile doesn't see that the TV's notification panel is open	mCurrentFocus=.*NotificationsSidePanelHandler\}
 auto	systemTray --action open	always	the tray remained closed	AutoMobile doesn't see that the car's notification screen is open	mCurrentFocus=.* SystemUIOverlayWindow\}
 auto	recentApps	always	recent apps overview could not be verified	AutoMobile doesn't see that the car's recent apps are open	mCurrentFocus=.*CarRecentsActivity\}
-
-# On the TV image SCHEDULE_EXACT_ALARM goes back to `default` right after the guest's own `appops set`, for any app
-# and on both boards; other ops stay set. The step passes when it reads the op before that.
-tv	simee:app_ops,notification_policy	sometimes	reads default after setting it to deny	the TV image puts the exact alarm op back to default

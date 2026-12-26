@@ -16,7 +16,8 @@ use sim_core::xr::XrCommand;
 use crate::ime_typing::ImeTyping;
 use crate::params::{
     button, image_result, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shaped_screen_result,
-    shot_path_ready, shot_shape, str_param, strings, swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
+    shot_path_ready, shot_shape, str_param, strings, swipe_samples, swipe_samples_every, tap_samples, touch_sample, vehicle_area,
+    vehicle_value,
 };
 
 /// The SDK and AVD home, read from the environment on first use.
@@ -105,7 +106,8 @@ fn reject_ios_ready(method: &str, p: &Value) -> Result<(), String> {
              sys.boot_completed, and `settle` for system_server"
         )),
         sim_core::boot_ready::Ready::Booted if p.get("backend").is_some_and(|v| !v.is_null()) => {
-            Err(format!("`{method}` takes `backend` for iOS devices only (it picks how `ready: \"ui\"` waits)"))
+            let picks = if method == "boot" { "CoreSimulator or `simctl boot`" } else { "how `ready: \"ui\"` waits" };
+            Err(format!("`{method}` takes `backend` for iOS devices only (it picks {picks})"))
         }
         sim_core::boot_ready::Ready::Booted => Ok(()),
     }
@@ -1489,7 +1491,7 @@ impl crate::ime_typing::Keyboard for ProxyKeyboard<'_> {
         crate::android_ime::run_ime(&self.d.adb(self.android)?, &sim_core::device_ime::ImeRequest::parse(&p)?)
     }
     fn ask(&mut self, r: sim_core::ctrlproxy::Request) -> Result<serde_json::Map<String, Value>, String> {
-        crate::android_prototype::ask(self.android, self.d, r)
+        crate::prototype::ask(self.android, self.d, r)
     }
     fn before(&mut self) -> Option<crate::ime_typing::Before> {
         crate::ime_typing::Before::read(&self.notes()?)
@@ -2233,7 +2235,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             )
         }
         "swipe" => {
-            let (samples, stock) = (swipe_samples(p)?, swipe_stock_command(p));
+            let (samples, stock) = (swipe_samples_every(p, d.touch_step())?, swipe_stock_command(p));
             crate::backend::run(
                 "swipe",
                 sim_core::platform::Platform::Android,
@@ -2543,7 +2545,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         // An app's KeyStore keys and an attestation chain (#2517): `keystore_cli_v2` as the app's uid, and CtrlProxy.
         m if crate::android_keystore::METHODS.contains(&m) => crate::android_keystore::call(&android, &d, p),
         // A prototype shown, patched and read over CtrlProxy's WebSocket (#3330).
-        m if crate::android_prototype::METHODS.contains(&m) => crate::android_prototype::call(&android, &d, p),
+        "prototype" => crate::prototype::call(&android, &d, p),
         // Audio focus taken and given back (#2953): the guest agent's AudioService calls.
         m if crate::android_audio_event::METHODS.contains(&m) => crate::android_audio_event::call(&android, &d, p),
         // Two backends (#2589): native is `cmd activity compat` over simee's adb client, stock `am compat` through adb.
@@ -3445,7 +3447,7 @@ mod tests {
                         | "keystore"
                         // Needs a directory of APKs: `android_car_prepare.rs` runs it on a fake phone and through the fake adb.
                         | "car_prepare"
-                        // Native only, over CtrlProxy's WebSocket: `android_prototype/tests.rs` drives it on a fake CtrlProxy.
+                        // Native only, over CtrlProxy's WebSocket: `prototype/tests.rs` drives it on a fake CtrlProxy.
                         | "prototype"
                         // The same connection: `ime_typing_tests.rs` drives it on a fake one.
                         | "keyboard_profiles"
@@ -4708,6 +4710,7 @@ mod tests {
         assert_eq!(out["signing"], auto["signing"]);
         assert_eq!((out["version"].as_str(), out["build"].as_str(), out["target_sdk"].as_u64()), (Some("1.4.2"), Some("42"), Some(34)));
         assert_eq!(out["debuggable"], true);
+        assert_eq!((&out["install_time"], &out["update_time"]), (&Value::Null, &json!("2026-12-02T17:30:00.000Z")), "in UTC: {out}");
         assert_eq!(out["launcher_activities"], json!(["com.example.app/.MainActivity"]));
         assert_eq!(out["signing"]["scheme"], "v3");
         assert_eq!(out["signing"]["certificates"][0]["sha256"].as_str().map(str::len), Some(64));
@@ -4920,6 +4923,11 @@ mod tests {
         assert_eq!(out["windowing_mode"], "multi-window", "{out}");
         assert_eq!(out["attempts"][0]["outcome"], "not_reached", "{out}");
         assert!(out["method"].as_str().is_some_and(|m| m.ends_with("WMShell moveToSideStage 12 1")), "{out}");
+
+        // An app that has no picture in picture stays out of it: the error says whose move it is.
+        let e = run(&mut s, "window_mode", json!({"task": 12, "mode": "pip"})).expect_err("no picture in picture");
+        assert!(e.contains("supportsPictureInPicture") && e.contains("in the background now"), "{e}");
+        std::fs::write(tools.join("activities.dump"), dump_with("multi-window", "[0,1200][1080,2400]")).expect("split again");
 
         // A start `am` refuses on a zero exit is a failed attempt, and the call says so.
         std::fs::write(tools.join("wm.refuse"), "").expect("refuse");
@@ -6606,11 +6614,10 @@ mod tests {
         for method in ["settle", "boot"] {
             let ui = run(&mut s, method, json!({"ready": "ui"})).expect_err("ui");
             assert!(ui.contains("iOS devices only"), "{method}: {ui}");
-            // `settle`'s `backend` is iOS's; `boot` takes none on any platform (its core tool's
-            // schema has no room), refused by the method table before the Android check.
+            // Each one's `backend` is iOS's too.
             let backend = run(&mut s, method, json!({"backend": "stock"})).expect_err("backend");
-            let why = if method == "boot" { "takes no `backend`" } else { "`backend` for iOS devices only" };
-            assert!(backend.contains(why), "{method}: {backend}");
+            assert!(backend.contains("`backend` for iOS devices only"), "{method}: {backend}");
+            assert!(backend.contains(if method == "boot" { "simctl boot" } else { "waits" }), "{method}: {backend}");
             assert!(run(&mut s, method, json!({"ready": "frame"})).expect_err("bad").contains("booted|ui"), "{method}");
         }
         assert!(adb.calls().is_empty(), "{:?}", adb.calls());

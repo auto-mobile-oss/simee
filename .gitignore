@@ -26,6 +26,7 @@ __pycache__/
 /ondevice/ios/*/*.xcodeproj
 /ondevice/ios/*/.build
 /ondevice/ios/*/.swiftpm
+/ondevice/ios/prototype-agent/Sources/AutoMobilePrototypeAgentCore/PrototypeContractData.swift
 /ondevice/ios/DerivedData
 /ondevice/ios/build
 *.xcuserstate

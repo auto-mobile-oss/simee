@@ -274,12 +274,13 @@
         @ObservationIgnored private lazy var platformDriver: PrototypePlatformDriver = {
             let driver = PrototypePlatformDriver(registry: platformRegistry, clock: clock)
             driver.realtime = realtimeModule
-            driver.onComplete = { [weak self] id, result, duration in
+            driver.onComplete = { [weak self] id, result, duration, simulated in
                 self?.apply(activity: false) { $0.completePlatformCall(
                     id,
                     result,
                     durationMs: duration,
-                    atMs: self?.clock.nowMilliseconds ?? 0
+                    atMs: self?.clock.nowMilliseconds ?? 0,
+                    simulated: simulated
                 ) }
             }
             driver.onState = { [weak self] snapshot in self?.updatePlatformState(snapshot) }
@@ -386,10 +387,7 @@
                 // A synchronous MainActor apply is the production exclusive section: it cannot
                 // suspend or re-enter the controller. Core tests inject a non-reentrant async mutex.
                 exclusively: { work in try work() },
-                isCurrent: { [weak self] channel in
-                    self?.session.isShown == true &&
-                        self?.session.spec?.channels?.objectFields?[channel] != nil
-                },
+                isCurrent: { [weak self] effect in self?.session.accepts(effect) == true },
                 apply: { [weak self] effect in
                     self?.apply(activity: false) { session in
                         do { return try session.applyChannelEffect(effect) }
@@ -399,6 +397,9 @@
             )
             return PrototypeRealtimeModule(config: realtimeConfig, sink: sink, clock: clock)
         }()
+
+        /// What the runtime can do because it owns channels.
+        var realtimeCapabilities: [String] { realtimeConfig == nil ? [] : platformRegistry.realtimeCapabilities() }
 
         @ObservationIgnored private let clock: PrototypeClock
 
@@ -511,6 +512,7 @@
                     prepared?.spec ?? spec,
                     previousLocationBlock: session.spec?.locationBlock,
                     previousSensorsBlock: session.spec?.sensorsBlock,
+                    previousSpec: session.spec,
                     previousSessionID: showRevision,
                     sessionID: showRevision + 1
                 ) {
@@ -847,6 +849,7 @@
                 platformDriver.resetNotificationEvents()
                 platformRegistry.configure(locationBlock: nil)
                 platformRegistry.configure(sensorsBlock: nil)
+                platformRegistry.configureMedia(for: nil)
                 hitRects.removeAll()
                 onVisibilityChange?(false)
             }
@@ -854,6 +857,10 @@
             timers.perform(timerCommands)
             platformDriver.perform(platformCommands)
             requestDriver?.perform(requestCommands)
+            // Last: a queue that moves on delivers its own transition.
+            if session.isShown, previous.structureRevision != next.structureRevision {
+                platformDriver.dataChanged(session.spec)
+            }
         }
 
         private func publish(_ event: PrototypeEvent, timestamp: Int) {
@@ -900,7 +907,7 @@
             @unknown default: nil
             }
             return platformRegistry.report(
-                runtime: runtime, inFlight: session.platformInFlight, appState: appState
+                runtime: runtime, inFlight: session.platformInFlight, appState: appState, realtime: realtimeModule
             ).wireObject
         }
 

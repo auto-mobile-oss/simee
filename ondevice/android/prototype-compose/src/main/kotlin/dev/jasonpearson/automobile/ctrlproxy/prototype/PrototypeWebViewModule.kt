@@ -39,6 +39,7 @@ class PrototypeWebViewModule(
 
   override val name = "webview"
   override val capability = CAPABILITY
+  override val supportsSimulation = true
   override val events = emptyFlow<PlatformEvent>()
   override val state = MutableStateFlow(JsonObject(emptyMap())).asStateFlow()
 

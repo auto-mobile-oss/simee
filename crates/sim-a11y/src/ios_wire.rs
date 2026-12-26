@@ -304,6 +304,9 @@ fn node(n: &A11yNode, keys: &mut HashSet<String>) -> Value {
     out.insert("heading".into(), json!(n.heading));
     out.insert("actions".into(), json!(n.actions));
     out.insert("order".into(), json!(n.order));
+    if !n.visible {
+        out.insert("visible".into(), json!(false));
+    }
     out.insert(
         "native".into(),
         Value::Object(

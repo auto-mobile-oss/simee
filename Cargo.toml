@@ -137,8 +137,9 @@ fdeflate = { version = "=0.3.7", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 # Brotli bodies in inspected flows (sim-netshape's `capture`, #4858): URLSession and Chrome ask for `br`.
 brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
-# xz decoding for the in-process xip reader (sim-apple-tooling's `xip`, #3662): pure Rust, no C.
-lzma-rs = { version = "0.3", default-features = false }
+# xz decoding for the in-process xip reader (sim-apple-tooling's `xip`, #3662): pure Rust, no C, and no
+# unsafe code without its `optimization` feature, which gained nothing on Xcode's files.
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
 # Reading the SDK's zip archives (emu-sdk's `archive`, #3671): one code path on every host, so
 # Windows (no `unzip`) and minimal Linux images provision too. Inflate through flate2 above.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
@@ -186,8 +187,8 @@ gdbstub = { version = "0.7", default-features = false, features = ["std"] }
 gdbstub_arch = { version = "0.3", default-features = false }
 # SDK repository manifests (emu-sdk): a small read-only XML tree.
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
-# The SDK repository publishes sha1 checksums; dependency-free pure Rust.
-sha1_smol = { version = "1", default-features = false }
+# The SDK repository publishes sha1 checksums of multi-GB archives: this one uses the CPU's SHA instructions.
+sha1 = { version = "0.11", default-features = false }
 # Device bundles (sim-bundle): chunk and whole-disk hashes, and per-chunk compression. blake3's
 # `std` gives `update_reader` (it falls back to Rust intrinsics when no C compiler targets the
 # build). lz4_flex is pure Rust with its unsafe fast paths off (`safe-encode`, `safe-decode`): no
@@ -322,7 +323,7 @@ opt-level = 3
 [profile.dev.package.base64]
 opt-level = 3
 # `-provision` checks each multi-GB system image download's SHA-1.
-[profile.dev.package.sha1_smol]
+[profile.dev.package.sha1]
 opt-level = 3
 [profile.dev.package.cpal]
 opt-level = 2
