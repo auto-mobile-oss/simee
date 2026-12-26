@@ -1,0 +1,48 @@
+name: x86 pressure
+
+# The memory pressure test of crates/emu-x86soft, plain and with each planted mistake in. This lane's branch only, never for main.
+on:
+  push:
+    branches: ['x86-cache2-pressure-ci']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-pressure
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  pressure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: lscpu | grep 'Model name'
+      - name: By itself, as it runs in CI
+        run: cargo test --locked --release -p simee-emu-x86soft --test pressure -- --nocapture 2>&1 | tail -40; exit "${PIPESTATUS[0]}"
+      - name: In full
+        run: SIMEE_X86_FULL=1 cargo test --locked --release -p simee-emu-x86soft --test pressure -- --nocapture 2>&1 | tail -40; exit "${PIPESTATUS[0]}"
+      - name: With each mistake
+        if: ${{ success() }}
+        run: |
+          export SIMEE_X86_FULL=1 SIMEE_X86_PRESSURE_SEEDS=8 RUSTFLAGS="--cap-lints warn"
+          for patch in crates/emu-x86soft/tests/mistakes/*.patch; do
+            name=$(basename "$patch" .patch)
+            git apply "$patch" || { echo "MISTAKE $name doesn't apply"; continue; }
+            if ! cargo test --locked --release -p simee-emu-x86soft --test pressure --no-run > /dev/null 2>&1; then
+              echo "MISTAKE $name doesn't compile"
+            else
+              began=$SECONDS rc=0
+              timeout 8m cargo test --locked --release -p simee-emu-x86soft --test pressure -- --nocapture > out.log 2>&1 || rc=$?
+              echo "MISTAKE $name rc $rc in $((SECONDS - began)) s: $(grep -aE '^  ([0-9]+ wrong|exception|it hangs|frame)' out.log | head -2 | cut -c1-150 | tr '\n' ';')"
+            fi
+            git apply -R "$patch"
+          done
