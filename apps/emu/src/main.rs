@@ -38,9 +38,10 @@ mod profile;
 mod provision;
 #[cfg_attr(not(hv), allow(dead_code))]
 mod quit_after_boot;
+#[cfg_attr(not(boots), allow(dead_code))]
+mod refresh_rate;
 #[cfg(boots)]
 mod renderer_check;
-#[cfg_attr(not(boots), allow(dead_code))]
 mod report_console;
 #[cfg(test)]
 mod sdk_root;

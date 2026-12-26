@@ -271,6 +271,11 @@ The other disk flags (#3592), measured against stock 37.2.13 on an API 30 AVD (g
   which are the image's. Another word is refused.
 - `-vsync-rate HZ` replaces `hw.lcd.vsync`: with 30, stock's `dumpsys display` says the only mode is
   720x1280 at 30 Hz and `ro.kernel.qemu.vsync` is 30. A rate outside 1 to 240 is refused here.
+- **Above 60 Hz emu draws at the display's rate; stock doesn't.** With `hw.lcd.vsync=120`, both give Android a 120 Hz display. The images'
+  default refresh rate is 60, and on API 36 that keeps apps drawing at 60. Once the guest has booted, emu sets its `min_refresh_rate` to
+  the display's rate (the developer option "Force peak refresh rate"), unless something set it before. The setting stays in the AVD's
+  user data; `settings delete system min_refresh_rate` undoes it until the next boot. With `-unmodified-image` emu leaves it alone.
+  simee's swipes move the finger once a frame of the AVD's `hw.lcd.vsync` too: every 8 ms at 120 Hz, every 17 ms up to 60 Hz.
 - `-webcam-list` prints stock's lines, in the same order with the same ids. `-camera-back` and
   `-camera-front` take those ids too, as stock's do.
 - `-camera-hq-edge`: stock passes `qemu.camera_hq_edge_processing=0` on every boot and leaves it out
