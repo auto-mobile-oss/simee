@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""Where a boot's CPU time goes with one vCPU and with several, by the host CPU's own counters. `.github/workflows/x86-split.yml`.
+
+  probe    which events this host counts: exit 3 when it counts none
+  boot     boots every arm in alternated rounds, and prints one JSON line a guest and then the tables
+
+An arm is `<who>-<vCPUs>` for one guest or `<who>-1x<guests><where>` for guests beside each other that share nothing but the host:
+`1x1` has its vCPU's hardware thread to itself and leaves the other thread of that core free, `1x2o` are two on one core, `1x2s` two on
+a core each, `1x4` one on each hardware thread. `emu`'s other threads stay off the core that is measured, where there is one.
+`log-` arms are of the build that says which guest code is where in the code cache.
+"""
+
+import bisect
+import importlib.util
+import json
+import os
+import re
+import shutil
+import signal
+import statistics
+import struct
+import subprocess
+import sys
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bench", Path(__file__).with_name("x86-bench.py"))
+bench = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bench)
+
+# Intel's documented names, their codes from Sapphire Rapids on, and how many of them make a sample.
+MANY, SOME, FEW = 10_000_019, 1_000_003, 100_003
+ALWAYS = {
+    "cycles": ("cycles", MANY),
+    "instructions": ("instructions", MANY),
+    # Cycles, halved while the core's other thread runs too.
+    "distributed": ("event=0xec,umask=0x02", MANY),
+}
+IN_TURN = [
+    {"code_l2_miss": ("event=0x24,umask=0x24", SOME), "data_l2_miss": ("event=0x24,umask=0x21", FEW), "hitm": ("event=0xd2,umask=0x04", FEW), "l3_miss": ("event=0xd1,umask=0x20", FEW)},
+    {"icache_stalls": ("event=0x80,umask=0x04", MANY), "l1d_stalls": ("event=0xa3,umask=0x0c,cmask=0x0c", MANY), "l2_stalls": ("event=0xa3,umask=0x05,cmask=0x05", MANY), "l3_stalls": ("event=0xa3,umask=0x06,cmask=0x06", MANY)},
+    {"itlb_walking": ("event=0x11,umask=0x10,cmask=0x01", SOME), "dtlb_walking": ("event=0x12,umask=0x10,cmask=0x01", SOME), "mispredicted": ("event=0xc5,umask=0x00", SOME), "locked_loads": ("event=0xd0,umask=0x21", SOME)},
+    {"order_clears": ("event=0xc3,umask=0x02", FEW), "smc_clears": ("event=0xc3,umask=0x04", FEW), "resteers": ("event=0xad,umask=0x80", MANY), "branches": ("event=0xc4,umask=0x00", MANY)},
+]
+NAMED = {
+    "distributed": "cpu_clk_unhalted.distributed", "code_l2_miss": "l2_rqsts.code_rd_miss", "data_l2_miss": "l2_rqsts.demand_data_rd_miss",
+    "hitm": "mem_load_l3_hit_retired.xsnp_fwd", "l3_miss": "mem_load_retired.l3_miss", "icache_stalls": "icache_data.stalls",
+    "l1d_stalls": "cycle_activity.stalls_l1d_miss", "l2_stalls": "cycle_activity.stalls_l2_miss", "l3_stalls": "cycle_activity.stalls_l3_miss",
+    "itlb_walking": "itlb_misses.walk_active", "dtlb_walking": "dtlb_load_misses.walk_active", "mispredicted": "br_misp_retired.all_branches",
+    "locked_loads": "mem_inst_retired.lock_loads", "order_clears": "machine_clears.memory_ordering", "smc_clears": "machine_clears.smc",
+    "resteers": "int_misc.clear_resteer_cycles", "branches": "br_inst_retired.all_branches",
+}  # fmt: skip
+
+
+def event(name, code, period=None):
+    more = f",period={period}" if period else ""
+    return f"{code}/{more[1:]},name={name}/" if code == name and period else code if code == name else f"cpu/{code}{more},name={name}/"
+
+
+def counts(events):
+    """What a second of this interpreter's own work counts of each."""
+    load = [sys.executable, "-I", "-c", "d = {i: str(i) for i in range(200000)}\nfor _ in range(4): s = sum(len(d[i * 7919 % 200000]) for i in range(1000000))"]
+    found = {}
+    for name, what in events.items():
+        said = subprocess.run(["sudo", "perf", "stat", "-x,", "-e", what, "--", *load], capture_output=True, text=True).stderr
+        words = next((line.split(",") for line in said.splitlines() if line.count(",") > 3), ["no"])
+        found[name] = int(words[0]) if words[0].isdigit() else None
+    return found
+
+
+def probe():
+    print(subprocess.run("lscpu | grep -E 'Model name|Thread|Core|L[123]'; perf version; sudo dmesg | grep -i perf", shell=True, capture_output=True, text=True).stdout)
+    all_of = {**ALWAYS, **{k: v for part in IN_TURN for k, v in part.items()}}
+    raw = counts({name: event(name, code) for name, (code, _) in all_of.items()})
+    named = counts({name: what for name, what in NAMED.items()})
+    for name in all_of:
+        print(f"{name:14} by code {raw[name]}  by name {named.get(name)}")
+    if not raw["cycles"] or not raw["instructions"]:
+        print("this host counts nothing")
+        sys.exit(3)
+    Path("events.json").write_text(json.dumps([name for name, n in raw.items() if n is not None]))
+
+
+def tree(pid):
+    """The process and all below it."""
+    found, look = [], [pid]
+    while look:
+        pid = look.pop()
+        found.append(pid)
+        for task in Path(f"/proc/{pid}/task").glob("*"):
+            try:
+                look += map(int, (task / "children").read_text().split())
+            except OSError:
+                pass
+    return found
+
+
+VCPU = re.compile(r"vcpu|CPU \d+")
+
+
+def threads(pid):
+    """Of the guest's processes, each thread's name and the seconds it ran and waited for a CPU."""
+    found = {}
+    for process in tree(pid):
+        for task in Path(f"/proc/{process}/task").glob("*"):
+            try:
+                ran, waited, _ = map(int, (task / "schedstat").read_text().split())
+                found[int(task.name)] = ((task / "comm").read_text().strip(), ran / 1e9, waited / 1e9)
+            except (OSError, ValueError):
+                pass
+    return found
+
+
+def cores():
+    """The hardware threads of each core."""
+    found = []
+    for cpu in sorted(Path("/sys/devices/system/cpu").glob("cpu[0-9]*"), key=lambda c: int(c.name[3:])):
+        ids = sorted(int(n) for part in (cpu / "topology/thread_siblings_list").read_text().strip().split(",") for n in expand(part))
+        if ids not in found:
+            found.append(ids)
+    return found
+
+
+def expand(part):
+    first, _, last = part.partition("-")
+    return range(int(first), int(last or first) + 1)
+
+
+def region(who, comm, dso, symbol):
+    """`guest`: translated code. The rest is what `emu` or QEMU does for it, and the host's kernel."""
+    if not VCPU.match(comm):
+        return "other threads"
+    if "kernel" in dso or "[k" in dso:
+        return "host kernel"
+    if who == "qemu":
+        return "guest" if "JIT" in dso or "anon" in dso or dso in ("[unknown]", "") else "qemu itself"
+    return bench.group(dso.rsplit("/", 1)[-1], symbol).replace("guest code", "guest")
+
+
+SAMPLE = re.compile(r"^\s*(.*?)\s+(\d+)/(\d+)\s+(\d+\.\d+):\s+(\d+)\s+([\w:.]+?):?\s+([0-9a-f]+)\s+(.*?)\s+\(([^()]*(?:\([^()]*\))?[^()]*)\)\s*$")
+
+
+class Split(bench.Bench):
+    def run(self):
+        self.first()
+        self.counted = json.loads(Path("events.json").read_text())
+        self.cores = cores()
+        assert len(self.cores) == 2 and all(len(c) == 2 for c in self.cores), self.cores
+        self.rows = []
+        arms = os.environ["SPLIT_ARMS"].split()
+        for n in range(int(os.environ["SPLIT_ROUNDS"])):
+            for arm in arms if n % 2 == 0 else reversed(arms):
+                if arm.startswith("qemu") and n >= int(os.environ["SPLIT_QEMU_ROUNDS"]):
+                    continue
+                if arm.startswith("log") and n >= 2:
+                    continue
+                self.one(arm, n)
+        (self.out / "rows.json").write_text(json.dumps(self.rows))
+        for path in Path("out").glob("*.data"):
+            path.unlink()
+
+    def guest(self, i):
+        """A disk of its own for guest `i`."""
+        name = "bench" if i == 0 else f"bench{i}"
+        home = self.avd.parent
+        shutil.rmtree(home / f"{name}.avd", ignore_errors=True)
+        subprocess.run(["cp", "-a", "--sparse=always", self.kept, home / f"{name}.avd"], check=True)
+        if i:
+            (home / f"{name}.ini").write_text((home / "bench.ini").read_text().replace("bench.avd", f"{name}.avd"))
+        return name
+
+    def one(self, arm, n):
+        who, what = arm.split("-")
+        several = re.fullmatch(r"1x(\d)([os]?)", what)
+        guests, vcpus, where = (int(several[1]), 1, several[2]) if several else (1, int(what), "")
+        avds = [self.guest(i) for i in range(guests)]
+        subprocess.run("sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null", shell=True, check=True)
+        (a, b), rest = self.cores[0], self.cores[1]
+        pins, others = {("1", ""): ([a], rest), ("2", "o"): ([a, b], rest), ("2", "s"): ([a, rest[0]], None), ("4", ""): ([a, rest[0], b, rest[1]], None)}[(several[1], several[2])] if several else ([], None)
+        env = {"EMU_X86_BOARD": "qemu"} if who == "qemu" else {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_64", "EMU_X86_CPU": "soft"}
+        turn = {k: v for k, v in IN_TURN[n % len(IN_TURN)].items() if k in self.counted}
+        events = [event(k, *v) for k, v in {**{k: v for k, v in ALWAYS.items() if k in self.counted}, **turn}.items()]
+        name = f"{arm}-{n + 1}"
+        data = self.out / f"{name}.data"
+        perf = subprocess.Popen(["sudo", "perf", "record", "-q", "-a", "-k", "mono", "-m", "4M", *(x for e in events for x in ("-e", e)), "-o", str(data)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        time.sleep(1.5)
+        runs = []
+        for i, avd in enumerate(avds):
+            cmd = ["taskset", "-c", ",".join(map(str, others))] if others else []
+            cmd += [f"bins/{'log' if who == 'log' else 'a'}/timed", "-avd", avd, "-port", str(5554 + 2 * i), "-cores", str(vcpus), "-no-audio", "-verbose", "-show-kernel"]
+            cmd += ["-accel", "off"] if who == "qemu" else []
+            more = {"EMU_X86_LOG": str(self.out / f"{name}.blocks")} if who == "log" else {}
+            log = self.out / f"{name}.{i}.log"
+            runs.append({"began": time.monotonic(), "log": log, "run": subprocess.Popen(cmd, stdout=log.open("wb"), stderr=subprocess.STDOUT, env={**os.environ, **env, **more})})
+        began = time.monotonic()
+        pinned = [False] * guests
+        while time.monotonic() - began < bench.TIMEOUT * 2 and not all("done" in r for r in runs):
+            for i, r in enumerate(runs):
+                if pins and not pinned[i]:
+                    for tid in [t for t, (comm, *_) in threads(r["run"].pid).items() if VCPU.match(comm)]:
+                        os.sched_setaffinity(tid, {pins[i]})
+                        pinned[i] = True
+                if "done" not in r and (bench.COMPLETED in r["log"].read_bytes() or r["run"].poll() is not None):
+                    r["done"], r["threads"], r["pids"] = time.monotonic(), threads(r["run"].pid), tree(r["run"].pid)
+                    r["failed"] = r["run"].poll() is not None
+            time.sleep(0.1)
+        subprocess.run(["sudo", "pkill", "-INT", "-x", "perf"], check=False)
+        said = perf.communicate(timeout=60)[1].decode(errors="replace")
+        maps, symbols = "", ""
+        for i, r in enumerate(runs):
+            adb = [f"{os.environ['ANDROID_HOME']}/platform-tools/adb", "-s", f"emulator-{5554 + 2 * i}", "shell"]
+            try:
+                r["stat"] = subprocess.run([*adb, "head -1 /proc/stat; uptime"], capture_output=True, text=True, timeout=60).stdout.split("\n")
+                if who == "log":
+                    symbols = subprocess.run([*adb, "su 0 sh -c 'echo 0 > /proc/sys/kernel/kptr_restrict; cat /proc/kallsyms'"], capture_output=True, text=True, timeout=120).stdout
+            except subprocess.TimeoutExpired:
+                r["stat"] = []
+        if who == "log":
+            maps = Path(f"/proc/{runs[0]['run'].pid}/maps").read_text()
+        for r in runs:
+            for pid in reversed(tree(r["run"].pid)) if r["run"].poll() is None else []:
+                try:
+                    os.kill(pid, signal.SIGINT if pid == r["run"].pid else 0)
+                except OSError:
+                    pass
+        for r in runs:
+            try:
+                r["run"].wait(20)
+            except subprocess.TimeoutExpired:
+                for pid in tree(r["run"].pid):
+                    subprocess.run(["kill", "-9", str(pid)], check=False)
+        subprocess.run(["pkill", "-9", "-f", "qemu-system-x86_64"], check=False)
+        blocks = Blocks(self.out / f"{name}.blocks", maps, symbols) if who == "log" else None
+        self.read(arm, n, who, runs, data, turn, blocks, said)
+        subprocess.run(["sudo", "rm", "-f", str(data)], check=False)
+        for i in range(1, guests):
+            shutil.rmtree(self.avd.parent / f"bench{i}.avd", ignore_errors=True)
+
+    def read(self, arm, n, who, runs, data, turn, blocks, said):
+        whose = {pid: i for i, r in enumerate(runs) for pid in r.get("pids", [])}
+        total = [defaultdict(Counter) for _ in runs]
+        functions = defaultdict(Counter)
+        idle, bad, lines = Counter(), 0, 0
+        script = subprocess.Popen(["sudo", "perf", "script", "-i", str(data), "-F", "comm,pid,tid,time,period,event,ip,sym,dso"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
+        for line in script.stdout:
+            m = SAMPLE.match(line)
+            lines += 1
+            if not m:
+                bad += 1
+                if bad < 4:
+                    print(f"not understood: {line.rstrip()[:200]}", flush=True)
+                continue
+            comm, pid, _, at, period, what, ip, symbol, dso = m.groups()
+            i = whose.get(int(pid))
+            if i is None:
+                idle[what] += int(period)
+                continue
+            if float(at) > runs[i]["done"]:
+                continue
+            where = region(who, comm, dso, symbol)
+            total[i][where][what] += int(period)
+            if blocks and where == "guest":
+                functions[blocks.name(float(at), int(ip, 16))][what] += int(period)
+        script.wait()
+        for i, r in enumerate(runs):
+            vcpu = [v for v in r["threads"].values() if VCPU.match(v[0])]
+            row = {
+                "arm": arm, "round": n + 1, "guest": i, "seconds": round(r["done"] - r["began"], 2), "failed": r["failed"],
+                "ran": round(sum(v[1] for v in vcpu), 2), "waited": round(sum(v[2] for v in vcpu), 2),
+                "others ran": round(sum(v[1] for v in r["threads"].values()) - sum(v[1] for v in vcpu), 2),
+                "stat": r.get("stat"), "regions": {k: {e: round(c / 1e9, 4) for e, c in v.items()} for k, v in total[i].items()},
+            }  # fmt: skip
+            spent = re.findall(r"vcpu\d+ Counters \{(.*?)\}", r["log"].read_text(errors="replace"))
+            row["counters"] = [dict(re.findall(r"(\w+): (\d+)", c)) for c in spent]
+            row["spent"] = re.findall(r"(?m)^.*vCPUs?.*(?:lock|grace|serialize).*$", r["log"].read_text(errors="replace"))[:12]
+            if blocks:
+                row["functions"] = {k: {e: round(c / 1e9, 4) for e, c in v.items()} for k, v in sorted(functions.items(), key=lambda kv: -kv[1]["cycles"])[:400]}
+                row["blocks"] = blocks.about()
+            self.rows.append(row)
+            print("ROW " + json.dumps(row), flush=True)
+        print(f"{arm} {n + 1}: {lines} samples, {bad} not understood, elsewhere {dict(idle)}, {said.strip()[-200:]}", flush=True)
+        (self.out / "rows.json").write_text(json.dumps(self.rows))
+
+
+class Blocks:
+    """Which guest code was at a place of the code cache at a time."""
+
+    def __init__(self, path, maps, symbols):
+        raw = path.read_bytes()
+        self.at = defaultdict(list)
+        self.records = list(struct.iter_unpack("<QQQIIII", raw[: len(raw) // 40 * 40]))
+        path.unlink()
+        # By 4 KiB of the cache: when each block was stored.
+        for n, (when, _, _, at, _, _, _) in enumerate(self.records):
+            self.at[at >> 12].append((at, when, n))
+        for of in self.at.values():
+            of.sort()
+        runs = [re.match(r"([0-9a-f]+)-([0-9a-f]+) (\S+) ([0-9a-f]+)", line) for line in maps.splitlines() if "simee-code" in line]
+        self.base = [(int(m[1], 16), int(m[2], 16), int(m[4], 16)) for m in runs if "x" in m[3]]
+        named = sorted((int(a, 16), s) for a, t, s in re.findall(r"(?m)^([0-9a-f]{16}) (\w) (\S+)", symbols) if t in "tTwW")
+        self.starts, self.names = [a for a, _ in named], [s for _, s in named]
+        print(f"blocks {len(self.records)}, code at {self.base}, kernel symbols {len(named)}", flush=True)
+
+    def about(self):
+        places = Counter((pc, physical) for _, pc, physical, *_ in self.records)
+        return {
+            "made": len(self.records), "different": len(places), "different physical": len({p for _, p in places}),
+            "kernel": sum(1 for r in self.records if r[1] >> 63), "host bytes": sum(r[4] for r in self.records), "guest bytes": sum(r[5] for r in self.records),
+        }  # fmt: skip
+
+    def find(self, when, ip):
+        place = next((ip - low + offset for low, high, offset in self.base if low <= ip < high), None)
+        if place is None:
+            return None
+        best = None
+        # A block is 266 bytes on average and can begin on the page before.
+        for page in (place >> 12, (place >> 12) - 1):
+            of = self.at.get(page, [])
+            for at, stored, n in reversed(of[: bisect.bisect_right(of, (place, 1 << 63, 0))]):
+                if place - at > 8192:
+                    break
+                record = self.records[n]
+                if at + record[4] > place and stored <= when * 1e9 and (best is None or stored > best[0]):
+                    best = (stored, record)
+        return best and best[1]
+
+    def name(self, when, ip):
+        record = self.find(when, ip)
+        if record is None:
+            return "?"
+        pc = record[1]
+        if not pc >> 63:
+            return "user"
+        n = bisect.bisect_right(self.starts, pc) - 1
+        return "k " + self.names[n] if n >= 0 else "k ?"
+
+
+if __name__ == "__main__":
+    match sys.argv[1:]:
+        case ["probe"]:
+            probe()
+        case ["boot"]:
+            Split().run()
+        case _:
+            sys.exit(__doc__)
