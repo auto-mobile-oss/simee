@@ -2441,7 +2441,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "biometric",
         "device, action(match|nomatch|enroll|unenroll|status), face?; iOS: set?; Android: finger_id?, pin?, timeout_s?",
         "Touch ID / Face ID. Android: the fingerprint sensor (the console's `finger touch <id>` then `finger remove`): match \
-         touches an enrolled finger (finger_id, default 1), nomatch one that isn't (default 99); enroll (#2473) drives \
+         touches an enrolled finger (finger_id, default 1), nomatch one that isn't (default 99); both answer {action, finger_id, enrolled_count}, with a note when a match has nothing enrolled to match; enroll (#2473) drives \
          Settings' enroll flow until `dumpsys fingerprint` counts one more: it confirms the screen lock with pin (required: \
          set one with screen_lock first; never logged or echoed), taps through the intro and consent, and touches the sensor \
          with finger_id (default 1); screens are matched in English (an unknown screen names the app in front, and asks for English only on a \
