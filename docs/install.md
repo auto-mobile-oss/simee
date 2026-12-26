@@ -121,6 +121,18 @@ Open Anyway the first time it runs (it is ad-hoc signed with the hypervisor enti
 `xattr -d com.apple.quarantine emu` on the extracted file. [The install line](#the-install-line)
 downloads with curl, which sets no quarantine, so its `emu` needs neither.
 
+## macOS: the Android renderer
+
+`emu -provision` and `simee tooling setup --platform android` install Google's gfxstream renderer (unless the SDK has the
+stock emulator, whose copy serves) and simee's own build of it, 2 MB, which `emu` uses by default. Without simee's,
+`emu` runs on Google's and says so. After an update of simee that names a newer build, get it with:
+
+```sh
+emu -provision-renderer
+```
+
+`export SIMEE_RENDERER_SOURCE=prebuilt` goes back to Google's ([details](android.md#the-forks-renderer-release-3098)).
+
 ## Windows: the installer
 
 The `.msi` installs for the current user only, with no administrator prompt, into
@@ -215,7 +227,8 @@ runner (`scripts/ci/x86-user-boot.sh`), with programs built from the tree and
   [android.md](android.md#rendering-modes).
 - With no display, `CI` set or `-no-window`, a phone boots at 540x960 and 30 Hz, as in software mode;
   `emu -avd NAME -profile full` keeps the AVD's own screen.
-- Images need API 34 or newer, and an API 34 image must list `GuestAngle`. arm64 images are refused.
+- Images need API 35 or newer. Of API 34's, Automotive with Google APIs and google-xr boot; `emu` refuses the
+  others and says why ([android.md](android.md#api-34-on-x86-64-linux)). arm64 images are refused.
 - arm64 Linux with KVM is a different board that no Android image has been booted on yet
   ([android.md](android.md#linux-hosts-with-kvm)).
 

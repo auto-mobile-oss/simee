@@ -1813,7 +1813,7 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   mek has none it runs lock-rules itself, only on a pull request that changes a `Cargo.lock` (2026-12-20;
   it waited a minute for the check before, on every pull request). To give the job back, restore it in
   `ci.yml` and in `scripts/ci/ci-plan.sh`.
-- `ondevice-android` (cut from the pipeline during the trial below): mek's `bazel` job carries `report: "ondevice-android"`
+- `ondevice-android` (cut from the pipeline for now, as below): mek's `bazel` job carries `report: "ondevice-android"`
   (tinkworks/mek#455), so mek posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
   When `MEK_JOBS` names the job and the change reaches it, the job's own `scope` step reads that check
   (`scripts/ci/job-scope.sh`, which holds the one map from a job to its check name, `report`): green skips the
@@ -1823,18 +1823,37 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   verdict with no such check ends the wait at once: mek never made the call. The fallback sits in the job, not in `ci-ok`: the job already has the runner and steps that build the
   APKs, while `ci-ok` is a small job that can only re-run a single-binary check like lock-rules. `ci-ok` takes mek's whole
   verdict only for a `MEK_JOBS` entry with no report (or `all`). With `MEK_JOBS` unset nothing here runs.
+- `linux-lint`, `linux-tls-off`, `mac-cross-lint`, `windows-cross-lint` and `wasm`: `ci.yml`'s `mek-route` job
+  (`scripts/ci/mek-route.sh`) waits for mek's checks for all of those `MEK_JOBS` names, on one runner. A job starts on
+  GitHub's runners only when mek gave it no answer:
 
-From January 2027 the pipeline is a speed trial: `ci.yml`'s Linux Rust jobs as shadows, each cargo command on a
-warm slot of its own, and no other machine job, so the time of the `mek` check is the time of that set. Nothing
-waits for it. The jobs, for the `MEK_JOBS` switch:
+  | What mek did | What happens |
+  |---|---|
+  | every check that stands for the job passed | the job is skipped, and `ci-ok` checks that `mek-route` listed it |
+  | a command failed ("Failed with exit code N") | `mek-route` is red, and so is `ci-ok` |
+  | no machine, a lost machine, a timeout, the monthly limit | the job runs on GitHub at once |
+  | mek skipped work that `scripts/ci/job-scope.sh` says the change has | the job runs on GitHub at once |
+  | nothing from mek in 150 s, or not all of it in 600 s | the job runs on GitHub then |
 
-- `linux-lint`: `lint` and `docs` with profile `ci`, and `lint` with the codec features.
-- `linux`: the two `test` partitions. It leaves out `simee-emu-kvm`'s KVM tests, which need `/dev/kvm`.
+  A job `MEK_JOBS` doesn't name starts at once, as it does with `MEK_JOBS` empty. To hand one over, add its name to the
+  repository variable `MEK_JOBS` (comma-separated); to take it back, remove it. Neither needs a commit, and both are
+  safe while runs are queued or running: on every pull request `ci-ok` wants each of these jobs passed on GitHub or
+  listed by `mek-route` as answered, whatever the variable says by then. A push to main, the nightly run and a dispatch run every job on GitHub.
+
+The pipeline runs `ci.yml`'s Linux Rust jobs, each cargo command on a warm slot of its own, and no other machine job.
+The jobs, for the `MEK_JOBS` switch:
+
+- `linux-lint`: `lint` and `rustdoc` with profile `ci`, and `lint` with the codec features. `rustdoc` checks private
+  items' docs too, as `scripts/check.sh` does.
+- `linux` (a shadow: **don't name it in `MEK_JOBS`**, mek has only part of its tests): `test`, only the tests Bazel
+  doesn't run on grotz ([bazel.md](bazel.md)): about 4,780 of 15,334 when a change reaches every crate (2026-12-26).
+  Grotz has the other 10,550, the library tests of the crates in `mek/pull-request.js`'s `onGrotz` and `simee`'s binary
+  tests; `ci.yml` runs and gates all of them. It leaves out `simee-emu-kvm`'s KVM tests, which need `/dev/kvm`.
 - `linux-tls-off`: `test` on its five packages.
 - `mac-cross-lint`: `lint` and `docs` for `aarch64-apple-darwin`, and the desktop's `lint`.
 - `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.
 
-Cut while the trial runs, and in `mek/pull-request.js`'s history: `checks` (`format`, `features`, `check` for desktop,
+Cut, and in `mek/pull-request.js`'s history: `checks` (`format`, `features`, `check` for desktop,
 website and tear, `pythonTest`, `shellLint`, `textLint`, `shellTest`), `ondevice-android` (`bazel`), `kvm-arm64-smoke`, and
 `windows`, `windows-openh264` and the KVM tests, which mek started on GitHub's runners with `actions()`
 (owner's choice, 2026-12-19; `mek-kvm.yml` and `ci-dispatch.yml` stay). **Don't name one of these in `MEK_JOBS`, nor

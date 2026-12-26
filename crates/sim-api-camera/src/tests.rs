@@ -836,7 +836,7 @@ impl Drop for ListeningFeed {
 
 /// One simee process's feeds, each listening on its socket.
 fn listening_feeds() -> Arc<Feeds> {
-    Arc::new(Feeds::new(|_: &str, path: &Path, source: sim_camera::SourceSpec| {
+    Arc::new(Feeds::new(|_: &str, path: &Path, _: Option<&Path>, source: sim_camera::SourceSpec| {
         let listener = std::os::unix::net::UnixListener::bind(path).map_err(|e| e.to_string())?;
         Ok(Box::new(ListeningFeed { path: path.to_owned(), source: Mutex::new(source.to_string()), _listener: listener })
             as Box<dyn LiveFeed>)
@@ -1192,19 +1192,19 @@ fn a_feed_another_process_serves_is_reported_as_the_desktops() {
     let _desktop = desktop_feed(&ios);
     let socket = super::socket_path(&ios.sim.target.lock().expect("target").data_dir, "back").expect("socket");
     let spec = sim_camera::SourceSpec::parse("qr:hello").expect("spec");
-    let e = super::serve_host_feed(&PROCESS, &super::ios_key(UDID, "back"), &socket, spec).err().expect("busy");
+    let e = super::serve_host_feed(&PROCESS, &super::ios_key(UDID, "back"), &socket, None, spec).err().expect("busy");
     assert!(e.contains("the simee desktop serves this device's camera: change it there, or quit it"), "{e}");
 }
 
 #[test]
 fn stopping_every_feed_removes_each_socket() {
-    let feeds = Feeds::new(|_: &str, path: &Path, source: sim_camera::SourceSpec| {
+    let feeds = Feeds::new(|_: &str, path: &Path, _: Option<&Path>, source: sim_camera::SourceSpec| {
         std::fs::write(path, b"").map_err(|e| e.to_string())?;
         Ok(Box::new(FakeFeed { path: path.to_owned(), source: Mutex::new(source.to_string()), log: Arc::default() }) as Box<dyn LiveFeed>)
     });
     let dir = sim_core::scratch::Scratch::short("simee-feed-quit");
     let socket = dir.join("feed.sock");
-    feeds.link(UDID, &socket, sim_camera::SourceSpec::parse("qr:x").expect("spec")).expect("link");
+    feeds.link(UDID, &socket, None, sim_camera::SourceSpec::parse("qr:x").expect("spec")).expect("link");
     feeds.stop_all();
     assert_eq!(feeds.source(UDID), None);
     assert!(!sim_api_core::shutdown::removes(&socket));
@@ -1215,14 +1215,14 @@ fn stopping_every_feed_removes_each_socket() {
 fn a_feeds_socket_is_removed_by_a_shutdown_until_the_feed_stops() {
     let log: Arc<Mutex<Vec<String>>> = Arc::default();
     let feed_log = log.clone();
-    let feeds = Feeds::new(move |_: &str, path: &Path, source: sim_camera::SourceSpec| {
+    let feeds = Feeds::new(move |_: &str, path: &Path, _: Option<&Path>, source: sim_camera::SourceSpec| {
         std::fs::write(path, b"").map_err(|e| e.to_string())?;
         Ok(Box::new(FakeFeed { path: path.to_owned(), source: Mutex::new(source.to_string()), log: feed_log.clone() }) as Box<dyn LiveFeed>)
     });
     let dir = sim_core::scratch::Scratch::short("simee-feed-shutdown");
     let socket = dir.join("feed.sock");
     let source = sim_camera::SourceSpec::parse("qr:x").expect("spec");
-    assert_eq!(feeds.link("u", &socket, source), Ok(super::Linked::Started));
+    assert_eq!(feeds.link("u", &socket, None, source), Ok(super::Linked::Started));
     // FEEDS is a static: a signal's exit never drops the feed, so the shutdown removes its file.
     assert!(sim_api_core::shutdown::removes(&socket), "a running feed's socket is the shutdown's to remove");
     assert!(feeds.stop("u"));
@@ -1258,15 +1258,15 @@ fn a_stale_feed_is_dropped_outside_the_feeds_lock() {
     let cell: Arc<Mutex<Option<Arc<Feeds>>>> = Arc::default();
     let free = Arc::new(AtomicBool::new(false));
     let (c, f) = (cell.clone(), free.clone());
-    let feeds = Arc::new(Feeds::new(move |_: &str, path: &Path, _| {
+    let feeds = Arc::new(Feeds::new(move |_: &str, path: &Path, _: Option<&Path>, _| {
         Ok(Box::new(Slow { path: path.to_owned(), feeds: c.clone(), free: f.clone() }) as Box<dyn LiveFeed>)
     }));
     *cell.lock().expect("cell") = Some(feeds.clone());
     let socket = std::env::temp_dir().join("simee-stale-feed-test.sock");
     let source = || sim_camera::SourceSpec::parse("qr:x").expect("spec");
-    assert_eq!(feeds.link("u", &socket, source()), Ok(super::Linked::Started));
+    assert_eq!(feeds.link("u", &socket, None, source()), Ok(super::Linked::Started));
     // The socket doesn't exist: the feed is stale and replaced.
-    assert_eq!(feeds.link("u", &socket, source()), Ok(super::Linked::Restarted));
+    assert_eq!(feeds.link("u", &socket, None, source()), Ok(super::Linked::Restarted));
     assert!(free.load(Ordering::SeqCst), "the stale feed was dropped under the lock");
     *cell.lock().expect("cell") = None;
 }
@@ -1321,7 +1321,7 @@ fn an_android_camera_on_another_devices_screen_is_served_a_feed_and_relinked_to_
 
     // A server restart: emu still reads the feed, which nobody serves now.
     {
-        let fresh = Arc::new(Feeds::new(|_: &str, _: &Path, _| Err("unused".into())));
+        let fresh = Arc::new(Feeds::new(|_: &str, _: &Path, _: Option<&Path>, _| Err("unused".into())));
         let mut restarted = ios.session(Env::fake(fresh, || Err("unused".into()), true, |_, _| None));
         let rows = run(&mut restarted, "camera_links", json!({"device": "phone"})).expect("links");
         assert_eq!(rows[0]["state"], "feed missing", "{rows}");
@@ -1595,8 +1595,8 @@ impl super::Process for Serves {
     fn connect(&self, socket: &Path, peer: bool) -> Option<Box<dyn super::Peer>> {
         PROCESS.connect(socket, peer)
     }
-    fn surfaces(&self, udid: &str) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>> {
-        PROCESS.surfaces(udid)
+    fn surfaces(&self, udid: &str, data_dir: &Path) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>> {
+        PROCESS.surfaces(udid, data_dir)
     }
 }
 
