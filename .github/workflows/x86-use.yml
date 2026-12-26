@@ -20,6 +20,7 @@ name: x86 use
 #   emus: NAME=BRANCH ...   other branches' `emu`, for arms called soft-NAME, or soft-NAME+N with EMU_X86_SHARED=N; `bins` is about
 #                           the rest
 #   tests: PACKAGE ...      whose tests have to pass on each of those branches; PACKAGE+N has EMU_X86_SHARED=N
+#   mistakes: NAME ...      of crates/emu-x86soft/tests/mistakes, which each branch's tests have to find
 #   speed: NAME             a measurement of crates/emu-x86run/tests/speed.rs, `rounds` times on each of those branches in turns
 #   windows: idle echo      of the part `profile`: what to do under `perf`, by the names of `window_*` in x86-use.py; `load` does
 #   loads: a page fault,... the loads of .github/x86-use/load.c whose names have these words
@@ -66,7 +67,7 @@ jobs:
         run: |
           python3 -I - <<'PY'
           import json, os, re
-          found = {"parts": "boot ui work", "arms": "qemu soft kvm", "rounds": "3", "bins": "", "windows": "", "loads": "", "emus": "", "tests": "", "speed": ""}
+          found = {"parts": "boot ui work", "arms": "qemu soft kvm", "rounds": "3", "bins": "", "windows": "", "loads": "", "emus": "", "tests": "", "speed": "", "mistakes": ""}
           for line in os.environ["MESSAGE"].splitlines():
               key, colon, value = line.partition(":")
               if colon and key.strip() in found:
@@ -75,7 +76,7 @@ jobs:
               assert re.fullmatch(r"[A-Za-z0-9:,. =/_+-]*", value), (key, value)
           run = found["bins"] or os.environ["GITHUB_RUN_ID"]
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              out.write(f"settings={json.dumps(found)}\nparts={json.dumps(found['parts'].split())}\nbins={run}\nemus={found['emus']}\ntests={found['tests']}\nspeed={found['speed']}\n")
+              out.write(f"settings={json.dumps(found)}\nparts={json.dumps(found['parts'].split())}\nbins={run}\nemus={found['emus']}\ntests={found['tests']}\nspeed={found['speed']}\nmistakes={found['mistakes']}\n")
           print(found)
           PY
       - if: steps.plan.outputs.bins == github.run_id || steps.plan.outputs.emus
@@ -122,6 +123,7 @@ jobs:
           # No parts: say how each branch's tests went, and measure nothing.
           ONLY_TESTS: ${{ steps.plan.outputs.parts == '[]' && 'yes' || '' }}
           SPEED: ${{ steps.plan.outputs.speed }}
+          MISTAKES: ${{ steps.plan.outputs.mistakes }}
           ROUNDS: ${{ fromJSON(steps.plan.outputs.settings).rounds }}
         run: |
           mkdir -p more
@@ -144,6 +146,10 @@ jobs:
               elif [ -n "$ONLY_TESTS" ]; then echo "TESTS $name $package: FAILED"
               else exit 1; fi
             done
+            if [ -n "$MISTAKES" ]; then
+              # shellcheck disable=SC2086 # a list
+              scripts/x86-coherence-mistakes.sh $MISTAKES && echo "TESTS $name mistakes: passed" || echo "TESTS $name mistakes: FAILED"
+            fi
             if [ -n "$SPEED" ]; then
               made=$(cargo test --locked --release -p simee-emu-x86run --test speed --no-run --message-format json | jq -r 'select(.executable != null and .target.name == "speed").executable')
               cp "$made" "speed-$name"
