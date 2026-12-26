@@ -102,11 +102,12 @@ name and that screen's coordinates.
   Intel Macs or Windows yet, and no Android image has been booted on arm64 Linux with KVM.
 - Android on Linux without KVM, on simee's own CPU: three crashes are unexplained, in 345 rounds of continuous use of the
   API 36 Play Store image ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). Against the QEMU it replaces, it is slower
-  at starting programs from `adb shell`, at the first run of new code, at random memory loads and setting memory, at page
-  faults and `mprotect`, and at some Java work. Changing the guest's clock and the profiler don't work on it, as in QEMU.
+  at code that another process has run before, in a program that starts, at random loads in a large area of memory and at some interpreters,
+  and on some hosts at starting programs from `adb shell`. Changing the guest's clock and the profiler don't work on it, as in QEMU.
   `EMU_X86_BOARD=qemu` brings QEMU back for one release ([the limits](android.md#limits-of-simees-own-cpu)).
 - Android coverage: VM snapshots are the one AutoMobile harness tool that fails on API 36
-  ([the score](automobile-tool-matrix.md#harness-score)). Automotive and XR images have not been
-  booted.
+  ([the score](automobile-tool-matrix.md#harness-score)). Automotive and Android XR headset images boot, with KVM
+  and [without](android.md#images-tried-on-simees-own-cpu). Without it, on a slow host, the car and audio services of the API 34 and 35 Automotive images
+  can time out and take apps down.
 - iOS graphics debugging that lives in Xcode (view debugger, Instruments) is unchanged: use
   Xcode for it, against the same device.
