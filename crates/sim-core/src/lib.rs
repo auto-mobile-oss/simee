@@ -139,6 +139,7 @@ pub mod failure_feed;
 pub mod failure_group;
 pub mod host_art;
 pub mod host_config;
+pub mod host_ready;
 pub mod host_service;
 pub mod host_test;
 pub mod ips_feed;
