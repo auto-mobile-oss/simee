@@ -3344,7 +3344,8 @@ need it, and nothing makes them wait. Two things go wrong when the driver comes 
 - On a busy host, such as four devices starting at once, the boot never ends (#5423). The graphics
   allocator opens the GPU once, when it starts, and keeps a null connection if that fails. Its first
   allocation then crashes. init restarts it, but the composer's allocations keep failing, and
-  surfaceflinger aborts every 5 s.
+  surfaceflinger aborts every 5 s. The SDK emulator doesn't have this: its allocator uses the goldfish
+  pipe, whose driver `dlkm_loader` loads much earlier.
 - With a 6.12 kernel (API 37), the kernel's memory self-test (`test_meminit.ko`) holds `dlkm_loader` for
   1.7 to 3.8 s on any host (#4983). surfaceflinger aborts (`Could not initialize Vulkan RenderEngine!`)
   and init restarts it 5 s later.
