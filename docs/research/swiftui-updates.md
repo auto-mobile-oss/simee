@@ -158,6 +158,29 @@ times a second, so 20 is the count to expect:
 
 The older runtimes (watchOS and visionOS 26.5) weren't tried.
 
+## Skips
+
+A skip is an evaluation of a parent's body that wrote no new input for a child it already had. The
+trace says which node wrote which input, but it names a child's parent only as the child is made. Every
+view of an app that was running before the trace was made earlier, so `skips` read 0 for all of them
+until [#3283](https://github.com/auto-mobile-oss/simee/issues/3283). The snapshot the trace ends with
+has each node's inputs, and an indirect attribute there names the node it reads: a view's parent is the
+first body one of its inputs leads to.
+
+The sample's views in 4 s of a trace of the running app (iPhone 17, iOS 27.2, 2026-12-25), in which
+`RootView` ran 16 times:
+
+| View | Its input changes | Updates | Skips |
+| --- | --- | --- | --- |
+| `CounterLabel` | every tick | 16 | 0 |
+| `EighthLabel` | every 8th | 2 | 14 |
+| `Rows` | every 4th | 4 | 12 |
+| `StaticHeader`, `Spinner` | never | 0 | 16 |
+| `PublishedLabel` | never: it observes a model that changes every 2nd | 8 | 16 |
+| `ObservedLabel` | never: it reads a value that changes every 4th | 4 | 16 |
+
+A `List`'s rows have no body as their parent in the graph, so they have no skips.
+
 ## Modules
 
 A node type record in this runtime has `1` its id, `2` the computing type's name, `3` the value
@@ -297,7 +320,7 @@ pass, or without commits the passes that begin within 8 ms of each other); `exac
 
 | Field | iOS | Why |
 | --- | --- | --- |
-| `skips` | null; with `skips: true`, parent evaluations that wrote no new input for an existing child | SwiftUI keeps no count of its own: read from the level 3 trace's input writes ([#733](https://github.com/auto-mobile-oss/simee/issues/733)); fixture-tested on synthetic traces, not yet checked against a device |
+| `skips` | null; with `skips: true`, parent evaluations that wrote no new input for an existing child | SwiftUI keeps no count of its own: read from the level 3 trace's input writes ([#733](https://github.com/auto-mobile-oss/simee/issues/733)); checked against the sample on a device ([Skips](#skips)) |
 | `file`, `line` | the app's views: the file and line of their `var body`, from the build's dSYM; null with the reason in `limits` without one, for a stripped build, a framework's view, a type local to a function, a body in a constrained extension or another module's extension, and a name two of the app's types share (two files' private types of one name included); only types with a SwiftUI `View` conformance count | The trace has type names only, so each name's `body` getter is looked up in the app's symbols ([Source locations](#source-locations), [#734](https://github.com/auto-mobile-oss/simee/issues/734)). Tested with stand-in tools and against the real ones on a host `swiftc -g` build; not yet checked on a device |
 | `causes`, `cause` | empty and null for `trace`; with `causes: true`, classes (`@self (parent V)`, `@self`, `dynamic property #id`, `observation`, `initial evaluation`), and `cause` counts each update's own (`parent`, `dynamic_property`, `observation`, `initial`, `unknown`, or classes joined by `+`) | Read from the type of the input written ([#735](https://github.com/auto-mobile-oss/simee/issues/735)): an `_External` input is a dynamic property, any other is `@self`, a `41` is observation. `@State`, `@StateObject` and `@ObservedObject` are one class: on the sample, RootView's `__tick` (9056), `__target` (9084), `_model` (9112, the `@StateObject`) and `__observed` (9140), and PublishedLabel's `@ObservedObject` `_model` (22752), are all `_External` nodes of value type `()`, written alike (telling them apart needs `AG_TRACE=7`'s creation stacks, not built). A `TimelineView` writes its child's input outside any body: `@self` with no parent (PulseDot). Names (`__tick`, `_model`, `\Observed.value`) aren't in the trace; `instruments` names them. Device check, 2026-12-10, iPhone 17, iOS 27.2 (24B8117), 22 s of the sample at `AG_TRACE=3 -autodrive 1 -printChanges 1 -rows 200`, per update against `_printChanges`: 1600 of 1947 agree (82.2 %); the 346 misses that are first evaluations (`initial` here, `@self` there: all 343 of `Row`'s, which are new list cells, and one each of `EighthLabel`, `ObservedLabel`, `StaticHeader`) left aside, 1600 of 1601 (99.9 %); the one other is a `Spinner` toggle that also had its parent write a new input (`dynamic_property+parent`, where `_printChanges` says `__on`). Every other view agreed on every update. `_printChanges` lost its last lines when the app was terminated (stdout unflushed: 1337 PulseDot lines, 1382 evaluations in the trace), so the trace's tail is not compared |
 | `frames` | the app's Core Animation `Commit` signposts in the trace's span; null with the reason in `limits` when the device's `log stream` didn't run | Commits, not yet confirmed as displayed frames: `limits` says commits may outnumber them. `per_frame` is keyed by commit ([Frames](#frames), [#736](https://github.com/auto-mobile-oss/simee/issues/736)) |
