@@ -1109,6 +1109,40 @@ mod tests {
         });
     }
 
+    /// The first write takes the block away, and the page's marks. So the second finds nothing to do, but the vCPU may still be in the block.
+    #[test]
+    fn a_device_waits_for_who_is_in_a_block_that_another_write_took_away() {
+        let mut r = Rig::new(2);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
+        let code = r.inner.code().expect("a translator");
+        let cache = &code.translator.cache;
+        let unit = Unit { code: vec![0xcc; 64], source_len: 64, exits: Vec::new(), points: Vec::new(), outer: None };
+        let key = Key { pc: 8 << 12, frame: 8 << 12, mode: kernel().code_mode() };
+        let source = cache.watch(key.frame, 1).clear(cache, &r.inner.grace, None, &code).wait(cache, &code);
+        cache.publish(&source, &key, None, &unit, &code).expect("room");
+        let machine = Machine { inner: Arc::new(r.inner), alarm: None };
+        let (inside, bell) = (machine.inner.grace.enter(1).expect("no step"), &machine.inner.mail[1].bell);
+        let cache = &machine.inner.code().expect("a translator").translator.cache;
+        std::thread::scope(|s| {
+            let first = s.spawn(|| machine.ram_written(8 << 12, 4));
+            while !bell.is_rung() || cache.watched(8 << 12) != 0 {
+                std::thread::yield_now();
+            }
+            let second = s.spawn(|| machine.ram_written(8 << 12, 4));
+            // Long enough for one that doesn't wait. One that does passes however long this is.
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            while !second.is_finished() && std::time::Instant::now() < until {
+                std::thread::yield_now();
+            }
+            let waits = [&first, &second].map(|device| !device.is_finished());
+            // Before anything can fail, or the devices would wait for good.
+            drop(inside);
+            assert_eq!(waits, [true, true], "one went on, and the block still runs");
+        });
+        // Now that nobody is in there, nobody is waited for.
+        machine.ram_written(8 << 12, 4);
+    }
+
     #[test]
     fn a_store_beside_code_is_let_through_once() {
         const CODE: u64 = 0x8_0000;

@@ -17,7 +17,9 @@ impl Code<'_> {
 
     /// Returns once no vCPU can still be in one of the blocks. `cpu` as for `emu_x86cache::Grace::start`.
     pub fn settle(&self, removed: &Removed, cpu: Option<usize>) {
-        removed.start(&self.inner.grace, cpu).wait(&|c| self.poke(c));
+        if removed.has_told() {
+            self.translator.cache.settle(&self.inner.grace, cpu, &|c| self.poke(c));
+        }
     }
 
     /// Whether the vCPU may go back to its block and make one store of `len` bytes at `at`, in RAM, itself. See
@@ -29,10 +31,10 @@ impl Code<'_> {
     /// A device stored there, and nobody has told the guest yet. The length may be the guest's.
     pub fn ram_written(&self, at: u64, len: u64) {
         let stored = |at, len| {
-            let removed = self.store(at, len, || ());
-            if removed.has_told() {
-                self.settle(&removed, None);
-            }
+            // Not waited for by its `Removed`, but by the cache's count, which has these blocks too. So it also waits when it found none:
+            // another store may have taken them away just now, and still wait for a vCPU that is in one.
+            let _ = self.store(at, len, || ());
+            self.translator.cache.settle(&self.inner.grace, None, &|c| self.poke(c));
         };
         // Nearly every one is a few bytes of RAM without code: two looks at the page's marks, and no lock or list.
         if self.inner.memory.all_ram(at, len) {
