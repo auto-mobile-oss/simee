@@ -14,12 +14,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [0, 1, 2, 3, 4, 5, 6, 7]
+        replica: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: echo always | sudo tee /sys/kernel/mm/transparent_hugepage/shmem_enabled
-      - run: gcc -O2 -pthread -o tlb scripts/bench/tlb.c && ./tlb
+      - run: |
+          grep -m1 'model name' /proc/cpuinfo; uname -r
+          grep . /sys/kernel/mm/transparent_hugepage/{enabled,shmem_enabled} /sys/kernel/mm/transparent_hugepage/hugepages-*/{enabled,shmem_enabled}
+          gcc -O2 -pthread -o pages scripts/bench/pages.c && sudo ./pages
