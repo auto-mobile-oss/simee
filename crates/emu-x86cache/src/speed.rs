@@ -227,7 +227,7 @@ fn speed_link_invalidate_evict() {
     per("watch and publish, when the table is large", 270_000, started);
     loop {
         let started = Instant::now();
-        match cache.retire(32, &Nowhere) {
+        match cache.retire(32, &grace, &Nowhere) {
             0 => break,
             n => retired += n,
         }
@@ -236,7 +236,7 @@ fn speed_link_invalidate_evict() {
     println!("retiring {retired} blocks, 32 at a time: {most:.0} us at most");
     for _ in 0..4 {
         let started = Instant::now();
-        let _ = cache.evict(&grace.exclusive(None, &|_| ()), cache.evictions(), &Nowhere);
+        cache.evict(&grace, None, cache.evictions(), &Nowhere);
         // The first was retired.
         println!("evicting a region of 16 MiB (80,000 blocks): {:.2} ms", started.elapsed().as_secs_f64() * 1e3);
     }
@@ -369,9 +369,7 @@ fn vcpu(cpu: usize, cache: &Cache, grace: &Grace, host: &Memory, next: &AtomicU6
             did.others.note(&mut before);
             match made {
                 Err(Refused::Full(seen)) => {
-                    let stopped = grace.exclusive(Some(cpu), &|c| host.poke(c));
-                    let _ = cache.evict(&stopped, seen, host);
-                    drop(stopped);
+                    cache.evict(grace, Some(cpu), seen, host);
                     did.others.note(&mut before);
                 }
                 made => {
@@ -384,7 +382,7 @@ fn vcpu(cpu: usize, cache: &Cache, grace: &Grace, host: &Memory, next: &AtomicU6
         did.blocks += 1;
         if did.blocks.is_multiple_of(16) {
             let started = Instant::now();
-            cache.retire(32, host);
+            cache.retire(32, grace, host);
             let ns = started.elapsed().as_nanos() as u64;
             did.retiring.note(&mut before);
             (did.retires, did.retire_ns, did.longest_retire) = (did.retires + 1, did.retire_ns + ns, did.longest_retire.max(ns));

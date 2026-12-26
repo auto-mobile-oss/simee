@@ -14,7 +14,7 @@
 //! - `CodeMemory::{write_block, patch, serialize, entering, left}` and `Mark` (`crates/emu-x86run/src/code.rs`): [`Machine::write_block`],
 //!   [`Stage`], [`Machine::test`], [`Mark`]. The test is taken apart, each load and the instruction a step of its own;
 //! - `Area::{obey, set_jump, jump, reset_returns}` (`area.rs`), and `Area::{run, run_known, go}` (`enter.rs`): [`Machine::obey`],
-//!   [`Act::Known`], [`Machine::step`];
+//!   [`Act::Known`], [`Machine::step`], [`Vcpu::forgot`];
 //! - what a block does behind a call that came back (`emu-x86gen`'s "Exits"): `Vcpu::behind`;
 //! - `Vcpu::{translated, link}` (`crates/emu-x86soft/src/translate.rs`): [`Act::Find`];
 //! - the barrier of `Cache::link_all`, taken apart, and which links have to wait for one: [`Machine::link`] and [`Stage`]. The cache's own
@@ -41,9 +41,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
-use emu_x86cache::{
-    Block, BlockId, Cache, Claim, Evictions, Grace, Host as Code, Inside, Link, Linked, Patch, Polled, Refused, Source, Waiting,
-};
+use emu_x86cache::{Block, BlockId, Cache, Evictions, Grace, Host as Code, Inside, Link, Linked, Patch, Polled, Refused, Source, Waiting};
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{Exit, ExitKind, Key, Unit};
 use serde::{Deserialize, Serialize};
@@ -76,8 +74,9 @@ const UNNOTED: &str = "moved-unnoted";
 const NOTED_LATE: &str = "leave-test-late";
 /// Nor does who leaves it by a fault, though the signal handler's return may take the thread back.
 const FAULT: &str = "fault-unnoted";
-/// The cache doesn't take back the exits of a block that is forgotten already, though a call from it may still come back there.
-const DEAD_EXIT: &str = "dead-exit-kept";
+/// The stack of return addresses is emptied when an order is taken, and not again on the way out, though the vCPU may have gone on in a
+/// forgotten block and called there.
+const ONCE: &str = "returns-emptied-once";
 /// The order that an eviction gives leaves the stacks of return addresses as they are.
 const KEEPS: &str = "evict-keeps-returns";
 /// The handler for a full stack of return addresses goes straight back into the block.
@@ -210,20 +209,20 @@ const ONE_ORDER: &[Act] = &[
     Act::Store { v: 1, line: 1, gap: None },
     Act::Run { v: 0 },
 ];
-/// vCPU 0 is in block 0 when that is forgotten, and then the one its exit goes to. It calls from there, and comes out.
-const TWO_STORES: &[Act] = &[
+/// vCPU 0 has found block 0, and 1 has taken all blocks out of its region since. 0 takes the order for that, goes on to the block, and calls.
+const FOUND: &[Act] = &[
     Act::Translate { v: 1, line: 2 },
     Act::Step { v: 1, gap: None },
     Act::Enter { v: 0 },
     Act::Find { v: 0, line: 0 },
-    Act::Store { v: 1, line: 0, gap: None },
-    Act::Store { v: 2, line: 1, gap: None },
+    Act::Evict { v: 1 },
+    Act::Step { v: 1, gap: None },
+    Act::Step { v: 1, gap: None },
+    Act::Step { v: 1, gap: None },
     Act::Run { v: 0 },
     Act::Call { v: 0 },
-    Act::Poll { v: 0 },
-    Act::Step { v: 0, gap: None },
 ];
-/// vCPU 0 has called from block 0 and is outside. 1 begins an eviction.
+/// vCPU 0 has called from block 0 and is outside. 1 has taken all blocks out of its region, and can empty it.
 const CALLED: &[Act] = &[
     Act::Translate { v: 1, line: 2 },
     Act::Step { v: 1, gap: None },
@@ -235,6 +234,9 @@ const CALLED: &[Act] = &[
     Act::Step { v: 0, gap: None },
     Act::Leave { v: 0 },
     Act::Evict { v: 1 },
+    Act::Step { v: 1, gap: None },
+    Act::Step { v: 1, gap: None },
+    Act::Step { v: 1, gap: None },
 ];
 
 const PLANS: [Plan; 16] = [
@@ -252,7 +254,7 @@ const PLANS: [Plan; 16] = [
     plan("fresh", Kind::Amd, FRESH, Focus::Links, ON_THE_WAY),
     plan("forget", Kind::Amd, NO_ORDER, Focus::Forget, OUT_OF_CODE),
     plan("forget-order", Kind::Intel, LATE_ORDER, Focus::Forget, ONE_ORDER),
-    Plan { vcpus: 3, ..plan("dead-exit", Kind::Amd, DEAD_EXIT, Focus::Forget, TWO_STORES) },
+    plan("returns", Kind::Amd, ONCE, Focus::Forget, FOUND),
     plan("evict", Kind::Intel, KEEPS, Focus::Forget, CALLED),
 ];
 
@@ -404,7 +406,7 @@ pub enum Act {
         line: usize,
         gap: Option<Gap>,
     },
-    /// It begins an exclusive step, to evict.
+    /// It evicts, a block at a time, and waits for who may be in the region. The others go on.
     Evict {
         v: usize,
     },
@@ -509,7 +511,8 @@ enum Doing {
     Generated(usize, Source, u64),
     /// Its store to this line waits for the others to leave the removed blocks.
     Removing(Waiting<'static>, usize, u64),
-    Claiming(Claim<'static>, Evictions),
+    /// Whether it has taken all of the region's blocks out, and waits.
+    Evicting(bool, Evictions),
     /// Not in translated code, and with the block it goes to next, if it knows.
     Runtime(Option<Block>),
     /// Planted: it has serialized, and takes its orders next.
@@ -531,6 +534,8 @@ struct Vcpu {
     mark: Mark,
     jumps: [Option<Block>; LINES],
     returns: Vec<Block>,
+    /// `Area::forgot`: it took an order since it last left translated code, and may have gone on in one of those blocks, and called from there.
+    forgot: bool,
     /// It is where a call in its block came back: only a comparison, and the block's exit. The block may be forgotten.
     behind: bool,
     /// The exit it left through last, and the line that this goes to.
@@ -605,7 +610,6 @@ impl Code for Machine {
         let mut images = self.images.borrow_mut();
         let to = images.get(&p.to).map(|i| Block { id: i.id, entry: p.to });
         match images.range_mut(..=p.at).next_back() {
-            Some((_, image)) if self.planted(DEAD_EXIT) && image.dead && to.is_none() => {}
             Some((entry, image)) if p.at == entry + EXIT && (to.is_some() || p.to == entry + STUB) => image.goes.push((now, to)),
             _ => self.breach(fail("freed", format!("a patch at {:#x} to {:#x}, where there is no exit or no block", p.at, p.to))),
         }
@@ -652,6 +656,7 @@ impl Machine {
             mark: Mark { stored: 0, barriers: 0, cpu: None, wanted: true },
             jumps: [None; LINES],
             returns: Vec::new(),
+            forgot: false,
             behind: false,
             from: None,
             wants: None,
@@ -792,6 +797,23 @@ impl Machine {
         }
     }
 
+    /// The cache may have emptied a region in the call before this, where there had been `before` evictions.
+    fn after_emptying(&self, before: Evictions) {
+        if self.cache.evictions() != before {
+            let mut images = self.images.borrow_mut();
+            // Blocks have ascending numbers and regions are filled one after the other, so the first block is in the oldest.
+            let oldest = images.iter().min_by_key(|(_, i)| i.id.0).map(|(e, _)| e / REGION).expect("a region with blocks");
+            if images.iter().any(|(e, i)| e / REGION == oldest && !i.dead && self.cache.still_has(&self.asks, *e)) {
+                self.breach(fail("freed", format!("region {oldest} was emptied, and has blocks that weren't forgotten")));
+            }
+            images.retain(|e, _| e / REGION != oldest);
+            self.reused.set(self.reused.get() | 1 << oldest);
+            drop(images);
+            self.reach("a region evicted");
+        }
+        self.look_for_dead();
+    }
+
     fn cpu_of(&self, v: usize) -> usize {
         self.vcpus[v].borrow().on.expect("only a thread that runs does anything")
     }
@@ -849,6 +871,7 @@ impl Machine {
             cpu.jumps = [None; LINES];
             if self.returns_too[v].take() {
                 cpu.returns.clear();
+                cpu.forgot = true;
             }
             cpu.mark.wanted |= !self.planted(NO_ORDER) && !self.planted(LATE_ORDER);
             self.reach("an order obeyed");
@@ -940,7 +963,7 @@ impl Machine {
                     self.vcpus[v].borrow_mut().wants = Some((line, false));
                     Doing::Outside
                 }
-                Err(Refused::Full(seen)) => Doing::Claiming(self.grace.start_claim(Some(v)), seen),
+                Err(Refused::Full(seen)) => Doing::Evicting(false, seen),
                 Err(_) => Doing::Outside,
             },
             Doing::Removing(mut waiting, line, value) => {
@@ -950,25 +973,17 @@ impl Machine {
                     Doing::Removing(waiting, line, value)
                 }
             }
-            Doing::Claiming(mut claim, seen) => {
-                if claim.try_take(false) {
-                    claim.left().iter().for_each(|&c| self.poke(c));
-                }
-                match claim.try_finish() {
-                    Ok(stopped) => {
-                        self.evicting.set(true);
-                        let evicted = self.cache.evict(&stopped, seen, self);
-                        self.evicting.set(false);
-                        for gone in evicted.gone() {
-                            self.images.borrow_mut().retain(|e, _| !gone.contains(e));
-                            self.reused.set(self.reused.get() | 1 << (gone.start / REGION));
-                            self.reach("a region evicted");
-                        }
-                        self.look_for_dead();
-                        Doing::Outside
-                    }
-                    Err(claim) => Doing::Claiming(claim, seen),
-                }
+            Doing::Evicting(cleared, seen) => {
+                let before = self.cache.evictions();
+                self.evicting.set(true);
+                let done = if cleared {
+                    self.cache.finish_evict(self.grace, seen).is_some()
+                } else {
+                    self.cache.evict_step(seen, self.grace, self)
+                };
+                self.evicting.set(false);
+                self.after_emptying(before);
+                if cleared && done { Doing::Outside } else { Doing::Evicting(cleared || done, seen) }
             }
             Doing::Runtime(Some(to)) if self.planted(LATE_ORDER) && self.forget[v].get() => {
                 self.serialize(self.cpu_of(v));
@@ -989,11 +1004,19 @@ impl Machine {
                 // On an AMD host it may have been to blocks that are newer than its mark, on a CPU that an interrupt brought it to. They are on
                 // its stack of return addresses, or it goes on in one, and the CPU of its mark knows nothing of them. Before any system call.
                 let c = self.cpu_of(v);
-                let mark = &mut self.vcpus[v].borrow_mut().mark;
-                if self.kind == Kind::Amd && mark.cpu != Some(c) && !self.planted(UNNOTED) {
-                    mark.wanted = true;
+                let mut cpu = self.vcpus[v].borrow_mut();
+                if self.kind == Kind::Amd && cpu.mark.cpu != Some(c) && !self.planted(UNNOTED) {
+                    cpu.mark.wanted = true;
                 }
-                Doing::Runtime(then)
+                if std::mem::take(&mut cpu.forgot) {
+                    if !self.planted(ONCE) {
+                        cpu.returns.clear();
+                    }
+                    // Nor does it go on where it was.
+                    Doing::Runtime(None)
+                } else {
+                    Doing::Runtime(then)
+                }
             }
             other => other,
         };
@@ -1046,10 +1069,11 @@ impl Machine {
             Act::Fill => return self.fill(),
             Act::Retire { n, tell, gap } => {
                 self.gap.set(gap);
-                if self.cache.retire_some(n, tell, self) > 0 {
+                let before = self.cache.evictions();
+                if self.cache.retire_some(n, tell, self.grace, self) > 0 {
                     self.reach("blocks retired");
                 }
-                self.look_for_dead();
+                self.after_emptying(before);
                 self.gap.set(None);
                 return Ok(());
             }
@@ -1169,7 +1193,7 @@ impl Machine {
                 cpu.floor[line] = value;
                 cpu.doing = Doing::Removing(waiting, line, value);
             }
-            (Act::Evict { .. }, (true, ..)) => cpu.doing = Doing::Claiming(self.grace.start_claim(Some(v)), self.cache.evictions()),
+            (Act::Evict { .. }, (true, ..)) => cpu.doing = Doing::Evicting(false, self.cache.evictions()),
             (Act::Leave { .. }, (_, true, _)) => (cpu.inside, cpu.doing) = (None, Doing::Outside),
             (Act::Answer { .. }, (_, true, _)) => {
                 if self.poked[v].take() {
@@ -1319,7 +1343,7 @@ impl Host for MachineHost {
                 Doing::Outside => "outside".to_string(),
                 Doing::Generated(line, _, value) => format!("generated line {line} from store {value}"),
                 Doing::Removing(_, line, value) => format!("waits after store {value} to line {line}"),
-                Doing::Claiming(..) => "claiming".to_string(),
+                Doing::Evicting(cleared, _) => if *cleared { "waits to empty a region" } else { "evicting" }.to_string(),
                 Doing::Runtime(to) => format!("in the runtime, next {:?}", to.map(|b| b.id.0)),
                 Doing::Obeying(to) => format!("obeying, next {}", to.id.0),
                 Doing::Testing(to, read) => format!("on its way to {}: {read:?}", to.id.0),
@@ -1431,7 +1455,15 @@ impl Test for SerializeTest {
                         }
                     }
                 }
-                Doing::Removing(..) | Doing::Claiming(..) => add(12, Act::Step { v, gap: None }),
+                Doing::Removing(..) => add(12, Act::Step { v, gap: None }),
+                Doing::Evicting(cleared, _) => {
+                    add(12, Act::Step { v, gap: None });
+                    for w in between(Some(v)).into_iter().filter(|_| !cleared) {
+                        for after in [After::Patch, After::Forget] {
+                            add(3, Act::Step { v, gap: Some(Gap { after, w, n: 3 }) });
+                        }
+                    }
+                }
                 Doing::Linking(..) => {
                     add(12, Act::Step { v, gap: None });
                     add(6, Act::Run { v });

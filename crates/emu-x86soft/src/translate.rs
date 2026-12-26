@@ -30,9 +30,13 @@ const PAGE: u64 = 4096;
 const SOURCE: usize = 1024;
 /// What it gets at first. Nearly every block is far shorter, and one that isn't is made again from [`SOURCE`].
 const FIRST: usize = 256;
-/// How often old blocks are cleared away, and how many at a time, so that an eviction stops everybody for less.
-const RETIRE_EVERY: u64 = 4;
-const RETIRE: usize = 8;
+/// How often old blocks are cleared away, and how many at a time. That begins when the newest region is half full, so exactly twice as many as
+/// are made would clear the oldest one just when its room is needed. After that every vCPU still has to poll once before the region can be
+/// emptied ([`Cache::retire`]), or whoever needs the room waits for them. With 2.5 times as many a tenth of a region is left for that, 1.6 MiB
+/// of the 16. A test asks for half of it.
+/// Each time is one hold of the lock.
+const RETIRE_EVERY: u64 = 8;
+const RETIRE: usize = 20;
 /// How many links a vCPU makes at a time where every CPU has to serialize first, and how often one of them is taken before the vCPU
 /// doesn't wait for more.
 const LINKS: usize = 64;
@@ -601,10 +605,8 @@ impl Vcpu<'_> {
                 match cache.publish_across(&source, key, page, across.map(|(next, page, ..)| (next, *page)), &ahead.unit, &code) {
                     Ok(_) => break,
                     Err(Refused::Full(seen)) => {
-                        // Nobody is in there, and whoever comes back forgets the way first. Of several vCPUs that found
-                        // it full, one makes room.
-                        let stopped = grace.exclusive(cpu, &|c| code.poke(c));
-                        bus.counters.evictions += u64::from(!cache.evict(&stopped, seen, &code).gone().is_empty());
+                        // Clearing didn't keep up. Of several vCPUs that found it full, one makes room.
+                        cache.evict(grace, cpu, seen, &code);
                     }
                     Err(_) => return Made::NotNow,
                 }
@@ -612,8 +614,9 @@ impl Vcpu<'_> {
             bus.counters.blocks += 1;
             ahead.made += 1;
             if ahead.made.is_multiple_of(RETIRE_EVERY) {
-                cache.retire(RETIRE, &code);
+                cache.retire(RETIRE, grace, &code);
             }
+            bus.counters.evictions += u64::from(cache.take_evictions());
             Made::Block
         })
     }
@@ -654,8 +657,11 @@ fn enter_page(area: &mut Area, place: &Place, id: PageId, block: Block) {
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::Relaxed;
 
     use emu_hvf::{GuestRam, RamRange};
+    use emu_x86cache::{Grace, Polled};
     use emu_x86cpu::{Segment, efer, seg};
     use emu_x86interp::{Env, Flush};
     use emu_x86walk::{ACCESSED, By, DIRTY, PAGE_SIZE, PRESENT, USER, WRITABLE};
@@ -1092,7 +1098,7 @@ mod tests {
             let source = cache.watch(key.frame, 1).clear(cache, &r.inner.grace, None, &code).wait(cache, &code);
             cache.publish(&source, &key, None, &unit, &code).expect("room");
         }
-        assert_eq!(cache.retire(1, &code), 1);
+        assert_eq!(cache.retire(1, &r.inner.grace, &code), 1);
         let machine = Machine { inner: Arc::new(r.inner), alarm: None };
         let (inside, bell) = (machine.inner.grace.enter(1).expect("no step"), &machine.inner.mail[1].bell);
         std::thread::scope(|s| {
@@ -1139,6 +1145,48 @@ mod tests {
         assert_eq!(code.store(CODE, 1, || ()).gone().len(), 1);
         let _ = code.translator.cache.watch(CODE & !(PAGE - 1), 1).clear(&code.translator.cache, &code.inner.grace, Some(0), &code);
         assert!(matches!(fill(0x800, Some(8)), Filled::No), "the block is gone");
+    }
+
+    /// Notes only that the vCPUs were asked to poll.
+    struct Asked(AtomicBool);
+    impl Host for Asked {
+        fn write(&self, _: BlockId, _: u32, _: &[u8]) {}
+        fn patch(&self, _: Patch) {}
+        fn serialize(&self) {}
+        fn forget(&self, _: usize) {}
+        fn clear_write_tags(&self, _: usize, _: u64) {}
+        fn poke(&self, _: usize) {
+            self.0.store(true, Relaxed);
+        }
+    }
+
+    /// A vCPU that stays in translated code, and polls only a twentieth of a region after it was asked, keeps nobody waiting: [`RETIRE`].
+    #[test]
+    fn old_blocks_are_cleared_away_early_enough_for_a_slow_vcpu() {
+        const REGION: u64 = 4096;
+        let grace = Grace::new(2);
+        let cache = Cache::new(64 << 20, 4096, 2).expect("room");
+        let host = Asked(AtomicBool::new(false));
+        let unit = Unit { code: vec![0xcc; 1 << 10], source_len: 64, exits: Vec::new(), points: Vec::new(), outer: None };
+        let slow = grace.enter(1).expect("no step");
+        let mut asked = None;
+        for n in 0..20 * REGION {
+            let key = Key { pc: n * 64, frame: (n / 64) << 12, mode: kernel().code_mode() };
+            let source = cache.watch(key.frame, !0).clear(&cache, &grace, None, &host).wait(&cache, &host);
+            let made = cache.publish(&source, &key, None, &unit, &host);
+            assert!(made.is_ok(), "block {n}: {made:?}, asked to poll at block {asked:?}");
+            if (n + 1).is_multiple_of(RETIRE_EVERY) {
+                cache.retire(RETIRE, &grace, &host);
+            }
+            if host.0.swap(false, Relaxed) {
+                asked = Some(n);
+            }
+            if asked.is_some_and(|a| n >= a + REGION / 20) {
+                asked = None;
+                assert_eq!(slow.point(), Polled::GoOn);
+            }
+        }
+        assert_eq!(cache.take_evictions(), 5, "the last one before its room was needed");
     }
 
     /// Nobody tells its block when the second page changes, so it looks each time.

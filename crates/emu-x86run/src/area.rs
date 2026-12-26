@@ -268,6 +268,8 @@ pub struct Area {
     /// The [`Memory`] the entries' host pages come from; 0 before there are any.
     memory: u64,
     pub(crate) resume: Option<Resume>,
+    /// It took an order to forget blocks since it last left translated code, and may have gone on in one of them.
+    pub(crate) forgot: bool,
     /// What [`Area::learn_calls`] last went by.
     calls: Option<[u64; 6]>,
     pub(crate) here: Box<fault::Here>,
@@ -330,6 +332,7 @@ impl Area {
             both: (1 << VIEWS) - 1,
             memory: 0,
             resume: None,
+            forgot: false,
             calls: None,
             here: Box::new(here),
             code: 0,
@@ -482,6 +485,8 @@ impl Area {
             if orders.forget {
                 self.clear_jumps();
                 self.reset_returns();
+                // It may go on in one of those blocks, and a call there puts an address of theirs on the stack: see `go`.
+                self.forgot = true;
                 // Links were taken away, which the CPU may have fetched. After the order was taken: it is stored after they were.
                 self.mark.wanted = true;
             }

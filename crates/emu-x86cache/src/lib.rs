@@ -22,7 +22,7 @@
 //!         // read the bytes, generate, with the page's number
 //!         match cache.publish(&source, &key, page, &unit, host) {
 //!             Ok(_) => // once more
-//!             Err(Refused::Full(seen)) => // cache.evict(&grace.exclusive(..), seen, host), and publish again
+//!             Err(Refused::Full(seen)) => // cache.evict(&grace, Some(cpu), seen, host), and publish again
 //!             Err(_) => // interpret an instruction
 //!         }
 //!     }

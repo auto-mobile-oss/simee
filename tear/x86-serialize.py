@@ -39,8 +39,8 @@ def link(a, b, amd, bugs):
 
 def forget(blocks, links):
     """Out of the table, the links to them taken back, every vCPU told, and then no vCPU may still be there (`Removed::start`).
-    `Cache::evict` tells them again while all are outside, and only then is there room for other code."""
-    return [*[("drop", b) for b in blocks], *[("link", a, None) for a in links], ("order",), ("wait",), ("evict",)]
+    After that there is room for other code (`Cache::evict`), while they run."""
+    return [*[("drop", b) for b in blocks], *[("link", a, None) for a in links], ("order",), ("wait",)]
 
 
 def programs(amd, bugs):
@@ -57,8 +57,7 @@ def programs(amd, bugs):
     yield "N to M is first", n + m + to("N", "M") + to(OLD, "N")
     yield "a region written again", n + to(OLD, "N") + forget("N", OLD) + new("P", 1) + to(OLD, "P")
     yield "an order after another", n + to(OLD, "N") + [("order",)] + forget("N", OLD)
-    # `Cache::retire` waits for nobody. So who is in N may stay, and its calls come back there, after M is gone too: the cache takes back a
-    # dead block's exit like any other.
+    # `Cache::retire` waits for nobody, so who is in N may stay. The cache takes back a dead block's exit like any other.
     dead_exit = [] if "dead-exit-kept" in bugs else ["N"]
     yield "a dead block's exit", n + m + to("N", "M") + [("drop", "N"), ("order",)] + forget("M", dead_exit)
     yield "a region written again, no link", n + forget("N", "") + new("P", 1)
@@ -104,13 +103,13 @@ def search(steps, amd, bugs):
     # t: the other's steps so far. ser: when each CPU last serialized. shown: (CPU, block) that a link has shown it. on: a CPU, or
     # I (interrupted) or S (asleep, which is worse, so where it may sleep nothing interrupts it). pc. cur: the block it is in, or goes to. mark: the last serialize's (blocks, barriers, CPU,
     # wanted). regs: the test's (barriers, CPU, blocks). jump, back: a block in the jump cache and one on the return stack. told: an order to forget
-    # waits. rest: it can't be in anything that was dropped before the last order.
-    start = (0, (0, 0), frozenset(), 0, "away", None, (0, 0, None, True), (0, None, 0), None, None, False, True)
-    names = ("t", "ser", "shown", "on", "pc", "cur", "mark", "regs", "jump", "back", "told", "rest")
+    # waits. rest: it can't be in anything that was dropped before the last order. forgot: it took an order since it was last out of the code.
+    start = (0, (0, 0), frozenset(), 0, "away", None, (0, 0, None, True), (0, None, 0), None, None, False, True, False)
+    names = ("t", "ser", "shown", "on", "pc", "cur", "mark", "regs", "jump", "back", "told", "rest", "forgot")
     came, todo = {start: None}, deque([start])
 
     def nexts(s):
-        t, ser, shown, on, pc, cur, mark, regs, jump, back, told, rest = s
+        t, ser, shown, on, pc, cur, mark, regs, jump, back, told, rest, forgot = s
 
         def to(**k):
             return tuple(k[n] if n in k else v for n, v in zip(names, s, strict=True))
@@ -134,12 +133,9 @@ def search(steps, amd, bugs):
             step = steps[t]
             name = "other: " + " ".join(map(str, step))
             if step[0] == "order":
-                yield name, to(t=t + 1, told="all", rest=pc == "away")
+                yield name, to(t=t + 1, told="jumps" if "evict-keeps-returns" in bugs else "all", rest=pc == "away")
             elif step[0] == "hit" and on == step[1]:
                 yield name, to(t=t + 1, ser=tuple(w.good[t] if i == on else x for i, x in enumerate(ser)), shown=fresh(on)["shown"])
-            elif step[0] == "evict":
-                if pc == "away":
-                    yield name, to(t=t + 1, told=told or ("jumps" if "evict-keeps-returns" in bugs else "all"))
             elif step[0] != "wait" or rest:
                 yield name, to(t=t + 1)
 
@@ -177,7 +173,8 @@ def search(steps, amd, bugs):
                 yield "looks for orders", to(pc="obey")
         elif pc == "obey":
             if told:
-                yield "takes the order", to(pc="took", told=False, jump=None, back=None if told == "all" else back)
+                every = told == "all"
+                yield "takes the order", to(pc="took", told=False, jump=None, back=None if every else back, forgot=every)
             else:
                 yield "has no order", to(pc="test")
         elif pc == "took":
@@ -224,7 +221,10 @@ def search(steps, amd, bugs):
                     yield f"faults, and is back in {cur} on CPU {c}", arrive(cur, on=c)
         elif pc == "out":
             note = mark[2] != on and "moved-unnoted" not in bugs
-            yield "is out", to(pc="in", mark=wanted if note else mark)
+            # It may have gone on in a forgotten block after the order, and called there. Nor may it go back into that.
+            put = back if not forgot or "returns-emptied-once" in bugs else None
+            stay = cur if not forgot or "resumes-after-order" in bugs else None
+            yield "is out", to(pc="in", mark=wanted if note else mark, back=put, cur=stay, forgot=False)
 
     while todo:
         s = todo.popleft()
@@ -252,8 +252,11 @@ BUGS = {
     "obey-before-order": BOTH,
     "fresh-is-exempt": BOTH,
     "handler-goes-back": BOTH,
-    "dead-exit-kept": BOTH,
+    # With the return stack emptied on the way out too, nobody comes back to a dead block after its order, so its exit does no harm.
+    "dead-exit-kept": (),
     "evict-keeps-returns": BOTH,
+    "returns-emptied-once": BOTH,
+    "resumes-after-order": BOTH,
     "moved-unnoted": ("amd",),
     "fault-unnoted": ("amd",),
     "leave-test-late": ("amd",),

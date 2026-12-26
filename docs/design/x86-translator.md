@@ -295,6 +295,12 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   6975P-C, four alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51848914956, 2026-12-25): the first boot took 70.7 s (70.0 to 72.5)
   against 72.0 (71.2 to 72.7), the second 36.6 (36.5 to 37.7) against 37.2 (36.3 to 38.0). That is inside the spread, and starting programs
   took as long. `work/4837-jump-index`.
+- **A chunk of 64 KiB for each vCPU's new code**, filled without the cache's lock: a boot with 4 vCPUs gained 3%, and one with 1 vCPU lost 3%. API 36
+  to completed on an EPYC 9V74, five alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51857899337, 2026-12-25): with 4 vCPUs 45.6 s (45.0 to
+  46.1) against 47.0 (46.7 to 47.8), with 1 vCPU 79.9 (79.7 to 83.2) against 77.6 (75.9 to 78.8). An EPYC 7763 and a Xeon 8573C showed the same two
+  signs. Most of the gain isn't the lock but where the code is. On an EPYC 7763 with 4 vCPUs (run 51863034736, five rounds) the chunks took 49.4 s,
+  chunks written under the lock 50.3, and one place for all 51.9. That two vCPUs' code shares cache lines is not why: another's code from the next
+  line on took 51.9 too. It is 335 lines more in the sources and 660 in tests and models, for records that no longer come in the order of their addresses. `work/4838-chunks`.
 - **A larger code cache.** Evictions are the largest reason why blocks are translated again. A first boot of API 36 with 4 vCPUs made 3.27 million
   for 1.51 million places in the guest's memory (counted, one boot, EPYC 7763, with user code at several addresses in shared blocks, run
   51888021550):
@@ -350,10 +356,14 @@ entered by the jump cache when that has it.
   already, from `-thp`: with `-thp off` a boot with 4 vCPUs took 52.3 s in place of 51.3 (run 51867730812).
 - **256 MiB** by default, committed as used, in 16 regions. QEMU translated 1.65 million blocks in a boot, about 1 GB
   (software-mode-profile.md section 4). At 266 bytes a block (measured over a libc, 4.0 instructions a block, half of the bytes in line), 256 MiB holds a million.
-- **Eviction**: the oldest region, whole. Everything stops, links into it are removed, return stacks and jump caches are
-  cleared, and it is reused. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is done
-  8 at a time, after every 4th new block, once the newest region is half full, while the vCPUs run (`Cache::retire`). Of the vCPUs that find
-  the cache full at the same time, the first evicts, and the others find that somebody has.
+- **Eviction**: the oldest region, whole, while the vCPUs run. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is
+  done 20 at a time, after every 8th new block, once the newest region is half full (`Cache::retire`): out of the table, and links to them and
+  from them taken away. That is 2.5 times as many as are made, so that a tenth of a region is left for the wait that follows.
+  After the last one every vCPU is told to clear its return stack and jump cache, and those that are in translated code then are noted. One that
+  takes that order and goes on in an old block clears its return stack once more on the way out. When each of
+  them has polled or left once, nobody can be in the region or get there, and it is reused. The next `retire` notices that;
+  a vCPU waits only when the cache is full before that, and it alone. Of several that find the cache full at the same time, the first evicts, and the
+  others find that somebody has.
 - **One lock, held briefly.** Who changes something takes it. Many short holds in a row keep the others out as long as one long hold does, for who
   unlocks and locks again is there before who has to wake up (measured), so the retirement is spread over the new blocks. The vCPUs are told to
   forget once for 500 retired blocks, since that costs each its jump cache. Until then the blocks' pages keep their marks, and a store to one of
@@ -362,7 +372,8 @@ entered by the jump cache when that has it.
   no faster than 8 after every 4th.
 - **What is only read takes no lock**: a block by its key (a table), and by a host offset its number, its points, whether it is still there, and its
   page's number (`Index`). That one is only added to, for each region: records and points in segments of `OnceLock`, and a count that is stored
-  last. A removed block's record stays, marked dead before `removals` changes and before a mark goes. A region is emptied only when nobody is inside.
+  last. A removed block's record stays, marked dead before `removals` changes and before a mark goes. A region is emptied only when no vCPU can
+  still have an offset in it.
 - **New code, and links taken away**: a CPU may have old bytes of the code cache, fetched ahead, until it executes a serializing instruction
   (SDM volume 3A, 11.1.3; APM volume 2, 7.6.1). Section 4.1 is how every way to new code has one.
 - **Translate at first execution.** Interpreting first would need to win back more than a translation costs, and how
@@ -386,7 +397,11 @@ bytes behind it before the next is stored there. To stop every CPU for each bloc
   serialized. Links to newer ones wait in a list of the vCPU's; when it has 64, or one of them was taken 8 times, the vCPU notes the newest block's
   number, raises `serialized`, calls `membarrier(SYNC_CORE)` without the lock, and links what is still there.
   That a link has to wait is said without the lock, from a copy of the number that it goes by. A copy that is behind has a link wait for longer, and one is
-  made only after another look, under the lock.
+  made only after another look, under the lock. In a second boot of API 36 with 4 vCPUs 6.2 of 7.7 million asked for one that had to wait (counted, Xeon
+  8573C, run 51896388254). Without the lock for those, boots to completed, in alternated rounds with `EMU_TIMEOUT_MULTIPLIER=10` (2026-12-26), medians
+  and ranges: with 4 vCPUs 34.0 s (31.5 to 34.3) against 34.7 (34.3 to 34.8), and 4.1 s in place of 5.7 of waiting for the lock, summed over the vCPUs
+  (Xeon 6975P-C, 5 rounds, run 51897172739). With one vCPU no difference: 86.1 s both (80.7 to 91.0, and 81.1 to 95.6; Xeon 8573C, 20 rounds, run
+  51899408360), after 53.5 against 52.9 in the first run's 5.
 
 Why a vCPU can't find a block and go in with a `stored` from before it: the block's number is `stored`'s value when it was published, less one. It remembers a
 smaller one, so the block isn't from before it.
@@ -395,8 +410,8 @@ smaller one, so the block isn't from before it.
 |---|---|
 | A block that was looked up | its number |
 | The jump cache | filled only by the vCPU, with a block it found: `wanted` from then on |
-| The return stack, a landing, a stub | in a block that the vCPU was in, and an order to forget empties the stack |
-| Back in after an access that missed, or a poll | the test is on this way too |
+| The return stack, a landing, a stub | in a block that the vCPU was in. An order to forget empties the stack when it is taken, and again when the vCPU leaves translated code: until then it may go on in a forgotten block, and call from there |
+| Back in after an access that missed, or a poll | the test is on this way too. After an order to forget there is no way back in: the block may be a forgotten one, and a call from there would leave its address on the stack |
 | A link | `membarrier` for a thread that was running; `serialized` for one that slept, as it is raised before the call |
 | A link that was taken away, fetched before | leads to the old block, which stays until everybody was out; the next poll takes the order |
 | A thread on another CPU | outside translated code the CPU's number; inside there is no system call, so it moves by an interrupt or a fault and comes back by `IRET`, which serializes |
@@ -878,13 +893,15 @@ impl Cache {
     /// inside a block goes on there only if `find` still has the block.
     pub fn store<T>(&self, at: u64, len: u64, host: &dyn Host, write: impl FnOnce() -> T) -> (T, Removed);
     pub fn written(&self, frame: u64, lines: u64, host: &dyn Host) -> Removed;
-    /// Forgets up to `most` blocks of the region that goes next, so that `evict` stops everyone for less time.
-    pub fn retire(&self, most: usize, host: &dyn Host) -> usize;
+    /// Forgets up to `most` blocks of the region that goes next, and empties it once every vCPU has polled since the last was forgotten.
+    pub fn retire(&self, most: usize, grace: &Grace, host: &dyn Host) -> usize;
     /// Whether `find` still has the block whose code holds a host offset.
     pub fn still_has(&self, inside: &Inside<'_>, host: u32) -> bool;
     pub fn evictions(&self) -> Evictions;
-    /// Empties the oldest region. Nothing, if there was another eviction since `seen`.
-    pub fn evict(&self, stopped: &Exclusive<'_>, seen: Evictions, host: &dyn Host) -> Removed;
+    /// How many regions were emptied since the last call.
+    pub fn take_evictions(&self) -> u32;
+    /// Empties the oldest region and says where it is. `None` if there was another eviction since `seen`. Waits for the others to poll once.
+    pub fn evict(&self, grace: &Grace, cpu: Option<usize>, seen: Evictions, host: &dyn Host) -> Option<Range<u32>>;
     /// The guest instruction and flags at a host offset.
     pub fn point(&self, inside: &Inside<'_>, host: u32) -> Option<(Key, Point)>;
 }

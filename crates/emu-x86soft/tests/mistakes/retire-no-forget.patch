@@ -2,11 +2,17 @@ Found by: coherence smc_of_untold_blocks
 
 --- a/crates/emu-x86cache/src/cache.rs
 +++ b/crates/emu-x86cache/src/cache.rs
-@@ -470,7 +470,7 @@ impl Cache {
-         }
-         let blocks = books.clear_out(&self.table, most, false, host);
-         if books.untold >= tell || books.untold > 0 && books.is_cleared() {
--            self.tell(&mut books, host);
+@@ -498,12 +498,12 @@ impl Cache {
+         if books.is_cleared() && books.going.is_none() {
+             // Whoever goes in from here on gets to none of the blocks. So only those that are inside now count.
+             // They are told, and then noted: one that isn't noted sees the order as it goes in.
+-            self.tell(books, host);
++            books.told();
+             let since = grace.now();
+             since.cpus().for_each(|c| host.poke(c));
+             books.going = Some(since);
+         } else if books.untold >= tell {
+-            self.tell(books, host);
 +            books.told();
          }
          blocks
