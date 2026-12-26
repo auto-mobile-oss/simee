@@ -11,6 +11,11 @@
 #   screenshot  `simee screenshot <udid> f.png` with SIMEE_SOCKET (forwarded to the server,
 #               SIMEE_REQUIRE_SERVER=1), the same with SIMEE_IN_PROCESS=1, and
 #               `xcrun simctl io <udid> screenshot f.png`
+#   half-scale JPEG  simee's two again as `simee screenshot <udid> f.jpg --scale 0.5` (simctl can't
+#               scale); each picture's size in KB is recorded too
+#   after a change  simee's two pictures through the server again, the clock in the status bar set to
+#               another minute before each: the server keeps the last picture of a screen that has
+#               not changed, so the rows above don't encode one there
 #   tap         `simee tap <udid> 600 2500` forwarded and in-process (simctl has no tap); on an
 #               iPhone 17 that point is the gap between the dock's icons, so nothing changes
 # Then stops the server and deletes the device.
@@ -72,18 +77,34 @@ for BENCH_ROUND in 0 $(seq 1 "$BENCH_ROUNDS"); do
   python3 -I - "$BENCH_ROUND" "$([ "$BENCH_ROUND" = 0 ] && echo 1 || echo "$calls")" "$BENCH_SIMEE" "$SOCK_DIR/s.sock" "$udid" "$png" >>"$out" <<'EOF'
 import os, subprocess, sys, time
 rnd, calls, simee, sock, udid, png = sys.argv[1], int(sys.argv[2]), *sys.argv[3:]
-base = {k: v for k, v in os.environ.items() if not k.startswith('SIMEE_')}
+jpg = png[:-3] + 'jpg'
+half = [simee, 'screenshot', udid, jpg, '--scale', '0.5']
+# The rest of the environment stays as serve_start's server has it: a server answers only a client with the same one.
+base = {k: v for k, v in os.environ.items() if k not in ('SIMEE_SOCKET', 'SIMEE_REQUIRE_SERVER', 'SIMEE_IN_PROCESS')}
 served = dict(base, SIMEE_SOCKET=sock, SIMEE_REQUIRE_SERVER='1')
 alone = dict(base, SIMEE_IN_PROCESS='1')
 arms = [
     ('simee via simee serve', 'screenshot, ms', served, [simee, 'screenshot', udid, png]),
     ('simee in its own process', 'screenshot, ms', alone, [simee, 'screenshot', udid, png]),
     ('simctl', 'screenshot, ms', base, ['xcrun', 'simctl', 'io', udid, 'screenshot', png]),
+    ('simee via simee serve', 'half-scale JPEG, ms', served, half),
+    ('simee in its own process', 'half-scale JPEG, ms', alone, half),
+    ('simee via simee serve', 'screenshot after a change, ms', served, [simee, 'screenshot', udid, png]),
+    ('simee via simee serve', 'half-scale JPEG after a change, ms', served, half),
     ('simee via simee serve', 'tap, ms', served, [simee, 'tap', udid, '600', '2500']),
     ('simee in its own process', 'tap, ms', alone, [simee, 'tap', udid, '600', '2500']),
 ]
+minute = 0
 for _ in range(calls):
     for arm, metric, env, argv in arms:
+        picture = argv[3] if argv[1] == 'screenshot' else png if arm == 'simctl' else None
+        if 'after a change' in metric:
+            minute += 1
+            clock = f'9:{(int(rnd) * 2 * calls + minute) % 60:02}'
+            subprocess.run(['xcrun', 'simctl', 'status_bar', udid, 'override', '--time', clock], check=True)
+            time.sleep(0.5)
+        if picture and os.path.exists(picture):
+            os.unlink(picture)
         t = time.perf_counter()
         r = subprocess.run(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         ms = (time.perf_counter() - t) * 1000
@@ -91,6 +112,8 @@ for _ in range(calls):
         if r.returncode:
             print(f'{arm} {argv[1]}: {r.stderr.decode().strip()}', file=sys.stderr)
         print(f'{rnd}\t{arm}\t{metric}\t{value}\t{os.getloadavg()[0]:.2f}')
+        if picture and os.path.exists(picture) and 'after a change' not in metric:
+            print(f'{rnd}\t{arm}\t{metric[:-2]}KB\t{os.path.getsize(picture) / 1000:.0f}\t{os.getloadavg()[0]:.2f}')
 EOF
   bench_log "round $BENCH_ROUND done"
 done

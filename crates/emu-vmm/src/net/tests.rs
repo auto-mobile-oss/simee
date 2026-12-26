@@ -114,6 +114,29 @@ fn the_gateway_answers_arp_for_its_two_addresses_only() {
     assert!(next_frame(&mut n, Duration::from_millis(200), is_arp_reply).is_none());
 }
 
+/// API 30's `dhcpclient` on `eth0`, which had no address while nothing answered it. The link's
+/// address isn't traffic: `gsm data off` and `network loss 100` leave it.
+#[test]
+fn eth0_gets_its_address_by_dhcp_whatever_the_network_loses() {
+    let cut = Arc::new(AtomicBool::new(true));
+    let mut n = nat(Config { data_off: Some(cut), ..Config::default() });
+    let to_client = |f: &[u8]| f.get(36..38) == Some(&68u16.to_be_bytes()[..]);
+    for (kind, options, want) in [(1, vec![], 2), (3, vec![(50, &[10, 0, 2, 15][..]), (54, &[10, 0, 2, 2][..])], 5)] {
+        n.transmit(&dhcp::tests::client_frame(kind, Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, &options));
+        let reply = next_frame(&mut n, Duration::from_secs(5), to_client).expect("a DHCP reply");
+        let (kind, address, opts) = dhcp::tests::read(&reply);
+        assert_eq!((kind, address), (want, GUEST));
+        assert!(opts.contains(&(3, GW.octets().to_vec())) && opts.contains(&(6, DNS.octets().to_vec())), "{opts:?}");
+    }
+}
+
+#[test]
+fn a_nat_without_a_dhcp_server_stays_quiet() {
+    let mut n = nat(Config { dhcp: None, ..Config::default() });
+    n.transmit(&dhcp::tests::client_frame(1, Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, &[]));
+    assert!(next_frame(&mut n, Duration::from_millis(200), |_| true).is_none());
+}
+
 #[test]
 fn udp_reaches_the_host_and_replies_come_from_the_address_the_guest_used() {
     let server = UdpSocket::bind("127.0.0.1:0").expect("bind");

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use emu_hvf::GuestRam;
-use emu_x86cpu::{CpuState, Segment, Table, cr0, cr4, efer, seg};
+use emu_x86cpu::{CpuModel, CpuState, Segment, Table, cr0, cr4, efer, seg};
 use iced_x86::code_asm::*;
 use simee_emu_x86soft::{Board, Clock, Config, Counters, End, Engine, Machine, Message, host_model};
 
@@ -56,6 +56,8 @@ pub const EXIT: u32 = 0xf4;
 pub const ASK: u32 = 0x60;
 /// Reading a byte here gives [`Ports::told`].
 pub const TOLD: u32 = 0x61;
+/// Four bytes written there are the number of one of [`Ports::writes`], which a device then makes.
+pub const DEVICE: u32 = 0x70;
 
 pub struct Hosts;
 
@@ -64,6 +66,9 @@ impl Clock for Hosts {
         None
     }
 }
+
+/// What a device writes, and where.
+pub type Write = (u64, Vec<u8>);
 
 /// The devices.
 #[derive(Default)]
@@ -78,6 +83,8 @@ pub struct Ports {
     pub taken: Mutex<Vec<bool>>,
     /// What the test has to say to the guest. Not in memory: a run that is checked must find that as it was.
     pub told: AtomicU8,
+    /// What a device writes, and the memory it does that to.
+    pub writes: OnceLock<(Arc<GuestRam>, Vec<Write>)>,
     machine: OnceLock<Weak<Machine>>,
     asked: AtomicU64,
 }
@@ -113,6 +120,16 @@ impl Board for Ports {
         match u32::from(port) {
             SAY => self.said.lock().expect("no panic").push(from.iter().rev().fold(0, |all, b| all << 8 | u32::from(*b))),
             EXIT => self.machine().stop(),
+            DEVICE => {
+                let number = from.iter().rev().fold(0, |all, b| all << 8 | usize::from(*b));
+                // A guest that went astray may ask for anything.
+                if let Some((ram, writes)) = self.writes.get()
+                    && let Some((at, bytes)) = writes.get(number)
+                {
+                    ram.write(*at, bytes).expect("in RAM");
+                    self.machine().ram_written(*at, bytes.len() as u64);
+                }
+            }
             _ => {}
         }
     }
@@ -129,6 +146,24 @@ pub struct Guest {
     pub runs: Vec<usize>,
     /// How long it may take.
     pub patience: Duration,
+}
+
+/// Where the boot CPU begins: 64-bit code at [`CODE`], in ring 0.
+pub fn boot_state() -> CpuState {
+    let mut s = CpuState::reset(true);
+    s.rip = CODE;
+    s.gpr = [0; 16];
+    s.gpr[4] = CODE;
+    s.seg = [segment(KDATA, 0xc093); 6];
+    s.seg[seg::CS] = segment(KCODE, 0xa09b);
+    s.tr = Segment { selector: TASK, attrs: 0x8b, limit: 0x67, base: TSS };
+    s.gdt = Table { base: GDT, limit: 0x3f };
+    s.idt = Table { base: IDT, limit: 0xfff };
+    s.cr0 = cr0::PE | cr0::PG | cr0::WP | cr0::ET | cr0::NE | cr0::MP;
+    s.cr3 = ROOT;
+    s.cr4 = cr4::PAE | cr4::PGE | cr4::OSFXSR | cr4::OSXMMEXCPT;
+    s.msr.efer = efer::LME | efer::LMA | efer::NXE | efer::SCE;
+    s
 }
 
 /// How large a guest is.
@@ -196,8 +231,11 @@ impl Guest {
     }
 
     pub fn with_all(engine: Engine, size: Size, code: &[u8], clock: Arc<dyn Clock>) -> Guest {
+        Guest::with_model(engine, size, code, clock, host_model(40))
+    }
+
+    pub fn with_model(engine: Engine, size: Size, code: &[u8], clock: Arc<dyn Clock>, model: CpuModel) -> Guest {
         let ram = Arc::new(GuestRam::new(0, size.ram).expect("RAM"));
-        let model = host_model(40);
         let config = Config { cpus: size.cpus, ram: ram.clone(), model, engine, code_cache: size.code_cache, clock };
         let machine = Machine::new(config).expect("a machine");
         let ports = Arc::new(Ports::default());
@@ -231,20 +269,7 @@ impl Guest {
             g.word(GDT + 8 * i as u64, *entry);
         }
         g.word(TSS + 4, KERNEL_STACK);
-        let mut s = CpuState::reset(true);
-        s.rip = CODE;
-        s.gpr = [0; 16];
-        s.gpr[4] = CODE;
-        s.seg = [segment(KDATA, 0xc093); 6];
-        s.seg[seg::CS] = segment(KCODE, 0xa09b);
-        s.tr = Segment { selector: TASK, attrs: 0x8b, limit: 0x67, base: TSS };
-        s.gdt = Table { base: GDT, limit: 0x3f };
-        s.idt = Table { base: IDT, limit: 0xfff };
-        s.cr0 = cr0::PE | cr0::PG | cr0::WP | cr0::ET | cr0::NE | cr0::MP;
-        s.cr3 = ROOT;
-        s.cr4 = cr4::PAE | cr4::PGE | cr4::OSFXSR | cr4::OSXMMEXCPT;
-        s.msr.efer = efer::LME | efer::LMA | efer::NXE | efer::SCE;
-        g.machine.set_boot_state(s).expect("before it runs");
+        g.machine.set_boot_state(boot_state()).expect("before it runs");
         g.write_start();
         g
     }
@@ -319,6 +344,14 @@ impl Guest {
 
     /// The same, with something else going on.
     pub fn run_beside(&self, other: impl FnOnce() + Send) -> Ran {
+        let (ran, late) = self.run_or_stop(other);
+        let others: Vec<_> = self.runs[1..].iter().map(|&cpu| self.machine.counters(cpu)).collect();
+        assert!(!late, "the guest hangs: {ran:x?}, the others' {others:x?}");
+        ran
+    }
+
+    /// The same for a test that says itself what a guest did that had to be stopped: whether this one had.
+    pub fn run_or_stop(&self, other: impl FnOnce() + Send) -> (Ran, bool) {
         let _alone = (self.runs.len() > 1).then(alone);
         let (done, wait) = std::sync::mpsc::channel::<()>();
         let (ends, late) = std::thread::scope(|scope| {
@@ -339,9 +372,7 @@ impl Guest {
         });
         let said = self.ports.said.lock().expect("no panic").clone();
         let ran = Ran { end: ends[0].clone(), said, counters: self.machine.counters(self.runs[0]), ends };
-        let others: Vec<_> = self.runs[1..].iter().map(|&cpu| self.machine.counters(cpu)).collect();
-        assert!(!late, "the guest hangs: {ran:x?}, the others' {others:x?}");
-        ran
+        (ran, late)
     }
 }
 
@@ -540,6 +571,17 @@ pub fn now(a: &mut CodeAssembler) -> Result<(), IcedError> {
     a.rdtsc()?;
     a.shl(rdx, 32)?;
     a.or(rax, rdx)
+}
+
+/// Whether the tests with several vCPUs run all of their rounds: `SIMEE_X86_FULL=1`, on a host that does nothing else. By itself they run
+/// a part of them, for a busy one: whoever waits for another vCPU there may wait for milliseconds each time.
+pub fn full() -> bool {
+    std::env::var("SIMEE_X86_FULL").is_ok_and(|n| n != "0")
+}
+
+/// [`times`], and a tenth of that unless it is a [`full`] run.
+pub fn meetings(rounds: u32) -> u32 {
+    if full() { times(rounds) } else { times(rounds) / 10 }
 }
 
 /// Fewer rounds without optimization, so that a test takes seconds.

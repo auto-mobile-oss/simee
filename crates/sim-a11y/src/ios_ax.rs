@@ -199,6 +199,8 @@ struct Answer {
     #[serde(default)]
     processes: Vec<RawProcess>,
     #[serde(default)]
+    card_hits: Vec<CardHit>,
+    #[serde(default)]
     code: Option<String>,
     #[serde(default)]
     message: Option<String>,
@@ -404,6 +406,17 @@ pub struct Observation {
     /// wasn't asked for or couldn't be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<Turn>,
+    /// What shows at points of the cards of an app with several windows on an iPad (`ios_windows`).
+    #[serde(skip)]
+    pub card_hits: Vec<CardHit>,
+}
+
+/// The window context drawn at one point of the screen, and the cards of SpringBoard's switcher
+/// (by identifier) the point is in.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct CardHit {
+    pub cards: Vec<String>,
+    pub context: u64,
 }
 
 /// The interface's clockwise quarter turns from portrait while the windows were read (#4455).
@@ -512,6 +525,7 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
         automation: answer.automation,
         helper_ms: answer.ms,
         turn: None,
+        card_hits: answer.card_hits,
     }
 }
 
@@ -848,6 +862,7 @@ impl AppOrder {
     /// windows are first put where they are on screen (`ios_windows::arrange`, for an interface turned
     /// `rotation` clockwise quarter turns from portrait), so `o` is as the helper gave it.
     pub fn apply(&mut self, o: &mut Observation, rotation: u8) {
+        let read = o.windows.len();
         let ranks = ios_windows::arrange(o, rotation);
         let mut apps: Vec<i32> = Vec::new();
         for w in &o.windows {
@@ -874,7 +889,7 @@ impl AppOrder {
         let mut moved: Vec<(usize, usize)> = slots.iter().map(|&i| (rank(o.windows[i].pid).unwrap_or(usize::MAX), i)).collect();
         // Stable: a process's own windows keep their order.
         moved.sort_by_key(|&(r, _)| r);
-        if moved.iter().map(|&(_, i)| i).eq(slots.iter().copied()) && ranks.focused().is_none() {
+        if moved.iter().map(|&(_, i)| i).eq(slots.iter().copied()) && ranks.focused().is_none() && o.windows.len() == read {
             return;
         }
         let mut old: Vec<Option<Window>> = std::mem::take(&mut o.windows).into_iter().map(Some).collect();

@@ -1,6 +1,6 @@
 name: Bazel
 
-# The Bazel pilot (docs/bazel.md): `simee`, `simee-api` and the 31 crates below them, built and
+# The Bazel pilot (docs/bazel.md): `simee`, `simee-api`, `simee-whep-tests` and the crates below them, built and
 # tested by Bazel beside Cargo, on grotz (tinkworks/grotz) when its address and key are in the
 # repository secrets GROTZ_APP and GROTZ_KEY. Not in `ci-ok`: the pilot measures, it gates nothing.
 # Each run writes Bazel's time to its summary. A push to main and a manual run also run Cargo's unit tests

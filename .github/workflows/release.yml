@@ -279,8 +279,8 @@ jobs:
         run: |
           choco install nasm -y --no-progress
           "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-      # The desktop is its own workspace (Rune), so it builds apart, with no `dist` profile:
-      # `release`. desktop-app.sh builds into desktop/target/app. It builds cold, with no
+      # The desktop is its own workspace (Rune), so it builds apart, with its own `dist` profile on
+      # Linux and Windows and `release` on macOS (desktop-app.sh, into desktop/target/app). It builds cold, with no
       # rust-cache entry (#1977): saved on main at each version bump, its four release-profile
       # entries held gigabytes of the 10 GB cache for a build that runs every few days against a
       # newer lockfile, and without a `shared-key` the macOS one took ci.yml's `desktop` key
@@ -294,10 +294,10 @@ jobs:
           # Windows has OpenH264 always (desktop/Cargo.toml); Linux asks for it (docs/streaming.md).
           features=()
           if [ "$RUNNER_OS" = Linux ]; then features=(--features openh264); fi
-          cargo build --locked --release --target ${{ matrix.target }} "${features[@]}"
+          cargo build --locked --profile dist --target ${{ matrix.target }} "${features[@]}"
       - name: Check the glibc floor (Linux)
         if: runner.os == 'Linux'
-        run: scripts/release/check-glibc.sh --max 2.35 "desktop/target/${{ matrix.target }}/release/simee-desktop"
+        run: scripts/release/check-glibc.sh --max 2.35 "desktop/target/${{ matrix.target }}/dist/simee-desktop"
       - name: Build simee.app (macOS)
         if: runner.os == 'macOS'
         env:
@@ -341,7 +341,7 @@ jobs:
         run: |
           name="simee-desktop-v$VERSION-$TARGET"
           mkdir -p dist
-          tar czf "dist/$name.tar.gz" -C "desktop/target/$TARGET/release" simee-desktop
+          tar czf "dist/$name.tar.gz" -C "desktop/target/$TARGET/dist" simee-desktop
           cd dist
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
       # build's CLI zip holds the signed simee.exe and emu.exe the MSI and the fuller zip take.
@@ -358,7 +358,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-        run: scripts/release/windows-sign.sh "desktop/target/$TARGET/release/simee-desktop.exe"
+        run: scripts/release/windows-sign.sh "desktop/target/$TARGET/dist/simee-desktop.exe"
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -367,7 +367,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           name="simee-v$VERSION-$TARGET"
-          exe="desktop/target/$TARGET/release/simee-desktop.exe"
+          exe="desktop/target/$TARGET/dist/simee-desktop.exe"
           mkdir -p dist
           7z x "cli/$name.zip" -ocli > /dev/null
           # The CLI zip again, with simee-desktop.exe beside simee.exe: Scoop's "simee" shortcut.

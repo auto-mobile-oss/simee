@@ -41,7 +41,7 @@ env:
 jobs:
   tear:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       RUNS: ${{ inputs.runs || '2000' }}
       SEED: ${{ inputs.seed || '1' }}
@@ -79,7 +79,7 @@ jobs:
           if [[ -n $REPLAY ]]; then
             args+=(--replay "$REPLAY")
           else
-            args+=(--runs "$RUNS" --seed "$SEED" --time 25m --keep-going)
+            args+=(--runs "$RUNS" --seed "$SEED" --time 75m --keep-going)
           fi
           scripts/tear.sh test "${args[@]}" --out "$RUNNER_TEMP/tear-report.json" 2>&1 | tee "$RUNNER_TEMP/tear.log"
       - name: Planted bugs

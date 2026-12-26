@@ -103,6 +103,9 @@ fn ios_source(_: &str) -> Result<AudioSource, String> {
     Err("unsupported: an iOS device's audio is tapped only on macOS".into())
 }
 
+/// A take that asked for audio and has no `audio/`, so nobody looks for the track or blames the tap.
+const NO_SOUND: &str = "no app played a sound while it recorded, so there is no audio track";
+
 /// What a finished tap left.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Ended {
@@ -214,6 +217,9 @@ fn read(
     }
     // An error still closes what was written: the index then names every whole segment.
     let mut ended = Ended { track: None, error, warnings };
+    if writer.is_none() && ended.error.is_none() && ended.warnings.is_empty() {
+        ended.warnings.push(NO_SOUND.into());
+    }
     if let Some(w) = writer {
         let rate = first_rate;
         match w.finish() {
