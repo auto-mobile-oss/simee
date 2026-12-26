@@ -1,20 +1,16 @@
 #!/usr/bin/env python3
 """History and regression check for the Linux KVM benchmark (.github/workflows/bench-linux.yml).
 
-  linux-history.py record RESULT.json --run URL --sha SHA [--date ISO] [--stock STOCK.json]
-                           [--stock-missing REASON]
+  linux-history.py record RESULT.json --run URL --sha SHA [--date ISO]
       one history line (JSON) for a scripts/bench/linux-kvm.sh result: when, which run and commit,
       the runner's CPU model, the rounds, the median of every measure per arm, the measures that
       were over their noise budget, and summarize.py check's verdict (`publishable`,
       `not_publishable`). A run that may not enter the history prints why on stderr and exits 4,
       with nothing on stdout: summarize.py check's reasons decide it, except the two a hosted
       runner always has (the quiet gate is off, and noisy measures, which are skipped one by one),
-      with the runner's load before measuring held to MAX_LOAD_PER_CPU in the gate's place.
-      --stock adds the stock arm's result (scripts/bench/android-boot.sh, emu against the SDK
-      emulator in the same job) as arms named `stock arm: <arm>`, when it would itself be
-      admitted (the same checks as the main run, the load limit included); otherwise the record
-      says why it was left out (`stock_left_out`). With no --stock it says `no result file`, or the
-      reason --stock-missing gives.
+      with the runner's load before measuring held to MAX_LOAD_PER_CPU in the gate's place. A
+      noisy measure of the stock emulator goes in `control_noisy`, apart from simee's (`noisy`),
+      which it must not keep from being compared.
   linux-history.py compare HISTORY.jsonl RECORD.json [--append] [--window N] [--min-prior N]
                            [--tolerance F]
       compares the record with the median of the last N earlier records on the same CPU model
@@ -31,7 +27,13 @@
       comparison read. A measure skipped NOISE_ALERT_RUNS runs in a row (and again at every
       multiple) is named in the report: "measure X has been too noisy to compare for N runs".
 
-Every measure of this benchmark is lower-is-better except the count it lists in COUNTS. A measure
+Records from before 2026-12-26 also have arms named `stock arm: emu` and `stock arm: SDK emulator`,
+from a second benchmark in the same job (android-boot.sh: emu on its QEMU board against the stock
+emulator, 3 rounds, boots only). Those series ended when the stock emulator joined linux-kvm.sh's own
+rounds as `SDK emulator`: another script measured them, so no new number continues them.
+
+Every measure of this benchmark is lower-is-better except the counts in COUNTS and the rates in
+MiB/s, which are never compared. A measure
 that was over its noise budget in the new run is not compared: its median isn't one to act on (a
 failed sample is already left out of a median by summarize.py). docs/research/linux-kvm-bench.md
 "History and regressions".
@@ -49,8 +51,7 @@ import summarize  # noqa: E402
 COUNTS = ('frames rendered', 'Compose scroll: frames rendered')
 # The pinned SDK emulator is a control, not simee: its medians are recorded and shown beside a
 # regression (the same runner slowing both arms points at the runner), never reported as one.
-CONTROL_ARMS = ('stock arm: SDK emulator',)
-STOCK_PREFIX = 'stock arm: '
+CONTROL_ARMS = ('SDK emulator',)
 # summarize.py check's reasons a hosted runner always gives. The gate is replaced by the load limit
 # below; a noisy measure is left out of the comparison on its own instead of discarding the run.
 EXEMPT_REASONS = ('the quiet gate did not run', 'noisy: ')
@@ -65,16 +66,19 @@ REPORT_CHANGE = 0.10  # a persisting regression is re-reported when a value move
 MIN_STEP = 0.5  # units: a change smaller than this is never a regression (0.1 s, 0.3 ms, 0 % janky)
 
 
-def _noisy(rec):
-    return [n.split(' (')[0] for n in rec.get('noisy', [])]
+def _noisy(rec, control):
+    """The noisy measures of simee's arms, or of the control arms (`control`). summarize.py's entries
+    read "<measure> (<arm>) IQR/p50 ..."."""
+    return [n.split(' (')[0] for n in rec.get('noisy', [])
+            if any(f' ({a}) ' in n for a in CONTROL_ARMS) == control]
 
 
-def record(result_path, run, sha, date=None, stock_path=None, stock_missing=None):
+def record(result_path, run, sha, date=None):
     with open(result_path) as f:
         r = json.load(f)
     runner = r.get('runner', {})
     rec = r.get('record', {})
-    out = {
+    return {
         'load1_start': rec.get('load1_start'),
         'cpus': rec.get('cores'),
         'date': date or datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
@@ -83,32 +87,11 @@ def record(result_path, run, sha, date=None, stock_path=None, stock_missing=None
         'cpu_model': runner.get('cpu_model') or 'unknown',
         'rounds': rec.get('rounds', 0),
         'medians': dict(r.get('medians', {})),
-        'noisy': _noisy(rec),
+        'noisy': _noisy(rec, False),
+        'control_noisy': _noisy(rec, True),
         'publishable': bool(rec.get('publishable')),
         'not_publishable': list(rec.get('not_publishable', [])),
     }
-    if not stock_path:
-        out['stock_left_out'] = stock_missing or 'no result file'
-        return out
-    try:
-        with open(stock_path) as f:
-            st = json.load(f)
-        srec = st.get('record', {})
-        why = disallowed(srec.get('not_publishable', []), srec.get('rounds', 0)) \
-            if 'not_publishable' in srec else 'no host record'
-        why = why or load_problem(srec.get('load1_start'), srec.get('cores') or out['cpus'])
-    except (OSError, ValueError) as e:
-        st, srec, why = {}, {}, f'unreadable ({e})'
-    if why:
-        out['stock_left_out'] = why
-    else:
-        for arm, medians in st.get('medians', {}).items():
-            out['medians'][STOCK_PREFIX + arm] = medians
-        # summarize.py's noisy entries read "<measure> (<arm>) IQR/p50 ...".
-        out['stock_noisy'] = [f"{STOCK_PREFIX}{n.split(' (')[1].split(')')[0]}: {n.split(' (')[0]}"
-                              for n in srec.get('noisy', []) if ' (' in n]
-        out['stock_rounds'] = srec.get('rounds', 0)
-    return out
 
 
 def disallowed(reasons, rounds):
@@ -157,20 +140,13 @@ def load_history(path):
 
 
 def was_noisy(rec, arm, metric):
-    if arm.startswith(STOCK_PREFIX):
-        return f'{arm}: {metric}' in (rec.get('stock_noisy') or [])
-    return metric in (rec.get('noisy') or [])
-
-
-def noisy_keys(rec):
-    """The measures `rec` skipped as noisy, as 'metric' (main arms) or 'stock arm: <arm>: metric'."""
-    return set(rec.get('noisy') or []) | set(rec.get('stock_noisy') or [])
+    return metric in (rec.get('control_noisy' if arm in CONTROL_ARMS else 'noisy') or [])
 
 
 def noise_streaks(history, new):
     """How many runs in a row (this one included) each measure skipped by `new` was skipped."""
     before = history[-1].get('noisy_streak', {}) if history else {}
-    return {k: before.get(k, 0) + 1 for k in sorted(noisy_keys(new))}
+    return {k: before.get(k, 0) + 1 for k in sorted(set(new.get('noisy') or []))}
 
 
 def noise_alerts(streaks, every=NOISE_ALERT_RUNS):
@@ -194,7 +170,7 @@ def compare(history, new, window=5, min_prior=3, tolerance=0.20):
     for arm, medians in new['medians'].items():
         for metric, value in medians.items():
             noisy = was_noisy(new, arm, metric)
-            if metric in COUNTS or noisy or not isinstance(value, (int, float)):
+            if metric in COUNTS or metric.endswith('MiB/s') or noisy or not isinstance(value, (int, float)):
                 continue
             before = [h['medians'][arm][metric] for h in prior
                       if isinstance(h.get('medians', {}).get(arm, {}).get(metric), (int, float))
@@ -211,10 +187,7 @@ def compare(history, new, window=5, min_prior=3, tolerance=0.20):
             if step >= MIN_STEP and step > base * tolerance_for(metric, tolerance):
                 regressions.append({'arm': arm, 'metric': metric, 'baseline': base, 'value': value,
                                     'change': step / base if base else None, 'prior': len(before)})
-    notes = [f"baseline: median of the last {len(prior)} run(s) on {new['cpu_model']}"]
-    if new.get('stock_left_out'):
-        notes.append(f"stock arm not recorded: {new['stock_left_out']}")
-    return regressions, notes + controls
+    return regressions, [f"baseline: median of the last {len(prior)} run(s) on {new['cpu_model']}"] + controls
 
 
 def changed(before, now):
@@ -253,8 +226,6 @@ def main(argv):
     rec.add_argument('--run', required=True)
     rec.add_argument('--sha', required=True)
     rec.add_argument('--date')
-    rec.add_argument('--stock')
-    rec.add_argument('--stock-missing')
     cmp_ = sub.add_parser('compare')
     cmp_.add_argument('history')
     cmp_.add_argument('record')
@@ -264,7 +235,7 @@ def main(argv):
     cmp_.add_argument('--tolerance', type=float, default=0.20)
     a = p.parse_args(argv)
     if a.cmd == 'record':
-        rec = record(a.result, a.run, a.sha, a.date, a.stock, a.stock_missing)
+        rec = record(a.result, a.run, a.sha, a.date)
         why = ineligible(rec)
         if why:
             print(f'not entered in the history: {why}', file=sys.stderr)

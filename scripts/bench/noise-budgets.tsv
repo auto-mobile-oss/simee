@@ -15,6 +15,9 @@ loopback *	0.25
 *pixels differing*	-
 *exit status*	-
 *failures*	-
+# linux-kvm.sh: counts whose target is 0.
+*didn't boot*	-
+*taps with no*	-
 *shown (*	-
 # renderers.sh --deep: a verdict per round, not a timing.
 *(1 = yes)*	-
