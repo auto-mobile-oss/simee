@@ -8,14 +8,18 @@
 camera, and files that must come back the same. The guest reboots every fifth round, and emu stops and starts once.
 --boots: that many starts and stops of emu on one disk, with an app launched in each.
 
-An arm is soft (the translator), interpreter, check (every block compared with the interpreter), kvm, kvm@12, which gives each
-vCPU's thread 12% of a CPU, or qemu, the patched one without KVM. Every arm asks for Android's timeouts stretched ten times
+--pressure: rounds without rotation, sound and camera, in which apps stay open while the test app's page, ART's collector in three
+processes and one that takes all memory run at once: Android ends processes for memory all the time.
+
+An arm is soft (the translator), interpreter, check (every block compared with the interpreter), check@3 (each block's first 3 runs),
+kvm, kvm@12, which gives each vCPU's thread 12% of a CPU, or qemu, the patched one without KVM. Every arm asks for Android's timeouts stretched ten times
 (EMU_TIMEOUT_MULTIPLIER): without that any slow guest misses them. run.json says what the guest got.
 
 It notes a failure and goes on: scripts/ci/x86-soak-check.py judges. A device that doesn't answer for five minutes is looked
 at, killed and booted again. Being slow is no failure: the limits grow with the arm's slowness, and what the end of the run cuts
 off has no verdict (`"ok": null`), like a step that the image can't do. --out gets run.json, events.jsonl, samples.tsv, a log, logcat,
-dropbox and dmesg for each start of emu, tombstones/ and anr/.
+dropbox and dmesg for each start of emu, tombstones/ and anr/. After each crash it also gets crash-<n>.*, exits/ and, three times at
+most, a bugreport: an image without root shows a whole tombstone, with the memory map, nowhere else.
 
 Linux on x86-64 only. It makes an AVD of its own in $ANDROID_AVD_HOME and deletes that one; the image stays.
 """
@@ -36,12 +40,15 @@ import time
 from pathlib import Path
 
 # A path that can't run: the native board must not look for QEMU.
-STRETCHED = {"EMU_TIMEOUT_MULTIPLIER": "10"}
+# The renderer says at this level which submission failed, and with what.
+STRETCHED = {"EMU_TIMEOUT_MULTIPLIER": "10", "GFXSTREAM_LOG_LEVEL": "verbose"}
 NATIVE = STRETCHED | {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_64"}
+# A first boot of API 36 takes 125 s on the translator, and took 2,900 s with the first 20 runs of each block compared.
+CHECKED = {"EMU_TIMEOUT_MULTIPLIER": "100"}
 ARMS = {
     "soft": NATIVE | {"EMU_X86_CPU": "soft"},
     "interpreter": NATIVE | {"EMU_X86_CPU": "interpreter"},
-    "check": NATIVE | {"EMU_X86_CPU": "soft", "EMU_X86_CHECK": "1"},
+    "check": NATIVE | {"EMU_X86_CPU": "soft", "EMU_X86_CHECK": "1"} | CHECKED,
     "kvm": NATIVE | {"EMU_X86_CPU": "kvm"},
     "qemu": STRETCHED | {"EMU_X86_BOARD": "qemu"},
 }
@@ -101,7 +108,21 @@ def on_kvm(pid, proc=Path("/proc")):
 def parts(arm):
     """`kvm@10all+1cpu+ref2` is (kvm, 10, True): what follows a plus, the planner has seen to."""
     kind, _, percent = arm.partition("+")[0].partition("@")
+    if kind == "check":
+        return kind, 0, False
     return kind, int(percent.removesuffix("all") or 0), percent.endswith("all")
+
+
+def settings(arm):
+    """What emu's environment has on this arm."""
+    ours = dict(ARMS[parts(arm)[0]])
+    if m := re.match(r"check@(\d+)", arm):
+        ours["EMU_X86_CHECK"] = m[1]
+    return ours
+
+
+# What Android logs of a native crash: its dump's line, or the signal alone.
+CRASHED = re.compile(rb"F DEBUG   : pid: (\d+), tid: \d+, name: .*? >>> (.*?) <<<")
 
 
 def slowness(arm):
@@ -238,6 +259,7 @@ class Soak:
         self.seen = {}
         self.planted, self.logcat_by = False, None
         self.hangs = 0
+        self.crashes, self.crashed, self.reports = None, 0, 0
         self.lock = threading.Lock()
         self.over = threading.Event()
 
@@ -273,6 +295,7 @@ class Soak:
             "cores": a.cores,
             "memory": a.memory,
             "shard": a.shard,
+            "pressure": a.pressure,
             "asked": {"boots": a.boots} if a.boots else {"tries": a.tries} if a.tries else {"minutes": a.minutes},
             "host_cpu": cpu[1] if cpu else "unknown",
             "emu": commit.read_text().strip() if commit.exists() else "",
@@ -341,7 +364,49 @@ class Soak:
         self.note(what, ok, time.monotonic() - began, note)
         if ok is False:
             self.check_answers()
+        self.keep_crash(what)
         return ok
+
+    def keep_crash(self, what):
+        """After a native crash: everything that Android has on it, before it is overwritten or cut."""
+        found = {(int(m[1]), m[2].decode()) for m in CRASHED.finditer(self.crashes.more())}
+        if not found:
+            return
+        self.crashed += 1
+        n, before, self.until = self.crashed, self.until, min(time.monotonic() + 120 * min(self.slow, 6), self.end - 20)
+        who = ", ".join(f"{name} ({pid})" for pid, name in sorted(found))
+        print(f"crash {n}, during {what}: {who}", flush=True)
+        try:
+            (self.out / f"crash-{n}.emu.log").write_text(self.tail(1 << 20))
+            # Its dump may still be on its way into the dropbox.
+            time.sleep(min(2 * self.slow, 15))
+            for tag in ("SYSTEM_TOMBSTONE", "native_crash"):
+                with (self.out / f"crash-{n}.{tag}").open("wb") as to:
+                    self.adb("shell", f"dumpsys dropbox --print {tag} | tail -c 2000000", to=to)
+            with (self.out / f"crash-{n}.txt").open("wb") as to:
+                to.write(f"boot {self.boot}, round {self.round}, {self.now():.0f} s, during {what}: {who}\n".encode())
+                to.flush()
+                self.adb("shell", "date; cat /proc/meminfo; ps -A -o PID,PPID,USER,RSS,NAME; dumpsys activity exit-info | head -c 500000", to=to)
+            there = "/data/local/tmp/exits"
+            packages = "$(dumpsys activity exit-info | sed -n 's/^ *package: *//p' | sort -u)"
+            run = f"CLASSPATH=/data/local/tmp/soak.apk app_process / dev.simee.soak.Exits {there} {packages}"
+            self.adb("push", str(Path(self.args.app).resolve()), "/data/local/tmp/soak.apk")
+            print(self.shell(run).strip(), flush=True)
+            self.adb("pull", there, str(self.out))
+        except Late as e:
+            print(f"crash {n}: {e}", flush=True)
+        # The planted ones are known: one report of an arm that saw another.
+        ours = found and all(name == APP for _, name in found) and what == "plant" and not self.args.crash
+        if not ours and self.reports < 3 and not self.is_root and self.work_end - time.monotonic() > 300:
+            self.reports += 1
+            limit = min(900, self.work_end - time.monotonic())
+            self.until = time.monotonic() + limit
+            try:
+                said = self.adb("bugreport", str((self.out / f"crash-{n}.bugreport.zip").resolve()))[1]
+                print(f"crash {n}: {last_line(said)}", flush=True)
+            except Late as e:
+                print(f"crash {n}: {e}", flush=True)
+        self.until = before
 
     def still_runs(self, what):
         if self.emu.poll() is not None:
@@ -403,9 +468,10 @@ class Soak:
         self.boot += 1
         a = self.args
         self.log, self.logcat = Follow(self.path("log")), Follow(self.path("logcat"))
+        self.crashes = Follow(self.path("logcat"))
         cmd = [self.emu_bin, "-avd", self.avd, "-port", str(PORT), "-cores", str(a.cores), "-no-audio", "-verbose", "-show-kernel"]
         cmd += ["-logcat-output", str(self.path("logcat"))] + (["-accel", "off"] if self.kind == "qemu" else [])
-        ours = dict(ARMS[self.kind])
+        ours = settings(a.arm)
         if fork := re.search(r"\+(fork\d)", a.arm):
             ours["SIMEE_RENDERER"] = str(Path("bin", fork[1], "lib64").resolve())
             # emu takes a renderer named this way for a stranger's, and would draw with SwiftShader.
@@ -455,9 +521,10 @@ class Soak:
             self.timeouts = int(got) if got.isdigit() else 1
             print(f"Android's timeouts are stretched {self.timeouts} times", flush=True)
             self.write_run()
-            if str(self.timeouts) != STRETCHED["EMU_TIMEOUT_MULTIPLIER"]:
+            wanted = settings(self.args.arm)["EMU_TIMEOUT_MULTIPLIER"]
+            if str(self.timeouts) != wanted:
                 # Arms with other timeouts can't be compared, and a slow one would have ANRs for hours.
-                self.note("stretch", False, 0, f"Android's timeouts are stretched {self.timeouts} times, not {STRETCHED['EMU_TIMEOUT_MULTIPLIER']}")
+                self.note("stretch", False, 0, f"Android's timeouts are stretched {self.timeouts} times, not {wanted}")
                 raise Wrong("Android's timeouts aren't as asked for")
             self.follow_logcat()
             self.shell(
@@ -519,6 +586,7 @@ class Soak:
         """The app crashes on purpose, once in each way: x86-soak-check.py has to find both, or these logs show no crash at all."""
 
         def do():
+            self.shell(f"am start -S -W -n {APP}/.Main --es do egl")
             for what in ("throw", "signal"):
                 self.shell(f"am start -S -W -n {APP}/.Main --es do {what}")
                 # Its dump has to end before the next start kills what is left of it.
@@ -618,11 +686,11 @@ class Soak:
 
     # What a round does.
 
-    def launch(self, component):
+    def launch(self, component, stays=False):
         package = component.partition("/")[0]
 
         def do():
-            ok, note = started(self.shell(f"am start -S -W -n '{component}'"))
+            ok, note = started(self.shell(f"am start {'' if stays else '-S'} -W -n '{component}'"))
             if ok:
                 width, height = shape(self.shell("dumpsys window displays")) or (540, 960)
                 x, low, high = width // 2, height * 3 // 4, height // 4
@@ -633,7 +701,8 @@ class Soak:
                 # Live TV on Google TV turns its own entry off once it ran.
                 self.apps.remove(component)
                 ok, note = None, "it is no longer among the image's apps"
-            self.shell(f"input keyevent KEYCODE_HOME; am force-stop {package}")
+            if not stays:
+                self.shell(f"input keyevent KEYCODE_HOME; am force-stop {package}")
             return ok, f"{component}: {note}"
 
         return self.step("launch", 60, do)
@@ -695,6 +764,8 @@ class Soak:
         number = self.asked
         self.logcat.more()
         start = f"am start -S -W -n {APP}/.Main --es do {what} --ei id {number} --ei limit {int(limit * self.slow * 0.7)}"
+        if what == "press":
+            start += f" --ei last {int(20 * min(self.slow, 6))}"
         ok, note = started(self.shell(start))
         if not ok:
             return ok, note
@@ -709,6 +780,8 @@ class Soak:
                     return got
                 missing = 0 if self.shell(f"pidof {APP}").strip() else missing + 1
                 if missing == 2:
+                    if ended := re.findall(rf"(?m)^.*(?:lowmemorykiller: Kill|ActivityManager: Killing).*{re.escape(APP)}[' /].*$", self.shell("logcat -d -t 3000")):
+                        return None, f"Android ended the app: {ended[-1][-200:]}"
                     return False, "the app's process is gone, and it never answered"
                 looked = time.monotonic()
         raise Late(f"no answer in {limit * self.slow:.0f} s")
@@ -727,7 +800,7 @@ class Soak:
             return came
 
         ok = self.step(what, limit, do)
-        if what == "webview" and ok is not None:
+        if what in ("webview", "press") and ok is not None:
             note = kept[0][1] if kept else ""
             shot = self.shot() if self.args.tries and ok and not note.startswith(STALLED) else None
             # Whom the renderer helped out of the deadlock while this page was drawn.
@@ -962,6 +1035,35 @@ class Soak:
 
         return self.step("files", 60, do)
 
+    def press(self):
+        """One round with too little memory: what is started stays, and what runs in the background is ended for what comes next."""
+        self.round = self.rounds + 1
+        if not self.apps:
+            self.find_apps()
+        came = [self.install()]
+        if self.installed and not self.planted:
+            self.plant()
+        for turn in range(3):
+            for n in range(3):
+                if self.apps:
+                    came.append(self.launch(self.apps[((self.round - 1) * 9 + turn * 3 + n) % len(self.apps)], stays=True))
+            came.append(self.app("press", 90))
+            self.trim()
+        came += [self.launch(self.settings or "com.android.settings/.Settings"), self.files()]
+        if self.installed:
+            came.append(self.uninstall())
+        self.round_over(came)
+
+    def trim(self):
+        """Asks what is in the background to give memory back, for which it collects."""
+
+        def do():
+            names = "ps -A -o NAME | grep -E '^(com|android)[.]' | sort -u"
+            said = self.shell(f"n=0; for p in $({names}); do cmd activity send-trim-memory $p COMPLETE > /dev/null 2>&1 && n=$((n+1)); done; echo $n")
+            return True, f"{said.strip()} processes"
+
+        return self.step("trim", 60, do)
+
     def use(self):
         """One round. Its steps depend on nothing that an earlier one did, but for the app's installation."""
         self.round = self.rounds + 1
@@ -978,6 +1080,9 @@ class Soak:
         came.append(self.files())
         if self.installed:
             came.append(self.uninstall())
+        self.round_over(came)
+
+    def round_over(self, came):
         self.collect()
         if time.monotonic() >= self.work_end:
             return
@@ -986,6 +1091,9 @@ class Soak:
         if True not in came:
             self.note("shell", False, 0, "adb answers, but nothing worked in this round")
             raise Gone("nothing works")
+        if self.kind == "check":
+            # Its boots take most of an hour, and say nothing about use.
+            return
         left, past = self.work_end - time.monotonic(), self.now() / self.total
         if left < 1.5 * self.boot_took:
             return
@@ -993,7 +1101,7 @@ class Soak:
             self.restarted = True
             self.dropbox()
             self.stop()
-        elif self.round % 5 == 0 or (not self.rebooted and past > 0.3):
+        elif self.round % (25 if self.args.pressure else 5) == 0 or (not self.rebooted and past > 0.3):
             self.reboot()
 
     def collect(self):
@@ -1132,6 +1240,8 @@ class Soak:
                     self.write_run()
                 elif self.emu is None:
                     self.start()
+                elif self.args.pressure:
+                    self.press()
                 else:
                     self.use()
                 failed = 0
@@ -1175,11 +1285,12 @@ def main():
     parse.add_argument("--wait", type=int, default=90, help="seconds that a page of --tries may take")
     parse.add_argument("--looks", type=int, default=100, help="of the pages that hang on a boot, how many are looked into; of the others, only where the app and emu are")
     parse.add_argument("--sleepers", help="sleepers.c, built: looks at a page of --tries that hangs")
+    parse.add_argument("--pressure", action="store_true", help="little memory, and much to collect")
     parse.add_argument("--crash", action="store_true", help="the app crashes once more than is owned up to: the checker has to fail this")
     parse.add_argument("--most", type=int, default=330, help="minutes that --boots or --tries may take")
     args = parse.parse_args()
-    if not re.fullmatch(r"(soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?)(\+[1-8]cpu)?(\+ref[2-9])?(\+fork[1-9])?", args.arm):
-        parse.error("--arm: soft, interpreter, check, qemu, kvm, kvm@<percent> or kvm@<percent>all")
+    if not re.fullmatch(r"(soft|interpreter|check(@[1-9]\d?)?|qemu|kvm(@[1-9]\d?(all)?)?)(\+[1-8]cpu)?(\+\d{4,5}mb)?(\+ref[2-9])?(\+fork[1-9])?", args.arm):
+        parse.error("--arm: soft, interpreter, check, check@<runs>, qemu, kvm, kvm@<percent> or kvm@<percent>all")
     if (args.minutes or args.boots or args.tries or 0) < 1:
         parse.error("--minutes, --boots or --tries: at least 1")
     # Before anything is started or written: it isn't for a developer's Mac, nor beside another emulator.

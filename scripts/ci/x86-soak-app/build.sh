@@ -20,7 +20,7 @@ jar=$(find "$sdk/platforms" -name android.jar 2>/dev/null | sort -V | tail -n 1)
 }
 mkdir -p "$out/classes"
 {
-  javac -Xlint:-options --release 8 -cp "$jar" -d "$out/classes" "$here"/src/dev/simee/soak/Main.java
+  javac -Xlint:-options --release 8 -cp "$jar" -d "$out/classes" "$here"/src/dev/simee/soak/*.java
   "$tools/aapt2" link -o "$out/base.apk" --manifest "$here/AndroidManifest.xml" -A "$here/assets" -I "$jar"
   "$tools/d8" --lib "$jar" --min-api 26 --output "$out" "$out"/classes/dev/simee/soak/*.class
   (cd "$out" && zip -q -j base.apk classes.dex)

@@ -10,9 +10,10 @@ Settings, a line each:
   ref: work/4830-seam      the branch or commit emu is built from. Every arm asks for Android's timeouts stretched ten times;
                            until the seam does that on simee's own board, x86-soak-ref/timeouts is that seam with it
   arms: soft kvm           `soft` is the translator; also `interpreter`, `check` (every block compared with the
-                           interpreter), `qemu`, the patched one without KVM, the control that is as slow, and `kvm@12`,
+                           interpreter), `check@3` (of each block, only its first 3 runs), `qemu`, the patched one without
+                           KVM, the control that is as slow, and `kvm@12`,
                            KVM with 12% of a CPU for each vCPU: harsher than the translator, for the guest's kernel stalls
-                           `+1cpu` after one gives its guest so many CPUs, and `+ref2` takes the emu of the second of `refs`
+                           `+1cpu` after one gives its guest so many CPUs, `+1536mb` after that so much RAM, and `+ref2` takes the emu of the second of `refs`
   renderers:               runs of auto-mobile-oss/gfxstream that built its library: `kvm+fork1` draws with the first one's
                            in place of the renderer that emu pins
   refs:                    further branches or commits to build, for arms with `+ref2`, `+ref3` and so on
@@ -34,6 +35,7 @@ For a soak:
                            several jobs, each on a host of its own
   image: 36:default        <api>:<tag>; several take turns, a job each, and one that is there twice gets twice as many
   store: on                `off` turns Google's store off on the images that have it: it replaces itself and Play services in mid-run
+  pressure: off            `on` keeps apps open while the app's page, ART's collector and one that takes all memory run
   crash: 0                 jobs, the first ones, whose app crashes once more than it owns up to: they have to fail, and stop
                            those that haven't started
   stop: 2                  once so many jobs have failed, those that haven't started yet don't; 0 for never
@@ -69,6 +71,7 @@ DEFAULTS = {
     "looks": "100",
     "crash": "0",
     "store": "on",
+    "pressure": "off",
     "shard": "240",
     "controls": "100",
     "image": "36:default",
@@ -82,7 +85,10 @@ DEFAULTS = {
     " 36.1:android-automotive 34:google-xr 37.0:android-desktop"
     " 34:default,34:google_apis,34:android-wear,33:android-automotive",
 }
-ARM = re.compile(r"(soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?)(\+[1-8]cpu)?(\+ref([2-9]))?(\+fork([1-9]))?")
+ARM = re.compile(
+    r"(?:soft|interpreter|check(?:@(?:[2-9]|[1-9]\d))?|qemu|kvm(?:@[1-9]\d?(?:all)?)?)"
+    r"(?:\+(?P<cpu>[1-8])cpu)?(?:\+(?P<mb>\d{4,5})mb)?(?:\+ref(?P<ref>[2-9]))?(?:\+fork(?P<fork>[1-9]))?"
+)
 IMAGE = re.compile(r"\d+(\.\d+)?(-ext\d+)?:[a-z][a-z0-9_-]*")
 # A boot of the translator and its stop, with room: no shard may end by the runner's clock.
 BOOT_MINUTES = {"kvm": 1.5, "slow": 6}
@@ -110,14 +116,14 @@ def settings(message):
     refs = found["refs"].split()
     if len(refs) > 8 or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", r) and ".." not in r for r in refs):
         sys.exit("refs: branches or whole commits, eight at most")
-    if any((m := ARM.fullmatch(a)) and m[6] and int(m[6]) > len(refs) + 1 for a in found["arms"].split()):
+    if any((m := ARM.fullmatch(a)) and m["ref"] and int(m["ref"]) > len(refs) + 1 for a in found["arms"].split()):
         sys.exit("arms: a +ref that isn't in refs")
     if not re.fullmatch(r"(\d{6,15}( |$)){0,9}", " ".join(found["renderers"].split())):
         sys.exit("renderers: ids of runs, nine at most")
-    if any((m := ARM.fullmatch(a)) and m[8] and int(m[8]) > len(found["renderers"].split()) for a in found["arms"].split()):
+    if any((m := ARM.fullmatch(a)) and m["fork"] and int(m["fork"]) > len(found["renderers"].split()) for a in found["arms"].split()):
         sys.exit("arms: a +fork that isn't in renderers")
     if not found["arms"].split() or not all(ARM.fullmatch(a) for a in found["arms"].split()):
-        sys.exit("arms: soft, interpreter, check, qemu, kvm or kvm@<percent>")
+        sys.exit("arms: soft, interpreter, check, check@<runs, 2 at least>, qemu, kvm or kvm@<percent>")
     if found["what"] == "images" and re.search("[@+]", found["arms"]):
         sys.exit("kvm@<percent>, +1cpu, +ref2 and +fork1 are for a soak")
     if sum(bool(found[u]) for u in ("minutes", "boots", "tries", "rounds")) > 1:
@@ -142,6 +148,10 @@ def settings(message):
         sys.exit("store: on or off")
     if found["store"] == "off" and (found["what"] == "images" or found["rounds"]):
         sys.exit("store: for a soak without rounds")
+    if found["pressure"] not in ("on", "off") or (found["pressure"] == "on" and not found["minutes"]):
+        sys.exit("pressure: on or off, and for a soak of minutes")
+    if any(m["mb"] and not 1024 <= int(m["mb"]) <= 12288 for a in found["arms"].split() if (m := ARM.fullmatch(a))):
+        sys.exit("arms: 1024 to 12288 MiB")
     number("cores", 1, 8)
     number("memory", 1024, 12288)
     number("jobs", 1, 20)
@@ -206,7 +216,7 @@ def runs(found):
 
 def plan():
     found = settings(os.environ["MESSAGE"])
-    jobs = [{**run, "store": found["store"]} if "parts" in run else run for run in runs(found)]
+    jobs = [{**run, "store": found["store"], "pressure": found["pressure"] == "on"} if "parts" in run else run for run in runs(found)]
     if len(jobs) > 256:
         sys.exit(f"{len(jobs)} jobs: GitHub starts 256 at most")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
@@ -227,10 +237,13 @@ def commands(run):
     for part in run["parts"]:
         much = next([f"--{unit}", str(part[unit])] for unit in ("minutes", "boots", "tries") if unit in part)
         much += ["--most", str(part["most"]), "--wait", str(part["wait"]), "--looks", str(part["looks"]), "--sleepers", "bin/sleepers"] if "most" in part else []
-        shape, cpus, ref = {k: str(run[k]) for k in ("image", "cores", "memory", "shard")}, *ARM.fullmatch(part["arm"]).group(4, 6)
-        if cpus:
-            shape["cores"] = cpus[1]
-        much += ["--crash"] if run.get("crash") and part["arm"] == "soft" else []
+        shape, (cpus, mb, ref) = {k: str(run[k]) for k in ("image", "cores", "memory", "shard")}, ARM.fullmatch(part["arm"]).group("cpu", "mb", "ref")
+        shape |= {"cores": cpus} if cpus else {}
+        shape |= {"memory": mb} if mb else {}
+        # On the translator, or where a job has none, on its first arm.
+        soft = "soft" if any(p["arm"] == "soft" for p in run["parts"]) else run["parts"][0]["arm"]
+        much += ["--crash"] if run.get("crash") and part["arm"] == soft else []
+        much += ["--pressure"] if run.get("pressure") else []
         args = ["--arm", part["arm"], "--out", f"out/{part['arm'].replace('@', '-')}" + (f".{part['turn']}" if part.get("turn", 1) > 1 else ""), *much]
         args += ["--store", run.get("store", "on")]
         args += [x for key, value in shape.items() for x in (f"--{key}", value)]

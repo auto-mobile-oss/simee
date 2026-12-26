@@ -11,5 +11,8 @@
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+    <service android:name=".Mill$One" android:process=":one" />
+    <service android:name=".Mill$Two" android:process=":two" />
+    <service android:name=".Mill$Hog" android:process=":hog" />
   </application>
 </manifest>

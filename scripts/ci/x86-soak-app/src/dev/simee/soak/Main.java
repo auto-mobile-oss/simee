@@ -1,6 +1,9 @@
 package dev.simee.soak;
 
 import android.app.Activity;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
@@ -15,9 +18,13 @@ import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.media.Image;
 import android.media.ImageReader;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLDisplay;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.IBinder;
 import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
@@ -27,11 +34,12 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.widget.TextView;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Collections;
 
 /**
- * The test app of scripts/ci/x86-soak.py. Extras: `do` is webview, sound, camera, idle, or throw, signal or hang, `id` a number that comes back,
- * `limit` the seconds it may take. It logs one line, `simee-soak: <do> ok|fail|none #<id> <detail>`; none is for a device
+ * The test app of scripts/ci/x86-soak.py. Extras: `do` is webview, press, sound, camera, idle, or throw, signal or hang, `id` a number that
+ * comes back, `limit` the seconds it may take, and `last` those that press lasts at least. It logs one line, `simee-soak: <do> ok|fail|none #<id> <detail>`; none is for a device
  * that has no such thing.
  */
 public class Main extends Activity {
@@ -44,8 +52,12 @@ public class Main extends Activity {
     private String what;
     private int id;
     private int limit;
-    private boolean said;
+    private volatile boolean said;
     private volatile String beat = "none";
+    /** Set as long as `press` goes on, and what its page said. */
+    private volatile Mill press;
+    private volatile String page;
+    private final ArrayList<ServiceConnection> connections = new ArrayList<>();
 
     @Override
     protected void onCreate(Bundle state) {
@@ -61,6 +73,8 @@ public class Main extends Activity {
         setContentView(text);
         switch (what) {
             case "webview": webview(); break;
+            case "press": press(); break;
+            case "egl": refused(); say("ok", ""); break;
             case "sound": aside(this::sound); break;
             case "camera": aside(this::camera); break;
             // Failures on purpose, to see that a device's logs tell of them. None of the three answers.
@@ -88,6 +102,11 @@ public class Main extends Activity {
 
     private synchronized void say(String how, String detail) {
         if (said) return;
+        if (press != null && !"fail".equals(how)) {
+            // The page is done: the rest goes on until its time is over.
+            if (page == null) page = how + " #" + id + " " + detail;
+            return;
+        }
         said = true;
         Log.i("simee-soak", what + " " + how + " #" + id + " " + detail.replace('\n', ' '));
     }
@@ -111,6 +130,77 @@ public class Main extends Activity {
         } catch (RuntimeException e) {
             say("fail", e.toString());
         }
+    }
+
+    /**
+     * The same page while there is little memory and much to collect: ART's collector works in this process and in two others, a fourth
+     * takes the memory that is left, and Android ends what is in the background for it.
+     */
+    private void press() {
+        press = new Mill(this);
+        for (Class<?> service : new Class<?>[] {Mill.One.class, Mill.Two.class, Mill.Hog.class}) {
+            ServiceConnection connection = new ServiceConnection() {
+                @Override
+                public void onServiceConnected(ComponentName name, IBinder binder) {}
+
+                @Override
+                public void onServiceDisconnected(ComponentName name) {
+                    Log.i("simee-soak-mill", "#" + id + " " + name.getShortClassName() + " is gone");
+                }
+            };
+            bindService(new Intent(this, service).putExtra("id", id), connection, BIND_AUTO_CREATE | BIND_IMPORTANT);
+            connections.add(connection);
+        }
+        long until = SystemClock.uptimeMillis() + 1000L * getIntent().getIntExtra("last", 20);
+        Mill mill = press;
+        new Thread(() -> {
+            String did, how;
+            try {
+                did = mill.run();
+                how = null;
+            } catch (Throwable e) {
+                did = e.toString();
+                how = "fail";
+            }
+            for (ServiceConnection connection : connections) unbindService(connection);
+            synchronized (this) {
+                press = null;
+                if (how == null) {
+                    how = page.substring(0, page.indexOf(' '));
+                    did += "; the page: " + page.substring(page.indexOf(' ') + 1);
+                }
+                say(how, did);
+            }
+        }, "mill").start();
+        aside(() -> {
+            while (!said && (SystemClock.uptimeMillis() < until || page == null)) SystemClock.sleep(100);
+            mill.over = true;
+        });
+        webview();
+    }
+
+    /**
+     * A surface that no driver makes. ANGLE has to log why it said no: a surface that fails without a line of its is not one that
+     * Vulkan refused.
+     */
+    private void refused() {
+        EGLDisplay display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+        int[] version = new int[2], count = new int[1];
+        EGLConfig[] configs = new EGLConfig[1];
+        boolean up = EGL14.eglInitialize(display, version, 0, version, 1);
+        up &= EGL14.eglChooseConfig(display, new int[] {EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE}, 0, configs, 0, 1, count, 0);
+        if (!up || count[0] == 0) {
+            Log.i("simee-soak-egl", "#" + id + " no display or config: " + Integer.toHexString(EGL14.eglGetError()));
+            return;
+        }
+        int[] size = {EGL14.EGL_WIDTH, -1, EGL14.EGL_HEIGHT, 16, EGL14.EGL_NONE};
+        String made;
+        try {
+            made = String.valueOf(EGL14.eglCreatePbufferSurface(display, configs[0], size, 0));
+        } catch (IllegalArgumentException e) {
+            made = e.toString();
+        }
+        Log.i("simee-soak-egl", "#" + id + " a surface of -1 by 16, on purpose: error " + Integer.toHexString(EGL14.eglGetError()) + ", " + made);
     }
 
     private class Page {

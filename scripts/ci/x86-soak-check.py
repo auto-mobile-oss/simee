@@ -391,7 +391,7 @@ def table(rows):
 
 # --- A soak -----------------------------------------------------------------------------------------------------------
 
-STEPS = ("launch", "rotate", "install", "uninstall", "webview", "frames", "sound", "camera", "files")
+STEPS = ("launch", "rotate", "install", "uninstall", "webview", "press", "frames", "sound", "camera", "files")
 WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", "plant": "complete", "store": "complete", "stretch": "complete", "cpu": "cpu", "page": "webview"}
 WHATS |= {s: s for s in STEPS}
 # The rules in the table's order, and what each means.
@@ -459,9 +459,17 @@ class Shard:
     events: list = field(default_factory=list)
     notes: list = field(default_factory=list)
     replaced: int = 0
+    signs: Counter = field(default_factory=Counter)
 
     def bad(self, what, line):
         self.events.append(Event("complete", what, plain(line), line))
+
+
+# What may come before one of the two crashes that 36 Play had on the translator, counted with a crash and without.
+SIGNS = {
+    "a WebView surface that failed": re.compile(r"(?m)^.* chromium: .*eglCreatePbufferSurface failed with error EGL_\w+"),
+    "a collection that met 0x20002": re.compile(r"(?m)^.* F (?!DEBUG)\S+ *: .*GC tried to mark invalid reference 0x20002\b"),
+}
 
 
 def label(path):
@@ -521,7 +529,7 @@ def shard(path):
 
 def ordered(path, s):
     """Takes the pages that the known deadlock stopped out of the steps that failed."""
-    for step in [e for e in s.steps if e["what"] in ("webview", "frames") and e["ok"] is False and e.get("asked")]:
+    for step in [e for e in s.steps if e["what"] in ("webview", "press", "frames") and e["ok"] is False and e.get("asked")]:
         try:
             stacks = read(path / f"boot-{step['boot']}.stuck-{step['asked']}")
         except OSError:
@@ -554,6 +562,9 @@ def logs(path, s):
         parts = [p for p in (*kept, path / f"boot-{boot}.logcat") if p.is_file()]
         text = "\n".join(read(p) for p in parts)
         found, lost = logcat(text, boot)
+        for sign, said in SIGNS.items():
+            # A process says why it aborts more than once.
+            s.signs[sign] += len({m[0].split()[2] for m in said.finditer(text)})
         crashes += found
         # An app that was replaced in mid-run, but for the soak's own.
         s.replaced += len({m for m in re.findall(r"(?m)^(\S+ \S+) .* ActivityManager: Force stopping (\S+) .*: installPackageLI$", text) if m[1] != APP})
@@ -865,7 +876,7 @@ def soak(paths, runs):
         out += ["", f"All of it on {makers.pop()}'s CPUs: nothing is known of another maker's."]
     out.append("")
     out += table(rows)
-    if short := [s.name for s in shards if s.run.get("timeouts") not in (None, STRETCH) and not is_control(s.arm)]:
+    if short := [s.name for s in shards if (s.run.get("timeouts") or STRETCH) < STRETCH and not is_control(s.arm)]:
         out += ["", f"Without Android's timeouts stretched {STRETCH} times, any slow guest has ANRs and service timeouts: {cell(', '.join(short))}."]
     if [s for s in shards if s.arm == "kvm" and s.run.get("timeouts") == 1]:
         out += ["", f"KVM ran without Android's timeouts stretched: emu asks for that only where its CPU is slow. An ANR there is one of {STRETCH} times less patience."]
@@ -877,6 +888,8 @@ def soak(paths, runs):
             hung = sum(e.arm == arm and e.why == "deadlock" for e in events)
             rates += [f"{cell(arm)} {hung} of {pages} pages"] if pages else []
         out += ["", f"The deadlock of the guest's Vulkan driver with gfxstream's order of commands, known by its stacks, which the renderer is to have ended: {', '.join(rates)}."]
+    signs = [f"{sign}: " + ", ".join(f"{cell(a)} {sum(s.signs[sign] for s in of[a])}" for a in arms if of[a]) for sign in SIGNS]
+    out += ["", f"In logcat, with a crash or without: {'; '.join(signs)}."]
     out += power(arms, tries, {a: sum(map(uptime, of[a])) for a in arms}, {a: sum(e["what"] in ("boot", "reboot") and bool(e["ok"]) for s in of[a] for e in s.steps) for a in arms})
     if unsure:
         out += ["", f"Neither passed nor failed, for want of something to go by: {cell(', '.join(unsure))}."]

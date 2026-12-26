@@ -143,6 +143,15 @@ class Soak(Case):
         self.assertEqual({line.split("**")[1] for line in others} - {"FAIL"}, {rule}, "no other rule fails")
         return out
 
+    def test_signs_of_the_two_crashes_are_counted_by_arm(self):
+        surface = "01-01 00:18:00.000   700   720 E chromium: [ERROR:gl_surface_egl.cc(1055)] eglCreatePbufferSurface failed with error EGL_BAD_SURFACE\n"
+        for tag in ("verification.cc:124", "runtime.cc:717"):
+            surface += f"01-01 00:19:00.000   800   804 F earchbox:search: {tag}] GC tried to mark invalid reference 0x20002\n"
+        self.shard("kvm")
+        self.shard("soft", logcat=START + surface)
+        _, out = self.check("soak")
+        self.assertIn("a WebView surface that failed: soft 1, kvm 0; a collection that met 0x20002: soft 1, kvm 0.", out)
+
     def test_the_deadlock_of_the_driver_fails_since_its_fix(self):
         stacks = real("soft-vulkan-order.txt")
         page = {"what": "frames", "note": "stalled at frame 9 of 30", "asked": 3, "t": 100}
