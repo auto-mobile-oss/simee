@@ -18,12 +18,12 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: a profile of the pinned driver on simee's own board
-  BUILDS: new=mesa:lavapipe-26.2.8-12
+  # The first is what the others are compared with: the pinned driver and gfxstream, then gfxstream polling an empty ring for 12 us, on simee's own board
+  BUILDS: base=mesa:lavapipe-26.2.8-12 park=mesa:lavapipe-26.2.8-12
   # Runs of simee-release.yml in auto-mobile-oss/gfxstream, for the builds that do not use the pinned one.
-  RENDERERS: ""
-  MODE: --profile
-  ROUNDS: "1"
+  RENDERERS: park=51821458939
+  MODE: ""
+  ROUNDS: "3"
 
 jobs:
   driver:
@@ -73,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [0, 1, 2]
+        replica: [0, 1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
