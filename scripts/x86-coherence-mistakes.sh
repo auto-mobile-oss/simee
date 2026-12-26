@@ -75,7 +75,8 @@ for name in "${mine[@]}"; do
 done
 logs=${RUNNER_TEMP:-/tmp}
 began=$SECONDS
-mapfile -t plain < <(for name in "${mine[@]}"; do tests_of "$name"; done | sort -u)
+plain=()
+while IFS= read -r line; do plain+=("$line"); done < <(for name in "${mine[@]}"; do tests_of "$name"; done | sort -u)
 broken=0
 for found in "${plain[@]}"; do
   log=$logs/mistake-none-${found// /-}.log
@@ -93,7 +94,8 @@ table=$'\n| Mistake | Test | Found |\n| --- | --- | --- |'
 failed=0
 for name in "${mine[@]}"; do
   patch=$dir/$name.patch
-  mapfile -t tests < <(tests_of "$name")
+  tests=()
+  while IFS= read -r line; do tests+=("$line"); done < <(tests_of "$name")
   if ! git apply "$patch"; then
     failed=1
     table+=$'\n'"| $name | ${tests[*]} | **the patch doesn't apply** |"
