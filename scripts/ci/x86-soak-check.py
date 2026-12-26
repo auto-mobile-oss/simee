@@ -593,9 +593,9 @@ def logs(path, s):
             crashes.append(e)
         elif file.suffix != ".pb":
             s.bad(file.parent.name, f"{label(path)}: {file.parent.name}/{file.name} can't be read")
-    # Logcat has them at the same moment, and says whose they are.
+    # Logcat has them at the same moment, and says whose they are; a later boot's dropbox still lists an earlier boot's.
     named = [e for e in crashes if e.who != NOBODY]
-    crashes = named + [e for e in crashes if e.who == NOBODY and not any((k.rule, k.boot) == (e.rule, e.boot) and abs(k.at - e.at) < 15 for k in named)]
+    crashes = named + [e for e in crashes if e.who == NOBODY and not any(k.rule == e.rule and abs(k.at - e.at) < 15 for k in named)]
     crashes = once(crashes)
     if s.run.get("planted"):
         # The app's crashes on purpose. Only the first of each is; that they are there shows that these logs tell of crashes.

@@ -424,7 +424,7 @@ class Soak(Case):
     LOST = "Drop box contents: 1 entries\n\n========================================\n2026-12-25 05:01:02 system_app_crash (contents lost)\n"
 
     def test_a_dropbox_entry_without_contents_that_logcat_has_too(self):
-        out = self.fails("java-crash", "IllegalStateException: row 17 of 20", logcat=START + MADE_UP_JAVA, files={"boot-1.dropbox": self.LOST})
+        out = self.fails("java-crash", "IllegalStateException: row 17 of 20", logcat=START + MADE_UP_JAVA, files={"boot-1.dropbox": self.LOST, "boot-2.dropbox": self.LOST})
         self.assertIn("| 1 **FAIL** |", self.row(out, "**java-crash**"))
         self.assertNotIn("without a name", out)
 
