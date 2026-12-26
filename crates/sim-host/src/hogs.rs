@@ -502,7 +502,7 @@ impl Reader {
         Some(Table::new(at_ns, wall_s, rows))
     }
 
-    /// One pass over libproc's table ([`crate::pass`]).
+    /// One pass over libproc's table (`crate::pass`).
     #[cfg(target_os = "macos")]
     pub fn read(&mut self) -> Option<Table> {
         self.pass.everything().into_table()
