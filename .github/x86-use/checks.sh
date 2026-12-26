@@ -76,8 +76,14 @@ step() {
   fi
   # Without the lock: what a test leaves behind must not hold it.
   env "$@" >"$log" 2>&1 9>&- || code=$?
-  local said
-  said="$((SECONDS - began)) s; $(grep -c '^test .* \.\.\. ok$' "$log") tests ok, $(grep -c '^test .*FAILED$' "$log") failed"
+  # From the last line of each test program: with --nocapture and one thread the `ok` of a test is on a line after its output.
+  local said ok bad
+  read -r ok bad < <(awk '/^test result: / { for (i = 2; i <= NF; i++) { if ($i ~ /^passed/) ok += $(i - 1); if ($i ~ /^failed/) bad += $(i - 1) } }
+    END { print ok + 0, bad + 0 }' "$log")
+  said="$((SECONDS - began)) s; $ok tests ok, $bad failed"
+  if [ "$code" = 0 ] && [ "$ok" = 0 ] && [[ " $* " == *" cargo test "* ]] && [[ " $* " != *" --no-run "* ]]; then
+    code="0, but no test ran"
+  fi
   if [ "$code" = 0 ]; then
     echo "$name: passed, $said"
     echo "$said" >"$work/passed/$name"
