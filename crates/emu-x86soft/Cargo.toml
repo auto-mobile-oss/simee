@@ -20,6 +20,7 @@ doctest = false
 tear = []
 
 [dependencies]
+sim-hostclock.workspace = true
 emu-hvf.workspace = true
 emu-lapic.workspace = true
 emu-x86cache.workspace = true

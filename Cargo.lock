@@ -3909,6 +3909,7 @@ dependencies = [
  "simee-emu-x86interp",
  "simee-emu-x86run",
  "simee-emu-x86walk",
+ "simee-hostclock",
 ]
 
 [[package]]

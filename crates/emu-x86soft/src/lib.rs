@@ -10,6 +10,7 @@ mod count;
 mod idle;
 mod irq;
 mod link;
+mod log;
 mod mailbox;
 mod mmu;
 mod smc;

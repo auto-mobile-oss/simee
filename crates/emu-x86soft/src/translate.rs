@@ -95,6 +95,7 @@ pub(crate) struct Code<'a> {
 impl Host for Code<'_> {
     fn write(&self, id: BlockId, at: u32, code: &[u8]) {
         self.translator.code.write_block(id, at, code);
+        crate::log::stored(at, code.len());
     }
     fn patch(&self, patch: Patch) {
         self.translator.code.patch(patch);
@@ -598,6 +599,7 @@ impl Vcpu<'_> {
                     len = most;
                     continue;
                 }
+                crate::log::making(key.pc, key.frame + from, ahead.unit.source_len.into(), bus.cpu);
                 match cache.publish_across(&source, key, page, across.map(|(next, page, ..)| (next, *page)), &ahead.unit, &code) {
                     Ok(_) => break,
                     Err(Refused::Full(seen)) => {
