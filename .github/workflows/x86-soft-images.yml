@@ -1,0 +1,96 @@
+name: x86 soft images
+
+# Throwaway (#4841), never for main: every image of x86-images.yml on simee's own x86-64 CPU, with no
+# KVM and no QEMU, each booted twice. The jobs are the lines of .github/x86-soft-images.txt.
+on:
+  push:
+    branches: ['x86-soft-images/**']
+
+concurrency:
+  group: x86-soft-images-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        run: python3 -I .github/x86-soft-images.py plan
+      - uses: ./.github/actions/rust-toolchain
+      - run: cargo build --locked --profile dist -p simee-emu
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: emu
+          path: target/dist/emu
+          retention-days: 5
+          if-no-files-found: error
+  images:
+    needs: build
+    name: ${{ matrix.job.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        job: ${{ fromJSON(needs.build.outputs.jobs) }}
+    env:
+      SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+      RUN: ${{ toJSON(matrix.job) }}
+    steps:
+      - name: Paths
+        run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: matrix.job.cpu == 'kvm'
+        uses: ./.github/actions/enable-kvm
+      - name: No KVM and no QEMU
+        if: matrix.job.cpu == 'soft'
+        run: |
+          # A rule of its own, so that udev doesn't open the device again.
+          echo 'KERNEL=="kvm", OWNER="root", GROUP="root", MODE="0600"' | sudo tee /etc/udev/rules.d/99-no-kvm.rules
+          sudo udevadm control --reload-rules
+          [ ! -e /dev/kvm ] || { sudo chown root:root /dev/kvm; sudo chmod 0600 /dev/kvm; ls -l /dev/kvm; }
+          if (exec 3<>/dev/kvm) 2>/dev/null; then echo '::error::/dev/kvm still opens'; exit 1; fi
+          if command -v qemu-system-x86_64; then echo '::error::this host has a QEMU'; exit 1; fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: emu
+      - name: Packages
+        run: |
+          chmod +x emu
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 >/dev/null
+          ./emu -provision-renderer
+          ./emu -accel-check || true
+      - name: Boot
+        run: python3 -I .github/x86-soft-images.py run
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: out-${{ matrix.job.name }}
+          path: out/
+          retention-days: 14

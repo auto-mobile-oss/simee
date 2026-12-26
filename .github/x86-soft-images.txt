@@ -1,0 +1,25 @@
+# Every image .github/workflows/x86-images.yml boots on KVM, with 4 vCPUs.
+soft 37.2:default
+soft 36:android-wear-signed
+soft 37.2:android-wear-signed
+soft 34:google-xr
+soft 37.2:google_apis
+soft 36.1:android-automotive
+soft 35-ext15:android-automotive
+soft 37.0:android-desktop
+soft 37.2:google_apis_ps16k
+soft 37.2:google_apis_playstore
+soft 36:google_apis_ps16k
+soft 35:google_apis_ps16k
+soft 36:android-tv
+soft 36:google-tv
+soft 36:google_atd
+soft 36:google_apis
+soft 36:google_apis:4x2048
+soft 36:default:4x2048
+soft 35:default
+soft 37.0:default
+soft 35:google_apis
+soft 35:google_apis_playstore
+soft 36:google_apis_playstore
+soft 34:default 34:google_apis 34:android-wear 33:android-automotive 33:google_apis_playstore
