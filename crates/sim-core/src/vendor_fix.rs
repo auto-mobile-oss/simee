@@ -20,8 +20,8 @@
 //! The API 34 phones and Wear OS need another on x86_64 ([`YV12_COLORS_API34_X86`]): their driver imports a YV12
 //! buffer, but with U and V swapped.
 //!
-//! API 35's x86_64 `default` image has one more ([`FENCE_WAIT_API35_X86`], #4726): its Vulkan driver
-//! can wait forever on a fence that has signaled.
+//! API 35's x86_64 `default` image and API 34's x86_64 phones, Wear OS and Automotive have one more
+//! ([`FENCE_WAIT_API35_X86`], #4726): their Vulkan driver can wait forever on a fence that has signaled.
 
 use sha2::{Digest, Sha256};
 
@@ -310,6 +310,24 @@ pub const FENCE_WAIT_API35_X86: VendorFix = VendorFix {
     what: "Vulkan: a fence wait with no timeout ends when the fence signals (#4726)",
 };
 
+/// The same wait in API 34's x86_64 phone and Automotive images, whose driver calls it in another library. Every
+/// image in the SDK's list has this build but the two older Play Store ones [`YV12_COLORS_API34_X86`] names.
+pub const FENCE_WAIT_API34_X86: VendorFix = VendorFix {
+    api: 34,
+    path: "/lib64/libandroidemu.so",
+    sha256: "6020e5b8057b9f9338016e0968e6cc3ed3e923d021f74bf35a23f32fd1d3aae5",
+    edits: &[Edit { at: 0x1_19d2, before: &X86_DEADLINE_BEFORE, after: &X86_DEADLINE_AFTER }],
+    ..FENCE_WAIT_API35_X86
+};
+
+/// The same wait in API 34 x86_64 Wear OS r1's driver.
+pub const FENCE_WAIT_WEAR34_X86: VendorFix = VendorFix {
+    api: 34,
+    sha256: YV12_COLORS_WEAR34_X86.sha256,
+    edits: &[Edit { at: 0x17_cba5, before: &X86_DEADLINE_BEFORE, after: &X86_DEADLINE_AFTER }],
+    ..FENCE_WAIT_API35_X86
+};
+
 /// Every fix emu knows.
 pub const FIXES: &[VendorFix] = &[
     ALLOCATOR_YV12_API35,
@@ -318,6 +336,8 @@ pub const FIXES: &[VendorFix] = &[
     ALLOCATOR_YV12_CAR34_X86,
     YV12_COLORS_API34_X86,
     YV12_COLORS_WEAR34_X86,
+    FENCE_WAIT_API34_X86,
+    FENCE_WAIT_WEAR34_X86,
     FENCE_WAIT_API35_X86,
 ];
 
@@ -544,7 +564,14 @@ mod tests {
         assert_eq!(for_api(Some(35)).collect::<Vec<_>>(), vec![&ALLOCATOR_YV12_API35, &ALLOCATOR_YV12_API35_X86, &FENCE_WAIT_API35_X86]);
         assert_eq!(
             for_api(Some(34)).collect::<Vec<_>>(),
-            vec![&ALLOCATOR_YV12_XR34, &ALLOCATOR_YV12_CAR34_X86, &YV12_COLORS_API34_X86, &YV12_COLORS_WEAR34_X86]
+            vec![
+                &ALLOCATOR_YV12_XR34,
+                &ALLOCATOR_YV12_CAR34_X86,
+                &YV12_COLORS_API34_X86,
+                &YV12_COLORS_WEAR34_X86,
+                &FENCE_WAIT_API34_X86,
+                &FENCE_WAIT_WEAR34_X86
+            ]
         );
         assert_eq!(for_api(Some(36)).count(), 0);
         assert_eq!(for_api(Some(33)).count(), 0);

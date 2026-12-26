@@ -3393,7 +3393,7 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
 | Automotive (`34-ext9`, Google APIs) | right | plays, with a fix to its allocator (`sim_core::vendor_fix`) | 0 of 1200 | boots |
 | Automotive (`34-ext9`, Play Store) | right | the decoder stops: its vendor partition is EROFS, which emu writes no fix to | not counted | refused |
 | Phones (`default`, `google_apis`, Play Store) | right | plays, with a fix to its Vulkan driver | 13 of 800 (`google_apis`) | refused |
-| Wear OS | drawn, but the first boot can say that Wear OS isn't responding, and the sensor service restarts twice | plays, with the same fix | not counted | refused |
+| Wear OS | drawn; the sensor service restarts twice | plays, with the same fix | not counted | refused |
 | google-xr | as before | as before | not counted | boots |
 | TV | there is no x86-64 image | | | |
 
@@ -3415,6 +3415,14 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
   Wear OS. Play Store r6 (September 2023) and level 10's r1 have an older build of the driver and get no fix. With
   `EMU_GUEST_EGL=angle` they boot, but apps get no window surface from their ANGLE (`EGL_BAD_SURFACE`), so Settings, the
   launcher and System UI crash over and over, with or without a fix. Update those images.
+- **"Wear OS isn't responding"** was the image's Vulkan driver, not a slow host. A wait on an imported fence with no
+  timeout spins forever when the clock passes a whole second during it, the fault API 35's `default` image has
+  (#4726). In the ANR's trace the render thread is in that wait, called by ANGLE as it destroys a window. Of 23 fresh
+  boots with the shipped driver 8 hung (3 of 16 on a quiet 4-CPU runner, 5 of 7 with four busy loops beside it), and
+  Android said so in 3. With the fix (`FENCE_WAIT_WEAR34_X86`) none of 23 did, nor did 23 of Wear OS 36. The
+  phones' and Automotive's driver has the same code in `libandroidemu.so`, and gets the same fix. A test program that
+  waits on an imported sync fd in a loop hung within seconds in 15 of 15 runs on the three phone images, Automotive and Wear
+  OS, and in none of 15 with the fix.
 - `EMU_GUEST_EGL=angle` boots a refused image as it is. `EMU_GUEST_EGL=emulation` and `-feature -GuestAngle`
   take any image off its ANGLE, so on Linux `emu` refuses the boot and names the setting to remove.
 - **When the fix can't be applied** (another build of the file, or `-writable-system`), `emu` says at
