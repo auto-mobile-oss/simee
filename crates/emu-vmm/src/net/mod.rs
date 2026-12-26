@@ -8,12 +8,14 @@
 //! - TCP: a guest SYN starts a non-blocking connect to the real destination; once that
 //!   connects, a smoltcp socket answers the SYN (a refused or failed connect answers with RST).
 //!   Data moves between smoltcp's buffers and the host socket with no copy in between.
+//!   With an HTTP proxy (`-http-proxy`), a connection to the outside is a `CONNECT` tunnel through
+//!   it, and the guest's SYN is answered once the proxy says the tunnel is open.
 //! - UDP: one connected host socket per guest (source, destination) pair, dropped when idle.
 //! - ICMP echo: one unprivileged ICMP datagram socket per (destination, identifier); echoes to
 //!   the NAT's own addresses are answered here.
 //! - 10.0.2.2 is the host's loopback, as on stock, except port 41000 when [`Config::sdk_socket`] is
 //!   set: that is the SDK channel's Unix socket; 10.0.2.3 is the host's resolver
-//!   (`/etc/resolv.conf`).
+//!   (`/etc/resolv.conf`), or `-dns-server`'s first, the rest on 10.0.2.4 to 10.0.2.6.
 //! - Inbound TCP and UDP, the console's `redir` ([`redirect`]): a host socket per redirection;
 //!   each TCP connection a smoltcp connection from the gateway to the guest, each UDP client's
 //!   datagrams sent from the gateway at the client's port.
@@ -29,9 +31,9 @@
 //!   `IcmpSendEcho` needs `unsafe` this crate forbids, so a guest `ping` to an outside address
 //!   gets no reply (the NAT's own addresses still answer).
 //! - The host's resolver isn't read: there is no `/etc/resolv.conf`, and its Windows source
-//!   (`GetAdaptersAddresses`) isn't wired. [`Dns::System`] then answers nothing and logs it;
-//!   [`Dns::Fixed`] works, but no caller picks it yet, so a Windows guest has no DNS until the
-//!   adapters' resolvers are read.
+//!   (`GetAdaptersAddresses`) isn't wired. [`Dns::System`] then answers nothing and logs it, so a
+//!   Windows guest has no DNS without `-dns-server` ([`Dns::Fixed`]) until the adapters' resolvers
+//!   are read.
 /// The DHCP server of each network: eth0's, and Wi-Fi's.
 pub mod dhcp;
 mod engine;
@@ -68,7 +70,9 @@ pub enum Dns {
     /// The host's resolver, from `/etc/resolv.conf` (which macOS keeps current), re-read when
     /// the host's network may have changed.
     System,
-    Fixed(SocketAddr),
+    /// These, the first on [`Config::resolver`] and each other on the address after, as stock
+    /// aliases `-dns-server`'s.
+    Fixed(Vec<SocketAddr>),
 }
 
 /// The port on the gateway (10.0.2.2) the SDK channel's native endpoint listens on; with
@@ -90,6 +94,7 @@ pub struct Config {
     pub gateway_mac: [u8; 6],
     /// What the gateway's address reaches on the host.
     pub loopback: IpAddr,
+    /// [`Dns::System`] gives way to the servers in `flows` (`-dns-server`), when it has any.
     pub dns: Dns,
     /// How many flows (each a host socket) the guest may hold open.
     pub limits: Limits,
@@ -259,6 +264,8 @@ impl Shared {
 /// activation; a later activation (the guest rebooted or reset the device) drops every flow.
 pub struct Nat {
     shared: Arc<Shared>,
+    /// Records each frame the guest sends or takes (`-tcpdump`, `network capture`).
+    capture: sim_core::pcap::SharedCapture,
     /// The engine's wakeup end and config, until the thread takes them.
     start: Option<(Wakeup, Config)>,
     thread: Option<JoinHandle<()>>,
@@ -290,7 +297,8 @@ impl Nat {
         if let Some(r) = &cfg.redirects {
             r.attach(&shared);
         }
-        Ok(Nat { shared, start: Some((wait, cfg)), thread: None })
+        let capture = lock(&cfg.flows).capture.clone();
+        Ok(Nat { shared, capture, start: Some((wait, cfg)), thread: None })
     }
 
     #[cfg(test)]
@@ -352,6 +360,7 @@ impl Backend for Nat {
     }
 
     fn transmit(&mut self, frame: &[u8]) {
+        self.capture.frame(frame);
         if self.thread.is_none() {
             return;
         }
@@ -382,6 +391,9 @@ impl Backend for Nat {
         if q.len() <= TO_GUEST / 2 && self.shared.guest_full.swap(false, Ordering::AcqRel) {
             drop(q);
             self.shared.wake();
+        }
+        if let Some(f) = &f {
+            self.capture.frame(f);
         }
         f
     }
