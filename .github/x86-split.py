@@ -135,7 +135,7 @@ def region(who, comm, dso, symbol):
     if "kernel" in dso or "[k" in dso:
         return "host kernel"
     if who == "qemu":
-        return "guest" if "JIT" in dso or "anon" in dso or dso in ("[unknown]", "") else "qemu itself"
+        return "qemu itself" if re.search(r"/qemu-system|\.so\b|\[vdso", dso) else "guest"
     return bench.group(dso.rsplit("/", 1)[-1], symbol).replace("guest code", "guest")
 
 
@@ -242,7 +242,7 @@ class Split(bench.Bench):
         whose = {pid: i for i, r in enumerate(runs) for pid in r.get("pids", [])}
         total = [defaultdict(Counter) for _ in runs]
         functions = defaultdict(Counter)
-        idle, bad, lines = Counter(), 0, 0
+        idle, files, bad, lines = Counter(), Counter(), 0, 0
         script = subprocess.Popen(["sudo", "perf", "script", "-i", str(data), "-F", "comm,pid,tid,time,period,event,ip,sym,dso"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
         for line in script.stdout:
             m = SAMPLE.match(line)
@@ -260,6 +260,8 @@ class Split(bench.Bench):
             if float(at) > runs[i]["done"]:
                 continue
             where = region(who, comm, dso, symbol)
+            if what == "cycles" and VCPU.match(comm):
+                files[dso] += int(period)
             total[i][where][what] += int(period)
             if blocks and where == "guest":
                 functions[blocks.name(float(at), int(ip, 16))][what] += int(period)
@@ -276,10 +278,11 @@ class Split(bench.Bench):
             row["counters"] = [dict(re.findall(r"(\w+): (\d+)", c)) for c in spent]
             row["spent"] = re.findall(r"(?m)^.*vCPUs?.*(?:lock|grace|serialize).*$", r["log"].read_text(errors="replace"))[:12]
             if blocks:
-                row["functions"] = {k: {e: round(c / 1e9, 4) for e, c in v.items()} for k, v in sorted(functions.items(), key=lambda kv: -kv[1]["cycles"])[:400]}
+                row["functions"] = {k: {e: round(c / 1e9, 4) for e, c in v.items()} for k, v in sorted(functions.items(), key=lambda kv: -kv[1]["cycles"])[:4000]}
                 row["blocks"] = blocks.about()
             self.rows.append(row)
             print("ROW " + json.dumps(row), flush=True)
+        print(f"{arm} {n + 1}: vCPUs' cycles by file { {k: round(c / 1e9, 1) for k, c in files.most_common(6)} }", flush=True)
         print(f"{arm} {n + 1}: {lines} samples, {bad} not understood, elsewhere {dict(idle)}, {said.strip()[-200:]}", flush=True)
         (self.out / "rows.json").write_text(json.dumps(self.rows))
 
