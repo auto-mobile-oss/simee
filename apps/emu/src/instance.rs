@@ -2806,11 +2806,11 @@ fn image_renderer_features_off(avd: &Avd) -> Vec<&'static str> {
 }
 
 /// [`image_renderer_features_off`] for the QEMU board, where API 34 has to map Vulkan memory as blobs, as on `emu`'s own
-/// board on Linux: nothing puts it in the address space device's blocks (#5317).
+/// board on Linux: nothing puts it in the address space device's blocks (#5317). google-xr 34 (`GuestAngle`) does so anyway.
 #[cfg_attr(not(soft), allow(dead_code))]
 fn software_renderer_features_off(avd: &Avd) -> Vec<&'static str> {
     let mut off = image_renderer_features_off(avd);
-    if avd.api_level() == Some(34) {
+    if avd.api_level() == Some(34) && avd.image_feature("GuestAngle") != Some(true) {
         off.push("GlDirectMem");
     }
     off
@@ -3017,10 +3017,13 @@ mod tests {
         assert_eq!(of("new"), ["YuvCache"]);
         assert_eq!(of("old"), ["Yuv420888ToNv21"]);
         assert_eq!(software_renderer_features(&s.env.load("old").expect("load"), true), ["YuvCache", "Yuv420888ToNv21"]);
-        // Only API 34 asks for its Vulkan memory in a way the QEMU board can't share.
-        add_image(&s, "34", 34, "YUVCache = on\n");
-        let off = |name: &str| software_renderer_features_off(&s.env.load(name).expect("load"));
-        assert_eq!([off("34"), off("old"), off("new")].map(|f| f.contains(&"GlDirectMem")), [true, false, false]);
+        // Only API 34 asks for its Vulkan memory in a way the QEMU board can't share, and google-xr doesn't.
+        let off = |name: &str| software_renderer_features_off(&s.env.load(name).expect("load")).contains(&"GlDirectMem");
+        assert_eq!([off("old"), off("new")], [false; 2]);
+        for (name, features, want) in [("phone34", "YUVCache = on\n", true), ("xr34", "GuestAngle = on\n", false)] {
+            add_image(&s, name, 34, features);
+            assert_eq!(off(name), want, "{name}");
+        }
 
         // An x86_64 image is looked at too; this one has no vendor partition to fix.
         add_image_for(&s, "x86-35", 35, "x86_64", "YUVCache = on\n");
