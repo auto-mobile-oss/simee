@@ -1170,6 +1170,17 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Whether an app's APKs will install and run, before installing them: native libraries' ABIs, 16 KB
+    /// pages, missing or mismatched splits, the minimum Android version and the signature. Prints the
+    /// findings as JSON; exits non-zero when one of them will stop the app.
+    ApkCheck {
+        /// The .apk, or a directory of splits; more paths are more splits of the same app.
+        #[arg(required = true)]
+        paths: Vec<String>,
+        /// Compare with this device's ABIs, API level, page size and installed copy too.
+        #[arg(long)]
+        device: Option<String>,
+    },
     /// Uninstall an app.
     Uninstall {
         device: String,
@@ -4770,6 +4781,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let p = install_params(&device, &absolute(&path), (if_changed, reset_data), backend.as_deref(), &android);
             writeln!(out, "{}", serde_json::to_string_pretty(&call("install", p)?)?)?
         }
+        Cmd::ApkCheck { paths, device } => {
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("apk_check", apk_check_params(&paths, device.as_deref()))?)?)?
+        }
         Cmd::Uninstall { device, bundle_id, keep_data, signing_sha256 } => {
             let mut p = json!({"device": device, "bundle_id": bundle_id});
             if keep_data {
@@ -7019,6 +7033,18 @@ fn display_profile_params(device: &str, facets: [(&str, Option<String>); 3], for
     params
 }
 
+/// `apk_check`'s parameters: the first path, the rest as its splits.
+fn apk_check_params(paths: &[String], device: Option<&str>) -> Value {
+    let mut p = json!({"path": paths.first().map(|p| absolute(p))});
+    if paths.len() > 1 {
+        p["paths"] = json!(paths[1..].iter().map(|p| absolute(p)).collect::<Vec<_>>());
+    }
+    if let Some(d) = device {
+        p["device"] = json!(d);
+    }
+    p
+}
+
 /// `install`'s parameters when the answer is printed as JSON (#4387): `backend` only when given.
 fn install_params(
     device: &str,
@@ -7892,6 +7918,22 @@ mod tests {
             params(&["install", "Pixel", "/a.apk", "--if-changed"]),
             json!({"device": "Pixel", "path": "/a.apk", "if_changed": true, "reset_data": false})
         );
+    }
+
+    /// #5474: the first path is the app's, the rest are its splits, and a device only when named.
+    #[test]
+    fn apk_check_sends_the_files_and_a_device_when_named() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let params = |args: &[&str]| match parse(args) {
+            Ok(Cmd::ApkCheck { paths, device }) => apk_check_params(&paths, device.as_deref()),
+            _ => panic!("{args:?} didn't parse"),
+        };
+        assert_eq!(params(&["apk-check", "/a.apk"]), json!({"path": "/a.apk"}));
+        assert_eq!(
+            params(&["apk-check", "/a.apk", "/b.apk", "--device", "Pixel"]),
+            json!({"path": "/a.apk", "paths": ["/b.apk"], "device": "Pixel"})
+        );
+        assert!(parse(&["apk-check"]).is_err(), "a file is needed");
     }
 
     /// #2445: `simee connectivity` sends only the toggles given.

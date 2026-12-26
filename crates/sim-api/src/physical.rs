@@ -245,6 +245,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "type",
     "key",
     "open_url",
+    "apk_check",
     "install",
     "uninstall",
     "launch",

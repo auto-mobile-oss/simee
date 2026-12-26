@@ -2194,6 +2194,8 @@ net_traffic() {
 # One /proc/<pid>/stat line: pid, comm, ppid, utime and stime ticks.
 stat() { echo "$1 ($2) S $3 1 1 0 -1 4194560 100 0 0 0 $4 $5 0 0 20 0 1 0 100 0 0"; }
 case "$2" in
+    # `apk_check` (#5474): the device's ABIs, API level and page size are `apk-check.facts` beside the script.
+    *"getconf PAGE_SIZE"*) cat "$d/apk-check.facts" 2>/dev/null;;
     "echo ok") echo ok;;
     "echo @self \$\$; cat /proc/uptime; getprop sys.boot_completed; cat /proc/[0-9]*/stat 2>/dev/null; true")
       n=$(cat "$d/settle.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$d/settle.n"

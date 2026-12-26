@@ -30,6 +30,7 @@ pub use sim_trace::androidmem;
 pub mod app_links;
 pub mod apple_device_type;
 // Not on wasm: its metric names are the store's (perf), and the store is files on the host.
+pub mod apk_check;
 pub mod apk_sign;
 pub mod apk_splits;
 #[cfg(not(target_family = "wasm"))]
@@ -47,6 +48,7 @@ pub mod audio_event;
 pub mod audio_tee;
 pub mod autostart;
 pub mod awake;
+pub mod axml;
 pub mod backend;
 pub mod background_work;
 pub mod backoff;
