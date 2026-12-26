@@ -486,5 +486,99 @@ pub fn inventory_with(
     Ok(Inventory { panels, states: parse_device_states(states), postures })
 }
 
+/// A display an app created or a developer overlay, as the window manager has it now: what a
+/// `display` parameter names by [`AppDisplay::key`] (#4101).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppDisplay {
+    /// `overlay:<n>` or `virtual:<package>:<name>`.
+    pub key: String,
+    /// The name the display service shows (`Overlay #1`), which `SurfaceFlinger` lists it by.
+    pub name: String,
+    /// The logical display id, which `input -d` takes. A new one each time the display is made.
+    pub id: u32,
+    pub layer_stack: u32,
+    /// As it is turned now: the pixels a tap is in.
+    pub size: Size,
+}
+
+/// Whether a `display` parameter's value is written as one of these displays' keys (`overlay`,
+/// `overlay:<n>`, `virtual:<package>:<name>`), whether or not a device has it.
+pub fn is_app_display(name: &str) -> bool {
+    name == "overlay" || name.starts_with("overlay:") || name.starts_with("virtual:")
+}
+
+/// The app-created and overlay displays of `dumpsys display`'s logical displays, by id. A display
+/// recording made and a key two displays share are left out, as in [`inventory`].
+pub fn app_displays(dumpsys_display: &str) -> Vec<AppDisplay> {
+    let mut found: std::collections::BTreeMap<u32, AppDisplay> = std::collections::BTreeMap::new();
+    // The override is what the window manager made of the base (its rotation); it comes second.
+    for marker in ["mBaseDisplayInfo=DisplayInfo{", "mOverrideDisplayInfo=DisplayInfo{"] {
+        for line in dumpsys_display.lines() {
+            let Some(display) = line.trim_start().strip_prefix(marker).and_then(parse_app_display) else { continue };
+            found.insert(display.id, display);
+        }
+    }
+    let all: Vec<AppDisplay> = found.into_values().collect();
+    all.iter().filter(|d| all.iter().filter(|o| o.key == d.key).count() == 1).cloned().collect()
+}
+
+fn parse_app_display(body: &str) -> Option<AppDisplay> {
+    let fields: Vec<&str> = split_fields(body).into_iter().map(str::trim).collect();
+    let after = |prefix: &str| fields.iter().find_map(|f| f.strip_prefix(prefix));
+    let kind = DisplayType::parse(after("type ")?).filter(|k| matches!(k, DisplayType::Overlay | DisplayType::Virtual))?;
+    let key = record_key(Some(kind), after("uniqueId ")?.trim_matches('"')).filter(|k| is_app_display(k) && !self_owned(k))?;
+    Some(AppDisplay {
+        key,
+        name: fields.first()?.trim_matches('"').to_owned(),
+        id: after("displayId ")?.parse().ok()?,
+        layer_stack: after("layerStack ")?.parse().ok()?,
+        size: parse_dimensions(after("real ")?)?,
+    })
+}
+
+/// The display `name` means: its key, or `overlay` for the only overlay there is. Anything else is
+/// refused with the keys the device has.
+pub fn find_app_display(displays: Vec<AppDisplay>, name: &str) -> Result<AppDisplay, String> {
+    let overlays: Vec<&str> = displays.iter().map(|d| d.key.as_str()).filter(|k| k.starts_with("overlay:")).collect();
+    let refusal = if name == "overlay" && overlays.len() > 1 {
+        format!("`overlay` could be any of {} overlay displays: name one of {}", overlays.len(), overlays.join(", "))
+    } else if displays.is_empty() {
+        format!("no display `{name}`: the device has no overlay display or app-created one now, only main")
+    } else {
+        let keys: Vec<&str> = displays.iter().map(|d| d.key.as_str()).collect();
+        format!("no display `{name}`: the device has main, {}", keys.join(", "))
+    };
+    let wanted = match (name, overlays.as_slice()) {
+        ("overlay", [only]) => (*only).to_owned(),
+        _ => name.to_owned(),
+    };
+    displays.into_iter().find(|d| d.key == wanted).ok_or(refusal)
+}
+
+/// `SurfaceFlinger`'s id of `display`, which `screencap -d` takes, from `dumpsys SurfaceFlinger
+/// --displays`. An app's display is listed by its unique id, an overlay by its name alone. None on
+/// a release that lists no virtual displays (Android 11), and when two have the name.
+pub fn surface_flinger_id(displays: &str, display: &AppDisplay) -> Option<u64> {
+    let mut listed: Vec<(u64, &str, &str)> = Vec::new();
+    let mut virtual_block = false;
+    for line in displays.lines() {
+        if !line.starts_with(char::is_whitespace) {
+            let id = line.strip_prefix("Virtual Display ").and_then(|id| id.trim().parse().ok());
+            virtual_block = id.is_some();
+            listed.extend(id.map(|id| (id, "", "")));
+        } else if let Some(last) = listed.last_mut().filter(|_| virtual_block) {
+            let line = line.trim();
+            if let Some(name) = line.strip_prefix("name=") {
+                last.1 = name.trim_matches('"');
+            } else if let Some(unique) = line.strip_prefix("uniqueId=") {
+                last.2 = unique.trim_matches('"');
+            }
+        }
+    }
+    let only = |matching: Vec<u64>| if let [id] = matching[..] { Some(id) } else { None };
+    only(listed.iter().filter(|(_, _, unique)| virtual_key(unique).is_some_and(|k| k == display.key)).map(|l| l.0).collect())
+        .or_else(|| only(listed.iter().filter(|(_, name, unique)| unique.is_empty() && *name == display.name).map(|l| l.0).collect()))
+}
+
 #[cfg(test)]
 mod tests;

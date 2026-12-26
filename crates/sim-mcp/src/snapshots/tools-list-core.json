@@ -551,7 +551,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?, panel?. Toolsets: core, observe.",
+      "description": "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car|<key>); iOS: set?, panel?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -559,13 +559,7 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "panel": {
@@ -610,7 +604,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The screen as a full-size PNG by default. To read it, use max_size 1024 and format jpeg: far fewer bytes. width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
+      "description": "The screen as a full-size PNG by default. To read it, use max_size 1024 and format jpeg: far fewer bytes. width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -629,13 +623,7 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "format": {
@@ -727,7 +715,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Tap at pixels (coordinate_space normalized: 0-1 of the screen, percent: 0-100), or on the element `selector` names, held hold_ms (default: iOS 10, Android 8). A selector is {text, elementId, testTag, contentDescription or className, plus match?, index?, container?} (docs/api.md), looked for search_ms (default 0) in a fresh observe; no match sends nothing. ensure_checked taps a switch or checkbox only when it isn't in that state, and checks that it flipped. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Tap at pixels (coordinate_space normalized: 0-1 of the screen, percent: 0-100), or on the element `selector` names, held hold_ms (default: iOS 10, Android 8). A selector is {text, elementId, testTag, contentDescription or className, plus match?, index?, container?} (docs/api.md), looked for search_ms (default 0) in a fresh observe; no match sends nothing. ensure_checked taps a switch or checkbox only when it isn't in that state, and checks that it flipped. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car|<key>), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -751,13 +739,7 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "ensure_checked": {
@@ -863,7 +845,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back to the start in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back to the start in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car|<key>), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "at": {
@@ -897,13 +879,7 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "duration_ms": {

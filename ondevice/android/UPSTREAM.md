@@ -18,6 +18,12 @@ Bazel builds them ([docs/bazel.md](../../docs/bazel.md) "On-device Android"): up
 build isn't here. The tree also carries what the builds and tests read from AutoMobile's repository root, with the same relative paths from a module (`../../`): `ondevice/schemas`,
 `ondevice/test/fixtures` and `ondevice/benchmark/prototype-frame`.
 
+## simee's own copy
+
+This is a one-time import, not a mirror (owner decision, 2026-12-26). Fixes are made here and stay here:
+they aren't sent to AutoMobile, and the tree isn't imported again. The differences below are kept as a
+record of what simee changed.
+
 ## Licensing
 
 AutoMobile is Apache-2.0 and has outside contributors, so the imported tree stays Apache-2.0:
@@ -45,8 +51,8 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
   the Koog-based ProtoViewer agent is not ported). `OpenSourceLicensesTest` reads `../LICENSE`
   (`ondevice/android/LICENSE`) where upstream reads the repository root's.
 - Trimming the SDK to its in-app features is #2478.
-- #5363: CtrlProxy asks a node's app for a Compose test tag it offers. Compose sends none on its own,
-  so `test-tag` was empty in an app without `testTagsAsResourceId`.
+- #5363: a Compose `testTag` is asked for (`refreshWithExtraData`) on a node that offers one, so an app
+  without `testTagsAsResourceId` has its tags (`TestTagReader`). The calls take at most 1 s of a snapshot.
 - The Playground has an "Accessibility Fields" screen (`automobile://playground/demos/a11y/fields`):
   Compose test tags outside resource ids, and a container with a title (#4466).
 - #4059: a secure storage key is read a second time before it is deleted as unrecoverable, and the spec

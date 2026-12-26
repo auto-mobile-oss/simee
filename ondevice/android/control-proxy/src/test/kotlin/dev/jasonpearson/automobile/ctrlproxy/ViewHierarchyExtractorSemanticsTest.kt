@@ -375,31 +375,6 @@ internal class ViewHierarchyExtractorSemanticsTest : ViewHierarchyExtractorFixtu
   }
 
   @Test
-  fun `an offered Compose test tag is asked for`() {
-    val key = ViewHierarchyExtractor.COMPOSE_TEST_TAG_KEY
-    val asked = mutableListOf<String>()
-    val answer = { name: String ->
-      asked += name
-      mapOf(name to "row_7")
-    }
-    assertEquals("row_7", extractor.testTag(null, listOf("other", key), null, answer))
-    assertEquals(listOf(key), asked)
-    // The node or its app is gone.
-    assertNull(extractor.testTag(null, listOf(key), null) { null })
-  }
-
-  @Test
-  fun `the app is not asked for a test tag the node already has or does not offer`() {
-    val key = ViewHierarchyExtractor.COMPOSE_TEST_TAG_KEY
-    val refuse = { name: String -> throw AssertionError("asked for $name") }
-    assertEquals("sent", extractor.testTag(mapOf(key to "sent"), listOf(key), null, refuse))
-    // testTagsAsResourceId: the resource id is the tag.
-    assertEquals("row_7", extractor.testTag(null, listOf(key), "row_7", refuse))
-    assertNull(extractor.testTag(null, emptyList(), "app:id/row", refuse))
-    assertNull(extractor.testTag(null, listOf("other"), null, refuse))
-  }
-
-  @Test
   fun `api gated audit fields only appear on supported Android versions`() {
     assertEquals(
       ViewHierarchyExtractor.ApiGatedNodeFields(uniqueId = null, containerTitle = null),
