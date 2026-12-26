@@ -207,7 +207,7 @@ impl TcpFlow {
     fn interest(&self, sockets: &SocketSet<'_>) -> PollFlags {
         match self.state {
             TcpState::Connecting(_) => PollFlags::OUT,
-            TcpState::Tunneling(t) if t.sent < t.request.len() => PollFlags::OUT,
+            TcpState::Tunneling(ref t) if t.sent < t.request.len() => PollFlags::OUT,
             TcpState::Tunneling(_) => PollFlags::IN,
             TcpState::Open(h) => {
                 let s = sockets.get::<tcp::Socket>(h);
