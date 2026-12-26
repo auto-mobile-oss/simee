@@ -139,5 +139,11 @@ retries = 1
 failure-output = "immediate-final"
 slow-timeout = { period = "30s", terminate-after = 4 }
 
+# `cargo llvm-cov` makes the x86-64 translator's sweeps many times slower: 3 to 29 s without it, over 120 s with it, on a
+# runner with four CPUs (2026-12-26, #5390).
+[[profile.ci.overrides]]
+filter = 'package(simee-emu-x86cache) | package(simee-emu-x86gen) | package(simee-emu-x86run) | package(simee-emu-x86soft)'
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 [profile.ci.junit]
 path = "junit.xml"
