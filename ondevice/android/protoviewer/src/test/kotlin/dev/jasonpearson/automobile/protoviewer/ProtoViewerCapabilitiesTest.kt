@@ -94,6 +94,18 @@ class ProtoViewerCapabilitiesTest {
   }
 
   @Test
+  fun reportedCapabilitiesAcceptAShareSpec() {
+    val input =
+      """{"id":"share","window":{"placement":{"type":"fullscreen"}},"requires":{"platform":["share"]},"root":{"type":"button","label":"Share","onTap":[{"type":"platform","call":"share.open","args":{"text":{"value":"Hi"}}}]}}"""
+    val capabilities = protoViewerMcpAbout(42, "test").capabilities
+    assertTrue("prototype_platform_share_v1" in capabilities)
+    assertTrue(
+      PrototypeSpecValidator.validate(input, capabilities, library = true)
+        is PrototypeSpecValidation.Success,
+    )
+  }
+
+  @Test
   fun reportedCapabilitiesIncludeRegisteredLocationModule() {
     val about = protoViewerMcpAbout(42, "test")
     assertEquals(42L, about.versionCode)

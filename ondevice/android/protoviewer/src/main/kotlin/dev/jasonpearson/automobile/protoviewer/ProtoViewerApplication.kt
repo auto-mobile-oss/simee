@@ -19,6 +19,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePermissionsModul
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRemoteImageTransport
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureStorageModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureValueStores
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeWebFetchResult
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeWebFetcher
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeWebViewModule
@@ -71,7 +72,11 @@ class ProtoViewerApplication : Application() {
       CanonicalLibrarySharer(repository, DirectoryLibraryExports(File(app.cacheDir, "export")), ids)
     val importer =
       ValidatedLibraryImporter(
-        setOf(app.packageName, "${app.packageName}.exports"),
+        setOf(
+          app.packageName,
+          "${app.packageName}.exports",
+          "${app.packageName}.prototype.share",
+        ),
         ImportContent { uri ->
           app.contentResolver.openInputStream(uri.toUri())
             ?: throw IOException("Content unavailable")
@@ -277,4 +282,5 @@ internal val protoViewerCapabilities: Set<String>
       PrototypeNotificationsModule.CAPABILITY +
       PrototypePermissionsModule.CAPABILITY +
       PrototypeSecureStorageModule.CAPABILITY +
+      PrototypeShareModule.CAPABILITY +
       PrototypeWebViewModule.CAPABILITY

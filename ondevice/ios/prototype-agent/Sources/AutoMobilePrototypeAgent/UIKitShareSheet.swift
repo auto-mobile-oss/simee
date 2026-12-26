@@ -1,0 +1,137 @@
+#if canImport(UIKit) && canImport(SafariServices)
+    import UIKit
+
+    /// `share.open` on iOS (#4090): `UIActivityViewController` over the top view controller of the
+    /// prototype's overlay window, or of the key window when the prototype is embedded in the app.
+    @MainActor
+    final class UIKitShareSheet: PrototypeShareSheet {
+        /// How long the outcome may trail the sheet's own closing.
+        private static let outcomeGrace: Duration = .seconds(1)
+
+        private var controller: ActivityController?
+        private var waiting: CheckedContinuation<PrototypeShareOutcome, Never>?
+
+        func open(_ content: PrototypeShareContent) async -> PrototypeShareOutcome {
+            guard !Task.isCancelled else { return .cancelled }
+            let sources = content.files
+            guard let files = try? await Task.detached(operation: { try PrototypeShareFiles.write(sources) }).value
+            else { return .failed }
+            defer { files.remove() }
+            guard !Task.isCancelled else { return .cancelled }
+            guard waiting == nil, let presenter = UIKitLinkOpener.topViewController() else { return .unavailable }
+            let items = Self.items(content, files: files.urls)
+            guard !items.isEmpty else { return .failed }
+            let controller = ActivityController(activityItems: items, applicationActivities: nil)
+            // Saving to Photos without this key ends the app.
+            if Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription") == nil {
+                controller.excludedActivityTypes = [.saveToCameraRoll]
+            }
+            // iPad shows a popover, which must have an anchor: the middle, with no arrow.
+            if let popover = controller.popoverPresentationController {
+                popover.sourceView = presenter.view
+                popover.sourceRect = CGRect(
+                    x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 0, height: 0
+                )
+                popover.permittedArrowDirections = []
+            }
+            return await present(controller, over: presenter)
+        }
+
+        func cancel() {
+            guard let controller else { return }
+            controller.dismiss(animated: false)
+            finish(controller, .cancelled)
+        }
+
+        private func present(
+            _ controller: ActivityController,
+            over presenter: UIViewController
+        )
+            async -> PrototypeShareOutcome
+        {
+            await withCheckedContinuation { continuation in
+                waiting = continuation
+                self.controller = controller
+                controller.completionWithItemsHandler = { [weak self, weak controller] activity, completed, _, error in
+                    guard let self, let controller else { return }
+                    if completed { finish(controller, .shared(target: activity?.rawValue)) }
+                    else if error != nil { finish(controller, .failed) }
+                    else if activity == nil { finish(controller, .cancelled) }
+                    // Else one activity was backed out of; the sheet may still be up for another.
+                }
+                controller.onDismissed = { [weak self, weak controller] in
+                    Task { @MainActor in
+                        try? await Task.sleep(for: Self.outcomeGrace)
+                        guard let self, let controller else { return }
+                        self.finish(controller, .cancelled)
+                    }
+                }
+                presenter.present(controller, animated: true)
+                // UIKit refuses a presentation without saying so.
+                if presenter.presentedViewController !== controller { finish(controller, .unavailable) }
+            }
+        }
+
+        /// The first outcome of the sheet that is up counts; anything later is ignored.
+        private func finish(_ controller: ActivityController, _ outcome: PrototypeShareOutcome) {
+            guard self.controller === controller, let continuation = waiting else { return }
+            self.controller = nil
+            waiting = nil
+            continuation.resume(returning: outcome)
+        }
+
+        private static func items(_ content: PrototypeShareContent, files: [URL]) -> [Any] {
+            var items: [Any] = []
+            if let text = content.text, !text.isEmpty { items.append(text) }
+            if let link = content.url, !link.isEmpty { items.append(URL(string: link) ?? link) }
+            items += content.images.compactMap { UIImage(data: $0) }
+            items += files
+            if let subject = content.subject, let first = items.first {
+                items[0] = SubjectItem(value: first, subject: subject)
+            }
+            return items
+        }
+    }
+
+    /// Reports its own dismissal: UIKit does not always call the completion handler for one.
+    private final class ActivityController: UIActivityViewController {
+        var onDismissed: (() -> Void)?
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            // An activity that covers the sheet hides it too, without dismissing it.
+            if isBeingDismissed || presentingViewController == nil { onDismissed?() }
+        }
+    }
+
+    /// An item that carries the subject, which only an item source can give (Mail reads it).
+    private final class SubjectItem: NSObject, UIActivityItemSource {
+        private let value: Any
+        private let subject: String
+
+        init(value: Any, subject: String) {
+            self.value = value
+            self.subject = subject
+        }
+
+        func activityViewControllerPlaceholderItem(_: UIActivityViewController) -> Any { value }
+
+        func activityViewController(
+            _: UIActivityViewController,
+            itemForActivityType _: UIActivity.ActivityType?
+        )
+            -> Any?
+        {
+            value
+        }
+
+        func activityViewController(
+            _: UIActivityViewController,
+            subjectForActivityType _: UIActivity.ActivityType?
+        )
+            -> String
+        {
+            subject
+        }
+    }
+#endif

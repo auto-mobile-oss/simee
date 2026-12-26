@@ -1903,11 +1903,25 @@ extension PrototypeSession {
             case let .failure(error): failure = .failure(.invalidArgs, error.message)
             }
         }
+        if action.call == "share.open" {
+            // A secure key is left out, so its placeholder stays as written.
+            let secure = Set(spec.storage?.secure ?? [])
+            var shareInputs: [String: JSONValue] = [
+                "state": .object(state.filter { !secure.contains("state:\($0.key)") }),
+            ]
+            shareInputs["data"] = spec.data.map(JSONValue.object)
+            for (name, value) in args {
+                args[name] = PrototypeShare.bindArgument(name, value, shareInputs)
+            }
+        }
         let call = PlatformCall(callId: "p-\(platformIssued)", call: action.call ?? "", args: args)
+        // The share sheet waits for the user unless the action sets `timeoutMs`: the default is far
+        // shorter than choosing where to share. Teardown still closes it.
         let job = PrototypePlatformJob(
             call: call,
             timeoutMs: action.timeoutMs.flatMap { Int(exactly: $0) }
-                ?? PrototypeContractValidator.limit("DEFAULT_PROTOTYPE_PLATFORM_TIMEOUT_MS")
+                ?? PrototypeContractValidator.limit("DEFAULT_PROTOTYPE_PLATFORM_TIMEOUT_MS"),
+            waitsForUser: action.call == "share.open" && action.timeoutMs == nil
         )
         let pending = PrototypeInFlightPlatformCall(
             job: job, action: action, eventData: platformEventData,

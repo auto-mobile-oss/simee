@@ -36,6 +36,8 @@ enum PrototypeAgentProtocol {
     static let linksCapability = "prototype_links_v1"
     /// Advertised only through the registered `PrototypeSettingsModule`, never the static list.
     static let settingsCapability = "prototype_platform_settings_v1"
+    /// Advertised only through the registered `PrototypeShareModule`.
+    static let shareCapability = "prototype_platform_share_v1"
     static let nestedRepeatCapability = "prototype_nested_repeat_v1"
     /// `style.effects` (#15130): all ten looks render, the shader-sampled ones falling back to no effect
     /// on a node SwiftUI backs with a platform view, reported in `degradedEffects`.

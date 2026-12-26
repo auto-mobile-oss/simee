@@ -87,6 +87,7 @@ extension PrototypePermissionsModule: PrototypePlatformReportModeSource {}
 extension PrototypeRealtimeModule: PrototypePlatformReportModeSource {}
 extension PrototypeSensorsModule: PrototypePlatformReportModeSource {}
 extension PrototypeSettingsModule: PrototypePlatformReportModeSource {}
+extension PrototypeShareModule: PrototypePlatformReportModeSource {}
 extension PrototypeSoundModule: PrototypePlatformReportModeSource {}
 
 extension PrototypePlatformRegistry {

@@ -426,6 +426,7 @@
             self.runtime = runtime
             self.storage = storage
             timerLifecycle = PrototypeTimerLifecycle(model: self)
+            platformRegistry.useShareAssets { [weak self] in self?.session.uploadAssets }
         }
 
         /// Local override of the five-minute idle TTL; no wire field carries it. Applies from the next
