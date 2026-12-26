@@ -112,7 +112,9 @@ fn check(area: &Area, now: &Tables) {
         assert!(page & flag::GLOBAL != 0 || table.map_or(&area.kernel, |view| &area.views[view].code).local);
     }
     for ((table, i), [va, _]) in &now.jumps {
-        assert_eq!(area::jump_offset(*va) / 16, *i);
+        // Anywhere in its line, but once.
+        assert_eq!(area::jump_offset(*va) / 64, *i / 4);
+        assert!((0..4).all(|way| i ^ way == *i || now.jumps.get(&(*table, i ^ way)).is_none_or(|[other, _]| other != va)));
         let page = now.pages.get(&(*table, area::page_offset(*va) / 4));
         assert!(page.is_some_and(|(page, _)| (page ^ va) & PAGE_MASK == 0), "a jump to {va:#x}, whose page has no number");
     }
@@ -173,6 +175,7 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
     // As after a run: jumps are kept only for one code memory.
     (area.code, area.here.code) = (1, 0..1 << 32);
     let mut last = address(&mut r);
+    let mut moved = 0;
     for step in 0..times {
         let before = tables(&area);
         let mut then = before.clone();
@@ -220,10 +223,22 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                     then.jumps.retain(|(t, _), [va, _]| *t != table || (*va ^ page) & PAGE_MASK != 0);
                 }
                 for _ in 0..r.next(4) {
-                    let pc = va & PAGE_MASK | r.next(4096);
+                    // Often more than its line has room for.
+                    let pc = if r.one_in(2) { va & !63 | r.next(64) } else { va & PAGE_MASK | r.next(4096) };
                     let block = Block { id: BlockId(0), entry: r.next(1 << 20) as u32 };
                     area.set_jump(&Key { pc, ..key }, block);
-                    then.jumps.insert((table, area::jump_offset(pc) / 16), [pc, u64::from(key.mode.0) | u64::from(block.entry) << 32]);
+                    // To where it is, or the first empty place, or the first, whose address goes elsewhere in the line.
+                    let ways = [0, 1, 2, 3].map(|way| (table, (area::jump_offset(pc) / 16) ^ way));
+                    let there = |k: &&(Option<usize>, usize)| then.jumps.get(k).is_some_and(|[va, _]| *va == pc);
+                    let to = ways.iter().find(there).or_else(|| ways.iter().find(|k| !then.jumps.contains_key(k)));
+                    let to = to.copied().unwrap_or_else(|| {
+                        moved += 1;
+                        *dropped.entry(("a jump", "full line")).or_default() += 1;
+                        let was = then.jumps[&ways[0]];
+                        then.jumps.insert(ways[1 + moved % 3], was);
+                        ways[0]
+                    });
+                    then.jumps.insert(to, [pc, u64::from(key.mode.0) | u64::from(block.entry) << 32]);
                 }
                 // Not to a page without a number.
                 area.set_jump(&Key { pc: va ^ 1 << 40, ..key }, Block { id: BlockId(0), entry: 0 });
@@ -380,6 +395,7 @@ fn an_area_drops_what_a_plain_model_drops() {
     let kinds = kinds.into_iter().chain(["small page", "small global page", "large page", "huge page", "jump"]);
     let page = kinds.map(|kind| ("flush a page", kind));
     let others = [("flush a PCID", "small entry"), ("flush a PCID", "small page"), ("flush a PCID", "jump")];
+    let others = others.into_iter().chain([("a jump", "full line")]);
     let orders = [("write tags", "entry"), ("forget", "jump"), ("other code", "page"), ("other memory", "entry")];
     for what in page.chain(others).chain(orders) {
         assert!(dropped.get(&what).is_some_and(|n| *n >= 10), "{what:?} hardly happened: {dropped:?}");

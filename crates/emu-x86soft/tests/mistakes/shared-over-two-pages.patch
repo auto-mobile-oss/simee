@@ -2,15 +2,12 @@ Found by: x86soft translate::tests::a_block_over_two_pages_is_never_shared
 
 --- a/crates/emu-x86soft/src/translate.rs
 +++ b/crates/emu-x86soft/src/translate.rs
-@@ -639,7 +639,10 @@ impl Vcpu<'_> {
-         let most = SOURCE.min((PAGE - from) as usize);
-         let mut len = FIRST.min(most);
-         // An instruction that goes on in the next page has another one at each address, so a shared block never has one.
--        let beyond = if key.mode.has(CodeMode::SHARED) { None } else { self.beyond(code, key, most) };
-+        let beyond = {
-+            let s = self.regs.get();
-+            self.beyond(code, &Key { pc: s.rip, frame: key.frame, mode: s.code_mode() }, most)
-+        };
-         let ahead = &mut self.ahead;
-         self.bus.outside(|bus| {
-             let cpu = Some(bus.cpu);
+@@ -656,7 +656,7 @@ impl Vcpu<'_> {
+                 let (host_cpu, number) = (code.translator.cpu, page.map(|id| id.0));
+                 let made = generate(host_cpu, code.inner.decodes, &to, number, bytes, &mut ahead.unit);
+                 // An instruction that goes on in the next page has another one at each address, so a shared block never has one.
+-                let across = beyond.as_ref().filter(|_| made.is_err() && !shared);
++                let across = beyond.as_ref().filter(|_| made.is_err());
+                 let made = match across {
+                     Some((_, page, host, next)) => {
+                         let beyond = Beyond { number: page.0, host: *host, bytes: next };

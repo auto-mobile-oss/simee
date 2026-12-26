@@ -1,13 +1,15 @@
 //! HID input: touches, hardware buttons, keyboard keys, and each form factor's own inputs (the
 //! Siri Remote and its touch surface, the Digital Crown, watch gestures, the CarPlay screen, the
 //! iPad's pointer and Apple Pencil). Once the device's input switched to `dtuhidd`, touches and
-//! keys go through it instead ([`Hid::use_dtuhidd`], #2741).
+//! keys go through it instead ([`Hid::use_dtuhidd`], #2741). The messages are
+//! [`sim_core::indigo`]'s; with `SIMEE_HID_BUILDERS=1` SimulatorKit's builders write them
+//! ([`crate::hid_builders`]), to tell a fault of ours from one of Apple's (#2745).
 
 use std::cell::{Cell, RefCell};
-use std::ffi::{CStr, c_void};
+use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use block2::{Block, RcBlock};
@@ -19,74 +21,62 @@ use sim_core::form_factor::FormFactor;
 use sim_core::geometry::Point;
 use sim_core::gesture::{Phase, ScreenEdge};
 use sim_core::hid::{Button, Direction, WatchGesture, crown_steps};
-use sim_core::indigo::{self, PointerButton};
+use sim_core::indigo::{self, Message, PointerButton, TARGET_CARPLAY, TARGET_MOUSE, TARGET_TOUCH};
 use sim_core::scroll::WheelPhase;
 use sim_core::vision::{self, Hand, Pose, Ray};
 
 use crate::dtuhid;
 use crate::error::{Error, Result};
-use crate::rt::{self, CGPoint, Library, Obj};
+use crate::hid_builders::{self, Built};
+use crate::rt::{self, Library, Obj};
 
-/// The service's raw direction value for keys.
-fn raw(direction: Direction) -> u32 {
-    match direction {
-        Direction::Down => 1,
-        Direction::Up => 2,
-    }
-}
-
-/// Opaque HID message allocated by the message builders and freed by the client after sending.
-type Message = *mut c_void;
-
-type MouseFn = unsafe extern "C" fn(*const CGPoint, *const CGPoint, u32, u64, u64, f64, f64) -> Message;
-type ButtonFn = unsafe extern "C" fn(u32, u32, u32) -> Message;
-type KeyboardFn = unsafe extern "C" fn(u32, u32) -> Message;
-type CrownFn = unsafe extern "C" fn(f64) -> Message;
-type GestureFn = unsafe extern "C" fn(u32) -> Message;
-type TrackpadFn = unsafe extern "C" fn(CGPoint, u32) -> Message;
-type CreateCarPlayFn = unsafe extern "C" fn(bool) -> Message;
-type RemoveCarPlayFn = unsafe extern "C" fn() -> Message;
-type ServiceFn = unsafe extern "C" fn() -> Message;
-type ScrollFromEventFn = unsafe extern "C" fn(*mut c_void, u32) -> Message;
-type SendFn = unsafe extern "C" fn(*const AnyObject, Sel, Message, bool, *const AnyObject, *const Block<dyn Fn(*mut NSError)>);
-
-/// Touch digitizer target.
-const TARGET_TOUCH: u32 = 0x32;
-/// The CarPlay screen's digitizer (Simulator.app's target for TVOut screens). Never compute a
-/// per-screen target for it: those abort backboardd.
-const TARGET_CARPLAY: u32 = 1;
-/// The Siri Remote's touch surface.
-const TARGET_REMOTE_TOUCH: u32 = 0x16;
-
-/// The touch-surface message's layout (Xcode 26.6 and 27.x), checked before any field is patched:
-/// its builder makes a "moved" contact, and a swipe needs began and ended ones too.
-mod trackpad {
-    pub const SIZE: usize = 0x160;
-    pub const EVENT_SIZE_OFFSET: usize = 0x18;
-    pub const EVENT_SIZE: u32 = 0xa0;
-    pub const EVENT_COUNT_OFFSET: usize = 0x1c;
-    pub const EVENT_COUNT: u8 = 2;
-    /// The first and second event's masks; the builder sets both to "position".
-    pub const MASKS: [usize; 2] = [0x38, 0xd8];
-    pub const POSITION_MASK: u32 = 4;
-    /// Both events' touch flags; the builder sets each to 1.
-    pub const TOUCH_FLAGS: [usize; 4] = [0x64, 0x68, 0x104, 0x108];
-    pub const BEGAN_MASKS: [u32; 2] = [0x23, 3];
-    pub const ENDED_MASKS: [u32; 2] = [0x21, 1];
-}
+type SendFn = unsafe extern "C" fn(*const AnyObject, Sel, *mut c_void, bool, *const AnyObject, *const Block<dyn Fn(*mut NSError)>);
 
 unsafe extern "C" {
-    fn malloc_size(ptr: *const c_void) -> usize;
     #[link_name = "malloc"]
     fn libc_malloc(size: usize) -> *mut c_void;
-    #[link_name = "free"]
-    fn libc_free(ptr: *mut c_void);
     fn clock_gettime_nsec_np(clock: u32) -> u64;
     fn mach_absolute_time() -> u64;
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGEventSourceCreate(state: i32) -> *mut c_void;
+    fn CGEventSourceGetKeyboardType(source: *mut c_void) -> u32;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(object: *const c_void);
+}
+
 /// `CLOCK_UPTIME_RAW`: the clock SimulatorKit stamps its messages with, in nanoseconds.
 const CLOCK_UPTIME_RAW: u32 = 8;
+
+/// The time a message is stamped with.
+fn now_ns() -> u64 {
+    // SAFETY: plain argument; the clock always exists.
+    unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
+}
+
+/// The type of the Mac's keyboard as a key message carries it.
+pub(crate) fn keyboard_type() -> u32 {
+    /// `kCGEventSourceStateHIDSystemState`: what the hardware says, whatever apps post.
+    const HID_SYSTEM: i32 = 1;
+    // SAFETY: plain argument; returns an event source this function owns, or null.
+    let source = unsafe { CGEventSourceCreate(HID_SYSTEM) };
+    if source.is_null() {
+        return indigo::keyboard_type(0);
+    }
+    // SAFETY: a live event source.
+    let mac = unsafe { CGEventSourceGetKeyboardType(source) };
+    // SAFETY: `source` came from a Create function, so this releases its one reference.
+    unsafe { CFRelease(source) };
+    indigo::keyboard_type(mac)
+}
+
+/// Whether SimulatorKit's builders are to write the messages.
+static BUILDERS: LazyLock<bool> = LazyLock::new(|| std::env::var_os("SIMEE_HID_BUILDERS").is_some_and(|v| v == "1"));
 
 /// HID sends the client has yet to finish, counted once a process asks ([`track_sends`]).
 struct Pending {
@@ -143,11 +133,8 @@ pub struct Hid {
     runtime_id: String,
     /// The main screen's pixels per point (2 on an iPad): pointer motion is in points.
     scale: f64,
-    mouse: MouseFn,
-    button: ButtonFn,
-    keyboard: KeyboardFn,
-    /// The pointer (mouse) service's target, once this session has created it.
-    pointer: Cell<Option<u32>>,
+    /// Whether this session has created the pointer (mouse) service.
+    pointer: Cell<bool>,
     /// The device, for the `dtuhidd` connection.
     device: Obj,
     /// The connection to the device's `dtuhidd` digitizer service, made on first use.
@@ -188,25 +175,13 @@ impl Hid {
         // SAFETY: the initializer exists (checked) and takes (SimDevice, NSError**).
         let client: std::result::Result<Obj, Retained<NSError>> = unsafe { msg_send![alloc, initWithDevice: device, error: _] };
         let client = client.map_err(|e| rt::service_error("connect HID", &e))?;
-        // SAFETY: the symbol is a C function whose signature was established from the framework's
-        // exported builder: (point*, point*, target, type, edge, width, height) -> malloc'd message.
-        // The button and keyboard builders below are (source, direction, target) and (usage, direction).
-        let mouse = unsafe { std::mem::transmute::<*mut c_void, MouseFn>(kit.symbol(c"IndigoHIDMessageForMouseNSEvent")?.as_ptr()) };
-        // SAFETY: see above.
-        let button = unsafe { std::mem::transmute::<*mut c_void, ButtonFn>(kit.symbol(c"IndigoHIDMessageForButton")?.as_ptr()) };
-        // SAFETY: see above.
-        let keyboard =
-            unsafe { std::mem::transmute::<*mut c_void, KeyboardFn>(kit.symbol(c"IndigoHIDMessageForKeyboardArbitrary")?.as_ptr()) };
         Ok(Self {
             client,
             kit,
             form_factor,
             runtime_id,
             scale,
-            mouse,
-            button,
-            keyboard,
-            pointer: Cell::new(None),
+            pointer: Cell::new(false),
             device: device.retain(),
             dtuhidd: RefCell::new(None),
             via_dtuhidd: Cell::new(false),
@@ -311,31 +286,41 @@ impl Hid {
         self.send_dtuhidd(&wire, phase == Phase::Down)
     }
 
-    /// An optional message builder, looked up when first needed: a runtime without it fails that
-    /// one input with [`Error::Unavailable`].
-    fn builder(&self, name: &CStr) -> Result<*mut c_void> {
-        self.kit.symbol(name).map(|p| p.as_ptr())
+    /// Sends one input, unless the device's input switched to `dtuhidd`, which disconnects the
+    /// legacy services: then it is refused, never dropped while reporting success. Each input
+    /// routes first ([`Hid::route`]); this is the backstop.
+    fn input(&self, message: &Message<'_>) -> Result<()> {
+        self.encoded(message)?.map_or(Ok(()), |bytes| self.send(&bytes))
     }
 
-    /// Sends a legacy message, unless the device's input switched to `dtuhidd`, which disconnects
-    /// the legacy services: then the message is freed and the input refused, never dropped while
-    /// reporting success. Each input routes first ([`Hid::route`]); this is the backstop.
-    fn send(&self, message: Message) -> Result<()> {
+    /// The bytes to send for `message`; `None` for a move SimulatorKit's builder dropped.
+    fn encoded(&self, message: &Message<'_>) -> Result<Option<Vec<u8>>> {
+        let built = if *BUILDERS { hid_builders::build(self.kit, message)? } else { Built::NoBuilder };
+        Ok(match built {
+            Built::Message(bytes) => Some(bytes),
+            Built::Dropped => None,
+            Built::NoBuilder => Some(message.bytes(now_ns())),
+        })
+    }
+
+    /// Sends a message's bytes, with [`Hid::input`]'s backstop.
+    fn send(&self, bytes: &[u8]) -> Result<()> {
         if self.via_dtuhidd.get() {
-            if !message.is_null() {
-                // SAFETY: the message is malloc'd and wasn't handed to the client.
-                unsafe { libc_free(message) };
-            }
             return Err(self.refuse("dtuhidd has no message for this input".into()));
         }
-        self.send_legacy(message)
+        self.send_legacy(bytes)
     }
 
-    /// Sends a legacy message whatever the switch says: for input [`Hid::route`] sent the legacy way.
-    fn send_legacy(&self, message: Message) -> Result<()> {
+    /// Sends a message's bytes whatever the switch says: for input [`Hid::route`] sent the legacy
+    /// way. They are copied into a malloc'd block the client frees.
+    fn send_legacy(&self, bytes: &[u8]) -> Result<()> {
+        // SAFETY: malloc has no preconditions; a null result is checked.
+        let message = unsafe { libc_malloc(bytes.len()) };
         if message.is_null() {
-            return Err(Error::Service { op: "HID", message: "message builder returned nothing".into() });
+            return Err(Error::Service { op: "HID", message: "out of memory".into() });
         }
+        // SAFETY: `message` holds `bytes.len()` writable bytes and doesn't overlap `bytes`.
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), message.cast::<u8>(), bytes.len()) };
         // SAFETY: `objc_msgSend` is called through the method's real signature
         // (message*, BOOL, dispatch queue, void (^)(NSError *)); nil queue and completion are accepted.
         let send: SendFn = unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn()) };
@@ -365,101 +350,33 @@ impl Hid {
         self.form_factor
     }
 
-    /// Sends a message simee wrote itself: copied into a malloc'd block the client frees.
-    fn send_bytes(&self, bytes: &[u8]) -> Result<()> {
-        // SAFETY: malloc has no preconditions; a null result is checked.
-        let block = unsafe { libc_malloc(bytes.len()) };
-        if block.is_null() {
-            return Err(Error::Service { op: "HID", message: "out of memory".into() });
-        }
-        // SAFETY: `block` holds `bytes.len()` writable bytes and doesn't overlap `bytes`.
-        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), block.cast::<u8>(), bytes.len()) };
-        self.send(block)
-    }
-
     fn touch_target(&self, target: u32, at: Point, phase: Phase, edge: Option<ScreenEdge>) -> Result<()> {
-        let message = self.touch_message(target, at, phase, edge);
-        if message.is_null() && phase == Phase::Move {
-            return Ok(());
-        }
-        self.send(message)
-    }
-
-    /// The builder's one-finger touch message (null for a move it coalesced).
-    fn touch_message(&self, target: u32, at: Point, phase: Phase, edge: Option<ScreenEdge>) -> Message {
-        // NSEventType: left mouse down / up / dragged.
-        let event_type = match phase {
-            Phase::Down => 1,
-            Phase::Up => 2,
-            Phase::Move => 6,
-        };
-        let point = CGPoint { x: at.x.clamp(0.0, 1.0), y: at.y.clamp(0.0, 1.0) };
-        let edge = edge.map_or(0, ScreenEdge::apple_edge);
-        // SAFETY: `point` outlives the call; a null second point means a single touch; size (1, 1)
-        // makes the builder treat the point as already normalized; the edge is 0 (none) or 1-4.
-        unsafe { (self.mouse)(&point, ptr::null(), target, event_type, u64::from(edge), 1.0, 1.0) }
+        self.input(&Message::Touch { points: &[(at.x, at.y)], target, phase, edge, pencil: false })
     }
 
     /// Two fingers at once (a pinch, a two-finger tap or swipe; #1176), each normalized like
-    /// [`Hid::touch`]: the builder's second point, which it turns into a second contact in the
-    /// same digitizer message (AutoMobile's simulator HID helper pinches through it). On the main
-    /// digitizer, or the screen `screen_id` names (an iPhone Duo's inner one). A move the
-    /// service coalesced (null) is dropped as one finger's is. More fingers: [`Hid::touch_fingers`].
+    /// [`Hid::touch`]: [`Hid::touch_fingers`] with two.
     pub fn touch_pair(&self, screen_id: Option<u32>, a: Point, b: Point, phase: Phase) -> Result<()> {
-        if self.route(sim_core::dtuhidd::Input::Touch { fingers: 2, inner_screen: screen_id.is_some() })? {
-            return self.dtuhidd_touch(&[(a.x, a.y), (b.x, b.y)], phase, None);
-        }
-        let message = self.pair_message(screen_id, a, b, phase);
-        if message.is_null() && phase == Phase::Move {
-            return Ok(());
-        }
-        self.send(message)
-    }
-
-    /// The builder's two-finger message (null for a move it coalesced).
-    fn pair_message(&self, screen_id: Option<u32>, a: Point, b: Point, phase: Phase) -> Message {
-        let target = screen_id.map_or(TARGET_TOUCH, sim_core::duo::digitizer_target);
-        let event_type = match phase {
-            Phase::Down => 1,
-            Phase::Up => 2,
-            Phase::Move => 6,
-        };
-        let first = CGPoint { x: a.x.clamp(0.0, 1.0), y: a.y.clamp(0.0, 1.0) };
-        let second = CGPoint { x: b.x.clamp(0.0, 1.0), y: b.y.clamp(0.0, 1.0) };
-        // SAFETY: both points outlive the call; a non-null second point makes the builder add a
-        // second contact; size (1, 1) makes it treat both as normalized; edge 0 (none).
-        unsafe { (self.mouse)(&first, &second, target, event_type, 0, 1.0, 1.0) }
+        self.touch_fingers(screen_id, &[a, b], phase)
     }
 
     /// Two to five fingers at once, each normalized like [`Hid::touch`], on the main digitizer or
-    /// the screen `screen_id` names. Two go as [`Hid::touch_pair`]; for more, the builder's
-    /// two-finger message (a hand and two finger events) gets one finger event per extra point
-    /// ([`indigo::add_fingers`]), which the guest turns into one digitizer collection of N
-    /// contacts. A move the service coalesced is dropped, as one finger's is.
+    /// the screen `screen_id` names (an iPhone Duo's inner one): one message of a hand and a finger
+    /// event a contact, which the guest turns into one digitizer collection.
     pub fn touch_fingers(&self, screen_id: Option<u32>, points: &[Point], phase: Phase) -> Result<()> {
-        let ([a, b, rest @ ..], true) = (points, points.len() <= indigo::MAX_FINGERS) else {
+        if !(2..=indigo::MAX_FINGERS).contains(&points.len()) {
             return Err(Error::Invalid(format!("touch_fingers takes 2 to {} points", indigo::MAX_FINGERS)));
-        };
-        if rest.is_empty() {
-            return self.touch_pair(screen_id, *a, *b, phase);
         }
-        // Never `true`: dtuhidd's touches have two fingers at most.
-        self.route(sim_core::dtuhidd::Input::Touch { fingers: points.len(), inner_screen: screen_id.is_some() })?;
-        let message = self.pair_message(screen_id, *a, *b, phase);
-        if message.is_null() {
-            return if phase == Phase::Move { Ok(()) } else { self.send(message) };
+        let points: Vec<(f64, f64)> = points.iter().map(|p| (p.x, p.y)).collect();
+        // `true` for two fingers at most: dtuhidd's touches have no more.
+        if self.route(sim_core::dtuhidd::Input::Touch { fingers: points.len(), inner_screen: screen_id.is_some() })? {
+            return self.dtuhidd_touch(&points, phase, None);
         }
-        let extra: Vec<(f64, f64)> = rest.iter().map(|p| (p.x, p.y)).collect();
-        let more = message_bytes(message).and_then(|bytes| indigo::add_fingers(bytes, &extra));
-        // SAFETY: the message is malloc'd and wasn't handed to the client; its bytes were copied.
-        unsafe { libc_free(message) };
-        let more =
-            more.ok_or_else(|| Error::Unavailable("IndigoHIDMessageForMouseNSEvent builds a touch this version doesn't know".into()))?;
-        self.send_bytes(&more)
+        let target = screen_id.map_or(TARGET_TOUCH, sim_core::duo::digitizer_target);
+        self.input(&Message::Touch { points: &points, target, phase, edge: None, pencil: false })
     }
 
     /// Sends one touch sample. `at` is normalized to `0..=1` on both axes, origin top-left.
-    /// Moves sent less than ~16 ms apart are coalesced by the service and silently dropped.
     pub fn touch(&self, at: Point, phase: Phase) -> Result<()> {
         if self.route(sim_core::dtuhidd::Input::Touch { fingers: 1, inner_screen: false })? {
             return self.dtuhidd_touch(&[(at.x, at.y)], phase, None);
@@ -491,103 +408,50 @@ impl Hid {
     pub fn pencil(&self, at: Point, phase: Phase) -> Result<()> {
         self.require(FormFactor::Tablet, "Apple Pencil")?;
         self.legacy_only("Apple Pencil")?;
-        let message = self.touch_message(TARGET_TOUCH, at, phase, None);
-        if message.is_null() {
-            return if phase == Phase::Move { Ok(()) } else { self.send(message) };
-        }
-        if !message_bytes(message).is_some_and(indigo::make_pencil) {
-            // SAFETY: the message is malloc'd and wasn't handed to the client.
-            unsafe { libc_free(message) };
-            return Err(Error::Unavailable("IndigoHIDMessageForMouseNSEvent builds a touch this version doesn't know".into()));
-        }
-        self.send(message)
+        self.input(&Message::Touch { points: &[(at.x, at.y)], target: TARGET_TOUCH, phase, edge: None, pencil: true })
     }
 
-    /// The pointer service's target, creating the service (a mouse) the first time: iPadOS then
-    /// shows its pointer and the Trackpad & Mouse settings. iPad only.
-    fn pointer_target(&self) -> Result<u32> {
-        if let Some(target) = self.pointer.get() {
-            return Ok(target);
+    /// Creates the pointer service (a mouse) the first time: iPadOS then shows its pointer and the
+    /// Trackpad & Mouse settings. iPad only.
+    fn need_pointer(&self) -> Result<()> {
+        if !self.pointer.get() {
+            self.require(FormFactor::Tablet, "the pointer")?;
+            self.legacy_only("pointer")?;
+            self.input(&Message::CreateMouse)?;
+            self.pointer.set(true);
         }
-        self.require(FormFactor::Tablet, "the pointer")?;
-        self.legacy_only("pointer")?;
-        // SAFETY: the builder takes nothing and returns a malloc'd message.
-        let create = unsafe { std::mem::transmute::<*mut c_void, ServiceFn>(self.builder(c"IndigoHIDMessageToCreateMouseService")?) };
-        // SAFETY: no arguments; returns a message or null.
-        let message = unsafe { create() };
-        if message.is_null() {
-            return Err(Error::Service { op: "HID", message: "pointer service builder returned nothing".into() });
-        }
-        let Some(target) = message_bytes(message).and_then(|bytes| indigo::service_target(bytes)) else {
-            // SAFETY: the message is malloc'd and wasn't handed to the client.
-            unsafe { libc_free(message) };
-            return Err(Error::Unavailable("IndigoHIDMessageToCreateMouseService builds a message this version doesn't know".into()));
-        };
-        self.send(message)?;
-        self.pointer.set(Some(target));
-        Ok(target)
+        Ok(())
     }
 
     /// Moves the pointer by `(dx, dy)` points with `buttons` (a mask of [`PointerButton::mask`])
     /// held: relative motion, as a mouse reports it. iPad only.
     pub fn pointer_motion(&self, dx: f64, dy: f64, buttons: u32) -> Result<()> {
-        let target = self.pointer_target()?;
-        // SAFETY: plain argument; the clock always exists.
-        let now = unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) };
-        self.send_bytes(&indigo::pointer_motion(dx, dy, buttons, target, now))
+        self.need_pointer()?;
+        self.send(&indigo::pointer_motion(dx, dy, buttons, TARGET_MOUSE, now_ns()))
     }
 
     /// Presses or releases a pointer button where the pointer is; `buttons` is the mask of the
     /// buttons held after the change. iPad only.
     pub fn pointer_button(&self, button: PointerButton, pressed: bool, buttons: u32) -> Result<()> {
-        let target = self.pointer_target()?;
-        // SAFETY: plain argument; the clock always exists.
-        let now = unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) };
-        self.send_bytes(&indigo::pointer_button(button, pressed, buttons, target, now))
+        self.need_pointer()?;
+        self.send(&indigo::pointer_button(button, pressed, buttons, TARGET_MOUSE, now_ns()))
     }
 
-    /// Whether [`Hid::pointer_scroll`] can scroll here: an iPad whose runtime has the scroll
-    /// builder, IOKit's scroll events and the pointer service. [`Error::Unavailable`] (or
-    /// [`Error::Invalid`] on anything but an iPad) when it can't, before anything is sent but the
-    /// pointer service's creation, so a caller can scroll another way without moving the pointer.
+    /// Whether [`Hid::pointer_scroll`] can scroll here: an iPad with the pointer service, which this
+    /// creates. An error says why not before anything else is sent, so a caller can scroll another
+    /// way without moving the pointer.
     pub fn can_pointer_scroll(&self) -> Result<()> {
-        self.scroller().map(|_| ())
-    }
-
-    /// What [`Hid::pointer_scroll`] needs, each looked up (the pointer service made) once.
-    fn scroller(&self) -> Result<(Scroll, ScrollFromEventFn, u32)> {
         self.require(FormFactor::Tablet, "pointer scrolling")?;
-        let scroll = Scroll::get()?;
-        // SAFETY: SimulatorKit's builder: (IOHIDEventRef, target) -> malloc'd message.
-        let build = unsafe {
-            std::mem::transmute::<*mut c_void, ScrollFromEventFn>(self.builder(c"IndigoHIDMessageForScrollEventFromHIDEventRef")?)
-        };
-        Ok((scroll, build, self.pointer_target()?))
+        self.need_pointer()
     }
 
     /// Scrolls what is under the pointer by `(dx, dy)` points (dy > 0 scrolls down), one event of a
-    /// trackpad scroll ([`sim_core::scroll::wheel`] plans them): an `IOHIDEvent` scroll made by
-    /// IOKit, turned into the message Simulator.app sends by
-    /// `IndigoHIDMessageForScrollEventFromHIDEventRef` (a pointer event with the scroll as its
-    /// child) and sent to the pointer service. iPad only: an iPhone takes the message and scrolls
-    /// nothing (iOS 26.5 and 27.2, #1243).
+    /// trackpad scroll ([`sim_core::scroll::wheel`] plans them), as Simulator.app sends it: a
+    /// pointer event with the scroll as its child, to the pointer service. iPad only: an iPhone
+    /// takes the message and scrolls nothing (iOS 26.5 and 27.2, #1243).
     pub fn pointer_scroll(&self, dx: f64, dy: f64, phase: WheelPhase) -> Result<()> {
-        let (scroll, build, target) = self.scroller()?;
-        // SAFETY: plain argument; the clock always exists.
-        let now = unsafe { mach_absolute_time() };
-        // SAFETY: IOKit's `IOHIDEventCreateScrollEvent(allocator, timestamp, x, y, z, options)`;
-        // a null allocator is the default one.
-        let event = unsafe { (scroll.create)(ptr::null(), now, dx, dy, 0.0, 0) };
-        if event.is_null() {
-            return Err(Error::Service { op: "HID", message: "IOHIDEventCreateScrollEvent returned nothing".into() });
-        }
-        // SAFETY: `event` is a live IOHIDEvent this function owns; the phase bits fit in 16 bits.
-        unsafe { (scroll.set_phase)(event, phase.bits() as u16) };
-        // SAFETY: as above; the builder reads the event and copies what it needs into the message.
-        let message = unsafe { build(event, target) };
-        // SAFETY: `event` came from a Create function, so this releases its one reference.
-        unsafe { (scroll.release)(event) };
-        self.send(message)
+        self.can_pointer_scroll()?;
+        self.input(&Message::Scroll { dx, dy, phase })
     }
 
     /// One touch sample on the CarPlay screen (normalized like [`Hid::touch`]). The CarPlay HID
@@ -601,20 +465,7 @@ impl Hid {
     /// to. Once per boot, after the CarPlay display is attached.
     pub fn carplay_service(&self, on: bool) -> Result<()> {
         self.legacy_only("CarPlay screen")?;
-        let message = if on {
-            // SAFETY: the builder takes BOOL (has a touch screen) and returns a malloc'd message.
-            let create =
-                unsafe { std::mem::transmute::<*mut c_void, CreateCarPlayFn>(self.builder(c"IndigoHIDMessageToCreateCarPlayService")?) };
-            // SAFETY: plain argument; returns a message or null.
-            unsafe { create(true) }
-        } else {
-            // SAFETY: the builder takes nothing and returns a malloc'd message.
-            let remove =
-                unsafe { std::mem::transmute::<*mut c_void, RemoveCarPlayFn>(self.builder(c"IndigoHIDMessageToRemoveCarPlayService")?) };
-            // SAFETY: no arguments; returns a message or null.
-            unsafe { remove() }
-        };
-        self.send(message)
+        self.input(if on { &Message::CreateCarPlay } else { &Message::RemoveCarPlay })
     }
 
     /// Presses or releases a hardware button, the way this device's form factor has it: the Siri
@@ -633,8 +484,8 @@ impl Hid {
             if let Some(why) = sim_core::hid::apple_legacy_refusal(button, self.form_factor, &self.runtime_id) {
                 return Err(Error::Unsupported(why));
             }
-            // SAFETY: plain integer arguments; returns a malloc'd message or null.
-            return self.send_legacy(unsafe { (self.button)(press.source, press.value(direction), press.target) });
+            let message = Message::Button { source: press.source, value: press.value(direction), target: press.target };
+            return self.encoded(&message)?.map_or(Ok(()), |bytes| self.send_legacy(&bytes));
         }
         if self.form_factor == Some(FormFactor::Tv)
             && let Some(usage) = button.apple_remote_key()
@@ -651,9 +502,9 @@ impl Hid {
         if self.route(sim_core::dtuhidd::Input::Key)? {
             return self.send_dtuhidd(&sim_core::dtuhidd::key(usage, direction), true);
         }
+        let keyboard = keyboard_type();
         for _ in 0..sim_core::hid::apple_key_reports(usage, direction) {
-            // SAFETY: plain integer arguments; returns a malloc'd message or null.
-            self.send(unsafe { (self.keyboard)(usage, raw(direction)) })?;
+            self.input(&Message::Key { usage, direction, keyboard })?;
         }
         Ok(())
     }
@@ -663,9 +514,6 @@ impl Hid {
     pub fn crown(&self, delta: f64) -> Result<()> {
         self.require(FormFactor::Watch, "the Digital Crown")?;
         self.legacy_only("Digital Crown")?;
-        // Not IndigoHIDMessageForScrollEvent: sent to the digitizer, it aborts backboardd.
-        // SAFETY: the builder takes the rotational delta (double) and returns a malloc'd message.
-        let crown = unsafe { std::mem::transmute::<*mut c_void, CrownFn>(self.builder(c"IndigoHIDMessageForDigitalCrownEvent")?) };
         // One step per 16 ms against deadlines from the first, ending 16 ms after the last as before.
         let steps = crown_steps(delta);
         let mut delays = vec![Duration::from_millis(16); steps.len() + 1];
@@ -676,8 +524,8 @@ impl Hid {
             || started.elapsed(),
             std::thread::sleep,
             |i| match steps.get(i) {
-                // SAFETY: plain argument; returns a message or null.
-                Some(&step) => self.send(unsafe { crown(step) }),
+                // Not a scroll to the digitizer: that aborts backboardd.
+                Some(&delta) => self.input(&Message::Crown { delta }),
                 None => Ok(()),
             },
         )
@@ -687,10 +535,7 @@ impl Hid {
     pub fn watch_gesture(&self, gesture: WatchGesture) -> Result<()> {
         self.require(FormFactor::Watch, "watch gestures")?;
         self.legacy_only("watch gesture")?;
-        // SAFETY: the builder takes the gesture code and returns a malloc'd message.
-        let build = unsafe { std::mem::transmute::<*mut c_void, GestureFn>(self.builder(c"IndigoHIDMessageForWatchGesture")?) };
-        // SAFETY: plain argument; returns a message or null.
-        self.send(unsafe { build(gesture.apple_code()) })
+        self.input(&Message::WatchGesture { code: gesture.apple_code() })
     }
 
     /// One contact sample on the Siri Remote's touch surface (`at` normalized to `0..=1`). The
@@ -698,20 +543,7 @@ impl Hid {
     pub fn remote_touch(&self, at: Point, phase: Phase) -> Result<()> {
         self.require(FormFactor::Tv, "the Siri Remote's touch surface")?;
         self.legacy_only("Siri Remote touch surface")?;
-        // SAFETY: the builder takes (CGPoint by value, target) and returns a malloc'd message.
-        let build = unsafe { std::mem::transmute::<*mut c_void, TrackpadFn>(self.builder(c"IndigoHIDMessageForTrackpadMoveEvent")?) };
-        let point = CGPoint { x: at.x.clamp(0.0, 1.0), y: at.y.clamp(0.0, 1.0) };
-        // SAFETY: plain arguments; returns a message or null.
-        let message = unsafe { build(point, TARGET_REMOTE_TOUCH) };
-        if message.is_null() {
-            return Err(Error::Service { op: "HID", message: "touch-surface builder returned nothing".into() });
-        }
-        if let Err(e) = patch_trackpad(message, phase) {
-            // SAFETY: the message is malloc'd and wasn't handed to the client.
-            unsafe { libc_free(message) };
-            return Err(e);
-        }
-        self.send(message)
+        self.input(&Message::RemoteTouch { point: (at.x, at.y), phase })
     }
 
     /// Moves the head of an Apple Vision Pro to `pose` (world meters): the camera message
@@ -723,7 +555,7 @@ impl Hid {
         self.legacy_only("visionOS")?;
         // SAFETY: no arguments or preconditions; the plugin stamps its messages with this clock.
         let stamp = unsafe { mach_absolute_time() };
-        self.send_bytes(&vision::camera_message(pose, stamp))
+        self.send(&vision::camera_message(pose, stamp))
     }
 
     /// Sends the gaze ray and both hands (world space) of an Apple Vision Pro: a hand that
@@ -735,7 +567,7 @@ impl Hid {
         self.legacy_only("visionOS")?;
         // SAFETY: as in `vision_camera`.
         let stamp = unsafe { mach_absolute_time() };
-        self.send_bytes(&vision::manipulator_message(gaze, left, right, stamp))
+        self.send(&vision::manipulator_message(gaze, left, right, stamp))
     }
 
     /// The Paloma messages are written by simee, with no builder to compare against: a runtime
@@ -757,105 +589,6 @@ impl Hid {
                 form_factor.needed_device(sim_core::platform::Platform::Ios)
             ))),
         }
-    }
-}
-
-/// The bytes a SimulatorKit builder wrote in `message`: its header and the events the header
-/// counts, never the block's slack past them (which malloc leaves uninitialized). `None` for a
-/// block too short for its header, or one whose header has a layout [`indigo::message_len`]
-/// doesn't know. The slice is valid until the message is sent or freed.
-fn message_bytes<'a>(message: Message) -> Option<&'a mut [u8]> {
-    let base = message.cast::<u8>();
-    // SAFETY: `message` is a live block from malloc (a builder's `calloc`); `malloc_size` reports
-    // its usable size.
-    let size = unsafe { malloc_size(message) };
-    if size < indigo::HEADER_SIZE {
-        return None;
-    }
-    let mut header = [0u8; indigo::HEADER_SIZE];
-    // SAFETY: the block has at least HEADER_SIZE bytes (checked above), and they're initialized:
-    // the builders `calloc` the header and their events together (0xc0 bytes for one event, 0x160
-    // for two, 0x200 for three, in Xcode 26.6's SimulatorKit). `header` is a separate local array.
-    unsafe { ptr::copy_nonoverlapping(base, header.as_mut_ptr(), indigo::HEADER_SIZE) };
-    let len = indigo::message_len(&header).filter(|&len| len <= size)?;
-    // SAFETY: `len` bytes lie inside the block (`len <= size`) and are the header and the events it
-    // counts, all of them zeroed by `calloc` and then written by the builder; the block is ours until
-    // sent, and nothing else reads or writes it while the slice lives.
-    Some(unsafe { std::slice::from_raw_parts_mut(base, len) })
-}
-
-/// Turns the builder's "moved" contact into the phase wanted, after checking the message has the
-/// layout the fields are patched for (else [`Error::Unavailable`], never a blind write).
-fn patch_trackpad(message: Message, phase: Phase) -> Result<()> {
-    use trackpad::*;
-    let base = message.cast::<u8>();
-    // SAFETY: `message` is a live malloc'd block; `malloc_size` reports its usable size.
-    let size = unsafe { malloc_size(message) };
-    let read32 = |offset: usize| {
-        // SAFETY: callers only read offsets below SIZE, which `size >= SIZE` (checked first) covers.
-        unsafe { base.add(offset).cast::<u32>().read_unaligned() }
-    };
-    let known = size >= SIZE
-        && read32(EVENT_SIZE_OFFSET) == EVENT_SIZE
-        // SAFETY: in bounds, as above.
-        && unsafe { base.add(EVENT_COUNT_OFFSET).read() } == EVENT_COUNT
-        && MASKS.iter().all(|&o| read32(o) == POSITION_MASK)
-        && TOUCH_FLAGS.iter().all(|&o| read32(o) == 1);
-    if !known {
-        return Err(Error::Unavailable("IndigoHIDMessageForTrackpadMoveEvent builds a message this version doesn't know".into()));
-    }
-    let write32 = |offset: usize, value: u32| {
-        // SAFETY: offsets are below SIZE, inside the block (checked above); the block is ours until sent.
-        unsafe { base.add(offset).cast::<u32>().write_unaligned(value) }
-    };
-    match phase {
-        Phase::Move => {}
-        Phase::Down => MASKS.iter().zip(BEGAN_MASKS).for_each(|(&o, v)| write32(o, v)),
-        Phase::Up => {
-            MASKS.iter().zip(ENDED_MASKS).for_each(|(&o, v)| write32(o, v));
-            TOUCH_FLAGS.iter().for_each(|&o| write32(o, 0));
-        }
-    }
-    Ok(())
-}
-
-/// The functions [`Hid::pointer_scroll`] makes its scroll events with: IOKit's
-/// `IOHIDEventCreateScrollEvent` and `IOHIDEventSetPhase` (SPI) and CoreFoundation's `CFRelease`,
-/// looked up once per process ([`Scroll::get`]); a missing one is [`Error::Unavailable`].
-#[derive(Clone, Copy)]
-struct Scroll {
-    create: CreateScrollFn,
-    set_phase: SetPhaseFn,
-    release: ReleaseFn,
-}
-
-type CreateScrollFn = unsafe extern "C" fn(*const c_void, u64, f64, f64, f64, u32) -> *mut c_void;
-type SetPhaseFn = unsafe extern "C" fn(*mut c_void, u16);
-type ReleaseFn = unsafe extern "C" fn(*const c_void);
-
-impl Scroll {
-    fn get() -> Result<Self> {
-        static SCROLL: std::sync::OnceLock<std::result::Result<Scroll, String>> = std::sync::OnceLock::new();
-        let found = SCROLL.get_or_init(|| {
-            let lookup = || -> Result<Scroll> {
-                let iokit = Library::open("/System/Library/Frameworks/IOKit.framework/IOKit")?;
-                let cf = Library::open("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")?;
-                // SAFETY: the symbols are C functions with these signatures in IOKit's
-                // `IOHIDEvent` SPI (`IOHIDFloat` is a double on 64-bit) and CoreFoundation.
-                unsafe {
-                    Ok(Scroll {
-                        create: std::mem::transmute::<*mut c_void, CreateScrollFn>(iokit.symbol(c"IOHIDEventCreateScrollEvent")?.as_ptr()),
-                        set_phase: std::mem::transmute::<*mut c_void, SetPhaseFn>(iokit.symbol(c"IOHIDEventSetPhase")?.as_ptr()),
-                        release: std::mem::transmute::<*mut c_void, ReleaseFn>(cf.symbol(c"CFRelease")?.as_ptr()),
-                    })
-                }
-            };
-            lookup().map_err(|e| match e {
-                Error::Unavailable(what) => what,
-                other => other.to_string(),
-            })
-        });
-        found.clone().map_err(Error::Unavailable)
     }
 }
 

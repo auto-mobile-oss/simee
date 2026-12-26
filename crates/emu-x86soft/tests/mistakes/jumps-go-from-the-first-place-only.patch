@@ -1,0 +1,14 @@
+Found by: x86run/run an_address_goes_from_whichever_place_it_has
+Found by: x86run area::model::an_area_drops_what_a_plain_model_drops
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -991,7 +991,7 @@ impl Area {
+             for entry in (line..).step_by(16).take(JUMPS_IN_LINE) {
+                 // SAFETY: an entry's address, in a view of the area that only this thread uses.
+                 let va = unsafe { self.pages.view(view).add(jumps + entry).cast::<u64>().read() };
+-                if (va ^ was.page) & PAGE_MASK == 0 {
++                if (va ^ was.page) & PAGE_MASK == 0 && area::jump_offset(va) == entry {
+                     self.put_in(view, jumps + entry, empty_jump(entry / 16));
+                 }
+             }

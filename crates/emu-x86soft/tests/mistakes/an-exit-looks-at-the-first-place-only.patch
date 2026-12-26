@@ -1,0 +1,12 @@
+Found by: shared addresses_beside_each_other_are_found_together
+
+--- a/crates/emu-x86run/src/enter.rs
++++ b/crates/emu-x86run/src/enter.rs
+@@ -333,6 +333,7 @@ std::arch::global_asm!(
+     "and eax, {JUMPS_MASK}",
+     "cmp gs:[rax + {USER_JUMPS}], r11",
+     "je 67f",
++    "jmp 91f",
+     "xor eax, 16",
+     "cmp gs:[rax + {USER_JUMPS}], r11",
+     "je 67f",

@@ -2,7 +2,7 @@ Found by: guests a_page_of_user_code_at_three_addresses
 
 --- a/crates/emu-x86run/src/enter.rs
 +++ b/crates/emu-x86run/src/enter.rs
-@@ -1108,7 +1108,8 @@ impl Area {
+@@ -1134,7 +1134,8 @@ impl Area {
          let x87 = self.used_x87();
          // A shared block's key doesn't say where it is.
          let shared = key.mode.has(emu_x86cpu::CodeMode::SHARED);

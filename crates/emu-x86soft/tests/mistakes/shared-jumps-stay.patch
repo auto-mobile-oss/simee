@@ -4,7 +4,7 @@ Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
 
 --- a/crates/emu-x86soft/src/translate.rs
 +++ b/crates/emu-x86soft/src/translate.rs
-@@ -335,11 +335,6 @@ impl Vcpu<'_> {
+@@ -336,11 +336,6 @@ impl Vcpu<'_> {
          if shared {
              // From its own page there will be a link, and the jump cache may have a block of this address.
              if missed && !within {

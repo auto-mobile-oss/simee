@@ -85,8 +85,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "devices",
-        "booted?, platform?(android|ios), form_factor?; iOS: set?",
-        "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it)",
+        "booted?, platform?(android|ios), form_factor?, brief?; iOS: set?",
+        "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups",
     ),
     (
         "runtimes",
@@ -525,7 +525,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "scene_describe",
-        "device, width?(1280), height?(800), hinge?; iOS: set?",
+        "device?, body?, width?(1280), height?(800), hinge?; iOS: set?",
         "One device's 3D scene as the desktop's 3D view frames it in a slot of `width` x `height` pixels (#156), from the scene \
          `scene_set` keeps: `body` (the type's `id`, `name`, `source` published or generic with its `note`, `size_mm`, \
          `foldable`, `hinge_range`), `finish` (`choice` as `device_finish` saved it, surfaces and colors), `environment` (as \
@@ -535,11 +535,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          to clip space with depth 0 to 1), `eye_mm`, `fovy_deg`, `flat_screen` (where the flat view draws the screen: x, y, w, h) \
          and `screen_corners` (the live screen's corners in the slot, null when it faces away). `hinge` (degrees, within the \
          body's range) draws a foldable's hinge at that angle, else the one `scene_set` keeps for the device. A running device's screen size picks the screen (a folded \
-         foldable's cover) and the roll (landscape)",
+         foldable's cover) and the roll (landscape). `body` (a device type such as `iPhone-17-Pro` or `pixel_9`; `device_finish` with `bodies: true` \
+         lists them) describes that type with no device, upright and in its own color: `device` and `environment` are null",
     ),
     (
         "scene_render",
-        "device, width?(1280), height?(800), hinge?, transparent?, frame?(true), at_ms?, path?, renderer?(software|auto|gpu); iOS: set?",
+        "device?, body?, width?(1280), height?(800), hinge?, transparent?, frame?(true), at_ms?, path?, renderer?(software|auto|gpu); iOS: set?",
         "A software render of `scene_describe`'s scene as PNG (#156): the device's body in its finish under the scene's camera \
          and turn, with the device's screenshot on its screen while it runs (`frame` false, or a device that isn't running: dark \
          glass, and `frame_error` says why). On the stage's color, or `transparent`. PNG to `path`, else base64 in `png`, as \
@@ -550,7 +551,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          what it always drew; needs no window or GPU), `gpu` (the GPU renderer the desktop window registers: its environments, studio and case \
          color; from a process with none it goes to a running desktop's socket, else is refused) or `auto` (the GPU renderer when this process has one \
          that is ready, else software, with `renderer_note` saying why; never another process). `gpu` refuses `transparent`, `at_ms` and an open lens's \
-         depth of field (#3003), which `auto` draws in software. Answers `renderer`, the one that ran",
+         depth of field (#3003), which `auto` draws in software. Answers `renderer`, the one that ran. `body` (a device type, as in `scene_describe`) draws \
+         that type with no device: upright, in its own color, with dark glass, in software",
     ),
     (
         "scene_locate",
@@ -571,7 +573,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "farm_status",
         "iOS: set?",
-        "The farm on this host, shared by every simee process: `ceiling` (null: none), `running` and `devices` (every simulator and \
+        "The farm on this host, shared by every simee process with the same state directory (`dir`; one user's, unless `SIMEE_STATE_DIR` says otherwise): `ceiling` (null: none), `running` and `devices` (every simulator and \
          emulator running, as devices_usage labels them), `queue` (the boots waiting with admission wait, in order: position, pid, \
          method, devices, state waiting or booting, waited_s, booting_s) and `headroom` (per platform, how many more phones the host \
          admits now, ceiling included, and the verdict and reasons for one more)",
@@ -580,7 +582,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "farm_ceiling",
         "ceiling?, android?, ios?, by_form_factor?",
         "Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices and \
-         `by_form_factor` ({\"tablet\": 1}) of each form factor, for every simee process (0 clears one; one left out stays; none is \
+         `by_form_factor` ({\"tablet\": 1}) of each form factor, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is \
          set by default). Each limit judges on its own: a boot past any is held (admission wait waits, refuse fails) with the reason. \
          Returns ceiling, android, ios, by_form_factor",
     ),
@@ -1014,10 +1016,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screenshot",
-        "device, path?, display?(main|outer|inner|carplay|car), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
+        "device, path?, display?(main|outer|inner|carplay|car), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
         "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG \
          (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) \
-         shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; a resized image adds \
+         shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; format hash answers only `hash`, text that changes when the pixels do, for a caller that polls: compare it with another from the same device, shape and backend; a resized image adds \
          image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take \
          `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision \
          or low acuity (blur) sees it, computed on the host, the same on both platforms; severity \
@@ -1053,11 +1055,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the bars in ignored; a wait that times out names what was drawing. Within 500 ms of an \
          input simee sent the device (tap, swipe, scroll, key, button, type, ...), it also waits for a change after it, the \
          input's first frame, at most until 500 ms after the input, so the old screen isn't answered as still; after_input=false \
-         skips that. criterion jank (Android, stock only; #4477, native: #4556) swaps that for AutoMobile's reading of the app's \
+         skips that. criterion jank (Android) swaps that for AutoMobile's reading of the app's \
          `dumpsys gfxinfo` (bundle_id or the app in front), zeroed first and read every 17 ms: still when no new missed vsync, slow UI \
          thread or missed deadline has come, and p50 and p90 are under 100 ms and p95 under 200 ms (once 5 frames are drawn and new \
-         ones came), for quiet_ms (60 by default); it answers waited_ms, polls, criterion and bundle_id, ignores after_input, and \
-         refuses backend native. Returns waited_ms and frames (changes seen), first_frame_ms after an input (ms from it to its first \
+         ones came), for quiet_ms (60 by default); native reads the report through simee's guest agent (Android 11 and later), \
+         stock with an adb shell a read; it answers waited_ms, polls, criterion and bundle_id, and ignores after_input. Returns waited_ms and frames (changes seen), first_frame_ms after an input (ms from it to its first \
          frame; null when none came), on Android backend_used, fallback_reason after a fallback and bundle_id on the stock path, and \
          with screenshot the still screen as screenshot returns it (path, else base64 in `png`)",
     ),
@@ -1193,11 +1195,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "recording_events",
-        "id, track(events|logs|network|perf), source?, from_ns?, to_ns?, q?, limit?(100, at most 1000), cursor?, reverse?, reveal?",
+        "id, track(events|logs|network|perf|signposts), source?, from_ns?, to_ns?, q?, limit?(100, at most 1000), cursor?, reverse?, reveal?",
         "A page of one track of a recording, rows in time order (`rows`, each the track's line as it was written) with `next_cursor`: events (input, device, app, \
-         markers), logs (`source` picks one log file when there are several), network (flows) or perf (samples). from_ns is inclusive and to_ns exclusive, in \
+         markers), logs (`source` picks one log file when there are several), network (flows), perf (samples) or signposts (the intervals and events of a signposts collection stopped while it recorded: name, category, pid, end). from_ns is inclusive and to_ns exclusive, in \
          nanoseconds on the recording clock; q is a case-insensitive substring of the row's text (an event's type and arguments, a log's tag and message, a \
-         flow's method and URL, a sample's metric). Pass next_cursor back as cursor for the next page; with reverse the page is the newest rows before the \
+         flow's method and URL, a sample's metric, a signpost's name and category). Pass next_cursor back as cursor for the next page; with reverse the page is the newest rows before the \
          cursor (still oldest first), to page back from a time. Secrets are redacted (arguments, log messages, credential headers and secret query values) \
          unless reveal is true, which a read-only client can't ask for and everyone else confirms",
     ),
@@ -2257,7 +2259,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "clipboard_get",
         "device; iOS: backend?(auto|native|stock), set?",
         "The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: native reads it in process, \
-         through CoreSimulator; stock is `simctl pbpaste`. Android: emu's \
+         through CoreSimulator; stock is `simctl pbpaste`; a copied link or image leaves no text, so `types` names what it \
+         holds besides text, and `url` is its link (native only: `simctl` can't print one). Android: emu's \
          clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the \
          stock emulator)",
     ),
@@ -3860,13 +3863,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "stylus",
-        "device, x | points:objects, y?, phase?(tap|hover|down|move|up|leave), pressure?(1-255), button?, eraser?, to_x?, to_y?, duration_ms?; Android: tilt?:num; iOS: set?",
+        "device, x | points:objects, y?, phase?(tap|hover|down|move|up|leave), pressure?(1-255), button?, eraser?, to_x?, to_y?, duration_ms?, tilt?:num; iOS: set?",
         "A stylus on the touch screen at the screenshot's pixels. Android: what the stock emulator's gRPC pen events send: hover over it, \
          touch, move, lift or leave; the barrel button and the eraser end need `hw.stylus=yes` in the AVD (a stylus device of its own); or draw a stroke \
-         from x, y to to_x, to_y, or through points [{x, y}] (2-100) in place of x and y, over duration_ms (300). tilt (radians from upright, 0 to pi/2; \
-         a tap or a stroke, Android 11+) is injected by simee's guest agent, since the emulated pen has no tilt. iPad: the Apple Pencil \
-         (UITouch type .pencil): tap, down, move, up or a stroke; hover, pressure, tilt, button and eraser are refused (the \
-         simulator's touch screen has none)",
+         from x, y to to_x, to_y, or through points [{x, y}] (2-100) in place of x and y, over duration_ms (300). tilt is radians from upright, 0 to pi/2 \
+         (Android 11+: a tap or a stroke, injected by simee's guest agent, since the emulated pen has no tilt). iPad: the Apple Pencil \
+         (UITouch type .pencil), with hover, leave, pressure (255 is the most an app sees) and tilt on iOS 27.2, through a program simee \
+         runs in the simulator until shutdown or five idle minutes; `up` lifts it away. button and eraser are refused: it has neither",
     ),
     // Android Auto (#437). Before `rotary` and `vehicle` so the schema probe, which switches fake devices for those two, visits `fold` once.
     (
@@ -6534,6 +6537,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         "devices" => {
             let (platform, form_factor) = (opt_platform(p)?, opt_form_factor(p)?);
             let booted = p.get("booted").and_then(Value::as_bool).unwrap_or(false);
+            let brief = p.get("brief").and_then(Value::as_bool).unwrap_or(false);
             let mut list: Vec<DeviceInfo> = if platform == Some(Platform::Android) {
                 Vec::new()
             } else {
@@ -6552,7 +6556,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 list.iter().filter(|d| d.platform == Platform::Ios && d.state == DeviceState::Booted).map(|d| d.udid.clone()).collect();
             // The host's process table is read only when some device has a ledger: the list
             // watcher of every MCP client polls `devices` each second or two.
-            let any_parked = crate::park::any_parked();
+            let any_parked = !brief && crate::park::any_parked();
             let parked = if any_parked { crate::ios::parked_states(&booted) } else { Default::default() };
             // Android's from its records, trusted while the emu that froze it runs: no console is asked.
             let parked_avds = match &avds {
@@ -6560,31 +6564,33 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 _ => Default::default(),
             };
             let mut out = serde_json::to_value(&list).map_err(|e| e.to_string())?;
-            // A stopped AVD this host can't boot says why, before a `boot` would refuse it (#2366).
-            let check = s.android.checks_guest();
-            let blockers: std::collections::HashMap<String, String> = avds
-                .iter()
-                .flatten()
-                .filter(|a| check && a.running.is_none())
-                .filter_map(|a| Some((a.info.udid.clone(), a.boot_blocker()?)))
-                .collect();
-            // Each device's links (#427), read from the files and the pairs only: no guest is asked.
-            let links = if list.is_empty() { Default::default() } else { crate::links::device_links_of(s, avds) };
-            // Goldens (#1100) are labeled; the registry is read only when an iOS device is listed.
-            let goldens = if list.iter().any(|d| d.platform == Platform::Ios) { golden_registry(s) } else { Default::default() };
-            for (d, v) in list.iter().zip(out.as_array_mut().into_iter().flatten()) {
-                crate::links::put_links(&links, v);
-                if let Some(why) = blockers.get(&d.udid).filter(|_| d.platform == Platform::Android) {
-                    v["boot_blocker"] = json!(why);
-                }
-                if d.platform == Platform::Android && d.state == DeviceState::Booted && any_parked {
-                    put_parked(v, parked_avds.get(&d.udid).copied());
-                }
-                if d.platform == Platform::Ios {
-                    put_golden(v, goldens.by_udid(&d.udid));
-                    put_parked(v, parked.get(&d.udid).copied());
-                    if let Some(displays) = crate::ios::displays_of(&mut s.ios, d) {
-                        v["displays"] = displays;
+            if !brief {
+                // A stopped AVD this host can't boot says why, before a `boot` would refuse it (#2366).
+                let check = s.android.checks_guest();
+                let blockers: std::collections::HashMap<String, String> = avds
+                    .iter()
+                    .flatten()
+                    .filter(|a| check && a.running.is_none())
+                    .filter_map(|a| Some((a.info.udid.clone(), a.boot_blocker()?)))
+                    .collect();
+                // Each device's links (#427), read from the files and the pairs only: no guest is asked.
+                let links = if list.is_empty() { Default::default() } else { crate::links::device_links_of(s, avds) };
+                // Goldens (#1100) are labeled; the registry is read only when an iOS device is listed.
+                let goldens = if list.iter().any(|d| d.platform == Platform::Ios) { golden_registry(s) } else { Default::default() };
+                for (d, v) in list.iter().zip(out.as_array_mut().into_iter().flatten()) {
+                    crate::links::put_links(&links, v);
+                    if let Some(why) = blockers.get(&d.udid).filter(|_| d.platform == Platform::Android) {
+                        v["boot_blocker"] = json!(why);
+                    }
+                    if d.platform == Platform::Android && d.state == DeviceState::Booted && any_parked {
+                        put_parked(v, parked_avds.get(&d.udid).copied());
+                    }
+                    if d.platform == Platform::Ios {
+                        put_golden(v, goldens.by_udid(&d.udid));
+                        put_parked(v, parked.get(&d.udid).copied());
+                        if let Some(displays) = crate::ios::displays_of(&mut s.ios, d) {
+                            v["displays"] = displays;
+                        }
                     }
                 }
             }
@@ -7684,6 +7690,14 @@ pub(crate) mod tests {
             .map(|d| (d["udid"].as_str().unwrap_or(""), d["sub_platform"].as_str().unwrap_or("")))
             .collect();
         assert_eq!(labels, [("fold", "android"), ("watch", "wearos")]);
+        // The brief list is the same rows without what is looked up per device.
+        let mut plain = devices.clone();
+        for row in plain.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+            for extra in ["links", "parked", "parked_since", "boot_blocker"] {
+                row.remove(extra);
+            }
+        }
+        assert_eq!(call(&mut s, "devices", &json!({"platform": "android", "brief": true})).expect("brief"), plain);
         // Android only: a macOS host lists its real Apple Watch simulators as watches too.
         let watches = call(&mut s, "devices", &json!({"form_factor": "watch", "platform": "android"})).expect("watches");
         assert_eq!(watches.as_array().map(Vec::len), Some(1));
@@ -7810,6 +7824,33 @@ pub(crate) mod tests {
         assert_eq!(crate::scene::snapshot(), before);
         call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #4335: a device type is described and drawn with no device at all.
+    #[test]
+    fn a_device_types_scene_needs_no_device() {
+        let _g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut s = Session::default();
+        let ask = json!({"body": "iPhone-17-Pro", "width": 320, "height": 200});
+        let d = call(&mut s, "scene_describe", &ask).expect("describe");
+        assert_eq!((&d["device"], &d["platform"], &d["body"]["id"]), (&Value::Null, &json!("ios"), &json!("iPhone-17-Pro")));
+        assert_eq!((&d["slot"], &d["turn"]), (&json!({"width": 320, "height": 200}), &json!({"flip": false, "spin": 0})));
+        let r = call(&mut s, "scene_render", &ask).expect("render");
+        assert_eq!(
+            (r["width"].as_u64(), r["height"].as_u64(), &r["frame"], &r["device"]),
+            (Some(320), Some(200), &json!(false), &Value::Null)
+        );
+        assert!(r["png"].as_str().is_some_and(|p| !p.is_empty()));
+        let refused = |s: &mut Session, more: Value| {
+            let mut p = ask.clone();
+            more.as_object().expect("keys").iter().for_each(|(k, v)| p[k] = v.clone());
+            call(s, "scene_render", &p).expect_err("refused")
+        };
+        assert!(refused(&mut s, json!({"device": "p"})).contains("not both"));
+        assert!(refused(&mut s, json!({"at_ms": 5})).contains("`at_ms` is a device's"));
+        assert!(refused(&mut s, json!({"renderer": "gpu"})).contains("isn't drawn on the GPU"));
+        assert!(refused(&mut s, json!({"body": "iphone-17-pro"})).contains("nearest: `iPhone-17-Pro`"));
+        assert!(refused(&mut s, json!({"hinge": 90})).contains("doesn't fold"));
     }
 
     /// #156: a device's scene is described and rendered from the scene `scene_set` keeps, with no

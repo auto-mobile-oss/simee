@@ -177,6 +177,53 @@ fn every_block_of_a_loop_gets_its_own() {
     }
 }
 
+/// Starts and return addresses that are in the same 16 bytes, at an address that has shared blocks: each time round the vCPU has to find all
+/// of them without Rust.
+#[test]
+fn addresses_beside_each_other_are_found_together() {
+    const ROUNDS: u32 = 100;
+    /// Where the page of the callers is, from the first one: at one address alone, so that its blocks are that address's.
+    const CALLERS: u64 = 0x2000;
+    let call = |at: u64, to: u64| [vec![0xe8], (to.wrapping_sub(at + 5) as u32).to_le_bytes().to_vec()].concat();
+    // Four functions that only return, and one that calls the first and returns, behind the call in the same 16 bytes as its start.
+    let leaves = [0x40, 0x44, 0x48, 0x4c];
+    let nested = 0xc0;
+    let mut page = vec![0xcc; 4096];
+    leaves.iter().for_each(|&at| page[at as usize] = 0xc3);
+    page[nested as usize..][..6].copy_from_slice(&[call(nested, leaves[0]), vec![0xc3]].concat());
+    let mut callers = vec![0xcc; 4096];
+    let calls: Vec<u8> = (0..4).flat_map(|i| call(CALLERS + 5 * i, leaves[i as usize])).chain([0xc3]).collect();
+    callers[..calls.len()].copy_from_slice(&calls);
+    for (what, start) in [("calls from another page", CALLERS), ("a call in a call", nested)] {
+        for engine in engines() {
+            let g = guest(engine, 8 << 20, &[0xc3], |a| {
+                for at in leaves.into_iter().chain([nested]) {
+                    a.mov(rax, AT[0] + at)?;
+                    a.call(rax)?;
+                }
+                a.mov(ebx, ROUNDS)?;
+                let mut again = a.create_label();
+                a.set_label(&mut again)?;
+                a.mov(rax, AT[1] + start)?;
+                a.call(rax)?;
+                a.dec(ebx)?;
+                a.jnz(again)?;
+                exit(a)
+            });
+            g.ram.write(FRAME, &page).expect("in RAM");
+            g.ram.write(FRAME + 0x1000, &callers).expect("in RAM");
+            g.word(PTES + CALLERS / 512, (FRAME + 0x1000) | 7);
+            let ran = g.run();
+            assert_eq!(ran.end, End::Stopped, "{what}, {engine:?}");
+            let c = ran.counters;
+            // Not with a number of runs that has them ask for their own at once.
+            if shares(engine) && std::env::var_os("EMU_X86_SHARED").is_none() {
+                assert!(c.shared >= 2 && c.lookups < u64::from(ROUNDS), "{what}: {c:?}");
+            }
+        }
+    }
+}
+
 /// Between two calls of the function other code fills a part of a small cache, from none of it to more than all. So the regions of either
 /// address's block go while the shared one stays, or the other way round, and their places are other blocks' then. Now and then the function
 /// changes as well: what is left of the two has to go.

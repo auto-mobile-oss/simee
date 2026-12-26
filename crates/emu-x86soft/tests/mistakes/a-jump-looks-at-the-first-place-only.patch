@@ -1,0 +1,14 @@
+Found by: shared addresses_beside_each_other_are_found_together
+Found by: x86run/run a_line_of_the_jump_cache_has_any_four_addresses
+
+--- a/crates/emu-x86run/src/enter.rs
++++ b/crates/emu-x86run/src/enter.rs
+@@ -482,7 +482,7 @@ std::arch::global_asm!(
+     "72:",
+     "mov rcx, gs:[rax + {KERNEL_JUMPS} + 8]",
+     "cmp gs:[rax + {KERNEL_JUMPS}], r11",
+-    "jne 65f",
++    "jne 70f",
+     "cmp ecx, r10d",
+     "jne 70f",
+     "64:",
