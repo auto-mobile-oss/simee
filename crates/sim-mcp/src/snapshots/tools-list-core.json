@@ -485,7 +485,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops what's left of its launchd_sim tree, re-parented ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL). Destructive: deletes or overwrites data; not recovered. Long-running: runs as a task. Needs the user's confirmation for a device this client didn't boot: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: backend?(auto|native|stock), set?, force?. Toolsets: core, lifecycle.",
+      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how many), killed (of those, by SIGKILL). Destructive: deletes or overwrites data; not recovered. Long-running: runs as a task. Needs the user's confirmation for a device this client didn't boot: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: backend?(auto|native|stock), set?, force?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "backend": {

@@ -369,7 +369,7 @@ class Methods:
         return self.call("app_import", {k: v for k, v in params.items() if v is not None})
 
     def shutdown(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, force: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops what's left of its launchd_sim tree, re-parented ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL) Platforms: Android, iOS."""
+        """Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how many), killed (of those, by SIGKILL) Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "backend": backend, "force": force, "platform": platform, "set": set}
         params.update(extra)
         return self.call("shutdown", {k: v for k, v in params.items() if v is not None})

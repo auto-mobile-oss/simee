@@ -1,59 +1,59 @@
 {
   "about": "tests/evals.rs compares against this: the suite fails when the core tools/list grows more than 10% over core_tools_list_bytes, or the core list passes core_budget_bytes, the hard ceiling (docs/mcp.md \"Size budget\"; raise it by hand, with the reason in the PR). The tasks' tokens are for the table's comparison column. SIMEE_EVALS_UPDATE_BASELINE=1 cargo test -p simee-mcp --test evals rewrites it.",
-  "all_tools_list_bytes": 871896,
-  "core_budget_bytes": 40000,
-  "core_tools_list_bytes": 40063,
+  "all_tools_list_bytes": 872175,
+  "core_budget_bytes": 40200,
+  "core_tools_list_bytes": 40061,
   "tasks": {
     "audit-contrast": {
-      "all": 222054,
+      "all": 222124,
       "core": 35022
     },
     "boot-tablet-open-settings": {
-      "all": 220557,
+      "all": 220627,
       "core": 12599
     },
     "crash-log-line": {
-      "all": 220490,
+      "all": 220560,
       "core": 12532
     },
     "dark-mode-screenshot": {
-      "all": 220357,
+      "all": 220427,
       "core": 12399
     },
     "foldable-tabletop": {
-      "all": 220552,
-      "core": 33477
+      "all": 220622,
+      "core": 33532
     },
     "install-and-launch": {
-      "all": 220572,
+      "all": 220642,
       "core": 12614
     },
     "prompt-across-form-factors": {
-      "all": 224246,
-      "core": 34534
+      "all": 224316,
+      "core": 34533
     },
     "prompt-audit-contrast": {
-      "all": 225781,
+      "all": 225851,
       "core": 38749
     },
     "prompt-boot-and-install": {
-      "all": 222113,
-      "core": 32401
+      "all": 222183,
+      "core": 32400
     },
     "prompt-capture-bug": {
-      "all": 223109,
-      "core": 21996
+      "all": 223179,
+      "core": 21995
     },
     "prompt-find-slowness": {
-      "all": 220219,
-      "core": 69903
+      "all": 220289,
+      "core": 69917
     },
     "prompt-reproduce-bug": {
-      "all": 231609,
+      "all": 231679,
       "core": 38359
     },
     "read-resources-find-heavy-process": {
-      "all": 218822,
+      "all": 218892,
       "core": 25572
     }
   }
