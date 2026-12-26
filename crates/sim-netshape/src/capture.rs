@@ -721,6 +721,7 @@ impl Exchange {
             client_port: None,
             pid: None,
             process: None,
+            bundle_id: None,
             conn: 0,
             replay_of: None,
         }

@@ -356,6 +356,13 @@ fn trees<'a>(windows: &'a [Value], errors: &'a [Value]) -> Option<(String, Vec<R
     Some((bundle, roots))
 }
 
+/// The bundle id of the app in front in `observe`.
+pub fn front_app(observe: &Value) -> Option<String> {
+    let windows = observe.get("windows")?.as_array()?;
+    let errors = observe.get("errors").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    trees(windows, errors).map(|(bundle, _)| bundle)
+}
+
 /// AutoMobile's identity of the screen `observe` (an iOS frame as JSON) shows; `None` without an
 /// application window that has a tree or without any signal.
 pub fn identity(observe: &Value) -> Option<ScreenIdentity> {
@@ -365,6 +372,7 @@ pub fn identity(observe: &Value) -> Option<ScreenIdentity> {
     let (modal_class, modal_title, presentation) = modal(&roots);
     let components = IdentityComponents {
         bundle_id: Some(bundle),
+        navigation_route: None,
         navigation_title: navigation_title(&roots).map(str::to_owned),
         selected_tab: roots.iter().find_map(|r| selected_tab(r.node, Bars::default(), r.prune)).map(str::to_owned),
         modal_class,

@@ -125,6 +125,23 @@ fn tcp_state(state: i32) -> String {
     usize::try_from(state).ok().and_then(|i| NAMES.get(i)).map_or_else(|| format!("UNKNOWN_TCP_STATE_{state}"), |n| (*n).to_owned())
 }
 
+/// The outermost `.app` directory `executable` is in: an extension's is the app it came with.
+pub fn app_dir(executable: &str) -> Option<&str> {
+    executable.find(".app/").map(|i| &executable[..i + 4])
+}
+
+/// The app whose web views' file `path` is, as WebKit's networking process has it open (#5209): the
+/// app's website data is in its own data container, under `Library/WebKit/<id>/WebsiteData` and
+/// `Library/Caches/<id>/WebKit`.
+pub fn web_view_app(path: &str) -> Option<&str> {
+    let (_, library) = path.split_once("/Containers/Data/")?.1.split_once("/Library/")?;
+    let (id, rest) = match library.strip_prefix("WebKit/") {
+        Some(l) => l.split_once('/')?,
+        None => library.strip_prefix("Caches/")?.split_once('/').filter(|(_, r)| r.starts_with("WebKit/"))?,
+    };
+    (id.contains('.') && !rest.is_empty()).then_some(id)
+}
+
 /// The process that owns a flow's connection to the proxy (#650).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Owner {
@@ -416,6 +433,27 @@ mod tests {
             state: state.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn an_executables_app_is_the_outermost_one() {
+        let app = "/d/Containers/Bundle/Application/0A/Demo.app";
+        assert_eq!(app_dir(&format!("{app}/Demo")), Some(app));
+        assert_eq!(app_dir(&format!("{app}/PlugIns/Share.appex/Share")), Some(app));
+        assert_eq!(app_dir(&format!("{app}/Watch/W.app/W")), Some(app));
+        assert_eq!(app_dir("/r/usr/libexec/nsurlsessiond"), None);
+        assert_eq!(app_dir("/r/x.appex/x"), None);
+    }
+
+    #[test]
+    fn a_web_view_file_names_its_app() {
+        let lib = "/d/data/Containers/Data/Application/0A/Library";
+        let of = |rest: &str| web_view_app(&format!("{lib}/{rest}")).map(str::to_owned);
+        assert_eq!(of("WebKit/com.example.app/WebsiteData/observations.db").as_deref(), Some("com.example.app"));
+        assert_eq!(of("Caches/com.example.app/WebKit/NetworkCache/x").as_deref(), Some("com.example.app"));
+        assert_eq!(of("Caches/com.example.app/Cache.db"), None, "the app's own cache");
+        assert_eq!(of("WebKit/WebsiteData/LocalStorage/x"), None, "names no app");
+        assert_eq!(web_view_app("/Library/WebKit/com.example.app/WebsiteData/x"), None, "in no container");
     }
 
     #[test]

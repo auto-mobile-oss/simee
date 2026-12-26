@@ -630,6 +630,12 @@ impl Cache {
         Some((found.key(), found.point(host)?))
     }
 
+    /// What the block is of whose code holds a host offset, forgotten or not: for a report. [`Cache::point`] has nothing to say of a block
+    /// without points. `inside` as for that.
+    pub fn key_at(&self, _inside: &Inside<'_>, host: u32) -> Option<Key> {
+        self.at_host(host).map(|b| b.key())
+    }
+
     /// The block whose code holds a host offset: whose exit it is that a vCPU left through. `inside` as for [`Cache::point`].
     /// It may have been forgotten since; [`Cache::link`] then does nothing.
     pub fn block_at(&self, _inside: &Inside<'_>, host: u32) -> Option<BlockId> {

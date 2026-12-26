@@ -231,6 +231,8 @@ Android hardware options (#2515). `boot` takes `cold` (emu's `-no-snapshot`), `w
 
 An iPhone in `devices` also lists its `displays`: `main` and `carplay` (the phone's own external screen; `kind` `builtin` or `car`, pixel `width` and `height`, `scale`, `on`). CarPlay is `on` once `carplay` attached it and has the size `carplay on` would attach while off; `display: "car"` is another name for `carplay` on `screenshot`, `tap` and the other methods that take `display`.
 
+`devices {brief: true}` lists the same devices without what takes a look at each one: no `displays`, `links`, `parked`, `boot_blocker` or golden label. It is for a caller that polls for which devices exist and run, as the MCP server's list watcher does.
+
 **Platforms** says whose devices a method works on. Calling a method on a device of another platform fails with the platforms it does work on, e.g. `` `status_bar` isn't available on Android devices (it works on iOS) ``. Every device in a result carries `platform`, `form_factor` and `sub_platform`, and `runner`: which emulator runs a booted Android device, `"simee"` (simee's `emu`, from `emulator=simee` in its running-instance file) or `"stock"` (the SDK's emulator); `null` for a device that isn't running and for iOS.
 
 **Physical** says whether a method works on a physical Android device (#3347): `yes`, or `no: <reason>` for what needs the emulator (its console, its virtual camera, audio and display socket, booting and managing images). Every method that reaches Android states it, and a test fails on one that doesn't. A call to an unsupported method on a physical device answers `unsupported: <reason>`; `help` lists the same under `physical` (`{supported, reason?}`). No backend lists a physical device yet (#2502), so nothing changes for emulators today.
@@ -478,6 +480,9 @@ A selector is an object, with the keys and the rules a plan step has (AutoMobile
   (after `clear`, through the same connection) and puts the user's keyboard back. `keyboard_profile` types like
   one of `keyboard_profiles` for the call. `mode: ime_keys` sends printable ASCII as the method's key events, for
   editors that react to keystrokes. Both need CtrlProxy running (`ctrlproxy {action: enable}`), and nothing changes without it.
+  A field that lost some of the text (a length limit, a filter) is an error that says what it holds; one that only formatted it
+  answers `inserted`, the text as it stands, with a `warning` when punctuation of it is gone. When the editor restarts before any of the text lands, it is sent again, twice at most.
+  The user's keyboard is noted in the AVD's `simee/ime_before.json` (a physical device's under simee's state directory) until it is back, so a call that was killed is made good by the next.
 - `type {selector}` takes the first text field among the matches (a row or a caption can have its name too), taps it unless it has the input focus, and types once it does; nothing is typed when it doesn't within 3 s.
 - `drag_and_drop`'s `from` and `to` are each a point or a selector. Both must be on one screen.
 - `swipe {direction}` moves the finger that way across 80% of `container`, else of the innermost list that scrolls that way, else of the
@@ -565,6 +570,7 @@ an element", and may name a field by the caption before it.
 | `menu` | A spinner, a menu, or anything else that opens on a tap | Opened, and the choice with exactly that text tapped; a long list is scrolled. |
 
 - The fields on screen go first, top to bottom. The rest are scrolled to, `direction` first (`down`), then back.
+- A keyboard that covers the next field is hidden before anything is scrolled.
 - The first field that can't be set ends the call; those after it are `not_attempted`. `set` is then false and the CLI exits non-zero.
 - Each field answers `{selector, kind, ok, changed, verified}`, with `error` when it isn't `ok`. `normalized: true` means the app
   formatted the text that was typed, and `observed` is what it holds. Formatting is AutoMobile's rule: spaces, the commas between
@@ -1230,7 +1236,7 @@ says what an agent needs to choose and call it. The rest is here.
 - `mem_leaks`, the fuller account the table row used to carry: Leaked memory of a running app (iOS: the host's `leaks`; Android: libmemunreachable's scan, debuggable or shell-profileable apps, at most the 100 largest leaks, timeout_s ignored): totals, and the leaks grouped by type and allocation stack, most bytes first, each with its instances and stack (innermost frame first; launch with malloc_stack_logging for stacks). raw adds the report as printed. See [Memory tools](#memory-tools-mem_)
 - `prefs_batch`, the fuller account the table row used to carry: Set and remove several keys of one store, all or nothing: every op is checked first (each key once), then the store is written once or not at all (iOS: a batch refused up front changes nothing, but cfprefsd applies an accepted one key by key, so a reader at that moment can see part of it; if the final synchronize fails after the keys were handed over, the error names them and says some may already be live in the running app)
 - `network_har`, the fuller account the table row used to carry: Write the device's proxy log to path as a HAR 1.2 file (mode 0600; Windows has no modes) a browser's network panel imports: one entry per request network_inspect decoded, tunnels left out and counted. Bodies only with bodies: true and credential headers and secret query values as sent only with reveal: true (in MCP either is confirmed, and refused to a read-only client). Returns entries, bytes and what the log (500 flows, 64 MiB of bodies and headers) had already dropped (flows_dropped, bodies_dropped, headers_dropped), which the file's log.comment says too
-- `stylus`, the fuller account the table row used to carry: A stylus on the touch screen at the screenshot's pixels. Android: what the stock emulator's gRPC pen events send: hover over it, touch, move, lift or leave, with the barrel button or the eraser end; or draw a stroke. iPad: the Apple Pencil (UITouch type .pencil): tap (hold_ms?), down, move, up or a stroke; hover, leave, pressure, button and eraser are refused with the reason (the simulator's touch screen has none)
+- `stylus`, the fuller account the table row used to carry: A stylus on the touch screen at the screenshot's pixels. Android: what the stock emulator's gRPC pen events send: hover over it, touch, move, lift or leave, with the barrel button or the eraser end; or draw a stroke. iPad: the Apple Pencil (UITouch type .pencil): tap (hold_ms?), down, move, up or a stroke, which simee sends as the simulator's own touch; with `pressure`, `tilt`, `hover` or `leave` (iOS 27.2) it goes through a program in the simulator instead ([ipad-pencil.md](research/ipad-pencil.md)). There `pressure` 1 to 255 is a `UITouch.force` of 0.02 to 5.83 (`maximumPossibleForce`), and a touch without it presses with 1.0; `tilt` leans the pencil to the right of the upright screen; a hovering tip reads a `zOffset` of 0.5; `up` lifts it away, `hover` while it touches lifts it to over the screen, and `move` with it away is an error. A touch still down when the program ends (the simee process that sent it exits, or five idle minutes) is cancelled. button and eraser are refused: the Apple Pencil has neither
 - `pointer`, the fuller account the table row used to carry: The iPad's pointer (a mouse, as Simulator.app's pointer capture connects): move it to the screenshot's pixels and hover there, click, press or release a button there, or drag to to_x, to_y. Exact on iOS 26.5, within ~20 pt on 27.2. A button held by `down` keeps the pointer's place for the next calls on a server (`simee serve`, or `simee mcp`) until a reboot. A process moves on from where it left the pointer only while no other simee process (the desktop, another server, a CLI call, a `scroll` on an iPad) has moved it since: each writes its mark in `<device data>/simee/pointer-mark` before it moves the pointer and holds the lock of `pointer-mark.lock` beside it until its call ends (two files: a Windows lock is mandatory, so a locked mark couldn't be read), and a process that finds another's mark homes first (about 1.4 s). A server holding a button (`down`) says so in its mark and keeps that lock until it lets go (`up`, a failed call, a reboot, `shutdown`, `erase`, `delete`, its idle worker letting go after five minutes, or its exit), so no other process homes through the held button, which would drag: their `scroll` drags with touches instead and their `pointer` is refused at once; a `click` or a drag only makes them wait the few milliseconds it takes, as a move does. A process that let go of the lock with a button down (it exited or crashed holding one or mid-click, or a call failed) leaves the next call, from any process, to let go of the buttons before homing (#2192). Refused: `down` without one (a CLI call's process ends with the call: use `click` or a drag), `up` with nothing held, and `move`/`up` after a failed call lost the held button (`click`, `down` or a drag lets go and starts over)
 
 ## Trusted certificate authorities (`certs`, `cert_install`, `cert_remove`)
@@ -1409,7 +1415,7 @@ after the change, and the bodies already logged are dropped.
 `scheme`, `path`, `url`, `protocol` (`http/1.1`, `h2`), `request_headers` and `response_headers`
 (`[name, value]` pairs in order; HTTP/2's pseudo-headers are the method, path and status),
 `request_body_size` and `response_body_size`, `content_type`, `ttfb_ms` (to the response head),
-`inspect` and `inspect_note`. On iOS each flow also carries `client_port` (the app's own end of its connection to the proxy) and, when known, `pid` and `process`. The proxy keeps a table of its open connections by client port; each `network_flows` joins the unnamed ones to the device's open TCP `connections` (the socket whose local port is that port and whose remote is the proxy), while the tunnel is still open, and the flow copies the owner from its connection when it is logged, so recordings and HAR exports (`_simee.process`) carry it too. A connection that opened and closed between two listings is never named, and a client port shared by sockets of two processes isn't guessed. A reader that predates them, or a proxy with inspection off, sees
+`inspect` and `inspect_note`. On iOS each flow also carries `client_port` (the app's own end of its connection to the proxy) and, when known, `pid`, `process` and `bundle_id`: the app the process belongs to (an extension's is the app it came with, and WebKit's networking process has the app whose web pages it loads), absent for a system daemon such as `nsurlsessiond`. `bundle_id` as a parameter keeps that app's flows (`network_stats` takes it too, and Android refuses it). The proxy keeps a table of its open connections by client port; each `network_flows` joins the unnamed ones to the device's open TCP `connections` (the socket whose local port is that port and whose remote is the proxy), while the tunnel is still open, and the flow copies the owner from its connection when it is logged, so recordings and HAR exports (`_simee.process`) carry it too. A connection that opened and closed between two listings is never named, and a client port shared by sockets of two processes isn't guessed. A reader that predates them, or a proxy with inspection off, sees
 none of them. `since: <seq>` lists only newer flows.
 
 **WebSocket frames (#3202).** A `101 Switching Protocols` that answers `Upgrade: websocket` makes the
@@ -2780,13 +2786,16 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   that cannot write its manifest (a full disk) finishes as `partial` with its error in
   `warnings`, sealing the segment it holds.
 - **Events.** `recording_events {id, track, ...}` pages one track (#1050): `events` (`events.jsonl`),
-  `logs` (`source` names the file when the recording has several), `network` (flows) or `perf`
-  (samples), through the track's seek index, so a page is a binary search and a short read, not a
-  scan. Rows come back in time order as they were written, in `rows`, with `next_cursor`
+  `logs` (`source` names the file when the recording has several), `network` (flows), `perf`
+  (samples) or `signposts` (iOS, #3305: the intervals and events of every `signposts` collection stopped
+  while it recorded, `{t, end, name, category, pid, open?}`, `end` null for an event and for an interval
+  still `open` at the stop), through the track's seek index, so a page is a binary search and a short
+  read, not a scan; signposts are read from the attached traces, and one that can't be is named in
+  `warnings`. Rows come back in time order as they were written, in `rows`, with `next_cursor`
   (`<t_ns>:<line>`: the row's time and its place among rows of that time) or `null` at the end;
   `from_ns` is inclusive, `to_ns` exclusive, both on the recording clock. `q` is a
   case-insensitive substring of the row's text (an event's type, source and arguments; a log's tag
-  and message; a flow's method, URL and status; a sample's metric), applied before `limit`
+  and message; a flow's method, URL and status; a sample's metric; a signpost's name and category), applied before `limit`
   (default 100, at most 1000), so a page holds that many matches whenever the track has them.
   `reverse: true` returns the newest `limit` rows before `cursor` (or `to_ns`), still oldest
   first, with a `next_cursor` that goes further back: a pane pages both ways from the playhead.
@@ -3247,6 +3256,9 @@ scene). The window draws what the scene says, and its own drags and keys write b
   it the window picks: in-out from rest, out-cubic when the change interrupts a motion. The scene
   keeps both with the change (`scene_get` answers them), and the window and `scene_render {at_ms}`
   share one curve set (`sim_body::scene::ease`). `reset` returns the default scene first.
+- `body` in place of `device` (`scene_describe`, `scene_render`): a device type such as `iPhone-17-Pro`,
+  drawn or described with no device: upright, in its own color, with dark glass, by the software
+  renderer. `device_finish {bodies: true}` lists the types.
 - `revision` rises with each change that changes something, so a poller knows when to look again.
 - Several devices (2026-12-07 owner decision: the scene takes an explicit list, the API ships first and the
   window's controls follow, positions are in millimeters). `devices` is the list, in order (names or UDIDs, each

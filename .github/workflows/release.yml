@@ -152,6 +152,16 @@ jobs:
             rm -rf target/ios-camera
             echo "::warning::the iOS camera shim didn't build, so the archive goes out without ios-camera/"
           fi
+      # What simee runs or inserts in a simulator, built here so a user's first call neither waits for
+      # a compiler nor needs the simulator SDKs (#3666). They are arm64, so only that archive has them;
+      # one that doesn't build is left out, and simee builds it on first use.
+      - name: Build the simulator helpers (macOS arm64)
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          if ! cargo run --locked --profile dist -p simee-api --target aarch64-apple-darwin --example ios_helpers -- target/ios-helpers; then
+            rm -rf target/ios-helpers
+            echo "::warning::the simulator helpers didn't build, so the archive goes out without ios-helpers/"
+          fi
       # Without secrets this only prints a notice, and the steps below sign ad hoc or not at all.
       - name: Developer ID keychain (macOS)
         if: runner.os == 'macOS'
@@ -173,6 +183,10 @@ jobs:
           if [ -f target/ios-camera/libsimee-camera.dylib ] && [ -f target/ios-camera/libsimee-camera-hooks.dylib ]; then
             shim=(target/ios-camera/libsimee-camera.dylib target/ios-camera/libsimee-camera-hooks.dylib)
             scripts/release/macos-sign.sh binary "${shim[@]}"
+          fi
+          if [ -d target/ios-helpers ]; then
+            scripts/release/macos-sign.sh binary target/ios-helpers/*
+            shim+=(target/ios-helpers/*)
           fi
           # Bare binaries can't carry a ticket: Gatekeeper looks it up online on first run.
           scripts/release/macos-sign.sh notarize "target/$TARGET/dist/simee" "target/$TARGET/dist/emu" "${shim[@]}"
@@ -201,6 +215,9 @@ jobs:
           if [ -f target/ios-camera/libsimee-camera.dylib ] && [ -f target/ios-camera/libsimee-camera-hooks.dylib ]; then
             mkdir "dist/$name/ios-camera"
             cp target/ios-camera/libsimee-camera.dylib target/ios-camera/libsimee-camera-hooks.dylib "dist/$name/ios-camera/"
+          fi
+          if [ -d target/ios-helpers ]; then
+            cp -R target/ios-helpers "dist/$name/ios-helpers"
           fi
           # simee starts emu as `emulator/emu`, a hard link (tar keeps it one): a stock emulator
           # run with -grpc keeps only advertisements whose executable path contains `emulator` (#984).

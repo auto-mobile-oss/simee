@@ -758,7 +758,7 @@ enum Cmd {
         /// Shrink so the longest side is at most this many pixels (0: full size).
         #[arg(long)]
         max_size: Option<u64>,
-        /// `png` (default) or `jpeg`.
+        /// `png` (default), `jpeg`, `raw` (RGBA rows), or `hash`: with path `-`, prints 16 digits that change when the picture does.
         #[arg(long)]
         format: Option<String>,
         /// JPEG quality, 1-100 (default 80).
@@ -2318,22 +2318,21 @@ enum Cmd {
     },
     /// A stylus on the touch screen, in pixels: X Y [tap|hover|down|move|up|leave], or a stroke
     /// with --to X2 Y2; --button holds the barrel button, --eraser uses the eraser end. On an iPad
-    /// it is the Apple Pencil: tap, down, move, up and strokes only (no hover, pressure, button or
-    /// eraser in the simulator).
+    /// it is the Apple Pencil, which has neither; its hover, pressure and tilt need iOS 27.2.
     #[command(alias = "pencil")]
     Stylus {
         device: String,
         x: u32,
         y: u32,
-        /// tap (the default), hover, down, move, up or leave (Android).
+        /// tap (the default), hover, down, move, up or leave.
         phase: Option<String>,
         /// Draw a stroke to this point instead, or through several (X2 Y2 X3 Y3 ...).
         #[arg(long, num_args = 2.., value_names = ["X2", "Y2"])]
         to: Option<Vec<u32>>,
-        /// Tilt a tap or stroke this many radians from upright, 0 to 1.57 (Android 11+).
+        /// Tilt the pen this many radians from upright, 0 to 1.57 (Android 11+: a tap or stroke).
         #[arg(long)]
         tilt: Option<f64>,
-        /// Pressure while touching, 1-255 (Android).
+        /// Pressure while touching, 1-255.
         #[arg(long)]
         pressure: Option<u8>,
         /// Hold the barrel button.
@@ -4508,6 +4507,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if path == "-" {
                 let (reply, image) = transport.call_binary("screenshot", params)?;
                 check_shot_reply(&ask, &reply)?;
+                if let Some(hash) = reply["hash"].as_str() {
+                    writeln!(out, "{hash}")?;
+                    return Ok(());
+                }
                 out.write_all(&image.context("the screenshot came back without its image")?)?;
                 out.flush()?;
             } else {
@@ -7639,8 +7642,9 @@ mod tests {
         assert_eq!(parse(&["list", "--set", "/farm/set"]).set.as_deref(), Some("/farm/set"));
         assert_eq!(parse(&["list"]).set, None);
         let cwd = std::env::current_dir().expect("cwd");
-        assert_eq!(set_arg("sets/a"), cwd.join("sets/a").display().to_string());
-        assert_eq!(set_arg("/farm/set"), "/farm/set");
+        assert_eq!(set_arg("sets/a"), cwd.join("sets").join("a").display().to_string());
+        let whole = if cfg!(windows) { r"D:\farm\set" } else { "/farm/set" };
+        assert_eq!(set_arg(whole), whole);
         assert_eq!(set_arg(""), "", "the default set, over the environment's");
         assert_eq!(with_set(json!({"device": "booted"}), Some("/s")), json!({"device": "booted", "set": "/s"}));
         assert_eq!(with_set(json!({"set": "/mine"}), Some("/s")), json!({"set": "/mine"}));

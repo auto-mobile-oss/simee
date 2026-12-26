@@ -484,6 +484,56 @@ fn logs_since_reads_the_unified_log_by_either_backend() {
     assert!(e.contains("Android"), "{e}");
 }
 
+/// `privacy` (#2536): what one backend sets, both read back: granted, denied and not asked again.
+#[test]
+fn privacy_set_by_either_backend_reads_back_by_both() {
+    let Some(udid) = udid() else { return };
+    struct Restore<'a>(&'a str);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            sim(&["privacy", self.0, "reset", "microphone", "com.apple.mobilesafari"]);
+        }
+    }
+    let _restore = Restore(&udid);
+    let mut session = sim_api::Session::default();
+    let mut call = |action: &str, backend: &str| {
+        let p = serde_json::json!({"device": udid, "bundle_id": "com.apple.mobilesafari", "service": "microphone", "action": action, "backend": backend});
+        sim_api::call_method(&mut session, "privacy", &p).unwrap_or_else(|e| panic!("privacy {p}: {e}"))
+    };
+    for (sets, reads) in [("native", "stock"), ("stock", "native")] {
+        for (action, state) in [("grant", "granted"), ("revoke", "denied"), ("reset", "not_determined")] {
+            let set = call(action, sets);
+            assert_eq!(set["backend_used"], sets, "{set}");
+            for backend in [sets, reads] {
+                let read = call("read", backend);
+                assert_eq!(read["states"]["microphone"]["state"], state, "{action} by {sets}, read by {backend}: {read}");
+            }
+        }
+    }
+}
+
+/// A recording exported as MP4 (#2536): the file starts as an MP4 does and holds H.264.
+#[test]
+fn a_recording_exports_as_an_mp4() {
+    let Some(udid) = udid() else { return };
+    let mut session = sim_api::Session::default();
+    let mut call =
+        |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"));
+    let started = call("record_start", serde_json::json!({"device": udid}));
+    let id = started["id"].as_str().expect("a recording id").to_owned();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    call("record_stop", serde_json::json!({"id": id}));
+    let path = std::env::temp_dir().join(format!("simee-e2e-recording-{}.mp4", std::process::id()));
+    let exported = sim_api::call_method(&mut session, "recording_export", &serde_json::json!({"id": id, "format": "mp4", "path": path}));
+    let file = std::fs::read(&path);
+    std::fs::remove_file(&path).ok();
+    sim_api::call_method(&mut session, "recording_delete", &serde_json::json!({"id": id})).expect("deleted");
+    let (exported, file) = (exported.expect("exported"), file.expect("the file"));
+    assert_eq!(file.get(4..8), Some(&b"ftyp"[..]), "{exported}");
+    let has = |name: &[u8]| file.windows(name.len()).any(|w| w == name);
+    assert!(has(b"avc1") && has(b"moov"), "{exported}");
+}
+
 /// An iPhone Duo's two rotate paths (#3055) agree: each orientation the relay names, asked for
 /// through the relay and then through the sweep, leaves the lit screen showing it. Skipped on any
 /// other device, and on a runtime without the hinge relay. The relay is tried first each time,

@@ -158,6 +158,7 @@ const DEFS: &[(&str, &str)] = &[
             protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
             response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
             inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string, replay_of?: number,
+            pid?: number, process?: string, bundle_id?: string, client_port?: number,
             ws_frames?: [@ws_frame], ws_dropped?: number, ws_open?: boolean, ws_next?: number}"#),
     // A request or response body HTTPS inspection kept (#182): `data` is UTF-8 text or base64.
     ("body", r#"{content_type?: string, size: number, truncated: boolean, encoding: "utf8"|"base64", data: string, decoded?: string}"#),
@@ -457,7 +458,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("scene_set", "{...@scene_fields, fold?: object, fold_error?: string}"),
     (
         "scene_describe",
-        r#"{device: string, platform: "ios"|"android", scene_revision: number,
+        r#"{device: string|null, platform: "ios"|"android", scene_revision: number,
             body: {id: string, name: string, source: "published"|"generic", note: string, size_mm: [number], foldable: boolean,
                 hinge_range: [number]|null},
             finish: {choice: string, frame: string, frame_color: string, back: string, back_color: string, note?: string},
@@ -473,7 +474,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "scene_render",
-        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, renderer: string, renderer_note?: string, handed_off?: string, scene_revision: number, progress?: number}",
+        "{width: number, height: number, png?: string, path?: string, device: string|null, body: string, frame: boolean, frame_error?: string, renderer: string, renderer_note?: string, handed_off?: string, scene_revision: number, progress?: number}",
     ),
     (
         "scene_play",
@@ -623,7 +624,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screenshot",
-        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, crop?: {requested: object, shown: object, clipped: boolean, pixels: object, screen: {width: number, height: number}, scale: number, element?: object}, backend_used?: string, fallback_reason?: string}",
+        "{width: number, height: number, png?: string, jpeg?: string, hash?: string, path?: string, format?: string, image_width?: number, image_height?: number, crop?: {requested: object, shown: object, clipped: boolean, pixels: object, screen: {width: number, height: number}, scale: number, element?: object}, backend_used?: string, fallback_reason?: string}",
     ),
     (
         "thumbnail",
@@ -632,8 +633,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "wait_idle",
-        r#"{waited_ms: number, frames: number, first_frame_ms?: number|null, ignored?: [string], width?: number, height?: number, png?: string, path?: string,
-            backend_used?: "native"|"stock", fallback_reason?: string, bundle_id?: string}"#,
+        r#"{waited_ms: number, frames?: number, first_frame_ms?: number|null, ignored?: [string], width?: number, height?: number, png?: string, path?: string,
+            backend_used?: "native"|"stock", fallback_reason?: string, bundle_id?: string, polls?: number, criterion?: string}"#,
     ),
     (
         "frames",
@@ -681,7 +682,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("recording", "object"),
     (
         "recording_events",
-        "{id: string, track: \"events\"|\"logs\"|\"network\"|\"perf\", source?: string, rows: [object], next_cursor: string|null, redacted: boolean}",
+        "{id: string, track: \"events\"|\"logs\"|\"network\"|\"perf\"|\"signposts\", source?: string, rows: [object], next_cursor: string|null, redacted: boolean, warnings?: [string]}",
     ),
     (
         "recording_frame",
@@ -689,11 +690,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "recording_attach",
-        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: number, t1_ns: number, record_id?: string}, attachments: [object]}",
+        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: number, t1_ns: number, record_id?: string, source?: string}, attachments: [object]}",
     ),
     (
         "recording_export",
-        "{id: string, format: \"har\"|\"perfetto\"|\"automobile_plan\"|\"webm\"|\"mp4\"|\"bundle\", path: string, bytes: number, redacted: boolean, warnings: [string], start_ns?: number, duration_ns?: number, copied?: boolean, audio?: boolean, entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number}}",
+        "{id: string, format: \"har\"|\"perfetto\"|\"automobile_plan\"|\"webm\"|\"mp4\"|\"bundle\", path: string, bytes: number, redacted: boolean, warnings: [string], start_ns?: number, duration_ns?: number, copied?: boolean, audio?: boolean, entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number, signposts: number}}",
     ),
     ("recording_delete", "{deleted: string}"),
     (
@@ -725,7 +726,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "type",
         r#"null|{hardware_keyboard?: string, clipboard_restored?: boolean, settle_ms?: number, note?: string, not_restored?: [string], reason?: string,
-            warning?: string, mode?: "ime"|"ime_keys", keyboard_profile?: string, backend_used?: string, fallback_reason?: string}"#,
+            warning?: string, mode?: "ime"|"ime_keys", keyboard_profile?: string, inserted?: string, backend_used?: string, fallback_reason?: string}"#,
     ),
     // Android's android_keycode (#2437): the keys pressed in order and the path that ran.
     (
@@ -1008,7 +1009,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{auto_time: boolean|null, epoch_s: number, time_zone: string|null, utc_offset: string|null, utc_offset_s: number|null, host_epoch_s: number,
             skew_s: number, commands: [string]}"#,
     ),
-    ("clipboard_get", "{text: string}"),
+    ("clipboard_get", "{text: string, url?: string, types?: [string]}"),
     ("clipboard_set", "null"),
     (
         "locale",
@@ -1185,16 +1186,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             errors?: [{pid: number, app: string|null, error: string}], keyboard?: object,
             a11y_focus?: {window: number, node: string}|null, primary_window?: {window: number, app: string|null}|null,
             window_state?: {package: string|null, class: string|null}, foreground_activity?: string|null,
-            screen_identity?: {platform: "android"|"ios", source: "heuristic", confidence: "high"|"medium"|"low", key: string,
-                               components: {bundle_id?: string, navigation_title?: string, selected_tab?: string, modal_class?: string, modal_title?: string,
-                               presentation?: "popover", focused_element_id?: string, keyboard_visible?: boolean}}|null,
+            screen_identity?: {platform: "android"|"ios", source: "heuristic"|"sdk", confidence: "high"|"medium"|"low", key: string,
+                               components: {bundle_id?: string, navigation_route?: string, navigation_title?: string, selected_tab?: string, modal_class?: string, modal_title?: string,
+                               presentation?: string, focused_element_id?: string, keyboard_visible?: boolean}}|null,
             hidden_regions?: [{window: number, bounds: object, reason: string, area_percent: number}],
             suggestions?: [{type: "input"|"toggle"|"scroll"|"navigation"|"action", label: string|null, confidence: number, method: "tap"|"swipe",
                             params: object, window: number, key: string}],
             scope?: {applied: [string], nodes_before: number, nodes_after: number, app?: string, region?: object},
             view?: {name: "automobile"|"raw", display: number, api: number|null}, incomplete?: string, truncation?: [string], sources?: [string],
             covered?: [{window: number, node: string, label: string, bounds: object, by: {window: number, node: string, label: string},
-            nodes: [object], nodes_omitted?: number}], covered_omitted?: number,
+            nodes: [object], nodes_omitted?: number}], covered_omitted?: number, other_displays?: [object],
             supplement?: {merged: boolean, source?: string, reason?: string, window?: number, nodes?: number, package?: string, why?: string},
             windows: [{id: number, kind: string, app: string|null, bounds: object, display: number, layer: number, active: boolean,
             focused: boolean, incomplete?: string, hash: string, root: object|null}], backend_used: "native"|"stock"}"#,

@@ -50,7 +50,7 @@ simee swipe iPad 1032 2748 1032 1600 --duration 150 --edge bottom   # home (slow
 simee swipe iPad 1960 4 1960 1200 --edge top # Control Center (top right), Notification Center (top left)
 simee pointer iPad 500 520                   # the iPad's pointer: hover there (pixels)
 simee pointer iPad 500 520 click             # or click; --to X2 Y2 drags
-simee stylus iPad 400 1300 --to 1400 1700    # an Apple Pencil stroke (or X Y [tap|down|move|up])
+simee stylus iPad 400 1300 --to 1400 1700    # an Apple Pencil stroke (or X Y [tap|hover|down|move|up|leave]; --pressure 1-255, --tilt)
 simee fold Duo unfold                        # an iPhone Duo (iOS 27.1 on): the inner screen; `fold`, a posture, 0-180
 simee launch Phone com.example.app --ui-trace # with the SwiftUI tracer inserted, then:
 simee ui-updates Phone com.example.app       # its view body evaluations over 5 s (--source instruments, --duration, --top)
@@ -357,7 +357,7 @@ simee record stop <id>                         # seals the last segment, complet
 simee recordings [device] [--limit N] [--cursor C]   # newest first
 simee recording show <id>                      # the manifest, as JSON
 simee recording keep <id> [--unpin]            # pin against pruning, or not
-simee recording events <id> --track events|logs|network|perf [--source S] [--from-ns N] [--to-ns N] [-q TEXT] [--limit N] [--cursor C] [--reverse] [--reveal]
+simee recording events <id> --track events|logs|network|perf|signposts [--source S] [--from-ns N] [--to-ns N] [-q TEXT] [--limit N] [--cursor C] [--reverse] [--reveal]
                                                   # a page of rows, one JSON object a line, then `more: --cursor C`; redacted unless --reveal
 simee recording frame <id> <t_ns> [-o out.png] [--max-size N]   # the screen at or before that time (nanoseconds on the recording clock)
 simee recording export <id> --format har|perfetto|automobile_plan|webm|mp4|bundle [-o out] [--from-ns N] [--to-ns N] [--reveal]
@@ -402,7 +402,9 @@ not given.
 
 A method with no subcommand of its own runs by its hyphenated name, its parameters as flags typed by the
 schema: `simee status-bar --device booted --time 9:41` is `status_bar`. A first bare word is the `device`,
-and `simee status-bar --help` lists the flags. Global flags (`--in-process`, `--verbose`, `--set`, `--owner`) go before the method name; after it they are refused, with that said. A command that has nothing to print says what it did
+and `simee status-bar --help` lists the flags. Six take their main parameters as bare words after it:
+`simee kill <device> <pid|bundle-id> [signal]`, `write <device> <path> <text>`, `rm <device> <path>`, `clear-container <device> <path|bundle-id>` (a bundle id on iOS only),
+`ca-debug <device> <option> <on|off>` and `select <device> [extent] [count]`. Global flags (`--in-process`, `--verbose`, `--set`, `--owner`) go before the method name; after it they are refused, with that said. A command that has nothing to print says what it did
 (`booted <device>`, `erased <device>`, `wrote <path>`, `no devices`).
 
 A command forwards to a matching `simee serve` on that socket when one listens. With

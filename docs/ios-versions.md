@@ -121,6 +121,7 @@ Xcode steps are unchanged.
 | `drag_and_drop` of a home-screen icon¹⁰ | not run | not run | pass¹⁰ | not run | not run | pass with `icon_drags: true`; no touch moves one without it¹⁰ | not run |
 | `act` node actions (accessibility actions, hit-tested presses)⁷ | unsupported⁷ | unsupported⁷ | pass⁷ | not run | not run | pass⁷ | not run |
 | `watch` events: announcements, VoiceOver off⁹ | not run | not run | not run | not run | not run | pass⁹ | not run |
+| `ui_updates`: update counts, `skips`, causes, file and line¹¹ | not run | not run | not run | not run | not run | pass¹¹ | not run |
 
 1. In the first minute after boot `push` fails with "Simulator device failed to complete the
    requested operation" while the device's `apsd` is still starting; the same call passes once it
@@ -164,10 +165,8 @@ Xcode steps are unchanged.
    `multi-touch tap --fingers 5` showed `n=3`, `n=4` and `n=5`, each finger at its own place, on
    both runtimes. On 27.2 a 3-finger pan moved Apple Maps with the fingers, and on a 26.5 iPad Pro
    11-inch (M5) a 4-finger swipe up from mid-screen in Settings opened the App Switcher (iPadOS's
-   own multitasking gesture). Three to five fingers are the builder's two-finger message with a
-   finger event added for each (`indigo::add_fingers`): that message is already a hand event and
-   one finger event a contact, and the guest makes one digitizer collection of them however many
-   there are. `IndigoHIDMessageForTrackpadEventFromHIDEventRef` given an `IOHIDEvent` hand with N
+   own multitasking gesture). A touch message is a hand event and one finger event a contact, and
+   the guest makes one digitizer collection of them however many there are. `IndigoHIDMessageForTrackpadEventFromHIDEventRef` given an `IOHIDEvent` hand with N
    finger children did the same, but needs IOKit's private constructors, so it is not used.
    `IndigoHIDMessageForPointerEventFromHIDEventRef` can't carry contacts: it returns NULL for
    anything but a pointer event (type 0x11) and copies only pointer and button children (its
@@ -194,10 +193,10 @@ Xcode steps are unchanged.
    timings and what was checked are in [farm.md](farm.md#what-a-slim-clone-still-holds-in-memory-2735).
 
 9. `watch`'s `events` on iOS (#3048, docs/observe.md "UI events"): checked on iOS 27.2 (24B8117,
-   iPhone 17, 2026-12-10) with `docs/research/announcements/`, which posts
-   `UIAccessibility.post(notification: .announcement, ...)` every 2 s with VoiceOver off: every
-   announcement made while `simee watch --events` ran arrived with its text and the app's bundle id,
-   a median 3.4 ms after the post. Not run on the other runtimes.
+   iPhone 17, 2026-12-25) with `docs/research/announcements/`, which posts
+   `UIAccessibility.post(notification: .announcement, ...)` every 2 s or every 0.1 s with VoiceOver
+   off: all 197 announcements made while `simee watch --events` ran arrived with their text and the
+   app's bundle id, at most 16 ms after the post. Not run on the other runtimes.
 10. Home-screen icon drags (#1841, #2811; measurements in docs/research/icon-lift.md), iPhone 17.
     iOS 26.5: `drag_and_drop`'s defaults move an icon; a first move between about 740 and 1,770 ms
     after the press doesn't. iOS 27.2: SpringBoard pauses every icon view and `canStartDrags`
@@ -208,6 +207,10 @@ Xcode steps are unchanged.
     restarts SpringBoard and a second drag 1.8 s. `icon_drags: false` removes it and restarts
     SpringBoard, and a device's shutdown ends it. On 26.5 the shim installed
     and removed left SpringBoard stable and icons still moved. Not run on the iPhone Duo runtime.
+11. `ui_updates` (#3283; measurements in docs/research/swiftui-updates.md) reads AttributeGraph's private
+    trace, so each runtime needs its own check. iOS 27.2 (iPhone 17, 2026-12-25): the counts match
+    the sample app's own count of its bodies, `skips` the inputs it leaves alone, and `file` and
+    `line` its source. The counts, file and line were also right on tvOS 26.5, watchOS 27.2 and visionOS 27.2.
 
 ## Safe areas and the sensor housing (#1511)
 
@@ -509,6 +512,7 @@ hinge slider streams angles that way on that runtime ([api.md](api.md), `fold`).
 | buttons (home, arrows, select, menu, play/pause), `remote-swipe`, type, key | pass | pass |
 | launch, terminate, apps, location, memory warning, processes | pass | pass |
 | `observe`, `watch`, `focus_navigate` | pass | not run |
+| `ui_updates` (counts, file and line) | pass | not run |
 | network shaping: proxy and injected | pass | pass |
 | audio: state, capture start/stop | pass | pass |
 | appearance | unsupported⁴ | unsupported⁴ |

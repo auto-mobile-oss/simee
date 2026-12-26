@@ -301,6 +301,27 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   signs. Most of the gain isn't the lock but where the code is. On an EPYC 7763 with 4 vCPUs (run 51863034736, five rounds) the chunks took 49.4 s,
   chunks written under the lock 50.3, and one place for all 51.9. That two vCPUs' code shares cache lines is not why: another's code from the next
   line on took 51.9 too. It is 335 lines more in the sources and 660 in tests and models, for records that no longer come in the order of their addresses. `work/4838-chunks`.
+- **A larger code cache.** Evictions are the largest reason why blocks are translated again. A first boot of API 36 with 4 vCPUs made 3.27 million
+  for 1.51 million places in the guest's memory (counted, one boot, EPYC 7763, with user code at several addresses in shared blocks, run
+  51888021550):
+
+  | Why a block was made | Blocks | |
+  | --- | --- | --- |
+  | The first at its place | 1,507,924 | 46.1% |
+  | Evicted, and needed again: by the same key | 902,607 | 27.6% |
+  | by another key | 108,335 | 3.3% |
+  | One for its address, beside a shared one | 347,950 | 10.6% |
+  | At another address, without a shared one | 251,807 | 7.7% |
+  | A shared one, beside one for an address | 142,632 | 4.4% |
+  | In another mode | 6,213 | 0.2% |
+  | A store took the last one away | 2,409 | 0.1% |
+  | The place has other bytes now | 1,444 | 0.04% |
+
+  All of them, each made once a key, are 845 MiB, so 1 GiB evicts nothing. That saves 0.90 million translations of 6.8 µs, 2.1 s of the boot's
+  100 by arithmetic. Booted before blocks were shared, four alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51862017687, 2026-12-25), it
+  gained nothing outside the spread: with 4 vCPUs 94.3 s (94.0 to 95.4) with 256 MiB and 93.5 (91.7 to 94.4) with 1 GiB (EPYC 7763), with one
+  172.5 (166.6 to 175.3) and 167.0 (160.3 to 183.0) (Xeon 8370C). At the end of the boot all processes together had 3.9 GB in place of 2.7
+  (proportional set).
 - **MXCSR always loaded at an entry**, not only when it isn't there already: neither built nor measured in a boot.
 
 ### Interrupts
@@ -326,6 +347,13 @@ entered by the jump cache when that has it.
 
 - **Two mappings** of one `memfd`: writable, and executable. No page is ever both. If `vm.memfd_noexec` forbids it, emu
   says so and names the setting.
+- **In large host pages** (#4840): the first store into each 2 MiB has the kernel make one page of them, in both mappings (`MADV_COLLAPSE`, Linux
+  6.1), whatever the host's settings for large pages say. A kernel that refuses leaves small ones. API 36 to completed on an EPYC 7763, ten
+  alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51874130590, 2026-12-26), median (range): 50.9 s (50.4 to 52.1) to 49.6 (48.5 to 50.6) with
+  4 vCPUs, and 77.7 (75.8 to 80.0) to 75.0 (73.9 to 79.3) with one. Five rounds each before that gave 51.3 to 50.4 and 80.3 to 77.2 (run
+  51867730812, EPYC 7763), and 51.9 to 50.4 with 4 vCPUs on top of another change (run 51863034736, EPYC 7763). On an EPYC 9V74 both took 39.3 with
+  4 vCPUs, where one also had that other change (run 51866874972). Memory is the same, as a boot fills the cache anyway. Guest RAM has large pages
+  already, from `-thp`: with `-thp off` a boot with 4 vCPUs took 52.3 s in place of 51.3 (run 51867730812).
 - **256 MiB** by default, committed as used, in 16 regions. QEMU translated 1.65 million blocks in a boot, about 1 GB
   (software-mode-profile.md section 4). At 266 bytes a block (measured over a libc, 4.0 instructions a block, half of the bytes in line), 256 MiB holds a million.
 - **Eviction**: the oldest region, whole, while the vCPUs run. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is
@@ -577,9 +605,14 @@ launch without the two and 0.37 s with them, and init starts zygote at 13.64 and
 - `EMU_X86_CHECK=1` runs every block twice, interpreted, on a copy of the state with its stores kept aside, and generated,
   and compares them. It finds what random states don't reach. In any build: it takes a kernel to use it on, and a debug
   build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.
+  A mismatch ends the vCPU with what tells a stale TLB entry from a wrong block: the block's key, what the tables lead to now, what each TLB
+  has, and the last invalidations.
   Of one repeated string instruction it checks the first pages only, or a long one would take minutes. It stops before what no two
-  runs agree on, a clock or a random number. At the end it says how
-  many runs it compared only in part, and why.
+  runs agree on, a clock or a random number. The counters that `emu` prints at the end have how many runs it compared (`checked`), and
+  of how many not the end (`checked_in_part`). A log without a mismatch says nothing where `checked` is 0.
+  A CPU may use a page until its `invlpg`, also when another CPU has changed its entry in memory by then. The interpreter and
+  generated code don't throw out the same pages, so one alone would find such a change. While blocks are checked a vCPU therefore
+  remembers every page until an instruction drops it, for both. One that generated code uses after that is still found.
 - `EMU_X86_COUNT=1` has blocks count how they end and what they check, and the machine what it interprets and why:
   `Machine::profile`. "Counted" above means by this, in boots of API 36 to zygote on one vCPU with piece 14's branch merged in.
 
@@ -1145,7 +1178,7 @@ To write the pieces from, with permissive code only:
 
 - Intel 64 and IA-32 Architectures Software Developer's Manual, volumes 2 (instructions) and 3 (paging, local APIC, self- and
   cross-modifying code, memory ordering); AMD64 Architecture Programmer's Manual, volumes 2 to 5.
-- System V ABI for x86-64; Linux's `membarrier(2)`, `futex(2)`, `sigaction(2)`, `memfd_create(2)` and `arch_prctl(2)` manual pages.
+- System V ABI for x86-64; Linux's `membarrier(2)`, `futex(2)`, `sigaction(2)`, `memfd_create(2)`, `madvise(2)` and `arch_prctl(2)` manual pages.
 - [iced-x86](https://github.com/icedland/iced) (MIT) for decoding and encoding.
 
 No source of QEMU, KVM, uemulator, Bochs or another GPL or LGPL project was opened for this. Numbers for QEMU and uemulator come from simee's

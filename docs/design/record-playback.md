@@ -242,7 +242,8 @@ stop. `schema_version` is 1; a reader refuses a higher version and says which si
   is the start of the oldest retained segment.
 - **Attachments** carry `t0_ns`/`t1_ns`: a Perfetto or xctrace capture placed on the timeline as a
   range track. `record_id` links to the perf store's record when one exists, so opening it in
-  Perfetto or Instruments uses `perf_record_open`.
+  Perfetto or Instruments uses `perf_record_open`. `source` says what made it: a `signposts`
+  collection's intervals are drawn by the Perfetto export too (#3305), a track per process.
 - **Markers** are events with `track: "marker"` (`{"type":"marker","args":{"label":...}}`), so
   they seek and scroll like any event; `markers` is only their count for listings. Deleting one
   appends `{"type":"marker_delete","args":{"of":<t>}}`; the file stays append-only.
@@ -587,7 +588,7 @@ then a CLI subcommand, and an MCP tool with no code in `sim-mcp`. New parameter 
 | `record_status` | same | `id` or `device` (answers `{ring, takes: [...]}` together) | state, `t_ns`, bytes per track, ring fill, encoder sharing, transcode progress; renews the lease only with `id` and `lease_token` | `Read` |
 | `recordings` | same | `device?`, `limit?`, `cursor?` | a page of manifests' summaries | `Read` |
 | `recording` | same | `id`, `keep?`, `label?` | the full manifest | `Read`; `Set` when `keep` or `label` is given |
-| `recording_events` | same | `id`, `track` (`events\|logs\|network\|perf`), `source?`, `from_ns?`, `to_ns?`, `q?`, `limit?`, `cursor?`, `reveal?` | rows in time order with `next_cursor` | `Read`; `Danger` with `reveal` |
+| `recording_events` | same | `id`, `track` (`events\|logs\|network\|perf\|signposts`), `source?`, `from_ns?`, `to_ns?`, `q?`, `limit?`, `cursor?`, `reveal?` | rows in time order with `next_cursor` | `Read`; `Danger` with `reveal` |
 | `recording_frame` | same | `id`, `t_ns`, `max_size?`, `path?` | the screen at that time as `screenshot` returns it (path, else base64 `png`; MCP withholds `path` and returns an image block, as for `screenshot`), with `t_ns` of the frame actually shown | `Read` |
 | `recording_attach` | same | `id`, `record_id?` or `path?`, `kind`, `t0_ns?`, `t1_ns?`, `name?` | the manifest's `attachments` | `Set` |
 | `recording_export` | same | `id`, `format` (`bundle\|webm\|mp4\|perfetto\|har\|automobile_plan`), `path`, `range?`, `redact?` (true), `reveal?` | `{path, bytes, redacted, warnings}` | `Danger` (writes a host path, like `export`); with `reveal`, as `network_har` |

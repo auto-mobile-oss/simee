@@ -80,6 +80,34 @@ fn the_cheapest_path_goes_back_or_restarts_and_a_failed_way_is_tried_last() {
     assert_eq!(g.path("Home", "List", &tried, None, false).expect("path")[0].id, Some(list));
 }
 
+/// #4553: one layout under two routes, and one route under two layouts.
+#[test]
+fn an_app_that_names_its_routes_has_a_screen_for_each() {
+    let on = |route: &str, texts: &[&str]| {
+        let mut f = frame("Shop", "a.b/.Main", texts);
+        let route = screen::SdkRoute { destination: route.into(), ..Default::default() };
+        f.screen_identity = screen::sdk_identity(screen::IdentityPlatform::Android, "a.b", &route);
+        sight(&f).expect("a screen")
+    };
+    let mut g = Graph::new("a.b");
+    let home = on("home", &["Open"]);
+    assert_eq!((home.name.as_str(), home.source), ("home", NameSource::SdkRoute));
+    assert_eq!(g.see(&home, true, 1), "home");
+    assert_eq!(g.see(&on("cart", &["Open"]), true, 2), "cart");
+    assert_eq!(g.see(&on("home", &["Open", "More", "Help"]), true, 3), "home");
+    assert_eq!(g.screens.len(), 2);
+
+    // Seen first without its route: the first route that looks so is its own, the next is another.
+    let mut g = Graph::new("a.b");
+    assert_eq!(seen(&mut g, "Shop", "a.b/.Main", &["Open"]), "Shop");
+    assert_eq!(g.see(&home, true, 2), "Shop");
+    assert_eq!((g.screens["Shop"].title.as_str(), g.screens["Shop"].source), ("home", NameSource::SdkRoute));
+    assert_eq!(g.see(&on("cart", &["Open"]), true, 3), "cart");
+
+    assert!(route_may_lag(&home, &on("home", &["Open", "More", "Help"])));
+    assert!(!route_may_lag(&home, &home) && !route_may_lag(&home, &on("cart", &["Other", "More"])));
+}
+
 #[test]
 fn typed_text_and_a_links_query_are_not_kept_and_the_way_is_not_replayed() {
     let mut g = Graph::new("a.b");

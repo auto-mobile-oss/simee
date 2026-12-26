@@ -132,6 +132,10 @@ mod install_check;
 mod install_guard;
 #[cfg(target_os = "macos")]
 mod ios;
+/// Builds a release's prebuilt simulator helpers (`examples/ios_helpers.rs`).
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub use ios::helpers::write_all as write_ios_helpers;
 #[cfg(not(target_os = "macos"))]
 #[path = "ios_unavailable.rs"]
 mod ios;

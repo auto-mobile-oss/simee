@@ -28,6 +28,9 @@ use super::{AdbOps, OpError, Ran};
 #[path = "tunnel.rs"]
 mod tunnel;
 
+/// What a call says whose time ran out before adbd took it: it may not have begun.
+pub const OPEN_TIMED_OUT: &str = "timed out waiting for adbd";
+
 /// How long connecting and the handshake may take before simee gives up on this way to the device.
 const HANDSHAKE: Duration = Duration::from_secs(3);
 /// Idle connections kept per port and kind.
@@ -349,7 +352,7 @@ impl NativeAdb {
                     self.drop_pooled();
                     fresh = true;
                 }
-                Err(IoStop::Timeout) => return Err(OpError::Failed(format!("`{what}` timed out waiting for adbd; stopped it"))),
+                Err(IoStop::Timeout) => return Err(OpError::Failed(format!("`{what}` {OPEN_TIMED_OUT}; stopped it"))),
                 Err(e) => return Err(OpError::Failed(format!("`{what}`: {}", e.text()))),
             }
         }

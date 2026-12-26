@@ -729,11 +729,16 @@ fn a_write_to_a_peer_that_stopped_reading_times_out_at_the_deadline() {
     let tcp = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
     let (_peer, _) = listener.accept().expect("accept");
     let mut conn = Conn { tcp, kind: Kind::Calls, dec: Decoder::default(), device: placeholder() };
-    let msg = Message::new(wire::A_WRTE, 1, 2, vec![0u8; 64 << 20]);
+    // More than the kernel's buffers hold, and no more: an unoptimized build with coverage takes seconds
+    // to encode 64 MiB, so the deadline had passed before the first write.
+    let msg = Message::new(wire::A_WRTE, 1, 2, vec![0u8; 16 << 20]);
     let t = Instant::now();
-    let err = conn.send(&msg, Instant::now() + Duration::from_millis(300)).expect_err("stalled");
+    assert!(msg.encode().len() > 16 << 20);
+    let encode = t.elapsed() * 2;
+    let t = Instant::now();
+    let err = conn.send(&msg, t + encode + Duration::from_millis(300)).expect_err("stalled");
     assert!(matches!(err, IoStop::Timeout), "{}", err.text());
-    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    assert!(t.elapsed() < encode + Duration::from_secs(5), "{:?}, {encode:?} of it to encode twice", t.elapsed());
 }
 
 #[test]

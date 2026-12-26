@@ -228,7 +228,7 @@ fn list_devices(t: &mut dyn Methods, platform: Platform) -> Result<Vec<Listed>, 
         Platform::Android => "android",
         Platform::Ios => "ios",
     };
-    let v = t.call("devices", &json!({"platform": platform})).map_err(|e| format!("devices: {e}"))?;
+    let v = t.call("devices", &json!({"platform": platform, "brief": true})).map_err(|e| format!("devices: {e}"))?;
     Ok(v.as_array()
         .into_iter()
         .flatten()

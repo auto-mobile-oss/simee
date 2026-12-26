@@ -453,15 +453,17 @@ impl Sdk {
 
     /// [`Sdk::find_system_image`] over the channels in `channels`.
     pub fn find_system_image_in(&self, api: &str, tag: &str, abi: &str, host: Host, channels: &[&str]) -> Result<Download> {
-        let guess = self.probe_manifest(&sys_img_url(tag)).and_then(|m| m.resolve_system_image_in(api, tag, abi, host, channels));
-        match guess {
-            Ok(d) => Ok(d),
-            Err(first) => self
-                .all_system_image_manifests()?
-                .iter()
-                .find_map(|m| m.resolve_system_image_in(api, tag, abi, host, channels).ok())
-                .ok_or(first),
-        }
+        let first = match self.probe_manifest(&sys_img_url(tag)) {
+            Ok(m) => match m.resolve_system_image_in(api, tag, abi, host, channels) {
+                // A tag with images on its own site has none on another: what isn't there doesn't
+                // exist, and reading every other site to say so takes seconds (#4335).
+                Err(e) if !m.lists_tag(tag) => e,
+                answer => return answer,
+            },
+            Err(e) => e,
+        };
+        let sites = self.all_system_image_manifests()?;
+        sites.iter().find_map(|m| m.resolve_system_image_in(api, tag, abi, host, channels).ok()).ok_or(first)
     }
 
     /// Downloads `d` (resuming a partial download), verifies its size and sha1, and unpacks it

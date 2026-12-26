@@ -163,7 +163,9 @@ fn observe_waits_with_a_default_timeout() {
         "  - tool: observe\n  - tool: observe\n    waitFor:\n      text: Hi\n      timeout: 20000\n  - tool: observe\n    waitFor:\n      id: x\n",
     );
     assert_eq!((m[0].calls[0].method, &m[0].calls[0].resolve), ("observe", &None));
-    assert!(matches!(&m[1].calls[0].resolve, Some(Resolve::Wait { timeout_ms: 20000, selector, gone: false }) if selector["text"] == "Hi"));
+    assert!(
+        matches!(&m[1].calls[0].resolve, Some(Resolve::Wait { timeout_ms: 20000, selector, gone: false, shown: None }) if selector["text"] == "Hi")
+    );
     assert!(matches!(&m[2].calls[0].resolve, Some(Resolve::Wait { timeout_ms: 5000, .. })));
 }
 
@@ -446,6 +448,72 @@ fn rotate_on_a_landscape_natural_android_device_uses_its_own_rotations() {
     {
         assert_eq!((rot(o, false), rot(o, true)), (phone, tablet), "{o}");
     }
+}
+
+/// The plan mapped with `params` given (#5124).
+fn mapped_with(yaml: &str, params: &[(&str, &str)]) -> Result<Vec<MappedStep>, PlanError> {
+    let mut p = Plan::parse(yaml)?;
+    p.fill_typed(&params.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect());
+    p.map(Some(PlanPlatform::Android))
+}
+
+#[test]
+fn a_placeholder_alone_is_the_number_flag_or_word_of_its_parameter() {
+    let yaml = "name: t\nsteps:\n  - tool: tapOn\n    x: ${x}\n    y: ${y}\n  - tool: tapOn\n    text: ${pin}\n    index: ${i}\n    duration: ${ms}\n  - tool: inputText\n    text: ${pin}\n    clearText: ${clear}\n  - tool: rotate\n    orientation: ${way}\n  - tool: homeScreen\n    expectations:\n      - type: textEquals\n        text: ${pin}\n        timeoutMs: ${ms}\n";
+    let params = [("x", "120"), ("y", "30.5"), ("i", "2"), ("ms", "900"), ("clear", "false"), ("way", "landscape"), ("pin", "0042")];
+    let m = mapped_with(yaml, &params).expect("maps");
+    assert_eq!(m[0].calls[0].args, args(json!({"x": 120, "y": 30.5})));
+    let Some(Resolve::Element { selector, .. }) = &m[1].calls[0].resolve else { panic!("an element") };
+    // Text stays the placeholder until the step runs: `0042` is no number, and a secret stays out of the record.
+    assert_eq!(selector, &args(json!({"text": "${pin}", "index": 2})));
+    assert_eq!(m[1].calls[0].args["hold_ms"], json!(900));
+    assert_eq!(m[2].calls[0].args, args(json!({"text": "${pin}", "clear": false})));
+    assert_eq!(m[3].calls[0].args["user_rotation"], json!(1));
+    assert_eq!(m[4].expectations[0]["timeoutMs"], json!(900));
+    // The step's own keys.
+    let late = "name: t\nsteps:\n  - tool: homeScreen\n    retries: ${n}\n    optional: ${o}\n  - tool: tapOn\n    text: X\n    sibling: ${o}\n  - tool: pressButton\n    button: ${b}\n";
+    let m = mapped_with(late, &[("n", "2"), ("o", "true"), ("b", "back")]).expect("maps");
+    assert_eq!((m[0].retries, m[0].optional), (2, true));
+    for (n, o) in [("2", "maybe"), ("many", "true"), ("9999", "true")] {
+        let e = mapped_with(late, &[("n", n), ("o", o), ("b", "back")]).expect_err("not of its type");
+        assert!(e.message.contains("retries") || e.message.contains("optional"), "{e}");
+    }
+    // A value that is no number stays the placeholder, and is refused as before.
+    let e = mapped_with("name: t\nsteps:\n  - tool: tapOn\n    text: X\n    duration: ${d}\n", &[("d", "long")]).expect_err("no number");
+    assert!(e.message.contains("duration"), "{e}");
+}
+
+#[test]
+fn a_placeholder_stands_bare_inside_braces_and_brackets() {
+    let yaml = "name: t\nsteps:\n  - tool: tapOn\n    selector: {text: ${label}, index: ${i}}\n  - {tool: tapOn, textAny: [${label}, Hi ${name}!, \"${q}\"]}\n";
+    let m = mapped_with(yaml, &[("i", "1")]).expect("maps");
+    let sel = |i: usize| match &m[i].calls[0].resolve {
+        Some(Resolve::Element { selector, .. }) => Value::Object(selector.clone()),
+        other => panic!("not an element: {other:?}"),
+    };
+    assert_eq!(sel(0), json!({"text": "${label}", "index": 1}));
+    assert_eq!(sel(1), json!({"textAny": ["${label}", "Hi ${name}!", "${q}"]}));
+    assert_eq!((m[0].at.line, m[1].at.line), (3, 5));
+    // One with another mistake is told of that one, not of its placeholder.
+    let e = Plan::parse("name: t\nstepz: 1\nsteps:\n  - tool: tapOn\n    selector: {text: ${label}}\n").expect_err("an unknown key");
+    assert!(e.message.contains("stepz"), "{e}");
+    // A plan broken for another reason still says so, with no stand-in in the message.
+    let e = Plan::parse("name: t\nsteps:\n  - tool: tapOn\n    selector: {text: ${label}\n").expect_err("unclosed");
+    assert!(!e.message.contains('\u{E0F0}') && e.line > 0, "{e}");
+}
+
+#[test]
+fn a_tap_looks_for_its_element_for_as_long_as_the_plan_says() {
+    let ms = |extra: &str| match &mapped(&format!("  - tool: tapOn\n    text: Save\n{extra}"))[0].calls[0].resolve {
+        Some(Resolve::Element { search_ms, .. }) => *search_ms,
+        other => panic!("not an element: {other:?}"),
+    };
+    assert_eq!(ms(""), 1500, "AutoMobile's default");
+    assert_eq!(ms("    searchUntil: {duration: 5000}\n"), 5000);
+    assert_eq!((ms("    searchUntil: {duration: 1}\n"), ms("    searchUntil: {duration: 60000}\n")), (100, 12000));
+    assert!(mapped("  - tool: tapOn\n    text: Save\n    searchUntil: {duration: 5000}\n")[0].ignored.is_empty());
+    let twice = mapped("  - tool: tapOn\n    text: Save\n    action: doubleTap\n");
+    assert!(matches!(&twice[0].calls[1].resolve, Some(Resolve::Element { search_ms: 0, .. })), "the second tap is inside the pair");
 }
 
 #[test]
