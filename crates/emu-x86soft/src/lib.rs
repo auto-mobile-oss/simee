@@ -33,7 +33,7 @@ pub use emu_x86cache::Took;
 use emu_x86cpu::{Activity, CpuModel, CpuState};
 use emu_x86dec::{Feature, Model};
 pub use emu_x86run::Error;
-use emu_x86run::{Area, Counter, Memory};
+use emu_x86run::{Area, CodeMemory, Counter, Memory};
 
 use crate::mailbox::{Mail, request};
 pub use crate::spent::{Part, Spent};
@@ -88,7 +88,11 @@ pub enum Engine {
 /// The CPU to offer an Android guest on this host. With the SHA and AES instructions where the host has them: a first boot
 /// takes half the instructions then. And with RDRAND and RDSEED where it has those: init waits for random numbers otherwise.
 pub fn host_model(physical_bits: u8) -> CpuModel {
-    let mut model = CpuModel::android(physical_bits, Some(tsc_hz()));
+    with_hosts_instructions(CpuModel::android(physical_bits, Some(tsc_hz())))
+}
+
+/// `model` with what this host's CPU has of the instructions that not every guest is offered.
+fn with_hosts_instructions(mut model: CpuModel) -> CpuModel {
     if emu_x86run::sha_aes() {
         model = model.with_sha_aes();
     }
@@ -99,6 +103,19 @@ pub fn host_model(physical_bits: u8) -> CpuModel {
         model = model.with_rdseed();
     }
     model
+}
+
+/// Whether this host can run guests on [`Engine::Translate`]: its CPU has the instructions that a guest is offered, and the
+/// system lets a process make code. The error says what is missing. What may pass, such as too little memory just now, is no
+/// reason to say no: a boot that meets it says so.
+pub fn usable() -> Result<(), Error> {
+    // The counter's rate has no part in it, and takes time to measure.
+    let model = with_hosts_instructions(CpuModel::android(40, None));
+    let tried = CodeMemory::new(1 << 20).and_then(|_| Area::new(decodes(&model)));
+    match tried {
+        Err(e @ Error::Unavailable(_)) => Err(e),
+        Ok(_) | Err(Error::Os(..)) => Ok(()),
+    }
 }
 
 /// The instructions that `model`'s CPUID says it has.

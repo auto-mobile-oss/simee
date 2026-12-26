@@ -16,17 +16,18 @@ prompt) boots under WHPX on Windows, with the boot time measured.
 
 | Host | x86_64 guest | How |
 | --- | --- | --- |
-| Linux x86_64 without KVM, or with `-accel off` | yes | software mode (`emu-vmm/src/soft.rs`): QEMU runs the CPU (TCG; on KVM with `EMU_X86_BOARD=qemu`, kept for one release) on stock's `pc` board, emu serves the devices over vhost-user and vfio-user |
+| Linux x86_64 without KVM, or with `-accel off` | yes | this design on simee's own x86-64 CPU (`emu-vmm/src/hv/soft_x86.rs`, [x86-translator.md](x86-translator.md)), otherwise as on KVM |
+| Linux x86_64 with `EMU_X86_BOARD=qemu`, for one release | yes | `emu-vmm/src/soft.rs`: QEMU runs the CPU (on KVM, or in TCG without it) on stock's `pc` board, emu serves the devices over vhost-user and vfio-user |
 | Linux x86_64 with KVM | yes | this design on KVM (`emu-vmm/src/x86/android.rs`): an AVD's disks, input, network, vsock and console on virtio-pci at the slots QEMU has them at (`layout::x86::virtio_slot`), the goldfish address space on PCI, the goldfish pipe and battery as ACPI devices at fixed addresses, and the renderer in emu's process, its blobs mapped as KVM memory slots into a PCI window above RAM |
 | Windows x86_64 | no | nothing runs a guest |
 | Intel Mac | no | |
 
-Software mode needs a QEMU. On KVM this design has replaced QEMU, for the CPU and the board, with emu's
+This design has replaced QEMU, for the CPU and the board, with emu's
 own machine, so the same devices (`virtio/`, `pipe/`, `devices/`) serve the guest in-process, as they do
 on arm64.
 
-Without KVM, a CPU translator of simee's own is to take the hypervisor's place on this board:
-[x86-translator.md](x86-translator.md) (#4827, not built yet).
+Without KVM, a CPU translator of simee's own takes the hypervisor's place on this board:
+[x86-translator.md](x86-translator.md) (#4827, the default there since #4841).
 
 ## The machine
 
