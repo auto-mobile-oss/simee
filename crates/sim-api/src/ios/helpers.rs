@@ -36,8 +36,11 @@ const IOS: &[Sdk] = &[Sdk::Ios];
 const IOS_TV: &[Sdk] = &[Sdk::Ios, Sdk::Tvos];
 const ALL: &[Sdk] = &[Sdk::Ios, Sdk::Tvos, Sdk::Watchos, Sdk::Xros];
 
+/// What it is, the platforms it is for, and what builds it for one.
+type Helper = (&'static str, &'static [Sdk], fn(Sdk) -> Built);
+
 /// Every helper: a new one gets a row.
-const HELPERS: &[(&str, &[Sdk], fn(Sdk) -> Built)] = &[
+const HELPERS: &[Helper] = &[
     ("the network shaper", IOS_TV, sim_netshape::dylib),
     ("the proxy tool", IOS_TV, sim_netshape::scproxy_tool),
     ("the accessibility helper", ALL, crate::observe_ios::built),
