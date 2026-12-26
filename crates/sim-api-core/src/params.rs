@@ -802,7 +802,7 @@ pub fn screenshot_result(frame: &Frame, p: &Value) -> Result<Value, String> {
 }
 
 /// A screenshot's requested size and format (#200): `scale` (a factor in (0, 1]) or `max_size`
-/// (the longest side's cap in pixels, 0: full size), `format` (png, jpeg, raw) and `quality` (1-100, JPEG). None of them
+/// (the longest side's cap in pixels, 0: full size), `format` (png, jpeg, raw, hash) and `quality` (1-100, JPEG). None of them
 /// is the full-size PNG of before. `simulate` (protanopia, deuteranopia, tritanopia, achromatopsia,
 /// blur) and `severity` (0-1) show the screen as a viewer with that vision sees it (#675).
 pub fn shot_shape(p: &Value) -> Result<Shape, String> {
@@ -812,7 +812,11 @@ pub fn shot_shape(p: &Value) -> Result<Shape, String> {
     let format = present("format").map(|v| v.as_str().ok_or("`format` must be a string")).transpose()?;
     let simulate = present("simulate").map(|v| v.as_str().ok_or("`simulate` must be a string")).transpose()?;
     let severity = present("severity").map(|v| v.as_f64().ok_or("`severity` must be a number")).transpose()?;
-    Shape::new(scale, whole("max_size")?, format, whole("quality")?)?.simulating(simulate, severity)
+    let shape = Shape::new(scale, whole("max_size")?, format, whole("quality")?)?.simulating(simulate, severity)?;
+    if shape.format == Format::Hash && present("path").is_some() {
+        return Err("`format: hash` answers with the hash and makes no image to write to `path`".into());
+    }
+    Ok(shape)
 }
 
 /// `frame` at `shape`, written to `path` or inline like [`png_result`], or handed over unencoded to a
@@ -864,7 +868,10 @@ pub fn image_result<'a>(
         }
         None => {
             let mut result = json!({"width": width, "height": height});
-            result[format.name()] = bytes_field(bytes);
+            result[format.name()] = match format {
+                Format::Hash => json!(String::from_utf8_lossy(&bytes)),
+                _ => bytes_field(bytes),
+            };
             result
         }
     };
@@ -1429,6 +1436,14 @@ mod tests {
             shaped_result(&frame, &shot_shape(&json!({"format": "raw", "scale": 0.5})).expect("shape"), &json!({})).expect("half");
         assert_eq!((half_raw["stride"].clone(), half_raw["image_width"].clone()), (json!(80), json!(20)));
         assert!(shot_shape(&json!({"format": "raw", "quality": 50})).is_err());
+
+        // `hash`: text in the reply, never an attachment or a file.
+        let hash_shape = shot_shape(&json!({"format": "hash"})).expect("hash");
+        let (hashed, taken) = taking_bytes(|| shaped_result(&frame, &hash_shape, &json!({})).expect("hash"));
+        assert_eq!((hashed["format"].clone(), hashed["width"].clone(), taken), (json!("hash"), json!(40), None));
+        assert_eq!(hashed["hash"].as_str().map(str::len), Some(16));
+        assert_eq!(shaped_png_result(40, 20, png.clone(), &json!({"format": "hash"})).expect("png"), hashed, "the same pixels");
+        assert!(shot_shape(&json!({"format": "hash", "path": "/tmp/x"})).expect_err("no file").contains("no image"));
 
         // Taken raw, a JPEG is the reply's attachment like a PNG; with `path` the file holds it.
         let (result, bytes) = taking_bytes(|| shaped_result(&frame, &shot_shape(&json!({"format": "jpeg"})).expect("shape"), &json!({})));

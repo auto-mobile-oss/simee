@@ -454,7 +454,7 @@ pub fn run<C, N, S>(
 /// of `foreground` reads.
 pub fn parity_ignored(method: &str) -> &'static [&'static str] {
     match method {
-        "screenshot" => &["png", "jpeg", "raw", "path"],
+        "screenshot" => &["png", "jpeg", "raw", "hash", "path"],
         // How long each waited and how many changes it saw: the paths poll at different rates and
         // count different frames (every window vs the app's). Which app stock counted is its own.
         "wait_idle" => &["waited_ms", "frames", "bundle_id", "first_frame_ms", "ignored"],

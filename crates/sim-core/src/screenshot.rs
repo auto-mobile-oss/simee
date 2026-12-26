@@ -23,18 +23,22 @@ pub enum Format {
     /// No encoding: 8-bit RGBA rows, top row first, `width * 4` bytes each (#121). Costs a capture
     /// and no encode; for a local client that wants pixels.
     Raw,
+    /// No image: [`crate::shot::hash_rows`] of the pixels as 16 hex digits, for a caller that only
+    /// asks whether the picture changed.
+    Hash,
 }
 
 impl Format {
     /// The names [`Format::parse`] takes.
-    pub const NAMES: &'static str = "png, jpeg, raw";
+    pub const NAMES: &'static str = "png, jpeg, raw, hash";
 
-    /// `png`, `jpeg` (`jpg`) or `raw`.
+    /// `png`, `jpeg` (`jpg`), `raw` or `hash`.
     pub fn parse(name: &str) -> Result<Self, String> {
         match name.to_ascii_lowercase().as_str() {
             "png" => Ok(Self::Png),
             "jpeg" | "jpg" => Ok(Self::Jpeg),
             "raw" => Ok(Self::Raw),
+            "hash" => Ok(Self::Hash),
             "webp" => Err("format `webp` isn't available yet: there is no pure-Rust lossy WebP encoder; use `jpeg`".into()),
             _ => Err(format!("unknown format `{name}` ({})", Self::NAMES)),
         }
@@ -46,6 +50,7 @@ impl Format {
             Self::Png => "png",
             Self::Jpeg => "jpeg",
             Self::Raw => "raw",
+            Self::Hash => "hash",
         }
     }
 
@@ -55,6 +60,7 @@ impl Format {
             Self::Png => "image/png",
             Self::Jpeg => "image/jpeg",
             Self::Raw => "application/octet-stream",
+            Self::Hash => "text/plain",
         }
     }
 }
@@ -112,8 +118,8 @@ impl Shape {
         let format = format.map(Format::parse).transpose()?.unwrap_or(Format::Png);
         let quality = match (quality, format) {
             (None, _) => DEFAULT_JPEG_QUALITY,
-            (Some(_), Format::Png | Format::Raw) => {
-                return Err("`quality` is for `format: jpeg`; a PNG is lossless and raw is not encoded".into());
+            (Some(_), Format::Png | Format::Raw | Format::Hash) => {
+                return Err("`quality` is for `format: jpeg`; a PNG is lossless, and raw and hash are not encoded".into());
             }
             (Some(q), Format::Jpeg) => u8::try_from(q).ok().filter(|q| (1..=100).contains(q)).ok_or("`quality` must be 1-100")?,
         };
@@ -202,13 +208,18 @@ impl Shape {
             Format::Png => encode_rgba(width, height, rgba),
             Format::Jpeg => encode_jpeg_rgba(width, height, rgba, self.quality),
             Format::Raw => Ok(rgba.to_vec()),
+            Format::Hash => {
+                let row = width as usize * 4;
+                let hash = crate::shot::hash_rows(rgba, row, height as usize, row).ok_or("the frame is shorter than its size says")?;
+                Ok(hash_text(hash).into_bytes())
+            }
         }
     }
 
     /// This shape as words of a console line, which [`Shape::from_words`] reads: `jpeg scale=0.5 80`.
-    /// `None` for one that emu doesn't make: raw rows, or a simulated vision.
+    /// `None` for one that emu doesn't make: raw rows, a hash, or a simulated vision.
     pub fn to_words(&self) -> Option<String> {
-        if self.format == Format::Raw || self.simulate.is_some() {
+        if matches!(self.format, Format::Raw | Format::Hash) || self.simulate.is_some() {
             return None;
         }
         let size = match self.size {
@@ -232,8 +243,13 @@ impl Shape {
         let quality = quality.parse().map_err(|_| bad())?;
         // A PNG has no quality to check.
         let shape = Shape::new(scale, max, Some(format), (Format::parse(format)? == Format::Jpeg).then_some(quality))?;
-        if shape.format == Format::Raw { Err(bad()) } else { Ok(shape) }
+        if matches!(shape.format, Format::Raw | Format::Hash) { Err(bad()) } else { Ok(shape) }
     }
+}
+
+/// A `hash` screenshot's answer: 16 hex digits.
+pub fn hash_text(hash: u64) -> String {
+    format!("{hash:016x}")
 }
 
 /// What a `raw` screenshot's bytes are, for the reply: the pixel format name, and a row's bytes.
@@ -458,7 +474,7 @@ mod tests {
         }
         assert!(err(None, Some(u64::MAX), None, None).contains("too large"));
         assert!(Shape::new(None, Some(0), None, None).expect("0 is full size").is_default(), "as stream_start's max_size");
-        assert!(err(None, None, Some("gif"), None).contains("png, jpeg, raw"));
+        assert!(err(None, None, Some("gif"), None).contains("png, jpeg, raw, hash"));
         assert!(err(None, None, Some("webp"), None).contains("WebP"));
         assert_eq!(Shape::new(None, None, Some("JPEG"), None).expect("upper").format, Format::Jpeg);
         assert_eq!(Shape::new(None, None, Some("Png"), None).expect("mixed").format, Format::Png);
@@ -470,6 +486,24 @@ mod tests {
         assert!(!jpeg.is_default());
         assert_eq!(Shape::new(None, None, Some("jpeg"), None).expect("jpeg").quality, DEFAULT_JPEG_QUALITY);
         assert_eq!((Format::Jpeg.name(), Format::Jpeg.mime(), Format::Png.mime()), ("jpeg", "image/jpeg", "image/png"));
+    }
+
+    #[test]
+    fn a_hash_changes_with_one_pixel_and_no_encoder_makes_it() {
+        let hash = Shape::new(None, None, Some("hash"), None).expect("hash");
+        let text = |f: &Frame| String::from_utf8(hash.render(f).expect("renders").2).expect("text");
+        let frame = busy(80, 60);
+        let first = text(&frame);
+        assert_eq!((first.len(), text(&frame.clone())), (16, first.clone()), "the same picture, the same hash");
+        let mut other = frame.clone();
+        other.rgba[4 * 80 * 59 + 1] ^= 1;
+        assert_ne!(text(&other), first);
+        assert_eq!(hash.render_rgba(80, 60, &frame.rgba).expect("rows").2, first.as_bytes());
+        // emu makes no hash, and a quality says nothing about one.
+        assert_eq!(hash.to_words(), None);
+        assert!(Shape::from_words(["hash", "full", "80"]).is_err());
+        assert!(Shape::new(None, None, Some("hash"), Some(80)).is_err());
+        assert!(!hash.is_default());
     }
 
     #[test]
