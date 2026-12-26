@@ -88,6 +88,58 @@ fn speed_of_plain_code() {
     }
 }
 
+/// Calls through a register of functions in the same 64 bytes, which are one line of the jump cache: in order, at random, and after others
+/// have filled the line.
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_calls_into_one_line() {
+    const ORDER: u64 = 0x20_0000;
+    const FUNCTIONS: u64 = 0x21_0000;
+    let near = |apart: u64, n: u64| (0..n).map(|i| i * apart).collect::<Vec<u64>>();
+    for (what, starts) in [
+        ("1", near(1, 1)),
+        ("2 in 16 bytes", near(5, 2)),
+        ("4 in 16 bytes", near(4, 4)),
+        ("2 of 16 bytes each", near(16, 2)),
+        ("4 of 16 bytes each", near(16, 4)),
+        ("5", vec![0, 5, 16, 32, 48]),
+        ("6", vec![0, 5, 16, 21, 32, 48]),
+        ("8", near(8, 8)),
+    ] {
+        for (order, random, others) in [("in order", false, false), ("at random", true, false), ("in order, behind others", false, true)] {
+            let prepare = |g: &Guest| {
+                g.ram.write(FUNCTIONS, &[0xc3; 4096]).expect("in RAM");
+                let mut x = 0x1234_5677u32;
+                for i in 0..4096 {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    let which = if random { x as usize } else { i };
+                    g.word(ORDER + 8 * i as u64, FUNCTIONS + starts[which % starts.len()]);
+                }
+            };
+            let before = |a: &mut CodeAssembler| {
+                if others {
+                    for i in [1, 17, 33, 49] {
+                        a.mov(rax, FUNCTIONS + i)?;
+                        a.call(rax)?;
+                    }
+                }
+                a.mov(r12, ORDER)?;
+                a.xor(ebx, ebx)
+            };
+            let body = |a: &mut CodeAssembler| {
+                a.mov(rax, qword_ptr(r12 + rbx))?;
+                a.add(ebx, 8)?;
+                a.and(ebx, 0x7ff8)?;
+                a.call(rax)
+            };
+            let (ns, counters) = time(Engine::Translate, 4_000_000, prepare, before, body);
+            println!("{what}, {order}: {ns:.1} ns a call, {} lookups", counters.lookups);
+        }
+    }
+}
+
 /// One access to each of more pages than either TLB holds, less the same loop over few of them.
 #[test]
 #[ignore = "a measurement: run it in release"]

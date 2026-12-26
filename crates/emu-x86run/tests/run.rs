@@ -931,7 +931,7 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
         put_word(&mut code, n);
         rig.block(key(pc, mode), &code, vec![point(0, 0, FlagsAt::Host)])
     };
-    // In one page, in one slot of the cache (64 KiB and its hash apart), and at addresses an empty entry could match.
+    // In one page, with one first place in the cache (64 KiB and its hash apart), and at addresses an empty entry could match.
     let pcs = [0x40_2000u64, 0x40_2010, 0x41_2011, 0, 0x10, 0xffff_ffff_8100_0000];
     assert_eq!(area::jump_offset(pcs[0]), area::jump_offset(pcs[2]));
     let small = |mode: CodeMode| Kind { user: mode.cpl() == 3, ..KERNEL_PAGE };
@@ -975,7 +975,7 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
     assert_eq!(go(&mut rig, jumps[2].1, pc), Some(14));
     assert_eq!(go(&mut rig, jumps[1].1, pc), None);
     assert_eq!(go(&mut rig, jumps[0].1, pc), Some(2));
-    // The third has the first's place.
+    // The page of the first got another number for the second. The third is in the same line as both.
     assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), None);
     assert_eq!(go(&mut rig, jumps[2].1, pcs[2]), Some(15));
 
@@ -994,6 +994,116 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
     assert_eq!(go(&mut rig, jumps[2].1, pcs[5]), Some(18));
     rig.area.remote().forget();
     assert_eq!(go(&mut rig, jumps[2].1, pcs[5]), None);
+}
+
+/// A guest whose jumps to an address go to blocks that say a number.
+struct Numbers {
+    rig: Rig,
+    jump: emu_x86cache::Block,
+}
+
+impl Numbers {
+    fn new() -> Numbers {
+        let mut rig = Rig::new();
+        let jump = jump_to_rcx(&mut rig, USER);
+        let mut guest = Numbers { rig, jump };
+        // The jump cache is for the code memory that ran last.
+        assert_eq!(guest.go(0), None);
+        guest
+    }
+
+    /// From now on a jump to `pc` is to say `n`.
+    fn set(&mut self, pc: u64, n: u32) {
+        let mut code = code!("mov eax, 0x77777777", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET).to_vec();
+        put_word(&mut code, n);
+        let block = self.rig.block(key(pc, USER), &code, vec![point(0, 0, FlagsAt::Host)]);
+        let (entry, _) = Kind { user: true, ..KERNEL_PAGE }.entry(pc, (pc >> 12) & 0xfff, 0);
+        self.rig.area.set_page(&key(pc, USER), entry, PageId((pc >> 12) as u32));
+        self.rig.area.set_jump(&key(pc, USER), block);
+    }
+
+    /// What a jump to `pc` says, if the jump cache has it.
+    fn go(&mut self, pc: u64) -> Option<u64> {
+        self.rig.area.state().gpr[1] = pc;
+        match self.rig.run(self.jump) {
+            Left::Interpret => Some(self.rig.area.registers().gpr[0]),
+            Left::NoBlock { from: None } => None,
+            left => panic!("{left:?}"),
+        }
+    }
+}
+
+/// Of the addresses below, those of the second page have their entries in the line of the first's.
+const LINE: [u64; 5] = [0x40_2000, 0x41_2010, 0x40_2001, 0x40_2030, 0x41_2011];
+
+#[test]
+fn a_line_of_the_jump_cache_has_any_four_addresses() {
+    assert!(LINE.iter().all(|&pc| area::jump_offset(pc) / 64 == area::jump_offset(LINE[0]) / 64));
+    // Those with the same first place too, in each order.
+    let same = [0x40_2000u64, 0x40_2001, 0x40_2002, 0x40_2003];
+    for turn in 0..4 {
+        let mut guest = Numbers::new();
+        for i in 0..4 {
+            guest.set(same[(i + turn) % 4], i as u32);
+        }
+        for i in 0..4 {
+            assert_eq!(guest.go(same[(i + turn) % 4]), Some(i as u64), "{turn}");
+        }
+    }
+    // And in a line full of others, soon: each time round those that aren't there are put there again.
+    for run in [same, [0x40_2000, 0x40_2010, 0x40_2020, 0x40_2030]] {
+        let mut guest = Numbers::new();
+        (0..4).for_each(|i| guest.set(0x40_2004 + 16 * i, 9));
+        let mut missed = 0;
+        for i in 0..400 {
+            let pc = run[i % 4];
+            if guest.go(pc).is_none() {
+                guest.set(pc, 1);
+                missed = i;
+            }
+        }
+        assert!(missed < 200, "still missing at {missed}");
+    }
+}
+
+/// An address in two places would keep the older entry after the newer one is gone.
+#[test]
+fn an_address_is_in_the_jump_cache_once() {
+    let [first, second, others @ ..] = LINE;
+    let mut guest = Numbers::new();
+    guest.set(first, 1);
+    guest.set(second, 2);
+    // The first place in the line is empty again, and the second address stays where it is.
+    guest.rig.area.flush(Flush::Page { va: first, pcid: 0 });
+    guest.set(second, 3);
+    assert_eq!(guest.go(second), Some(3));
+    for (i, pc) in others.into_iter().chain([0x40_2002, 0x40_2003, 0x40_2004]).enumerate() {
+        guest.set(pc, 10 + i as u32);
+        assert!([None, Some(3)].contains(&guest.go(second)), "an older block of its address");
+    }
+}
+
+#[test]
+fn an_address_goes_from_whichever_place_it_has() {
+    let drops: [fn(&mut Area); 4] = [
+        |area| area.flush(Flush::Page { va: 0x40_2000, pcid: 0 }),
+        // Another page of RAM is there now, and has another number.
+        |area| {
+            let to = Key { frame: 0x5000, ..key(0x40_2000, USER) };
+            let (entry, _) = Kind { user: true, ..KERNEL_PAGE }.entry(to.pc, 0x5000, 0);
+            area.set_page(&to, entry, PageId(0x999));
+        },
+        |area| area.flush(Flush::All),
+        // As after a block was retired or evicted.
+        |area| area.remote().forget(),
+    ];
+    for (i, drop) in drops.into_iter().enumerate() {
+        let mut guest = Numbers::new();
+        let there = [0x40_2000u64, 0x40_2001, 0x40_2002, 0x40_2003];
+        there.iter().for_each(|&pc| guest.set(pc, 7));
+        drop(&mut guest.rig.area);
+        assert_eq!(there.map(|pc| guest.go(pc)), [None; 4], "drop {i}");
+    }
 }
 
 #[test]

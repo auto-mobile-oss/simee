@@ -1053,11 +1053,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("reset_keychain", "null"),
     ("memory_warning", "null | {scope: \"device\", backend_used: \"native\", note?: string}"),
     ("notify", "null | {name: string, state: number|null, backend_used: \"native\"}"),
-    // Android's enroll (#2473) answers what it did; every other action null.
+    // Android's enroll (#2473) answers what it did; every action says what it was (#4207).
     (
         "biometric",
-        "null | {enrolled: boolean, finger_id: number, enrolled_before: number, enrolled_count: number, touches: number, \
-         taps: [string], pin_entries: number} | {action: string, face?: boolean, enrolled?: boolean, enrolled_count?: number, enrolled_before?: number, already?: boolean}",
+        "{enrolled: boolean, finger_id: number, enrolled_before: number, enrolled_count: number, touches: number, \
+         taps: [string], pin_entries: number} | {action: string, face?: boolean, finger_id?: number, note?: string, enrolled?: boolean, enrolled_count?: number, enrolled_before?: number, already?: boolean}",
     ),
     // Android intents and app links over adb (#2440).
     (
