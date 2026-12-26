@@ -1006,7 +1006,10 @@ impl Numbers {
     fn new() -> Numbers {
         let mut rig = Rig::new();
         let jump = jump_to_rcx(&mut rig, USER);
-        Numbers { rig, jump }
+        let mut guest = Numbers { rig, jump };
+        // The jump cache is for the code memory that ran last.
+        assert_eq!(guest.go(0), None);
+        guest
     }
 
     /// From now on a jump to `pc` is to say `n`.

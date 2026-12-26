@@ -217,9 +217,10 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                 if let Some((page, _)) = old.filter(|old| *old != new) {
                     then.jumps.retain(|(t, _), [va, _]| *t != table || (*va ^ page) & PAGE_MASK != 0);
                 }
-                for _ in 0..r.next(4) {
-                    // Often more than its line has room for.
-                    let pc = if r.one_in(2) { va & !63 | r.next(64) } else { va & PAGE_MASK | r.next(4096) };
+                // Now and then more than a line has room for.
+                let (many, one_line) = if r.one_in(8) { (8, true) } else { (r.next(4), false) };
+                for _ in 0..many {
+                    let pc = if one_line { va & !63 | r.next(64) } else { va & PAGE_MASK | r.next(4096) };
                     let block = Block { id: BlockId(0), entry: r.next(1 << 20) as u32 };
                     area.set_jump(&Key { pc, ..key }, block);
                     // To where it is, or the first empty place, or the first, whose address goes elsewhere in the line.
