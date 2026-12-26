@@ -2,7 +2,6 @@
 //! emulated device can send. Stock's images have no mouse, and the emulated pen reports no tilt.
 //! The numbers are Android's `MotionEvent` and `InputDevice` constants.
 
-use std::f64::consts::FRAC_PI_2;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -36,9 +35,7 @@ pub fn hover(x: f64, y: f64) -> Value {
 /// A pen's tap or stroke (`samples`, spread over `duration`) tilted by `tilt` radians from upright.
 /// The samples are a whole touch, down to up: the agent keeps no pen between calls.
 pub fn tilted_pen(samples: &[PenSample], tilt: f64, duration: Duration) -> Result<Value, String> {
-    if !(0.0..=FRAC_PI_2).contains(&tilt) {
-        return Err(format!("`tilt` must be from 0 (upright) to {FRAC_PI_2:.4} radians (flat), not {tilt}"));
-    }
+    let tilt = crate::stylus::tilt(tilt)?;
     if duration > MAX_STROKE {
         return Err(format!("a stroke with `tilt` takes at most {} ms", MAX_STROKE.as_millis()));
     }

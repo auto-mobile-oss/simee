@@ -1131,7 +1131,7 @@ fn the_servers_own_reads_never_unpark_a_parked_device() {
         still_parked(tool);
     }
     // Resources: what the host answers is read; what needs the device says it is parked.
-    rig.fake.answer("screenshot", Ok(json!({"png": "AAAA"})));
+    rig.fake.answer("screenshot", Ok(json!({"png": "AAAA", "hash": "AAAA"})));
     rig.fake.answer("processes", Ok(json!([{"pid": 1, "name": "launchd"}])));
     let read = |leaf: &str| {
         let id = rig.send_raw("resources/read", json!({"uri": resources::device_uri(CI_2, leaf), "_meta": meta("agent", json!({}))}));

@@ -351,7 +351,7 @@ fn connect_vsock(p: Pending, vsock: Sender<WorkerEvent>, mm: Arc<Mutex<Matchmake
         loop {
             match offer(&p, &vsock, &mm, patience) {
                 Answer::Settled => return,
-                Answer::Refused => {}
+                Answer::Refused | Answer::Dropped => {}
                 // Should the guest answer this offer after all, the first connection claims the client.
                 Answer::Silent => patience = (patience * 2).min(ANSWER_MAX),
             }
@@ -389,10 +389,13 @@ fn connect_vsock(p: Pending, vsock: Sender<WorkerEvent>, mm: Arc<Mutex<Matchmake
 
 /// What became of one vsock offer.
 enum Answer {
-    /// A connection was made (its `refused` is dropped unsent), or the worker is gone.
+    /// The guest accepted the connection, or the worker is gone.
     Settled,
     /// Nothing listens there yet.
     Refused,
+    /// The vsock device was reset with the offer unanswered, as when a guest on QEMU's board reboots: its worker forgets
+    /// the offer, and the next boot's adbd hasn't heard of the client.
+    Dropped,
     /// The guest didn't answer in time.
     Silent,
 }
@@ -400,25 +403,28 @@ enum Answer {
 /// One vsock offer of `p` to adbd; waits up to `patience` for its answer.
 fn offer(p: &Pending, vsock: &Sender<WorkerEvent>, mm: &Arc<Mutex<Matchmaker>>, patience: Duration) -> Answer {
     let (mine, mm) = (p.clone(), mm.clone());
+    let (said, answer) = std::sync::mpsc::channel();
+    let accepted = said.clone();
     let make: super::MakeHandler = Box::new(move |ctx| {
+        let _ = accepted.send(Answer::Settled);
         if !mine.claim() {
-            // A legacy pipe took the client first: this connection gets nothing and closes.
+            // A legacy pipe or an earlier offer's connection has the client: this one gets nothing and closes.
+            ctx.send(HostMsg::Close);
             return Box::new(TcpForward::default()) as Box<dyn PipeHandler>;
         }
         mm.lock().unwrap_or_else(|e| e.into_inner()).forget(&mine);
         Box::new(TcpForward::start(&mine.stream, ctx)) as Box<dyn PipeHandler>
     });
-    let (said, answer) = std::sync::mpsc::channel();
     let refused = Box::new(move || {
-        let _ = said.send(());
+        let _ = said.send(Answer::Refused);
     });
     if vsock.send(WorkerEvent::Connect { guest_port: ADBD_VSOCK_PORT, make, refused }).is_err() {
         return Answer::Settled;
     }
     match answer.recv_timeout(patience) {
-        Ok(()) => Answer::Refused,
+        Ok(answer) => answer,
         Err(RecvTimeoutError::Timeout) => Answer::Silent,
-        Err(RecvTimeoutError::Disconnected) => Answer::Settled,
+        Err(RecvTimeoutError::Disconnected) => Answer::Dropped,
     }
 }
 
@@ -979,13 +985,15 @@ mod tests {
         // Held, not dropped: the worker keeps both for as long as the guest says nothing.
         let WorkerEvent::Connect { make: lost, refused: _unsent, .. } = next(&events) else { panic!("expected a connect") };
         let WorkerEvent::Connect { make, refused, .. } = next(&events) else { panic!("expected another offer") };
-        let (pipe_events, _from_host) = channel();
+        let (pipe_events, from_host) = channel();
         let mut h = make(PipeCtx { conn: 3, events: pipe_events.clone() });
         drop(refused);
         assert!(h.guest_data(b"CNXN", &mut Vec::new()));
         assert_eq!(read_exactly(&mut client, 4), b"CNXN");
         let mut late = lost(PipeCtx { conn: 4, events: pipe_events });
-        assert!(!late.guest_data(b"CNXN", &mut Vec::new()), "a late connection closes");
+        assert!(matches!(from_host.try_recv(), Ok(WorkerEvent::Host { conn: 4, msg: HostMsg::Close })), "a late connection closes");
+        assert!(!late.host_msg(HostMsg::Close, &mut Vec::new()));
+        assert!(!late.guest_data(b"CNXN", &mut Vec::new()));
         assert!(events.recv_timeout(ANSWER * 3).is_err(), "no more offers for a connected client");
         h.closed();
     }
@@ -1163,11 +1171,15 @@ mod tests {
         assert!(held.read(&mut [0u8; 1]).is_err(), "the held client is neither answered nor hung up on");
 
         listener.open();
-        assert!(matches!(next(&events), WorkerEvent::Connect { .. }), "the held client goes to adbd");
+        let WorkerEvent::Connect { make, refused, .. } = next(&events) else { panic!("the held client goes to adbd") };
+        let (pipe_events, _from_host) = channel();
+        let mut h = make(PipeCtx { conn: 3, events: pipe_events });
+        drop(refused);
         assert!(events.recv_timeout(Duration::from_millis(200)).is_err(), "the one that hung up doesn't");
         let _later = TcpStream::connect((Ipv4Addr::LOCALHOST, listener.port)).expect("connect");
         assert!(matches!(next(&events), WorkerEvent::Connect { .. }), "after open, clients go straight through");
         listener.open();
+        h.closed();
     }
 
     /// Before any machine attaches (or after one's worker is gone) a client is hung up on.

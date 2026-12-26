@@ -253,6 +253,7 @@ pub mod park;
 pub mod park_emu;
 pub mod paste;
 pub mod pasteboard;
+pub mod pencil;
 // Not on wasm: the store is files on the host.
 pub use sim_trace::choreographer;
 #[cfg(not(target_family = "wasm"))]

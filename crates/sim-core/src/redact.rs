@@ -102,6 +102,8 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
 /// test in `sim-api` walks the method table: a text-like parameter name in neither fails it, and
 /// so does an entry here that names no parameter or one redacted now.
 pub const REVIEWED: &[(&str, &str, &str)] = &[
+    ("scene_describe", "body", "a device type id of the 3D body table"),
+    ("scene_render", "body", "a device type id of the 3D body table"),
     ("scene_play", "script", "a scene script: a 3D scene's choreography, not text typed on a device"),
     ("scene_record", "script", "a scene script: a 3D scene's choreography, not text typed on a device"),
     ("perf_record_query", "query", "a query over a recorded trace's own data, not typed device text"),

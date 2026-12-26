@@ -1,6 +1,6 @@
 //! A decoded instruction: what it is, its operands, and what it does to control flow and flags.
 
-use iced_x86::{CodeSize, Instruction, OpKind};
+use iced_x86::{CodeSize, Instruction, InstructionInfoFactory, OpAccess, OpKind};
 
 use crate::{Flow, Form, MAX_LEN, Op, Reg};
 
@@ -21,6 +21,33 @@ pub struct Flags {
     pub set: u64,
     /// Left with a value the manuals don't define.
     pub undefined: u64,
+}
+
+/// What an instruction reads and writes of the registers, those that it doesn't name included. Each is a mask: bit n is general register
+/// n, and bit 16 + n vector register n. What iced doesn't list is missing: MXCSR for `ldmxcsr`, or all that `fxrstor` loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Uses {
+    pub reads: u64,
+    pub writes: u64,
+    /// Of `writes`, those in which nothing of the old value is left.
+    pub replaces: u64,
+}
+
+impl Uses {
+    /// The arithmetic flags.
+    pub const FLAGS: u64 = 1 << 32;
+    /// The x87 registers and what belongs to them, MMX included.
+    pub const X87: u64 = 1 << 33;
+    pub const MXCSR: u64 = 1 << 34;
+    /// Segment registers, and the flags that aren't arithmetic.
+    pub const SYSTEM: u64 = 1 << 35;
+
+    pub const fn gpr(n: usize) -> u64 {
+        1 << n
+    }
+    pub const fn vector(n: usize) -> u64 {
+        1 << (16 + n)
+    }
 }
 
 /// An explicit operand. What an instruction uses without naming it in its encoding (`push`'s stack
@@ -310,6 +337,38 @@ impl Insn {
             set: rflags(self.0.rflags_set()),
             undefined: rflags(self.0.rflags_undefined()),
         }
+    }
+}
+
+impl Insn {
+    /// Takes about as long as decoding.
+    pub fn uses(&self) -> Uses {
+        use OpAccess::{CondRead, CondWrite, Read, ReadCondWrite, ReadWrite, Write};
+        const ARITHMETIC: u64 = 0x8d5;
+        let mut u = Uses::default();
+        for used in InstructionInfoFactory::new().info(&self.0).used_registers() {
+            let (r, access) = (used.register(), used.access());
+            let bit = match r {
+                r if r.is_gpr() => Uses::gpr(r.full_register().number()),
+                r if r.is_vector_register() => Uses::vector(r.number() % 16),
+                r if r.is_st() || r.is_mm() => Uses::X87,
+                r if r.is_segment_register() => Uses::SYSTEM,
+                _ => continue,
+            };
+            u.reads |= if matches!(access, Read | CondRead | ReadWrite | ReadCondWrite) { bit } else { 0 };
+            u.writes |= if matches!(access, Write | CondWrite | ReadWrite | ReadCondWrite) { bit } else { 0 };
+            // Exceptions leave their flags there.
+            u.writes |= if r.is_vector_register() { Uses::MXCSR } else { 0 };
+            // One of 32 bits has its upper half zeroed (SDM volume 1, 3.4.1.1). A vector register's may stay.
+            u.replaces |= if matches!(access, Write | ReadWrite) && r.is_gpr() && r.size() >= 4 { bit } else { 0 };
+        }
+        let flags = self.flags();
+        let modified = flags.written | flags.cleared | flags.set | flags.undefined;
+        u.reads |= if flags.read & ARITHMETIC != 0 { Uses::FLAGS } else { 0 };
+        u.writes |= if modified & ARITHMETIC != 0 { Uses::FLAGS } else { 0 };
+        u.writes |= if modified & !ARITHMETIC != 0 { Uses::SYSTEM } else { 0 };
+        u.replaces |= if modified & ARITHMETIC == ARITHMETIC && !self.may_keep_flags() { Uses::FLAGS } else { 0 };
+        u
     }
 }
 

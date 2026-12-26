@@ -761,6 +761,25 @@ fn tag_variants_are_found_on_whichever_site_lists_them() {
     assert!(missing.is_err());
 }
 
+/// #4335: an API level no image of a tag has is refused from the tag's own site.
+#[test]
+fn a_tag_with_its_own_site_is_looked_up_there_only() {
+    let dir = scratch("own-site");
+    let mut sdk = Sdk::new(&dir).expect("sdk");
+    sdk.quiet = true;
+    sdk.curl = "/nonexistent/curl".into(); // only cached manifests load: the site list isn't one
+    let site = sys_img_url("android-automotive");
+    std::fs::create_dir_all(sdk.downloads()).expect("downloads");
+    std::fs::write(sdk.cache_path(&site), include_str!("../testdata/sys-img-android-automotive.xml")).expect("cache");
+    let missing = sdk.find_system_image("99", "android-automotive", "arm64-v8a", HOST).map(|d| d.path);
+    assert!(matches!(missing, Err(Error::UnknownPackage(..))), "{missing:?}");
+    // A tag that site doesn't list may be on another, so the list is asked for.
+    std::fs::write(sdk.cache_path(&sys_img_url("other")), include_str!("../testdata/sys-img-android-automotive.xml")).expect("cache");
+    let elsewhere = sdk.find_system_image("34", "other", "arm64-v8a", HOST).map(|d| d.path);
+    assert!(!matches!(elsewhere, Ok(_) | Err(Error::UnknownPackage(..))), "{elsewhere:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 mod dhu_tests {
     use super::*;
     use crate::dhu::{self, Channel};
