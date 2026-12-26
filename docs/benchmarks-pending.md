@@ -107,13 +107,12 @@ conflict. Don't put tables, headings or text that depends on order here.
 
 - simee's own x86-64 CPU, the default on x86_64 Linux without KVM (#4841), against emu's guest in the patched QEMU
   (`EMU_X86_BOARD=qemu`) and the SDK emulator's `-accel off`: first and second boot, idle host CPU, memory per device, frames
-  while scrolling Settings and swiping the launcher, file transfers, installs and `dex2oat`; and what it is slower
-  at: `adb shell` with `echo`, `getprop`, `pm`, `am` and `dumpsys`, the stock path of `observe`, the first run of an app, random
-  memory loads, setting memory, page faults and `mprotect`, and Java maps, sorting and first runs. One quiet x86_64 Linux host
-  without KVM (or `-accel off`), API 36 `default`, 4 vCPUs, the arms in turns, median of 3 or more, then
-  `python3 -I scripts/bench/summarize.py check` on each result. Only runs on GitHub's hosted runners exist (2026-12-25 and 26,
-  3 rounds, no quiet gate), most of them with a change to the translator that isn't merged, so the README,
-  docs/comparison.md and docs/android.md name these rows without a number.
+  while scrolling Settings and swiping the launcher, file transfers, installs and `dex2oat`; and what it may be
+  slower at: programs started from `adb shell`, code that another process has run before, random memory loads, a bytecode interpreter.
+  API 36 `default`, 4 vCPUs, the arms in turns. Measured on GitHub's hosted runners with one runner for each part and 5 rounds behind the quiet
+  gate (2026-12-26, [run 51993431363](https://github.com/auto-mobile-oss/simee/actions/runs/51993431363), script `.github/x86-use.py` on branch `x86-hive/stock`):
+  [Shared hosted machines](research/bench-protocol.md#shared-hosted-machines) asks for 6 runners and 18 pairs. The SDK emulator's side isn't
+  finished. So the README, docs/comparison.md and docs/android.md name these rows without a number.
 - Software mode's guest clock on the time stamp counter against the HPET (#1654): scroll frame time and jank, app start and idle host CPU, both arms interleaved, median of 3 on one quiet x86_64 Linux host without KVM. Three rounds on each of two GitHub-hosted runners (2026-12-24, no quiet gate, so not for the tables) had less scroll jank and a faster app start on both, and idle CPU lower on one and level on the other.
 - Software mode with the patched QEMU (`scripts/qemu-build.sh`, #1654): boot to `sys.boot_completed`, idle host
   CPU and launcher swipes with the PCID soft TLB banks, against the stock build of the same release, on an

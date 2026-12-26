@@ -1226,7 +1226,9 @@ with extensions missing, also came up on a Mac's own CPU. If an app crashes here
 
 **API 35 with 16 KB pages (`google_apis_ps16k`) crashes now and then, on KVM too.** Of 18 first boots on GitHub's hosted runners,
 5 had a crash in Android's own code on this CPU and 7 on KVM; `system_server` was among them in 1 and in 3, and Android restarted
-it. So it isn't particular to this CPU. The cause isn't known yet (the same issue).
+it. So it isn't particular to this CPU. It needs the image's emulation of 16 KB pages: on KVM, 13 of 36 first boots had such a crash as
+shipped, and none of 36 without `page_shift=14` on the kernel's command line
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/51986423447)). What in it goes wrong isn't known yet (the same issue).
 
 **On a slow host, Automotive images before API 36 can lose their apps** ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). The API 34 and API 35
 images boot and draw. But their audio service and car service have time limits that a slow host can miss, and then the
@@ -1260,19 +1262,20 @@ Android starts the two Wear OS services again after each crash, and nothing else
 [most images](https://github.com/auto-mobile-oss/simee/actions/runs/51957724935), [the other phones](https://github.com/auto-mobile-oss/simee/actions/runs/51962252818), and
 [Wear OS, TV, XR and the API 37.2 Play Store image beside KVM](https://github.com/auto-mobile-oss/simee/actions/runs/51991870223).
 
-**Slower than QEMU with simee's patches:**
+**Slower than QEMU with simee's patches**, on both hosts compared:
 
-- starting programs from `adb shell`: `echo`, `getprop`, `pm`, `am`, `dumpsys`; and so the stock path of `observe`, which
-  starts a program each time;
-- the first run of any new code, which has to be translated;
-- loads from random places in memory, and setting memory;
-- page faults and `mprotect`;
-- some Java work: maps, sorting, and the first runs of a method.
+- code that another process has run before, in a program that starts: a library is at another address in each process, and its
+  code is translated again for each. Code that nothing has run since the boot is faster here than in QEMU;
+- loads from random places in a large area of memory;
+- an interpreter whose operations are short and close together.
 
-**Faster than it:** first and second boots, frames while scrolling, file transfers, installs and `dex2oat`. emu also takes
-less memory, and less CPU while the guest is idle. Both lists come from GitHub's hosted runners, 3 rounds each, which are
-never quiet, and most of the runs had a further change to the translator that isn't merged. So there are no numbers
-here until a quiet host has measured them ([what is owed](benchmarks-pending.md)).
+On one of the two only: starting programs from `adb shell` (`echo`, `getprop`, `pm`, `dumpsys`), SHA-256 in C, and four `md5sum` at once.
+
+**Faster than it:** first and second boots, frames while scrolling and swiping, app starts, file transfers, installs and `dex2oat`, floating
+point, copying and setting memory, page faults, system calls and `mprotect`. emu also takes less memory, and less CPU while the guest is
+idle. Both lists are from 2026-12-26, 5 rounds behind the quiet gate: everything on [GitHub's hosted runners](https://github.com/auto-mobile-oss/simee/actions/runs/51993431363) (EPYC
+7763 and 9V74), and all but boots, frames, app starts, idle CPU and memory on a cloud VM too (Xeon at 3.6 GHz). One runner for each part is too few for a row
+in the benchmarks, so there are no numbers here yet ([what is owed](benchmarks-pending.md)).
 
 **What doesn't work on it:**
 
