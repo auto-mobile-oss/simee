@@ -1,0 +1,45 @@
+name: guest spin
+
+# One-off, not for merging: how the guest graphics libraries wait for the host's replies.
+on:
+  push:
+    branches: [bench/guest-spin]
+    paths: [.github/workflows/guest-spin.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["36 default", "36 google_apis", "35 default", "34 default"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk ANDROID_AVD_HOME=$RUNNER_TEMP/avd SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
+          mkdir -p "$ANDROID_HOME" "$ANDROID_AVD_HOME" bin out
+          gh run download 51958067577 --repo auto-mobile-oss/simee --name simee-bin --dir bin
+          emu=$(find "$PWD/bin" -name emu -type f); chmod +x "$emu"
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends llvm android-sdk-libsparse-utils erofs-utils e2fsprogs
+          "$emu" -provision "${IMAGE% *}" -tag "${IMAGE#* }" -abi x86_64
+          d=$(dirname "$(find "$ANDROID_HOME/system-images" -name system.img | head -1)")
+          ls -l "$d"
+          file "$d"/*.img
+          python3 -I scripts/bench/guest-spin.py "$d" out
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spin-${{ strategy.job-index }}
+          path: out/
