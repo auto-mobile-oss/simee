@@ -1144,8 +1144,11 @@ anything. Nothing that answers a question about the screen sees a copy, though:
   titled like it, two buttons under a group of their label, a button inside a clickable cell of its
   label, and a text with an identifier of its own (a share sheet's cells). Two rows that share a label
   aren't nested, so they are still two.
-  This last rule is simee's own: the recorded rows have that nested group, and how AutoMobile reads it
-  isn't known here, so it needs a look at AutoMobile's frame of the same screen.
+  This last rule is simee's own, and AutoMobile differs (#4580, both on one iOS 27.2 simulator,
+  2026-12-26): on Settings' Accessibility page both tools list "Motion" as a cell and a button inside it,
+  and AutoMobile refuses a `unique` tap on it ("Target ambiguous: 2 matches") where simee taps the cell.
+  simee keeps its rule, since the two are one row. On Settings' first page the rows aren't doubled, and
+  a `unique` tap on "General" works in both.
 - `a11y_tree`, `observe`, a diff and `act` on a copy's key still list and find the copy, as before.
 
 `act`'s press logic for a row read twice (#3447) is unchanged: it presses a copy through its twin.
@@ -1153,8 +1156,9 @@ anything. Nothing that answers a question about the screen sees a copy, though:
 A text input whose value is its placeholder reads as empty (`value: ""`, #4494), because iOS 27.2 reads an
 empty field's placeholder out as its value and the read has no second signal that tells it from text
 the user typed (the recorded fields carry the same `value`, `placeholder` and traits either way). Text
-typed that equals the placeholder letter for letter therefore reads as empty too (#4503); a read of
-such a field on a device, to find a trait or attribute that differs, isn't done yet.
+typed that equals the placeholder letter for letter therefore reads as empty too (#4503): on an iOS 27.2
+simulator, Settings' search field reads the same empty and with "Search" typed (#4580). An empty
+`UITextField` without a placeholder is `""` as well; an empty `UITextView` is null (#4580).
 
 `native.links` (#2431) has Android's shape, `{start, end, text, url}` with `start` and `end` in
 UTF-16 units, over the node's `label`, or its `value` when it is a text field or has no label (a
