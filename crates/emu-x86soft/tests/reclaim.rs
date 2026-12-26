@@ -398,7 +398,9 @@ fn program(a: &mut CodeAssembler, again: &mut CodeLabel) -> Asm {
     a.test(eax, 3)?;
     a.jz(inside)?;
     a.int(i32::from(TURN))?;
-    a.set_label(&mut inside)
+    a.set_label(&mut inside)?;
+    // The caller has a label for what comes next.
+    a.nop()
 }
 
 /// Loads CR3 for the PCID whose number, 0 or 1, is in rax: with all it has, unless that is to go. Changes rcx.
