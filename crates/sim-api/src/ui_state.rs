@@ -8,6 +8,8 @@
 //! - **`selected`** on a switch, checkbox or radio button: `tap`'s `ensure_checked`.
 //! - **`value`** on a text field: `act`'s `set_text`, then a read of what it holds. A secure field
 //!   shows bullets, so it is typed every time and its `verified` is null.
+//! - **`value`** on a chip that opens a text field where it stands (the hour and minute of Material's
+//!   time picker): it is tapped, and the field that opens is typed into.
 //! - **`value`** on an iOS picker wheel: one row at a time, until the wheel names the value.
 //! - **`value`** on anything else that takes a tap (a spinner, a menu): it is opened, and the choice
 //!   with exactly that text is tapped.
@@ -181,6 +183,18 @@ fn itself(n: &Node) -> Option<Kind> {
     } else {
         None
     }
+}
+
+/// Whether `n` is checkable and may still take text: focusable, and none of Android's own switches,
+/// checkboxes or radio buttons. AutoMobile's rule (`FieldTypeDetector.acceptsTextIntent`).
+fn text_chip(n: &Node) -> bool {
+    const TOGGLES: [&str; 5] = ["Switch", "SwitchCompat", "SwitchMaterial", "ToggleButton", "CompoundButton"];
+    let class = class(n);
+    n.checked.is_some()
+        && flag(n, "focusable")
+        && !matches!(n.role, Role::Switch | Role::Checkbox | Role::Radio)
+        && !TOGGLES.iter().any(|t| class.ends_with(t))
+        && !["CheckBox", "RadioButton"].iter().any(|t| class.contains(t))
 }
 
 /// The field a value goes to, from what the selector found: that node, the one field it holds, the
@@ -433,6 +447,27 @@ impl Form<'_> {
         right.map(drop).ok_or_else(|| format!("it was set, but it holds {holds:?}"))
     }
 
+    /// Types into the field a chip opens in its own place when tapped.
+    fn chip(&mut self, field: &Field, at: &Spot<'_>, want: &str, done: &mut Done) -> Result<(), String> {
+        self.tap(at.point)?;
+        let from = self.io.now_ms();
+        loop {
+            self.io.sleep_ms(POLL_MS);
+            if let Ok(frame) = self.read()
+                && let Some(node) = opened_in(&frame, at)
+            {
+                done.kind = Some(Kind::Text);
+                return self.text(field, &Spot { node, kind: Kind::Text, ..*at }, want, done);
+            }
+            if let Some(why) = self.stop() {
+                return Err(format!("{why} with the field tapped"));
+            }
+            if self.io.now_ms().saturating_sub(from) >= OPEN_MS {
+                return Err(format!("it was tapped, but no text field opened there for {want:?}; for a switch give `selected`"));
+            }
+        }
+    }
+
     fn wheel(&mut self, field: &Field, at: &Spot<'_>, want: &str, done: &mut Done) -> Result<(), String> {
         let mut now = at.node.value.clone().unwrap_or_default();
         let mut seen = vec![now.clone()];
@@ -529,6 +564,7 @@ impl Form<'_> {
             (Want::Selected(on), _) => self.switch(field, *on, &mut done),
             (Want::Value(v), Kind::Text) => self.text(field, at, v, &mut done),
             (Want::Value(v), Kind::Wheel) => self.wheel(field, at, v, &mut done),
+            (Want::Value(v), _) if text_chip(at.node) && !on_or_off(v) => self.chip(field, at, v, &mut done),
             (Want::Value(v), _) if at.node.checked.is_some() => Err(format!("it is a switch: give `selected`, not `value` ({v:?})")),
             (Want::Value(v), _) => self.menu(field, at, frame, v, &mut done),
         };
@@ -662,6 +698,24 @@ impl Form<'_> {
         let limits = Limits { max_time_ms: self.left().min(SEARCH_MS), ..Limits::default() };
         scroll_to(self.io, self.platform, self.base.clone(), self.req.direction, field.target.clone(), limits)
     }
+}
+
+/// A value that means a switch's state, not text to type.
+fn on_or_off(v: &str) -> bool {
+    ["on", "off", "true", "false"].iter().any(|s| v.eq_ignore_ascii_case(s))
+}
+
+/// The text field with the focus where the chip `at` was.
+fn opened_in<'a>(frame: &'a ObserveFrame, at: &Spot<'_>) -> Option<&'a Node> {
+    let root = frame.windows.iter().find(|w| w.id == at.window)?.root.as_ref()?;
+    root.walk().into_iter().find(|n| {
+        let b = &n.bounds;
+        let (x, y) = (i64::from(b.x), i64::from(b.y));
+        n.role == Role::TextField
+            && flag(n, "focused")
+            && (x..x + i64::from(b.width)).contains(&at.point.0)
+            && (y..y + i64::from(b.height)).contains(&at.point.1)
+    })
 }
 
 /// Where to tap for the choice `want` of a picker just opened over `before`: what wasn't there

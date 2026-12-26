@@ -580,7 +580,7 @@ an element", and may name a field by the caption before it.
 
 | `kind` | What it is | How it is set |
 | --- | --- | --- |
-| `text` | A text field | Its text is replaced; an empty `value` clears it. |
+| `text` | A text field, or a chip that opens one where it stands (the hour and minute of Android's time picker) | Its text is replaced; an empty `value` clears it. A chip is tapped first. |
 | `switch` | A switch, checkbox or radio button, with `selected` | Tapped when it is in the other state. |
 | `wheel` | An iOS picker wheel | Turned a row at a time until it names `value`. |
 | `menu` | A spinner, a menu, or anything else that opens on a tap | Opened, and the choice with exactly that text tapped; a long list is scrolled. |
