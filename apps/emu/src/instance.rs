@@ -248,19 +248,19 @@ fn qemu_multiplier(accel: emu_vmm::soft::Accel, var: Option<&str>) -> Result<u32
     emu_avd::slow_guest::multiplier(var, accel == emu_vmm::soft::Accel::Tcg).map_err(anyhow::Error::msg)
 }
 
-/// `-dry-run`'s line about Android's timeouts, if a boot stretches them; a value the boot refuses is an error.
-pub fn dry_run_timeouts(opts: &Opts) -> anyhow::Result<Option<String>> {
-    timeouts_line(timeouts_var().as_deref(), cfg!(soft), opts.accel)
+/// How many times a boot would stretch Android's timeouts, and when, for `-dry-run`; a value the boot refuses is an error.
+pub fn dry_run_timeouts(opts: &Opts) -> anyhow::Result<(u32, &'static str)> {
+    timeouts_of(timeouts_var().as_deref(), cfg!(soft), opts.accel)
 }
 
 /// [`dry_run_timeouts`] for the variable's value `var`, on a host whose guests may run on an emulated CPU (`software`).
-fn timeouts_line(var: Option<&str>, software: bool, accel: Option<bool>) -> anyhow::Result<Option<String>> {
+fn timeouts_of(var: Option<&str>, software: bool, accel: Option<bool>) -> anyhow::Result<(u32, &'static str)> {
     // `-accel on` is KVM or an error.
     let maybe_emulated = software && accel != Some(true);
     let times = emu_avd::slow_guest::multiplier(var, maybe_emulated).map_err(anyhow::Error::msg)?;
     // Which CPU it will be, the boot finds out.
     let when = if var.is_none() && accel.is_none() { " if the guest's CPU is emulated" } else { "" };
-    Ok((times > 1).then(|| format!("timeouts  Android's stretched {times} times{when}")))
+    Ok((times, when))
 }
 
 /// What asks this boot for the image as shipped (`emu_avd::unmodified`), if anything does. An error when something else asks for a
@@ -621,9 +621,7 @@ impl Instance {
     #[cfg(boots)]
     fn config_on(&self, emulated: bool, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
         let mut plan = self.plan(opts);
-        if plan.unmodified.is_none() {
-            plan.timeout_multiplier = emu_avd::slow_guest::multiplier(timeouts_var().as_deref(), emulated).map_err(anyhow::Error::msg)?;
-        }
+        plan.stretch_timeouts(emu_avd::slow_guest::multiplier(timeouts_var().as_deref(), emulated).map_err(anyhow::Error::msg)?, "");
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
         }
@@ -867,9 +865,8 @@ impl Instance {
             bail!("missing {}", missing.display());
         }
         // A KVM boot that falls back to TCG early keeps the initrd made here, so Android's own timeouts unless others are asked for.
-        if plan.unmodified.is_none() {
-            plan.timeout_multiplier = qemu_multiplier(accel, timeouts_var().as_deref())?;
-        }
+        plan.x86_board = Some(X86Board::Qemu { kvm: accel == emu_vmm::soft::Accel::Kvm });
+        plan.stretch_timeouts(qemu_multiplier(accel, timeouts_var().as_deref())?, "");
         plan.warn_unpatched();
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
@@ -1356,9 +1353,23 @@ pub struct BootPlan {
     /// The first stage's `/init` (#4826, `emu_avd::init_wait`): the image's own without a 2 s wait, or as shipped, or a setting that
     /// can't be read (the boot refuses to start). None on arm64 and on API 30 and older, which boot as they are.
     pub init: Option<std::result::Result<emu_avd::init_wait::Init, String>>,
-    /// How many times longer Android's timeouts are for this boot (`emu_avd::slow_guest`): 1
+    /// What makes Android's timeouts longer for this boot ([`BootPlan::stretch_timeouts`]). None
     /// unless software runs the guest's CPU, QEMU's or simee's own, or `EMU_TIMEOUT_MULTIPLIER` says otherwise.
-    pub timeout_multiplier: u32,
+    pub timeouts: Option<Timeouts>,
+    /// Whether the ramdisk's properties count (Android 12 and later, [`takes_bootconfig`]).
+    ramdisk_props: bool,
+}
+
+/// How a boot stretches Android's timeouts (`emu_avd::slow_guest`).
+#[derive(Clone, Debug)]
+pub struct Timeouts {
+    pub times: u32,
+    /// Under which condition, for a plan that is made before it is known.
+    when: &'static str,
+    /// What goes after the ramdisk, or why nothing can: then the image's own timeouts stay.
+    archive: std::result::Result<Vec<u8>, String>,
+    /// The image's own lines that would win over it, or why they weren't looked for.
+    own: std::result::Result<emu_avd::slow_guest::OwnLines, String>,
 }
 
 /// What runs an x86_64 image's guest. Finding out asks KVM, so only `-dry-run` does
@@ -1487,7 +1498,8 @@ impl BootPlan {
                 .then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string()).transpose())
                 .flatten(),
             init: None,
-            timeout_multiplier: 1,
+            timeouts: None,
+            ramdisk_props: takes_bootconfig(avd),
         };
         if !as_shipped {
             plan.init = first_stage_init(avd, &plan.ramdisk, std::env::var(emu_avd::init_wait::ENV).ok().as_deref());
@@ -1616,10 +1628,6 @@ impl BootPlan {
             }
             None => None,
         };
-        let timeouts = emu_avd::slow_guest::archive(&initrd, self.timeout_multiplier).unwrap_or_else(|why| {
-            eprintln!("emu: Android's timeouts stay as the image has them: {why}");
-            None
-        });
         match &self.debug_boot {
             None => {}
             Some(Err(why)) => anyhow::bail!("{why}"),
@@ -1632,7 +1640,9 @@ impl BootPlan {
             }
         }
         initrd.extend(balloon.unwrap_or_default());
-        initrd.extend(timeouts.unwrap_or_default());
+        if let Some(Timeouts { archive: Ok(archive), .. }) = &self.timeouts {
+            initrd.extend_from_slice(archive);
+        }
         match &self.init {
             None => {}
             Some(Err(why)) => anyhow::bail!("{why}"),
@@ -1714,6 +1724,58 @@ impl BootPlan {
         if let Some(Err(why)) = &self.vendor_fix {
             eprintln!("emu: the image's vendor fixes aren't applied on this boot: {why}");
         }
+        match &self.timeouts {
+            None => {}
+            Some(Timeouts { archive: Err(why), .. }) => eprintln!("emu: Android's timeouts stay as the image has them: {why}"),
+            Some(Timeouts { times, own, .. }) => {
+                if let Ok(own) = own
+                    && !own.off.is_empty()
+                {
+                    eprintln!("emu: Android's timeouts are stretched {times} times: turned off in memory: {}", own.off.join(", "));
+                }
+                let kept = own.as_ref().map_or_else(std::slice::from_ref, |own| &own.kept);
+                for why in kept {
+                    eprintln!("emu: Android's timeouts may not be stretched {times} times: left as it is: {why}");
+                }
+            }
+        }
+    }
+
+    /// Makes Android's timeouts `times` as long, `when` being the condition that the plan names. Not on an image that boots as shipped.
+    ///
+    /// The ramdisk's properties get the number, and the image's own lines for it, which init would read later, are turned off in the
+    /// system disk's copy in memory. Not if the ramdisk can't get it, or init doesn't read it there: then the image's own number is better
+    /// than none.
+    pub fn stretch_timeouts(&mut self, times: u32, when: &'static str) {
+        if times <= 1 || self.unmodified.is_some() {
+            return;
+        }
+        let archive = std::fs::read(&self.ramdisk)
+            .map_err(|e| format!("{}: {e}", self.ramdisk.display()))
+            .and_then(|ramdisk| emu_avd::slow_guest::archive(&ramdisk, times))
+            .map(Option::unwrap_or_default);
+        let mut own = Ok(emu_avd::slow_guest::OwnLines::default());
+        if archive.is_ok() && self.ramdisk_props {
+            // QEMU gets the writes as an overlay, which only a disk whose writes are discarded can have.
+            let takes_writes = !matches!(self.x86_board, Some(X86Board::Qemu { .. })) || system_is_ephemeral(self);
+            if let Some(system) = self.disks.iter_mut().find(|d| d.serial == "system") {
+                own = emu_avd::slow_guest::own_lines(&system.path);
+                if let Ok(own) = &mut own
+                    && !own.writes.is_empty()
+                {
+                    if takes_writes {
+                        std::sync::Arc::make_mut(system.patch.get_or_insert_default()).extend(own.writes.iter().cloned());
+                    } else {
+                        own.kept.extend(
+                            own.off
+                                .drain(..)
+                                .map(|line| format!("{line}: the QEMU board changes only an image whose writes are discarded")),
+                        );
+                    }
+                }
+            }
+        }
+        self.timeouts = Some(Timeouts { times, when, archive, own });
     }
 }
 
@@ -1774,8 +1836,24 @@ impl std::fmt::Display for BootPlan {
             Some(Ok(init)) => writeln!(f, "init      {init}")?,
             Some(Err(why)) => writeln!(f, "init      refused: {why}")?,
         }
-        if self.timeout_multiplier > 1 {
-            writeln!(f, "timeouts  Android's stretched {} times (+ ramdisk archive)", self.timeout_multiplier)?;
+        match &self.timeouts {
+            None => {}
+            Some(Timeouts { archive: Err(why), .. }) => writeln!(f, "timeouts  Android's stay as the image has them: {why}")?,
+            Some(Timeouts { times, when, own, .. }) => {
+                write!(f, "timeouts  Android's stretched {times} times{when} (+ ramdisk archive")?;
+                match own {
+                    Ok(own) => {
+                        for line in &own.off {
+                            write!(f, "; turned off in memory: {line}")?;
+                        }
+                        for why in &own.kept {
+                            write!(f, "; left as it is: {why}")?;
+                        }
+                    }
+                    Err(why) => write!(f, "; left as it is: {why}")?,
+                }
+                writeln!(f, ")")?;
+            }
         }
         writeln!(f, "cmdline   {}", self.cmdline)?;
         match &self.renderer {
@@ -3561,7 +3639,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(normal.initrd().expect("initrd").starts_with(&ramdisk));
         // A guest on an emulated CPU gets longer timeouts, right before the bootconfig.
         let mut slow = BootPlan::new(&avd, &Opts::default(), None);
-        slow.timeout_multiplier = 10;
+        slow.stretch_timeouts(10, "");
         let slow = slow.initrd().expect("initrd");
         let timeouts = emu_avd::slow_guest::archive(&ramdisk, 10).expect("read").expect("archive");
         assert_eq!(slow.len(), normal.initrd().expect("initrd").len() + timeouts.len());
@@ -3678,6 +3756,49 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert_eq!(first_stage_init(&s.env.load("phone").expect("load"), &plan.ramdisk, None), None);
     }
 
+    /// An image whose vendor partition sets the property itself, which init reads after the ramdisk's (#5297).
+    #[test]
+    fn longer_timeouts_turn_off_the_images_own_line() {
+        let s = sdk("own-timeouts");
+        let dir = s.root.join("sdk/system-images/android-36/default/x86_64");
+        std::fs::write(dir.join("ramdisk.img"), emu_avd::testing::ramdisk("", "")).expect("ramdisk");
+        let props = "ro.a=1\nro.hw_timeout_multiplier=3\n";
+        let img = emu_avd::testing::system_img_props(&dir, props, "ro.product.b=1\n");
+        let line = std::fs::read(&img).expect("image").windows(props.len()).position(|w| w == props.as_bytes()).expect("the file") + 7;
+        let avd = s.env.load("x86").expect("load");
+        let stretched = |avd: &Avd, opts: &Opts, times, board: Option<X86Board>| {
+            let mut p = BootPlan::new(avd, opts, None);
+            p.x86_board = board.or(p.x86_board);
+            p.stretch_timeouts(times, "");
+            let patch = p.disks.iter().find(|d| d.serial == "system").expect("system").patch.clone();
+            (p.to_string(), patch.map(|w| w.to_vec()), p.initrd().expect("initrd").len())
+        };
+        let turned_off = Some(vec![(line as u64, b"#".to_vec())]);
+        for board in [X86Board::Native, X86Board::Soft, X86Board::Qemu { kvm: true }, X86Board::Qemu { kvm: false }] {
+            let (plan, patch, _) = stretched(&avd, &Opts::default(), 10, Some(board));
+            assert_eq!(patch, turned_off, "{plan}");
+            assert!(plan.contains("stretched 10 times (+ ramdisk archive; turned off in memory: /vendor/build.prop's 3)"), "{plan}");
+        }
+        let (plan, patch, plain) = stretched(&avd, &Opts::default(), 1, None);
+        assert!(patch.is_none() && !plan.contains("timeouts"), "{plan}");
+        let as_shipped = Opts { unmodified_image: true, ..Opts::default() };
+        let (plan, patch, _) = stretched(&avd, &as_shipped, 10, None);
+        assert!(patch.is_none() && !plan.contains("timeouts"), "{plan}");
+
+        // What the guest writes to its own copy of the disk stays there, so QEMU gets no overlay; simee's boards read over it.
+        let writable = Opts { writable_system: true, ..Opts::default() };
+        let (plan, patch, _) = stretched(&avd, &writable, 10, Some(X86Board::Native));
+        assert_eq!(patch, turned_off, "{plan}");
+        let (plan, patch, _) = stretched(&avd, &writable, 10, Some(X86Board::Qemu { kvm: false }));
+        assert!(patch.is_none() && plan.contains("left as it is: /vendor/build.prop's 3: the QEMU board"), "{plan}");
+
+        // The ramdisk can't get the number: the image keeps its own.
+        std::fs::write(dir.join("ramdisk.img"), b"\x1f\x8b gzip").expect("ramdisk");
+        let (plan, patch, _) = stretched(&avd, &Opts::default(), 10, None);
+        assert!(patch.is_none() && plan.contains("timeouts  Android's stay as the image has them"), "{plan}");
+        assert!(plain > 0);
+    }
+
     /// Everything that emu changes by itself is there in the first plan and gone from the second, with the flag or the AVD's setting.
     #[test]
     fn an_unmodified_image_boots_with_nothing_of_it_changed() {
@@ -3791,14 +3912,22 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
 
     #[test]
     fn a_dry_run_says_how_far_androids_timeouts_are_stretched() {
-        let said = |var, software, accel| timeouts_line(var, software, accel).expect("a good value").unwrap_or_default();
+        let s = sdk("dry-timeouts");
+        std::fs::write(s.root.join("sdk/system-images/android-36/google_apis/arm64-v8a/ramdisk.img"), emu_avd::testing::ramdisk("", ""))
+            .expect("ramdisk");
+        let said = |var, software, accel| {
+            let (times, when) = timeouts_of(var, software, accel).expect("a good value");
+            let mut p = plan(&s, "phone");
+            p.stretch_timeouts(times, when);
+            p.to_string().lines().find(|l| l.starts_with("timeouts")).unwrap_or_default().to_string()
+        };
         for software in [false, true] {
-            assert!(said(Some("3"), software, None).contains("stretched 3 times"), "{software}");
+            assert!(said(Some("3"), software, None).contains("stretched 3 times (+ ramdisk archive"), "{software}");
             assert_eq!(said(Some("1"), software, None), "");
-            assert!(timeouts_line(Some("0"), software, None).is_err(), "the boot refuses it too");
+            assert!(timeouts_of(Some("0"), software, None).is_err(), "the boot refuses it too");
         }
         assert_eq!(said(None, false, None), "");
-        assert!(said(None, true, Some(false)).ends_with("stretched 10 times"));
+        assert!(said(None, true, Some(false)).contains("stretched 10 times (+"));
         assert!(said(None, true, None).contains("10 times if the guest's CPU is emulated"));
         assert_eq!(said(None, true, Some(true)), "", "KVM or no boot");
     }

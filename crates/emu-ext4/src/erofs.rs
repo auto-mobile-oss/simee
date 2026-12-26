@@ -210,6 +210,44 @@ impl<'a> Editor<'a> {
         self.data(&ino)
     }
 
+    /// Where `len` bytes of the regular file `path` from byte `at` lie in the filesystem, as
+    /// [`crate::read::Reader::byte_runs`] says it: (offset from the filesystem's start, length)
+    /// runs in file order. A compressed file's bytes have no place of their own, which is an error,
+    /// and so is a place in the superblock's block, whose checksum a write there would break. Says
+    /// where the image has them: a file added here isn't in it yet.
+    pub fn byte_runs(&self, path: &str, at: u64, len: u64) -> io::Result<Vec<(u64, u64)>> {
+        let ino = self.lookup(path)?;
+        if ino.mode & S_IFMT != S_IFREG {
+            return Err(bad(format!("{path} is not a regular file")));
+        }
+        let end =
+            at.checked_add(len).filter(|&e| e <= ino.size).ok_or_else(|| bad(format!("{path}: bytes {at}+{len} are past its end")))?;
+        // The bytes in whole blocks, and where the rest is.
+        let (full, tail_at) = match ino.layout() {
+            LAYOUT_FLAT_PLAIN => (ino.size, 0),
+            LAYOUT_FLAT_INLINE => {
+                let tail = math::inline_tail(ino.at, ino.head as u64, ino.xattrs as u64, ino.size, self.block)
+                    .ok_or_else(|| bad("an inline tail crosses a block"))?;
+                (tail.full, tail.tail_at)
+            }
+            other => return Err(unsupported(format!("{path} is compressed or in chunks (EROFS data layout {other})"))),
+        };
+        let mut out = Vec::new();
+        if at < full {
+            out.push((self.data_start(&ino)? + at, end.min(full) - at));
+        }
+        if end > full {
+            out.push((tail_at + (at.max(full) - full), end - at.max(full)));
+        }
+        out.retain(|r| r.1 > 0);
+        for &(off, n) in &out {
+            if off < self.block || math::read_range(off, n, self.len).is_none() {
+                return Err(bad(format!("{path}: bytes {off}+{n} are the superblock's or past the partition")));
+            }
+        }
+        Ok(out)
+    }
+
     /// Adds the regular file `dir/name` holding `data`.
     pub fn add_file(&mut self, dir: &str, name: &str, data: &[u8]) -> io::Result<()> {
         if name.is_empty() || name.len() > 255 || name.contains('/') || name == "." || name == ".." {
