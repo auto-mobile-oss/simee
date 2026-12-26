@@ -3239,14 +3239,23 @@ fn camera_target(d: &Device) -> crate::camera::IosTarget {
 /// How a simulator's camera feed hands frames to a shim of protocol 2 (#679): the shim checks a
 /// Mach name in to the device's launchd_sim, found here through the simulator service, and each
 /// frame goes across as an IOSurface from a ring the shim's buffers keep in use until it lets go.
-/// Devices of the default set only: another set's device gets bytes, as does a host where the
-/// lookup is missing (`Error::Unavailable`).
-pub(crate) fn camera_surfaces(udid: &str) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>> {
-    Some(Arc::new(CameraSurfaces { udid: udid.to_owned() }))
+/// `data_dir`, the device's, says which device set to find it in (#3279). A host where the lookup is
+/// missing (`Error::Unavailable`) sends bytes.
+pub(crate) fn camera_surfaces(udid: &str, data_dir: &Path) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    Some(Arc::new(CameraSurfaces { udid: udid.to_owned(), set: camera_set(data_dir, home.as_deref()) }))
+}
+
+/// The device set (`<set>/<udid>/data`) of the simulator whose data directory is `data_dir`; `None`:
+/// the default one.
+fn camera_set(data_dir: &Path, home: Option<&Path>) -> Option<String> {
+    let set = data_dir.parent()?.parent()?;
+    (!sim_core::device::is_default_device_set(set, home)).then(|| set.to_str().map(str::to_owned)).flatten()
 }
 
 struct CameraSurfaces {
     udid: String,
+    set: Option<String>,
 }
 
 /// Surfaces a shim may hold at once before frames are dropped: the newest it keeps, the one it
@@ -3256,7 +3265,7 @@ const CAMERA_SURFACES: usize = 8;
 impl sim_camera::feed::SurfaceLink for CameraSurfaces {
     fn open(&self, name: &str) -> sim_camera::Result<Box<dyn sim_camera::feed::SurfaceSink>> {
         let unavailable = |e: sim_coresim::Error| sim_camera::Error::Missing(format!("camera surfaces for {}: {e}", self.udid));
-        let ctx = Context::open(None).map_err(unavailable)?;
+        let ctx = Context::open(self.set.as_deref()).map_err(unavailable)?;
         let port = ctx.device(&self.udid).and_then(|d| d.look_up_port(name)).map_err(unavailable)?;
         Ok(Box::new(CameraSink {
             outbox: sim_coresim::SurfaceOutbox::from_send_right(port),
@@ -8211,6 +8220,15 @@ mod tests {
         fn lost(&self) -> Result<Vec<String>, String> {
             Ok(Vec::new())
         }
+    }
+
+    #[test]
+    fn a_camera_feed_finds_its_simulator_in_the_set_its_data_is_in() {
+        let home = Path::new("/Users/me");
+        let data = |set: &str| Path::new(set).join("0A0B/data");
+        assert_eq!(camera_set(&data("/Users/me/Library/Developer/CoreSimulator/Devices"), Some(home)), None);
+        assert_eq!(camera_set(&data("/farm/sims"), Some(home)).as_deref(), Some("/farm/sims"));
+        assert_eq!(camera_set(Path::new("/"), Some(home)), None);
     }
 
     #[test]

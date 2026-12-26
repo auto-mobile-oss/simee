@@ -363,7 +363,7 @@ impl Ios {
         };
         let log: Arc<Mutex<Vec<String>>> = Arc::default();
         let feed_log = log.clone();
-        let feeds = Arc::new(Feeds::new(move |_: &str, path: &Path, source: sim_camera::SourceSpec| {
+        let feeds = Arc::new(Feeds::new(move |_: &str, path: &Path, _: Option<&Path>, source: sim_camera::SourceSpec| {
             std::fs::write(path, b"").map_err(|e| e.to_string())?;
             feed_log.lock().expect("log").push(format!("serve {source} on {}", path.display()));
             Ok(Box::new(FakeFeed { path: path.to_owned(), source: Mutex::new(source.to_string()), log: feed_log.clone() })
