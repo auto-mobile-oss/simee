@@ -432,6 +432,8 @@ KNOWN = {"bootanimation-mutex": "QEMU has, in other runs"}
 # fails, on KVM too: then the fix doesn't hold. Only the control without KVM, which is going away, is let off.
 FIXED = ("vulkan-order",)
 STRETCH = 10
+# What a slow CPU alone can cause. That QEMU, as slow, has it too is named, and excuses nothing: only KVM does.
+TIMED = ("anr", "service-timeout")
 # As scripts/ci/x86-native-soak.sh allows. The translator's code cache, which fills, is a column of its own (code_mib).
 SLACK = {"memory": ("other_mib", 64, " MiB"), "threads": ("threads", 8, ""), "held-files": ("files", 25, "")}
 # A renderer and an allocator warm up for longer than that: in 20 minutes KVM's own memory grew by 78 MiB.
@@ -795,7 +797,7 @@ def soak(paths, runs):
         if e.rule == "answers":
             # A device lost for minutes: how often a control loses one is nowhere counted, so it excuses none.
             return True
-        same_too = {k.arm for k in twins(e) if excuses(k.arm)}
+        same_too = {k.arm for k in twins(e) if excuses(k.arm) and (k.arm == "kvm" or e.rule not in TIMED)}
         return e.rule not in KNOWN and all(oftener(tries(e.rule, e.arm), tries(e.rule, a)) for a in same_too)
 
     def among(rule, arm):

@@ -268,8 +268,8 @@ class Soak(Case):
         self.shard("qemu", logcat="".join(lines).replace(" 933", " 940").replace("22233", "21000"))
         self.shard("soft", logcat="".join(lines))
         code, out = self.check("soak")
-        self.assertEqual(code, 0, out)
-        self.assertIn("| seen | service-timeout | soft | 1 |", out)
+        self.assertEqual(code, 1, out)
+        self.assertIn("| **FAIL** | service-timeout | soft | 1 |", out)
         self.assertIn("| qemu x1 |", out)
 
     def test_bluetooths_controller_is_late(self):
@@ -291,6 +291,18 @@ class Soak(Case):
         code, out = self.check("soak")
         self.assertEqual(code, 1, out)
         self.assertEqual(self.row(out, "**vulkan-order**").count("**FAIL**"), 1)
+
+    def test_an_anr_that_only_qemu_has_too_fails_and_is_named(self):
+        self.shard("kvm")
+        self.shard("qemu", logcat=real("soft-anr.logcat"))
+        self.shard("soft", logcat=real("soft-anr.logcat"))
+        code, out = self.check("soak")
+        self.assertEqual(code, 1, out)
+        self.assertIn("**FAIL**", self.row(out, "**anr**"))
+        self.assertRegex(out, r"\| \*\*FAIL\*\* \| anr \| soft \|.*\| qemu x\d+ \|")
+        shutil.rmtree(self.dir / "logs-kvm-1")
+        self.shard("kvm", logcat=real("soft-anr.logcat"))
+        self.assertEqual(self.check("soak")[0], 0)
 
     def test_three_times_the_timeouts_excuse_no_anr(self):
         self.shard("kvm", timeouts=3)
