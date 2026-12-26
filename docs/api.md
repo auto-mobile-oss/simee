@@ -264,6 +264,14 @@ captures the default display, while native captures the outer screen. `help` lis
 `"missing"` a path that has an issue and no code yet). A route of a method that has one path
 refuses `backend`: Android's `screenshot` with `display: car` is the head unit's.
 
+**Displays an app creates (Android, #4101).** `screen`, `screenshot`, `tap` and `swipe` also take the key of a display
+an app made or of a developer overlay display: `virtual:<package>:<name>` (`virtual:com.example.app:Second screen`) or
+`overlay:<n>` (`overlay` alone when there is one). `observe {display: "all"}` gives each display's `key`, and an unknown key's
+error lists the ones there are. The key names the same display after the app makes it again, when its id has changed.
+Points and sizes are that display's own pixels. Native goes through the guest agent (API 30 and later; private displays
+too); stock is `input touchscreen -d` and `screencap -d`, and on Android 11 `screencap` has no id for these displays, so a stock
+screenshot says to use native. Other methods refuse the key.
+
 | Method | Android native | Android stock | iOS native | iOS stock |
 | --- | --- | --- | --- | --- |
 | `screenshot` | the console's `screenshot` | `adb exec-out screencap -p` | the framebuffer | `xcrun simctl io screenshot` |
@@ -552,7 +560,8 @@ simee explore emulator-5554 com.example.app --mode validate         # do the kno
 
 - **`explore` really presses.** A button that sends, buys or deletes does so: use a test account, or `--dry-run`
   first, which lists what would be pressed. It leaves text fields and switches alone, accepts permission prompts,
-  goes back from a screen with nothing left, and starts the app again when a press leaves it.
+  goes back from a screen with nothing left, and starts the app again when a press leaves it. On Android it puts an
+  open keyboard away first; it never presses one.
 - **To learn from your own calls instead**, `nav_graph {action: "record"}` keeps where each `tap`, `swipe`,
   `button`, `key`, `open_url` and `launch` sent to the device led, until `stop`. Each takes two or three screen reads longer.
 - **A screen's id is a name simee read off it**: its title, its selected tab or its activity. It is a guess, in
@@ -581,7 +590,7 @@ an element", and may name a field by the caption before it.
 
 | `kind` | What it is | How it is set |
 | --- | --- | --- |
-| `text` | A text field | Its text is replaced; an empty `value` clears it. |
+| `text` | A text field, or a chip that opens one where it stands (the hour and minute of Android's time picker) | Its text is replaced; an empty `value` clears it. A chip is tapped first. |
 | `switch` | A switch, checkbox or radio button, with `selected` | Tapped when it is in the other state. |
 | `wheel` | An iOS picker wheel | Turned a row at a time until it names `value`. |
 | `menu` | A spinner, a menu, or anything else that opens on a tap | Opened, and the choice with exactly that text tapped; a long list is scrolled. |

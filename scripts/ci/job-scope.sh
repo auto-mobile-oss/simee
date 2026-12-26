@@ -38,12 +38,16 @@ report() {
   esac
 }
 
+# The jobs `mek-route` answers for (scripts/ci/mek-route.sh): it waited for mek's checks before JOB could start, so a
+# JOB that starts is one mek had no answer for, and it runs as if mek didn't own it.
+routed() { [[ -n $1 && -n $(bash "$(dirname "${BASH_SOURCE[0]}")/mek-route.sh" --checks "$1") ]]; }
+
 # Whether `ci-ok` must take mek's whole verdict: MEK_JOBS hands over a job with no report of its own, or `all`.
 verdict_needed() {
   local j
   [[ -n ${MEK_JOBS:-} ]] || return 1
   for j in ${MEK_JOBS//,/ }; do
-    [[ $j == all || -z $(report "$j") ]] && return 0
+    [[ $j == all ]] || { [[ -z $(report "$j") ]] && ! routed "$j"; } && return 0
   done
   return 1
 }
@@ -53,7 +57,7 @@ verdict_needed() {
 # on its own: that job's steps stay on for the scope, and the end of this file asks mek's check whether they can go.
 decide() {
   local job=$1 scopes=$2 tests
-  if owned "$job" && [[ -z $(report "$job") ]]; then
+  if owned "$job" && [[ -z $(report "$job") ]] && ! routed "$job"; then
     echo false
     return
   fi
@@ -144,7 +148,7 @@ if owned "$job" && [[ -n $(report "$job") && $run == true ]]; then
       run=false rc=1
       ;;
   esac
-elif owned "$job"; then
+elif owned "$job" && ! routed "$job"; then
   echo "::notice::mek owns $job on pull requests (MEK_JOBS): its steps are skipped and ci-ok takes mek's verdict" >&2
 fi
 {

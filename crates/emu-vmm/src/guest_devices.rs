@@ -103,7 +103,11 @@ pub(crate) fn virtio(cfg: &MachineConfig, slots: &mut Slots) -> Result<()> {
             "the network is link only",
         )
     };
-    slots[slots::NET as usize] = Some(Box::new(virtio::net::Net::new(net)));
+    if cfg.ethernet {
+        slots[slots::NET as usize] = Some(Box::new(virtio::net::Net::new(net)));
+    } else {
+        cfg.redirects.no_nat();
+    }
     // Wi-Fi: the radio, its access point and the AP's own NAT, which gets the Wi-Fi network's
     // address (10.0.2.16, from the AP's DHCP) on the same 10.0.2.0/24 as eth0's.
     if cfg.wifi {
@@ -274,6 +278,7 @@ mod tests {
             network: Arc::default(),
             nat_flows: Arc::default(),
             redirects: Arc::default(),
+            ethernet: true,
             sdk_socket: None,
             net_segment: None,
             wifi: false,
@@ -316,6 +321,13 @@ mod tests {
     #[test]
     fn a_config_that_asks_for_nothing_gets_consoles_and_a_nic() {
         assert_eq!(devices_of(&config()), [(slots::VPORTS, CONSOLE), (slots::NET, NET)]);
+    }
+
+    #[test]
+    fn without_ethernet_wifi_is_the_only_nic() {
+        let nics = |cfg: &MachineConfig| devices_of(cfg).into_iter().filter(|(_, id)| [NET, WIFI].contains(id)).collect::<Vec<_>>();
+        assert_eq!(nics(&MachineConfig { wifi: true, ethernet: false, ..config() }), [(slots::WIFI, WIFI)]);
+        assert_eq!(nics(&MachineConfig { wifi: true, ..config() }), [(slots::WIFI, WIFI), (slots::NET, NET)]);
     }
 
     #[test]

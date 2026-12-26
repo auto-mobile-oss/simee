@@ -50,6 +50,15 @@ pub enum Stream {
 }
 
 impl Stream {
+    /// What has arrived, left where it is (a proxy's answer ends before the server's first bytes).
+    pub fn peek(&self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Stream::Tcp(s) => s.peek(buf),
+            #[cfg(unix)]
+            Stream::Unix(_) => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         match self {
             Stream::Tcp(s) => s.shutdown(how),
@@ -214,9 +223,18 @@ impl Resolver {
         Resolver { dns, cached: None, read_at: None }
     }
 
-    pub fn server(&mut self) -> Option<SocketAddr> {
+    /// How many addresses the guest reaches resolvers at.
+    pub fn count(&self) -> usize {
         match &self.dns {
-            Dns::Fixed(a) => Some(*a),
+            Dns::Fixed(servers) => servers.len(),
+            Dns::System => 1,
+        }
+    }
+
+    /// The `i`th resolver.
+    pub fn server(&mut self, i: usize) -> Option<SocketAddr> {
+        match &self.dns {
+            Dns::Fixed(servers) => servers.get(i).copied(),
             Dns::System => {
                 if self.read_at.is_none_or(|t| t.elapsed() >= REREAD) {
                     self.read_at = Some(Instant::now());
