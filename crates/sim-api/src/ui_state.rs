@@ -708,14 +708,8 @@ fn on_or_off(v: &str) -> bool {
 /// The text field with the focus where the chip `at` was.
 fn opened_in<'a>(frame: &'a ObserveFrame, at: &Spot<'_>) -> Option<&'a Node> {
     let root = frame.windows.iter().find(|w| w.id == at.window)?.root.as_ref()?;
-    root.walk().into_iter().find(|n| {
-        let b = &n.bounds;
-        let (x, y) = (i64::from(b.x), i64::from(b.y));
-        n.role == Role::TextField
-            && flag(n, "focused")
-            && (x..x + i64::from(b.width)).contains(&at.point.0)
-            && (y..y + i64::from(b.height)).contains(&at.point.1)
-    })
+    let (x, y) = (i32::try_from(at.point.0).ok()?, i32::try_from(at.point.1).ok()?);
+    root.walk().into_iter().find(|n| n.role == Role::TextField && flag(n, "focused") && n.bounds.is_some_and(|b| b.contains(x, y)))
 }
 
 /// Where to tap for the choice `want` of a picker just opened over `before`: what wasn't there
