@@ -192,11 +192,14 @@ class Use:
         self.cpus = 4
         self.samples, self.notes, self.broken = [], {}, []
         self.round = 0
+        # Before each row's name.
+        self.about_row = ""
         OUT.mkdir(exist_ok=True)
 
     # What was measured.
 
     def add(self, arm, what, value):
+        what = self.about_row + what
         self.samples.append((self.round, arm, what, value))
         with (OUT / "samples.tsv").open("a") as to:
             to.write(f"{self.round}\t{arm}\t{what}\t{value}\n")
@@ -465,6 +468,24 @@ class Use:
         self.add(arm, "the host's own other guests took, s of CPU", steal() - self.steal_began)
         self.stop(arm)
 
+    def part_intel(self, arm, name):
+        """With 1 vCPU and then with 4, on the same host: `short` and the loads that run long. `run` looks at whose CPU the host has."""
+        for self.cpus in 1, 4:
+            self.about_row = f"{self.cpus} vCPU{'s' * (self.cpus > 1)}: "
+            self.part_ab(arm, f"{name}-{self.cpus}", 3)
+        self.about_row = ""
+
+    part_amd = part_intel
+
+    def runs_long(self, arm):
+        data = Path(os.environ["RUNNER_TEMP"]) / "64m"
+        if not data.exists():
+            data.write_bytes(os.urandom(64 << 20))
+        self.transfer(arm, "adb push, MiB/s", "push", str(data), "/data/local/tmp/64m")
+        self.transfer(arm, "adb pull, MiB/s", "pull", "/data/local/tmp/64m", str(data) + ".back")
+        # As much for every arm: what was compiled before has no part in it.
+        self.trying(arm, "dex2oat", lambda: self.compile(arm, "dex2oat: the launcher to `speed`, s", "speed", "com.android.launcher3"))
+
     def part_one(self, arm, name):
         """`short` with one vCPU."""
         self.cpus = 1
@@ -511,6 +532,8 @@ class Use:
                 self.add(arm, f"{what}: host CPU, ms", (cpu_seconds(self.emu.pid) - used) * 1000 / n)
 
             self.trying(arm, what, run)
+        if self.part in ("intel", "amd"):
+            self.runs_long(arm)
         java_runs = (("ART's interpreter alone", "-Xusejit:false", 6), ("as it is", "", 1), ("as it is, 6 passes", "", 6))
         for what, flags, passes in () if commands else java_runs:
             def passes_of(what=what, flags=flags, passes=passes):
@@ -741,18 +764,18 @@ class Use:
         self.trying(arm, "install", lambda: install("adb install of a 4 MB app, s", "killprofile-fixture-debug", 3))
         self.trying(arm, "install", lambda: install("adb install of a 39 MB app, s", "playground-app-debug", 2))
 
-        def compile(what, mode, package):
-            began = time.monotonic()
-            said = shell(f"cmd package compile -v -m {mode} -f {package}", timeout=900)
-            took = time.monotonic() - began
-            self.add(arm, what, took)
-            # What dex2oat itself says of each file it compiled.
-            say(f"{arm} {package}: {' '.join(said.split())[:900]}")
-            if "Final Status: PERFORMED" not in said:
-                raise RuntimeError(said.strip()[-200:])
+        self.trying(arm, "dex2oat", lambda: self.compile(arm, "dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s", "speed", FIXTURE))
+        self.trying(arm, "dex2oat", lambda: self.compile(arm, "dex2oat: the launcher to `speed`, s", "speed", "com.android.launcher3"))
 
-        self.trying(arm, "dex2oat", lambda: compile("dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s", "speed", FIXTURE))
-        self.trying(arm, "dex2oat", lambda: compile("dex2oat: the launcher to `speed`, s", "speed", "com.android.launcher3"))
+    def compile(self, arm, what, mode, package):
+        began = time.monotonic()
+        said = shell(f"cmd package compile -v -m {mode} -f {package}", timeout=900)
+        took = time.monotonic() - began
+        self.add(arm, what, took)
+        # What dex2oat itself says of each file it compiled.
+        say(f"{arm} {package}: {' '.join(said.split())[:900]}")
+        if "Final Status: PERFORMED" not in said:
+            raise RuntimeError(said.strip()[-200:])
 
     # Where the time goes.
 
@@ -826,6 +849,15 @@ class Use:
                 self.api.close()
             lines = self.log.read_text(errors="replace").splitlines()
             print(f"\n=== COUNT {arm} {what}", *[x for x in lines if x.startswith("count: vcpu")], "=== END", sep="\n", flush=True)
+
+    def part_count1(self, arm, name):
+        """`count` with one vCPU."""
+        self.cpus = 1
+        self.part_count(arm, name)
+
+    def window_launcher2oat(self, arm):
+        """dex2oat of the launcher to `speed`, which is 11 to 14 s of the same program."""
+        shell("cmd package compile -m speed -f com.android.launcher3", timeout=900)
 
     def window_idle(self, arm):
         time.sleep(max(60, self.completed + 300 - time.monotonic()))
@@ -907,11 +939,19 @@ class Use:
                 self.window(arm, f"load-{self.round}", name.strip(), lambda name=name: self.lines(arm, "load", f"/data/local/tmp/load '{name.strip()}'", ", ns"))
 
     def run(self):
+        if (vendor := {"intel": "GenuineIntel", "amd": "AuthenticAMD"}.get(self.part)) and vendor not in Path("/proc/cpuinfo").read_text():
+            sys.exit(f"this host has {cpu_model()}: run the job again for another one")
         self.prepare()
         for self.round in range(1, self.rounds + 1):
             for arm in self.arms if self.round % 2 else reversed(self.arms):
                 getattr(self, f"part_{self.part}")(arm, f"{self.part}-{arm}-{self.round}")
             self.table()
+        if self.part in ("intel", "amd") and self.set["windows"]:
+            # Which blocks ran, for those that count; no figure of time comes from these boots.
+            counting = [a for a in self.set["loads"].split(",") if a]
+            for arm in counting:
+                for self.cpus in 1, 4:
+                    self.part_count(arm, f"count-{arm}-{self.cpus}")
 
 
 def cpu_model():
