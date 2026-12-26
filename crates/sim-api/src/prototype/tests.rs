@@ -642,7 +642,7 @@ fn what_a_prototype_asks_of_the_host_is_answered_between_calls() {
         for mut c in server.incoming().flatten() {
             // The whole request is one small write.
             let _ = std::io::Read::read(&mut c, &mut [0; 4096]);
-            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"cats\":[1]}");
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n{\"cats\":[1]}");
         }
     });
     let (tell, told) = std::sync::mpsc::channel();
