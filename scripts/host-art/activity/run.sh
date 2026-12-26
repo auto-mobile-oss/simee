@@ -3,9 +3,9 @@
 #
 #   scripts/host-art/activity/run.sh <system.img> <apk> <activity class> <out> [--tap TEXT]...
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd)
+me=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=../lib.sh
-. "$here/../lib.sh"
+. "$me/../lib.sh"
 img=$1 apk=$(realpath "$2") activity=$3
 mkdir -p "$4"
 result=$(realpath "$4")
@@ -13,11 +13,11 @@ shift 4
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/simee/host-art
 hart_fetch "$cache"
 fw=$cache/framework-35
-[[ -s $fw/bootclasspath.txt ]] || "$here/../extract-framework.sh" "$img" "$fw"
+[[ -s $fw/bootclasspath.txt ]] || "$me/../extract-framework.sh" "$img" "$fw"
 # The class lists host_test pins for this release, instead of finding them one process at a time.
 mkdir -p "$cache/setup-35"
 data=$(cd "$(dirname "$HART_NATIVE")/../.." && pwd)
-python3 -I - "$here/../../../crates/sim-core/src/host_art.rs" "$data" "$cache/setup-35/layoutlib-flags" <<'PY'
+python3 -I - "$me/../../../crates/sim-core/src/host_art.rs" "$data" "$cache/setup-35/layoutlib-flags" <<'PY'
 import glob, re, sys
 source, data, out = sys.argv[1:]
 profile = open(source).read().split("static API_35: ApiProfile", 1)[1].split("\n};", 1)[0]
@@ -27,9 +27,9 @@ open(out, "w").write(f"-Dicu.data.path={icu} -Dkeyboard_paths={data}/keyboards/G
 PY
 hart_setup "$HART_ART" "$fw" "$HART_ANDROID_ALL" "$cache/setup-35" "$HART_NATIVE"
 java_home=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.home = //p')
-cc -shared -fPIC -O1 -I"$java_home/include" -I"$java_home/include/linux" -o "$cache/libnoop.so" "$here/noop.c"
+cc -shared -fPIC -O1 -I"$java_home/include" -I"$java_home/include/linux" -o "$cache/libnoop.so" "$me/noop.c"
 start=$(date +%s%N)
 status=0
-hart_main "$here/ActivityProof.dex" simee.host.ActivityProof "$cache/libnoop.so" "$apk" "$activity" "$result" "$@" || status=$?
+hart_main "$me/ActivityProof.dex" simee.host.ActivityProof "$cache/libnoop.so" "$apk" "$activity" "$result" "$@" || status=$?
 echo "process: $((($(date +%s%N) - start) / 1000000)) ms, exit $status"
 exit "$status"
