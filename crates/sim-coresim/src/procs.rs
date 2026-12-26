@@ -501,6 +501,39 @@ pub fn sockets(pid: i32) -> Vec<Socket> {
     fds(pid).into_iter().filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_SOCKET as u32).filter_map(|f| socket(pid, f.proc_fd)).collect()
 }
 
+/// The paths of the files `pid` has open, by fd. A file since deleted or outside UTF-8 is left out.
+pub fn open_files(pid: i32) -> Vec<String> {
+    fds(pid).into_iter().filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32).filter_map(|f| vnode_path(pid, f.proc_fd)).collect()
+}
+
+fn vnode_path(pid: i32, fd: i32) -> Option<String> {
+    let mut info = std::mem::MaybeUninit::<VnodeFdinfoWithPath>::zeroed();
+    let size = size_of::<VnodeFdinfoWithPath>() as i32;
+    // SAFETY: `info` is a writable vnode_fdinfowithpath (its size checked below), `size` bytes, what
+    // this flavor fills.
+    let n = unsafe { libc::proc_pidfdinfo(pid, fd, PROC_PIDFDVNODEPATHINFO, info.as_mut_ptr().cast(), size) };
+    if n != size {
+        return None;
+    }
+    // SAFETY: zeroed and filled by a call that wrote the whole struct; plain data.
+    let info = unsafe { info.assume_init() };
+    let path: Vec<u8> = info.path.iter().copied().take_while(|b| *b != 0).collect();
+    String::from_utf8(path).ok().filter(|p| !p.is_empty())
+}
+
+/// `PROC_PIDFDVNODEPATHINFO` and `struct vnode_fdinfowithpath` (`sys/proc_info.h`; libc doesn't name
+/// them): the file and vnode records, then the path, NUL-terminated.
+const PROC_PIDFDVNODEPATHINFO: i32 = 2;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VnodeFdinfoWithPath {
+    records: [u64; 22],
+    path: [u8; libc::MAXPATHLEN as usize],
+}
+
+const _: () = assert!(size_of::<VnodeFdinfoWithPath>() == 1200);
+
 fn fds(pid: i32) -> Vec<libc::proc_fdinfo> {
     // SAFETY: a null buffer asks for the size the list needs.
     let estimate = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
