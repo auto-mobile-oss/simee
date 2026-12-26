@@ -1615,7 +1615,7 @@ internal constructor(
     var actions: List<String>? = null
 
     val extrasMap = extractExtras(node)
-    val testTag = extractTestTag(extrasMap)
+    val testTag = context.budget.testTags.read(node, extrasMap)
     val semanticLinks = if (node.isPassword) null else semanticLinksFromText(node.text)
 
     // Check direct APIs if available (API 30+) with an extras fallback for Compose on API < 30
@@ -1887,29 +1887,8 @@ internal constructor(
     return map.ifEmpty { null }
   }
 
-  private fun extractTestTag(extras: Map<String, String>?): String? = testTagFromExtras(extras)
-
-  internal fun testTagFromExtras(extras: Map<String, String>?): String? {
-    if (extras.isNullOrEmpty()) return null
-
-    val candidates =
-      listOf(
-        "androidx.compose.ui.semantics.testTag",
-        "androidx.compose.ui.semantics.TestTag",
-        "androidx.compose.ui.testTag",
-        "testTag",
-        "test-tag",
-      )
-
-    for (key in candidates) {
-      val value = extras[key]
-      if (!value.isNullOrBlank()) {
-        return value
-      }
-    }
-
-    return extras.entries.firstOrNull { it.key.contains("testtag", ignoreCase = true) }?.value
-  }
+  internal fun testTagFromExtras(extras: Map<String, String>?): String? =
+    TestTagReader.fromExtras(extras)
 
   internal data class ApiGatedNodeFields(
     val uniqueId: String?,
@@ -2196,7 +2175,7 @@ internal constructor(
 
       // Extract basic info about the focused element
       val extrasMap = extractExtras(focusedNode)
-      val testTag = extractTestTag(extrasMap)
+      val testTag = TestTagReader().read(focusedNode, extrasMap)
 
       val stateDescription: String? = extractStateDescription(focusedNode, extrasMap)
       // AccessibilityNodeInfo.getHintText requires API 26 (minSdk is 24)
@@ -2280,6 +2259,7 @@ internal constructor(
         accessibilityFocusedNode,
         focusableElements,
         truncationReasons,
+        TestTagReader(),
       ),
     )
 
@@ -2313,6 +2293,7 @@ internal constructor(
       findAccessibilityFocus(windows, activeWindowRoot, searchAllWindows = true)
     val focusableElements = mutableListOf<UIElementInfo>()
     val truncationReasons = linkedSetOf<String>()
+    val testTags = TestTagReader()
     try {
       for (window in windows.sortedBy { it.layer }) {
         val root = readWindow(window, { it.root }, discard = { it?.recycle() }) ?: continue
@@ -2325,6 +2306,7 @@ internal constructor(
               accessibilityFocusedNode,
               focusableElements,
               truncationReasons,
+              testTags,
             ),
           )
         } finally {
@@ -2351,6 +2333,7 @@ internal constructor(
     val accessibilityFocusedNode: AccessibilityNodeInfo?,
     val result: MutableList<UIElementInfo>,
     val truncationReasons: MutableSet<String>,
+    val testTags: TestTagReader,
   )
 
   private fun collectFocusableElements(
@@ -2411,7 +2394,7 @@ internal constructor(
 
     if (isFocusable || isCurrentlyFocused) {
       // Extract element info for focusable elements
-      val elementInfo = extractSimpleElementInfo(node, context.accessibilityFocusedNode)
+      val elementInfo = extractSimpleElementInfo(node, context.accessibilityFocusedNode, context.testTags)
       if (elementInfo != null) {
         context.result.add(elementInfo)
       }
@@ -2449,6 +2432,7 @@ internal constructor(
   private fun extractSimpleElementInfo(
     node: AccessibilityNodeInfo,
     accessibilityFocusedNode: AccessibilityNodeInfo?,
+    testTags: TestTagReader,
   ): UIElementInfo? {
     return try {
       val bounds = Rect()
@@ -2456,7 +2440,7 @@ internal constructor(
       val elementBounds = ElementBounds(bounds)
 
       val extrasMap = extractExtras(node)
-      val testTag = extractTestTag(extrasMap)
+      val testTag = testTags.read(node, extrasMap)
 
       // Check if this node is the focused one
       val isAccessibilityFocusedBool =

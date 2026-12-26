@@ -1397,8 +1397,17 @@ impl Watch {
     }
 
     /// Logs the exchanges that finished and hands an open WebSocket's news (`ws`, from the watcher
-    /// under its lock) to its flow.
+    /// under its lock) to its flow. A decrypted request clears its host's strikes here, before its
+    /// flow is logged, not when its connection ends: a kept-alive one stays open while the app's
+    /// preconnects come and go, and they would pin the host.
     fn log(&self, s: &Shared, done: Vec<crate::capture::Exchange>, ws: Option<crate::ws::Delta>, now: Instant) {
+        #[cfg(feature = "inspect")]
+        if !done.is_empty()
+            && self.inspect == "decrypted"
+            && let Some(ins) = s.inspector()
+        {
+            ins.forgive(&self.host);
+        }
         for x in done {
             let open = x.ws_open;
             let seq = s.record_at(self.flow_of(x, now), Some(self.generation));

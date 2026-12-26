@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** no: a physical device isn't an AVD: simee creates, boots and manages only its own emulator images
 - **MCP toolsets:** `lifecycle`
-- **Parameters:** `device; iOS: set?`
+- **Parameters:** `device; iOS: backend?(auto|native|stock), set?`
 
 Delete a device. Every link it is in goes first (each peer's copy, CoreSimulator's pair), so none is left broken: returns null, or `unlinked` (the link ids) and `teardown` as `unlink` returns them when it had links; an unlink that fails leaves the device in place
