@@ -2600,7 +2600,9 @@ struct AngleImage {
     /// Display glasses (the `ai-glasses` tag): what they show is the phone's stream, decoded
     /// into YUV buffers and drawn with GL, which their ANGLE can't sample (see [`default_egl`]).
     glasses: bool,
-    /// Android Automotive: API 34's draws right on its ANGLE on x86-64 Linux ([`CAR_34_ON_ANGLE`]).
+    /// Android Automotive without the Play Store: API 34's draws right on its ANGLE on x86-64 Linux
+    /// ([`CAR_34_ON_ANGLE`]). The Play Store image's vendor partition is EROFS, which no vendor fix is
+    /// written to, so videos don't play on it.
     car: bool,
     /// A build whose guest Vulkan driver can't import BGRA_8888 by external format
     /// ([`VK_BGRA_BROKEN_BUILDS`]), so SurfaceFlinger's RenderEngine stays on Skia GL.
@@ -2613,7 +2615,7 @@ impl AngleImage {
             virtual_queue: avd.image_feature("VulkanVirtualQueue") == Some(true),
             guest_angle: avd.image_feature("GuestAngle") == Some(true),
             glasses: avd.image_tags().split(',').any(|t| t.trim() == "ai-glasses"),
-            car: avd.is_car(),
+            car: avd.is_car() && !avd.image_tags().contains("playstore"),
             vk_bgra_broken: vk_bgra_broken(&avd.build_props()),
         }
     }
@@ -3414,6 +3416,14 @@ mod tests {
             let image = AngleImage::of(&avd);
             assert_eq!([false, true].map(|on| default_egl(avd.api_level(), image, on)), [want, on_x86_linux], "{name}");
         }
+        // The Play Store car can't have the fix its videos need.
+        let config = s.root.join("avd/car.avd/config.ini");
+        let ini = std::fs::read_to_string(&config).expect("config.ini");
+        let ini: String = ini.lines().filter(|l| !l.starts_with("tag.ids")).map(|l| format!("{l}\n")).collect();
+        std::fs::write(&config, ini + "tag.ids=android-automotive,google_apis_playstore\n").expect("config.ini");
+        let play = s.env.load("car").expect("load");
+        assert!(play.is_car());
+        assert_eq!(default_egl(play.api_level(), AngleImage::of(&play), true), "emulation");
         add_image(&s, "u", 34, "AndroidbootProps2 = on\n");
         let u = s.env.load("u").expect("load");
         assert_eq!(default_egl(u.api_level(), AngleImage::of(&u), false), "emulation", "the API 34 phone");

@@ -327,7 +327,7 @@ Host requirements:
   `emu -provision-renderer`; `-no-renderer` boots anyway, as far as Android gets without graphics
   ([#2270](https://github.com/auto-mobile-oss/simee/issues/2270)).
 - **An image whose GLES is ANGLE**: API 35 or newer, or an API 34 image that lists `GuestAngle`
-  (Automotive 34 only [on x86-64](#api-34-on-x86-64-linux)).
+  (Automotive 34 without the Play Store only [on x86-64](#api-34-on-x86-64-linux)).
   Older ones draw with the host's GL, which this renderer comes without, so `emu` refuses them
   with that reason.
 
@@ -548,7 +548,7 @@ overrides it. A guest also needs bootconfig for the Vulkan-only renderer (`guest
 |---|---|---|---|
 | API 29 to 33, every form factor | GLES encoder | GL, GL composition | their ANGLE finds no EGL config for SurfaceFlinger on the renderer's Vulkan (API 33 aborts "no suitable EGLConfig found" and restarts forever) |
 | API 34 phone, TV, Wear, Automotive (no `GuestAngle`) | GLES encoder | GL, GL composition | their 2024 ANGLE (2.1.24303) feeds a float vertex format to a `uvec2` shader input: black on every host driver, and MoltenVK drops the pipelines (#1290). Boot 15.8 s on the encoder against 9 to 10 s on ANGLE (research note; not in [benchmarks](benchmarks.md)). TV and Automotive 34 weren't checked on a device |
-| API 34 Automotive on x86-64 Linux | ANGLE | Vulkan-only | there is no host GL for the encoder, and its newer ANGLE (2.1.25633) draws right with the memory shared (#5317). The API 34 phones and Wear OS stay refused there ([why](#api-34-on-x86-64-linux)) |
+| API 34 Automotive (Google APIs) on x86-64 Linux | ANGLE | Vulkan-only | there is no host GL for the encoder, and its newer ANGLE (2.1.25633) draws right with the memory shared (#5317). The API 34 phones, Wear OS and the Play Store Automotive image stay refused there ([why](#api-34-on-x86-64-linux)) |
 | API 34 google-xr (`GuestAngle`) | ANGLE | Vulkan-only | its 2026 ANGLE draws with no pipeline errors |
 | API 35 | ANGLE | Vulkan-only | draws on ANGLE |
 | API 36 and newer | ANGLE, UI drawn with Skia on Vulkan (`VulkanVirtualQueue`) | Vulkan-only | as stock's `GuestAngle` mode |
@@ -1166,7 +1166,7 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   every device but the disks, and supervises QEMU. QEMU resets the machine itself when the guest
   reboots. `apps/emu/src/software.rs` is the boot. AVDs from arm64 images are refused with the
   reason, on KVM too: an x86_64 host has only x86 boards.
-- **Images:** the ones whose GLES is ANGLE: API 35 or newer, API 34 Automotive, or an API 34 image that
+- **Images:** the ones whose GLES is ANGLE: API 35 or newer, API 34 Automotive without the Play Store, or an API 34 image that
   lists `GuestAngle`. The others draw with the host's GL, which this board runs the renderer without, so
   `emu` refuses them with that reason (`-no-renderer` boots them short of the home screen; [API 34 on
   x86-64 Linux](#api-34-on-x86-64-linux)). Video
@@ -3205,11 +3205,19 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
 ### API 34 on x86-64 Linux
 
 There is no host GL on Linux for the GLES encoder, so an API 34 image boots only if its own ANGLE draws
-everything. All of them were black until the memory was shared (above). What each does now, on
-GitHub runners with KVM and lavapipe, 2026-12-26:
+everything. The phones and Automotive were black until the memory was shared (above). What each does now,
+on GitHub runners with KVM and lavapipe, 2026-12-26:
 
-@@TABLE@@
-- **The unfinished screenshots** come from the renderer, @@ISSUE@@. An app may export a `VkFence` as a sync
+| API 34 image | Launcher, Settings, a WebView page | Video | Unfinished screenshots of a still screen | By default |
+|---|---|---|---|---|
+| Automotive (`34-ext9`, Google APIs) | right | plays, with a fix to its allocator (`sim_core::vendor_fix`) | 0 of 1200 | boots |
+| Automotive (`34-ext9`, Play Store) | right | the decoder stops: its vendor partition is EROFS, which emu writes no fix to | not counted | refused |
+| Phones (`default`, `google_apis`, Play Store) | right | the decoder stops | 13 of 800 (`google_apis`) | refused |
+| Wear OS | drawn, but the first boot can say that Wear OS isn't responding, and the sensor service restarts twice | the decoder stops | not counted | refused |
+| google-xr | as before | as before | not counted | boots |
+| TV | there is no x86-64 image | | | |
+
+- **The unfinished screenshots** come from the renderer, #5355. An app may export a `VkFence` as a sync
   fd and destroy the fence at once. The export reaches the renderer through virtio-gpu and the destroy
   through the ring, so the destroy can be first; the renderer then finds no fence to wait for and says
   that the GPU is done. A test program saw that on API 34, 35 and 36, for 33 to 183 of 200 fences.
