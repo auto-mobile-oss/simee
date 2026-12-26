@@ -421,6 +421,13 @@ impl Adb {
         }
     }
 
+    /// Asks the launcher to pin a widget of `provider` (#3050) in a process of the app's own `uid`,
+    /// from this version's dex, which a running agent has put on the device.
+    pub fn pin_widget(&self, provider: &sim_core::android_widgets::Component, uid: u32) -> Result<(), String> {
+        let script = sim_core::android_widgets::pin_script(provider, uid, &format!("{DEVICE_TMP}/{}", dex_name()), CLASS);
+        sim_core::android_widgets::pin_answer(&self.shell_output(&script, self.deadlines.start)?.1, provider)
+    }
+
     /// Stops the settings agent if one runs: asks it to quit, kills it when it doesn't answer (only
     /// the process its pid file names, and only if it is the agent), and waits for it to exit.
     /// `true` when one was running.
