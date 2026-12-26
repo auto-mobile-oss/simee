@@ -51,5 +51,7 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
   the Koog-based ProtoViewer agent is not ported). `OpenSourceLicensesTest` reads `../LICENSE`
   (`ondevice/android/LICENSE`) where upstream reads the repository root's.
 - Trimming the SDK to its in-app features is #2478.
+- #5363: a Compose `testTag` is asked for (`refreshWithExtraData`) on a node that offers one, so an app
+  without `testTagsAsResourceId` has its tags (`TestTagReader`). The calls take at most 1 s of a snapshot.
 - #4059: a secure storage key is read a second time before it is deleted as unrecoverable, and the spec
   validator refuses `lastGenerated` in a platform callback with no `generate` of its own.
