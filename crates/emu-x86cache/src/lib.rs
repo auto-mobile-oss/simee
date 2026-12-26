@@ -33,6 +33,7 @@
 
 mod books;
 mod cache;
+pub mod count;
 mod grace;
 mod host;
 mod index;

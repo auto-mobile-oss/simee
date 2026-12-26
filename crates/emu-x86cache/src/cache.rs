@@ -383,9 +383,16 @@ impl Cache {
         // old bytes, and no value here can bring that about: `Books::link` looks again, under the lock, at the number that is only
         // raised under it, after every CPU has serialized. An old value here has a link wait that needn't any more.
         if !BlockId(self.linkable.load(Relaxed)).is_after(link.to) {
+            crate::count::add(0);
             return Linked::Later;
         }
-        self.books().link(link, host)
+        let linked = self.books().link(link, host);
+        crate::count::add(match linked {
+            Linked::Later => 1,
+            Linked::Done => 2,
+            Linked::Never => 3,
+        });
+        linked
     }
 
     /// The links that had to wait: has every CPU serialize, and then makes those that still can be. How many it made.
@@ -395,7 +402,11 @@ impl Cache {
         host.serialize();
         let mut books = self.books();
         self.linkable.store(books.may_be_linked(stored).0, Relaxed);
-        links.iter().filter(|&&link| books.link(link, host) == Linked::Done).count()
+        let made = links.iter().filter(|&&link| books.link(link, host) == Linked::Done).count();
+        crate::count::many(4, 1);
+        crate::count::many(5, made as u64);
+        crate::count::many(6, (links.len() - made) as u64);
+        made
     }
 
     /// The guest or a device wrote these lines. Forgets their blocks. `frame` as for [`Cache::watch`].
