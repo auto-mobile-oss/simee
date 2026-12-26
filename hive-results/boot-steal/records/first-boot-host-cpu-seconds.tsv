@@ -1,0 +1,10 @@
+1	qemu	first boot, host CPU seconds	553.72	
+2	qemu	first boot, host CPU seconds	528.06	
+3	qemu	first boot, host CPU seconds	590.78	
+4	qemu	first boot, host CPU seconds	523.9	
+5	qemu	first boot, host CPU seconds	562.33	
+1	soft	first boot, host CPU seconds	394.72	
+2	soft	first boot, host CPU seconds	361.99	
+3	soft	first boot, host CPU seconds	390.69	
+4	soft	first boot, host CPU seconds	388.92	
+5	soft	first boot, host CPU seconds	398.84	

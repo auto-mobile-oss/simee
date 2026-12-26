@@ -1,0 +1,21 @@
+round	arm	name	gate	load	steal_percent_until_booted	seconds	steal_s	steal_percent	host_mb_first	host_mb_last	changes	least_available_mb	stalled_for_memory_s
+1	qemu	boot-qemu-1-first	passed after 10 s	1.931640625	0.569	289.5	8.7	0.751	8035	8035	0	2976	0.14
+1	qemu	boot-qemu-1-second	passed after 45 s	1.8447265625	0.346	426.9	6.59	0.386	8035	8035	0	3086	0.01
+1	soft	boot-soft-1-first	passed	0.5283203125	0.041	218.3	0.43	0.049	8035	8035	0	3745	0.0
+1	soft	boot-soft-1-second	passed after 26 s	1.8388671875	0.738	383.8	3.07	0.2	8035	8035	0	3794	0.0
+2	soft	boot-soft-2-first	passed	0.1923828125	0.169	194.2	1.23	0.158	8035	8035	0	3751	0.0
+2	soft	boot-soft-2-second	passed after 20 s	1.91357421875	0.03	376.3	1.06	0.07	8035	8035	0	3798	0.0
+2	qemu	boot-qemu-2-try2-first	passed	0.0	0.033	272.9	0.53	0.049	8035	8035	0	2983	0.0
+2	qemu	boot-qemu-2-try2-second	passed after 40 s	1.93310546875	0.029	432.7	0.35	0.02	8035	8035	0	3108	0.0
+3	qemu	boot-qemu-3-first	passed	0.33251953125	0.029	289.9	0.3	0.026	8035	8035	0	2994	0.0
+3	qemu	boot-qemu-3-second	passed after 41 s	1.9541015625	0.04	420.2	7.39	0.44	8035	8035	0	3079	0.0
+3	soft	boot-soft-3-try4-first	passed	0.0	0.033	215.9	0.28	0.032	3939	8035	1	425	0.19
+3	soft	boot-soft-3-try4-second	passed after 25 s	1.92138671875	0.031	375.6	0.28	0.019	8035	8035	0	3788	0.0
+4	soft	boot-soft-4-first	passed	0.369140625	0.043	213.2	0.34	0.04	8035	8035	0	3740	0.0
+4	soft	boot-soft-4-second	passed after 25 s	1.880859375	0.032	373.0	0.27	0.018	8035	8035	0	3797	0.0
+4	qemu	boot-qemu-4-first	passed	0.34619140625	0.03	276.9	0.31	0.028	8035	8035	0	2968	0.0
+4	qemu	boot-qemu-4-second	passed after 41 s	1.9072265625	0.022	414.4	0.27	0.016	8035	8035	0	3090	0.0
+5	qemu	boot-qemu-5-first	passed	0.328125	0.027	285.2	0.3	0.026	8035	8035	0	2950	0.0
+5	qemu	boot-qemu-5-second	passed after 40 s	1.90478515625	0.038	423.4	0.44	0.026	8035	8035	0	3061	0.0
+5	soft	boot-soft-5-first	passed	0.32763671875	0.024	199.5	0.21	0.026	8035	8035	0	3724	0.0
+5	soft	boot-soft-5-second	passed after 36 s	1.873046875	0.027	376.8	0.32	0.021	8035	8035	0	3791	0.0

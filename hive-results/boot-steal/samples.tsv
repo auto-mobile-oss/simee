@@ -1,0 +1,160 @@
+1	qemu	first boot, s	236.2904960880005
+1	qemu	first boot, host CPU seconds	553.72
+1	qemu	first boot, to the launcher, s	278.94436658500126
+1	qemu	to stop, s	10.507859960000133
+1	qemu	second boot, s	114.1739244370001
+1	qemu	second boot, host CPU seconds	292.77
+1	qemu	second boot, to the launcher, s	144.22176694500013
+1	qemu	host CPU 60 to 120 s after a boot, cores	1.5605572313023497
+1	qemu	idle: host CPU 240 to 300 s after a boot, cores	0.3854343127555313
+1	qemu	memory: proportional set of all processes, MB	3383.158203125
+1	qemu	memory: sum of the peaks of the resident sets, MB	3453.4453125
+1	qemu	the host's own other guests took, s of CPU	6.580000000000041
+1	qemu	to stop, s	10.45084106899958
+1	soft	first boot, s	201.65064678599992
+1	soft	first boot, host CPU seconds	394.72
+1	soft	first boot, to the launcher, s	218.16967543700048
+1	soft	to stop, s	0.17565894800100068
+1	soft	all vCPUs' counters at the end of first: blocks, thousands	7155.495
+1	soft	all vCPUs' counters at the end of first: lookups, thousands	42312.276
+1	soft	all vCPUs' counters at the end of first: entries, thousands	82249.353
+1	soft	second boot, s	81.31271894800011
+1	soft	second boot, host CPU seconds	211.37
+1	soft	second boot, to the launcher, s	96.66650254100023
+1	soft	host CPU 60 to 120 s after a boot, cores	0.24811090412139997
+1	soft	idle: host CPU 240 to 300 s after a boot, cores	0.21095405711752574
+1	soft	memory: proportional set of all processes, MB	2669.818359375
+1	soft	memory: sum of the peaks of the resident sets, MB	2945.54296875
+1	soft	the host's own other guests took, s of CPU	3.0699999999999363
+1	soft	to stop, s	0.1173472890004632
+1	soft	all vCPUs' counters at the end of econd: blocks, thousands	6170.032
+1	soft	all vCPUs' counters at the end of econd: lookups, thousands	43958.639
+1	soft	all vCPUs' counters at the end of econd: entries, thousands	86574.234
+2	soft	first boot, s	180.78042339700005
+2	soft	first boot, host CPU seconds	361.99
+2	soft	first boot, to the launcher, s	194.0758875169995
+2	soft	to stop, s	0.1179445100005978
+2	soft	all vCPUs' counters at the end of first: blocks, thousands	7183.673
+2	soft	all vCPUs' counters at the end of first: lookups, thousands	41161.107
+2	soft	all vCPUs' counters at the end of first: entries, thousands	81131.186
+2	soft	second boot, s	73.81386537599974
+2	soft	second boot, host CPU seconds	175.6
+2	soft	second boot, to the launcher, s	87.287205962999
+2	soft	host CPU 60 to 120 s after a boot, cores	0.23425549758711026
+2	soft	idle: host CPU 240 to 300 s after a boot, cores	0.19861554256257807
+2	soft	memory: proportional set of all processes, MB	2660.810546875
+2	soft	memory: sum of the peaks of the resident sets, MB	2933.65234375
+2	soft	the host's own other guests took, s of CPU	1.0599999999999454
+2	soft	to stop, s	0.11698219900063123
+2	soft	all vCPUs' counters at the end of econd: blocks, thousands	6160.236
+2	soft	all vCPUs' counters at the end of econd: lookups, thousands	41801.427
+2	soft	all vCPUs' counters at the end of econd: entries, thousands	83849.226
+2	qemu	first boot, s	224.18587654300063
+2	qemu	first boot, host CPU seconds	528.06
+2	qemu	first boot, to the launcher, s	262.5013833920002
+2	qemu	to stop, s	10.445924151999861
+2	qemu	second boot, s	120.05278162600007
+2	qemu	second boot, host CPU seconds	321.12
+2	qemu	second boot, to the launcher, s	152.79436971999894
+2	qemu	host CPU 60 to 120 s after a boot, cores	1.4911509928544628
+2	qemu	idle: host CPU 240 to 300 s after a boot, cores	0.3267603648629155
+2	qemu	memory: proportional set of all processes, MB	3353.0400390625
+2	qemu	memory: sum of the peaks of the resident sets, MB	3423.71875
+2	qemu	the host's own other guests took, s of CPU	0.35000000000002274
+2	qemu	to stop, s	10.392875026000183
+3	qemu	first boot, s	242.1664513300002
+3	qemu	first boot, host CPU seconds	590.78
+3	qemu	first boot, to the launcher, s	279.50712124500023
+3	qemu	to stop, s	10.402304981998896
+3	qemu	second boot, s	106.99929315200097
+3	qemu	second boot, host CPU seconds	264.04
+3	qemu	second boot, to the launcher, s	129.32537119600056
+3	qemu	host CPU 60 to 120 s after a boot, cores	0.6925576352397184
+3	qemu	idle: host CPU 240 to 300 s after a boot, cores	0.356249315370106
+3	qemu	memory: proportional set of all processes, MB	3401.8837890625
+3	qemu	memory: sum of the peaks of the resident sets, MB	3472.30078125
+3	qemu	the host's own other guests took, s of CPU	7.339999999999918
+3	qemu	to stop, s	10.495249905001401
+3	soft	first boot, s	202.2992220369997
+3	soft	first boot, host CPU seconds	390.69
+3	soft	first boot, to the launcher, s	215.70813561600153
+3	soft	to stop, s	0.14338797100208467
+3	soft	all vCPUs' counters at the end of first: blocks, thousands	7249.125
+3	soft	all vCPUs' counters at the end of first: lookups, thousands	46087.544
+3	soft	all vCPUs' counters at the end of first: entries, thousands	85810.238
+3	soft	second boot, s	72.8390821819994
+3	soft	second boot, host CPU seconds	172.62
+3	soft	second boot, to the launcher, s	84.14634208300049
+3	soft	host CPU 60 to 120 s after a boot, cores	0.2405915537590315
+3	soft	idle: host CPU 240 to 300 s after a boot, cores	0.22495294201532154
+3	soft	memory: proportional set of all processes, MB	2649.5771484375
+3	soft	memory: sum of the peaks of the resident sets, MB	2923.77734375
+3	soft	the host's own other guests took, s of CPU	0.2799999999999727
+3	soft	to stop, s	0.11883162600133801
+3	soft	all vCPUs' counters at the end of econd: blocks, thousands	6105.18
+3	soft	all vCPUs' counters at the end of econd: lookups, thousands	41847.067
+3	soft	all vCPUs' counters at the end of econd: entries, thousands	82788.377
+4	soft	first boot, s	199.066245127
+4	soft	first boot, host CPU seconds	388.92
+4	soft	first boot, to the launcher, s	213.0656492220005
+4	soft	to stop, s	0.1785742729989579
+4	soft	all vCPUs' counters at the end of first: blocks, thousands	7241.618
+4	soft	all vCPUs' counters at the end of first: lookups, thousands	41881.408
+4	soft	all vCPUs' counters at the end of first: entries, thousands	82298.832
+4	soft	second boot, s	70.45593507900048
+4	soft	second boot, host CPU seconds	167.25
+4	soft	second boot, to the launcher, s	81.85808787600035
+4	soft	host CPU 60 to 120 s after a boot, cores	0.21212436388561082
+4	soft	idle: host CPU 240 to 300 s after a boot, cores	0.21393548329801823
+4	soft	memory: proportional set of all processes, MB	2661.1943359375
+4	soft	memory: sum of the peaks of the resident sets, MB	2936.3984375
+4	soft	the host's own other guests took, s of CPU	0.2699999999999818
+4	soft	to stop, s	0.11974140199890826
+4	soft	all vCPUs' counters at the end of econd: blocks, thousands	6097.085
+4	soft	all vCPUs' counters at the end of econd: lookups, thousands	41096.209
+4	soft	all vCPUs' counters at the end of econd: entries, thousands	83445.547
+4	qemu	first boot, s	235.3683251850016
+4	qemu	first boot, host CPU seconds	523.9
+4	qemu	first boot, to the launcher, s	266.54687980499875
+4	qemu	to stop, s	10.353673221998179
+4	qemu	second boot, s	101.66136032400027
+4	qemu	second boot, host CPU seconds	255.06
+4	qemu	second boot, to the launcher, s	122.68347169200206
+4	qemu	host CPU 60 to 120 s after a boot, cores	0.6322764802531973
+4	qemu	idle: host CPU 240 to 300 s after a boot, cores	0.3268857831109286
+4	qemu	memory: proportional set of all processes, MB	3369.091796875
+4	qemu	memory: sum of the peaks of the resident sets, MB	3441.46484375
+4	qemu	the host's own other guests took, s of CPU	0.2600000000001046
+4	qemu	to stop, s	10.446750805000192
+5	qemu	first boot, s	234.5618783880018
+5	qemu	first boot, host CPU seconds	562.33
+5	qemu	first boot, to the launcher, s	274.7791908350009
+5	qemu	to stop, s	10.404004651001742
+5	qemu	second boot, s	110.76479260899941
+5	qemu	second boot, host CPU seconds	292.86
+5	qemu	second boot, to the launcher, s	141.03261841399944
+5	qemu	host CPU 60 to 120 s after a boot, cores	0.972514321533904
+5	qemu	idle: host CPU 240 to 300 s after a boot, cores	0.3332535204259804
+5	qemu	memory: proportional set of all processes, MB	3385.060546875
+5	qemu	memory: sum of the peaks of the resident sets, MB	3457.40625
+5	qemu	the host's own other guests took, s of CPU	0.42999999999995
+5	qemu	to stop, s	10.445835613998497
+5	soft	first boot, s	177.9867203219983
+5	soft	first boot, host CPU seconds	398.84
+5	soft	first boot, to the launcher, s	199.4147261729995
+5	soft	to stop, s	0.13069733899828861
+5	soft	all vCPUs' counters at the end of first: blocks, thousands	7309.833
+5	soft	all vCPUs' counters at the end of first: lookups, thousands	42926.0
+5	soft	all vCPUs' counters at the end of first: entries, thousands	86019.024
+5	soft	second boot, s	74.12880154300001
+5	soft	second boot, host CPU seconds	193.99
+5	soft	second boot, to the launcher, s	91.20312792600089
+5	soft	host CPU 60 to 120 s after a boot, cores	0.2502569300093859
+5	soft	idle: host CPU 240 to 300 s after a boot, cores	0.24409113736295257
+5	soft	memory: proportional set of all processes, MB	2662.7421875
+5	soft	memory: sum of the peaks of the resident sets, MB	2935.79296875
+5	soft	the host's own other guests took, s of CPU	0.32000000000005
+5	soft	to stop, s	0.12043216999882134
+5	soft	all vCPUs' counters at the end of econd: blocks, thousands	6149.319
+5	soft	all vCPUs' counters at the end of econd: lookups, thousands	42607.412
+5	soft	all vCPUs' counters at the end of econd: entries, thousands	85553.768

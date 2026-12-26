@@ -1,0 +1,187 @@
+{
+ "benchmark": "x86-use-boot",
+ "args": "boot",
+ "note": "qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held; soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held. The disk of the second boots: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it. The builds: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28 copies = 8e9917b36b86864af40f7126645dbec59caa2483",
+ "host_start": {
+  "date": "2026-12-26T18:55:06Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "kvm": false,
+  "load1": 2.28,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "302d89324"
+ },
+ "host_end": {
+  "date": "2026-12-26T22:43:39Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "kvm": false,
+  "load1": 0.42,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "302d89324"
+ },
+ "record": {
+  "bench": "x86-use-boot",
+  "bench_version": "x86-use.py@a055e161d622",
+  "rounds": 5,
+  "args": "boot",
+  "date": "2026-12-26T18:55:06Z",
+  "commit": "302d89324",
+  "model": "x86_64",
+  "chip": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "cores": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "kvm": false,
+  "load1_start": 2.28,
+  "load1_end": 0.42,
+  "load_source": "loadavg",
+  "thermal_start": "unavailable",
+  "thermal_end": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "the host's memory changed or ran short in 1 boots: boot-soft-3-try4-first (3939 to 8035 MB, at least 425 available)",
+  "load": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": false,
+  "not_publishable": [
+   "the quiet gate did not run (the host's memory changed or ran short in 1 boots: boot-soft-3-try4-first (3939 to 8035 MB, at least 425 available))"
+  ],
+  "noisy": []
+ },
+ "arms": [
+  "qemu",
+  "soft"
+ ],
+ "medians": {
+  "qemu": {
+   "memory: proportional set of all processes, MB": 3383.158203125
+  },
+  "soft": {
+   "memory: proportional set of all processes, MB": 2661.1943359375
+  }
+ },
+ "spread": {
+  "qemu": {
+   "memory: proportional set of all processes, MB": {
+    "n": 5,
+    "p50": 3383.158203125,
+    "p95": 3398.519140625,
+    "iqr": 15.96875,
+    "stddev": 18.359268832285284,
+    "rel_iqr": 0.004720071909510402,
+    "budget": 0.1,
+    "noisy": false
+   }
+  },
+  "soft": {
+   "memory: proportional set of all processes, MB": {
+    "n": 5,
+    "p50": 2661.1943359375,
+    "p95": 2668.403125,
+    "iqr": 1.931640625,
+    "stddev": 7.266478542931678,
+    "rel_iqr": 0.0007258547784032883,
+    "budget": 0.1,
+    "noisy": false
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "qemu",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 3383.158203125,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "qemu",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 3353.0400390625,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "qemu",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 3401.8837890625,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "qemu",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 3369.091796875,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "qemu",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 3385.060546875,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 2669.818359375,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 2660.810546875,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 2649.5771484375,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "soft",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 2661.1943359375,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "soft",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 2662.7421875,
+   "load1": null
+  }
+ ]
+}

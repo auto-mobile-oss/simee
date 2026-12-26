@@ -1,0 +1,10 @@
+1	qemu	host CPU 60 to 120 s after a boot, cores	1.5605572313023497	
+2	qemu	host CPU 60 to 120 s after a boot, cores	1.4911509928544628	
+3	qemu	host CPU 60 to 120 s after a boot, cores	0.6925576352397184	
+4	qemu	host CPU 60 to 120 s after a boot, cores	0.6322764802531973	
+5	qemu	host CPU 60 to 120 s after a boot, cores	0.972514321533904	
+1	soft	host CPU 60 to 120 s after a boot, cores	0.24811090412139997	
+2	soft	host CPU 60 to 120 s after a boot, cores	0.23425549758711026	
+3	soft	host CPU 60 to 120 s after a boot, cores	0.2405915537590315	
+4	soft	host CPU 60 to 120 s after a boot, cores	0.21212436388561082	
+5	soft	host CPU 60 to 120 s after a boot, cores	0.2502569300093859	
