@@ -263,6 +263,8 @@ pub struct Area {
     next_space: u16,
     pcid: u16,
     kernel: CodePages,
+    /// Counts the entries that had to move in a line of a jump cache.
+    moved: usize,
     /// See [`Area::views_with_both`].
     both: u32,
     /// The [`Memory`] the entries' host pages come from; 0 before there are any.
@@ -327,6 +329,7 @@ impl Area {
             next_space: 1,
             pcid: 0,
             kernel: CodePages::new(),
+            moved: 0,
             both: (1 << VIEWS) - 1,
             memory: 0,
             resume: None,
@@ -882,35 +885,61 @@ impl Area {
         }
         self.mark.found(block.id);
         let (view, _, jumps) = self.code_tables(table);
-        let at = jumps + area::jump_offset(key.pc);
+        let at = jumps + self.jump_place(view, jumps, key.pc);
         self.put_in(view, at, key.pc);
         self.put_in(view, at + 8, u64::from(key.mode.0) | u64::from(block.entry) << 32);
+    }
+
+    /// The address that each entry of `va`'s line of a jump cache is for, and where it is, the first place first.
+    fn jump_places(&self, view: usize, jumps: usize, va: u64) -> [(u64, usize); JUMPS_IN_LINE] {
+        std::array::from_fn(|way| {
+            let at = area::jump_offset(va) ^ (16 * way);
+            // SAFETY: an entry's address, in a view of the area that only this thread uses.
+            (unsafe { self.pages.view(view).add(jumps + at).cast::<u64>().read() }, at)
+        })
+    }
+
+    /// Where the entry for `va` goes: where one is already, so that there are never two, or else to an empty place. In a full line it gets
+    /// its first place, and what was there one of the others, so that two addresses with the same first place don't take turns while the
+    /// rest of the line is for code that no longer runs.
+    fn jump_place(&mut self, view: usize, jumps: usize, va: u64) -> usize {
+        let places = self.jump_places(view, jumps, va);
+        let there = places.iter().find(|(tag, _)| *tag == va);
+        if let Some((_, at)) = there.or_else(|| places.iter().find(|(tag, at)| *tag == empty_jump(at / 16))) {
+            return *at;
+        }
+        self.moved += 1;
+        let (was, first) = places[0];
+        let to = jumps + places[1 + self.moved % (JUMPS_IN_LINE - 1)].1;
+        // SAFETY: an entry's other half, in a view of the area that only this thread uses.
+        let block = unsafe { self.pages.view(view).add(jumps + first + 8).cast::<u64>().read() };
+        self.put_in(view, to, was);
+        self.put_in(view, to + 8, block);
+        first
     }
 
     /// The entry of the block that the jump cache has for `va` in `mode`: an offset in the code memory.
     pub(crate) fn jump(&self, va: u64, mode: CodeMode) -> Option<u32> {
         let (view, _, jumps) = self.code_tables(self.table_for(mode));
-        let at = jumps + area::jump_offset(va);
-        // SAFETY: the 16 bytes of an entry, in a view of the area that only this thread uses.
-        let [tag, block] = unsafe { self.pages.view(view).add(at).cast::<[u64; 2]>().read() };
-        (tag == va && block as u32 == mode.0).then_some((block >> 32) as u32)
+        let (_, at) = self.jump_places(view, jumps, va).into_iter().find(|(tag, _)| *tag == va)?;
+        // SAFETY: an entry's other half, in a view of the area that only this thread uses.
+        let block = unsafe { self.pages.view(view).add(jumps + at + 8).cast::<u64>().read() };
+        (block as u32 == mode.0).then_some((block >> 32) as u32)
     }
 
     /// Why the jump cache has no block for `va` in `mode`, for a count.
     pub fn why_no_jump(&self, va: u64, mode: CodeMode) -> &'static str {
         let table = self.table_for(mode);
         let (view, _, jumps) = self.code_tables(table);
-        let at = jumps + area::jump_offset(va);
-        // SAFETY: as in `jump`.
-        let [tag, _] = unsafe { self.pages.view(view).add(at).cast::<[u64; 2]>().read() };
+        let places = self.jump_places(view, jumps, va);
         let code = table.map_or(&self.kernel, |view| &self.views[view].code);
         let page = code.at(area::page_offset(va) / 4).page;
         if page != 0 && (page ^ va) & PAGE_MASK != 0 {
             "no jump: another page has its page's place"
-        } else if tag == va {
+        } else if places.iter().any(|(tag, _)| *tag == va) {
             "no jump: it is there for another mode"
-        } else if tag != empty_jump(area::jump_offset(va) / 16) {
-            "no jump: another address has its place"
+        } else if places.iter().all(|(tag, at)| *tag != empty_jump(at / 16)) {
+            "no jump: other addresses have its places"
         } else if page == 0 {
             "no jump: an empty place, and its page has no number"
         } else {
@@ -938,6 +967,7 @@ impl Area {
         let was = self.code_pages(table).without_jumps(slot);
         let (view, _, jumps) = self.code_tables(table);
         for line in was.lines() {
+            // Wherever in it.
             for entry in (line..).step_by(16).take(JUMPS_IN_LINE) {
                 // SAFETY: an entry's address, in a view of the area that only this thread uses.
                 let va = unsafe { self.pages.view(view).add(jumps + entry).cast::<u64>().read() };
@@ -958,7 +988,9 @@ impl Area {
             }
             from = slot + 1;
         }
-        self.put_in(view, jumps, empty_jump(0));
+        for i in 0..JUMPS_IN_LINE {
+            self.put_in(view, jumps + 16 * i, empty_jump(i));
+        }
     }
 
     /// Every jump cache: the kernel's and each view's.
@@ -1068,12 +1100,12 @@ impl Area {
     }
 }
 
-/// An address that never looks at entry `i` of a jump cache. A zeroed table is empty but for entry 0, as with
+/// An address that never looks at entry `i` of a jump cache. A zeroed table is empty but for its first line, as with
 /// `emu_x86math::empty_tag`.
 fn empty_jump(i: usize) -> u64 {
-    const ELSEWHERE: u64 = 0x10;
-    const _: () = assert!(area::jump_offset(0) == 0 && area::jump_offset(ELSEWHERE) != 0);
-    if i == 0 { ELSEWHERE } else { 0 }
+    const ELSEWHERE: u64 = 0x40;
+    const _: () = assert!(area::jump_offset(0) == 0 && area::jump_offset(ELSEWHERE) / 16 >= JUMPS_IN_LINE);
+    if i < JUMPS_IN_LINE { ELSEWHERE } else { 0 }
 }
 
 fn flags_of(entry: Entry) -> u64 {

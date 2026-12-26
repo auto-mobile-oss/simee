@@ -1,0 +1,14 @@
+Found by: x86run/run an_address_is_in_the_jump_cache_once
+Found by: x86run area::model::an_area_drops_what_a_plain_model_drops
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -904,7 +904,7 @@ impl Area {
+     /// rest of the line is for code that no longer runs.
+     fn jump_place(&mut self, view: usize, jumps: usize, va: u64) -> usize {
+         let places = self.jump_places(view, jumps, va);
+-        let there = places.iter().find(|(tag, _)| *tag == va);
++        let there = places.iter().find(|(tag, _)| *tag == va && false);
+         if let Some((_, at)) = there.or_else(|| places.iter().find(|(tag, at)| *tag == empty_jump(at / 16))) {
+             return *at;
+         }

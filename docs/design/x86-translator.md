@@ -254,6 +254,9 @@ many in its time: a boot to completed ran 12 to 15 million (interpreted instruct
   executes an invalidation, which ends its block.
 - **The jump cache** is 4,096 entries of (guest address, host address) in each view, and one for the kernel.
   With 1,024, finding blocks took 8% of the vCPU's time in a boot to zygote, with 4,096 it takes 6% (EPYC 7763, one job).
+  The entry for an address follows from its bits 15:4, with bits 27:16 mixed in. If that place is another address's, it has another of the
+  four in the same 64 bytes, and never two. The first place is looked at first. A page keeps note of its lines, not of its entries, so what
+  drops a page's jumps looks at all four. In a full line the new address gets its first place, and the one that was there takes another's.
 - **What no link takes** in such a boot, beside 508 million arrivals from another page: 3.6 million first arrivals at an exit, 6.1
   million jumps that the smaller jump cache lacked, and 0.3 million misses (counted, Xeon 8573C). So blocks aren't joined into larger
   units: that would save little.
