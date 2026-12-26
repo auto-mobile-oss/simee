@@ -133,7 +133,8 @@ pub(super) fn boot(s: &mut Session, p: &Value) -> Result<Value, String> {
     crate::android::reject_android_hw("boot", p)?;
     // One deadline for the connect, the boot call and the wait (#2380).
     let called = Instant::now();
-    let wait_for = super::ready::ready_param(p)?;
+    // `backend` is for the boot itself here, with or without `ready: "ui"`.
+    let wait_for = sim_core::boot_ready::Ready::parse(p.get("ready"))?;
     super::boot_connect(&super::Budget::new(called, super::boot_timeout(p)))?;
     crate::backend::run(
         "boot",

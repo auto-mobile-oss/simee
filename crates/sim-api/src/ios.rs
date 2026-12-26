@@ -1128,7 +1128,7 @@ fn boot_inject(device: &Device) -> Result<(), String> {
             sleep(Duration::from_millis(200));
         }
     }
-    boot(device, &sim_coresim::BootOptions { env: &env, jobs: &[] }, Budget::new(Instant::now(), Duration::from_secs(600)))
+    boot(device, &sim_coresim::BootOptions { env: &env, jobs: &[] }, false, Budget::new(Instant::now(), Duration::from_secs(600)))
 }
 
 /// Runs one program with the shaper injected first (the device must be booted). A shaper the
