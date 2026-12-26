@@ -16,7 +16,8 @@ use sim_core::xr::XrCommand;
 use crate::ime_typing::ImeTyping;
 use crate::params::{
     button, image_result, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shaped_screen_result,
-    shot_path_ready, shot_shape, str_param, strings, swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
+    shot_path_ready, shot_shape, str_param, strings, swipe_samples, swipe_samples_every, tap_samples, touch_sample, vehicle_area,
+    vehicle_value,
 };
 
 /// The SDK and AVD home, read from the environment on first use.
@@ -2233,7 +2234,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             )
         }
         "swipe" => {
-            let (samples, stock) = (swipe_samples(p)?, swipe_stock_command(p));
+            let (samples, stock) = (swipe_samples_every(p, d.touch_step())?, swipe_stock_command(p));
             crate::backend::run(
                 "swipe",
                 sim_core::platform::Platform::Android,
