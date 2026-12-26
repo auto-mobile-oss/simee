@@ -149,15 +149,37 @@ exits() {
     sudo rm -f "$d" "$d.clock"
   done
 }
-# host_arm ARM: the host as that arm wants it: `huge` allows 2 MiB pages in shared memory (the guest's RAM is a memfd),
-# `awake` keeps every CPU busy at idle priority.
+# wrap_qemu: the installed QEMU behind a script that, for a `huge` arm, puts the guest's RAM in a file of /dev/shm mapped
+# at a 2 MiB boundary. The file is unlinked once QEMU has it open.
+wrap_qemu() {
+  local q
+  q=$(find "$ANDROID_HOME/simee/qemu" -name qemu-system-x86_64 \( -type f -o -type l \) | sort | tail -1)
+  [ -n "$q" ] || bench_die "no QEMU to wrap"
+  [ -e "$q.real" ] || mv "$q" "$q.real"
+  cat >"$q" <<'EOF'
+#!/bin/bash
+real="$0.real"
+args=()
+for a in "$@"; do
+  if [ -e /dev/shm/simee-bench-huge ] && [[ $a == memory-backend-memfd,id=mem,size=*,share=on ]]; then
+    size=${a#*size=}; size=${size%%,*}
+    a="memory-backend-file,id=mem,size=$size,share=on,align=2M,mem-path=/dev/shm/simee-bench-ram-$$"
+  fi
+  args+=("$a")
+done
+exec "$real" "${args[@]}"
+EOF
+  chmod +x "$q"
+  "$q" --version | head -1 >>"$evidence/facts.txt"
+}
+# host_arm ARM: 2 MiB pages in /dev/shm for a `huge` arm, none otherwise.
 host_arm() {
-  local v=never i
-  case $1 in huge*) v=always ;; esac
-  echo "$v" | sudo tee /sys/kernel/mm/transparent_hugepage/shmem_enabled >/dev/null
-  pkill -f simee-bench-awake 2>/dev/null
-  case $1 in awake*) for i in $(seq "$(nproc)"); do chrt -i 0 bash -c 'while :; do :; done' simee-bench-awake & done ;; esac
-  echo "$BENCH_ROUND $1 shmem_enabled $(cat /sys/kernel/mm/transparent_hugepage/shmem_enabled) awake $(pgrep -fc simee-bench-awake)" >>"$evidence/facts.txt"
+  rm -f /dev/shm/simee-bench-*
+  case $1 in
+    huge*) sudo mount -o remount,huge=always /dev/shm; : >/dev/shm/simee-bench-huge ;;
+    *) sudo mount -o remount,huge=never /dev/shm ;;
+  esac
+  echo "$BENCH_ROUND $1 $(grep ' /dev/shm ' /proc/mounts)" >>"$evidence/facts.txt"
 }
 # arm_flags ARM: how that arm boots.
 arm_flags() {
@@ -221,12 +243,11 @@ measure() {
   bench_sample "$ARM" "launcher swipes: frame time p50, ms" "$(jank_field p50 "$out")"
   bench_sample "$ARM" "launcher swipes: frame time p90, ms" "$(jank_field p90 "$out")"
   bench_sample "$ARM" "memory: RSS of the process tree, MB" "$(rss_mb "$BOOT_PID")"
-  { kvm_counts | grep -E 'pages_|^exits|tlb'; grep -E 'Shmem|MemAvail' /proc/meminfo; } >"$evidence/$BENCH_ROUND-$ARM-pages.txt"
+  { sudo grep -A 25 -E "simee-bench-ram|memfd:" "/proc/$QEMU_PID/smaps" | grep -E "^[0-9a-f]+-|^(Rss|ShmemPmdMapped):"; kvm_counts | grep -E 'pages_|^exits|tlb'; grep -E 'Shmem|MemAvail' /proc/meminfo; } >"$evidence/$BENCH_ROUND-$ARM-pages.txt"
   bench_sample "$ARM" "2 MiB pages mapped" "$(kvm_counts | sed -n 's/^pages_2m://p')"
   bench_sample "$ARM" "host shared memory, MB" "$(awk '/^Shmem:/ { print int($2 / 1024) }' /proc/meminfo)"
   with_timeout "$BENCH_ADB" -s "$serial" logcat -d -b crash >"$evidence/$BENCH_ROUND-$ARM-crash.txt" 2>/dev/null
   bench_sample "$ARM" "guest crashes logged" "$(grep -cE 'FATAL EXCEPTION|Fatal signal' "$evidence/$BENCH_ROUND-$ARM-crash.txt")"
-  pkill -f simee-bench-awake 2>/dev/null
   bench_sample "$ARM" "ANRs logged" "$(sh_ logcat -d -b events | grep -c am_anr)"
   kill -0 "$BOOT_PID" 2>/dev/null || problem "emu died"
   # Does the host's frame follow the screen (#4714)?
@@ -234,6 +255,7 @@ measure() {
   with_timeout "$BENCH_ADB" -s "$serial" exec-out screencap -p >"$evidence/$BENCH_ROUND-$ARM-guest.png" 2>/dev/null
   android_stop "$BOOT_PID" "$port"
 }
+wrap_qemu
 avd_base="bench-hs-$$" limit=300 jitlog=/dev/null
 { ls -l /dev/kvm /dev/udmabuf; id; } 2>&1 | tee -a "$evidence/facts.txt"
 read -r -a order <<<"$arms"
@@ -243,6 +265,7 @@ for ARM in "${order[@]}"; do
   BENCH_ROUND=0
   avd_create "$avd_base-$ARM" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd 720x1280@320
   arm_flags "$ARM"
+  host_arm "$ARM"
   if BOOT_TIMEOUT=$((limit * 2)) android_boot "$mode" "$avd_base-$ARM" "$port" "$evidence/0-$ARM-emu.log" "${flags[@]}"; then
     bench_log "$ARM: first boot ${BOOT_S}s (not measured)"
     echo "0 $ARM first boot $BOOT_S" >>"$evidence/facts.txt"

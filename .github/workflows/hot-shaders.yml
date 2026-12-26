@@ -18,12 +18,12 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: one build; 2 MiB pages under the guest, and a host that never sleeps
-  BUILDS: base=51840822150 huge=51840822150 awake=51840822150
+  # The first is what the others are compared with: one build; the guest's RAM aligned to 2 MiB with huge pages
+  BUILDS: base=51840822150 huge=51840822150
   # Runs of simee-release.yml in auto-mobile-oss/gfxstream, for the builds that do not use the pinned one.
   RENDERERS: ""
   MODE: ""
-  ROUNDS: "3"
+  ROUNDS: "4"
 
 jobs:
   driver:
