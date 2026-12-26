@@ -184,7 +184,7 @@ host_arm() {
 # arm_flags ARM: how that arm boots.
 arm_flags() {
   local i
-  want=libvulkan_lvp flags=(-accel on -gpu lavapipe)
+  want=libvulkan_lvp flags=(-accel off -gpu lavapipe)
   for i in "${!names[@]}"; do [ "${names[i]}" != "$1" ] || mode="emu:SIMEE_RENDERER=${dirs[i]}"; done
   [ "$profile" = 0 ] || mode="$mode,SIMEE_JITLOG=$jitlog"
 }
@@ -256,7 +256,7 @@ measure() {
   android_stop "$BOOT_PID" "$port"
 }
 wrap_qemu
-avd_base="bench-hs-$$" limit=300 jitlog=/dev/null
+avd_base="bench-hs-$$" limit=600 jitlog=/dev/null
 { ls -l /dev/kvm /dev/udmabuf; id; } 2>&1 | tee -a "$evidence/facts.txt"
 read -r -a order <<<"$arms"
 n=${#order[@]}
