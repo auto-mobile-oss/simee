@@ -91,6 +91,7 @@ because they make a boot faster or keep known faults away.
 | The GPU driver in the first stage | x86_64, kernel 6.12 and later (API 37): a boot takes about 5 s longer, and surfaceflinger restarts once |
 | The fixes to vendor files | API 35, and XR's API 34: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
 | Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
+| The USB properties of API 36 watches | Wear OS 36 and 36.1: in some boots adb goes `offline` as Android finishes booting and stays so until the next boot |
 | The debug boot that brings in adb's key | API 29 and 30 Play Store images on arm64: a new AVD's adb says `unauthorized` |
 
 What would change the image is refused beside it, by name: `-debug-boot`, `-balloon`, `EMU_TIMEOUT_MULTIPLIER` above 1 and a CA
@@ -109,6 +110,14 @@ without it. emu sets the limit of that wait from 1000 ms to 0, so `/init` looks 
 
 To turn off only this, set `EMU_INIT_WAIT=stock` for one boot, or put `simee.init.wait=stock` in the AVD's `config.ini`. The variable goes
 first; `short` is the default. Why it isn't done without touching `/init`: [first-stage-wait.md](research/first-stage-wait.md).
+
+**A watch's USB properties, to keep adb (#5275).** Google's API 36 Wear images (36 and 36.1) start adbd from a script, while Android's
+USB service takes adb for off. As the boot ends, that service sets `sys.usb.config` to `none`, which stops adbd, and then to `mtp`. If
+`init` handles the `none` before the `mtp` comes, the service waits 1 s for an answer that no line of the image gives, and sets `none`
+again. By then the script has started adbd for the last time. emu sets `persist.sys.usb.config` and `sys.usb.state` to `mtp` from the
+start, in a `build.prop` added to the ramdisk. Both boots end there anyway, so the service has nothing to change and adbd keeps running.
+The log of `-verbose` has a line `adb` for it. `adb_enabled` stays 0, as the image has it. Other images don't get the file: Wear images
+before API 36 are userdebug builds, and those of API 37 turn adb on in Android's settings.
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
