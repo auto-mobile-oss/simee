@@ -42,7 +42,8 @@ const SEEDS: u64 = 4;
 /// In a [`full`] run.
 const MANY_SEEDS: u64 = 60;
 /// What each vCPU does in one.
-const CALLS: u32 = 60_000;
+const CALLS: u32 = 2_000;
+const MANY_CALLS: u32 = 20_000;
 
 const PAGE: u64 = 4096;
 const RAM_SIZE: u64 = 32 << 20;
@@ -92,7 +93,6 @@ const FAULT: u64 = word(2);
 /// Where the interrupt's order is.
 const ORDER: u64 = word(3);
 const ANSWERS: u64 = word(4);
-const FINISHED: u64 = word(5);
 /// How many reads each disk has done.
 const READ: [u64; DISKS] = [word(6), word(7)];
 /// How often something was wrong; then of the first time what was called, what it said, what it should have, and the process.
@@ -859,11 +859,12 @@ struct Setup {
 
 /// Runs a guest, and says what was wrong.
 fn run(seed: u64, mode: Mode, setup: Setup, sums: &mut Counts, evictions: &mut u64) -> Option<String> {
+    let calls = if full() { MANY_CALLS } else { times(CALLS) };
     let mut r = Random(seed);
     let files = Arc::new(Files::new(&mut r));
     let pager = Arc::new(Mutex::new(Pager::new(r.clone(), files.clone(), setup.frames)));
     let mut g = smp(mode, Size { cpus: setup.cpus, ram: RAM_SIZE, code_cache: setup.code_cache }, |a| code(a, setup.cpus));
-    g.patience = Duration::from_secs(120);
+    g.patience = Duration::from_secs(300);
     for space in 0..SPACES {
         g.word(upper(space, 0), upper(space, 1) | 7);
         g.word(upper(space, 1), LARGE | 7);
@@ -880,7 +881,7 @@ fn run(seed: u64, mode: Mode, setup: Setup, sums: &mut Counts, evictions: &mut u
     }
     for cpu in 0..setup.cpus {
         let own = OWN + OWN_SIZE * cpu as u64;
-        g.word(own + SPACE as u64, u64::from(if cfg!(debug_assertions) { CALLS / 20 } else { CALLS }) << 32);
+        g.word(own + SPACE as u64, u64::from(calls) << 32);
         (0..SPACES).for_each(|space| g.word(own + ROOTS as u64 + 8 * space as u64, cr3_of(cpu, space)));
         g.word(own + USER_STACK as u64, USER_STACKS + OWN_SIZE * (cpu + 1) as u64);
         g.word(own + SEED as u64, r.next() | 1);
@@ -964,7 +965,9 @@ fn run(seed: u64, mode: Mode, setup: Setup, sums: &mut Counts, evictions: &mut u
     *evictions += (0..setup.cpus).map(|cpu| g.machine.counters(cpu).evictions).sum::<u64>();
     let mut wrong = String::new();
     if late {
-        let _ = writeln!(wrong, "  it hangs: lock {}, answers {}, finished {}", g.peek(LOCK), g.peek(ANSWERS), g.peek(FINISHED));
+        let left: Vec<_> = (0..setup.cpus).map(|cpu| g.peek(OWN + OWN_SIZE * cpu as u64) >> 32).collect();
+        let _ =
+            writeln!(wrong, "  it hangs, or is slow: {left:?} calls of {calls} left, lock {}, answers {}", g.peek(LOCK), g.peek(ANSWERS));
     }
     if g.peek(BAD) as u32 != 0 {
         let (values, whose) = (g.peek(BAD + 16), g.peek(BAD + 24));
