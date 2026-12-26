@@ -299,7 +299,7 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51857899337, 2026-12-25): with 4 vCPUs 47.0 s (46.7 to 47.8) against 47.1 (46.4 to 48.0), with 1 vCPU 77.6
   (75.9 to 78.8) against 77.8 (76.4 to 80.4). The stops it saves take all vCPUs together 0.12 s. But a region has to be cleared out sooner, 20 blocks in
   one hold of the lock in place of 8, and the vCPUs waited 7.1 s for the lock in place of 5.6. Not booted again since links that have to wait take no
-  lock. It is 260 lines more in the sources and 370 in tests and models. A split lock needs a way to stop everybody anyway. `work/4840-evict`.
+  lock, and never with more than 4 vCPUs, where stopping them all may cost more. It is 260 lines more in the sources and 370 in tests and models. A split lock needs a way to stop everybody anyway. `work/4840-evict`.
 - **A chunk of 64 KiB for each vCPU's new code**, filled without the cache's lock: a boot with 4 vCPUs gained 3%, and one with 1 vCPU lost 3%. API 36
   to completed on an EPYC 9V74, five alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51857899337, 2026-12-25): with 4 vCPUs 45.6 s (45.0 to
   46.1) against 47.0 (46.7 to 47.8), with 1 vCPU 79.9 (79.7 to 83.2) against 77.6 (75.9 to 78.8). An EPYC 7763 and a Xeon 8573C showed the same two
