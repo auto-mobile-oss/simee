@@ -153,11 +153,9 @@ mod tests {
         unsafe extern "C" fn ours(_pid: libc::pid_t) -> libc::pid_t {
             -5219
         }
-        // SAFETY: no preconditions. The address is read anew for each call.
-        let ask = || unsafe { std::hint::black_box(libc::getsid as unsafe extern "C" fn(libc::pid_t) -> libc::pid_t)(0) };
         let theirs = libc::getsid as *const () as usize;
         assert!(ask() >= 0, "libc's");
-        let here = ask_here as *const c_void;
+        let here = ask as *const c_void;
         for _ in 0..2 {
             // SAFETY: this program stays, and `ours` is called as `getsid` is.
             unsafe { replace(here, theirs, ours as *const () as usize) }.expect("it calls getsid");
@@ -168,8 +166,12 @@ mod tests {
         assert!(ask() >= 0, "libc's again");
     }
 
-    /// Something of this program's own.
-    fn ask_here() {}
+    /// Reads the function's address from the table again for each call, which it wouldn't inlined.
+    #[inline(never)]
+    fn ask() -> libc::pid_t {
+        // SAFETY: no preconditions.
+        unsafe { libc::getsid(std::hint::black_box(0)) }
+    }
 
     #[test]
     fn a_library_that_never_asks_for_shared_memory_is_refused() {
