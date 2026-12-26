@@ -89,6 +89,12 @@ matters, add pf/dummynet on runners that allow sudo (hosted macOS runners do).
 - **Source ports:** with `port_base`, shaped sockets bind to a fixed source-port range so pf can
   target exactly those flows.
 
+**One app's web views (#5209).** WebKit loads an app's pages in a networking process of the app's own, an ExtensionKit
+extension whose identity is `com.apple.WebKit.Networking` for every app. Nothing in its environment or arguments names the
+app. Its open files do: WebKit's stores are `Library/WebKit/<bundle id>/WebsiteData` and `Library/Caches/<bundle id>/WebKit`
+in the app's own data container (seen on iOS 27.2 for Safari and for two test apps, one networking process each). So under a
+profile for one app the shaper there reads the app's id off its own file descriptors, and only boot injection puts it there.
+
 ## Limits found
 
 - **HTTP/2 + TLS setup latency is overcounted** (example.com at 500 ms RTT: about 3.1–3.3 s
