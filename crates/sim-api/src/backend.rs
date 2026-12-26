@@ -100,7 +100,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `DEBUG_SURFACE` broadcast for tiles, complications and watch faces. Native, the guest agent, is missing.
     ("wear", Platform::Android, Support::Missing, Support::All),
     // A still screen (#2448). Native: emu's count of the frames the guest posts (console `frames`).
-    // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
+    // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). `criterion:
+    // jank`'s native path is the guest agent's `gfxinfo` dump (#4556), from API 30. iOS has
     // one path (the display's frame callback) and refuses `backend`.
     ("wait_idle", Platform::Android, Support::All, Support::All),
     // `app_compat` (#2589), from API 30. Native: `cmd activity compat` through simee's own adb
@@ -121,7 +122,7 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `cmd package` install session (#4387; pushed and `pm` on Android 6 and older; simee's emu). Stock: `adb install`, `install-multiple` and
     // `pm install-existing`. iOS has one path.
     ("install", Platform::Android, Support::All, Support::All),
-    // `host_test` (#4486), no device. Native: host ART (Android's runtime as a process on a Linux x86_64 host, the pinned prebuilt
+    // `host_test` (#4486), no device. Native: host ART (Android's runtime as a process on a Linux x86_64 host or an Apple silicon Mac, the pinned prebuilt
     // runtime and a JUnit runner over the dex files given). Stock: the module's `:tests` target in the project's Bazel build,
     // on a JVM with Robolectric, or the project's Gradle unit test task and its JUnit XML reports.
     ("host_test", Platform::Android, Support::All, Support::All),
@@ -344,6 +345,32 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("clipboard_set", Platform::Ios, Support::All, Support::All),
     ("add_media", Platform::Ios, Support::All, Support::All),
     ("cert_install", Platform::Ios, Support::All, Support::All),
+    // `location`, `appearance`, `content_size` and `push` on iOS (#2451). Native: CoreSimulator in
+    // process. Stock: `simctl location`, `ui appearance`, `ui content_size` and `push`. Android's
+    // have one path and refuse `backend`. `location`, `push` and `appearance` with a mode answer
+    // null, which the report can't stamp.
+    ("location", Platform::Ios, Support::All, Support::All),
+    ("appearance", Platform::Ios, Support::All, Support::All),
+    ("content_size", Platform::Ios, Support::All, Support::All),
+    ("push", Platform::Ios, Support::All, Support::All),
+    // The rest of the one-shot device calls: `simctl openurl` and `status_bar override|list|clear`.
+    // `clear_status_bar` answers null.
+    ("open_url", Platform::Ios, Support::All, Support::All),
+    ("status_bar", Platform::Ios, Support::All, Support::All),
+    ("clear_status_bar", Platform::Ios, Support::All, Support::All),
+    // An app's install, uninstall, launch and terminate on iOS (#2451): `simctl`'s of the same names.
+    ("install", Platform::Ios, Support::All, Support::All),
+    ("uninstall", Platform::Ios, Support::All, Support::All),
+    ("terminate", Platform::Ios, Support::All, Support::All),
+    ("launch", Platform::Ios, Support::All, Support::All),
+    // A simulator made, copied, shut down, erased and deleted (#2451): `simctl`'s of the same names.
+    // Both paths pick the type and runtime, and relocate a copy, the same way. `erase` and
+    // `delete` answer null, as a plain `shutdown` does; `shutdown {force}` is native only.
+    ("create", Platform::Ios, Support::All, Support::All),
+    ("clone", Platform::Ios, Support::All, Support::All),
+    ("shutdown", Platform::Ios, Support::All, Support::All),
+    ("erase", Platform::Ios, Support::All, Support::All),
+    ("delete", Platform::Ios, Support::All, Support::All),
     // `add_files` (#3047). Android: both push over adb and run `add_media`'s scan and media store
     // read; native asks simee's guest agent (the provider's `scan_file` call and a query as shell,
     // from API 30, the agent's floor), stock runs the guest's `content` command. iOS: native copies
@@ -454,10 +481,10 @@ pub fn run<C, N, S>(
 /// of `foreground` reads.
 pub fn parity_ignored(method: &str) -> &'static [&'static str] {
     match method {
-        "screenshot" => &["png", "jpeg", "raw", "path"],
+        "screenshot" => &["png", "jpeg", "raw", "hash", "path"],
         // How long each waited and how many changes it saw: the paths poll at different rates and
         // count different frames (every window vs the app's). Which app stock counted is its own.
-        "wait_idle" => &["waited_ms", "frames", "bundle_id", "first_frame_ms"],
+        "wait_idle" => &["waited_ms", "frames", "polls", "bundle_id", "first_frame_ms", "ignored"],
         // What each path ran: `am`'s or `pm`'s command lines, or the agent's binder calls.
         "intent" => &["command"],
         // Which process the app got: each path starts it anew.
@@ -573,6 +600,9 @@ mod tests {
                         include_str!("ios/shake.rs"),
                         include_str!("ios/siri.rs"),
                         include_str!("ios/ctrlproxy.rs"),
+                        include_str!("ios/stock_apps.rs"),
+                        include_str!("ios/stock_lifecycle.rs"),
+                        include_str!("ios/stock_settings.rs"),
                         include_str!("ios/stock_tools.rs"),
                         include_str!("observe.rs"),
                         include_str!("focus_navigate.rs"),

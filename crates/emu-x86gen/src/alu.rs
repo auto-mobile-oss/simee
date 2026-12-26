@@ -2,20 +2,25 @@
 //! them. What an instruction does is then the host CPU's business; what has to be known here is which
 //! operands it reads and writes ([`Shape`]), and what becomes of the flags.
 
-use emu_x86dec::{Insn, Op};
+use std::mem::offset_of;
+
+use emu_x86cpu::{Blocked, CodeMode, Msrs, Segment, offset, rflags, seg};
+use emu_x86dec::{Insn, Op, Operand as Of, Reg};
 use emu_x86math::Term;
 
-use crate::emit::{Address, Bytes, Opcode, Rm};
-use crate::flags::{ARITHMETIC, Flags, Source, given, needed};
-use crate::flow::Flow;
+use crate::emit::{Address, Alu, Asm, Bytes, E, NE, Opcode, Rm};
+use crate::flags::{ARITHMETIC, Flags, Source, given, needed, save};
+use crate::flow::{Cold, Flow};
 use crate::mem::{Access, Place};
-use crate::regs::{Home, RAX, RBP, RCX, RDX, RSP, SCRATCH, SCRATCH2, STACK, bit, home};
-use crate::{Gen, area};
+use crate::regs::{Home, RAX, RBP, RCX, RDI, RDX, RSI, RSP, SCRATCH, SCRATCH2, STACK, bit, home};
+use crate::{APART, Gen, Tally, area};
 
 pub(crate) const READ: Access = Access { write: false, size: 8, locked: false };
 pub(crate) const WRITE: Access = Access { write: true, size: 8, locked: false };
 /// Where a push goes.
 pub(crate) const TOP: Place = Place::Stack(-8);
+/// Where the guest's state says that an `sti` holds interrupts back.
+const AFTER_STI: usize = area::STATE + offset::BLOCKED + offset_of!(Blocked, after_sti);
 /// The generator's own word in the area, for a value across a second check.
 pub(crate) const SPILL: Rm = Rm::area(area::SPILL);
 
@@ -27,43 +32,43 @@ pub(crate) struct Raw {
     /// ModRM, or 0 where there is none.
     pub modrm: u8,
     /// The last 8 bytes, a constant's place.
-    tail: [u8; 8],
+    tail: u64,
 }
 
 impl Raw {
-    pub fn new(bytes: &[u8]) -> Raw {
+    pub fn new(insn: &Insn) -> Raw {
+        let word = insn.word();
+        let mut bytes = word;
         let mut opcode = Opcode { lock: false, osize: false, rep: 0, w: false, map: 0, byte: 0 };
-        let mut at = 0;
         loop {
-            match bytes[at] {
+            match bytes as u8 {
                 0x66 => opcode.osize = true,
                 b @ (0xf2 | 0xf3) => opcode.rep = b,
                 0xf0 => opcode.lock = true,
                 0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x67 => {}
                 _ => break,
             }
-            at += 1;
+            bytes >>= 8;
         }
         let mut rex = 0;
-        if bytes[at] & 0xf0 == 0x40 {
-            rex = bytes[at];
-            at += 1;
+        if bytes as u8 & 0xf0 == 0x40 {
+            rex = bytes as u8;
+            bytes >>= 8;
         }
         opcode.w = rex & 8 != 0;
         // REX.W wins over 66 where that is the operand size, and it is in every map used here.
         opcode.osize &= !opcode.w;
-        if bytes[at] == 0x0f {
-            (opcode.map, at) = match bytes[at + 1] {
-                0x38 => (2, at + 2),
-                0x3a => (3, at + 2),
-                _ => (1, at + 1),
+        // An opcode and its ModRM byte.
+        let mut rest = bytes as u32;
+        if rest as u8 == 0x0f {
+            (opcode.map, rest) = match (rest >> 8) as u8 {
+                0x38 => (2, rest >> 16),
+                0x3a => (3, rest >> 16),
+                _ => (1, rest >> 8),
             };
         }
-        opcode.byte = bytes[at];
-        let mut tail = [0; 8];
-        let n = bytes.len().min(8);
-        tail[8 - n..].copy_from_slice(&bytes[bytes.len() - n..]);
-        Raw { opcode, rex, modrm: bytes.get(at + 1).copied().unwrap_or(0), tail }
+        opcode.byte = rest as u8;
+        Raw { opcode, rex, modrm: (rest >> 8) as u8, tail: (word << (128 - 8 * insn.len()) >> 64) as u64 }
     }
 
     /// The operand size without a byte-sized opcode: 2, 4 or 8.
@@ -90,17 +95,12 @@ impl Raw {
         self.modrm < 0xc0
     }
 
-    /// The constant that ends the instruction, `len` bytes of it.
-    fn imm(&self, len: u8) -> &[u8] {
-        &self.tail[8 - usize::from(len)..]
-    }
-
     /// The same, sign-extended.
     pub fn value(&self, len: u8) -> i64 {
         if len == 0 {
             return 0;
         }
-        i64::from_le_bytes(self.tail) >> (64 - 8 * u32::from(len))
+        self.tail as i64 >> (64 - 8 * u32::from(len))
     }
 }
 
@@ -160,6 +160,34 @@ pub(crate) enum Kind {
     Leave,
     /// `ldmxcsr`.
     LoadMxcsr,
+    /// `pop` to memory.
+    PopTo,
+    PushFlags,
+    /// `cli`.
+    Hold,
+    /// `sti`.
+    Release,
+    PopFlags,
+    /// `stac`, or `clac`.
+    Access(bool),
+    /// `mov` from a segment register, by number.
+    Selector(u8),
+    /// `rdtsc`, or `rdtscp`.
+    Counter {
+        aux: bool,
+    },
+    /// `rep movs`, or `rep stos`.
+    String {
+        moves: bool,
+        size: u8,
+    },
+    /// `repe cmps`, or `repne scas`.
+    Compare {
+        moves: bool,
+        size: u8,
+    },
+    /// `swapgs`.
+    SwapGs,
     Flow(Flow),
 }
 
@@ -217,7 +245,7 @@ impl Shape {
         let mut s = Shape::of_opcode(insn, raw)?;
         (s.flags, s.reads_flags) = effect(insn, raw, &s);
         // What isn't a string or a branch has no use for F2 and F3 but as part of the opcode, where they
-        // are kept. `pause` is one of those.
+        // are kept.
         if s.reg_is.how == Use::None && s.opcode.byte == raw.opcode.byte {
             s.reg = raw.modrm >> 3 & 7;
         }
@@ -320,13 +348,50 @@ impl Shape {
             0x8f if size != 2 && !raw.is_memory() => {
                 (self.kind, self.rm_is, self.implicit) = (Kind::Pop, write(8), bit(RSP));
             }
-            0x90 if raw.rex & 1 == 0 || insn.op() == Op::Pause => {
-                if insn.op() == Op::Pause {
-                    (self.kind, self.opcode.rep) = (Kind::Fixed, 0xf3);
-                } else {
-                    self.kind = Kind::Nop;
+            // An address with rsp in it is the one after the pop (SDM 2B, POP).
+            0x8f if size != 2 => {
+                let mut m = insn.mem()?;
+                if m.base.is_some_and(|r| r.is_gpr() && r.number() == usize::from(RSP)) {
+                    m.disp = m.disp.wrapping_add(8);
+                    // A 32-bit address is cut after the sum. In a 64-bit one that displacement has to be one still.
+                    if m.addr_size == 8 && i32::try_from(m.disp as i64).is_err() {
+                        return None;
+                    }
                 }
+                let access = Access { write: true, size: 8, locked: false };
+                (self.kind, self.implicit) = (Kind::PopTo, bit(RSP));
+                self.memory = Some((Place::new(&m).filter(|p| p.fits(access))?, access));
             }
+            0x9c if size != 2 => (self.kind, self.implicit) = (Kind::PushFlags, bit(RSP)),
+            0x9d if size != 2 => (self.kind, self.implicit) = (Kind::PopFlags, bit(RSP)),
+            // The register takes the selector and zeros (SDM 2B, MOV), memory 16 bits.
+            0x8c if raw.reg() < 8 && raw.modrm >> 3 & 7 < 6 => {
+                (self.kind, self.rm_is) = (Kind::Selector(raw.modrm >> 3 & 7), write(if raw.is_memory() { 2 } else { size }));
+            }
+            0xa4 | 0xa5 | 0xaa | 0xab if raw.opcode.rep != 0 => {
+                let moves = byte < 0xa8;
+                // With 64-bit addresses, and not from FS or GS.
+                let plain = |m: emu_x86dec::Mem| m.addr_size == 8 && ![Reg::FS, Reg::GS].contains(&m.seg);
+                if !insn.operands().all(|o| if let Of::Mem(m) = o { plain(m) } else { true }) {
+                    return None;
+                }
+                (self.kind, self.implicit) = (Kind::String { moves, size: sized }, bit(RCX) | bit(RSI) | bit(RDI));
+            }
+            // `repe cmps` and `repne scas`. The other two prefixes are rare.
+            0xa6 | 0xa7 | 0xae | 0xaf if raw.opcode.rep == if byte < 0xa8 { 0xf3 } else { 0xf2 } => {
+                let moves = byte < 0xa8;
+                let plain = |m: emu_x86dec::Mem| m.addr_size == 8 && ![Reg::FS, Reg::GS].contains(&m.seg);
+                if !insn.operands().all(|o| if let Of::Mem(m) = o { plain(m) } else { true }) {
+                    return None;
+                }
+                let writes = bit(RCX) | bit(RDI) | if moves { bit(RSI) } else { 0 };
+                (self.kind, self.implicit) = (Kind::Compare { moves, size: sized }, writes);
+            }
+            0xfa => self.kind = Kind::Hold,
+            0xfb => self.kind = Kind::Release,
+            // `pause` ends the block: the machine counts them, for a vCPU that waits for one that has no CPU to run on.
+            0x90 if insn.op() == Op::Pause => return None,
+            0x90 if raw.rex & 1 == 0 => self.kind = Kind::Nop,
             // xchg with the accumulator, as 87.
             0x90..=0x97 => {
                 self.opcode.byte = 0x87;
@@ -386,6 +451,13 @@ impl Shape {
                 self.kind = Kind::Nop
             }
             Op::Lfence | Op::Mfence | Op::Sfence => {}
+            Op::Swapgs => self.kind = Kind::SwapGs,
+            Op::Rdtsc | Op::Rdtscp => {
+                let aux = insn.op() == Op::Rdtscp;
+                (self.kind, self.implicit) = (Kind::Counter { aux }, bit(RAX) | bit(RDX) | if aux { bit(RCX) } else { 0 });
+            }
+            Op::Stac | Op::Clac => self.kind = Kind::Access(insn.op() == Op::Stac),
+            Op::Syscall | Op::Sysretq => self.flow(insn, raw)?,
             Op::Bsf | Op::Bsr => (self.reg_is, self.rm_is) = (update(size), read(size)),
             Op::Popcnt => {
                 self.opcode.rep = 0xf3;
@@ -401,7 +473,15 @@ impl Shape {
                     self.imm = 1;
                 } else if raw.is_memory() {
                     // The register is a distance from the operand, which it may be far away from.
-                    return None;
+                    let mem = insn.mem()?;
+                    // A 32-bit address wraps with the distance in it.
+                    if size == 2 || mem.addr_size == 4 {
+                        return None;
+                    }
+                    let access = Access { write: insn.op() != Op::Bt, size: size.into(), locked: self.opcode.lock };
+                    self.memory = Some((Place::new(&mem)?.bit(raw.reg(), size)?, access));
+                    self.reg_is = read(size);
+                    self.rm_is = NONE;
                 } else {
                     self.reg_is = read(size);
                 }
@@ -465,9 +545,32 @@ impl Shape {
     /// Whether it may fault or leave the block, and show the flags it found.
     pub fn shows_flags(&self) -> bool {
         match self.kind {
-            Kind::Push(_) | Kind::Pop | Kind::Leave | Kind::LoadMxcsr | Kind::Flow(_) => true,
+            Kind::Push(_) | Kind::Pop | Kind::PopTo | Kind::PushFlags | Kind::PopFlags | Kind::Leave | Kind::LoadMxcsr => true,
+            Kind::Release | Kind::String { .. } | Kind::Compare { .. } | Kind::Flow(_) => true,
+            Kind::Selector(_) => self.memory.is_some(),
             Kind::Modrm => self.memory.is_some() || self.traps,
-            Kind::Fixed | Kind::Nop | Kind::Constant(_) | Kind::Lea => false,
+            Kind::Fixed
+            | Kind::Nop
+            | Kind::Constant(_)
+            | Kind::Lea
+            | Kind::SwapGs
+            | Kind::Hold
+            | Kind::Access(_)
+            | Kind::Counter { .. } => false,
+        }
+    }
+
+    /// Only for CPL 0.
+    pub fn privileged(&self) -> bool {
+        matches!(self.kind, Kind::SwapGs | Kind::Hold | Kind::Release | Kind::Access(_) | Kind::Flow(Flow::Sysret))
+    }
+
+    /// Nothing can come between it and the instruction before it: it neither faults nor leaves.
+    pub fn stays(&self) -> bool {
+        match self.kind {
+            Kind::Modrm => self.memory.is_none() && !self.traps && !self.x87,
+            Kind::Fixed | Kind::Nop | Kind::Constant(_) | Kind::Lea => true,
+            _ => false,
         }
     }
 
@@ -498,7 +601,27 @@ pub(crate) fn known_effect(insn: &Insn, raw: &Raw, s: &Shape) -> Option<(Effect,
     let alu = |digit: u8| if matches!(digit, 2 | 3) { (Effect::Part, true) } else { (Effect::Full, false) };
     Some(match (raw.opcode.map, raw.opcode.byte) {
         _ if insn.op() == Op::Mov => (Effect::None, false),
-        _ if matches!(s.kind, Kind::Nop | Kind::Constant(_) | Kind::Lea | Kind::Push(_) | Kind::Pop | Kind::Leave) => (Effect::None, false),
+        _ if s.kind == Kind::PushFlags => (Effect::Read, true),
+        _ if s.kind == Kind::PopFlags => (Effect::Full, false),
+        _ if matches!(
+            s.kind,
+            Kind::Nop
+                | Kind::Constant(_)
+                | Kind::Lea
+                | Kind::Push(_)
+                | Kind::Pop
+                | Kind::PopTo
+                | Kind::Leave
+                | Kind::Hold
+                | Kind::Release
+                | Kind::Access(_)
+                | Kind::Selector(_)
+                | Kind::Counter { .. }
+                | Kind::String { .. }
+        ) =>
+        {
+            (Effect::None, false)
+        }
         (0, b @ 0..=0x3f) => alu(b >> 3),
         (0, 0x80 | 0x81 | 0x83) => alu(raw.modrm >> 3 & 7),
         (0, 0x84 | 0x85 | 0xa8 | 0xa9) => (Effect::Full, false),
@@ -509,13 +632,18 @@ pub(crate) fn known_effect(insn: &Insn, raw: &Raw, s: &Shape) -> Option<(Effect,
 }
 
 /// From what the decoder's tables say, which is about the encoding. A shift by nothing leaves the flags,
-/// so one whose count is in CL, or masked to 0, may write none (SDM 2B, SAL/SAR/SHL/SHR).
+/// so one whose count is in CL, or masked to 0, may write none (SDM 2B, SAL/SAR/SHL/SHR). The manual
+/// says the same of an x87 compare whose exception isn't masked (SDM 2A, FCOMI). A Xeon 8573C and an EPYC 9V74 set them all
+/// the same, and this is right for either.
 pub(crate) fn effect_by_tables(insn: &Insn, raw: &Raw, s: &Shape) -> (Effect, bool) {
-    let shift = |mask: u8| if s.imm == 1 { raw.tail[7] & mask != 0 } else { matches!(raw.opcode.byte, 0xd0 | 0xd1) };
+    let shift = |mask: u8| if s.imm == 1 { (raw.tail >> 56) as u8 & mask != 0 } else { matches!(raw.opcode.byte, 0xd0 | 0xd1) };
     let maybe_none = match insn.op() {
         Op::Shl | Op::Sal | Op::Shr | Op::Sar | Op::Rol | Op::Ror | Op::Rcl | Op::Rcr | Op::Shld | Op::Shrd => {
             !shift(if raw.opcode.w { 63 } else { 31 })
         }
+        Op::Fcomi | Op::Fcomip | Op::Fucomi | Op::Fucomip => true,
+        // Nothing is compared when the count is 0 (SDM 2B, REP).
+        _ if matches!(s.kind, Kind::Compare { .. }) => true,
         _ => false,
     };
     let f = insn.flags();
@@ -563,8 +691,8 @@ fn source(insn: &Insn, raw: &Raw, s: &Shape) -> Option<Source> {
 }
 
 impl Gen<'_> {
-    /// Emits an instruction that isn't a branch.
-    pub fn instruction(&mut self, d: &Decoded) {
+    /// Emits an instruction that isn't a branch, before `next`.
+    pub fn instruction(&mut self, d: &Decoded, next: Option<&Decoded>) {
         self.kept = false;
         if d.shape.x87 && !self.x87 {
             self.call(area::stub::X87);
@@ -584,6 +712,26 @@ impl Gen<'_> {
             }
             Kind::Push(value) => self.push(d, value),
             Kind::Pop => self.pop(d),
+            Kind::PopTo => self.pop_to(d),
+            Kind::PushFlags => self.push_flags(d),
+            Kind::Hold => {
+                self.flags.clobber(true, &mut self.asm, self.counts);
+                self.asm.alu_imm(Alu::And, Rm::area(area::STATE + offset::RFLAGS), !(rflags::IF as i32), 4);
+            }
+            Kind::Release => self.release(next.is_some_and(|n| n.shape.stays())),
+            Kind::PopFlags => self.pop_flags(d),
+            Kind::Access(on) => {
+                self.flags.clobber(true, &mut self.asm, self.counts);
+                let flags = Rm::area(area::STATE + offset::RFLAGS);
+                let (op, value) = if on { (Alu::Or, rflags::AC as i32) } else { (Alu::And, !(rflags::AC as i32)) };
+                self.asm.alu_imm(op, flags, value, 4);
+                // Where SMAP is off they may be touched after `clac` too. The block then does without, and the interpreter does those.
+                self.mode.0 = if on { self.mode.0 | CodeMode::USER_PAGES } else { self.mode.0 & !CodeMode::USER_PAGES };
+            }
+            Kind::Selector(n) => self.selector(d, n),
+            Kind::Counter { aux } => self.counter(d, aux),
+            Kind::String { moves, size } => self.string(d, moves, size),
+            Kind::Compare { moves, size } => self.compare(d, moves, size),
             Kind::Leave => {
                 // The frame's end is where rbp points, and rsp goes above what is popped there.
                 let from = self.check(Place::FRAME, READ);
@@ -602,6 +750,14 @@ impl Gen<'_> {
                 self.after(d, None);
             }
             Kind::LoadMxcsr => self.load_mxcsr(d),
+            Kind::SwapGs => {
+                let base = Rm::area(area::STATE + offset::SEG + seg::GS * offset::SEGMENT_SIZE + offset::SEGMENT_BASE);
+                let other = Rm::area(area::STATE + offset::MSR + offset_of!(Msrs, kernel_gs_base));
+                self.asm.load(SCRATCH, base, 8);
+                self.asm.load(SCRATCH2, other, 8);
+                self.asm.store(base, SCRATCH2);
+                self.asm.store(other, SCRATCH);
+            }
             Kind::Modrm => self.modrm(d),
         }
     }
@@ -638,6 +794,10 @@ impl Gen<'_> {
     /// An instruction with a ModRM byte.
     fn modrm(&mut self, d: &Decoded) {
         let s = &d.shape;
+        if let Some((place @ Place::Bit(..), access)) = s.memory {
+            self.bit(d, place, access);
+            return;
+        }
         let source = source(&d.insn, &d.raw, s);
         // A compare of registers does nothing but set the flags: it can wait until they are read.
         if let Some(put_off @ (Source::Compare { .. } | Source::Test { .. })) = source {
@@ -722,7 +882,7 @@ impl Gen<'_> {
             } else {
                 self.touch();
             }
-            self.asm.modrm(opcode, reg, rm, bytes, d.raw.imm(s.imm));
+            self.asm.modrm(opcode, reg, rm, bytes, &d.raw.value(s.imm).to_le_bytes()[..usize::from(s.imm)]);
             if let Some(r) = swapped {
                 self.asm.bytes(&[0x86, 0xe0 | r << 3 | r]);
             }
@@ -832,6 +992,277 @@ impl Gen<'_> {
 
     pub fn move_stack(&mut self, by: i32) {
         self.asm.lea(STACK, Address { base: Some(STACK), index: None, disp: by }, 8);
+    }
+
+    fn pop_to(&mut self, d: &Decoded) {
+        let from = self.check(Place::Stack(0), READ);
+        self.touch();
+        self.asm.load(SCRATCH2, from, 8);
+        self.asm.store(SPILL, SCRATCH2);
+        let (place, access) = d.shape.memory.expect("a memory operand");
+        let to = self.check(place, access);
+        self.before(d);
+        self.asm.load(SCRATCH2, SPILL, 8);
+        self.touch();
+        self.asm.store(to, SCRATCH2);
+        self.move_stack(8);
+        self.after(d, None);
+    }
+
+    /// The flags as they are, but for RF and VM, which are pushed as 0 (SDM 2B, PUSHF). Generated code runs with TF off.
+    fn push_flags(&mut self, d: &Decoded) {
+        if !self.flags.saved {
+            self.flags.bring_back(&mut self.asm, self.counts);
+            save(&mut self.asm);
+            self.flags.saved = true;
+        }
+        self.flags.host = false;
+        let byte = |asm: &mut Asm, to, at| asm.modrm(Opcode { map: 1, ..Opcode::sized(0xb6, 4) }, to, Rm::area(at), Bytes::None, &[]);
+        // OF is bit 11. LAHF's byte is RFLAGS' low one, bit 1 too.
+        byte(&mut self.asm, SCRATCH, area::SAVED_FLAGS);
+        self.asm.modrm(Opcode::sized(0xc1, 4), 4, Rm::Reg(SCRATCH), Bytes::None, &[11]);
+        byte(&mut self.asm, SCRATCH2, area::SAVED_FLAGS + 1);
+        self.asm.lea(SCRATCH, Address { base: Some(SCRATCH), index: Some((SCRATCH2, 0)), disp: 0 }, 8);
+        self.asm.load(SCRATCH2, Rm::area(area::STATE + offset::RFLAGS), 8);
+        let others = !(ARITHMETIC | rflags::RF | rflags::VM | rflags::ONE) as i32;
+        self.asm.alu_imm(Alu::And, Rm::Reg(SCRATCH2), others, 8);
+        self.asm.lea(SCRATCH, Address { base: Some(SCRATCH), index: Some((SCRATCH2, 0)), disp: 0 }, 8);
+        self.asm.store(SPILL, SCRATCH);
+        let to = self.check(TOP, WRITE);
+        self.asm.load(SCRATCH2, SPILL, 8);
+        self.touch();
+        self.asm.store(to, SCRATCH2);
+        self.move_stack(-8);
+        self.after(d, None);
+    }
+
+    /// `bt` and its kind on a bit that a register numbers. Its word is at the address already, so the host's instruction gets only what
+    /// is left of the number.
+    fn bit(&mut self, d: &Decoded, place: Place, access: Access) {
+        let on = self.check(place, access);
+        self.copy(SCRATCH2, d.shape.reg);
+        self.asm.alu_imm(Alu::And, Rm::Reg(SCRATCH2), i32::from(access.size) * 8 - 1, 4);
+        self.asm.store(SPILL, SCRATCH2);
+        self.before(d);
+        self.asm.load(SCRATCH2, SPILL, 8);
+        self.asm.modrm(d.shape.opcode, SCRATCH2, on, Bytes::None, &[]);
+        self.after(d, None);
+    }
+
+    /// `to` takes a guest register's value.
+    fn copy(&mut self, to: u8, guest: u8) {
+        match home(guest) {
+            Home::Host(r) => self.asm.mov(to, r),
+            Home::Area(m) => self.asm.load(to, m, 8),
+        }
+    }
+
+    /// `simple`: the instruction after it can neither fault nor leave.
+    fn release(&mut self, simple: bool) {
+        self.flags.clobber(true, &mut self.asm, self.counts);
+        // test dword ptr gs:[HELD_FLAGS], IF
+        self.asm.modrm(Opcode::sized(0xf7, 4), 0, Rm::area(area::HELD_FLAGS), Bytes::None, &(rflags::IF as u32).to_le_bytes());
+        let refused = self.asm.jcc(NE);
+        self.out_of_line(Cold::Interpret(refused));
+        if simple {
+            self.asm.alu_imm(Alu::Or, Rm::area(area::STATE + offset::RFLAGS), rflags::IF as i32, 4);
+            return;
+        }
+        // bts dword ptr gs:[RFLAGS], 9; setnc gs:[after_sti]. It holds nothing back when they were on (SDM 2B, STI).
+        const { assert!(rflags::IF == 1 << 9) };
+        self.asm.modrm(Opcode { map: 1, ..Opcode::sized(0xba, 4) }, 5, Rm::area(area::STATE + offset::RFLAGS), Bytes::None, &[9]);
+        self.asm.modrm(Opcode { map: 1, ..Opcode::sized(0x93, 4) }, 0, Rm::area(AFTER_STI), Bytes::None, &[]);
+        self.held = true;
+    }
+
+    /// The instruction after an `sti` is done, or can't fail or leave any more. Leaves the flags.
+    pub fn let_go(&mut self) {
+        if std::mem::take(&mut self.held) {
+            self.asm.modrm(Opcode::sized(0xc6, 4), 0, Rm::area(AFTER_STI), Bytes::None, &[0]);
+        }
+    }
+
+    /// The interpreter gets the ones that change more than this knows: TF, AC, IOPL, and IF outside ring 0 or when an interrupt waits.
+    fn pop_flags(&mut self, d: &Decoded) {
+        let kernel = self.mode.cpl() == 0;
+        let from = self.check(Place::Stack(0), READ);
+        // The interpreter may still find that the read faults, and then they are the ones before it. This may change r11.
+        self.flags.put_away(0, &mut self.asm, self.counts);
+        self.touch();
+        self.asm.load(SCRATCH2, from, 8);
+        let flags = Rm::area(area::STATE + offset::RFLAGS);
+        self.asm.mov(SCRATCH, SCRATCH2);
+        // xor r10d, gs:[RFLAGS]; test r10d, the others
+        self.asm.modrm(Opcode::sized(0x33, 4), SCRATCH, flags, Bytes::None, &[]);
+        let free = ARITHMETIC | rflags::DF | rflags::NT | rflags::ID | if kernel { rflags::IF } else { 0 };
+        self.asm.modrm(Opcode::sized(0xf7, 4), 0, Rm::Reg(SCRATCH), Bytes::None, &(!free as u32).to_le_bytes());
+        let more = self.asm.jcc(NE);
+        self.out_of_line(Cold::Interpret(more));
+        if kernel {
+            // test r11d, gs:[HELD_FLAGS]
+            self.asm.modrm(Opcode::sized(0x85, 4), SCRATCH2, Rm::area(area::HELD_FLAGS), Bytes::None, &[]);
+            let waits = self.asm.jcc(NE);
+            self.out_of_line(Cold::Interpret(waits));
+        }
+        // The upper half means nothing. The six are kept as `lahf` and `seto` give them: AH is the low byte, OF bit 11.
+        self.asm.modrm(Opcode::sized(0x8b, 4), SCRATCH2, Rm::Reg(SCRATCH2), Bytes::None, &[]);
+        self.asm.store(flags, SCRATCH2);
+        self.asm.modrm(Opcode::sized(0x88, 4), SCRATCH2, Rm::area(area::SAVED_FLAGS + 1), Bytes::None, &[]);
+        self.asm.modrm(Opcode::sized(0xc1, 4), 5, Rm::Reg(SCRATCH2), Bytes::None, &[11]);
+        self.asm.alu_imm(Alu::And, Rm::Reg(SCRATCH2), 1, 4);
+        self.asm.modrm(Opcode::sized(0x88, 4), SCRATCH2, Rm::area(area::SAVED_FLAGS), Bytes::None, &[]);
+        self.move_stack(8);
+        self.after(d, None);
+        self.flags = Flags { host: false, saved: true, source: None };
+    }
+
+    fn selector(&mut self, d: &Decoded, n: u8) {
+        let to = d.shape.memory.map(|(place, access)| self.check(place, access));
+        self.before(d);
+        // movzx r11d, word ptr gs:[selector]
+        let from = Rm::area(area::STATE + offset::SEG + usize::from(n) * offset::SEGMENT_SIZE + offset_of!(Segment, selector));
+        self.asm.modrm(Opcode { map: 1, ..Opcode::sized(0xb7, 4) }, SCRATCH2, from, Bytes::None, &[]);
+        let to = to.unwrap_or(match home(d.shape.rm) {
+            Home::Host(r) => Rm::Reg(r),
+            Home::Area(m) => m,
+        });
+        self.touch();
+        self.asm.modrm(Opcode::sized(0x89, if d.shape.rm_is.size == 2 { 2 } else { 8 }), SCRATCH2, to, Bytes::None, &[]);
+        self.after(d, None);
+    }
+
+    /// The host's counter and the guest's offset, in EDX and EAX with zeros above (SDM 2B, RDTSC).
+    fn counter(&mut self, d: &Decoded, aux: bool) {
+        if d.flags_wanted {
+            self.flags.put_away(d.shape.implicit, &mut self.asm, self.counts);
+        } else {
+            // The ones before it may be nowhere by now.
+            self.flags = Flags { host: false, saved: false, source: None };
+        }
+        // shl rdx, 32; or rax, rdx
+        const JOIN: [u8; 7] = [0x48, 0xc1, 0xe2, 32, 0x48, 0x09, 0xd0];
+        const ORDERED: [u8; 5] = [0x0f, 0xae, 0xe8, 0x0f, 0x31];
+        // `rdtsc` is ordered by a fence before it (SDM 2B, "RDTSC"), or by an instruction that serializes, which ends a block.
+        let ordered = aux || self.fenced || self.guest == 0;
+        self.tally(Tally::Time, 1);
+        self.tally(Tally::TimeInOrder, ordered.into());
+        if self.host.waits && ordered {
+            // mov r10, rax; and until APART counts later: lfence; rdtsc; .. mov rdx, rax; sub rdx, r10; cmp rdx, APART; jb
+            // On a CPU that is behind the difference is huge: moving there took longer.
+            const { assert!(APART < 128) };
+            self.asm.bytes(&ORDERED);
+            self.asm.bytes(&JOIN);
+            self.asm.bytes(&[0x49, 0x89, 0xc2]);
+            let again = self.asm.here();
+            self.asm.bytes(&ORDERED);
+            self.asm.bytes(&JOIN);
+            self.asm.bytes(&[0x48, 0x89, 0xc2, 0x4c, 0x29, 0xd2, 0x48, 0x83, 0xfa, APART, 0x72]);
+            let back = again.wrapping_sub(self.asm.here() + 1) as u8;
+            self.asm.bytes(&[back]);
+        } else {
+            // `rdtscp` waits for the loads before it (SDM 2B, "RDTSCP"). lfence; rdtsc does that on hosts without it too.
+            self.asm.bytes(if aux { &ORDERED } else { &ORDERED[3..] });
+            self.asm.bytes(&JOIN);
+        }
+        // add rax, gs:[TSC_OFFSET]; mov rdx, rax; shr rdx, 32; mov eax, eax
+        self.asm.alu(Alu::Add, RAX, Rm::area(area::STATE + offset::TSC_OFFSET), 8);
+        self.asm.bytes(&[0x48, 0x89, 0xc2, 0x48, 0xc1, 0xea, 32, 0x89, 0xc0]);
+        if aux {
+            self.asm.load(RCX, Rm::area(area::STATE + offset::TSC_AUX), 4);
+        }
+    }
+
+    fn string(&mut self, d: &Decoded, moves: bool, size: u8) {
+        self.flags.put_away(d.shape.implicit, &mut self.asm, self.counts);
+        self.piece(moves, size);
+        let at = self.asm.jcc(NE);
+        self.out_of_line(Cold::String { at, on: self.asm.here(), moves, size });
+    }
+
+    /// Calls [`area::stub::STRING`].
+    fn piece(&mut self, moves: bool, size: u8) {
+        self.asm.constant(SCRATCH, self.table() as u64);
+        let word = area::access(self.mode, size.into(), false, false) | if moves { area::ACCESS_MOVES } else { 0 };
+        self.asm.constant(SCRATCH2, word.into());
+        self.point();
+        self.call(area::stub::STRING);
+    }
+
+    /// It came back early. The second page's miss may have driven out the first, so there is a third try, and no more.
+    pub fn string_again(&mut self, on: u32, moves: bool, size: u8) {
+        for _ in 0..2 {
+            // test r11d, r11d
+            self.asm.modrm(Opcode::sized(0x85, 4), SCRATCH2, Rm::Reg(SCRATCH2), Bytes::None, &[]);
+            let refused = self.asm.jcc(E);
+            self.point();
+            self.call(area::stub::MISS);
+            self.piece(moves, size);
+            let early = self.asm.jcc(NE);
+            self.asm.jmp_back(on);
+            self.asm.land(refused);
+            let flags = self.flags;
+            self.interpret();
+            self.flags = flags;
+            self.asm.land(early);
+        }
+        self.interpret();
+    }
+
+    /// `repe cmps` or `repne scas`, whose flags are the last comparison's.
+    fn compare(&mut self, d: &Decoded, moves: bool, size: u8) {
+        self.flags.bring_back(&mut self.asm, self.counts);
+        // Any other way to them is by registers that change.
+        self.flags = Flags { host: true, saved: false, source: None };
+        self.compared(moves, size, 0);
+        self.after(d, None);
+    }
+
+    /// Calls [`area::stub::COMPARE`] with the guest's flags in the host's, where they are afterwards too.
+    fn compared(&mut self, moves: bool, size: u8, tries: u8) {
+        self.asm.constant(SCRATCH, self.table() as u64);
+        let word = area::access(self.mode, size.into(), false, false) | if moves { area::ACCESS_MOVES } else { 0 };
+        self.asm.constant(SCRATCH2, word.into());
+        self.point();
+        self.call(area::stub::COMPARE);
+        given(&self.asm);
+        let rcx = Rm::area(area::SPILL);
+        self.asm.store(rcx, RCX);
+        self.asm.mov(RCX, SCRATCH2);
+        // jrcxz past the jump
+        self.asm.bytes(&[0xe3, 5, 0xe9, 0, 0, 0, 0]);
+        let at = self.asm.here() - 4;
+        let on = self.asm.here();
+        self.out_of_line(Cold::Compare { at, on, moves, size, tries });
+        self.asm.load(RCX, rcx, 8);
+    }
+
+    /// It came back early, `tries` times before this one.
+    pub fn compare_again(&mut self, on: u32, moves: bool, size: u8, tries: u8) {
+        given(&self.asm);
+        let rcx = Rm::area(area::SPILL);
+        // Each page has been missed once, and one may have driven out the other.
+        if tries == 2 {
+            self.asm.load(RCX, rcx, 8);
+            self.interpret();
+            return;
+        }
+        // In line this would be one of the ways that are counted.
+        let mut uncounted = crate::Counts::default();
+        self.flags.clobber(true, &mut self.asm, &mut uncounted);
+        // rcx still has what r11 said.
+        self.asm.alu_imm(Alu::Cmp, Rm::Reg(RCX), 1, 4);
+        self.asm.mov(SCRATCH2, RCX);
+        self.asm.load(RCX, rcx, 8);
+        let refused = self.asm.jcc(E);
+        let flags = self.flags;
+        self.point();
+        self.call(area::stub::MISS);
+        self.flags.bring_back(&mut self.asm, &mut uncounted);
+        self.compared(moves, size, tries + 1);
+        self.asm.jmp_back(on);
+        self.asm.land(refused);
+        self.flags = flags;
+        self.interpret();
     }
 
     fn pop(&mut self, d: &Decoded) {

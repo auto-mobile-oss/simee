@@ -20,7 +20,7 @@
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #![allow(clippy::undocumented_unsafe_blocks, clippy::unwrap_used)]
 
-use simee_emu_hvf::{Exit, GuestRam, Reg, SysReg, Vcpu, Vm};
+use simee_emu_hvf::{Exit, GuestRam, HostRange, Reg, SysReg, Vcpu, Vm};
 
 const DATA: u64 = 0x4000_0000;
 const LEN: u64 = 64 << 20;
@@ -67,6 +67,10 @@ impl Guest {
     }
     /// Runs the program at `CODE + at` until its `hvc`.
     fn run(&self, at: u64, x: &[(u32, u64)]) -> u64 {
+        self.try_run(at, x).unwrap_or_else(|(syndrome, ipa)| panic!("expected hvc, got esr {syndrome:#x} ipa {ipa:#x}"))
+    }
+    /// [`Guest::run`], or the syndrome and address of the exit that came instead.
+    fn try_run(&self, at: u64, x: &[(u32, u64)]) -> Result<u64, (u64, u64)> {
         self.vcpu.set_reg(Reg::PC, CODE + at).unwrap();
         self.vcpu.set_reg(Reg::CPSR, 0x3c5).unwrap();
         for &(r, v) in x {
@@ -83,8 +87,10 @@ impl Guest {
                 }
                 Exit::Canceled => {}
                 Exit::Exception { syndrome, ipa, .. } => {
-                    assert_eq!(syndrome >> 26, 0x16, "expected hvc, got esr {syndrome:#x} ipa {ipa:#x}");
-                    return self.vcpu.reg(Reg::x(1)).unwrap();
+                    if syndrome >> 26 != 0x16 {
+                        return Err((syndrome, ipa));
+                    }
+                    return Ok(self.vcpu.reg(Reg::x(1)).unwrap());
                 }
                 Exit::VtimerActivated => self.vcpu.set_vtimer_mask(false).unwrap(),
                 e => panic!("{e:?}"),
@@ -341,6 +347,252 @@ fn guest_ram_discard_in_a_vm() {
         mib(released)
     );
     assert!(released >= 32 << 20, "released only {released} bytes");
+}
+
+/// `GuestRam::cover` on part of VM-mapped RAM, while a vCPU reads there: the guest sees the other
+/// memory there and nowhere else, both ways, and this RAM again afterwards (#5317).
+#[test]
+#[ignore = "needs Apple silicon and the hypervisor entitlement"]
+fn guest_ram_cover_in_a_vm() {
+    const AT: u64 = DATA + (16 << 20);
+    const N: usize = 1 << 20;
+    let (_vm, ram, g) = setup();
+    for a in (DATA..DATA + LEN).step_by(PAGE as usize) {
+        ram.write(a, &HOST_TAG.to_le_bytes()).unwrap();
+    }
+    let theirs = anonymous(None, N);
+    tag(theirs, 0xbb);
+    assert_eq!(ram.cover(AT, theirs).unwrap(), N as u64);
+    assert_eq!([AT - PAGE, AT, AT + N as u64 - PAGE, AT + N as u64].map(|a| g.load(a)), [HOST_TAG, 0xbb, 0xbb, HOST_TAG]);
+    g.store(AT + 8, 0x1234);
+    // SAFETY: inside the live mapping.
+    assert_eq!(unsafe { theirs.as_ptr().add(8).cast::<u64>().read_volatile() }, 0x1234);
+    assert_eq!(host_word(&ram, AT), HOST_TAG, "the host still reaches the RAM");
+    // Part of a page: the rest of it comes too.
+    let other = anonymous(None, N);
+    tag(other, 0xcc);
+    // SAFETY: the start of a live mapping.
+    let short = unsafe { HostRange::from_raw(other.as_ptr(), 10) };
+    assert_eq!(ram.cover(AT, short).unwrap(), ram.granule());
+    assert_eq!([AT, AT + ram.granule()].map(|a| g.load(a)), [0xcc, 0xbb]);
+    // SAFETY: as above.
+    let askew = unsafe { HostRange::from_raw(other.as_ptr().add(0x800), 0x1000) };
+    assert!(ram.cover(AT, askew).is_err() && ram.cover(AT + 0x800, short).is_err() && ram.cover(DATA + LEN, short).is_err());
+    ram.uncover(AT, N).unwrap();
+    assert_eq!([AT, AT + ram.granule(), AT + N as u64 - PAGE].map(|a| g.load(a)), [HOST_TAG; 3]);
+    // While it changes, a vCPU finds one, the other or nothing, and then it may try again.
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let mut missed = 0;
+    let t = std::time::Instant::now();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for _ in 0..2000 {
+                ram.cover(AT, theirs).unwrap();
+                ram.uncover(AT, N).unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::Release);
+        });
+        while !done.load(std::sync::atomic::Ordering::Acquire) {
+            match g.try_run(LOAD, &[(0, AT)]) {
+                Ok(v) => assert!(v == HOST_TAG || v == 0xbb, "{v:#x}"),
+                Err((esr, _)) => {
+                    assert_eq!(esr & 0x3c, 0x04, "a translation fault: {esr:#x}");
+                    assert!(ram.guest_reaches(AT));
+                    missed += 1;
+                }
+            }
+        }
+    });
+    println!("GuestRam::cover and uncover: {:?} for {} MiB; {missed} loads found nothing", t.elapsed() / 2000, N >> 20);
+    // Metal's memory, which the renderer has.
+    // SAFETY: no preconditions.
+    let device = unsafe { MTLCreateSystemDefaultDevice() };
+    let (buffer, host) = metal_buffer(device, N);
+    tag(host, 0xdd);
+    ram.cover(AT, host).unwrap();
+    assert_eq!(g.load(AT), 0xdd);
+    metal_release(buffer);
+    assert_eq!(g.load(AT), 0xdd, "its pages stay while the guest has them");
+    ram.uncover(AT, N).unwrap();
+    assert_eq!(g.load(AT), HOST_TAG);
+}
+
+/// Why `GuestRam::cover` isn't for memory from `malloc`: after the free, the guest sees what the next
+/// owner of the same address writes.
+#[test]
+#[ignore = "needs Apple silicon and the hypervisor entitlement"]
+fn guest_ram_cover_with_malloc_memory_in_a_vm() {
+    const AT: u64 = DATA + (16 << 20);
+    const N: usize = 256 << 10;
+    let (_vm, ram, g) = setup();
+    ram.write(AT, &HOST_TAG.to_le_bytes()).unwrap();
+    let take = || {
+        let mut p = std::ptr::null_mut();
+        // SAFETY: a valid out pointer, a power of two and a size that is a multiple of it.
+        assert_eq!(unsafe { libc::posix_memalign(&mut p, 0x4000, N) }, 0);
+        p
+    };
+    let first = take();
+    // SAFETY: the allocation just made, of N bytes.
+    let host = unsafe { HostRange::from_raw(first.cast(), N) };
+    tag(host, 0xaa);
+    ram.cover(AT, host).unwrap();
+    assert_eq!(g.load(AT), 0xaa);
+    // SAFETY: allocated above and freed once.
+    unsafe { libc::free(first) };
+    let mut others = Vec::new();
+    let again = (0..256).any(|_| {
+        others.push(take());
+        others.last() == Some(&first)
+    });
+    assert!(again, "malloc gave out another address each time, so this run shows nothing");
+    // SAFETY: a live allocation of N bytes.
+    tag(unsafe { HostRange::from_raw(first.cast(), N) }, 0xee);
+    assert_eq!(g.load(AT), 0xee, "the guest has the next owner's memory");
+    ram.uncover(AT, N).unwrap();
+    assert_eq!(g.load(AT), HOST_TAG);
+    for p in others {
+        // SAFETY: each allocated above and freed once.
+        unsafe { libc::free(p) };
+    }
+}
+
+/// Where the `probe_host_pages` tests map memory that isn't the VM's own: past `DATA`'s, in the
+/// guest's identity map.
+const BLOB: u64 = DATA + (128 << 20);
+
+/// Fresh anonymous host memory, at `near` if given and nothing has taken that address since.
+fn anonymous(near: Option<*mut u8>, len: usize) -> HostRange {
+    let addr = near.unwrap_or(std::ptr::null_mut());
+    // SAFETY: a new mapping; without MAP_FIXED the address is a hint, and nothing is replaced.
+    let p = unsafe { libc::mmap(addr.cast(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0) };
+    assert_ne!(p, libc::MAP_FAILED);
+    // SAFETY: just mapped; each test says when it goes.
+    unsafe { HostRange::from_raw(p.cast(), len) }
+}
+
+/// Writes `v` at the start of each 4 KiB page of `host`.
+fn tag(host: HostRange, v: u64) {
+    for i in (0..host.len()).step_by(PAGE as usize) {
+        // SAFETY: inside a live mapping of the caller's, and aligned.
+        unsafe { host.as_ptr().add(i).cast::<u64>().write_volatile(v) };
+    }
+}
+
+/// What the guest reads at each 4 KiB page of `len` bytes at `BLOB`, each answer once.
+fn guest_reads(g: &Guest, len: usize) -> std::collections::BTreeSet<String> {
+    let read = |at| g.try_run(LOAD, &[(0, at)]).map_or_else(|(esr, _)| format!("exit, class {:#x}", esr >> 26), |v| format!("{v:#x}"));
+    (BLOB..BLOB + len as u64).step_by(PAGE as usize).map(read).collect()
+}
+
+/// #5056: the host unmaps memory the guest still has, then maps other memory at its address.
+#[test]
+#[ignore = "needs Apple silicon and the hypervisor entitlement"]
+fn probe_host_pages_unmapped() {
+    const N: usize = 1 << 20;
+    let (_vm, _ram, g) = setup();
+    let host = anonymous(None, N);
+    tag(host, 0xaa);
+    Vm::map_raw(host, BLOB).unwrap();
+    println!("mapped: guest reads {:?}", guest_reads(&g, N));
+    // SAFETY: the test's own mapping, which only the VM still has.
+    assert_eq!(unsafe { libc::munmap(host.as_ptr().cast(), N) }, 0);
+    println!("after munmap: guest reads {:?}", guest_reads(&g, N));
+    let other = anonymous(Some(host.as_ptr()), N);
+    tag(other, 0xbb);
+    let same = other.as_ptr() == host.as_ptr();
+    println!("after other memory was made (at the same address: {same}): guest reads {:?}", guest_reads(&g, N));
+    println!("unmap: {:?}, again: {:?}", Vm::unmap_raw(BLOB, N), Vm::unmap_raw(BLOB, N));
+    println!("after the unmap: guest reads {:?}", guest_reads(&g, N));
+}
+
+/// #5056: what a refused `hv_vm_map` leaves, and what a second map over the first does.
+#[test]
+#[ignore = "needs Apple silicon and the hypervisor entitlement"]
+fn probe_host_pages_half_there() {
+    const N: usize = 1 << 20;
+    let (_vm, _ram, g) = setup();
+    let host = anonymous(None, N);
+    tag(host, 0xaa);
+    // SAFETY: the second half of the test's own mapping, which nothing uses.
+    assert_eq!(unsafe { libc::munmap(host.as_ptr().add(N / 2).cast(), N / 2) }, 0);
+    println!("map with half the host range gone: {:?}", Vm::map_raw(host, BLOB));
+    println!("guest reads {:?}", guest_reads(&g, N));
+    println!("unmap: {:?}", Vm::unmap_raw(BLOB, N));
+    let (one, two) = (anonymous(None, N), anonymous(None, N));
+    tag(one, 1);
+    tag(two, 2);
+    println!("map: {:?}, over it: {:?}", Vm::map_raw(one, BLOB), Vm::map_raw(two, BLOB));
+    println!("guest reads {:?}", guest_reads(&g, N));
+}
+
+#[link(name = "Metal", kind = "framework")]
+unsafe extern "C" {
+    fn MTLCreateSystemDefaultDevice() -> *mut libc::c_void;
+}
+
+#[link(name = "objc")]
+unsafe extern "C" {
+    fn sel_registerName(name: *const libc::c_char) -> *const libc::c_void;
+    fn objc_msgSend();
+}
+
+/// A shared `MTLBuffer` and its contents: what a host-visible allocation is under MoltenVK.
+fn metal_buffer(device: *mut libc::c_void, len: usize) -> (*mut libc::c_void, HostRange) {
+    type New = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, usize, usize) -> *mut libc::c_void;
+    type Contents = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> *mut u8;
+    // SAFETY: `newBufferWithLength:options:` (MTLStorageModeShared is 0) and `contents`, called with
+    // their own signatures on a live device and the buffer it made.
+    unsafe {
+        let new: New = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let contents: Contents = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let buffer = new(device, sel_registerName(c"newBufferWithLength:options:".as_ptr()), len, 0);
+        assert!(!buffer.is_null(), "no Metal buffer");
+        let at = contents(buffer, sel_registerName(c"contents".as_ptr()));
+        (buffer, HostRange::from_raw(at, len))
+    }
+}
+
+fn metal_release(object: *mut libc::c_void) {
+    // SAFETY: `release` on an object the test owns and doesn't use again.
+    unsafe {
+        let release: unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) =
+            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        release(object, sel_registerName(c"release".as_ptr()));
+    }
+}
+
+/// #5056: a Metal buffer goes while the guest has it, and new ones of its size are made and written:
+/// whether the guest's pages are the old buffer's still, or a new one's.
+#[test]
+#[ignore = "needs Apple silicon, its GPU and the hypervisor entitlement"]
+fn probe_host_pages_of_a_metal_buffer() {
+    let (_vm, _ram, g) = setup();
+    // SAFETY: no preconditions.
+    let device = unsafe { MTLCreateSystemDefaultDevice() };
+    assert!(!device.is_null(), "no Metal device");
+    for len in [16 << 10, 64 << 10, 1 << 20, 16 << 20] {
+        let (buffer, host) = metal_buffer(device, len);
+        tag(host, 0xaa);
+        if let Err(e) = Vm::map_raw(host, BLOB) {
+            println!("{} KiB: not mappable at {:p}: {e}", len >> 10, host.as_ptr());
+            metal_release(buffer);
+            continue;
+        }
+        let before = guest_reads(&g, len);
+        metal_release(buffer);
+        let gone = guest_reads(&g, len);
+        let others: Vec<_> = (0..32).map(|_| metal_buffer(device, len)).collect();
+        others.iter().for_each(|&(_, h)| tag(h, 0xbb));
+        let same = others.iter().any(|&(_, h)| h.as_ptr() == host.as_ptr());
+        let after = guest_reads(&g, len);
+        println!(
+            "{} KiB: guest reads {before:?}; released {gone:?}; 32 new ones written {after:?} (one at its address: {same})",
+            len >> 10
+        );
+        Vm::unmap_raw(BLOB, len).unwrap();
+        others.into_iter().for_each(|(b, _)| metal_release(b));
+    }
 }
 
 /// System-wide anonymous pages in bytes (`vm_stat`'s "Anonymous pages"): what the host's RAM

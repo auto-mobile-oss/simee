@@ -758,7 +758,7 @@ enum Cmd {
         /// Shrink so the longest side is at most this many pixels (0: full size).
         #[arg(long)]
         max_size: Option<u64>,
-        /// `png` (default) or `jpeg`.
+        /// `png` (default), `jpeg`, `raw` (RGBA rows), or `hash`: with path `-`, prints 16 digits that change when the picture does.
         #[arg(long)]
         format: Option<String>,
         /// JPEG quality, 1-100 (default 80).
@@ -1128,6 +1128,9 @@ enum Cmd {
         /// Wait for the launch and report it (start only).
         #[arg(long)]
         wait: bool,
+        /// Send nothing: say which apps would take it, and what a start would open.
+        #[arg(long)]
+        dry_run: bool,
         /// `native` (simee's guest agent), `stock` (adb) or `auto` (native, falling back to stock).
         #[arg(long)]
         backend: Option<String>,
@@ -1394,8 +1397,17 @@ enum Cmd {
         #[arg(long)]
         confirm: bool,
     },
-    /// Open a broker session on a device matching a requirement (JSON), as JSON.
-    SessionOpen { requirements: String, ttl_s: Option<u64>, timeout_s: Option<u64> },
+    /// Open a broker session on a device matching a requirement (JSON), as JSON. It is released, its device
+    /// reset, 2 minutes after the last command run with `--owner session:<id>` ends, or `--idle-s` after.
+    SessionOpen {
+        requirements: String,
+        /// Release the session after this many seconds without a command instead: 120-3600.
+        #[arg(long)]
+        idle_s: Option<u64>,
+        /// How long the device may take to be ready: 1-3600.
+        #[arg(long)]
+        timeout_s: Option<u64>,
+    },
     /// Reset a broker session's device and release its lease.
     SessionClose { session: String },
     /// The broker's open sessions (or all of them), as JSON.
@@ -2306,22 +2318,21 @@ enum Cmd {
     },
     /// A stylus on the touch screen, in pixels: X Y [tap|hover|down|move|up|leave], or a stroke
     /// with --to X2 Y2; --button holds the barrel button, --eraser uses the eraser end. On an iPad
-    /// it is the Apple Pencil: tap, down, move, up and strokes only (no hover, pressure, button or
-    /// eraser in the simulator).
+    /// it is the Apple Pencil, which has neither; its hover, pressure and tilt need iOS 27.2.
     #[command(alias = "pencil")]
     Stylus {
         device: String,
         x: u32,
         y: u32,
-        /// tap (the default), hover, down, move, up or leave (Android).
+        /// tap (the default), hover, down, move, up or leave.
         phase: Option<String>,
         /// Draw a stroke to this point instead, or through several (X2 Y2 X3 Y3 ...).
         #[arg(long, num_args = 2.., value_names = ["X2", "Y2"])]
         to: Option<Vec<u32>>,
-        /// Tilt a tap or stroke this many radians from upright, 0 to 1.57 (Android 11+).
+        /// Tilt the pen this many radians from upright, 0 to 1.57 (Android 11+: a tap or stroke).
         #[arg(long)]
         tilt: Option<f64>,
-        /// Pressure while touching, 1-255 (Android).
+        /// Pressure while touching, 1-255.
         #[arg(long)]
         pressure: Option<u8>,
         /// Hold the barrel button.
@@ -3307,6 +3318,7 @@ fn real_main() -> Result<()> {
             mcp_shutdown_on_signal()?;
             // A long-running process: it keeps parked devices stopped, as `simee serve` does.
             sim_api::sweep_parked();
+            sim_api::watch_sessions();
             // Methods run in this process, on the server's own threads: nothing but protocol
             // messages may reach stdout.
             let served = sim_mcp::serve_stdio_with(std::sync::Arc::new(sim_mcp::ApiBackend::new()), toolsets);
@@ -3323,6 +3335,7 @@ fn real_main() -> Result<()> {
             config.toolsets = tools.toolsets()?;
             mcp_shutdown_on_signal()?;
             sim_api::sweep_parked();
+            sim_api::watch_sessions();
             let backend = std::sync::Arc::new(sim_mcp::ApiBackend::new());
             let served = sim_mcp::http::serve_with(backend, config, |running| mcp_daemon_start(daemon, running));
             sim_mcp::daemon::remove_registered();
@@ -3333,6 +3346,7 @@ fn real_main() -> Result<()> {
         Cmd::Call { method, params, socket } => {
             let params: Value = serde_json::from_str(params).context("params must be JSON")?;
             let params = with_owner(with_set(params, set.as_deref()), cli.owner.as_deref());
+            let params = one_shot(method, params);
             // `--in-process` runs the method here, with no server (#4204); `--socket` names the one to ask.
             let result = if in_process {
                 sim_api::call_method(&mut sim_api::Session::default(), method, &params)
@@ -3472,6 +3486,17 @@ fn with_set(params: Value, set: Option<&str>) -> Value {
 /// `params` with the lease owner the command acts as (`--owner`), unless the call names its own.
 fn with_owner(params: Value, owner: Option<&str>) -> Value {
     with_default(params, "owner", owner)
+}
+
+/// `session_open` from this CLI is a one-shot client's: the process ends after the call, so nothing
+/// heartbeats the session (#5119). Only the CLI says so, whatever the params say.
+fn one_shot(method: &str, mut params: Value) -> Value {
+    if method == "session_open"
+        && let Some(p) = params.as_object_mut()
+    {
+        p.insert("one_shot".into(), json!(true));
+    }
+    params
 }
 
 fn with_default(params: Value, key: &str, value: Option<&str>) -> Value {
@@ -4482,6 +4507,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if path == "-" {
                 let (reply, image) = transport.call_binary("screenshot", params)?;
                 check_shot_reply(&ask, &reply)?;
+                if let Some(hash) = reply["hash"].as_str() {
+                    writeln!(out, "{hash}")?;
+                    return Ok(());
+                }
                 out.write_all(&image.context("the screenshot came back without its image")?)?;
                 out.flush()?;
             } else {
@@ -4697,7 +4726,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "{}", serde_json::to_string_pretty(&got)?)?;
             }
         }
-        Cmd::Intent { device, kind, action, data, mime, categories, component, bundle_id, extras, flags, user, wait, backend } => {
+        Cmd::Intent { device, kind, action, data, mime, categories, component, bundle_id, extras, flags, user, wait, dry_run, backend } => {
             let fields = [
                 ("action", action.as_deref()),
                 ("data", data.as_deref()),
@@ -4707,7 +4736,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 ("user", user.as_deref()),
                 ("backend", backend.as_deref()),
             ];
-            let p = intent_params(&device, &kind, &fields, &categories, extras.as_deref(), &flags, wait).map_err(anyhow::Error::msg)?;
+            let mut p = intent_params(&device, &kind, &fields, &categories, extras.as_deref(), &flags, wait).map_err(anyhow::Error::msg)?;
+            if dry_run {
+                p["dry_run"] = json!(true);
+            }
             writeln!(out, "{}", serde_json::to_string_pretty(&call("intent", p)?)?)?;
         }
         Cmd::AppLinks { device, bundle_id, action, domains, state, user, backend } => {
@@ -4918,14 +4950,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
-        Cmd::SessionOpen { requirements, ttl_s, timeout_s } => {
+        Cmd::SessionOpen { requirements, idle_s, timeout_s } => {
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
             writeln!(
                 out,
                 "{}",
                 serde_json::to_string_pretty(&call(
                     "session_open",
-                    json!({"requirements": requirements, "ttl_s": ttl_s, "timeout_s": timeout_s})
+                    one_shot("session_open", json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s}))
                 )?)?
             )?
         }
@@ -7597,14 +7629,22 @@ mod tests {
     // Unix paths; device sets are iOS (macOS) only.
     #[cfg(unix)]
     #[test]
+    fn a_session_the_cli_opens_is_a_one_shot_clients() {
+        assert_eq!(one_shot("session_open", json!({"idle_s": 600})), json!({"idle_s": 600, "one_shot": true}));
+        assert_eq!(one_shot("session_open", json!({"one_shot": false})), json!({"one_shot": true}));
+        assert_eq!(one_shot("sessions", json!({})), json!({}));
+    }
+
+    #[test]
     fn the_set_flag_goes_with_every_call_as_an_absolute_path() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).expect("arguments");
         assert_eq!(parse(&["--set", "/farm/set", "list"]).set.as_deref(), Some("/farm/set"));
         assert_eq!(parse(&["list", "--set", "/farm/set"]).set.as_deref(), Some("/farm/set"));
         assert_eq!(parse(&["list"]).set, None);
         let cwd = std::env::current_dir().expect("cwd");
-        assert_eq!(set_arg("sets/a"), cwd.join("sets/a").display().to_string());
-        assert_eq!(set_arg("/farm/set"), "/farm/set");
+        assert_eq!(set_arg("sets/a"), cwd.join("sets").join("a").display().to_string());
+        let whole = if cfg!(windows) { r"D:\farm\set" } else { "/farm/set" };
+        assert_eq!(set_arg(whole), whole);
         assert_eq!(set_arg(""), "", "the default set, over the environment's");
         assert_eq!(with_set(json!({"device": "booted"}), Some("/s")), json!({"device": "booted", "set": "/s"}));
         assert_eq!(with_set(json!({"set": "/mine"}), Some("/s")), json!({"set": "/mine"}));

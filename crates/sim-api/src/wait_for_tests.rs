@@ -133,3 +133,39 @@ fn a_first_read_that_fails_is_the_calls_error() {
     assert_eq!(run(&mut f, &req), Err("no device".into()));
     assert_eq!(f.reads, 1);
 }
+
+#[test]
+fn a_read_without_the_apps_window_does_not_show_that_an_element_is_gone() {
+    // The status bar was read and the app's window wasn't (#5111).
+    let partial = || {
+        let mut f = screen(vec![]);
+        let mut bar = f["windows"][0].clone();
+        bar["id"] = json!(8);
+        bar["kind"] = json!("system");
+        bar["active"] = json!(false);
+        bar["focused"] = json!(false);
+        f["windows"][0]["root"] = Value::Null;
+        f["windows"].as_array_mut().expect("windows").push(bar);
+        f
+    };
+    let mut f = Fake::showing([partial(), screen(vec![button("Done", 0)])]);
+    let r = wait(&mut f, json!({"for": "disappear", "selector": save()}));
+    assert_eq!((&r["matched"], &r["polls"]), (&json!(true), &json!(2)), "{r}");
+    for ask in [json!({"for": "disappear", "selector": save(), "timeout_ms": 200}), json!({"for": "stable", "timeout_ms": 200})] {
+        let mut f = Fake::showing([partial()]);
+        let r = wait(&mut f, ask);
+        assert_eq!(r["matched"], false, "{r}");
+        assert!(r["reason"].as_str().is_some_and(|w| w.contains("without its elements")), "{r}");
+    }
+}
+
+#[test]
+fn with_no_selector_only_an_element_on_screen_counts() {
+    // #5135: the screen is 2000 px high.
+    let at = |y: i32| node("t", "text", "Done", [0, y, 300, 50], json!({"focused": true, "native": {"flags": ["visible_to_user"]}}));
+    for ask in [json!({"for": "text_equals", "text": "Done", "timeout_ms": 0}), json!({"for": "focused", "timeout_ms": 0})] {
+        let r = wait(&mut Fake::showing([screen(vec![at(5000)])]), ask.clone());
+        assert_eq!(r["matched"], json!(false), "{r}");
+        assert_eq!(wait(&mut Fake::showing([screen(vec![at(500)])]), ask)["matched"], json!(true));
+    }
+}

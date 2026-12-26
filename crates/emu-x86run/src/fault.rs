@@ -165,6 +165,9 @@ pub(crate) fn ready_thread() {
 ///
 /// The signals a thread raises itself, by what it executes, can't be blocked usefully (sigprocmask(2)): their handlers have to
 /// ask for the signal stack, as Rust's and this module's do. So does a handler that is installed after this ran.
+///
+/// `emu-kvm`'s kick is a signal that this blocks: it can't get a vCPU of KVM's out of the guest any more. Whoever runs both on one
+/// thread has to let it in around `KVM_RUN`, and only there, as `emu-x86diff`'s `Kvm::enter` does.
 fn keep_away() {
     const OWN: [c_int; 7] = [libc::SIGSEGV, libc::SIGFPE, libc::SIGBUS, libc::SIGILL, libc::SIGTRAP, libc::SIGSYS, libc::SIGABRT];
     // SAFETY: a zeroed sigset_t and sigaction are valid ones, and every call gets pointers to locals. The C library refuses to
@@ -210,8 +213,10 @@ extern "C" fn on_fault(signal: c_int, info: *mut libc::siginfo_t, context: *mut 
     }
 }
 
-/// Handles a fault of translated code: afterwards the thread goes on in a stub, or tries again. False for
-/// any other fault.
+/// Handles a fault of translated code: afterwards the thread goes on in a stub that leaves. False for any other fault.
+///
+/// Never in translated code itself: this returns by a system call, so the CPU it returns on may have old bytes there
+/// (`CodeMemory::entering`).
 fn claim(signal: c_int, regs: &mut [i64; 23]) -> bool {
     let here = HERE.with(|h| h.load(Ordering::Relaxed));
     // SAFETY: `guarded` stored a reference that lives until it clears this, on this same thread.
@@ -228,12 +233,12 @@ fn claim(signal: c_int, regs: &mut [i64; 23]) -> bool {
                 // A `call` with no room for its return address. It hasn't happened yet: start the stack over and run it
                 // again. The calls that are forgotten return through a lookup.
                 regs[libc::REG_RSP as usize] = here.top as i64;
-                return true;
-            }
-            if !(here.kept..here.kept + crate::sys::PAGE).contains(&address) {
+                reason::FULL
+            } else if (here.kept..here.kept + crate::sys::PAGE).contains(&address) {
+                reason::KEPT
+            } else {
                 return false;
             }
-            reason::KEPT
         }
         (libc::SIGSEGV, trap::GP) | (libc::SIGFPE, trap::DE | trap::MF | trap::XM) => reason::FAULT,
         _ => return false,
@@ -307,6 +312,32 @@ mod tests {
     fn set(stack: &libc::stack_t) {
         // SAFETY: a stack that the test's mapping keeps.
         assert_eq!(unsafe { libc::sigaltstack(stack, std::ptr::null_mut()) }, 0);
+    }
+
+    /// See `claim`.
+    #[test]
+    fn no_fault_of_translated_code_goes_back_into_it() {
+        let mut state = vec![0u64; own::SITE.max(own::TRAP).max(own::REASON) / 8 + 1];
+        let here = Here { state: state.as_mut_ptr().cast(), low: 0x1000..0x2000, top: 0x9000, kept: 0x20_0000, code: 0x10_0000..0x11_0000 };
+        let site = 0x10_0040;
+        for (signal, trap, address, why) in [
+            (libc::SIGSEGV, trap::PF, 0x1ff8, reason::FULL),
+            (libc::SIGSEGV, trap::PF, 0x20_0010, reason::KEPT),
+            (libc::SIGSEGV, trap::GP, 0, reason::FAULT),
+            (libc::SIGFPE, trap::DE, 0, reason::FAULT),
+        ] {
+            let mut regs = [0i64; 23];
+            regs[libc::REG_RIP as usize] = site;
+            regs[libc::REG_RSP as usize] = 0x2000;
+            regs[libc::REG_TRAPNO as usize] = trap;
+            regs[libc::REG_CR2 as usize] = address;
+            guarded(&here, || assert!(claim(signal, &mut regs)));
+            assert_eq!(regs[libc::REG_RIP as usize], enter::landing() as i64, "{why}");
+            assert_eq!(regs[libc::REG_RSP as usize], if why == reason::FULL { 0x9000 } else { 0x2000 });
+            // SAFETY: a word of `state`, as `claim` wrote it.
+            assert_eq!(unsafe { here.state.add(own::REASON).cast::<u32>().read() }, why);
+            assert_eq!(state[own::SITE / 8], site as u64);
+        }
     }
 
     #[test]

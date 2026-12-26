@@ -80,7 +80,7 @@
 //
 // And `app_ops` and `notification_policy`'s native path (#2472): a system service's own shell
 // command or dump, as `cmd <service>` and `dumpsys <service>` run them, with no shell:
-//   {"v","op":"svc","call":"shell"|"dump","service":"appops"|"notification"|"package","args":[..]}
+//   {"v","op":"svc","call":"shell"|"dump","service":"appops"|"notification"|"package"|..,"args":[..]}
 // calls the service's IBinder.shellCommand (`cmd appops get|set`, `cmd notification
 // allow_listener|disallow_listener|allow_dnd|disallow_dnd`, `cmd package grant|revoke`: `appops` and
 // `pm` are `cmd` themselves) or IBinder.dump (`dumpsys notification`, `dumpsys package`) with the
@@ -108,6 +108,8 @@
 //
 // And what no emulated input device sends (#4785): `pointer`'s mouse hover and `stylus`' tilt, as
 // {"v","op":"motion",..} (the `Motion` class says the fields).
+//   {"v","op":"capture","display":<logical id>,"layer_stack":<n>,"width","height"}
+//     -> {"ok":true,"width","height","png":<base64>}: a display's picture (the `Capture` class).
 //
 // And `tasks`' native path (#2483): the activity service's own dump through `svc` (as above,
 // `dumpsys activity activities`, and only that section), which ActivityTaskManagerService prints;
@@ -531,6 +533,9 @@ public final class SimeeSettings {
         }
         if (op.equals("audio_focus")) {
             return AudioFocus.run(req);
+        }
+        if (op.equals("capture")) {
+            return Capture.run(req);
         }
         if (op.equals("motion")) {
             return Motion.run(req);
@@ -1604,13 +1609,15 @@ public final class SimeeSettings {
         }
 
         /**
-         * The service commands and dumps `app_ops`, `notification_policy`, `notification_post`,
-         * `system`, `clock`, `widgets`, `tasks` and `device_resources` make, and no others.
+         * The service commands and dumps `app_ops`, `notification_policy`, `notification_post`, `system`,
+         * `clock`, `widgets`, `tasks`, `device_resources`, `wait_idle` and `intent`'s dry run make, and no others.
          */
         static boolean served(String call, String service, String[] args) {
             if (call.equals("dump")) {
                 return service.equals("notification") || service.equals("package") || service.equals("appwidget")
-                        || (service.equals("activity") && args.length == 1 && args[0].equals("activities"));
+                        || (service.equals("activity") && args.length == 1 && args[0].equals("activities"))
+                        // An app's frame report, and zeroing it (`wait_idle`'s jank criterion, #4556).
+                        || (service.equals("gfxinfo") && (args.length == 1 || (args.length == 2 && args[1].equals("reset"))));
             }
             if (!call.equals("shell") || args.length == 0) {
                 return false;
@@ -1625,7 +1632,9 @@ public final class SimeeSettings {
                     return args[0].equals("grant") || args[0].equals("revoke") || args[0].equals("dump")
                             || (args[0].equals("list") && args.length > 1 && args[1].equals("packages"))
                             || args[0].equals("enable") || args[0].equals("disable") || args[0].equals("disable-user")
-                            || args[0].equals("disable-until-used") || args[0].equals("default-state");
+                            || args[0].equals("disable-until-used") || args[0].equals("default-state")
+                            || args[0].equals("query-activities") || args[0].equals("resolve-activity")
+                            || args[0].equals("query-services") || args[0].equals("query-receivers");
                 case "activity": return args[0].equals("get-current-user");
                 case "role": return args[0].equals("get-role-holders");
                 case "alarm": return args[0].equals("set-time");
@@ -2290,9 +2299,103 @@ public final class SimeeSettings {
             at.pressure = (float) e.getDouble("pressure");
             at.size = 1f;
             at.setAxisValue(android.view.MotionEvent.AXIS_TILT, (float) req.getDouble("tilt"));
-            return android.view.MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1,
+            android.view.MotionEvent event = android.view.MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1,
                     new android.view.MotionEvent.PointerProperties[] {pointer}, new android.view.MotionEvent.PointerCoords[] {at},
                     0, req.getInt("buttons"), 1f, 1f, 0, 0, req.getInt("source"), 0);
+            int display = req.optInt("display", 0);
+            if (display != 0) {
+                android.view.InputEvent.class.getMethod("setDisplayId", int.class).invoke(event, display);
+            }
+            return event;
+        }
+    }
+
+    // ---- capture (#4101) -------------------------------------------------------------------------
+
+    /**
+     * One display's picture, an app's private one included, which no display API shows shell:
+     * Android 14's window manager captures any display by id, and before it SurfaceFlinger mirrors a
+     * layer stack into a display of the caller's.
+     */
+    static final class Capture {
+        /** How long the mirror gets to show its first frame. */
+        static final long FRAME_WAIT_MS = 2_000;
+
+        static JSONObject run(JSONObject req) throws Exception {
+            android.graphics.Bitmap shot;
+            try {
+                shot = Build.VERSION.SDK_INT >= 34 ? byWindowManager(req.getInt("display"))
+                        : byMirror(req.getInt("layer_stack"), req.getInt("width"), req.getInt("height"));
+            } catch (Exception e) {
+                return thrown("capture", e);
+            }
+            if (shot == null) {
+                return error("failed", "the guest gave no picture of display " + req.getInt("display"));
+            }
+            ByteArrayOutputStream png = new ByteArrayOutputStream();
+            shot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, png);
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("width", shot.getWidth());
+            out.put("height", shot.getHeight());
+            out.put("png", android.util.Base64.encodeToString(png.toByteArray(), android.util.Base64.NO_WRAP));
+            return out;
+        }
+
+        static android.graphics.Bitmap byWindowManager(int display) throws Exception {
+            Object wm = systemService("window", "android.view.IWindowManager$Stub");
+            Method capture = method(wm, "captureDisplay", 3);
+            if (capture == null) {
+                throw new IllegalStateException("API " + Build.VERSION.SDK_INT + "'s window manager has no captureDisplay this agent knows");
+            }
+            Object listener = capture.getParameterTypes()[2].getDeclaringClass().getMethod("createSyncCaptureListener").invoke(null);
+            invoke(capture, wm, display, null, listener);
+            Object buffer = invoke(listener.getClass().getMethod("getBuffer"), listener);
+            if (buffer == null) {
+                return null;
+            }
+            android.graphics.Bitmap shown = (android.graphics.Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
+            return shown == null ? null : shown.copy(android.graphics.Bitmap.Config.ARGB_8888, false);
+        }
+
+        static android.graphics.Bitmap byMirror(int stack, int width, int height) throws Exception {
+            Class<?> control = Class.forName("android.view.SurfaceControl");
+            android.graphics.Rect all = new android.graphics.Rect(0, 0, width, height);
+            try (android.media.ImageReader reader =
+                    android.media.ImageReader.newInstance(width, height, android.graphics.PixelFormat.RGBA_8888, 2)) {
+                IBinder mirror = (IBinder) control.getMethod("createDisplay", String.class, boolean.class).invoke(null, "simee", false);
+                try {
+                    control.getMethod("openTransaction").invoke(null);
+                    try {
+                        control.getMethod("setDisplaySurface", IBinder.class, android.view.Surface.class).invoke(null, mirror, reader.getSurface());
+                        control.getMethod("setDisplayProjection", IBinder.class, int.class, android.graphics.Rect.class, android.graphics.Rect.class)
+                                .invoke(null, mirror, 0, all, all);
+                        control.getMethod("setDisplayLayerStack", IBinder.class, int.class).invoke(null, mirror, stack);
+                    } finally {
+                        control.getMethod("closeTransaction").invoke(null);
+                    }
+                    long until = SystemClock.uptimeMillis() + FRAME_WAIT_MS;
+                    while (SystemClock.uptimeMillis() < until) {
+                        try (android.media.Image image = reader.acquireLatestImage()) {
+                            if (image != null) {
+                                return copy(image, width, height);
+                            }
+                        }
+                        Thread.sleep(5);
+                    }
+                    return null;
+                } finally {
+                    control.getMethod("destroyDisplay", IBinder.class).invoke(null, mirror);
+                }
+            }
+        }
+
+        static android.graphics.Bitmap copy(android.media.Image image, int width, int height) {
+            android.media.Image.Plane plane = image.getPlanes()[0];
+            android.graphics.Bitmap rows = android.graphics.Bitmap.createBitmap(
+                    plane.getRowStride() / plane.getPixelStride(), height, android.graphics.Bitmap.Config.ARGB_8888);
+            rows.copyPixelsFromBuffer(plane.getBuffer());
+            return android.graphics.Bitmap.createBitmap(rows, 0, 0, width, height);
         }
     }
 }

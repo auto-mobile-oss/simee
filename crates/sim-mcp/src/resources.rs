@@ -499,7 +499,8 @@ pub fn list(backend: &dyn Backend, toolsets: &Toolsets) -> Vec<Value> {
             "mimeType": "application/json", "description": format!("{}. A valid spec to show with `prototype`.", s.description)}));
     }
     // Without the `devices` tool the server doesn't say which devices there are, and so lists none.
-    let devices = if toolsets.contains("devices") { backend.call("devices", &json!({})).unwrap_or(Value::Null) } else { Value::Null };
+    let devices =
+        if toolsets.contains("devices") { backend.call("devices", &json!({"brief": true})).unwrap_or(Value::Null) } else { Value::Null };
     for d in devices.as_array().into_iter().flatten() {
         let (Some(udid), name) = (d["udid"].as_str(), d["name"].as_str().unwrap_or("device")) else { continue };
         let platform = d["platform"].as_str().unwrap_or("");
@@ -868,7 +869,11 @@ pub fn prefs_stop(backend: &dyn Backend, device: &str, bundle_id: &str, store: O
 /// processes by who is running, not by how busy they are.
 pub fn fingerprint(backend: &dyn Backend, uri: &str) -> Option<u64> {
     match parse(uri)? {
-        Target::Screen(d) | Target::Screenshot(d) => screenshot_png(backend, uri, &d).ok().map(|png| hash_of(&png)),
+        // The device's side hashes the pixels, so no image is encoded or sent to learn that nothing changed.
+        Target::Screen(d) | Target::Screenshot(d) => {
+            let shot = passive_call(backend, "screenshot", json!({"device": d, "format": "hash"})).ok()?;
+            shot["hash"].as_str().map(hash_of)
+        }
         Target::Logs(d) => log_tail(backend, uri, &d).ok().map(|text| hash_of(text.lines().rev().find(|l| !l.is_empty()).unwrap_or(""))),
         // A feed is watched through `network_poll`'s cursor; with none, the newest request.
         Target::NetworkPart(d, part) => network_poll(backend, &d, Some(part), None).map(|(cursor, _)| hash_of(&format!("{cursor:?}"))),
@@ -1291,12 +1296,13 @@ mod tests {
         assert!(before.is_some() && print("simee://devices/phone/tree") == before);
         fake.answer("observe", Ok(frame(3, "Bluetooth")));
         assert_ne!(print("simee://devices/phone/tree"), before);
-        // A screen is the device's frame: the same bytes are the same, without shrinking them.
-        fake.answer("screenshot", Ok(json!({"png": "AAAA"})));
+        // A screen is the device's frame: the same pixels are the same, and no image is made to say so.
+        fake.answer("screenshot", Ok(json!({"hash": "AAAA"})));
         let before = print("simee://devices/phone/screen");
         assert!(before.is_some() && print("simee://devices/phone/screen") == before);
         assert_eq!(print("simee://devices/phone/screenshot"), before);
-        fake.answer("screenshot", Ok(json!({"png": "BBBB"})));
+        assert!(fake.called("screenshot").iter().all(|p| p["format"] == "hash"));
+        fake.answer("screenshot", Ok(json!({"hash": "BBBB"})));
         assert_ne!(print("simee://devices/phone/screen"), before);
         // Anything else changes with its bytes; what can't be read has none.
         fake.answer("apps", Ok(json!(["a"])));

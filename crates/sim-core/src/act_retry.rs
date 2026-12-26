@@ -100,7 +100,7 @@ impl Retry {
 
 /// One frame as a fingerprint, `None` when it isn't a frame.
 pub fn fingerprint_of(frame: &Value) -> Option<u64> {
-    ObserveFrame::from_value(frame).ok().map(|f| Snapshot::of(&f).fingerprint())
+    ObserveFrame::from_value(frame).ok().filter(|f| f.unread().is_none()).map(|f| Snapshot::of(&f).fingerprint())
 }
 
 /// Reads until the tree holds still, taking `first` as the first read when there is one.

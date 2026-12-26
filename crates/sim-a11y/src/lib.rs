@@ -6,7 +6,7 @@
 //! into [`A11yNode`], so the API, the CLI and the inspector see one schema. A field a platform
 //! can't fill is `None` (JSON null); `docs/api.md` "a11y_tree" says which.
 //!
-//! Everything here is pure: reading order and ids ([`finish`]), hit-testing ([`hit`]), trimming a
+//! Everything here is pure: reading order and ids ([`finish`]), hit-testing ([`hit()`]), trimming a
 //! tree to a node budget deepest first ([`trim`]), the interactive-only filter and the flat form.
 
 use std::collections::BTreeMap;
@@ -21,6 +21,7 @@ pub mod audit;
 pub mod audit_baseline;
 pub mod automobile;
 pub mod ax;
+pub mod hidden_regions;
 mod hit;
 pub mod ios_act;
 pub mod ios_automation;
@@ -28,6 +29,7 @@ pub mod ios_ax;
 pub mod ios_dupes;
 pub mod ios_identity;
 pub mod ios_owner;
+pub mod ios_press;
 mod ios_windows;
 pub mod ios_wire;
 pub mod keyboard;
@@ -144,6 +146,17 @@ impl Role {
     pub fn is_control(self) -> bool {
         matches!(self, Role::Button | Role::TextField | Role::Switch | Role::Checkbox | Role::Radio | Role::Slider | Role::Link | Role::Tab)
     }
+}
+
+/// A window of an Android tree, from the bottom one up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    /// The observe frame's `kind`: `app`, `keyboard`, `system`...; `part` for one of several trees a
+    /// dump gives a single window, none of which is over another.
+    pub kind: String,
+    pub bounds: Bounds,
+    /// Which of the root's children its tree is; `None` when nothing of it was read.
+    pub child: Option<usize>,
 }
 
 /// One element of the screen's accessibility tree.

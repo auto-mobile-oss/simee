@@ -8,18 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use emu_hvf::{GuestRam, RamRange};
-use emu_x86cpu::CpuState;
+use emu_x86cpu::{CpuModel, CpuState};
 use iced_x86::code_asm::*;
 use rig::*;
-use simee_emu_x86soft::{Clock, End, Engine, Message, tsc_hz};
-
-const APIC: u64 = 0xfee0_0000;
-
-/// Turns the local APIC on.
-fn apic_on(a: &mut CodeAssembler) -> Result<(), IcedError> {
-    a.mov(esi, APIC as u32)?;
-    a.mov(dword_ptr(rsi + 0xf0), 0x1ff)
-}
+use simee_emu_x86soft::{Clock, End, Engine, Message, host_model, tsc_hz};
 
 #[test]
 fn the_way_from_a_reset_to_long_mode() {
@@ -67,7 +59,6 @@ fn the_way_from_a_reset_to_long_mode() {
     });
     for engine in engines() {
         let g = Guest::new(engine, &long);
-        g.word(GDT + 0x38, 0x00cf_9b00_0000_ffff);
         g.ram.write(REAL, &real).expect("in RAM");
         g.ram.write(REAL + 0x100, &protected).expect("in RAM");
         let mut s = CpuState::reset(true);
@@ -115,25 +106,84 @@ fn a_page_fault_is_fixed_and_the_instruction_runs_again() {
     assert_eq!(ran.said, [2, MISSING as u32 + 0x123, 0x456c, MISSING as u32 | 0x63]);
 }
 
+/// SDM volume 2B, "POPF/POPFD/POPFQ", in 64-bit mode at privilege level 0: every flag but VM, VIF and VIP comes from the stack, RF is
+/// cleared, and the bits without a name stay.
+#[test]
+fn popfq_loads_the_flags_it_may_and_a_single_step_comes_after_the_next_instruction() {
+    const TF: u32 = 1 << 8;
+    const LOADED: u32 = 0x24_7ed5;
+    let values: Vec<u32> = (0..32).map(|bit| 1 << bit).chain([0, LOADED, u32::MAX]).map(|v| v & !TF).collect();
+    let ran = run(|a| {
+        for v in &values {
+            a.mov(eax, *v)?;
+            a.push(rax)?;
+            a.popfq()?;
+            a.pushfq()?;
+            a.pop(rbx)?;
+            a.push(0)?;
+            a.popfq()?;
+            say(a, ebx)?;
+        }
+        let (mut handler, mut after) = (a.create_label(), a.create_label());
+        gate(a, 1, handler, 0)?;
+        a.push(TF as i32)?;
+        a.popfq()?;
+        a.mov(ebx, 0x1234)?;
+        a.set_label(&mut after)?;
+        a.mov(ebx, 0x5678)?;
+        say(a, ebx)?;
+        exit(a)?;
+        a.set_label(&mut handler)?;
+        a.push(rax)?;
+        a.push(rcx)?;
+        a.push(rdx)?;
+        a.mov(rax, qword_ptr(rsp + 24))?;
+        a.lea(rcx, qword_ptr(after))?;
+        a.sub(rax, rcx)?;
+        say(a, eax)?;
+        say(a, ebx)?;
+        a.and(qword_ptr(rsp + 40), !(TF as i32))?;
+        a.pop(rdx)?;
+        a.pop(rcx)?;
+        a.pop(rax)?;
+        a.iretq()
+    });
+    let expect = values.iter().map(|v| v & LOADED | 2).chain([0, 0x1234, 0x5678]);
+    assert_eq!(ran.said, expect.collect::<Vec<u32>>());
+}
+
+/// The host may keep the vCPU's thread waiting at any point, and a period that is over by then is one more interrupt: when the tenth
+/// handler returns, IF is on until `cli`. So the guest counts its halts, and says how many interrupts there were and when each halt
+/// ended. No delay brings the tenth interrupt before ten periods are over, or an eleventh before eleven.
 #[test]
 fn a_periodic_timer_ends_every_halt() {
-    let begin = Instant::now();
-    let ran = run(|a| {
-        let mut handler = a.create_label();
+    const HALTS: u32 = 10;
+    /// Of the crystal's 1 MHz: 2 ms.
+    const PERIOD: u32 = 2000;
+    let code = assemble(64, CODE, |a| {
+        // The TSC without its low bits, so that 32 of them last for minutes.
+        let say_when = |a: &mut CodeAssembler| {
+            now(a)?;
+            a.shr(rax, 10)?;
+            say(a, eax)
+        };
+        let (mut handler, mut again) = (a.create_label(), a.create_label());
         gate(a, 0x40, handler, 0)?;
         apic_on(a)?;
-        // Divide by 1, periodic, every 2 ms of the crystal's.
+        // Divide by 1, periodic.
         a.mov(dword_ptr(rsi + 0x3e0), 0xb)?;
         a.mov(dword_ptr(rsi + 0x320), 1 << 17 | 0x40)?;
-        a.mov(dword_ptr(rsi + 0x380), 2000)?;
         a.xor(edi, edi)?;
-        let mut again = a.create_label();
+        a.mov(ebx, HALTS)?;
+        say_when(a)?;
+        a.mov(dword_ptr(rsi + 0x380), PERIOD)?;
         a.set_label(&mut again)?;
         a.sti()?;
         a.hlt()?;
         a.cli()?;
-        a.cmp(edi, 10)?;
-        a.jb(again)?;
+        say_when(a)?;
+        a.dec(ebx)?;
+        a.jnz(again)?;
         say(a, edi)?;
         exit(a)?;
         a.set_label(&mut handler)?;
@@ -141,8 +191,27 @@ fn a_periodic_timer_ends_every_halt() {
         a.mov(dword_ptr(rsi + 0xb0), 0)?;
         a.iretq()
     });
-    assert_eq!(ran.said, [10]);
-    assert!(begin.elapsed() >= Duration::from_millis(18), "ten periods took {:?}", begin.elapsed());
+    let period = (tsc_hz() * u64::from(PERIOD) / 1_000_000) >> 10;
+    for engine in engines() {
+        // Whether the period is too long shows only when the host is in time. That is asked of one halt in all the runs, and a longer
+        // period can't look like a shorter one: a halt that ends late never makes the time since the start less.
+        let in_time = (0..20).any(|_| {
+            let begin = Instant::now();
+            let ran = Guest::new(engine, &code).run();
+            let took = begin.elapsed();
+            assert_eq!((&ran.end, ran.said.len()), (&End::Stopped, HALTS as usize + 2), "{engine:?}: {ran:?}");
+            let (ticks, times) = ran.said.split_last().expect("what it said");
+            let since: Vec<u64> = times[1..].iter().map(|t| t.wrapping_sub(times[0]).into()).collect();
+            assert!(*ticks >= HALTS, "{engine:?}: {ticks} interrupts ended {HALTS} halts");
+            // By the guest's clock but for what is rounded, and by the host's but for its rate, which was measured.
+            let last = (u64::from(*ticks), &since[HALTS as usize - 1]);
+            let early = (1..).zip(&since).chain([last]).find(|(n, t)| *t * 100 < n * period * 99);
+            assert_eq!(early, None, "{engine:?}: so many periods of {period} weren't over then, {ticks} at the end: {since:?}");
+            assert!(took >= Duration::from_micros(u64::from(PERIOD)) * *ticks * 9 / 10, "{engine:?}: {ticks} periods took {took:?}");
+            (1..).zip(&since).any(|(n, t)| *t < 2 * n * period)
+        });
+        assert!(in_time, "{engine:?}: no halt ended before two periods were over");
+    }
 }
 
 /// Nothing in the loop leaves the guest, so the interrupt has to come to it.
@@ -212,6 +281,50 @@ fn a_new_counter_moves_the_deadline() {
     });
     assert_eq!((ran.end, ran.said), (End::Stopped, vec![1]));
     assert!(begin.elapsed() >= Duration::from_millis(9), "it came after {:?}", begin.elapsed());
+}
+
+/// The value that was set and TSC_AUX, in halves of registers whose other halves are cleared, and no flag changes.
+#[test]
+fn the_counter_goes_on_from_what_was_set() {
+    let ran = run(|a| {
+        wrmsr(a, 0xc000_0103, 77)?;
+        wrmsr(a, 0x10, 0x5_ffff_0000)?;
+        for aux in [false, true] {
+            a.mov(rax, -1i64)?;
+            a.mov(rcx, rax)?;
+            a.mov(rdx, rax)?;
+            // CF is on, in the host's flags alone.
+            a.add(rbx, 0)?;
+            a.stc()?;
+            if aux {
+                a.rdtscp()?
+            } else {
+                a.rdtsc()?
+            }
+            a.setc(bl)?;
+            a.movzx(ebx, bl)?;
+            a.mov(rdi, rax)?;
+            a.mov(rbp, rdx)?;
+            // `say` uses RAX and RDX.
+            say(a, ebx)?;
+            a.mov(rax, rdi)?;
+            a.or(rax, rbp)?;
+            a.shr(rax, 32)?;
+            say(a, eax)?;
+            a.shl(rbp, 32)?;
+            a.or(rdi, rbp)?;
+            a.mov(rsi, 0x5_ffff_0000u64)?;
+            // Less than a minute has gone by, and more than nothing.
+            a.sub(rdi, rsi)?;
+            a.shr(rdi, 38)?;
+            say(a, edi)?;
+        }
+        say(a, ecx)?;
+        a.shr(rcx, 32)?;
+        say(a, ecx)?;
+        exit(a)
+    });
+    assert_eq!(ran.said, [1, 0, 0, 1, 0, 0, 77, 0]);
 }
 
 /// A counter that the timers' thread sees far ahead of the vCPU, which asks `behind` times before it is there too.
@@ -463,6 +576,121 @@ fn system_calls_from_user_mode() {
     );
 }
 
+/// To the 64-bit code at `user` for the first time, on a stack of its own.
+fn to_user(a: &mut CodeAssembler, user: CodeLabel) -> Result<(), IcedError> {
+    a.push(i32::from(UDATA))?;
+    a.push(0x18_0000)?;
+    a.push(0x202)?;
+    a.push(i32::from(UCODE))?;
+    a.lea(rax, qword_ptr(user))?;
+    a.push(rax)?;
+    a.iretq()
+}
+
+/// LSTAR at `system`, and an FMASK without TF.
+fn calls_go_to(a: &mut CodeAssembler, system: CodeLabel) -> Result<(), IcedError> {
+    a.lea(rax, qword_ptr(system))?;
+    a.xor(edx, edx)?;
+    a.mov(ecx, 0xc000_0082u32)?;
+    a.wrmsr()?;
+    wrmsr(a, 0xc000_0084, 0x4_0200)
+}
+
+/// SS keeps the RPL of STAR's selector and CS doesn't (SDM 2B, SYSCALL), as on the CPUs that `emu-x86diff`'s tests/calls.rs asks.
+#[test]
+fn a_system_call_takes_the_stack_segment_as_star_has_it() {
+    for rpl in 0..4u16 {
+        let ran = run(|a| {
+            let (mut user, mut system, mut again, mut fault) = (a.create_label(), a.create_label(), a.create_label(), a.create_label());
+            gate(a, 13, fault, 0)?;
+            wrmsr(a, 0xc000_0081, u64::from(0x18 | rpl) << 48 | u64::from(KCODE | rpl) << 32)?;
+            calls_go_to(a, system)?;
+            to_user(a, user)?;
+
+            a.set_label(&mut user)?;
+            a.mov(ebx, 1000)?;
+            a.xor(esi, esi)?;
+            a.mov(edi, -1)?;
+            a.xor(ebp, ebp)?;
+            a.set_label(&mut again)?;
+            a.syscall()?;
+            // The user's own.
+            a.mov(eax, ss)?;
+            a.or(ebp, eax)?;
+            a.dec(ebx)?;
+            a.jne(again)?;
+            a.cli()?;
+
+            // All the bits that were on in one of the calls, and those that were in each.
+            a.set_label(&mut system)?;
+            a.mov(eax, ss)?;
+            a.mov(edx, cs)?;
+            a.shl(edx, 16)?;
+            a.or(eax, edx)?;
+            a.or(esi, eax)?;
+            a.and(edi, eax)?;
+            a.sysretq()?;
+
+            a.set_label(&mut fault)?;
+            say(a, esi)?;
+            say(a, edi)?;
+            say(a, ebp)?;
+            exit(a)
+        });
+        let kernel = u32::from(KCODE) << 16 | u32::from(KDATA | rpl);
+        assert_eq!(ran.said, [kernel, kernel, u32::from(UDATA)], "RPL {rpl}");
+    }
+}
+
+/// A SYSRET that loads TF and a SYSCALL that leaves it on have their #DB before the next instruction, a POPF and an IRET after it.
+#[test]
+fn a_single_step_through_system_calls() {
+    let ran = run(|a| {
+        let (mut user, mut system, mut trap, mut goes_on) = (a.create_label(), a.create_label(), a.create_label(), a.create_label());
+        gate(a, 1, trap, 0)?;
+        wrmsr(a, 0xc000_0081, 0x18 << 48 | u64::from(KCODE) << 32)?;
+        calls_go_to(a, system)?;
+        a.xor(edi, edi)?;
+        a.lea(rcx, qword_ptr(user))?;
+        a.mov(r11d, 0x302)?;
+        a.sysretq()?;
+
+        a.set_label(&mut user)?;
+        a.nop()?;
+        a.nop()?;
+        a.push(0x302)?;
+        a.popfq()?;
+        a.syscall()?;
+
+        a.set_label(&mut system)?;
+        a.nop()?;
+        a.ud2()?;
+
+        // Says how far behind `user` or, in the kernel, `system` it came, and DR6.BS. The second one ends the steps, and the third all.
+        a.set_label(&mut trap)?;
+        a.lea(rsi, qword_ptr(user))?;
+        a.lea(rbp, qword_ptr(system))?;
+        a.test(byte_ptr(rsp + 8), 3)?;
+        a.cmove(rsi, rbp)?;
+        a.mov(rbx, qword_ptr(rsp))?;
+        a.sub(rbx, rsi)?;
+        a.mov(rax, dr6)?;
+        a.and(eax, 0x4000)?;
+        a.or(ebx, eax)?;
+        say(a, ebx)?;
+        a.inc(edi)?;
+        a.cmp(edi, 2)?;
+        a.jb(goes_on)?;
+        a.and(dword_ptr(rsp + 16), !0x100)?;
+        a.cmp(edi, 3)?;
+        a.jb(goes_on)?;
+        exit(a)?;
+        a.set_label(&mut goes_on)?;
+        a.iretq()
+    });
+    assert_eq!((ran.end, ran.said), (End::Stopped, vec![0x4000, 0x4001, 0x4000]));
+}
+
 #[test]
 fn a_level_interrupt_of_the_boards() {
     let code = assemble(64, CODE, |a| {
@@ -669,6 +897,146 @@ fn a_locked_store_over_a_line_or_a_page_changes_code() {
     }
 }
 
+/// `mov eax, imm32` whose last two bytes are in the next page, called often enough to be known: the first of its block, and behind a `nop`.
+#[test]
+fn an_instruction_over_two_pages_changes_with_the_second() {
+    const PLACE: u64 = 0x12_0ffd;
+    const SECOND: u64 = 0x12_1000;
+    const OTHER: u64 = 0x12_4000;
+    const ENTRY: u64 = TABLE + 8 * (SECOND >> 12);
+    const NX: u64 = 1 << 63;
+    let code = assemble(64, CODE, |a| {
+        let mut handler = a.create_label();
+        let often = |a: &mut CodeAssembler| {
+            for place in [PLACE, PLACE - 1] {
+                let mut again = a.create_label();
+                a.mov(rdi, place)?;
+                a.mov(ecx, 20)?;
+                a.set_label(&mut again)?;
+                a.xor(eax, eax)?;
+                a.call(rdi)?;
+                a.dec(ecx)?;
+                a.jnz(again)?;
+                say(a, eax)?;
+            }
+            Ok::<_, IcedError>(())
+        };
+        let map = |a: &mut CodeAssembler, entry: u64| {
+            a.mov(rax, entry)?;
+            a.mov(qword_ptr(ENTRY), rax)?;
+            a.invlpg(byte_ptr(SECOND))
+        };
+        gate(a, 14, handler, 0)?;
+        often(a)?;
+        a.mov(byte_ptr(SECOND), 0x55)?;
+        often(a)?;
+        map(a, OTHER | 7)?;
+        often(a)?;
+        // The handler gives it the first page again.
+        map(a, 0)?;
+        often(a)?;
+        map(a, NX | OTHER | 7)?;
+        often(a)?;
+        exit(a)?;
+        a.set_label(&mut handler)?;
+        a.pop(rax)?;
+        say(a, eax)?;
+        a.mov(rax, cr2)?;
+        say(a, eax)?;
+        a.mov(rax, qword_ptr(rsp))?;
+        say(a, eax)?;
+        a.mov(qword_ptr(ENTRY), SECOND as i32 | 7)?;
+        a.iretq()
+    });
+    for engine in engines() {
+        let g = Guest::new(engine, &code);
+        // nop; mov eax, 11223344h; ret
+        g.ram.write(PLACE - 1, &[0x90, 0xb8, 0x44, 0x33, 0x22, 0x11, 0xc3]).expect("in RAM");
+        g.ram.write(OTHER, &[0x88, 0x77, 0xc3]).expect("in RAM");
+        let ran = g.run();
+        let (first, stored, other) = (0x1122_3344, 0x1155_3344, 0x7788_3344);
+        let mut said = vec![first, first, stored, stored, other, other];
+        // A fetch from a page that isn't there, and from one that has no code (SDM 5.7).
+        for error in [0x10, 0x11] {
+            said.extend([error, SECOND as u32, PLACE as u32, stored, stored]);
+        }
+        assert_eq!((ran.end, ran.said), (End::Stopped, said), "{engine:?}");
+    }
+}
+
+/// A fetch from the next page would set the accessed bit of its entry.
+#[test]
+fn an_instruction_that_ends_with_its_page_leaves_the_next_alone() {
+    const PAGES: [u64; 4] = [0x120, 0x122, 0x124, 0x126];
+    const ACCESSED: u64 = 0x20;
+    let entry = |page: u64| TABLE + 8 * (page + 1);
+    let last = |page: u64, len: u64| ((page + 1) << 12) - len;
+    let code = assemble(64, CODE, |a| {
+        let often = |a: &mut CodeAssembler, go: &dyn Fn(&mut CodeAssembler) -> Result<(), IcedError>| {
+            let mut again = a.create_label();
+            a.mov(ebx, 20)?;
+            a.set_label(&mut again)?;
+            go(a)?;
+            a.dec(ebx)?;
+            a.jnz(again)
+        };
+        let call = |at: u64| {
+            move |a: &mut CodeAssembler| {
+                a.mov(rdi, at)?;
+                a.call(rdi)
+            }
+        };
+        often(a, &call(last(PAGES[0], 1)))?;
+        often(a, &|a| {
+            let mut after = a.create_label();
+            a.lea(rcx, qword_ptr(after))?;
+            a.mov(rdi, last(PAGES[1], 2))?;
+            a.jmp(rdi)?;
+            a.set_label(&mut after)?;
+            a.nop()
+        })?;
+        // No block has an IRET.
+        often(a, &|a| {
+            let mut after = a.create_label();
+            a.mov(rax, rsp)?;
+            a.push(i32::from(KDATA))?;
+            a.push(rax)?;
+            a.pushfq()?;
+            a.push(i32::from(KCODE))?;
+            a.lea(rax, qword_ptr(after))?;
+            a.push(rax)?;
+            a.mov(rdi, last(PAGES[2], 2))?;
+            a.jmp(rdi)?;
+            a.set_label(&mut after)?;
+            a.nop()
+        })?;
+        // One that went on there, and is another now.
+        often(a, &call(last(PAGES[3], 3)))?;
+        a.mov(rbx, qword_ptr(entry(PAGES[3])))?;
+        say(a, ebx)?;
+        a.mov(qword_ptr(entry(PAGES[3])), ((PAGES[3] + 1) << 12 | 7) as i32)?;
+        a.invlpg(byte_ptr((PAGES[3] + 1) << 12))?;
+        a.mov(byte_ptr(last(PAGES[3], 3)), 0xc3u32)?;
+        often(a, &call(last(PAGES[3], 3)))?;
+        exit(a)
+    });
+    for engine in engines() {
+        let g = Guest::new(engine, &code);
+        // ret; jmp rcx; iretq; and mov eax, 11223344h with a ret behind it.
+        let ends: [&[u8]; 4] = [&[0xc3], &[0xff, 0xe1], &[0x48, 0xcf], &[0xb8, 0x44, 0x33]];
+        for (page, bytes) in PAGES.into_iter().zip(ends) {
+            g.ram.write(last(page, bytes.len() as u64), bytes).expect("in RAM");
+        }
+        g.ram.write((PAGES[3] + 1) << 12, &[0x22, 0x11, 0xc3]).expect("in RAM");
+        let ran = g.run();
+        let used = ((PAGES[3] + 1) << 12 | 7 | ACCESSED) as u32;
+        assert_eq!((ran.end, ran.said), (End::Stopped, vec![used]), "{engine:?}");
+        for page in PAGES {
+            assert_eq!(g.peek(entry(page)) & ACCESSED, 0, "{engine:?}: the page after {page:x}");
+        }
+    }
+}
+
 /// A page table entry that is run as code: `add eax, 0x1500; add [rax], al`, a prefix, and `ret` in the next one. Its
 /// accessed bit makes the first an `and`.
 #[test]
@@ -734,4 +1102,127 @@ fn a_vcpu_runs_once() {
     g.run();
     assert!(g.machine.run(0, &*g.ports).is_err() && g.machine.run(1, &*g.ports).is_err());
     assert!(g.machine.set_boot_state(CpuState::reset(true)).is_err(), "nobody would see it");
+}
+
+/// `pop` to an address that rsp is in counts from rsp after it (SDM 2B, POP), and the 8 more don't fit a displacement every time.
+/// 4 GiB below, where a displacement that wrapped would lead, there is memory too.
+#[test]
+fn a_pop_to_the_farthest_address_from_the_stack() {
+    const FARTHER: u64 = 0x8000;
+    let tables = ROOT + 0x1000;
+    for (d, indexed) in [0x7fff_fff7, 0x7fff_fff8, 0x7fff_ffff].into_iter().flat_map(|d| [(d, false), (d, true)]) {
+        let code = assemble(64, CODE, |a| {
+            a.mov(rsp, 0x1_0018_0000u64)?;
+            a.xor(eax, eax)?;
+            if indexed {
+                a.pop(qword_ptr(rsp + rax + d))?
+            } else {
+                a.pop(qword_ptr(rsp + d))?
+            }
+            a.sub(rsp, 8)?;
+            say(a, esp)?;
+            exit(a)
+        });
+        for engine in engines() {
+            let g = Guest::new(engine, &code);
+            // 4 GiB on is all as from 0, and so is 2 GiB on. The second 2 MiB are 6 GiB on.
+            for gib in [2, 4] {
+                g.word(tables + 8 * gib, LARGE | 7);
+            }
+            g.word(tables + 8 * 6, FARTHER | 7);
+            g.word(FARTHER, 0x20_0000 | 0x87);
+            g.word(0x18_0000, 0x1122_3344_5566_7788);
+            let ran = g.run();
+            assert_eq!((ran.end, ran.said), (End::Stopped, vec![0x18_0000]), "{engine:?}");
+            assert_eq!(g.peek(0x18_0000 + 8 + d as u64 - 0x8000_0000 + 0x20_0000), 0x1122_3344_5566_7788, "{engine:?}: {d:#x}");
+        }
+    }
+}
+
+/// Each random number instruction that CPUID offers here gives other numbers each time, in every size, with CF alone set. Code
+/// before and after it is translated where that engine runs, and has its registers and flags from it.
+#[test]
+fn random_numbers_are_there_where_cpuid_says_so() {
+    let model = host_model(40);
+    for (offered, name, last) in [(model.rdrand, "rdrand", 0xf0u8), (model.rdseed, "rdseed", 0xf8)] {
+        if !offered {
+            eprintln!("this host has no {name}");
+            continue;
+        }
+        let ran = run(|a| {
+            // Of 32, 16 and 64 bits, into rbx. Until there is one: a loop, as programs have it.
+            for prefix in [&[][..], &[0x66], &[0x48]] {
+                for _ in 0..2 {
+                    a.mov(rbp, rbx)?;
+                    let mut again = a.create_label();
+                    a.set_label(&mut again)?;
+                    a.mov(rbx, -1i64)?;
+                    a.push(0x8d7)?;
+                    a.popfq()?;
+                    a.db(&[prefix, &[0x0f, 0xc7, last | 3]].concat())?;
+                    a.pushfq()?;
+                    a.pop(rcx)?;
+                    a.jnc(again)?;
+                }
+                a.and(ecx, 0x8d5)?;
+                say(a, ecx)?;
+                // Not the one before it.
+                a.xor(eax, eax)?;
+                a.cmp(rbx, rbp)?;
+                a.setne(al)?;
+                say(a, eax)?;
+                // What is above it: nothing after 32 bits, what was there after 16.
+                a.mov(rcx, rbx)?;
+                a.shr(rcx, if prefix == [0x66] { 16 } else { 32 })?;
+                if prefix != [0x48] {
+                    say(a, ecx)?;
+                }
+            }
+            exit(a)
+        });
+        // Two numbers of 16 bits are the same once in 65,536 runs, which is why nothing is said of those.
+        let [flags32, differs32, above32, flags16, _, above16, flags64, differs64] = ran.said[..] else { panic!("{name}: {ran:x?}") };
+        assert_eq!((flags32, flags16, flags64), (1, 1, 1), "{name}: CF, and no other");
+        assert_eq!((differs32, differs64), (1, 1), "{name}: the same number twice");
+        assert_eq!((above32, above16), (0, 0xffff_ffff), "{name}: the rest of the register");
+    }
+}
+
+/// A CPU without them says so in CPUID and raises #UD, whatever the host has.
+#[test]
+fn a_guest_without_random_numbers_gets_ud() {
+    let code = assemble(64, CODE, |a| {
+        let mut handler = a.create_label();
+        gate(a, 6, handler, 0)?;
+        a.mov(eax, 1)?;
+        a.xor(ecx, ecx)?;
+        a.cpuid()?;
+        a.shr(ecx, 30)?;
+        a.and(ecx, 1)?;
+        say(a, ecx)?;
+        a.mov(eax, 7)?;
+        a.xor(ecx, ecx)?;
+        a.cpuid()?;
+        a.shr(ebx, 18)?;
+        a.and(ebx, 1)?;
+        say(a, ebx)?;
+        a.mov(ebx, 0x1234)?;
+        a.db(&[0x0f, 0xc7, 0xf3, 0x0f, 0xc7, 0xfb])?;
+        say(a, ebx)?;
+        exit(a)?;
+        a.set_label(&mut handler)?;
+        a.push(rax)?;
+        a.push(rdx)?;
+        a.mov(eax, 6)?;
+        say(a, eax)?;
+        a.pop(rdx)?;
+        a.pop(rax)?;
+        a.add(qword_ptr(rsp), 3)?;
+        a.iretq()
+    });
+    for engine in engines() {
+        let model = CpuModel::android(40, Some(tsc_hz()));
+        let ran = Guest::with_model(engine, Size::default(), &code, Arc::new(Hosts), model).run();
+        assert_eq!((ran.end, ran.said), (End::Stopped, vec![0, 0, 6, 6, 0x1234]), "{engine:?}");
+    }
 }

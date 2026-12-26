@@ -46,8 +46,8 @@ use std::collections::VecDeque;
 
 use sim_core::broker::requirement::Requirement;
 
-use super::cond::{DeviceFacts, check_requirement};
-use super::{Call, MappedStep, Resolve};
+use super::cond::{DeviceFacts, Guard, When, check_requirement};
+use super::{Call, MappedStep, Resolve, Shown};
 
 /// How long an `elementVisible` expectation waits without a `timeoutMs`: AutoMobile's default for
 /// `observe`'s `waitFor`, which it runs an expectation through.
@@ -228,6 +228,8 @@ pub struct StepRecord {
     pub skip_reason: Option<String>,
     /// The included plan file the step came from; `None` for the plan itself.
     pub source: Option<String>,
+    /// The step's parameters nothing read ([`MappedStep::ignored`]): the step ran without them.
+    pub ignored: Vec<String>,
 }
 
 /// One device's pass through a `criticalSection`.
@@ -570,12 +572,30 @@ fn new_record(step: &MappedStep, start_ms: u64) -> StepRecord {
         section: None,
         skip_reason: None,
         source: step.source.clone(),
+        ignored: step.ignored.clone(),
     }
 }
 
-/// Why a step's guards keep it from running, or `None` when they all hold.
+/// Why a step's guards keep it from running, or `None` when they all hold. A guard with a `${name}`
+/// that has no value keeps nothing back here: the step runs into [`no_value`], which fails it.
 fn unmet(step: &MappedStep, opts: &RunOptions, last: &str) -> Option<String> {
-    step.guards.iter().find_map(|g| g.unmet(&opts.facts, last))
+    if guard_without_value(step, &opts.params).is_some() {
+        return None;
+    }
+    step.guards.iter().find_map(|g| match g {
+        Guard::When(w) => {
+            let text = |t: &Option<String>| t.as_ref().map(|t| fill(t, &opts.params));
+            let w = When { contains: text(&w.contains), not_contains: text(&w.not_contains), ..w.clone() };
+            Guard::When(w).unmet(&opts.facts, last)
+        }
+        Guard::Requires { .. } => g.unmet(&opts.facts, last),
+    })
+}
+
+/// The first `${name}` of a step's `when` texts that no parameter fills.
+fn guard_without_value(step: &MappedStep, params: &BTreeMap<String, String>) -> Option<String> {
+    let mut whens = step.guards.iter().filter_map(|g| if let Guard::When(w) = g { Some(w) } else { None });
+    whens.find_map(|w| w.texts().find_map(|t| first_unfilled(t, params)))
 }
 
 /// The record of a step that did not run.
@@ -693,15 +713,16 @@ fn attempt_once(
     *last_output = output.join("\n");
     if let Some(e) = &step.expect {
         let text = output.join("\n");
-        if let Some(want) = &e.contains
+        let filled = |t: &Option<String>| t.as_ref().map(|t| fill(t, &opts.params));
+        if let Some(want) = filled(&e.contains)
             && !text.contains(want.as_str())
         {
-            return Err(PortError::Failed(format!("expected the output to contain `{}`", redactor.text(want))));
+            return Err(PortError::Failed(format!("expected the output to contain `{}`", redactor.text(&want))));
         }
-        if let Some(not) = &e.not_contains
+        if let Some(not) = filled(&e.not_contains)
             && text.contains(not.as_str())
         {
-            return Err(PortError::Failed(format!("expected the output not to contain `{}`", redactor.text(not))));
+            return Err(PortError::Failed(format!("expected the output not to contain `{}`", redactor.text(&not))));
         }
     }
     for expectation in &step.expectations {
@@ -773,11 +794,12 @@ fn check_expectation(v: &Value, port: &mut dyn StepPort) -> Result<(), Expectati
     match kind {
         "elementVisible" | "elementAbsent" | "textEquals" | "textContains" => {
             let by_text = kind.starts_with("text");
-            let mut selector = match o.get("selector") {
+            let selector = match o.get("selector") {
                 Some(Value::Object(m)) if by_text || !m.is_empty() => m.clone(),
                 None if by_text => Map::new(),
                 _ => return Err(ExpectationError::Invalid(format!("`{kind}` needs a `selector` mapping"))),
             };
+            let mut shown = None;
             if by_text {
                 if selector.contains_key("text") {
                     return Err(ExpectationError::Invalid(format!("`{kind}` takes the expected value in `text`, not `selector.text`")));
@@ -785,15 +807,14 @@ fn check_expectation(v: &Value, port: &mut dyn StepPort) -> Result<(), Expectati
                 let Some(text) = o.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) else {
                     return Err(ExpectationError::Invalid(format!("`{kind}` needs a non-empty `text`")));
                 };
-                selector.insert("text".into(), text.into());
-                selector.insert("match".into(), if kind == "textEquals" { "exact" } else { "contains" }.into());
+                shown = Some(Shown { text: text.to_owned(), exact: kind == "textEquals" });
             }
             let gone = kind == "elementAbsent";
             let timeout_ms = match o.get("timeoutMs") {
                 None => DEFAULT_EXPECTATION_TIMEOUT_MS,
                 Some(t) => t.as_u64().ok_or_else(|| ExpectationError::Invalid("`timeoutMs` is a number of milliseconds".into()))?,
             };
-            match port.resolve(&Resolve::Wait { selector, timeout_ms, gone }, &mut Map::new()) {
+            match port.resolve(&Resolve::Wait { selector, timeout_ms, gone, shown }, &mut Map::new()) {
                 Ok(()) => Ok(()),
                 Err(PortError::Failed(m)) => {
                     let still = if gone { "still visible" } else { "not visible" };
@@ -825,6 +846,8 @@ fn no_value(step: &MappedStep, params: &BTreeMap<String, String>) -> Option<Stri
             })
         })
         .or_else(|| step.expectations.iter().find_map(|e| unfilled(e, params)))
+        .or_else(|| step.expect.iter().flat_map(|e| e.contains.iter().chain(&e.not_contains)).find_map(|t| first_unfilled(t, params)))
+        .or_else(|| guard_without_value(step, params))
 }
 
 fn unfilled(v: &Value, params: &BTreeMap<String, String>) -> Option<String> {
@@ -861,13 +884,26 @@ fn filled(r: &Resolve, params: &BTreeMap<String, String>) -> Resolve {
         _ => unreachable!("an object stays one"),
     };
     match r {
-        Resolve::Element { selector, stable, retry } => Resolve::Element { selector: map(selector), stable: *stable, retry: *retry },
-        Resolve::Wait { selector, timeout_ms, gone } => Resolve::Wait { selector: map(selector), timeout_ms: *timeout_ms, gone: *gone },
+        Resolve::Element { selector, stable, retry, checked, field, search_ms } => Resolve::Element {
+            selector: map(selector),
+            stable: *stable,
+            retry: *retry,
+            checked: *checked,
+            field: *field,
+            search_ms: *search_ms,
+        },
+        Resolve::Wait { selector, timeout_ms, gone, shown } => Resolve::Wait {
+            selector: map(selector),
+            timeout_ms: *timeout_ms,
+            gone: *gone,
+            shown: shown.as_ref().map(|s| Shown { text: fill(&s.text, params), exact: s.exact }),
+        },
         Resolve::ShapeBounds { selector } => Resolve::ShapeBounds { selector: map(selector) },
         Resolve::Points { space } => Resolve::Points { space: *space },
-        Resolve::Gesture { direction, container, look_for, max_swipes, max_time_ms, max_unchanged } => Resolve::Gesture {
+        Resolve::Gesture { direction, container, screen, look_for, max_swipes, max_time_ms, max_unchanged } => Resolve::Gesture {
             direction: fill(direction, params),
             container: container.as_ref().map(map),
+            screen: *screen,
             look_for: look_for.as_ref().map(map),
             max_swipes: *max_swipes,
             max_time_ms: *max_time_ms,
@@ -949,6 +985,10 @@ impl Redactor {
             Value::String(s) => Value::String(self.text(s)),
             Value::Array(a) => Value::Array(a.iter().map(|x| self.value(x)).collect()),
             Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), self.value(x))).collect()),
+            // A parameter that fills a number or a flag is one by now (#5124).
+            Value::Number(_) | Value::Bool(_) if self.secrets.iter().any(|s| s.trim().parse::<Value>().is_ok_and(|s| s == *v)) => {
+                Value::String(REDACTED.to_string())
+            }
             other => other.clone(),
         }
     }

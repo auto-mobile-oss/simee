@@ -48,7 +48,9 @@ simee call network_clear '{"device":"…"}'
 
 `bundle_id` (iOS) shapes one app and its extensions and leaves the rest of the device alone: any value above, `rules`
 and `fail` included. The shaper in the app's own process does it, so the app must have started after the injection, and
-the shaping proxy stays off. A web view's pages and background URL sessions load in system processes, which stay online.
+the shaping proxy stays off. Background URL sessions load in a system process, which stays online. WebKit loads an app's web
+pages in a process of its own, which only `inject: "boot"` reaches: with it the app's web views are shaped too, and without it
+the answer's `warnings` says they aren't.
 
 `fail` makes calls fail as a dead server (`refused`) or a missing name (`dns`) would, on iOS and on
 Android under simee's `emu` (which needs no `inject`), for a number of calls or seconds (#4769).
@@ -67,6 +69,25 @@ Timeouts and TLS failures are [mock rules](api.md#mock-rules-network_mock).
   headers and bodies, on iOS and Android: [api.md](api.md#https-inspection-network_inspect).
 - **Kernel shaping:** `scripts/pf-shape.sh` (needs sudo) adds pf/dummynet pipes for the shaper's
   source-port range, for exact queuing and packet loss.
+
+**What `loss_pct` means.** It isn't the same thing on every path, and on iOS it isn't packet loss:
+
+| Path | `loss_pct: 5` |
+|---|---|
+| iOS, socket shaper (`inject`), TCP | TCP hides loss by sending again, so the app sees time, not errors: each new connection has a 5% chance of waiting 1 s longer (then again 2 s, 4 s and so on; it times out after 6 waits, which takes a high `loss_pct`), and each read or write a 5% chance of stalling 200 ms plus `latency_ms`. A congested link's shrinking window, and so its falling throughput, isn't modeled. |
+| iOS, socket shaper, UDP and QUIC | 5% of datagrams are dropped (a batch sent in one call goes as a whole). |
+| iOS, shaping proxy (`proxy`) | 5% of new connections stall for 10 s and are closed; the rest are unharmed. |
+| Android, simee's `emu` | 5% of the guest's packets are dropped, each way. |
+
+For real packet loss under an iOS app's TCP, use the kernel path (`scripts/pf-shape.sh`).
+
+**What `latency_ms` costs.** The shaper charges a round trip for the connect and for each turn from
+sending to receiving. HTTP/2 can take more turns than its requests need (control frames sent while a
+response arrives), so it can come out slower than the same latency on a real link.
+
+**Offline.** With the socket shaper an app sees what airplane mode shows it: no network path, and
+`URLSession` failing with -1009. A rule that takes one host offline leaves the path up, so calls to
+that host fail as unreachable instead (-1004 in the coverage runs).
 
 Measured coverage and limits: [docs/research/network-shaping.md](research/network-shaping.md).
 
@@ -129,18 +150,19 @@ holds the verdict with a reason in the same shape as the others, such as
 hold, since the load check already weighs it. A device's own processes and simee's are never hogs.
 
 Hogs are read each second while `host` is being read, without forking: `/proc/<pid>/stat` on Linux;
-on macOS libproc's process table and one `proc_pid_rusage` per process (`hogs_read_cost` below
-measures a pass). Windows sets `hogs_unavailable`. A crash
+on macOS libproc's process table and one `proc_pid_rusage` per process, in the same pass that
+attributes the devices' usage (`hogs_read_cost` below measures it). Windows sets `hogs_unavailable`. A crash
 loop faster than one sample (a process that starts and exits between two seconds) reads as no
 respawns.
 
-What simee can't see without root: on macOS, `proc_pid_rusage` reads only the processes of the user
-simee runs as. Other users' processes, the system daemons among them (`bluetoothd`, `mds`,
-`WirelessRadioManagerd` run as root), are in the table with no CPU time, so they are reported when
-they respawn but not when they spin, and `hogs_note` says how many there are. `ps` and `top` read
-them because they are setuid root. Run `simee serve` as root to see them spin, or read
-`launchctl print system/com.apple.bluetoothd` (its `runs` count, readable without root) and
-Activity Monitor.
+Root daemons on macOS: `proc_pid_rusage` reads only the processes of the user simee runs as, so for
+`bluetoothd`, `mds`, `WirelessRadioManagerd` and the rest simee reads the CPU time of their
+*coalition*, which the kernel tells any user. launchd starts each daemon in a coalition of its own
+and what the daemon starts joins it, so its `cpu_pct` counts them together. Against `ps` (which is
+setuid root) the totals of `logd`, `mds`, `bluetoothd` and `WindowServer` agreed within 3%. What is
+left without a CPU time is another user's process in a coalition with one of yours, such as a `sudo`
+command in a terminal: it is reported when it respawns but not when it spins, and `hogs_note` says
+how many there are. Run `simee serve` as root to see those too.
 
 Measure the read cost with
 `cargo test -p simee-host --release --lib -- --ignored --nocapture hogs_read_cost`.

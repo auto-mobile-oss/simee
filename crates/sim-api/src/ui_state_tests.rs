@@ -18,6 +18,9 @@ struct Form {
     scrolled: bool,
     notes: String,
     deaf: bool,
+    /// Typing brings up a keyboard over all below the name, and whether it goes when told to.
+    keyboard: Option<bool>,
+    keys: bool,
     sent: Vec<(String, Value)>,
     now: u64,
 }
@@ -38,6 +41,8 @@ impl Default for Form {
             scrolled: false,
             notes: String::new(),
             deaf: false,
+            keyboard: None,
+            keys: false,
             sent: Vec::new(),
             now: 0,
         }
@@ -92,6 +97,13 @@ impl Form {
             all.extend([caption("Notes", 1_500), input("notes", 1_560, &self.notes, &[])]);
         }
         let mut s = screen(all);
+        if self.keys {
+            let mut w = s["windows"][0].clone();
+            (w["id"], w["layer"], w["kind"]) = (json!(9), json!(3), json!("keyboard"));
+            w["bounds"] = json!({"x": 0, "y": 180, "width": 1_000, "height": 1_820});
+            w["root"] = node("keys", "group", "", [0, 180, 1_000, 1_820], json!({"actions": [], "native": {"flags": ["visible_to_user"]}}));
+            s["windows"].as_array_mut().expect("windows").insert(0, w);
+        }
         if self.open {
             let choices = ["Red", "Green", "Blue"]
                 .iter()
@@ -132,6 +144,7 @@ impl Io for Form {
         match method {
             "act" => {
                 let text = call["args"]["text"].as_str().unwrap_or_default();
+                self.keys = self.keyboard.is_some();
                 match (call["key"].as_str().expect("key"), call["action"].as_str().expect("action")) {
                     ("name", "set_text" | "clear_text") if !self.deaf => self.text = (self.format)(text),
                     ("secret", "set_text") => self.secret = text.to_owned(),
@@ -143,7 +156,13 @@ impl Io for Form {
                 }
                 Ok(json!({"accepted": true}))
             }
+            "keyboard" => {
+                assert_eq!(call["hide"], true);
+                self.keys = self.keyboard == Some(false);
+                Ok(Value::Null)
+            }
             "tap" => {
+                assert!(!self.keys, "a tap on the keyboard");
                 match (call["y"].as_i64().expect("y"), self.open) {
                     (y, true) => {
                         self.open = false;
@@ -218,7 +237,9 @@ fn text_the_app_reformats_is_right_and_said() {
     let r = f.fill(json!([{"selector": on("Name"), "value": "5551234"}]));
     let field = &r["fields"][0];
     assert_eq!((&field["ok"], &field["normalized"], &field["observed"]), (&json!(true), &json!(true), &json!("(555) 1234")));
-    assert_eq!(f.fill(json!([{"selector": on("Name"), "value": "5551234"}]))["changed"], json!(0));
+    let again = f.fill(json!([{"selector": on("Name"), "value": "5551234"}]));
+    assert_eq!((&again["set"], &again["changed"]), (&json!(true), &json!(1)), "formatted isn't equal, so it is typed again");
+    assert_eq!(f.fill(json!([{"selector": on("Name"), "value": "(555) 1234"}]))["changed"], json!(0));
     let r = f.fill(json!([{"selector": on("Name"), "value": ""}]));
     assert_eq!(
         (&r["set"], &r["changed"], f.sent.last().expect("sent").1["action"].as_str()),
@@ -227,11 +248,59 @@ fn text_the_app_reformats_is_right_and_said() {
     assert_eq!(f.fill(json!([{"selector": on("Name"), "value": ""}]))["changed"], json!(0), "a hint is not text");
 }
 
+/// #5108: a field that held `15` counted as already set to `1.5`.
+#[test]
+fn a_value_that_only_looks_alike_is_typed_and_never_passes_as_formatting() {
+    let pairs =
+        [("1.5", "15"), ("5", "-5"), ("johndoe@example.com", "john.doe@example.com"), ("password", "Password"), ("$5", "5"), ("1,5", "15")];
+    for (want, held) in pairs {
+        let mut f = Form::default();
+        f.fill(json!([{"selector": on("Name"), "value": held}]));
+        let r = f.fill(json!([{"selector": on("Name"), "value": want}]));
+        assert_eq!((&r["set"], &r["changed"]), (&json!(true), &json!(1)), "{want} over {held}: {r}");
+        assert!(r["fields"][0].get("normalized").is_none(), "{r}");
+        assert_eq!((matches(want, held), matches(held, want)), (None, None), "{want} and {held}");
+    }
+    for (want, holds) in [
+        ("5551234", "(555) 1234"),
+        ("+15551234567", "+1 (555) 123\u{2013}4567"),
+        ("4242424242424242", "4242 4242 4242 4242"),
+        ("1000000", "1,000,000"),
+        ("1000", "1\u{202f}000"),
+        ("-1234567", "-1,234,567"),
+    ] {
+        assert_eq!(matches(want, holds), Some(true), "{want} shown as {holds}");
+    }
+    for (want, holds) in [("-1234567", "1234567"), ("123456", "123-456"), ("10000", "1,0000"), ("", " ")] {
+        assert_eq!(matches(want, holds), None, "{want} shown as {holds}");
+    }
+}
+
 #[test]
 fn a_field_out_of_sight_is_scrolled_to_after_those_on_screen() {
     let mut f = Form::default();
     let r = f.fill(json!([{"selector": on("Notes"), "value": "Ring"}, {"selector": on("Name"), "value": "Ada"}]));
     assert_eq!((&r["set"], f.notes.as_str(), f.methods()), (&json!(true), "Ring", vec!["act", "swipe", "act"]), "{r}");
+}
+
+/// #5118: the keyboard the first field brought up covers the next, and the form can't scroll.
+#[test]
+fn a_field_behind_the_keyboard_is_set_once_the_keyboard_is_gone() {
+    let fields = json!([{"selector": on("Name"), "value": "Ada"}, {"selector": on("Newsletter"), "selected": true}]);
+    let mut f = Form { keyboard: Some(true), ..Form::default() };
+    let r = f.fill(fields.clone());
+    assert_eq!((&r["set"], f.news, f.methods()), (&json!(true), true, vec!["act", "keyboard", "tap"]), "{r}");
+    // One that stays is told once.
+    let mut f = Form { keyboard: Some(false), ..Form::default() };
+    let r = f.fill(fields);
+    assert_eq!((&r["set"], f.news), (&json!(false), false), "{r}");
+    assert_eq!(f.methods().iter().filter(|m| **m == "keyboard").count(), 1);
+    // A field further down is scrolled to first, as the keyboard isn't what hides it, and then it is.
+    let mut f = Form { keyboard: Some(true), ..Form::default() };
+    let r = f.fill(json!([{"selector": on("Name"), "value": "Ada"}, {"selector": on("Notes"), "value": "Ring"}]));
+    assert_eq!((&r["set"], f.notes.as_str()), (&json!(true), "Ring"), "{r}");
+    let first = |method: &str| f.methods().iter().position(|m| *m == method);
+    assert!(first("swipe").is_some() && first("swipe") < first("keyboard"), "{:?}", f.methods());
 }
 
 #[test]

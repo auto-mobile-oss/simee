@@ -7,7 +7,7 @@ use emu_x86walk::By;
 
 use crate::access::canonical;
 use crate::system::DR6_BS;
-use crate::{Env, Flush, Step, Stop, deliver, step};
+use crate::{Env, Flush, Random, Step, Stop, deliver, step};
 
 /// DR7's L0 to G3 (SDM 20.2.4).
 pub(crate) const DR7_ENABLED: u64 = 0xff;
@@ -87,7 +87,9 @@ pub fn turn<E: Env>(s: &mut CpuState, env: &mut E, model: &Model) -> Result<Step
         };
         let single = match op {
             _ if entered => false,
-            // These two go by the flags they load: a kernel whose FMASK has TF isn't stepped into.
+            // "The processor will not generate this exception after the instruction that sets the TF flag" (SDM 3B 20.3.1.4),
+            // which holds for POPF and IRET. These go by the flags they load, as emu-x86diff's tests/calls.rs has it from EPYCs:
+            // a SYSRET that sets TF traps before the user's first instruction, and a kernel whose FMASK has TF isn't stepped into.
             Op::Syscall | Op::Sysret | Op::Sysretq => s.rflags & rflags::TF != 0,
             _ => before & rflags::TF != 0,
         };
@@ -279,6 +281,9 @@ impl Env for Watch<'_> {
     }
     fn set_tsc_offset(&mut self, offset: u64) {
         self.env.set_tsc_offset(offset);
+    }
+    fn random(&mut self, from: Random) -> Option<u64> {
+        self.env.random(from)
     }
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         self.env.cpuid(leaf, subleaf)

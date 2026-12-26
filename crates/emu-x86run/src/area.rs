@@ -9,18 +9,21 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use emu_x86cache::{Block, PageId};
-use emu_x86cpu::{CodeMode, CpuState, offset};
+use emu_x86cpu::{CodeMode, CpuState, Segment, efer, offset, rflags, seg};
 use emu_x86dec::{Feature, Model};
-use emu_x86gen::{Key, area};
+use emu_x86gen::{Key, Tally, area};
 use emu_x86math::{empty_tag, tlb_offset};
 use emu_x86walk::physical;
 use emu_x86walk::tlb::{Entry, Flush};
 
+use crate::code::Mark;
+use crate::held::{CodePages, JUMPS_IN_LINE, Owners, page_size};
 use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
-use crate::{Error, HostPage, Memory, RESERVED_REQUESTS, enter, fault};
+use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
 
 const VIEWS: usize = 8;
+const _: () = assert!(size_of::<Owners>() == VIEWS * size_of::<u16>());
 /// The host's return stack, between two pages nobody can access.
 const RETURNS: usize = 64 << 10;
 
@@ -66,6 +69,16 @@ pub(crate) mod own {
     pub const X87_TRACKED: usize = RUNTIME + 0x8c;
     /// The host's x87 control word, when the CPU has the guest's. 2 bytes.
     pub const HOST_CW: usize = RUNTIME + 0x90;
+    /// The flags that SYSCALL leaves on.
+    pub const SYSCALL_KEEPS: usize = RUNTIME + 0x98;
+    /// The first half of CS and of SS after it, and after a 64-bit SYSRET.
+    pub const SYSCALL_CS: usize = RUNTIME + 0xa0;
+    pub const SYSRET_CS: usize = RUNTIME + 0xb0;
+    /// The miss stub has put something in `area::BOTH_TLB`. A byte, of 4 that are cleared.
+    pub const BOTH: usize = RUNTIME + 0xc0;
+    /// Seven words that the stubs for `rep movs` and `repe cmps` keep registers in.
+    pub const KEEP: usize = RUNTIME + 0xc8;
+    const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= X87_IMAGE);
     /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
     pub const X87_IMAGE: usize = 0xa00;
     pub const X87_INITIAL: usize = X87_IMAGE + X87_SIZE;
@@ -90,6 +103,10 @@ pub(crate) struct Pages {
 /// is to look at all 4,096 entries of the second table, so from some number on it is cheaper to take every page's, too.
 const MOST_FRAMES: usize = 64;
 
+/// How many supervisor entries that aren't global are taken out of the kernel's first table one by one. For more, as with a guest
+/// that has no global pages, it is emptied.
+const MOST_LOCALS: u32 = 64;
+
 /// What other threads want done to the tables, by the thread that owns them.
 #[derive(Debug, Default)]
 struct Orders {
@@ -113,13 +130,11 @@ impl Remote {
     /// What the caller stored before is seen by the vCPU after [`Area::take_requests`] returns the bits.
     pub fn request(&self, bits: u32) {
         assert!(bits & RESERVED_REQUESTS == 0, "request bits {bits:#x} are the runtime's");
-        let word = self.pages.word();
-        word.fetch_or(bits, Ordering::SeqCst);
-        // Dekker's pattern with `Area::wait`, all SeqCst: it stores `asleep` and then has the kernel compare
-        // the word; this stores the word and then loads `asleep`. One of the two sees the other.
-        if self.pages.asleep.load(Ordering::SeqCst) {
+        let bell = self.pages.bell();
+        bell.set(bits);
+        if bell.is_asleep() {
             // SAFETY: wakes waiters on a word that lives as long as `pages`.
-            unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1) };
+            unsafe { libc::syscall(libc::SYS_futex, bell.word.as_ptr(), libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1) };
         }
     }
 
@@ -161,7 +176,7 @@ impl Remote {
 }
 
 impl Pages {
-    fn new() -> Result<Pages, Error> {
+    pub(crate) fn new() -> Result<Pages, Error> {
         let os = |e| Error::Os("mapping a vCPU's area", e);
         let own = area::LEN - area::USER;
         let file = memfd(c"simee-vcpu", 0, area::USER + VIEWS * own).map_err(os)?;
@@ -186,6 +201,10 @@ impl Pages {
         self.space.ptr().wrapping_add(i * area::LEN)
     }
 
+    fn bell(&self) -> Doorbell<'_> {
+        Doorbell { word: self.word(), asleep: &self.asleep, silent: RESERVED_REQUESTS }
+    }
+
     /// The request word, always at its address in the first view: a private futex is known by its address.
     fn word(&self) -> &AtomicU32 {
         // SAFETY: 4 aligned bytes of the shared pages, mapped as long as `self`. Everybody uses them atomically;
@@ -199,30 +218,8 @@ impl Pages {
     }
 }
 
-/// The page numbers in one table, with what an invalidation has to know about each.
-#[derive(Debug)]
-struct CodePages {
-    /// The page, with its [`flag`]s in the low bits, or 0. The first page of memory has some flag set too.
-    page: Box<[u64; 1024]>,
-    any: bool,
-    /// Some are pieces of a larger page.
-    pieces: bool,
-    /// Some aren't global.
-    local: bool,
-    /// The jump cache has entries.
-    jumps: bool,
-}
-
-impl CodePages {
-    fn new() -> CodePages {
-        CodePages { page: Box::new([0; 1024]), any: false, pieces: false, local: false, jumps: false }
-    }
-}
-
 #[derive(Debug)]
 struct View {
-    /// The space whose entries it has; 0 for none.
-    space: u16,
     /// When it was last made current.
     used: u64,
     code: CodePages,
@@ -258,6 +255,7 @@ pub struct Area {
     /// The return stack with its guard pages: `here` has the addresses.
     _returns: Mapping,
     views: [View; VIEWS],
+    owners: Owners,
     view: usize,
     clock: u64,
     /// The space each PCID's entries are cached under; 0 when it has none.
@@ -265,12 +263,19 @@ pub struct Area {
     next_space: u16,
     pcid: u16,
     kernel: CodePages,
+    /// What [`roll`] goes on from.
+    dice: u32,
+    /// See [`Area::views_with_both`].
+    both: u32,
     /// The [`Memory`] the entries' host pages come from; 0 before there are any.
     memory: u64,
     pub(crate) resume: Option<Resume>,
+    /// What [`Area::learn_calls`] last went by.
+    calls: Option<[u64; 6]>,
     pub(crate) here: Box<fault::Here>,
     /// The stamp of the [`CodeMemory`](crate::CodeMemory) it ran from last, or 0.
     pub(crate) code: u64,
+    pub(crate) mark: Mark,
 }
 
 // SAFETY: the raw pointers in `here` are to memory `pages` and `returns` own, which moves with the area. Only the
@@ -303,7 +308,7 @@ impl Area {
         returns.guard(0, PAGE)?;
         returns.guard(PAGE + RETURNS, 2 * PAGE)?;
         returns.not_for_children();
-        let view = |_| View { space: 0, used: 0, code: CodePages::new() };
+        let view = |_| View { used: 0, code: CodePages::new() };
         let stack = returns.ptr() as usize + PAGE;
         let here = fault::Here {
             state: pages.view(0),
@@ -317,16 +322,21 @@ impl Area {
             second,
             _returns: returns,
             views: std::array::from_fn(view),
+            owners: Owners::default(),
             view: 0,
             clock: 0,
             spaces: Box::new([0; 4096]),
             next_space: 1,
             pcid: 0,
             kernel: CodePages::new(),
+            dice: 1,
+            both: (1 << VIEWS) - 1,
             memory: 0,
             resume: None,
+            calls: None,
             here: Box::new(here),
             code: 0,
+            mark: Mark::new(),
         };
         // SAFETY: the state's place in the area, which nothing refers to yet.
         unsafe { area.base().add(area::STATE).cast::<CpuState>().write(CpuState::reset(true)) };
@@ -335,6 +345,7 @@ impl Area {
         }
         area.put(own::SECOND, area.second.ptr() as u64);
         area.put32(own::X87_TRACKED, tracks_x87.into());
+        area.hold_interrupt(true);
         // What a `ret` with no call left finds, again and again: the stub puts rsp back.
         // SAFETY: a word near the end of the return stack.
         unsafe { (area.here.top as *mut u64).write(enter::underflow() as u64) };
@@ -431,21 +442,17 @@ impl Area {
 
     /// Takes the bits of the request word that others set, and clears them.
     pub fn take_requests(&mut self) -> u32 {
-        // Acquire, with `request`'s store: what was written before the request is seen after this.
-        self.pages.word().fetch_and(RESERVED_REQUESTS, Ordering::SeqCst) & !RESERVED_REQUESTS
+        // What was written before the request is seen after this.
+        self.pages.bell().take()
     }
 
     /// Waits until a request bit is set or `until`.
     pub fn wait(&mut self, until: Option<Instant>) {
-        let word = self.pages.word();
-        self.pages.asleep.store(true, Ordering::SeqCst);
-        loop {
-            // The runtime's own bits don't end the wait, and setting one doesn't wake: a vCPU that waits
-            // is outside translated code, and looks for orders on its way in.
-            let seen = word.load(Ordering::SeqCst);
-            if seen & !RESERVED_REQUESTS != 0 {
-                break;
-            }
+        let bell = self.pages.bell();
+        bell.lie_down();
+        // The runtime's own bits don't end the wait, and setting one doesn't wake: a vCPU that waits
+        // is outside translated code, and looks for orders on its way in.
+        while let Some(seen) = bell.look() {
             let left = until.map(|u| u.saturating_duration_since(Instant::now()));
             if left.is_some_and(|l| l.is_zero()) {
                 break;
@@ -453,13 +460,11 @@ impl Area {
             let time = left
                 .map(|l| libc::timespec { tv_sec: l.as_secs().try_into().unwrap_or(libc::time_t::MAX), tv_nsec: l.subsec_nanos().into() });
             let time = time.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
-            // Sleeps only if the word still holds `seen`, which the kernel compares after it has queued this thread
-            // for a wake: a request between the load and the sleep isn't lost. Every way back, a
-            // signal's included, goes round again.
+            // Sleeps only if the word still holds `seen`. Every way back, a signal's included, goes round again.
             // SAFETY: a wait on a live word, with a time that outlives the call or none.
-            unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, seen, time) };
+            unsafe { libc::syscall(libc::SYS_futex, bell.word.as_ptr(), libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, seen, time) };
         }
-        self.pages.asleep.store(false, Ordering::SeqCst);
+        bell.get_up();
     }
 
     /// Before translated code runs: does what others left to do. True when somebody wants the vCPU for
@@ -480,6 +485,8 @@ impl Area {
             if orders.forget {
                 self.clear_jumps();
                 self.reset_returns();
+                // Links were taken away, which the CPU may have fetched. After the order was taken: it is stored after they were.
+                self.mark.wanted = true;
             }
         }
         self.adopt(memory.stamp());
@@ -502,26 +509,37 @@ impl Area {
         if changed {
             self.hide_local_kernel();
         }
-        let view = match self.views.iter().position(|v| v.space == space) {
-            Some(view) => view,
-            None => {
+        let view = match self.owners.having(space) {
+            own if own != 0 => own.trailing_zeros() as usize,
+            _ => {
                 let (oldest, _) = self.views.iter().enumerate().min_by_key(|(_, v)| v.used).expect("eight views");
                 self.clear_view(oldest);
-                self.views[oldest].space = space;
+                self.owners.0[oldest] = space;
                 oldest
             }
         };
         self.views[view].used = self.clock;
+        // For the view it is about.
+        self.views_with_both();
         self.view = view;
         enter::set_gs(self.base());
     }
 
     /// Takes supervisor entries that aren't global out of the kernel's tables, which every view shares.
     fn hide_local_kernel(&mut self) {
-        if self.second.kernel_local != 0 {
-            // They stay in the second table, under their own process's space.
+        // They stay in the second table, under their own process's space.
+        if self.second.local > MOST_LOCALS {
             self.clear_tlb(self.view, area::KERNEL_TLB);
             self.empty_kept(0);
+        } else {
+            let mut from = 0;
+            while let Some(i) = self.second.locals.next(from) {
+                if let Some(slot) = self.second.get(i) {
+                    self.drop_first(self.view, area::KERNEL_TLB, slot.va());
+                    self.drop_kept(slot.va());
+                }
+                from = i + 1;
+            }
         }
         if self.kernel.local {
             self.clear_code(None);
@@ -581,7 +599,7 @@ impl Area {
             Flush::Nothing => {}
             Flush::All => self.clear_tables(),
             Flush::NotGlobal => {
-                self.drop_where(|s| s.has(flag::KERNEL) && !s.has(flag::GLOBAL));
+                self.drop_locals(|_| true);
                 self.spaces.fill(0);
                 if self.kernel.local {
                     self.clear_code(None);
@@ -591,7 +609,7 @@ impl Area {
             Flush::Pcid(pcid) => {
                 let space = std::mem::take(&mut self.spaces[usize::from(pcid) % 4096]);
                 if space != 0 {
-                    self.drop_where(|s| s.has(flag::KERNEL) && !s.has(flag::GLOBAL) && s.space() == space);
+                    self.drop_locals(|s| s.space() == space);
                 }
                 if pcid == self.pcid {
                     if self.kernel.local {
@@ -605,6 +623,18 @@ impl Area {
         }
     }
 
+    /// What this TLB has for the page `va` is in, for a report: each entry's space and frame, and which space is current.
+    pub fn shown(&self, va: u64) -> String {
+        let mut text = format!("space {} is current", self.spaces[usize::from(self.pcid)]);
+        for i in 0..SLOTS {
+            if let Some(s) = self.second.get(i).filter(|s| (s.va() ^ va) & PAGE_MASK == 0) {
+                let global = if s.has(flag::GLOBAL) { ", global" } else { "" };
+                text += &format!("; space {} has {:x}{global}", s.space(), self.second.frame(i));
+            }
+        }
+        text
+    }
+
     fn put_space(&mut self, space: u16) {
         self.put(own::SPACE, space.into());
         self.put(own::TURN, (turn_of(space) * WAYS * 32) as u64);
@@ -616,7 +646,7 @@ impl Area {
         self.put_space(space);
         self.clear_view(self.view);
         self.clock += 1;
-        self.views[self.view].space = space;
+        self.owners.0[self.view] = space;
         self.views[self.view].used = self.clock;
         self.empty_kept(1);
     }
@@ -632,19 +662,20 @@ impl Area {
         }
         // The page numbers have no space of their own: a view's is its own, and the kernel's are the current one's.
         self.drop_code(None, va, pcid == self.pcid, global);
+        let owners = if space != 0 { self.owners.having(space) } else { 0 };
         for view in 0..VIEWS {
-            self.drop_code(Some(view), va, space != 0 && self.views[view].space == space, global);
+            self.drop_code(Some(view), va, owners >> view & 1 != 0, global);
         }
     }
 
-    fn drop_where(&mut self, goes: impl Fn(&crate::second::Slot) -> bool) {
-        if self.second.kernel_local == 0 {
-            return;
-        }
-        for i in 0..SLOTS {
+    /// Drops the supervisor entries that aren't global and that `goes` says.
+    fn drop_locals(&mut self, goes: impl Fn(&crate::second::Slot) -> bool) {
+        let mut from = 0;
+        while let Some(i) = self.second.locals.next(from) {
             if self.second.get(i).is_some_and(|s| goes(&s)) {
                 self.drop_second(i);
             }
+            from = i + 1;
         }
     }
 
@@ -657,15 +688,25 @@ impl Area {
 
     fn drop_copies(&mut self, slot: crate::second::Slot) {
         let va = slot.va();
+        // A view has nothing of another space than its own but what is global.
+        let mut views = if slot.has(flag::GLOBAL) { (1 << VIEWS) - 1 } else { self.owners.having(slot.space()) };
+        let mut both = self.views_with_both() & views;
+        while both != 0 {
+            self.drop_first(both.trailing_zeros() as usize, area::BOTH_TLB, va);
+            both &= both - 1;
+        }
         if slot.has(flag::KERNEL) {
             self.drop_first(self.view, area::KERNEL_TLB, va);
         } else {
-            for view in 0..VIEWS {
-                if slot.has(flag::GLOBAL) || self.views[view].space == slot.space() {
-                    self.drop_first(view, area::USER_TLB, va);
-                }
+            while views != 0 {
+                self.drop_first(views.trailing_zeros() as usize, area::USER_TLB, va);
+                views &= views - 1;
             }
         }
+        self.drop_kept(va);
+    }
+
+    fn drop_kept(&mut self, va: u64) {
         for which in 0..2 {
             if self.get(area::STACK_ENTRY[which]) == va {
                 self.empty_kept(which);
@@ -692,6 +733,7 @@ impl Area {
         self.clear_tlb(self.view, area::KERNEL_TLB);
         for view in 0..VIEWS {
             self.clear_tlb(view, area::USER_TLB);
+            self.clear_both(view);
         }
         for which in 0..2 {
             self.empty_kept(which);
@@ -727,15 +769,30 @@ impl Area {
         self.empty_kept(0);
         self.spaces.fill(0);
         self.next_space = 1;
-        for view in &mut self.views {
-            view.space = 0;
-        }
+        self.owners = Owners::default();
         self.renew_view();
     }
 
     fn clear_view(&mut self, view: usize) {
         self.clear_tlb(view, area::USER_TLB);
+        self.clear_both(view);
         self.clear_code(Some(view));
+    }
+
+    /// The views whose [`area::BOTH_TLB`] has entries, a bit each. The miss stub notes only that it filled the current one's.
+    fn views_with_both(&mut self) -> u32 {
+        if self.get32(own::BOTH) != 0 {
+            self.put32(own::BOTH, 0);
+            self.both |= 1 << self.view;
+        }
+        self.both
+    }
+
+    fn clear_both(&mut self, view: usize) {
+        if self.views_with_both() & 1 << view != 0 {
+            self.clear_tlb(view, area::BOTH_TLB);
+            self.both &= !(1 << view);
+        }
     }
 
     fn clear_tlb(&mut self, view: usize, table: usize) {
@@ -786,30 +843,29 @@ impl Area {
         let page = key.pc & PAGE_MASK;
         let slot = area::page_offset(page) / 4;
         let flags = flags_of(entry);
-        let old = self.code_pages(table).page[slot];
-        if old != 0 && (old != page | flags || self.page_number(table, slot) != id.0) {
+        let old = self.code_pages(table).at(slot).page;
+        if old == page | flags && self.page_number(table, slot) == id.0 {
+            return;
+        }
+        if old != 0 {
             // A jump cache entry stays only while its page has the number and the kind it was made under: they are how it is found
             // again, they say which invalidation drops it, and another number is another page's code.
-            self.drop_jumps(table, |va| (va ^ old) & PAGE_MASK == 0);
+            self.drop_jumps(table, slot);
         }
-        let code = self.code_pages(table);
-        code.page[slot] = page | flags;
-        code.any = true;
-        code.pieces |= flags & (flag::LARGE | flag::HUGE) != 0;
-        code.local |= flags & flag::GLOBAL == 0;
+        self.code_pages(table).put(slot, page | flags);
         self.put_page_number(table, slot, id.0);
     }
 
     fn page_number(&self, table: Option<usize>, slot: usize) -> u32 {
         let (view, pages, _) = self.code_tables(table);
-        assert!(slot < 1024);
+        assert!(slot < area::PAGES);
         // SAFETY: as in `put_page_number`.
         unsafe { self.pages.view(view).add(pages + 4 * slot).cast::<u32>().read() }
     }
 
     fn put_page_number(&mut self, table: Option<usize>, slot: usize, id: u32) {
         let (view, pages, _) = self.code_tables(table);
-        assert!(slot < 1024);
+        assert!(slot < area::PAGES);
         // SAFETY: 4 aligned bytes in the table of page numbers, which only this thread uses.
         unsafe { self.pages.view(view).add(pages + 4 * slot).cast::<u32>().write(id) }
     }
@@ -824,73 +880,125 @@ impl Area {
         }
         assert!((block.entry as usize) < self.here.code.len(), "a block outside the cache");
         let table = self.table_for(key.mode);
-        let page = self.code_pages(table).page[area::page_offset(key.pc) / 4];
-        if page == 0 || (page ^ key.pc) & PAGE_MASK != 0 {
+        if !self.code_pages(table).note_jump(key.pc) {
             return;
         }
-        self.code_pages(table).jumps = true;
+        self.mark.found(block.id);
         let (view, _, jumps) = self.code_tables(table);
-        let at = jumps + area::jump_offset(key.pc);
+        let at = jumps + self.jump_place(view, jumps, key.pc);
         self.put_in(view, at, key.pc);
         self.put_in(view, at + 8, u64::from(key.mode.0) | u64::from(block.entry) << 32);
     }
 
+    /// The address that each entry of `va`'s line of a jump cache is for, and where it is, the first place first.
+    fn jump_places(&self, view: usize, jumps: usize, va: u64) -> [(u64, usize); JUMPS_IN_LINE] {
+        std::array::from_fn(|way| {
+            let at = area::jump_offset(va) ^ (16 * way);
+            // SAFETY: an entry's address, in a view of the area that only this thread uses.
+            (unsafe { self.pages.view(view).add(jumps + at).cast::<u64>().read() }, at)
+        })
+    }
+
+    /// Where the entry for `va` goes: where one is already, so that there are never two, or else to an empty place. In a full line it gets
+    /// its first place, and one of the four that were there goes, by chance. So as many addresses as there are places all get one in the
+    /// end, whatever ran before; in turns, or with the one from the first place always kept, they can go round for ever with an address too
+    /// many that nobody asks for.
+    fn jump_place(&mut self, view: usize, jumps: usize, va: u64) -> usize {
+        let places = self.jump_places(view, jumps, va);
+        let there = places.iter().find(|(tag, _)| *tag == va);
+        if let Some((_, at)) = there.or_else(|| places.iter().find(|(tag, at)| *tag == empty_jump(at / 16))) {
+            return *at;
+        }
+        let (was, first) = places[0];
+        let goes = places[roll(&mut self.dice)].1;
+        if goes != first {
+            // SAFETY: an entry's other half, in a view of the area that only this thread uses.
+            let block = unsafe { self.pages.view(view).add(jumps + first + 8).cast::<u64>().read() };
+            self.put_in(view, jumps + goes, was);
+            self.put_in(view, jumps + goes + 8, block);
+        }
+        first
+    }
+
+    /// The entry of the block that the jump cache has for `va` in `mode`: an offset in the code memory.
+    pub(crate) fn jump(&self, va: u64, mode: CodeMode) -> Option<u32> {
+        let (view, _, jumps) = self.code_tables(self.table_for(mode));
+        let (_, at) = self.jump_places(view, jumps, va).into_iter().find(|(tag, _)| *tag == va)?;
+        // SAFETY: an entry's other half, in a view of the area that only this thread uses.
+        let block = unsafe { self.pages.view(view).add(jumps + at + 8).cast::<u64>().read() };
+        (block as u32 == mode.0).then_some((block >> 32) as u32)
+    }
+
+    /// Why the jump cache has no block for `va` in `mode`, for a count.
+    pub fn why_no_jump(&self, va: u64, mode: CodeMode) -> &'static str {
+        let table = self.table_for(mode);
+        let (view, _, jumps) = self.code_tables(table);
+        let places = self.jump_places(view, jumps, va);
+        let code = table.map_or(&self.kernel, |view| &self.views[view].code);
+        let page = code.at(area::page_offset(va) / 4).page;
+        if page != 0 && (page ^ va) & PAGE_MASK != 0 {
+            "no jump: another page has its page's place"
+        } else if places.iter().any(|(tag, _)| *tag == va) {
+            "no jump: it is there for another mode"
+        } else if places.iter().all(|(tag, at)| *tag != empty_jump(at / 16)) {
+            "no jump: other addresses have its places"
+        } else if page == 0 {
+            "no jump: an empty place, and its page has no number"
+        } else {
+            "no jump: an empty place"
+        }
+    }
+
     /// Drops the numbers of the pages `va` is in the same guest page as.
     fn drop_code(&mut self, table: Option<usize>, va: u64, mine: bool, global: bool) {
-        let code = self.code_pages(table);
-        if !code.any {
-            return;
-        }
-        let first = area::page_offset(va) / 4;
-        let range = if code.pieces { 0..1024 } else { first..first + 1 };
-        for slot in range {
-            let entry = self.code_pages(table).page[slot];
-            let size = if entry & flag::HUGE != 0 {
-                emu_x86walk::Size::Huge
-            } else if entry & flag::LARGE != 0 {
-                emu_x86walk::Size::Large
-            } else {
-                emu_x86walk::Size::Small
-            };
+        for slot in self.code_pages(table).candidates(va, mine, global) {
+            let entry = self.code_pages(table).at(slot).page;
             let goes = entry != 0
-                && (entry ^ va) & !emu_x86walk::offset_mask(size) & PAGE_MASK == 0
+                && (entry ^ va) & !emu_x86walk::offset_mask(page_size(entry)) & PAGE_MASK == 0
                 && if entry & flag::GLOBAL != 0 { global } else { mine };
             if goes {
-                self.code_pages(table).page[slot] = 0;
+                self.drop_jumps(table, slot);
+                self.code_pages(table).remove(slot);
                 self.put_page_number(table, slot, 0);
-                self.drop_jumps(table, |jump| (jump ^ entry) & PAGE_MASK == 0);
             }
         }
     }
 
-    fn drop_jumps(&mut self, table: Option<usize>, goes: impl Fn(u64) -> bool) {
-        if !self.code_pages(table).jumps {
-            return;
-        }
+    /// Drops the jumps to addresses in the page that is in `slot`.
+    fn drop_jumps(&mut self, table: Option<usize>, slot: usize) {
+        let was = self.code_pages(table).without_jumps(slot);
         let (view, _, jumps) = self.code_tables(table);
-        for i in 0..1024 {
-            let at = jumps + 16 * i;
-            // SAFETY: an entry's address, in a view of the area that only this thread uses.
-            let va = unsafe { self.pages.view(view).add(at).cast::<u64>().read() };
-            if goes(va) {
-                self.put_in(view, at, empty_jump(i));
+        for line in was.lines() {
+            // Wherever in it.
+            for entry in (line..).step_by(16).take(JUMPS_IN_LINE) {
+                // SAFETY: an entry's address, in a view of the area that only this thread uses.
+                let va = unsafe { self.pages.view(view).add(jumps + entry).cast::<u64>().read() };
+                if (va ^ was.page) & PAGE_MASK == 0 {
+                    self.put_in(view, jumps + entry, empty_jump(entry / 16));
+                }
             }
         }
     }
 
+    /// Empties a jump cache: the lines that have something.
     fn clear_jump_table(&mut self, table: Option<usize>) {
         let (view, _, jumps) = self.code_tables(table);
-        self.zero(view, jumps, 1024 * 16);
-        self.put_in(view, jumps, empty_jump(0));
-        self.code_pages(table).jumps = false;
+        let mut from = 0;
+        while let Some(slot) = self.code_pages(table).next(from) {
+            for line in self.code_pages(table).without_jumps(slot).lines() {
+                self.zero(view, jumps + line, 16 * JUMPS_IN_LINE);
+            }
+            from = slot + 1;
+        }
+        for i in 0..JUMPS_IN_LINE {
+            self.put_in(view, jumps + 16 * i, empty_jump(i));
+        }
     }
 
     /// Every jump cache: the kernel's and each view's.
     fn clear_jumps(&mut self) {
         for table in std::iter::once(None).chain((0..VIEWS).map(Some)) {
-            if self.code_pages(table).jumps {
-                self.clear_jump_table(table);
-            }
+            self.clear_jump_table(table);
         }
     }
 
@@ -906,17 +1014,14 @@ impl Area {
 
     /// A table's page numbers and jump cache.
     fn clear_code(&mut self, table: Option<usize>) {
-        if self.code_pages(table).jumps {
-            self.clear_jump_table(table);
+        self.clear_jump_table(table);
+        let mut from = 0;
+        while let Some(slot) = self.code_pages(table).next(from) {
+            self.code_pages(table).remove(slot);
+            self.put_page_number(table, slot, 0);
+            from = slot + 1;
         }
-        if !self.code_pages(table).any {
-            return;
-        }
-        let (view, pages, _) = self.code_tables(table);
-        self.zero(view, pages, 1024 * 4);
-        let code = self.code_pages(table);
-        code.page.fill(0);
-        (code.any, code.pieces, code.local) = (false, false, false);
+        self.code_pages(table).emptied();
     }
 
     /// Empties the stack of return addresses: a `ret` then looks its target up.
@@ -924,9 +1029,58 @@ impl Area {
         self.put(own::RETURN_SP, self.here.top as u64);
     }
 
+    /// Whether an interrupt waits for RFLAGS.IF: then the interpreter runs the STI or SYSRET that sets it. Until this is first called
+    /// one may.
+    pub fn hold_interrupt(&mut self, waits: bool) {
+        self.put(area::HELD_FLAGS, rflags::TF | rflags::AC | if waits { rflags::IF } else { 0 });
+    }
+
+    /// Works out what SYSCALL and SYSRET do, when a register that decides it has changed (SDM 2B, SYSCALL and SYSRET).
+    pub(crate) fn learn_calls(&mut self) {
+        let s = self.registers();
+        let from = [s.msr.efer, s.msr.star, s.msr.lstar, s.msr.sfmask, s.cr0, s.cr4];
+        if self.calls == Some(from) {
+            return;
+        }
+        let there = s.in_long_mode() && s.msr.efer & efer::SCE != 0;
+        // The mode is the one without RFLAGS.AC. SYSRET looks for that itself.
+        let enters = there && s.msr.sfmask & rflags::AC != 0 && (s.msr.lstar as i64) << 16 >> 16 == s.msr.lstar as i64;
+        let keeps = rflags::DEFINED & !(rflags::RF | s.msr.sfmask);
+        // SYSCALL takes STAR's RPL out of CS alone.
+        let (kernel, user) = ((s.msr.star >> 32) as u16, (s.msr.star >> 48) as u16 | 3);
+        let mut then = s.clone();
+        then.rflags &= !rflags::AC;
+        for (on, mode, at, code, stack) in [
+            (enters, area::SYSCALL_MODE, own::SYSCALL_CS, kernel & !3, kernel.wrapping_add(8)),
+            (there, area::SYSRET_MODE, own::SYSRET_CS, user.wrapping_add(16), user.wrapping_add(8)),
+        ] {
+            // CS's RPL is the CPL.
+            let flat = |selector: u16, attrs: u16| Segment { selector, attrs: attrs | (code & 3) << 5, limit: u32::MAX, base: 0 };
+            // 64-bit code, and data that may be written.
+            (then.seg[seg::CS], then.seg[seg::SS]) = (flat(code, 0xa09b), flat(stack, 0xc093));
+            self.put(mode, if on { then.code_mode().0.into() } else { 0 });
+            for (at, n) in [(at, seg::CS), (at + 8, seg::SS)] {
+                let s = &then.seg[n];
+                self.put(at, u64::from(s.selector) | u64::from(s.attrs) << 16 | u64::from(s.limit) << 32);
+            }
+        }
+        self.put(own::SYSCALL_KEEPS, keeps);
+        self.calls = Some(from);
+    }
+
     /// How often a TLB check of translated code failed.
     pub fn misses(&self) -> u64 {
         self.get(own::MISSES)
+    }
+
+    /// How often its CPU serialized before it went into translated code.
+    pub fn serialized(&self) -> Serialized {
+        self.mark.done
+    }
+
+    /// What blocks counted of `what` (`emu_x86gen::HostCpu::count`).
+    pub fn tally(&self, what: Tally) -> u64 {
+        self.get(area::TALLY + 8 * what as usize)
     }
 
     /// Pushes a return address on the return stack, as a `call` in translated code would.
@@ -948,12 +1102,20 @@ impl Area {
     }
 }
 
-/// An address that never looks at entry `i` of a jump cache. A zeroed table is empty but for entry 0, as with
+/// One of the places in a line of a jump cache, by chance (xorshift32).
+fn roll(dice: &mut u32) -> usize {
+    *dice ^= *dice << 13;
+    *dice ^= *dice >> 17;
+    *dice ^= *dice << 5;
+    (*dice >> 16) as usize % JUMPS_IN_LINE
+}
+
+/// An address that never looks at entry `i` of a jump cache. A zeroed table is empty but for its first line, as with
 /// `emu_x86math::empty_tag`.
 fn empty_jump(i: usize) -> u64 {
-    const ELSEWHERE: u64 = 0x10;
-    const _: () = assert!(area::jump_offset(0) == 0 && area::jump_offset(ELSEWHERE) != 0);
-    if i == 0 { ELSEWHERE } else { 0 }
+    const ELSEWHERE: u64 = 0x40;
+    const _: () = assert!(area::jump_offset(0) == 0 && area::jump_offset(ELSEWHERE) / 16 >= JUMPS_IN_LINE);
+    if i < JUMPS_IN_LINE { ELSEWHERE } else { 0 }
 }
 
 fn flags_of(entry: Entry) -> u64 {
@@ -967,8 +1129,11 @@ fn flags_of(entry: Entry) -> u64 {
     whose | size | if page.global { flag::GLOBAL } else { 0 }
 }
 
-const _: () =
-    assert!(own::X87_INITIAL + own::X87_SIZE <= area::KERNEL_TLB && own::X87_IMAGE.is_multiple_of(64) && offset::FPU.is_multiple_of(16));
+const _: () = assert!(own::X87_INITIAL + own::X87_SIZE <= area::TALLY && area::TALLY + 8 * Tally::ALL.len() <= area::KERNEL_TLB);
+const _: () = assert!(own::X87_IMAGE.is_multiple_of(64) && offset::FPU.is_multiple_of(16));
+
+#[cfg(test)]
+mod model;
 
 #[cfg(test)]
 mod tests {
@@ -1014,7 +1179,11 @@ mod tests {
             assert!(start(&Model::ANDROID, Some(f)).is_ok());
             assert!(matches!(start(&Model::ANDROID_SHA_AES, Some(f)), Err(Error::Unavailable(_))), "{f:?}");
         }
-        assert!(start(&Model::ANDROID_SHA_AES, None).is_ok());
+        for f in [F::RDRAND, F::RDSEED] {
+            assert!(start(&Model::ANDROID_SHA_AES, Some(f)).is_ok());
+            assert!(matches!(start(&Model::ANDROID_SHA_AES.with(&[f]), Some(f)), Err(Error::Unavailable(_))), "{f:?}");
+        }
+        assert!(start(&Model::ANDROID_ALL, None).is_ok());
     }
 
     /// Of a vCPU that never runs.
@@ -1050,7 +1219,7 @@ mod tests {
             let space = area.spaces[usize::from(pcid)];
             assert!((1..SPACES).contains(&space));
             assert_eq!(area.get(own::SPACE), space.into());
-            assert_eq!(area.views[area.view].space, space);
+            assert_eq!(area.owners.0[area.view], space);
             let same = area.spaces.iter().filter(|s| **s == space).count();
             assert_eq!(same, 1, "two PCIDs with one space");
         }

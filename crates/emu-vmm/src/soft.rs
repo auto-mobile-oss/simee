@@ -256,6 +256,10 @@ pub struct Gpu {
     pub display: Arc<crate::display::FrameStore>,
     /// Renderer features the image's own list asks for, as `machine::GpuSpec::image_features`.
     pub image_features: Vec<&'static str>,
+    /// Renderer features the image's list leaves out, as `machine::GpuSpec::features_off`.
+    pub features_off: Vec<&'static str>,
+    /// The pages the guest maps the renderer's memory in.
+    pub pages: emu_gfxstream::capset::GuestPages,
     pub verbose: bool,
 }
 
@@ -694,8 +698,8 @@ struct GpuParts {
 
 /// The renderer features software mode turns on, the guest's Vulkan capped at stock's 1.3.0, each of
 /// `image`'s ([`Gpu::image_features`]: without `YuvCache` the guest's video decoder aborts on its
-/// first frame), then `extra` (`EMU_RENDERER_FEATURES`) last so its entries override, as `machine.rs` does.
-fn software_features(image: &[&str], extra: Option<&str>) -> String {
+/// first frame), without those in `off` ([`Gpu::features_off`]), then `extra` (`EMU_RENDERER_FEATURES`) last so its entries override, as `machine.rs` does.
+fn software_features(image: &[&str], off: &[&str], extra: Option<&str>) -> String {
     let mut features = format!(
         "RefCountPipe:enabled,GlDirectMem:enabled,HasSharedSlotsHostMemoryAllocator:enabled,VulkanVirtualQueue:enabled,{}",
         emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION
@@ -704,6 +708,11 @@ fn software_features(image: &[&str], extra: Option<&str>) -> String {
         features.push(',');
         features.push_str(name);
         features.push_str(":enabled");
+    }
+    for name in off {
+        features.push(',');
+        features.push_str(name);
+        features.push_str(":disabled");
     }
     if let Some(extra) = extra.filter(|e| !e.is_empty()) {
         features.push(',');
@@ -740,14 +749,11 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
         fences(f);
         ticker.poke();
     });
-    let features = software_features(&spec.image_features, std::env::var("EMU_RENDERER_FEATURES").ok().as_deref());
+    let features = software_features(&spec.image_features, &spec.features_off, std::env::var("EMU_RENDERER_FEATURES").ok().as_deref());
     let features = features.as_str();
     let rflags = flags::USE_EGL | flags::USE_VK | flags::VULKAN_NATIVE_SWAPCHAIN | flags::USE_EXTERNAL_BLOB;
     r.init_with_features(spec.width, spec.height, rflags, Some(features), spec.verbose, on_fence)?;
-    let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| {
-        let hit = |h: &vfio_user::AreaHandle| h.get().and_then(|m| m.host_range(gpa, 1));
-        hit(&ram).or_else(|| hit(&area)).map_or(std::ptr::null_mut(), |h| h.as_ptr())
-    });
+    let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| devices::goldfish_as::dma_addr(ram.get(), area.get(), gpa));
     r.set_dma_translator(Some(translate))?;
     let reader = r.clone();
     spec.display.set_readback(Box::new(move |w, h, buf| reader.read_last_posted_to(w, h, buf).is_ok()));
@@ -759,6 +765,7 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
         renderer: r.clone(),
         shm: (0, 8 << 30),
         window,
+        pages: spec.pages,
         display: spec.display.clone(),
         verbose: spec.verbose,
     });
@@ -771,13 +778,13 @@ mod tests {
 
     #[test]
     fn software_features_cap_vulkan_and_take_overrides_last() {
-        let base = software_features(&[], None);
+        let base = software_features(&[], &[], None);
         assert!(base.split(',').any(|x| x == "GuestVulkanMaxApiVersion:1.3.0"), "{base}");
-        assert_eq!(software_features(&[], Some("")), base);
-        let lifted = software_features(&[], Some("GuestVulkanMaxApiVersion:1.4.0,HostComposition:disabled"));
+        assert_eq!(software_features(&[], &[], Some("")), base);
+        let lifted = software_features(&[], &[], Some("GuestVulkanMaxApiVersion:1.4.0,HostComposition:disabled"));
         assert!(lifted.starts_with(&base) && lifted.ends_with(",GuestVulkanMaxApiVersion:1.4.0,HostComposition:disabled"), "{lifted}");
         assert!(!base.contains("YuvCache"), "not asked for: the renderer's default");
-        let video = software_features(&["YuvCache"], Some("YuvCache:disabled"));
+        let video = software_features(&["YuvCache"], &[], Some("YuvCache:disabled"));
         assert!(video.ends_with(",YuvCache:enabled,YuvCache:disabled"), "the image's, then the override: {video}");
     }
 

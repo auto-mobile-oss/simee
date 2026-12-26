@@ -46,8 +46,8 @@ pub const SCPROXY_SOURCE: &str = include_str!("../native/scproxy.m");
 
 /// The simulator SDK an in-device program is built for: a program built for one platform's
 /// simulator doesn't start in another's (dyld refuses its `dyld_sim`). The shaper and the proxy tool
-/// run on iOS and tvOS ([`Sdk::for_runtime`]); the accessibility helper on all four
-/// ([`Sdk::for_helper`]).
+/// run on iOS and tvOS ([`Sdk::for_runtime`]); the accessibility helper and the SwiftUI tracer on all
+/// four ([`Sdk::for_helper`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sdk {
     /// iPhone and iPad simulators.
@@ -74,8 +74,8 @@ impl Sdk {
         }
     }
 
-    /// The SDK the accessibility helper is built with for a runtime identifier, any Apple
-    /// platform's (#2522), or why there is none.
+    /// The SDK the accessibility helper and the SwiftUI tracer are built with for a runtime
+    /// identifier, any Apple platform's (#2522, #740), or why there is none.
     pub fn for_helper(runtime_id: &str) -> Result<Self, String> {
         let name = runtime_id.rsplit('.').next().unwrap_or(runtime_id);
         match name.split('-').next() {
@@ -142,7 +142,9 @@ pub struct Profile {
     /// Download and upload bandwidth in kilobits per second.
     pub down_kbps: u32,
     pub up_kbps: u32,
-    /// Percent of new connections that time out.
+    /// The injected shaper, TCP: percent chance that a new connection waits a retransmission, and that
+    /// a read or write stalls for one; UDP: percent of datagrams dropped. The proxy: percent of new
+    /// connections that stall and close.
     pub loss_pct: u32,
     /// When non-zero, shaped sockets bind to source ports `[port_base, port_base + port_count)`
     /// (default count 1000), so a host pf/dummynet rule can shape exactly these flows.
@@ -181,7 +183,7 @@ impl ProfileFail {
 /// The largest `loss_pct`.
 pub const MAX_LOSS_PCT: u32 = 100;
 
-/// `loss_pct` is a percentage of connections: 0 to 100.
+/// `loss_pct` is a percentage: 0 to 100.
 pub fn check_loss(loss_pct: u32) -> Result<(), String> {
     if loss_pct > MAX_LOSS_PCT { Err(format!("`loss_pct` {loss_pct} is out of range; it takes 0 to {MAX_LOSS_PCT}")) } else { Ok(()) }
 }
@@ -453,12 +455,16 @@ fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
-/// Builds `source` for `sdk`'s simulator once per source version and returns the cached product.
+/// Builds `source` for `sdk`'s simulator once per source version and returns the cached product. One
+/// that came with simee already built is used first ([`sim_apple_tooling::prebuilt`]).
 fn build(sdk: Sdk, name: &str, ext: &str, source: &str, flags: &[&str]) -> Result<PathBuf, String> {
     let dir = cache_dir();
     let name = format!("{name}{}", sdk.suffix());
     let out = dir.join(format!("{name}-{:016x}{ext}", fnv1a(source)));
     if out.is_file() {
+        return Ok(out);
+    }
+    if sim_apple_tooling::prebuilt::take(&out) {
         return Ok(out);
     }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -527,6 +533,18 @@ pub fn scproxy_tool(sdk: Sdk) -> Result<PathBuf, String> {
 pub fn objc_tool(sdk: Sdk, name: &str, source: &str, flags: &[&str]) -> Result<PathBuf, String> {
     let flags: Vec<&str> = std::iter::once("-fobjc-arc").chain(flags.iter().copied()).collect();
     build(sdk, name, "", source, &flags)
+}
+
+/// [`objc_tool`] with `entitlements` (a property list) linked into `__TEXT,__entitlements`, where a
+/// simulator reads them. They are part of the build: other ones make another tool.
+pub fn entitled_tool(sdk: Sdk, name: &str, source: &str, entitlements: &str, flags: &[&str]) -> Result<PathBuf, String> {
+    let dir = cache_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let plist = dir.join(format!("{name}.entitlements"));
+    std::fs::write(&plist, entitlements).map_err(|e| format!("{}: {e}", plist.display()))?;
+    let section = format!("-Wl,-sectcreate,__TEXT,__entitlements,{}", plist.display());
+    let flags: Vec<&str> = flags.iter().copied().chain([section.as_str()]).collect();
+    objc_tool(sdk, name, &format!("{source}\n/* entitlements:\n{entitlements}*/\n"), &flags)
 }
 
 /// Builds (or reuses) another of simee's in-device C programs for `sdk`'s simulator, cached

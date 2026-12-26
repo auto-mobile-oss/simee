@@ -26,9 +26,11 @@ const RECORD_FILE: &str = "haptics.json";
 /// What a recording can't see, on every image.
 const LIMITS: &[&str] = &[
     "the vibrator service keeps a bounded history (per usage from API 31), so a long recording loses its oldest events",
-    "API 30 prints times to the second: at_ms is rounded down to it, and an event in the mark's own second counts",
     "the dump prints no year or UTC offset: the year is the latest one that puts an event no later than the read, and a zone or DST change since start is corrected by the offset at start",
 ];
+
+/// What an API 30 answer adds when its times are the text dump's.
+const TO_THE_SECOND: &str = "these times are to the second: at_ms is rounded down to it, and an event in the mark's own second counts";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
@@ -86,10 +88,17 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, action: Action, app: Opti
     if code.is_some_and(|c| c != 0) || out.starts_with("Can't find service") {
         return Err(format!("haptics: `{source}` failed: {}", out.lines().next().unwrap_or("").trim()));
     }
-    // Read after the dump, so no event in it is later than this clock.
-    let now = guest_now(sh)?;
-    let dump = haptics::parse_dump(&out);
     let mut limits: Vec<String> = LIMITS.iter().map(|l| (*l).to_owned()).collect();
+    let (now, dump) = if api <= 30 {
+        let (now, timed) = with_exact_times(sh, &out)?;
+        if timed.is_none() {
+            limits.push(TO_THE_SECOND.to_owned());
+        }
+        (now, timed.unwrap_or_else(|| haptics::parse_dump(&out)))
+    } else {
+        // Read after the dump, so no event in it is later than this clock.
+        (guest_now(sh)?, haptics::parse_dump(&out))
+    };
     if dump.unparsed > 0 {
         let first = dump.unparsed_lines.join(" // ");
         if dump.events.is_empty() {
@@ -103,18 +112,23 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, action: Action, app: Opti
             dump.unparsed
         ));
     }
-    let events: Vec<Value> = mark
-        .since(&dump.events, &now)
-        .into_iter()
-        .filter(|(_, e)| app.is_none_or(|a| e.package.as_deref() == Some(a)))
-        .map(|(at, e)| e.json(at))
-        .collect();
+    let kept: Vec<_> =
+        mark.since(&dump.events, &now).into_iter().filter(|(_, e)| app.is_none_or(|a| e.package.as_deref() == Some(a))).collect();
+    let collapsed: u64 = kept.iter().map(|(_, e)| e.collapsed_before).sum();
+    if collapsed > 0 {
+        limits.push(format!(
+            "the vibrator service collapsed {collapsed} repeated vibration(s) to a number, on the event that ends each run (collapsed_before): \
+             they are not in events or count, and a run that began before start counts its earlier ones too"
+        ));
+    }
+    let events: Vec<Value> = kept.into_iter().map(|(at, e)| e.json(at)).collect();
     if action == Action::Stop {
         std::fs::remove_file(record).map_err(|e| format!("haptics: can't remove {}: {e}", record.display()))?;
     }
     let mut answer = json!({
         "recording": action == Action::Read,
         "count": events.len(),
+        "collapsed": collapsed,
         "events": events,
         "unparsed": dump.unparsed,
         "source": source,
@@ -124,6 +138,15 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, action: Action, app: Opti
         answer["unparsed_lines"] = json!(dump.unparsed_lines);
     }
     Ok(answer)
+}
+
+/// API 30's history `text` with the exact times of the service's binary dump, and the guest's clock
+/// after both; None when the service has no such dump or vibrated in between.
+fn with_exact_times(sh: &impl Shell, text: &str) -> Result<(Mark, Option<haptics::Parsed>), String> {
+    let (out, code) = sh.run(&["sh".to_owned(), "-c".to_owned(), haptics::TIMES_SCRIPT.to_owned()])?;
+    let now = guest_now(sh)?;
+    let times = haptics::exact_times(&out).filter(|_| code == Some(0));
+    Ok((now, times.and_then(|t| haptics::parse_timed(text, &t, &now))))
 }
 
 /// The guest's clock and UTC offset now.
@@ -178,11 +201,13 @@ mod tests {
         now: &'static str,
         later: &'static str,
         dump: &'static str,
+        /// API 30's binary dump.
+        times: &'static str,
     }
 
     impl Guest {
         fn new(now: &'static str, later: &'static str, dump: &'static str) -> Guest {
-            Guest { seen: RefCell::default(), now, later, dump }
+            Guest { seen: RefCell::default(), now, later, dump, times: "" }
         }
     }
 
@@ -196,6 +221,7 @@ mod tests {
                 }
                 "dumpsys" => Ok((self.dump.to_owned(), Some(0))),
                 "getprop" => Ok(("36\n".into(), Some(0))),
+                "sh" => Ok((self.times.to_owned(), Some(0))),
                 other => Err(format!("unexpected {other}")),
             }
         }
@@ -250,6 +276,26 @@ mod tests {
     }
 
     #[test]
+    fn api_30_reads_a_guest_in_french_to_the_millisecond() {
+        let d = dir("french");
+        let record = d.join(RECORD_FILE);
+        let (dump, rest) = include_str!("../../sim-core/testdata/dumpsys-vibrator-api30-fr.txt").split_once("--proto\n").expect("dumps");
+        let times = rest.lines().next().expect("times");
+        let start = "2026-12-25T09:27:20.000-0600";
+        let g = Guest { times, ..Guest::new(start, "2026-12-25T09:40:00.000-0600", dump) };
+        apply(&g, Some(30), Action::Start, None, &record).expect("start");
+        let read = apply(&g, Some(30), Action::Read, None, &record).expect("read");
+        assert_eq!((read["count"].as_u64(), read["unparsed"].as_u64()), (Some(2), Some(0)), "{read}");
+        assert!(read["events"][0]["at_ms"].as_u64().is_some_and(|ms| (3000..4000).contains(&ms) && ms != 3000), "{read}");
+        assert!(!read["limits"].to_string().contains("to the second"));
+        // Without the binary dump the text is all there is, and it can't be read.
+        let g = Guest { times: "", ..Guest::new(start, "2026-12-25T09:40:00.000-0600", dump) };
+        apply(&g, Some(30), Action::Start, None, &record).expect("start");
+        let err = apply(&g, Some(30), Action::Read, None, &record).expect_err("not count: 0");
+        assert!(err.contains("3 history line"), "{err}");
+    }
+
+    #[test]
     fn an_unknown_action_is_refused_before_anything_runs() {
         assert!(parse(&json!({"device": "x"})).is_err());
         assert!(parse(&json!({"action": "clear"})).expect_err("clear").contains("start, read or stop"));
@@ -268,6 +314,34 @@ mod tests {
         let err = apply(&g, Some(31), Action::Read, None, &record).expect_err("not count: 0");
         assert!(err.contains("2 history line") && err.contains("API level 31") && err.contains("startTime"), "{err}");
         assert!(record.exists(), "a failed read keeps the recording");
+    }
+
+    #[test]
+    fn repeats_the_service_collapsed_are_counted_for_the_app_that_played_them() {
+        let d = dir("collapsed");
+        let record = d.join(RECORD_FILE);
+        let row = |t: &str, app: &str| {
+            format!(
+                "      12-10 {t} |   effect |  finished | duration: 1ms | usage: TOUCH | {app} (uid=1, deviceId=0) | played: Step=1ms(amplitude=1.00)\n"
+            )
+        };
+        let dump = format!(
+            "  Aggregated vibration history:\n    TOUCH:\n{}      -> Skipping 98 aggregated entries, latest:\n{}{}",
+            row("16:54:48.000", "com.example.app"),
+            row("16:54:49.000", "com.example.app"),
+            row("16:54:50.000", "com.example.other")
+        );
+        let g = Guest::new("2026-12-10T16:54:47.000-0600", "2026-12-10T16:55:00.000-0600", Box::leak(dump.into_boxed_str()));
+        apply(&g, Some(35), Action::Start, None, &record).expect("start");
+        let read = |app| apply(&g, Some(35), Action::Read, app, &record).expect("read");
+        let all = read(None);
+        assert_eq!((all["count"].as_u64(), all["collapsed"].as_u64()), (Some(3), Some(98)), "{all}");
+        assert_eq!(all["events"][1]["collapsed_before"], 98);
+        assert!(all["limits"].to_string().contains("collapsed 98"), "{all}");
+        assert_eq!(read(Some("com.example.app"))["collapsed"], 98);
+        let other = read(Some("com.example.other"));
+        assert_eq!((other["count"].as_u64(), other["collapsed"].as_u64()), (Some(1), Some(0)));
+        assert!(!other["limits"].to_string().contains("collapsed_before"), "{other}");
     }
 
     #[test]

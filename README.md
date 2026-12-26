@@ -75,10 +75,14 @@ when the guest touches it.
 
 ### Android on Linux with KVM
 
-On an x86_64 Linux host with a usable `/dev/kvm`, software mode runs the guest on KVM. On a GitHub
-`ubuntu-latest` runner, 2026-11-27, the API 36 x86_64 image reached `sys.boot_completed` in **28.8 s**
-cold and **16.6 s** warm, against the SDK emulator's 30.3 s and 19.2 s, with a 2.27 GB peak RSS
-against 3.00 GB cold ([benchmarks](docs/benchmarks.md#android-software-mode-on-kvm-githubs-x86_64-runner)).
+On an x86_64 Linux host with a usable `/dev/kvm`, emu runs x86_64 images on its own x86 board, in one
+process, with no QEMU (from the release after v0.5.1; v0.5.1 runs them in QEMU on KVM). Its boot time
+and memory have no published numbers yet: only shared CI runners have measured them, which the
+benchmark rules don't accept ([what is owed](docs/benchmarks-pending.md)).
+Steps: [docs/install.md](docs/install.md#linux-android-with-kvm).
+
+To boot x86_64 images faster, emu changes two bytes of Android's `/init`, in memory only:
+[what changes and how to turn it off](docs/android.md#what-emu-changes-in-the-android-image).
 
 ### Android on Linux without KVM
 
@@ -182,11 +186,14 @@ simee boot Pixel
 adb -s emulator-5554 shell                    # an ordinary emulator to every tool
 ```
 
-On Linux the image is x86_64 and the guest runs in software mode, which needs no `/dev/kvm` but
-does need QEMU 11.1 or newer first (distro packages are older), `unzip` and `curl`, and a
-long first boot (7.5 minutes on a 4-vCPU VM; without `/dev/kvm` `simee boot` waits up to 900 s by default). The release
-archive's `simee` doesn't start on Ubuntu 24.04, so build from source there; adb isn't put on the
-`PATH`: [docs/install.md](docs/install.md#linux-android-in-software-mode).
+On x86_64 Linux the image is x86_64, and `emu -provision` needs `curl` and `tar` (v0.5.1 also `unzip`).
+v0.5.1's `simee` doesn't start on Ubuntu 24.04, so build from source there; adb isn't put on the `PATH`.
+
+- With a usable `/dev/kvm`, the renderer's host libraries are all that is left to install:
+  [the steps](docs/install.md#linux-android-with-kvm).
+- Without one the guest runs in software mode, in QEMU 11.1 or newer. Distro packages are older;
+  `emu -provision` fetches a prebuilt one. A first boot took 7.5 minutes on a 4-vCPU VM, and
+  `simee boot` waits up to 900 s: [the steps](docs/install.md#linux-android-in-software-mode).
 
 To put emu behind tools that launch `emulator` themselves: `make shim`, then
 `export ANDROID_HOME=~/.simee/sdk`.
@@ -201,15 +208,15 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 ## Not yet
 
 - iOS needs an Apple silicon Mac (Intel: [#241](https://github.com/auto-mobile-oss/simee/issues/241)). Android
-  runs on Apple silicon (Intel: [#242](https://github.com/auto-mobile-oss/simee/issues/242)), and on x86_64 Linux in software
-  mode (x86_64 images; slow frames, see above). arm64 Linux with KVM boots the board (a Linux
+  runs on Apple silicon (Intel: [#242](https://github.com/auto-mobile-oss/simee/issues/242)), and on x86_64 Linux
+  (x86_64 images). Without KVM that needs QEMU and draws slowly (see above). arm64 Linux with KVM boots the board (a Linux
   guest, under KVM inside an emulated machine in CI), but no Android image has been booted on
   arm64 KVM hardware yet. KVM boots attach the renderer on software Vulkan (lavapipe), also
   unverified with a guest
   ([#54](https://github.com/auto-mobile-oss/simee/issues/54)).
 - No whole-machine Android snapshots, so every boot is a full boot (`simee snapshot` saves apps, their data and settings).
 - `emu` doesn't implement some of the SDK emulator's flags: `-snapshot`, `-dns-server`, `-http-proxy`,
-  `-timezone`, `-ports`, `-feature`, `-selinux`, `-wifi-*`, and the ones that change what boots
+  most `-feature` names, `-wifi-*`, and the ones that change what boots
   (`-initdata`, `-sdcard`, `-partition-size`, `-cache`, `-datadir`, `-encryption-key`). It refuses the ones that change
   what boots, naming each (`-simee-lenient-flags` ignores them with a warning instead), and ignores
   the rest with a warning on stderr; `-strict-flags` refuses all of them

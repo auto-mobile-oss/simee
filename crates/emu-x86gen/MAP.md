@@ -8,6 +8,7 @@ empty, for the piece that owns it. `crates/emu-x86run/tests/generated.rs` runs w
 against the interpreter.
 
 - `alu.rs` (integer arithmetic, logic, shifts, multiply and divide)
+- `count.rs` (`Tally`: what blocks count of their own runs, when asked to)
 - `emit.rs` (host instructions as bytes, labels and the block being built)
 - `flags.rs` (where the guest's flags are at each host instruction, and how a check keeps or restores them)
 - `flow.rs` (branches, calls and the ends of blocks)

@@ -3,6 +3,7 @@
 use emu_x86dec::{Insn, Mode};
 use simee_emu_x86diff::campaign::{self, Plan};
 use simee_emu_x86diff::case::Case;
+use simee_emu_x86diff::compare::compare as differences;
 use simee_emu_x86diff::engine::Engine;
 use simee_emu_x86diff::forms::forms;
 use simee_emu_x86diff::generate::never_made;
@@ -71,8 +72,8 @@ fn compare(cases: u64) {
     assert!(more.is_empty(), "nothing compared of {more:?}");
 }
 
-/// F3 90 with REX.B: `pause` to Intel's CPUs, `xchg r8, rax` to AMD's. The guest's CPU is an Intel, so the decoder and
-/// generated code say `pause` on both.
+/// F3 90 with REX.B: `pause` to Intel's CPUs, `xchg r8, rax` to AMD's. The guest's CPU is an Intel, so the decoder says
+/// `pause` on both: the interpreter runs it as one, and the generator leaves it to the interpreter.
 #[test]
 fn f3_90_with_rex_b_is_a_pause_as_on_intel() {
     let Some(mut kvm) = kvm() else { return };
@@ -81,8 +82,9 @@ fn f3_90_with_rex_b_is_a_pause_as_on_intel() {
         let real = kvm.run_one(&case);
         println!("{}: {code} leaves rax {} and r8 {}", host_cpu(), real.gpr[0], real.gpr[8]);
         assert_eq!((real.gpr[0], real.gpr[8]), if is_amd() { (2, 1) } else { (1, 2) }, "{code}");
-        let ours = Generated::new().run_one(&case);
+        let ours = Interpreter::new(40).run_one(&case);
         assert_eq!((ours.end, ours.gpr[0], ours.gpr[8]), (real.end, 1, 2), "{code}");
+        assert_eq!(Generated::new().run_one(&case).end, End::Unsupported("no generated code for Pause".into()), "{code}");
     }
 }
 
@@ -126,6 +128,220 @@ fn an_x87_exception_that_waits_is_raised_where_the_cpu_raises_it() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What a compare leaves in the flags when its exception isn't masked, behind flags that the check of a memory access took from
+/// the host. `fcomi` and its kind set none by the manual (SDM 2A, FCOMI); a Xeon 8573C and an EPYC 9V74 set them as if it were
+/// masked. `comisd` and `ucomisd` fault, with the flags as they were.
+#[test]
+fn a_compare_whose_exception_is_not_masked_has_the_cpus_flags() {
+    let Some(mut kvm) = kvm() else { return };
+    println!("{}", host_cpu());
+    let (mut generated, mut interpreter) = (Generated::new(), Interpreter::new(40).on_amd(is_amd()));
+    let (nan, one, tiny) = ("00000000000000c0ff7f", "0000000000000080ff3f", "01000000000000000000");
+    let x87 = [("fcomi", "dbf1"), ("fcomip", "dff1"), ("fucomi", "dbe9"), ("fucomip", "dfe9")];
+    let sse = [("comisd", "660f2fc1"), ("ucomisd", "660f2ec1")];
+    let mut operands = Vec::new();
+    for (what, st0) in [("a NaN", nan), ("1", one), ("a denormal", tiny)] {
+        // All masked, #I not, #D not.
+        operands.extend(["7f03", "7e03", "7d03"].map(|fcw| (what, format!("fcw={fcw} ftw=03 st0={st0} st1={one}"))));
+    }
+    operands.extend(["7f03", "7e03"].map(|fcw| ("nothing", format!("fcw={fcw}"))));
+    // A signaling NaN and a quiet one.
+    let nans = ["010000000000f07f", "000000000000f87f"];
+    let doubles: Vec<_> = nans
+        .iter()
+        .flat_map(|n| ["801f0000", "001f0000"].map(|mxcsr| ("a NaN", format!("mxcsr={mxcsr} xmm0={n}0000000000000000"))))
+        .collect();
+    let (mut wrong, mut seen) = (Vec::new(), 0);
+    for (compares, operands) in [(&x87[..], &operands), (&sse[..], &doubles)] {
+        for (name, code) in compares {
+            for (what, state) in operands {
+                // cmp rax, rbx; sbb rax, rbx, whose flags no register gives again: both set CF, and leave none undefined.
+                // Then mov rcx, [rdx]; the compare; jc over 2 bytes.
+                for flags in ["4839d8", "4819d8"] {
+                    let case = format!("64 user code={flags}488b0a{code}720231c9 rax=1 rbx=2 rdx=4000 mem=4000:0700000000000000 {state}");
+                    let case: Case = case.parse().unwrap();
+                    let real = kvm.run_one(&case);
+                    let tag = |o: &Outcome| (o.end.clone(), o.rip, o.rflags, o.gpr[1], o.fpu.0[2..5].to_vec());
+                    let waits = real.fpu.0[2] & 0x80 != 0;
+                    seen += u32::from(waits);
+                    println!("{name} of {what}, {flags}: {:?}, flags {:x}, an exception waits: {waits}", real.end, real.rflags);
+                    for (engine, own) in [("generated code", generated.run_one(&case)), ("the interpreter", interpreter.run_one(&case))] {
+                        if tag(&own) != tag(&real) {
+                            wrong.push(format!("{case}: {:x?} by {engine}, not {:x?}", tag(&own), tag(&real)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(seen > 0, "no exception waited");
+}
+
+/// What a store to memory writes, which decides what it can raise.
+#[derive(Clone, Copy, PartialEq)]
+enum Stores {
+    /// `fst` and `fstp` to 32 or 64 bits.
+    Float,
+    Integer,
+    /// `fstp` to 80 bits, which raises nothing but for an empty register.
+    Extended,
+    Bcd,
+    /// An MM register.
+    Mmx,
+    /// The same, byte by byte: it has marked every register as in use by the time it faults.
+    Masked,
+    /// An XMM register, which has nothing to do with the x87.
+    Xmm,
+}
+
+/// What an AMD CPU did in its own way. An Intel CPU has to agree without it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Own {
+    /// It looks for the page of an x87 store that an unmasked exception holds back. The manuals say only that nothing is
+    /// stored (SDM 1, 8.5.1, 8.5.4 and 8.5.5).
+    ChecksAHeldStore,
+    /// A fault of an MMX store leaves TOP and the tags as they were, as a fault leaves everything else (SDM 3A 6.5). Not
+    /// that of a `maskmovq`: an EPYC 7763 and a 9V74 have set both by then, as Intel's do.
+    KeepsTheTop,
+}
+
+/// Stores to a page that can be written, one that can only be read and one that isn't there: which of them fault, and what is
+/// left of the x87's state. The CPU has to do what is written here for its maker, and the engines what an Intel CPU does.
+#[test]
+fn a_store_faults_unless_an_exception_holds_it_back() {
+    const FLOAT: Stores = Stores::Float;
+    const INTEGER: Stores = Stores::Integer;
+    let Some(mut kvm) = kvm() else { return };
+    println!("{}", host_cpu());
+    let amd = is_amd();
+    let (mut generated, mut interpreter) = (Generated::new(), Interpreter::new(40).on_amd(amd));
+    let x87 = [
+        ("fst dword ptr [rbx]", "d913", FLOAT),
+        ("fst qword ptr [rbx]", "dd13", FLOAT),
+        ("fstp dword ptr [rbx]", "d91b", FLOAT),
+        ("fstp qword ptr [rbx]", "dd1b", FLOAT),
+        ("fstp tbyte ptr [rbx]", "db3b", Stores::Extended),
+        ("fist word ptr [rbx]", "df13", INTEGER),
+        ("fist dword ptr [rbx]", "db13", INTEGER),
+        ("fistp word ptr [rbx]", "df1b", INTEGER),
+        ("fistp dword ptr [rbx]", "db1b", INTEGER),
+        ("fistp qword ptr [rbx]", "df3b", INTEGER),
+        ("fisttp word ptr [rbx]", "df0b", INTEGER),
+        ("fisttp dword ptr [rbx]", "db0b", INTEGER),
+        ("fisttp qword ptr [rbx]", "dd0b", INTEGER),
+        ("fbstp [rbx]", "df33", Stores::Bcd),
+    ];
+    // One and a half and a bit, which only 80 bits hold; the largest power of 2; the smallest; a signaling NaN.
+    let (inexact, huge, tiny, nan) = ("01000000000000c0ff3f", "0000000000000080fe7f", "00000000000000800100", "0100000000000080ff7f");
+    // The control word, the tags and ST(0), and whether the store then is held back.
+    type Holds = fn(Stores) -> bool;
+    let none: Holds = |_| false;
+    let states: [(&str, &str, &str, &str, Holds); 11] = [
+        ("masked", "7f03", "ff", inexact, none),
+        ("masked, empty", "7f03", "00", inexact, none),
+        ("masked, too large", "7f03", "ff", huge, none),
+        ("masked, tiny", "7f03", "ff", tiny, none),
+        ("masked, a NaN", "7f03", "ff", nan, none),
+        ("#IS", "7e03", "00", inexact, |_| true),
+        ("#IA, a NaN", "7e03", "ff", nan, |s| s != Stores::Extended),
+        ("#IA, too large", "7e03", "ff", huge, |s| matches!(s, Stores::Integer | Stores::Bcd)),
+        ("#O", "7703", "ff", huge, |s| s == Stores::Float),
+        ("#U", "6f03", "ff", tiny, |s| s == Stores::Float),
+        // Raised by the next instruction, and stored (SDM 1, 8.5.6).
+        ("#P", "5f03", "ff", inexact, none),
+    ];
+    let mut cases = Vec::new();
+    for (name, code, stores) in x87 {
+        for (state, fcw, ftw, st0, holds) in states {
+            cases.push((format!("{name}, {state}"), stores, holds(stores), format!("code={code} fcw={fcw} ftw={ftw} st0={st0}")));
+        }
+    }
+    // TOP is 6, so that ST(2) is MM0, ST(3) MM1. Two registers are empty.
+    for (name, code, stores) in [
+        ("movd [rbx], mm0", "0f7e03", Stores::Mmx),
+        ("movq [rbx], mm0, as movd", "480f7e03", Stores::Mmx),
+        ("movq [rbx], mm0", "0f7f03", Stores::Mmx),
+        ("movntq [rbx], mm0", "0fe703", Stores::Mmx),
+        ("maskmovq mm0, mm1", "0ff7c1", Stores::Masked),
+        ("pextrw [rbx], xmm0, 1", "660f3a150301", Stores::Xmm),
+        ("movq [rbx], xmm0", "660fd603", Stores::Xmm),
+    ] {
+        let registers = "fsw=0030 ftw=7e st2=1122334455667788ffff st3=8080808080808080ffff xmm0=0102030405060708090a0b0c0d0e0f10";
+        cases.push((name.to_string(), stores, false, format!("code={code} {registers}")));
+    }
+
+    let mut wrong = Vec::new();
+    let top = |o: &Outcome| o.fpu.0[3] >> 3 & 7;
+    let pending = |o: &Outcome| o.fpu.0[2] & 0x80 != 0;
+    // A register by its number, not by where TOP has it.
+    let mm = |o: &Outcome, n: u8| o.fpu.0[32 + 16 * usize::from((n + 8 - top(o)) % 8)..][..10].to_vec();
+    for (name, stores, held, fields) in &cases {
+        for (page, code) in [(0x4000, None), (0x6000, Some(7)), (0x7000, Some(6))] {
+            let case: Case = format!("64 user rbx={page:x} rdi={page:x} {fields}").parse().unwrap();
+            let real = kvm.run_one(&case);
+            println!("{name} at {page:x}: {:x?} fsw {:02x}{:02x} ftw {:02x}", real.end, real.fpu.0[3], real.fpu.0[2], real.fpu.0[4]);
+
+            // What this maker's CPU is known to do.
+            let faults = code.is_some();
+            let own = match stores {
+                _ if !amd || !faults => None,
+                Stores::Mmx => Some(Own::KeepsTheTop),
+                _ if *held => Some(Own::ChecksAHeldStore),
+                _ => None,
+            };
+            let raises = code.filter(|_| !held || own == Some(Own::ChecksAHeldStore));
+            let end = match raises {
+                Some(_) => End::Vector { vector: 14, code: raises, address: Some(page) },
+                None => End::Vector { vector: 3, code: None, address: None },
+            };
+            let mut is = |what: &str, is: bool| {
+                if !is {
+                    wrong.push(format!(
+                        "{name} at {page:x}: the CPU's {what} isn't as expected: {:x?}, {:02x?}",
+                        real.end,
+                        &real.fpu.0[..5]
+                    ));
+                }
+            };
+            is("end", real.end == end);
+            is("pending exception", pending(&real) == (raises.is_none() && (*held || name.contains("#P") && *stores != Stores::Extended)));
+            match stores {
+                Stores::Mmx | Stores::Masked => {
+                    is("TOP", top(&real) == if own.is_some() { 6 } else { 0 });
+                    let used = !faults || *stores == Stores::Masked;
+                    is("tags", real.fpu.0[4] == if used { 0xff } else { 0x7e });
+                }
+                Stores::Xmm => is("x87", (top(&real), real.fpu.0[4]) == (6, 0x7e)),
+                _ => {}
+            }
+
+            let mut engines = vec![("the interpreter", interpreter.run_one(&case))];
+            if case.instructions().iter().all(|i| left(i).is_none()) {
+                engines.push(("generated code", generated.run_one(&case)));
+            }
+            for (engine, ours) in engines {
+                let mut all = differences(&case, &real, &ours);
+                match own {
+                    // It went on, with the exception that the next instruction raises.
+                    Some(Own::ChecksAHeldStore) if ours.end == (End::Vector { vector: 3, code: None, address: None }) && pending(&ours) => {
+                        all.clear();
+                    }
+                    Some(Own::KeepsTheTop) if top(&ours) == 0 && (0..8).all(|n| mm(&ours, n) == mm(&real, n)) => {
+                        all.retain(|d| !(d.what == "fsw" || d.what.starts_with("st")));
+                    }
+                    _ => {}
+                }
+                if !all.is_empty() {
+                    let all: Vec<String> = all.iter().map(ToString::to_string).collect();
+                    wrong.push(format!("{name} at {page:x} by {engine}: {}\n  {case}", all.join("; ")));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 #[test]

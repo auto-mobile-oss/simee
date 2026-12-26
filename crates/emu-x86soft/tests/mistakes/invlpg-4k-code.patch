@@ -1,0 +1,14 @@
+Found by: coherence huge
+Found by: invalidate whatever_is_invalidated_no_stale_block_runs
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -911,7 +911,7 @@ impl Area {
+         for slot in self.code_pages(table).candidates(va, mine, global) {
+             let entry = self.code_pages(table).at(slot).page;
+             let goes = entry != 0
+-                && (entry ^ va) & !emu_x86walk::offset_mask(page_size(entry)) & PAGE_MASK == 0
++                && (entry ^ va) & PAGE_MASK == 0
+                 && if entry & flag::GLOBAL != 0 { global } else { mine };
+             if goes {
+                 self.drop_jumps(table, slot);

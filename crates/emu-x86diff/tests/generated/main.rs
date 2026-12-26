@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use emu_x86cpu::{CodeMode, rflags};
-use emu_x86dec::{Insn, Mem, Mode, Op, Operand, Reg};
+use emu_x86dec::{Form, Insn, Mem, Mode, Op, Operand, Reg};
 use emu_x86gen::{HostCpu, Key, Unit, generate};
 use simee_emu_x86diff::accesses::prefixes;
 use simee_emu_x86diff::case::Case;
@@ -23,15 +23,14 @@ const GROUPS: [Group; 4] = [Group::Integer, Group::Mmx, Group::X87, Group::Sse];
 
 /// The forms of [`GROUPS`] the generator never takes.
 const LEFT: &str = "
-    Bswap_r16 Cld Clflush_m8 Cmpsb_m8_m8 Cmpsd_m32_m32 Cmpsq_m64_m64 Cmpsw_m16_m16 Emms Enterq_imm16_imm8 Enterw_imm16_imm8
-    Fldenv_m14byte Fldenv_m28byte Fnsave_m108byte Fnsave_m94byte Fnstenv_m14byte Fnstenv_m28byte Frstor_m108byte
-    Frstor_m94byte Fxrstor64_m512byte Fxrstor_m512byte Fxsave64_m512byte Fxsave_m512byte Jecxz_rel8_64 Leavew Lodsb_AL_m8
-    Lodsd_EAX_m32 Lodsq_RAX_m64 Lodsw_AX_m16 Loop_rel8_64_ECX Loop_rel8_64_RCX Loope_rel8_64_ECX Loope_rel8_64_RCX
-    Loopne_rel8_64_ECX Loopne_rel8_64_RCX Maskmovdqu_rDI_xmm_xmm Maskmovq_rDI_mm_mm Mov_AL_moffs8 Mov_AX_moffs16
-    Mov_EAX_moffs32 Mov_RAX_moffs64 Mov_moffs16_AX Mov_moffs32_EAX Mov_moffs64_RAX Mov_moffs8_AL Movsb_m8_m8 Movsd_m32_m32
-    Movsq_m64_m64 Movsw_m16_m16 Movsxd_r16_rm16 Pop_r16 Pop_rm16 Popfq Popfw Push_imm16 Push_r16 Push_rm16 Pushfq Pushfw
-    Pushw_imm8 Scasb_AL_m8 Scasd_EAX_m32 Scasq_RAX_m64 Scasw_AX_m16 Std Stosb_m8_AL Stosd_m32_EAX Stosq_m64_RAX Stosw_m16_AX
-    Ud0_r16_rm16 Ud0_r32_rm32 Ud0_r64_rm64 Ud1_r16_rm16 Ud1_r32_rm32 Ud1_r64_rm64 Ud2 Wait Xlat_m8";
+    Bswap_r16 Cld Clflush_m8 Emms Enterq_imm16_imm8 Enterw_imm16_imm8 Fldenv_m14byte Fldenv_m28byte Fnsave_m108byte
+    Fnsave_m94byte Fnstenv_m14byte Fnstenv_m28byte Frstor_m108byte Frstor_m94byte Fxrstor64_m512byte Fxrstor_m512byte
+    Fxsave64_m512byte Fxsave_m512byte Leavew Lodsb_AL_m8 Lodsd_EAX_m32 Lodsq_RAX_m64 Lodsw_AX_m16 Loop_rel8_64_ECX
+    Loop_rel8_64_RCX Loope_rel8_64_ECX Loope_rel8_64_RCX Loopne_rel8_64_ECX Loopne_rel8_64_RCX Maskmovdqu_rDI_xmm_xmm
+    Maskmovq_rDI_mm_mm Mov_AL_moffs8 Mov_AX_moffs16 Mov_EAX_moffs32 Mov_RAX_moffs64 Mov_moffs16_AX Mov_moffs32_EAX
+    Mov_moffs64_RAX Mov_moffs8_AL Movsxd_r16_rm16 Pause Pop_r16 Pop_rm16 Popfw Push_imm16 Push_r16 Push_rm16 Pushfw
+    Pushw_imm8 Rdrand_r16 Rdrand_r32 Rdrand_r64 Rdseed_r16 Rdseed_r32 Rdseed_r64 Std Ud0_r16_rm16 Ud0_r32_rm32 Ud0_r64_rm64
+    Ud1_r16_rm16 Ud1_r32_rm32 Ud1_r64_rm64 Ud2 Wait Xlat_m8";
 
 /// Why the generator leaves an instruction of [`GROUPS`] to the interpreter, if it does.
 fn left(insn: &Insn) -> Option<&'static str> {
@@ -43,12 +42,26 @@ fn left(insn: &Insn) -> Option<&'static str> {
     let based = |m: &Mem| matches!(m.seg, Reg::FS | Reg::GS);
     let has = |f: fn(Reg) -> bool| insn.operands().any(|o| matches!(o, Operand::Reg(r) if f(r)));
     let high = has(|r| matches!(r, Reg::AH | Reg::BH | Reg::CH | Reg::DH));
+    // Which bytes the bit is in isn't known before it runs.
+    if let (Op::Bt | Op::Btc | Op::Btr | Op::Bts, Some(m), Some(Operand::Reg(_))) = (insn.op(), &mem, insn.operand(1)) {
+        let fixed = m.base.is_none() && m.index.is_none();
+        let left = m.size == 2 || m.addr_size == 4 || fixed && i32::try_from(m.disp as i64).is_err();
+        return left.then_some("a bit by a register: of 16 bits, or not at a 64-bit address or a number of 31 bits");
+    }
     match insn.op() {
-        Op::Bt | Op::Btc | Op::Btr | Op::Bts if mem.is_some() && matches!(insn.operand(1), Some(Operand::Reg(_))) => {
-            Some("a bit of memory by a register")
+        _ if matches!(insn.opcode().1, [0xa4 | 0xa5 | 0xaa | 0xab, ..])
+            && (!insn.rep() && !insn.repne() || insn.operands().any(|o| matches!(o, Operand::Mem(m) if m.addr_size != 8 || based(&m)))) =>
+        {
+            Some("a movs or stos that isn't repeated, or not with 64-bit addresses that have no base")
+        }
+        _ if matches!(insn.opcode().1, [0xa6 | 0xa7 | 0xae | 0xaf, ..])
+            && (!if insn.opcode().1[0] < 0xa8 { insn.rep() } else { insn.repne() }
+                || insn.operands().any(|o| matches!(o, Operand::Mem(m) if m.addr_size != 8 || based(&m)))) =>
+        {
+            Some("a cmps without repe or a scas without repne, or not with 64-bit addresses that have no base")
         }
         Op::Call if has(|r| r == Reg::RSP) => Some("a call of the stack pointer"),
-        Op::Pop if mem.is_some() => Some("a pop into memory"),
+        Op::Pop if mem.is_some_and(|m| m.size == 2) => Some("a pop of 16 bits into memory"),
         Op::Cmpxchg if mem.is_some() && high => Some("a cmpxchg of memory with AH to DH"),
         _ if high && mem.is_some_and(|m| m.base == Some(Reg::RSP) && m.index.is_none() && !based(&m)) => {
             Some("one of AH to DH with an operand on the stack")
@@ -115,6 +128,8 @@ fn the_interpreters_instructions_are_the_ones_listed() {
             }
         }
     }
-    let gone: Vec<&str> = LEFT.split_whitespace().filter(|name| !seen.contains(*name)).collect();
+    // One that this host's guest isn't offered can't be seen.
+    let lacks = |name: &str| Form::values().any(|f| format!("{f:?}") == name && offered().missing(f).is_some());
+    let gone: Vec<&str> = LEFT.split_whitespace().filter(|name| !seen.contains(*name) && !lacks(name)).collect();
     assert!(wrong.is_empty() && gone.is_empty(), "{wrong:#?}, and no such form: {gone:?}");
 }

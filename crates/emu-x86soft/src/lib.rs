@@ -2,9 +2,11 @@
 //! each vCPU, their interrupts, clocks and halts, around the interpreter and the translated code. The
 //! board plugs in with [`Board`], and `emu-vmm` will use a [`Machine`] where it uses KVM.
 //!
-//! One vCPU runs today, in the interpreter or in translated code ([`Engine`]). Several come with a later piece.
+//! Up to 255 vCPUs, in the interpreter or in translated code ([`Engine`]). The caller gives each a thread of its own; the first
+//! starts from [`Machine::set_boot_state`], and the others wait for a startup IPI.
 
 mod check;
+mod count;
 mod idle;
 mod irq;
 mod link;
@@ -12,6 +14,9 @@ mod mailbox;
 mod mmu;
 mod smc;
 mod smp;
+mod spent;
+#[cfg(feature = "tear")]
+pub mod tear;
 mod time;
 mod translate;
 mod vcpu;
@@ -19,16 +24,19 @@ mod vcpu;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use emu_hvf::{GuestRam, HostMemory};
 use emu_lapic::Lapic;
 use emu_x86cache::Grace;
+pub use emu_x86cache::Took;
 use emu_x86cpu::{Activity, CpuModel, CpuState};
-use emu_x86dec::Model;
+use emu_x86dec::{Feature, Model};
 pub use emu_x86run::Error;
 use emu_x86run::{Area, Counter, Memory};
 
-use crate::irq::{Mail, request};
+use crate::mailbox::{Mail, request};
+pub use crate::spent::{Part, Spent};
 use crate::time::{Alarm, Source};
 use crate::translate::{Code, Translator};
 use crate::vcpu::Vcpu;
@@ -78,10 +86,38 @@ pub enum Engine {
 }
 
 /// The CPU to offer an Android guest on this host. With the SHA and AES instructions where the host has them: a first boot
-/// takes half the instructions then.
+/// takes half the instructions then. And with RDRAND and RDSEED where it has those: init waits for random numbers otherwise.
 pub fn host_model(physical_bits: u8) -> CpuModel {
-    let model = CpuModel::android(physical_bits, Some(tsc_hz()));
-    if emu_x86run::sha_aes() { model.with_sha_aes() } else { model }
+    let mut model = CpuModel::android(physical_bits, Some(tsc_hz()));
+    if emu_x86run::sha_aes() {
+        model = model.with_sha_aes();
+    }
+    if emu_x86run::has_rdrand() {
+        model = model.with_rdrand();
+    }
+    if emu_x86run::has_rdseed() {
+        model = model.with_rdseed();
+    }
+    model
+}
+
+/// The instructions that `model`'s CPUID says it has.
+fn decodes(model: &CpuModel) -> &'static Model {
+    const fn with(sha_aes: bool, rdrand: bool, rdseed: bool) -> Model {
+        let base = if sha_aes { Model::ANDROID_SHA_AES } else { Model::ANDROID };
+        let base = if rdrand { base.with(&[Feature::RDRAND]) } else { base };
+        if rdseed { base.with(&[Feature::RDSEED]) } else { base }
+    }
+    static ALL: [Model; 8] = {
+        let mut all = [Model::none(); 8];
+        let mut n = 0;
+        while n < all.len() {
+            all[n] = with(n & 1 != 0, n & 2 != 0, n & 4 != 0);
+            n += 1;
+        }
+        all
+    };
+    &ALL[usize::from(model.sha_aes) | usize::from(model.rdrand) << 1 | usize::from(model.rdseed) << 2]
 }
 
 /// How fast the counter behind the guest's TSC goes on this host, for [`CpuModel::android`].
@@ -124,6 +160,8 @@ struct Inner {
     mail: Box<[Mail]>,
     ran: Box<[AtomicBool]>,
     counters: Box<[Mutex<Counters>]>,
+    /// What [`count`] made of each vCPU's run.
+    profiles: Box<[Mutex<String>]>,
     alarm: Alarm,
     /// Who is in the guest.
     grace: Grace,
@@ -162,12 +200,13 @@ impl Inner {
         let source = Source::new(clock, &model);
         Inner {
             memory: Arc::new(Memory::new(ram)),
-            decodes: if model.sha_aes { &Model::ANDROID_SHA_AES } else { &Model::ANDROID },
+            decodes: decodes(&model),
             model,
             source,
             mail: (0..cpus).map(|cpu| Mail::new(&Lapic::new(cpu as u32, cpu == 0))).collect(),
             ran: (0..cpus).map(|_| AtomicBool::new(false)).collect(),
             counters: (0..cpus).map(|_| Mutex::default()).collect(),
+            profiles: (0..cpus).map(|_| Mutex::default()).collect(),
             alarm: Alarm::new(cpus),
             grace: Grace::new(cpus),
             boot: Mutex::new(Some(CpuState::reset(true))),
@@ -194,19 +233,33 @@ fn unavailable(what: &str) -> Error {
     Error::Unavailable(what.into())
 }
 
+/// Stops every vCPU when it is dropped.
+struct Ends<'a>(&'a Machine);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
 impl Machine {
     pub fn new(config: Config) -> Result<Arc<Machine>, Error> {
         let Config { cpus, ram, model, engine, code_cache, clock } = config;
-        if cpus != 1 {
-            return Err(unavailable("simee's own x86-64 CPU has one vCPU so far (#4840)"));
+        if !(1..=smp::MOST).contains(&cpus) {
+            return Err(unavailable("simee's own x86-64 CPU has 1 to 255 vCPUs"));
         }
         if model.sha_aes && !emu_x86run::sha_aes() {
             return Err(unavailable("the CPU model has SHA and AES instructions, and this host's CPU doesn't"));
         }
+        if model.rdrand && !emu_x86run::has_rdrand() || model.rdseed && !emu_x86run::has_rdseed() {
+            return Err(unavailable("the CPU model has RDRAND or RDSEED, and this host's CPU doesn't"));
+        }
         let ram_pages = ram.regions().map(|(at, len)| (at + len).div_ceil(4096)).max().unwrap_or(0) as usize;
         let mut inner = Inner::new(cpus, ram, model, clock);
         if engine == Engine::Translate {
-            let translator = Translator::new(inner.decodes, code_cache, ram_pages, cpus)?;
+            let mut translator = Translator::new(inner.decodes, code_cache, ram_pages, cpus)?;
+            translator.cpu.tsc = inner.source.is_hosts();
+            translator.cpu.waits = Counter::new().waits();
             // Before anybody can send a vCPU something: its requests go to the area from the start.
             for (cpu, mail) in inner.mail.iter().enumerate() {
                 mail.bell.set_area(translator.area(cpu));
@@ -234,6 +287,8 @@ impl Machine {
     }
 
     /// Runs one vCPU on the calling thread until `stop` or a triple fault. Once for each.
+    ///
+    /// A board answers one CPU's shutdown with a reset of them all. So the others end too, as if stopped.
     pub fn run(&self, cpu: usize, board: &dyn Board) -> Result<End, Error> {
         let inner = &*self.inner;
         if inner.ran.get(cpu).is_none_or(|ran| ran.swap(true, Ordering::Relaxed)) {
@@ -244,7 +299,13 @@ impl Machine {
         } else {
             CpuState { activity: Activity::WaitForSipi, ..CpuState::reset(false) }
         };
-        Ok(Vcpu::new(inner, cpu, board, state).run())
+        // Also when it panics: whoever joins the others' threads first would wait for ever.
+        let ends = Ends(self);
+        let end = Vcpu::new(inner, cpu, board, state).run();
+        if !matches!(end, End::Shutdown(_)) {
+            std::mem::forget(ends);
+        }
+        Ok(end)
     }
 
     /// Whether a vCPU takes it. An I/O APIC sets an entry's Remote IRR only then (SDM 13.5.1 and the 82093AA's data sheet, 3.2.4): for a
@@ -261,17 +322,12 @@ impl Machine {
     pub fn ram_written(&self, at: u64, len: u64) {
         // The interpreter needs no word of it: it compares an instruction's bytes each time.
         let Some(code) = self.inner.code() else { return };
-        // The length may be the guest's.
-        for (at, len) in self.inner.memory.overlap(at, len) {
-            let removed = code.store(at, len, || ());
-            code.settle(&removed, None);
-        }
+        code.ram_written(at, len);
     }
 
     /// Keeps `owner`, which keeps the memory mapped, until [`Machine::unmap_host`].
     ///
-    /// Translated code reads it as it does RAM, but has no write tags there yet, so each store to it is the interpreter's: the cache knows
-    /// only for pages of RAM whether they hold code.
+    /// Translated code reads and writes it as it does RAM. Code in it is interpreted: `owner` may write there without a word.
     pub fn map_host(&self, owner: Arc<dyn HostMemory>, at: u64) -> Result<(), Error> {
         self.inner.memory.map(owner, at)
     }
@@ -280,18 +336,21 @@ impl Machine {
     pub fn unmap_host(&self, at: u64, len: u64) -> Result<(), Error> {
         // A vCPU in translated code may use it until then.
         let _owner = self.inner.memory.unmap(at, len)?;
-        // Other memory may be there next. Who is translating from this one finds out when it publishes the block.
-        if let Some(code) = self.inner.code() {
-            let removed = code.store(at, len, || ());
-            code.settle(&removed, None);
-        }
+        // No block was made from it.
         self.inner.grace.wait(None, &|cpu| self.inner.mail[cpu].bell.request(request::POKE));
         Ok(())
     }
 
-    /// As of the vCPU's last halt or request, or its end.
+    /// As of the vCPU's last halt or request, or its end. [`Counters::spent`] goes on to now: with what it did then, for a vCPU that still runs.
     pub fn counters(&self, cpu: usize) -> Counters {
-        *self.inner.counters(cpu)
+        let mut counters = *self.inner.counters(cpu);
+        counters.spent = counters.spent.until(Instant::now());
+        counters
+    }
+
+    /// With `EMU_X86_COUNT=1` in the environment, once the vCPU has ended: how its blocks ended and what was interpreted.
+    pub fn profile(&self, cpu: usize) -> String {
+        self.inner.profiles[cpu].lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
@@ -310,6 +369,8 @@ pub struct Counters {
     pub tlb_misses: u64,
     pub walks: u64,
     pub blocks: u64,
+    /// How often it asked for a block at an instruction that none begins with. Each such place should be asked about once.
+    pub refused: u64,
     pub lookups: u64,
     /// How often it went into translated code, from the loop or after a miss.
     pub entries: u64,
@@ -317,8 +378,26 @@ pub struct Counters {
     pub polls_taken: u64,
     pub invalidated: u64,
     pub watched_writes: u64,
+    /// Stores to a page that holds code, but not to a line that does.
+    pub beside_code: u64,
+    /// How often translated code was let make one itself. Then it did, unless its own block was gone meanwhile.
+    pub let_through: u64,
     pub return_misses: u64,
     pub evictions: u64,
     /// Locked accesses over the end of a cache line or a page, for which every other vCPU stopped.
     pub split_locks: u64,
+    /// How often a loop of `pause`s gave up the CPU.
+    pub yields: u64,
+    /// With `EMU_X86_CHECK`: the runs of blocks that were compared with the interpreter.
+    pub checked: u64,
+    /// Of these, the ones whose end wasn't compared, for a reason `check::Short` names.
+    pub checked_in_part: u64,
+    /// `checked_in_part` by reason: a repeated instruction stopped elsewhere, past what only the machine can do, another result from
+    /// memory that others have too, past the last instruction followed.
+    pub in_part: [u64; check::Short::COUNT],
+    /// With `EMU_X86_CHECK` and several vCPUs: blocks that differed from the interpreter, which another vCPU's store explains. Their next
+    /// runs had the memory to themselves, and agreed.
+    pub rechecked: u64,
+    /// Where its time went. With `EMU_X86_COUNT=1` also what is too frequent to read a clock for each time.
+    pub spent: Spent,
 }

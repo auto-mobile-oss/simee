@@ -15,8 +15,8 @@ use sim_core::xr::XrCommand;
 
 use crate::ime_typing::ImeTyping;
 use crate::params::{
-    button, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shot_path_ready, shot_shape, str_param,
-    strings, swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
+    button, image_result, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shaped_screen_result,
+    shot_path_ready, shot_shape, str_param, strings, swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
 };
 
 /// The SDK and AVD home, read from the environment on first use.
@@ -393,8 +393,9 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             let warning = d.adb(android)?.clear_stale_wrap(package)?;
             let l = d.adb(android)?.launch(package, restart)?;
             let mut answer = json!({"pid": l.pid, "activity": l.activity});
-            if let Some(w) = warning {
-                answer["warnings"] = json!([w]);
+            let warnings: Vec<String> = warning.into_iter().chain(no_process(package, l.pid)).collect();
+            if !warnings.is_empty() {
+                answer["warnings"] = json!(warnings);
             }
             Ok(answer)
         }
@@ -490,6 +491,13 @@ fn launch_request<'a>(p: &'a Value) -> Result<LaunchRequest<'a>, String> {
     Ok(LaunchRequest { package, restart, intent, backtraces })
 }
 
+/// What `launch` says of an app that started and has no process left, with no crash logged (#5128).
+fn no_process(package: &str, pid: Option<u32>) -> Option<String> {
+    pid.is_none().then(|| {
+        format!("{package} started, but has no process: it ended by itself, or runs in one that isn't named for it (`logs` may say why)")
+    })
+}
+
 /// The optional `user` of `uninstall` and `terminate`: an id, `current` or `all`.
 fn user_param(p: &Value) -> Result<Option<sim_core::intent::User>, String> {
     p.get("user").filter(|v| !v.is_null()).map(sim_core::intent::User::parse).transpose()
@@ -520,22 +528,32 @@ fn launch_intent(
     (wait, named): (bool, Option<String>),
     p: &Value,
 ) -> Result<Value, String> {
+    let user = user_param(p)?;
     let start = |adb: &sim_android::apps::Adb,
                  send: &dyn Fn(&sim_android::apps::Adb, &sim_core::intent::Intent) -> Result<Value, String>| {
-        let component = match &named {
-            Some(c) => c.clone(),
-            None => adb.launcher_activity(package)?,
+        let (component, leanback) = match &named {
+            Some(c) => (c.clone(), false),
+            None => adb.launcher(package, user.as_ref()).map(|l| (l.component, l.leanback))?,
         };
-        let intent = sim_core::intent::Intent::parse(&sim_core::launch::intent_params(&component, p))?;
-        if restart {
-            adb.terminate(package)?;
+        let mut params = sim_core::launch::intent_params(&component, p);
+        if leanback {
+            params["categories"] = json!(["android.intent.category.LEANBACK_LAUNCHER"]);
         }
+        let intent = sim_core::intent::Intent::parse(&params)?;
+        if restart {
+            adb.terminate_for(package, user.as_ref())?;
+        }
+        let since = std::time::Instant::now();
         send(adb, &intent)?;
-        let pid = adb.wait_pid(&component)?;
+        let pid = adb.started_pid(&component, since)?;
         if wait {
             adb.wait_foreground(package, adb.deadlines.start)?;
         }
-        Ok(json!({"pid": pid, "activity": component}))
+        let mut answer = json!({"pid": pid, "activity": component});
+        if let Some(w) = no_process(package, pid) {
+            answer["warnings"] = json!([w]);
+        }
+        Ok(answer)
     };
     crate::backend::run(
         "launch",
@@ -587,7 +605,11 @@ fn kill_request(p: &Value) -> Result<Kill<'_>, String> {
     let force = opt_bool(p, "force")?.unwrap_or(false);
     match (pid, str_param(p, "bundle_id")) {
         (Some(_), Some(_)) => Err("give `pid` or `bundle_id`, not both".into()),
-        (None, Some(package)) => Ok(Kill::Stop(package)),
+        // A stop ends the app, as only these two signals do: STOP or 0 must not.
+        (None, Some(package)) => match sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Linux)? {
+            9 | 15 => Ok(Kill::Stop(package)),
+            _ => Err("on Android `bundle_id` stops the app: any `signal` but SIGTERM and SIGKILL goes with `pid`".into()),
+        },
         (Some(pid), None) => {
             let signal = sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Linux)?;
             Ok(Kill::Signal { pid, signal, force })
@@ -1221,7 +1243,7 @@ impl crate::a11y::Target for A11yTarget<'_> {
     fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
         let (mut tree, source) = self.d.adb(self.android)?.screen_tree()?;
         crate::a11y::select_app(&mut tree, app)?;
-        Ok(crate::a11y::Reading { tree, source, scale: None })
+        Ok(crate::a11y::Reading { tree, source, scale: None, covered: None })
     }
 }
 
@@ -1230,7 +1252,12 @@ struct AuditTarget<'a>(A11yTarget<'a>);
 
 impl crate::a11y_audit::Target for AuditTarget<'_> {
     fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
-        crate::a11y::Target::read(&mut self.0, app)
+        let adb = self.0.d.adb(self.0.android)?;
+        let (mut tree, source, layers) = adb.screen_layers()?;
+        // Before an app's windows are picked: what covers them is another's.
+        let covered = layers.map(|layers| sim_core::a11y_contrast::covered(&tree, &layers));
+        crate::a11y::select_app(&mut tree, app)?;
+        Ok(crate::a11y::Reading { tree, source, scale: None, covered })
     }
 
     fn capture(&mut self) -> Result<sim_core::frame::Frame, String> {
@@ -1331,19 +1358,33 @@ fn profile(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Valu
 }
 
 /// `screenshot`'s check, the same for both paths: the shape is valid and `path`'s directory exists.
-fn screenshot_check(p: &Value) -> Result<(), String> {
+pub(crate) fn screenshot_check(p: &Value) -> Result<(), String> {
     shot_shape(p)?;
     str_param(p, "path").map_or(Ok(()), shot_path_ready)
 }
 
 /// `screenshot`'s native path: the emulator's own PNG, passed through: with `path` it writes the
-/// file itself. A scaled or JPEG one (#200) is that PNG decoded, shrunk and re-encoded here.
+/// file itself. A scaled or JPEG one (#200) simee's emu encodes too (#5152). Where it can't, or when
+/// another method wants the pixels ([`crate::params::shot_frame`]), it starts from the screen's
+/// pixels, with no PNG on the way (#5153).
 fn screenshot_native(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    let shape = shot_shape(p)?;
     match str_param(p, "path") {
-        Some(path) if shot_shape(p)?.is_default() => {
+        Some(path) if shape.is_default() => {
             d.screenshot_png_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h}))
         }
-        _ => d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p)),
+        _ if shape.is_default() && !crate::params::frame_wanted(p) => {
+            d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p))
+        }
+        _ => {
+            if !crate::params::frame_wanted(p)
+                && let Some(shot) = d.screenshot_encoded(&shape)
+            {
+                return image_result(shot.screen.0, shot.screen.1, shot.image, shape.format, shot.bytes, p);
+            }
+            let shot = d.screenshot_for(&shape)?;
+            shaped_screen_result(&shot.frame, shot.screen, &shot.shape, p)
+        }
     }
 }
 
@@ -1404,7 +1445,7 @@ struct InputRun {
 
 /// What `tap` reads from its parameters, for both paths: the touch samples and the stock command.
 /// [`refuse_early`] reads it too, so a bad tap is refused alike before and after a device unparks.
-fn tap_request(p: &Value) -> Result<(Vec<sim_core::gesture::Sample>, (String, Duration)), String> {
+pub(crate) fn tap_request(p: &Value) -> Result<(Vec<sim_core::gesture::Sample>, (String, Duration)), String> {
     Ok((tap_samples(p, TAP_HOLD)?, tap_stock_command(p)?))
 }
 
@@ -1433,12 +1474,32 @@ struct ProxyKeyboard<'a> {
     d: &'a sim_android::Device,
 }
 
+impl ProxyKeyboard<'_> {
+    /// Where the keyboard to put back is noted: beside the AVD, or by serial for a physical device.
+    fn notes(&self) -> Option<std::path::PathBuf> {
+        self.d.state_dir().or_else(|| {
+            let serial: String = self.d.info.udid.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+            Some(crate::state_dir()?.join("ime").join(serial))
+        })
+    }
+}
+
 impl crate::ime_typing::Keyboard for ProxyKeyboard<'_> {
     fn ime(&mut self, p: Value) -> Result<Value, String> {
         crate::android_ime::run_ime(&self.d.adb(self.android)?, &sim_core::device_ime::ImeRequest::parse(&p)?)
     }
     fn ask(&mut self, r: sim_core::ctrlproxy::Request) -> Result<serde_json::Map<String, Value>, String> {
         crate::android_prototype::ask(self.android, self.d, r)
+    }
+    fn before(&mut self) -> Option<crate::ime_typing::Before> {
+        crate::ime_typing::Before::read(&self.notes()?)
+    }
+    fn remember(&mut self, before: Option<&crate::ime_typing::Before>) -> Result<(), String> {
+        let dir = self.notes().ok_or("there is no state directory to keep it in")?;
+        crate::ime_typing::Before::write(&dir, before).map_err(|e| e.to_string())
+    }
+    fn wait(&mut self, time: Duration) {
+        sleep(time);
     }
 }
 
@@ -1564,7 +1625,7 @@ fn tap_stock_command(p: &Value) -> Result<(String, Duration), String> {
 
 /// `swipe`'s command. `settle` (a pause at the end that keeps a fling from starting) needs the
 /// display socket's own pacing, which `input swipe` has no way to ask for.
-fn swipe_stock_command(p: &Value) -> Result<(String, Duration), String> {
+pub(crate) fn swipe_stock_command(p: &Value) -> Result<(String, Duration), String> {
     if opt_bool(p, "settle")?.unwrap_or(false) {
         return Err("`settle` needs the native path: `adb shell input swipe` can't hold the finger at the end".into());
     }
@@ -1727,6 +1788,9 @@ pub(crate) fn refuse_early(method: &str, p: &Value) -> Result<(), String> {
     let p = crate::params::package_alias(p)?;
     let p = p.as_ref();
     let checked = || -> Result<(), String> {
+        if let Some(name) = crate::android_displays::named(p) {
+            return crate::android_displays::takes(method, name).and_then(|()| check(p));
+        }
         match crate::params::display(p)? {
             sim_core::duo::Display::Active => {}
             // The head unit's screen answers four methods and decides the rest after the device.
@@ -1741,6 +1805,9 @@ pub(crate) fn refuse_early(method: &str, p: &Value) -> Result<(), String> {
 fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
     let android = s.backend().clone();
     let d = android.device(udid)?;
+    if let Some(name) = crate::android_displays::named(p) {
+        return crate::android_displays::call(&android, &d, method, p, name);
+    }
     match crate::params::display(p)? {
         sim_core::duo::Display::Active => {}
         // `car` and `carplay` are one name: on an Android phone, the Android Auto head unit's screen.
@@ -2562,7 +2629,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         // runs after it, so a timeout never falls back and waits again. `screenshot` as on iOS.
         "wait_idle" => {
             let (_, _, with_shot) = crate::idle::android_options(p)?;
-            // `criterion: jank` (#4477) reads the app's gfxinfo: stock only, no picking.
+            // `criterion: jank` (#4477, #4556) reads the app's gfxinfo, through the guest agent or adb.
             let mut result = if crate::idle::Criterion::parse(p)? == crate::idle::Criterion::Jank {
                 crate::idle::jank_wait(&android, &d, p)?
             } else {
@@ -2579,7 +2646,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                         |picked: &mut crate::idle::Picked, pick| crate::idle::stock_pick(picked, p, pick),
                     ),
                 )?;
-                crate::idle::android_wait(picked, stamp, p, crate::idle::input_at(p, udid)?)?
+                crate::idle::android_wait(picked, &crate::idle::look(&d), stamp, p, crate::idle::input_at(p, udid)?)?
             };
             // The still screen, as `screenshot` answers it (its own path's stamp left out: the
             // result's is the wait's).
@@ -4162,6 +4229,15 @@ mod tests {
         let svc = run(&mut s, "intent", json!({"kind": "service", "component": "com.example.app/.Sync"})).expect("service");
         assert_eq!(svc["intent"], "Intent { cmp=com.example.app/.Sync }");
 
+        // #4966: who would take a link, with nothing sent.
+        let starts = sent("am start").len();
+        let link = json!({"action": "android.intent.action.VIEW", "data": "https://two.example/", "dry_run": true});
+        let dry = run(&mut s, "intent", link).expect("dry run");
+        assert_eq!(
+            (dry["handlers"].as_array().map(Vec::len), &dry["chooser"], &dry["backend_used"]),
+            (Some(2), &json!(true), &json!("stock"))
+        );
+        assert_eq!(sent("am start").len(), starts, "a dry run starts nothing");
         let gone = run(&mut s, "intent", json!({"kind": "service", "component": "com.example.app/.Gone"})).expect_err("no service");
         assert!(gone.contains("no service started"), "{gone}");
         let denied = run(&mut s, "intent", json!({"kind": "broadcast", "action": "x.FAIL"})).expect_err("protected");
@@ -4269,6 +4345,15 @@ mod tests {
         assert!(gone.contains("Activity class {com.example.app/.Gone} does not exist."), "{gone}");
         let n = adb.calls().iter().filter(|c| c.contains("am ")).count();
         assert_eq!(n, 1, "only the API 36 broadcast ran adb shell am: {:?}", adb.calls());
+        // A dry run (#4966) asks the package service, and answers as stock does.
+        agent.shell_through(&root.join("sdk/platform-tools/adb"));
+        let ask = |s: &mut Session, backend: &str| {
+            let link = json!({"action": "android.intent.action.VIEW", "data": "https://two.example/", "dry_run": true, "backend": backend});
+            let mut v = run(s, "intent", link).expect("dry run");
+            assert_eq!(v["backend_used"].take(), backend);
+            v
+        };
+        assert_eq!(ask(&mut s, "native"), ask(&mut s, "stock"));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -5302,7 +5387,7 @@ mod tests {
             "{answer}"
         );
         let calls = adb.calls();
-        assert!(calls.iter().any(|c| c == "shell am force-stop com.example.app"), "{calls:?}");
+        assert!(calls.iter().any(|c| c == "shell am force-stop --user 0 com.example.app"), "the user asked for: {calls:?}");
         assert!(!calls.iter().any(|c| c.contains("am start")), "{calls:?}");
         let requests = agent.requests.lock().expect("requests").clone();
         let sent = requests.iter().find(|r| r["component"] == "com.example.app/.MainActivity").expect("the start reached the agent");
@@ -5409,6 +5494,10 @@ mod tests {
         assert_eq!(run(&mut s, "kill", json!({"pid": 612, "force": true})), Ok(Value::Null));
         // An app stop rather than a signal.
         assert_eq!(run(&mut s, "kill", json!({"bundle_id": "com.example.app"})), Ok(Value::Null));
+        for signal in [json!("STOP"), json!(0)] {
+            let err = run(&mut s, "kill", json!({"bundle_id": "com.example.app", "signal": signal})).expect_err("not a stop");
+            assert!(err.contains("goes with `pid`"), "{err}");
+        }
         let signals: Vec<String> = adb.calls().into_iter().filter(|c| !c.starts_with("shell ps ")).collect();
         assert_eq!(signals, ["shell kill -15 4321", "shell kill -9 4400", "shell kill -15 612", "shell am force-stop com.example.app"]);
         assert_eq!(
@@ -5941,6 +6030,59 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// `display: virtual:<package>:<name>` and `overlay` (#4101): the display found by its key each
+    /// time, driven by the guest agent or by `input -d` and `screencap -d`, and never by the
+    /// built-in screen's socket and console.
+    #[test]
+    fn an_apps_display_is_tapped_and_shot_by_either_path() {
+        const PROBE: &str = "virtual:dev.simee.dispprobe:Second screen";
+        let (mut s, root, adb, emulator, agent) = agent_session("appdisplay");
+        adb.put("dumpsys.display", include_bytes!("../../sim-core/testdata/display-inventory/app-displays/api36-logical-displays.txt"));
+        let listed = include_bytes!("../../sim-core/testdata/display-inventory/app-displays/api36-surfaceflinger-displays.txt");
+        adb.put("dumpsys.sf-displays", listed);
+        let last = || agent.requests.lock().expect("requests").last().cloned().expect("a request");
+
+        let screen = run(&mut s, "screen", json!({"display": PROBE})).expect("screen");
+        assert_eq!((&screen["width"], &screen["height"]), (&json!(800), &json!(480)));
+
+        let native = run(&mut s, "tap", json!({"x": 700, "y": 40, "display": PROBE, "backend": "native"})).expect("native tap");
+        let sent = last();
+        assert_eq!((&sent["op"], &sent["display"], &sent["events"][0]["x"]), (&json!("motion"), &json!(2), &json!(700.0)));
+        let stock = run(&mut s, "tap", json!({"x": 700, "y": 40, "display": PROBE, "backend": "stock"})).expect("stock tap");
+        assert_eq!(sim_core::backend::parity_diff(&native, &stock, &[]), Vec::<String>::new());
+        let across = json!({"x1": 10, "y1": 400, "x2": 10, "y2": 100, "duration_ms": 200, "display": "overlay", "backend": "stock"});
+        run(&mut s, "swipe", across.clone()).expect("stock swipe");
+        for want in ["shell input touchscreen -d 2 tap 700 40", "shell input touchscreen -d 3 swipe 10 400 10 100 200"] {
+            assert!(adb.calls().iter().any(|c| c == want), "{want} in {:?}", adb.calls());
+        }
+        let mut native = across;
+        native["backend"] = json!("native");
+        native["settle"] = json!(true);
+        run(&mut s, "swipe", native).expect("native swipe");
+        assert_eq!(last()["display"], 3);
+        assert!(emulator.display.lock().expect("lines").is_empty(), "the built-in screen was not touched");
+
+        let native = run(&mut s, "screenshot", json!({"display": PROBE, "backend": "native"})).expect("native shot");
+        assert_eq!((&last()["op"], &last()["layer_stack"], &last()["width"]), (&json!("capture"), &json!(2), &json!(800)));
+        let stock = run(&mut s, "screenshot", json!({"display": PROBE, "backend": "stock"})).expect("stock shot");
+        assert_eq!((native["width"].as_u64(), &native["png"]), (Some(2), &stock["png"]));
+        assert!(adb.calls().iter().any(|c| c == "exec-out screencap -p -d 11529215046706542063"), "{:?}", adb.calls());
+
+        let e = run(&mut s, "tap", json!({"x": 1, "y": 2, "display": "virtual:dev.simee.dispprobe:Third"})).expect_err("no such display");
+        assert_eq!(e, format!("no display `virtual:dev.simee.dispprobe:Third`: the device has main, {PROBE}, overlay:1"));
+        let e = run(&mut s, "tap", json!({"x": 801, "y": 2, "display": PROBE})).expect_err("off it");
+        assert!(e.contains("800") && e.contains(PROBE), "{e}");
+        let e = run(&mut s, "scroll", json!({"x": 1, "y": 2, "dy": 100, "display": "overlay:1"})).expect_err("scroll");
+        assert!(e.contains("works with screen, screenshot, tap and swipe, not `scroll`"), "{e}");
+        // Android 11's SurfaceFlinger lists no virtual display: stock says so, and auto runs native.
+        adb.remove("dumpsys.sf-displays");
+        let e = run(&mut s, "screenshot", json!({"display": PROBE, "backend": "stock"})).expect_err("no id");
+        assert!(e.contains("use backend native"), "{e}");
+        let shot = run(&mut s, "screenshot", json!({"display": PROBE})).expect("auto");
+        assert_eq!(shot["backend_used"], "native");
+        std::fs::remove_dir_all(root).ok();
+    }
+
     /// `tap`, `swipe` and `button` (#2452): native plays the display socket and the console, stock
     /// runs `adb shell input`; both answer alike. `auto` falls back to stock under the stock
     /// emulator (no display socket) for touch, a failing `input` is an error though it exits 0, and
@@ -6098,6 +6240,49 @@ mod tests {
         assert!(auto["fallback_reason"].as_str().is_some_and(|r| r.contains("needs simee's emu")), "{auto}");
         let e = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "native"})).expect_err("no counter");
         assert!(e.contains("needs simee's emu"), "{e}");
+    }
+
+    /// `wait_idle {criterion: jank}` (#4477, #4556) on both paths: the guest agent's reports read as
+    /// adb's do, `auto` takes the agent, and falls back to adb when it can't answer.
+    #[test]
+    fn wait_idle_for_jank_reads_the_same_reports_through_the_agent_and_adb() {
+        let (mut s, root, adb, _emulator, agent) = agent_session("idle-jank");
+        agent.shell_through(&root.join("sdk/platform-tools/adb"));
+        let jank = |more: Value| {
+            let mut p = json!({"criterion": "jank", "quiet_ms": 20});
+            p.as_object_mut().expect("object").extend(more.as_object().expect("object").clone());
+            p
+        };
+        let native = run(&mut s, "wait_idle", jank(json!({"backend": "native"}))).expect("native");
+        let stock = run(&mut s, "wait_idle", jank(json!({"backend": "stock"}))).expect("stock");
+        for (r, backend) in [(&native, "native"), (&stock, "stock")] {
+            assert_eq!(
+                (&r["backend_used"], &r["bundle_id"], &r["criterion"]),
+                (&json!(backend), &json!("com.example.app"), &json!("jank"))
+            );
+            assert!(r["polls"].as_u64().is_some_and(|n| n >= 1) && r["waited_ms"].as_u64().is_some_and(|w| w >= 20), "{r}");
+        }
+        let asked = agent.requests.lock().expect("requests").clone();
+        let gfx: Vec<&Value> = asked.iter().filter(|r| r["service"] == "gfxinfo").map(|r| &r["args"]).collect();
+        assert_eq!(gfx[0], &json!(["com.example.app", "reset"]), "zeroed before the first read: {gfx:?}");
+        assert!(gfx.len() >= 2 && gfx[1..].iter().all(|a| **a == json!(["com.example.app"])), "{gfx:?}");
+        // The names stock refuses, native does, and asks the guest nothing.
+        let (before, calls) = (agent.requests.lock().expect("requests").len(), adb.calls().len());
+        run(&mut s, "wait_idle", jank(json!({"backend": "native", "bundle_id": "com.x;reboot"}))).expect_err("a name");
+        let asked = agent.requests.lock().expect("requests")[before..].to_vec();
+        assert!(asked.iter().all(|r| r["op"] == "ping"), "{asked:?}");
+        assert!(adb.calls()[calls..].iter().all(|c| !c.contains("reboot")), "{:?}", adb.calls());
+        // Named by the caller, the app in front isn't asked for.
+        let auto = run(&mut s, "wait_idle", jank(json!({"bundle_id": "com.example.app"}))).expect("auto");
+        assert_eq!(auto["backend_used"], "native", "{auto}");
+        let asked = agent.requests.lock().expect("requests")[before..].to_vec();
+        assert!(asked.iter().all(|r| r["service"] != "activity"), "{asked:?}");
+        agent.shell_off();
+        run(&mut s, "wait_idle", jank(json!({"backend": "native"}))).expect_err("no guest");
+        let auto = run(&mut s, "wait_idle", jank(json!({}))).expect("auto falls back");
+        assert_eq!(auto["backend_used"], "stock", "{auto}");
+        assert!(auto["fallback_reason"].is_string(), "{auto}");
+        std::fs::remove_dir_all(root).ok();
     }
 
     /// `wait_idle`'s stock path (#2622) waits for an app that hasn't drawn yet (right after

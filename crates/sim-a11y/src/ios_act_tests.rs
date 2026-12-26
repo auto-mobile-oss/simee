@@ -253,6 +253,7 @@ fn app(rows: Vec<A11yNode>, tabs: bool) -> Observation {
         automation: Some(true),
         helper_ms: 1.0,
         turn: None,
+        card_hits: vec![],
     }
 }
 
@@ -478,6 +479,20 @@ fn springboards_status_bar_and_island_cover_an_apps_node() {
     let (_, y) = press_point(&o, id, &rows[1], IPHONE_17, 0).expect("below the bar");
     assert!(y >= 162 + 48, "y {y} is a margin below the status bar");
     assert_eq!(press_point(&o, id, &rows[2], IPHONE_17, 0), Ok((603, 900)));
+}
+
+/// Once a keyboard has been up, SpringBoard keeps the view it stood in at the bottom of the screen
+/// (iOS 27.2: y 1638 to 2622, `inputView`), which draws nothing.
+#[test]
+fn the_place_a_keyboard_had_covers_nothing() {
+    let mut o = with_springboard(app(vec![row(0, 2300, 200)], false));
+    let place = &mut o.windows[2].root.children[0].children[0];
+    place.bounds = Some(Bounds { x: 0, y: 1638, width: 1206, height: 984 });
+    let id = crate::ios_wire::window_ids(&o).into_iter().find(|&(i, _)| o.windows[i].kind == WindowKind::Application).expect("app").1;
+    let at = |o: &Observation| press_point(o, id, &o.windows[0].root.children[0].children[0], IPHONE_17, 0);
+    assert_eq!(covered_by(at(&o)).kind, WindowKind::System, "any other view there does");
+    o.windows[2].root.children[0].children[0].native.insert("class".into(), "_UIRemoteKeyboardPlaceholderView".into());
+    assert_eq!(at(&o), Ok((603, 2400)));
 }
 
 #[test]

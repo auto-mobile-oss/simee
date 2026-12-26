@@ -253,3 +253,131 @@ fn multi_device_and_compressed_directory_images_are_refused() {
     assert!(ed.writes().is_empty());
     let _ = std::fs::remove_file(path);
 }
+
+/// An image of `blocks` 4 KiB blocks with the metadata area at block `meta`, `blocks_field`
+/// blocks in its superblock, and a root directory (no entries) as a compact `FLAT_INLINE` inode
+/// at the metadata area's start, with `labels` inline `security.selinux` xattr entries.
+fn bare(blocks: usize, blocks_field: u32, meta: u32, labels: usize) -> Vec<u8> {
+    let mut img = vec![0u8; blocks * 4096];
+    let sb = &mut img[SUPERBLOCK..SUPERBLOCK + 128];
+    sb[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+    sb[12] = 12;
+    sb[16..24].copy_from_slice(&1u64.to_le_bytes());
+    sb[36..40].copy_from_slice(&blocks_field.to_le_bytes());
+    sb[40..44].copy_from_slice(&meta.to_le_bytes());
+    // One entry is 4 header bytes, `selinux` and a 1-byte value, padded to 12.
+    let mut x = vec![0u8; 12];
+    for _ in 0..labels {
+        x.extend([7u8, XATTR_INDEX_SECURITY, 1, 0]);
+        x.extend(b"selinux");
+        x.push(0);
+    }
+    let icount = if labels == 0 { 0 } else { 1 + (x.len() - 12) / 4 };
+    let at = meta as usize * 4096;
+    img[at + 2..at + 4].copy_from_slice(&(icount as u16).to_le_bytes());
+    img[at..at + 2].copy_from_slice(&(LAYOUT_FLAT_INLINE << 1).to_le_bytes());
+    img[at + 4..at + 6].copy_from_slice(&(S_IFDIR | 0o755).to_le_bytes());
+    img[at + 16..at + 20].copy_from_slice(&NULL_ADDR.to_le_bytes());
+    if labels > 0 {
+        img[at + 32..at + 32 + x.len()].copy_from_slice(&x);
+    }
+    img
+}
+
+fn editor_on(tag: &str, img: &[u8]) -> (PathBuf, File, u64) {
+    let path = std::env::temp_dir().join(format!("emu-ext4-erofs-{tag}-{}", std::process::id()));
+    std::fs::write(&path, img).expect("write");
+    let file = File::open(&path).expect("open");
+    (path, file, img.len() as u64)
+}
+
+#[test]
+fn an_inode_number_or_offset_that_wraps_is_refused() {
+    let size = 1 << 20;
+    let (path, file, used) = fs("wrap", 2, size);
+    let ed = Editor::open(&file, 0, size as u64, used..size as u64).expect("open");
+    // A directory entry's inode number (64 bits, the image's) whose slot is the last bytes of the
+    // address space: `at + 64` used to overflow.
+    let nid = (u64::MAX - ed.meta) / 32;
+    assert_eq!(ed.inode(nid).expect_err("past the end").kind(), ErrorKind::InvalidData);
+    assert_eq!(ed.inode(u64::MAX).expect_err("past the end").kind(), ErrorKind::InvalidData);
+    assert_eq!(ed.read_at(u64::MAX - 1, 4).expect_err("wraps").kind(), ErrorKind::InvalidData);
+    assert_eq!(ed.read_at(size as u64 - 1, 2).expect_err("past the end").kind(), ErrorKind::InvalidData);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_metadata_area_after_the_free_blocks_takes_no_new_inode() {
+    // The superblock counts 1 block and puts the metadata area at block 3: a new inode in block 1
+    // has no number (its offset from the metadata area would be negative).
+    let img = bare(8, 1, 3, 0);
+    let (path, file, len) = editor_on("late-meta", &img);
+    let mut ed = Editor::open(&file, 0, len, 0..len).expect("open");
+    assert_eq!(ed.add_file("/", "x", b"x").expect_err("no number").kind(), ErrorKind::InvalidData);
+    assert!(ed.writes().is_empty(), "nothing staged by a refusal");
+    // The same image with the metadata area at block 1, before the free blocks, takes it.
+    let (path2, file2, len2) = editor_on("early-meta", &bare(8, 2, 1, 0));
+    let mut ed = Editor::open(&file2, 0, len2, 0..len2).expect("open");
+    ed.add_file("/", "x", b"x").expect("add");
+    assert_eq!(ed.read("/x").expect("read"), b"x");
+    let _ = (std::fs::remove_file(path), std::fs::remove_file(path2));
+}
+
+#[test]
+fn a_label_that_outgrows_a_block_is_refused() {
+    // 400 labels, one inline entry of 12 bytes each, 4812 bytes of xattrs: copied into a new
+    // file's header they didn't fit its block, and the copy panicked.
+    let img = bare(16, 8, 3, 400);
+    let (path, file, len) = editor_on("big-label", &img);
+    let mut ed = Editor::open(&file, 0, len, 8 * 4096..len).expect("open");
+    assert_eq!(ed.add_file("/", "x", b"x").expect_err("too big").kind(), ErrorKind::InvalidData);
+    assert!(ed.writes().is_empty());
+    // A few labels still copy.
+    let img = bare(16, 8, 3, 3);
+    let (path2, file2, len2) = editor_on("small-label", &img);
+    let mut ed = Editor::open(&file2, 0, len2, 8 * 4096..len2).expect("open");
+    ed.add_file("/", "x", b"x").expect("add");
+    assert_eq!(ed.read("/x").expect("read"), b"x");
+    let _ = (std::fs::remove_file(path), std::fs::remove_file(path2));
+}
+
+#[test]
+fn a_directory_name_that_would_start_at_the_end_of_a_64k_block_is_refused() {
+    // Two entries fill a 64 KiB block exactly, the second's empty name starting at 65536: written
+    // as a 16-bit offset it was 0, the start of the dirents.
+    let entries: Vec<Entry> = vec![(vec![b'a'; 65512], 1, FT_REG), (Vec::new(), 2, FT_REG)];
+    assert!(pack_dir(&entries, 65536).is_err());
+    assert_eq!(pack_dir(&entries[..1], 65536).expect("one").0.len(), 1);
+}
+
+/// A byte changed where [`Editor::byte_runs`] says reads back changed, and nothing else does.
+#[test]
+fn a_files_bytes_are_where_they_are_said_to_be() {
+    let sys = "u:object_r:system_file:s0";
+    let data: Vec<u8> = (0..2 * 4096 + 100).map(|i| (i * 7 % 251) as u8).collect();
+    let tree = Node::Dir(sys, vec![("big".into(), Node::File(sys, data.clone())), ("small".into(), Node::File(sys, b"abc".to_vec()))]);
+    let (img, _) = image_with(tree, 1 << 20, Opts::default());
+    let path = std::env::temp_dir().join(format!("emu-ext4-erofs-runs-{}", std::process::id()));
+    std::fs::write(&path, &img).expect("write");
+    let file = File::open(&path).expect("open");
+    let ed = Editor::open(&file, 0, 1 << 20, 0..0).expect("erofs");
+    // In whole blocks, across them, across the start of the inline tail, and in it.
+    for (at, len, runs) in [(5, 1, 1), (4090, 12, 1), (8190, 10, 2), (8192, 100, 1), (0, data.len() as u64, 2), (8291, 1, 1)] {
+        let places = ed.byte_runs("/big", at, len).expect("runs");
+        assert_eq!(places.len(), runs, "{at}+{len}");
+        assert_eq!(places.iter().map(|r| r.1).sum::<u64>(), len);
+        let writes: Vec<_> = places.iter().map(|&(off, n)| (off, vec![0xEE; n as usize])).collect();
+        let (copy, changed) = applied(&path, &writes);
+        let mut want = data.clone();
+        want[at as usize..(at + len) as usize].fill(0xEE);
+        let after = Editor::open(&changed, 0, 1 << 20, 0..0).expect("erofs");
+        assert!(after.read("/big").expect("read") == want, "{at}+{len}");
+        assert_eq!(after.read("/small").expect("read"), b"abc");
+        assert!(sb_checksum_ok(&changed));
+        let _ = std::fs::remove_file(copy);
+    }
+    assert!(ed.byte_runs("/big", 8291, 2).is_err(), "past the end");
+    assert!(ed.byte_runs("/", 0, 1).is_err(), "a directory");
+    assert_eq!(ed.byte_runs("/none", 0, 1).expect_err("missing").kind(), ErrorKind::NotFound);
+    let _ = std::fs::remove_file(path);
+}

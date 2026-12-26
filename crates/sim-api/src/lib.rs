@@ -36,6 +36,7 @@ mod android_controls;
 mod android_crash;
 mod android_ctrlproxy;
 mod android_display_profile;
+mod android_displays;
 mod android_fault;
 mod android_files;
 mod android_fingerprint;
@@ -132,6 +133,10 @@ mod install_check;
 mod install_guard;
 #[cfg(target_os = "macos")]
 mod ios;
+/// Builds a release's prebuilt simulator helpers (`examples/ios_helpers.rs`).
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub use ios::helpers::write_all as write_ios_helpers;
 #[cfg(not(target_os = "macos"))]
 #[path = "ios_unavailable.rs"]
 mod ios;
@@ -149,6 +154,7 @@ mod sdk_request;
 mod session_broker;
 mod share_sheet;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
+mod ios_failures;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;
 // Reads the main thread through macOS's libproc; its watcher and its tests build on every host.
@@ -940,6 +946,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
     tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     record::startup_scan();
+    watch_sessions();
     serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
 }
 
@@ -952,6 +959,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
     tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     let listener = bind(path)?;
+    watch_sessions();
     let threads = Threads::new(Arc::new(methods::Session::default));
     let mut said = false;
     loop {
@@ -1048,7 +1056,9 @@ fn accept_until_done(listener: &Listener, done: &Stream, threads: &Arc<Threads>)
 
 /// Serves on a background thread; returns once the socket is bound.
 pub fn serve_in_background(path: PathBuf) -> std::io::Result<()> {
-    serve_in_background_with(path, methods::Session::default)
+    serve_in_background_with(path, methods::Session::default)?;
+    watch_sessions();
+    Ok(())
 }
 
 /// [`serve_in_background`] with each connection's session made by `make` (a test's own SDK and
@@ -1084,6 +1094,11 @@ pub fn set_long_lived() {
     LONG_LIVED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether this process outlives the calls it runs: a server, or [`set_long_lived`]'s.
+pub(crate) fn long_lived() -> bool {
+    serving() || LONG_LIVED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether input one call holds (a pinch, a pointer button) can be let go by a later call: a
 /// server, or a long-lived in-process caller ([`set_long_lived`]). The connections `observe` keeps
 /// are kept only then too.
@@ -1092,7 +1107,14 @@ pub(crate) fn holds_across_calls() -> bool {
     if let Some(pinned) = HOLDS_PIN.with(std::cell::Cell::get) {
         return pinned;
     }
-    serving() || LONG_LIVED.load(std::sync::atomic::Ordering::Relaxed)
+    long_lived()
+}
+
+/// Releases broker sessions when their time is up, from now on: whichever process opened them, for
+/// as long as this one runs (#5119). [`serve`] and [`serve_in_background`] call it; an MCP server
+/// calls it for itself.
+pub fn watch_sessions() {
+    session_broker::watch_sessions();
 }
 
 #[cfg(test)]

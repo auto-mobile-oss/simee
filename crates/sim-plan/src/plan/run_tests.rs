@@ -213,6 +213,45 @@ fn expect_passes_on_a_match_and_not_contains_fails_on_one() {
     assert_eq!(exec(&s, &RunOptions::default(), &mut port, &clock).outcome, Outcome::Failed);
 }
 
+/// #5110: `expect` and `when` looked for the text `${user}` itself, so a `notContains` always held.
+#[test]
+fn placeholders_are_filled_in_expect_and_when() {
+    let with = |user: &str| RunOptions { params: [("user".to_string(), user.to_string())].into(), ..RunOptions::default() };
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.results.insert("observe", json!({"text": "Hello Ada"}));
+
+    let has = steps("  - tool: observe\n    expect: { contains: 'Hello ${user}' }\n");
+    assert_eq!(exec(&has, &with("Ada"), &mut port, &clock).outcome, Outcome::Passed);
+    assert_eq!(exec(&has, &with("Bob"), &mut port, &clock).outcome, Outcome::Failed);
+    let lacks = steps("  - tool: observe\n    expect: { notContains: '${user}' }\n");
+    assert_eq!(exec(&lacks, &with("Ada"), &mut port, &clock).outcome, Outcome::Failed);
+    assert_eq!(exec(&lacks, &with("Bob"), &mut port, &clock).outcome, Outcome::Passed);
+
+    let mut second = |when: &str, user: &str| {
+        let s = steps(&format!("  - tool: observe\n  - tool: homeScreen\n    when: {{ {when}: 'Hello ${{user}}' }}\n"));
+        exec(&s, &with(user), &mut port, &clock).steps[1].status
+    };
+    assert_eq!((second("contains", "Ada"), second("contains", "Bob")), (StepStatus::Passed, StepStatus::Skipped));
+    assert_eq!((second("notContains", "Ada"), second("notContains", "Bob")), (StepStatus::Skipped, StepStatus::Passed));
+}
+
+#[test]
+fn a_placeholder_without_a_value_in_expect_or_when_fails_its_step() {
+    for yaml in [
+        "  - tool: homeScreen\n    expect: { contains: '${user}' }\n",
+        "  - tool: homeScreen\n    expect: { notContains: '${user}' }\n",
+        "  - tool: homeScreen\n    when: { contains: '${user}' }\n",
+        "  - tool: homeScreen\n    when: { notContains: '${user}' }\n",
+    ] {
+        let (clock, log) = fixtures();
+        let mut port = FakePort::new(&clock, &log);
+        let rec = exec(&steps(yaml), &RunOptions::default(), &mut port, &clock);
+        assert_eq!((rec.outcome, log.borrow().len()), (Outcome::Failed, 0), "{yaml}");
+        assert!(format!("{rec:?}").contains("`${user}` has no value"), "{rec:?}");
+    }
+}
+
 #[test]
 fn observe_captures_when_asked() {
     let s = steps("  - tool: homeScreen\n");
@@ -302,6 +341,21 @@ fn typed_text_and_secret_values_are_redacted_in_the_record() {
     assert!(!text.contains("hunter2"), "{text}");
     assert_eq!(rec.steps[0].calls[0].args["text"], REDACTED);
     assert_eq!(rec.steps[1].calls[0].args["url"], "https://x/?k=[redacted]");
+}
+
+#[test]
+fn a_secret_that_is_a_number_by_the_time_it_is_sent_is_redacted() {
+    // #5124: `x: ${N}` is a number in the call.
+    let mut plan = Plan::parse("name: t\nsteps:\n  - tool: tapOn\n    x: ${N}\n    y: 7\n").expect("a plan");
+    let params = BTreeMap::from([("N".to_string(), "4711".to_string())]);
+    plan.fill_typed(&params);
+    let s = plan.map(Some(crate::plan::PlanPlatform::Android)).expect("maps");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let opts = RunOptions { params, secret_parameters: vec!["N".into()], ..RunOptions::default() };
+    let rec = exec(&s, &opts, &mut port, &clock);
+    assert_eq!(log.borrow()[0].1["x"], 4711);
+    assert_eq!((&rec.steps[0].calls[0].args["x"], &rec.steps[0].calls[0].args["y"]), (&Value::from(REDACTED), &Value::from(7)));
 }
 
 #[test]
@@ -542,20 +596,21 @@ fn expectations_wait_for_absence_and_for_text() {
     let (clock, log) = fixtures();
     let mut port = FakePort::new(&clock, &log);
     assert_eq!(exec(&s, &RunOptions::default(), &mut port, &clock).outcome, Outcome::Passed);
-    let waits: Vec<(Value, bool)> = port
+    let shown = |text: &str, exact: bool| Some(Shown { text: text.into(), exact });
+    let waits: Vec<(Value, bool, Option<Shown>)> = port
         .resolved
         .iter()
         .filter_map(|r| match r {
-            Resolve::Wait { selector, gone, .. } => Some((Value::Object(selector.clone()), *gone)),
+            Resolve::Wait { selector, gone, shown, .. } => Some((Value::Object(selector.clone()), *gone, shown.clone())),
             _ => None,
         })
         .collect();
     assert_eq!(
         waits,
         [
-            (json!({"text": "Loading"}), true),
-            (json!({"testTag": "n", "text": "3", "match": "exact"}), false),
-            (json!({"text": "item", "match": "contains"}), false)
+            (json!({"text": "Loading"}), true, None),
+            (json!({"testTag": "n"}), false, shown("3", true)),
+            (json!({}), false, shown("item", false))
         ]
     );
     for bad in [

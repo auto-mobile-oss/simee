@@ -32,6 +32,7 @@ pub mod daemon;
 mod docs_gen;
 pub mod drain;
 pub mod http;
+mod keeper;
 pub mod outputs;
 pub mod policy;
 pub mod prompts;

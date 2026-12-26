@@ -253,7 +253,7 @@ impl Vm {
         // SAFETY: `ram` owns a page-aligned mapping of exactly `len` bytes that outlives the VM
         // mapping as long as callers keep it alive, which `Machine` does (it holds an Arc).
         check("hv_vm_map", unsafe { ffi::hv_vm_map(ram.host_ptr().cast(), ram.base(), ram.len() as usize, RWX) })?;
-        ram.set_hv_mapped(RWX);
+        ram.set_hv_mapped(RWX, u64::from(self.granule_kib) * 1024);
         Ok(())
     }
 

@@ -3,8 +3,9 @@
 iOS simulator and Android emulator devices from one Rust core. The iOS backend drives the host's
 simulator service directly (device lifecycle, apps, framebuffer, HID input) with no stock simulator
 app; the Android backend is `emu`, simee's own Android emulator on Hypervisor.framework that boots
-unmodified SDK system images and matches the stock emulator's board, ports and console. The goal
-for both is to match the stock tools exactly and then exceed them.
+the SDK's own system images (what it changes in memory: docs/android.md) and matches the stock
+emulator's board, ports and console. The goal for both is to match the stock tools exactly and then
+exceed them.
 
 ## Working rules
 
@@ -81,7 +82,8 @@ for both is to match the stock tools exactly and then exceed them.
   targets). A change to such a crate runs `scripts/verify.sh --regen` and fixes the proofs it breaks.
 - Doctests are disabled; don't rely on them for coverage.
 - `desktop/` and `website/` are separate workspaces (Rune is a large git dependency). Bump the Rune
-  `rev` and every `[patch.crates-io]` entry together in both, and commit both `Cargo.lock` files.
+  `rev` (`rune` and `rune-kit`) together in both, and commit both `Cargo.lock` files. Rune needs no
+  `[patch.crates-io]` entries.
 
 ## Benchmarks and public docs
 
@@ -185,7 +187,7 @@ map names; its baseline lists those that predate it and only shrinks). A new cra
 - `crates/emu-whpx`: Windows Hypervisor Platform backend (Windows only); modules in [crates/emu-whpx/MAP.md](crates/emu-whpx/MAP.md).
 - `crates/emu-vmm`: the VMM: machine models, devices, virtio, pipes, modem, hypervisor seam; modules in [crates/emu-vmm/MAP.md](crates/emu-vmm/MAP.md).
 - `crates/emu-container`: the container backend's host side (Android userspace in a container); modules in [crates/emu-container/MAP.md](crates/emu-container/MAP.md).
-- `crates/emu-hostart`: Android's runtime (ART) on a plain Linux host, no emulator and no KVM: the launcher behind `host_test` (the pinned runtime from `emu-sdk`, a JUnit runner dex, a child process with a recorded PID, a timeout and bounded output; Linux x86_64 only, builds everywhere; docs/host-test.md); modules in [crates/emu-hostart/MAP.md](crates/emu-hostart/MAP.md).
+- `crates/emu-hostart`: Android's runtime (ART) on a plain Linux host or an Apple silicon Mac, no emulator and no KVM: the launcher behind `host_test` (the pinned runtime from `emu-sdk`, a JUnit runner dex, a child process with a recorded PID, a timeout and bounded output; Linux x86_64 and macOS arm64, builds everywhere; docs/host-test.md); modules in [crates/emu-hostart/MAP.md](crates/emu-hostart/MAP.md).
 - `crates/emu-avd`: AVD and SDK paths, config, running-instance advertisements, boot config; modules in [crates/emu-avd/MAP.md](crates/emu-avd/MAP.md).
 - `crates/emu-sdk`: Java-free SDK provisioning: manifests, verified downloads, staging and rollback; modules in [crates/emu-sdk/MAP.md](crates/emu-sdk/MAP.md).
 - `crates/sim-host`: host health for simulator farms: load, memory pressure, an admit/hold/backoff verdict; modules in [crates/sim-host/MAP.md](crates/sim-host/MAP.md).
@@ -205,6 +207,7 @@ map names; its baseline lists those that predate it and only shrinks). A new cra
 - `crates/emu-x86diff`: not published; compares the translator's interpreter (`x86-diff`) and its generated code (`tests/generated`) with a real CPU through KVM, on random cases of every instruction form (x86-64 Linux only; the harness builds everywhere; #4834); modules in [crates/emu-x86diff/MAP.md](crates/emu-x86diff/MAP.md).
 - `crates/emu-adbframe`: adb's wire framing (message headers and magic, payload lengths and checksums, `shell,v2` and `sync:` packet lengths), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-proto`'s `adb_wire` calls it; modules in [crates/emu-adbframe/MAP.md](crates/emu-adbframe/MAP.md).
 - `crates/emu-blockmath`: the block arithmetic of sparse images and ext4 (the zero-run scanner, bitmap bits, block groups, the free-block search, extent tree leaf entries), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-sparse`'s `zero_runs` and `emu-ext4` call it; modules in [crates/emu-blockmath/MAP.md](crates/emu-blockmath/MAP.md).
+- `crates/emu-erofsmath`: the address arithmetic of EROFS editing (the superblock's metadata and xattr areas, inode slots, reads and writes by block, inline data, xattr bodies, directory blocks), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-ext4`'s `erofs` calls it; modules in [crates/emu-erofsmath/MAP.md](crates/emu-erofsmath/MAP.md).
 - `crates/emu-diskmath`: a virtual disk's guest-controlled range arithmetic (the bounds check, sectors, DISCARD/WRITE_ZEROES segments, chunk pieces, hole-punch interiors), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-vmm`'s `disk` and `virtio::blk` call it; modules in [crates/emu-diskmath/MAP.md](crates/emu-diskmath/MAP.md).
 - `crates/emu-virtq`: the split virtqueue's guest-controlled arithmetic (ring addresses, the event-idx rule, the bounded descriptor-chain walk), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-vmm`'s `virtio::queue` calls it; modules in [crates/emu-virtq/MAP.md](crates/emu-virtq/MAP.md).
 - `crates/emu-vsockcredit`: virtio-vsock's guest-controlled credit accounting (the host's send credit and length, the receive check, the forward count), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-vmm`'s `virtio::vsock` calls it; modules in [crates/emu-vsockcredit/MAP.md](crates/emu-vsockcredit/MAP.md).
@@ -225,6 +228,7 @@ map names; its baseline lists those that predate it and only shrinks). A new cra
 - `crates/emu-ext4`: the ext4 formatter, reader and editor, an EROFS editor, and the device tree writer; modules in [crates/emu-ext4/MAP.md](crates/emu-ext4/MAP.md).
 - `crates/sim-winpipe`: Windows only: the `unsafe` behind the pipe transport and Job Objects; modules in [crates/sim-winpipe/MAP.md](crates/sim-winpipe/MAP.md).
 - `crates/sim-api-core`: below `sim-api`: argument parsing, call progress, the transport, the signal shutdown, a simulator launchd's inserted libraries and the `Methods` seam a method calls the table through (#3380); `sim-api` re-exports it; modules in [crates/sim-api-core/MAP.md](crates/sim-api-core/MAP.md).
+- `crates/sim-png`: screenshots as PNGs compressed and read back in strips on several threads; any PNG reader opens them; below `sim-core`, whose `frame` calls it (#5151); modules in [crates/sim-png/MAP.md](crates/sim-png/MAP.md).
 - `crates/sim-prefs-links`: below `sim-api`: app preferences (`prefs_*`, Android and iOS stores, the change feed) and device links (`link`, `unlink`, `links`, CoreSimulator pairs, link records, Wear OS), with the hosts `sim-api` fills in (#3424); `sim-api` re-exports it; modules in [crates/sim-prefs-links/MAP.md](crates/sim-prefs-links/MAP.md).
 - `crates/sim-api-tooling`: below `sim-api`: the `tooling_*` methods and `storage`, `reclaim` and `storage_mark` (inventory, check, policy, setup, install, stage, apply, cleanup; the storage list and its rule-driven cleanup) with the sizing walk they share (#3425); `sim-api` fills in the `Ctx` trait and re-exports it; modules in [crates/sim-api-tooling/MAP.md](crates/sim-api-tooling/MAP.md).
 - `crates/sim-api-stream`: below `sim-api`: `stream_start`, `stream_status`, `stream_stop` and `streams`, a device's screen as H.264 over WHIP (#1656); `sim-api` fills in the `Ctx` trait and re-exports it; modules in [crates/sim-api-stream/MAP.md](crates/sim-api-stream/MAP.md).

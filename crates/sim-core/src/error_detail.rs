@@ -86,6 +86,7 @@ pub const CODES: &[Code] = &[
     row("device_owned_by_other", Class::Ownership, true, true, "another owner holds the device's lease"),
     row("device_observer_read_only", Class::Ownership, false, true, "an observer's lease allows reads only"),
     row("device_busy", Class::Ownership, true, true, "another call holds the device's turn"),
+    row("session_ended", Class::Ownership, false, false, "the broker session was released: open another"),
     row("session_cap", Class::Capacity, true, true, "the session ceiling is reached"),
     row("device_cap", Class::Capacity, true, false, "every matching device is held or the device ceiling is reached"),
     row("host_hold", Class::Capacity, true, false, "the host is loaded and holds new devices"),

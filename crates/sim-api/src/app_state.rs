@@ -96,9 +96,9 @@ fn poll(l: &mut impl Lifecycle, limit: Duration, done: impl Fn(&Read) -> bool) -
 fn background(l: &mut impl Lifecycle, bundle_id: &str, kill: bool) -> Result<Value, String> {
     let started = l.now();
     let (before, pid, _) = l.read()?;
-    let Some(pid) = pid.filter(|_| before.running()) else {
+    if !before.running() {
         return Err(format!("{bundle_id} isn't running; launch it first"));
-    };
+    }
     if before == State::Foreground {
         l.home()?;
     }
@@ -107,7 +107,8 @@ fn background(l: &mut impl Lifecycle, bundle_id: &str, kill: bool) -> Result<Val
         return Err(format!("{bundle_id} was still {} {} ms after Home", last.0.as_str(), app::BACKGROUND_WAIT.as_millis()));
     }
     if kill {
-        l.kill_backgrounded(last.1.unwrap_or(pid))?;
+        let pid = last.1.or(pid).ok_or_else(|| format!("{bundle_id}'s process has a name of its own; `terminate` stops it"))?;
+        l.kill_backgrounded(pid)?;
         last = poll(l, app::BACKGROUND_WAIT, |r| r.0 == State::Terminated)?.0;
     }
     let (state, now_pid, suspended) = last;

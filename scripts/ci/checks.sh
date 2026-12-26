@@ -49,6 +49,8 @@ steps=(
   'repo|check-rustdoc-fresh|python3 -I scripts/check-rustdoc-fresh.py'
   'repo|check-porting-map|python3 scripts/check-porting-map.py'
   'repo|check-fixture-provenance|python3 -I scripts/check-fixture-provenance.py'
+  # The translator nightly's planted mistakes still apply to the code they change (#4838); builds nothing.
+  'repo|x86 planted mistakes apply|scripts/x86-coherence-mistakes.sh --check'
   # The Python client against its fake server (#4126); the generated half is checked by the Rust tests.
   'repo|python client tests|python3 -I -m unittest discover -s clients/python/tests'
   'fmt|cargo fmt|cargo fmt --all --check'

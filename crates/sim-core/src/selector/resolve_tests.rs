@@ -737,6 +737,8 @@ fn an_ios_secure_field_is_found_by_id_by_label_and_tapped() {
     let root = f.windows[0].root.as_mut().expect("root");
     root.children[1].native.clear();
     let field = &mut root.children[0];
+    // A frame's keys are unique in a window, and a tap finds its node by key.
+    field.key = "password".into();
     field.role = sim_a11y::Role::TextField;
     field.identifier = Some("login.password".into());
     field.label = Some("Password".into());
@@ -1113,4 +1115,152 @@ fn a_unique_selector_does_not_fold_controls_into_a_group_or_cell_of_the_same_lab
     // A button inside a clickable cell is a control of its own (no identifier of the cell's).
     let cell = ios_node("button", "Delete", [0, 300, 400, 100], &["click"], vec![button("Delete", 320)]);
     ambiguous(&ios_frame(vec![cell]), "Delete", 2);
+}
+
+// ---- The soft keyboard's own elements (#5106) --------------------------------------------------
+
+/// Chrome's address bar with Gboard up, recorded on Android 16: the keyboard's window is on top.
+fn typing() -> ObserveFrame {
+    let recorded = include_str!("../../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");
+    frame(recorded.lines().nth(2).expect("the third frame"))
+}
+
+#[test]
+fn a_text_finds_the_app_and_never_a_key_of_the_keyboard() {
+    let f = typing();
+    // Gboard has a key "d" and a "Settings" button; the app only contains the first.
+    let r = find(&f, json!({"text": "d"}), Intent::Inspect).expect("in the app");
+    assert_eq!((r.window, r.mode), (22, Mode::Contains), "{:?}", text_of(&r));
+    assert_eq!(find(&f, json!({"text": "Clipboard"}), Intent::Inspect).expect_err("the keyboard's"), Error::NotFound);
+    assert!(resolve_all(&f, &query(json!({"text": "Edit"})), Intent::Inspect).expect("found").iter().all(|r| r.window == 22));
+}
+
+#[test]
+fn a_tap_on_a_text_only_a_key_has_says_so() {
+    let f = typing();
+    let e = find(&f, json!({"text": "Symbol keyboard"}), Intent::Tap).expect_err("a key");
+    assert_eq!(e, Error::OnlyKey("Symbol keyboard".into()));
+    assert!(e.to_string().contains("soft keyboard's key"), "{e}");
+}
+
+#[test]
+fn an_id_or_a_container_in_the_keyboard_still_finds_its_keys() {
+    let f = typing();
+    let go = "com.google.android.inputmethod.latin:id/key_pos_ime_action";
+    assert_eq!(find(&f, json!({"elementId": go}), Intent::Tap).expect("by id").window, 15);
+    // The framework's own button in that window is not the keyboard app's.
+    let back = find(&f, json!({"text": "Back", "exactText": true}), Intent::Inspect).expect("the back button");
+    assert_eq!(back.node.native["resource-id"], "android:id/input_method_nav_back");
+}
+
+/// The iOS frame of `ios_frame` with a keyboard of the one key `key` over it.
+fn ios_typing(children: Vec<Value>, key: &str) -> ObserveFrame {
+    let mut v = serde_json::to_value(ios_frame(children)).expect("json");
+    let b = json!({"x": 0, "y": 500, "width": 400, "height": 300});
+    let root = ios_node("group", "", [0, 500, 400, 300], &[], vec![ios_node("button", key, [0, 500, 100, 50], &["click"], vec![])]);
+    let keys = json!({"id": 2, "kind": "keyboard", "bounds": b, "display": 0, "layer": 9, "active": false, "focused": false,
+                      "pip": false, "hash": "k", "root": root});
+    v["windows"].as_array_mut().expect("windows").insert(0, keys);
+    ObserveFrame::from_value(&v).expect("frame")
+}
+
+#[test]
+fn an_ios_key_is_found_only_when_the_app_has_nothing() {
+    let f = ios_typing(vec![ios_node("button", "Search the web", [0, 100, 400, 40], &["click"], vec![])], "search");
+    assert_eq!(find(&f, json!({"text": "search"}), Intent::Tap).expect("the app's").window, 1);
+    let f = ios_typing(vec![ios_node("button", "Cancel", [0, 100, 400, 40], &["click"], vec![])], "search");
+    assert_eq!(find(&f, json!({"text": "search"}), Intent::Tap).expect("the key").window, 2);
+}
+
+// ---- Where an iOS tap lands (#5107) -------------------------------------------------------------
+
+#[test]
+fn an_ios_tap_stays_off_the_keyboard_and_out_of_the_clipped_part() {
+    let f = rows_in_a_list();
+    let edge = find(&f, json!({"text": "Edge"}), Intent::Tap).expect("found");
+    let (_, y) = edge.tap_point(&f).expect("a point");
+    assert!((200..250).contains(&y), "the row's box is y 150 to 250, the list starts at 200: {y}");
+    let f = ios_typing(vec![ios_node("button", "Save", [0, 510, 90, 30], &["click"], vec![])], "q");
+    let save = find(&f, json!({"text": "Save"}), Intent::Inspect).expect("found");
+    assert!(save.tap_point(&f).expect_err("under the keyboard").contains('q'));
+}
+
+// ---- The main display (#5112) -------------------------------------------------------------------
+
+#[test]
+fn a_selector_looks_on_the_main_display_and_a_miss_names_the_other() {
+    let mut f = android(vec![button(json!({"text": "Cancel", "flags": CLICKABLE}), 0)]);
+    let mut other = android(vec![button(json!({"text": "Save", "flags": CLICKABLE}), 0)]).windows.remove(0);
+    (other.id, other.display) = (2, 2);
+    other.root.as_mut().expect("root").identifier = Some("dialog".into());
+    // Topmost in the frame, as its display's window.
+    f.windows.insert(0, other);
+    let mut second = f.displays[0].clone();
+    second.id = 2;
+    f.displays.push(second);
+    for q in [json!({"text": "Save"}), json!({"text": "save", "match": "exact"})] {
+        assert_eq!(find(&f, q.clone(), Intent::Tap).expect_err("on display 2"), Error::OtherDisplay(2), "{q}");
+        assert_eq!(find(&f, q, Intent::Inspect).expect_err("on display 2"), Error::NotFound);
+    }
+    let strict = query(json!({"text": "Save"})).legacy().expect("legacy");
+    assert_eq!(resolve(&f, &strict, Intent::Tap).expect_err("on display 2"), Error::OtherDisplay(2));
+    // The container is there too.
+    let inside = json!({"text": "Save", "container": {"elementId": "dialog"}});
+    assert_eq!(find(&f, inside, Intent::Tap).expect_err("on display 2"), Error::OtherDisplay(2));
+    assert!(Error::OtherDisplay(2).to_string().contains("display 2"));
+    assert_eq!(find(&f, json!({"text": "Nope"}), Intent::Tap).expect_err("nowhere"), Error::NotFound);
+    let r = find(&f, json!({"text": "Cancel"}), Intent::Tap).expect("on the main display");
+    assert_eq!(r.window, f.windows[1].id, "the window's place in the frame still counts the other display's");
+    // A frame read from the other display alone is searched as it is.
+    f.windows.truncate(1);
+    f.displays.remove(0);
+    assert!(find(&f, json!({"text": "Save"}), Intent::Tap).is_ok());
+}
+
+// ---- A container whose identifier iOS repeats (#5136) ---------------------------------------------
+
+#[test]
+fn a_container_id_repeated_inside_is_the_outermost() {
+    let text = ios_node("text", "Title", [0, 100, 100, 40], &[], vec![]);
+    let mut content = ios_node("group", "", [0, 100, 200, 80], &[], vec![text]);
+    content["identifier"] = json!("cell");
+    let turbo = ios_node("switch", "Turbo", [300, 100, 80, 40], &["click"], vec![]);
+    let mut cell = ios_node("list_item", "", [0, 100, 400, 100], &["click"], vec![content, turbo]);
+    cell["identifier"] = json!("cell");
+    let f = ios_frame(vec![cell.clone()]);
+    for strategy in ["first", "unique"] {
+        let q = json!({"text": "Turbo", "container": {"elementId": "cell"}, "selectionStrategy": strategy});
+        assert!(find(&f, q, Intent::Tap).is_ok(), "{strategy}");
+    }
+    // Two cells beside each other are two, and `unique` says so.
+    let mut second = cell.clone();
+    second["bounds"]["y"] = json!(300);
+    second["children"][1]["label"] = json!("Boost");
+    let f = ios_frame(vec![cell, second]);
+    let q = json!({"text": "Boost", "container": {"elementId": "cell", "index": 1}});
+    assert!(find(&f, q, Intent::Tap).is_ok(), "an index counts the cells, not what is in them");
+    let q = json!({"text": "Turbo", "container": {"elementId": "cell"}, "selectionStrategy": "unique"});
+    assert!(matches!(find(&f, q, Intent::Tap), Err(Error::Ambiguous { count: 2, .. })));
+}
+
+// ---- What an element shows (#5120) ----------------------------------------------------------------
+
+#[test]
+fn shown_text_is_its_own_and_not_a_description() {
+    let icon = button(json!({"desc": "Total", "flags": CLICKABLE}), 0);
+    let f = android(vec![icon, button(json!({"text": "TOTAL  due", "resource-id": "app:id/sum", "flags": CLICKABLE}), 100)]);
+    let shows = |q: Option<Value>, want: &str, exact: bool| super::shows(&f, q.map(query).as_ref(), want, exact).expect("asked");
+    assert!(shows(None, "TOTAL due", true), "whitespace is one space");
+    assert!(!shows(None, "Total due", true), "another case");
+    assert!(!shows(None, "TOTAL", true), "a part");
+    assert!(shows(None, "total", false));
+    assert!(shows(Some(json!({"elementId": "sum"})), "total", false));
+    assert!(!shows(Some(json!({"elementId": "other"})), "total", false));
+    // The icon's description is no text on the screen.
+    let f = android(vec![button(json!({"desc": "Total", "flags": CLICKABLE}), 0)]);
+    for exact in [true, false] {
+        assert_eq!(super::shows(&f, None, "Total", exact), Ok(false));
+    }
+    // Gboard shows a "3" on a key, and the app none.
+    assert_eq!(super::shows(&typing(), None, "3", true), Ok(false));
 }

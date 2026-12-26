@@ -211,16 +211,11 @@ fn field_of<'a>(frame: &'a ObserveFrame, found: &Resolved<'a>) -> Result<(&'a No
         .ok_or_else(|| "it is not a text field or a picker, and stands before none".to_owned())
 }
 
-/// Where a tap on `n` lands, when it is on screen and clear of the keyboard.
+/// Where a tap on `n` lands, when it is on screen and clear of the keyboard and other windows.
 fn point_on(frame: &Screen, window: i64, n: &Node) -> Option<(i64, i64)> {
-    if frame.platform == "android" {
-        return sim_core::a11y::android_press::press_point(frame, window, &n.key).ok().map(|(x, y)| (i64::from(x), i64::from(y)));
-    }
-    let b = n.bounds.filter(|b| b.width > 0 && b.height > 0)?;
-    let (x, y) = b.center();
-    let screen = frame.displays.first()?;
-    let keys = frame.keys.is_some_and(|top| i64::from(y) >= top);
-    ((0..screen.width).contains(&x) && (0..screen.height).contains(&y) && !keys).then(|| (i64::from(x), i64::from(y)))
+    let point = sim_core::selector::press_point(frame, window, &n.key).ok()?;
+    let keys = frame.platform != "android" && frame.keys.is_some_and(|top| point.1 >= top);
+    (!keys).then_some(point)
 }
 
 /// Where `field` is in `frame`: `Ok(None)` when it isn't on screen, an error when it never can be set.
@@ -255,15 +250,40 @@ fn shows_choice(n: &Node, want: &str) -> bool {
     n.value.as_deref() == Some(want) || n.walk().into_iter().skip(1).any(|c| texts(c).iter().flatten().any(|t| t == want))
 }
 
-/// How a field's text answers the value asked for: `Some(true)` when only its punctuation, spacing
-/// or case differs (a phone number the app formats), AutoMobile's `normalized`.
+/// How a field's text answers the value that was typed into it: `Some(true)` when the app only
+/// formatted it (a phone number, grouped digits), AutoMobile's `normalized`.
 fn matches(want: &str, holds: &str) -> Option<bool> {
     if want == holds {
         return Some(false);
     }
-    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
-    let (a, b) = (plain(want), plain(holds));
-    (!a.is_empty() && a == b).then_some(true)
+    let plain = unformatted(want);
+    (!plain.is_empty() && plain == unformatted(holds)).then_some(true)
+}
+
+/// `s` without the formatting that can't change what it means, AutoMobile's rule (its
+/// `formattedTextMatch.ts`): spaces, the commas between thousands, and the parentheses and dashes of a
+/// phone number. A sign, a decimal point, letter case and any other punctuation stay: `15` is not `1.5`.
+fn unformatted(s: &str) -> String {
+    let phone = phone_like(s);
+    let kept: Vec<char> = s.chars().filter(|c| !c.is_whitespace() && !(phone && (matches!(c, '(' | ')') || dash(*c)))).collect();
+    let digit = |i: Option<usize>| i.and_then(|i| kept.get(i)).is_some_and(char::is_ascii_digit);
+    let groups = |i: usize| digit(i.checked_sub(1)) && (1..=3).all(|n| digit(Some(i + n))) && !digit(Some(i + 4));
+    kept.iter().enumerate().filter(|&(i, c)| !(*c == ',' && groups(i))).map(|(_, c)| c).collect()
+}
+
+/// A hyphen or a dash up to the en dash.
+fn dash(c: char) -> bool {
+    matches!(c, '-' | '\u{2010}'..='\u{2013}')
+}
+
+/// Seven digits or more with nothing but a leading `+`, spaces, parentheses and dashes between them. A
+/// dash at either end is a sign, so `-1234567` is no phone number.
+fn phone_like(s: &str) -> bool {
+    let body = s.strip_prefix('+').unwrap_or(s);
+    body.starts_with(|c: char| c.is_ascii_digit() || c == '(')
+        && body.ends_with(|c: char| c.is_ascii_digit())
+        && body.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, '(' | ')') || dash(c))
+        && body.chars().filter(char::is_ascii_digit).count() >= 7
 }
 
 // ---- Setting one field -----------------------------------------------------------------------
@@ -305,6 +325,8 @@ struct Form<'a> {
     req: &'a Request,
     start: u64,
     path: Map<String, Value>,
+    /// The keyboard didn't go when it was told to.
+    keyboard_stays: bool,
 }
 
 impl Form<'_> {
@@ -384,11 +406,9 @@ impl Form<'_> {
 
     fn text(&mut self, field: &Field, at: &Spot<'_>, want: &str, done: &mut Done) -> Result<(), String> {
         let secure = secure(at.node);
-        if !secure && let Some(normalized) = matches(want, text_in(at.node)) {
+        // Only the very text counts as already there: one that differs, even in its formatting, is typed.
+        if !secure && want == text_in(at.node) {
             done.verified = Some(true);
-            if normalized {
-                (done.normalized, done.observed) = (true, Some(text_in(at.node).to_owned()));
-            }
             return Ok(());
         }
         done.changed = true;
@@ -539,18 +559,31 @@ impl Form<'_> {
             let (i, done) = match (failed, here) {
                 (Some(failed), _) => failed,
                 (None, Some((i, at))) => (i, self.set(&fields[i], &at, &frame)),
-                (None, None) => match self.find(&fields[first]) {
-                    Ok(()) => {
-                        frame = self.read()?;
-                        if matches!(spot(&frame, &fields[first]), Ok(None)) {
-                            let e = "it was scrolled to, but nothing of it can be pressed".to_owned();
-                            (first, Done { error: Some(e), ..Done::default() })
-                        } else {
-                            continue;
-                        }
+                (None, None) => {
+                    let unset: Vec<&Field> = fields.iter().zip(&results).filter(|(_, r)| r.is_none()).map(|(f, _)| f).collect();
+                    // The keyboard of the field before may be all that covers this one (#5118).
+                    if let Some(next) = self.without_keyboard(&frame, &unset)? {
+                        frame = next;
+                        continue;
                     }
-                    Err(e) => (first, Done { error: Some(e), ..Done::default() }),
-                },
+                    match self.find(&fields[first]) {
+                        Ok(()) => {
+                            frame = self.read()?;
+                            if matches!(spot(&frame, &fields[first]), Ok(None)) {
+                                // Scrolled in, and behind the keyboard.
+                                if let Some(next) = self.without_keyboard(&frame, &unset)? {
+                                    frame = next;
+                                    continue;
+                                }
+                                let e = "it was scrolled to, but nothing of it can be pressed".to_owned();
+                                (first, Done { error: Some(e), ..Done::default() })
+                            } else {
+                                continue;
+                            }
+                        }
+                        Err(e) => (first, Done { error: Some(e), ..Done::default() }),
+                    }
+                }
             };
             let ok = done.error.is_none();
             results[i] = Some(done.json(&fields[i]));
@@ -580,6 +613,28 @@ impl Form<'_> {
         o.insert("waited_ms".into(), json!(self.io.now_ms().saturating_sub(self.start)));
         o.extend(self.path);
         Ok(Value::Object(o))
+    }
+
+    /// The screen with its keyboard put away; `None` when it isn't what covers one of `fields`, or
+    /// didn't go. Android's only, as in AutoMobile: iOS's goes by connecting a hardware keyboard.
+    fn without_keyboard(&mut self, frame: &Screen, fields: &[&Field]) -> Result<Option<Screen>, String> {
+        // One that wouldn't go is not asked again.
+        if self.keyboard_stays || frame.keys.is_none() || self.platform != Platform::Android {
+            return Ok(None);
+        }
+        let mut bare = Screen { frame: frame.frame.clone(), keys: None };
+        bare.frame.windows.retain(|w| w.kind != "keyboard");
+        if !fields.iter().any(|f| matches!(spot(&bare, f), Ok(Some(_)))) {
+            return Ok(None);
+        }
+        let call = self.call(json!({"hide": true}));
+        self.keyboard_stays = true;
+        if self.io.send("keyboard", Value::Object(call)).is_err() {
+            return Ok(None);
+        }
+        let next = self.settled()?;
+        self.keyboard_stays = next.keys.is_some();
+        Ok((!self.keyboard_stays).then_some(next))
     }
 
     /// Reads until two reads in a row say the same, for a second.
@@ -647,7 +702,7 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, p: &Value, req: &Request)
     let keys: &[&str] = if platform == Platform::Android { &["device", "platform", "backend"] } else { &["device", "platform", "set"] };
     let base = keys.iter().filter_map(|k| p.get(*k).filter(|v| !v.is_null()).map(|v| ((*k).to_owned(), v.clone()))).collect();
     let start = io.now_ms();
-    Form { io, platform, base, req, start, path: Map::new() }.run()
+    Form { io, platform, base, req, start, path: Map::new(), keyboard_stays: false }.run()
 }
 
 #[cfg(test)]

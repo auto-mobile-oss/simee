@@ -180,12 +180,15 @@ fn xlat_indexes_with_al() {
 }
 
 #[test]
-fn a_count_of_0_keeps_the_flags() {
+fn a_count_of_0_and_an_x87_compare_may_keep_the_flags() {
     for (b, keeps) in [
         (&[0xd3, 0xe0][..], true),
         (&[0x0f, 0xa5, 0xd8], true),
         (&[0xf3, 0xa6], true),
+        (&[0xdb, 0xf1], true),
+        (&[0xdf, 0xe9], true),
         (&[0xc1, 0xe0, 3], false),
+        (&[0x66, 0x0f, 0x2f, 0xc1], false),
         (&[0xa6], false),
         (&[0xf3, 0xa4], false),
         (&[0x01, 0xc8], false),
@@ -234,6 +237,53 @@ fn the_android_model_is_the_abi_and_the_kernels_extras_and_no_avx() {
         assert_eq!(long(bytes).op(), op);
     }
     assert!(Model::EVERY.has(Feature::AVX) && !Model::none().has(Feature::INTEL8086));
+}
+
+/// SDM volume 2B, RDRAND and RDSEED: 0F C7 /6 and /7 with a register, of 16, 32 and 64 bits. "NFx" there: with F2 or F3 it is
+/// another instruction or none. LOCK is #UD.
+#[test]
+fn random_numbers_are_decoded_where_the_model_has_them() {
+    for (modrm, feature, op) in [(0xf0, Feature::RDRAND, Op::Rdrand), (0xf8, Feature::RDSEED, Op::Rdseed)] {
+        let alone = Model::ANDROID.with(&[feature]);
+        let other = if feature == Feature::RDRAND { Feature::RDSEED } else { Feature::RDRAND };
+        assert!(alone.has(feature) && !alone.has(other) && !Model::ANDROID_SHA_AES.has(feature) && Model::ANDROID_ALL.has(feature));
+        // With 66, 67 and segment prefixes, REX.W over 66, and REX.B's registers.
+        for (before, reg) in [
+            (&[][..], Reg::EBX),
+            (&[0x66], Reg::BX),
+            (&[0x48], Reg::RBX),
+            (&[0x66, 0x48], Reg::RBX),
+            (&[0x41], Reg::R11D),
+            (&[0x66, 0x41], Reg::R11W),
+            (&[0x49], Reg::R11),
+            (&[0x67], Reg::EBX),
+            (&[0x64], Reg::EBX),
+        ] {
+            let bytes = [before, &[0x0f, 0xc7, modrm | 3]].concat();
+            let i = decode(&alone, Mode::Bits64, &bytes, 0).expect("offered");
+            assert_eq!((i.op(), i.len(), i.operand(0), i.operand(1)), (op, bytes.len(), Some(Operand::Reg(reg)), None), "{bytes:02x?}");
+            for without in [Model::ANDROID_SHA_AES, Model::ANDROID.with(&[other])] {
+                let fault = decode(&without, Mode::Bits64, &bytes, 0).expect_err("not offered");
+                assert!(matches!(fault, Fault::NotOffered(_, f) if f == feature), "{bytes:02x?}: {fault:?}");
+            }
+            let f = i.flags();
+            assert_eq!((f.read, f.written, f.cleared, f.set, f.undefined), (0, 1, 1 << 2 | 1 << 4 | 1 << 6 | 1 << 7 | 1 << 11, 0, 0));
+            assert!(!i.ends_block() && !i.privileged());
+        }
+        for (mode, word, long) in [(Mode::Bits16, &[][..], &[0x66][..]), (Mode::Bits32, &[0x66], &[])] {
+            for (before, reg) in [(word, Reg::BX), (long, Reg::EBX)] {
+                let bytes = [before, &[0x0f, 0xc7, modrm | 3]].concat();
+                assert_eq!(decode(&alone, mode, &bytes, 0).expect("offered").operand(0), Some(Operand::Reg(reg)), "{mode:?} {bytes:02x?}");
+            }
+        }
+        for before in [&[0xf0][..], &[0xf2], &[0xf3], &[0x66, 0xf0], &[0x66, 0xf2], &[0x66, 0xf3], &[0xf3, 0x48]] {
+            let bytes = [before, &[0x0f, 0xc7, modrm | 3]].concat();
+            let fault = decode(&Model::ANDROID_ALL, Mode::Bits64, &bytes, 0).expect_err("no such instruction");
+            assert!(matches!(fault, Fault::Undefined | Fault::NotOffered(..)), "{bytes:02x?}: {fault:?}");
+        }
+        // With memory it is VMX's: vmptrld and vmptrst.
+        assert!(decode(&Model::ANDROID_ALL, Mode::Bits64, &[0x0f, 0xc7, modrm & 0x3f | 3], 0).is_err());
+    }
 }
 
 /// Random bytes, and random bytes behind an instruction's real beginning, never panic, never read
@@ -297,4 +347,103 @@ fn the_bytes_and_the_opcode_are_the_instructions_own() {
     // inc eax, and wait
     assert_eq!(insn(Mode::Bits32, &[0x40]).opcode(), (0, &[0x40][..]));
     assert_eq!(long(&[0x9b]).opcode(), (0, &[0x9b][..]));
+}
+
+/// What [`Reader`] makes of `bytes`, against a call of [`decode`] for each instruction.
+fn reads_as_decode(model: &Model, bytes: &[u8], pc: u64) {
+    let all = |i: &Insn| (*i, format!("{i:?}"), i.pc(), i.len());
+    let mut reader = Reader::new(model, bytes, pc);
+    let mut at = 0;
+    loop {
+        let one = decode(model, Mode::Bits64, &bytes[at..], pc.wrapping_add(at as u64)).ok();
+        assert_eq!(reader.next().as_ref().map(all), one.as_ref().map(all), "{:02x?}", &bytes[at..]);
+        let Some(one) = one else { break };
+        at += one.len();
+    }
+    assert_eq!(reader.next(), None, "it doesn't go on behind bytes that are none");
+}
+
+#[test]
+fn what_an_instruction_uses() {
+    const FLAGS: u64 = Uses::FLAGS;
+    let r = Uses::gpr;
+    let x = Uses::vector;
+    let (rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi) = (r(0), r(1), r(2), r(3), r(4), r(5), r(6), r(7));
+    // Bytes, then `reads`, `writes` and `replaces`.
+    type Case = (&'static [u8], [u64; 3]);
+    let cases: [Case; 27] = [
+        // mov eax, [rbx]; mov al, [rbx]; mov ah, bl; mov [rbx + r9 * 4], ecx
+        (&[0x8b, 0x03], [rbx, rax, rax]),
+        (&[0x8a, 0x03], [rbx, rax, 0]),
+        (&[0x88, 0xdc], [rbx, rax, 0]),
+        (&[0x42, 0x89, 0x0c, 0x8b], [rbx | rcx | r(9), 0, 0]),
+        // lea rax, [rip]; xor eax, eax, which needs no EAX; add rax, r15; inc edx, which leaves CF
+        (&[0x48, 0x8d, 0x05, 0, 0, 0, 0], [0, rax, rax]),
+        (&[0x31, 0xc0], [0, rax | FLAGS, rax | FLAGS]),
+        (&[0x4c, 0x01, 0xf8], [rax | r(15), rax | FLAGS, rax | FLAGS]),
+        (&[0xff, 0xc2], [rdx, rdx | FLAGS, rdx]),
+        // shl edx, cl: a count of 0 keeps the flags; cmovz rax, rbx; adc eax, edx; jz
+        (&[0xd3, 0xe2], [rdx | rcx, rdx | FLAGS, rdx]),
+        (&[0x48, 0x0f, 0x44, 0xc3], [FLAGS | rbx, rax, 0]),
+        (&[0x11, 0xd0], [rax | rdx | FLAGS, rax | FLAGS, rax | FLAGS]),
+        (&[0x74, 0], [FLAGS, 0, 0]),
+        // mul ebx; cmpxchg [rsi], edx
+        (&[0xf7, 0xe3], [rax | rbx, rax | rdx | FLAGS, rax | rdx | FLAGS]),
+        (&[0x0f, 0xb1, 0x16], [rax | rdx | rsi, rax | FLAGS, FLAGS]),
+        // push rbx; pop rbx; pop rsp; leave; call; ret
+        (&[0x53], [rbx | rsp, rsp, rsp]),
+        (&[0x5b], [rsp, rbx | rsp, rbx | rsp]),
+        (&[0x5c], [rsp, rsp, rsp]),
+        (&[0xc9], [rbp, rbp | rsp, rbp | rsp]),
+        (&[0xe8, 0, 0, 0, 0], [rsp, rsp, rsp]),
+        (&[0xc3], [rsp, rsp, rsp]),
+        // movsb; rep movsb; repe cmpsb
+        (&[0xa4], [rsi | rdi, rsi | rdi, rsi | rdi]),
+        (&[0xf3, 0xa4], [rcx | rsi | rdi, rcx | rsi | rdi, 0]),
+        (&[0xf3, 0xa6], [rcx | rsi | rdi, rcx | rsi | rdi | FLAGS, 0]),
+        // addps xmm3, xmm12; movd eax, xmm3
+        (&[0x41, 0x0f, 0x58, 0xdc], [x(3) | x(12), x(3) | Uses::MXCSR, 0]),
+        (&[0x66, 0x0f, 0x7e, 0xd8], [x(3), rax | Uses::MXCSR, rax]),
+        // fadd st, st(1); ldmxcsr [rbx], of which iced says no more
+        (&[0xd8, 0xc1], [Uses::X87, Uses::X87, 0]),
+        (&[0x0f, 0xae, 0x13], [rbx, 0, 0]),
+    ];
+    for (bytes, [reads, writes, replaces]) in cases {
+        assert_eq!(insn(Mode::Bits64, bytes).uses(), Uses { reads, writes, replaces }, "{bytes:02x?}");
+    }
+}
+
+/// Every opcode, and every place that a page can end at.
+#[test]
+fn a_reader_gives_what_decode_gives() {
+    let models = [Model::ANDROID, Model::ANDROID_SHA_AES, Model::none().with(&[Feature::INTEL386, Feature::X64])];
+    let prefixes: [&[u8]; 8] = [&[], &[0x66], &[0xf3], &[0xf2, 0x48], &[0xf0], &[0x4f], &[0x65, 0x67], &[0x48, 0x66, 0x41]];
+    let maps: [&[u8]; 4] = [&[], &[0x0f], &[0x0f, 0x38], &[0x0f, 0x3a]];
+    let mut n = 0;
+    for (prefix, map, op) in prefixes.iter().flat_map(|p| maps.iter().flat_map(move |m| (0..=255u8).map(move |op| (p, m, op)))) {
+        for modrm in [0x05, 0x84, 0xfa] {
+            // The next one is `endbr64`, which is a NOP to these models, and `add eax, imm32`.
+            let bytes = [prefix, *map, &[op, modrm, 0x25, 1, 2, 3, 4, 5, 6, 7, 8], &[0xf3, 0x0f, 0x1e, 0xfa, 5, 1, 2, 3, 4]].concat();
+            n += 1;
+            reads_as_decode(&models[n % 3], &bytes, 0xffff_ffff_8000_0ff0);
+            // `decode` takes long to say why there is none: each ends somewhere, and between them everywhere.
+            reads_as_decode(&models[n % 3], &bytes[..1 + n % 12], 0x1000);
+        }
+    }
+}
+
+#[test]
+fn a_reader_gives_what_decode_gives_for_random_bytes() {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    for n in 0..20_000 {
+        let mut bytes = [0u8; 64];
+        for part in bytes.chunks_mut(8) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            part.copy_from_slice(&state.to_le_bytes());
+        }
+        // No shorter than one instruction and its next, most of them.
+        reads_as_decode(&Model::ANDROID_SHA_AES, &bytes[..n % 65], state);
+    }
 }

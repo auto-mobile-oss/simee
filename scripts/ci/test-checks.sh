@@ -20,7 +20,7 @@ check() {
   fi
 }
 
-# 1. What the job ran before, one command per line (ci.yml before #3309).
+# 1. What the job ran before, one command per line (ci.yml before #3309), and what was added since.
 before=(
   'python3 scripts/ci-scope.py check'
   'python3 scripts/check-map.py'
@@ -41,6 +41,8 @@ before=(
   'cargo metadata --locked --format-version 1 --manifest-path tear/Cargo.toml > /dev/null'
   'scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint'
   'bash scripts/script-tests.sh'
+  # Added since.
+  'scripts/x86-coherence-mistakes.sh --check'
 )
 listed=$(bash "$script" --list | cut -f3)
 missing=""
@@ -48,7 +50,7 @@ for c in "${before[@]}"; do
   grep -qF -- "$c" <<<"$listed" || missing="$missing [$c]"
 done
 check "every check the job ran before is a step of checks.sh${missing:+ (missing:$missing)}" "$([ -z "$missing" ] && echo ok)"
-check "the list has no step the job didn't run before (${#before[@]} commands, $(wc -l <<<"$listed") steps)" "$([ "$(wc -l <<<"$listed")" = "${#before[@]}" ] && echo ok)"
+check "the list has no step the job didn't run before (${#before[@]} commands, $(($(wc -l <<<"$listed"))) steps)" "$([ "$(wc -l <<<"$listed")" -eq "${#before[@]}" ] && echo ok)"
 check "the script tests run strict, four at once" "$(grep -q 'SCRIPT_TESTS_STRICT=1 SCRIPT_TESTS_JOBS=4 bash scripts/script-tests.sh' <<<"$listed" && echo ok)"
 ci=$root/.github/workflows/ci.yml
 block() { awk -v j="  $1:" '$0 == j { on = 1; print; next } on && /^  [a-z][a-z0-9-]*:$/ { exit } on' "$ci"; }
@@ -58,7 +60,7 @@ check "ci.yml's checks job runs the lint, repo, fmt and locks lanes once" "$([ "
 check "ci.yml's script-tests job runs the script lane once" "$([ "$(grep -c 'run: bash scripts/ci/checks.sh script$' <<<"$script_job")" = 1 ] && echo ok)"
 lanes=$(bash "$script" --list | cut -f1 | sort -u | tr '\n' ' ')
 named=$(grep -ho 'checks.sh [a-z ]*$' <<<"$checks_job$script_job" | sed 's/^checks.sh //' | tr ' ' '\n' | sort -u | tr '\n' ' ')
-check "the two jobs together run every lane ($lanes), none twice" "$([ "$lanes" = "$named" ] && [ "$(grep -ho 'checks.sh [a-z ]*$' <<<"$checks_job$script_job" | sed 's/^checks.sh //' | tr ' ' '\n' | wc -l)" = "$(wc -w <<<"$lanes")" ] && echo ok)"
+check "the two jobs together run every lane ($lanes), none twice" "$([ "$lanes" = "$named" ] && [ "$(grep -ho 'checks.sh [a-z ]*$' <<<"$checks_job$script_job" | sed 's/^checks.sh //' | tr ' ' '\n' | wc -l)" -eq "$(wc -w <<<"$lanes")" ] && echo ok)"
 leftover=$(grep -E '^ +- run: (python3|scripts/|cargo fmt|rustfmt|cargo metadata)|scripts/lint.sh --require|script-tests.sh' <<<"$checks_job$script_job" | grep -v '^ *#' || true)
 check "neither job has a check step of its own${leftover:+: $leftover}" "$([ -z "$leftover" ] && echo ok)"
 check "both jobs install the same tools (the lint-tools action)" "$([ "$(grep -c 'uses: ./.github/actions/lint-tools' <<<"$checks_job$script_job")" = 2 ] && echo ok)"

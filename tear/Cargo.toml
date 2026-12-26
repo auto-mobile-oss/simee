@@ -1,6 +1,6 @@
 [package]
 name = "simee-tear"
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate and its GuestTime, the audio tee ring and the emulator's audio ring, the virtio-pci transport, the x86 board's timer thread, the KVM memory slot table, the x86-64 translator's block cache and grace periods, Android park and unpark, the session broker's leases and loss detector, the per-device call queue, the MCP tasks' lifecycle, the boot queue, the mutation journal, the adb wire protocol, the Android Auto frame layer, the vehicle HAL's deframer and tracker, the Bluetooth H4 parser, the two HPACK decoders, the encoder hub, the recording ring and feed, the WebSocket decoder and the breakpoint holds, the thumbnail and shot caches, the performance store's segments across crashes, the log stream's ring, the ext4 image editor and sparse compaction, and device bundle export and import, driven against the real code."
+description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate and its GuestTime, the audio tee ring and the emulator's audio ring, the virtio-pci transport, the x86 board's timer thread, the KVM memory slot table, the x86-64 translator's block cache and grace periods and when its CPUs serialize, Android park and unpark, the session broker's leases and loss detector, the per-device call queue, the MCP tasks' lifecycle, the boot queue, the mutation journal, the adb wire protocol, the Android Auto frame layer, the vehicle HAL's deframer and tracker, the Bluetooth H4 parser, the two HPACK decoders, the encoder hub, the recording ring and feed, the WebSocket decoder and the breakpoint holds, the thumbnail and shot caches, the performance store's segments across crashes, the log stream's ring, the ext4 image editor and sparse compaction, and device bundle export and import, driven against the real code."
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
@@ -37,6 +37,7 @@ sim-core = { package = "simee-core", path = "../crates/sim-core" }
 sim-netshape = { package = "simee-netshape", path = "../crates/sim-netshape" }
 emu-x86cache = { package = "simee-emu-x86cache", path = "../crates/emu-x86cache", features = ["tear"] }
 emu-x86cpu = { package = "simee-emu-x86cpu", path = "../crates/emu-x86cpu" }
+emu-x86soft = { package = "simee-emu-x86soft", path = "../crates/emu-x86soft", features = ["tear"] }
 emu-x86gen = { package = "simee-emu-x86gen", path = "../crates/emu-x86gen" }
 sim-host = { package = "simee-host", path = "../crates/sim-host", features = ["tear"] }
 sim-bundle = { package = "simee-bundle", path = "../crates/sim-bundle" }

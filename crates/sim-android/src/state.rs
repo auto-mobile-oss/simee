@@ -99,7 +99,7 @@ fn said_failed(what: &str, out: &str) -> Result<(), String> {
 /// The package of the first resumed activity in `dumpsys activity activities`' lines
 /// (`topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}`; before
 /// API 29, `mResumedActivity: ...`).
-fn foreground_package(out: &str) -> Option<String> {
+pub fn foreground_package(out: &str) -> Option<String> {
     out.lines()
         .filter(|l| l.contains("topResumedActivity=") || l.contains("mResumedActivity:"))
         .find_map(|l| l.split_whitespace().find_map(|w| w.split_once('/').map(|(p, _)| p)).and_then(|p| package_name(p).ok()))
@@ -110,6 +110,14 @@ fn foreground_package(out: &str) -> Option<String> {
 fn parse_demo_mode(out: &str) -> Option<bool> {
     let value = out.lines().find_map(|l| l.trim().strip_prefix("isInDemoMode="))?;
     value.trim().parse().ok()
+}
+
+/// The same from Android 11's `BroadcastDispatcher` dump, whose SystemUI has no `DemoModeController`:
+/// its network controller stops listening while demo mode is on. `None` when the dump lists no receiver.
+fn parse_demo_receivers(out: &str) -> Option<bool> {
+    let mut receivers = out.lines().map(str::trim).skip_while(|l| *l != "Broadcast dispatcher:").filter(|l| l.contains('@')).peekable();
+    receivers.peek()?;
+    Some(!receivers.any(|l| l.contains(".policy.NetworkControllerImpl@")))
 }
 
 impl Adb {
@@ -127,8 +135,12 @@ impl Adb {
 
     /// Whether SystemUI is in demo mode (a [`Adb::demo_status_bar`] is showing), as its own dump says.
     pub fn demo_mode(&self) -> Result<bool, String> {
-        let out = self.shell("dumpsys activity service com.android.systemui/.SystemUIService DemoModeController", self.deadlines.query)?;
-        parse_demo_mode(&out).ok_or_else(|| "SystemUI's dump doesn't say whether it is in demo mode".into())
+        let dump =
+            |part| self.shell(&format!("dumpsys activity service com.android.systemui/.SystemUIService {part}"), self.deadlines.query);
+        if let Some(on) = parse_demo_mode(&dump("DemoModeController")?) {
+            return Ok(on);
+        }
+        parse_demo_receivers(&dump("BroadcastDispatcher")?).ok_or_else(|| "SystemUI's dump doesn't say whether it is in demo mode".into())
     }
 
     /// High-contrast text on or off, and on a guest of API `api` 34 or later the system color
@@ -446,6 +458,27 @@ esac
         assert_eq!(f.adb().demo_status_bar(&bar), Ok(()));
         assert_eq!(f.adb().clear_demo_status_bar(), Ok(()));
         assert_eq!(f.shells(), [bar.commands().join(" && "), "am broadcast -a com.android.systemui.demo -e command exit".to_owned(),]);
+    }
+
+    /// As an API 30 emulator's SystemUI dumps it, cut to two actions.
+    #[test]
+    fn android_11s_demo_mode_is_read_from_who_listens_for_broadcasts() {
+        let dump = |receivers: &str| {
+            format!(
+                "SERVICE com.android.systemui/.SystemUIService f59f3a3 pid=666\n  Client:\n\n    \
+                 com.android.systemui.broadcast.BroadcastDispatcher:\n    ----\n    Broadcast dispatcher:\n      Current user: 0\n      \
+                 User -1\n        android.net.conn.CONNECTIVITY_CHANGE:\n          Registered: true\n          Receivers:\n{receivers}          \
+                 Categories: \n"
+            )
+        };
+        let bar = "            com.android.systemui.statusbar.phone.StatusBar$9@4046707\n";
+        let network = "            com.android.systemui.statusbar.policy.NetworkControllerImpl@7cd3f13\n";
+        assert_eq!(parse_demo_receivers(&dump(&format!("{bar}{network}"))), Some(false));
+        assert_eq!(parse_demo_receivers(&dump(bar)), Some(true));
+        // No receivers, or a SystemUI with no such dump: it can't be told.
+        assert_eq!(parse_demo_receivers(&dump("")), None);
+        assert_eq!(parse_demo_receivers("SERVICE com.android.systemui/.SystemUIService f59f3a3 pid=666\n  Client:\n\n"), None);
+        assert_eq!(parse_demo_mode(&dump(network)), None);
     }
 
     #[test]

@@ -22,7 +22,7 @@ mod model;
 mod tests;
 
 pub use iced_x86::{Code as Form, CpuidFeature as Feature, FlowControl as Flow, Mnemonic as Op, Register as Reg};
-pub use insn::{Flags, Insn, Mem, Operand, Operands};
+pub use insn::{Flags, Insn, Mem, Operand, Operands, Uses};
 pub use model::Model;
 
 use iced_x86::{Decoder, DecoderError, DecoderOptions, Instruction};
@@ -78,6 +78,62 @@ pub fn decode(model: &Model, mode: Mode, bytes: &[u8], pc: u64) -> Result<Insn, 
     match raw(mode, bytes, pc, model.options() | DecoderOptions::FORCE_RESERVED_NOP) {
         Ok(nop) if nop.code() != insn.code() && model.missing(nop.code()).is_none() => Ok(Insn::new(nop, bytes)),
         _ => Err(Fault::NotOffered(insn.code(), missing)),
+    }
+}
+
+/// The instructions of 64-bit code one after another, each as [`decode`] gives it, for who doesn't ask what is wrong with the bytes
+/// that none begins with: it ends there. Cheaper than as many calls of `decode`, whose answer to that question takes long.
+pub struct Reader<'a> {
+    model: &'a Model,
+    decoder: Decoder<'a>,
+    /// What is left, and where that is.
+    bytes: &'a [u8],
+    pc: u64,
+}
+
+impl<'a> Reader<'a> {
+    /// `bytes` is at `pc` and goes to the end of its page, or as far as anybody will read.
+    pub fn new(model: &'a Model, bytes: &'a [u8], pc: u64) -> Self {
+        Reader { model, decoder: Decoder::with_ip(64, bytes, pc, model.options()), bytes, pc }
+    }
+
+    /// What an instruction that the model lacks is to a CPU without it, if that is a NOP: see [`decode`].
+    #[cold]
+    fn older(&mut self, newer: &Instruction) -> Option<Instruction> {
+        let mut decoder = Decoder::with_ip(64, self.bytes, self.pc, self.model.options() | DecoderOptions::FORCE_RESERVED_NOP);
+        let nop = decoder.decode();
+        let known = decoder.last_error() == DecoderError::None && nop.code() != newer.code() && self.model.missing(nop.code()).is_none();
+        if !known {
+            return None;
+        }
+        let at = self.decoder.position() - newer.len() + nop.len();
+        self.decoder.set_position(at).ok()?;
+        self.decoder.set_ip(nop.next_ip());
+        Some(nop)
+    }
+}
+
+impl Iterator for Reader<'_> {
+    type Item = Insn;
+
+    #[inline]
+    fn next(&mut self) -> Option<Insn> {
+        if self.bytes.is_empty() {
+            return None;
+        }
+        let insn = self.decoder.decode();
+        let known = match self.decoder.last_error() {
+            DecoderError::None if self.model.missing(insn.code()).is_none() => Some(insn),
+            DecoderError::None => self.older(&insn),
+            _ => None,
+        };
+        let Some(insn) = known else {
+            self.bytes = &[];
+            return None;
+        };
+        let bytes = self.bytes;
+        (self.bytes, self.pc) = (&bytes[insn.len()..], insn.next_ip());
+        Some(Insn::new(insn, bytes))
     }
 }
 

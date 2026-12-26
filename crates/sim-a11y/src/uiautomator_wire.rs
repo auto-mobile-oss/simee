@@ -30,6 +30,7 @@
 //!   top with its box and no nodes, so a tap keeps off it ([`window_insets::keyboard`]).
 
 use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
@@ -57,6 +58,20 @@ pub const READ: &str = concat!(
     "dumpsys window InputMethod | grep -E '^ *(mDisplayId=|touchable region=)'; fi; ",
     "echo --simee-window-displays-end--"
 );
+
+/// The part of [`READ`] after its dump: what the window manager says, for `Window::split`.
+pub fn window_read() -> &'static str {
+    READ.split_once("/dev/tty; ").map_or(READ, |(_, after)| after)
+}
+
+/// [`READ`] with the dump given at most `limit` on the device, whose own `timeout` ends it: ended from
+/// here, uiautomator would keep the device's one UiAutomation connection until it gave up by itself. A
+/// device too old to have `timeout` runs the dump without a limit.
+pub fn read_within(limit: Duration) -> String {
+    // `timeout 0` is no limit at all.
+    let secs = limit.max(Duration::from_millis(1)).as_secs_f64();
+    READ.replacen("uiautomator dump", &format!("$(command -v timeout >/dev/null && echo timeout {secs:.3}) uiautomator dump"), 1)
+}
 
 /// What the stock read printed, taken apart ([`split_read`]).
 #[derive(Clone, Debug, Default, PartialEq)]

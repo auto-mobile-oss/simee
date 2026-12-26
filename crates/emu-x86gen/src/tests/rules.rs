@@ -83,7 +83,33 @@ pub fn check(unit: &Unit, key: &Key) {
     let mut aligned = 1;
     // The accesses that came with a way out of line, by where it comes back.
     let mut back: BTreeMap<u64, Allowed> = BTreeMap::new();
-    let own: BTreeSet<usize> = [10, 11, 13].map(|r| area::STATE + emu_x86cpu::offset::GPR + 8 * r).into();
+    let mut own: BTreeSet<usize> = [10, 11, 13].map(|r| area::STATE + emu_x86cpu::offset::GPR + 8 * r).into();
+    // `popfq`
+    own.insert(area::STATE + emu_x86cpu::offset::RFLAGS);
+    // The table by what the code may use: `stac` and `clac` go from one to the other.
+    let mut tables = vec![match key.mode {
+        mode if mode.cpl() == 3 => area::USER_TLB,
+        mode if mode.has(CodeMode::USER_PAGES) => area::BOTH_TLB,
+        _ => area::KERNEL_TLB,
+    }];
+    if key.mode.cpl() == 0 {
+        let changes = |i: &Instruction| {
+            let rflags = area_word(i) == Some(area::STATE + emu_x86cpu::offset::RFLAGS);
+            let ac = emu_x86cpu::rflags::AC;
+            rflags
+                && matches!((i.mnemonic(), i.op1_kind()), (Mnemonic::Or | Mnemonic::And, OpKind::Immediate32))
+                && [ac, !ac & 0xffff_ffff].contains(&i.immediate(1))
+        };
+        if all.iter().any(changes) {
+            tables = vec![area::KERNEL_TLB, area::BOTH_TLB];
+        }
+        // `swapgs`
+        use emu_x86cpu::{Msrs, offset, seg};
+        own.insert(area::STATE + offset::SEG + seg::GS * offset::SEGMENT_SIZE + offset::SEGMENT_BASE);
+        own.insert(area::STATE + offset::MSR + std::mem::offset_of!(Msrs, kernel_gs_base));
+        // `sti`
+        own.insert((area::STATE + offset::BLOCKED) & !7);
+    }
     let (mut ends, mut x87) = (false, false);
     for i in &all {
         ends = matches!(i.flow_control(), FlowControl::UnconditionalBranch | FlowControl::IndirectBranch | FlowControl::Return);
@@ -95,9 +121,16 @@ pub fn check(unit: &Unit, key: &Key) {
             FlowControl::IndirectCall => {
                 let stub = area_word(i).filter(|_| i.memory_base() == Register::None && i.memory_index() == Register::None);
                 rule!(
-                    stub.is_some_and(
-                        |s| [area::stub::MISS, area::stub::POLL, area::stub::INTERPRET, area::stub::EXIT, area::stub::X87].contains(&s)
-                    ),
+                    stub.is_some_and(|s| [
+                        area::stub::MISS,
+                        area::stub::POLL,
+                        area::stub::INTERPRET,
+                        area::stub::EXIT,
+                        area::stub::X87,
+                        area::stub::STRING,
+                        area::stub::COMPARE
+                    ]
+                    .contains(&s)),
                     "a call of something else at {:#x}",
                     i.ip()
                 );
@@ -113,7 +146,8 @@ pub fn check(unit: &Unit, key: &Key) {
                 continue;
             }
             FlowControl::IndirectBranch => {
-                rule!(area_word(i) == Some(area::stub::INDIRECT), "a jump to something else at {:#x}", i.ip());
+                let to = [area::stub::INDIRECT, area::stub::LEAVE, area::stub::SYSCALL, area::stub::SYSRET];
+                rule!(area_word(i).is_some_and(|w| to.contains(&w)), "a jump to something else at {:#x}", i.ip());
                 continue;
             }
             FlowControl::Return => {
@@ -147,7 +181,7 @@ pub fn check(unit: &Unit, key: &Key) {
                     rule!(!writes(m.access()) || ours, "a store in the area at {:#x}", i.ip());
                 } else {
                     rule!(m.base() == Register::R11 && m.index() == Register::None && !writes(m.access()), "a table at {:#x}", i.ip());
-                    rule!([area::KERNEL_TLB, area::USER_TLB].contains(&(at & !31)), "another table at {:#x}", i.ip());
+                    rule!(tables.contains(&(at & !31)), "another table at {:#x}", i.ip());
                 }
                 continue;
             }

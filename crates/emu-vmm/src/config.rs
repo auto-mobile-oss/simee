@@ -33,12 +33,44 @@ pub struct GpuSpec {
     /// Renderer features the image's own feature list asks for, by gfxstream name (`YuvCache`;
     /// `sim_core::image_features::renderer_features`), each turned on as stock does.
     pub image_features: Vec<&'static str>,
+    /// Renderer features to turn off because the image's list leaves them out
+    /// (`sim_core::image_features::renderer_features_off`).
+    pub features_off: Vec<&'static str>,
+    /// How the guest maps Vulkan memory.
+    pub vulkan_maps: VulkanMaps,
     /// `-gpu metal`: posted frames are also copied on the GPU into shared IOSurfaces for clients
     /// that take them (`emu_gfxstream::metal`, issue #356), besides being read back. macOS only.
     pub metal_present: bool,
     /// The guest composer's vsync rate (`hw.lcd.vsync`): a Vulkan-only renderer's post notices
     /// expect a post once per frame of it.
     pub vsync_hz: u32,
+    /// The pages the guest maps the renderer's memory in.
+    pub pages: emu_gfxstream::capset::GuestPages,
+}
+
+/// How a guest's Vulkan driver gets at host-visible memory: through a block of the goldfish address
+/// space, where the renderer has to put its pages (`GlDirectMem`), or through a virtio-gpu blob.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VulkanMaps {
+    /// Blobs, whatever the renderer offers: API 35 and newer.
+    #[default]
+    Blobs,
+    /// A block when the renderer offers `GlDirectMem`, else blobs: API 34.
+    BlocksOrBlobs,
+    /// Blocks: API 33 and older. API 33 knows blobs too, but asks the renderer for their size, which
+    /// 37.3.10 and simee's fork leave at 0, so its `vkAllocateMemory` aborts the app (#5317).
+    Blocks,
+}
+
+impl VulkanMaps {
+    /// Of an image's API level; one that says none is taken as new.
+    pub fn of_api(api: Option<u32>) -> VulkanMaps {
+        match api {
+            Some(..=33) => VulkanMaps::Blocks,
+            Some(34) => VulkanMaps::BlocksOrBlobs,
+            _ => VulkanMaps::Blobs,
+        }
+    }
 }
 
 /// A machine to boot: the kernel, the disks and what every device is connected to.

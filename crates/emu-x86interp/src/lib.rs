@@ -32,6 +32,8 @@ pub use emu_x86walk::{By, tlb::Flush};
 pub use turn::{takes_interrupt, takes_nmi, turn};
 pub use undefined::{undefined_flags, undefined_flags_in, undefined_result};
 
+use std::sync::atomic::{Ordering, fence};
+
 use emu_x86cpu::{CpuState, Exception, rflags};
 use emu_x86dec::{Insn, Op};
 
@@ -90,6 +92,9 @@ pub trait Env {
     /// The guest has written its counter, and `Msrs::tsc_offset` is now `offset`. An armed TSC deadline is a value of
     /// the guest's counter (SDM 11.5.4.1), so when it comes has changed.
     fn set_tsc_offset(&mut self, offset: u64);
+    /// 64 bits from the host's own instruction, or `None` when that says there are none now. Never a value from anywhere else: the
+    /// guest makes keys of it. Asked only where the guest is offered the instruction, which is where the host has it.
+    fn random(&mut self, from: Random) -> Option<u64>;
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4];
     /// Runs one SSE, MMX or x87 instruction on `s.fpu`, `s.gpr` and the flags. `memory` is its operand, read
     /// before and written after by the caller. After an error `s` is as before it, but for the flags that MXCSR
@@ -97,6 +102,13 @@ pub trait Env {
     ///
     /// The x87's pointers to its last instruction and operand stay as they are: [`step`] sets them.
     fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception>;
+}
+
+/// The instruction a random number comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Random {
+    Rdrand,
+    Rdseed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,7 +161,8 @@ fn moved(ran: Result<(), impl Into<Refusal>>) -> Ran {
 /// Runs `insn`, which is at RIP. After an error `s` is as before it. A repeated string instruction is one
 /// exception: its registers are as after its last whole iteration, its flags as before it, and RIP still on it. With 32-bit
 /// addresses in 64-bit code the upper half of RCX, and for `movs` and `stos` of RSI and RDI, is gone even if no iteration ended.
-/// #XM is another: MXCSR has the flags of what went wrong. And an MMX store that faults has set the x87's TOP to 0.
+/// #XM is another: MXCSR has the flags of what went wrong. And an MMX store that faults has set the x87's TOP to 0,
+/// a `maskmovq` its tags too.
 /// Two more things stay from an instruction that failed: IRET has let NMIs in again (SDM 7.7.2), and a
 /// guarded debug register has set DR6.BD. In memory, a descriptor may have its accessed bit, and SGDT and
 /// SIDT may have stored the limit.
@@ -191,10 +204,19 @@ pub fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, 
 }
 
 /// The groups that a program hardly uses.
+///
+/// Every serializing instruction is in one of them: moves to control registers, `invlpg`, `invpcid`, `wrmsr`, `cpuid`, `iret`, the
+/// loads of descriptor tables, `wbinvd` (SDM 9.3). Other CPUs see the stores before one before any later load is made. A kernel
+/// that loads CR3 and then reads what others change counts on that. The others here don't mind the fence.
 #[cold]
 #[inline(never)]
 fn rare<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, Exception> {
-    system::step(s, env, insn).or_else(|| msr::step(s, env, insn)).or_else(|| segment::step(s, env, insn)).unwrap_or(Ok(Step::Unsupported))
+    let ran = system::step(s, env, insn)
+        .or_else(|| msr::step(s, env, insn))
+        .or_else(|| segment::step(s, env, insn))
+        .unwrap_or(Ok(Step::Unsupported));
+    fence(Ordering::SeqCst);
+    ran
 }
 
 /// What an instruction leaves of the hold that was on it, and of RF.

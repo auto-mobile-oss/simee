@@ -4,138 +4,50 @@
 //! The interpreter runs through this alone, on every host. Translated code has a TLB of its own in its area; the vCPU's
 //! loop takes the entries for that from here ([`Bus::translate`]) and passes on what [`Bus::flushes`] collected.
 
+use std::collections::VecDeque;
+
 use emu_lapic::{Access as ApicAccess, Effect, Ended};
 use emu_x86cache::{Grace, Inside, Removed};
 use emu_x86cpu::{CpuModel, CpuState, Exception, cr0, rflags};
 use emu_x86dec::{Insn, Model};
-use emu_x86interp::{By, Env, Flush};
+use emu_x86interp::{By, Env, Flush, Random};
 use emu_x86run::{Memory, Vector, aligned_pieces};
-use emu_x86walk::tlb::{current_pcid, usable};
+use emu_x86walk::tlb::{current_pcid, drops, entry, usable};
 use emu_x86walk::{
-    Access, Cpu, FAULT_PRESENT, FAULT_RESERVED, Operation, Outcome, Page, Paging, Size, fault_code, offset_mask, physical, walk,
+    Access, Cpu, FAULT_PRESENT, FAULT_RESERVED, Operation, Outcome, PRESENT, Page, Paging, Size, fault_code, physical, walk,
 };
 
-use crate::irq::{self, Irq, Mail, request};
+use crate::irq::{self, Irq};
+use crate::mailbox::{Mail, request};
+use crate::spent::Part;
 use crate::time::Source;
 use crate::translate::Code;
 use crate::{Board, Counters, Inner};
+
+mod known;
+mod leaf;
+mod shortcuts;
+mod tlb;
+
+use known::Known;
+use shortcuts::Shortcuts;
+use tlb::Tlb;
 
 const PAGE: usize = 4096;
 /// As the guest's CPUID says, and as every x86-64 host has them.
 const CACHE_LINE: u64 = 64;
 /// No page begins there.
 const NOWHERE: u64 = 1;
-/// How many 4 KiB pieces the interpreter's TLB holds: one way, by the low bits of the page number.
-const SLOTS: usize = 1024;
+/// How many invalidations are kept for a report.
+const DROPPED: usize = 4096;
+/// The bits of an entry, or of CR3, that say where the next table is.
+const FRAME: u64 = 0x000f_ffff_ffff_f000;
+/// How many pages [`Known`] holds before all go: a guest that never drops one would fill memory.
+const KNOWN: usize = 1 << 17;
 
 // The MSRs that are the local APIC's (SDM 13.4.4 and 13.5.4.1), with 800H to 8FFH in x2APIC mode.
 const IA32_APIC_BASE: u32 = 0x1b;
 const IA32_TSC_DEADLINE: u32 = 0x6e0;
-
-/// A 4 KiB piece of a cached page.
-#[derive(Clone, Copy)]
-struct Slot {
-    /// The linear address by 4 KiB.
-    number: u64,
-    /// Whose it is: a [`Tlb::spaces`] number, [`Tlb::global`], or 0 for nobody's.
-    space: u64,
-    page: Page,
-}
-
-const EMPTY: Slot = Slot {
-    number: 0,
-    space: 0,
-    page: Page { frame: 0, size: Size::Small, writable: false, user: false, no_execute: false, global: false, dirty: false },
-};
-
-/// The interpreter's TLB.
-///
-/// Each PCID's entries carry a number that is given out once, so dropping all of them is giving the PCID another
-/// number. What may be answered, and what an instruction drops, are `emu_x86walk::tlb`'s rules.
-pub(crate) struct Tlb {
-    slots: Box<[Slot]>,
-    /// By PCID; one below `floor` is no number any more.
-    spaces: Box<[u64]>,
-    floor: u64,
-    newest: u64,
-    global: u64,
-    /// The 2 MiB and 1 GiB pages that have pieces here, by a hash of their number: one bit each, and maybe some that have none.
-    large: [u64; 2],
-}
-
-fn large_bit(size: Size, va: u64) -> u64 {
-    let number = va >> (offset_mask(size).count_ones());
-    1 << ((number ^ number >> 6 ^ number >> 12) & 63)
-}
-
-impl Tlb {
-    fn new() -> Tlb {
-        Tlb { slots: vec![EMPTY; SLOTS].into(), spaces: vec![0; 4096].into(), floor: 2, newest: 1, global: 1, large: [0; 2] }
-    }
-
-    fn space(&mut self, pcid: u16) -> u64 {
-        let space = &mut self.spaces[usize::from(pcid & 0xfff)];
-        if *space < self.floor {
-            self.newest += 1;
-            *space = self.newest;
-        }
-        *space
-    }
-
-    fn find(&mut self, va: u64, pcid: u16) -> Option<Page> {
-        let space = self.space(pcid);
-        let slot = &self.slots[(va >> 12) as usize % SLOTS];
-        (slot.number == va >> 12 && (slot.space == space || slot.space == self.global)).then_some(slot.page)
-    }
-
-    fn insert(&mut self, va: u64, pcid: u16, page: Page) {
-        let space = if page.global { self.global } else { self.space(pcid) };
-        match page.size {
-            Size::Small => {}
-            Size::Large => self.large[0] |= large_bit(page.size, va),
-            Size::Huge => self.large[1] |= large_bit(page.size, va),
-        }
-        self.slots[(va >> 12) as usize % SLOTS] = Slot { number: va >> 12, space, page };
-    }
-
-    pub fn flush(&mut self, what: Flush) {
-        match what {
-            Flush::Nothing => {}
-            Flush::All => {
-                self.newest += 1;
-                self.global = self.newest;
-                self.floor = self.newest + 1;
-                self.large = [0; 2];
-            }
-            Flush::NotGlobal => self.floor = self.newest + 1,
-            Flush::Pcid(pcid) => self.spaces[usize::from(pcid & 0xfff)] = 0,
-            Flush::Page { va, pcid } => self.drop_page(va, pcid, true),
-            Flush::PageNotGlobal { va, pcid } => self.drop_page(va, pcid, false),
-        }
-    }
-
-    fn drop_page(&mut self, va: u64, pcid: u16, global_too: bool) {
-        let (space, global) = (self.space(pcid), self.global);
-        let whose = |s: &Slot| s.space == space || global_too && s.space == global;
-        let slot = &mut self.slots[(va >> 12) as usize % SLOTS];
-        if slot.number == va >> 12 && whose(slot) {
-            *slot = EMPTY;
-        }
-        if self.large[0] & large_bit(Size::Large, va) == 0 && self.large[1] & large_bit(Size::Huge, va) == 0 {
-            return;
-        }
-        // Any piece of a larger page over `va` goes, wherever it is.
-        self.large = [0; 2];
-        for slot in self.slots.iter_mut().filter(|s| s.space != 0 && s.page.size != Size::Small) {
-            let at = slot.number << 12;
-            if (at ^ va) & !offset_mask(slot.page.size) == 0 && whose(slot) {
-                *slot = EMPTY;
-            } else {
-                self.large[usize::from(slot.page.size == Size::Huge)] |= large_bit(slot.page.size, at);
-            }
-        }
-    }
-}
 
 /// Memory for a page walk. The accessed and dirty bits it sets may be in a page that holds code, like any other store.
 struct Tables<'a, 'b> {
@@ -158,7 +70,7 @@ impl emu_x86walk::Memory for Tables<'_, '_> {
             None => write(),
             Some(code) => {
                 let removed = code.store(at, 8, write);
-                if !removed.gone().is_empty() {
+                if removed.has_told() {
                     self.unsettled.push(removed);
                 }
             }
@@ -167,7 +79,7 @@ impl emu_x86walk::Memory for Tables<'_, '_> {
     }
 }
 
-/// A page that may be fetched from: `linear` by 4 KiB, with everything that [`usable`] and the walk look at.
+/// A page that may be fetched from: `linear` by 4 KiB, with everything that [`Tlb::usable`] and the walk look at.
 struct Here {
     linear: u64,
     registers: [u64; 5],
@@ -190,6 +102,10 @@ pub(crate) struct Bus<'a> {
     pub code: Option<Code<'a>>,
     pub irq: Irq,
     pub tlb: Tlb,
+    /// While blocks are checked.
+    known: Option<Box<Known>>,
+    /// Then also the guest's last invalidations, each with where it was made and how many there had been.
+    dropped: VecDeque<(u64, u64, Flush)>,
     /// What has left `tlb` and has to leave the area's TLB too, when there is one.
     pub flushes: Vec<Flush>,
     pub counters: Counters,
@@ -200,6 +116,7 @@ pub(crate) struct Bus<'a> {
     /// [`Irq::page`], or [`NOWHERE`]. Only a write of IA32_APIC_BASE moves it.
     apic: u64,
     walks_as: Cpu,
+    shortcuts: Shortcuts<'a>,
     /// The page of the last fetch.
     here: Option<Here>,
     /// Blocks that a walk took away, and that nobody has waited for yet: [`Bus::settle`].
@@ -228,11 +145,14 @@ impl<'a> Bus<'a> {
             code: inner.code(),
             irq,
             tlb: Tlb::new(),
+            dropped: VecDeque::new(),
+            known: inner.code().filter(|c| c.translator.check != 0).map(|_| Box::default()),
             flushes: Vec::new(),
             counters: Counters::default(),
             offset: 0,
             unsupported: None,
             walks_as: Cpu { physical_bits: model.physical_bits, huge_pages: model.huge_pages() },
+            shortcuts: Shortcuts::new(),
             here: None,
             unsettled: Vec::new(),
             walk_stored: false,
@@ -259,6 +179,16 @@ impl<'a> Bus<'a> {
         result
     }
 
+    /// Has a device do something.
+    fn on_board<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.outside(|b| {
+            let before = b.counters.spent.enter(Part::Board);
+            let result = f(b);
+            b.counters.spent.leave(before);
+            result
+        })
+    }
+
     pub fn paging(&self, s: &CpuState) -> Paging {
         Paging::new(self.walks_as, s.cr0, s.cr3, s.cr4, s.msr.efer, s.rflags)
     }
@@ -268,14 +198,29 @@ impl<'a> Bus<'a> {
         if s.cr0 & cr0::PG == 0 {
             return Ok(None);
         }
-        let paging = self.paging(s);
-        let pcid = current_pcid(s.cr3, s.cr4);
-        if let Some(page) = self.tlb.find(va, pcid)
-            && usable(&paging, page, access)
-        {
+        if let Some(page) = self.tlb.usable(va, current_pcid(s.cr3, s.cr4), &self.paging(s), access) {
             return Ok(Some(page));
         }
+        self.miss(s, va, access)
+    }
+
+    /// [`Bus::page`] where the TLB has no answer. By itself, so that the many times it has one have less to save.
+    #[inline(never)]
+    fn miss(&mut self, s: &CpuState, va: u64, access: Access) -> Result<Option<Page>, Exception> {
+        let paging = self.paging(s);
+        let pcid = current_pcid(s.cr3, s.cr4);
         self.counters.tlb_misses += 1;
+        if let Some(page) = self.known.as_ref().and_then(|k| k.find(va, pcid))
+            && usable(&paging, page, access)
+        {
+            self.tlb.insert(va, pcid, page);
+            return Ok(Some(page));
+        }
+        if let Some(page) = self.shortcuts.find(self.memory, &paging, va, access) {
+            self.counters.walks += 1;
+            self.learn(va, pcid, page);
+            return Ok(Some(page));
+        }
         loop {
             self.counters.walks += 1;
             let mut tables = Tables { memory: self.memory, code: self.code, unsettled: &mut self.unsettled, stored: &mut self.walk_stored };
@@ -286,16 +231,87 @@ impl<'a> Bus<'a> {
             }
             return match outcome {
                 Outcome::Mapped(page) => {
-                    self.tlb.insert(va, pcid, page);
+                    self.learn(va, pcid, page);
                     Ok(Some(page))
                 }
                 Outcome::NotCanonical => Err(Exception::protection(0)),
                 Outcome::Fault(code) => Err(Exception::page_fault(code, va)),
                 // Reads where nothing is give ones, and an entry of all ones sets reserved bits.
                 Outcome::NoMemory(_) => Err(Exception::page_fault(fault_code(&paging, access, FAULT_PRESENT | FAULT_RESERVED), va)),
+                // Somebody else changed the entry in between, so somebody gets on. Who wants this vCPU out meanwhile waits a round or
+                // two: an exclusive step has stopped the others by then.
                 Outcome::Again => continue,
             };
         }
+    }
+
+    /// Puts a page in the TLB that a walk has found.
+    fn learn(&mut self, va: u64, pcid: u16, page: Page) {
+        if self.known.as_mut().is_some_and(|k| k.insert(va, pcid, page)) {
+            // The guest changed the entry and hasn't said so yet. Everybody goes on with the new one, or a block and its check could
+            // each have another.
+            let what = if page.global { Flush::All } else { Flush::Page { va, pcid } };
+            self.tlb.flush(what);
+            self.here = None;
+            self.flushes.push(what);
+        }
+        self.tlb.insert(va, pcid, page);
+    }
+
+    /// What leads from `va` to memory now, and what the interpreter knows of it: for a report of a block that went wrong.
+    pub fn shown(&mut self, s: &CpuState, va: u64) -> String {
+        let pcid = current_pcid(s.cr3, s.cr4);
+        let mut text = format!("tables from cr3 {:x}:", s.cr3);
+        let mut table = s.cr3 & FRAME;
+        for level in (0..if self.paging(s).la57 { 5 } else { 4 }).rev() {
+            let mut bytes = [0; 8];
+            if !self.memory.read(table + (va >> (12 + 9 * level) & 511) * 8, &mut bytes) {
+                text += " no memory";
+                break;
+            }
+            let found = u64::from_le_bytes(bytes);
+            text += &format!(" {found:x}");
+            // Bit 7 is a large page's in the two levels that have them (SDM 5.5.4).
+            if found & PRESENT == 0 || (1..3).contains(&level) && found & 1 << 7 != 0 {
+                break;
+            }
+            table = found & FRAME;
+        }
+        let page = |p: Option<Page>| p.map_or("nothing".into(), |p| format!("{:x} {:?}", p.frame, p.size));
+        text += &format!("; interpreter's TLB: {}", page(self.tlb.find(va, pcid)));
+        text += &format!("; known: {}", page(self.known.as_ref().and_then(|k| k.find(va, pcid))));
+        let small = Page { frame: 0, size: Size::Small, writable: false, user: false, no_execute: false, global: false, dirty: false };
+        let its = self.dropped.iter().rfind(|d| drops(d.2, entry(va, pcid, small)));
+        text + &format!("; its last invalidation of the last {}: {its:x?}", self.dropped.len())
+    }
+
+    /// The vCPU's last invalidation: its number, where it was made, and what it dropped.
+    pub fn last_dropped(&self) -> Option<&(u64, u64, Flush)> {
+        self.dropped.back()
+    }
+
+    /// Before a block is looked for: it and its check have to know the same.
+    pub fn limit_known(&mut self) {
+        if let Some(known) = self.known.as_mut().filter(|k| k.len() > KNOWN) {
+            known.flush(Flush::All);
+            self.tlb.flush(Flush::All);
+            self.here = None;
+            self.flushes.push(Flush::All);
+        }
+    }
+
+    /// [`Bus::page`] for the TLB of translated code, which has asked its own tables: the interpreter's TLB is left alone where a shortcut will do.
+    /// But not while blocks are checked ([`Known`]).
+    pub fn page_for_area(&mut self, s: &CpuState, va: u64, access: Access) -> Option<Page> {
+        if self.known.is_none()
+            && s.cr0 & cr0::PG != 0
+            && let Some(page) = self.shortcuts.find(self.memory, &self.paging(s), va, access)
+        {
+            self.counters.tlb_misses += 1;
+            self.counters.walks += 1;
+            return Some(page);
+        }
+        self.page(s, va, access).ok()?
     }
 
     /// The page that the instruction at `at` is fetched from, with paging. It stays good until something is flushed. `None` for the
@@ -346,7 +362,7 @@ impl<'a> Bus<'a> {
             return self.apic_read(at as u16 & 0xfff, into);
         }
         if !self.memory.read(at, into) {
-            self.outside(|b| {
+            self.on_board(|b| {
                 for (from, len) in device_parts(at, into.len()) {
                     b.board.mmio_read(b.cpu, at + from as u64, &mut into[from..from + len]);
                 }
@@ -374,10 +390,13 @@ impl<'a> Bus<'a> {
 
     /// Runs `write`, a store to physical memory, and has the blocks made from those bytes taken away.
     fn watched(&mut self, at: u64, len: usize, write: &mut dyn FnMut()) {
-        let Some(code) = self.code else { return write() };
+        // Blocks come from RAM alone (`Vcpu::make`).
+        let Some(code) = self.code.filter(|_| self.memory.is_ram(at)) else { return write() };
         let removed = code.store(at, len as u64, write);
-        if !removed.gone().is_empty() {
+        if removed.has_told() {
             self.taken_away(&removed);
+        } else if code.translator.cache.watched(at & !(PAGE as u64 - 1)) != 0 {
+            self.counters.beside_code += 1;
         }
     }
 
@@ -392,7 +411,7 @@ impl<'a> Bus<'a> {
         let mut done = false;
         self.watched(at, from.len(), &mut || done |= self.memory.write(at, from));
         if !done {
-            self.outside(|b| {
+            self.on_board(|b| {
                 for (to, len) in device_parts(at, from.len()) {
                     b.board.mmio_write(b.cpu, at + to as u64, &from[to..to + len]);
                 }
@@ -437,18 +456,29 @@ impl<'a> Bus<'a> {
         // Only whole ones are written.
         let Some(value) = from.first_chunk::<4>().filter(|_| offset & 15 == 0) else { return };
         let now = self.source.at(self.source.now(), self.offset);
+        if offset == APIC_SVR {
+            self.irq.receive(&self.mail[self.cpu]);
+        }
         let effect = self.irq.change().mmio_write(offset, u32::from_le_bytes(*value), now);
         self.act(effect);
+    }
+
+    /// Ends the level-triggered interrupts that the APIC was turned off for: see [`Irq::refused`].
+    pub fn end_refused(&mut self) {
+        for vector in self.irq.refused() {
+            self.on_board(|b| b.board.eoi(vector));
+        }
     }
 
     /// Does what a register write asks for.
     fn act(&mut self, effect: Effect) {
         self.irq.publish(&self.mail[self.cpu]);
+        self.end_refused();
         match effect {
             Effect::None => {}
             Effect::Eoi(Ended { vector, broadcast, .. }) => {
                 if broadcast {
-                    self.outside(|b| b.board.eoi(vector));
+                    self.on_board(|b| b.board.eoi(vector));
                 }
             }
             Effect::Send(ipi) => {
@@ -465,6 +495,11 @@ fn device_parts(at: u64, len: usize) -> impl Iterator<Item = (usize, usize)> {
     let rest = if whole.is_some() { 0 } else { len };
     whole.into_iter().chain(aligned_pieces(at as usize, rest))
 }
+
+/// The spurious-interrupt vector register, which has the APIC's switch, in its page and as an MSR in x2APIC mode (SDM volume 3A, 13.9 and
+/// table 13-6).
+const APIC_SVR: u16 = 0xf0;
+const X2APIC_SVR: u32 = 0x80f;
 
 /// #GP(0).
 const REFUSED: Exception = Exception::protection(0);
@@ -532,10 +567,8 @@ impl Env for Bus<'_> {
                 }
                 return Ok(());
             }
-            if new.is_none() && size <= 8 {
-                return Ok(());
-            }
-            // 16 bytes weren't loaded in one step, so an answer that stores nothing is checked too.
+            // One that stores nothing is a full barrier as well (SDM 9.2.3.9), and 16 bytes weren't loaded in one step: so
+            // it stores what is there, as a CPU does (SDM 2A, CMPXCHG).
             let mut done = None;
             let mut exchange = || done = self.memory.compare_exchange(at, size, old, new.unwrap_or(old));
             match new {
@@ -570,11 +603,11 @@ impl Env for Bus<'_> {
     }
 
     fn port_read(&mut self, port: u16, into: &mut [u8]) {
-        self.outside(|b| b.board.port_read(b.cpu, port, into));
+        self.on_board(|b| b.board.port_read(b.cpu, port, into));
     }
 
     fn port_write(&mut self, port: u16, from: &[u8]) {
-        self.outside(|b| b.board.port_write(b.cpu, port, from));
+        self.on_board(|b| b.board.port_write(b.cpu, port, from));
     }
 
     fn msr_read(&mut self, number: u32) -> Result<u64, Exception> {
@@ -588,6 +621,9 @@ impl Env for Bus<'_> {
 
     fn msr_write(&mut self, number: u32, value: u64) -> Result<(), Exception> {
         let now = self.source.at(self.source.now(), self.offset);
+        if matches!(number, IA32_APIC_BASE | X2APIC_SVR) {
+            self.irq.receive(&self.mail[self.cpu]);
+        }
         let effect = match number {
             IA32_APIC_BASE => {
                 let was = self.apic;
@@ -625,6 +661,15 @@ impl Env for Bus<'_> {
             self.unsupported = Some("paging outside long mode");
         }
         self.tlb.flush(what);
+        if let Some(known) = &mut self.known {
+            known.flush(what);
+            let n = self.dropped.back().map_or(0, |d| d.0 + 1);
+            if self.dropped.len() == DROPPED {
+                self.dropped.pop_front();
+            }
+            self.dropped.push_back((n, s.rip, what));
+        }
+        self.shortcuts.forget();
         self.here = None;
         if self.code.is_some() && what != Flush::Nothing {
             self.flushes.push(what);
@@ -638,6 +683,14 @@ impl Env for Bus<'_> {
     /// The loop sees the change too, before the next instruction, and sets the timer again.
     fn set_tsc_offset(&mut self, offset: u64) {
         self.offset = offset;
+    }
+
+    /// The host has what the guest is offered: `Machine::new` looks.
+    fn random(&mut self, from: Random) -> Option<u64> {
+        match from {
+            Random::Rdrand => emu_x86run::rdrand(),
+            Random::Rdseed => emu_x86run::rdseed(),
+        }
     }
 
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {

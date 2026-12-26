@@ -129,6 +129,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "display" if method == "hit_test" => Int,
         // observe (#4468): merge a `uiautomator dump`'s nodes into a window the reader couldn't read.
         "supplement" if method == "observe" => Bool,
+        "stock_timeout_ms" if method == "observe" => Int,
         // observe (#4785): how many suggested actions to add.
         "suggest" if method == "observe" => Int,
         "devices" | "args" | "commands" => Strings,
@@ -340,16 +341,18 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "candidates" if method == "pool_set" => Strings,
         "warm_min" | "max" | "idle_ttl_s" | "max_uses" | "quarantine_after" if method == "pool_set" => Int,
         "park" if method == "pool_set" => Bool,
-        // session_open, session_close, sessions (#3434): the requirement, the lease's seconds, a session's id, closed ones too.
+        // session_open, session_close, session_heartbeat, sessions (#3434): the requirement, a one-shot client and
+        // its idle window (#5119), a session's id, closed ones too.
         "requirements" if method == "session_open" => Obj,
-        "ttl_s" if method == "session_open" => Int,
+        "one_shot" if method == "session_open" => Bool,
+        "idle_s" if method == "session_open" => Int,
         // session_open's scoped MCP endpoint (#4282): {toolsets?, tools_disabled?}, served by `simee mcp --http`.
         "mcp" if method == "session_open" => Obj,
         // session_open's hosted device (#4122): the provider's name in providers.json.
         "provider" if method == "session_open" => Str,
         // session_open's artifact directory (#4283): {dir, capture?}.
         "artifacts" if method == "session_open" => Obj,
-        "session" if method == "session_close" => Str,
+        "session" if matches!(method, "session_close" | "session_heartbeat") => Str,
         "all" if method == "sessions" => Bool,
         // sdk_request (#3338): its object payload, a deadline in ms, one of the app's processes.
         "payload" if method == "sdk_request" => Obj,
@@ -382,7 +385,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // stream_* (#266)
         "whip_url" | "token" | "stream_id" => Str,
         "fps" | "max_size" | "bitrate" => Int,
-        // screenshot's format (#200): png, jpeg; and JPEG's quality.
+        // screenshot's format (#200): png, jpeg, raw, hash; and JPEG's quality.
         "format" => Str,
         // window_mode (#2483): the task's id, the freeform rectangle (an object) and the split stage.
         "task" | "bounds" if method == "window_mode" => Doc,
@@ -704,6 +707,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "runtimes" => Strings,
         // runtimes (#2379): the fix for each unavailable one.
         "explain" if method == "runtimes" => Bool,
+        "brief" if method == "devices" => Bool,
         "select" if method.starts_with("tooling_setup") || method == "focus_navigate" => Bool,
         // focus_navigate (#2522): the element to focus, and the most presses.
         "content_desc" | "resource_id" | "element_id" if method == "focus_navigate" => Str,
@@ -980,6 +984,7 @@ const OWN_REFUSAL: &[(&str, &[&str])] = &[
     ("button", &["display"]),
     ("mem_meminfo", &["app"]),
     ("prefs_read", &["app"]),
+    ("session_open", &["ttl_s"]),
 ];
 
 /// Refuses a parameter `method` doesn't take, with the closest one it does (`devicee` for `device`),
@@ -1246,10 +1251,6 @@ fn property(method: &str, param: &Param) -> Value {
     if param.name == "frame" && matches!(method, "tap" | "swipe") {
         notes.push("observe's epoch:seq; a stale one is refused".to_owned());
     }
-    // Two backends (#2428): one note for every method that takes it.
-    if param.name == "backend" {
-        notes.push(sim_core::backend::Requested::NOTE.to_owned());
-    }
     if let Some(only) = param.only {
         notes.push(format!("{only} only"));
     }
@@ -1371,7 +1372,10 @@ mod tests {
         assert_eq!(tap["required"], json!(["device"]), "a point or a selector");
         assert_eq!(tap["properties"]["x"]["type"], "number");
         assert_eq!(tap["properties"]["hold_ms"]["type"], "integer");
-        assert_eq!(tap["properties"]["display"]["enum"], json!(["main", "outer", "inner", "carplay", "car"]));
+        // Android's app-created displays have keys of their own (#4101): the names, but no closed list.
+        assert_eq!(tap["properties"]["display"]["type"], "string");
+        assert_eq!(tap["properties"]["display"]["description"], "main|outer|inner|carplay|car|<key>");
+        assert_eq!(schema("scroll")["properties"]["display"]["enum"][0], "main");
         assert_eq!(tap["properties"]["device"]["description"], "UDID, name or `booted`");
         assert_eq!(schema("devices").get("required"), None, "every parameter is optional");
         assert_eq!(schema("help"), json!({"type": "object", "properties": {}}));
@@ -1649,6 +1653,7 @@ mod tests {
                 text(crate::navigation::Request::parse(method, &p))
             }
             (_, "share_sheet") => text(crate::share_sheet::Request::parse(p)),
+            (_, "session_open") => text(crate::session_broker::rules(p)),
             (_, "set_ui_state") => {
                 let mut p = p.clone();
                 p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);

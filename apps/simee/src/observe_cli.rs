@@ -39,13 +39,18 @@ pub struct ObserveArgs {
     /// Android: the display to read, an id from `displays`, `active` (AutoMobile's target display)
     /// or `all` (every display, the default): the windows AutoMobile's capture reads for it
     /// (docs/observe.md "One display"). With `--view automobile` it is that tree's display
-    /// (`active` by default; `all` is refused).
+    /// (`active` by default; `all` adds every other display's frame in `other_displays`, and goes
+    /// without `--focus`, `--region` and `--overview`).
     #[arg(long, value_parser = display_arg)]
     pub display: Option<Display>,
     /// Android: when the reader couldn't read a window, merge the nodes of a `uiautomator dump`
     /// into it, coordinate-only (reads a dump, 1 to 2 s more, only when the frame is short).
     #[arg(long)]
     pub supplement: bool,
+    /// Android: how long a stock read's `uiautomator dump` may take, all its tries together (at most
+    /// 90000). uiautomator waits for a still screen: without this, a moving one fails after about 34 s.
+    #[arg(long, value_name = "MS")]
+    pub stock_timeout_ms: Option<u64>,
     /// Only one element and what is below it: its text, or a selector as JSON; `app` is the app in
     /// front, without the status bar, the keyboard and system windows.
     #[arg(long, value_parser = focus_arg)]
@@ -102,7 +107,8 @@ pub struct WatchArgs {
     /// Android: as `observe --view`: the frame and its diffs as AutoMobile's tree of one display.
     #[arg(long, value_parser = ["raw", "automobile"])]
     pub view: Option<String>,
-    /// Android: as `observe --display`: the feed of one display's windows.
+    /// Android: as `observe --display`: the feed of one display's windows (`all` is refused with
+    /// `--view automobile`).
     #[arg(long, value_parser = display_arg)]
     pub display: Option<Display>,
 }
@@ -303,6 +309,9 @@ pub fn observe(a: ObserveArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()
     }
     if a.supplement {
         params["supplement"] = json!(true);
+    }
+    if let Some(ms) = a.stock_timeout_ms {
+        params["stock_timeout_ms"] = json!(ms);
     }
     for (key, part) in [("focus", a.focus), ("region", a.region), ("overview", a.overview.then_some(json!(true)))] {
         if let Some(part) = part {

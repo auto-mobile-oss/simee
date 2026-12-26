@@ -1,6 +1,6 @@
 //! One SSE, MMX or x87 instruction for the interpreter, on the CPU this runs on.
 //!
-//! The guest's instruction becomes a stub: the same bytes with the memory operand at [RDI] and a general
+//! The guest's instruction becomes a stub: the same bytes with the memory operand at `[RDI]` and a general
 //! register, if it has one, in EAX. XMM, MM and ST registers keep their names, since the guest's are all loaded
 //! around it. The decoder checks every stub before it can run: [`Stub::is`].
 //!
@@ -34,6 +34,8 @@ pub struct Vector {
     code: CodeMemory,
     stubs: HashMap<[u8; STUB], (u32, Form)>,
     next: u32,
+    /// The CPU that serialized last, since the last stub was written. `None` too if that can't be told.
+    serialized: Option<u32>,
 }
 
 /// What a stub works on besides the FXSAVE image. The assembly below knows the layout.
@@ -128,7 +130,7 @@ impl Vector {
     pub(crate) fn on(offered: &Model, has: impl Fn(Feature) -> bool) -> Result<Vector, Error> {
         sys::can_run(offered, has)?;
         fault::install()?;
-        Ok(Vector { offered: *offered, code: CodeMemory::new(ROOM)?, stubs: HashMap::new(), next: 0 })
+        Ok(Vector { offered: *offered, code: CodeMemory::new(ROOM)?, stubs: HashMap::new(), next: 0, serialized: None })
     }
 
     /// Runs `insn` on `s`, with `memory` as its operand: the contract of `emu_x86interp::Env::vector`.
@@ -149,6 +151,7 @@ impl Vector {
         s.fpu.0[26..28].fill(0);
 
         fault::ready_thread();
+        self.serialize();
         let running = Running { at, trap: Cell::new(-1) };
         RUNNING.with(|r| {
             // The handler runs on this thread, so the compiler is all that has to keep the order.
@@ -187,6 +190,16 @@ impl Vector {
         Ok(())
     }
 
+    /// A stub is written through another address than it runs from, so a serializing instruction has to come between (SDM volume 3A,
+    /// 11.1.3), on the CPU that runs it. After this comes no lock and no system call before the stub: see `CodeMemory::entering`.
+    fn serialize(&mut self) {
+        if self.serialized.is_none() || sys::cpu_number() != self.serialized {
+            sys::serialize();
+            // Only now: see `CodeMemory::entering`.
+            self.serialized = sys::cpu_number();
+        }
+    }
+
     /// The address of the stub for `insn`, and the general register that is EAX in it.
     fn stub(&mut self, insn: &Insn) -> (usize, Option<Reg>) {
         let stub = Stub::new(insn);
@@ -202,8 +215,7 @@ impl Vector {
         let at = self.next;
         self.next += STUB as u32;
         self.code.write(at, &stub.bytes);
-        // Written through another address than it runs from, so a serializing instruction has to come between (SDM volume 3A, 11.1.3).
-        std::hint::black_box(std::arch::x86_64::__cpuid(0));
+        self.serialized = None;
         self.stubs.insert(stub.bytes, (at, insn.form()));
         (self.code.address(at), stub.general)
     }

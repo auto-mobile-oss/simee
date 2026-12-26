@@ -70,33 +70,35 @@ pub(crate) enum Bytes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Alu {
     Add = 0,
+    Or = 1,
+    And = 4,
     Sub = 5,
     Cmp = 7,
 }
 
 /// Condition codes (SDM 2D table B-10, tttn).
+pub(crate) const E: u8 = 4;
 pub(crate) const NE: u8 = 5;
 pub(crate) const A: u8 = 7;
 
-/// One instruction while it is put together.
-struct Insn {
-    bytes: [u8; 24],
-    len: usize,
+/// Up to 8 bytes of an instruction while they are put together, as a number: the first is in the low bits.
+#[derive(Clone, Copy, Default)]
+struct Piece {
+    value: u64,
+    bits: u32,
 }
 
-impl Insn {
+impl Piece {
     #[inline(always)]
     fn push(&mut self, b: u8) {
-        self.bytes[self.len] = b;
-        self.len += 1;
+        self.value |= u64::from(b) << self.bits;
+        self.bits += 8;
     }
 
-    /// At most 8 bytes: one at a time is faster than a call of `memcpy`.
     #[inline(always)]
-    fn extend(&mut self, b: &[u8]) {
-        for b in b {
-            self.push(*b);
-        }
+    fn push_4(&mut self, v: i32) {
+        self.value |= u64::from(v as u32) << self.bits;
+        self.bits += 32;
     }
 }
 
@@ -116,9 +118,28 @@ impl Asm<'_> {
         self.code.extend_from_slice(b);
     }
 
-    /// An instruction with a ModRM byte, and `imm` after it.
+    /// The low `len` bytes of `value`, up to 8. All are written, a fixed number, and the rest taken off again: that is faster than a
+    /// call of `memcpy`.
+    #[inline(always)]
+    pub fn low(&mut self, value: u64, len: usize) {
+        let end = self.code.len() + len;
+        self.code.extend_from_slice(&value.to_le_bytes());
+        self.code.truncate(end);
+    }
+
+    /// An instruction with a ModRM byte, and `imm` after it, up to 8 bytes.
+    #[inline(always)]
     pub fn modrm(&mut self, o: Opcode, reg: u8, rm: Rm, bytes: Bytes, imm: &[u8]) {
-        let mut i = Insn { bytes: [0; 24], len: 0 };
+        let mut last = Piece::default();
+        for b in imm {
+            last.push(*b);
+        }
+        self.encode(o, reg, rm, bytes, last);
+    }
+
+    fn encode(&mut self, o: Opcode, reg: u8, rm: Rm, bytes: Bytes, imm: Piece) {
+        // At most four prefixes, REX and three bytes of opcode; then ModRM, SIB and a displacement.
+        let (mut i, mut operand) = (Piece::default(), Piece::default());
         let (gs, address) = match rm {
             Rm::Reg(_) => (false, None),
             Rm::Mem(a) => (false, Some(a)),
@@ -149,25 +170,34 @@ impl Asm<'_> {
         match o.map {
             0 => {}
             1 => i.push(0x0f),
-            2 => i.extend(&[0x0f, 0x38]),
-            _ => i.extend(&[0x0f, 0x3a]),
+            map => {
+                i.push(0x0f);
+                i.push(if map == 2 { 0x38 } else { 0x3a });
+            }
         }
         i.push(o.byte);
         let reg = (reg & 7) << 3;
         match address {
-            None => i.push(0xc0 | reg | b & 7),
-            Some(a) => memory(&mut i, reg, a),
+            None => operand.push(0xc0 | reg | b & 7),
+            Some(a) => memory(&mut operand, reg, a),
         }
-        i.extend(imm);
-        // All of them, a fixed number, and the rest off again.
-        let end = self.code.len() + i.len;
-        self.code.extend_from_slice(&i.bytes);
+        // 14 bytes at most, and the constant, of which the first 16 have a part.
+        let before = i.bits + operand.bits;
+        let first = u128::from(i.value) | u128::from(operand.value) << i.bits | u128::from(imm.value) << before;
+        let rest = if before + imm.bits > 128 { imm.value >> (128 - before) } else { 0 };
+        let mut all = [0; 24];
+        all[..16].copy_from_slice(&first.to_le_bytes());
+        all[16..].copy_from_slice(&rest.to_le_bytes());
+        // As in `low`.
+        let end = self.code.len() + ((before + imm.bits) / 8) as usize;
+        self.code.extend_from_slice(&all);
         self.code.truncate(end);
     }
 
     /// `mov to, from`, both 64-bit registers.
     pub fn mov(&mut self, to: u8, from: u8) {
-        self.modrm(Opcode::sized(0x89, 8), from, Rm::Reg(to), Bytes::None, &[]);
+        let modrm = 0xc0 | (from & 7) << 3 | to & 7;
+        self.low(u64::from_le_bytes([0x48 | from >> 3 << 2 | to >> 3, 0x89, modrm, 0, 0, 0, 0, 0]), 3);
     }
 
     /// `mov to, rm`. 4 bytes clear the rest of the register.
@@ -187,16 +217,13 @@ impl Asm<'_> {
     pub fn constant(&mut self, to: u8, value: u64) {
         let (rex_b, low) = (to >> 3, to & 7);
         if let Ok(v) = u32::try_from(value) {
-            if rex_b != 0 {
-                self.code.push(0x41);
-            }
-            self.code.push(0xb8 | low);
-            self.bytes(&v.to_le_bytes());
+            let short = u64::from(0xb8 | low) | u64::from(v) << 8;
+            if rex_b != 0 { self.low(0x41 | short << 8, 6) } else { self.low(short, 5) }
         } else if let Ok(v) = i32::try_from(value as i64) {
             self.modrm(Opcode::sized(0xc7, 8), 0, Rm::Reg(to), Bytes::None, &v.to_le_bytes());
         } else {
-            self.bytes(&[0x48 | rex_b, 0xb8 | low]);
-            self.bytes(&value.to_le_bytes());
+            let [a, b, c, d, e, f, g, h] = value.to_le_bytes();
+            self.bytes(&[0x48 | rex_b, 0xb8 | low, a, b, c, d, e, f, g, h]);
         }
     }
 
@@ -238,8 +265,8 @@ impl Asm<'_> {
             self.bytes(&[0xeb, d as u8]);
         } else {
             let at = self.here() + 1;
-            self.bytes(&[0xe9]);
-            self.bytes(&displacement(at, to));
+            let [a, b, c, d] = displacement(at, to);
+            self.bytes(&[0xe9, a, b, c, d]);
         }
     }
 
@@ -263,7 +290,8 @@ fn displacement(at: u32, to: u32) -> [u8; 4] {
 }
 
 /// ModRM, SIB and displacement of a memory operand (SDM 2A tables 2-2 and 2-3). `reg` is in place.
-fn memory(i: &mut Insn, reg: u8, a: Address) {
+#[inline(always)]
+fn memory(i: &mut Piece, reg: u8, a: Address) {
     let sib = |base: u8| match a.index {
         Some((x, scale)) => scale << 6 | (x & 7) << 3 | base & 7,
         None => 0b100 << 3 | base & 7,
@@ -272,7 +300,7 @@ fn memory(i: &mut Insn, reg: u8, a: Address) {
         // Without a base: an absolute address needs a SIB byte, or it would be RIP-relative.
         i.push(reg | 0b100);
         i.push(sib(0b101));
-        i.extend(&a.disp.to_le_bytes());
+        i.push_4(a.disp);
         return;
     };
     let short = i8::try_from(a.disp);
@@ -291,6 +319,6 @@ fn memory(i: &mut Insn, reg: u8, a: Address) {
     match (mode, short) {
         (0, _) => {}
         (0x40, Ok(d)) => i.push(d as u8),
-        _ => i.extend(&a.disp.to_le_bytes()),
+        _ => i.push_4(a.disp),
     }
 }

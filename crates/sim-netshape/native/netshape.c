@@ -32,6 +32,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #if defined(__APPLE__) && !defined(NETSHAPE_HOST_TEST)
@@ -152,15 +153,80 @@ static void compile_rule(rule_t *r) {
     r->bits = bits < 0 || bits > len * 8 ? len * 8 : bits;
 }
 
-/// Whether this process is the app `id`, or an extension of it (whose own id starts with the
-/// app's). launchd names it: `UIKitApplication:<id>[...]`, or an extension's id.
+/// The path of the file open as `fd`, in `buf`; 0 when there is none to say.
+static int fd_path(int fd, char buf[PATH_MAX]) {
+#ifdef __APPLE__
+    return fcntl(fd, F_GETPATH, buf) == 0;
+#else
+    char link[40];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, buf, PATH_MAX - 1);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    return 1;
+#endif
+}
+
+typedef struct {
+    char id[256];
+    int extension; // `id` is an app extension's
+} web_app_t;
+
+/// The app whose web views' file `path` is: WebKit keeps an app's website data in the app's own data
+/// container, under `Library/WebKit/<id>/` and `Library/Caches/<id>/WebKit/`.
+static int web_app_of(const char *path, web_app_t *out) {
+    static const char app[] = "/Containers/Data/Application/", ext[] = "/Containers/Data/PluginKitPlugin/";
+    static const char data[] = "/Library/WebKit/", caches[] = "/Library/Caches/";
+    const char *box = strstr(path, app), *id;
+    out->extension = !box;
+    if (!box && !(box = strstr(path, ext))) return 0;
+    int cache = 0;
+    if ((id = strstr(box, data))) id += sizeof data - 1;
+    else if ((id = strstr(box, caches))) { id += sizeof caches - 1; cache = 1; }
+    else return 0;
+    size_t n = strcspn(id, "/");
+    if (!n || n >= sizeof out->id || !id[n] || (cache && strncmp(id + n, "/WebKit/", 8))) return 0;
+    memcpy(out->id, id, n);
+    out->id[n] = 0;
+    return strchr(out->id, '.') != NULL; // `Library/WebKit/WebsiteData/` names no app
+}
+
+// The app this process loads web pages for, when it is WebKit's networking process: it has one per app
+// with a web view, and nothing in its environment or arguments names the app (#5209). Under g_reload_lock.
+static web_app_t g_web_app;
+static int g_web_app_wanted; // the profile has a line for one app, and this process's isn't known yet
+
+/// Looks for `g_web_app` among the open files. The process opens the first of them as it starts.
+static int find_web_app(void) {
+    char path[PATH_MAX];
+    int fds = getdtablesize();
+    if (fds > 1024) fds = 1024;
+    for (int fd = 0; fd < fds; fd++) {
+        web_app_t found;
+        if (!fd_path(fd, path) || !web_app_of(path, &found)) continue;
+        g_web_app = found;
+        return 1;
+    }
+    return 0;
+}
+
+/// Whether this process is the app `id`, an extension of it (whose own id starts with the app's), or
+/// WebKit's networking process for either. launchd names the first two: `UIKitApplication:<id>[...]`, or
+/// an extension's id.
 static int is_app(const char *id) {
     static const char ui[] = "UIKitApplication:";
     const char *own = getenv("XPC_SERVICE_NAME");
     if (!own) return 0;
+    size_t n = strlen(id);
+    if (!strcmp(own, "com.apple.WebKit.Networking")) {
+        if (!g_web_app.id[0] && !find_web_app()) {
+            g_web_app_wanted = 1;
+            return 0;
+        }
+        return !strncmp(g_web_app.id, id, n) && g_web_app.id[n] == (g_web_app.extension ? '.' : 0);
+    }
     int app = !strncmp(own, ui, sizeof ui - 1);
     if (app) own += sizeof ui - 1;
-    size_t n = strlen(id);
     return !strncmp(own, id, n) && (app ? own[n] == '[' || !own[n] : own[n] == '.');
 }
 
@@ -277,7 +343,11 @@ static pthread_mutex_t g_reload_lock = PTHREAD_MUTEX_INITIALIZER; // one thread 
 #define CHECK_NS 250000000LL
 static _Atomic int64_t g_next_check;
 static _Atomic int g_loaded;
+// The file last read. Its mtime alone doesn't tell: two profiles written in one tick of the filesystem's
+// clock share it. simee swaps a profile in with a rename, so the second is another file.
 static struct timespec g_mtime;
+static ino_t g_ino;
+static off_t g_size;
 static profile_t g_base;
 
 static void publish(const profile_t *base, const rule_t *rules, int nrules) {
@@ -324,7 +394,8 @@ static void check_profile(void) {
     const char *path = getenv("SIMEE_NETSHAPE");
     struct stat st;
     if (!path || stat(path, &st) != 0) {
-        // No file: the base profile is cleared, the rules stay.
+        // No file: the base profile is cleared, the rules stay. The same file, back again, is read again.
+        g_ino = 0;
         static const profile_t none;
         if (g_base.offline || g_base.latency_ms || g_base.down_bps || g_base.up_bps || g_base.loss_pct || g_base.port_base ||
             g_base.port_count) {
@@ -333,19 +404,24 @@ static void check_profile(void) {
         }
         return;
     }
-    if (MTIME(st).tv_sec == g_mtime.tv_sec && MTIME(st).tv_nsec == g_mtime.tv_nsec) return;
-    g_mtime = MTIME(st);
-    static parser_t ps;
-    parse_begin(&ps);
+    // The lines for one app are read again once this process's app is known.
+    int found = g_web_app_wanted && find_web_app();
+    if (!found && MTIME(st).tv_sec == g_mtime.tv_sec && MTIME(st).tv_nsec == g_mtime.tv_nsec && st.st_ino == g_ino && st.st_size == g_size) return;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) {
-        char buf[1024];
-        ssize_t n;
-        while ((n = read(fd, buf, sizeof buf)) > 0 || (n < 0 && errno == EINTR))
-            if (n > 0) parse_feed(&ps, buf, (size_t)n);
-        close(fd);
-        parse_end(&ps);
-    }
+    // Not readable now (the app has no descriptor left): the profile in force stays, and the next check tries again.
+    if (fd < 0) return;
+    g_mtime = MTIME(st);
+    g_ino = st.st_ino;
+    g_size = st.st_size;
+    static parser_t ps;
+    g_web_app_wanted = 0;
+    parse_begin(&ps);
+    char buf[1024];
+    ssize_t n;
+    while ((n = read(fd, buf, sizeof buf)) > 0 || (n < 0 && errno == EINTR))
+        if (n > 0) parse_feed(&ps, buf, (size_t)n);
+    close(fd);
+    parse_end(&ps);
     install(&ps);
 }
 
@@ -1665,6 +1741,22 @@ static const struct sockaddr *my_dnssd_get_address(dnssd_getaddrinfo_result_t re
 }
 DYLD_INTERPOSE(my_dnssd_get_address, dnssd_getaddrinfo_result_get_address)
 
+/// Loads the libraries a launch names in SIMEE_INSERT (`:`-separated). On a device booted with the
+/// shaper, launchd gives every process the shaper's DYLD_INSERT_LIBRARIES in place of the launch's own
+/// (#5299), and other variables as the launch had them.
+static void load_named(const char *list) {
+    char path[PATH_MAX];
+    while (*list) {
+        size_t n = strcspn(list, ":");
+        if (n && n < sizeof path) {
+            memcpy(path, list, n);
+            path[n] = 0;
+            if (!dlopen(path, RTLD_NOW | RTLD_GLOBAL)) fprintf(stderr, "simee: %s\n", dlerror());
+        }
+        list += n + (list[n] == ':');
+    }
+}
+
 __attribute__((constructor)) static void netshape_init(void) {
     pthread_atfork(NULL, NULL, after_fork);
     atomic_store_explicit(&g_ready, 1, memory_order_release);
@@ -1678,6 +1770,8 @@ __attribute__((constructor)) static void netshape_init(void) {
             close(fd);
         }
     }
+    const char *named = getenv("SIMEE_INSERT");
+    if (named) load_named(named);
 }
 
 #endif // NETSHAPE_INJECTED

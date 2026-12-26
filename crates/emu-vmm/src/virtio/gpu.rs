@@ -71,12 +71,13 @@ mod cmd {
     pub const ERR_UNSPEC: u32 = 0x1200;
     pub const ERR_INVALID_SCANOUT_ID: u32 = 0x1202;
     pub const ERR_INVALID_RESOURCE_ID: u32 = 0x1203;
+    pub const ERR_INVALID_CONTEXT_ID: u32 = 0x1204;
     pub const ERR_INVALID_PARAMETER: u32 = 0x1205;
 }
 
 /// Where the guest sees host-visible blobs: virtio shared memory region 1, a window of `size`
-/// bytes the device maps blobs into at offsets the guest picks. Emu's own machine maps a blob's
-/// host pages into the VM at the region's guest-physical address (`HvWindow`); a vhost-user
+/// bytes the device maps blobs into at offsets the guest picks. Emu's own machines map a blob into
+/// the VM at the region's guest-physical address (`super::blob_window`); a vhost-user
 /// frontend owns the region itself and is sent the blob's fd to map (`SHMEM_MAP`).
 pub trait ShmWindow: Send + Sync {
     /// Whether [`ShmWindow::map`] needs the blob's host mapping (`stream_renderer_resource_map`).
@@ -104,32 +105,6 @@ pub trait ShmWindow: Send + Sync {
     fn forget(&self, _id: u32) {}
 }
 
-/// The host-visible region of emu's own machine: blobs mapped into the VM at `base + offset`.
-#[cfg(boots)]
-pub struct HvWindow {
-    pub base: u64,
-    /// The VM's stage-2 granule in bytes: 4 KiB on macOS 26, 16 KiB before; under KVM the host
-    /// kernel's page size (4, 16 or 64 KiB).
-    pub page: u32,
-}
-
-#[cfg(boots)]
-impl ShmWindow for HvWindow {
-    fn map(&self, _id: u32, host: Option<HostRange>, offset: u64, _len: usize) -> Result<(), String> {
-        let host = host.ok_or("no host mapping")?;
-        crate::hv::map_raw(host, self.base + offset)
-            .map_err(|e| format!("{}: {e}", if cfg!(target_os = "linux") { "KVM memory slot" } else { "hv_vm_map" }))
-    }
-
-    fn unmap(&self, offset: u64, len: usize) -> Result<(), String> {
-        crate::hv::unmap_raw(self.base + offset, len).map_err(|e| e.to_string())
-    }
-
-    fn page(&self) -> u32 {
-        self.page
-    }
-}
-
 pub struct GpuConfig {
     pub width: u32,
     pub height: u32,
@@ -139,6 +114,8 @@ pub struct GpuConfig {
     pub shm: (u64, u64),
     /// How blobs get into that region.
     pub window: Arc<dyn ShmWindow>,
+    /// The pages the guest maps that region in.
+    pub pages: emu_gfxstream::capset::GuestPages,
     pub display: Arc<dyn DisplaySink>,
     /// Timing of each activation on stderr (`-verbose`): the last boot's release, the first
     /// command and the first fence.
@@ -334,6 +311,8 @@ impl VirtioDevice for Gpu {
             capsets,
             resources: HashMap::new(),
             contexts: HashSet::new(),
+            held: HashSet::new(),
+            rings: HashSet::new(),
             legacy_asg: LegacyAsg::default(),
             scanout: None,
             pending: Vec::new(),
@@ -372,12 +351,26 @@ struct Resource {
     mapped: Option<(u64, usize)>,
     /// The context that created this blob; None for other resources.
     blob_of: Option<u32>,
-    /// A blob's size, as the guest created it.
+    /// A blob's size, as the guest created it: whole pages ([`whole_pages`]).
     blob_size: u64,
+    /// The blob's memory is the renderer's own ring blob (blob id 0), which a render thread's ring
+    /// can live in: the renderer keeps it until the thread has ended.
+    ring_blob: bool,
     /// A custom buffer's guest backing (`addr`, `len`), kept since the device may write it: the
-    /// response page of address-space graphics the old way ([`legacy_asg`]). Other resources
-    /// keep none.
+    /// response page of address-space graphics the old way ([`legacy_asg`]), or a process pipe's
+    /// answer ([`PROCESS_PIPE`]). Other resources keep none.
     custom_backing: Option<Vec<(u64, u32)>>,
+    /// The guest opened its process pipe on this buffer.
+    process_pipe: bool,
+}
+
+/// Whether a blob of `size` bytes is a whole number of guest pages, the unit blobs are mapped into
+/// the guest in. Linux guests send whole pages: the
+/// driver rounds a blob up before it asks for one (`virtio_gpu_vram_create`,
+/// `virtio_gpu_object_create`), and where it doesn't (Android's 5.10 module) the GEM object it makes
+/// first asserts it (`drm_gem_private_object_init`).
+fn whole_pages(size: u64) -> bool {
+    size.is_multiple_of(u64::from(emu_gfxstream::capset::GUEST_PAGE))
 }
 
 /// `RESOURCE_CREATE_3D` of a custom buffer (`PIPE_BUFFER`, `VIRGL_BIND_CUSTOM`): a pipe or
@@ -386,6 +379,38 @@ fn is_custom_buffer(target: u32, bind: u32) -> bool {
     const PIPE_BUFFER: u32 = 0;
     const VIRGL_BIND_CUSTOM: u32 = 1 << 17;
     target == PIPE_BUFFER && bind == VIRGL_BIND_CUSTOM
+}
+
+/// What a guest process writes on a custom buffer to open its process pipe over virtio-gpu. It then
+/// writes a confirm word and reads 8 bytes: the number every thread of the process sends the renderer
+/// (`rcSetPuid`) as the owner of the GL objects it makes.
+///
+/// Over virtio-gpu the renderer frees what owner N has when context N is destroyed, so the device
+/// answers with the context the pipe is on. The guest opens its pipe once, with its first GL
+/// connection, and keeps the buffer mapped, so that context lasts until the process has ended. The
+/// renderers' own answers don't fit:
+/// - Google's 37.3.10 gives a count of its own from 1, so a process it numbered N drew black when
+///   another process's context N went (#5285).
+/// - gfxstream since 3e2c11b7 gives -1, which `rcSetPuid` ignores. Each thread's context then owns
+///   what the thread made, and on API 33, where each GL thread has a context, a GL context or
+///   surface was gone when the thread that made it ended, though another thread drew with it (#5288).
+const PROCESS_PIPE: &[u8] = b"pipe:GLProcessPipe\0";
+
+/// Whether guest backing `backing` starts with `bytes`, across its entries.
+fn starts_with(mem: &GuestRam, backing: &[(u64, u32)], bytes: &[u8]) -> bool {
+    let mut rest = bytes;
+    for &(addr, len) in backing {
+        if rest.is_empty() {
+            break;
+        }
+        let (want, after) = rest.split_at(rest.len().min(len as usize));
+        let mut got = vec![0u8; want.len()];
+        if mem.read(addr, &mut got).is_err() || got != want {
+            return false;
+        }
+        rest = after;
+    }
+    rest.is_empty()
 }
 
 /// Writes `words` (little-endian) at the start of guest backing `backing`, across its entries.
@@ -476,39 +501,53 @@ fn unmap_all(
 /// What a reset gives back to the renderer, in the order it does. The guest's mappings of blobs
 /// (resource, guest physical address, length) go at once, so the guest never reaches memory the
 /// renderer frees. The rest waits for the device's next activation ([`Leftovers`]): the
-/// resources, whose iovecs point into guest RAM a machine reset frees, before the contexts, since
-/// an unref detaches the resource from the contexts it is attached to; then the contexts, whose
-/// ids and per-process renderer state (render threads, Vulkan instances) would otherwise outlive
-/// the boot, and make the next boot's contexts of the same ids fail ("Failed to create process
-/// resource"), leaving it without graphics. Each list is sorted.
+/// rings, each detached from its context, which ends its render thread while the ring's memory is
+/// still there; the resources before the contexts, since an unref detaches the resource from the
+/// contexts it is attached to; then the contexts, whose ids and per-process renderer state (render
+/// threads, Vulkan instances) would otherwise outlive the boot, and make the next boot's contexts of
+/// the same ids fail ("Failed to create process resource"), leaving it without graphics. Each list is
+/// sorted.
 #[derive(Debug, Default, PartialEq)]
 struct Release {
     unmap: Vec<(u32, u64, usize)>,
+    rings: Vec<(u32, u32)>,
     resources: Vec<u32>,
     contexts: Vec<u32>,
 }
 
-/// Resources and contexts a reset left in the renderer, released when a GPU device next
+/// Rings, resources and contexts a reset left in the renderer, released when a GPU device next
 /// activates (on its worker, before the guest's first command), not at the reset. Destroying a
 /// context hands its Vulkan instances to the renderer's cleanup thread; at a shutdown the process
 /// then exits while that thread is still destroying them, racing the renderer's static
 /// destructors (a SIGSEGV at exit, in one of four stops). A reset is followed by an activation; a
 /// shutdown never is.
-static LEFTOVERS: Mutex<Leftovers> = Mutex::new(Leftovers { mapped: Vec::new(), resources: Vec::new(), contexts: Vec::new() });
+///
+/// None of it needs the last guest's RAM, so the RAM goes at the reset: [`Worker::teardown`]
+/// detaches every resource's backing, and a render thread that is copying to or from guest memory
+/// holds that memory itself (`emu_gfxstream::DmaTranslator`). Holding the RAM here instead would
+/// keep two guests' worth until the next boot's driver starts, and `context_destroy` wouldn't say
+/// when to let it go: the renderer ends a detached ring's thread on its cleanup thread, later.
+static LEFTOVERS: Mutex<Leftovers> =
+    Mutex::new(Leftovers { mapped: Vec::new(), rings: Vec::new(), resources: Vec::new(), contexts: Vec::new() });
 
 #[derive(Debug, Default, PartialEq)]
 struct Leftovers {
     /// Mappings the reset couldn't remove from the guest (resource, offset, length): tried again
     /// before anything is released.
     mapped: Vec<(u32, u64, usize)>,
+    /// Address-space graphics rings (context, resource).
+    rings: Vec<(u32, u32)>,
     resources: Vec<u32>,
     contexts: Vec<u32>,
 }
 
 impl Leftovers {
-    /// Keeps `r`'s resources and contexts, and the mappings that wouldn't go, for the next release.
+    /// Keeps `r`'s rings, resources and contexts, and the mappings that wouldn't go, for the next release.
     fn keep(&mut self, r: Release) {
         self.mapped.extend(r.unmap);
+        self.rings.extend(r.rings);
+        self.rings.sort_unstable();
+        self.rings.dedup();
         self.resources.extend(r.resources);
         self.contexts.extend(r.contexts);
         for v in [&mut self.resources, &mut self.contexts] {
@@ -555,9 +594,9 @@ fn created(id: u32) {
     let _ = WATCHED.compare_exchange(id, 0, Ordering::Relaxed, Ordering::Relaxed);
 }
 
-/// Empties the device's resource and context tables into a [`Release`].
-fn release_all(resources: &mut HashMap<u32, Resource>, contexts: &mut HashSet<u32>) -> Release {
-    let mut r = Release::default();
+/// Empties the device's ring, resource and context tables into a [`Release`].
+fn release_all(rings: &mut HashSet<(u32, u32)>, resources: &mut HashMap<u32, Resource>, contexts: &mut HashSet<u32>) -> Release {
+    let mut r = Release { rings: rings.drain().collect(), ..Default::default() };
     for (id, res) in resources.drain() {
         if let Some((ipa, len)) = res.mapped {
             r.unmap.push((id, ipa, len));
@@ -566,6 +605,7 @@ fn release_all(resources: &mut HashMap<u32, Resource>, contexts: &mut HashSet<u3
     }
     r.contexts.extend(contexts.drain());
     r.unmap.sort_unstable();
+    r.rings.sort_unstable();
     r.contexts.sort_unstable();
     r.resources.sort_unstable();
     r
@@ -610,9 +650,9 @@ impl Hdr {
     }
 }
 
-/// `EMU_GPU_TRACE=1` logs every command, fence creation and fence signal, and each blob mapping,
+/// `EMU_GPU_TRACE=1` logs every command, fence creation and fence signal, and each blob or direct mapping,
 /// to stderr.
-fn trace() -> bool {
+pub(crate) fn trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("EMU_GPU_TRACE").is_some())
 }
@@ -683,6 +723,13 @@ struct Worker {
     resources: HashMap<u32, Resource>,
     /// Contexts the guest created and hasn't destroyed.
     contexts: HashSet<u32>,
+    /// Contexts of the last boot that [`Leftovers::hold`] kept: their ids aren't this guest's to
+    /// create, use or destroy.
+    held: HashSet<u32>,
+    /// Address-space graphics rings (context, resource), each with a render thread, which
+    /// ends when the resource leaves the context, or with the context. The device detaches each
+    /// before its resource goes.
+    rings: HashSet<(u32, u32)>,
     /// Contexts that set up address-space graphics the way API 31–33 guests do.
     legacy_asg: LegacyAsg,
     scanout: Option<Scanout>,
@@ -735,9 +782,10 @@ impl Worker {
     }
 
     /// Empties the device once the fences the guest still waits on have signaled or
-    /// [`FENCE_SETTLE`] has passed: removes the guest's blob mappings and leaves its resources and
-    /// contexts for the next activation ([`Release`]). Writes nothing to guest memory: after a
-    /// reset the rings are no longer the device's.
+    /// [`FENCE_SETTLE`] has passed: removes the guest's blob mappings, takes its memory back from
+    /// every resource (the machine may free it next) and leaves its rings, resources and contexts for
+    /// the next activation ([`Release`]). Writes nothing to guest memory: after a reset the
+    /// virtqueues are no longer the device's.
     fn teardown(&mut self, rx: &Receiver<Event>) {
         let t = Instant::now();
         let waited = self.pending.len();
@@ -753,7 +801,10 @@ impl Worker {
         self.pending.clear();
         self.scanout = None;
         let r = &self.cfg.renderer;
-        let mut release = release_all(&mut self.resources, &mut self.contexts);
+        let mut release = release_all(&mut self.rings, &mut self.resources, &mut self.contexts);
+        for &id in &release.resources {
+            r.detach_backing(id);
+        }
         self.legacy_asg.clear();
         let mappings = release.unmap.len();
         let unmap = |offset, len| self.cfg.window.unmap_stopping(offset, len);
@@ -782,8 +833,16 @@ impl Worker {
         let unmap = |offset, len| self.cfg.window.unmap(offset, len);
         let mapped = unmap_all(std::mem::take(&mut left.mapped), unmap, |id| drop(r.unmap(id)));
         let (kept, live) = left.hold(&mapped);
+        self.held = kept.contexts.iter().copied().collect();
         *leftovers() = kept;
         self.resources.extend(live);
+        for (ctx, id) in std::mem::take(&mut left.rings) {
+            if self.resources.contains_key(&id) {
+                self.rings.insert((ctx, id)); // ends with the resource, which the guest still has
+            } else {
+                r.ctx_detach_resource(ctx, id);
+            }
+        }
         for &id in &left.resources {
             r.resource_unref(id);
         }
@@ -943,6 +1002,9 @@ impl Worker {
         if creates_over(h.typ, req, &self.resources) {
             return cmd::ERR_INVALID_RESOURCE_ID;
         }
+        if self.held.contains(&h.ctx_id) {
+            return cmd::ERR_INVALID_CONTEXT_ID;
+        }
         let r = &self.cfg.renderer;
         let ok = cmd::OK_NODATA;
         let or = |res: Result<(), emu_gfxstream::Error>, err: u32| if res.is_ok() { ok } else { err };
@@ -969,9 +1031,12 @@ impl Worker {
                 }
             }
             cmd::GET_CAPSET => {
-                body.extend_from_slice(&r.capset(le32(req, 24), le32(req, 28), self.cfg.window.page()));
+                body.extend_from_slice(&r.capset(le32(req, 24), le32(req, 28), self.cfg.window.page(), self.cfg.pages));
                 cmd::OK_CAPSET
             }
+            // One context per id at a time, as the guest's driver has it: it gives an id out again
+            // only after its destroy.
+            cmd::CTX_CREATE if self.contexts.contains(&h.ctx_id) => cmd::ERR_INVALID_CONTEXT_ID,
             cmd::CTX_CREATE => {
                 let nlen = (le32(req, 24) as usize).min(64);
                 let init = le32(req, 28);
@@ -985,6 +1050,7 @@ impl Worker {
             cmd::CTX_DESTROY => {
                 self.contexts.remove(&h.ctx_id);
                 self.legacy_asg.destroy(h.ctx_id);
+                self.rings.retain(|&(ctx, _)| ctx != h.ctx_id);
                 r.context_destroy(h.ctx_id);
                 ok
             }
@@ -993,7 +1059,9 @@ impl Worker {
                 ok
             }
             cmd::CTX_DETACH_RESOURCE => {
-                r.ctx_detach_resource(h.ctx_id, le32(req, 24));
+                let id = le32(req, 24);
+                self.rings.remove(&(h.ctx_id, id));
+                r.ctx_detach_resource(h.ctx_id, id);
                 ok
             }
             cmd::RESOURCE_CREATE_2D => {
@@ -1043,6 +1111,9 @@ impl Worker {
                     }
                 }
                 self.legacy_asg.unref(id);
+                for (ctx, _) in self.rings.extract_if(|&(_, res)| res == id) {
+                    r.ctx_detach_resource(ctx, id);
+                }
                 if self.resources.remove(&id).is_some() {
                     self.cfg.window.forget(id);
                     if self.scanout.is_some_and(|s| s.resource == id) {
@@ -1080,12 +1151,24 @@ impl Worker {
                 let offset = le64(req, 48);
                 let (id, level, stride, layer_stride) = (le32(req, 56), le32(req, 60), le32(req, 64), le32(req, 68));
                 let res = if h.typ == cmd::TRANSFER_TO_HOST_3D {
+                    if (b.x, b.w as usize) == (0, PROCESS_PIPE.len())
+                        && let Some(res) = self.resources.get_mut(&id)
+                        && res.custom_backing.as_deref().is_some_and(|page| starts_with(&self.mem, page, PROCESS_PIPE))
+                    {
+                        res.process_pipe = true;
+                    }
                     r.transfer_write(id, h.ctx_id, level, stride, layer_stride, b, offset)
                 } else {
                     let read = r.transfer_read(id, h.ctx_id, level, stride, layer_stride, b, offset, &[]);
                     // The renderer wrote the resource's guest memory itself, also when it failed halfway.
                     if self.mem.reports_writes() {
                         r.attached(id).into_iter().for_each(|range| self.mem.wrote_host(range));
+                    }
+                    let process_pipe = self.resources.get(&id).filter(|res| res.process_pipe && (b.x, b.w) == (0, 8));
+                    if let (Ok(()), Some(page)) = (&read, process_pipe.and_then(|res| res.custom_backing.as_deref()))
+                        && !write_words(&self.mem, page, &[h.ctx_id, 0])
+                    {
+                        return cmd::ERR_INVALID_RESOURCE_ID;
                     }
                     read
                 };
@@ -1101,6 +1184,7 @@ impl Worker {
                 let ctx_blob = |id: u32| resources.get(&id).is_some_and(|res| res.blob_of == Some(h.ctx_id));
                 match self.legacy_asg.submit(h.ctx_id, buf, ctx_blob) {
                     legacy_asg::Submit::Pass => or(r.submit(h.ctx_id, buf), cmd::ERR_UNSPEC),
+                    legacy_asg::Submit::Create { resource } => self.create_ring(h.ctx_id, resource, buf),
                     legacy_asg::Submit::Done => ok,
                     legacy_asg::Submit::Respond { resource, words } => {
                         let page = self.resources.get(&resource).and_then(|res| res.custom_backing.as_deref());
@@ -1115,6 +1199,10 @@ impl Worker {
             cmd::RESOURCE_CREATE_BLOB => {
                 let (id, blob_mem, blob_flags, n) = (le32(req, 24), le32(req, 28), le32(req, 32), le32(req, 36));
                 let (blob_id, size) = (le64(req, 40), le64(req, 48));
+                if !whole_pages(size) {
+                    eprintln!("emu: gpu: create_blob {id}: {size} bytes isn't whole pages");
+                    return cmd::ERR_INVALID_PARAMETER;
+                }
                 let Some(backing) = self.backing(req, 56, n) else { return cmd::ERR_INVALID_PARAMETER };
                 // An API 31–33 guest's ring, by the host memory id it was given: the renderer's
                 // ring blob (blob id 0), then the new protocol's create for it.
@@ -1123,12 +1211,12 @@ impl Worker {
                 match r.create_blob(h.ctx_id, id, blob_mem, blob_flags, blob_id, size, backing) {
                     Ok(()) => {
                         created(id);
-                        self.resources.insert(id, Resource { blob_of: Some(h.ctx_id), blob_size: size, ..Default::default() });
+                        let blob = Resource { blob_of: Some(h.ctx_id), blob_size: size, ring_blob: blob_id == 0, ..Default::default() };
+                        self.resources.insert(id, blob);
                         if ring {
-                            let mut create = asg_command(legacy_asg::OP_CREATE, id);
-                            if let Err(e) = r.submit(h.ctx_id, &mut create) {
-                                eprintln!("emu: gpu: address-space graphics ring {id} on context {}: {e}", h.ctx_id);
-                                return cmd::ERR_UNSPEC;
+                            let created = self.create_ring(h.ctx_id, id, &mut asg_command(legacy_asg::OP_CREATE, id));
+                            if created != ok {
+                                return created;
                             }
                             self.legacy_asg.ring_created(h.ctx_id, id);
                         }
@@ -1187,6 +1275,28 @@ impl Worker {
         }
     }
 
+    /// Has the renderer start a render thread on ring blob `resource` for context `ctx`, with the
+    /// guest's `create` for it. A context has one ring on a blob at a time, and the blob is a
+    /// ring blob with room for a ring.
+    fn create_ring(&mut self, ctx: u32, resource: u32, create: &mut [u8]) -> u32 {
+        const RING: u64 = legacy_asg::RING_STORAGE + legacy_asg::BUFFER;
+        let refused = if self.resources.get(&resource).is_none_or(|res| !res.ring_blob || res.blob_size < RING) {
+            "not a ring blob of a ring's size".to_owned()
+        } else if self.rings.contains(&(ctx, resource)) {
+            "it has one".to_owned()
+        } else {
+            match self.cfg.renderer.submit(ctx, create) {
+                Ok(()) => {
+                    self.rings.insert((ctx, resource));
+                    return cmd::OK_NODATA;
+                }
+                Err(e) => e.to_string(),
+            }
+        };
+        eprintln!("emu: gpu: address-space graphics ring {resource} on context {ctx}: {refused}");
+        cmd::ERR_UNSPEC
+    }
+
     fn create(&mut self, id: u32, args: ResourceCreateArgs, width: u32, height: u32, format: u32) -> u32 {
         match self.cfg.renderer.resource_create(args, &[]) {
             Ok(()) => {
@@ -1220,14 +1330,14 @@ impl Worker {
             None
         };
         let size = self.cfg.shm.1;
-        let len = (host.map_or(res.blob_size as usize, |h| h.len())).div_ceil(4096) * 4096;
-        if len == 0 || offset.checked_add(len as u64).is_none_or(|end| end > size) {
+        // Whole pages since its creation; the renderer's own answer is held to the same.
+        let len = host.map_or(res.blob_size as usize, |h| h.len());
+        if len == 0 || !whole_pages(len as u64) || offset.checked_add(len as u64).is_none_or(|end| end > size) {
             let _ = r.unmap(id);
             return cmd::ERR_INVALID_PARAMETER;
         }
         // `host` stays mapped until we unmap it (RESOURCE_UNMAP_BLOB / UNREF / teardown).
-        let range = host.map(|h| emu_gfxstream::page_range(h, len));
-        if let Err(e) = self.cfg.window.map(id, range, offset, len) {
+        if let Err(e) = self.cfg.window.map(id, host, offset, len) {
             eprintln!("emu: gpu: map blob {id} at +{offset:#x} ({len:#x} bytes): {e}");
             let _ = r.unmap(id);
             return cmd::ERR_UNSPEC;
@@ -1237,7 +1347,7 @@ impl Worker {
         if trace() {
             // Where the guest's view of the blob comes from on the host, and the caching it maps
             // it with: what to compare when a guest reads stale or misplaced blob contents (#1133).
-            let at = range.map_or(0, |h| h.as_ptr() as usize);
+            let at = host.map_or(0, |h| h.as_ptr() as usize);
             eprintln!("gpu: map blob {id} at +{offset:#x} ({len:#x} bytes) from host {at:#x}, caching {info}");
         }
         body.extend_from_slice(&info.to_le_bytes());
@@ -1390,17 +1500,19 @@ mod tests {
             (1, Resource::default()),
         ]);
         let mut contexts = HashSet::from([4, 2]);
-        let r = release_all(&mut resources, &mut contexts);
+        let mut rings = HashSet::from([(4, 9), (2, 3)]);
+        let r = release_all(&mut rings, &mut resources, &mut contexts);
         assert_eq!(
             r,
             Release {
                 unmap: vec![(3, 0x2_0000_0000, 0x4000), (9, 0x2_0001_0000, 0x1000)],
+                rings: vec![(2, 3), (4, 9)],
                 resources: vec![1, 3, 7, 9],
                 contexts: vec![2, 4],
             }
         );
-        assert!(resources.is_empty() && contexts.is_empty(), "the next boot starts empty");
-        assert_eq!(release_all(&mut resources, &mut contexts), Release::default(), "a second reset has nothing to give back");
+        assert!(rings.is_empty() && resources.is_empty() && contexts.is_empty(), "the next boot starts empty");
+        assert_eq!(release_all(&mut rings, &mut resources, &mut contexts), Release::default(), "a second reset has nothing to give back");
     }
 
     /// A window whose hypervisor refuses to unmap while `.0`.
@@ -1437,7 +1549,7 @@ mod tests {
         assert_eq!((still.as_slice(), unmapped.as_slice()), (&[(3, 0x1000, 0x4000)][..], &[9][..]));
 
         let mut left = Leftovers::default();
-        left.keep(Release { unmap: still, resources: vec![1, 3, 9], contexts: vec![2, 4] });
+        left.keep(Release { unmap: still, resources: vec![1, 3, 9], contexts: vec![2, 4], ..Default::default() });
         assert_eq!(left.mapped, [(3, 0x1000, 0x4000)], "tried again at the next activation");
         // Refused again: its resource is live in the next boot, and no context ends.
         let mapped = std::mem::take(&mut left.mapped);
@@ -1480,7 +1592,7 @@ mod tests {
         assert_eq!(live.mapped, Some((0x2_0000_0000, 0x4000)), "with the mapping its unref removes");
         assert!(creates.iter().all(|&typ| !creates_over(typ, &req(3), &resources)), "free after its unref");
         resources.insert(3, live);
-        let release = release_all(&mut resources, &mut HashSet::new());
+        let release = release_all(&mut HashSet::new(), &mut resources, &mut HashSet::new());
         assert_eq!(release.unmap, [(3, 0x2_0000_0000, 0x4000)]);
         assert!(creates.iter().all(|&typ| !creates_over(typ, &req(3), &resources)), "free after a reset");
     }
@@ -1501,11 +1613,11 @@ mod tests {
     #[test]
     fn leftovers_wait_for_the_next_activation_and_are_released_once() {
         let mut left = Leftovers::default();
-        left.keep(Release { unmap: vec![], resources: vec![1, 3], contexts: vec![2] });
+        left.keep(Release { rings: vec![(2, 3)], resources: vec![1, 3], contexts: vec![2], ..Default::default() });
         // A second reset before any activation (a driver reset, then the machine's): kept too,
         // each id once.
-        left.keep(Release { unmap: vec![], resources: vec![3, 5], contexts: vec![4, 2] });
-        assert_eq!(left, Leftovers { resources: vec![1, 3, 5], contexts: vec![2, 4], ..Default::default() });
+        left.keep(Release { rings: vec![(4, 5), (2, 3)], resources: vec![3, 5], contexts: vec![4, 2], ..Default::default() });
+        assert_eq!(left, Leftovers { rings: vec![(2, 3), (4, 5)], resources: vec![1, 3, 5], contexts: vec![2, 4], ..Default::default() });
         // The activation takes them all; the one after has nothing to release.
         assert_eq!(std::mem::take(&mut left).contexts, [2, 4]);
         assert_eq!(left, Leftovers::default());
@@ -1532,6 +1644,274 @@ mod tests {
         assert!(old_rx.try_recv().is_err());
         unroute_fences(new);
         assert!(fence_sink().is_none());
+    }
+
+    use emu_gfxstream::fake;
+
+    /// A ring blob's size, as every guest asks for it.
+    const RING_BLOB: u64 = legacy_asg::RING_STORAGE + legacy_asg::BUFFER;
+
+    /// The worker of a device on the fake renderer, whose books are the test thread's. Requests go
+    /// straight to [`Worker::handle`]; no queue is served.
+    fn worker(window: Arc<dyn ShmWindow>) -> Worker {
+        let queue = Driver::new(8).cfg;
+        let cfg = GpuConfig {
+            width: 720,
+            height: 1280,
+            renderer: Arc::new(fake::renderer()),
+            shm: (0x2_0000_0000, 1 << 30),
+            window,
+            pages: Default::default(),
+            display: Arc::new(crate::display::FrameStore::default()),
+            verbose: false,
+        };
+        Worker {
+            mem: Arc::new(ram()),
+            irq: Arc::new(Interrupt::new(Arc::new(crate::irq::TestLine::default()))),
+            ctrl: Queue::new(queue, false),
+            cursor: None,
+            cfg: Arc::new(cfg),
+            capsets: Vec::new(),
+            resources: HashMap::new(),
+            contexts: HashSet::new(),
+            held: HashSet::new(),
+            rings: HashSet::new(),
+            legacy_asg: LegacyAsg::default(),
+            scanout: None,
+            pending: Vec::new(),
+            fence_ids: FenceIds::after(&LAST_FENCE_ID),
+            timing: Timing::new(),
+            req: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
+    fn window() -> Arc<Refusing> {
+        Arc::new(Refusing(false.into()))
+    }
+
+    impl Worker {
+        /// Runs command `typ` of context `ctx`, with `words` after the header.
+        fn ask(&mut self, typ: u32, ctx: u32, words: &[u32]) -> u32 {
+            let mut req = [0u32; 6].iter().chain(words).flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+            req[..4].copy_from_slice(&typ.to_le_bytes());
+            req[16..20].copy_from_slice(&ctx.to_le_bytes());
+            let h = Hdr::parse(&req).expect("header");
+            self.handle(&h, &mut req, &mut Vec::new())
+        }
+
+        /// `RESOURCE_CREATE_BLOB` in host memory, mappable.
+        fn blob(&mut self, ctx: u32, id: u32, blob_id: u64, size: u64) -> u32 {
+            let halves = |v: u64| [v as u32, (v >> 32) as u32];
+            let ([id_lo, id_hi], [size_lo, size_hi]) = (halves(blob_id), halves(size));
+            self.ask(cmd::RESOURCE_CREATE_BLOB, ctx, &[id, 2, 1, 0, id_lo, id_hi, size_lo, size_hi])
+        }
+
+        fn submit(&mut self, ctx: u32, words: &[u32]) -> u32 {
+            let mut all = vec![words.len() as u32 * 4, 0];
+            all.extend(words);
+            self.ask(cmd::SUBMIT_3D, ctx, &all)
+        }
+
+        /// A context with a ring, as API 34 and newer guests make it.
+        fn ringed(&mut self, ctx: u32, id: u32) {
+            assert_eq!(self.ask(cmd::CTX_CREATE, ctx, &[0, 0]), cmd::OK_NODATA);
+            assert_eq!(self.blob(ctx, id, 0, RING_BLOB), cmd::OK_NODATA);
+            assert_eq!(self.ask(cmd::CTX_ATTACH_RESOURCE, ctx, &[id, 0]), cmd::OK_NODATA);
+            assert_eq!(self.submit(ctx, &[legacy_asg::OP_CREATE, id]), cmd::OK_NODATA);
+        }
+    }
+
+    #[test]
+    fn a_guests_ring_lives_and_goes_with_its_blob() {
+        let mut w = worker(window());
+        w.ringed(1, 10);
+        w.ringed(2, 11);
+        assert_eq!((fake::render_threads(), w.rings.len()), (2, 2));
+        // The way Linux lets one go: detach, unref. Its id and its pair can be used again.
+        assert_eq!(w.ask(cmd::CTX_DETACH_RESOURCE, 1, &[10, 0]), cmd::OK_NODATA);
+        assert_eq!((fake::render_threads(), w.rings.len()), (1, 1));
+        assert_eq!(w.ask(cmd::RESOURCE_UNREF, 0, &[10, 0]), cmd::OK_NODATA);
+        assert_eq!(w.blob(1, 10, 0, RING_BLOB), cmd::OK_NODATA);
+        assert_eq!(w.submit(1, &[legacy_asg::OP_CREATE, 10]), cmd::OK_NODATA);
+        // A context's end is its rings' too, and frees its id.
+        assert_eq!(w.ask(cmd::CTX_DESTROY, 2, &[]), cmd::OK_NODATA);
+        assert_eq!((fake::render_threads(), w.rings.len()), (1, 1));
+        assert_eq!(w.ask(cmd::CTX_CREATE, 2, &[0, 0]), cmd::OK_NODATA);
+        assert_eq!(fake::stray_render_threads(), 0);
+    }
+
+    #[test]
+    fn an_android_13_guests_ring_is_kept_track_of_too() {
+        let mut w = worker(window());
+        w.ask(cmd::CTX_CREATE, 1, &[0, 0]);
+        assert_eq!(w.submit(1, &[legacy_asg::OP_CREATE, 10]), cmd::OK_NODATA, "create with subdevice");
+        assert_eq!(fake::render_threads(), 0, "no blob yet");
+        // The device makes the ring with the blob, before the guest attaches it.
+        assert_eq!(w.blob(1, 12, legacy_asg::hostmem_id(1), RING_BLOB), cmd::OK_NODATA);
+        assert_eq!(w.rings, HashSet::from([(1, 12)]));
+        assert_eq!(w.ask(cmd::RESOURCE_UNREF, 0, &[12, 0]), cmd::OK_NODATA);
+        assert_eq!((fake::render_threads(), w.rings.len()), (0, 0));
+    }
+
+    #[test]
+    fn a_process_pipe_over_virtio_gpu_answers_with_its_context() {
+        let mut w = worker(window());
+        w.ask(cmd::CTX_CREATE, 5, &[0, 0]);
+        w.ask(cmd::CTX_CREATE, 6, &[0, 0]);
+        // Buffer 20 is another process's.
+        let ctx = |id: u32| if id == 20 { 6 } else { 5 };
+        // A buffer in two pieces, which the pipe's name and its answer both straddle.
+        let page = [(RAM_BASE + 0x5000, 3u32), (RAM_BASE + 0x9000, 4093)];
+        let mut buffer = |id: u32, bind: u32| {
+            assert_eq!(w.ask(cmd::RESOURCE_CREATE_3D, ctx(id), &[id, 0, 64, bind, 4096, 1, 1, 0, 0, 0, 0, 0]), cmd::OK_NODATA);
+            let list: Vec<u32> = page.iter().flat_map(|&(at, len)| [at as u32, (at >> 32) as u32, len, 0]).collect();
+            assert_eq!(w.ask(cmd::RESOURCE_ATTACH_BACKING, 0, &[&[id, 2][..], &list].concat()), cmd::OK_NODATA);
+        };
+        let custom = 1 << 17;
+        buffer(10, custom);
+        buffer(11, custom);
+        buffer(12, 2);
+        buffer(20, custom);
+        let transfer = |w: &mut Worker, typ: u32, id: u32, len: usize| {
+            assert_eq!(w.ask(typ, ctx(id), &[0, 0, 0, len as u32, 1, 1, 0, 0, id, 0, 0, 0]), cmd::OK_NODATA);
+        };
+        let put = |w: &Worker, bytes: &[u8]| {
+            let (first, rest) = bytes.split_at(3);
+            w.mem.write(page[0].0, first).expect("first");
+            w.mem.write(page[1].0, rest).expect("rest");
+        };
+        let send = |w: &mut Worker, id: u32, bytes: &[u8]| {
+            put(w, bytes);
+            transfer(w, cmd::TRANSFER_TO_HOST_3D, id, bytes.len());
+        };
+        // The answer, where the renderer (which writes nothing here) left its own number, 7.
+        let answer = |w: &mut Worker, id: u32, len: usize| {
+            put(w, &7u64.to_le_bytes());
+            transfer(w, cmd::TRANSFER_FROM_HOST_3D, id, len);
+            let mut got = [0u8; 8];
+            w.mem.read(page[0].0, &mut got[..3]).expect("first");
+            w.mem.read(page[1].0, &mut got[3..]).expect("rest");
+            u64::from_le_bytes(got)
+        };
+        for id in [10, 12, 20] {
+            send(&mut w, id, PROCESS_PIPE);
+            send(&mut w, id, &100u32.to_le_bytes());
+        }
+        send(&mut w, 11, b"pipe:opengles\0");
+        assert_eq!(answer(&mut w, 10, 8), 5, "the context the pipe is on");
+        assert_eq!(answer(&mut w, 20, 8), 6, "another process has its own");
+        assert_eq!(answer(&mut w, 11, 8), 7, "the GLES encoder's stream is the renderer's");
+        assert_eq!(answer(&mut w, 12, 8), 7, "not a pipe's buffer");
+        assert_eq!(answer(&mut w, 10, 4), 7, "not a process id");
+    }
+
+    #[test]
+    fn a_ring_ends_before_its_blob_goes_attached_or_not() {
+        let mut w = worker(window());
+        w.ask(cmd::CTX_CREATE, 1, &[0, 0]);
+        w.blob(1, 10, 0, RING_BLOB);
+        // Longer than the command, which the renderer takes as well.
+        assert_eq!(w.submit(1, &[legacy_asg::OP_CREATE, 10, 0]), cmd::OK_NODATA);
+        assert_eq!(fake::render_threads(), 1);
+        assert_eq!(w.ask(cmd::RESOURCE_UNREF, 0, &[10, 0]), cmd::OK_NODATA);
+        assert_eq!((fake::render_threads(), fake::stray_render_threads()), (0, 0));
+    }
+
+    #[test]
+    fn a_context_has_one_ring_on_a_blob() {
+        let mut w = worker(window());
+        w.ringed(1, 10);
+        for create in [&[legacy_asg::OP_CREATE, 10][..], &[legacy_asg::OP_CREATE, 10, 0]] {
+            assert_eq!(w.submit(1, create), cmd::ERR_UNSPEC);
+        }
+        assert_eq!(fake::render_threads(), 1);
+        w.ask(cmd::RESOURCE_UNREF, 0, &[10, 0]);
+        assert_eq!(fake::render_threads(), 0);
+    }
+
+    #[test]
+    fn a_ring_needs_a_ring_blob_of_its_size() {
+        let mut w = worker(window());
+        w.ask(cmd::CTX_CREATE, 1, &[0, 0]);
+        w.blob(1, 20, 0, RING_BLOB - 4096);
+        w.blob(1, 21, 7, RING_BLOB);
+        for id in [20, 21, 22] {
+            assert_eq!(w.submit(1, &[legacy_asg::OP_CREATE, id]), cmd::ERR_UNSPEC, "resource {id}");
+        }
+        assert_eq!((fake::render_threads(), w.rings.len()), (0, 0));
+        w.blob(1, 23, 0, RING_BLOB.next_multiple_of(16 << 10));
+        assert_eq!(w.submit(1, &[legacy_asg::OP_CREATE, 23]), cmd::OK_NODATA, "rounded up to 16 KiB pages");
+    }
+
+    #[test]
+    fn a_live_context_isnt_created_again() {
+        let mut w = worker(window());
+        w.ringed(1, 10);
+        assert_eq!(w.ask(cmd::CTX_CREATE, 1, &[0, 0]), cmd::ERR_INVALID_CONTEXT_ID);
+        assert_eq!(w.ask(cmd::RESOURCE_UNREF, 0, &[10, 0]), cmd::OK_NODATA);
+        assert_eq!((fake::render_threads(), fake::stray_render_threads()), (0, 0));
+        assert_eq!(w.ask(cmd::CTX_DESTROY, 1, &[]), cmd::OK_NODATA);
+        assert_eq!(w.ask(cmd::CTX_CREATE, 1, &[0, 0]), cmd::OK_NODATA);
+    }
+
+    #[test]
+    fn a_blob_is_whole_pages() {
+        let mut w = worker(window());
+        w.ask(cmd::CTX_CREATE, 1, &[0, 0]);
+        for size in [1, 4095, 4097, RING_BLOB + 8, u64::MAX] {
+            assert_eq!(w.blob(1, 5, 0, size), cmd::ERR_INVALID_PARAMETER, "{size} bytes");
+        }
+        assert!(fake::resources().is_empty() && w.resources.is_empty());
+        assert_eq!(w.blob(1, 5, 0, 3 * 4096), cmd::OK_NODATA);
+        assert_eq!(w.ask(cmd::RESOURCE_MAP_BLOB, 0, &[5, 0, 0, 0]), cmd::OK_MAP_INFO);
+        assert_eq!(w.resources[&5].mapped, Some((0, 3 * 4096)), "the blob and no more");
+    }
+
+    /// One test, since what a reset leaves is the process's ([`LEFTOVERS`]).
+    #[test]
+    fn a_reset_gives_guest_memory_back_and_the_next_boot_ends_the_rings() {
+        let (_tx, rx) = channel();
+        let mut w = worker(window());
+        w.ringed(1, 10);
+        // A ring whose blob was never attached.
+        w.blob(1, 11, 0, RING_BLOB);
+        w.submit(1, &[legacy_asg::OP_CREATE, 11]);
+        w.ask(cmd::RESOURCE_CREATE_3D, 1, &[12, 0, 0, 1 << 17, 4096, 1, 1, 1, 0, 0, 0, 0]);
+        w.ask(cmd::RESOURCE_ATTACH_BACKING, 0, &[12, 1, RAM_BASE as u32, (RAM_BASE >> 32) as u32, 4096, 0]);
+        assert_eq!(fake::backed(), [12]);
+        assert_eq!(w.cfg.renderer.backing_entries(), 1);
+        w.teardown(&rx);
+        assert!(fake::backed().is_empty(), "the machine frees guest RAM next");
+        assert_eq!(w.cfg.renderer.backing_entries(), 0);
+        assert_eq!((fake::contexts(), fake::render_threads()), (vec![1], 2), "left for the next activation");
+
+        let refusing = window();
+        let mut next = worker(refusing.clone());
+        next.release_leftovers();
+        assert_eq!((fake::resources(), fake::contexts()), (vec![], vec![]));
+        assert_eq!((fake::render_threads(), fake::stray_render_threads()), (0, 0));
+
+        // A reset that can't unmap a ring, twice: the third boot has the blob, and its context's id
+        // stays taken until the blob is gone.
+        next.ringed(1, 10);
+        assert_eq!(next.ask(cmd::RESOURCE_MAP_BLOB, 0, &[10, 0, 0, 0]), cmd::OK_MAP_INFO);
+        refusing.0.store(true, Ordering::Relaxed);
+        next.teardown(&rx);
+        let mut third = worker(refusing.clone());
+        third.release_leftovers();
+        assert_eq!((third.rings.clone(), third.held.clone()), (HashSet::from([(1, 10)]), HashSet::from([1])));
+        for (typ, words) in [(cmd::CTX_CREATE, &[0, 0][..]), (cmd::CTX_DESTROY, &[]), (cmd::CTX_ATTACH_RESOURCE, &[10, 0])] {
+            assert_eq!(third.ask(typ, 1, words), cmd::ERR_INVALID_CONTEXT_ID, "{typ:#x}");
+        }
+        assert_eq!(fake::contexts(), [1]);
+        assert_eq!(third.ask(cmd::CTX_CREATE, 2, &[0, 0]), cmd::OK_NODATA, "another id is free");
+        refusing.0.store(false, Ordering::Relaxed);
+        assert_eq!(third.ask(cmd::RESOURCE_UNREF, 0, &[10, 0]), cmd::OK_NODATA);
+        assert_eq!((fake::render_threads(), fake::stray_render_threads()), (0, 0));
+        third.teardown(&rx);
+        worker(refusing).release_leftovers();
+        assert!(fake::contexts().is_empty() && *leftovers() == Leftovers::default());
     }
 
     fn entries(list: &[(u64, u32)]) -> Vec<u8> {

@@ -852,6 +852,13 @@ fn the_java_server_budgets_masks_and_tags_as_automobile_does() {
             "tag blank skipped",
             "tag Fallback",
             "tag null",
+            "offered login asked androidx.compose.ui.semantics.testTag",
+            "offered resource_id not asked",
+            "offered sent not asked",
+            "offered wrapped asked my.TestTag",
+            "offered null not asked",
+            "offered null not asked",
+            "offered null asked androidx.compose.ui.semantics.testTag",
             "chain 101 max_depth",
             "fan 257 max_children",
             "bushy 10000 max_depth,max_nodes",
@@ -868,7 +875,9 @@ fn the_java_server_budgets_masks_and_tags_as_automobile_does() {
 }
 
 const BUDGET_HARNESS: &str = r#"
+import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 
@@ -912,6 +921,17 @@ public final class SimeeUiBudgetHarness {
         System.out.println("tag " + (SimeeUi.testTag(extras("androidx.compose.ui.semantics.testTag", "  ", "testTag", "t")).equals("t") ? "blank skipped" : "wrong"));
         System.out.println("tag " + SimeeUi.testTag(extras("a", "b", "my.TESTTAG.key", "Fallback")));
         System.out.println("tag " + SimeeUi.testTag(extras("a", "b")));
+        // Compose names the key and sends the tag to a reader that asks; with testTagsAsResourceId it is the resource id.
+        String compose = "androidx.compose.ui.semantics.testTag";
+        String shape = "androidx.compose.ui.semantics.shapeType";
+        offered(null, Arrays.asList(shape, compose), null, extras("a", "b", compose, "login"));
+        offered(null, Arrays.asList(compose), "resource_id", extras(compose, "other"));
+        offered(extras("testTag", "sent"), Arrays.asList(compose), null, extras(compose, "other"));
+        offered(null, Arrays.asList(null, "my.TestTag"), "app:id/view", extras("my.TestTag", "wrapped"));
+        offered(null, Arrays.asList(shape), null, extras(compose, "other"));
+        offered(null, null, null, extras(compose, "other"));
+        // The node went away between its read and the question.
+        offered(null, Arrays.asList(compose), null, null);
 
         // The walk over a fake tree (a node is an Integer): AutoMobile's limits, and no time limit.
         System.out.println("chain " + walk(new Chain(), 100));
@@ -963,6 +983,15 @@ public final class SimeeUiBudgetHarness {
         System.out.println("incomplete " + SimeeUi.incompleteReason(false, null) + " " + SimeeUi.incompleteReason(true, null) + " "
                 + SimeeUi.incompleteReason(false, "root_timeout") + " " + SimeeUi.incompleteReason(false, "read_busy"));
         System.out.println("text " + SimeeUi.textOf("", true) + " " + SimeeUi.textOf("abc", true).length() + " " + (int) SimeeUi.textOf("abc", true).charAt(0) + " " + SimeeUi.textOf("plain", false));
+    }
+
+    static void offered(Map<String, String> sent, List<String> offered, String rid, Map<String, String> answer) {
+        String[] asked = {null};
+        String tag = SimeeUi.testTag(sent, offered, rid, key -> {
+            asked[0] = key;
+            return answer;
+        });
+        System.out.println("offered " + tag + (asked[0] == null ? " not asked" : " asked " + asked[0]));
     }
 
     static boolean waitingForWork(StackTraceElement[] stack) {
@@ -2120,21 +2149,31 @@ fn a_connect_that_times_out_is_launched_again_within_the_budget() {
 }
 
 /// Neighboring behavior: a start with nothing but timeouts ends at its budget, says how long it
-/// tried and what to do, and keeps the server's own words.
+/// tried and what to do, and keeps the server's own words. One launch is several `adb` processes,
+/// which a busy host can take longer than a short budget to start (#5210): a budget only one
+/// launch fit in is tried again longer.
 #[cfg(unix)]
 #[test]
 fn a_connect_that_keeps_timing_out_ends_at_the_budget_and_says_how_long_it_tried() {
-    let mut d = FakeDevice::new("connect-timeouts");
-    d.adb.deadlines.ui_start = Duration::from_millis(600);
-    d.set("probe", "api 36\npushed\n");
-    d.set("log", CONNECT_TIMEOUT);
-    let started = Instant::now();
-    let err = d.adb.ui_start_with(&no_build).expect_err("never connects");
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
-    let tries = d.start_logs().len();
-    assert!(tries >= 2, "launched again while the budget lasted: {:?}", d.calls());
-    assert!(err.contains("TimeoutException") && err.contains(&format!("tried {tries} times over ")) && err.contains("`settle`"), "{err}");
-    assert!(err.contains("(a start has 600ms)"), "{err}");
+    let mut once = Vec::new();
+    for budget in [600, 5_000, 30_000].map(Duration::from_millis) {
+        let mut d = FakeDevice::new("connect-timeouts");
+        d.adb.deadlines.ui_start = budget;
+        d.set("probe", "api 36\npushed\n");
+        d.set("log", CONNECT_TIMEOUT);
+        let started = Instant::now();
+        let err = d.adb.ui_start_with(&no_build).expect_err("never connects");
+        assert!(started.elapsed() < budget + Duration::from_secs(10), "{:?}", started.elapsed());
+        let tries = d.start_logs().len();
+        assert!(err.contains("TimeoutException") && err.contains("`settle`"), "{err}");
+        assert!(err.contains(&format!("(a start has {budget:?})")), "{err}");
+        if tries >= 2 {
+            assert!(err.contains(&format!("tried {tries} times over ")), "{err}");
+            return;
+        }
+        once = d.calls();
+    }
+    panic!("launched again while the budget lasted: {once:?}");
 }
 
 /// A conflict is not a slow start: `busy` and a holder found on the device end the start at once,

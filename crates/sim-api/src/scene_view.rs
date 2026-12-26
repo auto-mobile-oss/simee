@@ -7,6 +7,7 @@
 //! a point through the desktop's own picker.
 
 use serde_json::{Value, json};
+use sim_body::body::Body;
 use sim_body::finish::{self, Choice};
 use sim_body::scene::describe::{self, Ask};
 use sim_body::scene::pick;
@@ -15,7 +16,7 @@ use sim_core::platform::Platform;
 use sim_core::renderer::{self, Pick, Request};
 
 use crate::methods::Session;
-use crate::params::{need_f64, opt_bool, opt_u64, png_result};
+use crate::params::{need_f64, opt_bool, opt_u64, png_result, str_param};
 
 pub const METHODS: &[&str] = &["scene_describe", "scene_render", "scene_locate", "scene_tap"];
 
@@ -56,6 +57,9 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
 
 pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let o = options(p)?;
+    if let Some(id) = str_param(p, "body") {
+        return of_type(method, &crate::finish::named_body(id)?, o, p);
+    }
     let (platform, device) = crate::methods::resolve(s, p)?;
     let body = crate::finish::device_body(s, platform, &device, p)?.ok_or_else(|| format!("no 3D body for `{device}`"))?;
     let hinge = describe::hinge(&body, o.hinge)?;
@@ -179,6 +183,44 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     }
 }
 
+/// `scene_describe` and `scene_render` of a device type with no device (#4335): its body in its own
+/// color, upright under the scene's camera, with dark glass. What a device has (a turn, a kept hinge
+/// angle, an environment, a frame) isn't in it.
+fn of_type(method: &str, body: &std::sync::Arc<Body>, o: Options, p: &Value) -> Result<Value, String> {
+    if p.get("device").is_some_and(|v| !v.is_null()) {
+        return Err("`body` draws a device type with no device: give `device` or `body`, not both".into());
+    }
+    if let Some(key) = ["at_ms", "set"].into_iter().find(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
+        return Err(format!("`{key}` is a device's: `body` draws a device type with no device"));
+    }
+    let scene = crate::scene::snapshot();
+    let hinge = describe::hinge(body, o.hinge)?;
+    let (finish, pose) = (body.finish, scene.camera);
+    let a = Ask { body: body.clone(), finish, pose, turn: Default::default(), size: o.size, shown: None, hinge, angles: None };
+    let solved = describe::solve(&a)?;
+    if method == "scene_describe" {
+        let mut out = describe::describe(&a, &solved);
+        out["device"] = Value::Null;
+        out["platform"] = json!(body.platform);
+        out["finish"]["choice"] = json!(Choice::Default.text());
+        out["environment"] = Value::Null;
+        out["scene_revision"] = json!(scene.revision);
+        return Ok(out);
+    }
+    if o.renderer == Request::Gpu {
+        return Err("`renderer` \"gpu\": `body` isn't drawn on the GPU yet; use \"auto\" or \"software\"".into());
+    }
+    let picture = describe::render(&a, &solved, None, o.transparent);
+    let png = sim_core::frame::encode_png(&picture)?;
+    let mut out = png_result(picture.width, picture.height, png, p)?;
+    out["device"] = Value::Null;
+    out["body"] = json!(body.id);
+    out["frame"] = json!(false);
+    out["renderer"] = json!(Pick::Software.name());
+    out["scene_revision"] = json!(scene.revision);
+    Ok(out)
+}
+
 /// One picture from the registered GPU renderer: the scene as it is now (a take of one frame at 0 s).
 fn gpu_picture(
     s: &mut Session,
@@ -275,17 +317,13 @@ fn size_of(v: &Value) -> Option<(u32, u32)> {
 /// (a device that isn't running).
 pub(crate) fn screen_frame(s: &mut Session, platform: Platform, device: &str, p: &Value) -> (Option<Frame>, Option<String>) {
     let ask = json!({"device": device, "platform": platform, "set": p.get("set")});
-    let shot = match crate::methods::dispatch(s, "screenshot", &ask) {
-        Ok(v) => v,
-        Err(e) => return (None, Some(e)),
-    };
-    match decode(&shot) {
-        Ok(f) => (Some(f), None),
+    match crate::params::shot_frame(|| crate::methods::dispatch(s, "screenshot", &ask)) {
+        Ok((_, f)) => (Some(f), None),
         Err(e) => (None, Some(e)),
     }
 }
 
-/// The frame in a `screenshot` answer's base64 `png`.
+/// The frame in an answer's base64 `png`.
 pub(crate) fn decode(shot: &Value) -> Result<Frame, String> {
     use base64::Engine as _;
     let text = shot["png"].as_str().ok_or("the screenshot came back without a PNG")?;

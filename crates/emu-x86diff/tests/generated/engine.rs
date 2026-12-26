@@ -6,16 +6,16 @@ use std::sync::{Arc, Mutex};
 
 use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId};
-use emu_x86cpu::{CpuModel, CpuState, Exception, rflags, seg, vector};
+use emu_x86cpu::{CodeMode, CpuModel, CpuState, Exception, rflags, seg, vector};
 use emu_x86dec::{Insn, Mode, Op, decode};
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
-use emu_x86interp::{By, Env, Flush, step};
+use emu_x86interp::{By, Env, Flush, Random, step};
 use emu_x86run::{Area, Blocks, CodeMemory, Left, Memory, Vector};
 use emu_x86walk::tlb::entry;
 use emu_x86walk::{Access, Operation, Outcome as Walk, Page, physical, walk};
 use simee_emu_x86diff::case::Case;
 use simee_emu_x86diff::engine::Engine;
-use simee_emu_x86diff::forms::{cpu_model, offered};
+use simee_emu_x86diff::forms::{NOT_GENERATED, cpu_model, offered};
 use simee_emu_x86diff::layout::{self, PAGE, Ram};
 use simee_emu_x86diff::outcome::{End, Outcome, Slot};
 
@@ -141,10 +141,13 @@ impl Env for Machine {
     fn flush(&mut self, _: &CpuState, _: Flush) {
         unreachable!()
     }
-    fn tsc(&mut self) -> u64 {
+    fn set_tsc_offset(&mut self, _: u64) {
         unreachable!()
     }
-    fn set_tsc_offset(&mut self, _: u64) {
+    fn random(&mut self, _: Random) -> Option<u64> {
+        unreachable!()
+    }
+    fn tsc(&mut self) -> u64 {
         unreachable!()
     }
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
@@ -195,8 +198,11 @@ impl Generated {
         let ram = Arc::new(GuestRam::new(0, layout::ram_len(1)).expect("RAM"));
         let mut memory = Physical(ram.clone());
         layout::build(&mut memory, 1);
+        let mut area = Area::new(&offered()).expect("an area");
+        // None waits here, so a `popfq` that sets IF is generated code's.
+        area.hold_interrupt(false);
         Generated {
-            area: Area::new(&offered()).expect("an area"),
+            area,
             code: CodeMemory::new(CODE).expect("code memory"),
             memory: Memory::new(ram),
             machine: Machine { memory, model: cpu_model(40), vector: Vector::new(&offered()).expect("stub memory") },
@@ -229,17 +235,26 @@ impl Generated {
 
     fn execute(&mut self, case: &Case) -> End {
         *self.area.state() = case.state(self.slot.at);
-        let vectored = |e: Exception| End::Vector { vector: e.vector, code: e.code, address: e.address };
         let mut found: HashMap<Key, Block> = HashMap::new();
         for _ in 0..10_000 {
             let s = self.area.registers().clone();
             let (insn, _, page) = match self.fetch(&s) {
                 Ok(it) => it,
-                Err(e) => return vectored(e),
+                Err(e) => return self.fault(e),
             };
             if insn.op() == Op::Int3 {
                 self.area.registers_mut().rip = insn.next_pc();
                 return End::Vector { vector: vector::BP, code: None, address: None };
+            }
+            // `popfq` turned one of these on. A single step traps after the instruction that began with it (SDM 3A 19.3.1.4).
+            let trap = s.rflags & rflags::TF != 0;
+            if trap || s.code_mode().has(CodeMode::ALIGN) {
+                match self.step(&insn) {
+                    Some(e) => return self.fault(e),
+                    // A trap's frame has no RF.
+                    None if trap => return End::Vector { vector: vector::DB, code: None, address: None },
+                    None => continue,
+                }
             }
             let key = Key { pc: s.rip, frame: s.rip & !(PAGE - 1), mode: s.code_mode() };
             let mut unit = Unit::default();
@@ -253,13 +268,15 @@ impl Generated {
             let Some(&block) = found.get(&key) else {
                 // One that crosses into the next page is the interpreter's too, if it isn't among those listed.
                 if crate::left(&insn).is_some() || insn.len() <= page.len() {
-                    return End::Unsupported(format!("no generated code for {:?}", insn.form()));
+                    return End::Unsupported(format!("{NOT_GENERATED}{:?}", insn.form()));
                 }
                 match self.step(&insn) {
-                    Some(e) => return vectored(e),
+                    Some(e) => return self.fault(e),
                     None => continue,
                 }
             };
+            // The next instruction turns it off, and blocks don't: after one iteration that the interpreter made it is on.
+            self.area.registers_mut().rflags &= !rflags::RF;
             let mut left = self.area.run(&self.code, &self.memory, &self.table, block);
             while let Left::Miss { va, access } = left {
                 let Ok(page) = self.machine.page(&s, va, access) else { break };
@@ -271,7 +288,7 @@ impl Generated {
                 let rip = self.area.registers().rip;
                 let (insn, bytes, _) = match self.fetch(&self.area.registers().clone()) {
                     Ok(it) => it,
-                    Err(e) => return vectored(e),
+                    Err(e) => return self.fault(e),
                 };
                 // The first instruction the generator doesn't know, behind ones it does.
                 let known = knows(&Key { pc: rip, ..key }, &bytes[..insn.len()]);
@@ -280,12 +297,18 @@ impl Generated {
                 }
                 if let Some(e) = self.step(&insn) {
                     assert!(!matches!(left, Left::Exception(own) if own != e), "{left:?}, not {e:?}");
-                    return vectored(e);
+                    return self.fault(e);
                 }
                 assert!(left == Left::Interpret || held_back(self.area.state(), &insn), "{left:?} for {insn:?}, which doesn't fault");
             }
         }
         End::Hang
+    }
+
+    /// The frame of a fault has RF set (SDM 3A 19.3.1.1).
+    fn fault(&mut self, e: Exception) -> End {
+        self.area.state().rflags |= rflags::RF;
+        End::Vector { vector: e.vector, code: e.code, address: e.address }
     }
 
     /// Has the interpreter run the instruction. Its fault, if it raises one, with the state as it left it: a repeated

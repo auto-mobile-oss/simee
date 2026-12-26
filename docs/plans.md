@@ -16,6 +16,10 @@ simee plan-cancel <run>
   against a fresh `observe` by AutoMobile's resolver (#4459, #4456), `sim_core::selector`, on Android and
   iOS alike. A selector that matches nothing fails the step and names itself. See
   [Finding an element](#finding-an-element).
+- `tapOn` and `sendKeys` look again every 100 ms until their element can be pressed, for 1.5 s, or for the step's
+  `searchUntil: {duration}` in ms (100 to 12000), as AutoMobile does (#5122). An `optional` tap on something absent takes that long.
+- `rotate` with an `orientation` on Android reads the screen once before the run, to tell a device built landscape (a tablet, a
+  car) from one built portrait (#5121).
 - `plan_run` blocks until the run ends (MCP runs it as a task). Give it a `run` name (lowercase
   letters, digits, `_`) and another connection can `plan_cancel` it: the step in progress finishes,
   then the run ends `canceled`. A `waitFor` in progress stops polling at once, and so does every
@@ -68,6 +72,10 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
 - **Only what is on screen counts**: a node with no area, one past the display's edge, or one the Android
   reader doesn't flag `visible_to_user` is skipped, so a duplicate scrolled away neither wins nor makes
   the selector ambiguous.
+- **The soft keyboard is not the app** (#5106). A `text`, `textAny` or `contentDescription` finds what the app shows,
+  never a key that says the same: on Android the keyboard's own elements aren't looked at, on iOS (as in AutoMobile)
+  only when nothing in the app matches. An `elementId`, a `testTag` or a `container` in the keyboard still reaches its
+  keys. A tap whose text only a key has fails and says so: use `inputText` or `pressKey`.
 - **Which match.** The candidates are ranked: the topmost window, then (for a tap) the clickable
   ones, then the smaller box, then reading order. The step takes the best one; `index` takes the nth in
   that order; `selectionStrategy: unique` fails, listing up to five candidates, unless exactly one
@@ -94,7 +102,7 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   right after it is that control's trailing label and labels no later one) is tapped at that control
   (#4452). A label with no owner at all is tapped where it is. `waitFor` and `highlight` use the node
   itself, not its owner. On iOS only the nodes a person can see count: a row scrolled out of the list
-  or scroll view that holds it (its box wholly outside it) is not found, a row partly in it is (#4508). Where inside the box the tap lands is #4460's: on Android the visible part of the node, off the keyboard and any window over it.
+  or scroll view that holds it (its box wholly outside it) is not found, a row partly in it is (#4508). Where inside the box the tap lands is #4460's: the visible part of the node, off the keyboard and any window over it, on iOS too (#5107).
 - **A covered node names its cover** (#4527). On Android, a `tapOn` whose selector finds nothing a person
   can see, but names a node that a dialog or an overlay app hides entirely, fails with the covering
   window (its kind, package and title, and where it is) instead of `no element matches`. The node is
@@ -139,6 +147,16 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   `ensureTap: false` is as if absent: `preTapStability` and `retryIfNoChange` stand as written. Like
   `preTapStability`, the keys are not read on iOS or on a tap at `x` and `y`: they are listed among the
   step's ignored keys and the tap goes as it would without them.
+- **After `launchApp` and a swipe** (#4982) the runner waits as AutoMobile does, so the next step doesn't act on the
+  screen before it: a launch until a window of the app is on screen (5 s at most), then either until two reads 150 ms
+  apart agree (2.5 s at most). A wait that runs out doesn't fail the step. It costs about 0.4 s on a still screen. The
+  run's `wait_settled` sets the limit of the second wait, and `wait_settled: false` turns both off.
+- **`ensureChecked: true`** or `false` on a `tapOn` with a selector (#5109, both platforms) is `tap`'s `ensure_checked`: the
+  toggle is read, tapped only when it is in the other state, and read again; a toggle that didn't flip fails the step.
+  `preTapStability`, `ensureTap` and `retryIfNoChange` are not read beside it (a second tap would flip it back) and are
+  listed as ignored; the call's `retry_if_no_change` skips such a tap. It isn't read on a tap at `x` and `y`, a `doubleTap`
+  or a `longPress`, and a run with `exact: true` refuses it.
+- **Ignored keys are in the record** (#5109): a step's `ignored` lists its parameters nothing read; it is absent when there are none.
 - **`retryIfNoChange: true`** on its own (#4639; Android, a selector) is read as AutoMobile reads it
   (`TapExecution.ts:788-789`), without `ensureTap`: the retry and no wait for stability. The retry is `tap`'s
   `retry_if_no_change`, and it follows AutoMobile's rules, which `sim_core::act_retry` holds in one place
@@ -227,6 +245,9 @@ scroll search does, on Android and on iOS through the same step (`sim_core::sele
 - A `${param}` works in a step's selector and `waitFor`, and in `lookFor`, `container` and `direction`. `exact: true` brings the old
   comparison to `lookFor` too; its nodes off screen still have to scroll into the container.
 
+Without `lookFor` a `swipeOn` or `scroll` is one gesture across 80% of the same container, the `container` named or the
+scrollable that direction moves (#5123). `autoTarget: false` crosses the screen instead, less the system bars, as `swipeOnScreen` does.
+
 Not done: AutoMobile's web-view scroll into view, overlay and system-inset handling, and
 its accessibility focus on the target; `lookFor` on a plan's other devices.
 
@@ -314,7 +335,7 @@ simee plan-run <another device> login.yaml
   fraction of the screen as it was turned. Prefer a selector: the same fraction of another screen can
   hold something else.
 - `warnings` name each call a plan has no step for (`location`, `install`, `drag_and_drop`, ...) and
-  each option its step can't hold (`ensure_checked`), so a replay does without them.
+  each option its step can't hold, so a replay does without them.
 - Typed text is in the plan as it was typed. Before you share a plan, put a `${placeholder}` in place
   of a password and name it in `secretParameters`.
 - A recording lives in memory: 2000 steps at most, and gone when the process exits.
@@ -353,11 +374,16 @@ steps:
 
 **`expectations:`** on a step are checked after its calls: `elementVisible` and `elementAbsent` with a
 `selector`, `textEquals` and `textContains` with the expected `text` and an optional `selector` that narrows it,
-each waiting up to `timeoutMs` (default 5000). A type outside these is recorded as not evaluated and the step goes on, as in
+each waiting up to `timeoutMs` (default 5000). The texts are what an element shows, never its description: `textEquals` is
+the whole text in its own case, `textContains` a part of it in any case (#5120). A type outside these is recorded as not evaluated and the step goes on, as in
 AutoMobile. `waitFor` takes `absent: {<selector>}` to wait for an element to go.
 
-A `${name}` the run has no value for fails the step it is in, naming it, before anything is sent to
-the device.
+The run's parameters fill `${name}` in a call's strings, in `expect`, in `expectations` and in the
+texts of `when`. A `${name}` the run has no value for fails the step it is in, naming it, before
+anything is sent to the device.
+
+A value that is only a placeholder takes the type its key needs (#5124): `x: ${x}`, `index: ${i}` and `timeoutMs: ${ms}` become
+numbers, `exactText: ${strict}` true or false, and a step's `retries` and `optional` do so too. A placeholder also stands bare inside `{...}` and `[...]`: `selector: {text: ${label}}`.
 
 **`include:`** puts another plan's steps in place of the step. The path is relative to the including
 plan's directory, `params` fill the `${name}` placeholders of the included steps (a name it doesn't

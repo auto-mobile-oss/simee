@@ -322,6 +322,9 @@ turns one tool off. It answers `{added, removed, toolsets}`, and the client is t
   changes something when the client is read-only stays off; a toolset turned on without some of its tools lists them in `blocked`.
   `SIMEE_MCP_TOOLSETS` and `SIMEE_MCP_TOOLS` say where a client starts, not how far it may go: to fix the list,
   disable `set_tool_enabled` itself (`simee mcp --disable-tools set_tool_enabled`) or give the client `toolsets` in a policy.
+- **Not every client reads its list again.** Codex CLI 0.180.0 keeps the list it got at the start for the whole thread, so
+  a toolset turned on there can't be used: start the server with it in `SIMEE_MCP_TOOLSETS`
+  ([what each client does](mcp-clients.md#compatibility)).
 - **Unlike AutoMobile,** a tool that isn't listed is refused, not run by name, and the choice isn't kept across restarts.
 - **Whose list.** Over stdio it is the connection's, and over HTTP an `initialize` session's. The current revision has no sessions,
   so over HTTP the choice belongs to the token and the client's name together: two clients share a list only when both match.
@@ -336,7 +339,7 @@ The `core` `tools/list` is in every agent's context on every turn, so its size i
 bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
 fails on either rule:
 
-- a hard ceiling, `core_budget_bytes` (39,700 bytes, about 9,900 tokens: the list was 29,762 bytes
+- a hard ceiling, `core_budget_bytes` (40,200 bytes, about 10,000 tokens: the list was 29,762 bytes
   when it was set at 32,000, so a few tools fit and a dozen don't; raised by 200 for `boot`'s
   `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it, by 200 for
   `install`'s `if_changed` and `reset_data`, #3051, when it stood 57 bytes under it, and by 300 for
@@ -362,7 +365,9 @@ fails on either rule:
   room for `system_alerts` on `button`, `key` and `type` (#4785), `type`'s input method modes (#2516) and `open_url`'s
   `accept_prompt` (#4472), 38,711 with all of them;
   and by 900 for `set_tool_enabled` (#4773): with it an agent starts on `core` and turns on a toolset when it needs one,
-  where the choice was a restart or every tool on every turn);
+  where the choice was a restart or every tool on every turn;
+  and by 300 for `backend` on the core tools that work on iOS through `simctl` too, #2451, after what `auto` means moved
+  from each tool's schema to the server's instructions);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 
@@ -424,7 +429,7 @@ reverse):
 | `foreground` | Android, iOS (what is in front, read-only: the foreground app and its pid, Android's resumed activity, task and user, whether the screen is on and the lock screen in front, the keyguard and the display's rotation through one shell of dumpsys (`backend: native` over simee's own adb client, `stock` over the `adb` binary); iOS's front app and App Switcher through observe's helper and its lock and screen state from SpringBoard's notification states (`backend: stock`: `simctl spawn`'s notifyutil and launchctl list, and the host's ps for the focal app; no App Switcher); null where a platform or read doesn't say) |
 | `app_state`, `wait_for_app_state`, `background_app`, `crash_app` | Android, iOS (an app's lifecycle (#2442): `app_state` reads foreground, background, suspended or terminated with the pid, `wait_for_app_state` waits up to `timeout_ms` for one, both read-only; `background_app` presses Home when the app is in front and with `kill` kills it once it is behind (Android `am kill`, iOS SIGKILL), and `crash_app` signals it (SIGABRT by default) and waits for the crash report naming its pid, both marked destructive. Two paths each: Android's native is simee's own adb client and stock the `adb` binary, over the same commands; iOS's native is libproc, `foreground`'s native read, the HID and kill(2), its stock `simctl spawn launchctl` and the host's `ps` (`background_app` has no stock path: simctl has no Home); all four are tasks, since iOS's first read can start observe's helper) |
 | `db_list`, `db_tables`, `db_query`, `db_exec` | Android, iOS (an app's SQLite databases through the platform's own `sqlite3 -json`: the host's on iOS, in the app's data and app-group containers; the guest's on Android, as the app through `run-as`, so a debuggable build on an API 34 or later image. `db_query` and `db_tables` are read-only, live through SQLite's own locking or with `snapshot: true` from a consistent copy of the database and its WAL, at most `limit` rows; `db_exec` writes beside the running app (Android: `stop_app: true` stops it first) and is marked destructive, so a read-only client is refused it; see [api.md](api.md#app-databases-db_)) |
-| `connections`, `traffic`, `network_shape`, `network_state`, `network_clear` | Android, iOS (Android: the emulator console's `network speed` and `network delay`, simee's `network loss` (not on the stock emulator; `loss_pct` is the percent of packets dropped in each direction, where on iOS it is the percent of new connections that time out), airplane mode for offline, and the guest's socket tables and per-uid counters over adb; rules, proxy and inject are iOS's) |
+| `connections`, `traffic`, `network_shape`, `network_state`, `network_clear` | Android, iOS (Android: the emulator console's `network speed` and `network delay`, simee's `network loss` (not on the stock emulator; `loss_pct` is the percent of packets dropped in each direction, where on iOS it delays connections, reads and writes as retransmissions would, see [debugging.md](debugging.md#ios-network-shaping-no-root)), airplane mode for offline, and the guest's socket tables and per-uid counters over adb; rules, proxy and inject are iOS's) |
 | `port_reverse` | Android (`adb reverse` mappings from a device port to a host port, kept per AVD in its `simee/` directory so a boot through simee makes them again; iOS has none: a simulator shares the Mac's network) |
 | `app_compat` | Android (an app's compatibility changes: `dumpsys platform_compat` listed, and `am compat` / `cmd activity compat` overrides enabled, disabled or reset per app, `target_sdk:N` for every change a target bump turns on; stock through adb, native through simee's adb client; iOS has no per-app equivalent) |
 | `integrity` | Android (what an app's root and emulator checks find, and signs of root shown to apps or hidden from them (#2514); [android.md](android.md) "Fault injection") |
@@ -633,7 +638,7 @@ subscriptions together another, per connection or HTTP session), reading what it
 resource after another, and sleeping until the next read is due: 1 wake-up a second for a screen,
 the list, or both, and no CPU a test can see
 ([benchmarks.md](benchmarks.md#mcp-idle-subscription)). The reads themselves are what costs:
-a subscribed screen is one `screenshot` a second (more at a higher `SIMEE_MCP_SCREEN_FPS`), and
+a subscribed screen is one `screenshot {format: "hash"}` a second, which makes no image (more at a higher `SIMEE_MCP_SCREEN_FPS`), and
 a subscribed iOS `logs` keeps the device's log stream running for as long as someone reads it (it
 stops after 5 idle minutes) and reads its last 5 seconds from it, so only the first 5 seconds of
 a subscription (while the stream is younger than its window) run `log show` on the device. Each
@@ -1014,8 +1019,12 @@ JWKS file in step with the issuer's by hand or with a cron job; fetching it is a
 
 ### Security
 
+- The server heartbeats the broker sessions a client opens (`session_heartbeat` every 2 s) until `session_close` or the
+  client's connection ends; then the device is released about 10 s later. A session is also released 2 minutes after
+  the last call that carries its `owner`, so pass `owner` with each call ([session-broker.md](design/session-broker.md)
+  "When a session is released").
 - `session_open` with `mcp` over HTTP mints a bearer token for one session's device only, with no fleet
-  tools, that dies at `session_close` or the lease's end ([mcp-safety.md](mcp-safety.md) "A token for one
+  tools, that dies at `session_close` or the session's end ([mcp-safety.md](mcp-safety.md) "A token for one
   session's device").
 - A `--no-default-features` build has no TLS and no OAuth. Over HTTPS the token is protected from the
   network. Without TLS, for access from another
@@ -1095,8 +1104,7 @@ takes milliseconds). Reproduce: `cargo test --release -p simee-mcp http_call_ove
   running (above).
 - The change notifications are polled, at each resource's pace above, and only for what a client
   subscribed to; a change shows up at the next read, not when it happens. A subscribed screen
-  costs a screenshot a read even when it doesn't change (no cheaper change probe exists in the
-  API), and an input made through simee's own tools doesn't bring the next read forward.
+  has its pixels hashed at each read even when it doesn't change, and an input made through simee's own tools doesn't bring the next read forward.
   A change between a client's last read and its subscription's baseline read isn't announced.
 - Over HTTP: OAuth checks JWT access tokens against a key file (no introspection, no key fetch by
   URL: [OAuth](#oauth)), TLS only in a build with the `tls` feature (on by default) and with certificates read at start,

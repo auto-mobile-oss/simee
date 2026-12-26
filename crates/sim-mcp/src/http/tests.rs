@@ -22,7 +22,11 @@ fn limits() -> Limits {
 }
 
 fn timing() -> Timing {
-    Timing { watch: crate::watch::Pace::uniform(Duration::from_millis(20)), heartbeat: Duration::from_millis(40) }
+    Timing {
+        watch: crate::watch::Pace::uniform(Duration::from_millis(20)),
+        heartbeat: Duration::from_millis(40),
+        session: Duration::from_millis(20),
+    }
 }
 
 /// A scratch directory, removed on drop.
@@ -547,7 +551,7 @@ fn subscriptions_listen_streams_on_its_post_until_the_client_closes_it() {
 #[test]
 fn ending_a_session_stops_what_it_watches() {
     let rig = Rig::new();
-    rig.fake.answer("screenshot", Ok(json!({"png": "AAAA"})));
+    rig.fake.answer("screenshot", Ok(json!({"png": "AAAA", "hash": "AAAA"})));
     let mut client = rig.client();
     client.initialize("2025-11-25");
     assert_eq!(client.call("resources/subscribe", json!({"uri": "simee://devices/phone/screen"}))["result"], json!({}));

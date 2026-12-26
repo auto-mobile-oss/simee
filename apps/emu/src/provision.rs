@@ -20,7 +20,7 @@ const HOST_ABI: Option<&str> = if cfg!(soft) {
     None
 };
 const DEFAULT_TAG: &str = "google_apis";
-/// The images this host boots: software mode on x86_64 Linux runs x86_64 images only.
+/// The images this host boots: x86_64 Linux runs x86_64 images only.
 const DEFAULT_ABI: &str = if cfg!(soft) { "x86_64" } else { "arm64-v8a" };
 
 /// The SDK to provision: the resolved SDK root, else the platform default; created if missing.
@@ -80,7 +80,8 @@ fn provision_line(api: &str, tag: &str, abi: &str) -> String {
 }
 
 /// What a failed QEMU download tells the user to do (#4507): the command that provisions the same
-/// image, with the channel and renderer options of this run, so a retry installs nothing else.
+/// image, with the channel and renderer options of this run, so a retry installs nothing else, and
+/// `-accel off`, without which a host with a usable KVM fetches no QEMU.
 fn qemu_retry_warning(e: &dyn std::fmt::Display, image: &str, opts: &Opts) -> String {
     let (api, tag, abi) = match emu_sdk::SysImagePath::parse(image) {
         Some(p) => (p.api(), p.tag, p.abi),
@@ -96,8 +97,9 @@ fn qemu_retry_warning(e: &dyn std::fmt::Display, image: &str, opts: &Opts) -> St
     if opts.provision_renderer {
         command.push_str(" -provision-renderer");
     }
+    command.push_str(" -accel off");
     format!(
-        "emu: warning: QEMU wasn't installed: {e}\nemu: software mode needs one to boot: run `{command}` again to retry, or build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh))"
+        "emu: warning: QEMU wasn't installed: {e}\nemu: a guest that doesn't run on KVM needs one to boot: run `{command}` again to retry, or build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh))"
     )
 }
 
@@ -215,13 +217,17 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
     Ok(())
 }
 
-/// Software mode's QEMU (#4397): a usable one (`EMU_QEMU`, `PATH`, an earlier install) is kept;
+/// Software mode's QEMU (#4397), where KVM doesn't run the guests: a usable one (`EMU_QEMU`, `PATH`, an earlier install) is kept;
 /// otherwise the pinned prebuilt release of auto-mobile-oss/qemu is fetched, SHA-256 checked, and
 /// installed under the SDK. Where the pin has no archive for this host, a note says to build one:
 /// provisioning the image goes on.
 #[cfg(soft)]
 fn qemu(sdk: &Sdk, opts: &Opts) -> Result<()> {
     use emu_sdk::qemu;
+    if let Some(why) = crate::software::why_no_qemu(opts.accel) {
+        println!("no QEMU needed: {why}");
+        return Ok(());
+    }
     if let Some(q) = crate::software::find_qemu()
         && let Ok((major, minor)) = emu_vmm::soft::check_qemu(&q)
     {
@@ -251,6 +257,9 @@ fn qemu(sdk: &Sdk, opts: &Opts) -> Result<()> {
     println!("installing QEMU {} {} ({}, {})", pin.qemu, pin.release, asset.file, emu_sdk::format_size(asset.size));
     let bin = sdk.install_qemu(&pin, host, &qemu::base_url())?;
     println!("installed QEMU at {}", bin.display());
+    if crate::software::env_qemu_set() {
+        eprintln!("emu: EMU_QEMU names another QEMU, which can't run the guest, and it wins over this one: unset EMU_QEMU");
+    }
     Ok(())
 }
 
@@ -397,7 +406,12 @@ fn fork_retry_warning(why: &str, wanted: bool) -> String {
 #[cfg(hv_hvf)]
 fn warm_renderer(root: &std::path::Path) {
     let Some(lib64) = renderer::find_lib64(root) else { return };
-    let (ok, warmed, took) = crate::vkprobe::warm(&lib64);
+    let (mut ok, mut warmed, mut took) = crate::vkprobe::warm(&lib64);
+    // The renderer boots will run instead, when that one doesn't run here.
+    if !ok && let Some(google) = crate::renderer_check::fallback(root, true) {
+        eprintln!("{}", google.notice);
+        (ok, warmed, took) = crate::vkprobe::warm(&google.lib64);
+    }
     if !ok {
         println!("renderer probed in {:.1} s; MoltenVK didn't come up, so boots use lavapipe (software Vulkan)", took.as_secs_f64());
     } else if warmed {
@@ -621,15 +635,30 @@ fn install_dhu(sdk: &Sdk, plan: &emu_sdk::dhu::Plan, opts: &Opts) -> Result<()> 
 
 #[cfg(test)]
 mod tests {
+    /// GL composition on the fork's renderer needs its window-ops table, which emu writes only into
+    /// a build in `emu_gfxstream::FORK_BUILDS`. A new pin without its row would send API 30 to 34
+    /// guests on macOS back to Vulkan composition, with only a line on stderr (#1542, #2102).
+    #[test]
+    fn the_pinned_fork_release_is_one_whose_window_ops_are_known() {
+        let pin = emu_sdk::fork::pin().expect("pin");
+        let mac = pin.asset_for(emu_sdk::Host::MACOS_ARM64).expect("a macos-arm64 archive");
+        assert!(
+            emu_gfxstream::FORK_BUILDS.iter().any(|b| b.release == pin.release && b.archive_sha256 == mac.sha256),
+            "renderer-pin.txt names {} ({}), which has no row in emu_gfxstream::FORK_BUILDS: check that build as its doc says and add it",
+            pin.release,
+            mac.sha256
+        );
+    }
+
     #[test]
     fn the_qemu_retry_hint_names_the_image_and_keeps_the_options() {
         let image = "system-images;android-34;google_apis_playstore;x86_64";
         let hint = super::qemu_retry_warning(&"offline", image, &super::Opts::default());
-        assert!(hint.contains("`emu -provision 34 -tag google_apis_playstore -abi x86_64`"), "{hint}");
+        assert!(hint.contains("`emu -provision 34 -tag google_apis_playstore -abi x86_64 -accel off`"), "{hint}");
         assert!(hint.contains("QEMU wasn't installed: offline"), "{hint}");
         let opts = super::Opts { channel: Some("beta".into()), no_renderer: true, ..super::Opts::default() };
         let hint = super::qemu_retry_warning(&"offline", image, &opts);
-        assert!(hint.contains("-abi x86_64 -channel beta -no-renderer`"), "{hint}");
+        assert!(hint.contains("-abi x86_64 -channel beta -no-renderer -accel off`"), "{hint}");
         assert!(!hint.contains("-provision-renderer"), "{hint}");
     }
 

@@ -52,7 +52,7 @@ impl Machine {
 }
 
 impl Host for Machine {
-    fn write(&self, at: u32, code: &[u8]) {
+    fn write(&self, _: BlockId, at: u32, code: &[u8]) {
         for (i, w) in code.as_chunks().0.iter().enumerate() {
             self.code[at as usize / 4 + i].store(u32::from_le_bytes(*w), Relaxed);
         }
@@ -130,6 +130,16 @@ impl Rig {
         self.cache.store(at, len, &self.m, || ()).1.gone().len()
     }
 
+    /// Whether the exit goes there now, after a wait for every CPU if it has to.
+    fn link(&self, from: BlockId, exit: u16, to: BlockId) -> bool {
+        let link = Link { from, exit, to };
+        match self.cache.link(link, &self.m) {
+            Linked::Done => true,
+            Linked::Never => false,
+            Linked::Later => self.cache.link_all(&[link], &self.m) == 1,
+        }
+    }
+
     fn evict(&self) -> Removed {
         self.evict_since(self.cache.evictions())
     }
@@ -173,6 +183,50 @@ fn a_page_keeps_its_number_and_no_other_gets_it() {
     assert_eq!(seen.len(), count);
 }
 
+/// Without that the block compares a number that the page never has again.
+#[test]
+fn the_page_after_a_block_that_goes_on_there_keeps_its_number_as_long_as_the_block() {
+    let r = Rig::new(1 << 16);
+    let (k, next, u) = (key(1, 0xffe), key(2, 0), unit(16, 0, 2, &[]));
+    let numbers = || (r.cache.page(&k).expect("a number"), r.cache.page(&next).expect("a number"));
+    let publish = |(own, beyond)| r.cache.publish_across(&r.source(k.frame, 1 << 63), &k, Some(own), Some((&next, beyond)), &u, &r.m);
+    let held = numbers();
+    // Between two that fill a region each, so that it is in the second.
+    r.publish(&key(3, 0), &unit(1024, 0, 5, &[])).expect("room");
+    publish(held).expect("room");
+    r.publish(&key(4, 0), &unit(1024, 0, 5, &[])).expect("room");
+    let _ = r.evict();
+    assert!(r.find(&k).is_some() && r.find(&key(3, 0)).is_none());
+    assert_eq!(numbers(), held);
+    let _ = r.evict();
+    assert_eq!(r.find(&k), None);
+    let now = numbers();
+    assert!(now.0 != held.0 && now.1 != held.1, "nothing holds them any more");
+    assert_eq!(publish(held), Err(Refused::Changed), "the pages have others now");
+    assert_eq!(publish((now.0, held.1)), Err(Refused::Changed), "the second has another now");
+
+    // The bytes of its own page change, and it goes.
+    publish(now).expect("room");
+    let _ = r.cache.written(k.frame, 1 << 63, &r.m);
+    let _ = r.evict();
+    assert_ne!(numbers().1, now.1);
+}
+
+/// The guest names pages until the next one more takes the numbers of those without blocks, and that is the page after the block's.
+#[test]
+fn neither_page_of_a_block_over_two_takes_the_others_number() {
+    let r = Rig::new(1 << 16);
+    let (k, next, u) = (key(1, 0xffe), key(2, 0), unit(16, 0, 2, &[]));
+    let beyond = r.cache.page(&next).expect("a number");
+    let _ = r.evict();
+    let own = r.cache.page(&k).expect("a number");
+    for n in 1..1 << 16 {
+        r.cache.page(&Key { pc: VA - n * 4096, ..next });
+    }
+    r.cache.publish_across(&r.source(k.frame, 1 << 63), &k, Some(own), Some((&next, beyond)), &u, &r.m).expect("room");
+    assert_eq!((r.cache.page(&k), r.cache.page(&next)), (Some(own), Some(beyond)));
+}
+
 #[test]
 fn a_number_outlives_evictions_before_its_block_is_published() {
     let r = Rig::new(1 << 16);
@@ -211,14 +265,14 @@ fn links_arrive_at_the_right_entry_or_are_refused() {
     let at = |i: u32| r.entry(&here) + 8 + 4 * i;
     let stubs: Vec<u32> = (0..6).map(|i| r.m.goes(at(i))).collect();
 
-    assert!(r.cache.link(from, 0, near_id, &r.m));
-    assert!(r.cache.link(from, 0, near_id, &r.m), "it goes there already");
-    assert!(r.cache.link(from, 1, far_id, &r.m));
+    assert!(r.link(from, 0, near_id));
+    assert!(r.link(from, 0, near_id), "it goes there already");
+    assert!(r.link(from, 1, far_id));
     assert_eq!(r.m.goes(at(0)), r.entry(&near), "no check inside a page");
     assert_eq!(r.m.goes(at(1)), r.entry(&far) + 4, "through the check of the page's number");
     // A return, an indirect jump, another page's block for an exit inside the page, another address, no such exit.
     for (exit, to) in [(2, near_id), (3, near_id), (4, far_id), (5, near_id), (6, near_id)] {
-        assert!(!r.cache.link(from, exit, to, &r.m), "{exit}");
+        assert!(!r.link(from, exit, to), "{exit}");
     }
     for i in 2..6 {
         assert_eq!(r.m.goes(at(i)), stubs[i as usize]);
@@ -230,13 +284,15 @@ fn links_arrive_at_the_right_entry_or_are_refused() {
     let moved = Key { frame: 0x5000, ..near };
     let moved_id = r.publish(&moved, &unit(16, 0, 5, &[])).expect("room");
     let again = r.publish(&key(1, 0x40), &unit(32, 0, 5, &exits)).expect("room");
-    assert!(!r.cache.link(again, 1, user_id, &r.m) && !r.cache.link(again, 0, moved_id, &r.m));
+    assert!(!r.link(again, 1, user_id) && !r.link(again, 0, moved_id));
 
     // Without a check of the page's number, only its own page gets in.
     let bare = Unit { outer: None, ..unit(16, 0, 5, &[]) };
     let bare_id = r.publish(&key(3, 0), &bare).expect("room");
+    let found = r.find(&key(3, 0)).expect("published");
+    assert_eq!(r.cache.page_of(&r.grace.enter(0).expect("nobody stops it"), found), r.cache.page(&key(3, 0)), "the block doesn't have it");
     let there = r.publish(&key(1, 0x80), &unit(32, 0, 5, &[(OtherPage, key(3, 0).pc)])).expect("room");
-    assert!(!r.cache.link(there, 0, bare_id, &r.m));
+    assert!(!r.link(there, 0, bare_id));
 }
 
 #[test]
@@ -247,20 +303,22 @@ fn a_store_removes_the_blocks_from_its_lines_and_every_link_to_them() {
     let a_id = r.publish(&a, &unit(16, 0, 0x20, &[(ExitKind::SamePage, b.pc), (ExitKind::SamePage, a.pc)])).expect("room");
     let b_id = r.publish(&b, &unit(16, 0, 0x40, &[(ExitKind::SamePage, a.pc)])).expect("room");
     let (a_at, b_at) = (r.entry(&a), r.entry(&b));
-    assert!(r.cache.link(a_id, 0, b_id, &r.m) && r.cache.link(a_id, 1, a_id, &r.m) && r.cache.link(b_id, 0, a_id, &r.m));
+    assert!(r.link(a_id, 0, b_id) && r.link(a_id, 1, a_id) && r.link(b_id, 0, a_id));
     r.m.request.iter().for_each(|q| q.store(0, Relaxed));
+    let serialized = r.m.serialized.load(Relaxed);
 
     assert_eq!(r.store(0x1000 + 0xc0, 64), 0, "line 3 was watched, and has no block");
     assert_eq!(r.cache.watched(0x1000) & 0xf, 0b111);
-    assert_eq!((r.m.serialized.load(Relaxed), r.m.request[1].load(Relaxed)), (0, 0));
+    assert_eq!(r.m.request[1].load(Relaxed), 0);
 
     assert_eq!(r.store(0x1000 + 0x7f, 1), 1, "the last byte of line 1");
     assert_eq!((r.find(&a), r.entry(&b)), (None, b_at));
     assert_eq!(r.m.goes(b_at + 8), b_at + 60, "back to its stub");
     assert_eq!(r.m.goes(a_at + 12), a_at + 56, "a removed block's link to itself too");
     assert_eq!(r.m.goes(a_at + 8), b_at, "whoever is still in `a` may go on to `b`");
-    assert_eq!((r.m.serialized.load(Relaxed), r.m.request[1].load(Relaxed)), (1, FORGET));
-    assert!(!r.cache.link(b_id, 0, a_id, &r.m) && !r.cache.link(a_id, 0, b_id, &r.m), "no link from or to a removed block");
+    assert_eq!(r.m.request[1].load(Relaxed), FORGET);
+    assert_eq!(r.m.serialized.load(Relaxed), serialized, "each vCPU does when it forgets");
+    assert!(!r.link(b_id, 0, a_id) && !r.link(a_id, 0, b_id), "no link from or to a removed block");
 
     assert_eq!(r.store(0x1000 + 0x80, 4), 1);
     assert_eq!(r.m.goes(a_at + 8), a_at + 60, "`b` is gone, for who is still in `a` too");
@@ -290,7 +348,7 @@ fn eviction_empties_the_oldest_region_only() {
     let u = |i: u64| unit(1024, i as u32, 64, &[(ExitKind::SamePage, k(0).pc), (ExitKind::SamePage, k((i + 1) % 16).pc)]);
     let ids: Vec<BlockId> = (0..16).map(|i| r.publish(&k(i), &u(i)).expect("room")).collect();
     for i in 0..16 {
-        assert!(r.cache.link(ids[i], 0, ids[0], &r.m) && r.cache.link(ids[i], 1, ids[(i + 1) % 16], &r.m));
+        assert!(r.link(ids[i], 0, ids[0]) && r.link(ids[i], 1, ids[(i + 1) % 16]));
     }
     let source = r.source(0x1000, !0);
     let more = Key { pc: VA + 0x1000 + 17, ..k(0) };
@@ -305,63 +363,204 @@ fn eviction_empties_the_oldest_region_only() {
         assert_eq!(r.m.goes(at + 8), at + 4092, "no link into the region");
         assert_eq!(r.m.goes(at + 12), if i == 15 { at + 4088 } else { r.entry(&k(i + 1)) });
     }
-    assert_eq!(r.cache.watched(0x1000), !1 & 0xffff);
-    assert!(!r.cache.link(ids[0], 1, ids[1], &r.m), "an old number is nobody's");
-    assert_eq!(r.publish_from(&source, &k(0), &u(0)), Err(Refused::Changed), "its marks are gone");
-    let id = r.publish(&k(0), &u(0)).expect("room");
+    assert!(!r.link(ids[0], 1, ids[1]), "an old number is nobody's");
+    let id = r.publish_from(&source, &k(0), &u(0)).expect("the page was watched all the time");
     assert_eq!(r.entry(&k(0)), 0);
     // The evicted block's exit to block 1 isn't in that block's list any more: this must not touch new code.
-    let _ = r.cache.link(id, 0, id, &r.m);
+    let _ = r.link(id, 0, id);
     let before = r.m.goes(12);
     assert_eq!(r.store(0x1040, 1), 1);
     assert_eq!(r.m.goes(12), before);
 }
 
-/// A code memory that notes what is done to it, and whether the block can be found by then.
+/// With the page's last block its marks go, and a vCPU may store there through a tag. That somebody watches the page again doesn't make bytes
+/// good that were read before.
+#[test]
+fn bytes_watched_before_an_eviction_took_the_marks_are_refused_when_the_page_is_watched_again() {
+    let r = Rig::new(1 << 16);
+    for i in 0..16 {
+        r.publish(&key(i, 0), &unit(1024, 0, 5, &[])).expect("room");
+    }
+    let old = r.source(0, 1);
+    assert_eq!(r.evict().gone().len(), 1);
+    assert!(r.cache.allow_writes(0, || ()), "no marks");
+    let new = r.source(0, 1);
+    let u = unit(16, 0, 5, &[]);
+    assert_eq!(r.publish_from(&old, &key(0, 0), &u), Err(Refused::Changed));
+    assert!(r.publish_from(&new, &key(0, 0), &u).is_ok());
+}
+
+/// The store looked for marks before there were any, and what it wrote can be seen before it looks again. Whoever sees that may jump there.
+#[test]
+fn no_block_is_published_from_a_page_while_a_slow_store_to_it_is_under_way() {
+    let r = Rig::new(1 << 16);
+    let u = unit(16, 0, 5, &[]);
+    let (made, _) = r.cache.store(0x1ffc, 8, &r.m, || {
+        // Both pages: a store over the end of one is to the other as well.
+        let made = [key(1, 0xff8), key(2, 0)].map(|k| {
+            let source = r.source(k.frame, !0);
+            // Here the translator reads the old bytes, and then the store lands.
+            (r.publish_from(&source, &k, &u), r.find(&k))
+        });
+        assert!(r.publish(&key(3, 0), &u).is_ok(), "another page's");
+        made
+    });
+    assert_eq!(made, [(Err(Refused::Changed), None); 2]);
+    assert!([key(1, 0xff8), key(2, 0)].iter().all(|k| r.publish(k, &u).is_ok()), "it is over");
+}
+
+/// Marks go with a store to the line, or with the page's last block. In between they are more than there is code, never less.
+#[test]
+fn an_evicted_block_leaves_no_mark_that_outlives_its_page_or_a_store() {
+    let r = Rig::new(1 << 16);
+    // Two in page 1, one in page 2, and the rest in page 3.
+    let k = |i: u64| [key(1, 0), key(2, 0), key(1, 0x80)].get(i as usize).copied().unwrap_or(key(3, i * 64));
+    let watch = |i: u64| r.source(k(i).frame, 1 << (k(i).pc % 4096 / 64));
+    for i in 0..16 {
+        r.publish_from(&watch(i), &k(i), &unit(1024, 0, 64, &[])).expect("room");
+    }
+    let (in_1, in_2) = (watch(0), watch(1));
+    let _ = r.evict();
+    assert_eq!((r.cache.watched(0x1000), r.cache.watched(0x2000)), (0b101, 1));
+    assert_eq!(r.store(0x1000, 8), 0, "nothing was made from it any more");
+    assert_eq!(r.cache.watched(0x1000), 0b100);
+    assert_eq!(r.publish_from(&in_1, &k(0), &unit(16, 0, 64, &[])), Err(Refused::Changed), "that was a store");
+
+    let _ = r.evict();
+    assert_eq!(r.cache.watched(0x2000), 0);
+    assert!(r.cache.allow_writes(0x2000, || ()) && !r.cache.allow_writes(0x1000, || ()));
+    assert_eq!(r.publish_from(&in_2, &k(1), &unit(16, 0, 64, &[])), Err(Refused::Changed), "its marks are gone");
+
+    let _ = r.evict();
+    assert!(r.cache.allow_writes(0x1000, || ()));
+}
+
+/// A code memory that notes what is done to it.
 struct Noted<'a> {
     r: &'a Rig,
-    key: Key,
-    did: std::cell::RefCell<Vec<(&'static str, bool)>>,
+    /// Published while the CPUs serialize.
+    meanwhile: Key,
+    /// What may be published with this.
+    keys: Vec<Key>,
+    did: std::cell::RefCell<Vec<String>>,
 }
 
 impl Noted<'_> {
-    fn note(&self, what: &'static str) {
-        self.did.borrow_mut().push((what, self.r.find(&self.key).is_some()));
+    fn note(&self, what: String) {
+        self.did.borrow_mut().push(what);
     }
 }
 
 impl Host for Noted<'_> {
-    fn write(&self, _: u32, _: &[u8]) {
-        self.note("write");
+    /// Whoever finds a block takes its code to be stored, and its number to be noted.
+    fn write(&self, id: BlockId, at: u32, _: &[u8]) {
+        assert!(self.keys.iter().all(|k| self.r.find(k).is_none_or(|b| b.id != id)), "block {} is found before it is stored", id.0);
+        self.note(format!("write {} at {at:#x}", id.0));
     }
-    fn patch(&self, _: Patch) {}
+    fn patch(&self, p: Patch) {
+        self.note(format!("patch {:#x} to {:#x}", p.at, p.to));
+    }
+    /// Would hang if the cache's lock were held.
     fn serialize(&self) {
-        self.note("serialize");
+        self.r.publish(&self.meanwhile, &unit(16, 0, 64, &[])).expect("room");
+        self.note("serialize".into());
     }
-    fn forget(&self, _: usize) {}
+    fn forget(&self, cpu: usize) {
+        self.note(format!("forget {cpu}"));
+    }
     fn clear_write_tags(&self, _: usize, _: u64) {}
     fn poke(&self, _: usize) {}
 }
 
-/// Code goes where other code was: every CPU serializes after it is stored, and before anybody can run it.
+/// Who finds a block serializes by itself, because of its number. Who comes through a link doesn't, so every CPU has to have done it since
+/// the code was stored.
 #[test]
-fn new_code_in_a_used_region_is_serialized_before_it_is_found() {
+fn a_link_waits_until_every_cpu_has_serialized_since_its_target_was_stored() {
     let r = Rig::new(1 << 16);
+    let k = |i: u64| key(1, i * 64);
+    let host = Noted { r: &r, meanwhile: k(3), keys: (0..3).map(k).collect(), did: Vec::new().into() };
+    let did = || std::mem::take(&mut *host.did.borrow_mut());
+    let exits = [(ExitKind::SamePage, k(1).pc), (ExitKind::SamePage, k(2).pc), (ExitKind::SamePage, k(3).pc)];
     let publish = |i: u64| {
-        let key = Key { pc: VA + 0x1000 + i * 64, ..key(1, 0) };
-        let host = Noted { r: &r, key, did: Vec::new().into() };
         let source = r.source(0x1000, !0);
-        r.cache.publish(&source, &key, r.cache.page(&key), &unit(512, 0, 64, &[]), &host).expect("room");
-        assert!(r.find(&key).is_some());
-        host.did.into_inner()
+        r.cache.publish(&source, &k(i), r.cache.page(&k(i)), &unit(16, 0, 64, &exits), &host).expect("room")
     };
-    for i in 0..32 {
-        assert_eq!(publish(i), [("write", false)], "nothing ever ran there");
+    let ids: Vec<BlockId> = (0..3).map(publish).collect();
+    assert_eq!(did(), ["write 0 at 0x0", "write 1 at 0x40", "write 2 at 0x80"], "with its number, and nobody is stopped for it");
+
+    let link = |exit: u16, to: BlockId| Link { from: ids[0], exit, to };
+    assert_eq!(r.cache.link(link(0, ids[1]), &host), Linked::Later);
+    assert_eq!(did(), [""; 0]);
+    // The last can't go there, and doesn't keep the others from it.
+    assert_eq!(r.cache.link_all(&[link(0, ids[1]), link(1, ids[2]), link(1, ids[1])], &host), 2);
+    assert_eq!(did(), ["serialize", "patch 0x8 to 0x40", "patch 0xc to 0x80"]);
+
+    // One that was stored while they did is too new.
+    let late = r.find(&k(3)).expect("published").id;
+    assert_eq!(r.cache.link(link(2, late), &host), Linked::Later);
+    assert_eq!(r.cache.link(Link { from: ids[1], exit: 1, to: ids[2] }, &host), Linked::Done, "this one isn't");
+    did();
+
+    // One that is gone by the time they have.
+    assert_eq!(r.store(0x1000 + 3 * 64, 1), 1);
+    assert_eq!(r.cache.link_all(&[link(2, late)], &host), 0);
+    assert_eq!(did(), ["serialize"]);
+}
+
+/// The look without the lock decides nothing but to wait. Whatever it finds, the one under the lock has to refuse the link too.
+#[test]
+fn a_link_to_a_new_block_is_refused_under_the_lock_too() {
+    let r = Rig::new(1 << 16);
+    let (a, b) = (key(1, 0), key(1, 64));
+    let from = r.publish(&a, &unit(16, 0, 64, &[(ExitKind::SamePage, b.pc)])).expect("room");
+    let to = r.publish(&b, &unit(16, 0, 64, &[])).expect("room");
+    let link = Link { from, exit: 0, to };
+    r.cache.hurry_links();
+    assert_eq!(r.cache.link(link, &r.m), Linked::Later);
+    assert_eq!(r.cache.link_all(&[link], &r.m), 1, "once every CPU has serialized");
+}
+
+/// Only a link that can be made is worth the lock.
+#[test]
+fn a_link_that_has_to_wait_takes_no_lock() {
+    /// Asks for a link to a new block while its caller has the lock. It would hang if that took it.
+    struct Asks<'a>(&'a Rig, Link, std::cell::Cell<Option<Linked>>);
+    impl Host for Asks<'_> {
+        fn write(&self, _: BlockId, _: u32, _: &[u8]) {
+            self.2.set(Some(self.0.cache.link(self.1, &self.0.m)));
+        }
+        fn patch(&self, _: Patch) {}
+        fn serialize(&self) {}
+        fn forget(&self, _: usize) {}
+        fn clear_write_tags(&self, _: usize, _: u64) {}
+        fn poke(&self, _: usize) {}
     }
-    let _ = r.evict();
-    for i in 32..34 {
-        assert_eq!(publish(i), [("write", false), ("serialize", false)]);
-    }
+    let r = Rig::new(1 << 16);
+    let (a, b) = (key(1, 0), key(1, 64));
+    let from = r.publish(&a, &unit(16, 0, 64, &[(ExitKind::SamePage, b.pc)])).expect("room");
+    let to = r.publish(&b, &unit(16, 0, 64, &[])).expect("room");
+    let link = Link { from, exit: 0, to };
+    let asks = Asks(&r, link, None.into());
+    let third = key(1, 128);
+    r.cache.publish(&r.source(0x1000, !0), &third, r.cache.page(&third), &unit(16, 0, 64, &[]), &asks).expect("room");
+    assert_eq!(asks.2.get(), Some(Linked::Later));
+
+    // Another link's barrier was good for this one, and it is made at once.
+    assert_eq!(r.cache.link_all(&[], &r.m), 0);
+    assert_eq!(r.cache.link(link, &r.m), Linked::Done);
+}
+
+/// A vCPU serializes after it took the order to forget. If the order came first, its CPU could fetch the old link after that.
+#[test]
+fn links_are_taken_away_before_a_vcpu_is_told_to_forget() {
+    let r = Rig::new(1 << 16);
+    let (a, b) = (key(1, 0), key(1, 64));
+    let from = r.publish(&a, &unit(16, 0, 64, &[(ExitKind::SamePage, b.pc)])).expect("room");
+    let to = r.publish(&b, &unit(16, 0, 64, &[])).expect("room");
+    assert!(r.link(from, 0, to));
+    let host = Noted { r: &r, meanwhile: a, keys: Vec::new(), did: Vec::new().into() };
+    assert_eq!(r.cache.written(0x1000, 0b10, &host).gone().len(), 1);
+    assert_eq!(host.did.into_inner(), ["patch 0x8 to 0x3c", "forget 0", "forget 1"]);
 }
 
 /// Why a vCPU looks its block up again after a store from inside it, and doesn't ask what the store removed.
@@ -376,6 +575,249 @@ fn a_store_to_a_retired_block_removes_nothing_and_the_block_is_not_found() {
     assert_eq!(r.cache.retire(1, &r.m), 1);
     assert_eq!(r.store(k(0).frame, 1), 0, "a vCPU may still be in it");
     assert_eq!(r.find(&k(0)), None);
+}
+
+/// A retired block is found no more, and nobody is told to forget it before there are many: a vCPU's jump cache may have it.
+#[test]
+fn a_store_to_a_retired_block_tells_the_vcpus_before_the_marks_go() {
+    let r = Rig::new(1 << 16);
+    let k = |i: u64| key(1 + i % 7, i / 7 * 64);
+    let fill = |i: u64| r.publish(&k(i), &unit(1024, 0, 64, &[])).expect("room");
+    (0..16).for_each(|i| _ = fill(i));
+    let told = || r.m.request.iter().map(|q| q.swap(0, Relaxed)).collect::<Vec<_>>();
+    // A region has one block, so with it the vCPUs are told, and the marks stay until the next call.
+    assert_eq!((r.cache.retire(1, &r.m), told()), (1, vec![FORGET; 2]));
+    assert_ne!(r.cache.watched(k(0).frame), 0);
+    assert_eq!((r.cache.retire(1, &r.m), told()), (0, vec![0; 2]));
+    assert!(r.evict().gone().len() == 1 && told() == [FORGET; 2]);
+    fill(16);
+
+    // Regions of two blocks from now on: pages 1 and 2, 3 and 4, and so on.
+    let r = Rig::new(1 << 16);
+    let k = |i: u64| key(1 + i % 7, i / 7 * 64);
+    (0..32).for_each(|i| _ = r.publish(&k(i), &unit(512, 0, 64, &[])).expect("room"));
+    let told = || r.m.request.iter().map(|q| q.swap(0, Relaxed)).collect::<Vec<_>>();
+    let page = k(0).frame;
+    // The page's other blocks go by themselves, so that this one is its last.
+    assert_eq!(r.store(page + 64, 4032), 4);
+    told();
+    let removals = r.cache.removals();
+    assert_eq!(r.cache.retire(1, &r.m), 1);
+    assert_eq!((r.find(&k(0)), told(), r.cache.removals()), (None, vec![0; 2], removals), "nobody was told");
+    assert_ne!(r.cache.watched(page) & 1, 0);
+    assert!(!r.cache.allow_writes(page, || ()));
+    // Another page's store has nothing to tell.
+    assert_eq!(r.store(k(1).frame + 0x800, 1), 0);
+    assert_eq!((told(), r.cache.removals()), (vec![0; 2], removals));
+    assert_eq!(r.store(page, 1), 0, "there is nothing left to remove");
+    assert_eq!((told(), r.cache.removals()), (vec![FORGET; 2], removals + 1));
+    assert!(r.cache.watched(page) == 0 && r.cache.allow_writes(page, || ()));
+    assert_eq!((r.cache.retire(1, &r.m), told()), (1, vec![FORGET; 2]), "the region's last");
+}
+
+/// Whoever retired the block told nobody, so another vCPU may run it again and again until the store comes.
+#[test]
+fn a_store_to_a_retired_block_waits_for_who_is_in_it() {
+    let r = Rig::new(1 << 16);
+    let k = |i: u64| key(1 + i % 7, i / 7 * 64);
+    (0..32).for_each(|i| _ = r.publish(&k(i), &unit(512, 0, 64, &[])).expect("room"));
+    assert_eq!(r.cache.retire(1, &r.m), 1);
+    let inside = r.grace.enter(1).expect("nobody stops it");
+    let ((), removed) = r.cache.store(k(0).frame, 1, &r.m, || ());
+    assert!(removed.gone().is_empty() && removed.has_told());
+    assert_eq!(removed.start(&r.grace, Some(0)).left().collect::<Vec<_>>(), [1]);
+    drop(inside);
+    let ((), removed) = r.cache.store(k(0).frame, 1, &r.m, || ());
+    assert!(!removed.has_told(), "once is enough");
+}
+
+/// With so many blocks as an Android guest's regions have.
+#[test]
+fn the_vcpus_are_told_once_for_many_retired_blocks() {
+    let r = Rig::new(1 << 22);
+    (0..16 * 1024).for_each(|i| _ = r.publish(&key(1 + i / 64, i % 64 * 64), &unit(64, 0, 64, &[])).expect("room"));
+    let orders: Vec<bool> = (0..20)
+        .map(|_| {
+            assert_eq!(r.cache.retire(32, &r.m), 32);
+            r.m.request[1].swap(0, Relaxed) == FORGET
+        })
+        .collect();
+    assert_eq!(orders.iter().enumerate().filter(|o| *o.1).map(|o| o.0).collect::<Vec<_>>(), [15], "512 blocks");
+}
+
+/// A report says what a block was of, with no points in it and after a store to its bytes too.
+#[test]
+fn what_a_block_is_of_is_known_without_points_and_after_it_is_forgotten() {
+    let r = Rig::new(1 << 16);
+    let k = key(1, 0);
+    r.publish(&k, &Unit { points: Vec::new(), ..unit(64, 0, 64, &[]) }).expect("room");
+    let host = r.entry(&k) + 1;
+    let inside = r.grace.enter(0).expect("nobody stops it");
+    assert_eq!((r.cache.key_at(&inside, host), r.cache.point(&inside, host)), (Some(k), None));
+    assert!(r.cache.still_has(&inside, host));
+    let _ = r.cache.written(k.frame, !0, &r.m);
+    assert_eq!(r.cache.key_at(&inside, host), Some(k));
+    assert!(!r.cache.still_has(&inside, host));
+    assert_eq!(r.cache.key_at(&inside, 0x8000), None);
+}
+
+/// A vCPU may come to a block by a link, and not see yet what was stored before that. This one doesn't at its first look.
+#[test]
+fn a_block_that_a_vcpu_does_not_see_yet_is_looked_up_under_the_lock() {
+    let r = Rig::new(1 << 16);
+    let id = r.publish(&key(1, 0), &unit(64, 0, 64, &[])).expect("room");
+    let host = r.entry(&key(1, 0)) + 1;
+    let inside = r.grace.enter(0).expect("nobody stops it");
+    let late = || r.cache.fall_behind();
+    late();
+    assert_eq!(r.cache.block_at(&inside, host), Some(id));
+    late();
+    assert!(r.cache.still_has(&inside, host));
+    late();
+    assert_eq!(r.cache.block_at(&inside, 0x8000), None);
+}
+
+/// Two blocks of a page go in two retirements, and the vCPUs hear of the first in between.
+#[test]
+fn a_page_keeps_its_marks_when_the_vcpus_were_told_of_only_one_of_its_blocks() {
+    let r = Rig::new(1 << 16);
+    // Eight in a region. The first and the third are page 1's only ones.
+    let k = |i: u64| if i == 0 || i == 2 { key(1, i * 32) } else { key(2 + i % 4, i * 24) };
+    (0..128).for_each(|i| _ = r.publish(&k(i), &unit(128, 0, 24, &[])).expect("room"));
+    assert_eq!(r.cache.retire(2, &r.m), 2);
+    // A store to another page with a retired block would do that as well.
+    r.cache.tell_now(&r.m);
+    r.m.request.iter().for_each(|q| q.store(0, Relaxed));
+    // This one looks at the other page.
+    assert_eq!(r.cache.retire(1, &r.m), 1);
+    assert_eq!(r.find(&k(0)), None);
+    // And this one at page 1, which was told of and has no block left.
+    assert_eq!(r.cache.retire(1, &r.m), 1);
+    assert_eq!(r.m.request[1].load(Relaxed), 0);
+    assert!(!r.cache.allow_writes(0x1000, || ()), "nobody was told of the second");
+    r.cache.tell_now(&r.m);
+    r.cache.retire(8, &r.m);
+    assert!(r.cache.allow_writes(0x1000, || ()), "it came again");
+}
+
+/// The marks go last. A vCPU that is in a block and gets a write tag for its page, because another's store or a retirement took them, sees
+/// that the block isn't the cache's any more.
+#[test]
+fn a_tag_for_the_page_of_a_removed_block_comes_with_the_news_that_it_is_gone() {
+    const ROUNDS: usize = if cfg!(debug_assertions) { 20_000 } else { 200_000 };
+    let r = Rig::new(1 << 20);
+    let u = unit(16, 0, 64, &[]);
+    let (turn, at) = (AtomicUsize::new(0), AtomicU32::new(0));
+    let wait = |n: usize| {
+        let since = std::time::Instant::now();
+        while turn.load(Acquire) != n {
+            // The other has failed.
+            assert!(since.elapsed().as_secs() < 60, "turn {n} doesn't come");
+            std::thread::yield_now();
+        }
+    };
+    let given = std::thread::scope(|s| {
+        let vcpu = s.spawn(|| {
+            let mut given = 0;
+            for i in 0..ROUNDS {
+                wait(3 * i + 1);
+                let (host, before) = (at.load(Relaxed), r.cache.removals());
+                let inside = r.grace.enter(1).expect("nobody stops it");
+                assert!(r.cache.still_has(&inside, host));
+                turn.store(3 * i + 2, Release);
+                // It tries until it gets one.
+                while !r.cache.allow_writes(0x1000, || ()) {
+                    std::hint::spin_loop();
+                }
+                given += 1;
+                assert_ne!(r.cache.removals(), before, "round {i}: it has no reason to ask");
+                assert!(!r.cache.still_has(&inside, host), "round {i}: a store to its own bytes would go unseen");
+                drop(inside);
+                turn.store(3 * i + 3, Release);
+            }
+            given
+        });
+        for i in 0..ROUNDS {
+            let k = key(1, i as u64 % 8 * 64);
+            loop {
+                match r.publish(&k, &u) {
+                    Ok(_) => break,
+                    Err(Refused::Full(_)) => drop(r.evict()),
+                    Err(e) => panic!("{e:?}"),
+                }
+            }
+            at.store(r.entry(&k) + 9, Relaxed);
+            turn.store(3 * i + 1, Release);
+            wait(3 * i + 2);
+            assert_eq!(r.store(k.frame + k.pc % 4096, 1), 1);
+            wait(3 * i + 3);
+        }
+        vcpu.join().expect("no panic")
+    });
+    assert_eq!(given, ROUNDS);
+}
+
+/// A link isn't stored with release, so who comes by it may not see the block's record yet, and asks again.
+#[test]
+fn a_block_that_was_reached_by_a_link_has_its_number_and_its_points() {
+    const BLOCKS: u64 = if cfg!(debug_assertions) { 30_000 } else { 300_000 };
+    let r = Rig::new(1 << 20);
+    let k = |i: u64| key(1 + i / 64 % 2, i % 64 * 64);
+    let u = |i: u64| {
+        let (from, to) = (k(i), k(i + 1));
+        unit(16, i as u32, 64, &[(if from.frame == to.frame { ExitKind::SamePage } else { ExitKind::OtherPage }, to.pc)])
+    };
+    let first = r.publish(&k(0), &u(0)).expect("room");
+    // How far the vCPU is.
+    let reached = AtomicU64::new(0);
+    let start = r.entry(&k(0));
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let (mut at, mut inside) = (start, r.grace.enter(1).expect("nobody stops it"));
+            for i in 1..BLOCKS {
+                let to = loop {
+                    let to = r.m.goes(at + 8);
+                    if to != at + 60 {
+                        break to;
+                    }
+                    if inside.point() == Polled::Leave {
+                        drop(inside);
+                        inside = loop {
+                            r.grace.park(1);
+                            if let Some(inside) = r.grace.enter(1) {
+                                break inside;
+                            }
+                        };
+                    }
+                    std::hint::spin_loop();
+                };
+                // Of another page's block the outer entry, one word in.
+                let (key, point) = r.cache.point(&inside, to + 8).unwrap_or_else(|| panic!("block {i} has no record"));
+                assert_eq!((key, point.guest), (k(i), 3));
+                assert!(r.cache.block_at(&inside, to).is_some() && r.cache.still_has(&inside, to));
+                at = to / 16 * 16;
+                assert_eq!(r.m.word(at), i as u32);
+                reached.store(i, Release);
+            }
+        });
+        let mut from = first;
+        for i in 1..BLOCKS {
+            // The vCPU stays in the last one but one at most, so the key's old block can go, and its region too.
+            while reached.load(Acquire) + 1 < i {
+                std::hint::spin_loop();
+            }
+            let _ = r.store(k(i).frame + k(i).pc % 4096, 1);
+            let to = loop {
+                match r.publish(&k(i), &u(i)) {
+                    Ok(id) => break id,
+                    Err(Refused::Full(_)) => drop(r.evict()),
+                    Err(e) => panic!("{e:?}"),
+                }
+            };
+            assert!(r.link(from, 0, to), "{i}");
+            from = to;
+        }
+    });
 }
 
 #[test]
@@ -451,6 +893,9 @@ fn a_host_offset_leads_back_to_the_guest_instruction() {
     assert_eq!([at, at + 59, at + 60, at - 1].map(|host| r.cache.block_at(&inside, host)), [id, id, None, None]);
     // It was found and is gone; its neighbor isn't.
     let other = r.entry(&key(1, 0));
+    let before = r.cache.removals();
+    let _ = r.cache.written(0x7000, !0, &r.m);
+    assert_eq!(r.cache.removals(), before, "nothing was made from there");
     assert_eq!([at, at + 59, other, other + 60].map(|host| r.cache.still_has(&inside, host)), [false, false, true, false]);
 }
 
@@ -487,6 +932,31 @@ fn a_tag_is_taken_away_before_the_bytes_are_read() {
     assert!(first.done(&r.cache).is_ok() && second.done(&r.cache).is_ok());
     // Nobody has had a tag since, so nobody has to wait.
     assert!(r.cache.watch(0x1000, 4).clear(&r.cache, &r.grace, None, &r.m).done(&r.cache).is_ok());
+    drop(inside);
+}
+
+/// The same for a single store beside code, for which there is no tag to take away.
+#[test]
+fn a_store_that_was_let_through_lands_before_its_line_is_read() {
+    let r = Rig::new(1 << 16);
+    let translate = |lines| r.cache.watch(0x1000, lines).clear(&r.cache, &r.grace, Some(0), &r.m).done(&r.cache);
+    let inside = r.grace.enter(1).expect("nobody stops it");
+    let allowed = |at, len| r.cache.allow_store(&inside, at, len);
+    // Line 0 is marked, and nobody has a tag.
+    assert!(translate(1).is_ok());
+    assert!(!allowed(0x1000, 8) && !allowed(0x1040, 0) && !allowed(0x1ffc, 8), "to code, to nothing, and to two pages");
+    assert!(allowed(0x107c, 8), "lines 1 and 2");
+    assert!(translate(8).is_ok() && translate(1).is_ok(), "other lines");
+    let Err(first) = translate(2) else { panic!("vCPU 1 may have a store on its way") };
+    let Err(second) = translate(4) else { panic!("to both lines") };
+    assert_eq!(second.left().collect::<Vec<_>>(), [1]);
+    r.cache.store_is_over(&inside);
+    assert_eq!(inside.point(), Polled::GoOn);
+    assert!(first.done(&r.cache).is_ok() && second.done(&r.cache).is_ok());
+    assert!(translate(2).is_ok(), "that store is over");
+    // Lines 4 and 5: only the second is marked.
+    assert!(translate(32).is_ok());
+    assert!(!allowed(0x113c, 8) && allowed(0x1138, 8));
     drop(inside);
 }
 
@@ -642,7 +1112,7 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
                     let Some(&(_, target)) = known[f].exits.get(i) else { continue };
                     let Some(t) = known.iter().rev().find(|b| b.key.pc == target).cloned() else { continue };
                     let due = known[f].alive && t.alive;
-                    assert_eq!(r.cache.link(known[f].id, i as u16, t.id, &r.m), due);
+                    assert_eq!(r.link(known[f].id, i as u16, t.id), due);
                     if due {
                         known[f].to[i] = Some(t.id);
                     }
@@ -807,7 +1277,12 @@ fn no_vcpu_enters_an_old_block() {
                 let value = u64::from(m.word(entry + 12));
                 assert!(value >= floor, "line {l}: a block from value {value} after a store of {floor}");
                 if let (Some(from), Some(to), None) = (now, found, linked) {
-                    linked_up.fetch_add(cache.link(from.id, 0, to.id, &m).into(), Relaxed);
+                    let link = Link { from: from.id, exit: 0, to: to.id };
+                    let done = match cache.link(link, &m) {
+                        Linked::Later => cache.link_all(&[link], &m) == 1,
+                        now => now == Linked::Done,
+                    };
+                    linked_up.fetch_add(done.into(), Relaxed);
                 }
                 now = found.filter(|b| b.entry == entry);
                 l = next(l);

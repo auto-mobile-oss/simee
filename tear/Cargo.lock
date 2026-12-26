@@ -1757,7 +1757,6 @@ name = "simee-android"
 version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
- "png",
  "rustix",
  "serde_json",
  "sha2",
@@ -1814,6 +1813,7 @@ dependencies = [
  "simee-recording",
  "simee-trace",
  "simee-winpipe",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -1963,6 +1963,7 @@ dependencies = [
  "sha2",
  "simee-a11y",
  "simee-emu-proto",
+ "simee-png",
  "simee-trace",
  "toml_edit",
  "unicode-segmentation",
@@ -2021,10 +2022,15 @@ name = "simee-emu-diskmath"
 version = "0.5.1"
 
 [[package]]
+name = "simee-emu-erofsmath"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-ext4"
 version = "0.5.1"
 dependencies = [
  "simee-emu-blockmath",
+ "simee-emu-erofsmath",
 ]
 
 [[package]]
@@ -2089,6 +2095,10 @@ dependencies = [
  "thiserror 2.0.21",
  "vmm-sys-util",
 ]
+
+[[package]]
+name = "simee-emu-lapic"
+version = "0.5.1"
 
 [[package]]
 name = "simee-emu-netpkt"
@@ -2187,6 +2197,9 @@ dependencies = [
  "simee-emu-virtq",
  "simee-emu-vsockcredit",
  "simee-emu-whpx",
+ "simee-emu-x86cpu",
+ "simee-emu-x86run",
+ "simee-emu-x86soft",
  "simee-emu-x86walk",
  "simee-hostclock",
  "simee-trace",
@@ -2241,8 +2254,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-x86interp"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86walk",
+]
+
+[[package]]
 name = "simee-emu-x86math"
 version = "0.5.1"
+
+[[package]]
+name = "simee-emu-x86run"
+version = "0.5.1"
+dependencies = [
+ "libc",
+ "simee-emu-hvf",
+ "simee-emu-x86cache",
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86gen",
+ "simee-emu-x86math",
+ "simee-emu-x86walk",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "simee-emu-x86soft"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-hvf",
+ "simee-emu-lapic",
+ "simee-emu-x86cache",
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86gen",
+ "simee-emu-x86interp",
+ "simee-emu-x86run",
+ "simee-emu-x86walk",
+]
 
 [[package]]
 name = "simee-emu-x86walk"
@@ -2316,6 +2368,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-png"
+version = "0.5.1"
+dependencies = [
+ "crc32fast",
+ "fdeflate",
+]
+
+[[package]]
 name = "simee-prefs-links"
 version = "0.5.1"
 dependencies = [
@@ -2379,6 +2439,7 @@ dependencies = [
  "simee-emu-x86cache",
  "simee-emu-x86cpu",
  "simee-emu-x86gen",
+ "simee-emu-x86soft",
  "simee-encode",
  "simee-host",
  "simee-mcp",

@@ -272,7 +272,10 @@ fn the_spec_example_reads_as_the_typed_envelope() {
         (o.epoch.as_str(), o.seq, o.captured_ns, o.device_uptime_ms, o.read_ms),
         ("9c41e07a5b2d3f18", 42, 918273645501234, 183402, 18)
     );
-    assert_eq!(o.displays, [Display { id: 0, width: 1080, height: 2400, scale: 2.625, rotation: Some(0), insets: None, safe_area: None }]);
+    assert_eq!(
+        o.displays,
+        [Display { id: 0, key: None, width: 1080, height: 2400, scale: 2.625, rotation: Some(0), insets: None, safe_area: None }]
+    );
     assert_eq!(o.focus, Some(Focus { window: 12, node: "ffffffff0000002a".into() }));
     let w = &o.windows[0];
     assert_eq!(
@@ -704,7 +707,8 @@ fn step_8_focus_and_displays_must_name_what_is_held() {
     d.focus = Some(Some(Focus { window: 12, node: "b".into() }));
     refused(&d, "focus names node b of window 12");
     let mut d = good();
-    d.displays = Some(vec![Display { id: 1, width: 1, height: 1, scale: 1.0, rotation: Some(0), insets: None, safe_area: None }]);
+    d.displays =
+        Some(vec![Display { id: 1, key: None, width: 1, height: 1, scale: 1.0, rotation: Some(0), insets: None, safe_area: None }]);
     refused(&d, "isn't one of the displays");
 }
 
@@ -1043,6 +1047,7 @@ fn synthetic_observation(n: usize) -> crate::ios_ax::Observation {
         automation: None,
         helper_ms: 1.0,
         turn: None,
+        card_hits: vec![],
     }
 }
 
@@ -1379,4 +1384,20 @@ fn a_windows_truncation_reasons_reach_the_trees_root() {
     assert!(value["windows"][1].get("truncation").is_some());
     let clean = serde_json::to_value(frame_of(&[(2, "app", "com.example", true, true, None)])).expect("json");
     assert!(clean["windows"][0].get("truncation").is_none(), "an untruncated window sends none");
+}
+
+/// #5138: a keyboard whose window came without its tree still covers what is under it.
+#[test]
+fn the_layers_hold_a_window_without_a_tree_too() {
+    let line = include_str!("../testdata/a11y-observe-android-api36.jsonl").lines().nth(2).expect("the editing frame");
+    let mut frame: ObserveFrame = ObserveFrame::from_value(&serde_json::from_str(line).expect("json")).expect("frame");
+    let (tree, layers) = frame.a11y_layers(0, Some(36));
+    assert_eq!(tree, frame.a11y_tree(0, Some(36)));
+    let keyboard = |layers: &[crate::Layer]| layers.iter().find(|l| l.kind == "keyboard").cloned().expect("Gboard's window");
+    let child = keyboard(&layers).child.expect("its tree");
+    assert!(crate::is_keyboard_window(&tree.children[child]));
+    frame.windows.iter_mut().filter(|w| w.kind == "keyboard").for_each(|w| w.root = None);
+    let (tree, bare) = frame.a11y_layers(0, Some(36));
+    assert_eq!((keyboard(&bare).child, keyboard(&bare).bounds, bare.len()), (None, keyboard(&layers).bounds, layers.len()));
+    assert_eq!(bare.iter().filter(|l| l.child.is_some()).count(), tree.children.len());
 }

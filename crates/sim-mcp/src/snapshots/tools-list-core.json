@@ -5,10 +5,13 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it). Read-only.\n\nPlatforms: Android, iOS. Parameters: booted?, platform?(android|ios), form_factor?; iOS: set?. Toolsets: core, lifecycle.",
+      "description": "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups. Read-only.\n\nPlatforms: Android, iOS. Parameters: booted?, platform?(android|ios), form_factor?, brief?; iOS: set?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "booted": {
+            "type": "boolean"
+          },
+          "brief": {
             "type": "boolean"
           },
           "form_factor": {
@@ -482,9 +485,17 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops what's left of its launchd_sim tree, re-parented ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL). Destructive: deletes or overwrites data; not recovered. Long-running: runs as a task. Needs the user's confirmation for a device this client didn't boot: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?, force?. Toolsets: core, lifecycle.",
+      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how many), killed (of those, by SIGKILL). Destructive: deletes or overwrites data; not recovered. Long-running: runs as a task. Needs the user's confirmation for a device this client didn't boot: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: backend?(auto|native|stock), set?, force?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
+          "backend": {
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "confirm": {
             "description": "true only once the user agreed (clients that can't ask)",
             "type": "boolean"
@@ -518,6 +529,12 @@
           "already": {
             "type": "boolean"
           },
+          "backend_used": {
+            "type": "string"
+          },
+          "fallback_reason": {
+            "type": "string"
+          },
           "killed": {
             "type": "number"
           },
@@ -534,7 +551,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?, panel?. Toolsets: core, observe.",
+      "description": "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car|<key>); iOS: set?, panel?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -542,13 +559,7 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "panel": {
@@ -593,11 +604,10 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far fewer bytes. width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
+      "description": "The screen as a full-size PNG by default. To read it, use max_size 1024 and format jpeg: far fewer bytes. width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -613,20 +623,15 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "format": {
             "enum": [
               "png",
               "jpeg",
-              "raw"
+              "raw",
+              "hash"
             ],
             "type": "string"
           },
@@ -710,11 +715,10 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Tap at pixels (coordinate_space normalized: 0-1 of the screen, percent: 0-100), or on the element `selector` names, held hold_ms (default: iOS 10, Android 8). A selector is {text, elementId, testTag, contentDescription or className, plus match?, index?, container?} (docs/api.md), looked for search_ms (default 0) in a fresh observe; no match sends nothing. ensure_checked taps a switch or checkbox only when it isn't in that state, and checks that it flipped. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Tap at pixels (coordinate_space normalized: 0-1 of the screen, percent: 0-100), or on the element `selector` names, held hold_ms (default: iOS 10, Android 8). A selector is {text, elementId, testTag, contentDescription or className, plus match?, index?, container?} (docs/api.md), looked for search_ms (default 0) in a fresh observe; no match sends nothing. ensure_checked taps a switch or checkbox only when it isn't in that state, and checks that it flipped. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car|<key>), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -735,13 +739,7 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "ensure_checked": {
@@ -847,14 +845,13 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back to the start in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back to the start in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car|<key>), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "at": {
             "type": "number"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -882,13 +879,7 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "duration_ms": {
@@ -1031,7 +1022,6 @@
       "inputSchema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -1124,7 +1114,6 @@
       "inputSchema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -1216,6 +1205,9 @@
           "hardware_keyboard": {
             "type": "string"
           },
+          "inserted": {
+            "type": "string"
+          },
           "keyboard_profile": {
             "type": "string"
           },
@@ -1267,7 +1259,6 @@
             ]
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -1368,11 +1359,19 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\". Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, set?. Toolsets: core, apps.",
+      "description": "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\". Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, backend?(auto|native|stock), set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "accept_prompt": {
             "type": "boolean"
+          },
+          "backend": {
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
           },
           "bundle_id": {
             "description": "Android: or `package`",
@@ -1425,14 +1424,13 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer. Acts on the device. Long-running: runs as a task. Needs the user's confirmation with `allow_destructive_recovery: true` (Android: it may uninstall the app with its data): an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, allow_destructive_recovery?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
+      "description": "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer. Acts on the device. Long-running: runs as a task. Needs the user's confirmation with `allow_destructive_recovery: true` (Android: it may uninstall the app with its data): an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, path | existing, if_changed?, reset_data?, backend?(auto|native|stock); Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, allow_destructive_recovery?; iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "allow_destructive_recovery": {
             "type": "boolean"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -1521,9 +1519,17 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Uninstall an app (Android: the package name; `pm uninstall`). keep_data: `-k`; signing_sha256: the certificates it must have. Destructive: deletes or overwrites data; not recovered. Needs the user's confirmation every time: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?, keep_data?, signing_sha256?; iOS: set?. Toolsets: core, apps.",
+      "description": "Uninstall an app (Android: the package name; `pm uninstall`). keep_data: `-k`; signing_sha256: the certificates it must have. Destructive: deletes or overwrites data; not recovered. Needs the user's confirmation every time: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?, keep_data?, signing_sha256?; iOS: backend?(auto|native|stock), set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
+          "backend": {
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "bundle_id": {
             "description": "Android: or `package`",
             "type": "string"
@@ -1577,8 +1583,14 @@
           "already": {
             "type": "boolean"
           },
+          "backend_used": {
+            "type": "string"
+          },
           "data_kept": {
             "type": "boolean"
+          },
+          "fallback_reason": {
+            "type": "string"
           },
           "unparked": {
             "type": "boolean"
@@ -1598,7 +1610,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). wait_foreground: 30 s. nav_reader: native only (#4139). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?, backend?(auto|native|stock). Toolsets: core, apps.",
+      "description": "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). wait_foreground: 30 s. nav_reader: native only (#4139). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?, backend?(auto|native|stock); iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "activity": {
@@ -1611,7 +1623,6 @@
             "type": "array"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -1724,9 +1735,17 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Terminate an app (Android: `am force-stop`). Destructive: deletes or overwrites data; not recovered.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?; iOS: set?. Toolsets: core, apps.",
+      "description": "Terminate an app (Android: `am force-stop`). Destructive: deletes or overwrites data; not recovered.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?; iOS: backend?(auto|native|stock), set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
+          "backend": {
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "bundle_id": {
             "description": "Android: or `package`",
             "type": "string"
@@ -1767,6 +1786,12 @@
           "already": {
             "type": "boolean"
           },
+          "backend_used": {
+            "type": "string"
+          },
+          "fallback_reason": {
+            "type": "string"
+          },
           "unparked": {
             "type": "boolean"
           },
@@ -1790,7 +1815,6 @@
             "type": "boolean"
           },
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",
@@ -1872,9 +1896,17 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used}. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: set?. Toolsets: core, settings.",
+      "description": "Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used}. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: backend?(auto|native|stock), set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
+          "backend": {
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -1917,6 +1949,9 @@
             ],
             "type": "string"
           },
+          "fallback_reason": {
+            "type": "string"
+          },
           "following": {
             "type": "boolean"
           },
@@ -1935,9 +1970,17 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, latitude | clear, longitude?; iOS: set?. Toolsets: core, settings.",
+      "description": "Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, latitude | clear, longitude?; iOS: backend?(auto|native|stock), set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
+          "backend": {
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "clear": {
             "description": "give one of `latitude`, `clear`",
             "type": "boolean"
@@ -1993,7 +2036,6 @@
       "inputSchema": {
         "properties": {
           "backend": {
-            "description": "auto prefers native",
             "enum": [
               "auto",
               "native",

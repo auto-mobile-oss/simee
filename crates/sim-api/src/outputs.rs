@@ -157,7 +157,8 @@ const DEFS: &[(&str, &str)] = &[
             bytes_up: number, bytes_down: number, millis: number, status?: number, scheme?: string, path?: string, url?: string,
             protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
             response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
-            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string,
+            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string, replay_of?: number,
+            pid?: number, process?: string, bundle_id?: string, client_port?: number,
             ws_frames?: [@ws_frame], ws_dropped?: number, ws_open?: boolean, ws_next?: number}"#),
     // A request or response body HTTPS inspection kept (#182): `data` is UTF-8 text or base64.
     ("body", r#"{content_type?: string, size: number, truncated: boolean, encoding: "utf8"|"base64", data: string, decoded?: string}"#),
@@ -403,7 +404,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "[{identifier: string, name: string, model: string, product_family: string, screen_width: number, screen_height: number,
             screen_scale: number, platform: string, form_factor: string|null}]",
     ),
-    ("create", "{...@device_fields, admission?: @admission, device_picked?: string, system_image_picked?: string}"),
+    ("create", "{...@device_fields, admission?: @admission, backend_used?: string, fallback_reason?: string, device_picked?: string, system_image_picked?: string}"),
     ("delete", "null"),
     (
         "boot",
@@ -457,7 +458,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("scene_set", "{...@scene_fields, fold?: object, fold_error?: string}"),
     (
         "scene_describe",
-        r#"{device: string, platform: "ios"|"android", scene_revision: number,
+        r#"{device: string|null, platform: "ios"|"android", scene_revision: number,
             body: {id: string, name: string, source: "published"|"generic", note: string, size_mm: [number], foldable: boolean,
                 hinge_range: [number]|null},
             finish: {choice: string, frame: string, frame_color: string, back: string, back_color: string, note?: string},
@@ -473,7 +474,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "scene_render",
-        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, renderer: string, renderer_note?: string, handed_off?: string, scene_revision: number, progress?: number}",
+        "{width: number, height: number, png?: string, path?: string, device: string|null, body: string, frame: boolean, frame_error?: string, renderer: string, renderer_note?: string, handed_off?: string, scene_revision: number, progress?: number}",
     ),
     (
         "scene_play",
@@ -494,7 +495,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number}"),
     (
         "clone",
-        "{...@device_fields, admission?: @admission, relocated?: {files: number, links: number, checkpointed: number, verified: number,
+        "{...@device_fields, admission?: @admission, backend_used?: string, fallback_reason?: string, relocated?: {files: number, links: number, checkpointed: number, verified: number,
             relocate_s: number, checkpoint_failed?: [string], reindexed?: [string]}}",
     ),
     (
@@ -520,7 +521,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             exported_from: string, version?: string|null, build?: string|null}",
     ),
     ("rename", "{device: string, name: string, previous: string, note?: string}"),
-    ("shutdown", "null | {already?: boolean, swept?: number, killed?: number}"),
+    ("shutdown", "null | {already?: boolean, swept?: number, killed?: number, backend_used?: string, fallback_reason?: string}"),
     ("erase", "null"),
     (
         "reset",
@@ -623,7 +624,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screenshot",
-        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, crop?: {requested: object, shown: object, clipped: boolean, pixels: object, screen: {width: number, height: number}, scale: number, element?: object}, backend_used?: string, fallback_reason?: string}",
+        "{width: number, height: number, png?: string, jpeg?: string, hash?: string, path?: string, format?: string, image_width?: number, image_height?: number, crop?: {requested: object, shown: object, clipped: boolean, pixels: object, screen: {width: number, height: number}, scale: number, element?: object}, backend_used?: string, fallback_reason?: string}",
     ),
     (
         "thumbnail",
@@ -632,8 +633,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "wait_idle",
-        r#"{waited_ms: number, frames: number, first_frame_ms?: number|null, width?: number, height?: number, png?: string, path?: string,
-            backend_used?: "native"|"stock", fallback_reason?: string, bundle_id?: string}"#,
+        r#"{waited_ms: number, frames?: number, first_frame_ms?: number|null, ignored?: [string], width?: number, height?: number, png?: string, path?: string,
+            backend_used?: "native"|"stock", fallback_reason?: string, bundle_id?: string, polls?: number, criterion?: string}"#,
     ),
     (
         "frames",
@@ -681,7 +682,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("recording", "object"),
     (
         "recording_events",
-        "{id: string, track: \"events\"|\"logs\"|\"network\"|\"perf\", source?: string, rows: [object], next_cursor: string|null, redacted: boolean}",
+        "{id: string, track: \"events\"|\"logs\"|\"network\"|\"perf\"|\"signposts\", source?: string, rows: [object], next_cursor: string|null, redacted: boolean, warnings?: [string]}",
     ),
     (
         "recording_frame",
@@ -689,11 +690,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "recording_attach",
-        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: number, t1_ns: number, record_id?: string}, attachments: [object]}",
+        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: number, t1_ns: number, record_id?: string, source?: string}, attachments: [object]}",
     ),
     (
         "recording_export",
-        "{id: string, format: \"har\"|\"perfetto\"|\"automobile_plan\"|\"webm\"|\"mp4\"|\"bundle\", path: string, bytes: number, redacted: boolean, warnings: [string], start_ns?: number, duration_ns?: number, copied?: boolean, audio?: boolean, entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number}}",
+        "{id: string, format: \"har\"|\"perfetto\"|\"automobile_plan\"|\"webm\"|\"mp4\"|\"bundle\", path: string, bytes: number, redacted: boolean, warnings: [string], start_ns?: number, duration_ns?: number, copied?: boolean, audio?: boolean, entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number, signposts: number}}",
     ),
     ("recording_delete", "{deleted: string}"),
     (
@@ -725,7 +726,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "type",
         r#"null|{hardware_keyboard?: string, clipboard_restored?: boolean, settle_ms?: number, note?: string, not_restored?: [string], reason?: string,
-            warning?: string, mode?: "ime"|"ime_keys", keyboard_profile?: string, backend_used?: string, fallback_reason?: string}"#,
+            warning?: string, mode?: "ime"|"ime_keys", keyboard_profile?: string, inserted?: string, backend_used?: string, fallback_reason?: string}"#,
     ),
     // Android's android_keycode (#2437): the keys pressed in order and the path that ran.
     (
@@ -748,9 +749,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "install",
         "null|object",
     ),
-    ("uninstall", "null | {already?: boolean, data_kept?: boolean, unparked?: boolean, warning?: string}"),
+    ("uninstall", "null | {already?: boolean, data_kept?: boolean, unparked?: boolean, warning?: string, backend_used?: string, fallback_reason?: string}"),
     ("launch", "{pid: number|null, activity?: string, backend_used?: string, fallback_reason?: string}"),
-    ("terminate", "null | {already?: boolean, unparked?: boolean, warning?: string}"),
+    ("terminate", "null | {already?: boolean, unparked?: boolean, warning?: string, backend_used?: string, fallback_reason?: string}"),
     (
         "app_state",
         r#"{bundle_id: string, state: "foreground"|"background"|"suspended"|"terminated", running: boolean, pid: number|null,
@@ -826,7 +827,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "appearance",
-        "null | {mode: string, following?: boolean, backend_used?: \"native\"|\"stock\"}",
+        "null | {mode: string, following?: boolean, backend_used?: \"native\"|\"stock\", fallback_reason?: string}",
     ),
     (
         "device_resources",
@@ -859,12 +860,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     // The fields the call set, as given, and the path that set them.
     (
         "status_bar",
-        "null | {backend_used: \"native\"} | {overridden: boolean, overrides: object|null, backend_used?: \"native\"}",
+        "null | {backend_used: \"native\"|\"stock\", fallback_reason?: string} | {overridden: boolean, overrides: object|null, \
+         backend_used?: \"native\"|\"stock\", fallback_reason?: string}",
     ),
     ("clear_status_bar", "null"),
     (
         "content_size",
-        "null | {size: string|null, font_scale?: number|null, commands?: [string], shared_scale_with?: [string], backend_used?: \"native\"}",
+        "null | {size: string|null, font_scale?: number|null, commands?: [string], shared_scale_with?: [string], backend_used?: \"native\"|\"stock\", fallback_reason?: string}",
     ),
     (
         "display_density",
@@ -929,10 +931,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "haptics",
-        r#"{recording: boolean, since?: string, count?: number, unparsed?: number, unparsed_lines?: [string], events: [{at_ms: number, time: string,
+        r#"{recording: boolean, since?: string, count?: number, collapsed?: number, unparsed?: number, unparsed_lines?: [string], events: [{at_ms: number, time: string,
             kind: "oneshot"|"waveform"|"predefined"|"composed"|"other", source: "vibrator_service", duration_ms: number|null,
             amplitude: number|null, effect?: string, pattern?: [{duration_ms: number, amplitude: number|null}], repeat?: number,
-            played_ms?: number, status?: string, usage?: string, package?: string, uid?: number, reason?: string}],
+            played_ms?: number, status?: string, usage?: string, package?: string, uid?: number, reason?: string, collapsed_before?: number}],
             source: string, limits: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
@@ -1008,7 +1010,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{auto_time: boolean|null, epoch_s: number, time_zone: string|null, utc_offset: string|null, utc_offset_s: number|null, host_epoch_s: number,
             skew_s: number, commands: [string]}"#,
     ),
-    ("clipboard_get", "{text: string}"),
+    ("clipboard_get", "{text: string, url?: string, types?: [string]}"),
     ("clipboard_set", "null"),
     (
         "locale",
@@ -1052,17 +1054,20 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("reset_keychain", "null"),
     ("memory_warning", "null | {scope: \"device\", backend_used: \"native\", note?: string}"),
     ("notify", "null | {name: string, state: number|null, backend_used: \"native\"}"),
-    // Android's enroll (#2473) answers what it did; every other action null.
+    // Android's enroll (#2473) answers what it did; every action says what it was (#4207).
     (
         "biometric",
-        "null | {enrolled: boolean, finger_id: number, enrolled_before: number, enrolled_count: number, touches: number, \
-         taps: [string], pin_entries: number} | {action: string, face?: boolean, enrolled?: boolean, enrolled_count?: number, enrolled_before?: number, already?: boolean}",
+        "{enrolled: boolean, finger_id: number, enrolled_before: number, enrolled_count: number, touches: number, \
+         taps: [string], pin_entries: number} | {action: string, face?: boolean, finger_id?: number, note?: string, enrolled?: boolean, enrolled_count?: number, enrolled_before?: number, already?: boolean}",
     ),
     // Android intents and app links over adb (#2440).
     (
         "intent",
         r#"{kind: "start"|"broadcast"|"service", command: string, intent?: string, result?: number, status?: string,
-            activity?: string, launch_state?: string, total_time_ms?: number, warning?: string, backend_used: "stock"}"#,
+            activity?: string, launch_state?: string, total_time_ms?: number, warning?: string, dry_run?: boolean,
+            handlers?: [{package: string, activity?: string, service?: string, receiver?: string}],
+            resolved?: {package: string, activity: string}|null, preferred?: {package: string, activity: string}|null,
+            chooser?: boolean, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "app_links",
@@ -1182,15 +1187,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             errors?: [{pid: number, app: string|null, error: string}], keyboard?: object,
             a11y_focus?: {window: number, node: string}|null, primary_window?: {window: number, app: string|null}|null,
             window_state?: {package: string|null, class: string|null}, foreground_activity?: string|null,
-            screen_identity?: {platform: "android"|"ios", source: "heuristic", confidence: "high"|"medium"|"low", key: string,
-                               components: {bundle_id?: string, navigation_title?: string, selected_tab?: string, modal_class?: string, modal_title?: string,
-                               presentation?: "popover", focused_element_id?: string, keyboard_visible?: boolean}}|null,
+            screen_identity?: {platform: "android"|"ios", source: "heuristic"|"sdk", confidence: "high"|"medium"|"low", key: string,
+                               components: {bundle_id?: string, navigation_route?: string, navigation_title?: string, selected_tab?: string, modal_class?: string, modal_title?: string,
+                               presentation?: string, focused_element_id?: string, keyboard_visible?: boolean}}|null,
+            hidden_regions?: [{window: number, bounds: object, reason: string, area_percent: number}],
             suggestions?: [{type: "input"|"toggle"|"scroll"|"navigation"|"action", label: string|null, confidence: number, method: "tap"|"swipe",
                             params: object, window: number, key: string}],
             scope?: {applied: [string], nodes_before: number, nodes_after: number, app?: string, region?: object},
             view?: {name: "automobile"|"raw", display: number, api: number|null}, incomplete?: string, truncation?: [string], sources?: [string],
             covered?: [{window: number, node: string, label: string, bounds: object, by: {window: number, node: string, label: string},
-            nodes: [object], nodes_omitted?: number}], covered_omitted?: number,
+            nodes: [object], nodes_omitted?: number}], covered_omitted?: number, other_displays?: [object],
             supplement?: {merged: boolean, source?: string, reason?: string, window?: number, nodes?: number, package?: string, why?: string},
             windows: [{id: number, kind: string, app: string|null, bounds: object, display: number, layer: number, active: boolean,
             focused: boolean, incomplete?: string, hash: string, root: object|null}], backend_used: "native"|"stock"}"#,
@@ -1293,8 +1299,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("logs_watch", "{cursor: string, lines: [string], more?: boolean, missed?: boolean}"),
     (
         "failures_watch",
-        "{cursor: string, failures: [{at: string, kind: \"crash\"|\"anr\"|\"native_crash\", tag: string, process: string|null, pid: number|null,
-            package: string|null, summary: string|null, report: string}], missed_possible?: boolean, incomplete?: string}",
+        "{cursor: string, failures: [{at: string, kind: \"crash\"|\"anr\"|\"native_crash\"|\"watchdog\", tag: string, process: string|null, pid: number|null,
+            package: string|null, summary: string|null, report: string, path?: string}], missed_possible?: boolean, incomplete?: string}",
     ),
     (
         "info",
@@ -1305,7 +1311,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "network_shape",
         r#"{profile: @shape, proxy_port: number|null, injected: boolean, inject_mode: "none"|"launchd"|"boot", boot_injected?: boolean,
             reboot_required?: boolean, profile_path?: string,
-            commands?: [string], fail?: @net_fail, dns_flushed?: boolean}"#,
+            commands?: [string], fail?: @net_fail, dns_flushed?: boolean, warnings?: [string]}"#,
     ),
     (
         "network_state",
@@ -1342,13 +1348,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("network_release", r#"{released: string, breakpoint: string, stage: "request"|"response", edited: boolean, held_ms: number}"#),
     (
         "network_replay",
-        "{flow: number, method: string, url: string, protocol: string, status: number|null, status_text: string|null, outcome: string,
+        "{flow: number, new_flow: number|null, method: string, url: string, protocol: string, status: number|null, status_text: string|null, outcome: string,
             error: string|null, millis: number, ttfb_ms: number|null, request_body_size: number, response_headers: [[string]],
             response_body_size: number|null, content_type: string|null, response_body: @body|null, trailers_dropped: number}",
     ),
     (
         "network_inspect",
-        r#"{inspecting: boolean, proxy_port?: number, guest_proxy?: string, ca?: {subject: string, sha256: string, not_after: number,
+        r#"{inspecting: boolean, proxy_port?: number, guest_proxy?: string, ca?: {label: string, subject: string, sha256: string, not_after: number,
             certificate: string}, trust?: string, trust_note?: string, body_limit?: number, was_inspecting?: boolean,
             ca_removed?: boolean, proxy_cleared?: boolean, recovered?: boolean, note?: string}"#,
     ),
@@ -1458,8 +1464,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             status: "passed"|"skipped"|"failed"|"interrupted", attempts: number, start_ms: number, end_ms: number, duration_ms: number,
             calls: [{method: string, args: object}], error?: string, expected_failure?: boolean,
             expectations?: [{label: string, passed: boolean, error?: string}], capture_file?: string, capture_error?: string,
-            device?: string, skip_reason?: string, source?: string, section?: {lock: string, device_count: number, wait_ms: number, hold_ms: number,
-            steps: [{index: number, tool: string, status: string, attempts: number, error?: string, skip_reason?: string}]}}]}"#,
+            device?: string, skip_reason?: string, source?: string, ignored?: [string], section?: {lock: string, device_count: number,
+            wait_ms: number, hold_ms: number, steps: [{index: number, tool: string, status: string, attempts: number, error?: string,
+            skip_reason?: string, ignored?: [string]}]}}]}"#,
     ),
     (
         "plan_suite",
@@ -1543,19 +1550,20 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "session_open",
         r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",
-            requirement: object, lease: {owner: string, expires_at_ms: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string]}"#,
+            requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string]}"#,
     ),
     (
         "session_close",
         r#"{session: string, state: "closed", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create", requirement: object,
-            lease: {owner: string, expires_at_ms: number}, receipt: object, released: boolean, reset: boolean, clean: boolean, close_reason: string, reset_error?: string,
+            lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: object, released: boolean, reset: boolean, clean: boolean, close_reason: string, reset_error?: string,
             reset_left?: object, created?: boolean, installed?: [string]}"#,
     ),
     (
         "sessions",
         r#"{sessions: [{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
-            admission?: "reuse"|"create", requirement: object, lease: {owner: string, expires_at_ms: number}, receipt: object}]}"#,
+            admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: object, close_reason?: string}]}"#,
     ),
+    ("session_heartbeat", "{session: string}"),
     (
         "sdk_capabilities",
         r#"{device: string, bundle_id: string, process: string, declared: [string], capabilities: {capabilities: [{id: string, version: number}]},
@@ -1614,7 +1622,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("network_env", "{*: string}"),
     ("console", "[string]"),
     ("battery", "{level: number, ac: boolean, status: string, health: string, present: boolean}"),
-    ("cellular", "{voice: string|null, data: string|null}"),
+    ("cellular", "{voice: string|null, data: string|null, rssi?: number}"),
     ("phone_call", r#"[{direction: "inbound"|"outbound", number: string, state: string}]"#),
     (
         "audio_event",

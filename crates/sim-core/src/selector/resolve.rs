@@ -29,7 +29,15 @@
 //!   the node) that is clickable. On iOS, a label nothing clickable holds that AutoMobile attributes
 //!   to a switch, checkbox, radio or slider (the text drawn right before an unlabeled one,
 //!   `sim_a11y::ios_owner`, #4452) goes to that control. Any other label is tapped where it is.
-//! - `container` confines the search to what is under the node it selects.
+//! - **The soft keyboard** (#5106): a text finds what the app shows, never a key that says the same:
+//!   on Android the keyboard's own elements aren't looked at, so they neither win, nor count for
+//!   `index`, nor hide a match that only contains the text; a tap whose text only a key has is an
+//!   [`Error::OnlyKey`]. On iOS, as in AutoMobile, a key is found when nothing in the app is. An id or a `testTag`
+//!   still names an element of the keyboard, and so does anything under a `container` in it.
+//! - `container` confines the search to what is under the node it selects; of iOS views nested in one
+//!   another under one identifier, that is the outermost (#5136).
+//! - **One display**: only the main display's elements are looked at, as a gesture goes there (#5112). A tap
+//!   that names an element of another one is an [`Error::OtherDisplay`].
 //! - `sibling` acts beside the node it selects, in the same row (`sibling.rs`, #4456).
 //!
 //! - **The old lookup** ([`Matching::legacy`]): the first node in reading order whose text, id or
@@ -158,6 +166,10 @@ pub enum Error {
     /// A tap's selector finds nothing in a frame that holds only the window on top, because the
     /// device's stock dump reads no other (#4527): a node under that window may exist, unseen.
     NotSearched(Cover),
+    /// A tap's text is on a key of the soft keyboard (its text) and nowhere in the app (#5106).
+    OnlyKey(String),
+    /// A tap's selector names an element of another display (its id) and none of the main one (#5112).
+    OtherDisplay(i64),
 }
 
 impl fmt::Display for Error {
@@ -174,6 +186,16 @@ impl fmt::Display for Error {
                 "no element matches in the window on top, {}: a uiautomator dump reads only that window, so a window under it isn't searched \
                  (dismiss the window on top, or read with the native backend, which lists every window)",
                 top.describe()
+            ),
+            Error::OnlyKey(text) => write!(
+                f,
+                "no element of the app matches, only the soft keyboard's key {text:?}: `type` types and `key` presses a key, \
+                 or close the keyboard and observe again"
+            ),
+            Error::OtherDisplay(id) => write!(
+                f,
+                "no element of the main display matches, only one on display {id}: a selector is looked for on the main display, \
+                 where its gesture goes"
             ),
         }
     }
@@ -197,19 +219,23 @@ pub struct Resolved<'a> {
 }
 
 impl Resolved<'_> {
-    /// The pixel a tap on the node hits. On Android it is the center of the node's visible part,
-    /// off the keyboard and any window over it (`sim_a11y::android_press`, #4460), and an `Err`
-    /// names what covers a node nothing of which shows; elsewhere, the middle of the box. `frame`
-    /// is the one the node was found in.
+    /// The pixel a tap on the node hits ([`press_point`]). `frame` is the one the node was found in.
     pub fn tap_point(&self, frame: &ObserveFrame) -> Result<(i64, i64), String> {
-        if frame.platform == "android" {
-            return sim_a11y::android_press::press_point(frame, self.window, &self.node.key)
-                .map(|(x, y)| (i64::from(x), i64::from(y)))
-                .map_err(|b| b.reason());
-        }
-        let (x, y) = self.bounds.center();
-        Ok((i64::from(x), i64::from(y)))
+        press_point(frame, self.window, &self.node.key)
     }
+}
+
+/// The pixel a tap on the node `key` of `frame`'s window `window` hits: in the part of the node that
+/// shows, off the keyboard and whatever else is over it (`sim_a11y::android_press`, #4460;
+/// `sim_a11y::ios_press`, #5107), its center when that is clear. An `Err` names what covers a node
+/// nothing of which shows.
+pub fn press_point(frame: &ObserveFrame, window: i64, key: &str) -> Result<(i64, i64), String> {
+    let (x, y) = if frame.platform == "android" {
+        sim_a11y::android_press::press_point(frame, window, key).map_err(|b| b.reason())?
+    } else {
+        sim_a11y::ios_press::press_point(frame, window, key)?
+    };
+    Ok((i64::from(x), i64::from(y)))
 }
 
 // ---- Reading a query -------------------------------------------------------------------------
@@ -442,6 +468,40 @@ fn normalize(s: &str, m: Matching, collapse: bool) -> String {
     if m.case_sensitive { text } else { text.to_lowercase() }
 }
 
+/// What a person reads in `node`: what is typed in a text field, else its text. Never a description.
+fn shown_text(node: &Node, ios: bool) -> Option<&str> {
+    if super::password(node) {
+        return None;
+    }
+    let typed = if node.role == Role::TextField { non_empty(node.value.as_deref()) } else { None };
+    typed.or(super::text(node, ios))
+}
+
+/// Whether an element on the main display shows `want`: with `exact` as its whole text in the same
+/// case, else as a part of it in any case (AutoMobile's `textSource: displayed`, #5120). `q` narrows
+/// the elements asked; `None` asks everything on screen but Android's keyboard, whose keys are no text of the app.
+pub fn shows(frame: &ObserveFrame, q: Option<&Query>, want: &str, exact: bool) -> Result<bool, Error> {
+    let ios = frame.platform == "ios";
+    let m = Matching { case_sensitive: exact, ..Matching::default() };
+    let want = normalize(want, m, true);
+    let holds = |n: &Node| {
+        shown_text(n, ios).is_some_and(|s| {
+            let s = normalize(s, m, true);
+            if exact { s == want } else { s.contains(&want) }
+        })
+    };
+    let Some(q) = q else { return Ok(flatten(frame).iter().any(|f| f.on_screen && (ios || !f.key) && holds(f.node))) };
+    let found = if q.index.is_some() || q.strategy == Strategy::Unique {
+        resolve(frame, q, Intent::Inspect).map(|r| holds(r.matched))
+    } else {
+        resolve_all(frame, q, Intent::Inspect).map(|all| all.iter().any(|r| holds(r.matched)))
+    };
+    match found {
+        Err(Error::NotFound) => Ok(false),
+        found => found,
+    }
+}
+
 /// The compiled regular expression, case-insensitive unless asked.
 fn regex_of(query: &str, m: Matching) -> Result<Regex, Error> {
     RegexBuilder::new(&if m.verbatim { query.to_owned() } else { normalize_quotes(query) })
@@ -625,7 +685,18 @@ pub(super) struct Hit {
 /// The flat indexes a query selects before ranking, in reading order, with the tier that matched.
 /// `scope` limits the search to the nodes under flat index `scope` (`None`: the whole frame).
 pub(super) fn matched(flat: &[Flat<'_>], q: &Query, ios: bool, scope: Option<usize>) -> Result<(Vec<usize>, Mode), Error> {
-    matched_in(flat, visible(flat, scope), q, ios, true)
+    matched_in(flat, (visible(flat, scope), scope), q, ios, Hints::Last)
+}
+
+/// When a text is compared with an input's hint.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Hints {
+    /// Never.
+    No,
+    /// When it matches no node's text or description.
+    Last,
+    /// With nothing else.
+    Only,
 }
 
 /// The nodes a person can see under `scope` (`None`: in the whole frame), in reading order.
@@ -637,8 +708,14 @@ pub(super) fn visible(flat: &[Flat<'_>], scope: Option<usize>) -> Vec<usize> {
     under.filter(|&i| flat[i].on_screen).collect()
 }
 
-/// [`matched`] over the nodes of `pool` alone; `hints: false` never tries an input's hint.
-pub(super) fn matched_in(flat: &[Flat<'_>], mut pool: Vec<usize>, q: &Query, ios: bool, hints: bool) -> Result<(Vec<usize>, Mode), Error> {
+/// [`matched`] over the nodes of `pool` alone, all of them under `scope`.
+pub(super) fn matched_in(
+    flat: &[Flat<'_>],
+    (mut pool, scope): (Vec<usize>, Option<usize>),
+    q: &Query,
+    ios: bool,
+    hints: Hints,
+) -> Result<(Vec<usize>, Mode), Error> {
     let mut mode = Mode::Exact;
     if let Some(id) = &q.element_id {
         (pool, mode) = by_id(flat, &pool, id, q.matching)?;
@@ -655,13 +732,23 @@ pub(super) fn matched_in(flat: &[Flat<'_>], mut pool: Vec<usize>, q: &Query, ios
         let hint = move |n: &Node| {
             Some(n).filter(|n| editable(n)).and_then(|n| non_empty(n.hint.as_deref())).map(str::to_owned).into_iter().collect::<Vec<_>>()
         };
-        // Each text is a lookup of its own, in order: the first that finds anything decides.
+        // The app's elements first, then the keyboard's where they count at all (#5106).
+        let keys_meant = q.element_id.is_some() || q.test_tag.is_some() || scope.is_some_and(|s| flat[s].key);
+        let (keys, app): (Vec<usize>, Vec<usize>) = pool.into_iter().partition(|&i| !keys_meant && flat[i].key);
         let mut found = Vec::new();
-        for query in queries {
-            let one = std::slice::from_ref(query);
-            (found, mode) = tier(flat, &pool, one, &fields, q.matching)?;
-            if found.is_empty() && !description_only && hints {
-                (found, mode) = tier(flat, &pool, one, &hint, q.matching)?;
+        for pool in [app, if ios { keys } else { Vec::new() }] {
+            // Each text is a lookup of its own, in order: the first that finds anything decides.
+            for query in queries {
+                let one = std::slice::from_ref(query);
+                if hints != Hints::Only {
+                    (found, mode) = tier(flat, &pool, one, &fields, q.matching)?;
+                }
+                if found.is_empty() && !description_only && hints != Hints::No {
+                    (found, mode) = tier(flat, &pool, one, &hint, q.matching)?;
+                }
+                if !found.is_empty() {
+                    break;
+                }
             }
             if !found.is_empty() {
                 break;
@@ -769,8 +856,22 @@ pub(super) fn scope_of(flat: &[Flat<'_>], q: &Query, ios: bool, base: Option<usi
         c.strategy = Strategy::Unique;
     }
     let outer = scope_of(flat, &c, ios, base, parent_unique)?;
-    let (ranked, _) = hits(flat, &c, ios, Intent::Inspect, outer)?;
+    let (mut ranked, _) = hits(flat, &c, ios, Intent::Inspect, outer)?;
+    if ios && by_id_alone(&c) {
+        // iOS repeats an element's identifier on a view inside it: a cell and its content view, a
+        // SwiftUI container and what it draws. The outermost holds all that either does (#5136).
+        let all: Vec<usize> = ranked.iter().map(|h| h.source).collect();
+        ranked.retain(|h| {
+            !all.iter().any(|&o| o < h.source && h.source < flat[o].end && element_id(flat[o].node) == element_id(flat[h.source].node))
+        });
+    }
     Ok(Some(pick(flat, &c, &ranked, ios)?.source))
+}
+
+/// Whether the query names its node by an identifier and nothing else. A text's container is the
+/// innermost node that has the text.
+fn by_id_alone(q: &Query) -> bool {
+    (q.element_id.is_some() || q.test_tag.is_some()) && q.text_clause().is_none() && q.class_name.is_none() && q.sibling.is_none()
 }
 
 pub(super) fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit], ios: bool) -> Result<&'h Hit, Error> {
@@ -832,6 +933,7 @@ fn legacy_hits(flat: &[Flat<'_>], q: &Query, ios: bool) -> Vec<usize> {
         same(&[n.label.as_deref(), n.value.as_deref().filter(|_| !masked), native_str_raw(n, "text").filter(|_| !masked)], t)
     };
     let mut pool: Vec<usize> = (0..flat.len())
+        .filter(|&i| flat[i].here)
         .filter(|&i| {
             let n = flat[i].node;
             n.bounds.is_some_and(|b| b.width > 0 && b.height > 0)
@@ -896,14 +998,69 @@ pub fn resolve<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Result
         if q.matching.legacy { legacy(frame, q)?.into_iter().next().ok_or(Error::NotFound) } else { resolve_visible(frame, q, intent) };
     match found {
         // Only a selector that finds nothing: an `index` past the last of several is not a cover.
-        Err(Error::NotFound) if intent == Intent::Tap && resolve_all(frame, q, intent).is_ok_and(|all| all.is_empty()) => {
-            Err(covered::covering(frame, q)
+        Err(Error::NotFound) if intent == Intent::Tap => Err(match resolve_all(frame, q, intent) {
+            Ok(all) if all.is_empty() => covered::covering(frame, q)
                 .map(Error::Covered)
+                .or_else(|| only_key(frame, q).map(Error::OnlyKey))
+                .or_else(|| other_display(frame, q).map(Error::OtherDisplay))
                 .or_else(|| covered::only_on_top(frame).map(Error::NotSearched))
-                .unwrap_or(Error::NotFound))
-        }
+                .unwrap_or(Error::NotFound),
+            // Its container isn't here: both can be on the other display.
+            Err(Error::NotFound) => other_display(frame, q).map_or(Error::NotFound, Error::OtherDisplay),
+            _ => Error::NotFound,
+        }),
         found => found,
     }
+}
+
+/// The text of the keyboard's key `q` would find if keys counted; for a query that finds nothing.
+fn only_key(frame: &ObserveFrame, q: &Query) -> Option<String> {
+    let mut flat = flatten(frame);
+    if q.matching.legacy || !flat.iter().any(|f| f.key) {
+        return None;
+    }
+    flat.iter_mut().for_each(|f| f.key = false);
+    let ios = frame.platform == "ios";
+    let scope = scope_of(&flat, q, ios, None, false).ok()?;
+    let (ranked, _) = hits(&flat, q, ios, Intent::Tap, scope).ok()?;
+    let key = flat[ranked.first()?.source].node;
+    text_fields(key, ios, false).first().map(|t| (*t).to_owned())
+}
+
+/// The display that has what `q` names, for a query the main one has nothing for.
+pub fn other_display(frame: &ObserveFrame, q: &Query) -> Option<i64> {
+    let ios = frame.platform == "ios";
+    let main = super::main_display(frame);
+    frame.displays.iter().map(|d| d.id).filter(|&id| id != main).find(|&id| {
+        let flat = super::flatten_on(frame, id);
+        if q.matching.legacy {
+            return !legacy_hits(&flat, q, ios).is_empty();
+        }
+        let found = scope_of(&flat, q, ios, None, false).and_then(|scope| hits(&flat, q, ios, Intent::Tap, scope));
+        found.is_ok_and(|(ranked, _)| !ranked.is_empty())
+    })
+}
+
+/// The input field `q` names, for text that is to be typed (#5113). A text is looked for among the
+/// fields' hints as well when what it matched is no field: a caption beside a field often says what
+/// the field's hint does. An `index` or `unique` picks among those hints, and among all that matched
+/// when a field did. `None` when that is [`resolve`]'s to pick, or `q` names no field.
+pub fn resolve_field<'a>(frame: &'a ObserveFrame, q: &Query) -> Option<Resolved<'a>> {
+    let certain = q.index.is_some() || q.strategy != Strategy::First;
+    let is_field = |r: &Resolved<'_>| r.node.role == Role::TextField || r.matched.role == Role::TextField;
+    if let Some(r) = resolve_all(frame, q, Intent::Tap).ok()?.into_iter().find(is_field) {
+        return (!certain).then_some(r);
+    }
+    if q.matching.legacy || q.sibling.is_some() || q.text_clause().is_none() {
+        return None;
+    }
+    let flat = flatten(frame);
+    let ios = frame.platform == "ios";
+    let scope = scope_of(&flat, q, ios, None, false).ok()?;
+    let (mut found, mode) = matched_in(&flat, (visible(&flat, scope), scope), q, ios, Hints::Only).ok()?;
+    rank(&flat, &mut found, Intent::Tap, ios);
+    let ranked: Vec<Hit> = found.into_iter().map(|n| Hit { target: n, source: n }).collect();
+    resolved(&flat, frame, *pick(&flat, q, &ranked, ios).ok()?, mode)
 }
 
 fn resolve_visible<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Result<Resolved<'a>, Error> {

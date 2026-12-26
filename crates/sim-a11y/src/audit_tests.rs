@@ -493,3 +493,31 @@ fn a_row_scrolled_out_of_its_list_is_not_audited() {
     collect(&root, &mut nodes);
     assert!(nodes.iter().all(|n| n.id != "0.0.0"), "contrast walks the same nodes");
 }
+
+/// A clickable box with no name of its own that holds `children`.
+fn names_missing(children: Vec<A11yNode>) -> bool {
+    let mut key = button("key", 0, 0, 400, 100);
+    key.label = None;
+    key.children = children;
+    let mut root = A11yNode::new(Role::Application);
+    root.children = vec![key];
+    crate::finish(&mut root, false);
+    !of(&audit(&root, Some(1.0)), Rule::MissingContentDescription).is_empty()
+}
+
+#[test]
+fn a_number_names_the_key_it_is_all_of() {
+    let text = |s: &str| {
+        let mut n = A11yNode::new(Role::Text);
+        n.label = Some(s.into());
+        n
+    };
+    assert!(!names_missing(vec![text("7")]), "a PIN pad's key (#5139)");
+    let mut wrapped = A11yNode::new(Role::Group);
+    wrapped.children = vec![text("7")];
+    assert!(!names_missing(vec![wrapped]));
+    // Beside an icon or another text it is a count, and a glyph is no name at all.
+    assert!(names_missing(vec![A11yNode::new(Role::Image), text("7")]));
+    assert!(names_missing(vec![text("7"), text("\u{2022}")]));
+    assert!(names_missing(vec![text("\u{2022}")]));
+}

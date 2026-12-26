@@ -103,6 +103,13 @@ impl Reader for Fake {
         Ok(f)
     }
 
+    fn observe_stock_within(&mut self, device: &str, limit: Option<Duration>) -> Result<Value, String> {
+        if let Some(limit) = limit {
+            self.stock.lock().expect("lock").push(json!({"limit_ms": limit.as_millis() as u64}));
+        }
+        self.observe_stock(device)
+    }
+
     fn foreground_package(&mut self, _: &str) -> Option<String> {
         // Each call takes the next answer, the last one for good; the default is the dump's app.
         let mut front = self.front.lock().expect("lock");
@@ -1320,6 +1327,31 @@ fn observe_with_the_automobile_view_is_its_tree_of_one_display() {
     assert!(e.contains("display 4") && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "{e}");
 }
 
+/// #4552: AutoMobile's `display: "all"`, one frame for each display.
+#[test]
+fn the_automobile_view_of_every_display_is_a_frame_for_each() {
+    let mut fake = Fake::default();
+    let mut two = gboard();
+    let mut display = two["displays"][0].clone();
+    display["id"] = json!(2);
+    two["displays"].as_array_mut().expect("displays").push(display);
+    let mut window = two["windows"].as_array().expect("windows").iter().find(|w| w["id"] == 22).expect("Chrome's window").clone();
+    (window["id"], window["display"], window["focused"], window["active"]) = (json!(40), json!(2), json!(false), json!(false));
+    window["hash"] = json!(sim_a11y::wire::window_hash(&window));
+    two["windows"].as_array_mut().expect("windows").push(window);
+    *fake.screen.lock().expect("lock") = Some(two);
+    let mut all = observe(&mut fake, json!({"view": "automobile", "display": "all"}));
+    let others = all.as_object_mut().expect("a frame").remove("other_displays").expect("the other displays");
+    assert_eq!(all, observe(&mut fake, json!({"view": "automobile"})), "the active display's is the answer itself");
+    let [second] = others.as_array().expect("a list").as_slice() else { panic!("{others}") };
+    assert_eq!((ids(second), &second["view"]["display"]), (vec![40], &json!(2)));
+    assert_eq!(*second, observe(&mut fake, json!({"view": "automobile", "display": 2})));
+    sim_a11y::wire::Frame::new(second).expect("a frame").verify().expect("its windows hash as written");
+    // One display: nothing beside it.
+    *fake.screen.lock().expect("lock") = Some(gboard());
+    assert_eq!(observe(&mut fake, json!({"view": "automobile", "display": "all"}))["other_displays"], json!([]));
+}
+
 #[test]
 fn the_view_parameters_are_checked_where_they_would_mean_nothing() {
     let mut fake = Fake::default();
@@ -1331,6 +1363,7 @@ fn the_view_parameters_are_checked_where_they_would_mean_nothing() {
         (Platform::Android, "observe", json!({"display": "main"}), "`active` or `all`"),
         (Platform::Android, "observe", json!({"view": "automobile", "display": "main"}), "`display`"),
         (Platform::Android, "watch", json!({"view": "automobile", "display": "all"}), "reads one display"),
+        (Platform::Android, "observe", json!({"view": "automobile", "display": "all", "scope": {"text": "a"}}), "`scope` cuts one frame"),
         (Platform::Android, "watch", json!({"supplement": true}), "`observe`'s"),
         (Platform::Ios, "observe", json!({"supplement": true}), "Android's"),
         (Platform::Android, "observe", json!({"supplement": true, "backend": "stock"}), "the frame is the dump"),
@@ -1486,6 +1519,21 @@ fn suggest_adds_the_likeliest_actions_of_the_whole_screen() {
         let e = call(&mut fake, Platform::Android, &device("suggest"), "observe", &json!({"suggest": bad})).expect_err("refused");
         assert!(e.contains("`suggest`") && e.contains("1 to 50"), "{e}");
     }
+}
+
+#[test]
+fn stock_timeout_ms_reaches_the_stock_read_and_bad_ones_are_refused() {
+    let mut fake = Fake::default();
+    let stock = |fake: &mut Fake, p: Value| call(fake, Platform::Android, "pixel", "observe", &p);
+    stock(&mut fake, json!({"backend": "stock"})).expect("no limit");
+    stock(&mut fake, json!({"backend": "stock", "stock_timeout_ms": 5000})).expect("a limit");
+    assert_eq!(*fake.stock.lock().expect("lock"), [json!("observe"), json!({"limit_ms": 5000}), json!("observe")]);
+    for bad in [json!(0), json!(90_001), json!("5 s"), json!(-1)] {
+        let e = stock(&mut fake, json!({"backend": "stock", "stock_timeout_ms": bad})).expect_err("refused");
+        assert!(e.contains("from 1 to 90000"), "{e}");
+    }
+    let e = call(&mut fake, Platform::Ios, "phone", "observe", &json!({"stock_timeout_ms": 5000})).expect_err("iOS");
+    assert!(e.contains("no stock read"), "{e}");
 }
 
 #[test]
@@ -1722,8 +1770,9 @@ fn a_busy_screen_outside_the_view_does_not_end_a_blocked_watch_until_its_time_or
     let (c, _) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), json!({"display": 1}));
     let sender = fake.clone();
     let busy = std::thread::spawn(move || {
+        // All within the first quarter of the wait: a loaded host still reads the last one in time.
         for seq in 2..=6 {
-            std::thread::sleep(Duration::from_millis(300));
+            std::thread::sleep(Duration::from_millis(100));
             sender.send(Step::Diff(diff(seq), two_displays(seq, &format!("Pay {seq}"), 0)));
         }
     });

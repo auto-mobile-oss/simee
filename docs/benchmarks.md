@@ -47,7 +47,7 @@ recoverable from what was recorded, or they need something the repository doesn'
 | [Idle host CPU, the NAT](#idle-host-cpu) | 5.9% of a core | not measured | M3 Max, 2026-11-25 | `scripts/bench/android-net.sh --mode idle` |
 | [NAT throughput](#idle-host-cpu) | 610 MB/s up, 2.1 GB/s down | not measured | M3 Max, 2026-11-25 | `scripts/bench/android-net.sh --mode throughput` |
 | [Frame pacing](#frame-pacing) | 0% / 0.25% janky | SDK emulator 5.6% / 6.2% | M3 Max, 2026-11-25 | `scripts/bench/android-frames.sh --device tablet\|phone` |
-| [Software mode on KVM, API 36 x86_64](#android-software-mode-on-kvm-githubs-x86_64-runner) | 28.8 s cold, 16.6 s warm, 2.27 GB | SDK emulator 37.3.10 30.3 s, 19.2 s, 3.00 GB | GitHub `ubuntu-latest` VM (4-vCPU Xeon 8573C), 2026-11-27 | `scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320` |
+| [Software mode on KVM, API 36 x86_64](#android-software-mode-on-kvm-githubs-x86_64-runner) (emu on its QEMU board, not today's default) | 28.8 s cold, 16.6 s warm, 2.27 GB | SDK emulator 37.3.10 30.3 s, 19.2 s, 3.00 GB | GitHub `ubuntu-latest` VM (4-vCPU Xeon 8573C), 2026-11-27 | `EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320` |
 | [Software mode, CPU model](#android-software-mode-linux-without-kvm) | zygote 49.4 s | | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "tcg:…"` |
 | [Software mode, boot](#boot-to-sysboot_completed-with-emus-devices) | 168 s, 0.75 cores idle | SDK emulator `-accel off` 2302 s, 1.09 cores | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "emu stock"` |
 | [Software mode, `emu -avd`](#software-mode-through-emu--avd) | 161 s, tap 60.8 ms, screenshot 36.9 ms | SDK emulator unusable | 4-vCPU Xeon VM, 2026-11-26 | `android-frames.sh`, `api-steps.sh --android` |
@@ -318,8 +318,12 @@ refused as noisy (p99 spread from two early runs), and is not used.
 
 ## Android: software mode on KVM (GitHub's x86_64 runner)
 
-Software mode with QEMU on the host's KVM (`-accel kvm -cpu host`, chosen automatically when
-`/dev/kvm` is usable) against the SDK emulator 37.3.10 on the same KVM, on a GitHub-hosted
+This is emu's QEMU board, not what emu runs on KVM today. Since #4826 that is simee's own x86 board,
+which has no publishable numbers yet ([benchmarks-pending.md](benchmarks-pending.md));
+`EMU_X86_BOARD=qemu` picks the board measured here.
+
+Software mode with QEMU on the host's KVM (`-accel kvm -cpu host`, the default there at the time)
+against the SDK emulator 37.3.10 on the same KVM, on a GitHub-hosted
 `ubuntu-latest` runner: a VM with 4 vCPUs of a Xeon Platinum 8573C and 15.6 GB, Ubuntu 26.04
 (kernel 7.0, Azure), 2026-11-27, simee 4605415. API 36 `default` x86_64 image, 720x1280@320, 4
 vCPUs and 2 GB per AVD, a new AVD each round (`-no-golden`), the arms' order alternating, medians
@@ -327,10 +331,10 @@ of 3 rounds ([run 46070750188](https://github.com/auto-mobile-oss/simee/actions/
 `Software mode` workflow's kvm leg; a manual or main run repeats it):
 
 ```bash
-scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320
+EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320
 ```
 
-| Measure | emu | SDK emulator 37.3.10 |
+| Measure | emu (QEMU board) | SDK emulator 37.3.10 |
 | --- | --- | --- |
 | cold: launch until sys.boot_completed, s | **28.8** (28.8, 29.3, 28.3) | 30.3 (30.7, 30.3, 28.9) |
 | cold: launch until adb lists the device, s | **16.7** (16.7, 17.1, 16.7) | 19.2 (19.9, 19.2, 18.7) |
@@ -1323,8 +1327,8 @@ the call ends one sample step (17 ms) after the last move, when the finger lifts
 
 ## Desktop: Rune's native Metal backend against wgpu
 
-What the desktop window costs on wgpu's Metal backend (`SIMEE_GPU_BACKEND=wgpu`) against Rune's
-native Metal backend, the default. Both draw the 3D device view since anomalyco/rune#2563 (#193);
+What the desktop window cost on wgpu's Metal backend against Rune's native Metal backend, the
+default. Rune has since retired wgpu, so the comparison can't be run again (#3613). Both drew the 3D device view since anomalyco/rune#2563 (#193);
 its headless cost on each is in [desktop.md](desktop.md#3d-device-view). The flat view is the same in
 both. Apple M3 Max (Mac15,9, 16 CPUs), macOS 26.6.2, Rune `f6f6e04`, 2026-11-27. Each value is the
 median of 5 runs per backend, run alternately (metal then wgpu, then wgpu then metal). The 1-minute
@@ -1829,8 +1833,7 @@ python3 -I scripts/bench/summarize.py check bench/results/environment-*.host.jso
 
 Run it as root or with passwordless `sudo` so the gate can read `powermetrics` (bench-protocol.md).
 Check the note under the table: it names the adapter, and must say `timestamps` (without timestamp
-queries there is no GPU time). The desktop's default macOS backend is native Metal; run it again
-with `SIMEE_GPU_BACKEND=wgpu` in the environment for the wgpu row. A publishable result's GPU time
+queries there is no GPU time). The desktop's macOS backend is native Metal. A publishable result's GPU time
 p50 and p95 per quality level replace "Environment effects at 60 fps or more" under "Not yet
 measured", with the date, the Mac and the command.
 

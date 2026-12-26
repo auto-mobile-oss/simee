@@ -1,6 +1,6 @@
 //! A decoded instruction: what it is, its operands, and what it does to control flow and flags.
 
-use iced_x86::{CodeSize, Instruction, OpKind};
+use iced_x86::{CodeSize, Instruction, InstructionInfoFactory, OpAccess, OpKind};
 
 use crate::{Flow, Form, MAX_LEN, Op, Reg};
 
@@ -21,6 +21,33 @@ pub struct Flags {
     pub set: u64,
     /// Left with a value the manuals don't define.
     pub undefined: u64,
+}
+
+/// What an instruction reads and writes of the registers, those that it doesn't name included. Each is a mask: bit n is general register
+/// n, and bit 16 + n vector register n. What iced doesn't list is missing: MXCSR for `ldmxcsr`, or all that `fxrstor` loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Uses {
+    pub reads: u64,
+    pub writes: u64,
+    /// Of `writes`, those in which nothing of the old value is left.
+    pub replaces: u64,
+}
+
+impl Uses {
+    /// The arithmetic flags.
+    pub const FLAGS: u64 = 1 << 32;
+    /// The x87 registers and what belongs to them, MMX included.
+    pub const X87: u64 = 1 << 33;
+    pub const MXCSR: u64 = 1 << 34;
+    /// Segment registers, and the flags that aren't arithmetic.
+    pub const SYSTEM: u64 = 1 << 35;
+
+    pub const fn gpr(n: usize) -> u64 {
+        1 << n
+    }
+    pub const fn vector(n: usize) -> u64 {
+        1 << (16 + n)
+    }
 }
 
 /// An explicit operand. What an instruction uses without naming it in its encoding (`push`'s stack
@@ -99,9 +126,15 @@ impl Iterator for Operands<'_> {
 
 impl Insn {
     /// `bytes` starts with the instruction.
+    #[inline]
     pub(crate) fn new(insn: Instruction, bytes: &[u8]) -> Self {
-        let mut own = [0; MAX_LEN];
-        own[..insn.len()].copy_from_slice(&bytes[..insn.len()]);
+        let mut all = [0; MAX_LEN + 1];
+        // A copy of a fixed length is a move or two, and one of the instruction's length a call.
+        match bytes.first_chunk::<MAX_LEN>() {
+            Some(most) => all[..MAX_LEN].copy_from_slice(most),
+            None => all[..bytes.len()].copy_from_slice(bytes),
+        }
+        let [own @ .., _] = (u128::from_le_bytes(all) & !(u128::MAX << (8 * insn.len()))).to_le_bytes();
         Self(insn, own)
     }
 
@@ -119,6 +152,14 @@ impl Insn {
     #[allow(clippy::len_without_is_empty)]
     pub const fn len(&self) -> usize {
         self.0.len()
+    }
+
+    /// The bytes it was decoded from as a number, the first in the low bits, and zeros after the last.
+    #[inline]
+    pub fn word(&self) -> u128 {
+        let mut all = [0; MAX_LEN + 1];
+        all[..MAX_LEN].copy_from_slice(&self.1);
+        u128::from_le_bytes(all)
     }
 
     /// The bytes it was decoded from.
@@ -183,6 +224,11 @@ impl Insn {
 
     /// The memory operand, if it has one (`movs` and `cmps` have two: see [`Insn::operands`]).
     pub fn mem(&self) -> Option<Mem> {
+        let i = &self.0;
+        // Nearly always the one that ModRM names: no need to make operands of the others.
+        if (0..i.op_count()).any(|n| i.op_kind(n) == OpKind::Memory) {
+            return Some(self.modrm_mem());
+        }
         self.operands().find_map(|o| if let Operand::Mem(m) = o { Some(m) } else { None })
     }
 
@@ -269,13 +315,16 @@ impl Insn {
     }
 
     /// Whether every flag may stay as it was, whatever [`Insn::flags`] says is written: a shift or rotate by
-    /// CL whose masked count is 0, and `rep cmps` or `rep scas` with a count of 0 (SDM 2B). What was in the flags
-    /// before is then still wanted after.
+    /// CL whose masked count is 0, `rep cmps` or `rep scas` with a count of 0 (SDM 2B), and, by the
+    /// manual, `fcomi` and its kind when they raise an x87 exception that isn't masked (SDM 2A), though CPUs were seen to set
+    /// them. What was in the flags before is then still wanted after.
     pub fn may_keep_flags(&self) -> bool {
         let by_cl =
             matches!(self.op(), Op::Shl | Op::Sal | Op::Shr | Op::Sar | Op::Rol | Op::Ror | Op::Rcl | Op::Rcr | Op::Shld | Op::Shrd)
                 && self.operands().last() == Some(Operand::Reg(Reg::CL));
-        by_cl || (self.rep() || self.repne()) && self.flags().written != 0
+        by_cl
+            || matches!(self.op(), Op::Fcomi | Op::Fcomip | Op::Fucomi | Op::Fucomip)
+            || (self.rep() || self.repne()) && self.flags().written != 0
     }
 
     /// What it does to RFLAGS, when it does anything ([`Insn::may_keep_flags`]). TF, IOPL, NT and ID aren't
@@ -288,6 +337,38 @@ impl Insn {
             set: rflags(self.0.rflags_set()),
             undefined: rflags(self.0.rflags_undefined()),
         }
+    }
+}
+
+impl Insn {
+    /// Takes about as long as decoding.
+    pub fn uses(&self) -> Uses {
+        use OpAccess::{CondRead, CondWrite, Read, ReadCondWrite, ReadWrite, Write};
+        const ARITHMETIC: u64 = 0x8d5;
+        let mut u = Uses::default();
+        for used in InstructionInfoFactory::new().info(&self.0).used_registers() {
+            let (r, access) = (used.register(), used.access());
+            let bit = match r {
+                r if r.is_gpr() => Uses::gpr(r.full_register().number()),
+                r if r.is_vector_register() => Uses::vector(r.number() % 16),
+                r if r.is_st() || r.is_mm() => Uses::X87,
+                r if r.is_segment_register() => Uses::SYSTEM,
+                _ => continue,
+            };
+            u.reads |= if matches!(access, Read | CondRead | ReadWrite | ReadCondWrite) { bit } else { 0 };
+            u.writes |= if matches!(access, Write | CondWrite | ReadWrite | ReadCondWrite) { bit } else { 0 };
+            // Exceptions leave their flags there.
+            u.writes |= if r.is_vector_register() { Uses::MXCSR } else { 0 };
+            // One of 32 bits has its upper half zeroed (SDM volume 1, 3.4.1.1). A vector register's may stay.
+            u.replaces |= if matches!(access, Write | ReadWrite) && r.is_gpr() && r.size() >= 4 { bit } else { 0 };
+        }
+        let flags = self.flags();
+        let modified = flags.written | flags.cleared | flags.set | flags.undefined;
+        u.reads |= if flags.read & ARITHMETIC != 0 { Uses::FLAGS } else { 0 };
+        u.writes |= if modified & ARITHMETIC != 0 { Uses::FLAGS } else { 0 };
+        u.writes |= if modified & !ARITHMETIC != 0 { Uses::SYSTEM } else { 0 };
+        u.replaces |= if modified & ARITHMETIC == ARITHMETIC && !self.may_keep_flags() { Uses::FLAGS } else { 0 };
+        u
     }
 }
 

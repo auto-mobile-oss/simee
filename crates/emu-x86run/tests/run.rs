@@ -8,13 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use emu_x86cache::{BlockId, PageId, Patch};
-use emu_x86cpu::{CodeMode, CpuState, Exception, cr4, rflags};
+use emu_x86cpu::{CodeMode, CpuState, Exception, cr0, cr4, efer, rflags, seg};
 use emu_x86dec::Model;
 use emu_x86gen::{FlagsAt, Key, Point, Term, area};
 use emu_x86walk::tlb::{Entry, Flush, answers, drops};
 use emu_x86walk::{Access, By, Operation, Size};
 use rig::*;
-use simee_emu_x86run::{Area, Blocks, CodeMemory, HostPage, Left};
+use simee_emu_x86run::{Area, Blocks, CodeMemory, Filled, HostPage, Left};
 
 const VA: u64 = 0x7f12_3456_7000;
 
@@ -163,13 +163,13 @@ impl Blocks for Filling<'_> {
     fn block(&self, host: u32) -> Option<BlockId> {
         self.rig.block(host)
     }
-    fn fill(&self, area: &mut Area, host: u32, va: u64, access: Access) -> bool {
+    fn fill(&self, area: &mut Area, host: u32, va: u64, access: Access, _len: Option<u16>) -> Filled {
         assert!(self.rig.block(host).is_some() && self.rig.point(host).is_some(), "{host:#x} is where the block missed");
         self.asked.lock().expect("no panic").push((va, access));
         if let Some((frame, host)) = self.with {
             area.insert(va, USER_PAGE.entry(va, frame, 0).0, host, true);
         }
-        self.answer
+        if self.answer { Filled::Entry } else { Filled::No }
     }
 }
 
@@ -207,6 +207,73 @@ fn a_miss_is_filled_on_the_spot() {
         }
         assert_state(rig.area.registers(), &expect, "exact again");
     }
+}
+
+/// Lets each access go to one page, and inserts nothing.
+struct OneByOne<'a> {
+    rig: &'a Table,
+    page: HostPage,
+    asked: Mutex<Vec<(u64, Option<u16>)>>,
+}
+
+impl Blocks for OneByOne<'_> {
+    fn point(&self, host: u32) -> Option<(Key, Point)> {
+        self.rig.point(host)
+    }
+    fn block(&self, host: u32) -> Option<BlockId> {
+        self.rig.block(host)
+    }
+    fn fill(&self, _area: &mut Area, _host: u32, va: u64, _access: Access, len: Option<u16>) -> Filled {
+        self.asked.lock().expect("no panic").push((va, len));
+        if len.is_some() { Filled::Once(self.page) } else { Filled::No }
+    }
+}
+
+#[test]
+fn an_access_is_let_through_once() {
+    let mut rig = Rig::new();
+    // Twice the same address, which is no reason to give up.
+    let code = code!(
+        check!("TABLE", "8", "4088", "WORD", "mov [r10 + r11], rax"),
+        check!("TABLE", "8", "4088", "WORD", "add [r10 + r11], rdx"),
+        "call qword ptr gs:[{INTERPRET}]";
+        TABLE = area::USER_TLB, WORD = area::access(USER, 8, true, false), MISS = area::stub::MISS, INTERPRET = area::stub::INTERPRET);
+    let store = rig.simple(USER, code);
+    let page = rig.memory.page(77 << 12).expect("RAM");
+    for round in 0..3u64 {
+        let mut expect = fill(&mut rig.area, rflags::ZF);
+        rig.area.state().gpr[1] = VA + 0x20;
+        rig.area.state().gpr[0] = round;
+        (expect.gpr[1], expect.gpr[0], expect.rip) = (VA + 0x20, round, PC);
+        let blocks = OneByOne { rig: &rig.blocks, page, asked: Mutex::default() };
+        assert_eq!(rig.area.run(&rig.code, &rig.memory, &blocks, store), Left::Interpret);
+        assert_eq!(blocks.asked.into_inner().expect("no panic"), vec![(VA + 0x20, Some(8)); 2], "nothing is kept");
+        expect.rflags = expect.rflags & !rflags::ARITHMETIC | rig.area.registers().rflags & rflags::ARITHMETIC;
+        assert_state(rig.area.registers(), &expect, "the stores change no register");
+        let mut now = [0; 8];
+        rig.ram.read((77 << 12) + 0x20, &mut now).expect("in RAM");
+        assert_eq!(u64::from_le_bytes(now), round.wrapping_add(expect.gpr[2]));
+    }
+}
+
+/// Its stub looks the page up again after the miss, so it needs an entry.
+#[test]
+fn a_repeated_string_instruction_is_not_let_through_once() {
+    let mut rig = Rig::new();
+    let code = code!(
+        "mov r10d, {TABLE}", "mov r11d, {WORD}", "call qword ptr gs:[{STRING}]",
+        "test r11d, r11d", "jz 805f", "call qword ptr gs:[{MISS}]",
+        "805: call qword ptr gs:[{INTERPRET}]";
+        TABLE = area::USER_TLB, WORD = area::access(USER, 8, false, false), STRING = area::stub::STRING, MISS = area::stub::MISS,
+        INTERPRET = area::stub::INTERPRET);
+    let string = rig.simple(USER, code);
+    fill(&mut rig.area, 0);
+    let s = rig.area.state();
+    (s.gpr[1], s.gpr[7]) = (4, VA);
+    let blocks = OneByOne { rig: &rig.blocks, page: rig.memory.page(77 << 12).expect("RAM"), asked: Mutex::default() };
+    let access = Access { kind: Operation::Write, by: By::User };
+    assert_eq!(rig.area.run(&rig.code, &rig.memory, &blocks, string), Left::Miss { va: VA, access });
+    assert_eq!(blocks.asked.into_inner().expect("no panic"), [(VA, None)]);
 }
 
 #[test]
@@ -290,6 +357,43 @@ fn a_page_is_for_the_code_that_may_use_it() {
             }
         }
     }
+}
+
+/// Kernel code that may touch both kinds of pages has a table for them, so that neither misses more than once.
+#[test]
+fn both_kinds_of_pages_hit_after_the_first_miss() {
+    let mut rig = Rig::new();
+    let both = load(&mut rig, KERNEL_BOTH);
+    // A program for the kernel has supervisor pages in the lower half too.
+    let pages = [(VA, 10, USER_PAGE), (0xffff_8880_0000_1000, 11, KERNEL_PAGE), (0x20_2000, 12, Kind { global: false, ..KERNEL_PAGE })];
+    let round = |rig: &mut Rig, misses: u64| {
+        let before = rig.area.misses();
+        for (va, frame, _) in pages {
+            rig.area.state().gpr[1] = va;
+            assert_eq!(rig.run(both), Left::Interpret);
+            assert_eq!(rig.area.registers().gpr[0], first_word(frame));
+        }
+        assert_eq!(rig.area.misses() - before, misses);
+    };
+    for pcid in [0, 1] {
+        rig.area.select(pcid);
+        for (va, frame, kind) in pages {
+            // The global one is everybody's.
+            if pcid == 0 || !kind.global {
+                rig.insert(va, frame, pcid, kind);
+            }
+        }
+        round(&mut rig, 3);
+        round(&mut rig, 0);
+    }
+    // Each process has its own.
+    rig.area.select(0);
+    round(&mut rig, 0);
+    // The write tags of all go, and what was copied with them.
+    for frame in 0..100 {
+        rig.area.remote().clear_write_tags(frame << 12);
+    }
+    round(&mut rig, 3);
 }
 
 #[test]
@@ -721,7 +825,7 @@ fn invalidating_a_large_page_drops_all_its_pieces() {
 #[test]
 fn nothing_an_invalidation_drops_is_found_again() {
     let mut rig = Rig::new();
-    let (user, kernel) = (load(&mut rig, USER), load(&mut rig, KERNEL));
+    let (user, kernel, both) = (load(&mut rig, USER), load(&mut rig, KERNEL), load(&mut rig, KERNEL_BOTH));
     let mut random = 0x1234_5678_9abc_def1u64;
     let mut next = |n: u64| {
         random ^= random << 13;
@@ -748,7 +852,14 @@ fn nothing_an_invalidation_drops_is_found_again() {
             }
             5..11 => {
                 rig.area.state().gpr[1] = va;
-                match rig.run(if supervisor { kernel } else { user }) {
+                let block = if next(2) == 0 {
+                    both
+                } else if supervisor {
+                    kernel
+                } else {
+                    user
+                };
+                match rig.run(block) {
                     Left::Interpret => {
                         let frame = rig.area.registers().gpr[0] >> 16;
                         let found = live.iter().any(|(e, v, f)| *v == va && *f == frame && answers(*e, va, pcid));
@@ -820,8 +931,9 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
         put_word(&mut code, n);
         rig.block(key(pc, mode), &code, vec![point(0, 0, FlagsAt::Host)])
     };
-    // In one page, in one slot of the cache (16 KiB and its hash apart), and at addresses an empty entry could match.
-    let pcs = [0x40_2000u64, 0x40_2010, 0x40_6011, 0, 0x10, 0xffff_ffff_8100_0000];
+    // In one page, with one first place in the cache (64 KiB and its hash apart), and at addresses an empty entry could match.
+    let pcs = [0x40_2000u64, 0x40_2010, 0x41_2011, 0, 0x10, 0xffff_ffff_8100_0000];
+    assert_eq!(area::jump_offset(pcs[0]), area::jump_offset(pcs[2]));
     let small = |mode: CodeMode| Kind { user: mode.cpl() == 3, ..KERNEL_PAGE };
     let go = |rig: &mut Rig, jump, pc: u64| {
         rig.area.state().gpr[1] = pc;
@@ -863,7 +975,7 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
     assert_eq!(go(&mut rig, jumps[2].1, pc), Some(14));
     assert_eq!(go(&mut rig, jumps[1].1, pc), None);
     assert_eq!(go(&mut rig, jumps[0].1, pc), Some(2));
-    // The third has the first's place.
+    // The page of the first got another number for the second. The third is in the same line as both.
     assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), None);
     assert_eq!(go(&mut rig, jumps[2].1, pcs[2]), Some(15));
 
@@ -882,6 +994,157 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
     assert_eq!(go(&mut rig, jumps[2].1, pcs[5]), Some(18));
     rig.area.remote().forget();
     assert_eq!(go(&mut rig, jumps[2].1, pcs[5]), None);
+}
+
+/// A guest whose jumps to an address go to blocks that say a number.
+struct Numbers {
+    rig: Rig,
+    jump: emu_x86cache::Block,
+}
+
+impl Numbers {
+    fn new() -> Numbers {
+        let mut rig = Rig::new();
+        let jump = jump_to_rcx(&mut rig, USER);
+        let mut guest = Numbers { rig, jump };
+        // The jump cache is for the code memory that ran last.
+        assert_eq!(guest.go(0), None);
+        guest
+    }
+
+    /// From now on a jump to `pc` is to say `n`.
+    fn set(&mut self, pc: u64, n: u32) {
+        let mut code = code!("mov eax, 0x77777777", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET).to_vec();
+        put_word(&mut code, n);
+        let block = self.rig.block(key(pc, USER), &code, vec![point(0, 0, FlagsAt::Host)]);
+        let (entry, _) = Kind { user: true, ..KERNEL_PAGE }.entry(pc, (pc >> 12) & 0xfff, 0);
+        self.rig.area.set_page(&key(pc, USER), entry, PageId((pc >> 12) as u32));
+        self.rig.area.set_jump(&key(pc, USER), block);
+    }
+
+    /// What a jump to `pc` says, if the jump cache has it.
+    fn go(&mut self, pc: u64) -> Option<u64> {
+        self.rig.area.state().gpr[1] = pc;
+        match self.rig.run(self.jump) {
+            Left::Interpret => Some(self.rig.area.registers().gpr[0]),
+            Left::NoBlock { from: None } => None,
+            left => panic!("{left:?}"),
+        }
+    }
+}
+
+/// Of the addresses below, those of the second page have their entries in the line of the first's.
+const LINE: [u64; 5] = [0x40_2000, 0x41_2010, 0x40_2001, 0x40_2030, 0x41_2011];
+
+#[test]
+fn a_line_of_the_jump_cache_has_any_four_addresses() {
+    assert!(LINE.iter().all(|&pc| area::jump_offset(pc) / 64 == area::jump_offset(LINE[0]) / 64));
+    // Those with the same first place too, in each order.
+    let same = [0x40_2000u64, 0x40_2001, 0x40_2002, 0x40_2003];
+    for turn in 0..4 {
+        let mut guest = Numbers::new();
+        for i in 0..4 {
+            guest.set(same[(i + turn) % 4], i as u32);
+        }
+        for i in 0..4 {
+            assert_eq!(guest.go(same[(i + turn) % 4]), Some(i as u64), "{turn}");
+        }
+    }
+    // And in a line full of others, soon: each time round those that aren't there are put there again.
+    for run in [same, [0x40_2000, 0x40_2010, 0x40_2020, 0x40_2030]] {
+        let mut guest = Numbers::new();
+        (0..4).for_each(|i| guest.set(0x40_2004 + 16 * i, 9));
+        let mut missed = 0;
+        for i in 0..400 {
+            let pc = run[i % 4];
+            if guest.go(pc).is_none() {
+                guest.set(pc, 1);
+                missed = i;
+            }
+        }
+        assert!(missed < 200, "still missing at {missed}");
+    }
+}
+
+/// An address in two places would keep the older entry after the newer one is gone.
+#[test]
+fn an_address_is_in_the_jump_cache_once() {
+    let [first, second, others @ ..] = LINE;
+    let mut guest = Numbers::new();
+    guest.set(first, 1);
+    guest.set(second, 2);
+    // The first place in the line is empty again, and the second address stays where it is.
+    guest.rig.area.flush(Flush::Page { va: first, pcid: 0 });
+    guest.set(second, 3);
+    assert_eq!(guest.go(second), Some(3));
+    for (i, pc) in others.into_iter().chain([0x40_2002, 0x40_2003, 0x40_2004]).enumerate() {
+        guest.set(pc, 10 + i as u32);
+        assert!([None, Some(3)].contains(&guest.go(second)), "an older block of its address");
+    }
+}
+
+#[test]
+fn an_address_goes_from_whichever_place_it_has() {
+    let drops: [fn(&mut Area); 4] = [
+        |area| area.flush(Flush::Page { va: 0x40_2000, pcid: 0 }),
+        // Another page of RAM is there now, and has another number.
+        |area| {
+            let to = Key { frame: 0x5000, ..key(0x40_2000, USER) };
+            let (entry, _) = Kind { user: true, ..KERNEL_PAGE }.entry(to.pc, 0x5000, 0);
+            area.set_page(&to, entry, PageId(0x999));
+        },
+        |area| area.flush(Flush::All),
+        // As after a block was retired or evicted.
+        |area| area.remote().forget(),
+    ];
+    for (i, drop) in drops.into_iter().enumerate() {
+        let mut guest = Numbers::new();
+        let there = [0x40_2000u64, 0x40_2001, 0x40_2002, 0x40_2003];
+        there.iter().for_each(|&pc| guest.set(pc, 7));
+        drop(&mut guest.rig.area);
+        assert_eq!(there.map(|pc| guest.go(pc)), [None; 4], "drop {i}");
+    }
+}
+
+#[test]
+fn a_known_block_is_run_in_its_mode_until_it_is_forgotten() {
+    let mut rig = Rig::new();
+    let pc = 0xffff_ffff_8100_0010u64;
+    let block = rig.block(key(pc, KERNEL), code!("mov r11d, 0x1234", "jmp qword ptr gs:[{S}]"; S = area::stub::LEAVE), Vec::new());
+    let s = rig.area.state();
+    s.msr.efer = efer::LMA | efer::LME;
+    s.cr0 = cr0::PE | cr0::PG;
+    s.cr4 = cr4::SMAP;
+    s.seg[seg::CS].attrs = 0xa09b;
+    assert_eq!(s.code_mode(), KERNEL);
+    s.rflags = rflags::ONE | rflags::ZF | rflags::OF;
+    let go = |rig: &mut Rig| {
+        rig.area.state().rip = pc;
+        rig.area.run_known(&rig.code, &rig.memory, &*rig.blocks)
+    };
+    assert_eq!(go(&mut rig), None, "nothing is known");
+    let learn = |rig: &mut Rig| {
+        rig.area.set_page(&key(pc, KERNEL), KERNEL_PAGE.entry(pc, 7, 0).0, PageId(1));
+        rig.area.set_jump(&key(pc, KERNEL), block);
+    };
+    learn(&mut rig);
+    assert_eq!(go(&mut rig), Some(Left::Interpret));
+    let s = rig.area.registers();
+    assert_eq!((s.rip, s.rflags), (0x1234, rflags::ONE | rflags::ZF | rflags::OF));
+    rig.area.state().rflags |= rflags::AC;
+    assert_eq!(rig.area.registers().code_mode(), KERNEL_BOTH);
+    assert_eq!(go(&mut rig), None, "it is another mode's");
+    rig.area.state().rflags &= !rflags::AC;
+    assert_eq!(go(&mut rig), Some(Left::Interpret));
+    rig.area.remote().request(1);
+    assert_eq!(go(&mut rig), None, "somebody wants the vCPU");
+    assert_eq!(rig.area.take_requests(), 1);
+    // An order that comes before it goes in counts.
+    rig.area.remote().forget();
+    assert_eq!(go(&mut rig), None);
+    learn(&mut rig);
+    rig.area.flush(Flush::Page { va: pc, pcid: 0 });
+    assert_eq!(go(&mut rig), None);
 }
 
 #[test]
@@ -962,7 +1225,14 @@ fn calls_and_returns_use_the_hosts_and_survive_a_full_stack() {
         rig.area.reset_returns();
         let s = rig.area.state();
         (s.gpr[1], s.gpr[3]) = (depth, 0);
+        // Starting over leaves through a stub: everything else is as it was.
+        for n in [0, 2, 5, 6, 7, 8, 9, 12, 14, 15] {
+            s.gpr[n] = depth << 32 | n as u64;
+        }
         assert_eq!(rig.run(block), Left::Interpret);
+        for n in [0, 2, 5, 6, 7, 8, 9, 12, 14, 15] {
+            assert_eq!(rig.area.registers().gpr[n], depth << 32 | n as u64, "register {n}");
+        }
         let left = rig.area.returns_left() as u64;
         // The stub's own call may be the one that starts the stack over.
         assert!(left <= 8_191 && (depth > 8_180 || left == depth), "{left} of {depth}");
@@ -1054,6 +1324,87 @@ fn relink(code: CodeMemory) {
     }
     let moved = linker.join().expect("the linker");
     assert!(moved > 2_900 && unlinked > 0, "{moved} rounds reached the new link, {unlinked} exits unlinked");
+}
+
+/// How often the CPU serialized on the way in, for a block or an order and for links. The third count is the host's doing: it moves the
+/// thread, or can't say where it is.
+fn serialized(rig: &Rig) -> (u64, u64) {
+    let s = rig.area.serialized();
+    (s.wanted, s.all)
+}
+
+/// The design's section 4.1: a vCPU's CPU may have old bytes of a block that was stored after it last serialized, and of links that were
+/// taken away or made since. It does so again for each of those, and for nothing else.
+#[test]
+fn a_vcpu_serializes_for_a_new_block_an_order_to_forget_and_links() {
+    for code in [CodeMemory::new(1 << 20), CodeMemory::new_without_membarrier(1 << 20)] {
+        let mut rig = Rig::with(code.expect("code memory"));
+        let s = rig.area.state();
+        s.msr.efer = efer::LMA | efer::LME;
+        (s.cr0, s.cr4) = (cr0::PE | cr0::PG, cr4::SMAP);
+        s.seg[seg::CS].attrs = 0xa09b;
+        assert_eq!(s.code_mode(), KERNEL);
+        let pc = |n: u64| PC + n * 16;
+        let block = |rig: &mut Rig, n: u64| {
+            let code = code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET);
+            rig.block(key(pc(n), KERNEL), code, vec![point(0, 0, FlagsAt::Host)])
+        };
+        // What a run adds to the counts.
+        let run = |rig: &mut Rig, at| {
+            let before = serialized(rig);
+            assert_eq!(rig.run(at), Left::Interpret);
+            let now = serialized(rig);
+            (now.0 - before.0, now.1 - before.1)
+        };
+        const NOT: (u64, u64) = (0, 0);
+        const WANTED: (u64, u64) = (1, 0);
+        const ALL: (u64, u64) = (0, 1);
+
+        let a = block(&mut rig, 0);
+        assert_eq!([run(&mut rig, a), run(&mut rig, a)], [WANTED, NOT], "the first block, and again");
+        // The very next one: it isn't from before the last time.
+        let b = block(&mut rig, 1);
+        assert_eq!(run(&mut rig, a), NOT, "it hasn't found the new one");
+        assert_eq!([run(&mut rig, b), run(&mut rig, b), run(&mut rig, a)], [WANTED, NOT, NOT]);
+        // Once is enough for all that were stored by then.
+        let [c, d] = [2, 3].map(|n| block(&mut rig, n));
+        assert_eq!([run(&mut rig, c), run(&mut rig, d)], [WANTED, NOT]);
+
+        let remote = rig.area.remote();
+        remote.forget();
+        assert_eq!([run(&mut rig, a), run(&mut rig, a)], [WANTED, NOT], "links were taken away");
+        remote.clear_write_tags(0);
+        assert_eq!(run(&mut rig, a), NOT, "an order that isn't about code");
+
+        rig.code.serialize();
+        assert_eq!([run(&mut rig, a), run(&mut rig, a)], [ALL, NOT], "links were made while it was outside");
+        remote.forget();
+        rig.code.serialize();
+        assert_eq!([run(&mut rig, a), run(&mut rig, a)], [WANTED, NOT], "once for both");
+
+        // A block in the jump cache can be reached from any other, without a look at its number.
+        let known = |rig: &mut Rig, n: u64, block| {
+            rig.area.set_page(&key(pc(n), KERNEL), KERNEL_PAGE.entry(pc(n), 7, 0).0, PageId(1));
+            rig.area.set_jump(&key(pc(n), KERNEL), block);
+        };
+        let e = block(&mut rig, 4);
+        known(&mut rig, 4, e);
+        assert_eq!([run(&mut rig, a), run(&mut rig, e)], [WANTED, NOT]);
+        let f = block(&mut rig, 5);
+        known(&mut rig, 5, f);
+        let before = serialized(&rig);
+        for _ in 0..2 {
+            rig.area.state().rip = pc(5);
+            assert_eq!(rig.area.run_known(&rig.code, &rig.memory, &*rig.blocks), Some(Left::Interpret));
+        }
+        assert_eq!(serialized(&rig), (before.0 + 1, before.1));
+
+        // Another code memory, whose blocks have the same numbers.
+        let other = CodeMemory::new(1 << 20).expect("code memory");
+        other.write_block(a.id, a.entry, &rig.code_at(a.entry));
+        rig.code = Arc::new(other);
+        assert_eq!([run(&mut rig, a), run(&mut rig, a)], [WANTED, NOT], "nothing is known of this one");
+    }
 }
 
 #[test]
@@ -1478,6 +1829,40 @@ fn a_page_that_changed_number_or_kind_keeps_no_jumps() {
     rig.area.set_page(&at, global, PageId(1));
     rig.area.flush(Flush::PageNotGlobal { va: at.pc, pcid: 0 });
     assert_eq!(rig.run(jump), Left::NoBlock { from: None });
+}
+
+/// Another page in its place takes a page's number, and with it the jumps into every part of it; no other page's.
+#[test]
+fn a_page_that_loses_its_place_keeps_no_jumps() {
+    let mut rig = Rig::new();
+    let jump = jump_to_rcx(&mut rig, USER);
+    let end = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let page = 0x40_2000u64;
+    let (next, same) = (page + 4096, page + ((area::PAGES as u64) << 12));
+    assert_eq!(area::page_offset(page), area::page_offset(same));
+    let goes = |rig: &mut Rig, pc: u64| {
+        rig.area.state().gpr[1] = pc;
+        rig.run(jump) == Left::Interpret
+    };
+    // Entries are for the code memory it runs from.
+    assert!(!goes(&mut rig, page));
+    let has = |rig: &mut Rig, pc: u64, id: u32| {
+        rig.area.set_page(&key(pc, USER), USER_PAGE.entry(pc, id.into(), 0).0, PageId(id));
+        rig.area.set_jump(&key(pc, USER), end);
+    };
+    let lines = [0, 0x10, 0x7f3, 0xff0];
+    for at in lines {
+        has(&mut rig, page + at, 1);
+        has(&mut rig, next + at, 2);
+    }
+    for at in lines {
+        assert!(goes(&mut rig, page + at) && goes(&mut rig, next + at), "{at:#x}");
+    }
+    has(&mut rig, same + 0x800, 3);
+    for at in lines {
+        assert!(!goes(&mut rig, page + at) && goes(&mut rig, next + at), "{at:#x}");
+    }
+    assert!(goes(&mut rig, same + 0x800));
 }
 
 /// The kernel ends a program whose thread faults with the fault's signal blocked.

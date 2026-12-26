@@ -2,6 +2,7 @@
 use anyhow::{Context, Result, bail};
 use emu_vmm::pipe::camera::{Facing, SourceSpec};
 use sim_core::emu_flags::{self as stock_flags, Class};
+use sim_core::guest_flags::{self, GuestFlags};
 
 pub const USAGE: &str = "\
 usage: emu -avd NAME [options]
@@ -31,8 +32,9 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
                     $ANDROID_HOME/simee/renderer/<revision>, and the pinned gfxstream fork
                     release over it, into simee/renderer-fork/<tag> (SHA-256 checked); the
                     fork's loads on Linux and Google's elsewhere, unless
-                    SIMEE_RENDERER_SOURCE=prebuilt or fork says; both then initialize the renderer
-                    once, so its Metal shaders are cached before the first boot
+                    SIMEE_RENDERER_SOURCE=prebuilt or fork says (a boot then runs that one or
+                    fails); both then initialize the renderer once, so its Metal shaders are cached
+                    before the first boot
   -provision-dhu    install Google's Android Auto Desktop Head Unit (extras;google;auto) into
                     $ANDROID_HOME/extras/google/auto, only when asked; it is under the SDK license,
                     which -accept-licenses accepts (simee never bundles it). -dhu-beta picks the
@@ -49,15 +51,15 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
   -renderer DIR     load the gfxstream renderer from DIR (a lib64 with libgfxstream_backend); also
                     SIMEE_RENDERER=DIR. Wins over the SDK's and simee's own; a DIR without the
                     library, or built for another architecture, is an error, not a fallback
-  -profile NAME     software-lite: a phone for software mode (x86_64 Linux without KVM), 540x960
+  -profile NAME     software-lite: a phone whose frames are drawn on the CPU (x86_64 Linux), 540x960
                     at 240 dpi and a 30 Hz display (hw.lcd.vsync=30), for a quieter host
                     (docs/android.md, Software mode). With -create-avd it makes such an AVD (an
-                    explicit -lcd wins). At boot in software mode it is already the default when
-                    headless (-no-window, CI set, or no display), unless the AVD sets its own
-                    hw.lcd.vsync or screen; the AVD's files are never changed. -profile software-lite
-                    forces it on a phone (other form factors keep their screens), -profile full keeps
-                    the AVD's own display. A boot on the hypervisor (Apple silicon, arm64 Linux) uses
-                    the AVD's own display and refuses -profile software-lite
+                    explicit -lcd wins). At boot on x86_64 Linux, with KVM or without, it is
+                    already the default when headless (-no-window, CI set, or no display), unless
+                    the AVD sets its own hw.lcd.vsync or screen; the AVD's files are never changed.
+                    -profile software-lite forces it on a phone (other form factors keep their
+                    screens), -profile full keeps the AVD's own display. A boot on Apple silicon or
+                    arm64 Linux uses the AVD's own display and refuses -profile software-lite
   -no-golden        with -create-avd: don't boot the image once to keep a settled golden user data
                     (the new AVD first-boots fresh, as stock's does)
   -require-golden   with -create-avd: exit non-zero when the golden user data can't be built or started
@@ -85,11 +87,13 @@ options:
                     second, 10 times by default; any failure ends the launch)
   -quit-after-boot T
                     exit 0 as soon as the guest reports boot completed (T, a positive number of
-                    seconds, is checked; as in stock, it never ends a boot early)
+                    seconds, is checked; as in stock, it never ends a boot early). Not in QEMU
+                    (x86_64 Linux without KVM)
   -delay-adb        hold adb clients (the device shows offline) until the guest reports boot
                     completed, as stock's help says (stock 37.2.13 doesn't hold vsock adbd)
   -shell            the guest console on this terminal: stdin goes to it, its output to stdout,
-                    and init is asked to start its console shell there (androidboot.console)
+                    and init is asked to start its console shell there (androidboot.console).
+                    On x86_64 Linux only the output is shown: stdin isn't sent to the guest
   -shell-serial stdio
                     the same as -shell; stock's other devices (tcp:..., fdpair:...) are refused
   -read-only        keep every disk write in memory (several instances per AVD)
@@ -119,8 +123,14 @@ options:
                     google_apis image of the same API level (emu -provision API -tag google_apis)
                     and reports the boot as unlocked (verifiedbootstate orange). The next boot
                     without it is a normal user build again
-  -accel MODE       software mode (x86_64 Linux): auto (default: KVM when /dev/kvm is usable,
-                    else QEMU's TCG), on (KVM or fail), off (TCG); -no-accel is -accel off
+  -unmodified-image boot the Android image exactly as shipped. By default emu changes a few things of
+                    it in memory, never in its files, to boot faster or past known faults
+                    (docs/android.md, \"What emu changes in the Android image\"). For every boot of
+                    one AVD: simee.image=unmodified in its config.ini. Refused together with
+                    -debug-boot, -balloon and whatever else changes the image
+  -accel MODE       x86_64 Linux: auto (default: simee's own board on KVM when /dev/kvm is
+                    usable, else QEMU's TCG), on (KVM or fail), off (QEMU's TCG); -no-accel is
+                    -accel off. With -provision, off fetches a QEMU whether or not KVM is usable
   -disk-cache MODE  unsafe (default: guest flushes stay in the host page cache; the disks
                     sync once when the machine stops) or fsync
   -gpu MODE         rendering mode, default auto (host GPU through MoltenVK):
@@ -157,7 +167,8 @@ options:
                     SPEC is dir=PATH,subnet=N,member=K (one directory per segment, created if
                     missing and kept private to you; emu refuses a path that another user owns
                     or can write to, parents included; member 0..15; the link adapter will plan
-                    these, #535); the NAT and eth0 are unchanged. Apple silicon only
+                    these, #535); the NAT and eth0 are unchanged. Apple silicon,
+                    and x86_64 Linux on KVM (not in QEMU)
   -bt-netsim GROUP  bridge Bluetooth to GROUP's netsimd (#435): devices in one group discover and
                     pair with each other, as stock emulators on one host do. emu joins the group's
                     netsimd or starts the SDK's (emulator/netsimd); it stops itself 15 s after its
@@ -181,6 +192,24 @@ options:
                     qemu-props set most names as vendor.NAME and SELinux decides which it may set,
                     so the image's own properties (debug.sf.*, ro.surface_flinger.*) can't be
                     changed this way (docs/research/idle-vsync.md)
+  -timezone ZONE    the guest's time zone, a zoneinfo name such as Europe/Paris (default: the
+                    host's)
+  -change-locale L  the guest's locale, such as fr-FR; also -change-language fr and
+                    -change-country CA. Set once the guest has booted, then the framework restarts
+  -selinux MODE     permissive (or disabled, which is permissive too)
+  -lowram           a low-memory device: no memory added to hw.ramSize, a heap to match, and
+                    ro.config.low_ram with 512 MB or less
+  -append-userspace-opt KEY=VALUE
+                    a bootconfig entry for the guest's init, such as androidboot.foo=1 (repeatable)
+  -bootchart N      ask init to chart the boot for N seconds (1 to 900)
+  -dalvik-vm-checkjni
+                    check JNI calls in the guest (dalvik.vm.checkjni)
+  -phone-number N   the SIM's own number, up to 15 digits
+  -no-sim           no SIM card in the phone (and so no mobile data)
+  -feature F        turn an image feature on (Name) or off (-Name), several joined by commas:
+                    DeviceSkinOverlay, DeviceStateOnBoot, GuestAngle, VirtioDualModeMouse,
+                    VirtioSndCard, VirtioWifi, VulkanVirtualQueue, YUV420888toNV21, YUVCache; also
+                    ANDROID_EMULATOR_FEATURES. Any other name is ignored with a warning
   -sensors-on-change
                     send a sensor's value once when the guest enables it and then only when it
                     changes (console `sensor set`, rotation, the hinge), at most once per the
@@ -233,6 +262,8 @@ pub struct Opts {
     /// `-debug-boot`: this boot appends `emu_avd::debug_boot`'s ramdisk (a user image made
     /// debuggable for one boot).
     pub debug_boot: bool,
+    /// `-unmodified-image`: nothing of the Android image is changed in memory (`emu_avd::unmodified`).
+    pub unmodified_image: bool,
     pub no_window: bool,
     /// `-no-audio` (or `-audio none`): the sound card neither plays nor records on the host.
     pub no_audio: bool,
@@ -327,6 +358,14 @@ pub struct Opts {
     /// `-kernel`, `-ramdisk`, `-system`/`-image`, `-vendor`, `-data` (#3592): images and disks
     /// that replace the AVD's own.
     pub images: Images,
+    /// The flags that configure the guest (#3595): `-timezone`, `-change-locale`,
+    /// `-change-language`, `-change-country`, `-selinux`, `-lowram`, `-append-userspace-opt`,
+    /// `-bootchart`, `-dalvik-vm-checkjni`, `-phone-number`, `-no-sim`.
+    pub guest: GuestFlags,
+    /// `-feature`: the features emu acts on, on or off, in order; the others are in `ignored`.
+    pub features: Vec<(String, bool)>,
+    /// What a flag's value means other than it says, told when the guest boots.
+    pub notices: Vec<String>,
     /// Flags accepted for compatibility but not implemented.
     pub ignored: Vec<String>,
     /// `-strict-flags`: any ignored flag is an error.
@@ -444,6 +483,39 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             }
             "id" => o.instance_id = Some(stock_flags::parse_instance_id(&value(flag)?).map_err(anyhow::Error::msg)?),
             "android-serialno" => o.serialno = Some(stock_flags::parse_serialno(&value(flag)?).map_err(anyhow::Error::msg)?),
+            // As stock: a zone it can't take is said, and the host's is used.
+            "timezone" => match guest_flags::parse_timezone(&value(flag)?) {
+                Ok(zone) => o.guest.timezone = Some(zone),
+                Err(why) => o.notices.push(why),
+            },
+            "change-language" | "change-country" | "change-locale" => {
+                let v = guest_flags::parse_locale_part(flag, &value(flag)?).map_err(anyhow::Error::msg)?;
+                let locale = &mut o.guest.locale;
+                *match flag {
+                    "change-language" => &mut locale.language,
+                    "change-country" => &mut locale.country,
+                    _ => &mut locale.locale,
+                } = Some(v);
+            }
+            "selinux" => {
+                if guest_flags::parse_selinux(&value(flag)?).map_err(anyhow::Error::msg)? {
+                    o.notices.push(guest_flags::SELINUX_DISABLED.into());
+                }
+                o.guest.selinux_permissive = true;
+            }
+            "lowram" => o.guest.low_ram = true,
+            "append-userspace-opt" => {
+                o.guest.userspace_opts.push(guest_flags::parse_userspace_opt(&value(flag)?).map_err(anyhow::Error::msg)?);
+            }
+            "bootchart" => o.guest.bootchart = guest_flags::parse_bootchart(&value(flag)?).map_err(anyhow::Error::msg)?,
+            "dalvik-vm-checkjni" => o.guest.check_jni = true,
+            "phone-number" => o.guest.phone_number = Some(guest_flags::parse_phone_number(&value(flag)?).map_err(anyhow::Error::msg)?),
+            "no-sim" => o.guest.no_sim = true,
+            "feature" => {
+                let (ours, others) = guest_flags::split_features(guest_flags::parse_features(&value(flag)?));
+                o.features.extend(ours);
+                o.ignored.extend(others.iter().map(|f| format!("-feature {}", guest_flags::feature_word(f))));
+            }
             "delay-adb" => o.delay_adb = true,
             "shell" => o.shell = true,
             "shell-serial" => o.shell = stock_flags::parse_shell_serial(&value(flag)?).map_err(anyhow::Error::msg)?,
@@ -456,6 +528,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "verbose" | "debug-init" => o.verbose = true,
             "no-boot-anim" => o.no_boot_anim = true,
             "debug-boot" => o.debug_boot = true,
+            "unmodified-image" => o.unmodified_image = true,
             "no-window" => o.no_window = true,
             "sensors-on-change" => o.sensors_on_change = true,
             "report-console" => {
@@ -596,6 +669,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
     Ok(o)
 }
 
+/// Stock's variable for `-feature`'s names.
+const FEATURES_VAR: &str = "ANDROID_EMULATOR_FEATURES";
+
+/// The features [`FEATURES_VAR`] asks for.
+fn env_features() -> Vec<(String, bool)> {
+    std::env::var(FEATURES_VAR).map(|v| guest_flags::parse_features(&v)).unwrap_or_default()
+}
+
 /// `-gpu-driver FILE`: an existing manifest, made absolute. Only the software board (x86_64
 /// Linux) loads it; elsewhere it is refused rather than ignored.
 fn gpu_driver(arg: &str, supported: bool) -> Result<std::path::PathBuf> {
@@ -636,6 +717,14 @@ impl Opts {
     /// that relies on a flag emu doesn't implement must not find out from its results.
     #[cfg_attr(not(boots), allow(dead_code))]
     pub fn warn_ignored(&self) {
+        for notice in &self.notices {
+            eprintln!("emu: warning: {notice}");
+        }
+        let (_, others) = guest_flags::split_features(env_features());
+        if !others.is_empty() {
+            let names: Vec<String> = others.iter().map(guest_flags::feature_word).collect();
+            eprintln!("emu: not implemented, ignored: {FEATURES_VAR}={}", names.join(","));
+        }
         let of = |class| {
             self.ignored.iter().filter(move |e| stock_flags::class_of_entry(e) == class).map(String::as_str).collect::<Vec<_>>().join(" ")
         };
@@ -649,6 +738,13 @@ impl Opts {
                 eprintln!("{what} {flags}{}", if what.contains("no effect") { "" } else { " (-strict-flags refuses them)" });
             }
         }
+    }
+
+    /// The AVD `name` with this launch's image features: `ANDROID_EMULATOR_FEATURES`'s, then
+    /// `-feature`'s.
+    pub fn load(&self, env: &emu_avd::Env, name: &str) -> Result<emu_avd::Avd> {
+        let (named, _) = guest_flags::split_features(env_features());
+        Ok(env.load(name)?.with_features(named.into_iter().chain(self.features.iter().cloned())))
     }
 
     /// What each camera links to at start: its flag, else `hw.camera.back` / `hw.camera.front`
@@ -838,6 +934,10 @@ mod tests {
         let d = p("-avd pixel -debug-boot -port 5570");
         assert!(d.debug_boot && d.ignored.is_empty());
         assert_eq!(d.port, Some(5570), "-debug-boot takes no value");
+        assert!(!o.unmodified_image, "the fastest boot unless asked");
+        let shipped = p("-avd pixel -unmodified-image -port 5570");
+        assert!(shipped.unmodified_image && shipped.ignored.is_empty());
+        assert_eq!(shipped.port, Some(5570), "-unmodified-image takes no value");
         assert_eq!(o.gpu.as_deref(), Some("swiftshader_indirect"));
         assert_eq!(o.grpc, Some(8554));
         assert!(!o.ignored.iter().any(|i| i.starts_with("-grpc")), "{:?}", o.ignored);
@@ -929,7 +1029,9 @@ mod tests {
                 })
                 .collect();
             let o = parse(cmd.split_whitespace().skip(1).map(String::from)).unwrap_or_else(|e| panic!("{file}: `{cmd}`: {e}"));
-            assert!(o.ignored.is_empty(), "{file}: `{cmd}` has flags emu doesn't know: {:?}", o.ignored);
+            // Only software mode acts on `-accel`, and only its messages name it.
+            let unknown: Vec<_> = o.ignored.iter().filter(|f| SOFTWARE_MODE || !f.starts_with("-accel ")).collect();
+            assert!(unknown.is_empty(), "{file}: `{cmd}` has flags emu doesn't know: {unknown:?}");
         }
     }
 
@@ -1139,11 +1241,11 @@ mod tests {
 
     #[test]
     fn unsupported_and_harmless_flags_are_ignored_with_their_value() {
-        let o = p("-avd x -snapshot snap -dns-server 8.8.8.8 -http-proxy h:1 -timezone UTC -no-skin -port 5570");
-        assert_eq!(o.ignored, ["-snapshot snap", "-dns-server 8.8.8.8", "-http-proxy h:1", "-timezone UTC", "-no-skin"]);
+        let o = p("-avd x -snapshot snap -dns-server 8.8.8.8 -http-proxy h:1 -feature -HVF -no-skin -port 5570");
+        assert_eq!(o.ignored, ["-snapshot snap", "-dns-server 8.8.8.8", "-http-proxy h:1", "-feature -HVF", "-no-skin"]);
         assert_eq!(o.port, Some(5570), "a switch takes no value");
         // A value the table doesn't expect stays with its flag.
-        assert_eq!(p("-avd x -no-sim tty0").ignored, ["-no-sim tty0"]);
+        assert_eq!(p("-avd x -no-skin tty0").ignored, ["-no-skin tty0"]);
         // The stock flags emu acts on are never ignored.
         let o = p("-avd x -noaudio -studio-params /tmp/x -is-restart");
         assert!(o.no_audio);
@@ -1254,6 +1356,48 @@ mod tests {
                 assert!(section.contains(&format!("`-{name}`")), "docs/android.md's SDK emulator flags table lacks `-{name}`");
             }
         }
+    }
+
+    /// The flags that configure the guest are acted on (#3595), and a value stock refuses is
+    /// refused in its words.
+    #[test]
+    fn guest_flags_are_acted_on() {
+        let o = p("-avd x -timezone Europe/Paris -change-language fr -change-country CA -change-locale fr-FR -selinux permissive -lowram \
+                   -append-userspace-opt a.b=c -append-userspace-opt d=e -bootchart 10 -dalvik-vm-checkjni -phone-number 5551234567 -no-sim");
+        assert!(o.ignored.is_empty() && o.notices.is_empty(), "{o:?}");
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(
+            o.guest,
+            GuestFlags {
+                timezone: some("Europe/Paris"),
+                locale: guest_flags::LocaleChange { language: some("fr"), country: some("CA"), locale: some("fr-FR") },
+                selinux_permissive: true,
+                low_ram: true,
+                userspace_opts: vec![("a.b".into(), "c".into()), ("d".into(), "e".into())],
+                bootchart: Some(10),
+                check_jni: true,
+                phone_number: some("5551234567"),
+                no_sim: true,
+            }
+        );
+        // Stock goes on without these two, and says so.
+        let o = p("-avd x -timezone CET -selinux disabled");
+        assert_eq!((o.guest.timezone, o.guest.selinux_permissive, o.notices.len()), (None, true, 2));
+        assert!(err("-avd x -selinux enforcing").contains("\"disabled\" or \"permissive\""));
+        assert!(err("-avd x -bootchart 901").contains("between 1 and 900"));
+        assert!(err("-avd x -phone-number abc").contains("all decimal digits"));
+        assert!(err("-avd x -change-locale fr;id").contains("-change-locale"));
+        assert!(err("-avd x -append-userspace-opt =1").contains("KEY=VALUE"));
+    }
+
+    #[test]
+    fn features_emu_lacks_are_ignored_by_name() {
+        let o = p("-avd x -feature -VirtioSndCard,-Vulkan -feature GuestAngle,Bogus -port 5570");
+        assert_eq!(o.features, [("VirtioSndCard".to_owned(), false), ("GuestAngle".to_owned(), true)]);
+        assert_eq!(o.ignored, ["-feature -Vulkan", "-feature Bogus"]);
+        assert_eq!(stock_flags::class_of_entry(&o.ignored[0]), Class::Unsupported);
+        assert!(p("-avd x -strict-flags -feature -VirtioSndCard").ignored.is_empty());
+        assert!(err("-avd x -strict-flags -feature -Vulkan").contains("-feature -Vulkan"));
     }
 
     /// `-delay-adb`, `-shell` and `-shell-serial stdio` are acted on (#3594); another
