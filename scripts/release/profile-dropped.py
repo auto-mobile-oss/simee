@@ -6,8 +6,8 @@
 The compiler warns of two things (`-pgo-warn-missing-function`, `-no-pgo-warn-mismatch-comdat-weak=false`):
 
 - "function control flow change detected (hash mismatch)": the function isn't the one that was counted. Its counts are lost.
-- "no profile data available for function": nothing under its name. Mostly functions that aren't in `emu`, whose counters the linker
-  dropped with them (6,690 in a build whose profile fits), and that is nothing lost. But a function that ran and now has another name
+- "no profile data available for function": nothing under its name. On macOS mostly functions that aren't in `emu`, whose counters
+  the linker dropped with them (6,690 in a build whose profile fits; none on Linux), and that is nothing lost. But a function that ran and now has another name
   is: Rust's names have a hash of their crate's settings, and other features give every function another name. So such a function is
   looked for without those hashes.
 

@@ -17,7 +17,7 @@ cd "$(dirname "$0")/../.."
 target=${PGO_TARGET:-x86_64-unknown-linux-gnu}
 work=$PWD/target/pgo
 profile=$work/emu.profdata
-# How long the boot may take. On hosted runners it took 93 and 98 s.
+# How long the boot may take. On hosted runners it took 93 to 116 s.
 limit=${PGO_BOOT_LIMIT:-600}
 
 die() {
