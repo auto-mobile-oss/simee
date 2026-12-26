@@ -23,7 +23,7 @@ mod rig;
 use emu_x86cpu::cr4;
 use iced_x86::code_asm::*;
 use rig::*;
-use simee_emu_x86soft::Counters;
+use simee_emu_x86soft::{Counters, End};
 use std::time::Duration;
 
 type Asm = Result<(), IcedError>;
@@ -47,8 +47,9 @@ const OWN: u64 = 0x400;
 const STRING: i32 = 0x100;
 const STRING_WORDS: i32 = 32;
 
-/// Each vCPU's descriptor table and TSS.
+/// Each vCPU's descriptor table, and the TSS after it, whose descriptor takes two places after the common ones.
 const DESCRIPTORS: u64 = 0x9000;
+const TASK: u16 = 0x40;
 /// Each vCPU's memory, from here on at r12.
 const PRIVATE: u64 = 0x18_0000;
 /// Which of the two PCIDs is current, 0 or 1.
@@ -528,7 +529,7 @@ fn guest(mode: Mode, rounds: u32) -> Guest {
 
         a.set_label(&mut other)?;
         a.lgdt(tbyte_ptr(r12 + DESCRIPTOR))?;
-        a.mov(eax, 0x30)?;
+        a.mov(eax, i32::from(TASK))?;
         a.ltr(ax)?;
         a.mov(rax, qword_ptr(r12 + CURRENT))?;
         load(a)?;
@@ -583,11 +584,11 @@ fn prepare(g: &Guest) {
             g.word(table + 8 * i, g.peek(GDT + 8 * i));
         }
         let tss = table + 0x80;
-        g.word(table + 0x30, 0x0000_8900_0000_0067 | tss << 16);
+        g.word(table + u64::from(TASK), 0x0000_8900_0000_0067 | tss << 16);
         // Below the stack that the kernel's part is on.
         g.word(tss + 4, 0xe_0000 - 0x1000 * cpu - 0x800);
         let own = PRIVATE + (cpu << 14) + DESCRIPTOR as u64;
-        g.word(own, 0x3f | table << 16);
+        g.word(own, 0x4f | table << 16);
         // PCID 1 or 2 first.
         g.word(PRIVATE + (cpu << 14) + CURRENT as u64, cpu & 1);
     }
@@ -610,6 +611,7 @@ fn run(mode: Mode, rounds: u32) -> Counters {
     let values = [8, 16, 24, 32].map(|n| g.peek(WRONG + n));
     assert_eq!(wrong, 0, "{mode:?}: {}: {values:x?}, {:?}", what[wrong.min(6)], ran.counters);
     println!("{mode:?}: {rounds} changes, {} strings, {} faults, {:?}", g.peek(DONE), g.peek(FAULTS), ran.counters);
+    assert_eq!(ran.ends, vec![End::Stopped; CPUS], "{mode:?}");
     assert!(g.peek(DONE) > 0 && g.peek(FAULTS) > 0);
     ran.counters
 }
