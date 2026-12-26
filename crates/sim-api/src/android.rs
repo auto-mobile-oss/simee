@@ -1239,7 +1239,7 @@ impl crate::a11y::Target for A11yTarget<'_> {
     fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
         let (mut tree, source) = self.d.adb(self.android)?.screen_tree()?;
         crate::a11y::select_app(&mut tree, app)?;
-        Ok(crate::a11y::Reading { tree, source, scale: None })
+        Ok(crate::a11y::Reading { tree, source, scale: None, covered: None })
     }
 }
 
@@ -1248,7 +1248,12 @@ struct AuditTarget<'a>(A11yTarget<'a>);
 
 impl crate::a11y_audit::Target for AuditTarget<'_> {
     fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
-        crate::a11y::Target::read(&mut self.0, app)
+        let adb = self.0.d.adb(self.0.android)?;
+        let (mut tree, source, layers) = adb.screen_layers()?;
+        // Before an app's windows are picked: what covers them is another's.
+        let covered = layers.map(|layers| sim_core::a11y_contrast::covered(&tree, &layers));
+        crate::a11y::select_app(&mut tree, app)?;
+        Ok(crate::a11y::Reading { tree, source, scale: None, covered })
     }
 
     fn capture(&mut self) -> Result<sim_core::frame::Frame, String> {
@@ -1465,12 +1470,32 @@ struct ProxyKeyboard<'a> {
     d: &'a sim_android::Device,
 }
 
+impl ProxyKeyboard<'_> {
+    /// Where the keyboard to put back is noted: beside the AVD, or by serial for a physical device.
+    fn notes(&self) -> Option<std::path::PathBuf> {
+        self.d.state_dir().or_else(|| {
+            let serial: String = self.d.info.udid.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+            Some(crate::state_dir()?.join("ime").join(serial))
+        })
+    }
+}
+
 impl crate::ime_typing::Keyboard for ProxyKeyboard<'_> {
     fn ime(&mut self, p: Value) -> Result<Value, String> {
         crate::android_ime::run_ime(&self.d.adb(self.android)?, &sim_core::device_ime::ImeRequest::parse(&p)?)
     }
     fn ask(&mut self, r: sim_core::ctrlproxy::Request) -> Result<serde_json::Map<String, Value>, String> {
         crate::android_prototype::ask(self.android, self.d, r)
+    }
+    fn before(&mut self) -> Option<crate::ime_typing::Before> {
+        crate::ime_typing::Before::read(&self.notes()?)
+    }
+    fn remember(&mut self, before: Option<&crate::ime_typing::Before>) -> Result<(), String> {
+        let dir = self.notes().ok_or("there is no state directory to keep it in")?;
+        crate::ime_typing::Before::write(&dir, before).map_err(|e| e.to_string())
+    }
+    fn wait(&mut self, time: Duration) {
+        sleep(time);
     }
 }
 

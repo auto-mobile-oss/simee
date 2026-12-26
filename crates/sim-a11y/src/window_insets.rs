@@ -356,6 +356,14 @@ pub fn keyboard(window: &Window, id: i64, size: (i32, i32), rotation: u8) -> Opt
     })
 }
 
+/// [`keyboard`] on the display as the dump itself describes it: `Err` when the dump can't tell.
+pub fn keyboard_now(window: &Window, id: i64) -> Result<Option<Bounds>, String> {
+    let unknown = || format!("no window manager lines for display {id}");
+    let mut sections = window.dump.as_deref().map(sections).ok_or_else(unknown)?;
+    let (w, h, rotation) = sections.remove(&id).and_then(|s| display_frames(&s)).ok_or_else(unknown)?;
+    Ok(keyboard(window, id, (w, h), rotation))
+}
+
 /// The box around what takes touches in the input method's window on display `id`: the `touchable
 /// region=SkRegion((l,t,r,b)…)` line after that display's `mDisplayId=` line.
 fn touchable(dump: &str, id: i64) -> Option<Bounds> {
