@@ -7,8 +7,8 @@ name: Bench Linux KVM
 # run records its profile and load, passes --no-quiet-gate, and its numbers are labeled "GitHub
 # runner" (docs/research/linux-kvm-bench.md). The result is one JSON file, an artifact, and a table
 # in the job summary. The stock emulator boots on the same runner in the same job (the stock arm).
-# Runner results are never published (summarize.py check calls a run without the quiet gate not
-# publishable); they are the artifact, the history and research notes. The job summary shows the
+# These results aren't published: this workflow skips the quiet gate, so summarize.py check calls them not
+# publishable even for docs/benchmarks.md's "GitHub runner" section (#453); they are the artifact, the history and research notes. The job summary shows the
 # check's verdict on both results. On main, the history job appends a run whose only check reasons
 # are the quiet gate and noise, and that started on an unsaturated runner, to
 # history/linux-kvm.jsonl on the bench-data branch, with the stock arm's medians beside it, and
@@ -152,9 +152,9 @@ jobs:
             echo
             cat bench-stock.md
           } >> "$GITHUB_STEP_SUMMARY"
-      # The protocol's verdict on each result (scripts/bench/summarize.py check). A hosted runner's
-      # run is never publishable (the quiet gate is off), so the verdict is shown, not enforced
-      # here: the history job admits a run only when the gate and noise are its sole reasons.
+      # The protocol's verdict on each result (scripts/bench/summarize.py check). With the quiet gate
+      # off no run here is publishable, so the verdict is shown, not enforced: the history job admits
+      # a run only when the gate, noise and the host being a hosted runner are its sole reasons.
       - name: Publishability
         if: always()
         run: |

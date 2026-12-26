@@ -120,6 +120,19 @@ python3 -I "$py" record "$work/gate.json" --run r/40 --sha 0123456789ab >"$work/
 rc=$?
 check "a run whose only check reasons are the gate and noise is entered, its verdict recorded" \
   "$([ "$rc" = 0 ] && grep -q '"publishable": false' "$work/gate.out" && grep -q 'quiet gate did not run' "$work/gate.out" && echo ok || echo no)"
+python3 -I - "$here" "$work/gate.json" >"$work/github.json" <<'PY'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("summarize", sys.argv[1] + "/summarize.py")
+summarize = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(summarize)
+run = json.load(open(sys.argv[2]))
+run["record"]["not_publishable"].append(summarize.GITHUB_RUNNER)
+print(json.dumps(run))
+PY
+python3 -I "$py" record "$work/github.json" --run r/43 --sha 0123456789ab >"$work/github.out" 2>/dev/null
+rc=$?
+check "being a GitHub runner's (#453) doesn't keep a run out" \
+  "$([ "$rc" = 0 ] && grep -q 'a GitHub runner: only for' "$work/github.out" && echo ok || echo no)"
 sed 's/"noisy: x[^"]*"/"thermal pressure at the end of the run (serious)"/' "$work/gate.json" >"$work/thermal.json"
 python3 -I "$py" record "$work/thermal.json" --run r/41 --sha 0123456789ab >"$work/thermal.out" 2>"$work/thermal.err"
 rc=$?

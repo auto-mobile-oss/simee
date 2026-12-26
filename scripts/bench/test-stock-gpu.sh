@@ -8,6 +8,8 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
+# On one of GitHub's own runners a result is a class of its own (#453): the records here are any other host's.
+unset RUNNER_ENVIRONMENT
 work=$(mktemp -d "${TMPDIR:-/tmp}/test-stock-gpu.XXXXXX")
 # android-bench.sh writes bench/bench-<round>-<phase>-<arm>-<pid>.*: this test's are the ones it names.
 cleanup() {

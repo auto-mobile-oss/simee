@@ -20,6 +20,8 @@
 #   scripts/bench/test-quiet.sh
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# On one of GitHub's own runners a result is a class of its own (#453): the records here are any other host's.
+unset RUNNER_ENVIRONMENT
 work=$(mktemp -d "${TMPDIR:-/tmp}/test-quiet.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 fails=0
@@ -598,6 +600,42 @@ assert r["record"]["bench"] == "fake" and s["p50"] == 10.2 and s["noisy"] is Fal
 print("ok")' "${rec%.host.json}.json")"
 check "the printed table carries the gate line" "$(has 'Quiet gate: passed' "$out" && hasnt NOISY "$out" && echo ok)"
 check "summarize.py check passes it" "$(python3 -I "$here/summarize.py" check "$rec" >/dev/null && echo ok)"
+
+# One of GitHub's own runners (#453): a class of its own, whatever `publishable` is made to say.
+gh=(env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 GITHUB_RUN_ATTEMPT=2)
+address=https://github.com/o/r/actions/runs/7/attempts/2
+on_github() { # sets out, rc and rec as `fake` does
+  rm -rf "$work/res"
+  out=$(BENCH_OUT="$work/res" "${gh[@]}" "$work/fakebench.sh" 2>"$work/err")
+  rec=$(find "$work/res" -name '*.host.json' | head -1)
+  said=$(python3 -I "$here/summarize.py" check "$rec")
+  rc=$?
+}
+on_github
+check "a GitHub runner's record has the run's address and isn't publishable" "$(python3 -I -c '
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["github_run"] == sys.argv[2] and r["publishable"] is False and len(r["not_publishable"]) == 1, r
+print("ok")' "$rec" "$address")"
+check "its table says where it may go" "$(has 'GITHUB RUNNER: only for that section' "$out" && hasnt 'NOT PUBLISHABLE' "$out" && echo ok)"
+check "check calls it a GitHub runner's, names the run and exits 3" \
+  "$([ "$rc" = 3 ] && [[ $said == 'GitHub runner '* ]] && has "$address" "$said" && echo ok)"
+cp "$rec" "$work/github.host.json"
+python3 -I -c '
+import json, sys
+r = json.load(open(sys.argv[1]))
+r["publishable"], r["not_publishable"] = True, []
+json.dump(r, open(sys.argv[2], "w"))' "$rec" "$work/by-hand.host.json"
+said=$(python3 -I "$here/summarize.py" check "$work/by-hand.host.json")
+check "one marked publishable by hand is still only for that section" "$([ $? = 3 ] && [[ $said == 'GitHub runner '* ]] && echo ok)"
+FAKE_VALUES="10 14 20" on_github
+check "a noisy one may go nowhere, and only its own fault is named" \
+  "$([ "$rc" = 1 ] && [[ $said == 'NOT publishable '* ]] && has 'noisy: ' "$said" && hasnt 'a GitHub runner' "$said" && echo ok)"
+python3 -I "$here/summarize.py" check "$work/github.host.json" "$rec" >/dev/null
+check "check exits 1 when one of several may go nowhere" "$([ $? = 1 ] && echo ok)"
+gh=(env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=self-hosted)
+on_github
+check "a self-hosted runner is a host like any other" "$([ "$rc" = 0 ] && has '"github_run": null' "$(cat "$rec")" && echo ok)"
 
 FAKE_VALUES="10 14 20" fake
 check "a noisy run is marked NOISY in the table" "$([ "$rc" = 0 ] && has 'NOISY, spread over budget' "$out" && has 'NOT PUBLISHABLE' "$out" && echo ok)"

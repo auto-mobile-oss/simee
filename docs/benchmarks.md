@@ -708,6 +708,25 @@ was constant. The PSS here (about 2.8 GB) is higher than the first run's (2.3 GB
 memory across the two runs, and read the arms' differences as the ones within each round, where all
 five arms booted back to back.
 
+## GitHub runner
+
+Measured on GitHub's hosted runners: VMs with 4 vCPUs and 16 GB on machines shared with others, whose CPU changes from job to
+job. These rows are kept apart from every other table
+([#453](https://github.com/auto-mobile-oss/simee/issues/453)); the rules are in
+[bench-protocol.md](research/bench-protocol.md#results-from-githubs-runners): the same quiet gate, rounds and noise budgets as
+anywhere, all arms in one job that builds nothing, the CPU and the run beside the numbers. Compare nothing here with another
+section, or with a table here from another CPU. The older section
+[Software mode on KVM](#android-software-mode-on-kvm-githubs-x86_64-runner) is from a runner too, and from before this rule:
+it had no quiet gate, and [#3286](https://github.com/auto-mobile-oss/simee/issues/3286) is to run it again.
+
+### simee's own x86-64 CPU against QEMU, in use
+
+How Android runs on x86-64 Linux without KVM: on simee's own CPU, the default there (#4841), and in the patched QEMU
+(`EMU_X86_BOARD=qemu`). API 36's `default` image, 4 vCPUs and 2 GB, 720x1280, Android's timeouts stretched ten times for both, the
+same renderer and, for second boots, a copy of the same disk. The arms take turns within one job, 5 rounds each. `/dev/kvm`
+is closed to both, and checked in each boot, as is which CPU ran the guest. A boot in which the host's other guests took more than 1 % of
+the CPU time is thrown away with its round and repeated.
+
 ## Cloud agent hosts
 
 The VMs agents run simee in: a Claude Code cloud session and a Hive worker, both x86_64 with no

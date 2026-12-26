@@ -4,7 +4,7 @@ Method and reading guide for [#453](https://github.com/auto-mobile-oss/simee/iss
 benchmark epic [#456](https://github.com/auto-mobile-oss/simee/issues/456). `docs/benchmarks.md` has numbers
 for Linux without KVM and for a Mac; none for Linux with KVM. This workflow measures them on the
 runner every contributor can reach. Its results are research notes and the history, not published
-rows: `summarize.py check` calls a hosted runner's run not publishable (no quiet gate), and
+rows: this workflow skips the quiet gate, so `summarize.py check` calls its runs not publishable, and
 `docs/benchmarks.md` takes only results that pass it. A row goes there only from a run that does.
 
 ## What runs
@@ -106,13 +106,13 @@ On `main`, after the benchmark succeeds, the `history` job:
    (`summarize.py check`'s reasons and the load limit below, read from its own host record). When
    its step left no file, failed, or it wouldn't be admitted on its own, the line has `stock_left_out`
    with the reason (`no result file` when there is none), and the report says so.
-   **Admission is `summarize.py check`'s verdict with two exemptions.** A hosted runner always gets
-   two reasons: the quiet gate didn't run, and some measures are noisy. Noisy measures are left out
+   **Admission is `summarize.py check`'s verdict with three exemptions.** A run here always has
+   two reasons, that it is a GitHub runner's (#453) and that the quiet gate didn't run, and often a third, noisy measures. Noisy measures are left out
    of the comparison one by one. Any other reason keeps the run out: fewer than 3 rounds, `--quick`,
    thermal pressure, battery power. In the gate's place, the 1-minute load before measuring (after
-   the settle step) must be below one per CPU: the hosted runner can't pass the real gate, so its
-   load is held to a limit of its own. quiet.sh's 0.5 per CPU would reject many nights, since the
-   reference run read 1.9 to 2.2 on 4 CPUs after settling; one per CPU is a saturated runner. Otherwise the job says why in its summary
+   the settle step) must be below one per CPU, a limit of its own; one per CPU is a saturated runner. The 1.9 to 2.2 on
+   4 CPUs that these runs start with isn't what the runner does by itself: the job has just built, and the settle step ends at the first
+   reading under 2.0 (0.5 per CPU). Otherwise the job says why in its summary
    and leaves the history, the baseline and the issue alone (the result stays in the artifact);
 2. compares the run with the median of the last 5 earlier runs **on the same CPU model that did not
    themselves regress** (the baseline is frozen while a regression lasts: otherwise three bad

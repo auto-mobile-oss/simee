@@ -7,8 +7,8 @@
       the runner's CPU model, the rounds, the median of every measure per arm, the measures that
       were over their noise budget, and summarize.py check's verdict (`publishable`,
       `not_publishable`). A run that may not enter the history prints why on stderr and exits 4,
-      with nothing on stdout: summarize.py check's reasons decide it, except the two a hosted
-      runner always has (the quiet gate is off, and noisy measures, which are skipped one by one),
+      with nothing on stdout: summarize.py check's reasons decide it, except those a hosted
+      runner has here (that it is one, the quiet gate is off, and noisy measures, which are skipped one by one),
       with the runner's load before measuring held to MAX_LOAD_PER_CPU in the gate's place.
       --stock adds the stock arm's result (scripts/bench/android-boot.sh, emu against the SDK
       emulator in the same job) as arms named `stock arm: <arm>`, when it would itself be
@@ -53,7 +53,7 @@ CONTROL_ARMS = ('stock arm: SDK emulator',)
 STOCK_PREFIX = 'stock arm: '
 # summarize.py check's reasons a hosted runner always gives. The gate is replaced by the load limit
 # below; a noisy measure is left out of the comparison on its own instead of discarding the run.
-EXEMPT_REASONS = ('the quiet gate did not run', 'noisy: ')
+EXEMPT_REASONS = (summarize.GITHUB_RUNNER, 'the quiet gate did not run', 'noisy: ')
 MIN_ROUNDS = 3  # the protocol's floor for a median (docs/research/bench-protocol.md)
 # The 1-minute load per CPU the run may start with. quiet.sh's 0.5 is for a host with nothing else
 # on it; a hosted runner after the settle step reads about 0.5 per CPU (the reference run: 1.9 to

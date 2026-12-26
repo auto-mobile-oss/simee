@@ -71,12 +71,13 @@ the same host) and exits 4.
   8-CPU host; that wait is part of the protocol, not an error.
 - **`--no-quiet-gate`** skips the gate, for CI smoke runs and a developer's check that a script
   works. The record says `quiet_gate: disabled (--no-quiet-gate)` and the run is not publishable.
-  `software-mode.yml`'s KVM leg and `bench-linux.yml` pass it: a hosted runner is a shared VM that
-  has just built the workspace and is never quiet. Runner data is not published
-  ([#453](https://github.com/auto-mobile-oss/simee/issues/453)): `summarize.py check` calls it not
-  publishable, so it stays in the workflow's artifact, the history and research notes
+  `software-mode.yml`'s KVM leg and `bench-linux.yml` pass it, in jobs that have just built the workspace, so
+  their results stay in the workflow's artifact, the history and research notes
   (`docs/research/linux-kvm-bench.md`), never in `docs/benchmarks.md`. The history compares a run only with
   earlier runs on the same CPU model and with at least 3 rounds and a settled runner (`scripts/bench/linux-history.py`; `docs/research/linux-kvm-bench.md` "History and regressions").
+- **GitHub's own runners** are a class of their own, by the owner's decision of 2026-12-11
+  ([#453](https://github.com/auto-mobile-oss/simee/issues/453#issuecomment-7638455989),
+  [#3286](https://github.com/auto-mobile-oss/simee/issues/3286)); see [below](#results-from-githubs-runners).
 - **`--load T`** measures on a busy host on purpose
   ([#3086](https://github.com/auto-mobile-oss/simee/issues/3086)): the gate is skipped, T CPU
   burners (one `yes` each) run while the arms are measured, and a script may add its own background
@@ -105,6 +106,7 @@ Each result `<name>-<time>.json` has a sibling `<name>-<time>.host.json` (the sa
 | `thermal_start`, `thermal_end`, `thermal_detail` | `nominal`, `pressure`, `unknown` (nothing could be measured) or `unavailable` (no sensors), and what was read |
 | `power_start`, `power_end`, `laptop` | `ac`, `battery`, `ups` or `unknown`; whether an internal battery exists |
 | `quiet_gate` | `passed`, `passed after 45 s`, `disabled (--no-quiet-gate)` or `disabled (--load: a busy host on purpose)` |
+| `github_run` | on one of GitHub's own runners, the address of the run; `null` anywhere else, a self-hosted runner included |
 | `load` | `null` on a quiet-host run; with `--load`, `{"burn_threads": T, ...}` plus the script's own background (`"clones": C`) |
 | `memory_start`, `memory_end` | macOS: memory pressure (`normal`, `warn`, `critical`), MB stored in and occupied by the compressor, swapouts, swap used MB |
 | `renderers` | the Android boot, frame, idle and screenshot scripts: per arm, what each boot's own log says it drew with (`vulkan=lavapipe gles=swangle on llvmpipe ...`, `on Apple M3 Max`), and for emu the library it loaded, its release and SHA-256; an arm that changed renderer between rounds is not publishable ([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)) |
@@ -145,8 +147,24 @@ record still says what the gate did.
 A result is publishable when it passed the gate (not `--no-quiet-gate` or `--load`), ran three or more rounds
 (not `--quick`), has no noisy measure, and the host was neither under thermal pressure nor on battery
 at the end. `python3 -I scripts/bench/summarize.py check bench/results/*.host.json` prints each
-result's verdict and exits 1 if any is not. A noisy or unpublishable run is kept (its JSON says why)
+result's verdict and exits 1 if any is not (3 if the only ones that aren't are a GitHub runner's). A noisy or unpublishable run is kept (its JSON says why)
 and stays out of `docs/benchmarks.md`'s tables and the README; re-run it on a quieter host.
+
+### Results from GitHub's runners
+
+A GitHub-hosted runner is a VM on a machine shared with others, whose CPU changes from job to job. Its results may be in
+`docs/benchmarks.md`, but only in that page's section "GitHub runner", and never in another table, an M3 Max row above
+all. There:
+
+- everything above holds unchanged: the quiet gate with its limit, three or more rounds, the noise budgets. A run with
+  `--no-quiet-gate` stays out of that section too;
+- the CPU's name and a link to the run stand beside the numbers;
+- all arms of a comparison ran in one job, since another job may get another CPU, and the job that measures builds nothing;
+- numbers of two CPUs, or of a runner and any other host, are neither merged nor compared.
+
+`summarize.py` sees where it runs (`GITHUB_ACTIONS` with `RUNNER_ENVIRONMENT=github-hosted`) and never calls such a
+result `publishable`. `check` prints `GitHub runner` for one that only this rule keeps out of the other tables, and
+`NOT publishable` with the reasons for the rest.
 
 ## Choices and sources
 

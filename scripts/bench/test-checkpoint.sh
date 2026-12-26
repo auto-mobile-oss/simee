@@ -7,6 +7,8 @@
 # shellcheck disable=SC2030,SC2031 # each run is a subshell on purpose: its variables stay in it
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# On one of GitHub's own runners a result is a class of its own (#453): the records here are any other host's.
+unset RUNNER_ENVIRONMENT
 work=$(mktemp -d "${TMPDIR:-/tmp}/test-checkpoint.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 fails=0
