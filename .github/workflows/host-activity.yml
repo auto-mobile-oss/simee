@@ -1,0 +1,56 @@
+# Research only (simee#4487), never merged: an Activity on host ART, on a branch named bench/host-activity.
+name: host activity
+on:
+  push:
+    branches: [bench/host-activity]
+permissions:
+  contents: read
+  actions: read
+env:
+  SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Programs and APKs
+        run: |
+          gh run download 52013102846 -n fps-bins -D bins
+          gh run download 51797311094 -n ondevice-android-apks -D apks
+          chmod +x bins/*
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 > /dev/null
+      - name: Image
+        run: |
+          export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
+          bins/emu -provision 35 -tag default -abi x86_64
+          find "$RUNNER_TEMP/sdk" -name system.img
+      - name: Run
+        run: |
+          mkdir -p out
+          img=$(find "$RUNNER_TEMP/sdk" -name system.img | head -1)
+          P=dev.jasonpearson.automobile.playground
+          one() { # ACTIVITY [--tap TEXT]...
+            local a=$1; shift
+            ANDROID_LOG_TAGS='*:w' scripts/host-art/activity/run.sh "$img" apks/playground-app-debug.apk "$P.$a" "out/$a" "$@" \
+              > "out/$a.log" 2> "out/$a.err" || true
+            tail -c 6000 "out/$a.log"
+            echo "--- stderr"
+            tail -c 3000 "out/$a.err"
+          }
+          one AppCompatProbeActivity --tap "AppCompat tap" --tap "AppCompat tap"
+          one MainActivity
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-activity
+          path: |
+            out/**/*.png
+            out/**/*.xml
+            out/**/*.txt
+            out/*.log
+            out/*.err

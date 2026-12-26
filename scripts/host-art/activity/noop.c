@@ -1,0 +1,41 @@
+// Gives every framework native that nothing registered a function that does nothing, so classes that
+// call one (Binder, SurfaceControl, InputEventReceiver, ...) work as far as a process with no system
+// behind it needs. A native returning a long answers the address of a function that does nothing:
+// framework classes keep such longs as native pointers and free them through one another
+// (NativeAllocationRegistry calls the "finalizer" long with the "object" long).
+#include <jni.h>
+#include <stdint.h>
+
+static void nothing(void) {}
+static jlong n_long(void) { return (jlong)(uintptr_t)nothing; }
+static jint n_int(void) { return 0; }
+static void *n_object(void) { return 0; }
+static jfloat n_float(void) { return 0; }
+static jdouble n_double(void) { return 0; }
+
+// ArtMethod::data_, a native method's function: 16 bytes in on a 64-bit ART 15 and 16.
+static void *entry(jlong art_method) { return *(void **)(uintptr_t)(art_method + 16); }
+
+JNIEXPORT jlong JNICALL Java_simee_host_Natives_entry(JNIEnv *env, jclass c, jlong art_method) {
+  return (jlong)(uintptr_t)entry(art_method);
+}
+
+JNIEXPORT jboolean JNICALL Java_simee_host_Natives_stub(JNIEnv *env, jclass c, jclass owner, jstring name, jstring sig) {
+  const char *n = (*env)->GetStringUTFChars(env, name, 0), *s = (*env)->GetStringUTFChars(env, sig, 0);
+  const char *ret = s;
+  while (*ret != ')') ret++;
+  void *f;
+  switch (ret[1]) {
+    case 'J': f = (void *)n_long; break;
+    case 'F': f = (void *)n_float; break;
+    case 'D': f = (void *)n_double; break;
+    case 'L': case '[': f = (void *)n_object; break;
+    default: f = (void *)n_int; break;
+  }
+  JNINativeMethod m = {(char *)n, (char *)s, f};
+  jint r = (*env)->RegisterNatives(env, owner, &m, 1);
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+  (*env)->ReleaseStringUTFChars(env, name, n);
+  (*env)->ReleaseStringUTFChars(env, sig, s);
+  return r == JNI_OK;
+}
