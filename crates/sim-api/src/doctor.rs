@@ -207,6 +207,7 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
     let host = Host {
         os: Some(os),
         kvm: kvm(),
+        own_cpu: cfg!(all(target_os = "linux", target_arch = "x86_64")),
         whpx: whpx.as_ref().map(|r| r.state == sim_core::whpx::State::Enabled),
         whpx_state: whpx,
         chip: m.chip,
