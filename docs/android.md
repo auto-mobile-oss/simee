@@ -91,6 +91,7 @@ because they make a boot faster or keep known faults away.
 | The GPU driver in the first stage | x86_64, kernel 6.12 and later (API 37): a boot takes about 5 s longer, and surfaceflinger restarts once |
 | The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
 | Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
+| The USB properties of API 36 watches | Wear OS 36 and 36.1: in some boots adb goes `offline` as Android finishes booting and stays so until the next boot |
 | The debug boot that brings in adb's key | API 29 and 30 Play Store images on arm64: a new AVD's adb says `unauthorized` |
 
 What would change the image is refused beside it, by name: `-debug-boot`, `-balloon`, `EMU_TIMEOUT_MULTIPLIER` above 1 and a CA
@@ -109,6 +110,25 @@ without it. emu sets the limit of that wait from 1000 ms to 0, so `/init` looks 
 
 To turn off only this, set `EMU_INIT_WAIT=stock` for one boot, or put `simee.init.wait=stock` in the AVD's `config.ini`. The variable goes
 first; `short` is the default. Why it isn't done without touching `/init`: [first-stage-wait.md](research/first-stage-wait.md).
+
+**A watch's USB properties, to keep adb (#5275).** Google's API 36 Wear images (36 and 36.1) start adbd from a script, while Android's
+USB service takes adb for off. As the boot ends, that service sets `sys.usb.config` to `none`, which stops adbd, and then to `mtp`. If
+`init` handles the `none` before the `mtp` comes, the service waits 1 s for an answer that no line of the image gives, and sets `none`
+again. By then the script has started adbd for the last time. emu sets `persist.sys.usb.config` and `sys.usb.state` to `mtp` from the
+start, in a `build.prop` added to the ramdisk. Both boots end there anyway, so the service has nothing to change and adbd keeps running.
+The log of `-verbose` has a line `adb` for it. `adb_enabled` stays 0, as the image has it. Other images don't get the file: Wear images
+before API 36 are userdebug builds, and those of API 37 turn adb on in Android's settings.
+
+Measured on simee's x86 board on KVM (GitHub's `ubuntu-24.04` runners, 2026-12-26), boots that ended with adb `offline`:
+
+| Image (x86_64) | As shipped | With the properties set |
+| --- | --- | --- |
+| 36 | 38 of 417, and 1 of 60 with `-unmodified-image` | 0 of 546 |
+| 36.1 | 5 of 36 with `-unmodified-image` | 0 of 72 |
+
+As shipped, adb also loses the device for about 1 s at the end of each good boot; with the properties set it doesn't. QEMU's board was
+offline in 1 of 60 boots before and in 0 of 42 after, too few to tell. The arm64 image of 36 has the same init files and `services.jar`;
+its boots weren't counted.
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
@@ -285,8 +305,7 @@ mode (images, renderer, display profile) in [that section](#software-mode-linux-
 needs KVM with ioeventfd, irqfd and `KVM_CAP_IMMEDIATE_EXIT` (Linux 4.13), and Linux 5.16 for the
 [guest clock](#guest-clock). CI boots API 36 on it on GitHub's runners. A foldable folds as on a Mac
 (`fold`, `unfold` and `posture`; folded, the screen is the outer one's size), and on QEMU's board too
-(#5274). The size goes to the guest over adb, which on QEMU's board stays offline after a guest reboot
-until `adb reconnect offline`. Not there yet: `-balloon` and stdin for `-shell`. Its boot time and
+(#5274). Not there yet: `-balloon` and stdin for `-shell`. Its boot time and
 memory haven't been measured on a quiet host ([owed](benchmarks-pending.md)).
 
 **arm64.** The rest of this section. No Android image has been booted on arm64 KVM hardware yet.
@@ -2477,7 +2496,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   loop per pixel format (no per-pixel `match`) takes 7.8 ms: 86 → 19 ms. The API passes the
   emulator's PNG straight through (with `path`, emu writes the file itself) instead of decoding
   and re-encoding it. A smaller or JPEG screenshot is made by emu too: the console's `screenshot <path>
-  jpeg scale=0.5 80` (`png` or `jpeg`; `full`, `scale=` or `max=`; the quality) resizes and encodes the
+  jpeg scale=0.5 80` (`png`, `jpeg`, or `hash`, 16 digits in place of a picture; `full`, `scale=` or `max=`; the quality) resizes and encodes the
   capture emu holds, so no pixels go to another process (#5152). The display socket's frame loop no longer clones the whole frame just
   to read its size. The display socket's per-frame downscale (a box filter) went from 22.7 to
   7.2 ms at factor 2 (16.4 to 7.5 ms at 3): const-generic kernels for factors 2–4 and division by
@@ -2822,7 +2841,8 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   A guest can also take the first request and never answer it: emu sends it as soon as the guest turns its vsock device on.
   API 34's kernel (6.1) lost it in 9 of 13 boots on KVM, API 31's (5.10) and 36's (6.6) in none of 26, and adb then said
   `offline` until `adb reconnect offline`. So a request that isn't answered within 250 ms is made again (then after 500 ms,
-  and so on up to 8 s).
+  and so on up to 8 s). A guest reboot on QEMU's board resets the vsock device while emu goes on, and with it any request
+  the old guest hadn't answered: that is made again too (#5275; adb stayed `offline` after 4 of 5 reboots before).
 - **goldfish-logcat.** `init.ranchu.rc` runs `logcat -f /dev/hvc1` all the time. hvc1 had no
   backend, so logcat restarted every ~5 s. The virtio-console's third port (unnamed, so a console
   port, which makes it hvc1) now backs it. Its output is discarded with filter `*:S` unless
@@ -3193,7 +3213,8 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
 - Because the memory outlives `vkFreeMemory`, it has to be Metal's: Hypervisor.framework keeps those
   pages, and `malloc`'s go to their next owner (`discard_probe`'s `guest_ram_cover` tests). So emu does
   this only with KosmicKrisp, or MoltenVK with `MVK_CONFIG_USE_MTLHEAP=1`, which emu sets unless the user
-  has. With a software driver on macOS nothing is shared, on API 34 too: its blobs are the renderer's pages as
+  has, and without the `EMU_RENDERER_FEATURES` that take the memory from elsewhere (such as
+  `VulkanAllocateHostMemory:enabled`). With a software driver on macOS nothing is shared, on API 34 too: its blobs are the renderer's pages as
   well (`blob_window.rs`). emu says so on stderr.
 - On Linux the renderer gets no such functions, and API 34 always goes without `GlDirectMem` and maps
   blobs. emu maps each blob's own descriptor and keeps that mapping until KVM has let go of it, so the

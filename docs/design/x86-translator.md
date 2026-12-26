@@ -295,6 +295,42 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   6975P-C, four alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51848914956, 2026-12-25): the first boot took 70.7 s (70.0 to 72.5)
   against 72.0 (71.2 to 72.7), the second 36.6 (36.5 to 37.7) against 37.2 (36.3 to 38.0). That is inside the spread, and starting programs
   took as long. `work/4837-jump-index`.
+- **Regions emptied while the vCPUs run**, where an eviction stops them all: no gain in a boot. API 36 to completed on an EPYC 9V74, five alternated
+  rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51857899337, 2026-12-25): with 4 vCPUs 47.0 s (46.7 to 47.8) against 47.1 (46.4 to 48.0), with 1 vCPU 77.6
+  (75.9 to 78.8) against 77.8 (76.4 to 80.4). The stops it saves take all vCPUs together 0.12 s. But a region has to be cleared out sooner, 20 blocks in
+  one hold of the lock in place of 8, and the vCPUs waited 7.1 s for the lock in place of 5.6. Not booted again since links that have to wait take no
+  lock, and never with more than 4 vCPUs, where stopping them all may cost more. It is 260 lines more in the sources and 370 in tests and models. A split lock needs a way to stop everybody anyway. `work/4840-evict`.
+- **A chunk of 64 KiB for each vCPU's new code**, filled without the cache's lock: a boot with 4 vCPUs gained 3%, and one with 1 vCPU lost 3%. API 36
+  to completed on an EPYC 9V74, five alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51857899337, 2026-12-25): with 4 vCPUs 45.6 s (45.0 to
+  46.1) against 47.0 (46.7 to 47.8), with 1 vCPU 79.9 (79.7 to 83.2) against 77.6 (75.9 to 78.8). An EPYC 7763 and a Xeon 8573C showed the same two
+  signs. Most of the gain isn't the lock but where the code is. On an EPYC 7763 with 4 vCPUs (run 51863034736, five rounds) the chunks took 49.4 s,
+  chunks written under the lock 50.3, and one place for all 51.9. That two vCPUs' code shares cache lines is not why: another's code from the next
+  line on took 51.9 too. It is 335 lines more in the sources and 660 in tests and models, for records that no longer come in the order of their addresses. `work/4838-chunks`.
+- **A larger code cache.** Evictions are the largest reason why blocks are translated again. A first boot of API 36 with 4 vCPUs made 3.27 million
+  for 1.51 million places in the guest's memory (counted, one boot, EPYC 7763, with user code at several addresses in shared blocks, run
+  51888021550):
+
+  | Why a block was made | Blocks | |
+  | --- | --- | --- |
+  | The first at its place | 1,507,924 | 46.1% |
+  | Evicted, and needed again: by the same key | 902,607 | 27.6% |
+  | by another key | 108,335 | 3.3% |
+  | One for its address, beside a shared one | 347,950 | 10.6% |
+  | At another address, without a shared one | 251,807 | 7.7% |
+  | A shared one, beside one for an address | 142,632 | 4.4% |
+  | In another mode | 6,213 | 0.2% |
+  | A store took the last one away | 2,409 | 0.1% |
+  | The place has other bytes now | 1,444 | 0.04% |
+
+  All of them, each made once a key, are 845 MiB, so 1 GiB evicts nothing. That saves 0.90 million translations of 6.8 µs, 2.1 s of the boot's
+  100 by arithmetic. Booted before blocks were shared, four alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51862017687, 2026-12-25), it
+  gained nothing outside the spread: with 4 vCPUs 94.3 s (94.0 to 95.4) with 256 MiB and 93.5 (91.7 to 94.4) with 1 GiB (EPYC 7763), with one
+  172.5 (166.6 to 175.3) and 167.0 (160.3 to 183.0) (Xeon 8370C). At the end of the boot all processes together had 3.9 GB in place of 2.7
+  (proportional set).
+- **The seldom-used paths at a cold end of the region**, so that the in-line code of blocks lies closer together: counted, not built. In a first boot
+  of API 36 with 4 vCPUs (3.88 million blocks, EPYC 7763, run 51891635028, 2026-12-25), 90% of the fetches come from 402,000 cache lines. They still
+  need 402,000 if the entry for other pages stays in line, and 335,000 (17% fewer) if it moves away too. A model of the caches gives 0 to 1% fewer L1I
+  misses and 0 to 4% fewer L2 misses. The cache's records, point tables and removal would have to take a block as two ranges.
 - **MXCSR always loaded at an entry**, not only when it isn't there already: neither built nor measured in a boot.
 
 ### Interrupts
@@ -364,6 +400,12 @@ bytes behind it before the next is stored there. To stop every CPU for each bloc
 - **Link**: whoever comes through a link hasn't looked the target up. So one is made only to a block from before the last time that every CPU
   serialized. Links to newer ones wait in a list of the vCPU's; when it has 64, or one of them was taken 8 times, the vCPU notes the newest block's
   number, raises `serialized`, calls `membarrier(SYNC_CORE)` without the lock, and links what is still there.
+  That a link has to wait is said without the lock, from a copy of the number that it goes by. A copy that is behind has a link wait for longer, and one is
+  made only after another look, under the lock. In a second boot of API 36 with 4 vCPUs 6.2 of 7.7 million asked for one that had to wait (counted, Xeon
+  8573C, run 51896388254). Without the lock for those, boots to completed, in alternated rounds with `EMU_TIMEOUT_MULTIPLIER=10` (2026-12-26), medians
+  and ranges: with 4 vCPUs 34.0 s (31.5 to 34.3) against 34.7 (34.3 to 34.8), and 4.1 s in place of 5.7 of waiting for the lock, summed over the vCPUs
+  (Xeon 6975P-C, 5 rounds, run 51897172739). With one vCPU no difference: 86.1 s both (80.7 to 91.0, and 81.1 to 95.6; Xeon 8573C, 20 rounds, run
+  51899408360), after 53.5 against 52.9 in the first run's 5.
 
 Why a vCPU can't find a block and go in with a `stored` from before it: the block's number is `stored`'s value when it was published, less one. It remembers a
 smaller one, so the block isn't from before it.
@@ -577,7 +619,10 @@ launch without the two and 0.37 s with them, and init starts zygote at 13.64 and
   has, and the last invalidations.
   Of one repeated string instruction it checks the first pages only, or a long one would take minutes. It stops before what no two
   runs agree on, a clock or a random number. The counters that `emu` prints at the end have how many runs it compared (`checked`), and
-  of how many not the end (`checked_in_part`). A log without a mismatch says nothing where `checked` is 0.
+  of how many not the end (`checked_in_part`, and `in_part` by reason). A log without a mismatch says nothing where `checked` is 0.
+  The renderer writes to host memory that is mapped for the guest, and may do so between the two runs. So where they differ it follows
+  what was read there through the block: that, and what was made of it, may be another value, which counts as compared in part. All else
+  still has to agree.
   A CPU may use a page until its `invlpg`, also when another CPU has changed its entry in memory by then. The interpreter and
   generated code don't throw out the same pages, so one alone would find such a change. While blocks are checked a vCPU therefore
   remembers every page until an instruction drops it, for both. One that generated code uses after that is still found.

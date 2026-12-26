@@ -209,8 +209,8 @@ pub fn runs_without_gl(vulkan_only: bool, lib64: &std::path::Path) -> bool {
 
 /// Whether a blob's memory stays as long as the guest can reach it, whatever the driver does when it
 /// is freed ([`virtio::blob_window`]): emu's own mapping of its descriptor does, and so do Metal's pages.
-fn blobs_stay() -> bool {
-    BLOBS_AS_DESCRIPTORS || emu_gfxstream::metal_memory().is_ok()
+fn blobs_stay(features: &str) -> bool {
+    BLOBS_AS_DESCRIPTORS || emu_gfxstream::metal_memory(features).is_ok()
 }
 
 /// Has the renderer put Vulkan memory in the blocks the guest maps it through, where it does, with
@@ -282,15 +282,12 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     // - the YUV cache, for images that list `YUVCache` (`GpuSpec::image_features`): the mapper
     //   reads YUV buffers back only through it and aborts without (#1519).
     // EMU_RENDERER_FEATURES adds overrides, e.g. "HostComposition:disabled".
+    let extra = std::env::var("EMU_RENDERER_FEATURES").ok();
+    let features = |off: &[&str]| renderer_features(spec.virtual_queue, spec.pipe_gles, &spec.image_features, off, extra.as_deref());
     let mut off = spec.features_off.clone();
-    off.extend(without_direct_memory(spec.vulkan_maps, blobs_stay(), || r.enable_direct_memory()));
-    let features = renderer_features(
-        spec.virtual_queue,
-        spec.pipe_gles,
-        &spec.image_features,
-        &off,
-        std::env::var("EMU_RENDERER_FEATURES").ok().as_deref(),
-    );
+    let wanted = features(&off);
+    off.extend(without_direct_memory(spec.vulkan_maps, blobs_stay(&wanted), || r.enable_direct_memory(&wanted)));
+    let features = features(&off);
     // Without GL there's no post callback: fences wake the ticker, and it notices each change of
     // the posted color buffer (a plain load in the renderer). Host composition cycles through
     // three targets, so each post changes it: on API 36, 888 of 889 frames SurfaceFlinger
@@ -945,7 +942,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn api_34_maps_blobs_on_linux() {
         let r = emu_gfxstream::fake::renderer();
-        let off = |api| without_direct_memory(VulkanMaps::of_api(Some(api)), blobs_stay(), || r.enable_direct_memory());
+        let off = |api| without_direct_memory(VulkanMaps::of_api(Some(api)), blobs_stay(""), || r.enable_direct_memory(""));
         assert_eq!([off(33), off(34), off(35)], [None, Some("GlDirectMem"), None]);
     }
 
