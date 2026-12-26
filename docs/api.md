@@ -264,6 +264,14 @@ captures the default display, while native captures the outer screen. `help` lis
 `"missing"` a path that has an issue and no code yet). A route of a method that has one path
 refuses `backend`: Android's `screenshot` with `display: car` is the head unit's.
 
+**Displays an app creates (Android, #4101).** `screen`, `screenshot`, `tap` and `swipe` also take the key of a display
+an app made or of a developer overlay display: `virtual:<package>:<name>` (`virtual:com.example.app:Second screen`) or
+`overlay:<n>` (`overlay` alone when there is one). `observe {display: "all"}` gives each display's `key`, and an unknown key's
+error lists the ones there are. The key names the same display after the app makes it again, when its id has changed.
+Points and sizes are that display's own pixels. Native goes through the guest agent (API 30 and later; private displays
+too); stock is `input touchscreen -d` and `screencap -d`, and on Android 11 `screencap` has no id for these displays, so a stock
+screenshot says to use native. Other methods refuse the key.
+
 | Method | Android native | Android stock | iOS native | iOS stock |
 | --- | --- | --- | --- | --- |
 | `screenshot` | the console's `screenshot` | `adb exec-out screencap -p` | the framebuffer | `xcrun simctl io screenshot` |
