@@ -32,6 +32,21 @@ pub(super) fn carplay_shim(sdk: Sdk) -> Built {
     sim_netshape::c_dylib(sdk, BUILD_NAME, SOURCE, BUILD_FLAGS)
 }
 
+fn built_pencil(sdk: Sdk) -> Built {
+    let (source, entitlements) = (sim_coresim::PENCIL_SOURCE, sim_coresim::PENCIL_ENTITLEMENTS);
+    sim_netshape::entitled_tool(sdk, "pencil", source, entitlements, &["-framework", "Foundation"])
+}
+
+/// The Apple Pencil's program, built on first use and started on `device` (an iPad of a verified
+/// runtime: checked before anything is built).
+pub(super) fn pencil(device: &sim_coresim::Device) -> Result<sim_coresim::Pencil, String> {
+    let runtime = device.info().runtime_id;
+    if let Some(why) = sim_core::pencil::refusal(&runtime) {
+        return Err(format!("unavailable: {why}"));
+    }
+    sim_coresim::Pencil::start(device, &built_pencil(Sdk::for_runtime(&runtime)?)?).map_err(super::err)
+}
+
 const IOS: &[Sdk] = &[Sdk::Ios];
 const IOS_TV: &[Sdk] = &[Sdk::Ios, Sdk::Tvos];
 const ALL: &[Sdk] = &[Sdk::Ios, Sdk::Tvos, Sdk::Watchos, Sdk::Xros];
@@ -55,6 +70,7 @@ const HELPERS: &[Helper] = &[
     ("the Siri tool", IOS, super::siri::built),
     ("the display tool", IOS, crate::duo::built_display_tool),
     ("the hinge relay", IOS, crate::duo::built_hinge_relay),
+    ("the Apple Pencil", IOS, built_pencil),
 ];
 
 /// Builds every helper and copies it to `out` under its cached name. Returns the files, and why each

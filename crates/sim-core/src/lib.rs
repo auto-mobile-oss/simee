@@ -256,6 +256,7 @@ pub mod pasteboard;
 // Not on wasm: the store is files on the host.
 pub use sim_trace::choreographer;
 #[cfg(not(target_family = "wasm"))]
+pub mod pencil;
 pub mod perf;
 pub use sim_trace::perfetto;
 pub mod pin_dialog;
