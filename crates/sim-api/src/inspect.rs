@@ -134,10 +134,14 @@ pub fn reveals_secrets(method: &str, p: &Value) -> bool {
 /// one's client port against the device's `connections`, read (a socket scan) only when some open
 /// connection is still unnamed. A socket is open while its tunnel runs, so this is when it can
 /// match; the flow copies the owner from its connection when it is logged. `connections` answers
-/// `None` when the scan failed. A flow logged before
+/// `None` when the scan failed. `app` is the app a process belongs to. A flow logged before
 /// any listing named its connection stays unnamed.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn attribute(key: &str, connections: impl FnOnce() -> Option<Vec<sim_debug::net::Connection>>) {
+pub(crate) fn attribute(
+    key: &str,
+    connections: impl FnOnce() -> Option<Vec<sim_debug::net::Connection>>,
+    app: impl Fn(i32) -> Option<String>,
+) {
     let Some((port, pending)) = with_proxies(|m| m.get(key).map(|px| (px.port, px.pending_owners()))) else { return };
     if pending.is_empty() {
         return;
@@ -146,8 +150,14 @@ pub(crate) fn attribute(key: &str, connections: impl FnOnce() -> Option<Vec<sim_
     let Some(connections) = connections() else { return };
     let ports: Vec<u16> = pending.iter().map(|(_, p)| *p).collect();
     let found = sim_debug::net::owners(&ports, port, &connections);
-    let owners: Vec<(u64, i32, String)> =
-        pending.iter().zip(found).filter_map(|((seq, _), o)| o.map(|o| (*seq, o.pid, o.process))).collect();
+    // One process often has many connections: its app is looked up once.
+    let mut apps = std::collections::HashMap::new();
+    let mut owner = |o: sim_debug::net::Owner| sim_netshape::proxy::FlowOwner {
+        bundle_id: apps.entry(o.pid).or_insert_with(|| app(o.pid)).clone(),
+        pid: o.pid,
+        process: o.process,
+    };
+    let owners: Vec<_> = pending.iter().zip(found).filter_map(|((id, _), o)| o.map(|o| (*id, owner(o)))).collect();
     if !owners.is_empty() {
         with_proxies(|m| {
             if let Some(px) = m.get(key) {
@@ -219,7 +229,7 @@ fn whole_from_one(p: &Value, key: &str) -> Result<Option<usize>, String> {
     p.get(key).filter(|v| !v.is_null()).map(|v| read(v).ok_or_else(|| format!("`{key}` is a count from 1, not {v}"))).transpose()
 }
 
-/// The flows a listing or a summary keeps: `host`, `process`, `method`, `status` and `min_ms`.
+/// The flows a listing or a summary keeps: `host`, `process`, `bundle_id`, `method`, `status` and `min_ms`.
 fn flow_filter(p: &Value) -> Result<sim_netshape::flowpage::Filter, String> {
     let text = |k: &str| {
         let read = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
@@ -235,6 +245,7 @@ fn flow_filter(p: &Value) -> Result<sim_netshape::flowpage::Filter, String> {
     Ok(sim_netshape::flowpage::Filter {
         host: text("host")?,
         process: text("process")?,
+        bundle_id: text("bundle_id")?,
         method: text("method")?,
         status,
         min_ms: crate::params::opt_u64(p, "min_ms"),
@@ -301,7 +312,8 @@ pub(crate) fn replay(key: &str, p: &Value, missing: &str) -> Result<Value, Strin
     let o = replay_options(p)?;
     let seq = crate::params::opt_u64(p, "flow")
         .ok_or("missing number parameter `flow`: the seq of the request to send again (network_flows lists them)")?;
-    let (port, flow) = with_proxies(|m| m.get(key).map(|px| (px.port, px.flow(seq)))).ok_or_else(|| missing.to_owned())?;
+    let (port, flow, replays) =
+        with_proxies(|m| m.get(key).map(|px| (px.port, px.flow(seq), px.replays()))).ok_or_else(|| missing.to_owned())?;
     let flow = flow.ok_or_else(|| format!("no flow {seq} in the device's log (it keeps the newest 500; network_flows lists them)"))?;
     let req = sim_netshape::replay::Request::from_flow(&flow)?;
     let opts = sim_netshape::replay::Options {
@@ -313,9 +325,18 @@ pub(crate) fn replay(key: &str, p: &Value, missing: &str) -> Result<Value, Strin
             _ => None,
         },
     };
-    let got = sim_netshape::replay::send(port, &req, &opts);
-    Ok(replay_json(seq, &req, &got, o.reveal))
+    let mut from = None;
+    let got = sim_netshape::replay::send_from(port, &req, &opts, &mut |ours| {
+        replays.begin(ours, seq);
+        from = Some(ours);
+    });
+    let mut out = replay_json(seq, &req, &got, o.reveal);
+    out["new_flow"] = json!(from.and_then(|ours| replays.end(ours, REPLAY_LOGGED)));
+    Ok(out)
 }
+
+/// How long a replay waits for the proxy to log it, once it has the answer.
+const REPLAY_LOGGED: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// `network_replay`'s options: what it reveals, the body bytes it keeps, and how long it waits.
 #[derive(Debug, PartialEq, Eq)]
@@ -923,7 +944,11 @@ mod on {
 
     /// What a result says of the CA: never its key.
     pub(crate) fn ca_info(ca: &Ca) -> Value {
-        json!({"subject": ca.subject(), "sha256": ca.sha256(), "not_after": ca.not_after(), "certificate": ca.cert_path()})
+        // `label` and `subject` (the whole distinguished name) as `inspect_ca` and `certs` say them.
+        let subject = sim_core::cert::Cert::parse(ca.pem().as_bytes()).map_or_else(|_| format!("CN={}", ca.subject()), |c| c.subject);
+        json!({
+            "label": ca.subject(), "subject": subject, "sha256": ca.sha256(), "not_after": ca.not_after(), "certificate": ca.cert_path()
+        })
     }
 
     /// Starts inspecting on `key`'s proxy (which must be running) with `ca`, keeping `limit`
@@ -1327,8 +1352,10 @@ pub(crate) mod tests {
         let shown = super::replay("replay", &json!({"flow": 1, "reveal": true}), "none").expect("replay");
         assert_eq!(shown["response_headers"][0], json!(["Set-Cookie", "sid=x"]));
         assert_eq!(shown["response_body"]["data"], "pong auth=true", "sent with the captured credentials");
-        // The replay itself went through the proxy: its log has it.
-        assert!(super::with_proxies(|m| m["replay"].flows().len()) >= 2);
+        // The replays went through the proxy: its log has each, marked, and the answers name them.
+        let flows = super::with_proxies(|m| m["replay"].flows());
+        assert_eq!(flows.iter().map(|f| f.replay_of).collect::<Vec<_>>(), [None, None, Some(1), Some(1)]);
+        assert_eq!((&out["new_flow"], &shown["new_flow"]), (&json!(flows[2].seq), &json!(flows[3].seq)));
         let err = |p: serde_json::Value| super::replay("replay", &p, "no proxy").expect_err("refused");
         assert!(err(json!({"flow": 2})).contains("tunnel"));
         assert!(err(json!({"flow": 99})).contains("no flow 99"));

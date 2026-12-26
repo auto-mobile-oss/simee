@@ -282,9 +282,11 @@ with no QEMU (#4791, #4826). The steps are in [install.md](install.md#linux-andr
 board in [design/x86-machine-model.md](design/x86-machine-model.md), and what it shares with software
 mode (images, renderer, display profile) in [that section](#software-mode-linux-without-kvm). It
 needs KVM with ioeventfd, irqfd and `KVM_CAP_IMMEDIATE_EXIT` (Linux 4.13), and Linux 5.16 for the
-[guest clock](#guest-clock). CI boots API 36 on it on GitHub's runners. Not there yet: folding
-postures, `-balloon` and stdin for `-shell`. Its boot time and memory haven't been measured on a quiet
-host ([owed](benchmarks-pending.md)).
+[guest clock](#guest-clock). CI boots API 36 on it on GitHub's runners. A foldable folds as on a Mac
+(`fold`, `unfold` and `posture`; folded, the screen is the outer one's size), and on QEMU's board too
+(#5274). The size goes to the guest over adb, which on QEMU's board stays offline after a guest reboot
+until `adb reconnect offline`. Not there yet: `-balloon` and stdin for `-shell`. Its boot time and
+memory haven't been measured on a quiet host ([owed](benchmarks-pending.md)).
 
 **arm64.** The rest of this section. No Android image has been booted on arm64 KVM hardware yet.
 
@@ -1006,7 +1008,7 @@ so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
 which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
 `libxshmfence`), released from
-simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-10`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-11`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`

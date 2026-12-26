@@ -1327,6 +1327,31 @@ fn observe_with_the_automobile_view_is_its_tree_of_one_display() {
     assert!(e.contains("display 4") && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "{e}");
 }
 
+/// #4552: AutoMobile's `display: "all"`, one frame for each display.
+#[test]
+fn the_automobile_view_of_every_display_is_a_frame_for_each() {
+    let mut fake = Fake::default();
+    let mut two = gboard();
+    let mut display = two["displays"][0].clone();
+    display["id"] = json!(2);
+    two["displays"].as_array_mut().expect("displays").push(display);
+    let mut window = two["windows"].as_array().expect("windows").iter().find(|w| w["id"] == 22).expect("Chrome's window").clone();
+    (window["id"], window["display"], window["focused"], window["active"]) = (json!(40), json!(2), json!(false), json!(false));
+    window["hash"] = json!(sim_a11y::wire::window_hash(&window));
+    two["windows"].as_array_mut().expect("windows").push(window);
+    *fake.screen.lock().expect("lock") = Some(two);
+    let mut all = observe(&mut fake, json!({"view": "automobile", "display": "all"}));
+    let others = all.as_object_mut().expect("a frame").remove("other_displays").expect("the other displays");
+    assert_eq!(all, observe(&mut fake, json!({"view": "automobile"})), "the active display's is the answer itself");
+    let [second] = others.as_array().expect("a list").as_slice() else { panic!("{others}") };
+    assert_eq!((ids(second), &second["view"]["display"]), (vec![40], &json!(2)));
+    assert_eq!(*second, observe(&mut fake, json!({"view": "automobile", "display": 2})));
+    sim_a11y::wire::Frame::new(second).expect("a frame").verify().expect("its windows hash as written");
+    // One display: nothing beside it.
+    *fake.screen.lock().expect("lock") = Some(gboard());
+    assert_eq!(observe(&mut fake, json!({"view": "automobile", "display": "all"}))["other_displays"], json!([]));
+}
+
 #[test]
 fn the_view_parameters_are_checked_where_they_would_mean_nothing() {
     let mut fake = Fake::default();
@@ -1338,6 +1363,7 @@ fn the_view_parameters_are_checked_where_they_would_mean_nothing() {
         (Platform::Android, "observe", json!({"display": "main"}), "`active` or `all`"),
         (Platform::Android, "observe", json!({"view": "automobile", "display": "main"}), "`display`"),
         (Platform::Android, "watch", json!({"view": "automobile", "display": "all"}), "reads one display"),
+        (Platform::Android, "observe", json!({"view": "automobile", "display": "all", "scope": {"text": "a"}}), "`scope` cuts one frame"),
         (Platform::Android, "watch", json!({"supplement": true}), "`observe`'s"),
         (Platform::Ios, "observe", json!({"supplement": true}), "Android's"),
         (Platform::Android, "observe", json!({"supplement": true, "backend": "stock"}), "the frame is the dump"),

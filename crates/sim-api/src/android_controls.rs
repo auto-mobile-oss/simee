@@ -29,7 +29,10 @@ pub(crate) const METHODS: &[&str] = &["battery", "cellular", "phone_call", "sms"
 pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
     match method {
         "battery" => d.battery(&battery_change(p)?).map(|b| battery_json(&b)),
-        "cellular" => d.cellular(&cellular_change(p)?).map(|c| cellular_json(&c)),
+        "cellular" => {
+            let change = cellular_change(p)?;
+            d.cellular(&change).map(|c| cellular_json(&c, change.rssi))
+        }
         "phone_call" => {
             let action = match str_param(p, "action").unwrap_or("list") {
                 "list" if p.get("number").is_some_and(|n| !n.is_null()) => {
@@ -461,8 +464,13 @@ fn cellular_change(p: &Value) -> Result<CellularChange, String> {
     Ok(CellularChange { rssi, voice: state("voice")?, data: state("data")? })
 }
 
-fn cellular_json(c: &Cellular) -> Value {
-    json!({"voice": c.voice.map(Registration::name), "data": c.data.map(Registration::name)})
+/// `rssi`: the signal this call set. The console sets it and can't read it back.
+fn cellular_json(c: &Cellular, rssi: Option<u8>) -> Value {
+    let mut out = json!({"voice": c.voice.map(Registration::name), "data": c.data.map(Registration::name)});
+    if let Some(rssi) = rssi {
+        out["rssi"] = json!(rssi);
+    }
+    out
 }
 
 fn call_json(c: &Call) -> Value {
@@ -577,7 +585,7 @@ mod tests {
         let mut f = fixture("cellular");
         assert_eq!(run(&mut f, "cellular", json!({})).expect("read"), json!({"voice": "home", "data": "home"}));
         let out = run(&mut f, "cellular", json!({"rssi": 4, "voice": "roaming", "data": "unregistered"})).expect("set");
-        assert_eq!(out, json!({"voice": "roaming", "data": "unregistered"}));
+        assert_eq!(out, json!({"voice": "roaming", "data": "unregistered", "rssi": 4}));
         assert_eq!(console(&f), ["gsm status", "gsm voice roaming", "gsm data unregistered", "gsm signal 4", "gsm status"]);
         for (p, says) in [
             (json!({"rssi": 32}), "rssi must be a whole number, 0 (no signal) to 31"),

@@ -388,7 +388,7 @@ fn send_keys_and_legacy_aliases_map() {
     .unwrap();
     let methods: Vec<Vec<&str>> = m.iter().map(|s| s.calls.iter().map(|c| c.method).collect()).collect();
     assert_eq!(methods, [vec!["tap", "type", "key"], vec!["type", "type"], vec!["tap"], vec!["open_url"], vec!["button"], vec!["observe"]]);
-    assert!(matches!(&m[0].calls[0].resolve, Some(Resolve::Element { selector, .. }) if selector["text"] == "Search"));
+    assert!(matches!(&m[0].calls[0].resolve, Some(Resolve::Element { selector, field: true, .. }) if selector["text"] == "Search"));
     assert_eq!(m[0].calls[1].args, args(json!({"text": "cats", "clear": true})));
     assert_eq!(m[0].calls[2].args["usage"], 0x28);
     assert_eq!(m[1].calls[0].args, args(json!({"text": "a", "clear": true})));

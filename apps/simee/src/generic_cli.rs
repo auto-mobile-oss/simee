@@ -47,17 +47,53 @@ fn edit_distance(a: &str, b: &str) -> usize {
 /// parameters, which no method has.
 const GLOBAL_FLAGS: &[&str] = &["in-process", "verbose", "set", "owner"];
 
+/// What the bare words after the device are, for the methods people type by hand (#4204). A name with
+/// a `|` is one of two parameters, told apart by the word ([`which`]).
+fn positional(method: &str) -> &'static [&'static str] {
+    match method {
+        "kill" => &["pid|bundle_id", "signal"],
+        "write" => &["path", "text"],
+        "rm" => &["path"],
+        "clear_container" => &["path|bundle_id"],
+        "ca_debug" => &["option", "on"],
+        "select" => &["extent", "count"],
+        _ => &[],
+    }
+}
+
+/// Which of `slot`'s parameters `word` is: a number is a `pid`, what has a `/` a `path`.
+fn which<'a>(slot: &'a str, word: &str) -> &'a str {
+    let Some((first, other)) = slot.split_once('|') else { return slot };
+    let fits = if first == "pid" { word.bytes().all(|b| b.is_ascii_digit()) } else { word.contains('/') };
+    if fits { first } else { other }
+}
+
 /// `method`'s parameters from the words after its name. An unknown flag is an error that names the
 /// parameters the method takes, spelled as flags.
 pub fn params(method: &str, args: &[String]) -> Result<Value, String> {
     let schema = sim_api::input_schema(method).ok_or_else(|| format!("`{method}` is not an API method"))?;
     let props = schema["properties"].as_object().cloned().unwrap_or_default();
     let mut out = Map::new();
+    let mut slots = positional(method).iter();
+    // A `--device` anywhere: the bare words are the rest.
+    let named = args.iter().any(|a| a == "--device" || a.starts_with("--device="));
     let mut words = args.iter().peekable();
     while let Some(word) = words.next() {
         let Some(flag) = word.strip_prefix("--") else {
-            if props.contains_key("device") && !out.contains_key("device") {
+            if props.contains_key("device") && !named && !out.contains_key("device") {
                 out.insert("device".into(), json!(word));
+                continue;
+            }
+            // A place a flag already filled is passed over.
+            if let Some(slot) = slots.find(|slot| !slot.split('|').any(|k| out.contains_key(k))) {
+                let key = which(slot, word);
+                let ty = props.get(key).and_then(|p| p["type"].as_str()).unwrap_or("string");
+                let word = match (ty, word.as_str()) {
+                    ("boolean", "on") => "true",
+                    ("boolean", "off") => "false",
+                    (_, word) => word,
+                };
+                out.insert(key.to_owned(), typed(&key.replace('_', "-"), ty, Some(word.to_owned()))?);
                 continue;
             }
             return Err(format!("unexpected `{word}`: `{}` takes its parameters as flags ({})", cli_name(method), flags(&props)));
@@ -77,6 +113,10 @@ pub fn params(method: &str, args: &[String]) -> Result<Value, String> {
             let hint = near_key(&key, &props).map(|k| format!(" (did you mean `--{}`?)", k.replace('_', "-"))).unwrap_or_default();
             return Err(format!("`{}` has no `--{name}`{hint}; it takes {}", cli_name(method), flags(&props)));
         };
+        // Never the second in place of the first: a `rm` of one path must not quietly be of another.
+        if out.contains_key(&key) {
+            return Err(format!("`--{name}` was already given"));
+        }
         let ty = prop["type"].as_str().unwrap_or("string");
         let raw = match inline {
             Some(v) => Some(v),
@@ -123,6 +163,10 @@ pub fn help(method: &str) -> String {
         let ty = prop["type"].as_str().unwrap_or("string");
         let need = if required.contains(&name.as_str()) { " (required)" } else { "" };
         out.push_str(&format!("  --{} <{ty}>{need}\n", name.replace('_', "-")));
+    }
+    let places: String = positional(method).iter().map(|slot| format!(" [{}]", slot.replace('_', "-"))).collect();
+    if !places.is_empty() {
+        out.push_str(&format!("\nIn short: simee {} <device>{places}\n", cli_name(method)));
     }
     out.push_str("\nThe first bare word is the device. Output is the result as JSON, or `ok`.\n");
     out
@@ -178,6 +222,34 @@ mod tests {
         assert!(err.contains("unexpected `b`"), "{err}");
         let err = params("logs", &args(&["--last"])).expect_err("no value");
         assert!(err.contains("needs a value"), "{err}");
+    }
+
+    /// #4204
+    #[test]
+    fn the_methods_typed_by_hand_take_their_parameters_as_bare_words() {
+        let p = |method: &str, words: &[&str]| params(method, &args(words));
+        assert_eq!(p("kill", &["booted", "812", "STOP"]), Ok(json!({"device": "booted", "pid": 812, "signal": "STOP"})));
+        assert_eq!(p("kill", &["booted", "com.a.b"]), Ok(json!({"device": "booted", "bundle_id": "com.a.b"})));
+        assert_eq!(p("write", &["booted", "/tmp/a", "two words"]), Ok(json!({"device": "booted", "path": "/tmp/a", "text": "two words"})));
+        assert_eq!(p("rm", &["--device", "x", "/tmp/a"]), Ok(json!({"device": "x", "path": "/tmp/a"})));
+        assert_eq!(p("clear_container", &["x", "com.a.b"]), Ok(json!({"device": "x", "bundle_id": "com.a.b"})));
+        assert_eq!(p("clear_container", &["x", "data/data/com.a.b"]), Ok(json!({"device": "x", "path": "data/data/com.a.b"})));
+        assert_eq!(p("ca_debug", &["x", "slow_animations", "on"]), Ok(json!({"device": "x", "option": "slow_animations", "on": true})));
+        assert_eq!(p("select", &["x", "--extent", "left", "3"]), Ok(json!({"device": "x", "extent": "left", "count": 3})));
+        assert_eq!(p("kill", &["812", "9", "--device", "x"]), Ok(json!({"device": "x", "pid": 812, "signal": "9"})));
+        assert_eq!(p("rm", &["/a", "--device=x"]), Ok(json!({"device": "x", "path": "/a"})));
+        assert!(p("rm", &["phone", "/a", "--device", "tablet"]).is_err(), "two devices");
+        assert!(p("rm", &["x", "/a", "--path", "/b"]).expect_err("two paths").contains("already given"));
+        assert!(p("rm", &["x", "/a", "/b"]).expect_err("one path").contains("unexpected `/b`"));
+        assert!(p("ca_debug", &["x", "y", "maybe"]).expect_err("on or off").contains("true or false"));
+        assert!(help("kill").contains("simee kill <device> [pid|bundle-id] [signal]"));
+        // Each is a parameter the method has.
+        for method in ["kill", "write", "rm", "clear_container", "ca_debug", "select"] {
+            let schema = sim_api::input_schema(method).expect("a method");
+            for key in positional(method).iter().flat_map(|slot| slot.split('|')) {
+                assert!(schema["properties"].get(key).is_some(), "{method} {key}");
+            }
+        }
     }
 
     #[test]
