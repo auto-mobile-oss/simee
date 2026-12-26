@@ -1188,6 +1188,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             screen_identity?: {platform: "android"|"ios", source: "heuristic", confidence: "high"|"medium"|"low", key: string,
                                components: {bundle_id?: string, navigation_title?: string, selected_tab?: string, modal_class?: string, modal_title?: string,
                                presentation?: "popover", focused_element_id?: string, keyboard_visible?: boolean}}|null,
+            hidden_regions?: [{window: number, bounds: object, reason: string, area_percent: number}],
             suggestions?: [{type: "input"|"toggle"|"scroll"|"navigation"|"action", label: string|null, confidence: number, method: "tap"|"swipe",
                             params: object, window: number, key: string}],
             scope?: {applied: [string], nodes_before: number, nodes_after: number, app?: string, region?: object},

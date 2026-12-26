@@ -1,0 +1,38 @@
+# Failures of AutoMobile's harness that x86-harness.sh expects on emu's x86 board (#4823), read by
+# x86-harness-verdict.py, which says what the words mean. Tab-separated: form factors, step, always or
+# sometimes, a pattern the step's log must match, why, and for a screen AutoMobile doesn't see a pattern
+# for what the guest itself says is in front. A row needs a reason that isn't the board: the
+# same failure on QEMU's board (`board: qemu` in x86-images.yml), or a gap docs/automobile-tool-matrix.md
+# names. A failure that isn't here, or doesn't match, fails the job; so does a step here that passes.
+
+# What emu doesn't do on any host.
+*	deviceSnapshot --action capture --snapshotName simee-harness	always	Unable to save snapshot: This feature is not currently supported	no VM snapshots (#173)
+
+# What the device doesn't have: AutoMobile says so and does nothing.
+tv,watch,auto	rotate --orientation landscape --lockOrientation true	always	rotate is not supported on	a fixed display
+tv,watch,auto	rotate --orientation portrait	always	rotate is not supported on	a fixed display
+tv,watch	recentApps	always	recentApps is not supported on	no recent apps screen
+tv	phoneCall --action call --phoneNumber 5551234	always	Emulator console rejected command: radio is off	a TV has no telephony
+tv	phoneCall --action cancel --phoneNumber 5551234	always	no current call to/from number	a TV has no telephony
+tv	openLink --url https://example.com	always	resolves only to the framework stub	no browser on the TV image
+watch	openLink --url https://example.com	always	Wear OS has no browser	no browser on a watch
+tv	simee:screen_lock,foreground	always	The device does not support lock screen|^expect \^secure: true\$: no match	a TV has no lock screen
+
+# The device is right, and the guest's own window manager says so, but AutoMobile doesn't know its screen. AutoMobile
+# would say the same if the screen really didn't open, so each row also wants the screen in front. All the car's
+# system panels share one window, SystemUIOverlayWindow: that row can't tell the notifications from another panel.
+watch	systemTray --action open	always	Could not return to the watch face from the app	AutoMobile takes this image's watch face for an app	Window #\d+ Window\{.*WatchFaceService\}
+tv	systemTray --action open	always	the tray remained closed	AutoMobile doesn't see that the TV's notification panel is open	mCurrentFocus=.*NotificationsSidePanelHandler\}
+auto	systemTray --action open	always	the tray remained closed	AutoMobile doesn't see that the car's notification screen is open	mCurrentFocus=.* SystemUIOverlayWindow\}
+auto	recentApps	always	recent apps overview could not be verified	AutoMobile doesn't see that the car's recent apps are open	mCurrentFocus=.*CarRecentsActivity\}
+
+# On the TV image SCHEDULE_EXACT_ALARM goes back to `default` right after the guest's own `appops set`, for any app
+# and on both boards; other ops stay set. The step passes when it reads the op before that.
+tv	simee:app_ops,notification_policy	sometimes	reads default after setting it to deny	the TV image puts the exact alarm op back to default
+
+# emu's gap on x86, on both boards (docs/android.md, "Linux hosts with KVM"): the console refuses every
+# posture (#5274). The hinge sensor does reach the guest (the step simee:sensor,exec).
+foldable	setPosture --posture closed	always	Device is not foldable	emu's x86 boards don't take folding postures (#5274)
+foldable	setPosture --posture half_opened	always	Device is not foldable	emu's x86 boards don't take folding postures (#5274)
+foldable	setPosture --posture opened	always	Device is not foldable	emu's x86 boards don't take folding postures (#5274)
+foldable	simee:fold,exec	always	Device is not foldable|expect (CommittedState|1080x2092).*: no match	emu's x86 boards don't take folding postures (#5274)

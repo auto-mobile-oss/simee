@@ -21,6 +21,7 @@ pub mod audit;
 pub mod audit_baseline;
 pub mod automobile;
 pub mod ax;
+pub mod hidden_regions;
 mod hit;
 pub mod ios_act;
 pub mod ios_automation;
