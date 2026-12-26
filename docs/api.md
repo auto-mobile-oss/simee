@@ -559,7 +559,8 @@ simee explore emulator-5554 com.example.app --mode validate         # do the kno
 
 - **`explore` really presses.** A button that sends, buys or deletes does so: use a test account, or `--dry-run`
   first, which lists what would be pressed. It leaves text fields and switches alone, accepts permission prompts,
-  goes back from a screen with nothing left, and starts the app again when a press leaves it.
+  goes back from a screen with nothing left, and starts the app again when a press leaves it. On Android it puts an
+  open keyboard away first; it never presses one.
 - **To learn from your own calls instead**, `nav_graph {action: "record"}` keeps where each `tap`, `swipe`,
   `button`, `key`, `open_url` and `launch` sent to the device led, until `stop`. Each takes two or three screen reads longer.
 - **A screen's id is a name simee read off it**: its title, its selected tab or its activity. It is a guess, in
