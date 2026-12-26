@@ -97,6 +97,26 @@ class NodeTraversalTest {
   }
 
   @Test
+  @org.robolectric.annotation.Config(sdk = [35])
+  fun `a selector finds a node by the tag Compose offers and asks only when it names one`() {
+    val target = node()
+    val extras = Bundle()
+    every { target.extras } returns extras
+    every { target.viewIdResourceName } returns null
+    every { target.availableExtraData } returns listOf(TestTagReader.COMPOSE_KEY)
+    every { target.refreshWithExtraData(TestTagReader.COMPOSE_KEY, any()) } answers
+      {
+        extras.putCharSequence(TestTagReader.COMPOSE_KEY, "login")
+        true
+      }
+    val root = node(children = listOf(target))
+
+    assertNull(findNodeBySelector(root, NodeSelector(resourceId = "app:id/login")))
+    verify(exactly = 0) { target.refreshWithExtraData(any(), any()) }
+    assertSame(target, findNodeBySelector(root, NodeSelector(testTag = "login")))
+  }
+
+  @Test
   fun `two nodes are the same when bounds id and text all match`() {
     fun described(text: String, left: Int) =
       node().also {
