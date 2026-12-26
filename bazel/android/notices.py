@@ -13,7 +13,10 @@ import sys
 from pathlib import Path
 
 # A POM's license URL or name, for each SPDX license an app here may ship.
-SPDX = {"Apache-2.0": re.compile(r"apache\.org/licenses/LICENSE-2\.0|^(The )?Apache( Software)?( License)?,? (Version )?2\.0$|^Apache-2\.0$", re.I)}
+SPDX = {
+    "Apache-2.0": re.compile(r"apache\.org/licenses/LICENSE-2\.0|^(The )?Apache( Software)?( License)?,? (Version )?2\.0$|^Apache-2\.0$", re.I),
+    "BSD-2-Clause": re.compile(r"opensource\.org/licenses/BSD-2-Clause|^BSD-2-Clause$", re.I),
+}
 
 
 def shown_artifacts(coordinates, overrides):

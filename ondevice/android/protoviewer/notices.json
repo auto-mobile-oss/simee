@@ -935,6 +935,29 @@
    "funding": []
   },
   {
+   "uniqueId": "androidx.customview:customview",
+   "artifactVersion": "1.2.0",
+   "name": "Custom View",
+   "description": "The Support Library is a static library that you can add to your Android application in order to use APIs that are either not available for older platform versions or utility APIs that aren't a part of the framework APIs. Compatible on devices running API 14 or later.",
+   "website": "https://developer.android.com/jetpack/androidx/releases/customview#1.2.0",
+   "developers": [
+    {
+     "name": "The Android Open Source Project"
+    }
+   ],
+   "organization": {
+    "name": "The Android Open Source Project"
+   },
+   "scm": {
+    "connection": "scm:git:https://android.googlesource.com/platform/frameworks/support",
+    "url": "https://cs.android.com/androidx/platform/frameworks/support"
+   },
+   "licenses": [
+    "Apache-2.0"
+   ],
+   "funding": []
+  },
+  {
    "uniqueId": "androidx.customview:customview-poolingcontainer",
    "artifactVersion": "1.0.0",
    "name": "androidx.customview:poolingcontainer",
@@ -983,6 +1006,29 @@
    "name": "ExifInterface",
    "description": "Android Support ExifInterface",
    "website": "https://developer.android.com/jetpack/androidx/releases/exifinterface#1.4.2",
+   "developers": [
+    {
+     "name": "The Android Open Source Project"
+    }
+   ],
+   "organization": {
+    "name": "The Android Open Source Project"
+   },
+   "scm": {
+    "connection": "scm:git:https://android.googlesource.com/platform/frameworks/support",
+    "url": "https://cs.android.com/androidx/platform/frameworks/support"
+   },
+   "licenses": [
+    "Apache-2.0"
+   ],
+   "funding": []
+  },
+  {
+   "uniqueId": "androidx.fragment:fragment",
+   "artifactVersion": "1.8.9",
+   "name": "fragment",
+   "description": "The Support Library is a static library that you can add to your Android application in order to use APIs that are either not available for older platform versions or utility APIs that aren't a part of the framework APIs. Compatible on devices running API 14 or later.",
+   "website": "https://developer.android.com/jetpack/androidx/releases/fragment#1.8.9",
    "developers": [
     {
      "name": "The Android Open Source Project"
@@ -1113,10 +1159,56 @@
    "funding": []
   },
   {
+   "uniqueId": "androidx.lifecycle:lifecycle-livedata",
+   "artifactVersion": "2.11.0",
+   "name": "Lifecycle LiveData",
+   "description": "Android Lifecycle LiveData",
+   "website": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+   "developers": [
+    {
+     "name": "The Android Open Source Project"
+    }
+   ],
+   "organization": {
+    "name": "The Android Open Source Project"
+   },
+   "scm": {
+    "connection": "scm:git:https://android.googlesource.com/platform/frameworks/support",
+    "url": "https://cs.android.com/androidx/platform/frameworks/support"
+   },
+   "licenses": [
+    "Apache-2.0"
+   ],
+   "funding": []
+  },
+  {
    "uniqueId": "androidx.lifecycle:lifecycle-livedata-core",
    "artifactVersion": "2.11.0",
    "name": "Lifecycle LiveData Core",
    "description": "Android Lifecycle LiveData Core",
+   "website": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+   "developers": [
+    {
+     "name": "The Android Open Source Project"
+    }
+   ],
+   "organization": {
+    "name": "The Android Open Source Project"
+   },
+   "scm": {
+    "connection": "scm:git:https://android.googlesource.com/platform/frameworks/support",
+    "url": "https://cs.android.com/androidx/platform/frameworks/support"
+   },
+   "licenses": [
+    "Apache-2.0"
+   ],
+   "funding": []
+  },
+  {
+   "uniqueId": "androidx.lifecycle:lifecycle-livedata-core-ktx",
+   "artifactVersion": "2.11.0",
+   "name": "LiveData Core Kotlin Extensions",
+   "description": "Kotlin extensions for 'livedata-core' artifact",
    "website": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
    "developers": [
     {
@@ -1290,6 +1382,26 @@
    "scm": {
     "connection": "scm:git:https://android.googlesource.com/platform/frameworks/support",
     "url": "https://cs.android.com/androidx/platform/frameworks/support"
+   },
+   "licenses": [
+    "Apache-2.0"
+   ],
+   "funding": []
+  },
+  {
+   "uniqueId": "androidx.loader:loader",
+   "artifactVersion": "1.0.0",
+   "name": "Android Support Library loader",
+   "description": "The Support Library is a static library that you can add to your Android application in order to use APIs that are either not available for older platform versions or utility APIs that aren't a part of the framework APIs. Compatible on devices running API 14 or later.",
+   "website": "http://developer.android.com/tools/extras/support-library.html",
+   "developers": [
+    {
+     "name": "The Android Open Source Project"
+    }
+   ],
+   "scm": {
+    "connection": "scm:git:https://android.googlesource.com/platform/frameworks/support",
+    "url": "http://source.android.com"
    },
    "licenses": [
     "Apache-2.0"
@@ -1524,6 +1636,26 @@
    "funding": []
   },
   {
+   "uniqueId": "androidx.viewpager:viewpager",
+   "artifactVersion": "1.0.0",
+   "name": "Android Support Library View Pager",
+   "description": "The Support Library is a static library that you can add to your Android application in order to use APIs that are either not available for older platform versions or utility APIs that aren't a part of the framework APIs. Compatible on devices running API 14 or later.",
+   "website": "http://developer.android.com/tools/extras/support-library.html",
+   "developers": [
+    {
+     "name": "The Android Open Source Project"
+    }
+   ],
+   "scm": {
+    "connection": "scm:git:https://android.googlesource.com/platform/frameworks/support",
+    "url": "http://source.android.com"
+   },
+   "licenses": [
+    "Apache-2.0"
+   ],
+   "funding": []
+  },
+  {
    "uniqueId": "androidx.window:window",
    "artifactVersion": "1.5.0",
    "name": "WindowManager",
@@ -1570,6 +1702,27 @@
    "funding": []
   },
   {
+   "uniqueId": "com.google.code.gson:gson",
+   "artifactVersion": "2.10.1",
+   "name": "Gson",
+   "description": "Gson JSON library",
+   "website": "https://github.com/google/gson",
+   "developers": [
+    {
+     "organisationUrl": "https://www.google.com"
+    }
+   ],
+   "scm": {
+    "connection": "scm:git:https://github.com/google/gson.git",
+    "developerConnection": "scm:git:git@github.com:google/gson.git",
+    "url": "https://github.com/google/gson/"
+   },
+   "licenses": [
+    "Apache-2.0"
+   ],
+   "funding": []
+  },
+  {
    "uniqueId": "com.google.guava:listenablefuture",
    "artifactVersion": "1.0",
    "name": "Guava ListenableFuture only",
@@ -1585,6 +1738,27 @@
     "connection": "scm:git:https://github.com/google/guava.git",
     "developerConnection": "scm:git:git@github.com:google/guava.git",
     "url": "https://github.com/google/guava"
+   },
+   "licenses": [
+    "Apache-2.0"
+   ],
+   "funding": []
+  },
+  {
+   "uniqueId": "com.jakewharton.timber:timber",
+   "artifactVersion": "5.0.1",
+   "name": "Timber",
+   "description": "No-nonsense injectable logging.",
+   "website": "https://github.com/JakeWharton/timber",
+   "developers": [
+    {
+     "name": "Jake Wharton"
+    }
+   ],
+   "scm": {
+    "connection": "scm:git:git://github.com/JakeWharton/timber.git",
+    "developerConnection": "scm:git:git://github.com/JakeWharton/timber.git",
+    "url": "https://github.com/JakeWharton/timber"
    },
    "licenses": [
     "Apache-2.0"
@@ -2172,6 +2346,90 @@
    },
    "licenses": [
     "Apache-2.0"
+   ],
+   "funding": []
+  },
+  {
+   "uniqueId": "org.maplibre.gl:android-sdk",
+   "artifactVersion": "13.8.0",
+   "name": "MapLibre Android",
+   "description": "MapLibre Android",
+   "website": "https://github.com/maplibre/maplibre-native",
+   "developers": [
+    {
+     "name": "MapLibre"
+    }
+   ],
+   "scm": {
+    "connection": "scm:git@github.com:maplibre/maplibre-native.git",
+    "developerConnection": "scm:git@github.com:maplibre/maplibre-native.git",
+    "url": "https://github.com/maplibre/maplibre-native"
+   },
+   "licenses": [
+    "BSD-2-Clause"
+   ],
+   "funding": []
+  },
+  {
+   "uniqueId": "org.maplibre.gl:android-sdk-geojson",
+   "artifactVersion": "6.0.1",
+   "name": "MapLibre Android Java Utilities",
+   "description": "MapLibre Android Java Utilities",
+   "website": "https://github.com/maplibre/maplibre-java",
+   "developers": [
+    {
+     "name": "MapLibre"
+    }
+   ],
+   "scm": {
+    "connection": "scm:git@github.com:maplibre/maplibre-java.git",
+    "developerConnection": "scm:git@github.com:maplibre/maplibre-java.git",
+    "url": "https://github.com/maplibre/maplibre-java"
+   },
+   "licenses": [
+    "Apache-2.0"
+   ],
+   "funding": []
+  },
+  {
+   "uniqueId": "org.maplibre.gl:android-sdk-turf",
+   "artifactVersion": "6.0.1",
+   "name": "MapLibre Android Java Utilities",
+   "description": "MapLibre Android Java Utilities",
+   "website": "https://github.com/maplibre/maplibre-java",
+   "developers": [
+    {
+     "name": "MapLibre"
+    }
+   ],
+   "scm": {
+    "connection": "scm:git@github.com:maplibre/maplibre-java.git",
+    "developerConnection": "scm:git@github.com:maplibre/maplibre-java.git",
+    "url": "https://github.com/maplibre/maplibre-java"
+   },
+   "licenses": [
+    "Apache-2.0"
+   ],
+   "funding": []
+  },
+  {
+   "uniqueId": "org.maplibre.gl:maplibre-android-gestures",
+   "artifactVersion": "0.0.4",
+   "name": "MapLibre Android Gestures Library",
+   "description": "MapLibre Android Gestures Library",
+   "website": "https://github.com/maplibre/maplibre-gestures-android",
+   "developers": [
+    {
+     "name": "MapLibre"
+    }
+   ],
+   "scm": {
+    "connection": "scm:git@github.com/maplibre/maplibre-gestures-android.git",
+    "developerConnection": "scm:git@github.com/maplibre/maplibre-gestures-android.git",
+    "url": "https://github.com/maplibre/maplibre-gestures-android"
+   },
+   "licenses": [
+    "BSD-2-Clause"
    ],
    "funding": []
   }
