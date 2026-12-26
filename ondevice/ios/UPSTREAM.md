@@ -73,7 +73,9 @@ AutoMobile's iOS fixture apps (#2488), imported from `ios/` at the same commit,
 The sources, resources and Info.plist files are unchanged, but for the Playground's Embedded Prototype
 screen: `EmbeddedPrototypeDemo.swift` and its row in `DemosTab.swift` are left out. It links the whole
 prototype renderer, one Swift module that took 65 s of the 74 s the fixtures added to a build with
-nothing cached (2026-12-24), and simee builds the renderer through `prototype-agent`.
+nothing cached (2026-12-24), and simee builds the renderer through `prototype-agent`. simee added the
+Playground's Device Events screen (`DeviceEventsDemo.swift`), with its row, the `automobile` URL scheme
+and the Face ID usage text (#4207).
 
 Not imported: the Xcode projects, `project.yml`, `Configurations/` and `CameraPosterInjection/build.sh`, whose settings are in the `BUILD.bazel` files (no
 signing identity or team: a simulator build is ad-hoc signed); the SDK's and `highlight-core`'s
