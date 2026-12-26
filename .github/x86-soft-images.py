@@ -70,7 +70,10 @@ def slow_down(pid, percent):
     """Gives each vCPU's thread, and no other, `percent` of a CPU, in periods as short as the kernel allows."""
     period, slowed = max(10_000, -(-100_000 // percent)), 0
     for task in Path(f"/proc/{pid}/task").iterdir():
-        name = (task / "comm").read_text().strip()
+        try:
+            name = (task / "comm").read_text().strip()
+        except OSError:  # A thread that ended while they were listed.
+            continue
         if not re.fullmatch(r"vcpu\d+", name):
             continue
         group = CGROUPS / f"slow-{name}"
