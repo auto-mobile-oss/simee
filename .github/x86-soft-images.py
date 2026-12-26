@@ -157,7 +157,7 @@ def boot(emu, cpu, avd, once, d):
     row["crashes"] = ", ".join(f"{k} x{n}" for k, n in crashed.items()) or "none"
     row["tombstones"] = len(re.findall(r" tombstone_\d+$", text(d / "tombstones.txt"), re.M))
     row["dropped"] = len(re.findall(r"_TOMBSTONE\b", text(d / "dropbox.txt")))
-    row["aborts"] = str(dict(Counter(re.findall(r"Service '([^']+)' \(pid \d+\) received SIG(?:ABRT|SEGV|BUS|ILL|TRAP|FPE)", said))))
+    row["aborts"] = str(dict(Counter(re.findall(r"Service '([^']+)' \(pid \d+\) received (?:SIG(?:ABRT|SEGV|BUS|ILL|TRAP|FPE)|signal (?:4|5|6|7|8|11)\\b)", said))))
     anrs = Counter(n for _, n in set(re.findall(r"(\d\d:\d\d:\d\d\.\d+) .*ActivityManager: ANR in (\S+)", cat)))
     row["anrs"] = ", ".join(f"{k} x{n}" for k, n in anrs.items()) or "none"
     fatal = Counter(re.findall(r"FATAL EXCEPTION: (.+)", cat))
