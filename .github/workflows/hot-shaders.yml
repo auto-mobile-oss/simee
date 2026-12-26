@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        replica: [0, 1]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -24,4 +24,4 @@ jobs:
       - run: |
           grep -m1 'model name' /proc/cpuinfo; uname -r
           grep . /sys/kernel/mm/transparent_hugepage/{enabled,shmem_enabled} /sys/kernel/mm/transparent_hugepage/hugepages-*/{enabled,shmem_enabled}
-          gcc -O2 -pthread -o pages scripts/bench/pages.c && sudo ./pages
+          gcc -O2 -o collapse scripts/bench/collapse.c && ./collapse
