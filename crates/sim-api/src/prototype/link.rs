@@ -120,6 +120,14 @@ impl Link {
         }
     }
 
+    /// Sends `frame` as it is and waits for nothing: what the host answers a device's own request.
+    pub(super) fn push(&mut self, frame: &str) -> Result<(), LinkError> {
+        match self {
+            Link::CtrlProxy(c) => Ok(c.push(frame)?),
+            Link::Agent(a) => a.send(&format!("{frame}\n")),
+        }
+    }
+
     /// Sends `request` and waits for its reply, a refusal's too.
     pub(super) fn answer(&mut self, request: Request) -> Result<Reply, LinkError> {
         match self {
