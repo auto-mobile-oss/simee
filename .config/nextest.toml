@@ -75,6 +75,12 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 filter = 'package(simee-core) | package(simee-body)'
 test-group = 'compute'
 
+# So do the x86-64 translator's: they decode, generate and run every opcode. Two to a CPU, five of them ran past 120 s
+# under `cargo llvm-cov` on a runner with four CPUs, two of them twice, and main was red (#5390).
+[[profile.default.overrides]]
+filter = 'package(simee-emu-x86cache) | package(simee-emu-x86dec) | package(simee-emu-x86diff) | package(simee-emu-x86gen) | package(simee-emu-x86run)'
+test-group = 'compute'
+
 # The Compose inspector agent's build test compiles the JVMTI agent for both ABIs with the host's
 # clang and lld, and under `cargo llvm-cov` on a loaded runner it passed the default profile's 30 s
 # (#1153): a minute before it counts as slow, like the others. Overrides in the default profile
