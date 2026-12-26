@@ -249,7 +249,7 @@ class DeepLinkManagerTest {
   @Test
   fun testGetAllDeepLinks() {
     val allLinks = DeepLinkManager.getAllDeepLinks()
-    assertEquals(28, allLinks.size)
+    assertEquals(29, allLinks.size)
 
     val linkUrls = allLinks.map { it.second }
     assertTrue(linkUrls.all { it.startsWith("automobile://playground/") })
