@@ -3234,7 +3234,7 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
 | Automotive (`34-ext9`, Google APIs) | right | plays, with a fix to its allocator (`sim_core::vendor_fix`) | 0 of 1200 | boots |
 | Automotive (`34-ext9`, Play Store) | right | the decoder stops: its vendor partition is EROFS, which emu writes no fix to | not counted | refused |
 | Phones (`default`, `google_apis`, Play Store) | right | plays, with a fix to its Vulkan driver | 0 of 7200 with #5355 fixed, 27 of 4800 before | boots |
-| Wear OS | drawn, but the first boot can say that Wear OS isn't responding, and the sensor service restarts twice | plays, with the same fix | not counted | refused |
+| Wear OS | drawn; the sensor service restarts twice | plays, with the same fix | not counted | refused |
 | google-xr | as before | as before | not counted | boots |
 | TV | there is no x86-64 image | | | |
 
@@ -3260,16 +3260,22 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
   Wear OS. Play Store r6 (September 2023) and level 10's r1 have an older build of the driver and get no fix. With
   `EMU_GUEST_EGL=angle` they boot, but apps get no window surface from their ANGLE (`EGL_BAD_SURFACE`), so Settings, the
   launcher and System UI crash over and over, with or without a fix. Update those images.
+- **"Wear OS isn't responding"** was the image's Vulkan driver, not a slow host. A wait on an imported fence with no
+  timeout spins forever when the clock passes a whole second during it, the fault API 35's `default` image has
+  (#4726). In the ANR's trace the render thread is in that wait, called by ANGLE as it destroys a window. Of 23 fresh
+  boots with the shipped driver 8 hung (3 of 16 on a quiet 4-CPU runner, 5 of 7 with four busy loops beside it), and
+  Android said so in 3. With the fix (`FENCE_WAIT_WEAR34_X86`) none of 23 did, nor did 23 of Wear OS 36. The
+  phones' and Automotive's driver has the same code in `libandroidemu.so`, and gets the same fix.
 - `EMU_GUEST_EGL=angle` boots a refused image as it is. `EMU_GUEST_EGL=emulation` and `-feature -GuestAngle`
   take any image off its ANGLE, so on Linux `emu` refuses the boot and names the setting to remove.
 - **When the fix can't be applied** (another build of the file, or `-writable-system`), `emu` says at
   boot that videos won't play.
-- **AutoMobile's harness** passes 53 of 54 steps on the phone (`google_apis`) and 49 of 54 on Automotive. The failures are the
+- **AutoMobile's harness** passes 53 of 54 steps on the phone and tablet (`google_apis`) and 49 of 54 on Automotive. The failures are the
   ones expected on API 36 too.
 - **On the QEMU board** (`-accel off`, or no KVM without `EMU_X86_CPU=soft`) `emu` refuses Automotive before API 36.
   That board has no sound card, and without one the car's audio service crashes at every start, so Android
   never finishes booting (34-ext9 and 35-ext15, 2 CPUs and 2048 MB; 36.1 boots). `EMU_X86_CPU=soft` runs the
-  image without KVM. google-xr 34 boots there with 2048 MB. With 4096 MB no image does, whatever its API
+  image without KVM. google-xr 34 and the API 34 phones boot there with 2048 MB. With 4096 MB no image does, whatever its API
   level (`hostMalloc failed`, #4967).
 
 ### Post-boot tail of a golden clone (#2720)

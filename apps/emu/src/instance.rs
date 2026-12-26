@@ -899,7 +899,7 @@ impl Instance {
             height: h,
             display: display.clone(),
             image_features: software_renderer_features(&self.avd, software_vendor_fixed(&plan)),
-            features_off: image_renderer_features_off(&self.avd),
+            features_off: software_renderer_features_off(&self.avd),
             pages: guest_pages(&self.avd),
             verbose: opts.verbose,
         });
@@ -2805,6 +2805,17 @@ fn image_renderer_features_off(avd: &Avd) -> Vec<&'static str> {
     sim_core::image_features::renderer_features_off(|name| avd.image_feature(name) == Some(false))
 }
 
+/// [`image_renderer_features_off`] for the QEMU board, where API 34 has to map Vulkan memory as blobs, as on `emu`'s own
+/// board on Linux: nothing puts it in the address space device's blocks (#5317).
+#[cfg_attr(not(soft), allow(dead_code))]
+fn software_renderer_features_off(avd: &Avd) -> Vec<&'static str> {
+    let mut off = image_renderer_features_off(avd);
+    if avd.api_level() == Some(34) {
+        off.push("GlDirectMem");
+    }
+    off
+}
+
 /// [`image_renderer_features`] for software mode's x86 board. An image before API 36 goes without the
 /// YUV cache unless this boot fixes its allocator (`fixed`, `sim_core::vendor_fix`): unfixed, the
 /// allocator gives a decoded frame's YV12 buffer no format ANGLE can import, so SurfaceFlinger aborts
@@ -3006,6 +3017,10 @@ mod tests {
         assert_eq!(of("new"), ["YuvCache"]);
         assert_eq!(of("old"), ["Yuv420888ToNv21"]);
         assert_eq!(software_renderer_features(&s.env.load("old").expect("load"), true), ["YuvCache", "Yuv420888ToNv21"]);
+        // Only API 34 asks for its Vulkan memory in a way the QEMU board can't share.
+        add_image(&s, "34", 34, "YUVCache = on\n");
+        let off = |name: &str| software_renderer_features_off(&s.env.load(name).expect("load"));
+        assert_eq!([off("34"), off("old"), off("new")].map(|f| f.contains(&"GlDirectMem")), [true, false, false]);
 
         // An x86_64 image is looked at too; this one has no vendor partition to fix.
         add_image_for(&s, "x86-35", 35, "x86_64", "YUVCache = on\n");
