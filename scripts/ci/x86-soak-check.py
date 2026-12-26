@@ -609,17 +609,23 @@ def logs(path, s):
 
 
 def held(shards, column, unit):
-    """(what the cell says, by how much it grew, None if there is too little to tell), over the longest run of one emu a shard."""
+    """(what the cell says, by how much it grew, None if there is too little to tell), over the longest run of one emu a shard.
+
+    What is less than chance explains counts as no growth: a web page takes and gives back hundreds of MiB."""
     told = []
     for s in shards:
         count = Counter(r["boot"] for r in s.samples)
         rows = [r for r in s.samples if count and r["boot"] == count.most_common(1)[0][0]]
         if len(rows) < LEAST_NOTES or rows[-1]["t"] - rows[0]["t"] < LEAST_SECONDS:
             continue
-        # The first tenth warms emu up; the median of the next is compared with the last's.
+        # The first tenth warms emu up; the median of the next three is compared with that of the last three.
         n = max(len(rows) // 10, 1)
-        early, late = (statistics.median(r[column] for r in part) for part in (rows[n : 2 * n], rows[-n:]))
-        told.append((late - early, f"{early:.0f} to {late:.0f}{unit}"))
+        parts = [[r[column] for r in part] for part in (rows[n : 4 * n], rows[-3 * n :])]
+        early, late = map(statistics.median, parts)
+        # Of a median of so many: 1.25 times a mean's.
+        chance = 2.6 * 1.25 * math.sqrt(sum(statistics.pvariance(p) / len(p) for p in parts))
+        grew = late - early
+        told.append((grew if grew > chance else min(grew, 0), f"{early:.0f} to {late:.0f}{unit}" + (f", within the {chance:.0f} of chance" if 0 < grew <= chance else "")))
     if not told:
         return "", None
     most, said = max(told)

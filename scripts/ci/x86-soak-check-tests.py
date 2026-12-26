@@ -646,6 +646,20 @@ class Soak(Case):
     def test_memory_grows(self):
         self.fails("memory", "MiB are allowed", grow=lambda i: (300 + 10 * i, 60, 200))
 
+    def test_memory_that_goes_up_and_down(self):
+        # As pages come and go; 70 MiB more in the last third are fewer than such a run can tell from none, and 400 are not.
+        def wave(more):
+            return lambda i: (500 + 47 * (i * 7 % 10) + (more if i > 40 else 0), 60, 200)
+
+        self.shard("kvm")
+        soft = self.shard("soft", grow=wave(70))
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertIn("of chance", self.row(out, "**memory**"))
+        shutil.rmtree(soft)
+        shutil.rmtree(self.dir / "logs-kvm-1")
+        self.fails("memory", "MiB are allowed", grow=wave(400))
+
     def test_the_code_cache_filling_is_no_leak(self):
         self.shard("kvm")
         self.shard("soft", grow=lambda i: (300, 60, 200, min(5 * i, 250)))
@@ -664,7 +678,7 @@ class Soak(Case):
         self.assertIn("**FAIL**", self.row(out, "**memory**"))
 
     def test_threads_grow(self):
-        self.fails("threads", "10 to", grow=lambda i: (300, i + 1, 200))
+        self.fails("threads", "16 to", grow=lambda i: (300, i + 1, 200))
 
     def test_files_grow(self):
         self.fails("held-files", "are allowed", grow=lambda i: (300, 60, 200 + i))
