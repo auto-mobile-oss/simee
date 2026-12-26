@@ -7,6 +7,7 @@
 `exports.txt` is the fork's `simee/exports.txt` with its provenance; `tests/exports.rs` checks it against the names `src/lib.rs` looks up (#3098).
 
 - `channel.rs` (the renderer's own GLES stream channel for API 29 and 30 guests whose encoder talks over the goldfish `opengles` pipe)
+- `direct.rs` (memory the guest maps at an address it picks: the VM functions the renderer lacks a C API for, and the freed blocks it waits to hear of (#5317))
 - `fake.rs` (feature `testing`: a `Renderer` on a function table that only keeps the books of contexts, resources and ring threads, for `simee-emu-vmm`'s GPU device tests)
 - `metal.rs` (the `-gpu metal` present path (#356, docs/research/metal-present.md): a frame copied on the GPU from the renderer's color buffer into an IOSurface)
 - `metal4.rs` (keeps KosmicKrisp from the shared events a Metal 4 queue can't signal (#5215, docs/research/metal4-events.md))

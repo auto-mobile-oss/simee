@@ -6,12 +6,12 @@
 //!
 //! Blocks aren't linked meanwhile, so each stops at its end. A device's thread that writes to memory in between looks
 //! like a mistake, so this is for finding one, not for tests that have to pass. Another vCPU's stores are dealt with
-//! (`Counters::rechecked`).
+//! (`Counters::rechecked`), and so are those to host memory that is mapped for the guest ([`Theirs`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use emu_x86cpu::{CpuState, Exception, Fpu, Segment, rflags, seg};
-use emu_x86dec::{Fault, Insn, MAX_LEN, Mode, Op, decode};
+use emu_x86dec::{Fault, Insn, MAX_LEN, Mode, Op, Uses, decode};
 use emu_x86interp::{By, Env, Flush, Random, Step, step};
 use emu_x86run::{Left, Memory};
 use emu_x86walk::{Access, Operation};
@@ -33,8 +33,16 @@ pub(crate) enum Short {
     Rep,
     /// Past an instruction that reaches more than registers and RAM, or reads a clock or a random number.
     Reach,
+    /// The two differ in what host memory that is mapped for the guest had in it, or in what came of that. Others write there, the
+    /// renderer say, and nobody tells.
+    Shared,
     /// Past [`MOST`] instructions.
     Long,
+}
+
+impl Short {
+    /// `Counters::in_part` has them in their order here.
+    pub const COUNT: usize = Short::Long as usize + 1;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +77,7 @@ impl Checks {
                 match why {
                     Short::Rep => "a repeated instruction stopped elsewhere",
                     Short::Reach => "past what only the machine can do",
+                    Short::Shared => "another result, from memory that others have too",
                     Short::Long => "past the last instruction followed",
                 }
             );
@@ -86,8 +95,16 @@ pub(crate) struct Trace {
     /// The FXSAVE images, one for each state that has another than the one before.
     images: Vec<Fpu>,
     writes: Vec<(u64, u8)>,
+    /// What was read: by which instruction, from where on, and how much.
+    reads: Vec<(usize, u64, usize)>,
+    /// It has read or written mapped host memory.
+    shared: bool,
+    /// The one that the interpreter couldn't do, after those of `path`.
+    failed: Option<Insn>,
     /// Why it ends before the block may.
     cut: Option<Short>,
+    /// Where generated code doesn't stop as the interpreter did, at the clock say: the registers that the rest of the block writes.
+    rest: Option<u64>,
     /// The last access that the interpreter got no page for.
     fault: Option<(u64, Exception)>,
 }
@@ -121,6 +138,10 @@ struct Aside<'a, 'b> {
     writes: Vec<(u64, u8)>,
     /// The last of `writes` to each address.
     last: HashMap<u64, u8>,
+    reads: Vec<(usize, u64, usize)>,
+    /// How many instructions are done.
+    done: usize,
+    shared: bool,
     cut: bool,
     /// The page that the block is in: its linear address by 4 KiB, and its frame.
     code: Option<(u64, u64)>,
@@ -130,18 +151,32 @@ struct Aside<'a, 'b> {
 impl Trace {
     pub fn new(s: &CpuState, bus: &mut Bus<'_>) -> Trace {
         let mut s = s.clone();
-        let mut aside = Aside { bus, writes: Vec::new(), last: HashMap::new(), cut: false, code: None, fault: None };
+        let mut aside = Aside {
+            bus,
+            writes: Vec::new(),
+            last: HashMap::new(),
+            reads: Vec::new(),
+            done: 0,
+            shared: false,
+            cut: false,
+            code: None,
+            fault: None,
+        };
         let mut images = vec![s.fpu.clone()];
         let mut states = vec![At::new(&s, 0, 0, 0)];
         let mut path = Vec::new();
-        let (mut open, mut repeats, mut short) = (0, 0, None);
+        let (mut open, mut repeats, mut short, mut rest, mut failed) = (0, 0, None, None, None);
         while states.len() <= MOST {
             let Some(insn) = aside.instruction(&s) else { break };
             let before = aside.writes.len();
+            aside.done = path.len();
             // Each reads another time or another random number, or changes who runs next.
             aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Rdrand | Op::Rdseed | Op::Hlt);
             // What it pushes, or has in R11, is neither right nor wrong: AF after a shift, say.
             aside.cut |= matches!(insn.op(), Op::Pushfq | Op::Syscall) && open & rflags::ARITHMETIC != 0;
+            if aside.cut && insn.op() != Op::Hlt {
+                rest = Some(aside.writes_from(&s));
+            }
             let ran = if aside.cut { Err(NOTHING) } else { step(&mut s, &mut aside, &insn) };
             if aside.cut || matches!(ran, Err(_) | Ok(Step::Unsupported)) {
                 if repeats_a_string(&insn) {
@@ -151,6 +186,7 @@ impl Trace {
                 } else {
                     aside.writes.truncate(before);
                 }
+                failed = Some(insn);
                 break;
             }
             let flags = insn.flags();
@@ -172,7 +208,8 @@ impl Trace {
         }
         // Generated code may be further in a long `rep` than this.
         let cut = short.or(aside.cut.then_some(Short::Reach)).or((states.len() > MOST).then_some(Short::Long));
-        Trace { states, path, images, writes: aside.writes, cut, fault: aside.fault }
+        let Aside { writes, reads, shared, fault, .. } = aside;
+        Trace { states, path, images, writes, reads, shared, failed, cut, rest, fault }
     }
 
     pub fn fault(&self) -> Option<(u64, Exception)> {
@@ -187,15 +224,26 @@ impl Trace {
         }
         let mut wrong = String::from("generated code went where the interpreter didn't");
         for t in &there {
-            match self.differs(t, s, memory) {
+            match self.differs(t, s, memory, &Theirs::default()) {
                 Some(difference) => wrong = difference,
                 None => return Verdict::Same,
             }
+        }
+        // It went on from where the trace ends, and has jumped back to an instruction that is in it: a loop that waits for the clock. What
+        // the rest of the block doesn't write is still as it was there.
+        if let (Some(registers), Some(why), Left::NoBlock { .. }) = (self.rest, self.cut, left)
+            && let theirs = (Theirs { registers, anywhere: true, ..Theirs::default() })
+            && self.differs(&self.states[self.states.len() - 1], s, memory, &theirs).is_none()
+        {
+            return Verdict::Partly(why);
         }
         // In the middle of a `rep` each has stopped where it liked.
         let rep = self.path.iter().any(|i| i.pc() == s.rip && repeats_a_string(i));
         if rep && there.iter().any(|t| t.gpr[1] > s.gpr[1]) {
             return Verdict::Partly(Short::Rep);
+        }
+        if self.shared && self.is_theirs(s, memory) {
+            return Verdict::Partly(Short::Shared);
         }
         let path: Vec<_> = self.path.iter().map(|i| format!("{:x}: {:02x?}", i.pc(), i.bytes())).collect();
         let (first, writes) = (&self.states[0], &self.writes);
@@ -209,33 +257,110 @@ impl Trace {
         ))
     }
 
-    fn differs(&self, t: &At, s: &CpuState, memory: &Memory) -> Option<String> {
+    /// Whether another one's stores to mapped host memory explain all of the difference.
+    fn is_theirs(&self, s: &CpuState, memory: &Memory) -> bool {
+        let ends = self.states.len() - 1;
+        let fits = |n: usize| self.differs(&self.states[n], s, memory, &self.theirs(n, memory)).is_none();
+        if (0..=ends).any(|n| self.states[n].rip == s.rip && fits(n)) {
+            return true;
+        }
+        match (&self.failed, self.path.last()) {
+            // It may have done that one, and then nobody has followed it.
+            (Some(_), _) => self.theirs(ends, memory).data,
+            // It jumped elsewhere, or didn't jump. For the rest it is as after that instruction.
+            (None, Some(last)) => last.ends_block() && self.theirs(ends - 1, memory).data && fits(ends),
+            (None, None) => false,
+        }
+    }
+
+    /// What depends on mapped host memory before instruction `upto`.
+    fn theirs(&self, upto: usize, memory: &Memory) -> Theirs {
+        let mut t = Theirs { mapped: true, ..Theirs::default() };
+        let mut reads = self.reads.iter().peekable();
+        for (n, insn) in self.path.iter().chain(&self.failed).enumerate().take(upto + 1) {
+            let uses = insn.uses();
+            t.data = uses.reads & t.registers != 0;
+            while let Some(&(_, at, len)) = reads.next_if(|r| r.0 <= n) {
+                t.data |= (at..at + len as u64).any(|at| t.has(at, memory));
+            }
+            if n == upto {
+                break;
+            }
+            t.registers &= !uses.replaces;
+            t.registers |= if t.data { uses.writes } else { 0 };
+            for (at, _) in &self.writes[self.states[n].writes..self.states[n + 1].writes] {
+                if t.data {
+                    t.memory.insert(*at);
+                } else {
+                    t.memory.remove(at);
+                }
+            }
+        }
+        t
+    }
+
+    /// The first difference from `t` that isn't in `theirs`.
+    fn differs(&self, t: &At, s: &CpuState, memory: &Memory, theirs: &Theirs) -> Option<String> {
+        let ours = |uses: u64| theirs.registers & uses == 0;
         for (n, (a, b)) in t.gpr.iter().zip(&s.gpr).enumerate() {
-            if a != b {
+            if a != b && ours(Uses::gpr(n)) {
                 return Some(format!("register {n}: {a:x} interpreted, {b:x} generated"));
             }
         }
-        if (t.rflags ^ s.rflags) & !(t.open & rflags::ARITHMETIC) != 0 {
+        let arithmetic = if ours(Uses::FLAGS) { t.open & rflags::ARITHMETIC } else { rflags::ARITHMETIC };
+        let system_is_ours = ours(Uses::SYSTEM);
+        if (t.rflags ^ s.rflags) & !(if system_is_ours { arithmetic } else { !0 }) != 0 {
             return Some(format!("flags: {:x} interpreted, {:x} generated, {:x} open", t.rflags, s.rflags, t.open));
         }
-        if t.system != system(s) {
+        if t.system != system(s) && system_is_ours {
             return Some(format!("CS and SS, and GS's bases: {:x?} interpreted, {:x?} generated", t.system, system(s)));
         }
-        if t.held != s.blocked.after_sti {
+        if t.held != s.blocked.after_sti && system_is_ours {
             return Some(format!("interrupts held back: {} interpreted, {} generated", t.held, s.blocked.after_sti));
         }
         let fpu = &self.images[t.image];
         for range in COMPARED {
-            if let Some(at) = range.clone().find(|&at| fpu.0[at] != s.fpu.0[at]) {
+            if let Some(at) = range.clone().find(|&at| fpu.0[at] != s.fpu.0[at] && ours(in_image(at))) {
                 return Some(format!("byte {at} of the FXSAVE image: {:x} interpreted, {:x} generated", fpu.0[at], s.fpu.0[at]));
             }
         }
         let last: BTreeMap<u64, u8> = self.writes[..t.writes].iter().copied().collect();
         last.into_iter().find_map(|(at, value)| {
             let mut now = [0];
-            (memory.read(at, &mut now) && now[0] != value)
+            (!theirs.has(at, memory) && memory.read(at, &mut now) && now[0] != value)
                 .then(|| format!("memory at {at:x}: {value:x} interpreted, {:x} generated", now[0]))
         })
+    }
+}
+
+/// What a store to mapped host memory by somebody else can have changed: what was read there, and all that was made of it. The rest has
+/// to agree as in any other block, also after such an access, and so has what an instruction writes that [`Insn::uses`] doesn't know of.
+#[derive(Default)]
+struct Theirs {
+    /// As [`Uses`] has them.
+    registers: u64,
+    /// All of the mapped memory.
+    mapped: bool,
+    /// All memory.
+    anywhere: bool,
+    /// Bytes of RAM.
+    memory: HashSet<u64>,
+    /// What the next instruction works with: whether a branch is taken, say.
+    data: bool,
+}
+
+impl Theirs {
+    fn has(&self, at: u64, memory: &Memory) -> bool {
+        self.anywhere || self.mapped && !memory.is_ram(at) || self.memory.contains(&at)
+    }
+}
+
+/// Which register byte `at` of the FXSAVE image belongs to (SDM volume 1, table 10-2).
+fn in_image(at: usize) -> u64 {
+    match at {
+        24..28 => Uses::MXCSR,
+        160..416 => Uses::vector((at - 160) / 16),
+        _ => Uses::X87,
     }
 }
 
@@ -266,8 +391,22 @@ impl Aside<'_, '_> {
         decode(self.bus.decodes, Mode::Bits64, &bytes, s.rip).ok()
     }
 
-    /// Reads the bytes at `at` and answers where each is.
-    fn get(&mut self, s: &CpuState, at: u64, access: Access, into: &mut [u8]) -> Result<Vec<u64>, Exception> {
+    /// The registers that the instructions from RIP to the end of the block write.
+    fn writes_from(&mut self, s: &CpuState) -> u64 {
+        let (mut s, mut writes) = (s.clone(), 0);
+        for _ in 0..MOST {
+            let Some(insn) = self.instruction(&s) else { break };
+            writes |= insn.uses().writes;
+            s.rip = insn.next_pc();
+            if insn.ends_block() {
+                break;
+            }
+        }
+        writes
+    }
+
+    /// Reads the bytes at `at` and answers where each is. `reads`: the instruction does so too.
+    fn get(&mut self, s: &CpuState, at: u64, access: Access, into: &mut [u8], reads: bool) -> Result<Vec<u64>, Exception> {
         let room = (0x1000 - (at as usize & 0xfff)).min(into.len());
         let mut places = Vec::with_capacity(into.len());
         let (first, second) = into.split_at_mut(room);
@@ -279,6 +418,10 @@ impl Aside<'_, '_> {
             if self.bus.is_apic(place) || !self.bus.memory.read(place, part) {
                 self.cut = true;
                 return Err(NOTHING);
+            }
+            self.shared |= !self.bus.memory.is_ram(place);
+            if reads {
+                self.reads.push((self.done, place, part.len()));
             }
             places.extend((0..part.len() as u64).map(|i| place + i));
         }
@@ -320,10 +463,10 @@ impl Env for Aside<'_, '_> {
         }
     }
     fn read(&mut self, s: &CpuState, at: u64, by: By, into: &mut [u8]) -> Result<(), Exception> {
-        self.get(s, at, Access { kind: Operation::Read, by }, into).map(|_| ())
+        self.get(s, at, Access { kind: Operation::Read, by }, into, true).map(|_| ())
     }
     fn write(&mut self, s: &CpuState, at: u64, by: By, from: &[u8]) -> Result<(), Exception> {
-        let places = self.get(s, at, Access { kind: Operation::Write, by }, &mut vec![0; from.len()])?;
+        let places = self.get(s, at, Access { kind: Operation::Write, by }, &mut vec![0; from.len()], false)?;
         self.keep(&places, from);
         Ok(())
     }
@@ -337,7 +480,7 @@ impl Env for Aside<'_, '_> {
         f: &mut dyn FnMut(u128) -> Option<u128>,
     ) -> Result<(), Exception> {
         let mut bytes = [0; 16];
-        let places = self.get(s, at, Access { kind: Operation::Write, by }, &mut bytes[..size])?;
+        let places = self.get(s, at, Access { kind: Operation::Write, by }, &mut bytes[..size], true)?;
         if let Some(new) = f(u128::from_le_bytes(bytes)) {
             self.keep(&places, &new.to_le_bytes()[..size]);
         }

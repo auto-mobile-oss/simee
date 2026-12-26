@@ -54,7 +54,7 @@ pub mod wake;
 pub mod x86;
 
 #[cfg(boots)]
-pub use config::{GpuSpec, MachineConfig};
+pub use config::{GpuSpec, MachineConfig, VulkanMaps};
 pub use disk::{DiskMode, DiskPatch, DiskSpec};
 #[cfg(all(boots, target_os = "macos"))]
 pub use graphics::runs_without_gl;
