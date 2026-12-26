@@ -621,7 +621,8 @@ android_port() {
 # didn't boot. The identity is the start time and, for emu (which never re-execs), its command;
 # the stock launcher may exec the real emulator, so it is identified by start time alone. The
 # environment is stripped as scripts/android-bench.sh strips it (no Java on PATH), but for
-# SIMEE_RENDERER_SOURCE. Ends the run when emu used Google's renderer in place of simee's own, or
+# SIMEE_RENDERER_SOURCE. BENCH_RENDERER=LIB64 has every emu arm load that lib64 (-renderer: a release
+# that isn't installed). Ends the run when emu used Google's renderer in place of simee's own, or
 # stock-gpu didn't draw on the host GPU.
 android_boot() {
   local arm=$1 avd=$2 port=$3 log=$4 bin t0 deadline serial="emulator-$3" tick=0 r track_cmd=""
@@ -637,6 +638,7 @@ android_boot() {
       bin=$BENCH_EMU
       track_cmd=$bin
       own=(-verbose -profile full)
+      [ -z "${BENCH_RENDERER:-}" ] || own+=(-renderer "$BENCH_RENDERER")
       ;;
     *) bench_die "arm $arm: expected emu, stock, stock-gpu or emu:K=V" ;;
   esac
@@ -671,6 +673,7 @@ android_boot() {
     if [ -n "$ADB_S" ] && [ "$("$BENCH_ADB" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
       BOOT_S=$(since "$t0")
       r=$(emu_not_simees_renderer "$log") && bench_die "$arm didn't run simee's renderer: $r"
+      [ "${arm%%:*}" != emu ] || [ -z "${BENCH_RENDERER:-}" ] || ! r=$(emu_not_renderer "$log" "$BENCH_RENDERER") || bench_die "$arm didn't load $BENCH_RENDERER: $r"
       [ "${arm%%:*}" != stock-gpu ] || ! r=$(stock_gpu_wrong "$log") || bench_die "$arm didn't draw on the host GPU: $r"
       return 0
     fi

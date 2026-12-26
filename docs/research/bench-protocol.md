@@ -59,6 +59,12 @@ the same host) and exits 4.
   (reports of `pmset -g therm` on Apple silicon show no `CPU_Speed_Limit`, so a Mac benchmarked
   without root may have only the load, process and power checks to rely on; run the publishing pass
   as root or with passwordless `sudo` for `powermetrics`).
+- **A run can have an end.** `BENCH_DEADLINE` (seconds since the epoch) has the Android boot, frame and
+  idle scripts start no round that wouldn't be done by then: a round is taken to need a quarter more
+  than the longest so far, or `BENCH_ROUND_ESTIMATE` seconds before the first. The run then ends with
+  the rounds it has, which are still too few to publish below 3.
+- **A renderer that isn't installed** is measured with `BENCH_RENDERER=<lib64>`: every emu arm of the same
+  scripts loads it with `-renderer`, and a boot whose log names another ends the run.
 - **The wait is bounded.** The gate looks every `BENCH_QUIET_POLL` seconds (5) for up to
   `BENCH_QUIET_WAIT` seconds (300). The 1-minute load decays with a 60 s time constant, so a
   benchmark that follows a build waits about 80 s for the build's own load to fall below 4 on an
@@ -101,7 +107,7 @@ Each result `<name>-<time>.json` has a sibling `<name>-<time>.host.json` (the sa
 | `quiet_gate` | `passed`, `passed after 45 s`, `disabled (--no-quiet-gate)` or `disabled (--load: a busy host on purpose)` |
 | `load` | `null` on a quiet-host run; with `--load`, `{"burn_threads": T, ...}` plus the script's own background (`"clones": C`) |
 | `memory_start`, `memory_end` | macOS: memory pressure (`normal`, `warn`, `critical`), MB stored in and occupied by the compressor, swapouts, swap used MB |
-| `renderers` | the Android boot, frame, idle and screenshot scripts: per arm, what each boot's own log says it drew with (`vulkan=lavapipe gles=swangle on llvmpipe ...`, `on Apple M3 Max`); an arm that changed renderer between rounds is not publishable ([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)) |
+| `renderers` | the Android boot, frame, idle and screenshot scripts: per arm, what each boot's own log says it drew with (`vulkan=lavapipe gles=swangle on llvmpipe ...`, `on Apple M3 Max`), and for emu the library it loaded, its release and SHA-256; an arm that changed renderer between rounds is not publishable ([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)) |
 | `publishable`, `not_publishable`, `noisy` | the verdict and its reasons |
 
 The load at the end of a run includes the benchmark's own work, so it is recorded, not judged.

@@ -80,9 +80,11 @@ case \$1 in
 esac
 tool=\$(basename "\$0")
 echo "\$tool \$*" >>"$work/starts"
-while [ \$# -gt 0 ]; do [ "\$1" = -port ] && port=\$2; [ "\$1" = -gpu ] && mode=\$2; shift; done
+while [ \$# -gt 0 ]; do [ "\$1" = -port ] && port=\$2; [ "\$1" = -gpu ] && mode=\$2; [ "\$1" = -renderer ] && lib=\$2; shift; done
 echo \$\$ >"$work/pid-\$port"
-if [ "\$tool" = emu ]; then cat "$work/emu.log"
+if [ "\$tool" = emu ]; then
+  [ -z "\${lib:-}" ] || [ -f "$work/lib-ignored" ] || echo "emu: gfxstream renderer from \$lib"
+  cat "$work/emu.log"
 elif [ "\${mode:-}" = host ] && [ ! -f "$work/gpu-broken" ]; then cat "$work/gpu.log"
 else cat "$work/soft.log"; fi
 exec sleep 60
@@ -152,6 +154,24 @@ check "android-frames: the renderers, each once" "$(is "[1, 1, 1]" "$(get '[len(
 
 bench android-idle.sh --arms "stock stock-gpu" --rounds 1 --warm --settle 0 --window 1
 check "android-idle: the run ends well and names both renderers" "$([ "$rc" = 0 ] && is "['SDK emulator', 'SDK emulator (-gpu host)']" "$(get 'list(d["record"]["renderers"])')")"
+
+# --- A renderer that isn't installed ---
+
+mkdir -p "$work/fork/lib64"
+echo 'a library' >"$work/fork/lib64/libgfxstream_backend.dylib"
+printf '{\n  "version": "simee-9",\n  "os": "macos"\n}\n' >"$work/fork/BUILD-INFO.json"
+export BENCH_RENDERER=$work/fork/lib64
+bench android-frames.sh --arms "emu stock" --rounds 1 --settle 0
+check "BENCH_RENDERER: every emu boot gets -renderer, the SDK emulator none" "$(is "2|0" "$(grep -c "^emu .*-renderer $BENCH_RENDERER" "$work/starts")|$(grep '^emulator ' "$work/starts" | grep -c -- -renderer)")"
+check "BENCH_RENDERER: the result names its release and checksum" "$(is "['on Apple M3 Max from fork (simee-9, sha256 7648f2a9cab0a0bd)']" "$(get 'd["record"]["renderers"]["emu"]')")"
+bench android-boot.sh --arms "emu" --rounds 1
+labels
+check "BENCH_RENDERER: android-boot.sh passes it on" "$([ "$rc" = 0 ] && is 2 "$(grep -c "^emu .*-renderer $BENCH_RENDERER" "$work/starts")")"
+touch "$work/lib-ignored"
+bench android-frames.sh --arms "emu" --rounds 1 --settle 0
+check "BENCH_RENDERER: an emu that loaded another ends the run" "$([ "$rc" = 2 ] && [ -z "$json" ] && has "didn't load $BENCH_RENDERER" "$work/log")"
+rm -f "$work/lib-ignored"
+unset BENCH_RENDERER
 
 # --- The deadline ---
 

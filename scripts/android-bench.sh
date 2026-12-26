@@ -22,7 +22,8 @@
 # `stock` is the SDK emulator with no -gpu (on a Mac 37.2.13 then draws on the CPU, #5426);
 # `stock-gpu` adds -gpu host, and is `wrong-renderer` too unless its log says it drew on the host GPU.
 # `renderer=` is what the emulator's log says it ran (spaces as _; bench/renderer-log.sh).
-# BENCH_EMU=PATH measures that emu, already signed, and builds nothing.
+# BENCH_EMU=PATH measures that emu, already signed, and builds nothing. BENCH_RENDERER=LIB64 has emu load
+# that lib64 (-renderer); a boot whose log doesn't name it is `wrong-renderer`.
 set -uo pipefail
 label=${1:?usage: scripts/android-bench.sh <label> <avd> [emu|stock|stock-gpu] [args...]}
 avd=${2:?avd}; kind=${3:-emu}; shift $(( $# >= 3 ? 3 : $# ))
@@ -38,7 +39,8 @@ case "$kind" in
   emu) if [ -n "${BENCH_EMU:-}" ]; then bin=$BENCH_EMU; else
        (cd "$repo" && cargo build -q --release -p simee-emu) || exit 1
        [ "$(uname -s)" = Darwin ] && codesign -s - -f --entitlements "$repo/scripts/hypervisor.entitlements" "$repo/target/release/emu" 2>/dev/null
-       bin="$repo/target/release/emu"; fi; own=(-verbose -profile full) ;;
+       bin="$repo/target/release/emu"; fi; own=(-verbose -profile full)
+       [ -z "${BENCH_RENDERER:-}" ] || own+=(-renderer "$BENCH_RENDERER") ;;
   stock) bin="$sdk/emulator/emulator" ;;
   stock-gpu) bin="$sdk/emulator/emulator"; own=(-gpu host) ;;
   *) echo "kind must be emu, stock or stock-gpu" >&2; exit 2 ;;
@@ -93,6 +95,10 @@ t_boot=$(since "$t0")
 wrong=$(emu_not_simees_renderer "$out/$label.log" 2>/dev/null) && {
   state=wrong-renderer
   echo "android-bench.sh: $label didn't run simee's renderer: $wrong" >&2
+}
+[ "$kind" = emu ] && [ -n "${BENCH_RENDERER:-}" ] && [ "$state" = booted ] && wrong=$(emu_not_renderer "$out/$label.log" "$BENCH_RENDERER") && {
+  state=wrong-renderer
+  echo "android-bench.sh: $label didn't load $BENCH_RENDERER: $wrong" >&2
 }
 [ "$kind" = stock-gpu ] && [ "$state" = booted ] && wrong=$(stock_gpu_wrong "$out/$label.log") && {
   state=wrong-renderer
