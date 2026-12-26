@@ -5,6 +5,7 @@
 // (NativeAllocationRegistry calls the "finalizer" long with the "object" long).
 #include <jni.h>
 #include <stdint.h>
+#include <time.h>
 
 static void nothing(void) {}
 static jlong n_long(void) { return (jlong)(uintptr_t)nothing; }
@@ -37,5 +38,20 @@ JNIEXPORT jboolean JNICALL Java_simee_host_Natives_stub(JNIEnv *env, jclass c, j
   if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   (*env)->ReleaseStringUTFChars(env, name, n);
   (*env)->ReleaseStringUTFChars(env, sig, s);
+  return r == JNI_OK;
+}
+
+static jlong now_ns(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (jlong)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+static jlong now_ms(void) { return now_ns() / 1000000; }
+
+// Critical natives: no JNIEnv, no class.
+JNIEXPORT jboolean JNICALL Java_simee_host_Natives_oneClock(JNIEnv *env, jclass c, jclass clock) {
+  JNINativeMethod m[] = {{"uptimeMillis", "()J", (void *)now_ms}, {"uptimeNanos", "()J", (void *)now_ns}, {"elapsedRealtime", "()J", (void *)now_ms}, {"elapsedRealtimeNanos", "()J", (void *)now_ns}};
+  jint r = (*env)->RegisterNatives(env, clock, m, 4);
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   return r == JNI_OK;
 }

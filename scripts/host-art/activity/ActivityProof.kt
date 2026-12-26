@@ -67,6 +67,9 @@ object Natives {
 
   @JvmStatic external fun stub(owner: Class<*>, name: String, signature: String): Boolean
 
+  /** SystemClock's uptime on System.nanoTime()'s clock: a frame compares the two, and on a Mac they differ. */
+  @JvmStatic external fun oneClock(systemClock: Class<*>): Boolean
+
   /** Never defined: what an unregistered native's entry looks like. */
   @JvmStatic external fun missing()
 
@@ -172,6 +175,12 @@ class Fake(private val answers: Map<String, Answer>) : Binder() {
     /** Calls answered with a default: what a next step may have to fake for real. */
     val log = java.util.TreeSet<String>().let { java.util.Collections.synchronizedSet(it) }
 
+    /** API 36's answer for a service there isn't one of. */
+    private fun noService(t: Class<*>): Any? {
+      val none = Class.forName("android.os.ServiceWithMetadata").getDeclaredConstructor().newInstance()
+      return method(t, "serviceWithMetadata", 1).on(null, none)
+    }
+
     fun default(t: Class<*>): Any? =
       when {
         t == Void.TYPE -> null
@@ -186,6 +195,9 @@ class Fake(private val answers: Map<String, Answer>) : Binder() {
         t == ParceledListSlice::class.java -> ParceledListSlice.emptyList<android.os.Parcelable>()
         t == Bundle::class.java -> Bundle()
         t == IBinder::class.java -> Fake(emptyMap())
+        t.name == "android.os.Service" -> noService(t)
+        t.name == "android.view.inputmethod.ImeTracker\$Token" ->
+          t.declaredConstructors.first { it.parameterCount == 2 }.apply { isAccessible = true }.newInstance(Binder(), "host")
         t.isArray -> java.lang.reflect.Array.newInstance(t.componentType, 0)
         IInterface::class.java.isAssignableFrom(t) && t.isInterface -> Fake(emptyMap()).let { it.implement(t, emptyMap()) }
         else -> null
@@ -302,6 +314,7 @@ fun services(app: App, config: Configuration): Map<String, Map<String, Answer>> 
           }
         },
       ),
+    "user" to mapOf("isUserUnlockingOrUnlocked" to { _ -> true }, "isUserUnlocked" to { _ -> true }, "isUserRunning" to { _ -> true }),
     "display" to
       mapOf(
         "getDisplayInfo" to { _ -> DisplayInfo(display) },
@@ -470,6 +483,14 @@ fun bind(app: App, config: Configuration): ActivityThread {
   return thread
 }
 
+/** Frames come from the handler, not from vsync, but a frame still asks the vsync receiver for its timeline. */
+fun frames() {
+  val choreographer = android.view.Choreographer.getInstance()
+  val receiver = Class.forName("android.view.Choreographer\$FrameDisplayEventReceiver").declaredConstructors.first { it.parameterCount == 4 }
+  receiver.isAccessible = true
+  choreographer.set("mDisplayEventReceiver", receiver.newInstance(choreographer, Looper.getMainLooper(), 0, 0L))
+}
+
 /** What an ActivityTaskManager's launch and resume transaction does. */
 fun launch(thread: ActivityThread, app: App, name: String, config: Configuration): Activity {
   val component = ComponentName(app.name, name)
@@ -500,6 +521,18 @@ object ActivityProof {
   @JvmStatic
   fun main(args: Array<String>) {
     val out = File(args[3]).absoluteFile.apply { mkdirs() }
+    val main = Thread.currentThread()
+    Thread {
+        repeat(2) {
+          Thread.sleep(if (it == 0) 6_000 else 1_000)
+          println("still running; the main thread:")
+          main.stackTrace.take(40).forEach { at -> println("\tat $at") }
+        }
+        Looper.getMainLooper().dump({ println(it) }, "")
+        Runtime.getRuntime().halt(2)
+      }
+      .apply { isDaemon = true }
+      .start()
     try {
       run(args, out)
     } catch (t: Throwable) {
@@ -513,17 +546,25 @@ object ActivityProof {
 
   private fun run(args: Array<String>, out: File) {
     System.load(args[0])
+    // Marks the fonts as sent by system_server, or binding looks for /system/etc's.
+    field(android.graphics.Typeface::class.java, "sSystemFontMapBuffer").set(null, java.nio.ByteBuffer.allocate(0))
     step("stubbed ${Natives.stubMissing(File(out, "stubbed.txt"))} natives")
     SystemProperties.set("debug.choreographer.vsync", "false")
+    val apart = System.nanoTime() / 1_000_000 - SystemClock.uptimeMillis()
+    if (kotlin.math.abs(apart) > 1000) step("SystemClock was $apart ms off System.nanoTime(); one clock now: ${Natives.oneClock(SystemClock::class.java)}")
     if (Looper.myLooper() == null) @Suppress("DEPRECATION") Looper.prepareMainLooper()
     val config = configuration()
     val fakes = FakeServices()
     field(ServiceManager::class.java, "sCache").set(null, fakes)
+    val manager = mapOf<String, Answer>("getService" to { null }, "checkService" to { null })
+    val answered = if (android.os.Build.VERSION.SDK_INT >= 36) emptyMap() else manager
+    field(ServiceManager::class.java, "sServiceManager").set(null, Fake(answered).implement(Class.forName("android.os.IServiceManager"), answered))
     val app = App(File(args[1]).absoluteFile, File(out, "data").apply { mkdirs() })
     step("parsed ${app.name}")
     fakes.answers = services(app, config)
     val thread = bind(app, config)
     step("bound ${thread.application.javaClass.name}")
+    frames()
     val activity = launch(thread, app, args[2], config)
     step("resumed ${activity.javaClass.name}")
     pump(1000)

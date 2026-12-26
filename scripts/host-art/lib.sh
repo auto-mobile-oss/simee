@@ -256,7 +256,7 @@ hart_exec() {
   fi
   ANDROID_DATA=$out/data ANDROID_ROOT=$art ANDROID_ART_ROOT=$art/com.android.art \
     ANDROID_I18N_ROOT=$art/com.android.i18n ANDROID_TZDATA_ROOT=$art/com.android.tzdata \
-    ANDROID_LOG_TAGS=${ANDROID_LOG_TAGS:-*:f} LD_LIBRARY_PATH=$art/lib64 \
+    ANDROID_LOG_TAGS=${ANDROID_LOG_TAGS:-*:f} LD_LIBRARY_PATH=$art/lib64${HART_JNI:+:$HART_JNI} \
     hart_timeout 300 "$art/bin/dalvikvm64" -XXlib:libart.so -Xnorelocate "${image[@]}" \
     -Xbootclasspath:"$bcp" -Xbootclasspath-locations:"$loc" -XjdwpProvider:none \
     ${rt[@]+"${rt[@]}"} -cp "$@"

@@ -28,6 +28,12 @@ PY
 hart_setup "$HART_ART" "$fw" "$HART_ANDROID_ALL" "$cache/setup-35" "$HART_NATIVE"
 java_home=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.home = //p')
 cc -shared -fPIC -O1 -I"$java_home/include" -I"$java_home/include/linux" -o "$cache/libnoop.so" "$me/noop.c"
+# Framework classes load small JNI libraries of their own; their natives are stubbed too, so any library will do.
+mkdir -p "$cache/jni"
+for name in stats_jni framework-connectivity-jni framework-connectivity-tiramisu-jni; do
+  cp "$cache/libnoop.so" "$cache/jni/lib$name.so"
+done
+export HART_JNI=$cache/jni
 start=$(date +%s%N)
 status=0
 hart_main "$me/ActivityProof.dex" simee.host.ActivityProof "$cache/libnoop.so" "$apk" "$activity" "$result" "$@" || status=$?

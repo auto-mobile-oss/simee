@@ -43,7 +43,11 @@ jobs:
             grep -vE "oat_file_manager|mmap dex" "out/$a.err" | tail -c 5000
           }
           one AppCompatProbeActivity --tap "AppCompat tap" --tap "AppCompat tap"
-          one MainActivity
+          one MainActivity --tap Next
+      - name: simee's reader over the dumps
+        run: |
+          HOST_ART_DUMPS=$(ls "$PWD"/out/*/screen*.xml | paste -sd: -) cargo test -q -p simee-a11y --test host_art_dump -- --nocapture 2>&1 | tee out/observe.txt
+          exit "${PIPESTATUS[0]}"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -52,5 +56,6 @@ jobs:
             out/**/*.png
             out/**/*.xml
             out/**/*.txt
+            out/*.txt
             out/*.log
             out/*.err
