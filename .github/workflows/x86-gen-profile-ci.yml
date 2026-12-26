@@ -1,0 +1,77 @@
+name: x86 generator profile
+# This lane's scratch branch only, never for main.
+on:
+  push:
+    branches: ['x86-gen-profile-ci']
+permissions:
+  contents: read
+concurrency:
+  group: x86-gen-profile
+  cancel-in-progress: true
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_NET_RETRY: 10
+      CARGO_PROFILE_DIST_STRIP: none
+      T: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: llvm-tools
+      - run: |
+          lscpu | grep 'Model name'
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends linux-tools-common "linux-tools-$(uname -r)" > /dev/null
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+      - name: Builds
+        run: |
+          mkdir bins
+          build() {
+            local name=$1; shift
+            env "$@" cargo build --locked --profile dist --target "$T" --target-dir "target/$name" -p simee-emu-x86gen --example profile
+            cp "target/$name/$T/dist/examples/profile" "bins/$name"
+          }
+          build base RUSTFLAGS= & build fat CARGO_PROFILE_DIST_LTO=fat & wait
+          build v3 RUSTFLAGS="-C target-cpu=x86-64-v3" &
+          build lines CARGO_PROFILE_DIST_DEBUG=line-tables-only RUSTFLAGS="-C relocation-model=static" & wait
+          build train RUSTFLAGS="-Cprofile-generate=$PWD/pgo"
+          ./bins/train /lib/x86_64-linux-gnu/libcrypto.so.3 2
+          ./bins/train /lib/x86_64-linux-gnu/libstdc++.so.6 2
+          "$(rustc --print sysroot)"/lib/rustlib/$T/bin/llvm-profdata merge -o "$PWD/all.profdata" pgo
+          build pgo RUSTFLAGS="-Cprofile-use=$PWD/all.profdata"
+          build pgolines CARGO_PROFILE_DIST_DEBUG=line-tables-only RUSTFLAGS="-Cprofile-use=$PWD/all.profdata -C relocation-model=static"
+          ls -la bins
+      - name: Times
+        run: |
+          for f in /lib/x86_64-linux-gnu/libc.so.6 /usr/bin/git; do
+            for r in 1 2 3 4 5 6; do
+              for b in base fat v3 pgo lines; do
+                echo "TIME $f $b $r $(taskset -c 1 ./bins/$b $f 8 | tr '\n' ' ')"
+              done
+            done
+          done
+          perf stat -e instructions:u,cycles:u,branch-misses:u taskset -c 1 ./bins/base /lib/x86_64-linux-gnu/libc.so.6 40 2>&1 | grep -v '^$' || true
+          perf stat -e instructions:u,cycles:u,branch-misses:u taskset -c 1 ./bins/pgo /lib/x86_64-linux-gnu/libc.so.6 40 2>&1 | grep -v '^$' || true
+      - name: Lines
+        run: |
+          for b in lines pgolines; do
+            event=cycles:u; perf stat -e cycles:u true 2>&1 | grep -q 'not supported' && event=cpu-clock:u
+            perf record -q -e $event -F 6000 -o $b.data taskset -c 1 ./bins/$b /lib/x86_64-linux-gnu/libc.so.6 120
+            echo "=== $b by $event"
+            perf report -i $b.data --stdio --no-children -s symbol 2>/dev/null | grep -v '^#' | grep -v '^$' | head -45
+            perf script -i $b.data -F ip,comm --comm profile 2>/dev/null | awk '{print $NF}' | python3 -I .github/x86-gen-lines.py bins/$b
+            mv rows.json rows-$b.json
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: x86-gen-profile
+          path: rows-*.json
+          retention-days: 7
+          if-no-files-found: ignore
