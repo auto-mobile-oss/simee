@@ -27,11 +27,12 @@ routed=(linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm)
 
 # The checks (`report:` names in mek/pull-request.js) that stand for JOB. `name` has to pass whenever the job has
 # work; `name:scope` only when that scope of ci-scope.py is true; `name?` may be skipped by mek: it runs again,
-# with other features, crates the job's other checks cover.
+# with other features, crates the job's other checks cover. `linux-tls-off` has no other check, and its tests read
+# files that aren't Rust (docs/, ondevice/), which mek doesn't count for it, so a skip sends it to GitHub.
 checks() {
   case $1 in
     linux-lint) echo "linux-lint linux-doc linux-lint-codecs?" ;;
-    linux-tls-off) echo "linux-tls-off?" ;;
+    linux-tls-off) echo "linux-tls-off" ;;
     mac-cross-lint) echo "mac-lint:lint mac-doc:lint mac-lint-desktop:desktop" ;;
     windows-cross-lint) echo "windows-cross-lint" ;;
     wasm) echo "wasm" ;;
