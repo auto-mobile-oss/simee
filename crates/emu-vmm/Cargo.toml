@@ -65,6 +65,7 @@ emu-kvm.workspace = true
 # simee's own x86-64 CPU, for a host without KVM (#4827). Its interpreter runs the machine's tests on every host.
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 emu-x86cpu.workspace = true
+emu-x86run.workspace = true
 emu-x86soft.workspace = true
 
 # The Windows Hypervisor Platform: the x86 machine's backend on Windows (`hv_whpx`, #247).
@@ -82,6 +83,7 @@ cpal.workspace = true
 # The fake renderer behind the GPU device's tests.
 emu-gfxstream = { workspace = true, features = ["testing"] }
 emu-x86cpu.workspace = true
+emu-x86run.workspace = true
 emu-x86soft.workspace = true
 
 [lints]

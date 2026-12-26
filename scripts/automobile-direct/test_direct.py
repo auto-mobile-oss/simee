@@ -18,9 +18,12 @@ import ios  # noqa: E402
 
 
 def listed(script):
-    """The distinct tool lines of an AutoMobile harness script, in order."""
+    """The distinct tool lines of an AutoMobile harness script, in order, as a phone gets them."""
     with open(os.path.join(os.path.dirname(HERE), script), encoding="utf-8") as f:
-        block = re.search(r"^tools=\(\n(.*?)^\)$", f.read(), re.M | re.S).group(1)
+        text = f.read()
+    block = re.search(r"^tools=\(\n(.*?)^\)$", text, re.M | re.S).group(1)
+    # The variables a line uses, from the script's own `name=value` line for them.
+    block = re.sub(r"\$(\w+)", lambda v: re.search(rf"^(?:\w+=\S+ )*{v[1]}=(\S+)", text, re.M)[1], block)
     lines = [line.strip() for line in block.splitlines() if line.strip().startswith('"')]
     return list(dict.fromkeys(line[1:-1].replace('\\"', '"') for line in lines))
 

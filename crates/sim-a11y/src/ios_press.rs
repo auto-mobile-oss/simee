@@ -35,6 +35,7 @@ pub fn press_point(frame: &ObserveFrame, window: i64, key: &str) -> Result<(i32,
         automation: None,
         helper_ms: 0.0,
         turn: None,
+        card_hits: vec![],
     };
     let (_, node) = locate_in(&o, &order, window, key).ok_or_else(gone)?;
     press_point_in(&o, &order, (window, node), None, screen, 0).map_err(|b| b.reason())

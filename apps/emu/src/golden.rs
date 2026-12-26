@@ -114,12 +114,12 @@ fn report(o: &Outcome) -> String {
 fn can_boot(avd: &Avd) -> Result<(), String> {
     #[cfg(hv_hvf)]
     if avd.is_x86_64() {
-        return Err("this host boots arm64 images only (x86_64 needs software mode on x86_64 Linux)".into());
+        return Err("this host boots arm64 images only (x86_64 needs an x86_64 Linux host)".into());
     }
     #[cfg(hv_kvm)]
     {
         if avd.is_x86_64() {
-            return Err("this host boots arm64 images only (x86_64 needs software mode on x86_64 Linux)".into());
+            return Err("this host boots arm64 images only (x86_64 needs an x86_64 Linux host)".into());
         }
         let (ok, what) = crate::accel_check();
         if !ok {
@@ -129,7 +129,7 @@ fn can_boot(avd: &Avd) -> Result<(), String> {
     #[cfg(soft)]
     {
         if !avd.is_x86_64() {
-            return Err("software mode boots x86_64 images only".into());
+            return Err("this host boots x86_64 images only".into());
         }
         let (ok, what) = crate::software::accel_check();
         if !ok {

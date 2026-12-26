@@ -1043,6 +1043,7 @@ fn synthetic_observation(n: usize) -> crate::ios_ax::Observation {
         automation: None,
         helper_ms: 1.0,
         turn: None,
+        card_hits: vec![],
     }
 }
 

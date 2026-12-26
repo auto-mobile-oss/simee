@@ -1,0 +1,15 @@
+Found by: coherence invpcid
+Found by: invalidate whatever_is_invalidated_no_stale_block_runs
+Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -621,7 +621,7 @@ impl Area {
+                 }
+             }
+             Flush::Page { va, pcid } => self.drop_page(va, pcid, true),
+-            Flush::PageNotGlobal { va, pcid } => self.drop_page(va, pcid, false),
++            Flush::PageNotGlobal { va, .. } => self.drop_page(va, self.pcid, false),
+         }
+     }
+ 

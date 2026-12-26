@@ -354,7 +354,7 @@ starts with a private `SIMEE_STATE_DIR`, `SIMEE_DESKTOP_SETTINGS` and `ANDROID_A
 output folder, so it shows no devices. The script then:
 
 1. finds the window by process id (the process's largest visible top-level window with a title,
-   so winit's untitled helper window is never taken);
+   never the window code's own helper window);
 2. screenshots it, both the screen under its bounds and a `PrintWindow` copy;
 3. dumps its UI Automation tree (`System.Windows.Automation`, raw view, the app's AccessKit nodes
    included) and asserts a window title containing `simee`, the caption buttons (`Minimize`,
@@ -1095,7 +1095,7 @@ every nextest run (`linux`, `linux-tls-off`, `linux-coverage`'s two runs, `lint-
 request that added or changed it, or file an issue naming the test; don't merge past it. A retry
 that passes is luck, not a pass.
 
-## The x86-64 CPU's coherence tests (#4838)
+## The x86-64 CPU's coherence tests (#4838, #4840)
 
 `crates/emu-x86soft/tests/coherence.rs` asks whether a guest ever runs or reads what a page used to hold. With the other tests it runs a
 hundredth of its rounds with 1 and 2 vCPUs. After a change to what happens to code that changes, run all of it on an x86-64 Linux host
@@ -1105,7 +1105,24 @@ that does nothing else (about five minutes with four CPUs):
 SIMEE_X86_FULL=1 cargo test --release -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1
 ```
 
+The same variable has `litmus.rs`, `mmstress.rs`, `smp.rs` and `unmap.rs` beside it run all of their rounds.
 `SIMEE_X86_CPUS=8` runs it with that many vCPUs, and `EMU_X86_CHECK=1` compares every block with the interpreter.
+
+`x86-coherence-nightly.yml` runs all of these every night, and a tenth of the coherence tests' rounds with 8 vCPUs. It also makes sure
+that the tests can fail: `scripts/x86-coherence-mistakes.sh` plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the
+tests that its first lines name. And it runs `invalidate.rs` and `invalidate_smp.rs`, random programs whose mappings and code change, from
+seeds that no night before had; `SIMEE_X86_INVALIDATE_SEED=N SIMEE_X86_INVALIDATE_SEEDS=1` runs the seed N that a failure names. After a
+change to the block cache, the TLBs or `smc.rs`, run `scripts/x86-coherence-mistakes.sh --check`:
+in a second, on any host, it says which patches don't apply any more. When the code under a patch has moved, make the same mistake there
+anew in the same change; for a new kind of store or flush, add one. A red night opens an issue, as for the others on main (`main-red.yml`).
+
+`crates/emu-x86run/tests/serialize.rs` asks whether the host's CPU ever runs old bytes of the code cache (docs/design/x86-translator.md, section 4.1).
+By itself it takes a few seconds. After a change to how a vCPU goes into translated code, run all of it on such a host, of both makers
+if you can (about ten minutes), and the Tear models `x86-serialize-*` and `python3 tear/x86-serialize.py` anywhere:
+
+```bash
+SIMEE_X86_FULL=1 cargo test --release -p simee-emu-x86run --test serialize -- --nocapture --test-threads=1
+```
 
 ## Test order (#4251)
 
@@ -1228,7 +1245,7 @@ the merge, so on a pull request such a file is linted by `mac-cross-lint` and te
 WHEP tests) is true for the crates the tests are about (`sim-encode`, `sim-rtc`,
 `sim-whep-tests`), for the modules of the other crates in their closure that the tests name
 (`ci-scope.py` reads them from the test crate's sources: `sim_api::video`, `sim_mcp::http`,
-`sim_core::stream`), for code only macOS compiles there, for `tests/mediamtx/`, the MediaMTX and
+and `sim_core::stream` from the synthetic display in `sim-android`), for code only macOS compiles there, for `tests/mediamtx/`, the MediaMTX and
 Chrome scripts and the lockfile; the Linux `mediamtx` job, which followed the wider `streaming`,
 now runs after every merge (`post-merge-mediamtx.yml`).
 The desktop's tests run under nextest with the `ci` profile (`desktop/.config/nextest.toml`, its
@@ -1365,7 +1382,7 @@ that failed on fewer than 5 % of pull request runs and can't be split into short
 | `post-merge-mac.yml` | `lint-test` (macOS tests, lints, desktop and on-device build, scoped to the pushed range) | pull requests run it only with the `ci:mac` label or a macOS-only path (#4220) | push to main, on a free `simee-mac` runner else hosted `macos-26` |
 | `post-merge-kvm-x86.yml` | `kvm-x86` (the KVM notify-cost benchmark) | 0 of 65, under a minute | push to main, nightly |
 | `mcp-conformance.yml` | `conformance` (the `linux` job runs the same test on a pull request) | 0 of 131, 1-2 min | push to main |
-| `software-mode.yml` | `boot (kvm)`, `boot (tcg)` | KVM 0 of 124, 7-8 min; TCG 1 of 133, 5-6 min | push to main that reaches its build (`paths`) |
+| `software-mode.yml` | `boot (kvm)`, `boot (tcg)`: QEMU on KVM (`EMU_X86_BOARD=qemu`) and on TCG; simee's own board is `linux-x86-boot.yml`, which pull requests run | KVM 0 of 124, 7-8 min; TCG 1 of 133, 5-6 min | push to main that reaches its build (`paths`) |
 | `website.yml` | `build` (then `deploy`) | 1 of 111, 2.5 min median, 12-17 min p90 | push to main that touches the site (`paths`) |
 | `post-merge-desktop-windows.yml` | `desktop-windows` | 2 of 73 (2.7 %), 15 min, Windows | push to main, nightly |
 | `post-merge-desktop-linux.yml` | `desktop-linux` (x86_64 and arm64) | 2 of 165 (about 1.5 %), about 6 min | push to main, nightly |
@@ -1420,8 +1437,8 @@ failed job's log, else the first failing step) and lists the commits and pull re
 last green run of that workflow, because a coalesced run covers several merges. While the issue is
 open, a later red run comments only when its first failing test differs from the last one recorded
 there. Nothing closes the issue when main turns green: whoever fixes main closes it. The `Main red` workflow
-([`main-red.yml`](../.github/workflows/main-red.yml), `workflow_run` on CI, Windows, Website and the
-post-merge workflows, main only) calls the script for a failed run, with `issues: write` on that job
+([`main-red.yml`](../.github/workflows/main-red.yml), `workflow_run` on CI, Windows, Website, the
+scheduled `x86 images` and the post-merge workflows, main only) calls the script for a failed run, with `issues: write` on that job
 alone; its "Run workflow" button takes a run ID and is a dry run unless told otherwise. The script's stub-`gh` test
 (`scripts/ci/test-main-red-issue.sh`) runs in `scripts/check.sh`, `cargo xtask check` and the `checks` job.
 

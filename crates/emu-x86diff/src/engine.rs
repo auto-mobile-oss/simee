@@ -17,6 +17,9 @@ pub trait Engine {
         None
     }
 
+    /// What the cases of the next runs are called: `numbers`, at `place` in a plan.
+    fn begins(&mut self, _place: &str, _numbers: &[u64]) {}
+
     fn run_one(&mut self, case: &Case) -> Outcome {
         self.run(std::slice::from_ref(case)).pop().unwrap_or_else(|| Outcome::only(End::Unsupported("no answer".into())))
     }

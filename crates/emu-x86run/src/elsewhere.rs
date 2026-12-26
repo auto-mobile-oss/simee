@@ -162,6 +162,26 @@ pub fn sha_aes() -> bool {
     false
 }
 
+/// Whether a guest may be offered RDRAND: none that runs here may.
+pub fn has_rdrand() -> bool {
+    false
+}
+
+/// The same for RDSEED.
+pub fn has_rdseed() -> bool {
+    false
+}
+
+/// No number, ever.
+pub fn rdrand() -> Option<u64> {
+    None
+}
+
+/// No number, ever.
+pub fn rdseed() -> Option<u64> {
+    None
+}
+
 #[derive(Debug)]
 pub struct Vector {
     never: Infallible,

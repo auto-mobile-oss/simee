@@ -21,8 +21,9 @@ minutes. On `ubuntu-latest` it:
 3. waits up to two minutes for the 1-minute load to fall under half the CPUs (the build just loaded
    the runner), then runs
    `scripts/bench/linux-kvm.sh --arms "native emu" --rounds 5 --port 5700 --no-quiet-gate`: emu on its own
-   x86 board (column `emu-native`, `EMU_X86_BOARD=native`, no QEMU; #4812) and with QEMU (`emu-kvm`);
-4. boots the stock emulator against emu on the same runner (the stock arm, below);
+   x86 board (column `emu-native`, no QEMU, what emu runs on KVM by default; #4812, #4826) and with QEMU
+   (`emu-kvm`, `EMU_X86_BOARD=qemu`);
+4. boots the stock emulator against emu, with `EMU_X86_BOARD=qemu`, on the same runner (the stock arm, below);
 5. appends the table, `summarize.py check`'s verdict on both results and the runner's profile to
    the job summary, and uploads `bench/results/` and `bench/results-stock/` as the
    `bench-linux-kvm` artifact;
@@ -143,7 +144,8 @@ with `--tolerance` in the workflow if the first weeks of nightly data show more 
 
 ## Runs so far (research notes, not publishable)
 
-emu on KVM (`-accel on`, QEMU 11.1 software mode) on a GitHub-hosted `ubuntu-latest` runner: a VM
+emu's QEMU board on KVM (`-accel on`, QEMU 11.1; the default then, not since
+#4826) on a GitHub-hosted `ubuntu-latest` runner: a VM
 with 4 vCPUs of an AMD EPYC 7763 and 15.6 GB, Ubuntu 26.04.1 (kernel 7.0.0-1020-azure), 2026-11-30,
 simee 20818e3, `Bench Linux KVM` workflow, scheduled run
 [46449233445](https://github.com/auto-mobile-oss/simee/actions/runs/46449233445). API 36 `default` x86_64
@@ -159,7 +161,7 @@ row. The CPU model varies between runs of GitHub's pool.
 scripts/bench/linux-kvm.sh --rounds 5 --port 5700 --no-quiet-gate
 ```
 
-| Measure | emu |
+| Measure | emu (QEMU board) |
 | --- | --- |
 | cold boot: launch until sys.boot_completed, s | 34.6 (35.7, 35.2, 34.0, 34.5, 34.6) |
 | cold boot: launch until adb lists the device, s | 22.2 (22.2, 22.2, 22.3, 21.6, 22.0) |
@@ -185,7 +187,7 @@ with no GPU (above), so the high janky share is not a display-path number.
 
 ### The stock arm (research notes, not publishable)
 
-emu against the stock emulator 37.3.10 (the release `software-mode.yml` pins), both with KVM,
+emu's QEMU board against the stock emulator 37.3.10 (the release `software-mode.yml` pins), both with KVM,
 on the same `ubuntu-latest` runner in the same job, one after the other: 4 vCPUs of an AMD EPYC 9V45
 and 15.6 GB, Ubuntu 26.04.1 (kernel 7.0.0-1020-azure), 2026-12-05, simee ec4ae93, scheduled run
 [47478189910](https://github.com/auto-mobile-oss/simee/actions/runs/47478189910). API 36 `default` x86_64,
@@ -194,11 +196,11 @@ to 4.24. `summarize.py check`: not publishable (the quiet gate didn't run; the a
 shell loop measures were noisy, so they're left out here). Boot and memory only.
 
 ```bash
-scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320 \
+EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320 \
   --port 5720 --rounds 3 --no-quiet-gate   # with ANDROID_HOME at the stock emulator's SDK
 ```
 
-| Measure | emu | stock emulator |
+| Measure | emu (QEMU board) | stock emulator |
 | --- | --- | --- |
 | cold boot: launch until sys.boot_completed, s | 25.1 (25.2, 25.1, 23.8) | 27.7 (29.6, 27.7, 27.7) |
 | cold boot: launch until adb lists the device, s | 15.8 (15.8, 15.8, 15.2) | 18.7 (19.3, 18.7, 18.6) |
@@ -210,7 +212,7 @@ scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --
 
 ### simee's own x86 board (research notes, not publishable)
 
-emu on its own x86_64 board (`EMU_X86_BOARD=native`, no QEMU), emu with the pinned QEMU (11.1.3, simee-2026.12.24.1) on the same KVM, and
+emu on its own x86_64 board (no QEMU, the default since #4826), emu with the pinned QEMU (11.1.3, simee-2026.12.24.1) on the same KVM, and
 the stock emulator 37.3.10, taking turns on the same runner: two `ubuntu-24.04` runners at simee 0ccc6f4,
 2026-12-25 ([run 51689727635](https://github.com/auto-mobile-oss/simee/actions/runs/51689727635)). API 36
 `default` x86_64, 720x1280@320, 4 vCPUs and 2 GB, a new AVD each round, medians of 5 rounds. The quiet
@@ -274,7 +276,7 @@ boot (the stock emulator with `-no-snapshot-load`), then the settled measures ab
 the arms alternates from round to round (emu then stock, then stock then emu), so drift on the
 runner falls on both arms alike. Both arms read one image through the stock emulator's SDK, which
 links the provisioned image, platform-tools and renderer. Each arm's result columns are `emu-kvm`
-and `SDK emulator`. `simee screenshot` reads emu's display socket, so it is measured on emu only.
+(emu's QEMU board) and `SDK emulator`; no cell runs simee's own board. `simee screenshot` reads emu's display socket, so it is measured on emu only.
 `adb exec-out screencap -p` is measured on both. The cell table also sets simee's screenshot
 beside stock's adb screencap, since each is that tool's own way to take one.
 
@@ -293,10 +295,10 @@ example `api=35,36 tag=default shape=4x4096 gpu=auto`. More than 20 cells are re
 **Left out, and why:**
 
 - **API 30 and 33.** Google publishes x86_64 `default` and `google_apis` images for both. But emu's
-  software mode, the path that runs on Linux with KVM, gives the guest graphics over virtio-gpu
-  only. The goldfish pipe in `crates/emu-vmm/src/soft.rs` serves no `opengles` channel. API 29 to
+  QEMU board, the arm this matrix runs, gives the guest graphics over virtio-gpu only (so does
+  simee's own board). The goldfish pipe in `crates/emu-vmm/src/soft.rs` serves no `opengles` channel. API 29 to
   33 draw over that channel (`docs/android.md`), so no boot to `sys.boot_completed` is expected.
-  Only API 36 is documented as booting in software mode. `filter` with `api=30` or `api=33` runs
+  Only API 36 was documented as booting there when the matrix was planned. `filter` with `api=30` or `api=33` runs
   them anyway as probes.
 - **`-gpu swiftshader_indirect` beyond one tag and shape.** emu renders on SwiftShader in software
   mode whatever `-gpu` says. An explicit-renderer cell only tests the stock emulator's own choice

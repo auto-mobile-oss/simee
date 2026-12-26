@@ -52,6 +52,8 @@ tallies! {
     Table = "checks in the table",
     Fixed = "checks of a constant address",
     Stack = "checks of the kept entry",
+    Time = "reads of the time",
+    TimeInOrder = "of those, after what came before",
     Shared = "checks in the table that an earlier one of the block covers",
 }
 

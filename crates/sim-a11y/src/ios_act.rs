@@ -611,17 +611,18 @@ pub(super) fn press_point_in(
     } else {
         Vec::new()
     };
-    let on_top = |(x, y): (i32, i32)| {
+    let on_top = |(x, y): (i32, i32), edge: i32| {
         order[..place]
             .iter()
             .chain(&springboard)
-            .find_map(|&(i, id)| above(o, (i, id), own, (screen_box, whole), (x, y)))
+            .find_map(|&(i, id)| above(o, (i, id), own, (screen_box, whole), edge, (x, y)))
             .or_else(|| within(own, window, screen_box, whole, &lineage, x, y))
     };
+    let edge = (WINDOW_EDGE * screen.scale).round() as i32;
     if let Some((fx, fy)) = activation {
         let part = |from: i32, len: i32, f: f64| from + (f64::from((len - 1).max(0)) * f).round() as i32;
         let at = (part(whole.x, whole.width, fx), part(whole.y, whole.height, fy));
-        if at != whole.center() && visible.contains(at.0, at.1) && on_top(at).is_none() {
+        if at != whole.center() && visible.contains(at.0, at.1) && on_top(at, edge).is_none() {
             return Ok(at);
         }
     }
@@ -630,13 +631,13 @@ pub(super) fn press_point_in(
     // node's box), so a sliver of a node showing past a bar isn't pressed.
     let margin = ((16.0 * screen.scale).round() as i32).min(whole.width / 4).min(whole.height / 4).max(0);
     for (x, y) in candidates(whole, visible) {
-        let cover = on_top((x, y)).or_else(|| {
+        let cover = on_top((x, y), edge).or_else(|| {
             [(x - margin, y), (x + margin, y), (x, y - margin), (x, y + margin)].into_iter().find_map(|p| {
                 // Beside the node is fine (a margin past a small node's edge); another element there isn't.
                 if !visible.contains(p.0, p.1) && !whole.contains(p.0, p.1) {
                     return None;
                 }
-                on_top(p)
+                on_top(p, 0)
             })
         });
         match cover {
@@ -798,27 +799,35 @@ fn cover(w: &super::ios_ax::Window, id: i64, n: &A11yNode, at: (i32, i32)) -> Co
     Cover { window: id, kind: w.kind, role: n.role, label: n.label.clone(), key, at }
 }
 
+/// How far outside the front app's window, in points, iPadOS still gives it a touch (#4746): about 5
+/// on iPadOS 27.2, tiled or floating, as AutoMobile measured; 8 leaves it room, as its runner does.
+const WINDOW_EDGE: f64 = 8.0;
+
 /// What the window `i` of `o` (`id`), above the node's (whose box is `node`), draws at (`x`, `y`). An
 /// alert window, or Control Center, draws everywhere it spans once it shows anything (what's under it takes no
 /// touches), named by its first labeled element; the keyboard is opaque wherever an element
 /// smaller than its window is. Another app's window that isn't the whole screen (iPadOS, #4451) is
 /// opaque, but under the window menu SpringBoard's switcher draws; the frame that window has around
-/// an app's window covers nothing itself. `own` is the node's window.
+/// an app's window covers nothing itself. `own` is the node's window. Another app's window reaches
+/// `edge` pixels past its box ([`WINDOW_EDGE`]).
 fn above(
     o: &Observation,
     (i, id): (usize, i64),
     own: &super::ios_ax::Window,
     (screen, node): (Bounds, Bounds),
+    edge: i32,
     (x, y): (i32, i32),
 ) -> Option<Cover> {
     let w = &o.windows[i];
     let whole = w.bounds.unwrap_or(screen);
-    if !whole.contains(x, y) {
+    let windowed = w.kind == WindowKind::Application && whole != screen;
+    let edge = if windowed && w.pid != own.pid { edge } else { 0 };
+    let touched = Bounds { x: whole.x - edge, y: whole.y - edge, width: whole.width + 2 * edge, height: whole.height + 2 * edge };
+    if !touched.contains(x, y) {
         return None;
     }
     let mut path = Vec::new();
     let is_switcher = |w: &super::ios_ax::Window| w.class.as_deref() == Some(ios_windows::SWITCHER_CLASS);
-    let windowed = w.kind == WindowKind::Application && whole != screen;
     if windowed && is_switcher(own) {
         return None;
     }
