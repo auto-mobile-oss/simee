@@ -121,6 +121,7 @@ Xcode steps are unchanged.
 | `drag_and_drop` of a home-screen icon¹⁰ | not run | not run | pass¹⁰ | not run | not run | pass with `icon_drags: true`; no touch moves one without it¹⁰ | not run |
 | `act` node actions (accessibility actions, hit-tested presses)⁷ | unsupported⁷ | unsupported⁷ | pass⁷ | not run | not run | pass⁷ | not run |
 | `watch` events: announcements, VoiceOver off⁹ | not run | not run | not run | not run | not run | pass⁹ | not run |
+| `ui_updates`: update counts, `skips`, causes, file and line¹¹ | not run | not run | not run | not run | not run | pass¹¹ | not run |
 
 1. In the first minute after boot `push` fails with "Simulator device failed to complete the
    requested operation" while the device's `apsd` is still starting; the same call passes once it
@@ -208,6 +209,10 @@ Xcode steps are unchanged.
     restarts SpringBoard and a second drag 1.8 s. `icon_drags: false` removes it and restarts
     SpringBoard, and a device's shutdown ends it. On 26.5 the shim installed
     and removed left SpringBoard stable and icons still moved. Not run on the iPhone Duo runtime.
+11. `ui_updates` (#3283; measurements in docs/research/swiftui-updates.md) reads AttributeGraph's private
+    trace, so each runtime needs its own check. iOS 27.2 (iPhone 17, 2026-12-25): the counts match
+    the sample app's own count of its bodies, `skips` the inputs it leaves alone, and `file` and
+    `line` its source. The counts, file and line were also right on tvOS 26.5, watchOS 27.2 and visionOS 27.2.
 
 ## Safe areas and the sensor housing (#1511)
 
@@ -509,6 +514,7 @@ hinge slider streams angles that way on that runtime ([api.md](api.md), `fold`).
 | buttons (home, arrows, select, menu, play/pause), `remote-swipe`, type, key | pass | pass |
 | launch, terminate, apps, location, memory warning, processes | pass | pass |
 | `observe`, `watch`, `focus_navigate` | pass | not run |
+| `ui_updates` (counts, file and line) | pass | not run |
 | network shaping: proxy and injected | pass | pass |
 | audio: state, capture start/stop | pass | pass |
 | appearance | unsupported⁴ | unsupported⁴ |

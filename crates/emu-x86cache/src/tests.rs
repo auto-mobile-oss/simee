@@ -602,6 +602,22 @@ fn the_vcpus_are_told_once_for_many_retired_blocks() {
     assert_eq!(orders.iter().enumerate().filter(|o| *o.1).map(|o| o.0).collect::<Vec<_>>(), [15], "512 blocks");
 }
 
+/// A report says what a block was of, with no points in it and after a store to its bytes too.
+#[test]
+fn what_a_block_is_of_is_known_without_points_and_after_it_is_forgotten() {
+    let r = Rig::new(1 << 16);
+    let k = key(1, 0);
+    r.publish(&k, &Unit { points: Vec::new(), ..unit(64, 0, 64, &[]) }).expect("room");
+    let host = r.entry(&k) + 1;
+    let inside = r.grace.enter(0).expect("nobody stops it");
+    assert_eq!((r.cache.key_at(&inside, host), r.cache.point(&inside, host)), (Some(k), None));
+    assert!(r.cache.still_has(&inside, host));
+    let _ = r.cache.written(k.frame, !0, &r.m);
+    assert_eq!(r.cache.key_at(&inside, host), Some(k));
+    assert!(!r.cache.still_has(&inside, host));
+    assert_eq!(r.cache.key_at(&inside, 0x8000), None);
+}
+
 /// A vCPU may come to a block by a link, and not see yet what was stored before that. This one doesn't at its first look.
 #[test]
 fn a_block_that_a_vcpu_does_not_see_yet_is_looked_up_under_the_lock() {

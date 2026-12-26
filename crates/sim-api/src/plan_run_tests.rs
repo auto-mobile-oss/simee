@@ -625,18 +625,18 @@ fn field() -> Query {
 fn tap_point_on_android_stays_off_the_keyboard() {
     // 600..800 on a keyboard from 674: the center (700) is a key, so the tap is the part above it.
     let frame = gboard_frame(json!({"x": 0, "y": 600, "width": 720, "height": 200}));
-    assert_eq!(tap_point(&frame, &field()), Ok(Some((360, 637))));
+    assert_eq!(tap_point(&frame, &field(), Goal::Tap), Ok(Some((360, 637))));
     // A node clear of it keeps its center.
     let clear = gboard_frame(json!({"x": 0, "y": 100, "width": 720, "height": 200}));
-    assert_eq!(tap_point(&clear, &field()), Ok(Some((360, 200))));
+    assert_eq!(tap_point(&clear, &field(), Goal::Tap), Ok(Some((360, 200))));
     let nothing = Query::from_json(json!({"testTag": "nothing"}).as_object().expect("object")).expect("query");
-    assert_eq!(tap_point(&clear, &nothing), Ok(None));
+    assert_eq!(tap_point(&clear, &nothing, Goal::Tap), Ok(None));
 }
 
 #[test]
 fn tap_point_on_a_node_the_keyboard_covers_names_it() {
     let frame = gboard_frame(json!({"x": 0, "y": 700, "width": 720, "height": 100}));
-    let why = tap_point(&frame, &field()).expect_err("covered");
+    let why = tap_point(&frame, &field(), Goal::Tap).expect_err("covered");
     assert!(why.contains("keyboard window 15"), "{why}");
 }
 
@@ -654,9 +654,9 @@ fn tap_point_on_a_row_a_dialog_covers_names_the_dialog_in_the_raw_frame_and_the_
     let nothing = Query::from_json(json!({"text": "No such row"}).as_object().expect("object")).expect("query");
     let view = sim_core::a11y::observe_view::automobile(&raw, 0, Some(36)).expect("a view");
     for (frame, what) in [(&raw, "the raw frame"), (&view, "the view")] {
-        let why = tap_point(frame, &row).expect_err(what);
+        let why = tap_point(frame, &row, Goal::Tap).expect_err(what);
         assert!(why.contains("covered") && why.contains("alert window 11"), "{what}: {why}");
-        assert_eq!(tap_point(frame, &nothing), Ok(None), "{what}: a selector that names nothing is still no element");
+        assert_eq!(tap_point(frame, &nothing, Goal::Tap), Ok(None), "{what}: a selector that names nothing is still no element");
     }
 }
 
@@ -664,7 +664,7 @@ fn tap_point_on_a_row_a_dialog_covers_names_the_dialog_in_the_raw_frame_and_the_
 fn tap_point_on_ios_is_refused_under_the_keyboard_too() {
     let mut frame = gboard_frame(json!({"x": 0, "y": 600, "width": 720, "height": 200}));
     frame["platform"] = json!("ios");
-    let e = tap_point(&frame, &field()).expect_err("the keyboard would take the press (#5107)");
+    let e = tap_point(&frame, &field(), Goal::Tap).expect_err("the keyboard would take the press (#5107)");
     assert!(e.contains("covered") && e.contains("keyboard"), "{e}");
 }
 
@@ -2112,6 +2112,26 @@ fn the_runs_retry_is_not_asked_of_a_tap_with_ensure_checked() {
     };
     assert_eq!(retry("retry_toggle", "    ensureChecked: true\n"), None);
     assert_eq!(retry("retry_plain", ""), Some(json!(true)), "any other tap is asked");
+}
+
+#[test]
+fn send_keys_looks_its_field_up_as_type_does() {
+    // A caption "Save" at 200, and a field of that hint at 600 (#5113).
+    let mut frame = save_at(200, false);
+    let kids = frame["windows"][0]["root"]["children"].as_array_mut().expect("children");
+    let mut field = kids[0].clone();
+    (field["key"], field["role"], field["label"], field["hint"]) = (json!("f"), json!("text_field"), Value::Null, json!("Save"));
+    field["bounds"]["y"] = json!(600);
+    field["native"]["text"] = Value::Null;
+    field["native"]["hint"] = json!("Save");
+    kids.push(field);
+    let yaml = "name: k\nsteps:\n  - tool: sendKeys\n    text: Save\n    commands:\n      - action: type\n        text: hi\n";
+    let mut f = Shots::new(vec![frame.clone()]);
+    holding(&mut f, "send_keys_hint", yaml);
+    assert_eq!(f.sent("tap")[0]["y"].as_i64(), Some(650), "the field");
+    let mut f = Shots::new(vec![frame]);
+    holding(&mut f, "tap_hint", PLAIN);
+    assert_eq!(f.sent("tap")[0]["y"].as_i64(), Some(250), "a tap is the caption's");
 }
 
 #[test]

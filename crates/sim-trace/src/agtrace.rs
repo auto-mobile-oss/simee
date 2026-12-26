@@ -8,7 +8,8 @@
 //!
 //! - field 1, an event: `1` its kind, `2` a timestamp (a double, seconds on the host's uptime
 //!   clock, on the kinds that carry one), `3`…`6` its arguments, `8` stack frames (`AG_TRACE=7`).
-//! - field 2, a snapshot of a subgraph: `6` each of its nodes (`1` the node, `2` {`1` its type}).
+//! - field 2, a snapshot of a subgraph: `6` each of its nodes: `1` the node, and `2` {`1` its type, `3`
+//!   each of its inputs {`1` the node}} or, for an indirect attribute, `3` {`1` the node it reads}.
 //!   One is written when a subgraph is torn down, and every subgraph's when the trace is stopped
 //!   (`AGGraphStopTracing`): how a node made before the trace began gets its type.
 //! - field 3, a node type: `1` its id, `2` the type that computes the node, `3` its value type.
@@ -26,7 +27,9 @@
 //! attribute (`5` the node it reads), which just before a `39` is the child's link to its parent;
 //! `49` writes a node's input (`3` the node, `4` the input, `5` is 1 when the value changed) and
 //! `41` invalidates a node by observation (`4` is 1). A **skip** is a parent evaluation that wrote
-//! no new input for a child that already existed: SwiftUI keeps no count of its own. A **cause**
+//! no new input for a child that already existed: SwiftUI keeps no count of its own. A child made
+//! before the trace began, as every view of a running app was, has its link from the snapshot: its
+//! parent is the first body one of its inputs reads (#3283). A **cause**
 //! is a class, read from the type of the input written (#735): a **dynamic property** when the
 //! input is an `_External` node (a `@State`, `@StateObject` or `@ObservedObject`: the three are
 //! written alike, so the trace can't say which), `@self` when it is any other input (one a parent
@@ -420,22 +423,41 @@ fn event(payload: &[u8]) -> Event {
     e
 }
 
-/// Calls `each(node, type)` for every node in a subgraph snapshot.
-fn snapshot(payload: &[u8], mut each: impl FnMut(u64, u64)) {
+/// One node of a subgraph snapshot.
+#[derive(Default)]
+struct Node {
+    id: u64,
+    /// Its type; `None` for an indirect attribute.
+    kind: Option<u64>,
+    inputs: Vec<u64>,
+    /// The node an indirect attribute reads.
+    reads: Option<u64>,
+}
+
+/// Calls `each` for every node in a subgraph snapshot.
+fn snapshot(payload: &[u8], mut each: impl FnMut(Node)) {
+    let first = |buf: &[u8]| fields(buf).find_map(|(n, f)| if let (1, Field::Varint(v)) = (n, f) { Some(v) } else { None });
     for (number, field) in fields(payload) {
         let (6, Field::Bytes(entry)) = (number, field) else { continue };
-        let (mut node, mut kind) = (None, None);
+        let mut node = Node::default();
         for (number, field) in fields(entry) {
             match (number, field) {
-                (1, Field::Varint(v)) => node = Some(v),
+                (1, Field::Varint(v)) => node.id = v,
                 (2, Field::Bytes(detail)) => {
-                    kind = fields(detail).find_map(|(n, f)| if let (1, Field::Varint(v)) = (n, f) { Some(v) } else { None });
+                    for (number, field) in fields(detail) {
+                        match (number, field) {
+                            (1, Field::Varint(v)) => node.kind = node.kind.or(Some(v)),
+                            (3, Field::Bytes(input)) => node.inputs.extend(first(input)),
+                            _ => {}
+                        }
+                    }
                 }
+                (3, Field::Bytes(indirect)) => node.reads = first(indirect),
                 _ => {}
             }
         }
-        if let (Some(node), Some(kind)) = (node, kind) {
-            each(node, kind);
+        if node.id != 0 {
+            each(node);
         }
     }
 }
@@ -452,7 +474,12 @@ struct Names {
     /// unless the trace added a node of that id first (ids are reused; that snapshot then
     /// describes the newer node).
     earlier: HashMap<u64, u64>,
+    /// The parent of each body node made before the trace began: (child, parent).
+    links: Vec<(u64, u64)>,
 }
+
+/// How many indirect attributes may lead from a child's input to its parent.
+const MAX_INDIRECT: usize = 8;
 
 fn names<R: Read>(reader: R) -> io::Result<Names> {
     let mut records = Records::new(reader);
@@ -461,6 +488,8 @@ fn names<R: Read>(reader: R) -> io::Result<Names> {
     let mut earlier = HashMap::new();
     let mut externals = HashSet::new();
     let mut added = HashSet::new();
+    let mut inputs: Vec<(u64, Vec<u64>)> = Vec::new();
+    let mut reads: HashMap<u64, u64> = HashMap::new();
     while let Some(number) = records.next()? {
         if number == 1 {
             let e = event(&records.payload);
@@ -470,9 +499,16 @@ fn names<R: Read>(reader: R) -> io::Result<Names> {
             continue;
         }
         if number == 2 {
-            snapshot(&records.payload, |node, kind| {
-                if !added.contains(&node) {
-                    earlier.entry(node).or_insert(kind);
+            snapshot(&records.payload, |node| {
+                if let Some(source) = node.reads {
+                    reads.entry(node.id).or_insert(source);
+                }
+                if let Some(kind) = node.kind
+                    && !added.contains(&node.id)
+                    && !earlier.contains_key(&node.id)
+                {
+                    earlier.insert(node.id, kind);
+                    inputs.push((node.id, node.inputs));
                 }
             });
             continue;
@@ -496,7 +532,16 @@ fn names<R: Read>(reader: R) -> io::Result<Names> {
             }
         }
     }
-    Ok(Names { bodies, values, externals, earlier })
+    let is_body = |node: &u64| earlier.get(node).is_some_and(|t| bodies.contains_key(t));
+    let parent = |child: u64, input: u64| {
+        std::iter::successors(Some(input), |n| reads.get(n).copied()).take(MAX_INDIRECT).find(|n| *n != child && is_body(n))
+    };
+    let links = inputs
+        .iter()
+        .filter(|(child, _)| is_body(child))
+        .filter_map(|(child, inputs)| Some((*child, inputs.iter().find_map(|i| parent(*child, *i))?)))
+        .collect();
+    Ok(Names { bodies, values, externals, earlier, links })
 }
 
 /// A node update that has begun.
@@ -597,7 +642,7 @@ pub fn summarize_with<R: Read + Seek>(
     level: u32,
     modules: Option<&Modules>,
 ) -> io::Result<Summary> {
-    let Names { bodies, values, externals, earlier } = names(&mut reader)?;
+    let Names { bodies, values, externals, earlier, links } = names(&mut reader)?;
     let origin_of = modules.map(|m| origins(&bodies, &values, m)).unwrap_or_default();
     reader.seek(SeekFrom::Start(0))?;
     let inside = |t: f64| window.is_none_or(|(from, to)| t >= from && t <= to);
@@ -624,12 +669,26 @@ pub fn summarize_with<R: Read + Seek>(
     let mut born: HashMap<u64, u64> = HashMap::new();
     let mut parent_of: HashMap<u64, u64> = HashMap::new();
     let mut children_of: HashMap<u64, Vec<u64>> = HashMap::new();
+    for (child, parent) in links {
+        parent_of.insert(child, parent);
+        children_of.entry(parent).or_default().push(child);
+    }
     let mut pending: HashMap<u64, Vec<Cause>> = HashMap::new();
     let mut evaluated: HashSet<u64> = HashSet::new();
     let body_of_node =
         |types: &HashMap<u64, u64>, node: u64| types.get(&node).or_else(|| earlier.get(&node)).copied().filter(|t| bodies.contains_key(t));
 
     while let Some(number) = records.next()? {
+        if number == 2 {
+            // A subgraph torn down: its views are gone, and no parent skips them any more.
+            snapshot(&records.payload, |node| {
+                if let Some(parent) = parent_of.remove(&node.id)
+                    && let Some(siblings) = children_of.get_mut(&parent)
+                {
+                    siblings.retain(|c| *c != node.id);
+                }
+            });
+        }
         if number != 1 {
             continue;
         }
@@ -749,7 +808,7 @@ pub fn summarize_with<R: Read + Seek>(
                 }
                 // Children that were there when it began and got no new input were skipped.
                 for child in children_of.get(&done.node).into_iter().flatten() {
-                    if born.get(child).is_some_and(|b| *b < done.seq)
+                    if born.get(child).is_none_or(|b| *b < done.seq)
                         && !done.written.contains(child)
                         && let Some(kind) = body_of_node(&node_type, *child)
                     {
@@ -1316,6 +1375,69 @@ mod tests {
         let quiet = s.views.iter().find(|v| v.name == "Quiet").expect("a row for what was skipped");
         assert_eq!((quiet.updates, quiet.skips, quiet.instances), (0, Some(2), 0));
         assert_eq!(s.skips, Some(2));
+    }
+
+    /// #3283: a running app's views were all made before the trace, so only the snapshots link them.
+    #[test]
+    fn skips_of_views_made_before_the_trace_are_read_from_its_snapshots() {
+        let field = |out: &mut Vec<u8>, number: u64, bytes: &[u8]| {
+            put_varint(out, number << 3 | 2);
+            put_varint(out, bytes.len() as u64);
+            out.extend_from_slice(bytes);
+        };
+        let one = |v: u64| {
+            let mut out = Vec::new();
+            put_varint(&mut out, 1 << 3);
+            put_varint(&mut out, v);
+            out
+        };
+        let node = |id: u64, kind: u64, inputs: &[u64]| {
+            let (mut entry, mut detail) = (one(id), one(kind));
+            inputs.iter().for_each(|i| field(&mut detail, 3, &one(*i)));
+            field(&mut entry, 2, &detail);
+            entry
+        };
+        let indirect = |id: u64, source: u64| {
+            let mut entry = one(id);
+            field(&mut entry, 3, &one(source));
+            entry
+        };
+        let subgraph = |out: &mut Vec<u8>, nodes: &[Vec<u8>]| {
+            let mut snap = one(9);
+            nodes.iter().for_each(|n| field(&mut snap, 6, n));
+            field(out, 2, &snap);
+        };
+        let root = |t: &mut Vec<u8>, at: f64, writes: &[u64]| {
+            ev(t, BEGIN_NODE_UPDATE, Some(at), &[(3, 100)]);
+            writes.iter().for_each(|child| ev(t, INPUT_WRITTEN, None, &[(3, *child), (4, 7), (5, 1)]));
+            ev(t, END_NODE_UPDATE, Some(at + 0.001), &[(3, 100)]);
+        };
+        let mut t = Vec::new();
+        root(&mut t, 1.0, &[300]);
+        root(&mut t, 2.0, &[]);
+        // `Gone` is torn down: the later evaluations don't skip it.
+        subgraph(&mut t, &[node(400, 4, &[401]), indirect(401, 100)]);
+        root(&mut t, 3.0, &[300]);
+        // `Quiet` reads `Root` through two indirect attributes, `Label` by its second input.
+        subgraph(
+            &mut t,
+            &[
+                node(100, 1, &[55]),
+                node(200, 2, &[201]),
+                indirect(201, 203),
+                indirect(203, 100),
+                node(300, 3, &[55, 301]),
+                indirect(301, 100),
+                node(55, 9, &[]),
+            ],
+        );
+        for (id, name) in [(1, "Root"), (2, "Quiet"), (3, "Label"), (4, "Gone")] {
+            ty(&mut t, id, &format!("StaticBody<ViewBodyAccessor<{name}>, MainThreadFlags>"));
+        }
+        ty(&mut t, 9, "Other");
+        let s = summarize_at(Cursor::new(t), None, 3).expect("summary");
+        let skips = |name: &str| s.views.iter().find(|v| v.name == name).map(|v| v.skips.unwrap_or_default());
+        assert_eq!([skips("Root"), skips("Quiet"), skips("Label"), skips("Gone")], [Some(0), Some(3), Some(1), Some(2)]);
     }
 
     #[test]

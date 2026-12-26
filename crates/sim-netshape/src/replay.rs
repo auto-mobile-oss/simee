@@ -205,6 +205,12 @@ impl<T: Read + Write> Stream for T {}
 /// its status, headers, body (cut at the limit), `ttfb_ms` and `millis`, or an `outcome` saying
 /// why there was none. It never panics on what the network does.
 pub fn send(proxy_port: u16, req: &Request, opts: &Options) -> Flow {
+    send_from(proxy_port, req, opts, &mut |_| ())
+}
+
+/// [`send`], telling `connected` the replay's own port once it reached the proxy, before it sends
+/// anything.
+pub fn send_from(proxy_port: u16, req: &Request, opts: &Options, connected: &mut dyn FnMut(u16)) -> Flow {
     let started = Instant::now();
     let deadline = started + opts.timeout;
     let bytes = req.to_bytes(req.scheme == "http");
@@ -219,7 +225,7 @@ pub fn send(proxy_port: u16, req: &Request, opts: &Options) -> Flow {
         f.millis = started.elapsed().as_millis() as u64;
         f
     };
-    let mut stream = match open(proxy_port, req, deadline, opts) {
+    let mut stream = match open(proxy_port, req, deadline, opts, connected) {
         Ok(s) => s,
         Err(e) => return failed(e),
     };
@@ -264,7 +270,13 @@ pub fn send(proxy_port: u16, req: &Request, opts: &Options) -> Flow {
 
 /// A connection that reaches the origin through the proxy: the proxy itself for plain HTTP, a
 /// `CONNECT` tunnel with TLS inside for HTTPS.
-fn open(proxy_port: u16, req: &Request, deadline: Instant, opts: &Options) -> Result<Box<dyn Stream>, String> {
+fn open(
+    proxy_port: u16,
+    req: &Request,
+    deadline: Instant,
+    opts: &Options,
+    connected: &mut dyn FnMut(u16),
+) -> Result<Box<dyn Stream>, String> {
     let left = || deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
     let mut tcp = TcpStream::connect_timeout(&([127, 0, 0, 1], proxy_port).into(), left())
         .map_err(|e| format!("the device's proxy on port {proxy_port}: {e}"))?;
@@ -272,6 +284,9 @@ fn open(proxy_port: u16, req: &Request, deadline: Instant, opts: &Options) -> Re
     let _ = tcp.set_read_timeout(Some(left().min(Duration::from_millis(250))));
     let _ = tcp.set_write_timeout(Some(left()));
     let _ = tcp.set_nodelay(true);
+    if let Ok(ours) = tcp.local_addr() {
+        connected(ours.port());
+    }
     if req.scheme == "http" {
         return Ok(Box::new(tcp));
     }

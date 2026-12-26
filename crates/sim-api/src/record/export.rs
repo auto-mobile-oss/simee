@@ -19,10 +19,11 @@ use sim_core::redact;
 use sim_recording::recording::Manifest;
 use sim_recording::recording::events::{Event, Flow, LogLine, Sample};
 use sim_recording::recording::har;
-use sim_recording::recording::perfetto_export::{self, Input, Range, Segment};
+use sim_recording::recording::perfetto_export::{self, Input, Range, Segment, Signpost};
 use sim_recording::recording::plan_export;
 use sim_recording::recording::track::TrackReader;
 
+use super::attach::{MAX_BYTES, SIGNPOSTS, SOURCE};
 use super::export_bundle::write_bundle;
 use super::export_mp4::write_mp4;
 use super::export_webm::write_webm;
@@ -301,8 +302,10 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
     if cut {
         warnings.push(format!("truncated:perf: only the first {} rows of the range are in the file", max_rows()));
     }
-    let rows = json!({"events": events.len(), "logs": logs.iter().map(|l| l.1.len()).sum::<usize>(), "flows": flows.len(), "samples": samples.len()});
     let m = job.manifest;
+    let range = job.range.map_or_else(Range::default, |(from_ns, to_ns)| Range { from_ns, to_ns });
+    let signposts = signposts(dir, m, range, &mut warnings);
+    let rows = json!({"events": events.len(), "logs": logs.iter().map(|l| l.1.len()).sum::<usize>(), "flows": flows.len(), "samples": samples.len(), "signposts": signposts.len()});
     let input = Input {
         device: if m.device.name.is_empty() { m.device.id.clone() } else { m.device.name.clone() },
         recording_id: m.id.clone(),
@@ -311,12 +314,38 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
         logs,
         flows,
         samples,
+        signposts,
         attachments: m.attachments.clone(),
         segments: segments(dir),
     };
-    let range = job.range.map_or_else(Range::default, |(from_ns, to_ns)| Range { from_ns, to_ns });
     let bytes = crate::inspect::write_bytes_owner_only(job.out, &perfetto_export::write(&input, range), job.replace)?;
     Ok(Report { bytes, warnings, extra: json!({"rows": rows}) })
+}
+
+/// The signposts of every collection attached to the recording (#3305), those that overlap `range`:
+/// at most [`max_rows`]. A collection that can't be read is a warning, not a failed export.
+fn signposts(dir: &Path, m: &Manifest, range: Range, warnings: &mut Vec<String>) -> Vec<Signpost> {
+    let mut out = Vec::new();
+    for a in m.attachments.iter().filter(|a| a.extra.get(SOURCE).is_some_and(|s| s == SIGNPOSTS)) {
+        let read = || -> Result<Vec<Signpost>, String> {
+            let path = inside(dir, &a.path)?;
+            if std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > MAX_BYTES {
+                return Err(format!("it is over {} MB", MAX_BYTES >> 20));
+            }
+            let trace = sim_core::perfetto::read(&std::fs::read(&path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            Ok(perfetto_export::signposts(&trace, m.clock.origin_mono_ns))
+        };
+        match read() {
+            Ok(rows) => out.extend(rows.into_iter().filter(|s| range.overlaps(s.t, s.end.unwrap_or(s.t)))),
+            Err(e) => warnings.push(format!("unreadable:signposts: {}: {e}", a.path)),
+        }
+    }
+    if out.len() > max_rows() {
+        out.sort_by_key(|s| s.t);
+        out.truncate(max_rows());
+        warnings.push(format!("truncated:signposts: only the first {} rows of the range are in the file", max_rows()));
+    }
+    out
 }
 
 /// `automobile_plan` (#1070): the input events (and app launches) as an AutoMobile plan ([`sim_recording::recording::plan_export`]).

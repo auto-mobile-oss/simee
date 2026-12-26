@@ -157,7 +157,8 @@ const DEFS: &[(&str, &str)] = &[
             bytes_up: number, bytes_down: number, millis: number, status?: number, scheme?: string, path?: string, url?: string,
             protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
             response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
-            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string,
+            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string, replay_of?: number,
+            pid?: number, process?: string, bundle_id?: string, client_port?: number,
             ws_frames?: [@ws_frame], ws_dropped?: number, ws_open?: boolean, ws_next?: number}"#),
     // A request or response body HTTPS inspection kept (#182): `data` is UTF-8 text or base64.
     ("body", r#"{content_type?: string, size: number, truncated: boolean, encoding: "utf8"|"base64", data: string, decoded?: string}"#),
@@ -689,11 +690,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "recording_attach",
-        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: number, t1_ns: number, record_id?: string}, attachments: [object]}",
+        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: number, t1_ns: number, record_id?: string, source?: string}, attachments: [object]}",
     ),
     (
         "recording_export",
-        "{id: string, format: \"har\"|\"perfetto\"|\"automobile_plan\"|\"webm\"|\"mp4\"|\"bundle\", path: string, bytes: number, redacted: boolean, warnings: [string], start_ns?: number, duration_ns?: number, copied?: boolean, audio?: boolean, entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number}}",
+        "{id: string, format: \"har\"|\"perfetto\"|\"automobile_plan\"|\"webm\"|\"mp4\"|\"bundle\", path: string, bytes: number, redacted: boolean, warnings: [string], start_ns?: number, duration_ns?: number, copied?: boolean, audio?: boolean, entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number, signposts: number}}",
     ),
     ("recording_delete", "{deleted: string}"),
     (
@@ -725,7 +726,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "type",
         r#"null|{hardware_keyboard?: string, clipboard_restored?: boolean, settle_ms?: number, note?: string, not_restored?: [string], reason?: string,
-            warning?: string, mode?: "ime"|"ime_keys", keyboard_profile?: string, backend_used?: string, fallback_reason?: string}"#,
+            warning?: string, mode?: "ime"|"ime_keys", keyboard_profile?: string, inserted?: string, backend_used?: string, fallback_reason?: string}"#,
     ),
     // Android's android_keycode (#2437): the keys pressed in order and the path that ran.
     (
@@ -1185,16 +1186,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             errors?: [{pid: number, app: string|null, error: string}], keyboard?: object,
             a11y_focus?: {window: number, node: string}|null, primary_window?: {window: number, app: string|null}|null,
             window_state?: {package: string|null, class: string|null}, foreground_activity?: string|null,
-            screen_identity?: {platform: "android"|"ios", source: "heuristic", confidence: "high"|"medium"|"low", key: string,
-                               components: {bundle_id?: string, navigation_title?: string, selected_tab?: string, modal_class?: string, modal_title?: string,
-                               presentation?: "popover", focused_element_id?: string, keyboard_visible?: boolean}}|null,
+            screen_identity?: {platform: "android"|"ios", source: "heuristic"|"sdk", confidence: "high"|"medium"|"low", key: string,
+                               components: {bundle_id?: string, navigation_route?: string, navigation_title?: string, selected_tab?: string, modal_class?: string, modal_title?: string,
+                               presentation?: string, focused_element_id?: string, keyboard_visible?: boolean}}|null,
             hidden_regions?: [{window: number, bounds: object, reason: string, area_percent: number}],
             suggestions?: [{type: "input"|"toggle"|"scroll"|"navigation"|"action", label: string|null, confidence: number, method: "tap"|"swipe",
                             params: object, window: number, key: string}],
             scope?: {applied: [string], nodes_before: number, nodes_after: number, app?: string, region?: object},
             view?: {name: "automobile"|"raw", display: number, api: number|null}, incomplete?: string, truncation?: [string], sources?: [string],
             covered?: [{window: number, node: string, label: string, bounds: object, by: {window: number, node: string, label: string},
-            nodes: [object], nodes_omitted?: number}], covered_omitted?: number,
+            nodes: [object], nodes_omitted?: number}], covered_omitted?: number, other_displays?: [object],
             supplement?: {merged: boolean, source?: string, reason?: string, window?: number, nodes?: number, package?: string, why?: string},
             windows: [{id: number, kind: string, app: string|null, bounds: object, display: number, layer: number, active: boolean,
             focused: boolean, incomplete?: string, hash: string, root: object|null}], backend_used: "native"|"stock"}"#,
@@ -1309,7 +1310,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "network_shape",
         r#"{profile: @shape, proxy_port: number|null, injected: boolean, inject_mode: "none"|"launchd"|"boot", boot_injected?: boolean,
             reboot_required?: boolean, profile_path?: string,
-            commands?: [string], fail?: @net_fail, dns_flushed?: boolean}"#,
+            commands?: [string], fail?: @net_fail, dns_flushed?: boolean, warnings?: [string]}"#,
     ),
     (
         "network_state",
@@ -1346,13 +1347,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("network_release", r#"{released: string, breakpoint: string, stage: "request"|"response", edited: boolean, held_ms: number}"#),
     (
         "network_replay",
-        "{flow: number, method: string, url: string, protocol: string, status: number|null, status_text: string|null, outcome: string,
+        "{flow: number, new_flow: number|null, method: string, url: string, protocol: string, status: number|null, status_text: string|null, outcome: string,
             error: string|null, millis: number, ttfb_ms: number|null, request_body_size: number, response_headers: [[string]],
             response_body_size: number|null, content_type: string|null, response_body: @body|null, trailers_dropped: number}",
     ),
     (
         "network_inspect",
-        r#"{inspecting: boolean, proxy_port?: number, guest_proxy?: string, ca?: {subject: string, sha256: string, not_after: number,
+        r#"{inspecting: boolean, proxy_port?: number, guest_proxy?: string, ca?: {label: string, subject: string, sha256: string, not_after: number,
             certificate: string}, trust?: string, trust_note?: string, body_limit?: number, was_inspecting?: boolean,
             ca_removed?: boolean, proxy_cleared?: boolean, recovered?: boolean, note?: string}"#,
     ),
@@ -1620,7 +1621,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("network_env", "{*: string}"),
     ("console", "[string]"),
     ("battery", "{level: number, ac: boolean, status: string, health: string, present: boolean}"),
-    ("cellular", "{voice: string|null, data: string|null}"),
+    ("cellular", "{voice: string|null, data: string|null, rssi?: number}"),
     ("phone_call", r#"[{direction: "inbound"|"outbound", number: string, state: string}]"#),
     (
         "audio_event",

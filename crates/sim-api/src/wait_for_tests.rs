@@ -158,3 +158,14 @@ fn a_read_without_the_apps_window_does_not_show_that_an_element_is_gone() {
         assert!(r["reason"].as_str().is_some_and(|w| w.contains("without its elements")), "{r}");
     }
 }
+
+#[test]
+fn with_no_selector_only_an_element_on_screen_counts() {
+    // #5135: the screen is 2000 px high.
+    let at = |y: i32| node("t", "text", "Done", [0, y, 300, 50], json!({"focused": true, "native": {"flags": ["visible_to_user"]}}));
+    for ask in [json!({"for": "text_equals", "text": "Done", "timeout_ms": 0}), json!({"for": "focused", "timeout_ms": 0})] {
+        let r = wait(&mut Fake::showing([screen(vec![at(5000)])]), ask.clone());
+        assert_eq!(r["matched"], json!(false), "{r}");
+        assert_eq!(wait(&mut Fake::showing([screen(vec![at(500)])]), ask)["matched"], json!(true));
+    }
+}

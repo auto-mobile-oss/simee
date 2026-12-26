@@ -6,7 +6,8 @@
 //! (`sim_a11y::screen`'s fingerprint and name). [`Graph::see`] finds the screen it is: the same
 //! fingerprint, or the same title on the same activity, since a screen's bars change while its
 //! title stays. A screen's id is its name, with ` (2)` after it when another screen took that name.
-//! Every name is a guess from what the screen shows, never the app's own route.
+//! A name is a guess from what the screen shows, or the app's own route when its AutoMobile SDK
+//! reports one (#4553): two routes are two screens, however alike they look.
 //!
 //! **Transitions.** [`Graph::record`] keeps the call that led from one screen to another, as it can
 //! be sent again: a point on the screen becomes the element there ([`selector_at`]). Text that was
@@ -72,10 +73,21 @@ pub fn sight(frame: &ObserveFrame) -> Option<Sighting> {
             (name.name, name.source) = (t.to_owned(), source);
         }
     }
+    if let Some(route) = screen::sdk_route_of(frame) {
+        (name.name, name.source) = (route.to_owned(), NameSource::SdkRoute);
+    }
     // A window nobody titled is called by its component.
     let title = window.title.as_deref().map(str::trim).filter(|t| !t.is_empty() && !t.contains('/'));
     let window = title.filter(|_| frame.platform == "android" && !titled(name.source)).map(str::to_owned);
     Some(Sighting { app, name: name.name, source: name.source, print: screen::fingerprint(&root), activity, window })
+}
+
+/// Whether `now` may still have the route of the screen `before` it: an app's SDK sends its routes some
+/// time after it draws, so a screen that looks different under the same route may be the next one.
+pub fn route_may_lag(before: &Sighting, now: &Sighting) -> bool {
+    (before.source, now.source) == (NameSource::SdkRoute, NameSource::SdkRoute)
+        && (&before.app, &before.name) == (&now.app, &now.name)
+        && !screen::same_screen(&before.print, &now.print)
 }
 
 /// Whether `text` is the shell's (SpringBoard's), over another app: a permission prompt is over
@@ -155,7 +167,7 @@ pub struct Graph {
 
 /// Whether a title is one the app put on the screen: what a changed bar can't move.
 fn titled(source: NameSource) -> bool {
-    matches!(source, NameSource::User | NameSource::PaneTitle | NameSource::Title)
+    matches!(source, NameSource::User | NameSource::SdkRoute | NameSource::PaneTitle | NameSource::Title)
 }
 
 impl Graph {
@@ -176,7 +188,11 @@ impl Graph {
     pub fn find(&self, s: &Sighting) -> Option<&str> {
         let looks = |k: &&String| {
             let screen = &self.screens[*k];
-            screen.activity == s.activity && screen.window == s.window && screen.prints.iter().any(|p| screen::same_screen(p, &s.print))
+            let routes = (s.source, screen.source) == (NameSource::SdkRoute, NameSource::SdkRoute);
+            !routes
+                && screen.activity == s.activity
+                && screen.window == s.window
+                && screen.prints.iter().any(|p| screen::same_screen(p, &s.print))
         };
         let named = |k: &&String| {
             let screen = &self.screens[*k];
@@ -211,6 +227,10 @@ impl Graph {
             first_seen_ms: now_ms,
             last_seen_ms: now_ms,
         });
+        // Seen before its app said its route: it is that route's now, and a look-alike is another's.
+        if s.source == NameSource::SdkRoute && screen.source != s.source {
+            (screen.title, screen.source) = (s.name.clone(), s.source);
+        }
         if !screen.prints.iter().any(|p| screen::same_screen(p, &s.print)) {
             if screen.prints.len() == MAX_PRINTS {
                 screen.prints.remove(0);
