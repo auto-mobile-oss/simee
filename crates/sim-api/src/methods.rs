@@ -504,7 +504,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `script` or `demo`, on the take's own clock, so frame `i` is at `i / fps` and a take is the same on any host and any run, down to the MP4's bytes where OpenH264 encodes it (one encoder thread, so the host's core count can't change the slices; VideoToolbox's bytes are its own). Each step \
          is applied at its planned time over its own duration and ease, starting from the scene `scene_set` keeps (which a take leaves as it \
          is); each frame is `scene_render`'s picture of `device` at that moment (studio light, no environment). `output` is `{path?, \
-         frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|gpu|software), codec?(h264|hevc_main10|prores_4444|prores_4444_xq), \
+         frames_dir?, fps?(30, at most 120), width?(1280), height?(800), renderer?(auto|gpu|software), codec?(h264|hevc_main10|prores_4444|prores_4444_xq), \
          bitrate?, crf?, supersample?(1 to 4, 2), png_depth?(8|16)}`: `path` an H.264 .mp4 (VideoToolbox on macOS, \
          OpenH264 on Linux and Windows builds with the `openh264` feature; without one the answer is `unsupported`), `frames_dir` a PNG \
          sequence (`frame-000001.png`, ...), either or both. Master output (#3004): `bitrate` is the video's average in bits per second (100000 to \
@@ -922,7 +922,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          hangs (the longest main-thread stalls with the stack that ran in each), window (one stretch: its busiest functions, threads and hangs) \
          or frames (Android: late frames with what took their time, FrameTimeline's reasons, the garbage collector's share; each part says \
          `unavailable` and why where the trace has none). Reads a Perfetto trace or an Instruments recording (a Mac with xctrace) by `id`; \
-         from_ms/to_ms count from the trace's start; limit is 20 rows by default and at most 100, depth 6 (at most 24), hang_ms 100, refresh_hz 60; answers are bounded (20 children a node, 256 MiB of trace). \
+         from_ms/to_ms count from the trace's start; limit is 20 rows by default and at most 100, depth 6 (at most 24), hang_ms 100, refresh_hz the recorded display's (60 where the record has none); answers are bounded (20 children a node, 256 MiB of trace). \
          One path (the stored file): no stock tool reads one, so `backend` does not apply",
     ),
     (

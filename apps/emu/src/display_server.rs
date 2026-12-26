@@ -32,14 +32,15 @@ use std::time::{Duration, Instant};
 
 use emu_hvf::SharedMap;
 use emu_proto::frame_trace::{self, Stage};
-use emu_vmm::display::{FrameStore, ReadCounts, SharedSurface};
+use emu_vmm::display::{FrameStore, ReadCounts, SharedSurface, frame_interval};
 use sim_core::gesture::Phase;
 use sim_core::pixels::{downscale_factor, downscale_into, downscaled_size};
 use sim_core::rotation::Rotation;
 use sim_core::stream::{FrameHeader, Input, Record, ring};
 
-/// The shortest time between two frames to one client unless it asks otherwise (`fps <n>`):
-/// 16 ms, so 60 Hz content goes out frame for frame. A frame posted after a quiet spell goes out
+/// The shortest time between two frames to one client unless it asks otherwise (`fps <n>`), for a display
+/// up to 60 Hz: 16 ms, so 60 Hz content goes out frame for frame. A faster display's frames go out as
+/// often as it refreshes ([`frame_interval`]). A frame posted after a quiet spell goes out
 /// at once; under a steady stream each goes out at most one interval after the last.
 const DEFAULT_INTERVAL: Duration = Duration::from_millis(16);
 /// The rates a client may ask for with `fps <n>`.
@@ -223,9 +224,9 @@ impl Wants {
         self.leases.lock().unwrap_or_else(|e| e.into_inner()).remove(&seq);
     }
 
-    fn interval(&self) -> Duration {
+    fn interval(&self, display: &FrameStore) -> Duration {
         match self.fps.load(Ordering::Relaxed) {
-            0 => DEFAULT_INTERVAL,
+            0 => frame_interval(display.vsync_hz()),
             fps => Duration::from_secs(1) / fps,
         }
     }
@@ -426,7 +427,7 @@ fn frames(mut out: Stream, display: &FrameStore, wants: &Wants, stop: &AtomicBoo
             continue;
         }
         frame_trace::mark_lane(lane, n, Stage::Woken);
-        let interval = wants.interval();
+        let interval = wants.interval(display);
         if let Some(left) = tat.and_then(|t| t.checked_sub(interval / 2)).and_then(|t| t.checked_duration_since(Instant::now())) {
             std::thread::sleep(left);
         }
@@ -2037,9 +2038,12 @@ mod tests {
             assert_eq!(parse_fps(bad), None, "{bad}");
         }
         let w = Wants::default();
-        assert_eq!(w.interval(), DEFAULT_INTERVAL);
+        let store = FrameStore::default();
+        assert_eq!(w.interval(&store), DEFAULT_INTERVAL);
+        store.set_vsync_hz(120.0);
+        assert_eq!(w.interval(&store), Duration::from_millis(8), "every frame of a 120 Hz display");
         w.fps.store(120, Ordering::Relaxed);
-        assert_eq!(w.interval(), Duration::from_secs(1) / 120);
+        assert_eq!(w.interval(&store), Duration::from_secs(1) / 120);
         // A client asking for 10 fps of 60 Hz content gets about every sixth frame, the newest
         // each time; the first goes out at once. The line isn't `sim_core::stream`'s, so a
         // stream that doesn't send it is unchanged.
