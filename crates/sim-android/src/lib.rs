@@ -39,6 +39,7 @@ pub mod install;
 pub mod keystore;
 pub mod listing;
 pub mod logcat;
+pub mod loss;
 pub mod malloc_debug;
 pub mod mem;
 pub mod mem_wedge;
@@ -130,6 +131,8 @@ pub struct Android {
     /// The deadlines of the adb this hands out ([`Device::adb`], [`Device::adb_stock`]); production
     /// keeps the defaults, a test shortens the waits it would otherwise sit through.
     pub adb_deadlines: apps::Deadlines,
+    /// Where lost devices' incidents are kept, in place of `incidents` in simee's state directory.
+    pub incident_dir: Option<PathBuf>,
 }
 
 impl Default for Android {
@@ -208,10 +211,12 @@ fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<
 /// Waits for an emulator this process started and booted, on a thread of its own, so it is reaped
 /// the moment it exits (#1462). Unreaped, it stays a zombie of a long-lived caller (the desktop,
 /// `simee serve`), which signal 0 still finds: a shutdown waited out its whole 15 s for a process
-/// that had exited at once, then said it was still running.
-fn reap_when_done(mut child: std::process::Child) {
+/// that had exited at once, then said it was still running. An exit simee didn't ask for is
+/// reported as a loss (#2469).
+fn reap_when_done(mut child: std::process::Child, watch: loss::Watch) {
     let spawned = std::thread::Builder::new().name("simee-emu-reaper".into()).spawn(move || {
-        let _ = child.wait();
+        let status = child.wait().ok();
+        watch.exited(child.id(), status);
     });
     // No thread: the child is dropped unreaped, as before.
     drop(spawned);
@@ -436,6 +441,7 @@ impl Android {
             settings_agent_dex: None,
             settle_every: None,
             adb_deadlines: apps::Deadlines::default(),
+            incident_dir: None,
         }
     }
 
@@ -449,6 +455,7 @@ impl Android {
             settings_agent_dex: None,
             settle_every: None,
             adb_deadlines: apps::Deadlines::default(),
+            incident_dir: None,
         }
     }
 
@@ -2045,11 +2052,13 @@ impl Device {
         let deadline = crate::clock::now(crate::clock::Scope::Wait) + timeout;
         let log_dir = emu_avd::state_dir(&avd.dir);
         let log_path = log_dir.join("emu.log");
+        let watch = android.watch(&self.info.udid, log_dir.clone());
         let mut child = None;
         let mut tail = None;
         if self.running.is_none() {
             launching()?;
             emu_avd::private::private_dir(&log_dir).map_err(|e| format!("{}: {e}", log_dir.display()))?;
+            watch.left_behind();
             let log = emu_avd::private::private_file(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
             // Truncated just now: this launch's output starts at offset 0.
             tail = Some(LogTail::new(&log_path));
@@ -2111,7 +2120,8 @@ impl Device {
                     match probe(&r, asked, ADB_PROBE_LIMIT, logged_boot) {
                         Probe::Booted => {
                             if let Some(c) = child.take() {
-                                reap_when_done(c);
+                                watch.booted(c.id());
+                                reap_when_done(c, watch.clone());
                             }
                             // Booted: one look for an "isn't responding" dialog (#2403), which a starved
                             // first boot can leave over the screen, taking every input.
@@ -2185,9 +2195,11 @@ impl Device {
     /// Asks the emulator to quit (console `kill`) and waits for it to go.
     pub fn shutdown(&self) -> Result<(), String> {
         let r = self.running()?;
+        let stopping = || self.state_dir().iter().for_each(|dir| loss::stopping(dir));
         // Windows has no SIGINT to send another process: the stock emulator gets the console's
         // `kill` too (the session authenticates with the user's console token).
         if r.simee || cfg!(windows) {
+            stopping();
             // `kill` closes the session after its reply, so the reply may be cut short.
             let _ = console::send(r.console_port, &["kill".into()]);
         } else {
@@ -2200,6 +2212,7 @@ impl Device {
                     self.info.name, r.pid
                 ));
             }
+            stopping();
             Command::new("kill").args(["-INT", &r.pid.to_string()]).status().map_err(|e| format!("kill: {e}"))?;
         }
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -5866,6 +5879,35 @@ esac
             sleep(Duration::from_millis(25));
         };
         assert!(gone, "pid {pid} exited but was never reaped");
+    }
+
+    /// #2469: an emulator that exits on its own after its boot is an incident with its exit code and
+    /// log, once.
+    #[test]
+    fn a_booted_emulator_that_exits_by_itself_is_an_incident() {
+        let mut f = fixture("lost");
+        f.android.incident_dir = Some(f.root.join("incidents"));
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        fake_adb(&f);
+        let d = f.android.device("phone").expect("stopped");
+        let _fake = fake_emulator(&f.android, "phone");
+        let script = "echo 'emu: boot completed in 0.1s'; sleep 0.3; echo 'emu: host is out of memory'; exit 3";
+        d.boot_with(&f.android, Duration::from_secs(30), sh(script)).expect("boots");
+        let store = f.android.incidents().expect("a directory");
+        let start = Instant::now();
+        let all = loop {
+            let all = store.list(Some("phone"), None).expect("list");
+            if !all.is_empty() || start.elapsed() > Duration::from_secs(10) {
+                break all;
+            }
+            sleep(Duration::from_millis(25));
+        };
+        let [lost] = all.as_slice() else { panic!("one incident: {all:?}") };
+        assert_eq!(lost.detection, sim_core::broker::incident::Detection::WatchedProcessExit);
+        assert_eq!(lost.process_exit.as_ref().and_then(|e| e.code), Some(3));
+        assert!(lost.output_tail.as_deref().is_some_and(|t| t.ends_with("emu: host is out of memory")), "{lost:?}");
+        f.android.sweep_lost([&d]);
+        assert_eq!(store.list(Some("phone"), None).expect("list").len(), 1, "a listing finds nothing left to report");
     }
 
     /// #1553: the launcher makes `<avd>/simee` before emu does (for `emu.log`): the user's alone,
