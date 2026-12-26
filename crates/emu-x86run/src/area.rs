@@ -346,9 +346,7 @@ impl Area {
         area.put(own::SECOND, area.second.ptr() as u64);
         area.put32(own::X87_TRACKED, tracks_x87.into());
         area.hold_interrupt(true);
-        // What a `ret` with no call left finds, again and again: the stub puts rsp back.
-        // SAFETY: a word near the end of the return stack.
-        unsafe { (area.here.top as *mut u64).write(enter::underflow() as u64) };
+        area.put_bottom(enter::underflow());
         area.reset_returns();
         // The jump caches hold zeros, which are an address in entry 0.
         for table in std::iter::once(None).chain((0..VIEWS).map(Some)) {
@@ -1027,6 +1025,12 @@ impl Area {
     /// Empties the stack of return addresses: a `ret` then looks its target up.
     pub fn reset_returns(&mut self) {
         self.put(own::RETURN_SP, self.here.top as u64);
+    }
+
+    /// What a `ret` with no call left finds, again and again: the stub puts rsp back.
+    pub(crate) fn put_bottom(&mut self, stub: usize) {
+        // SAFETY: a word near the end of the return stack, which only this thread uses.
+        unsafe { (self.here.top as *mut u64).write(stub as u64) };
     }
 
     /// Whether an interrupt waits for RFLAGS.IF: then the interpreter runs the STI or SYSRET that sets it. Until this is first called

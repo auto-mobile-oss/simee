@@ -12,6 +12,7 @@ mod irq;
 mod link;
 mod mailbox;
 mod mmu;
+mod passed;
 mod smc;
 mod smp;
 mod spent;
@@ -402,6 +403,9 @@ pub struct Counters {
     /// With `EMU_X86_CHECK` and several vCPUs: blocks that differed from the interpreter, which another vCPU's store explains. Their next
     /// runs had the memory to themselves, and agreed.
     pub rechecked: u64,
+    /// With `EMU_X86_CHECK=N`: how often a block that was through with its N runs had to be looked up at an exit, because it or the one
+    /// before it isn't through on every vCPU yet, so that the exit can't be linked. The runs in `checked` are never linked either.
+    pub unlinked: u64,
     /// Where its time went. With `EMU_X86_COUNT=1` also what is too frequent to read a clock for each time.
     pub spent: Spent,
 }

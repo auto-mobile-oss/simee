@@ -156,6 +156,10 @@ impl Area {
         match self.never {}
     }
 
+    pub fn run_alone(&mut self, _code: &CodeMemory, _memory: &Memory, _blocks: &dyn Blocks, _at: Block) -> Left {
+        match self.never {}
+    }
+
     pub fn run_known(&mut self, _code: &CodeMemory, _memory: &Memory, _blocks: &dyn Blocks) -> Option<Left> {
         match self.never {}
     }

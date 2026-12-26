@@ -21,6 +21,7 @@ use crate::check::{Checks, Trace, Verdict};
 use crate::count::{Why, wanted};
 use crate::mailbox::request;
 use crate::mmu::Bus;
+use crate::passed::Passed;
 use crate::spent::Part;
 use crate::vcpu::{DR7_ENABLED, Plain, Vcpu};
 use crate::{Inner, Registers};
@@ -51,8 +52,10 @@ pub(crate) struct Translator {
     /// By vCPU.
     areas: Box<[Slot]>,
     pub cpu: HostCpu,
-    /// `EMU_X86_CHECK`: how many of a block's runs are checked. 0: that is off.
+    /// `EMU_X86_CHECK`: how many of a block's runs are checked on each vCPU. 0: that is off.
     pub check: u32,
+    /// The blocks that had them.
+    passed: Passed,
     /// While blocks are checked: what each copy is of, for a report.
     copies: Mutex<HashMap<u32, Key>>,
 }
@@ -74,6 +77,7 @@ impl Translator {
             areas: (0..cpus).map(area).collect::<Result<_, _>>()?,
             cpu: HostCpu { count: wanted(), ..HostCpu::default() },
             check,
+            passed: Passed::new(cpus),
             copies: Mutex::default(),
         })
     }
@@ -199,12 +203,20 @@ impl Blocks for Found<'_, '_> {
     }
 }
 
-/// How a checked block did so far.
+/// How a checked block did so far on this vCPU.
 #[derive(Clone, Copy, Default)]
 struct Runs {
+    /// The runs that were compared.
     count: u32,
     /// How many of its next runs have the guest's memory to themselves.
     alone: u32,
+}
+
+impl Runs {
+    /// Whether it runs unchecked from now on. It stays so.
+    fn are_enough(self, check: u32) -> bool {
+        self.count >= check && self.alone == 0
+    }
 }
 
 /// So many follow one that another vCPU may have spoiled.
@@ -312,7 +324,7 @@ impl Vcpu<'_> {
             }
             Err(None) => return self.interpret(),
         };
-        if code.translator.check != 0 {
+        if code.translator.check != 0 && !self.is_through(code, block.id) {
             return self.checked(code, block, &place);
         }
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
@@ -326,6 +338,26 @@ impl Vcpu<'_> {
         }
         let left = self.start(code, block);
         self.go_on(left)
+    }
+
+    /// With `EMU_X86_CHECK`: whether `block` had all of its checked runs on this vCPU. Then it may be in the jump cache, and what it calls
+    /// may return to it. An exit is linked only between blocks that had them on every vCPU ([`Passed`]): else the vCPU forgets where it
+    /// came from.
+    #[cold]
+    fn is_through(&mut self, code: Code<'_>, block: BlockId) -> bool {
+        let Translator { check, passed, .. } = code.translator;
+        if !self.ahead.checked.get(&block.0).is_some_and(|runs| runs.are_enough(*check)) {
+            return false;
+        }
+        if let Some((from, _)) = self.ahead.from {
+            // Another block may have had its place there meanwhile.
+            passed.add(block, self.bus.cpu);
+            if !passed.everywhere(from) || !passed.everywhere(block) {
+                self.ahead.from = None;
+                self.bus.counters.unlinked += 1;
+            }
+        }
+        true
     }
 
     /// Has an exit go straight to its block from now on, or from when there are more of them ([`Cache::link`]), or it was taken often: a
@@ -400,9 +432,6 @@ impl Vcpu<'_> {
     /// From the block that the jump cache has for RIP, if it has one. Finding it says nothing about `Cache::removals`, which stays
     /// as it was.
     fn start_known(&mut self, code: Code<'_>) -> Option<Left> {
-        if code.translator.check != 0 {
-            return None;
-        }
         let inside = self.bus.inside.take().expect("the loop goes in");
         let left = self.enter(code, &inside, |area, found| area.run_known(&code.translator.code, &code.inner.memory, found));
         self.bus.inside = Some(inside);
@@ -427,23 +456,20 @@ impl Vcpu<'_> {
         left
     }
 
-    /// One block, compared with what the interpreter makes of it. It leaves at its end: nothing leads out of it.
+    /// One block, compared with what the interpreter makes of it. It leaves at its end: nothing leads out of it, as it isn't linked before
+    /// it is through ([`Vcpu::is_through`]), and [`Area::run_alone`] sees to the rest.
     ///
     /// Another vCPU's store between the two looks like a mistake. So with several, one that differs is only counted, and the block's
     /// next runs keep the others out: they have to agree.
     #[cold]
     fn checked(&mut self, code: Code<'_>, block: Block, place: &Place) -> Result<(), Stop> {
+        (self.ahead.from, self.ahead.missed) = (None, false);
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
-        area.reset_returns();
         // A block whose instruction goes on in the next page looks for that page's number.
         if let Some(id) = self.bus.inside.as_ref().and_then(|i| code.translator.cache.page_of(i, block)) {
             area.set_page(&place.key, place.entry, id);
         }
-        let runs = self.ahead.checked.entry(block.id.0).or_default();
-        let check = runs.count < code.translator.check;
-        let alone = check && runs.alone != 0;
-        runs.count = runs.count.saturating_add(1);
-        runs.alone -= u32::from(alone);
+        let alone = self.ahead.checked.get(&block.id.0).is_some_and(|runs| runs.alone != 0);
         // It is out of the bus's hands meanwhile: it stays inside, or `block` might not be there afterwards.
         let inside = self.bus.inside.take().expect("the loop goes in");
         let ran = if alone {
@@ -452,53 +478,54 @@ impl Vcpu<'_> {
             let inside = stopped.enter().expect("a vCPU's step");
             // Unless it went away before the others stopped.
             let block = code.translator.cache.find(&inside, &place.key);
-            let ran = block.and_then(|block| self.compared(code, &inside, block, true));
+            let ran = block.and_then(|block| self.compared(code, &inside, block).map(|ran| (block, ran)));
             drop(inside);
             drop(stopped);
             self.bus.enter();
             ran
         } else {
-            let ran = self.compared(code, &inside, block, check);
+            let ran = self.compared(code, &inside, block);
             self.bus.inside = Some(inside);
-            ran
+            ran.map(|ran| (block, ran))
         };
         self.bus.settle();
-        let Some((left, verdict)) = ran else { return Ok(()) };
-        if let Some(verdict) = &verdict {
-            self.ahead.checks.add(verdict);
-            self.bus.counters.checked += 1;
-            if let Verdict::Partly(why) = verdict {
-                self.bus.counters.checked_in_part += 1;
-                self.bus.counters.in_part[*why as usize] += 1;
-            }
+        // One that didn't run doesn't count.
+        let Some((block, (left, verdict))) = ran else { return Ok(()) };
+        self.ahead.checks.add(&verdict);
+        self.bus.counters.checked += 1;
+        if let Verdict::Partly(why) = &verdict {
+            self.bus.counters.checked_in_part += 1;
+            self.bus.counters.in_part[*why as usize] += 1;
         }
-        if let Some(Verdict::Wrong(wrong)) = &verdict {
+        let runs = self.ahead.checked.entry(block.id.0).or_default();
+        runs.count = runs.count.saturating_add(1);
+        runs.alone = runs.alone.saturating_sub(alone.into());
+        if let Verdict::Wrong(wrong) = &verdict {
             assert!(!alone && code.inner.mail.len() > 1, "{wrong}");
             self.bus.counters.rechecked += 1;
-            self.ahead.checked.entry(block.id.0).or_default().alone = ALONE;
+            // Also after the last of its runs: it isn't through before these agree.
+            runs.alone = ALONE;
         }
-        match left {
-            Left::Miss { .. } | Left::Interpret => self.interpret(),
-            Left::Exception(e) => deliver(self.regs.get_mut(), &mut self.bus, Event::Exception(e)),
-            Left::NoBlock { .. } | Left::Request => Ok(()),
+        if runs.are_enough(code.translator.check) {
+            code.translator.passed.add(block.id, self.bus.cpu);
         }
+        self.go_on(left)
     }
 
-    /// Runs `block`, and says whether it did what the interpreter does, if that is to be checked. `None` when it wasn't run, as it may
-    /// be gone.
-    fn compared(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block, check: bool) -> Option<(Left, Option<Verdict>)> {
-        let trace = check.then(|| Trace::new(self.regs.get(), &mut self.bus));
+    /// Runs `block`, and says whether it did what the interpreter does. `None` when it wasn't run, as it may be gone.
+    fn compared(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block) -> Option<(Left, Verdict)> {
+        let trace = Trace::new(self.regs.get(), &mut self.bus);
         // It may have found that a page is another one by now.
         self.pass_on();
         if self.bus.has_unsettled() {
             return None;
         }
         let pc = self.regs.get().rip;
-        let left = self.start_inside(code, inside, block);
-        let verdict = trace.map(|t| match t.compare(self.regs.get(), self.bus.memory, &left) {
-            Verdict::Wrong(wrong) => Verdict::Wrong(format!("{wrong}\n{}", self.shown(code, inside, block, pc, t.fault()))),
+        let left = self.enter(code, inside, |area, found| area.run_alone(&code.translator.code, &code.inner.memory, found, block));
+        let verdict = match trace.compare(self.regs.get(), self.bus.memory, &left) {
+            Verdict::Wrong(wrong) => Verdict::Wrong(format!("{wrong}\n{}", self.shown(code, inside, block, pc, trace.fault()))),
             verdict => verdict,
-        });
+        };
         Some((left, verdict))
     }
 
@@ -725,6 +752,165 @@ mod tests {
         let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu)));
         let said = again.expect_err("nobody else ran");
         assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("register 0: 2 interpreted, 1 generated")), "{said:?}");
+    }
+
+    /// The last of its runs differed. It isn't through with that: the next ones have to agree, or this wouldn't be noticed.
+    #[test]
+    fn a_block_whose_last_checked_run_differed_is_checked_on() {
+        const AT: u64 = 0x8_0000;
+        let mut r = Rig::new(2);
+        r.inner.translator = Some(Translator { check: 4, ..Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator") });
+        // mov eax, 1; ret
+        assert!(r.inner.memory.write(AT, &[0xb8, 1, 0, 0, 0, 0xc3]));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        let run = |cpu: &mut Vcpu<'_>| {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[4]) = (AT, 0x9_0800);
+            assert!(cpu.translated(code).is_ok());
+            (cpu.bus.counters.checked, cpu.bus.counters.rechecked)
+        };
+        assert_eq!([1, 2, 3].map(|_| run(&mut cpu)), [(1, 0), (2, 0), (3, 0)]);
+        // Behind the cache's back.
+        assert!(r.inner.memory.write(AT + 1, &[2]));
+        assert_eq!(run(&mut cpu), (4, 1));
+        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu)));
+        assert!(again.is_err(), "nobody else ran");
+    }
+
+    /// Five blocks that lead to each other in every way: a call to another page, a return, an indirect jump, and a jump in a page.
+    struct Round {
+        rig: Rig,
+    }
+
+    impl Round {
+        const CALL: u64 = 0x8_0000;
+        const JUMP: u64 = Self::CALL + 5;
+        const CALLED: u64 = 0x8_1000;
+        const THERE: u64 = 0x8_2000;
+        const LAST: u64 = Self::THERE + 0x80;
+        const BLOCKS: u64 = 5;
+        /// More than a link waits for.
+        const MANY: usize = 4 * TAKEN as usize;
+
+        fn new(cpus: usize, check: u32) -> Round {
+            let mut rig = Rig::new(cpus);
+            let translator = Translator::new(rig.inner.decodes, 1 << 20, 256, cpus).expect("a translator");
+            rig.inner.translator = Some(Translator { check, ..translator });
+            for (at, bytes) in [
+                // call CALLED; jmp rsi
+                (Self::CALL, &[0xe8, 0xfb, 0x0f, 0, 0, 0xff, 0xe6][..]),
+                // inc eax; ret
+                (Self::CALLED, &[0xff, 0xc0, 0xc3]),
+                // jmp LAST
+                (Self::THERE, &[0xeb, 0x7e]),
+                // inc eax; ret, to 0
+                (Self::LAST, &[0xff, 0xc0, 0xc3]),
+            ] {
+                assert!(rig.inner.memory.write(at, bytes));
+            }
+            Round { rig }
+        }
+
+        fn cpu(&self, n: usize) -> Vcpu<'_> {
+            Vcpu::new(&self.rig.inner, n, &self.rig.devices, kernel())
+        }
+
+        /// Goes round `times` times from `from`. Answers what the last time left in RAX, and how often it went into translated code.
+        fn go(&self, cpu: &mut Vcpu<'_>, from: u64, times: usize) -> (u64, u64) {
+            let code = self.rig.inner.code().expect("a translator");
+            let mut last = (0, 0);
+            cpu.bus.enter();
+            for _ in 0..times {
+                let before = cpu.bus.counters.entries;
+                let s = cpu.regs.get_mut();
+                (s.rip, s.gpr[0], s.gpr[4], s.gpr[6]) = (from, 0, 0x9_0800, Self::THERE);
+                for _ in 0..40 {
+                    assert!(cpu.translated(code).is_ok());
+                    if cpu.regs.get().rip == 0 {
+                        break;
+                    }
+                }
+                assert_eq!(cpu.regs.get().rip, 0, "it doesn't get to the end");
+                last = (cpu.regs.get().gpr[0], cpu.bus.counters.entries - before);
+            }
+            // Others may have to wait for it, and all are on this thread.
+            cpu.bus.inside = None;
+            last
+        }
+    }
+
+    /// Each block runs checked so many times and then unchecked, and leads straight to the next one.
+    #[test]
+    fn blocks_are_linked_after_their_checked_runs() {
+        let round = Round::new(1, 3);
+        let mut cpu = round.cpu(0);
+        assert_eq!(round.go(&mut cpu, Round::CALL, Round::MANY), (2, 1), "all of it, without coming out");
+        assert_eq!(cpu.bus.counters.checked, 3 * Round::BLOCKS);
+        assert_eq!(cpu.bus.counters.rechecked + cpu.bus.counters.checked_in_part, 0);
+        assert_eq!(round.go(&mut cpu, Round::CALL, 1), (2, 1));
+        assert_eq!(cpu.bus.counters.checked, 3 * Round::BLOCKS);
+
+        // With every run checked nothing is ever linked.
+        let round = Round::new(1, u32::MAX);
+        let mut cpu = round.cpu(0);
+        assert_eq!(round.go(&mut cpu, Round::CALL, Round::MANY), (2, Round::BLOCKS));
+        assert_eq!(cpu.bus.counters.checked, Round::MANY as u64 * Round::BLOCKS);
+        assert_eq!(cpu.bus.counters.unlinked, 0, "none was through");
+    }
+
+    /// A link is for every vCPU, and the second one hasn't checked anything when the first is through.
+    #[test]
+    fn a_link_waits_until_both_blocks_were_checked_on_every_vcpu() {
+        let round = Round::new(2, 3);
+        let (mut first, mut second) = (round.cpu(0), round.cpu(1));
+        let (rax, entries) = round.go(&mut first, Round::CALL, Round::MANY);
+        assert_eq!((rax, first.bus.counters.checked), (2, 3 * Round::BLOCKS));
+        // The jump cache is its own, so the indirect jump goes on in the next block.
+        assert_eq!(entries, Round::BLOCKS - 1, "an exit was linked");
+        let unlinked = first.bus.counters.unlinked;
+        assert!(unlinked >= 3 * (Round::MANY as u64 - 4), "{unlinked}");
+
+        assert_eq!(round.go(&mut second, Round::CALL, Round::MANY), (2, 1), "both are through");
+        assert_eq!(second.bus.counters.checked, 3 * Round::BLOCKS, "a block ran unchecked");
+        assert_eq!(second.bus.counters.rechecked + second.bus.counters.checked_in_part, 0);
+        assert_eq!(round.go(&mut first, Round::CALL, 1), (2, 1), "the links are the first one's too");
+        assert_eq!((first.bus.counters.checked, first.bus.counters.unlinked), (3 * Round::BLOCKS, unlinked));
+    }
+
+    /// The blocks that it leads to are through, and in the jump cache.
+    #[test]
+    fn a_checked_run_ends_where_its_block_does() {
+        let round = Round::new(1, 3);
+        let mut cpu = round.cpu(0);
+        for from in [Round::THERE, Round::JUMP] {
+            round.go(&mut cpu, from, Round::MANY);
+        }
+        assert_eq!(cpu.bus.counters.checked, 3 * 3);
+        // The call and what it calls, which returns to one of them.
+        assert_eq!(round.go(&mut cpu, Round::CALL, Round::MANY), (2, 1));
+        assert_eq!(cpu.bus.counters.checked, 3 * Round::BLOCKS);
+        assert_eq!(cpu.bus.counters.rechecked + cpu.bus.counters.checked_in_part, 0);
+    }
+
+    /// It has a new number, and nothing leads to it.
+    #[test]
+    fn a_block_that_is_translated_again_is_checked_again() {
+        let round = Round::new(1, 3);
+        let mut cpu = round.cpu(0);
+        assert_eq!(round.go(&mut cpu, Round::CALL, Round::MANY), (2, 1));
+        let before = cpu.bus.counters;
+        assert_eq!((before.blocks, before.checked), (Round::BLOCKS, 3 * Round::BLOCKS));
+        // add eax, 2; ret
+        let s = cpu.regs.get().clone();
+        cpu.bus.enter();
+        assert!(Env::write(&mut cpu.bus, &s, Round::LAST, By::Supervisor, &[0x83, 0xc0, 2, 0xc3]).is_ok());
+        cpu.bus.settle();
+        assert_eq!(round.go(&mut cpu, Round::CALL, Round::MANY), (3, 1));
+        let after = cpu.bus.counters;
+        assert!(after.blocks > before.blocks);
+        assert_eq!(after.checked - before.checked, 3 * (after.blocks - before.blocks));
     }
 
     /// Another vCPU has changed the page's entry in memory, and its `invlpg` here is still to come: both may use the page until then. When

@@ -17,6 +17,7 @@ A machine of software x86-64 CPUs (#4827, docs/design/x86-translator.md sections
 - `mmu/leaf.rs` (a page, and what an access asks of it, in the bits of a table entry: one comparison for the walk's rules)
 - `mmu/shortcuts.rs` (the last tables and the large pages at hand, so that most misses need no walk)
 - `mmu/tlb.rs` (the interpreter's TLB, a table for each size of page)
+- `passed.rs` (`EMU_X86_CHECK=N`: which blocks had their N checked runs, and on which vCPUs, so that no link leads past a check)
 - `smc.rs` (code that changes: stores beside code and to it, and device writes)
 - `smp.rs` (`Orders`: NMI, INIT and startup IPIs in their order, and what they do to the registers)
 - `spent.rs` (`Spent`: where a vCPU's time goes, by `Part`; the hot parts only with `EMU_X86_COUNT=1`)

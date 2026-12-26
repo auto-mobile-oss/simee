@@ -666,7 +666,11 @@ launch without the two and 0.37 s with them, and init starts zygote at 13.64 and
   it covers a form and compares no case of it.
 - `EMU_X86_CHECK=1` runs every block twice, interpreted, on a copy of the state with its stores kept aside, and generated,
   and compares them. It finds what random states don't reach. In any build: it takes a kernel to use it on, and a debug
-  build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.
+  build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs on each vCPU, with which a kernel boots.
+  A block that a vCPU is through with goes into its jump cache. It is linked once every vCPU is through with it and with the block that the
+  exit is in, since a link is everybody's and a compared run has to end where its block does. A block that is translated again and a copy
+  start at zero. `unlinked` counts how often a block that was through had to be looked up because an exit had to wait for that. What links
+  two blocks isn't compared itself.
   A mismatch ends the vCPU with what tells a stale TLB entry from a wrong block: the block's key, what it is a copy of, what the tables lead to now,
   what each TLB has, and the last invalidations.
   Of one repeated string instruction it checks the first pages only, or a long one would take minutes. A block is checked up to its first

@@ -4,9 +4,12 @@
 //! `EMU_X86_CHECK=100` does so for the first 100 runs of each block. A kernel boots in minutes that way; with every run
 //! checked its clock ticks faster than it gets on.
 //!
-//! Blocks aren't linked meanwhile, so each stops at its end. A device's thread that writes to memory in between looks
-//! like a mistake, so this is for finding one, not for tests that have to pass. Another vCPU's stores are dealt with
-//! (`Counters::rechecked`), and so are those to host memory that is mapped for the guest ([`Theirs`]).
+//! A run that is compared stops at the block's end. When a vCPU is through with a block's runs, its jump cache may have it, and once every
+//! vCPU is, exits are linked to it and from it (`passed.rs`). A link, and what is behind a returned call, is then run but not compared:
+//! a mistake there shows in a later block, or not at all. With every run checked nothing is linked.
+//!
+//! A device's thread that writes to memory in between looks like a mistake, so this is for finding one, not for tests that have to pass.
+//! Another vCPU's stores are dealt with (`Counters::rechecked`), and so are those to host memory that is mapped for the guest ([`Theirs`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 

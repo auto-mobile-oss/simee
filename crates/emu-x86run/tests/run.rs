@@ -996,6 +996,54 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
     assert_eq!(go(&mut rig, jumps[2].1, pcs[5]), None);
 }
 
+/// Each way to go on that isn't a link: an indirect jump, a `ret`, a `syscall` and a `sysretq`. The other block is in the jump cache.
+#[test]
+fn a_block_that_runs_alone_is_left_where_it_would_go_on_in_another() {
+    const TO: u64 = 0x50_2000;
+    let mut rig = Rig::new();
+    let jump = jump_to_rcx(&mut rig, KERNEL);
+    let mut ret = code!("mov r11, rcx", "mov r10d, 0x77777777", "ret").to_vec();
+    put_word(&mut ret, KERNEL.0);
+    let ret = rig.simple(KERNEL, &ret);
+    let syscall = rig.simple(KERNEL, code!("jmp qword ptr gs:[{S}]"; S = area::stub::SYSCALL));
+    let sysret = rig.simple(KERNEL, code!("mov r11, rcx", "jmp qword ptr gs:[{S}]"; S = area::stub::SYSRET));
+    let s = rig.area.state();
+    (s.cr0, s.cr4) = (cr0::PE | cr0::PG, cr4::PAE);
+    s.msr.efer = efer::LME | efer::LMA | efer::SCE;
+    (s.msr.star, s.msr.lstar, s.msr.sfmask) = (0x23 << 48 | 8 << 32, TO, rflags::AC);
+    let run = |rig: &mut Rig, block, alone: bool| {
+        let s = rig.area.state();
+        s.rip = PC;
+        (s.gpr[1], s.gpr[11]) = (TO, rflags::ONE | rflags::CF | rflags::OF);
+        s.rflags = rflags::ONE | rflags::CF | rflags::OF;
+        let left = if alone { rig.area.run_alone(&rig.code, &rig.memory, &*rig.blocks, block) } else { rig.run(block) };
+        assert_eq!(rig.area.registers().rflags & rflags::ARITHMETIC, rflags::CF | rflags::OF, "the flags go along");
+        left
+    };
+    for (n, block) in [jump, ret, syscall, sysret].into_iter().enumerate() {
+        // The one before may have left it.
+        rig.area.flush(Flush::Page { va: TO, pcid: 0 });
+        assert_eq!(run(&mut rig, block, false), Left::NoBlock { from: None }, "way {n}: nothing is there yet");
+        assert_eq!(rig.area.registers().rip, TO);
+        // The first two stay in the mode their code names, and the others go to the one that the registers have now.
+        let mode = if n < 2 { KERNEL } else { rig.area.registers().code_mode() };
+        let on = rig.block(key(TO, mode), code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET), vec![point(0, 0, FlagsAt::Host)]);
+        let kind = Kind { user: mode.cpl() == 3, ..KERNEL_PAGE };
+        rig.area.set_page(&key(TO, mode), kind.entry(TO, 0x502, 0).0, PageId(1));
+        rig.area.set_jump(&key(TO, mode), on);
+        for _ in 0..2 {
+            assert_eq!(run(&mut rig, block, false), Left::Interpret, "way {n}: into the other block");
+            assert_eq!(run(&mut rig, block, true), Left::NoBlock { from: None }, "way {n}: it went on");
+            assert_eq!(rig.area.registers().rip, TO);
+        }
+        // Somebody who wants the vCPU sees no difference.
+        rig.area.remote().request(4);
+        assert_eq!(run(&mut rig, block, true), Left::Request, "way {n}");
+        assert_eq!((rig.area.registers().rip, rig.area.take_requests()), (TO, 4));
+        assert_eq!(run(&mut rig, block, false), Left::Interpret, "way {n}: as before");
+    }
+}
+
 /// A guest whose jumps to an address go to blocks that say a number.
 struct Numbers {
     rig: Rig,

@@ -45,6 +45,8 @@ unsafe extern "C" {
     static simee_x86run_exit: u8;
     static simee_x86run_indirect: u8;
     static simee_x86run_underflow: u8;
+    static simee_x86run_indirect_alone: u8;
+    static simee_x86run_underflow_alone: u8;
     static simee_x86run_landing: u8;
     static simee_x86run_x87: u8;
     static simee_x86run_x87_here: u8;
@@ -81,6 +83,14 @@ pub(crate) fn underflow() -> usize {
     (&raw const simee_x86run_underflow).addr()
 }
 
+/// A bit that no `CodeMode` has: the jump cache has nothing for a mode with it ([`Area::run_alone`]).
+pub(crate) const ALONE: u64 = 1 << 31;
+
+/// What stands in for the stub of an indirect jump and for [`underflow`] while a block runs alone.
+fn alone_stubs() -> (usize, usize) {
+    ((&raw const simee_x86run_indirect_alone).addr(), (&raw const simee_x86run_underflow_alone).addr())
+}
+
 /// Where the fault handler sends a thread.
 pub(crate) fn landing() -> usize {
     (&raw const simee_x86run_landing).addr()
@@ -90,7 +100,7 @@ pub(crate) fn landing() -> usize {
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
-    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret,string,leave,compare",
+    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,indirect_alone,underflow_alone,landing,x87,x87_here,syscall,sysret,string,leave,compare",
     ".globl simee_x86run_\\name",
     ".hidden simee_x86run_\\name",
     // So that a profile names them.
@@ -498,6 +508,14 @@ std::arch::global_asm!(
     "setc al",
     "mov gs:[{FLAGS}], ax",
     "jmp 73b",
+    // The two for a block that runs alone, r10 and r11 as for the others: with ALONE in the mode the jump cache has nothing. LEA
+    // leaves the flags.
+    ".p2align 4",
+    "simee_x86run_underflow_alone:",
+    "lea rsp, [rsp - 8]",
+    "simee_x86run_indirect_alone:",
+    "lea r10d, [r10 - {ALONE}]",
+    "jmp simee_x86run_indirect",
     // Called for a guest's `rep movs` or `rep stos`. r10: the first-level TLB's offset, r11d: area::access for an element. Each round does
     // what is in one page on both sides, and has the guest's rcx, rsi and rdi right after it.
     ".p2align 6",
@@ -834,6 +852,7 @@ std::arch::global_asm!(
     INDIRECT = const reason::INDIRECT,
     LEAVE = const reason::LEAVE,
     INDIRECT_POLL = const reason::INDIRECT_POLL,
+    ALONE = const ALONE,
 );
 
 const _: () = {
@@ -892,6 +911,30 @@ impl Area {
         self.learn_calls();
         self.obey(memory);
         self.go(code, memory, blocks, code.address(at.entry), false, simee_x86run_enter)
+    }
+
+    /// [`Area::run`], but where the block would go on in another by the jump cache or the stack of return addresses it is left, as if
+    /// neither had anything: at an indirect jump, a `ret`, a `syscall` and a `sysretq`. An exit that is linked goes on all the same.
+    /// The jump cache is as before afterwards, and that stack is empty.
+    pub fn run_alone(&mut self, code: &CodeMemory, memory: &Memory, blocks: &dyn Blocks, at: Block) -> Left {
+        // Before what depends on it is changed: `run` finds it done.
+        self.learn_calls();
+        self.leads_on(false);
+        let left = self.run(code, memory, blocks, at);
+        self.leads_on(true);
+        left
+    }
+
+    fn leads_on(&mut self, on: bool) {
+        let (indirect, bottom) = if on { (stubs()[4].1, underflow()) } else { alone_stubs() };
+        self.put(area::stub::INDIRECT, indirect as u64);
+        self.put_bottom(bottom);
+        self.reset_returns();
+        for at in [area::SYSCALL_MODE, area::SYSRET_MODE] {
+            // 0 is the interpreter's.
+            let mode = self.get(at) & !ALONE;
+            self.put(at, if on || mode == 0 { mode } else { mode | ALONE });
+        }
     }
 
     /// [`Area::run`] from the block that the jump cache has for RIP. `None` when it has none, or somebody wants the vCPU.
