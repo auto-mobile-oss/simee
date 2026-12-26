@@ -8,7 +8,8 @@
 #   .github/x86-use/hive.sh table PART   the table and the records again, from what is there
 #
 # PART is boot, ui, work (each: QEMU, simee's own CPU as shipped, and with copied blocks; 3 rounds) or pulls (transfers with 1 vCPU,
-# without QEMU; 8 rounds). One at a time on a machine. A second start goes on where the first one stopped: steps that are done and rounds
+# without QEMU; 8 rounds). `check` is about something else: what work/4837-check-links gains in a first boot whose blocks' first 3 runs are compared with
+# the interpreter (EMU_X86_CHECK=3), against the commit it starts from; 3 rounds. One at a time on a machine. A second start goes on where the first one stopped: steps that are done and rounds
 # that are finished stay. Everything is below $X86_HIVE_DIR (~/x86-hive): progress-PART.log, whose last line is `HIVE DONE <exit code>`,
 # and out/PART with table.md, check.txt, records/, boots.tsv and samples.tsv.
 #
@@ -20,7 +21,8 @@ set -euo pipefail
 
 # What is compared. `soft` is also the build that starts QEMU.
 SOFT=a6bcd51aa656abdc0f31546b9cd8162cb3f66b28   # work/4841-soft-default: the switch, what users get
-COPIES=8e9917b36b86864af40f7126645dbec59caa2483 # work/4837-copies
+COPIES=8e9917b36b86864af40f7126645dbec59caa2483 # work/4837-copies, which work/4837-check-links starts from
+LINKS=e1d094382222d6a7fded0c8a483ea89495746d6a  # work/4837-check-links
 # The guest's load programs (run 51953754805, `use-more`) and the apps (run 51797311094, `ondevice-android-apks`).
 FILES=refs/x86-hive/files
 REPO=https://github.com/auto-mobile-oss/simee.git
@@ -35,6 +37,7 @@ esac
 case $part in
   boot | ui | work) arms="qemu soft soft-copies" rounds=3 ;;
   pulls) arms="soft soft-copies" rounds=8 ;;
+  check) arms="soft-base soft-links" rounds=3 ;;
   *)
     awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
     exit 2
@@ -170,34 +173,43 @@ build() {
   rm -rf "$work/target"
 }
 
+# provision EMU...: the image and an AVD that never ran, by the first one, and each one's own renderer.
 provision() {
-  local emu
-  EMU_X86_BOARD=qemu "$work/bins/emu" -provision 36 -tag default -abi x86_64 -accel off
+  local emu first=$1
+  EMU_X86_BOARD=qemu "$first" -provision 36 -tag default -abi x86_64 -accel off
   compgen -G "$ANDROID_HOME/simee/qemu/*/bin/qemu-system-x86_64" >/dev/null || fail "the patched QEMU isn't there"
-  for emu in "$work"/bins/emu "$work"/bins/emu-copies; do "$emu" -provision-renderer; done
+  for emu in "$@"; do "$emu" -provision-renderer; done
   # What the runs on GitHub's runners had too.
-  "$work/bins/emu" -provision-package 'build-tools;36.0.0'
-  "$work/bins/emu" -provision-package 'platforms;android-36'
+  "$first" -provision-package 'build-tools;36.0.0'
+  "$first" -provision-package 'platforms;android-36'
   rm -rf "$ANDROID_AVD_HOME/bench.avd" "$ANDROID_AVD_HOME/bench.virgin"
-  "$work/bins/emu" -create-avd bench -sysdir system-images/android-36/default/x86_64 -no-golden -cores 4 -memory 2048 -lcd 720x1280@320
+  "$first" -create-avd bench -sysdir system-images/android-36/default/x86_64 -no-golden -cores 4 -memory 2048 -lcd 720x1280@320
   mv "$ANDROID_AVD_HOME/bench.avd" "$ANDROID_AVD_HOME/bench.virgin"
 }
 
-SETTINGS=$(printf '{"arms": "%s", "rounds": "%s", "windows": "", "loads": "", "gate": "yes", "prepare": "soft"}' "${ARMS:-$arms}" "${ROUNDS:-$rounds}")
+SETTINGS=$(printf '{"arms": "%s", "rounds": "%s", "windows": "", "loads": "", "gate": "yes", "prepare": "soft", "check": "3"}' "${ARMS:-$arms}" "${ROUNDS:-$rounds}")
 export SETTINGS
+# A guest whose blocks are compared is up to 100 times slower, and gives up on itself without this, as the soak found.
+if [ "$part" = check ]; then export EMU_TIMEOUT_MULTIPLIER=100; fi
 cd "$root"
 if [ "$command" = table ]; then exec python3 -B .github/x86-use.py table "$part"; fi
 
 say "$part on $(uname -r), $(nproc) CPUs, $(free -g | awk '/^Mem/ { print $2 }') GB, $(df -BG --output=avail "$work" | tail -n 1 | tr -d ' ') free; tree $(git rev-parse HEAD)"
 [ "$(uname -m)" = x86_64 ] || fail "this needs an x86-64 host"
 [ ! -e /dev/kvm ] || say "this host has /dev/kvm: its rights are taken away for each boot"
-if [ ! -e "$work/done/provision" ] && [ "$(df -BG --output=avail "$work" | tail -n 1 | tr -dc 0-9)" -lt 25 ]; then fail "less than 25 GB free"; fi
+if ! compgen -G "$work/done/provision*" >/dev/null && [ "$(df -BG --output=avail "$work" | tail -n 1 | tr -dc 0-9)" -lt 25 ]; then fail "less than 25 GB free"; fi
 
 step packages packages
-step files files
-step build-soft build soft "$SOFT" -p simee-emu -p simee
-step build-copies build copies "$COPIES" -p simee-emu
-step provision provision
+if [ "$part" = check ]; then
+  step build-base build base "$COPIES" -p simee-emu
+  step build-links build links "$LINKS" -p simee-emu
+  step provision-check provision "$work/bins/emu-base" "$work/bins/emu-links"
+else
+  step files files
+  step build-soft build soft "$SOFT" -p simee-emu -p simee
+  step build-copies build copies "$COPIES" -p simee-emu
+  step provision provision "$work/bins/emu" "$work/bins/emu-copies"
+fi
 "$ANDROID_HOME/platform-tools/adb" start-server >/dev/null 2>&1 9>&-
 
 say "measuring: $SETTINGS"

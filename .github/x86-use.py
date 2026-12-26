@@ -15,6 +15,11 @@ Fixed on 2026-12-26, before the first run under the quiet gate:
 - A boot in which the host's own other guests took more than 1 % of its CPU time makes the row unfit to publish.
 - `pulls`: copies pass if the median of all pulls, and that of all pushes, is at most 5 % below the first arm's, and the share
   of transfers under 70 % of the first arm's median is at most 5 percentage points above the first arm's.
+- `check`: first boots with EMU_X86_CHECK=3, the depth of the soak's checked arm. The change passes if it is better, as above, in the
+  time of the boot, and it doesn't check less: the median of the runs compared for each block made is at least 95 % of the first arm's, the
+  share of runs compared only in part is at most 1 percentage point above the first arm's, and no boot of either arm found a mismatch.
+  The runs compared in all are shown beside it. A longer boot does more by the clock, so they may be fewer in a shorter one: under 90 % of the
+  first arm's the answer says so.
 """
 
 import importlib.util
@@ -43,7 +48,8 @@ TICK = os.sysconf("SC_CLK_TCK")
 PLAYGROUND = "dev.jasonpearson.automobile.playground/.MainActivity"
 SETTINGS = "com.android.settings/.Settings"
 FIXTURE = "dev.jasonpearson.automobile.killprofilefixture"
-BOOT_LIMIT = 900
+# Seconds a boot may take.
+BOOT_LIMIT = {"check": 4 * 3600}.get(sys.argv[-1], 900)
 HERTZ = 499
 # How each arm is started, whether it may open /dev/kvm, and the line in which emu says what runs the guest's CPU.
 ARMS = {
@@ -57,9 +63,11 @@ ARMS = {
     "soft-count": ({"EMU_X86_BOARD": "soft", "EMU_X86_COUNT": "1"}, [], False, r"guest CPU i[ns] simee's own x86-64 CPU"),
 }
 # What each arm is compared with, and the rows that count: see the top.
-AGAINST = {"soft": "qemu", "soft-copies": "soft"}
+AGAINST = {"soft": "qemu", "soft-copies": "soft", "soft-links": "soft-base"}
 MOST_STEAL = 1.0
 COUNT = {
+    "check": """first boot, s
+first boot, host CPU seconds""",
     "boot": """first boot, s
 first boot, host CPU seconds
 second boot, s
@@ -292,6 +300,8 @@ class Use:
         self.samples, self.notes, self.broken, self.boots = [], {}, [], []
         self.round = 0
         self.gated = self.set.get("gate") == "yes"
+        # EMU_X86_CHECK of the boots that count.
+        self.checked = ""
         # What makes the disk of all second boots.
         self.maker = self.set.get("prepare", "kvm")
         # Before each row's name.
@@ -461,6 +471,8 @@ class Use:
         plain_qemu(arm == "qemu-plain")
         answer = kvm(usable)
         self.log, self.logcat = OUT / f"{name}.log", OUT / f"{name}.logcat"
+        if self.checked:
+            env = {**env, "EMU_X86_CHECK": self.checked}
         cmd = [str(emu), "-avd", "bench", "-port", "5554", *args, *more, "-cores", str(self.cpus), "-no-window", "-no-audio", "-no-boot-anim"]
         cmd += ["-no-snapshot-save", "-profile", "full", "-verbose", "-show-kernel", "-logcat-output", str(self.logcat)]
         self.cpu_began, self.steal_began = None, steal()
@@ -666,7 +678,8 @@ class Use:
         if done.exists() and done.read_text() == now:
             return
         for arm in self.arms:
-            self.disk("kept")
+            # `check` has no second boots, and this one of it checks nothing.
+            self.disk("virgin" if self.part == "check" else "kept")
             took = self.boot(f"warm-{arm}", arm)
             say(f"warm-up, not counted: {arm}: {f'{took:.1f} s' if took else 'no completed boot'}")
             self.stop(arm)
@@ -674,6 +687,61 @@ class Use:
                 sys.exit(f"{arm} doesn't boot: see {self.log}")
         self.forget()
         done.write_text(now)
+
+    def part_check(self, arm, name):
+        """A first boot with the first runs of each block compared with the interpreter, and how many those were."""
+        self.disk("virgin")
+        self.checked = self.set["check"]
+        try:
+            took = self.boot(f"{name}-first", arm)
+        finally:
+            self.checked = ""
+        if took is not None:
+            self.add(arm, "first boot, s", took)
+            self.add(arm, "first boot, host CPU seconds", cpu_seconds(self.emu.pid))
+        self.lived(arm, name)
+        self.stop(arm)
+        text = self.log.read_text(errors="replace")
+        if bad := re.search(r".*(?:went where the interpreter didn't|panicked at).*", text):
+            self.broken.append((self.round, arm, "MISMATCH", bad[0][:300]))
+        # A boot that didn't end in time compared for longer, so its counts say nothing beside another's.
+        if took is None:
+            return
+        count = {}
+        for what in ("checked", "checked_in_part", "rechecked", "blocks", "copied", "entries", "unlinked", "evictions"):
+            if each := re.findall(rf"vcpu\d+ Counters {{[^}}]*?\b{what}: (\d+)", text):
+                count[what] = sum(map(int, each))
+                self.add(arm, f"counted: {what}, thousands", count[what] / 1000)
+        if not count.get("checked") or not count.get("blocks"):
+            raise SystemExit(f"{name}: emu's log says of no run that it was compared")
+        self.add(arm, "runs compared, for each block made", count["checked"] / count["blocks"])
+        self.add(arm, "runs compared only in part, % of them", 100 * count["checked_in_part"] / count["checked"])
+
+    def answer_check(self):
+        """By the rule at the top."""
+        first, *others = self.arms
+        for arm in others:
+            row = "first boot, s"
+            faster = self.verdict(arm, row, self.rounds_of(arm, row), self.rounds_of(first, row)).strip("*")
+            mid = {}
+            for a in first, arm:
+                for what in "runs compared, for each block made", "runs compared only in part, % of them", "counted: checked, thousands", row:
+                    got = self.rounds_of(a, what)
+                    if not got:
+                        say(f"COMPARED {arm}: no answer yet, {a} has no `{what}`")
+                        return
+                    mid[a, what] = statistics.median(got)
+            each = mid[arm, "runs compared, for each block made"] / mid[first, "runs compared, for each block made"]
+            part = mid[arm, "runs compared only in part, % of them"] - mid[first, "runs compared only in part, % of them"]
+            total = mid[arm, "counted: checked, thousands"] / mid[first, "counted: checked, thousands"]
+            bad = [b for b in self.broken if b[2] == "MISMATCH"]
+            passes = faster == "better" and each >= 0.95 and part <= 1 and not bad
+            text = (f"COMPARED {arm} with {first}: the time of a boot is {mid[arm, row] / mid[first, row]:.3f} of it ({faster}); runs compared for each block made: "
+                    f"{each:.3f} of it; compared only in part: {part:+.3f} points; runs compared in all: {total:.3f} of it"
+                    f"{' (UNDER 0.9: say why)' if total < 0.9 else ''}; mismatches: {len(bad)}: {'PASSES' if passes else 'FAILS'}")
+            say(text)
+            with (OUT / "table.md").open("a") as to:
+                to.write(f"\n{text}\n")
 
     def part_boot(self, arm, name):
         self.disk("virgin")
@@ -1251,7 +1319,8 @@ class Use:
             sys.exit(f"this host has {cpu_model()}: run the job again for another one")
         leftovers()
         try:
-            self.prepare()
+            if self.part != "check":
+                self.prepare()
             if self.gated:
                 self.warm_up()
             self.all_rounds()
@@ -1323,6 +1392,8 @@ class Use:
         self.records()
         self.samples = shown
         self.compared()
+        if self.part == "check":
+            self.answer_check()
 
 
 def cpu_model():
