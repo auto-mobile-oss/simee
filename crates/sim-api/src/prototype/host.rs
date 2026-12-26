@@ -1,7 +1,8 @@
 //! What this process does for the prototypes it shows (#2532): a `request` action and a channel with
 //! `via: "host"` (the default) reach it as frames on the device's connection, and it makes the call
 //! or keeps the channel and answers. The frames, the checks and the limits are
-//! `sim_prototype::host`'s; [`net`] makes the connections.
+//! `sim_prototype::host`'s; [`net`] makes the connections, and [`mocks`] answers what is addressed to
+//! a mock backend.
 //!
 //! Each call and channel has a thread, which gives what it has to say to [`Host::frames`]; the
 //! prototype's own pump (`super::pump`) reads the device's frames and sends these, so nothing here
@@ -17,8 +18,10 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 use sim_prototype::host::{self as wire, Call, FromDevice, Open, Problem};
 
+pub(super) mod mocks;
 mod net;
 
+use mocks::Mocks;
 use net::{Closed, Command, Net, Tells};
 
 /// Frames kept for the device before a server that sends faster than it reads is made to wait.
@@ -69,12 +72,6 @@ pub(super) struct Host {
     ready: VecDeque<String>,
 }
 
-impl Default for Host {
-    fn default() -> Host {
-        Host::over(Net::new())
-    }
-}
-
 impl Drop for Host {
     fn drop(&mut self) {
         self.cancel(|_| true);
@@ -82,6 +79,10 @@ impl Drop for Host {
 }
 
 impl Host {
+    pub fn new(mocks: Mocks) -> Host {
+        Host::over(Net::new(mocks))
+    }
+
     fn over(net: Net) -> Host {
         static SERIAL: AtomicU64 = AtomicU64::new(0);
         let (said, heard) = sync_channel(BACKLOG);
@@ -100,7 +101,7 @@ impl Host {
     /// One that reaches the server at `at` under `name`.
     #[cfg(test)]
     pub fn knowing(name: &str, at: std::net::SocketAddr) -> Host {
-        let mut net = Net::new();
+        let mut net = Net::new(Mocks::default());
         net.known.insert(name.to_owned(), at);
         Host::over(net)
     }
