@@ -63,6 +63,9 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             }
             Ok(out)
         }
+        "network_flows" | "network_stats" if !p["bundle_id"].is_null() => Err("`bundle_id` is for an iOS simulator, whose \
+             proxy knows the app behind each connection. On Android filter by `host`"
+            .into()),
         "network_flows" => crate::inspect::flows(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
         "network_stats" => crate::inspect::stats(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
         "network_replay" => crate::inspect::replay(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
@@ -824,7 +827,12 @@ mod tests {
             (&sums["requests"], &sums["hosts"], &sums["next_seq"], &sums["p50_ms"]),
             (&json!(0), &json!([]), &json!(1), &Value::Null)
         );
-        for (p, why) in [(json!({"status": "bad"}), "5xx"), (json!({"limit": 0}), "count from 1"), (json!({"method": ""}), "non-empty")] {
+        for (p, why) in [
+            (json!({"status": "bad"}), "5xx"),
+            (json!({"limit": 0}), "count from 1"),
+            (json!({"method": ""}), "non-empty"),
+            (json!({"bundle_id": "com.a"}), "iOS"),
+        ] {
             assert!(run(&mut s, "network_flows", p).expect_err(why).contains(why));
         }
         // Mock rules (#708) go to the inspection proxy, and are listed while it runs.

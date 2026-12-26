@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use sim_a11y::uiautomator_wire::{self, Printed};
-use sim_a11y::{A11yNode, uiautomator};
+use sim_a11y::{A11yNode, Layer, uiautomator, window_insets};
 
 use crate::apps::Adb;
 
@@ -70,8 +70,35 @@ impl Adb {
     /// older one sends no `extras` flag, so the nodes AutoMobile keeps for their extras would go
     /// without a word, and a dump would be killed while it holds the connection.
     pub fn screen_tree(&self) -> Result<(A11yNode, &'static str), String> {
+        self.screen_windows().map(|(tree, source, _)| (tree, source))
+    }
+
+    fn screen_windows(&self) -> Result<Screen, String> {
         shared_tree(&crate::ui::version(), || self.ui_running_server(), || self.ui_connect()?.observe(), || self.a11y_tree())
     }
+
+    /// [`Adb::screen_tree`] with the windows it is made of, to tell what covers what. A dump lists none:
+    /// its layers are its own trees and the keyboard over them, as the window manager says (API 30 and
+    /// up); `None` when that can't be read.
+    pub fn screen_layers(&self) -> Result<Screen, String> {
+        let (tree, source, layers) = self.screen_windows()?;
+        let layers = layers.or_else(|| {
+            let (_, text) = self.run(&["exec-out", uiautomator_wire::window_read()], AROUND_DUMP).ok()?;
+            dump_layers(&tree, &text)
+        });
+        Ok((tree, source, layers))
+    }
+}
+
+/// A tree, what read it, and its windows when the reader lists them.
+pub type Screen = (A11yNode, &'static str, Option<Vec<Layer>>);
+
+/// The layers of a dump's `tree`, with `text` what [`uiautomator_wire::window_read`] printed.
+fn dump_layers(tree: &A11yNode, text: &str) -> Option<Vec<Layer>> {
+    let keyboard = window_insets::keyboard_now(&window_insets::Window::split(text), 0).ok()?;
+    let own = tree.children.iter().enumerate();
+    let own = own.filter_map(|(i, c)| Some(Layer { kind: "part".into(), bounds: c.bounds?, child: Some(i) }));
+    Some(own.chain(keyboard.map(|bounds| Layer { kind: "keyboard".into(), bounds, child: None })).collect())
 }
 
 /// [`Adb::screen_tree`] over its three reads; `version` is this build's server version. A server
@@ -81,7 +108,7 @@ fn shared_tree(
     running: impl FnOnce() -> Result<Option<(u32, String)>, String>,
     observe: impl FnOnce() -> Result<sim_a11y::wire::ObserveFrame, String>,
     dump: impl FnOnce() -> Result<A11yNode, String>,
-) -> Result<(A11yNode, &'static str), String> {
+) -> Result<Screen, String> {
     if let Ok(Some((api, running))) = running() {
         if running != version {
             return Err(format!(
@@ -91,10 +118,11 @@ fn shared_tree(
         }
         if let Ok(frame) = observe() {
             // AutoMobile's rules depend on the API level (wrapper pruning from API 30); 0 is unknown.
-            return Ok((frame.a11y_tree(0, (api > 0).then_some(api)), SOURCE_SERVER));
+            let (tree, layers) = frame.a11y_layers(0, (api > 0).then_some(api));
+            return Ok((tree, SOURCE_SERVER, Some(layers)));
         }
     }
-    dump().map(|tree| (tree, SOURCE_DUMP))
+    dump().map(|tree| (tree, SOURCE_DUMP, None))
 }
 
 /// What a dump prints when another UiAutomation client (simee's UI reader, a running uiautomator
@@ -433,15 +461,34 @@ cat "$d/answer-$n"
             uiautomator::parse(FORM)
         };
         let ours = || Ok(Some((36, "v1".to_owned())));
-        let (tree, source) = shared_tree("v1", ours, frame, dump).expect("through the server");
+        let (tree, source, layers) = shared_tree("v1", ours, frame, dump).expect("through the server");
+        assert!(layers.is_some_and(|l| l.iter().any(|l| l.child.is_some())));
         assert_eq!((source, dumped.get()), (SOURCE_SERVER, 0));
         assert_eq!(tree.native["package"], "com.google.android.permissioncontroller");
-        let (tree, source) = shared_tree("v1", || Ok(None), || panic!("no server to read"), dump).expect("dumped");
+        let (tree, source, _) = shared_tree("v1", || Ok(None), || panic!("no server to read"), dump).expect("dumped");
         assert_eq!((source, tree.count(), dumped.get()), (SOURCE_DUMP, 9, 1));
-        let (_, source) = shared_tree("v1", ours, || Err("connection refused".into()), dump).expect("dumped");
+        let (_, source, _) = shared_tree("v1", ours, || Err("connection refused".into()), dump).expect("dumped");
         assert_eq!((source, dumped.get()), (SOURCE_DUMP, 2), "a server going away leaves the dump to name the holder");
-        let (_, source) = shared_tree("v1", || Err("adb: device offline".into()), || panic!("not probed"), dump).expect("dumped");
+        let (_, source, _) = shared_tree("v1", || Err("adb: device offline".into()), || panic!("not probed"), dump).expect("dumped");
         assert_eq!(source, SOURCE_DUMP);
+    }
+
+    /// A dump lists no windows: the keyboard over it is the window manager's word.
+    #[test]
+    fn a_dumps_layers_are_its_trees_with_the_keyboard_over_them() {
+        let printed = include_str!("../../sim-a11y/testdata/a11y-uiautomator-read-api36-keyboard.txt");
+        let tree = uiautomator::parse(printed).expect("dump");
+        let (dir, adb) = rig("layers", &[printed, printed]);
+        let (_, text) = adb.run(&["exec-out", uiautomator_wire::window_read()], AROUND_DUMP).expect("printed");
+        assert!(calls(&dir)[0].starts_with("-s emulator-5554 exec-out s=$(getprop"), "{:?}", calls(&dir));
+        let _ = std::fs::remove_dir_all(dir);
+        let layers = dump_layers(&tree, &text).expect("read");
+        let keyboard = layers.last().expect("layers");
+        assert_eq!((keyboard.kind.as_str(), keyboard.child, keyboard.bounds.y, keyboard.bounds.height), ("keyboard", None, 674, 606));
+        assert_eq!(layers.iter().filter(|l| l.child.is_some()).count(), tree.children.len());
+        let hidden = dump_layers(&tree, &text.replace("visible=true", "visible=false")).expect("read");
+        assert!(hidden.iter().all(|l| l.kind == "part"), "{hidden:?}");
+        assert_eq!(dump_layers(&tree, "adb: device offline"), None, "nothing says whether it is up");
     }
 
     /// #2114: a server another simee build started sends no `extras` flag; reading it would drop

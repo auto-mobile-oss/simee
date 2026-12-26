@@ -556,6 +556,19 @@ fn sample(pid: i32) -> Option<sim_debug::process::Sample> {
     })
 }
 
+/// The app the process `pid` belongs to: the one whose bundle holds its executable (an extension's is
+/// the app it came with), or for WebKit's networking process, which an app with web views has to
+/// itself, the one whose website data it has open. `None` for a system daemon.
+fn app_of(pid: i32) -> Option<String> {
+    let path = sim_coresim::procs::path(pid)?;
+    if path.ends_with("/com.apple.WebKit.Networking") {
+        return sim_coresim::procs::open_files(pid).iter().find_map(|f| sim_debug::net::web_view_app(f)).map(str::to_owned);
+    }
+    let app = sim_debug::net::app_dir(&path)?;
+    let info = crate::app_info::info_plist(&std::fs::read(std::path::Path::new(app).join("Info.plist")).ok()?).ok()?;
+    info["CFBundleIdentifier"].as_str().map(str::to_owned)
+}
+
 /// `connections`: the internet sockets of the processes of `tree`, as `lsof -i` showed them. With
 /// `bytes`, each connected socket also gets the bytes `nettop` lists for its flow: one process
 /// spawn, only when a socket has a remote end, which is why it is asked for (a `nettop` that fails
@@ -722,15 +735,40 @@ fn refuse_being_updated(d: &Device, bundle: &str) -> Result<(), String> {
     with_being_updated(|b| b.refusal(&udid, bundle, Instant::now(), boot)).map_or(Ok(()), Err)
 }
 
+/// The libraries the device's launchd was itself started with (a boot injection's), as its
+/// `DYLD_INSERT_LIBRARIES` lists them: launchd gives them to every process. Empty for a plain boot.
+fn booted_libraries(udid: &str) -> String {
+    sim_coresim::procs::launchd_sim(udid)
+        .and_then(sim_coresim::procs::procargs)
+        .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
+        .and_then(|a| a.var(sim_core::dyld::VAR).map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// A launch's `env` as it has to be for its libraries to reach the app on this device, which may have
+/// been booted with the shaper (`sim_core::dyld::past_boot`), or why they can't.
+fn past_boot(d: &Device, env: &[(String, String)]) -> Result<LaunchEnv, String> {
+    let mut env = env.to_vec();
+    let booted_with = booted_libraries(&d.udid());
+    if !booted_with.is_empty() {
+        let shaper = shaper_sdk(d).and_then(sim_netshape::dylib)?;
+        // The in-app shim is the one library here that interposes (`native/app_shim.c`).
+        let interposes = |l: &str| l.rsplit('/').next().is_some_and(|n| n.starts_with("app_shim-"));
+        sim_core::dyld::past_boot(&mut env, &booted_with, &shaper.display().to_string(), interposes)?;
+    }
+    Ok(env)
+}
+
 /// Launches `bundle` with `args` and `env` (`restart` terminates a running instance first),
 /// refusing at once an app SpringBoard last refused as being updated: `launch`, and `ui_updates`'
 /// relaunch.
 fn launch_app(d: &Device, bundle: &str, args: &[String], env: &[(String, String)], restart: bool) -> Result<i32, String> {
     refuse_being_updated(d, bundle)?;
     let udid = d.udid();
+    let env = past_boot(d, env)?;
     settle_home_press(&udid);
     let boot = || sim_coresim::procs::launchd_sim(&udid);
-    d.launch_with(bundle, args, env, restart)
+    d.launch_with(bundle, args, &env, restart)
         .inspect(|&pid| crate::observe_ios::launched(&udid, pid))
         .inspect_err(|e| with_being_updated(|b| b.note(&udid, bundle, e, Instant::now(), boot)))
         .map_err(err)
@@ -788,11 +826,11 @@ type LaunchEnv = Vec<(String, String)>;
 fn relaunch_launch(running: &sim_debug::process::ProcArgs, tracer: &std::path::Path) -> Result<(Vec<String>, LaunchEnv), String> {
     let args = running.argv.iter().skip(1).cloned().collect();
     let mut env = Vec::new();
-    if let Some(inserted) = running.var("DYLD_INSERT_LIBRARIES") {
-        let kept: Vec<&str> = inserted.split(':').filter(|l| !l.is_empty() && !l.contains(crate::ui_trace::HELPER_NAME)).collect();
-        if !kept.is_empty() {
-            env.push(("DYLD_INSERT_LIBRARIES".to_owned(), kept.join(":")));
-        }
+    // Those the shaper loaded for it too, on a device booted with the shaper (`dyld::past_boot`).
+    let inserted = [sim_core::dyld::VAR, sim_core::dyld::SHAPER_LOADS].into_iter().filter_map(|v| running.var(v));
+    let kept: Vec<&str> = inserted.flat_map(sim_core::dyld::entries).filter(|l| !l.contains(crate::ui_trace::HELPER_NAME)).collect();
+    if !kept.is_empty() {
+        env.push((sim_core::dyld::VAR.to_owned(), kept.join(":")));
     }
     if let Some(profile) = running.var(sim_netshape::PROFILE_ENV) {
         env.push((sim_netshape::PROFILE_ENV.to_owned(), profile.to_owned()));
@@ -883,6 +921,8 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
             let (control, relaunched) = if relaunch && !matches!(control.ready(), Ok(true)) {
                 refuse_being_updated(&device, &app)?;
                 let (args, env) = relaunch_launch(&running, &ui_tracer(&device)?)?;
+                // Refused here, before the app is terminated.
+                past_boot(&device, &env)?;
                 let mut steps = DeviceRelaunch { device: &device, app: &app, args, env };
                 ui_trace::ensure_traced(&app, control, true, &mut steps, ui_trace::RELAUNCH_READY_TIMEOUT, &mut std::thread::sleep)?
             } else {
@@ -1512,6 +1552,14 @@ impl Screens {
         self.size_under(display, display.ui_orientation())
     }
 
+    /// [`Screens::size`] and the [`upright_turn`] of `display`, from one read of its interface
+    /// orientation, which is a call to the simulator service.
+    fn size_and_turn(&self, device: &Device, display: &Display) -> Result<((u32, u32), Rotation), String> {
+        let ui = display.ui_orientation();
+        let raw = self.size_under(display, ui)?;
+        Ok((raw, upright_turn_under(device, raw, ui)))
+    }
+
     /// The pixels per point of `display`, one of these ([`Display::scale`]): read once, then kept.
     fn scale(&self, display: &Display) -> Option<f64> {
         *self.scales[usize::from(!std::ptr::eq(display, &self.main))].get_or_init(|| display.scale())
@@ -2025,8 +2073,11 @@ fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
     match display(p)? {
         duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.size()).map_err(err),
         which => on_display(s, p, which, move |screens, d, device| {
-            let raw = screens.size(d)?;
-            Ok(if panel { raw } else { upright_turn(device, d, raw).turned(raw) })
+            if panel {
+                return screens.size(d);
+            }
+            let (raw, turn) = screens.size_and_turn(device, d)?;
+            Ok(turn.turned(raw))
         }),
     }
 }
@@ -2036,10 +2087,7 @@ fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
 /// so this answers with what iOS reported for the device type on a booted simulator
 /// ([`sim_core::ios_display`], source `measured`), else simee's screen model (`model`).
 fn safe_area(s: &mut Session, p: &Value) -> Result<Value, String> {
-    let (raw, turn) = on_display(s, p, duo::Display::Active, |screens, d, device| {
-        let raw = screens.size(d)?;
-        Ok((raw, upright_turn(device, d, raw)))
-    })?;
+    let (raw, turn) = on_display(s, p, duo::Display::Active, |screens, d, device| screens.size_and_turn(device, d))?;
     let info = s.device(p)?.info();
     let row = sim_core::ios_display::get(&info.device_type_id);
     let area = match row {
@@ -2349,7 +2397,7 @@ fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
         return screenshot_result(&capture(s, p)?, p);
     }
     let (looked, turn) = on_display(s, p, which, move |screens, d, device| {
-        let turn = upright_turn(device, d, screens.size(d)?);
+        let (_, turn) = screens.size_and_turn(device, d)?;
         Ok((screens.shot(d, shape, turn)?, turn))
     })?;
     let shot = match looked {
@@ -3048,7 +3096,7 @@ impl crate::a11y::Target for A11yTarget<'_> {
             let screen = sim_a11y::Bounds { x: 0, y: 0, width: width as i32, height: height as i32 };
             let tree = sim_core::foreground::ios_front_tree(&o, screen)?;
             let scale = device.device_type().ok().map(|t| t.screen_scale).filter(|s| *s > 0.0);
-            return Ok(crate::a11y::Reading { tree, source: "axserver", scale });
+            return Ok(crate::a11y::Reading { tree, source: "axserver", scale, covered: None });
         }
         let root = device.accessibility_tree().map_err(err)?;
         let points = root.frame.map(|f| f.width).filter(|w| *w > 0.0).ok_or("the accessibility tree has no application frame")?;
@@ -3057,7 +3105,7 @@ impl crate::a11y::Target for A11yTarget<'_> {
             return Err(format!("the screen is {width} px wide but the app's frame is {points} points: no usable scale"));
         }
         let tree = sim_a11y::ax::convert(&root, scale);
-        Ok(crate::a11y::Reading { tree, source: "ax", scale: Some(scale) })
+        Ok(crate::a11y::Reading { tree, source: "ax", scale: Some(scale), covered: None })
     }
 }
 
@@ -7149,12 +7197,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "network_flows" => {
             let udid = s.device(p)?.info().udid;
-            crate::inspect::attribute(&udid, || device_tree(&udid).ok().map(|t| connections_in(&t, false)));
+            crate::inspect::attribute(&udid, || device_tree(&udid).ok().map(|t| connections_in(&t, false)), app_of);
             crate::inspect::flows(&udid, p, "no shaping proxy for this device; call network_shape or network_inspect")
         }
         "network_stats" => {
             let udid = s.device(p)?.info().udid;
-            crate::inspect::attribute(&udid, || device_tree(&udid).ok().map(|t| connections_in(&t, false)));
+            crate::inspect::attribute(&udid, || device_tree(&udid).ok().map(|t| connections_in(&t, false)), app_of);
             crate::inspect::stats(&udid, p, "no shaping proxy for this device; call network_shape or network_inspect")
         }
         "network_replay" => {

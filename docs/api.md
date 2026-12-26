@@ -478,6 +478,9 @@ A selector is an object, with the keys and the rules a plan step has (AutoMobile
   (after `clear`, through the same connection) and puts the user's keyboard back. `keyboard_profile` types like
   one of `keyboard_profiles` for the call. `mode: ime_keys` sends printable ASCII as the method's key events, for
   editors that react to keystrokes. Both need CtrlProxy running (`ctrlproxy {action: enable}`), and nothing changes without it.
+  A field that lost some of the text (a length limit, a filter) is an error that says what it holds; one that only formatted it
+  answers `inserted`, the text as it stands, with a `warning` when punctuation of it is gone. When the editor restarts before any of the text lands, it is sent again, twice at most.
+  The user's keyboard is noted in the AVD's `simee/ime_before.json` (a physical device's under simee's state directory) until it is back, so a call that was killed is made good by the next.
 - `type {selector}` takes the first text field among the matches (a row or a caption can have its name too), taps it unless it has the input focus, and types once it does; nothing is typed when it doesn't within 3 s.
 - `drag_and_drop`'s `from` and `to` are each a point or a selector. Both must be on one screen.
 - `swipe {direction}` moves the finger that way across 80% of `container`, else of the innermost list that scrolls that way, else of the
@@ -565,6 +568,7 @@ an element", and may name a field by the caption before it.
 | `menu` | A spinner, a menu, or anything else that opens on a tap | Opened, and the choice with exactly that text tapped; a long list is scrolled. |
 
 - The fields on screen go first, top to bottom. The rest are scrolled to, `direction` first (`down`), then back.
+- A keyboard that covers the next field is hidden before anything is scrolled.
 - The first field that can't be set ends the call; those after it are `not_attempted`. `set` is then false and the CLI exits non-zero.
 - Each field answers `{selector, kind, ok, changed, verified}`, with `error` when it isn't `ok`. `normalized: true` means the app
   formatted the text that was typed, and `observed` is what it holds. Formatting is AutoMobile's rule: spaces, the commas between
@@ -1409,7 +1413,7 @@ after the change, and the bodies already logged are dropped.
 `scheme`, `path`, `url`, `protocol` (`http/1.1`, `h2`), `request_headers` and `response_headers`
 (`[name, value]` pairs in order; HTTP/2's pseudo-headers are the method, path and status),
 `request_body_size` and `response_body_size`, `content_type`, `ttfb_ms` (to the response head),
-`inspect` and `inspect_note`. On iOS each flow also carries `client_port` (the app's own end of its connection to the proxy) and, when known, `pid` and `process`. The proxy keeps a table of its open connections by client port; each `network_flows` joins the unnamed ones to the device's open TCP `connections` (the socket whose local port is that port and whose remote is the proxy), while the tunnel is still open, and the flow copies the owner from its connection when it is logged, so recordings and HAR exports (`_simee.process`) carry it too. A connection that opened and closed between two listings is never named, and a client port shared by sockets of two processes isn't guessed. A reader that predates them, or a proxy with inspection off, sees
+`inspect` and `inspect_note`. On iOS each flow also carries `client_port` (the app's own end of its connection to the proxy) and, when known, `pid`, `process` and `bundle_id`: the app the process belongs to (an extension's is the app it came with, and WebKit's networking process has the app whose web pages it loads), absent for a system daemon such as `nsurlsessiond`. `bundle_id` as a parameter keeps that app's flows (`network_stats` takes it too, and Android refuses it). The proxy keeps a table of its open connections by client port; each `network_flows` joins the unnamed ones to the device's open TCP `connections` (the socket whose local port is that port and whose remote is the proxy), while the tunnel is still open, and the flow copies the owner from its connection when it is logged, so recordings and HAR exports (`_simee.process`) carry it too. A connection that opened and closed between two listings is never named, and a client port shared by sockets of two processes isn't guessed. A reader that predates them, or a proxy with inspection off, sees
 none of them. `since: <seq>` lists only newer flows.
 
 **WebSocket frames (#3202).** A `101 Switching Protocols` that answers `Upgrade: websocket` makes the

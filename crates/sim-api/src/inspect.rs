@@ -134,10 +134,14 @@ pub fn reveals_secrets(method: &str, p: &Value) -> bool {
 /// one's client port against the device's `connections`, read (a socket scan) only when some open
 /// connection is still unnamed. A socket is open while its tunnel runs, so this is when it can
 /// match; the flow copies the owner from its connection when it is logged. `connections` answers
-/// `None` when the scan failed. A flow logged before
+/// `None` when the scan failed. `app` is the app a process belongs to. A flow logged before
 /// any listing named its connection stays unnamed.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn attribute(key: &str, connections: impl FnOnce() -> Option<Vec<sim_debug::net::Connection>>) {
+pub(crate) fn attribute(
+    key: &str,
+    connections: impl FnOnce() -> Option<Vec<sim_debug::net::Connection>>,
+    app: impl Fn(i32) -> Option<String>,
+) {
     let Some((port, pending)) = with_proxies(|m| m.get(key).map(|px| (px.port, px.pending_owners()))) else { return };
     if pending.is_empty() {
         return;
@@ -146,8 +150,14 @@ pub(crate) fn attribute(key: &str, connections: impl FnOnce() -> Option<Vec<sim_
     let Some(connections) = connections() else { return };
     let ports: Vec<u16> = pending.iter().map(|(_, p)| *p).collect();
     let found = sim_debug::net::owners(&ports, port, &connections);
-    let owners: Vec<(u64, i32, String)> =
-        pending.iter().zip(found).filter_map(|((seq, _), o)| o.map(|o| (*seq, o.pid, o.process))).collect();
+    // One process often has many connections: its app is looked up once.
+    let mut apps = std::collections::HashMap::new();
+    let mut owner = |o: sim_debug::net::Owner| sim_netshape::proxy::FlowOwner {
+        bundle_id: apps.entry(o.pid).or_insert_with(|| app(o.pid)).clone(),
+        pid: o.pid,
+        process: o.process,
+    };
+    let owners: Vec<_> = pending.iter().zip(found).filter_map(|((id, _), o)| o.map(|o| (*id, owner(o)))).collect();
     if !owners.is_empty() {
         with_proxies(|m| {
             if let Some(px) = m.get(key) {
@@ -219,7 +229,7 @@ fn whole_from_one(p: &Value, key: &str) -> Result<Option<usize>, String> {
     p.get(key).filter(|v| !v.is_null()).map(|v| read(v).ok_or_else(|| format!("`{key}` is a count from 1, not {v}"))).transpose()
 }
 
-/// The flows a listing or a summary keeps: `host`, `process`, `method`, `status` and `min_ms`.
+/// The flows a listing or a summary keeps: `host`, `process`, `bundle_id`, `method`, `status` and `min_ms`.
 fn flow_filter(p: &Value) -> Result<sim_netshape::flowpage::Filter, String> {
     let text = |k: &str| {
         let read = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
@@ -235,6 +245,7 @@ fn flow_filter(p: &Value) -> Result<sim_netshape::flowpage::Filter, String> {
     Ok(sim_netshape::flowpage::Filter {
         host: text("host")?,
         process: text("process")?,
+        bundle_id: text("bundle_id")?,
         method: text("method")?,
         status,
         min_ms: crate::params::opt_u64(p, "min_ms"),

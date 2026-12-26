@@ -158,6 +158,7 @@ const DEFS: &[(&str, &str)] = &[
             protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
             response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
             inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string, replay_of?: number,
+            pid?: number, process?: string, bundle_id?: string, client_port?: number,
             ws_frames?: [@ws_frame], ws_dropped?: number, ws_open?: boolean, ws_next?: number}"#),
     // A request or response body HTTPS inspection kept (#182): `data` is UTF-8 text or base64.
     ("body", r#"{content_type?: string, size: number, truncated: boolean, encoding: "utf8"|"base64", data: string, decoded?: string}"#),
@@ -725,7 +726,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "type",
         r#"null|{hardware_keyboard?: string, clipboard_restored?: boolean, settle_ms?: number, note?: string, not_restored?: [string], reason?: string,
-            warning?: string, mode?: "ime"|"ime_keys", keyboard_profile?: string, backend_used?: string, fallback_reason?: string}"#,
+            warning?: string, mode?: "ime"|"ime_keys", keyboard_profile?: string, inserted?: string, backend_used?: string, fallback_reason?: string}"#,
     ),
     // Android's android_keycode (#2437): the keys pressed in order and the path that ran.
     (
@@ -1194,7 +1195,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             scope?: {applied: [string], nodes_before: number, nodes_after: number, app?: string, region?: object},
             view?: {name: "automobile"|"raw", display: number, api: number|null}, incomplete?: string, truncation?: [string], sources?: [string],
             covered?: [{window: number, node: string, label: string, bounds: object, by: {window: number, node: string, label: string},
-            nodes: [object], nodes_omitted?: number}], covered_omitted?: number,
+            nodes: [object], nodes_omitted?: number}], covered_omitted?: number, other_displays?: [object],
             supplement?: {merged: boolean, source?: string, reason?: string, window?: number, nodes?: number, package?: string, why?: string},
             windows: [{id: number, kind: string, app: string|null, bounds: object, display: number, layer: number, active: boolean,
             focused: boolean, incomplete?: string, hash: string, root: object|null}], backend_used: "native"|"stock"}"#,

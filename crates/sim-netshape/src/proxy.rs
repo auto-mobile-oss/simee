@@ -160,6 +160,10 @@ pub struct Flow {
     pub pid: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<String>,
+    /// The app `process` belongs to, or loads web pages for (WebKit's networking process); absent
+    /// for a system daemon and for a flow without a `process`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
     /// The proxy's id for the connection this flow came over (0: none, or another process's
     /// proxy): where `Shared::record_at` copies the owner from. Not serialized.
     #[serde(skip)]
@@ -269,6 +273,7 @@ impl Flow {
             client_port: None,
             pid: None,
             process: None,
+            bundle_id: None,
             conn: 0,
             replay_of: None,
         }
@@ -377,11 +382,26 @@ pub struct LogStats {
     pub headers_dropped: u64,
 }
 
+/// Who opened a connection: what [`Proxy::set_owners`] puts on its flows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FlowOwner {
+    pub pid: i32,
+    pub process: String,
+    /// The app the process belongs to or loads web pages for; `None` for a system daemon.
+    pub bundle_id: Option<String>,
+}
+
+impl FlowOwner {
+    fn name(&self, f: &mut Flow) {
+        (f.pid, f.process, f.bundle_id) = (Some(self.pid), Some(self.process.clone()), self.bundle_id.clone());
+    }
+}
+
 /// One open connection's entry in the table of [`Shared::conns`].
 #[derive(Default)]
 struct ConnEntry {
     client_port: u16,
-    owner: Option<(i32, String)>,
+    owner: Option<FlowOwner>,
     /// How many listings tried to join it and found no socket: it is given up on after a few (a
     /// client that isn't the device's, such as a replay from the host, never matches).
     tries: u8,
@@ -607,9 +627,9 @@ impl Shared {
         if flow.pid.is_none()
             && flow.conn != 0
             && let Ok(c) = self.conns.lock()
-            && let Some((pid, process)) = c.get(&flow.conn).and_then(|e| e.owner.clone())
+            && let Some(owner) = c.get(&flow.conn).and_then(|e| e.owner.as_ref())
         {
-            (flow.pid, flow.process) = (Some(pid), Some(process));
+            owner.name(&mut flow);
         }
         flow.proxy_id = self.id;
         let client_port = flow.client_port;
@@ -922,22 +942,22 @@ impl Proxy {
         out
     }
 
-    /// Records the process behind each `(connection id, pid, process)` that is still open, on the
+    /// Records the owner of each `(connection id, owner)` whose connection is still open, on the
     /// connection and on the flows it already logged. A connection that has ended is left alone: its
     /// port may belong to someone else by now.
-    pub fn set_owners(&self, owners: &[(u64, i32, String)]) {
+    pub fn set_owners(&self, owners: &[(u64, FlowOwner)]) {
         let Ok(mut conns) = self.shared.conns.lock() else { return };
-        let open: Vec<&(u64, i32, String)> = owners.iter().filter(|(id, ..)| conns.contains_key(id)).collect();
-        for (id, pid, process) in &open {
+        let open: Vec<&(u64, FlowOwner)> = owners.iter().filter(|(id, ..)| conns.contains_key(id)).collect();
+        for (id, owner) in &open {
             if let Some(e) = conns.get_mut(id) {
-                e.owner = Some((*pid, process.clone()));
+                e.owner = Some(owner.clone());
             }
         }
         // The lock order is the table's, then the log's (the log's holders never take the table's).
         let Ok(mut log) = self.shared.log.lock() else { return };
         for f in log.flows.iter_mut().filter(|f| f.pid.is_none() && f.conn != 0) {
-            if let Some((_, pid, process)) = open.iter().find(|(id, ..)| *id == f.conn) {
-                (f.pid, f.process) = (Some(*pid), Some(process.clone()));
+            if let Some((_, owner)) = open.iter().find(|(id, _)| *id == f.conn) {
+                owner.name(f);
             }
         }
     }
@@ -2722,6 +2742,10 @@ mod tests {
         (c, port)
     }
 
+    fn owner(pid: i32, process: &str, app: Option<&str>) -> FlowOwner {
+        FlowOwner { pid, process: process.into(), bundle_id: app.map(str::to_owned) }
+    }
+
     /// A tunnel listed while it is open gets its owner, and its flow, logged when it closes,
     /// keeps it (#650). Nothing but the open connection's port is known to the proxy.
     #[test]
@@ -2730,7 +2754,7 @@ mod tests {
         let (c, port) = open_tunnel(&proxy, origin_port);
         assert_eq!(proxy.pending_owners().iter().map(|(_, p)| *p).collect::<Vec<_>>(), vec![port]);
         let (id, _) = proxy.pending_owners()[0];
-        proxy.set_owners(&[(id, 41, "Playground".into())]);
+        proxy.set_owners(&[(id, owner(41, "Playground", Some("com.example.playground")))]);
         assert!(proxy.pending_owners().is_empty(), "named: not offered again");
         release.store(true, Ordering::Relaxed);
         drop(c);
@@ -2738,6 +2762,7 @@ mod tests {
         let flows = proxy.flows();
         assert_eq!(flows.len(), 1);
         assert_eq!((flows[0].client_port, flows[0].pid, flows[0].process.as_deref()), (Some(port), Some(41), Some("Playground")));
+        assert_eq!(flows[0].bundle_id.as_deref(), Some("com.example.playground"));
         assert!(proxy.shared.conns.lock().expect("conns").is_empty(), "the entry left with its connection");
         std::fs::remove_dir_all(dir).ok();
     }
@@ -2752,7 +2777,7 @@ mod tests {
         let (id, _) = proxy.pending_owners()[0];
         drop(c);
         std::thread::sleep(Duration::from_millis(300));
-        proxy.set_owners(&[(id, 99, "Reused".into())]);
+        proxy.set_owners(&[(id, owner(99, "Reused", None))]);
         let flows = proxy.flows();
         assert_eq!((flows.len(), flows[0].pid, flows[0].process.clone()), (1, None, None));
         std::fs::remove_dir_all(dir).ok();
@@ -2768,13 +2793,13 @@ mod tests {
         want.sort_unstable();
         got.sort_unstable();
         assert_eq!(got, want);
-        let owners: Vec<(u64, i32, String)> = proxy
+        let owners: Vec<(u64, FlowOwner)> = proxy
             .shared
             .conns
             .lock()
             .expect("conns")
             .iter()
-            .map(|(id, e)| (*id, i32::from(e.client_port % 1000), format!("p{}", e.client_port)))
+            .map(|(id, e)| (*id, owner(i32::from(e.client_port % 1000), &format!("p{}", e.client_port), None)))
             .collect();
         proxy.set_owners(&owners);
         release.store(true, Ordering::Relaxed);
@@ -2794,7 +2819,7 @@ mod tests {
         proxy.set_observer(Some(seen.clone()));
         let (c, _) = open_tunnel(&proxy, origin_port);
         let (id, _) = proxy.pending_owners()[0];
-        proxy.set_owners(&[(id, 41, "Safari".into())]);
+        proxy.set_owners(&[(id, owner(41, "Safari", None))]);
         release.store(true, Ordering::Relaxed);
         drop(c);
         std::thread::sleep(Duration::from_millis(300));

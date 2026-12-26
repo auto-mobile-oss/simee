@@ -39,7 +39,8 @@ pub struct ObserveArgs {
     /// Android: the display to read, an id from `displays`, `active` (AutoMobile's target display)
     /// or `all` (every display, the default): the windows AutoMobile's capture reads for it
     /// (docs/observe.md "One display"). With `--view automobile` it is that tree's display
-    /// (`active` by default; `all` is refused).
+    /// (`active` by default; `all` adds every other display's frame in `other_displays`, and goes
+    /// without `--focus`, `--region` and `--overview`).
     #[arg(long, value_parser = display_arg)]
     pub display: Option<Display>,
     /// Android: when the reader couldn't read a window, merge the nodes of a `uiautomator dump`
@@ -106,7 +107,8 @@ pub struct WatchArgs {
     /// Android: as `observe --view`: the frame and its diffs as AutoMobile's tree of one display.
     #[arg(long, value_parser = ["raw", "automobile"])]
     pub view: Option<String>,
-    /// Android: as `observe --display`: the feed of one display's windows.
+    /// Android: as `observe --display`: the feed of one display's windows (`all` is refused with
+    /// `--view automobile`).
     #[arg(long, value_parser = display_arg)]
     pub display: Option<Display>,
 }
