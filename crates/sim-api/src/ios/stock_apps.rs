@@ -229,7 +229,7 @@ mod tests {
     use super::launched_pid;
 
     #[test]
-    fn a_launchs_pid_is_the_one_after_its_bundle_id() {
+    fn the_pid_a_launch_prints_follows_its_bundle_id() {
         assert_eq!(launched_pid("com.example.app: 4242\n", "com.example.app"), Some(4242));
         assert_eq!(launched_pid("com.example.app.two: 7\n", "com.example.app"), None);
         assert_eq!(launched_pid("", "com.example.app"), None);

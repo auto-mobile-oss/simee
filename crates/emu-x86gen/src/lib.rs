@@ -604,7 +604,7 @@ pub mod area {
     pub const KERNEL_PAGES: usize = 0x5000;
     /// The jump cache, [`JUMPS`] entries of 16 bytes: the guest address, then the low 32 bits
     /// [`emu_x86cpu::CodeMode`] and the high 32 the host offset from [`CODE_BASE`]. [`jump_offset`]
-    /// says which entry an address has.
+    /// says which entry an address has first. If that is another's, it may have any of the four in the same 64 bytes.
     pub const KERNEL_JUMPS: usize = 0x9000;
     /// The current process's part, which has the same three tables. What comes before it is mapped again
     /// in front of every process's.
@@ -655,7 +655,7 @@ pub mod area {
         (va >> 12) as usize % PAGES * 4
     }
 
-    /// Where `va`'s entry is, from [`KERNEL_JUMPS`] or, for CPL 3, [`USER_JUMPS`]. What a page's addresses have in common changes the same
+    /// Where `va`'s entry is first, from [`KERNEL_JUMPS`] or, for CPL 3, [`USER_JUMPS`]. What a page's addresses have in common changes the same
     /// bits in each, so that they have [`JUMPS_IN_PAGE`] entries between them.
     pub const fn jump_offset(va: u64) -> usize {
         (va ^ va >> 12) as usize & (JUMPS - 1) << 4

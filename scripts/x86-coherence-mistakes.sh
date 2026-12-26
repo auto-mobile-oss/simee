@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Whether the tests of crates/emu-x86soft with several vCPUs still find the mistakes they are known to find (#4838): each patch in
 # tests/mistakes is one, and begins with a line `Found by: FILE TEST` for each test that has to fail. It is applied, those tests run, and
-# it is taken back. FILE is `x86cache` for a unit test of crates/emu-x86cache. Before the first one all of those tests run without a mistake: one that fails anyway would find everything.
-# x86-64 Linux only.
+# it is taken back. Before the first one all of those tests run without a mistake: one that fails anyway would find everything.
+# FILE is one of crates/emu-x86soft/tests; or `x86run`, `x86cache` or `x86soft` for a unit test of that crate; or `x86run/run` for one in
+# its tests/run.rs. x86-64 Linux only.
 #
 #   scripts/x86-coherence-mistakes.sh [NAME ...]          all of them without a name
 #   SHARD=1/3 scripts/x86-coherence-mistakes.sh           the second third
@@ -63,8 +64,11 @@ tests_of() {
 run_test() {
   local file test where
   read -r file test <<<"$1"
-  where=(-p simee-emu-x86soft --test "$file")
-  [[ $file != x86cache ]] || where=(-p simee-emu-x86cache --lib)
+  case $file in
+    x86*/*) where=(-p "simee-emu-${file%/*}" --test "${file#*/}") ;;
+    x86*) where=(-p "simee-emu-$file" --lib) ;;
+    *) where=(-p simee-emu-x86soft --test "$file") ;;
+  esac
   cargo test --locked --release "${where[@]}" --no-run || return 2
   timeout 10m cargo test --locked --release "${where[@]}" -- --exact --nocapture --test-threads=1 "$test" >"$2" 2>&1 || return 1
 }
@@ -81,7 +85,7 @@ plain=()
 while IFS= read -r line; do plain+=("$line"); done < <(for name in "${mine[@]}"; do tests_of "$name"; done | sort -u)
 broken=0
 for found in "${plain[@]}"; do
-  log=$logs/mistake-none-${found// /-}.log
+  log=$logs/mistake-none-${found//[ \/]/-}.log
   # Also when no test has that name.
   if ! run_test "$found" "$log" || ! grep -q '^test result: ok\. 1 passed' "$log"; then
     broken=1
@@ -106,7 +110,8 @@ for name in "${mine[@]}"; do
   applied=$patch
   for found in "${tests[@]}"; do
     rc=0
-    run_test "$found" "$logs/mistake-$name-${found%% *}.log" || rc=$?
+    file=${found%% *}
+    run_test "$found" "$logs/mistake-$name-${file//\//-}.log" || rc=$?
     case $rc in
       1) said=yes ;;
       0) said="**no**" ;;
