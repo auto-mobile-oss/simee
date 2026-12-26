@@ -22,6 +22,9 @@ enum PrototypeBundleCapabilities {
         if PrototypeMediaQueue.queued(spec) { need("platform_media_queue") }
         let derived = spec["derive"]?.objectFields ?? [:]
         if derived.values.contains(where: { $0.objectFields?["collection"] != nil }) { need("derive") }
+        if derived.values.contains(where: {
+            PrototypeCollection.readsFirst($0.objectFields?["reduce"]?.objectFields)
+        }) { need("derive_first") }
         if derived.values
             .contains(where: { $0.objectFields?["collection"] == nil || $0.objectFields?["format"] != nil })
         {

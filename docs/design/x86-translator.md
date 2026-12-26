@@ -1152,10 +1152,14 @@ Against patched QEMU on GitHub's hosted runners, 2026-12-25 and 26, 4 vCPUs, med
 - **Also faster:** frames while scrolling, file transfers, installs, `dex2oat`. Memory and idle CPU are lower.
 - **Slower:** starting programs from `adb shell` (`echo`, `getprop`, `pm`, `am`, `dumpsys`) and the stock path of `observe`, which starts one each
   time; the first run of new code; random memory loads and setting memory; page faults and `mprotect`; some Java work (maps, sorting, first runs).
-- **Crashes:** two in 3.2 hours of soak on the API 36 Play Store image, one in WebView and one in ART's garbage collector in the Google app, both
-  unexplained; none on KVM beside it ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). The soaks of API 36 `default` and Google TV had none.
+- **Crashes:** three in 345 rounds of soak on the API 36 Play Store image, in WebView, in ART's garbage collector in the Google app and in Google Maps, all
+  unexplained; none in 401 rounds on KVM beside it ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). The soaks of API 36 `default` and Google TV had none.
   The one in WebView may be the image's own fault: its Vulkan driver refuses some valid binds on KVM too, and refusing one there on purpose
-  gives the same crash ([run 51961094469](https://github.com/auto-mobile-oss/simee/actions/runs/51961094469)). A third, of `system_server` by a call to address 0, came once after a first boot of API 35 `google_apis_ps16k`.
+  gives the same crash ([run 51961094469](https://github.com/auto-mobile-oss/simee/actions/runs/51961094469)). The one in Maps
+  ([run 51943141327](https://github.com/auto-mobile-oss/simee/actions/runs/51943141327)) followed a failed `eglInitialize`; the guest driver's list of device
+  extensions comes out short when two threads start Vulkan at once, on Hypervisor.framework too. API 35 `google_apis_ps16k` loses
+  `system_server` in 1 of 18 first boots, and on KVM in 3 of 18, with crashes of the same kind in other programs, so that isn't particular to this CPU
+  ([run 51962252818](https://github.com/auto-mobile-oss/simee/actions/runs/51962252818)).
 
 So #4841's "faster on every row" and "no crash" are not reached. A quiet host has to repeat the comparison ([what is owed](../benchmarks-pending.md)).
 
