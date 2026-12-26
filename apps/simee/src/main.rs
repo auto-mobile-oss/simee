@@ -2318,22 +2318,21 @@ enum Cmd {
     },
     /// A stylus on the touch screen, in pixels: X Y [tap|hover|down|move|up|leave], or a stroke
     /// with --to X2 Y2; --button holds the barrel button, --eraser uses the eraser end. On an iPad
-    /// it is the Apple Pencil: tap, down, move, up and strokes only (no hover, pressure, button or
-    /// eraser in the simulator).
+    /// it is the Apple Pencil, which has neither; its hover, pressure and tilt need iOS 27.2.
     #[command(alias = "pencil")]
     Stylus {
         device: String,
         x: u32,
         y: u32,
-        /// tap (the default), hover, down, move, up or leave (Android).
+        /// tap (the default), hover, down, move, up or leave.
         phase: Option<String>,
         /// Draw a stroke to this point instead, or through several (X2 Y2 X3 Y3 ...).
         #[arg(long, num_args = 2.., value_names = ["X2", "Y2"])]
         to: Option<Vec<u32>>,
-        /// Tilt a tap or stroke this many radians from upright, 0 to 1.57 (Android 11+).
+        /// Tilt the pen this many radians from upright, 0 to 1.57 (Android 11+: a tap or stroke).
         #[arg(long)]
         tilt: Option<f64>,
-        /// Pressure while touching, 1-255 (Android).
+        /// Pressure while touching, 1-255.
         #[arg(long)]
         pressure: Option<u8>,
         /// Hold the barrel button.

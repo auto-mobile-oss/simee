@@ -16,6 +16,7 @@ use sim_core::geometry::Point;
 use sim_core::gesture::{self, Phase, Sample, ScreenEdge};
 use sim_core::hid::{Button, CROWN_UNITS_PER_TICK, Orientation};
 use sim_core::indigo::PointerButton;
+use sim_core::pencil;
 use sim_core::platform::Platform;
 use sim_core::pointer::PointerAction;
 use sim_core::screenshot::{Format, Shape};
@@ -602,24 +603,34 @@ fn stroke_points(p: &Value) -> Result<Option<Vec<Point>>, String> {
     list.iter().enumerate().map(|(i, v)| Ok(Point::new(num(i, v, "x")?, num(i, v, "y")?))).collect::<Result<Vec<_>, String>>().map(Some)
 }
 
-/// `stylus`'s samples on an iPad (the Apple Pencil), in pixels: a stroke from x, y to to_x, to_y
-/// (or through `points`) over duration_ms (300 by default), else one phase at x, y (`tap` by default: down, then up
-/// 60 ms later). Hover, pressure, the barrel button and the eraser, which Android's stylus takes,
-/// are refused with the reason: the simulator's touch screen has none of them.
+/// What `stylus` asks of an iPad's Apple Pencil, in pixels: a stroke from x, y to to_x, to_y (or
+/// through `points`) over duration_ms (300 by default), else one phase at x, y (`tap` by default:
+/// down, then up 60 ms later), with `pressure` and `tilt`. The barrel button and the eraser, which
+/// Android's stylus takes, are refused: the Pencil has neither.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn pencil_samples(p: &Value) -> Result<Vec<Sample>, String> {
-    const NONE: &str = "the simulator's touch screen reports only the Apple Pencil's position (docs/form-factors.md)";
-    if p.get("pressure").is_some_and(|v| !v.is_null()) {
-        return Err(format!("an iPad's stylus has no `pressure`: {NONE}"));
-    }
-    for key in ["button", "eraser"] {
+pub fn pencil_request(p: &Value) -> Result<pencil::Request, String> {
+    for (key, why) in [("button", "no barrel button that is held (its double tap and squeeze aren't sent)"), ("eraser", "no eraser end")] {
         if opt_bool(p, key)? == Some(true) {
-            return Err(format!("an iPad's stylus has no `{key}`: {NONE}"));
+            return Err(format!("`{key}` is Android's: the Apple Pencil has {why}"));
         }
     }
-    if p.get("tilt").is_some_and(|v| !v.is_null()) {
-        return Err(format!("an iPad's stylus has no `tilt`: {NONE}"));
+    let tilt = match p.get("tilt").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(v.as_f64().ok_or("`tilt` must be a number of radians").map_err(str::to_owned).and_then(stylus::tilt)?),
+    };
+    Ok(pencil::Request { samples: pencil_samples(p)?, pressure: pen_pressure(p)?, tilt })
+}
+
+/// `stylus`'s `pressure`, 1 to 255.
+fn pen_pressure(p: &Value) -> Result<Option<u8>, String> {
+    match p.get("pressure") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => Ok(Some(v.as_u64().and_then(|n| u8::try_from(n).ok()).filter(|n| *n > 0).ok_or("`pressure` must be 1-255")?)),
     }
+}
+
+fn pencil_samples(p: &Value) -> Result<Vec<pencil::Sample>, String> {
+    let all = |samples: Vec<Sample>| samples.into_iter().map(pencil::Sample::from).collect();
     if let Some(points) = stroke_points(p)? {
         let segments = points.len() - 1;
         let each = Duration::from_millis(opt_u64(p, "duration_ms").unwrap_or(300)) / segments as u32;
@@ -632,30 +643,28 @@ pub fn pencil_samples(p: &Value) -> Result<Vec<Sample>, String> {
                 _ => true,
             }));
         }
-        return Ok(out);
+        return Ok(all(out));
     }
     let at = Point::new(need_f64(p, "x")?, need_f64(p, "y")?);
     let to = (p.get("to_x").and_then(Value::as_f64), p.get("to_y").and_then(Value::as_f64));
     match to {
         (Some(tx), Some(ty)) => {
             let duration = Duration::from_millis(opt_u64(p, "duration_ms").unwrap_or(300));
-            Ok(gesture::swipe(at, Point::new(tx, ty), duration, Duration::from_millis(17), false))
+            Ok(all(gesture::swipe(at, Point::new(tx, ty), duration, Duration::from_millis(17), false)))
         }
-        (None, None) => {
-            let phase = match str_param(p, "phase").unwrap_or("tap") {
-                "tap" => return Ok(gesture::tap(at, Duration::from_millis(opt_u64(p, "hold_ms").unwrap_or(60)))),
-                "down" => Phase::Down,
-                "move" => Phase::Move,
-                "up" => Phase::Up,
-                phase @ ("hover" | "leave") => {
-                    return Err(format!("an iPad's stylus can't `{phase}` (it takes tap, down, move, up): {NONE}"));
-                }
-                other => return Err(format!("unknown phase `{other}` (tap, down, move, up)")),
-            };
-            Ok(vec![Sample { point: at, phase, delay: Duration::ZERO }])
-        }
+        (None, None) => match str_param(p, "phase").unwrap_or("tap") {
+            "tap" => Ok(all(gesture::tap(at, Duration::from_millis(opt_u64(p, "hold_ms").unwrap_or(60))))),
+            name => {
+                let phase = pen_phase(name)?;
+                Ok(vec![pencil::Sample { point: at, phase, delay: Duration::ZERO }])
+            }
+        },
         _ => Err("a stroke needs both `to_x` and `to_y`".into()),
     }
+}
+
+fn pen_phase(name: &str) -> Result<stylus::PenPhase, String> {
+    stylus::PenPhase::parse(name).ok_or_else(|| format!("unknown phase `{name}` (tap, {})", stylus::PenPhase::NAMES))
 }
 
 /// What a `pointer` call asks for, in pixels.
@@ -738,10 +747,7 @@ pub fn stylus_samples(p: &Value) -> Result<(Vec<stylus::PenSample>, Duration), S
     };
     let at = |k: &str| coord(k)?.ok_or(format!("missing number parameter `{k}`"));
     let (button, eraser) = (opt_bool(p, "button")?.unwrap_or(false), opt_bool(p, "eraser")?.unwrap_or(false));
-    let pressure = match p.get("pressure") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_u64().and_then(|n| u8::try_from(n).ok()).filter(|n| *n > 0).ok_or("`pressure` must be 1-255")?),
-    };
+    let pressure = pen_pressure(p)?;
     let stroke = |points: &[(i32, i32)]| {
         let mut samples = stylus::polyline(points, 10, button, eraser);
         samples.iter_mut().filter(|s| s.phase != stylus::PenPhase::Leave).for_each(|s| s.pressure = pressure);
@@ -762,8 +768,7 @@ pub fn stylus_samples(p: &Value) -> Result<(Vec<stylus::PenSample>, Duration), S
             let mut samples = match str_param(p, "phase").unwrap_or("tap") {
                 "tap" => stylus::tap(x, y, button, eraser),
                 name => {
-                    let phase = stylus::PenPhase::parse(name)
-                        .ok_or_else(|| format!("unknown phase `{name}` (tap, {})", stylus::PenPhase::NAMES))?;
+                    let phase = pen_phase(name)?;
                     vec![stylus::PenSample { x, y, phase, pressure: None, button, eraser }]
                 }
             };
@@ -1485,26 +1490,34 @@ mod tests {
         assert_eq!(opt_edge(&json!({"edge": "bottom"})), Ok(Some(ScreenEdge::Bottom)));
         assert!(opt_edge(&json!({"edge": "bezel"})).expect_err("bad").contains("top, bottom, left, right"));
 
-        let phases = |p: Value| pencil_samples(&p).map(|s| s.iter().map(|s| s.phase).collect::<Vec<_>>());
-        assert_eq!(phases(json!({"x": 1, "y": 2})), Ok(vec![Phase::Down, Phase::Up]), "a tap by default");
-        assert_eq!(phases(json!({"x": 1, "y": 2, "phase": "move"})), Ok(vec![Phase::Move]));
-        let stroke = pencil_samples(&json!({"x": 0, "y": 0, "to_x": 100, "to_y": 50, "duration_ms": 170})).expect("stroke");
-        assert_eq!(stroke.first().map(|s| s.phase), Some(Phase::Down));
-        assert_eq!(stroke.last().map(|s| (s.phase, s.point)), Some((Phase::Up, Point::new(100.0, 50.0))));
-        for phase in ["hover", "leave"] {
-            let e = pencil_samples(&json!({"x": 1, "y": 2, "phase": phase})).expect_err(phase);
-            assert!(e.contains("tap, down, move, up") && e.contains("only the Apple Pencil's position"), "{e}");
+        use stylus::PenPhase as Pen;
+        let phases = |p: Value| pencil_request(&p).map(|r| r.samples.iter().map(|s| s.phase).collect::<Vec<_>>());
+        assert_eq!(phases(json!({"x": 1, "y": 2})), Ok(vec![Pen::Down, Pen::Up]), "a tap by default");
+        assert_eq!(phases(json!({"x": 1, "y": 2, "phase": "move"})), Ok(vec![Pen::Move]));
+        let stroke = pencil_request(&json!({"x": 0, "y": 0, "to_x": 100, "to_y": 50, "duration_ms": 170})).expect("stroke").samples;
+        assert_eq!(stroke.first().map(|s| s.phase), Some(Pen::Down));
+        assert_eq!(stroke.last().map(|s| (s.phase, s.point)), Some((Pen::Up, Point::new(100.0, 50.0))));
+        assert_eq!(phases(json!({"x": 1, "y": 2, "phase": "hover"})), Ok(vec![Pen::Hover]));
+        assert_eq!(phases(json!({"x": 1, "y": 2, "phase": "leave"})), Ok(vec![Pen::Leave]));
+        let held = pencil_request(&json!({"x": 1, "y": 2, "pressure": 90, "tilt": 0.5})).expect("held");
+        assert_eq!((held.pressure, held.tilt), (Some(90), Some(0.5)));
+        for (key, value, says) in
+            [("pressure", json!(0), "1-255"), ("tilt", json!(2.0), "`tilt` must be from 0"), ("tilt", json!("a"), "radians")]
+        {
+            let e = pencil_request(&json!({"x": 1, "y": 2, key: value})).expect_err(key);
+            assert!(e.contains(says), "{e}");
         }
-        for (key, value) in [("pressure", json!(90)), ("button", json!(true)), ("eraser", json!(true))] {
-            let e = pencil_samples(&json!({"x": 1, "y": 2, key: value})).expect_err(key);
-            assert!(e.contains(&format!("no `{key}`")) && e.contains("simulator"), "{e}");
+        for key in ["button", "eraser"] {
+            let e = pencil_request(&json!({"x": 1, "y": 2, key: true})).expect_err(key);
+            assert!(e.contains(&format!("`{key}` is Android's")), "{e}");
         }
         // What the CLI sends when none of them is asked for.
         let cli = json!({"x": 1, "y": 2, "phase": "tap", "pressure": null, "button": false, "eraser": false});
-        assert_eq!(phases(cli), Ok(vec![Phase::Down, Phase::Up]));
-        assert!(pencil_samples(&json!({"x": 1, "y": 2, "button": "yes"})).is_err());
-        assert!(pencil_samples(&json!({"x": 1, "y": 2, "phase": "press"})).expect_err("unknown").contains("unknown phase"));
-        assert_eq!(pencil_samples(&json!({"x": 1, "y": 2, "to_x": 3})), Err("a stroke needs both `to_x` and `to_y`".into()));
+        assert_eq!(phases(cli.clone()), Ok(vec![Pen::Down, Pen::Up]));
+        assert!(pencil_request(&cli).expect("cli").touches().is_some(), "a plain touch");
+        assert!(pencil_request(&json!({"x": 1, "y": 2, "button": "yes"})).is_err());
+        assert!(pencil_request(&json!({"x": 1, "y": 2, "phase": "press"})).expect_err("unknown").contains("unknown phase"));
+        assert_eq!(pencil_request(&json!({"x": 1, "y": 2, "to_x": 3})), Err("a stroke needs both `to_x` and `to_y`".into()));
 
         let r = pointer_request(&json!({"x": 10, "y": 20})).expect("defaults");
         assert_eq!(
@@ -1563,11 +1576,10 @@ mod tests {
             assert!(stylus_samples(&p).expect_err("refused").contains(says), "{p}");
         }
         // The Apple Pencil's: down once, up once, through the corner.
-        let ipad = pencil_samples(&json!({"points": bent["points"]})).expect("points");
+        let ipad = pencil_request(&json!({"points": bent["points"]})).expect("points").samples;
         let count = |phase| ipad.iter().filter(|s| s.phase == phase).count();
-        assert_eq!((count(Phase::Down), count(Phase::Up)), (1, 1));
+        assert_eq!((count(stylus::PenPhase::Down), count(stylus::PenPhase::Up)), (1, 1));
         assert!(ipad.iter().any(|s| s.point == Point::new(100.0, 0.0)));
-        assert!(pencil_samples(&json!({"x": 1, "y": 2, "tilt": 0.3})).expect_err("tilt").contains("no `tilt`"));
     }
 
     #[test]
