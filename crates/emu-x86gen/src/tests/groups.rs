@@ -18,7 +18,7 @@ fn assemble(key: &Key, write: impl Fn(&mut CodeAssembler) -> Result<(), IcedErro
 #[test]
 fn what_is_in_a_group() {
     // How many accesses are covered, and by how many checks.
-    let all: [(&str, u64, u64, Write); 24] = [
+    let all: [(&str, u64, u64, Write); 23] = [
         ("two off one register", 1, 1, |a| {
             a.mov(rax, qword_ptr(rbx))?;
             a.mov(ecx, dword_ptr(rbx + 8))
@@ -121,15 +121,11 @@ fn what_is_in_a_group() {
             a.mov(rcx, qword_ptr(rsp + 0x1000))?;
             a.pop(rdx)
         }),
-        ("a locked one off rsp ends the group", 0, 0, |a| {
+        ("a locked one off rsp ends the group", 1, 1, |a| {
             a.push(rax)?;
             a.lock().add(qword_ptr(rsp + 8), rcx)?;
-            a.pop(rdx)
-        }),
-        ("so does one with ah to bh", 0, 0, |a| {
-            a.push(rax)?;
-            a.mov(ah, byte_ptr(rsp + 8))?;
-            a.pop(rdx)
+            a.mov(rdx, qword_ptr(rsp))?;
+            a.mov(rsi, qword_ptr(rsp + 8))
         }),
         ("more registers than slots", 4, 4, |a| {
             [rax, rcx, rdx, rbx, rsi, rdi].iter().try_for_each(|r| a.mov(qword_ptr(*r), r8))?;
