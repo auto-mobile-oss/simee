@@ -47,12 +47,15 @@ and as images its posters and queue artwork. A `media:` id (the device's own lib
 
 What this doesn't do:
 
-- `show` still takes a spec of at most 1 MiB on Android, and the iOS renderer draws at most 1 MiB. A
-  larger spec is saved, shared and loaded, but the iOS viewer reports its size instead of drawing it.
+- `show` and `prototype_export` still take a spec of at most 1 MiB, on both platforms. `save` takes
+  4 MiB and is Android only. The iOS viewer loads and shares a larger spec, but reports its size
+  instead of drawing it.
 - No renderer plays a saved prototype's media yet. CtrlProxy keeps the files with the prototype, but
   neither viewer app (ProtoViewer on Android, the prototype library on iOS) has the `media` module, so
   both refuse to import a spec that uses it, as they did before.
-- Each viewer's library holds 100 MiB, so a bundle near the media limit won't fit once they have it.
+- ProtoViewer reads a bundle of at most 20 MiB plus 64 KiB, the limit without media, because it holds
+  what another app or a link sends it in memory.
+- Each viewer's library holds 100 MiB, so a bundle near the media limit wouldn't fit in one.
 - The node, image and depth limits are unchanged. Nobody has measured a renderer at ten times them
   (#4054).
 
