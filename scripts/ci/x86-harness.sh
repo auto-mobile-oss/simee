@@ -87,7 +87,7 @@ for _ in $(seq 30); do
   sleep 1
 done
 if [ "$(state)" != device ]; then
-  # Seen once on a watch, cause unknown: #5275.
+  # On a watch, about one boot in eleven: the image's own adbd stays stopped, and only another boot helps (#5275).
   was=$(state)
   "$adb" devices -l 2>&1 | tee "$out/adb-devices.txt" || true
   "$adb" reconnect offline || true
