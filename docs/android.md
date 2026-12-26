@@ -1185,11 +1185,11 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   every device but the disks, and supervises QEMU. QEMU resets the machine itself when the guest
   reboots. `apps/emu/src/software.rs` is the boot. AVDs from arm64 images are refused with the
   reason, on KVM too: an x86_64 host has only x86 boards.
-- **Images:** the ones whose GLES is ANGLE: API 35 or newer, API 34 Automotive without the Play Store, or an API 34 image that
-  lists `GuestAngle`. The others draw with the host's GL, which this board runs the renderer without, so
+- **Images:** the ones whose GLES is ANGLE: API 35 or newer, or an API 34 image that lists `GuestAngle` (google-xr);
+  Automotive from API 36, as QEMU has no sound card here ([API 34 on x86-64 Linux](#api-34-on-x86-64-linux)). The others draw with the host's GL, which this board runs the renderer without, so
   `emu` refuses them with that reason (`-no-renderer` boots them short of the home screen; [API 34 on
   x86-64 Linux](#api-34-on-x86-64-linux)). Video
-  plays from API 36, and on API 35 and API 34 Automotive images whose allocator emu knows how to fix
+  plays from API 36, and on API 35 images whose allocator emu knows how to fix
   (`sim_core::vendor_fix`): the fix is a few bytes over the vendor partition, given to QEMU as a small
   qcow2 overlay in the boot's temporary directory with the SDK's image as its backing file
   (`emu_vmm::qcow2`, #4723). That covers `default` and `google_apis`. On any other API 35 image,
@@ -3254,8 +3254,12 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
   boot that videos won't play.
 - **AutoMobile's harness** passes 47 of 54 steps on Automotive. Five of the failures are expected there. The
   other two, `app_ops` and `content`, fail on the API 34 phone too.
-- **On the QEMU board** (`-accel off`, or no KVM without `EMU_X86_CPU=soft`) no image of any API level draws with
-  4096 MB of RAM (`hostMalloc failed`, #4967), these included.
+- **On the QEMU board** (`-accel off`, or no KVM without `EMU_X86_CPU=soft`) `emu` refuses Automotive before API 36.
+  That board has no sound card, and without one the car's audio service crashes at every start, so Android
+  never finishes booting (34-ext9 and 35-ext15, 2 CPUs and 2048 MB; 36.1 boots). `EMU_X86_CPU=soft` runs the
+  image without KVM. google-xr 34 boots there with 2048 MB. With 4096 MB no image does, whatever its API
+  level (`hostMalloc failed`, #4967).
+
 ### Post-boot tail of a golden clone (#2720)
 
 What a clone of a settled golden does between `sys.boot_completed` and settled (the API's

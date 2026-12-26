@@ -5,3 +5,5 @@ kind: added
 because the image draws with the host's GL and there is none on Linux. It now draws through its own
 ANGLE, and videos play. The Play Store Automotive image and API 34 phone and Wear OS images are still
 refused, and the message says what doesn't work on them yet.
+In QEMU (`-accel off`, or no KVM), `emu` now refuses Automotive images before API 36, which never finished
+booting there: that board has no sound card. `EMU_X86_CPU=soft` runs them without KVM.
