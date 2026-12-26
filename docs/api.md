@@ -3256,6 +3256,9 @@ scene). The window draws what the scene says, and its own drags and keys write b
   it the window picks: in-out from rest, out-cubic when the change interrupts a motion. The scene
   keeps both with the change (`scene_get` answers them), and the window and `scene_render {at_ms}`
   share one curve set (`sim_body::scene::ease`). `reset` returns the default scene first.
+- `body` in place of `device` (`scene_describe`, `scene_render`): a device type such as `iPhone-17-Pro`,
+  drawn or described with no device: upright, in its own color, with dark glass, by the software
+  renderer. `device_finish {bodies: true}` lists the types.
 - `revision` rises with each change that changes something, so a poller knows when to look again.
 - Several devices (2026-12-07 owner decision: the scene takes an explicit list, the API ships first and the
   window's controls follow, positions are in millimeters). `devices` is the list, in order (names or UDIDs, each
