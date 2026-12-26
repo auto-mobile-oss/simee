@@ -22,7 +22,8 @@ pub enum Resolve {
     /// Android the key is left off the call.
     /// With `checked` (AutoMobile's `ensureChecked`, #5109) the element is a toggle and the call is
     /// `tap`'s own lookup with `ensure_checked`: no coordinates are filled in.
-    Element { selector: Map<String, Value>, stable: bool, retry: bool, checked: Option<bool> },
+    /// With `field` (`sendKeys`) it is the field that text is to be typed in, looked up as `type` does (#5113).
+    Element { selector: Map<String, Value>, stable: bool, retry: bool, checked: Option<bool>, field: bool },
     /// Poll `observe` until the selector matches (with `gone`, until nothing on screen does), at most
     /// `timeout_ms`; the call is the poll.
     Wait { selector: Map<String, Value>, timeout_ms: u64, gone: bool },
@@ -592,7 +593,7 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
             args.insert("x".into(), x);
             args.insert("y".into(), y);
         }
-        (None, None) if !selector.is_empty() => resolve = Some(Resolve::Element { selector, stable, retry, checked }),
+        (None, None) if !selector.is_empty() => resolve = Some(Resolve::Element { selector, stable, retry, checked, field: false }),
         (None, None) => return Err(p.bad("needs a selector (`text`, `id`, ...) or `x` and `y`")),
         _ => return Err(p.bad("takes a selector, or both `x` and `y`")),
     }
@@ -618,7 +619,7 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
         .map(|i| {
             let resolve = match &resolve {
                 Some(Resolve::Element { selector, .. }) if i > 0 => {
-                    Some(Resolve::Element { selector: selector.clone(), stable: false, retry: false, checked: None })
+                    Some(Resolve::Element { selector: selector.clone(), stable: false, retry: false, checked: None, field: false })
                 }
                 other => other.clone(),
             };
@@ -765,7 +766,7 @@ fn send_keys(p: &mut Params) -> Result<Vec<Call>, PlanError> {
         calls.push(Call {
             method: "tap",
             args: Map::new(),
-            resolve: Some(Resolve::Element { selector, stable: false, retry: false, checked: None }),
+            resolve: Some(Resolve::Element { selector, stable: false, retry: false, checked: None, field: true }),
         });
     }
     let mut clear = false;
