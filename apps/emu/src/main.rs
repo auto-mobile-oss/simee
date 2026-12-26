@@ -608,6 +608,10 @@ fn real_main() -> Result<ExitCode> {
         }
         return Ok(ExitCode::SUCCESS);
     }
+    if opts.webcam_list {
+        print!("{}", args::webcam_list(&emu_vmm::pipe::camera::host_cameras()?));
+        return Ok(ExitCode::SUCCESS);
+    }
     if opts.list_images {
         provision::list_images(&env, &opts)?;
         return Ok(ExitCode::SUCCESS);

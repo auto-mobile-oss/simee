@@ -559,7 +559,8 @@ simee explore emulator-5554 com.example.app --mode validate         # do the kno
 
 - **`explore` really presses.** A button that sends, buys or deletes does so: use a test account, or `--dry-run`
   first, which lists what would be pressed. It leaves text fields and switches alone, accepts permission prompts,
-  goes back from a screen with nothing left, and starts the app again when a press leaves it.
+  goes back from a screen with nothing left, and starts the app again when a press leaves it. On Android it puts an
+  open keyboard away first; it never presses one.
 - **To learn from your own calls instead**, `nav_graph {action: "record"}` keeps where each `tap`, `swipe`,
   `button`, `key`, `open_url` and `launch` sent to the device led, until `stop`. Each takes two or three screen reads longer.
 - **A screen's id is a name simee read off it**: its title, its selected tab or its activity. It is a guess, in
@@ -888,7 +889,8 @@ SystemUI, keyboard or background-kill policy. Overlay categories and force dark 
 older guest the fields read `null` and asking for one is an error. `rotate` with `lock` (true turns
 auto-rotate off: `accelerometer_rotation 0`) or `user_rotation` (0 upright, 1 90°, 2 180°, 3 270°
 clockwise: the side a locked display holds) sets those settings over adb instead of turning, and
-returns `{locked, user_rotation}` as read back. Only the stock path exists (#2428): `native`,
+returns `{locked, user_rotation}` as read back; a side set while auto-rotate is on turns nothing until the
+lock is on, and a `note` says so. Only the stock path exists (#2428): `native`,
 the same over the guest channel, is missing, so `auto` runs stock. `simee display-profile <device>
 [--cutout ..] [--nav-mode ..] [--oem ..] [--force-dark true|false] [--backend ..]` and `simee rotate
 <device> [--lock true|false] [--user-rotation 0-3]` call them.

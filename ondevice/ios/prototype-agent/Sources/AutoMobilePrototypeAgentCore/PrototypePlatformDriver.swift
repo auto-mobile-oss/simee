@@ -41,6 +41,11 @@ final class PrototypePlatformDriver {
         return outcomes.enqueue(call: call, outcome: outcome)
     }
 
+    /// A write changed `/data`: a queued player's items follow it.
+    func dataChanged(_ spec: PrototypeSpec?) {
+        if registry.configureMedia(for: spec) { onState?(registry.snapshot) }
+    }
+
     func clearOutcomes() {
         outcomes.clear()
     }
@@ -77,6 +82,7 @@ final class PrototypePlatformDriver {
         _ spec: PrototypeSpec,
         previousLocationBlock: JSONValue?,
         previousSensorsBlock: JSONValue?,
+        previousSpec: PrototypeSpec? = nil,
         previousSessionID: Int,
         sessionID: Int,
         snapshot: () -> [String: JSONValue]
@@ -86,11 +92,13 @@ final class PrototypePlatformDriver {
         resetSessionEvents()
         registry.configure(locationBlock: spec.locationBlock)
         registry.configure(sensorsBlock: spec.sensorsBlock, sessionID: sessionID)
+        registry.configureMedia(for: spec)
         do {
             return try spec.replacingPlatform(snapshot())
         } catch {
             registry.configure(locationBlock: previousLocationBlock)
             registry.configure(sensorsBlock: previousSensorsBlock, sessionID: previousSessionID)
+            registry.configureMedia(for: previousSpec)
             subscribe()
             throw error
         }
@@ -101,6 +109,7 @@ final class PrototypePlatformDriver {
     func resetSessionEvents() {
         for (name, module) in registry.modules
             where module is PrototypeSensorsModule || module is PrototypeLocationModule
+            || module is PrototypeFakeMediaModule
         {
             subscriptions.removeValue(forKey: name)?.cancel()
         }

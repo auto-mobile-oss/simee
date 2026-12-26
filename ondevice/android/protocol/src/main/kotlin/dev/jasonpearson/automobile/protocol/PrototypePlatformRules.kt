@@ -355,6 +355,9 @@ object PrototypePlatformCalls {
 
   fun eventOwner(name: String): String? = eventModule(name)
 
+  /** The capability a call needs on top of its module's, or null. */
+  fun callCapability(name: String): String? = PrototypePlatformModules.callCapability(name)
+
   /**
    * Why a `simulate state` seed of [key] to [value] is refused for [module] on [platform], or null
    * when the key is in the module's state table, the platform reports it and the value passes the
