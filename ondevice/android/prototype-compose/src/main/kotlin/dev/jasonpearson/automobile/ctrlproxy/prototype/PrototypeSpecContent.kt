@@ -233,11 +233,12 @@ private fun PrototypeExpandedSelect(
   val select = expanded?.let { identity ->
     visiblePrototypeSelect(root, identity)?.takeIf {
       // A newly opened modal closes a dropdown on the page behind it.
-      modals.none { modal -> modal.role == "dialog" || modal.role == "menu" } ||
+      modals.none { modal -> modal.role in setOf("dialog", "menu", "popover") } ||
         modals.any { modal -> visiblePrototypeSelect(modal, identity) != null }
     }
   }
-  if (select != null) RenderPrototypeSelectOptions(select, interact)
+  if (select?.role == "contextMenu") RenderPrototypeContextMenuItems(select, interact)
+  else if (select != null) RenderPrototypeSelectOptions(select, interact)
   else if (expanded != null) SideEffect { menuLayers.expandedSelect = null }
 }
 
@@ -313,14 +314,26 @@ fun PrototypeSpecContent(
           modals.forEach { node ->
             key(node.identity) {
               PrototypeModalMotion(node, interact) { modalInteract ->
+                val parent = menuParents[node.identity]
+                val anchor = parent?.let { menuLayers.bounds[it] } ?: menuLayers.windowBounds
                 if (node.role == "menu") {
-                  val parent = menuParents[node.identity]
                   RenderPrototypeMenu(
                     node,
                     Modifier.prototypeShader(node).then(prototypeNodeModifier(node, modalInteract)),
-                    parent?.let { menuLayers.bounds[it] } ?: menuLayers.windowBounds,
+                    anchor,
                     modalInteract,
                   )
+                } else if (node.role == "popover") {
+                  RenderPrototypePopover(
+                    node,
+                    Modifier.prototypeShader(node).then(prototypeNodeModifier(node, modalInteract)),
+                    anchor,
+                    modalInteract,
+                  ) {
+                    node.children.forEach {
+                      key(it.identity) { RenderPrototypeNode(it, modalInteract) }
+                    }
+                  }
                 } else RenderPrototypeModal(node, modalInteract)
                 PrototypeAnchorLayer(
                   remember(node) { layeredPrototypeAnchorsIn(node.children) },
@@ -991,6 +1004,7 @@ private fun RenderPrototypeNodeContent(
     "drawer",
     "dialog",
     "menu",
+    "popover",
     "snackbar" -> Unit // Modal content is hoisted above the whole author tree, within this window.
     "iconButton" -> RenderPrototypeIconButton(node, modifier, controlInteract)
     "fab" -> RenderPrototypeFab(node, modifier, controlInteract)
@@ -1038,6 +1052,10 @@ private fun RenderPrototypeNodeContent(
         RenderPrototypeRadioGroup(node, modifier, controlInteract)
       }
     "select" -> RenderPrototypeSelect(node, modifier)
+    "contextMenu" ->
+      RenderPrototypeContextMenu(node, modifier) {
+        node.children.forEach { key(it.identity) { RenderPrototypeNode(it, interact) } }
+      }
     "listItem" -> RenderPrototypeListItem(node, modifier, controlInteract)
     "slider" ->
       PrototypeCheckedControl(node, parentModifier) {

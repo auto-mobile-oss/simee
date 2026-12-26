@@ -547,6 +547,8 @@ internal fun prototypeNodeRole(node: PrototypeNode): String =
     is PrototypeRadioGroupNode -> "radioGroup"
     is PrototypeSelectNode -> "select"
     is PrototypeMenuNode -> "menu"
+    is PrototypeContextMenuNode -> "contextMenu"
+    is PrototypePopoverNode -> "popover"
     is PrototypeListItemNode -> "listItem"
     is PrototypeSliderNode -> "slider"
     is PrototypeChipNode -> "chip"
@@ -632,6 +634,7 @@ internal fun prototypeOpenWhen(node: PrototypeNode?): PrototypeSheetCondition? =
     is PrototypeSearchBarNode -> node.activeKey?.let { PrototypeSheetCondition(it, true) }
     is PrototypeDialogNode -> node.openWhen
     is PrototypeMenuNode -> node.openWhen
+    is PrototypePopoverNode -> node.openWhen
     is PrototypeSnackbarNode -> node.openWhen
     else -> null
   }
@@ -1040,7 +1043,7 @@ private fun hasPrototypeListTextField(node: PrototypeNode): Boolean =
 
 /** Roles drawn above the whole author tree while their `openWhen` holds, never inline. */
 internal val PROTOTYPE_MODAL_ROLES =
-  setOf("bottomSheet", "dialog", "snackbar", "menu", "tooltip", "drawer")
+  setOf("bottomSheet", "dialog", "snackbar", "menu", "popover", "tooltip", "drawer")
 
 private fun hasPrototypeListModal(node: PrototypeNode): Boolean =
   prototypeNodeRole(node) in PROTOTYPE_MODAL_ROLES ||
