@@ -1630,7 +1630,9 @@ jobs:
   lint-intel:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-intel,')) && ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch'))
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    # Everything here builds cold: 30 minutes up to the desktop's build, which was cut off after 15 at
+    # 45 (2026-12-26, run 51970069276).
+    timeout-minutes: 75
     permissions:
       contents: read
     steps:
