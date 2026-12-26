@@ -1529,7 +1529,8 @@ mod tests {
                 ramdisk: abs("/k/ramdisk.img"),
                 system: abs("/s.img"),
                 vendor: abs("/v.img"),
-                data: abs("/d.img")
+                data: abs("/d.img"),
+                ..Images::default()
             }
         );
         assert_eq!(p("-avd x -system /a.img -image /b.img").images.system, abs("/b.img"));
