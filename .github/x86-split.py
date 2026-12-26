@@ -7,7 +7,9 @@
 An arm is `<who>-<vCPUs>` for one guest or `<who>-1x<guests><where>` for guests beside each other that share nothing but the host:
 `1x1` has its vCPU's hardware thread to itself and leaves the other thread of that core free, `1x2o` are two on one core, `1x2s` two on
 a core each, `1x4` one on each hardware thread. `emu`'s other threads stay off the core that is measured, where there is one.
-`log-` arms are of the build that says which guest code is where in the code cache.
+`log-` arms are of the build that says which guest code is where in the code cache. `shared-` and `own-` are one build, of the setting
+`shared`: with one block for code at several addresses, and with `EMU_X86_SHARED=0`, a block for each.
+With `fetch` in $SPLIT_EVENTS every boot counts what instruction fetch costs, in place of events that take turns.
 """
 
 import bisect
@@ -180,8 +182,14 @@ class Split(bench.Bench):
         (a, b), rest = self.cores[0], self.cores[1]
         pins, others = {("1", ""): ([a], rest), ("2", "o"): ([a, b], rest), ("2", "s"): ([a, rest[0]], None), ("4", ""): ([a, rest[0], b, rest[1]], None)}[(several[1], several[2])] if several else ([], None)
         env = {"EMU_X86_BOARD": "qemu"} if who == "qemu" else {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_64", "EMU_X86_CPU": "soft"}
+        if who == "own":
+            env["EMU_X86_SHARED"] = "0"
         turn = {k: v for k, v in IN_TURN[n % len(IN_TURN)].items() if k in self.counted}
         chosen = {**{k: v for k, v in ALWAYS.items() if k in self.counted}, **turn}
+        if os.environ.get("SPLIT_EVENTS") == "fetch":
+            every = {k: v for part in IN_TURN for k, v in part.items()}
+            names = ("code_l2_miss", "icache_stalls", "l1i_tag_stalls", "mispredicted")
+            chosen = {**{k: v for k, v in ALWAYS.items() if k in self.counted}, **{k: every[k] for k in names if k in self.counted}}
         if who == "log":
             chosen = {"cycles": ("cycles", SOME), "instructions": ("instructions", MANY), "code_l2_miss": (IN_TURN[0]["code_l2_miss"][0], FEW)}
         events = [event(k, *v) for k, v in chosen.items()]
@@ -192,7 +200,7 @@ class Split(bench.Bench):
         runs = []
         for i, avd in enumerate(avds):
             cmd = ["taskset", "-c", ",".join(map(str, others))] if others else []
-            cmd += [f"bins/{'log' if who == 'log' else 'a'}/timed", "-avd", avd, "-port", str(5554 + 2 * i), "-cores", str(vcpus), "-no-audio", "-verbose", "-show-kernel"]
+            cmd += [f"bins/{ {'log': 'log', 'shared': 'shared', 'own': 'shared'}.get(who, 'a') }/timed", "-avd", avd, "-port", str(5554 + 2 * i), "-cores", str(vcpus), "-no-audio", "-verbose", "-show-kernel"]
             cmd += ["-accel", "off"] if who == "qemu" else []
             more = {"EMU_X86_LOG": str(self.out / f"{name}.blocks")} if who == "log" else {}
             log = self.out / f"{name}.{i}.log"

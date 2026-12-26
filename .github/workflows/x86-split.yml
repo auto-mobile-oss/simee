@@ -44,12 +44,13 @@ jobs:
         run: |
           python3 -I - <<'P' >> "$GITHUB_OUTPUT"
           import json, os, re
-          found = {"arms": "soft-1x1 soft-4", "rounds": "2", "qemu-rounds": "2", "tries": "[1, 2, 3]"}
+          found = {"arms": "soft-1x1 soft-4", "rounds": "2", "qemu-rounds": "2", "tries": "[1, 2, 3]", "events": "turns", "shared": ""}
           for line in os.environ["MESSAGE"].splitlines():
               key, colon, value = line.partition(":")
               if colon and key in found and re.fullmatch(r"[a-z0-9 ,\[\]-]+", value.strip()):
                   found[key] = value.strip()
           print("settings=" + json.dumps(found))
+          print("shared=" + (found["shared"] if re.fullmatch(r"[0-9a-f]{40}", found["shared"]) else ""))
           P
       - name: Build
         working-directory: src
@@ -62,6 +63,18 @@ jobs:
           git log -1 --format=%H
           cargo build --locked --profile dist -p simee-emu
           cp ../target/dist/emu ../bins/a/timed
+      - name: Build the one with shared blocks
+        if: steps.settings.outputs.shared != ''
+        working-directory: src
+        env:
+          SHARED: ${{ steps.settings.outputs.shared }}
+        run: |
+          mkdir -p ../bins/shared
+          git fetch -q origin "$SHARED"
+          git checkout -q "$SHARED"
+          git log -1 --format=%H
+          cargo build --locked --profile dist -p simee-emu
+          cp ../target/dist/emu ../bins/shared/timed
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bins
@@ -80,6 +93,7 @@ jobs:
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
       SPLIT_ARMS: ${{ fromJSON(needs.build.outputs.settings).arms }}
       SPLIT_ROUNDS: ${{ fromJSON(needs.build.outputs.settings).rounds }}
+      SPLIT_EVENTS: ${{ fromJSON(needs.build.outputs.settings).events }}
       SPLIT_QEMU_ROUNDS: ${{ fromJSON(needs.build.outputs.settings).qemu-rounds }}
       ARMS: '[{"name": "a"}, {"name": "log"}]'
       SETTINGS: '{"refs": "a", "until": "completed"}'
