@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(boots)]
 use anyhow::{Context, Result, bail};
+use emu_avd::gpu::NoGl;
 use emu_avd::{Avd, BootConfig};
 use emu_vmm::layout::slots;
 use emu_vmm::{DiskMode, DiskPatch, DiskSpec};
@@ -618,6 +619,15 @@ impl Instance {
         self.config_on(cpu != emu_vmm::hv::x86::Cpu::Kvm, opts, launched)
     }
 
+    /// Says on stderr when the image's videos won't play on this boot ([`video_gap`]).
+    #[cfg(soft)]
+    fn warn_no_video(&self, plan: &BootPlan) {
+        let gap = video_gap(self.avd.api_level(), AngleImage::of(&self.avd), software_vendor_fixed(plan), system_is_ephemeral(plan));
+        if let Some(gap) = gap.filter(|_| self.gpu_lib64.is_some()) {
+            eprintln!("emu: {gap}");
+        }
+    }
+
     /// The machine for a guest whose CPU is the host's, or software (`emulated`).
     #[cfg(boots)]
     fn config_on(&self, emulated: bool, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
@@ -632,6 +642,8 @@ impl Instance {
             }
         }
         plan.warn_unpatched();
+        #[cfg(soft)]
+        self.warn_no_video(&plan);
         if hda_ignores_host_audio(plan.hda, opts) {
             eprintln!(
                 "emu: -allow-host-audio: host microphone capture isn't implemented on the Intel HDA card; the guest records injected audio or silence"
@@ -869,6 +881,7 @@ impl Instance {
         plan.x86_board = Some(X86Board::Qemu { kvm: accel == emu_vmm::soft::Accel::Kvm });
         plan.stretch_timeouts(qemu_multiplier(accel, timeouts_var().as_deref())?, "");
         plan.warn_unpatched();
+        self.warn_no_video(&plan);
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
         let console: Box<dyn Write + Send> =
@@ -2587,24 +2600,47 @@ fn default_egl(api: Option<u32>, image: AngleImage, car_34: bool) -> &'static st
 /// not everything ([`own_angle_fault`]). Other hosts have the encoder, or weren't checked (arm64 Linux).
 const CAR_34_ON_ANGLE: bool = cfg!(soft);
 
-/// Why a guest can't have its graphics on this host ([`host_gl_missing`]): what is wrong when its image
-/// draws on its own ANGLE instead ([`emu_avd::gpu::renderer_gap`]). None when it can.
-pub fn no_gl_for(avd: &Avd) -> Option<&'static str> {
-    host_gl_missing(avd).then(|| own_angle_fault(avd.api_level(), AngleImage::of(avd)))
+/// Why a guest can't have its graphics on this host ([`host_gl_missing`], [`emu_avd::gpu::renderer_gap`]): a
+/// setting that takes it off ANGLE, or what is wrong when its image draws on it. None when it can.
+pub fn no_gl_for(avd: &Avd) -> Option<NoGl> {
+    host_gl_missing(avd).then(|| {
+        // Without `-feature`, which `AngleImage` would read as the image's own answer.
+        let shipped = Avd { features: Default::default(), ..avd.clone() };
+        let image = AngleImage::of(&shipped);
+        let default = default_egl(avd.api_level(), image, CAR_34_ON_ANGLE);
+        let var = std::env::var("EMU_GUEST_EGL").ok();
+        asked_off_angle(var.as_deref(), avd.feature_override("GuestAngle"), default)
+            .map_or_else(|| NoGl::Image(own_angle_fault(avd.api_level(), image)), NoGl::Asked)
+    })
 }
 
-/// What a guest with graphics needs that the QEMU board doesn't give it ([`not_in_qemu`]).
-#[cfg(soft)]
-pub fn missing_in_qemu(avd: &Avd, opts: &Opts) -> Option<&'static str> {
-    not_in_qemu(avd.api_level(), AngleImage::of(avd)).filter(|_| !opts.no_renderer)
+/// The feature that takes a guest off ANGLE, and the two places that can name it (`Opts::load`).
+const ANGLE_OFF: &str = "-GuestAngle (in -feature or ANDROID_EMULATOR_FEATURES)";
+
+/// The setting that takes a guest off its own ANGLE, which would draw (`default`: [`default_egl`]'s answer without it):
+/// `var` is `EMU_GUEST_EGL`, `feature` what this launch says of `GuestAngle`.
+fn asked_off_angle(var: Option<&str>, feature: Option<bool>, default: &str) -> Option<&'static str> {
+    match (var, feature) {
+        _ if default != "angle" => None,
+        (Some(var), _) => (var != "angle").then_some("EMU_GUEST_EGL"),
+        (None, off) => (off == Some(false)).then_some(ANGLE_OFF),
+    }
 }
 
-/// What an API 34 image lacks on the QEMU board: Automotive's gralloc gets no memory from its shared
-/// slots there ("hostMalloc failed", though the board has the goldfish address space) and SurfaceFlinger aborts,
-/// again and again. The phones have the same gralloc; google-xr has its own.
+/// What a boot on x86-64 Linux says when the image's videos won't play in it. The image's allocator records no format for a decoded
+/// picture, so emu has to fix the allocator (`fixed`: [`software_vendor_fixed`]) or the decoder stops ([`software_renderer_features`]).
+/// API 34's images that ask for ANGLE themselves (google-xr) have another allocator.
 #[cfg(any(soft, test))]
-fn not_in_qemu(api: Option<u32>, image: AngleImage) -> Option<&'static str> {
-    (api == Some(34) && !image.guest_angle).then_some("the graphics memory this API 34 image asks for")
+fn video_gap(api: Option<u32>, image: AngleImage, fixed: bool, ephemeral: bool) -> Option<String> {
+    if fixed || !(api == Some(35) || api == Some(34) && !image.guest_angle) {
+        return None;
+    }
+    let why = if ephemeral {
+        "emu has no fix for this build of the image's graphics allocator"
+    } else {
+        "emu fixes the image's graphics allocator only in a system disk whose writes are discarded: drop -writable-system"
+    };
+    Some(format!("videos won't play on this boot (#5317): {why}"))
 }
 
 /// What is wrong when an image that [`default_egl`] keeps off its own ANGLE draws on it.
@@ -3462,14 +3498,30 @@ mod tests {
     }
 
     #[test]
-    fn api_34_images_stay_off_the_qemu_board_unless_they_ask_for_angle() {
-        let plain = AngleImage::default();
-        let xr = AngleImage { guest_angle: true, ..plain };
-        let car = AngleImage { car: true, ..plain };
-        assert!(not_in_qemu(Some(34), plain).is_some() && not_in_qemu(Some(34), car).is_some());
-        for (api, image) in [(Some(34), xr), (Some(35), car), (Some(36), plain), (None, plain)] {
-            assert_eq!(not_in_qemu(api, image), None, "{api:?}");
+    fn a_setting_that_takes_an_image_off_its_angle_is_named() {
+        let off = asked_off_angle;
+        assert_eq!(off(Some("emulation"), None, "angle"), Some("EMU_GUEST_EGL"));
+        assert_eq!(off(Some("emulation"), Some(false), "angle"), Some("EMU_GUEST_EGL"), "the one that wins");
+        assert_eq!(off(None, Some(false), "angle"), Some(ANGLE_OFF));
+        for (var, feature) in [(None, None), (None, Some(true)), (Some("angle"), Some(false))] {
+            assert_eq!(off(var, feature, "angle"), None, "{var:?} {feature:?}");
         }
+        // An image that can't draw on its ANGLE is refused for that, whatever was asked.
+        assert_eq!(off(Some("emulation"), Some(false), "emulation"), None);
+    }
+
+    #[test]
+    fn a_boot_whose_videos_wont_play_says_so() {
+        let plain = AngleImage::default();
+        let car = AngleImage { car: true, ..plain };
+        let why = video_gap(Some(34), car, false, true).expect("another build of the allocator");
+        assert!(why.contains("no fix for this build"), "{why}");
+        let why = video_gap(Some(34), car, false, false).expect("a system disk that keeps its writes");
+        assert!(why.contains("drop -writable-system"), "{why}");
+        assert!(video_gap(Some(35), plain, false, true).is_some(), "API 35 has the same allocator");
+        assert_eq!(video_gap(Some(34), car, true, true), None, "fixed");
+        assert_eq!(video_gap(Some(34), AngleImage { guest_angle: true, ..plain }, false, true), None, "google-xr");
+        assert_eq!(video_gap(Some(36), plain, false, true), None);
     }
 
     #[test]

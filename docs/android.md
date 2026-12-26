@@ -3248,11 +3248,14 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
   buffer, as on API 35 (#1542). With `EMU_RENDERER_FEATURES=YuvCache:enabled` it plays, but the guest's
   Vulkan driver then takes the V plane for U, so yellow shows as cyan in the guest's screenshots. Both
   could be fixed in the image's vendor files, as Automotive's allocator is.
-- `EMU_GUEST_EGL=angle` boots a refused image as it is.
-- **Not on the QEMU board** (`-accel off`, or no KVM without `EMU_X86_CPU=soft`): Automotive's graphics
-  allocator gets no memory there (`hostMalloc failed`) and SurfaceFlinger restarts forever, so `emu` refuses it.
-  Why it gets none isn't known; API 35 boots on that board.
-
+- `EMU_GUEST_EGL=angle` boots a refused image as it is. `EMU_GUEST_EGL=emulation` and `-feature -GuestAngle`
+  take any image off its ANGLE, so on Linux `emu` refuses the boot and names the setting to remove.
+- **When the fix can't be applied** (another build of the allocator, or `-writable-system`), `emu` says at
+  boot that videos won't play.
+- **AutoMobile's harness** passes 47 of 54 steps on Automotive. Five of the failures are expected there. The
+  other two, `app_ops` and `content`, fail on the API 34 phone too.
+- **On the QEMU board** (`-accel off`, or no KVM without `EMU_X86_CPU=soft`) no image of any API level draws with
+  4096 MB of RAM (`hostMalloc failed`, #4967), these included.
 ### Post-boot tail of a golden clone (#2720)
 
 What a clone of a settled golden does between `sys.boot_completed` and settled (the API's
