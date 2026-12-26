@@ -1,13 +1,14 @@
 Found by: groups the_stacks_known_moves
+Found by: x86gen tests::groups::what_is_in_a_group
 
 --- a/crates/emu-x86gen/src/group.rs
 +++ b/crates/emu-x86gen/src/group.rs
-@@ -172,7 +172,7 @@ impl Plan {
- 
-     /// An access off rsp that isn't covered may put another page in the kept entry.
-     fn end_stack(&mut self, place: Place) {
--        if let Place::Stack(_) = place {
-+        if let Place::Fixed(_) = place {
-             self.open &= !bit(RSP);
-         }
-     }
+@@ -162,7 +162,7 @@ impl Plan {
+                 last: at,
+                 slot: None,
+                 // The stack has one at a time: another may put its page in the kept entry.
+-                before: last.filter(|_| base != RSP),
++                before: last,
+                 made: false,
+             });
+             group

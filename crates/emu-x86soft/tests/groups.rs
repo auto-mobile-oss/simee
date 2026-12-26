@@ -439,6 +439,19 @@ fn the_stacks_known_moves() {
             a.mov(rdx, qword_ptr(rsp))?;
             a.mov(rsi, qword_ptr(rsp + 8))
         });
+        // Nor does one of those that are in no group leave its page there.
+        same("a locked access to the other page", how, 1, &bases(4), |a| {
+            a.push(rax)?;
+            a.lock().add(qword_ptr(rsp + 0x1010), rcx)?;
+            a.mov(rdx, qword_ptr(rsp))?;
+            a.mov(rsi, qword_ptr(rsp + 8))
+        });
+        same("ah and the other page", how, 1, &bases(4), |a| {
+            a.push(rax)?;
+            a.mov(ah, byte_ptr(rsp + 0x1010))?;
+            a.mov(rdx, qword_ptr(rsp))?;
+            a.mov(rsi, qword_ptr(rsp + 8))
+        });
         same("leave", how, 1, &bases(4), |a| {
             a.push(rbp)?;
             a.mov(rbp, rsp)?;
