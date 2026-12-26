@@ -579,6 +579,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          admits now, ceiling included, and the verdict and reasons for one more)",
     ),
     (
+        "ready",
+        "iOS: set?",
+        "Whether this host can take work, for a load balancer to poll (`simee mcp --http` serves it as `GET /readyz`): `ready`, `reasons` (why not: \
+         a platform the pools need that can't run, a golden the host config names that is missing, a pool below its `warm_min`, every device \
+         the ceiling allows running and held) and `capacity`, per platform the sessions it can still take (`free`: room under the ceiling and running devices \
+         nobody holds) and the devices it may run (`max`), null without a limit. Reads files and samples already taken: starts no process",
+    ),
+    (
         "farm_ceiling",
         "ceiling?, android?, ios?, by_form_factor?",
         "Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices and \
@@ -4108,6 +4116,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "boot_many",
     "admission_check",
     "farm_status",
+    "ready",
     "farm_ceiling",
     // A spare held at no cost: iOS stops its process tree, Android freezes emu's guest clock (#2717).
     "park",
@@ -6525,6 +6534,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::storage::is_method(m) => crate::storage::call(s, m, p),
         // Resolves `device` itself: the kept file, and a capture only of a running device.
         m if crate::thumbnail::is_method(m) => crate::thumbnail::call(s, p),
+        "ready" => crate::ready::call(s),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
         m if crate::lease::is_method(m) => crate::lease::call(s, p),
         m if crate::journal::is_method(m) => crate::journal::call(s, m, p),

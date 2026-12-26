@@ -278,6 +278,12 @@ class Methods:
         params.update(extra)
         return self.call("farm_status", {k: v for k, v in params.items() if v is not None})
 
+    def ready(self, *, set: Optional[str] = None, **extra: Any) -> Any:
+        """Whether this host can take work, for a load balancer to poll (`simee mcp --http` serves it as `GET /readyz`): `ready`, `reasons` (why not: a platform the pools need that can't run, a golden the host config names that is missing, a pool below its `warm_min`, every device the ceiling allows running and held) and `capacity`, per platform the sessions it can still take (`free`: room under the ceiling and running devices nobody holds) and the devices it may run (`max`), null without a limit. Reads files and samples already taken: starts no process Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"set": set}
+        params.update(extra)
+        return self.call("ready", {k: v for k, v in params.items() if v is not None})
+
     def farm_ceiling(self, *, android: Optional[int] = None, by_form_factor: Optional[Any] = None, ceiling: Optional[int] = None, ios: Optional[int] = None, **extra: Any) -> Any:
         """Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices and `by_form_factor` ({"tablet": 1}) of each form factor, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is set by default). Each limit judges on its own: a boot past any is held (admission wait waits, refuse fails) with the reason. Returns ceiling, android, ios, by_form_factor Platforms: Android, iOS."""
         params: Dict[str, Any] = {"android": android, "by_form_factor": by_form_factor, "ceiling": ceiling, "ios": ios}
@@ -2196,6 +2202,7 @@ METHOD_NAMES = (
     "scene_locate",
     "scene_tap",
     "farm_status",
+    "ready",
     "farm_ceiling",
     "device_lease",
     "journal",

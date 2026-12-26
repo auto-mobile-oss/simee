@@ -1,7 +1,7 @@
 //! `--log-format`, `--log-sink`, `--log-level` and `--log-dir` of `simee serve` and `simee mcp`
 //! (#4242), over `SIMEE_LOG_*`. The settings and the lines are `sim_core::serve_log`'s.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use sim_core::serve_log::{self, Flags, Settings};
@@ -32,11 +32,18 @@ impl LogArgs {
     }
 
     /// Makes these settings the process's logger; `name` (`serve` or `mcp`) names the log file,
-    /// `simee-<name>.log`. Stdout is never a sink.
-    pub fn install(&self, name: &str) -> Result<()> {
-        let settings = Settings::resolve(&self.flags(), |k| std::env::var(k).ok()).map_err(anyhow::Error::msg)?;
+    /// `simee-<name>.log`. `configured` is the host config's `logging.file`, written beside stderr
+    /// unless a sink or a directory is given here. Stdout is never a sink.
+    pub fn install(&self, name: &str, configured: Option<&Path>) -> Result<()> {
+        let mut flags = self.flags();
+        if configured.is_some() && flags.sink.is_none() && std::env::var_os(serve_log::SINK_ENV).is_none_or(|v| v.is_empty()) {
+            flags.sink = Some("both".into());
+        }
+        let settings = Settings::resolve(&flags, |k| std::env::var(k).ok()).map_err(anyhow::Error::msg)?;
         let file = if settings.sink == serve_log::Sink::Stderr {
             None
+        } else if let Some(file) = configured.filter(|_| settings.dir.is_none()) {
+            Some(file.to_owned())
         } else {
             let dir = settings.dir.clone().or_else(|| sim_api::state_dir().map(|d| d.join("serve")));
             Some(serve_log::file_in(

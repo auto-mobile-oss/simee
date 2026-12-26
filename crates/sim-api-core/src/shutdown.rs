@@ -138,6 +138,21 @@ pub fn watch(first: impl FnOnce(i32) + Send + 'static) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Runs `reload` at each SIGHUP from now on, on a thread of its own (`--config`'s reload, #4280).
+/// Without this call a SIGHUP ends the process, as ever.
+#[cfg(unix)]
+pub fn on_hangup(mut reload: impl FnMut() + Send + 'static) -> std::io::Result<()> {
+    let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGHUP])?;
+    std::thread::Builder::new().name("simee-hangup".into()).spawn(move || signals.forever().for_each(|_| reload()))?;
+    Ok(())
+}
+
+/// [`on_hangup`] where there are no signals: never called.
+#[cfg(not(unix))]
+pub fn on_hangup(_reload: impl FnMut() + Send + 'static) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// [`exit`] for a stuck shutdown: first stops the setup step running, if any (SIGTERM, then
 /// SIGKILL to its group, which is its own and so never got the terminal's Ctrl-C), so it isn't
 /// orphaned beside the next run. Nothing here allocates.

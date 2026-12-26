@@ -53,6 +53,7 @@ pub fn is_fleet(tool: &str) -> bool {
         "boot_many",
         "reclaim",
         "host",
+        "ready",
         "devices_usage",
         "runtimes",
         "admission_check",

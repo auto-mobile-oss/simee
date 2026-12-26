@@ -203,8 +203,11 @@ signal exits at once. From the signal on, `call_cancelled` is true for every cal
 A recording's stop that is running (a stock recording's lease stop on its own thread: the pull and the
 remux can take 135 s or more) is waited for, up to 600 s, and the exit logs which recordings it is
 finishing, and again if the wait runs out (to stderr: in `simee mcp` stdout is the protocol). The host
-service units (`simee host`) give the server 660 s (`ExitTimeOut`, `TimeoutStopSec`) before the manager
+service units (`simee service install`, [farm.md](farm.md#a-host-service)) give the server 660 s (`ExitTimeOut`, `TimeoutStopSec`) before the manager
 kills it, above the 10 s and the 600 s together.
+
+SIGHUP ends a server started without `--config`. With it, the server reads the host config again and applies
+its pools and ceilings ([farm.md](farm.md#a-host-service)).
 
 A shutdown leaves alone the devices the server didn't start, but it can stop or delete ones it
 did:
