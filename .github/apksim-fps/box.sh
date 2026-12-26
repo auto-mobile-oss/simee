@@ -12,6 +12,8 @@ export SETTINGS="{\"arms\": \"${ARMS:-qemu soft apksim apksim-120}\", \"rounds\"
 mkdir -p /bench /ram
 mountpoint -q /ram || mount -t tmpfs -o size=20g tmpfs /ram
 mkdir -p "$ANDROID_AVD_HOME" /var/lib/docker
+# A Fly machine's root is an overlay itself, which Docker's own overlays can't stand on.
+mountpoint -q /var/lib/docker || mount -t tmpfs -o size=8g tmpfs /var/lib/docker
 [ ! -e /dev/kvm ] || { echo "this box has /dev/kvm"; exit 1; }
 lscpu | grep -E 'Model name|^CPU\(s\)|Hypervisor'; free -m; df -h / /ram
 [ -f bins/emu ] || { echo "no bins/"; exit 1; }

@@ -202,6 +202,9 @@ class Fps(base.Use):
         """The disks of all measured boots, with their apps used once, and apksim's cache the same way."""
         self.name, arm = "prepare", os.environ.get("PREPARE", "kvm")
         for disk, apps in DISKS.items():
+            if (AVDS / f"bench.{disk}").exists():
+                say(f"the disk {disk} is there from an earlier start")
+                continue
             self.disk("virgin")
             if self.boot(f"prepare-{disk}", arm) is None:
                 sys.exit("the boot that makes the disk failed")
