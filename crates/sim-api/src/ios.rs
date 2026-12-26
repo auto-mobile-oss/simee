@@ -2220,6 +2220,15 @@ pub(crate) fn interface_orientation(device: &Device) -> Orientation {
     interface
 }
 
+/// [`interface_orientation`]'s first answer from `display`, `udid`'s main screen that the caller keeps
+/// open: one property read, where opening the display costs a walk over the device's ports. `None`
+/// where the screen doesn't say.
+pub(crate) fn interface_of(udid: &str, display: &Display) -> Option<Orientation> {
+    let ui = display.ui_orientation()?;
+    remember_interface(udid, ui);
+    Some(ui)
+}
+
 /// An iPhone Duo's inner screen while it is the one in use (only it lit, [`duo::active`]), for
 /// `observe` (#2998): its panel as stored, its pixels per point (the device type's main screen,
 /// the helper's, is the outer one) and the turn that shows it upright ([`upright_turn`], the one
