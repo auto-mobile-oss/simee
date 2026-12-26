@@ -134,6 +134,8 @@ pub struct Cache {
     index: Arc<Index>,
     /// See [`Cache::removals`].
     removals: AtomicU64,
+    /// What `removals` was before somebody waited for every vCPU: nobody is in a block that was removed by then.
+    settled: AtomicU64,
     /// What `books` has for [`Books::may_be_linked`], or had: [`Cache::link`].
     linkable: AtomicU32,
     cpus: usize,
@@ -185,6 +187,7 @@ impl Cache {
             books: Mutex::new(books),
             index,
             removals: AtomicU64::new(0),
+            settled: AtomicU64::new(0),
             linkable: AtomicU32::new(0),
             cpus,
             once: Once::new(cpus),
@@ -456,6 +459,17 @@ impl Cache {
     /// that block and went on from there is in a block that [`Cache::still_has`], as far as somebody who got a write tag has to know.
     pub fn removals(&self) -> u64 {
         self.removals.load(Acquire)
+    }
+
+    /// Returns once no vCPU can be in a block that was removed until now, whoever removed it: a store that found nothing to remove may come
+    /// right after one that did, and that still waits. `cpu` and `poke` as for [`Grace::wait`].
+    pub fn settle(&self, grace: &Grace, cpu: Option<usize>, poke: &dyn Fn(usize)) {
+        let removals = self.removals();
+        if self.settled.load(Acquire) < removals {
+            grace.wait(cpu, poke);
+            // Release: whoever sees it, and doesn't wait, sees what those vCPUs did in the blocks.
+            self.settled.fetch_max(removals, Release);
+        }
     }
 
     /// Leaves only the marks in `lines`, and none when the page has no block: nobody would take them away. Who then
