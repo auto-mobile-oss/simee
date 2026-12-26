@@ -75,6 +75,52 @@ What this doesn't do:
 Both dismiss what they show when the server's connection closes, so run a `simee serve` (or
 `simee mcp`) for as long as the prototype should stay.
 
+### Requests and channels through the host
+
+A `request` action and a channel are made by the host unless the spec says `via: "device"`. simee makes
+them on both platforms, from the server that showed the prototype, while it is shown:
+
+- **HTTP** with the spec's method, headers and body, up to 5 redirects (another origin gets none of the
+  spec's headers, and `https` never leads to `http`), 256 KiB of response, 10 s unless `timeoutMs` says
+  otherwise (30 s at most), 4 at a time per device. A JSON response arrives as JSON, anything else as text.
+- **Channels**: WebSocket and server-sent events, 8 open per device, messages up to 64 KiB. A WebSocket is
+  pinged every 25 s. The device opens a lost channel again, resuming an event stream with `Last-Event-ID`.
+- **Destinations**: public addresses, and private ones except the ports of AutoMobile's daemon and
+  CtrlProxy. `localhost`, loopback and link-local addresses are refused (`blocked_destination`), so a
+  server on this Mac is reached by its address on the local network. A name is resolved once, and every
+  address it gives must be allowed.
+
+### Mock backends
+
+`define_backend` gives a prototype a server without one: simee answers what the spec sends to
+`https://<backend_id>.mock.automobile.invalid` (`wss://` for a WebSocket) in its own process, with no
+address looked up and nothing sent. The definitions are AutoMobile's, and plain data:
+
+```json
+{"action": "define_backend", "backend_id": "chat", "definition": {
+  "collections": {"messages": [{"id": 1, "room": "general", "text": "Hi"}]},
+  "rooms": [{"path": "/rooms/:id", "relay": true}],
+  "broadcasts": {"messages": {"room": "/rooms/{item:/room}", "frame": {"type": "message", "message": "{item}"}}},
+  "actors": [{"on": {"route": "POST /messages"}, "afterMs": 800,
+              "do": [{"append": "messages", "value": {"room": "general", "text": "On it!"}}]}]
+}}
+```
+
+- **Collections** answer like json-server: `GET` with filters, `q`, `_sort`, pages and cursors, and `POST`,
+  `PATCH`, `PUT` and `DELETE`, which change what later requests see. **Routes** give a fixed answer and win over
+  collections; **faults** fail every nth request or a share of them; `latencyMs` delays each. With a `seed` the
+  same requests get the same delays and faults.
+- **Rooms** hold the WebSockets and event streams open to their path: `onConnect` greets, `timeline` sends
+  scripted frames, `echo` and `relay` pass on what a client sends. A write to a collection with a **broadcast**
+  is sent to a room. `publish {backend_id, room, frame}` speaks to a room as the other side.
+- **Actors** write to collections some time after a request, or every so often. As in AutoMobile an actor's
+  write is not broadcast.
+- `backend_log {backend_id, since}` lists the requests answered and the frames seen, the latest 200.
+
+A device has up to 16 backends of up to 1 MiB each. They are kept until `clear_backend`, a new definition of
+the same id, or the end of the server; `mock_backends` on `show` defines them along with the prototype.
+`status` lists their ids. Only what goes through the host reaches them, so not `via: "device"`.
+
 ## Simulating what the device reports
 
 `prototype {action: simulate}` gives a shown prototype what a device would, without changing the

@@ -88,7 +88,7 @@ because they make a boot faster or keep known faults away.
 | What stays off | What you see |
 | --- | --- |
 | `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
-| The GPU driver in the first stage | x86_64, kernel 6.12 and later (API 37): a boot takes about 5 s longer, and surfaceflinger restarts once |
+| The GPU driver in the first stage | x86_64, API 33 and later: on a busy host the graphics allocator can crash and the boot never ends (#5423); with kernel 6.12 and later (API 37) a boot takes about 5 s longer, and surfaceflinger restarts once |
 | The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
 | Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
 | The USB properties of API 36 watches | Wear OS 36 and 36.1: in some boots adb goes `offline` as Android finishes booting and stays so until the next boot |
@@ -132,7 +132,7 @@ its boots weren't counted.
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
-GPU driver loaded earlier ([x86, kernel 6.12 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
+GPU driver loaded earlier ([x86, API 33 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
 files (`sim_core::vendor_fix`, the `vendor` line of `-verbose`). `-debug-boot`, `-balloon` and a CA you declare add to the guest only
 when you ask for them.
 
@@ -1226,7 +1226,9 @@ with extensions missing, also came up on a Mac's own CPU. If an app crashes here
 
 **API 35 with 16 KB pages (`google_apis_ps16k`) crashes now and then, on KVM too.** Of 18 first boots on GitHub's hosted runners,
 5 had a crash in Android's own code on this CPU and 7 on KVM; `system_server` was among them in 1 and in 3, and Android restarted
-it. So it isn't particular to this CPU. The cause isn't known yet (the same issue).
+it. So it isn't particular to this CPU. It needs the image's emulation of 16 KB pages: on KVM, 13 of 36 first boots had such a crash as
+shipped, and none of 36 without `page_shift=14` on the kernel's command line
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/51986423447)). What in it goes wrong isn't known yet (the same issue).
 
 **On a slow host, Automotive images before API 36 can lose their apps** ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). The API 34 and API 35
 images boot and draw. But their audio service and car service have time limits that a slow host can miss, and then the
@@ -1260,19 +1262,20 @@ Android starts the two Wear OS services again after each crash, and nothing else
 [most images](https://github.com/auto-mobile-oss/simee/actions/runs/51957724935), [the other phones](https://github.com/auto-mobile-oss/simee/actions/runs/51962252818), and
 [Wear OS, TV, XR and the API 37.2 Play Store image beside KVM](https://github.com/auto-mobile-oss/simee/actions/runs/51991870223).
 
-**Slower than QEMU with simee's patches:**
+**Slower than QEMU with simee's patches**, on both hosts compared:
 
-- starting programs from `adb shell`: `echo`, `getprop`, `pm`, `am`, `dumpsys`; and so the stock path of `observe`, which
-  starts a program each time;
-- the first run of any new code, which has to be translated;
-- loads from random places in memory, and setting memory;
-- page faults and `mprotect`;
-- some Java work: maps, sorting, and the first runs of a method.
+- code that another process has run before, in a program that starts: a library is at another address in each process, and its
+  code is translated again for each. Code that nothing has run since the boot is faster here than in QEMU;
+- loads from random places in a large area of memory;
+- an interpreter whose operations are short and close together.
 
-**Faster than it:** first and second boots, frames while scrolling, file transfers, installs and `dex2oat`. emu also takes
-less memory, and less CPU while the guest is idle. Both lists come from GitHub's hosted runners, 3 rounds each, which are
-never quiet, and most of the runs had a further change to the translator that isn't merged. So there are no numbers
-here until a quiet host has measured them ([what is owed](benchmarks-pending.md)).
+On one of the two only: starting programs from `adb shell` (`echo`, `getprop`, `pm`, `dumpsys`), SHA-256 in C, and four `md5sum` at once.
+
+**Faster than it:** first and second boots, frames while scrolling and swiping, app starts, file transfers, installs and `dex2oat`, floating
+point, copying and setting memory, page faults, system calls and `mprotect`. emu also takes less memory, and less CPU while the guest is
+idle. Both lists are from 2026-12-26, 5 rounds behind the quiet gate: everything on [GitHub's hosted runners](https://github.com/auto-mobile-oss/simee/actions/runs/51993431363) (EPYC
+7763 and 9V74), and all but boots, frames, app starts, idle CPU and memory on a cloud VM too (Xeon at 3.6 GHz). One runner for each part is too few for a row
+in the benchmarks, so there are no numbers here yet ([what is owed](benchmarks-pending.md)).
 
 **What doesn't work on it:**
 
@@ -3374,15 +3377,24 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
 
 ### The GPU driver in first-stage init, x86 (#4983)
 
-On an x86_64 image whose kernel is 6.12 or later (API 37), the kernel's memory self-test
-(`test_meminit.ko`) holds `dlkm_loader` for 1.7 to 3.8 s, so `virtio-gpu.ko` loads after
-surfaceflinger first wants a GPU; it aborts (`Could not initialize Vulkan RenderEngine!`) and init
-restarts it 5 s later. emu now adds `virtio-gpu.ko` and its dependencies to the ramdisk archive
-`-balloon` uses (`emu_avd::balloon_driver::gpu`), so first-stage init loads it before surfaceflinger
-starts. The rule reads the image: the module must be in `system_dlkm`, `vendor_dlkm` or vendor's
-`/lib/modules`, and its vermagic must name a 6.12 or later kernel (API 36's 6.6 spends 0.1 s in the
-test and needs nothing). A missing module or dependency is one line on stderr and the boot goes on as
-before. arm64 is left alone until somebody has tried it on a Mac. Not done: blocking the test with
+The image's `dlkm_loader` loads `virtio-gpu.ko` in the background while init starts the services that
+need it, and nothing makes them wait. Two things go wrong when the driver comes too late:
+
+- On a busy host, such as four devices starting at once, the boot never ends (#5423). The graphics
+  allocator opens the GPU once, when it starts, and keeps a null connection if that fails. Its first
+  allocation then crashes. init restarts it, but the composer's allocations keep failing, and
+  surfaceflinger aborts every 5 s. The SDK emulator doesn't have this: its allocator uses the goldfish
+  pipe, whose driver `dlkm_loader` loads much earlier.
+- With a 6.12 kernel (API 37), the kernel's memory self-test (`test_meminit.ko`) holds `dlkm_loader` for
+  1.7 to 3.8 s on any host (#4983). surfaceflinger aborts (`Could not initialize Vulkan RenderEngine!`)
+  and init restarts it 5 s later.
+
+So emu adds `virtio-gpu.ko` and its dependencies to the ramdisk archive `-balloon` uses
+(`emu_avd::balloon_driver::gpu`), and first-stage init loads it before any service starts. This is for
+every x86_64 image whose board has virtio-gpu (API 33 and later). The module comes from the image:
+`system_dlkm`, `vendor_dlkm` or vendor's `/lib/modules`. A missing module or dependency is one line on
+stderr and the boot goes on as before. arm64 is left alone: the one API 37 image tried on a Mac (Wear OS)
+loads the driver 0.6 s or more before surfaceflinger starts. Not done: blocking the test with
 `module_blacklist=test_meminit`, which makes `dlkm_loader` fail its last check and keeps
 `bt_vhci_forwarder` from starting.
 
