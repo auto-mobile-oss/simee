@@ -15,7 +15,7 @@ filegroup(
     visibility = ["//ondevice:__subpackages__"],
 )
 
-# The JSON schemas the Android protocol module carries as Java resources.
+# The JSON schemas the Android protocol module carries as Java resources and the iOS prototype agent as text.
 filegroup(
     name = "ondevice_schemas",
     srcs = [
@@ -23,7 +23,10 @@ filegroup(
         "ondevice/schemas/prototype-platform-permissions.json",
         "ondevice/schemas/prototype-spec-contract.json",
     ],
-    visibility = ["//ondevice/android/protocol:__pkg__"],
+    visibility = [
+        "//ondevice/android/protocol:__pkg__",
+        "//ondevice/ios/prototype-agent:__pkg__",
+    ],
 )
 
 # Files above crates/ that crates/sim-android's tests read.
