@@ -4,7 +4,7 @@ name: apksim fps
 # on one hosted runner. No quiet gate, so nothing here is for docs/benchmarks.md. Never merged: it runs on pushes to its branch.
 #
 # The head commit's message sets it: `rounds: 3`, `replicas: 0 1 2`, `arms: qemu soft soft-120 apksim apksim-120 kvm`, `bins: RUN` (an
-# earlier run's programs instead of a build).
+# earlier run's programs instead of a build), `part: fps` or `hz`.
 on:
   push:
     branches: ['bench/apksim-fps']
@@ -36,7 +36,7 @@ jobs:
         run: |
           python3 -I - <<'PY'
           import json, os, re
-          found = {"arms": "qemu soft soft-120 apksim apksim-120 kvm", "rounds": "1", "replicas": "0", "bins": ""}
+          found = {"arms": "qemu soft soft-120 apksim apksim-120 kvm", "rounds": "1", "replicas": "0", "bins": "", "part": "fps"}
           for line in os.environ["MESSAGE"].splitlines():
               key, colon, value = line.partition(":")
               if colon and key.strip() in found:
@@ -121,7 +121,8 @@ jobs:
         env:
           SETTINGS: ${{ needs.build.outputs.settings }}
           REPLICA: ${{ matrix.replica }}
-        run: python3 -I .github/apksim-fps/fps.py
+          PART: ${{ fromJSON(needs.build.outputs.settings).part }}
+        run: cd "$GITHUB_WORKSPACE" && python3 ".github/apksim-fps/$PART.py"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
