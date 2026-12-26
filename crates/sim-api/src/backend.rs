@@ -198,7 +198,7 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // (the quiet wait has one path). Native: reads through observe's accessibility helper until
     // SpringBoard's tree holds a labeled button. Stock: `simctl bootstatus -b`, then `simctl io
     // screenshot` until one gives a PNG. `boot {ready: "ui"}` runs the same wait
-    // on `auto`: its own `backend` picks how the device boots.
+    // on the path its own `backend` picks for the boot.
     ("settle", Platform::Ios, Support::All, Support::All),
     // `wake_and_unlock` (#2450). Android: native over simee's own adb client (no `adb` binary or
     // server; devices simee's emu runs), stock through the `adb` binary; both run `input keyevent
