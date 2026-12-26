@@ -24,15 +24,19 @@ jobs:
     timeout-minutes: 45
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
+      build: ${{ steps.plan.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - id: plan
         run: python3 -I .github/x86-soft-images.py plan
-      - uses: ./.github/actions/rust-toolchain
-      - run: cargo build --locked --profile dist -p simee-emu
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: steps.plan.outputs.build == ''
+        uses: ./.github/actions/rust-toolchain
+      - if: steps.plan.outputs.build == ''
+        run: cargo build --locked --profile dist -p simee-emu
+      - if: steps.plan.outputs.build == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: emu
           path: target/dist/emu
@@ -45,7 +49,7 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 5
       matrix:
         job: ${{ fromJSON(needs.plan.outputs.jobs) }}
     env:
@@ -62,20 +66,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: matrix.job.cpu == 'kvm'
-        uses: ./.github/actions/enable-kvm
-      - name: No KVM and no QEMU
-        if: matrix.job.cpu == 'soft'
-        run: |
-          # A rule of its own, so that udev doesn't open the device again.
-          echo 'KERNEL=="kvm", OWNER="root", GROUP="root", MODE="0600"' | sudo tee /etc/udev/rules.d/99-no-kvm.rules
-          sudo udevadm control --reload-rules
-          [ ! -e /dev/kvm ] || { sudo chown root:root /dev/kvm; sudo chmod 0600 /dev/kvm; ls -l /dev/kvm; }
-          if (exec 3<>/dev/kvm) 2>/dev/null; then echo '::error::/dev/kvm still opens'; exit 1; fi
-          if command -v qemu-system-x86_64; then echo '::error::this host has a QEMU'; exit 1; fi
+      # The script gives and takes the runner's access to /dev/kvm for each boot.
+      - uses: ./.github/actions/enable-kvm
+      - name: No QEMU
+        run: if command -v qemu-system-x86_64; then echo '::error::this host has a QEMU'; exit 1; fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: emu
+          run-id: ${{ needs.plan.outputs.build || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Packages
         run: |
           chmod +x emu

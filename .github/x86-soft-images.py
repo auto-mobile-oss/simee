@@ -2,7 +2,8 @@
 """The jobs of .github/workflows/x86-soft-images.yml.
 
   An image can end in `*N`: N first boots, each from an AVD of its own, and nothing after them.
-  plan   .github/x86-soft-images.txt as job outputs: a job a line, `<soft|kvm> <api>:<tag>[:<cores>x<MB>]...`
+  plan   .github/x86-soft-images.txt as job outputs: a job a line, `<arm>[+<arm>...] <api>:<tag>[:<cores>x<MB>]...`
+         Arms: `soft`, what emu picks without KVM; `kvm`; `kvm@12`, KVM with 12% of a CPU for each vCPU and soft's timeouts
   run    one job, $RUN: each image from a fresh AVD, booted twice; a failed image once more from a new AVD
 """
 
@@ -21,17 +22,20 @@ PORT = "5554"
 SOFT_LINE = "guest CPU is simee's own x86-64 CPU"
 LATE = 90
 LIMIT = {"soft": 1200, "kvm": 300}
-FIELDS = "image shape cpu try boot result boot_s emu_s drawn settings late renderer kernels system_servers ages crashes tombstones dropped aborts anrs faults fatal mib note".split()
+CGROUPS = Path("/sys/fs/cgroup")
+FIELDS = "image shape cpu try boot result boot_s emu_s drawn settings late renderer kernels system_servers ages crashes tombstones dropped aborts anrs faults fatal mib slowed note".split()
 
 
 def plan():
     lines = [l.split() for l in (HERE / "x86-soft-images.txt").read_text().splitlines() if l.strip() and l[0] != "#"]
-    jobs = [{"cpu": l[0], "images": l[1:], "name": l[0] + "-" + re.sub(r"[^\w.-]", "-", l[1])} for l in lines]
+    jobs = [{"cpu": l[0], "images": l[1:], "name": re.sub(r"[^\w.-]", "-", l[0]) + "-" + re.sub(r"[^\w.-]", "-", l[1])} for l in lines]
     for n, j in enumerate(jobs):
         j["name"] += f"-{n}"
-    assert len({j["name"] for j in jobs}) == len(jobs) and all(j["cpu"] in LIMIT for j in jobs)
+    assert len({j["name"] for j in jobs}) == len(jobs) and all(re.fullmatch(r"soft|kvm(@\d+)?", a) for j in jobs for a in j["cpu"].split("+"))
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-        out.write(f"jobs={json.dumps(jobs)}\n")
+        # `.github/x86-soft-images.build` names an earlier run whose emu these jobs take.
+        build = HERE / "x86-soft-images.build"
+        out.write(f"jobs={json.dumps(jobs)}\nbuild={text(build).strip()}\n")
     print(json.dumps(jobs, indent=1))
 
 
@@ -58,13 +62,38 @@ def shot(path):
     return ok.returncode == 0
 
 
-def boot(emu, cpu, avd, once, d):
+def root(path, words):
+    subprocess.run(["sudo", "tee", str(path)], input=words.encode(), stdout=subprocess.DEVNULL, check=True)
+
+
+def slow_down(pid, percent):
+    """Gives each vCPU's thread, and no other, `percent` of a CPU, in periods as short as the kernel allows."""
+    period, slowed = max(10_000, -(-100_000 // percent)), 0
+    for task in Path(f"/proc/{pid}/task").iterdir():
+        name = (task / "comm").read_text().strip()
+        if not re.fullmatch(r"vcpu\d+", name):
+            continue
+        group = CGROUPS / f"slow-{name}"
+        if not group.exists():
+            subprocess.run(["sudo", "mkdir", str(group)], check=True)
+            root(group / "cgroup.type", "threaded")
+        root(group / "cpu.max", f"{-(-period * percent // 100)} {period}")
+        if not slowed:
+            root(CGROUPS / "cgroup.procs", str(pid))
+        root(group / "cgroup.threads", task.name)
+        slowed += 1
+    return slowed
+
+
+def boot(emu, arm, avd, once, d):
+    cpu, _, percent = arm.partition("@")
+    limit = LIMIT["soft" if percent else cpu]
     d.mkdir(parents=True)
     log, logcat = d / "log", d / "logcat"
     cmd = [emu, "-avd", avd, "-port", PORT, "-profile", "full", "-no-audio", "-verbose", "-show-kernel", "-logcat-output", str(logcat)]
     if cpu == "kvm":
         cmd += ["-accel", "on"]
-    row = {"result": "?", "boot_s": "-", "emu_s": "-", "drawn": "no", "settings": "-", "late": "-", "note": ""}
+    row = {"slowed": "-", "result": "?", "boot_s": "-", "emu_s": "-", "drawn": "no", "settings": "-", "late": "-", "note": ""}
     start = time.monotonic()
     with open(log, "wb") as f:
         p = subprocess.Popen(cmd, stdout=f, stderr=f)
@@ -73,7 +102,12 @@ def boot(emu, cpu, avd, once, d):
     follow = f'while :; do timeout 1800 "$ANDROID_HOME/platform-tools/adb" -s emulator-{PORT} logcat -b all -v threadtime; sleep 2; done'
     with open(adb_cat, "wb") as f:
         reader = subprocess.Popen(["bash", "-c", follow], stdout=f, stderr=subprocess.DEVNULL, start_new_session=True)
+    slowed = 0
     while True:
+        if percent and slowed < 4:
+            # Before Android's own code: the kernel's first second or two runs at full speed.
+            slowed = slow_down(p.pid, int(percent))
+            row["slowed"] = f"{slowed} vCPUs"
         took = time.monotonic() - start
         if m := re.search(r"emu: boot completed in ([\d.]+)s", text(log)):
             row["boot_s"], row["emu_s"] = f"{took:.1f}", m[1]
@@ -81,10 +115,10 @@ def boot(emu, cpu, avd, once, d):
         if p.poll() is not None:
             row["note"] = f"emu exited with {p.returncode}: " + (text(log).strip().splitlines() or [""])[-1][:300]
             break
-        if took > LIMIT[cpu]:
-            row["note"] = f"no boot in {LIMIT[cpu]} s"
+        if took > limit:
+            row["note"] = f"no boot in {limit} s"
             break
-        time.sleep(1)
+        time.sleep(0.2 if percent and slowed < 4 else 1)
     alive = p.poll() is None
     if alive:
         try:
@@ -179,22 +213,30 @@ def boot(emu, cpu, avd, once, d):
 
 def run():
     job, emu, out = json.loads(os.environ["RUN"]), str(Path("emu").resolve()), Path("out")
-    cpu, bad = job["cpu"], False
-    env = {"soft": {"EMU_X86_CPU": "soft"}, "kvm": {"EMU_X86_BOARD": "native"}}[cpu]
-    os.environ.update(env)
+    arms, bad = job["cpu"].split("+"), False
     host = re.search(r"model name\s*: (.*)", Path("/proc/cpuinfo").read_text())[1]
     out.mkdir()
     (out / "host.txt").write_text(host + "\n")
-    print(env, host, flush=True)
+    print(arms, host, flush=True)
     rows = open(out / "rows.jsonl", "a")
     specs = [(i.split("*")[0], "*" in i) for i in job["images"] for _ in range(int((i + "*1").split("*")[1]))]
-    for at, (spec, once) in enumerate(specs):
+    for at, (spec, once, arm) in enumerate([(*s, a) for s in specs for a in arms]):
+        # Without KVM emu picks simee's own CPU by itself, which its log has to say.
+        for name in ("EMU_X86_BOARD", "EMU_X86_CPU", "EMU_TIMEOUT_MULTIPLIER"):
+            os.environ.pop(name, None)
+        if arm != "soft":
+            os.environ["EMU_X86_BOARD"] = "native"
+        if "@" in arm:
+            os.environ["EMU_TIMEOUT_MULTIPLIER"] = "10"
+        subprocess.run(["sudo", "chmod", "0600" if arm == "soft" else "0666", "/dev/kvm"], check=True)
+        if os.access("/dev/kvm", os.R_OK) == (arm == "soft"):
+            sys.exit(f"/dev/kvm on {arm}: the wrong access")
         api, tag, *shape = spec.split(":")
         shape = shape[0] if shape else "4x4096"
         cores, mb = shape.split("x")
-        for attempt in (1,) if once else (1, 2):
+        for attempt in (1,) if once or len(arms) > 1 else (1, 2):
             avd, results = f"a{attempt}-{int(time.time())}", []
-            print(f"::group::{spec} on {cpu}, try {attempt}", flush=True)
+            print(f"::group::{spec} on {arm}, try {attempt}", flush=True)
             for channel in ("stable", "beta", "dev", "canary"):
                 cmd = [emu, "-provision", api, "-tag", tag, "-abi", "x86_64", "-channel", channel, "-create-avd", avd]
                 cmd += ["-no-golden", "-cores", cores, "-memory", mb]
@@ -207,12 +249,12 @@ def run():
                 results.append({"boot": 0, "result": "NOT PROVISIONED", "note": got.strip().splitlines()[-1][:300]})
             else:
                 for n in (1,) if once else (1, 2):
-                    results.append({"boot": n, **boot(emu, cpu, avd, once, out / f"{at}-{api}-{tag}-{shape}" / f"try{attempt}-boot{n}")})
+                    results.append({"boot": n, **boot(emu, arm, avd, once, out / f"{at}-{arm}-{api}-{tag}-{shape}" / f"try{attempt}-boot{n}")})
                     if results[-1]["result"] == "refused":
                         break
             print("::endgroup::")
             for r in results:
-                r = {"image": f"{api}:{tag}", "shape": shape, "cpu": cpu, "try": attempt, "host": host, **r}
+                r = {"image": f"{api}:{tag}", "shape": shape, "cpu": arm, "at": at, "try": attempt, "host": host, **r}
                 rows.write(json.dumps(r) + "\n")
                 rows.flush()
                 print("ROW " + "\t".join(str(r.get(f, "-")) for f in FIELDS), flush=True)
@@ -220,7 +262,7 @@ def run():
             if not any(r["result"] in ("FAIL", "NOT PROVISIONED") for r in results):
                 break
             bad = True
-        if specs[at + 1 : at + 2] != [(spec, once)]:
+        if all(s != (spec, once) for s in specs[at // len(arms) + 1 :]) and arm == arms[-1]:
             subprocess.run(["rm", "-rf", f"{os.environ['ANDROID_HOME']}/system-images"])
     qemus = subprocess.run("find $ANDROID_HOME -iname '*qemu*' -not -path '*/system-images/*' | head; pgrep -a qemu; command -v qemu-system-x86_64", shell=True, capture_output=True, text=True).stdout
     print("qemu on this host:", qemus or "none")

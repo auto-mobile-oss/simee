@@ -1,2 +1,6 @@
-# The image main accepts since 267e89010.
-soft 34-ext9:android-automotive
+# Automotive (#5402): two boots in a row, on each arm, one after the other on one host.
+soft+kvm+kvm@12 34-ext9:android-automotive 34-ext9:android-automotive
+soft+kvm+kvm@12 35-ext15:android-automotive 35-ext15:android-automotive
+soft+kvm+kvm@12 34-ext9:android-automotive 34-ext9:android-automotive
+soft+kvm+kvm@12 35-ext15:android-automotive 35-ext15:android-automotive
+soft+kvm+kvm@12 34-ext9:android-automotive 34-ext9:android-automotive
