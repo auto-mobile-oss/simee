@@ -39,17 +39,17 @@ ALWAYS = {
     "distributed": ("event=0xec,umask=0x02", MANY),
 }
 IN_TURN = [
-    {"code_l2_miss": ("event=0x24,umask=0x24", SOME), "data_l2_miss": ("event=0x24,umask=0x21", FEW), "hitm": ("event=0xd2,umask=0x04", FEW), "l3_miss": ("event=0xd1,umask=0x20", FEW)},
-    {"icache_stalls": ("event=0x80,umask=0x04", MANY), "l1d_stalls": ("event=0xa3,umask=0x0c,cmask=0x0c", MANY), "l2_stalls": ("event=0xa3,umask=0x05,cmask=0x05", MANY), "l3_stalls": ("event=0xa3,umask=0x06,cmask=0x06", MANY)},
+    {"code_l2_miss": ("event=0x24,umask=0x24", SOME), "data_l2_miss": ("event=0x24,umask=0x21", FEW), "store_l2_miss": ("event=0x24,umask=0x22", FEW), "store_stalls": ("event=0xa6,umask=0x40,cmask=0x02", MANY)},
+    {"icache_stalls": ("event=0x80,umask=0x04", MANY), "l1d_stalls": ("event=0xa3,umask=0x0c,cmask=0x0c", MANY), "l2_stalls": ("event=0xa3,umask=0x05,cmask=0x05", MANY), "l1i_tag_stalls": ("event=0x83,umask=0x04", MANY)},
     {"itlb_walking": ("event=0x11,umask=0x10,cmask=0x01", SOME), "dtlb_walking": ("event=0x12,umask=0x10,cmask=0x01", SOME), "mispredicted": ("event=0xc5,umask=0x00", SOME), "locked_loads": ("event=0xd0,umask=0x21", SOME)},
-    {"order_clears": ("event=0xc3,umask=0x02", FEW), "smc_clears": ("event=0xc3,umask=0x04", FEW), "resteers": ("event=0xad,umask=0x80", MANY), "branches": ("event=0xc4,umask=0x00", MANY)},
+    {"order_clears": ("event=0xc3,umask=0x02", FEW), "resteers": ("event=0xad,umask=0x80", MANY), "branches": ("event=0xc4,umask=0x00", MANY)},
 ]
 NAMED = {
     "distributed": "cpu_clk_unhalted.distributed", "code_l2_miss": "l2_rqsts.code_rd_miss", "data_l2_miss": "l2_rqsts.demand_data_rd_miss",
-    "hitm": "mem_load_l3_hit_retired.xsnp_fwd", "l3_miss": "mem_load_retired.l3_miss", "icache_stalls": "icache_data.stalls",
-    "l1d_stalls": "cycle_activity.stalls_l1d_miss", "l2_stalls": "cycle_activity.stalls_l2_miss", "l3_stalls": "cycle_activity.stalls_l3_miss",
+    "store_l2_miss": "l2_rqsts.rfo_miss", "store_stalls": "exe_activity.bound_on_stores", "icache_stalls": "icache_data.stalls",
+    "l1d_stalls": "cycle_activity.stalls_l1d_miss", "l2_stalls": "cycle_activity.stalls_l2_miss", "l1i_tag_stalls": "icache_tag.stalls",
     "itlb_walking": "itlb_misses.walk_active", "dtlb_walking": "dtlb_load_misses.walk_active", "mispredicted": "br_misp_retired.all_branches",
-    "locked_loads": "mem_inst_retired.lock_loads", "order_clears": "machine_clears.memory_ordering", "smc_clears": "machine_clears.smc",
+    "locked_loads": "mem_inst_retired.lock_loads", "order_clears": "machine_clears.memory_ordering",
     "resteers": "int_misc.clear_resteer_cycles", "branches": "br_inst_retired.all_branches",
 }  # fmt: skip
 
@@ -161,7 +161,7 @@ class Split(bench.Bench):
         for path in Path("out").glob("*.data"):
             path.unlink()
 
-    def guest(self, i):
+    def disk(self, i):
         """A disk of its own for guest `i`."""
         name = "bench" if i == 0 else f"bench{i}"
         home = self.avd.parent
@@ -175,7 +175,7 @@ class Split(bench.Bench):
         who, what = arm.split("-")
         several = re.fullmatch(r"1x(\d)([os]?)", what)
         guests, vcpus, where = (int(several[1]), 1, several[2]) if several else (1, int(what), "")
-        avds = [self.guest(i) for i in range(guests)]
+        avds = [self.disk(i) for i in range(guests)]
         subprocess.run("sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null", shell=True, check=True)
         (a, b), rest = self.cores[0], self.cores[1]
         pins, others = {("1", ""): ([a], rest), ("2", "o"): ([a, b], rest), ("2", "s"): ([a, rest[0]], None), ("4", ""): ([a, rest[0], b, rest[1]], None)}[(several[1], several[2])] if several else ([], None)
