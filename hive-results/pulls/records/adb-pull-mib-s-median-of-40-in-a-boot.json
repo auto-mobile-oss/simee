@@ -1,0 +1,229 @@
+{
+ "benchmark": "x86-use-pulls",
+ "args": "pulls",
+ "note": "soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held; soft-copies: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held. The disk of the second boots: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it. The builds: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28 copies = 8e9917b36b86864af40f7126645dbec59caa2483",
+ "host_start": {
+  "date": "2026-12-26T17:56:10Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "kvm": false,
+  "load1": 3.57,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "1e3f31597"
+ },
+ "host_end": {
+  "date": "2026-12-26T19:50:29Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "kvm": false,
+  "load1": 1.03,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "1e3f31597"
+ },
+ "record": {
+  "bench": "x86-use-pulls",
+  "bench_version": "x86-use.py@b0353b94be93",
+  "rounds": 8,
+  "args": "pulls",
+  "date": "2026-12-26T17:56:10Z",
+  "commit": "1e3f31597",
+  "model": "x86_64",
+  "chip": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "cores": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "kvm": false,
+  "load1_start": 3.57,
+  "load1_end": 1.03,
+  "load_source": "loadavg",
+  "thermal_start": "unavailable",
+  "thermal_end": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "steal: 2.60 % of the CPU time of a boot, over 1.0 %",
+  "load": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": false,
+  "not_publishable": [
+   "the quiet gate did not run (steal: 2.60 % of the CPU time of a boot, over 1.0 %)"
+  ],
+  "noisy": []
+ },
+ "arms": [
+  "soft",
+  "soft-copies"
+ ],
+ "medians": {
+  "soft": {
+   "adb pull, MiB/s, median of 40 in a boot": 108.98128451014578
+  },
+  "soft-copies": {
+   "adb pull, MiB/s, median of 40 in a boot": 102.95123608083999
+  }
+ },
+ "spread": {
+  "soft": {
+   "adb pull, MiB/s, median of 40 in a boot": {
+    "n": 8,
+    "p50": 108.98128451014578,
+    "p95": 123.50781242133641,
+    "iqr": 6.447922468104622,
+    "stddev": 9.1639776559417,
+    "rel_iqr": 0.059165410805048294,
+    "budget": 0.15,
+    "noisy": false
+   }
+  },
+  "soft-copies": {
+   "adb pull, MiB/s, median of 40 in a boot": {
+    "n": 8,
+    "p50": 102.95123608083999,
+    "p95": 115.33507227387962,
+    "iqr": 9.329698437115127,
+    "stddev": 9.042077266187013,
+    "rel_iqr": 0.09062250044078349,
+    "budget": 0.15,
+    "noisy": false
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "soft",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 103.1520446294418,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 108.51667675974755,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 100.99463084813917,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "soft",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 110.63316957607947,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "soft",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 103.6311416814511,
+   "load1": null
+  },
+  {
+   "round": 6,
+   "arm": "soft",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 109.73466332337804,
+   "load1": null
+  },
+  {
+   "round": 7,
+   "arm": "soft",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 109.44589226054401,
+   "load1": null
+  },
+  {
+   "round": 8,
+   "arm": "soft",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 130.4403124149363,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft-copies",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 98.0707923122067,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft-copies",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 88.48788692246453,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft-copies",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 99.62670833011856,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "soft-copies",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 100.28676115216282,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "soft-copies",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 108.91591933483701,
+   "load1": null
+  },
+  {
+   "round": 6,
+   "arm": "soft-copies",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 105.61571100951716,
+   "load1": null
+  },
+  {
+   "round": 7,
+   "arm": "soft-copies",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 108.45126390539531,
+   "load1": null
+  },
+  {
+   "round": 8,
+   "arm": "soft-copies",
+   "metric": "adb pull, MiB/s, median of 40 in a boot",
+   "value": 118.7915392410564,
+   "load1": null
+  }
+ ]
+}

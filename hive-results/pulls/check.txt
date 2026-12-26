@@ -1,0 +1,2 @@
+NOT publishable /workspaces/x86-hive/out/pulls/records/adb-push-mib-s-median-of-40-in-a-boot.json: the quiet gate did not run (steal: 2.60 % of the CPU time of a boot, over 1.0 %); noisy: adb push, MiB/s, median of 40 in a boot (soft) IQR/p50 0.19 over its budget 0.15; adb push, MiB/s, median of 40 in a boot (soft-copies) IQR/p50 0.18 over its budget 0.15
+NOT publishable /workspaces/x86-hive/out/pulls/records/adb-pull-mib-s-median-of-40-in-a-boot.json: the quiet gate did not run (steal: 2.60 % of the CPU time of a boot, over 1.0 %)

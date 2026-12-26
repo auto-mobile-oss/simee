@@ -1,0 +1,16 @@
+1	soft	adb pull, MiB/s, median of 40 in a boot	103.1520446294418	
+2	soft	adb pull, MiB/s, median of 40 in a boot	108.51667675974755	
+3	soft	adb pull, MiB/s, median of 40 in a boot	100.99463084813917	
+4	soft	adb pull, MiB/s, median of 40 in a boot	110.63316957607947	
+5	soft	adb pull, MiB/s, median of 40 in a boot	103.6311416814511	
+6	soft	adb pull, MiB/s, median of 40 in a boot	109.73466332337804	
+7	soft	adb pull, MiB/s, median of 40 in a boot	109.44589226054401	
+8	soft	adb pull, MiB/s, median of 40 in a boot	130.4403124149363	
+1	soft-copies	adb pull, MiB/s, median of 40 in a boot	98.0707923122067	
+2	soft-copies	adb pull, MiB/s, median of 40 in a boot	88.48788692246453	
+3	soft-copies	adb pull, MiB/s, median of 40 in a boot	99.62670833011856	
+4	soft-copies	adb pull, MiB/s, median of 40 in a boot	100.28676115216282	
+5	soft-copies	adb pull, MiB/s, median of 40 in a boot	108.91591933483701	
+6	soft-copies	adb pull, MiB/s, median of 40 in a boot	105.61571100951716	
+7	soft-copies	adb pull, MiB/s, median of 40 in a boot	108.45126390539531	
+8	soft-copies	adb pull, MiB/s, median of 40 in a boot	118.7915392410564	

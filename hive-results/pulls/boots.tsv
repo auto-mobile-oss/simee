@@ -1,0 +1,17 @@
+round	arm	name	gate	load	seconds	steal_s	steal_percent
+1	soft	pulls-soft-1	passed after 35 s	1.8935546875	458.8	25.91	1.412
+1	soft-copies	pulls-soft-copies-1	passed	1.310546875	476.7	33.53	1.758
+2	soft-copies	pulls-soft-copies-2	passed	1.39111328125	508.6	37.41	1.839
+2	soft	pulls-soft-2	passed	1.35546875	470.3	32.2	1.712
+3	soft	pulls-soft-3	passed	1.4609375	458.8	33.02	1.799
+3	soft-copies	pulls-soft-copies-3	passed	1.24560546875	364.1	0.4	0.027
+4	soft-copies	pulls-soft-copies-4	passed	1.51171875	390.0	2.87	0.184
+4	soft	pulls-soft-4	passed	1.205078125	427.5	12.82	0.75
+5	soft	pulls-soft-5	passed	1.23583984375	487.9	50.73	2.599
+5	soft-copies	pulls-soft-copies-5	passed	1.5048828125	353.2	0.49	0.035
+6	soft-copies	pulls-soft-copies-6	passed	1.666015625	413.7	15.26	0.922
+6	soft	pulls-soft-6	passed	1.24560546875	380.0	1.28	0.084
+7	soft	pulls-soft-7	passed	1.2578125	369.8	2.78	0.188
+7	soft-copies	pulls-soft-copies-7	passed	1.2763671875	497.2	48.68	2.448
+8	soft-copies	pulls-soft-copies-8	passed	1.32177734375	374.1	0.79	0.053
+8	soft	pulls-soft-8	passed	1.38134765625	363.6	0.31	0.021
