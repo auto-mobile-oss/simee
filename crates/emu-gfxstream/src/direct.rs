@@ -8,6 +8,9 @@
 //! when that device runs it because the guest has freed the block there. emu has a device of its own,
 //! which runs them with [`Renderer::direct_block_freed`]. The fork registers one too, and refuses the
 //! address to anyone else until it has run.
+// Only a host whose VM can do it hands the renderer the functions here (`enable_direct_memory`); the
+// tests run them everywhere.
+#![cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
@@ -96,7 +99,6 @@ type SetVmOps = unsafe extern "C" fn(*const VmOps);
 type GetAddressSpaceOps = unsafe extern "C" fn() -> *const AddressSpaceOps;
 
 /// The renderer's three functions: exported by Google's build, private in the fork's.
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
 const SYMBOLS: [&str; 3] = [
     "_ZN9gfxstream4host27get_gfxstream_vm_operationsEv",
     "_ZN9gfxstream4host27set_gfxstream_vm_operationsERK16gfxstream_vm_ops",
@@ -108,7 +110,7 @@ impl Renderer {
     /// [`Renderer::set_direct_memory`] installed. Before [`Renderer::init`], once a process.
     ///
     /// Fails, changing nothing, on a host whose VM can't do it, and for a renderer whose tables aren't
-    /// known to be [`VmOps`] and [`AddressSpaceOps`]. Those are the builds whose window ops are known
+    /// known to be `VmOps` and `AddressSpaceOps`. Those are the builds whose window ops are known
     /// (`FORK_BUILDS` and `WINDOW_OPS_REVISIONS`): in each, `set_gfxstream_vm_operations` copies 80
     /// bytes, `set_gfxstream_address_space_ops` 128, and the fork's headers at the releases' tags have
     /// the entries in this order.
