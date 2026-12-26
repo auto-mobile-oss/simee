@@ -3219,8 +3219,16 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
   `VulkanAllocateHostMemory:enabled`). Otherwise, as with lavapipe, API 34 goes without `GlDirectMem` too:
   its blobs are shared memory there, which emu holds until the unmap ([#5219](https://github.com/auto-mobile-oss/simee/issues/5219)).
   API 33 shares nothing then, and emu says so on stderr.
-- Not done: Linux and Windows hosts, where the memory still isn't shared. KVM's memory slots can't
-  overlap, so it would take mapping the renderer's descriptor over the area's own memory.
+- On Linux the renderer gets no such functions, and API 34 always goes without `GlDirectMem` and maps
+  blobs. emu maps each blob's own descriptor and keeps that mapping until KVM has let go of it, so the
+  guest never sees memory that was freed and used again. No image that boots on Linux by default needs
+  this: google-xr 34 maps blobs even with `GlDirectMem`, and the other API 34 images draw with the host's
+  GL, so emu refuses them ([above](#linux-hosts-with-kvm)).
+- With `EMU_GUEST_EGL=angle` the API 34 phone and Automotive images do boot on Linux. They were black
+  before; with the memory shared they draw the launcher and Settings (GitHub runner, KVM, lavapipe,
+  2026-12-26).
+- Not done: API 33 on Linux with `EMU_GUEST_EGL=angle`, where the memory still isn't shared (it doesn't
+  finish booting in any case), a guest in QEMU, and Windows hosts.
 
 ### Post-boot tail of a golden clone (#2720)
 

@@ -254,6 +254,16 @@ many in its time: a boot to completed ran 12 to 15 million (interpreted instruct
   executes an invalidation, which ends its block.
 - **The jump cache** is 4,096 entries of (guest address, host address) in each view, and one for the kernel.
   With 1,024, finding blocks took 8% of the vCPU's time in a boot to zygote, with 4,096 it takes 6% (EPYC 7763, one job).
+  The entry for an address follows from its bits 15:4, with bits 27:16 mixed in. If that place is another address's, it has another of the
+  four in the same 64 bytes, and never two. The first place is looked at first. A page keeps note of its lines, not of its entries, so what
+  drops a page's jumps looks at all four. In a full line the new address gets its first place, and one of the four that were there goes, by
+  chance: four addresses that run then all find places in the end, whatever was there before.
+- **What the four places gained.** Two functions in the same 16 bytes, called in turns through a register: 13.3 ns a call in place of 115. A hit in
+  any place and a miss cost what they did. Five addresses or more in one line still put each other out, about as often as before (Xeon 6973P-C,
+  `speed_of_calls_into_one_line`, run 51898288344). API 36 with 4 vCPUs, four alternated rounds, 2026-12-26: a first boot looked for 31.5
+  million blocks in place of 42.4 million and took 71.1 s (70.1 to 71.9) in place of 74.0 (73.1 to 74.7) on an EPYC 9V74 (run 51899397298), and on
+  a Xeon 6975P-C 63.4 (62.2 to 65.1) in place of 65.5 (62.8 to 67.5), inside the spread (run 51899392832). `dex2oat` of the launcher took 11.7 s
+  in place of 12.1, and 10.9 in place of 11.5, both outside it. Second boots, and boots with 1 vCPU, stayed inside the spread.
 - **What no link takes** in such a boot, beside 508 million arrivals from another page: 3.6 million first arrivals at an exit, 6.1
   million jumps that the smaller jump cache lacked, and 0.3 million misses (counted, Xeon 8573C). So blocks aren't joined into larger
   units: that would save little.
