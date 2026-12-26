@@ -365,6 +365,11 @@ impl Machine {
         counters
     }
 
+    /// What the block cache counted.
+    pub fn cache_counts(&self) -> String {
+        self.inner.code().map(|c| c.translator.cache.counts()).unwrap_or_default()
+    }
+
     /// With `EMU_X86_COUNT=1` in the environment, once the vCPU has ended: how its blocks ended and what was interpreted.
     pub fn profile(&self, cpu: usize) -> String {
         self.inner.profiles[cpu].lock().unwrap_or_else(PoisonError::into_inner).clone()

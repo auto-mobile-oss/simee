@@ -17,7 +17,7 @@ use crate::books::{Books, Exit, New, pack};
 use crate::index::{Found, Index};
 use crate::lines::Lines;
 use crate::once::Once;
-use crate::table::Table;
+use crate::table::{Packed, Table};
 use crate::{Exclusive, Grace, Host, Inside, Timed, Wait, Waiting};
 
 /// The number of a (virtual page, physical page, mode) that holds code. Never 0, never reused.
@@ -140,6 +140,10 @@ pub struct Cache {
     linkable: AtomicU32,
     cpus: usize,
     once: Once,
+    /// `EMU_X86_TELL=region`: usize::MAX, so that the vCPUs are told once a region.
+    tell: usize,
+    /// `EMU_X86_EXITS=1`: which exits were taken.
+    exits: bool,
 }
 
 /// The pages and their lines that the `len` bytes at `at` touch.
@@ -191,7 +195,22 @@ impl Cache {
             linkable: AtomicU32::new(0),
             cpus,
             once: Once::new(cpus),
+            tell: if std::env::var("EMU_X86_TELL").is_ok_and(|v| v == "region") { usize::MAX } else { TELL },
+            exits: std::env::var("EMU_X86_EXITS").is_ok_and(|v| v == "1"),
         })
+    }
+
+    /// A vCPU left through this exit and looked for a block there.
+    pub fn arrives(&self, from: BlockId, exit: u16, found: bool) {
+        if self.exits {
+            self.books().arrives(from, exit, found);
+        }
+    }
+
+    /// What was counted, and how this cache was set.
+    pub fn counts(&self) -> String {
+        let tell = if self.tell == usize::MAX { "region" } else { "500" };
+        format!("x86-counts: tell={tell} exits={}; {}", self.exits, self.books().counts())
     }
 
     fn books(&self) -> MutexGuard<'_, Books> {
@@ -353,6 +372,10 @@ impl Cache {
         for e in &mut exits {
             e.at += entry;
             e.stub += entry;
+            // The block goes to itself, or to one that is there. Any page's mode is the block's own.
+            if self.exits && e.target >> 12 == key.pc >> 12 {
+                e.had = e.target == key.pc || self.table.find(Packed { pc: e.target, ..packed }).is_some();
+            }
         }
         let outer = unit.outer.map(|o| entry + o);
         let id = books.add(&New {
@@ -435,6 +458,7 @@ impl Cache {
     /// Has the vCPUs forget every block that was removed until now.
     fn tell(&self, books: &mut Books, host: &dyn Host) {
         self.make_forget(host);
+        books.tells[1] += 1;
         books.told();
     }
 
@@ -525,7 +549,7 @@ impl Cache {
     /// The vCPUs are told once for `TELL` blocks. Until then the blocks' pages keep their marks, and a store to one of them tells the vCPUs
     /// itself.
     pub fn retire(&self, most: usize, host: &dyn Host) -> usize {
-        self.retire_and_tell(most, TELL, host)
+        self.retire_and_tell(most, self.tell, host)
     }
 
     fn retire_and_tell(&self, most: usize, tell: usize, host: &dyn Host) -> usize {
@@ -537,6 +561,7 @@ impl Cache {
         }
         let blocks = books.clear_out(&self.table, most, false, host);
         if books.untold >= tell || books.untold > 0 && books.is_cleared() {
+            books.tells[0] += 1;
             self.tell(&mut books, host);
         }
         blocks

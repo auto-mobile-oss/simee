@@ -81,6 +81,10 @@ pub struct Exit {
     pub stub: u32,
     pub target: u64,
     pub kind: ExitKind,
+    /// For the count: its target had a block when this one was made, a vCPU left through it, and found a block there.
+    pub had: bool,
+    left: bool,
+    taken: bool,
     to: At,
     /// Its neighbors in the list of `to`'s incoming exits.
     next: At,
@@ -89,7 +93,7 @@ pub struct Exit {
 
 impl Exit {
     pub fn new(at: u32, stub: u32, kind: ExitKind, target: u64) -> Exit {
-        Exit { at, stub, target, kind, to: NONE, next: NONE, prev: NONE }
+        Exit { at, stub, target, kind, had: false, left: false, taken: false, to: NONE, next: NONE, prev: NONE }
     }
 }
 
@@ -172,6 +176,22 @@ pub struct Books {
     told: Vec<u64>,
     /// The next pages of the living blocks that have a [`New::beyond`], by [`BlockId`].
     beyond: HashMap<u64, Packed, BuildHasherDefault<Mix>>,
+    /// Of the blocks that were cleared out: their exits, by [`Way`].
+    ways: [Way; 3],
+    cleared_blocks: u64,
+    /// How often the vCPUs were told to forget, for `retire` and for all else.
+    pub tells: [u64; 2],
+}
+
+/// Exits of one kind, for the count. `new`: the target had no block when the exit was made.
+#[derive(Clone, Copy, Debug, Default)]
+struct Way {
+    all: u64,
+    left: u64,
+    taken: u64,
+    new: u64,
+    new_left: u64,
+    new_taken: u64,
 }
 
 /// A hash for keys made of 64-bit words. A guest that makes them collide slows only itself down.
@@ -240,7 +260,29 @@ impl Books {
             waiting: Vec::new(),
             told: Vec::new(),
             beyond: HashMap::default(),
+            ways: Default::default(),
+            cleared_blocks: 0,
+            tells: [0; 2],
         }
+    }
+
+    /// A vCPU left through the exit, and `found` a block there. The block may have been removed meanwhile.
+    pub fn arrives(&mut self, from: BlockId, exit: u16, found: bool) {
+        let Some((r, i, _)) = self.index.numbered(from) else { return };
+        let Record { exits_at, exits, .. } = self.region[r].blocks[i];
+        if exit < exits {
+            let e = &mut self.region[r].exits[exits_at as usize + usize::from(exit)];
+            e.left = true;
+            e.taken |= found;
+        }
+    }
+
+    pub fn counts(&self) -> String {
+        let [same, back, other] = self.ways;
+        format!(
+            "tells {} {}; cleared blocks {}; same page {same:?}; behind a call in the page {back:?}; other page {other:?}",
+            self.tells[0], self.tells[1], self.cleared_blocks
+        )
     }
 
     fn block(&mut self, at: At) -> &mut Record {
@@ -534,9 +576,25 @@ impl Books {
                 }
                 self.remove(table, At::new(r, i), going, host);
             }
+            self.cleared_blocks += 1;
             for e in 0..usize::from(exits) {
                 let e = At::new(r, exits_at as usize + e);
-                let Exit { at, stub, to, .. } = *self.exit(e);
+                let Exit { at, stub, to, kind, target, had, left, taken, .. } = *self.exit(e);
+                // An exit behind a call says that it goes to another page, whatever it does.
+                let inside = target >> 12 == key.pc >> 12;
+                let way = &mut self.ways[if kind == ExitKind::SamePage {
+                    0
+                } else if inside {
+                    1
+                } else {
+                    2
+                }];
+                way.all += 1;
+                way.left += u64::from(left);
+                way.taken += u64::from(taken);
+                way.new += u64::from(!had);
+                way.new_left += u64::from(!had && left);
+                way.new_taken += u64::from(!had && taken);
                 if to != NONE {
                     self.unlink(e);
                     if !stopped {

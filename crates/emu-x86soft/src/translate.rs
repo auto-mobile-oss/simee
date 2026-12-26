@@ -281,7 +281,11 @@ impl Vcpu<'_> {
         }
         self.because(Why::NoPlace);
         let Some(place) = self.place() else { return self.interpret() };
-        let block = match self.find(code, &place, !first) {
+        let found = self.find(code, &place, !first);
+        if let Some((from, exit)) = self.ahead.from {
+            code.translator.cache.arrives(from, exit, found.is_ok());
+        }
+        let block = match found {
             Ok(block) => block,
             Err(Some(plain)) => {
                 (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
