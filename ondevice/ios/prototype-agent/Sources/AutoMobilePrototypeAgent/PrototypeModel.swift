@@ -386,10 +386,7 @@
                 // A synchronous MainActor apply is the production exclusive section: it cannot
                 // suspend or re-enter the controller. Core tests inject a non-reentrant async mutex.
                 exclusively: { work in try work() },
-                isCurrent: { [weak self] channel in
-                    self?.session.isShown == true &&
-                        self?.session.spec?.channels?.objectFields?[channel] != nil
-                },
+                isCurrent: { [weak self] effect in self?.session.accepts(effect) == true },
                 apply: { [weak self] effect in
                     self?.apply(activity: false) { session in
                         do { return try session.applyChannelEffect(effect) }
@@ -399,6 +396,9 @@
             )
             return PrototypeRealtimeModule(config: realtimeConfig, sink: sink, clock: clock)
         }()
+
+        /// What the runtime can do because it owns channels.
+        var realtimeCapabilities: [String] { realtimeConfig == nil ? [] : PrototypeRealtimeConfig.capabilities }
 
         @ObservationIgnored private let clock: PrototypeClock
 
@@ -906,7 +906,7 @@
             @unknown default: nil
             }
             return platformRegistry.report(
-                runtime: runtime, inFlight: session.platformInFlight, appState: appState
+                runtime: runtime, inFlight: session.platformInFlight, appState: appState, realtime: realtimeModule
             ).wireObject
         }
 
