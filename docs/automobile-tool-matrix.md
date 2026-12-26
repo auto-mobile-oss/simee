@@ -254,12 +254,12 @@ was handled worse: a `tap` off the screen, which AutoMobile refuses
 number of nodes as CtrlProxy's tree on three screens
 ([#4462](https://github.com/auto-mobile-oss/simee/issues/4462)).
 
-Not covered at all: iOS 26.5 (its runtime isn't installed), physical devices, and images below API 29, which
+Not covered at all: iOS before 27.2 (no longer tested, [ios-versions.md](ios-versions.md)), physical devices, and images below API 29, which
 simee's emulator refuses.
 
 ## The full tool sweep, iOS 26.5
 
-Date: 2026-11-22. Device: `simee-harness` (D678D16A-EEDB-4AC6-BD22-FEE35C863FC8), iPhone 17, iOS 26.5,
+A record of that day: iOS 26.5 is no longer tested. Date: 2026-11-22. Device: `simee-harness` (D678D16A-EEDB-4AC6-BD22-FEE35C863FC8), iPhone 17, iOS 26.5,
 booted headless by simee. auto-mobile 0.0.95+g9064fa8e989a run from source (`bun src/index.ts --cli`)
 through one private daemon (its own socket, PID, lock, token, data, log and DB paths, same setup as
 `scripts/automobile-harness.sh`), with Xcode 26.6. The host load average ran from 470 to 730 during the sweep.

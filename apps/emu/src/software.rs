@@ -106,12 +106,20 @@ fn board_here(accel: Option<bool>) -> std::result::Result<Pick, String> {
 /// Says that the QEMU board lacks `what`, and how to get simee's own board, which has it.
 fn not_on_qemu(what: &str, why: &WhyQemu) -> String {
     let own = match why {
-        WhyQemu::NoKvm(kvm) => format!("which needs KVM: {kvm}"),
+        WhyQemu::NoKvm(kvm) => format!("which needs KVM ({kvm}) or {CPU_VAR}=soft, simee's own CPU, which is slow"),
         WhyQemu::AccelOff => "which runs on KVM: drop -accel off".into(),
         WhyQemu::Named => format!("which runs on KVM: unset {BOARD_VAR}"),
         WhyQemu::NamedAccelOff => format!("which runs on KVM: drop -accel off and unset {BOARD_VAR}"),
     };
     format!("{what} isn't available on the QEMU board, only on simee's own x86 board, {own}")
+}
+
+/// Why a guest that needs `missing` ([`instance::missing_in_qemu`]) can't run on the board picked.
+fn refused_on_qemu(pick: &Pick, missing: Option<&str>) -> Option<String> {
+    match pick {
+        Pick::Qemu(why) => missing.map(|what| not_on_qemu(what, why)),
+        Pick::Native | Pick::Soft(_) => None,
+    }
 }
 
 /// Why guests here need no QEMU, so that provisioning fetches none. `None` when they do.
@@ -126,9 +134,14 @@ pub fn why_no_qemu(accel: Option<bool>) -> Option<String> {
 }
 
 /// What a boot with `-accel` would put the guest on, for `-dry-run`, and what that boot still needs:
-/// a QEMU that isn't there yet doesn't end a dry run. The error is the boot's own.
-pub fn x86_board(accel: Option<bool>) -> std::result::Result<(instance::X86Board, Option<String>), String> {
-    let why = match board_here(accel)? {
+/// a QEMU that isn't there yet doesn't end a dry run. The error is the boot's own. `missing` is as in
+/// [`refused_on_qemu`].
+pub fn x86_board(accel: Option<bool>, missing: Option<&str>) -> std::result::Result<(instance::X86Board, Option<String>), String> {
+    let pick = board_here(accel)?;
+    if let Some(refused) = refused_on_qemu(&pick, missing) {
+        return Err(refused);
+    }
+    let why = match pick {
         Pick::Native => return Ok((instance::X86Board::Native, None)),
         Pick::Soft(_) => return Ok((instance::X86Board::Soft, None)),
         Pick::Qemu(why) => why,
@@ -437,6 +450,9 @@ pub fn boot(
     }
     instance::refuse_without_renderer(&avd, opts)?;
     let pick = board_here(opts.accel).map_err(anyhow::Error::msg)?;
+    if let Some(refused) = refused_on_qemu(&pick, instance::missing_in_qemu(&avd, opts)) {
+        anyhow::bail!(refused);
+    }
     if let Pick::Qemu(why) = &pick {
         if opts.net_segment.is_some() {
             anyhow::bail!(not_on_qemu("-net-segment (#539)", why));
@@ -765,12 +781,27 @@ mod tests {
         let denied = line(WhyQemu::NoKvm("/dev/kvm doesn't exist".into()));
         assert_eq!(
             denied,
-            "-net-segment isn't available on the QEMU board, only on simee's own x86 board, which needs KVM: /dev/kvm doesn't exist"
+            "-net-segment isn't available on the QEMU board, only on simee's own x86 board, which needs KVM \
+             (/dev/kvm doesn't exist) or EMU_X86_CPU=soft, simee's own CPU, which is slow"
         );
         assert!(line(WhyQemu::AccelOff).ends_with("drop -accel off"));
         assert!(line(WhyQemu::Named).ends_with(": unset EMU_X86_BOARD"));
         // Either one alone would still pick QEMU.
         assert!(line(WhyQemu::NamedAccelOff).ends_with("drop -accel off and unset EMU_X86_BOARD"));
+    }
+
+    #[test]
+    fn a_guest_that_needs_what_qemu_lacks_is_refused_there_alone() {
+        let missing = Some("the sound card");
+        let refused = refused_on_qemu(&Pick::Qemu(WhyQemu::AccelOff), missing).expect("refused");
+        assert!(refused.starts_with("the sound card isn't available on the QEMU board"), "{refused}");
+        assert_eq!(refused_on_qemu(&Pick::Qemu(WhyQemu::AccelOff), None), None);
+        assert_eq!(refused_on_qemu(&Pick::Native, missing), None);
+        assert_eq!(refused_on_qemu(&Pick::Soft(Engine::Translate), missing), None);
+        // A dry run says so before it looks for a QEMU. (`-accel off` is QEMU's on any host, unless the environment names another.)
+        if std::env::var_os(BOARD_VAR).is_none() && std::env::var_os(CPU_VAR).is_none() {
+            assert_eq!(x86_board(Some(false), missing).err(), Some(refused));
+        }
     }
 
     #[test]
