@@ -19,8 +19,11 @@ minutes. On `ubuntu-latest` it:
    (the same pinned versions and cache keys as `software-mode.yml`), and fetches the renderer, so the
    first cold boot doesn't include a download;
 3. waits up to two minutes for the 1-minute load to fall under half the CPUs (the build just loaded
-   the runner), then runs `scripts/bench/linux-kvm.sh --rounds 5 --port 5700 --no-quiet-gate`;
-4. boots the stock emulator against emu on the same runner (the stock arm, below);
+   the runner), then runs
+   `scripts/bench/linux-kvm.sh --arms "native emu" --rounds 5 --port 5700 --no-quiet-gate`: emu on its own
+   x86 board (column `emu-native`, no QEMU, what emu runs on KVM by default; #4812, #4826) and with QEMU
+   (`emu-kvm`, `EMU_X86_BOARD=qemu`);
+4. boots the stock emulator against emu, with `EMU_X86_BOARD=qemu`, on the same runner (the stock arm, below);
 5. appends the table, `summarize.py check`'s verdict on both results and the runner's profile to
    the job summary, and uploads `bench/results/` and `bench/results-stock/` as the
    `bench-linux-kvm` artifact;
@@ -39,8 +42,10 @@ TCG number. Each round:
 | peak RSS, MB | the highest RSS of emu and its children seen while booting, for the cold and the warm boot |
 | memory, MB | after `--settle` (60 s) on the warm boot: RSS (`ps`) and PSS (`/proc/<pid>/smaps_rollup`) of emu and everything below it. PSS splits shared pages between the processes sharing them, so it is the one to compare across tools; RSS counts the guest RAM mapping and the renderer's libraries in full |
 | idle host CPU, % of one core | user + system CPU of the same tree over the next `--window` (60 s), divided by the wall time from `/proc/uptime` |
+| KVM exits, per second | over the idle window and over the Compose scroll: how often the guest's CPUs left the guest, all exits and by kind (port I/O, MMIO, halt, a host interrupt). They are the kernel's own counters, `/sys/kernel/debug/kvm`, so they mean the same for every arm; they cover every VM on the host, and need `sudo` without a password (the rows are left out without it). Kinds not listed, such as MSR writes, are only in the total |
 | screenshot, ms | `--shots` (30) calls of `simee screenshot` (one process per call, through the display socket), p50 and p95, after one uncounted call; and the same for `adb exec-out screencap -p` |
 | frame pacing | `scripts/android-jank.sh`: 10 launcher app-drawer swipes up and down, then the launcher's `dumpsys gfxinfo`: janky frames %, frame time p50/p90/p99, frames rendered |
+| Compose scroll | with `--scroll-apk`, in the same rounds: the same swipes over a Compose `LazyColumn` of 500 rows and the same frame stats. The app is `docs/research/compose-trace/sample`, built with `gradle assemblePlainRelease`; the nightly run doesn't build it |
 
 `--quick` is a smoke run (one round, 10 s settle and window, 5 shots). `--dry-run` prints the plan
 and exits before building or booting anything.
@@ -139,7 +144,8 @@ with `--tolerance` in the workflow if the first weeks of nightly data show more 
 
 ## Runs so far (research notes, not publishable)
 
-emu on KVM (`-accel on`, QEMU 11.1 software mode) on a GitHub-hosted `ubuntu-latest` runner: a VM
+emu's QEMU board on KVM (`-accel on`, QEMU 11.1; the default then, not since
+#4826) on a GitHub-hosted `ubuntu-latest` runner: a VM
 with 4 vCPUs of an AMD EPYC 7763 and 15.6 GB, Ubuntu 26.04.1 (kernel 7.0.0-1020-azure), 2026-11-30,
 simee 20818e3, `Bench Linux KVM` workflow, scheduled run
 [46449233445](https://github.com/auto-mobile-oss/simee/actions/runs/46449233445). API 36 `default` x86_64
@@ -155,7 +161,7 @@ row. The CPU model varies between runs of GitHub's pool.
 scripts/bench/linux-kvm.sh --rounds 5 --port 5700 --no-quiet-gate
 ```
 
-| Measure | emu |
+| Measure | emu (QEMU board) |
 | --- | --- |
 | cold boot: launch until sys.boot_completed, s | 34.6 (35.7, 35.2, 34.0, 34.5, 34.6) |
 | cold boot: launch until adb lists the device, s | 22.2 (22.2, 22.2, 22.3, 21.6, 22.0) |
@@ -181,7 +187,7 @@ with no GPU (above), so the high janky share is not a display-path number.
 
 ### The stock arm (research notes, not publishable)
 
-emu against the stock emulator 37.3.10 (the release `software-mode.yml` pins), both with KVM,
+emu's QEMU board against the stock emulator 37.3.10 (the release `software-mode.yml` pins), both with KVM,
 on the same `ubuntu-latest` runner in the same job, one after the other: 4 vCPUs of an AMD EPYC 9V45
 and 15.6 GB, Ubuntu 26.04.1 (kernel 7.0.0-1020-azure), 2026-12-05, simee ec4ae93, scheduled run
 [47478189910](https://github.com/auto-mobile-oss/simee/actions/runs/47478189910). API 36 `default` x86_64,
@@ -190,11 +196,11 @@ to 4.24. `summarize.py check`: not publishable (the quiet gate didn't run; the a
 shell loop measures were noisy, so they're left out here). Boot and memory only.
 
 ```bash
-scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320 \
+EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320 \
   --port 5720 --rounds 3 --no-quiet-gate   # with ANDROID_HOME at the stock emulator's SDK
 ```
 
-| Measure | emu | stock emulator |
+| Measure | emu (QEMU board) | stock emulator |
 | --- | --- | --- |
 | cold boot: launch until sys.boot_completed, s | 25.1 (25.2, 25.1, 23.8) | 27.7 (29.6, 27.7, 27.7) |
 | cold boot: launch until adb lists the device, s | 15.8 (15.8, 15.8, 15.2) | 18.7 (19.3, 18.7, 18.6) |
@@ -203,6 +209,45 @@ scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --
 | warm boot: launch until adb lists the device, s | 6.3 (6.3, 6.3, 6.6) | 11.3 (11.9, 11.3, 11.3) |
 | warm boot: peak RSS of the process tree, MB | 1832 (1823, 1832, 1867) | 2029 (2035, 1943, 2029) |
 | guest 4x md5 of 64 MiB, s | 0.39 (0.42, 0.35, 0.39) | 0.50 (0.51, 0.43, 0.50) |
+
+### simee's own x86 board (research notes, not publishable)
+
+emu on its own x86_64 board (no QEMU, the default since #4826), emu with the pinned QEMU (11.1.3, simee-2026.12.24.1) on the same KVM, and
+the stock emulator 37.3.10, taking turns on the same runner: two `ubuntu-24.04` runners at simee 0ccc6f4,
+2026-12-25 ([run 51689727635](https://github.com/auto-mobile-oss/simee/actions/runs/51689727635)). API 36
+`default` x86_64, 720x1280@320, 4 vCPUs and 2 GB, a new AVD each round, medians of 5 rounds. The quiet
+gate was off, as in every hosted run, so none of this is publishable.
+
+```bash
+scripts/bench/linux-kvm.sh --arms "native emu stock" --rounds 5 --settle 30 --window 30 --shots 20 --jank 5 --port 5700 --no-quiet-gate
+```
+
+| Measure | EPYC 7763: native | QEMU | stock | EPYC 9V45: native | QEMU | stock |
+| --- | --- | --- | --- | --- | --- | --- |
+| cold boot: launch until sys.boot_completed, s | 21.18 | 32.57 | 33.93 | 11.26 | 18.31 | 23.78 |
+| cold boot: launch until adb lists the device, s | 13.51 | 21.77 | 21.76 | 7.35 | 13.11 | 16.33 |
+| cold boot: peak RSS of the process tree, MB | 2298 | 2394 | 3001 | 2258 | 2388 | 2998 |
+| warm boot: launch until sys.boot_completed, s | 10.61 | 16.29 | 21.2 | 6.18 | 10.21 | 16.42 |
+| warm boot: launch until adb lists the device, s | 5.66 | 8.17 | 11.5 | 3.93 | 5.61 | 10.25 |
+| warm boot: peak RSS of the process tree, MB | 1839 | 1967 | 2004 | 1601 | 1950 | 2070 |
+| memory: RSS of the process tree, MB | 2313 | 2399 | 2643 | 2320 | 2412 | 2649 |
+| memory: PSS of the process tree, MB | 2295 | 2335 | 2637 | 2302 | 2349 | 2643 |
+| idle host CPU over 30 s, % of one core | 6.2 | 8.7 | 8.9 | 3.4 | 4.4 | 5.4 |
+| screenshot via simee: p50, ms | 20 | 20.5 |  | 13 | 14 |  |
+| screenshot via simee: p95, ms | 22.1 | 22.1 |  | 15.2 | 16 |  |
+| screenshot via adb: p50, ms | 521 | 785.5 | 510.5 | 336.5 | 528.5 | 360.5 |
+| screenshot via adb: p95, ms | 527 | 824.5 | 517.1 | 354.7 | 564.1 | 370.6 |
+| janky frames, % | 27.4 | 29.19 | 95.13 | 8.99 | 11.52 | 77.41 |
+| frame time p50, ms | 15 | 15 | 109 | 6 | 7 | 61 |
+| frame time p90, ms | 57 | 57 | 200 | 22 | 25 | 129 |
+| frame time p99, ms | 97 | 101 | 300 | 44 | 53 | 150 |
+| frames rendered | 444 | 442 | 261 | 521 | 512 | 325 |
+
+On both runners the board is ahead of QEMU on boot, memory and idle CPU, and level with it or a little ahead on frame
+pacing, which the guest's software rendering decides. Frame time p50 with QEMU was over its noise
+budget on the 7763. The stock emulator reaches `adb exec-out screencap` 2% sooner than the board on the
+7763 and 7% later on the 9V45. Not measured yet (#4812): 4 devices at once, an Intel runner, disk and
+network throughput, and tap to first changed frame.
 
 ### The history so far
 
@@ -231,7 +276,7 @@ boot (the stock emulator with `-no-snapshot-load`), then the settled measures ab
 the arms alternates from round to round (emu then stock, then stock then emu), so drift on the
 runner falls on both arms alike. Both arms read one image through the stock emulator's SDK, which
 links the provisioned image, platform-tools and renderer. Each arm's result columns are `emu-kvm`
-and `SDK emulator`. `simee screenshot` reads emu's display socket, so it is measured on emu only.
+(emu's QEMU board) and `SDK emulator`; no cell runs simee's own board. `simee screenshot` reads emu's display socket, so it is measured on emu only.
 `adb exec-out screencap -p` is measured on both. The cell table also sets simee's screenshot
 beside stock's adb screencap, since each is that tool's own way to take one.
 
@@ -250,10 +295,10 @@ example `api=35,36 tag=default shape=4x4096 gpu=auto`. More than 20 cells are re
 **Left out, and why:**
 
 - **API 30 and 33.** Google publishes x86_64 `default` and `google_apis` images for both. But emu's
-  software mode, the path that runs on Linux with KVM, gives the guest graphics over virtio-gpu
-  only. The goldfish pipe in `crates/emu-vmm/src/soft.rs` serves no `opengles` channel. API 29 to
+  QEMU board, the arm this matrix runs, gives the guest graphics over virtio-gpu only (so does
+  simee's own board). The goldfish pipe in `crates/emu-vmm/src/soft.rs` serves no `opengles` channel. API 29 to
   33 draw over that channel (`docs/android.md`), so no boot to `sys.boot_completed` is expected.
-  Only API 36 is documented as booting in software mode. `filter` with `api=30` or `api=33` runs
+  Only API 36 was documented as booting there when the matrix was planned. `filter` with `api=30` or `api=33` runs
   them anyway as probes.
 - **`-gpu swiftshader_indirect` beyond one tag and shape.** emu renders on SwiftShader in software
   mode whatever `-gpu` says. An explicit-renderer cell only tests the stock emulator's own choice

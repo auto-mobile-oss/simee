@@ -51,9 +51,10 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         "write" => &["text", "base64"],
         "defaults_write" | "prefs_write" => &["value"],
         // Android's settings provider takes any text: a Wi-Fi password, a custom keyboard's word list (#4625).
-        "settings" => &["value"],
+        "settings" | "setprop" => &["value"],
         // A notification's title and text are a message's content (#4625).
         "notification_post" => &["text", "title"],
+        "notification" => &["text", "title", "contains", "reply"],
         // What is spoken into the WAV, and later into the microphone (#4625).
         "audio_synthesize" => &["text"],
         // A key press is a character of typed text: a PIN typed key by key is a run of them, as in a
@@ -62,6 +63,8 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         // Rows a provider is given and extras an intent or a launch carries: a shared text, a message body (#4625).
         "content" => &["values", "extras"],
         "intent" | "launch" => &["extras"],
+        // Contacts, calls and messages: made up, but nothing says so (#2512).
+        "seed" => &["contacts", "calendar", "call_log", "sms_inbox"],
         // Values bound into a SQL statement and what a held request is edited to (#4625).
         "db_query" | "db_exec" => &["params"],
         "network_release" => &["edit"],
@@ -85,7 +88,7 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         "set_ui_state" => &["fields"],
         // The screen lock credential and the one it replaces (#2473). `pin` isn't a secret key:
         // it would match `pinch` and `pinned`.
-        "screen_lock" => &["pin", "password", "old"],
+        "screen_lock" => &["pin", "password", "pattern", "old"],
         // The screen lock PIN wake_and_unlock types (#2450).
         "wake_and_unlock" => &["pin"],
         // The screen lock PIN biometric's Android enroll confirms in Settings (#2473).
@@ -109,6 +112,7 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("focus_navigate", "label", "the text of the element to focus: what the screen shows, not what is typed"),
     ("focus_navigate", "text", "the text of the element to focus: what the screen shows, not what is typed"),
     ("recording", "label", "a name that picks a recording"),
+    ("share_sheet", "label", "the target to pick: what the sheet shows, not what is typed"),
     ("recording_events", "q", "a search term over events that are redacted where they are read (docs/design/record-playback.md)"),
     ("plan_runs", "plan", "the name of the plan whose runs to list, not a plan's text"),
     ("gym_check", "answer", "an agent's answer to a gym task, not text typed on a device"),
@@ -125,7 +129,12 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("content", "uri", "a content:// URI; credentials in it are masked by scrub_string"),
     ("content", "where", "a selection clause naming columns"),
     ("connectivity", "data", "a boolean"),
+    ("prototype", "data", "a simulated platform event's payload, not typed text"),
+    ("prototype", "label", "a name the caller gives a saved prototype, shown under its icon"),
+    ("prototype", "pin", "a boolean: whether to ask for a home-screen shortcut"),
+    ("ble_peripheral", "value", "a simulated characteristic's bytes in hex: a test fixture, not typed text"),
     ("prototype", "patch", "a prototype's design patch (an array of edits), not typed text"),
+    ("prototype_export", "spec", "a prototype's design document, not typed text"),
     ("prototype", "spec", "a prototype's design document, not typed text"),
     ("locale", "value", "language tags, a region, a time zone or a flag"),
     ("intent", "data", "an intent's data URI; credentials in it are masked by scrub_string"),

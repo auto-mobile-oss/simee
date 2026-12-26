@@ -7,6 +7,7 @@ use crate::a11y::ios_wire::{self, Read};
 const ANDROID: &str = include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");
 const IOS_ALERT: &str = include_str!("../../sim-a11y/testdata/a11y-axserver-alert-ios26.5.json");
 const IOS_KEYBOARD: &str = include_str!("../../sim-a11y/testdata/a11y-axserver-keyboard-ios27.2.json");
+const RESOLVER: &str = include_str!("../testdata/observe-resolver-api36.json");
 const ANR_PENDING: &str = include_str!("../testdata/dumpsys-window-windows-anr-pending-api36.txt");
 const ANR_FOCUSED: &str = include_str!("../testdata/dumpsys-window-windows-anr-focused-api36.txt");
 
@@ -312,4 +313,70 @@ fn system_alert_an_ios_privacy_prompt_is_read_by_its_button_ids() {
         let keys = (pick(&a, &Press::Accept).expect("accept").key.clone(), pick(&a, &Press::Deny).expect("deny").key.clone());
         assert_eq!((a.kind, keys), (Kind::Permission, ("b1".into(), "b0".into())), "{labels:?}");
     }
+}
+
+#[test]
+fn system_alert_the_app_chooser_lists_its_apps_and_enabled_buttons() {
+    let mut v: Value = serde_json::from_str(RESOLVER).expect("json");
+    let a = detect(&ObserveFrame::from_value(&v).expect("frame")).expect("a chooser");
+    assert_eq!((a.kind, a.title.as_deref(), a.message.as_deref()), (Kind::Chooser, Some("Share"), None));
+    let labels: Vec<&str> = a.buttons.iter().filter_map(|b| b.label.as_deref()).collect();
+    assert_eq!(labels, ["Save", "Read aloud", "Chrome"], "the rest is under the bar, and Just once waits for an app");
+    assert_eq!(chooser_row(&a, &a.buttons[2]), Some((360, 998)));
+    // Chosen: the two buttons take a press, and accept is the one that changes no default.
+    fn enable(n: &mut Value) {
+        if n["identifier"].as_str().is_some_and(|i| i.starts_with("android:id/button_")) {
+            n["enabled"] = json!(true);
+        }
+        n["children"].as_array_mut().into_iter().flatten().for_each(enable);
+    }
+    enable(&mut v["windows"][0]["root"]);
+    let a = detect(&ObserveFrame::from_value(&v).expect("frame")).expect("a chooser");
+    let accept = pick(&a, &Press::Accept).expect("Just once");
+    assert_eq!(accept.id.as_deref(), Some("android:id/button_once"));
+    assert_eq!(chooser_row(&a, &accept), None, "a button takes a click");
+    assert!(pick(&a, &Press::Deny).is_err());
+}
+
+#[test]
+fn system_alert_open_in_is_the_last_of_two_springboard_buttons() {
+    let mut a = detect(&ios_alert(&["Abbrechen", "Öffnen"], "In „Form“ öffnen?")).expect("alert");
+    assert!(open_in_button(&a).is_none(), "an app's own alert");
+    a.process = Some("com.apple.springboard".into());
+    a.kind = Kind::Other;
+    assert_eq!(open_in_button(&a).and_then(|b| b.label.as_deref()), Some("Öffnen"));
+    a.kind = Kind::Permission;
+    assert!(open_in_button(&a).is_none());
+}
+
+/// The contacts prompt's second page (iOS 27.2), an app's whole screen (#4854): the last button
+/// shares every contact, whatever it is called, and there is no refusal.
+#[test]
+fn the_contacts_prompts_second_page_is_an_alert_whose_last_button_grants() {
+    for labels in [["Select Contacts", "Share All 6 Contacts"], ["Valitse yhteystiedot", "Jaa kaikki 6"]] {
+        let mut f = ios_alert(&labels, "How do you want to share contacts?");
+        f.windows[0].kind = "app".into();
+        assert!(detect(&f).is_none(), "an app's own page");
+        f.windows[0].app = Some("com.apple.ContactsUI.LimitedAccessPromptView".into());
+        let kids = &mut f.windows[0].root.as_mut().expect("root").children;
+        kids[1].bounds = Some(crate::a11y::Bounds { x: 105, y: 2135, width: 996, height: 153 });
+        kids[2].bounds = Some(crate::a11y::Bounds { x: 105, y: 2336, width: 996, height: 153 });
+        let a = detect(&f).expect("alert");
+        assert_eq!((a.kind, a.title.as_deref()), (Kind::Permission, Some("How do you want to share contacts?")));
+        assert_eq!(pick(&a, &Press::Accept).expect("accept").label.as_deref(), Some(labels[1]));
+        assert!(pick(&a, &Press::Deny).is_err());
+    }
+}
+
+/// #4858: iOS asks before it hands an app a link of the app's own scheme.
+#[test]
+fn system_alert_open_in_is_accepted_with_open_and_denied_with_cancel() {
+    let a = detect(&ios_alert(&["Cancel", "Open"], "Open in “Maps”?")).expect("an alert");
+    assert_eq!(pick(&a, &Press::Accept).expect("accept").label.as_deref(), Some("Open"));
+    assert_eq!(pick(&a, &Press::Deny).expect("deny").label.as_deref(), Some("Cancel"));
+    let e = pick(&a, &Press::Label("Later".into())).expect_err("no such button");
+    assert!(e.contains("has no button labeled `Later`"), "{e}");
+    // Three buttons, or others beside Open, ask something else.
+    let other = detect(&ios_alert(&["Cancel", "Open", "Share"], "A file arrived")).expect("an alert");
+    assert!(pick(&other, &Press::Accept).is_err());
 }

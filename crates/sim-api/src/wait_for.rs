@@ -5,8 +5,8 @@
 //! `observe` does, every `poll_ms`, and each read is judged by itself; `quiet_ms` then asks that the
 //! condition held, and nothing on screen changed, for that long. A wait that runs out isn't an
 //! error: it answers `matched: false` with what the last read held (`reason`, `target`, `on_screen`).
-//! A read that fails, or one with no windows in it, says nothing of an element, so it can't prove
-//! that one is gone.
+//! A read that fails, or one without the app's elements (`ObserveFrame::unread`, #5111), says
+//! nothing of what isn't there, so it can't prove that an element is gone or that the screen holds still.
 
 use serde_json::{Map, Value, json};
 use sim_core::a11y::wire::{Node, ObserveFrame};
@@ -44,6 +44,11 @@ impl For {
         ("count_stable", For::CountStable),
         ("stable", For::Stable),
     ];
+
+    /// Whether the condition is about all that is on screen, so a read short of it can't meet it.
+    fn needs_all(self) -> bool {
+        matches!(self, For::Disappear | For::CountStable | For::Stable)
+    }
 
     fn name(self) -> &'static str {
         For::ALL.iter().find(|(_, f)| *f == self).map_or("", |(n, _)| n)
@@ -134,17 +139,15 @@ fn shown(n: &Node) -> Vec<&str> {
     [native, n.value.as_deref(), n.label.as_deref()].into_iter().flatten().collect()
 }
 
-/// The condition with no element named: any element's focus or text, or the screen itself.
+/// The condition with no element named: the focus or text of any element on screen, or the screen itself.
 fn judge_any(req: &Request, frame: &ObserveFrame) -> Seen {
     let first = |holds: &dyn Fn(&Node) -> bool| {
-        let nodes = frame.windows.iter().filter_map(|w| w.root.as_ref()).flat_map(Node::walk);
-        nodes.into_iter().find(|n| holds(n)).map(|n| json!({"key": n.key, "label": n.label}))
+        lookup::nodes_on_screen(frame).into_iter().find(|n| holds(n)).map(|n| json!({"key": n.key, "label": n.label}))
     };
     let (at, why) = match (req.what, &req.text) {
         (For::Focused, _) => (first(&|n| n.focused == Some(true)), "nothing has the input focus".to_owned()),
         (For::TextEquals, Some(want)) => {
-            let drawn = |n: &Node| n.bounds.is_some_and(|b| b.width > 0 && b.height > 0);
-            (first(&|n| drawn(n) && shown(n).contains(&want.as_str())), format!("nothing on screen shows exactly {want:?}"))
+            (first(&|n| shown(n).contains(&want.as_str())), format!("nothing on screen shows exactly {want:?}"))
         }
         _ => return Seen::met(None),
     };
@@ -212,8 +215,10 @@ pub(crate) fn run(io: &mut dyn Io, req: &Request) -> Result<Value, String> {
         let waited = now.saturating_sub(*start.get_or_insert(now));
         let (mut seen, frame) = match &read {
             Err(e) => (Seen::unmet(None, format!("the screen couldn't be read: {e}")), None),
-            Ok(f) if f.windows.iter().all(|w| w.root.is_none()) => (Seen::unmet(None, "the read held no window's elements"), None),
-            Ok(f) => (judge(req, f)?, Some(f)),
+            Ok(f) => match f.unread().filter(|_| req.what.needs_all() || f.windows.iter().all(|w| w.root.is_none())) {
+                Some(why) => (Seen::unmet(None, why), None),
+                None => (judge(req, f)?, Some(f)),
+            },
         };
         held = match (&seen.unmet, frame) {
             (None, Some(frame)) => {

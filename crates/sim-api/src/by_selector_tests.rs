@@ -61,8 +61,12 @@ impl Io for Fake {
         if self.screens.len() > 1 { Ok(self.screens.pop_front().unwrap_or_default()) } else { Ok(self.screens[0].clone()) }
     }
     fn send(&mut self, method: &str, call: Value) -> Result<Value, String> {
+        let mut answer = if method == "tap" { json!({"backend_used": "native"}) } else { Value::Null };
+        if let Some(mode) = call.get("system_alerts") {
+            answer["system_alerts"] = json!({"mode": mode});
+        }
         self.sent.push((method.to_owned(), call));
-        Ok(if method == "tap" { json!({"backend_used": "native"}) } else { Value::Null })
+        Ok(answer)
     }
     fn now_ms(&mut self) -> u64 {
         self.now
@@ -91,6 +95,18 @@ fn a_miss_sends_nothing_and_says_what_is_there() {
     let e = f.call("tap", json!({"device": "d", "selector": {"text": "Can", "selectionStrategy": "unique"}})).expect_err("two");
     assert!(e.contains("2 elements match"), "{e}");
     assert!(f.sent.is_empty());
+}
+
+#[test]
+fn a_miss_names_the_parts_of_the_screen_the_tree_cant_see() {
+    let mut s = screen(vec![button("Cancel", 100), button("Cancel all", 300)]);
+    s["hidden_regions"] =
+        json!([{"window": 7, "bounds": {"x": 0, "y": 400, "width": 1000, "height": 1500}, "reason": "r", "area_percent": 75}]);
+    let mut f = Fake::showing([s]);
+    let e = f.call("tap", json!({"device": "d", "selector": {"text": "Save"}})).expect_err("absent");
+    assert!(e.contains("\"Cancel all\". It may be") && e.contains("1000x1500 at (0, 400) in window 7"), "{e}");
+    let e = f.call("tap", json!({"device": "d", "selector": {"text": "Can", "selectionStrategy": "unique"}})).expect_err("two");
+    assert!(!e.contains("hidden_regions"), "found, twice: {e}");
 }
 
 #[test]
@@ -158,6 +174,17 @@ fn type_focuses_the_field_first_and_types_nothing_without_the_focus() {
 }
 
 #[test]
+fn the_tap_that_focuses_a_field_answers_alerts_as_the_typing_does() {
+    let mut f = Fake::showing([field(false), field(true)]);
+    let r = f.call("type", json!({"device": "d", "text": "hi", "selector": {"text": "Name"}, "system_alerts": "deny"})).expect("typed");
+    assert_eq!(
+        f.sent.iter().map(|(m, p)| (m.as_str(), &p["system_alerts"])).collect::<Vec<_>>(),
+        [("tap", &json!("deny")), ("type", &json!("deny"))]
+    );
+    assert_eq!((&r["system_alerts"], &r["focus_system_alerts"]), (&json!({"mode": "deny"}), &json!({"mode": "deny"})));
+}
+
+#[test]
 fn a_drag_takes_elements_points_or_one_of_each() {
     let two = || screen(vec![button("A", 100), button("B", 900)]);
     let mut f = Fake::showing([two()]);
@@ -167,6 +194,19 @@ fn a_drag_takes_elements_points_or_one_of_each() {
     assert_eq!(f.sent[1].1["to"], json!({"x": 5, "y": 6}));
     let e = f.call("drag_and_drop", json!({"device": "d", "from": {"text": "A"}, "to": {"text": "C"}})).expect_err("no C");
     assert!(e.contains("nothing was sent") && f.sent.len() == 2, "{e}");
+    // #5112: what is only on another display is said to be there.
+    let mut far = two();
+    let mut there = screen(vec![button("C", 100)])["windows"][0].clone();
+    (there["id"], there["display"]) = (json!(20), json!(2));
+    let mut display = far["displays"][0].clone();
+    display["id"] = json!(2);
+    far["displays"].as_array_mut().expect("displays").push(display);
+    far["windows"].as_array_mut().expect("windows").push(there);
+    let mut f = Fake::showing([far]);
+    let e = f.call("drag_and_drop", json!({"device": "d", "from": {"text": "A"}, "to": {"text": "C"}})).expect_err("elsewhere");
+    assert!(e.contains("display 2") && e.ends_with("On screen: \"A\", \"B\"") && f.sent.is_empty(), "{e}");
+    let e = f.call("swipe", json!({"device": "d", "direction": "up", "container": {"text": "C"}})).expect_err("elsewhere");
+    assert!(e.contains("display 2") && f.sent.is_empty(), "{e}");
     assert!(!wanted("drag_and_drop", &json!({"from": {"x": 1, "y": 2}, "to": {"x": 1}})), "points go straight through");
 }
 
@@ -261,4 +301,50 @@ fn type_prefers_the_field_and_follows_it() {
     let mut f = Fake::showing([at(1800, false), at(1100, true)]);
     f.call("type", json!({"device": "d", "text": "hi", "selector": {"text": "Name"}})).expect("typed");
     assert_eq!((&f.sent[0].1["y"], f.sent[1].0.as_str()), (&json!(1840), "type"));
+}
+
+/// The knob is under the keyboard: a tap at its middle would press a key (#5107).
+#[test]
+fn an_ios_switch_under_the_keyboard_is_not_tapped() {
+    let mut switch = node("knob", "switch", "Dark Appearance", [100, 1500, 800, 80], json!({"checked": false}));
+    switch["actions"] = json!([]);
+    let mut frame = screen(vec![switch]);
+    frame["platform"] = json!("ios");
+    let mut keys = frame["windows"][0].clone();
+    keys["id"] = json!(9);
+    keys["kind"] = json!("keyboard");
+    keys["bounds"] = json!({"x": 0, "y": 1400, "width": 1000, "height": 600});
+    keys["root"] = node("keys", "group", "", [0, 1400, 1000, 600], json!({"actions": []}));
+    keys["root"]["children"] = json!([node("q", "key", "q", [0, 1400, 1000, 600], json!({}))]);
+    frame["windows"].as_array_mut().expect("windows").insert(0, keys);
+    let mut f = Fake::showing([frame]);
+    let ask = json!({"device": "d", "selector": {"text": "Dark Appearance"}, "ensure_checked": true});
+    let e = run(&mut f, Platform::Ios, "tap", &ask).expect_err("covered");
+    assert!(f.sent.is_empty(), "{e}");
+}
+
+#[test]
+fn type_finds_a_field_by_its_hint_beside_a_caption_of_the_same_text() {
+    // #5113: the caption's text matches first, and typing needs the field.
+    let caption = || node("c", "text", "Phone", [0, 100, 90, 50], json!({"actions": [], "native": {"flags": ["visible_to_user"]}}));
+    let field = |value: &Value, focused: bool| {
+        let native = json!({"flags": ["visible_to_user", "clickable"], "hint": "Phone"});
+        let extra = json!({"label": null, "value": value, "hint": "Phone", "focused": focused, "focusable": true, "native": native});
+        node("f", "text_field", "", [100, 300, 800, 100], extra)
+    };
+    for value in [Value::Null, json!("123")] {
+        let mut f = Fake::showing([screen(vec![caption(), field(&value, false)]), screen(vec![caption(), field(&value, true)])]);
+        f.call("type", json!({"device": "d", "text": "555", "selector": {"text": "Phone"}, "mode": "keys"})).expect("typed");
+        assert_eq!((&f.sent[0].1["y"], f.sent[1].0.as_str()), (&json!(350), "type"), "{value}: {:?}", f.sent);
+        // One field has the hint, so it is unique and the first.
+        for certain in [json!({"text": "Phone", "selectionStrategy": "unique"}), json!({"text": "Phone", "index": 0})] {
+            let mut f = Fake::showing([screen(vec![caption(), field(&value, false)]), screen(vec![caption(), field(&value, true)])]);
+            f.call("type", json!({"device": "d", "text": "555", "selector": certain, "mode": "keys"})).expect("typed");
+            assert_eq!(f.sent[0].1["y"], json!(350), "{certain}");
+        }
+    }
+    // A tap by the same text is still the caption's.
+    let mut f = Fake::showing([screen(vec![caption(), field(&Value::Null, false)])]);
+    f.call("tap", json!({"device": "d", "selector": {"text": "Phone"}})).expect("tapped");
+    assert_eq!(f.sent[0].1["y"], json!(125));
 }

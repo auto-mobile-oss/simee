@@ -4,7 +4,8 @@
 //! arguments before it looks at one: about 2 ms of a forwarded `screenshot`'s 6.6 ms on a Linux VM
 //! (docs/benchmarks.md "CLI cold start"). A command here with only its positional arguments, no
 //! flag anywhere and nothing clap would refuse, gets the same [`Cli`] clap would give, without
-//! the tree; anything else (a flag, `--help`, a value that doesn't parse, a missing or extra
+//! the tree, and so does a `screenshot` with `--scale`, `--max-size`, `--format` or `--quality`, as
+//! an agent takes one (#5152); anything else (another flag, `--help`, a value that doesn't parse, a missing or extra
 //! argument, an argument that isn't UTF-8) returns `None` and goes to clap, so errors and help
 //! are clap's. A test checks every form against clap.
 use std::ffi::OsString;
@@ -61,6 +62,7 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "on long=on num_args=1 action=Set",
             "search_ms long=search-ms num_args=1 action=Set",
             "ensure_checked long=ensure-checked num_args=1 action=Set",
+            "coordinate_space long=coordinate-space num_args=1 action=Set",
             "hold long=hold num_args=1 action=Set",
             "display long=display default=main num_args=1 action=Set",
             "help long=help short=h num_args=0 action=Help",
@@ -74,6 +76,7 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "y1 num_args=1 action=Set index=3",
             "x2 num_args=1 action=Set index=4",
             "y2 num_args=1 action=Set index=5",
+            "coordinate_space long=coordinate-space num_args=1 action=Set",
             "direction long=direction num_args=1 action=Set",
             "container long=container num_args=1 action=Set",
             "look_for long=look-for num_args=1 action=Set",
@@ -107,6 +110,8 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "text num_args=1 action=Set index=2",
             "on long=on num_args=1 action=Set",
             "search_ms long=search-ms num_args=1 action=Set",
+            "mode long=mode num_args=1 action=Set",
+            "keyboard_profile long=keyboard-profile num_args=1 action=Set",
             "help long=help short=h num_args=0 action=Help",
         ],
     ),
@@ -131,6 +136,7 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "url num_args=1 action=Set index=2",
             "route long=route num_args=1 action=Set",
             "bundle_id long=bundle-id num_args=1 action=Set",
+            "accept_prompt long=accept-prompt default=false num_args=0 action=SetTrue",
             "help long=help short=h num_args=0 action=Help",
         ],
     ),
@@ -170,6 +176,11 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
         Some(o) => Some(o.into_string().ok().filter(|o| !o.is_empty())?),
     };
     let args: Vec<&str> = args.iter().skip(1).map(|a| a.to_str()).collect::<Option<_>>()?;
+    // `screenshot` takes its size and format too, after the positionals.
+    let (args, shape) = match args.as_slice() {
+        ["screenshot", device, path, flags @ ..] => (vec!["screenshot", device, path], shape_flags(flags)?),
+        _ => (args, ShapeFlags::default()),
+    };
     // A lone `-` is a value to clap (`screenshot <device> -`); anything else starting with `-` is a
     // flag, or a negative number clap would take for one.
     if args.iter().any(|a| a.starts_with('-') && *a != "-") {
@@ -186,10 +197,10 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             display: main(),
             crop: None,
             padding: None,
-            scale: None,
-            max_size: None,
-            format: None,
-            quality: None,
+            scale: shape.scale,
+            max_size: shape.max_size,
+            format: shape.format,
+            quality: shape.quality,
             simulate: None,
             severity: None,
             backend: None,
@@ -201,6 +212,7 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             on: None,
             search_ms: None,
             ensure_checked: None,
+            coordinate_space: None,
             hold: None,
             display: main(),
         },
@@ -210,6 +222,7 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             y1: Some(f(y1)?),
             x2: Some(f(x2)?),
             y2: Some(f(y2)?),
+            coordinate_space: None,
             toward: crate::Toward::default(),
             duration: None,
             settle: false,
@@ -222,11 +235,13 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             return_speed: None,
         },
         ["button", device, button] => Cmd::Button { device: s(device), button: s(button), hold: None },
-        ["type", device, text] => Cmd::Type { device: s(device), text: s(text), on: None, search_ms: None },
+        ["type", device, text] => {
+            Cmd::Type { device: s(device), text: s(text), on: None, search_ms: None, mode: None, keyboard_profile: None }
+        }
         ["key", device, key] => {
             Cmd::Key { device: s(device), key: s(key), keycode: false, modifiers: Vec::new(), long_press: false, hold: None, backend: None }
         }
-        ["open-url", device, url] => Cmd::OpenUrl { device: s(device), url: s(url), route: None, bundle_id: None },
+        ["open-url", device, url] => Cmd::OpenUrl { device: s(device), url: s(url), route: None, bundle_id: None, accept_prompt: false },
         ["launch", device, bundle_id] => Cmd::Launch {
             device: s(device),
             bundle_id: s(bundle_id),
@@ -244,6 +259,38 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
         _ => return None,
     };
     Some(Cli { in_process: false, autostart: false, verbose: false, set: None, namespace: None, allow_shared: false, owner, command })
+}
+
+/// A `screenshot`'s size and format flags.
+#[derive(Default)]
+struct ShapeFlags {
+    scale: Option<f64>,
+    max_size: Option<u64>,
+    format: Option<String>,
+    quality: Option<u64>,
+}
+
+/// `flags` as `--name value` pairs, each name at most once and each value one clap takes as it is.
+fn shape_flags(flags: &[&str]) -> Option<ShapeFlags> {
+    let (pairs, []) = flags.as_chunks::<2>() else { return None };
+    let mut shape = ShapeFlags::default();
+    for [name, value] in pairs {
+        if value.is_empty() || value.starts_with('-') {
+            return None;
+        }
+        let given_twice = match *name {
+            "--scale" => shape.scale.replace(sim_core::screenshot::parse_scale(value).ok()?).is_some(),
+            "--max-size" => shape.max_size.replace(value.parse().ok()?).is_some(),
+            "--format" => shape.format.replace((*value).to_owned()).is_some(),
+            "--quality" => shape.quality.replace(value.parse().ok()?).is_some(),
+            _ => return None,
+        };
+        if given_twice {
+            return None;
+        }
+    }
+    // The two don't go together, which clap says.
+    (shape.scale.is_none() || shape.max_size.is_none()).then_some(shape)
 }
 
 #[cfg(test)]
@@ -265,8 +312,8 @@ mod tests {
                     "screenshot {device} {path} {display} {crop:?} {padding:?} {scale:?} {max_size:?} {format:?} {quality:?} {simulate:?} {severity:?} {backend:?}"
                 )
             }
-            Cmd::Tap { device, x, y, on, search_ms, ensure_checked, hold, display } => {
-                format!("tap {device} {x:?} {y:?} {on:?} {search_ms:?} {ensure_checked:?} {hold:?} {display}")
+            Cmd::Tap { device, x, y, on, search_ms, ensure_checked, coordinate_space, hold, display } => {
+                format!("tap {device} {x:?} {y:?} {coordinate_space:?} {on:?} {search_ms:?} {ensure_checked:?} {hold:?} {display}")
             }
             Cmd::Swipe {
                 device,
@@ -274,6 +321,7 @@ mod tests {
                 y1,
                 x2,
                 y2,
+                coordinate_space,
                 toward,
                 duration,
                 settle,
@@ -286,16 +334,20 @@ mod tests {
                 return_speed,
             } => {
                 format!(
-                    "swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {toward:?} {duration:?} {settle} {display} {edge:?} {inset:?} {at:?} {} {return_pause:?} {return_speed:?}",
+                    "swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {coordinate_space:?} {toward:?} {duration:?} {settle} {display} {edge:?} {inset:?} {at:?} {} {return_pause:?} {return_speed:?}",
                     r#return
                 )
             }
             Cmd::Button { device, button, hold } => format!("button {device} {button} {hold:?}"),
-            Cmd::Type { device, text, on, search_ms } => format!("type {device} {text} {on:?} {search_ms:?}"),
+            Cmd::Type { device, text, on, search_ms, mode, keyboard_profile } => {
+                format!("type {device} {text} {on:?} {search_ms:?} {mode:?} {keyboard_profile:?}")
+            }
             Cmd::Key { device, key, keycode, modifiers, long_press, hold, backend } => {
                 format!("key {device} {key} {keycode} {modifiers:?} {long_press} {hold:?} {backend:?}")
             }
-            Cmd::OpenUrl { device, url, route, bundle_id } => format!("open-url {device} {url} {route:?} {bundle_id:?}"),
+            Cmd::OpenUrl { device, url, route, bundle_id, accept_prompt } => {
+                format!("open-url {device} {url} {route:?} {bundle_id:?} {accept_prompt}")
+            }
             Cmd::Launch {
                 device,
                 bundle_id,
@@ -326,6 +378,9 @@ mod tests {
             &["screenshot", "pixel", "shot.png"][..],
             &["screenshot", "pixel", "-"],
             &["screenshot", "iPhone 17", "a dir/shot.jpg"],
+            &["screenshot", "pixel", "-", "--scale", "0.5", "--format", "jpeg"],
+            &["screenshot", "pixel", "shot.jpg", "--quality", "70", "--max-size", "1024"],
+            &["screenshot", "pixel", "shot.png", "--format", "gif"],
             &["tap", "pixel", "10", "20.5"],
             &["tap", "pixel", "1e2", "inf"],
             &["swipe", "pixel", "1", "2", "3", "4"],
@@ -360,7 +415,15 @@ mod tests {
             &["screenshot"],
             &["screenshot", "pixel"],
             &["screenshot", "pixel", "a", "b"],
-            &["screenshot", "pixel", "shot.png", "--scale", "0.5"],
+            &["screenshot", "pixel", "shot.png", "--scale", "2"],
+            &["screenshot", "pixel", "shot.png", "--scale", "-1"],
+            &["screenshot", "pixel", "shot.png", "--scale"],
+            &["screenshot", "pixel", "shot.png", "--scale=0.5"],
+            &["screenshot", "pixel", "shot.png", "--scale", "0.5", "--scale", "0.5"],
+            &["screenshot", "pixel", "shot.png", "--scale", "0.5", "--max-size", "9"],
+            &["screenshot", "pixel", "shot.png", "--quality", "x"],
+            &["screenshot", "pixel", "shot.png", "--crop", "1,2,3,4"],
+            &["screenshot", "--scale", "0.5", "pixel", "shot.png"],
             &["--verbose", "screenshot", "pixel", "shot.png"],
             &["screenshot", "pixel", "shot.png", "--set", ""],
             &["screenshot", "--help"],

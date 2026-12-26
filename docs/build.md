@@ -214,14 +214,17 @@ the nine runs that were not the Windows-gated one): median 29.8 [27.6-33.1].
 | 50104873834 | 6m22s | linux-coverage |
 
 After, this pull request's run 50129178342 (one run, and a change to `ci.yml` reaches every job, so
-it is not a typical pull request; the ten-run after table is the open follow-up, which needs ten
-runs of main's workflow): `linux` 3.1 min, `linux-lint` 4.0 min, `linux-coverage` 5.8 min, so
+it is not a typical pull request; ten typical ones are below): `linux` 3.1 min, `linux-lint` 4.0 min, `linux-coverage` 5.8 min, so
 `linux` is no longer the last Linux job and coverage is. Wall time to `ci-ok` was 15m54s, set by
 `windows` (11.3 min, starting after `linux-lint` and `linux`); the one comparable earlier run that
 reached Windows, 50115828184, took 20m31s. Runner-minutes without the two Windows jobs: 35.1
 against a median of 29.8 before, about 5 more, the lint job's checkout, toolchain restore and
 cold dependency build (its cache entry is first saved by main). The floor is now `linux-coverage`, whose time is the
 instrumented build, and sharding it did not help (follow-up: a faster coverage build).
+
+Ten typical runs since (#4342; the latest ten successful ones on 2026-12-24 up to 23:10Z, 51670684851 to 51676617391, two of which reached
+Windows or the Mac's tests): median wall time 5m04s against 7m20s, and 22.3 runner-minutes against 29.8. That is every change since, not
+this split alone.
 
 ## Install, a third Linux job and hosted macOS threads (2026-12-08)
 
@@ -323,25 +326,21 @@ directory comes back on every restore, which costs minutes (next section, #3309)
 ## Wall time before and after (2026-12-24)
 
 GitHub and Namespace runners, not quiet-host. Wall time runs from a run's first job to `ci-ok`; successful runs only.
-Before is 2026-12-20 05:25Z to 2026-12-24 02:45Z. After is 2026-12-24 from 12:53Z for main and from 04:14Z to 13:45Z for
-pull requests; #4789, #4848, #4869 and #4872 landed during the second.
+Before is 2026-12-20 05:25Z to 2026-12-24 02:45Z. After is 2026-12-24 only, up to about 23:10Z: from 12:53Z for main and from
+13:45Z for pull requests, when the last of the changes had landed. One day is a small sample for the rows with 5 to 7 runs.
 
-| Pushes to main | runs | median | p90 |
-|---|---|---|---|
-| before | 47 | 17m03s | 20m44s |
-| after (51589186945, 51589717654, 51592103032, 51595122118) | 4 | 8m56s | 9m41s |
+| | before: runs | median | p90 | after: runs | median | p90 |
+|---|---|---|---|---|---|---|
+| Pushes to main | 47 | 17m03s | 20m44s | 41 | 9m41s | 10m58s |
+| Pull requests reaching Windows | 3 | 14m25s | 16m48s | 7 | 11m13s | 12m42s |
+| Pull requests reaching the Mac | 50 | 5m08s | 9m20s | 7 | 3m53s | 9m24s |
+| Pull requests with Rust, Linux jobs only | 43 | 4m09s | 7m11s | 42 | 4m00s | 5m09s |
+| Pull requests with scripts and docs only | 6 | 2m00s | 2m48s | 5 | 1m55s | 1m58s |
+| All pull requests | 102 | 4m39s | 9m37s | 61 | 3m57s | 9m24s |
 
-| Pull requests, by the most expensive job the change reaches | before: runs | median | p90 | after: runs | median |
-|---|---|---|---|---|---|
-| Windows | 3 | 14m25s | 16m48s | 1 | 10m04s |
-| macOS | 50 | 5m08s | 9m20s | 1 | 4m19s |
-| Rust, Linux jobs only | 43 | 4m09s | 7m11s | 10 | 3m34s |
-| scripts and docs | 6 | 2m00s | 2m48s | 4 | 2m17s |
-| all | 102 | 4m39s | 9m37s | | |
-
-Main's gain is far outside the runs' spread. The pull requests' is not shown yet: ten Rust runs range from 2m18s to
-7m48s, by how much each changes and whether Namespace had a place, so 3m34s against 4m09s may be chance. Run the commands
-below again after a week. The Rust and macOS rows after hold ordinary pull requests only (macOS: 51596610972); the other two are these changes' own.
+Main's gain is far outside the runs' spread. An ordinary Rust pull request's median did not move (4m09s, 4m00s); its slow runs got
+faster (p90 7m11s, 5m09s). On main `windows (rest)` was the last job in 29 of the 41 runs (median 8m50s), before `linux-coverage`
+(7m28s) and `windows-openh264` (7m23s). On a pull request `linux` (2m43s) and `linux-lint` (2m43s) are last most often.
 What one change costs is clearer, with one comment line added to one crate (#4863):
 
 | crate changed | run | wall | `linux` | runners |
@@ -358,12 +357,12 @@ where it was 216 s. It runs beside the longer Windows jobs.
 
 ```sh
 python3 -I scripts/ci/pr-wall-time.py --event push --since 2026-12-20T05:25:00Z --until 2026-12-24T02:45:00Z   # main, before
-python3 -I scripts/ci/pr-wall-time.py --event push --since 2026-12-24T12:53:00Z                                # main, after
+python3 -I scripts/ci/pr-wall-time.py --event push --since 2026-12-24T12:53:00Z --until 2026-12-24T23:10:00Z   # main, after
 python3 -I scripts/ci/pr-wall-time.py --since 2026-12-20T05:25:00Z --until 2026-12-24T02:45:00Z                # pull requests, before
-python3 -I scripts/ci/pr-wall-time.py --since 2026-12-24T04:14:00Z                                             # pull requests, after
+python3 -I scripts/ci/pr-wall-time.py --since 2026-12-24T13:45:00Z --until 2026-12-24T23:10:00Z                # pull requests, after
 ```
 
-A re-run (`gh run rerun --failed`) reads too short: only its last attempt's jobs are counted (51585733885: the Windows row's 10m04s is its first attempt, whose only failure was a rate-limited download, #4860).
+A re-run (`gh run rerun --failed`) reads too short: only its last attempt's jobs are counted.
 
 ## A fresh entry on every push to main (2026-12-23)
 
@@ -394,11 +393,32 @@ one commit old). Two causes:
 The entry grows from 697 to 887 MB (zstd). The price is on main: these jobs build every workspace crate and
 save on each push, beside the longer `windows` and `linux-coverage`. Main runs one at a time and each prunes
 what it replaced. The entries add up to 7.6 GB (2026-12-24, after a run), and about 2.2 GB more while a run on main
-saves, just under the 10 GB cap: a new entry of more than a few hundred MB needs room made for it. Two that didn't
+saves: a new entry of more than a few hundred MB needs room made for it (below, "The Lean proofs' entry"). Two that didn't
 earn theirs went that day: a second copy of the Windows desktop's build (1.2 GB, `demo-render.yml`), and the Lean
 proofs' packages (2.9 GB), which `verify.yml`'s nightly run saved every night and never found the next (5 of 5
 runs, 2026-12-20 to 2026-12-24). The nightly now downloads everything, which is what it is there to check, pull
 requests only restore that entry, and only a push to main that touches the proofs saves it.
+
+**The Lean proofs' entry (2026-12-25, #1977).** That entry put the repository at 10.54 GB, and the same
+evening it, the Linux desktop's and macOS's were gone. A desktop job without its entry takes 941 to 1,248 s on Linux
+(305 to 584 s with it) and about 2,100 to 2,240 s on Windows (731 to 1,146 s). The proofs' entry held all of
+Mathlib's prebuilt files, though Aeneas's library imports a sixth of them, and Charon's nightly compiler:
+
+| in the entry | before | after |
+|---|---|---|
+| Mathlib's prebuilt files | 9,117 | 1,504 (`scripts/verify.sh` asks for the imported modules) |
+| Charon's nightly compiler | 458 MB | none (rustup installs it in about 20 s) |
+| whole entry | 2,870 MB | about 720 MB (compressed with `zstd -3` in run 51697003220) |
+
+This does not get the repository under the cap. The other entries, one of each, add up to 9.7 GB (2026-12-25 01:50Z; the
+three desktop entries are 3.7 GB of it), and main's jobs save about 2.4 GB of new ones beside the old before
+`cache-usage` prunes, so GitHub still evicts. `cache-prune-early` shortens that overlap: it prunes once before `linux`
+saves the largest, when the shorter jobs have saved theirs (1.4 GB).
+
+The smaller entry, saved at 02:21Z, was gone again by 03:40Z, with the Linux and macOS desktops' (2026-12-25).
+`bench-host-art.yml` had saved 1.46 GB of downloads on a pull request, which no other branch can restore, so it no
+longer caches them. Save a large entry only from main.
+
 `mac-cross-lint` saves only when both the workspace and the desktop are in scope, so an entry without the
 desktop's crates never replaces one that has them.
 
@@ -670,6 +690,43 @@ Both read the job's `BIG`: `big` as `-p`, `rest` through `SIMEE_CHECK_TESTS_ELSE
 exactly one, and a name that is no package fails `big`. The same tests run: 4,625 in `big` and 6,682 in `rest`, against
 11,307 in one whole job of the same tree (runs 51506562182 and 51506552964).
 
+Later the same day `rest` was still the last job of 29 of main's 41 runs (8m50s, against 5m43s for `big`), for two reasons
+that were not tests. `cargo xtask check` asked `ci-scope.py` what the change reaches before it started any step,
+32 to 43 s, although it gates nothing on Windows; now only a gated step asks. And it checked tear's
+lockfile (18 to 22 s) while clippy and the tests waited, which `checks` does too. `big` also took five more packages, whose
+dependencies it builds anyway: `simee-emu-vmm`, `simee-recording`, `simee-plan`, `simee-a11y` and `simee-trace`.
+
+Dispatched twice on main and twice on the branch at the same time (2026-12-24 23:56Z, GitHub's runners; #4942):
+
+| | `rest` | `big` | tests, `rest` + `big` |
+|---|---|---|---|
+| main, 51689804984 and 51689808885 | 548 s, 560 s | 320 s, 362 s | 7,002 + 4,670 = 11,672 |
+| branch, 51689796531 and 51689800798 | 457 s, 334 s | 470 s, 381 s | 4,915 + 6,757 = 11,672 |
+
+The longer half went from 548 and 560 s to 470 and 381 s. `windows-openh264` took 391 to 490 s in the same four runs, so it is now
+about as long.
+
+### Lints beside the tests on Windows
+
+`windows-openh264` ran `cargo check --workspace`, clippy and the tests one after another (a median of 69, 100 and 218 s in
+16 runs of main, 2026-12-24 and 2026-12-25). Each is mostly a chain of a few long crates that leaves CPUs idle, but cargo locks a target directory
+for a whole build, so they can't share one. `scripts/ci/lint-beside-tests.sh` copies the restored target directory (1.1 GB,
+2 to 3 s) and runs the lints in the copy while the tests build and run. Dispatched twice on main and twice on the branch
+(2026-12-25 01:10Z), the same 1,609 tests:
+
+| | main, 51699546871 and 51699556620 | branch, 51699542130 and 51699551631 |
+|---|---|---|
+| `windows-openh264` | 527 s, 479 s | 369 s, 388 s |
+
+Tried and not adopted:
+
+- The same for `windows (big)`: 482 and 332 s, against 434 and 497 s on main. It builds many crates that don't wait for each
+  other, so its CPUs are already busy; two runs each don't show a gain.
+- `rust-lld` instead of MSVC's linker for `windows-openh264`: 483 s in its one run, against 355 s for a run without it.
+- `--test-threads 16` for `linux-coverage`: 190 s for the tests in its one run, inside the 163 to 226 s of seven runs at 8.
+- `--tests` for `linux-coverage`, as `linux` has: 418 and 559 s, against 528 and 482 s on main. No gain shown, and the job is the only
+  one that links the 36 examples on Linux.
+
 Measured and not adopted (run 51500346667, two runners each, one after another on each runner: the workspace's test
 build with no dependency cache, then its tests):
 
@@ -817,7 +874,7 @@ ci.yml runs each lane once between the two jobs and has no check step of its own
 | lane (job) | steps |
 |---|---|
 | `lint` (`checks`) | `scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint` |
-| `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, the Python client's `unittest` |
+| `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, `x86-coherence-mistakes.sh --check` (added later, #4838), the Python client's `unittest` |
 | `fmt` (`checks`) | `cargo fmt --all --check`, `rustfmt` of `desktop/src/main.rs` and `tear/src/main.rs` |
 | `locks` (`checks`) | `cargo metadata --locked` over `desktop/`, `website/` and `tear/` |
 | `script` (`script-tests`) | `scripts/script-tests.sh`, strict, four at once |

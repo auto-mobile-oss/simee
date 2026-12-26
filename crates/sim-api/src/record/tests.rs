@@ -1,5 +1,5 @@
 //! The record methods on fake media (everywhere) and, in a Linux build with `openh264`, on
-//! the real encoder and the synthetic device display of `simee-whep-tests`.
+//! the real encoder and `simee-android`'s synthetic device display.
 
 #![allow(clippy::unwrap_used)]
 
@@ -1122,8 +1122,8 @@ mod segmenter {
 
 #[cfg(all(target_os = "linux", feature = "openh264"))]
 mod real_encoder {
+    use sim_android::synthetic_display::{BLUE, FakeDisplay};
     use sim_recording::recording::track::TrackReader;
-    use sim_whep_tests::display::{BLUE, FakeDisplay};
 
     use super::*;
     use crate::stream::{HostMedia, SystemClock};
@@ -2663,7 +2663,7 @@ mod audio_tap {
 
     use std::sync::mpsc::{Sender, channel};
 
-    use sim_audio::stream::{Buffer, Item};
+    use sim_audio::stream::{Buffer, Item, Status};
     use sim_recording::recording::audio::{self, IndexLine};
 
     use super::*;
@@ -2776,6 +2776,18 @@ mod audio_tap {
     }
 
     #[test]
+    fn a_take_that_asked_for_audio_on_a_silent_device_says_so() {
+        let rig = Rig::new();
+        fake_audio(&rig.rec);
+        let id = id_of(&rig.start(json!({"audio": true})));
+        let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+        assert!(stopped.audio.is_none());
+        let said: Vec<&String> = stopped.warnings.iter().filter(|w| w.contains("audio")).collect();
+        assert_eq!(said, ["audio: no app played a sound while it recorded, so there is no audio track"]);
+        assert_eq!(stopped.state, State::Complete);
+    }
+
+    #[test]
     fn no_audio_asked_starts_no_source_and_a_source_that_cannot_start_refuses_the_take() {
         let rig = Rig::new();
         let (started, _) = fake_audio(&rig.rec);
@@ -2836,6 +2848,54 @@ mod audio_tap {
         );
         let first = std::fs::read(dir.join("audio").join(audio::segment_file(0))).unwrap();
         assert_eq!(i16::from_le_bytes([first[0], first[1]]), 1000);
+    }
+
+    /// #4103: what the tap says went wrong is the take's warnings (drops as one, with their sum),
+    /// and the audio on either side is kept.
+    #[test]
+    fn a_taps_statuses_are_warnings_and_the_take_goes_on() {
+        let rig = Rig::new();
+        let (_, feed) = fake_audio(&rig.rec);
+        let id = id_of(&rig.start(json!({"audio": true})));
+        let origin = rig.manifest(&id).clock.origin_mono_ns;
+        let step = audio::frames_to_ns(BUF as u64, RATE);
+        {
+            let feed = feed.lock().unwrap();
+            let tx = feed.as_ref().unwrap();
+            let status = |status| Item::Status { t_mono_ns: origin, status };
+            tx.send(buffer(origin, 7).into()).unwrap();
+            tx.send(status(Status::Dropped { frames: 100 })).unwrap();
+            tx.send(status(Status::Dropped { frames: 50 })).unwrap();
+            tx.send(status(Status::Degraded { failures: 6 })).unwrap();
+            tx.send(buffer(origin + 10 * step, 7).into()).unwrap();
+            // Only zeros from here on: a sound after it would withdraw it.
+            tx.send(status(Status::SilentWhilePlaying { ms: 1000 })).unwrap();
+        }
+        wait_until("the first buffer to name the track", || rig.manifest(&id).audio.is_some());
+        let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+        let audio: Vec<&String> = stopped.warnings.iter().filter(|w| w.starts_with("audio: ")).collect();
+        assert_eq!(audio.len(), 3, "{audio:?}");
+        for want in ["150 frames", "couldn't be rebuilt", "System Audio Recording"] {
+            assert!(audio.iter().any(|w| w.contains(want)), "{want}: {audio:?}");
+        }
+        assert_eq!(audio::read_index(&rig.dir("pixel", &id)).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_sound_withdraws_a_takes_permission_warning() {
+        let rig = Rig::new();
+        let (_, feed) = fake_audio(&rig.rec);
+        let id = id_of(&rig.start(json!({"audio": true})));
+        let origin = rig.manifest(&id).clock.origin_mono_ns;
+        {
+            let feed = feed.lock().unwrap();
+            let tx = feed.as_ref().unwrap();
+            tx.send(Item::Status { t_mono_ns: origin, status: Status::SilentWhilePlaying { ms: 1000 } }).unwrap();
+            tx.send(buffer(origin, 7).into()).unwrap();
+        }
+        wait_until("the first buffer to name the track", || rig.manifest(&id).audio.is_some());
+        let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+        assert!(!stopped.warnings.iter().any(|w| w.starts_with("audio: ")), "{:?}", stopped.warnings);
     }
 
     #[test]

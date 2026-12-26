@@ -1,6 +1,7 @@
+load("//bazel/android:boundary.bzl", "dependency_boundary_test")
 load("//bazel/android:defs.bzl", "android_lib_module")
 
-# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+# docs/bazel.md "On-device Android".
 android_lib_module(
     package = "dev.jasonpearson.automobile.prototype",
     compose = True,
@@ -13,9 +14,8 @@ android_lib_module(
         "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
-    # Tests that read control-proxy's sources, found by walking up to settings.gradle.kts.
+    # Tests that read control-proxy's sources.
     test_data = [
-        "//ondevice/android:settings.gradle.kts",
         "//ondevice/android/control-proxy:main_files",
     ],
     robolectric_sdks = [24, 26, 28, 30, 33, 35],
@@ -44,5 +44,19 @@ android_lib_module(
         "@maven//:androidx_exifinterface_exifinterface",
         "@maven//:androidx_window_window",
         "@maven//:dev_chrisbanes_haze_haze_blur",
+    ],
+)
+
+# The renderer has no host or HTTP transport code: that belongs to the app around it.
+dependency_boundary_test(
+    name = "dependency_boundary",
+    dep = ":prototype-compose",
+    forbidden_groups = [
+        "com.squareup.okhttp3",
+        "com.squareup.retrofit2",
+        "io.ktor",
+    ],
+    modules = [
+        "//ondevice/android/protocol",
     ],
 )

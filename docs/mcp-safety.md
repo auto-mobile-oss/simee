@@ -8,10 +8,10 @@ all of it is on without a flag except the limits on devices and tools, which you
 
 | Default | What it does | How to change it |
 | --- | --- | --- |
-| Destructive tools confirm | `delete`, `erase`, `kill`, `clear_container`, `reset_keychain`, `rm`, `uninstall`, `prefs_delete`, `unlink`, `network_inspect`, `network_replay`, `cert_install`, `cert_remove`, `perf_record_delete`, `mem_artifact_delete`, `recording_delete`, `perf_retention`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_setup`, `tooling_cleanup` and `reclaim` with `dry_run: false`, a `create` with `install: true` (it downloads a system image first), and `shutdown` of a device this client didn't boot ask a person first, as do a `prefs_batch` with a delete in it, a `console` command that stops the emulator or deletes a snapshot, a `network_flows` with `reveal: true`, a `recording_events` or `recording_export` with `reveal: true`, a `network_har` with `bodies: true` or `reveal: true`, and a `farm_ceiling` that sets the ceiling from a client limited to some devices | Add tools with `confirm` in the policy file. Nothing turns it off |
+| Destructive tools confirm | `delete`, `erase`, `kill`, `clear_container`, `reset_keychain`, `rm`, `uninstall`, `prefs_delete`, `unlink`, `network_inspect`, `network_replay`, `cert_install`, `cert_remove`, `perf_record_delete`, `mem_artifact_delete`, `recording_delete`, `perf_retention`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_setup`, `tooling_cleanup` and `reclaim` with `dry_run: false`, a `create` with `install: true` (it downloads a system image first), and `shutdown` of a device this client didn't boot ask a person first, as do a `prefs_batch` with a delete in it, a `keystore` reset, a `console` command that stops the emulator or deletes a snapshot, a `network_flows` with `reveal: true`, a `recording_events` or `recording_export` with `reveal: true`, a `network_har` with `bodies: true` or `reveal: true`, and a `farm_ceiling` that sets the ceiling from a client limited to some devices | Add tools with `confirm` in the policy file. Nothing turns it off |
 | Boots are admitted | `boot`, `boot_many`, `create` and `clone` fail fast, with the verdict, when the host can't take another device | `--admission ignore` |
 | Calls are audited | Every `tools/call` is a line in `mcp-audit.log` in simee's state directory | `--audit-log PATH`, `--no-audit-log`, `SIMEE_MCP_AUDIT_DIR` (the log's directory), `SIMEE_STATE_DIR` |
-| No limits on devices or tools | A client may touch any device and use the toolsets the server serves | `--allow-device`, `--created-devices-only`, `--read-only`, `--policy FILE` |
+| No limits on devices or tools | A client may touch any device, use the toolsets the server serves and turn on others (`set_tool_enabled`, docs/mcp.md) | `--allow-device`, `--created-devices-only`, `--read-only`, `--policy FILE` |
 
 The rules apply to MCP only. `simee call`, the socket API and the CLI are the user's own hands and
 are not held to a client's policy.
@@ -72,6 +72,7 @@ matches through, so a name `emu` accepts for a deletion can't be one this layer 
 | `rm`, `clear_container` | Files, or an app's whole container |
 | `uninstall` | The app and its data |
 | `reset_keychain` | Every keychain item |
+| `keystore` with `action: reset` | An app's KeyStore keys, and with them whatever they encrypted. `list` and `attestation` only read |
 | `prefs_delete`, and `prefs_batch` when an op has `delete` | A preference key |
 | `kill` | Ends a process on the device |
 | `unlink` | Unpairs a watch, which CoreSimulator may shut down and erase as it does |
@@ -97,7 +98,7 @@ matches through, so a name `emu` accepts for a deletion can't be one this layer 
 | --- | --- |
 | `write`, `defaults_write`, `prefs_write`, and a `prefs_batch` that only sets | They replace a value with another: the work of a test run, which an agent does constantly. Add them to `confirm` for a client that shouldn't |
 | `exec`, `launch`, `push`, `notify`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, the rest of `console` | They run code or change state, but delete nothing by themselves. `network_breakpoints` pauses the device's traffic (a request or a response its rules match waits in the proxy), and `network_release` lets one go with an edit the app then receives: both are classed `Danger` and their tools are marked destructive like `network_mock`'s. A pause is bounded: every hold ends at its `timeout_ms` (30 s unless given, 120 s at most), released as it was, and at most 64 exchanges are held at once, so a forgotten breakpoint can't hang an app for good. `network_paused` lists what is held, with credential headers redacted, and is a read. `network_mock` changes what the device's apps receive (canned answers, delays, rewritten responses), so its tool is marked destructive like `network_shape`'s; it reads the `file` and `body_file` paths it is given from this host (regular files only, at most 16 MiB) and writes its own rules file owner-only. `exec` can do anything its program can: put it in `confirm`, or out of the client's toolsets, where that matters |
-| `terminate`, `stream_stop`, `camera_unlink` | They stop something that starts again |
+| `terminate`, `stream_stop`, `trace_stop`, `camera_unlink` | They stop something that starts again |
 | `export`, `audio_capture_start`, `network_har` without `bodies` or `reveal` | They write a file on the host where the caller says (`network_har` replaces a file already there; its tool is marked destructive). The policy has no path rules yet |
 
 ## Which devices and tools a client may use
@@ -128,7 +129,7 @@ client of that name. A client's rules are the default's with its own fields on t
 | --- | --- |
 | `read_only` | Only tools that change nothing run, and only those are listed (the catalog's `Read` effect in `sim-api`; a tool nobody classified counts as changing something) |
 | `devices` | UDID or name patterns, where `*` matches any run of characters and `?` one; `@created` is the devices this client made. A device outside the list is left out of what the client lists and refused when named. A named device is looked up in the call's `set` (an iOS device has another UDID in each set). An empty list allows none |
-| `toolsets` | The toolsets this client may use, within what the server serves (`SIMEE_MCP_TOOLSETS`, plus `SIMEE_MCP_TOOLS`, less `SIMEE_MCP_DISABLED_TOOLS`; docs/mcp.md "Exact tools"): the client gets the tools that are in both, so a tool the server removed stays removed. Tools outside it aren't listed and are refused, naming the toolset |
+| `toolsets` | The toolsets this client may use, within what the server serves (`SIMEE_MCP_TOOLSETS`, plus `SIMEE_MCP_TOOLS`, less `SIMEE_MCP_DISABLED_TOOLS`; docs/mcp.md "Exact tools"): the client gets the tools that are in both, so a tool the server removed stays removed. It also bounds what the client turns on for itself with `set_tool_enabled`: without it, only the disabled tools do. Tools outside it aren't listed and are refused, naming the toolset |
 | `confirm` | More tools that need confirmation |
 | `admission` | `refuse` (default) or `ignore`, below |
 
@@ -152,7 +153,8 @@ How `devices` is applied:
 - A call names a device in more places than `device`. `camera_link`'s `source` and `boot`'s
   `camera_back` and `camera_front` can be `device:<name or UDID>[:x,y,w,h]`, which shows another
   device's screen on the camera: that device is checked too, however the source id is spelt. A
-  stream (`stream_status`, `stream_stop`) is named by its id, and is judged by the device it shows. A recording (`record_status`, `record_stop`, `record_mark`, `recording`, `recording_events`, `recording_frame`, `recording_attach`, `recording_export`, `recording_delete`) is named by its id and judged by the device its manifest says (read through `recording`; one that can't be read or whose device isn't running can't be checked, so it is refused), and `recordings` lists only the recordings of devices the client may touch.
+  stream (`stream_status`, `stream_stop`) is named by its id, and is judged by the device it shows,
+  and a trace being recorded (`trace_stop`) by the device it records. A recording (`record_status`, `record_stop`, `record_mark`, `recording`, `recording_events`, `recording_frame`, `recording_attach`, `recording_export`, `recording_delete`) is named by its id and judged by the device its manifest says (read through `recording`; one that can't be read or whose device isn't running can't be checked, so it is refused), and `recordings` lists only the recordings of devices the client may touch.
   A capture (`audio_capture_stop`) is named by an id (a counter on iOS, `android-<avd>` on
   Android), so a client with a device list may stop only the captures it started. A link (`link`, `unlink`,
   `link_status` with `link`) is named by its id and judged by both its members, read from `links`;
@@ -172,7 +174,7 @@ How `devices` is applied:
   cursor holds a random 128-bit id, so another client holding the cursor gets "expired", and each
   next page asks the policy again about the call that made the list: a device the client may no
   longer touch (one it deleted, say) doesn't give up the rest of its list.
-- `devices_usage` leaves out the devices a client may not see. `streams` and `camera_links` list
+- `devices_usage` leaves out the devices a client may not see. `streams`, `traces` and `camera_links` list
   every device's, so without `device` they are refused for a client with a device list.
 - `create`, `clone` and `import` make a device: its name has to be one the client may touch
   afterwards (matching a pattern, or `@created` in the list), or the call is refused before it makes
@@ -189,11 +191,12 @@ How `devices` is applied:
 
 A test runner that gives an agent one device shouldn't hand it the server's token. Over
 `simee mcp --http`, `session_open` takes `mcp: {toolsets?, tools_disabled?}` and answers, beside
-the device, `mcp: {url, token_file, expires_at_ms}`. The file (0600, in `mcp-sessions/` under the
+the device, `mcp: {url, token_file}`. The file (0600, in `mcp-sessions/` under the
 state directory, or `Config::scope_dir`) holds a bearer token that:
 
 - reaches **that session's device only**: the policy's guard refuses every other device and
-  hides it from `devices`; a call that names no `device` goes to the session's;
+  hides it from `devices`; a call that names no `device` goes to the session's, with the session's `owner`,
+  so it keeps the session;
 - serves **no fleet or lifecycle tool**: `create`, `delete`, `clone`, `import`, `rename`, `erase`,
   `boot_many`, `reclaim`, `device_lease`, and every `tooling_*`, `farm_*`, `pool*`, `session*`,
   `golden_*`, `camera_*`, `link*` and `storage*` tool, which neither `tools/list` shows nor
@@ -202,7 +205,8 @@ state directory, or `Config::scope_dir`) holds a bearer token that:
 - **narrows and never widens**: it starts from the server's default policy (read-only, confirmations
   and admission stay), and `session_open` is refused when that policy doesn't allow the device;
 - **ends** at `session_close` (revoked before the device is reset, so a failed reset can't leave it
-  alive), when the lease ends, or when the server stops. It then gets `401`, the MCP sessions it
+  alive), when the session ends (the server heartbeats it, so that is 2 minutes after the token's last tool
+  call), or when the server stops. It then gets `401`, the MCP sessions it
   opened end, and the file is removed.
 
 The result names the file and never the token, so the token stays out of tool results and the
@@ -210,8 +214,7 @@ audit log, and it is compared in constant time with every live token. `mcp` is r
 with no authentication (a token there would protect nothing) and by any front but `simee mcp --http`.
 A client that declares a name (`clientInfo`) gets the token's rules whatever the name.
 
-Not yet: over the unix-socket API and stdio, and for a lease renewed after `session_open`
-(the token ends at the lease's first end), and no CLI flag for the toolsets' default.
+Not yet: over the unix-socket API and stdio, and no CLI flag for the toolsets' default.
 
 ### Who a client is
 
@@ -349,7 +352,8 @@ does ([api.md](api.md), "Stopping a server"):
 4. A recording's stop that is still running (a stock recording's can take 135 s or more) is waited
    for, up to 600 s; a line on stderr names the recordings being finished, and another says when
    the wait gave up. The host service units allow 660 s before the manager kills the server.
-5. The streams stop with their WHIP DELETE, every iOS device's kept log stream (a subscribed `logs`)
+5. The streams stop with their WHIP DELETE, traces being recorded are discarded (their `perfetto` or
+   `xctrace` ended, for up to 30 s), every iOS device's kept log stream (a subscribed `logs`)
    is signaled, and the process exits 130 (SIGINT) or 143 (SIGTERM). A second signal exits at once.
 
 Closing stdin is a different goodbye: the server waits up to 10 s for its requests and exits 0. It also finishes the recordings it holds first, with the same 600 s bound and log lines as above.

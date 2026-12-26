@@ -17,9 +17,12 @@ use serde_json::{Map, Value, json};
 use crate::audit::{self, Entry};
 use crate::backend::{Backend, Executor};
 use crate::drain::{Drain, Held, SHUTTING_DOWN};
+use crate::keeper::{self, Keeper};
 use crate::outputs::{self, Outputs};
+use crate::policy::ClientPolicy;
 use crate::rpc::{self, Ctx, EXT_TASKS, Era, INTERNAL_ERROR, Incoming, LEGACY, MODERN, RpcError};
 use crate::safety::{self, Answer, Confirmation, Prepared, Safety, Verdict};
+use crate::selection::Selections;
 use crate::tasks::{Ctl, Sink, Tasks};
 use crate::tools::{self, Pages, Toolsets};
 use crate::viewer::Viewer;
@@ -36,6 +39,9 @@ Resources under simee://devices carry each device's info, screen (shrunk for you
 The tools listed are the toolsets this server was started with (SIMEE_MCP_TOOLSETS, default `core`); calling one that isn't listed \
 says which toolset has it. `processes`, `logs`, `connections` and `devices_usage` page with `limit` and `cursor`.";
 
+/// What [`INSTRUCTIONS`] adds for a client that may pick its own tools.
+const CHOOSING: &str = " `set_tool_enabled` turns tools or toolsets on for you without a restart.";
+
 /// How long a question to the user may wait for its answer.
 pub const ELICIT_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -45,7 +51,8 @@ const ELICIT_POLL: Duration = Duration::from_millis(100);
 /// How often a call that blocks reports that it is still running, to a client that gave a progress token.
 const HEARTBEAT: Duration = Duration::from_secs(2);
 
-/// How long a client's list responses stay fresh: the tools are fixed for a build.
+/// How long a client's list responses stay fresh where nothing can change them: the tools are fixed
+/// for a build, and [`tools::SET_TOOL`] is what changes a client's.
 const STATIC_TTL_MS: u64 = 3_600_000;
 
 fn server_info() -> Value {
@@ -58,11 +65,13 @@ pub struct Timing {
     /// How often each kind of subscribed resource is re-read.
     pub watch: Pace,
     pub heartbeat: Duration,
+    /// How often the broker sessions opened through the server are heartbeated.
+    pub session: Duration,
 }
 
 impl Default for Timing {
     fn default() -> Timing {
-        Timing { watch: Pace::default(), heartbeat: HEARTBEAT }
+        Timing { watch: Pace::default(), heartbeat: HEARTBEAT, session: keeper::HEARTBEAT }
     }
 }
 
@@ -83,6 +92,12 @@ struct Subscribed {
 /// An open `subscriptions/listen`.
 struct Listen {
     subscription: Value,
+    /// Whose list of tools it goes by ([`chooser`]).
+    chooser: String,
+    /// Whether it asked to be told when its list of tools changes.
+    tools: bool,
+    /// Whether it asked to be told when the list of resources changes (its tools decide that list too).
+    resources: bool,
     _watcher: Option<Watcher>,
 }
 
@@ -92,8 +107,10 @@ struct Inner {
     executor: Executor,
     tasks: Tasks,
     timing: Timing,
-    /// The tools this server serves.
+    /// The tools this server serves, until a client picks its own.
     toolsets: Toolsets,
+    /// What each client turned on and off.
+    selections: Selections,
     /// Snapshots of long lists, for their next pages.
     pages: Arc<Pages>,
     /// Big results and host files, for the client to read.
@@ -154,7 +171,8 @@ impl Server {
     }
 
     /// A server that stops taking calls, and counts the ones it runs, with `drain` (the default,
-    /// [`Drain::shared`], is the process's, which `simee mcp`'s signal handler finishes).
+    /// [`Drain::shared`], is the process's, which `simee mcp`'s signal handler finishes). It
+    /// heartbeats the broker sessions opened through it (`Keeper`).
     pub fn with_drain(
         backend: Arc<dyn Backend>,
         sink: Sink,
@@ -165,12 +183,13 @@ impl Server {
     ) -> Server {
         Server {
             inner: Arc::new(Inner {
-                backend,
+                backend: Arc::new(Keeper::new(backend, timing.session)),
                 sink,
                 executor: Executor::new(),
                 tasks: Tasks::default(),
                 timing,
                 toolsets,
+                selections: Selections::default(),
                 pages: Arc::default(),
                 outputs: Arc::default(),
                 safety,
@@ -213,6 +232,12 @@ impl Server {
 
     /// Handles one line from the client. Requests are answered on other threads.
     pub fn handle_line(&self, line: &str) {
+        self.handle_line_from(line, None);
+    }
+
+    /// [`Server::handle_line`] for a server several authenticated clients share: `principal` is who
+    /// the transport says sent this line, and one principal's choice of tools is never another's.
+    pub fn handle_line_from(&self, line: &str, principal: Option<&str>) {
         let inner = &self.inner;
         if inner.answer_question(line) {
             return;
@@ -221,7 +246,7 @@ impl Server {
             Err(error) => inner.reply(&Value::Null, Err(error), None),
             Ok(Incoming::Notification { method, params }) => inner.notification(&method, &params),
             Ok(Incoming::Request { id, method, params }) => {
-                let answered = catch_unwind(AssertUnwindSafe(|| inner.request(id.clone(), &method, params)));
+                let answered = catch_unwind(AssertUnwindSafe(|| inner.request(id.clone(), &method, params, principal)));
                 if answered.is_err() {
                     inner.reply(&id, Err(RpcError::new(INTERNAL_ERROR, format!("`{method}` panicked"))), None);
                 }
@@ -239,6 +264,12 @@ impl Server {
             running = self.inner.idle.wait_timeout(running, left).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
+}
+
+/// Whose choice of tools a request goes by: the authenticated principal and the client's name, so
+/// neither two tokens nor two clients of one token share it. JSON, so no name can pass for another pair.
+fn chooser(principal: Option<&str>, client: &str) -> String {
+    json!([principal, client]).to_string()
 }
 
 /// A result carrying how long a client may cache it.
@@ -394,6 +425,8 @@ fn heartbeat_noting(
 /// One `tools/call` on its way through [`Safety`].
 struct Call {
     client: String,
+    /// Whose choice of tools it goes by, and changes with `set_tool_enabled`.
+    chooser: String,
     name: String,
     args: Value,
     /// A retried request's `inputResponses` and `requestState`.
@@ -526,13 +559,70 @@ impl Inner {
         }
     }
 
-    fn discover(&self) -> Value {
+    /// The `tools` capability and the instructions for `client`, by whether it may pick its own tools
+    /// while it is connected.
+    fn offer(&self, client: &str) -> (Value, String) {
+        if self.toolsets_of("", &self.safety.policy_for(client)).contains(tools::SET_TOOL) {
+            (json!({"listChanged": true}), format!("{INSTRUCTIONS}{CHOOSING}"))
+        } else {
+            (json!({}), INSTRUCTIONS.to_owned())
+        }
+    }
+
+    /// What a client is served: what `chooser` picked (else the server's toolsets), within its policy.
+    /// A session-scoped token keeps the toolsets `session_open` gave it.
+    fn toolsets_of(&self, chooser: &str, policy: &ClientPolicy) -> Toolsets {
+        if policy.default_device.is_some() {
+            let mut fixed = self.toolsets.clone();
+            fixed.turn(&[tools::SET_TOOL], None, false);
+            return policy.toolsets(&fixed);
+        }
+        policy.toolsets(&self.selections.of(chooser, &self.toolsets))
+    }
+
+    /// Runs `set_tool_enabled`, and tells the client its lists changed before the call is answered.
+    fn set_tools(&self, call: &Call, era: Era) -> Value {
+        let set = self.selections.set(&call.chooser, &self.safety.policy_for(&call.client), &self.toolsets, &call.args);
+        if let Ok((_, true)) = &set {
+            self.lists_changed(&call.chooser, era);
+        }
+        let ran = set.map(|(result, _)| result);
+        if self.safety.audits() {
+            let (status, detail, admission) = safety::outcome(&ran);
+            call.file(&self.safety, status, detail, admission);
+        }
+        tools::result(&call.name, ran, era)
+    }
+
+    /// `notifications/tools/list_changed`: to an older client as it is, to a current one on each
+    /// `subscriptions/listen` that asked for it (and `resources/list_changed` on each that asked for that).
+    fn lists_changed(&self, chooser: &str, era: Era) {
+        let changed =
+            |what: &str, params: Value| json!({"jsonrpc": "2.0", "method": format!("notifications/{what}/list_changed"), "params": params});
+        if era == Era::Legacy {
+            return self.say(&changed("tools", json!({})));
+        }
+        let told: Vec<(Value, bool, bool)> =
+            lock(&self.listens).values().filter(|l| l.chooser == chooser).map(|l| (l.subscription.clone(), l.tools, l.resources)).collect();
+        for (subscription, tools, resources) in told {
+            let params = json!({"_meta": {rpc::META_SUBSCRIPTION: subscription}});
+            if tools {
+                self.say(&changed("tools", params.clone()));
+            }
+            if resources {
+                self.say(&changed("resources", params));
+            }
+        }
+    }
+
+    fn discover(&self, client: &str) -> Value {
+        let (tools, instructions) = self.offer(client);
         let versions: Vec<&str> = std::iter::once(MODERN).chain(LEGACY.iter().copied()).collect();
         cacheable(
             json!({"supportedVersions": versions,
-                "capabilities": {"tools": {}, "resources": {"subscribe": true, "listChanged": true},
+                "capabilities": {"tools": tools, "resources": {"subscribe": true, "listChanged": true},
                     "prompts": {"listChanged": false}, "extensions": {EXT_TASKS: {}}},
-                "instructions": INSTRUCTIONS}),
+                "instructions": instructions}),
             STATIC_TTL_MS,
             "public",
         )
@@ -544,10 +634,12 @@ impl Inner {
         let requested = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
         let version = LEGACY.iter().find(|v| **v == requested).unwrap_or(&LEGACY[0]);
         let client = params["clientInfo"]["name"].as_str().map(str::to_owned);
+        let name = lock(&self.identity).clone().or_else(|| client.clone());
+        let (tools, instructions) = self.offer(name.as_deref().unwrap_or("unknown"));
         *lock(&self.legacy) = Some((params.get("capabilities").cloned().unwrap_or(Value::Null), version, client));
         json!({"protocolVersion": version,
-            "capabilities": {"tools": {}, "resources": {"subscribe": true}, "prompts": {"listChanged": false}},
-            "serverInfo": server_info(), "instructions": INSTRUCTIONS})
+            "capabilities": {"tools": tools, "resources": {"subscribe": true}, "prompts": {"listChanged": false}},
+            "serverInfo": server_info(), "instructions": instructions})
     }
 
     fn notification(&self, method: &str, params: &Value) {
@@ -564,7 +656,7 @@ impl Inner {
         }
     }
 
-    fn request(self: &Arc<Self>, id: Value, method: &str, params: Value) {
+    fn request(self: &Arc<Self>, id: Value, method: &str, params: Value, principal: Option<&str>) {
         match method {
             "initialize" => return self.reply(&id, Ok(self.initialize(&params)), None),
             "ping" => return self.reply(&id, Ok(json!({})), None),
@@ -579,16 +671,18 @@ impl Inner {
         // leaves out the devices it may not touch.
         let client = self.client(&ctx, &params);
         if method == "tools/call" {
-            return self.tools_call(id.clone(), &params, &ctx, client);
+            return self.tools_call(id.clone(), &params, &ctx, client, principal);
         }
-        let toolsets = self.safety.policy_for(&client).toolsets(&self.toolsets);
+        let chooser = chooser(principal, &client);
+        let toolsets = self.toolsets_of(&chooser, &self.safety.policy_for(&client));
+        let ttl = if toolsets.contains(tools::SET_TOOL) { 0 } else { STATIC_TTL_MS };
         let backend = self.safety.guard(self.backend.clone(), &client);
         match method {
-            "server/discover" => reply(Ok(self.discover())),
+            "server/discover" => reply(Ok(self.discover(&client))),
             // What a client is listed depends on its policy (toolsets, read-only), so no shared cache may keep it.
-            "tools/list" => reply(Ok(cacheable(json!({"tools": self.listed_tools(&client, &toolsets, &ctx)}), STATIC_TTL_MS, "private"))),
+            "tools/list" => reply(Ok(cacheable(json!({"tools": self.listed_tools(&client, &toolsets, &ctx)}), ttl, "private"))),
             "resources/templates/list" => {
-                reply(Ok(cacheable(json!({"resourceTemplates": resources::templates(&toolsets)}), STATIC_TTL_MS, "private")));
+                reply(Ok(cacheable(json!({"resourceTemplates": resources::templates(&toolsets)}), ttl, "private")));
             }
             "prompts/list" => reply(prompts::list(&params, &ctx).map(|page| cacheable(page, STATIC_TTL_MS, "public"))),
             "prompts/get" => reply(prompts::get(&params, &toolsets)),
@@ -622,7 +716,7 @@ impl Inner {
             },
             "tasks/get" | "tasks/update" | "tasks/cancel" if ctx.modern() => reply(self.task_request(method, &params)),
             "subscriptions/listen" if ctx.modern() => {
-                if let Err(error) = self.listen(&id, &params, &ctx, &toolsets, backend) {
+                if let Err(error) = self.listen(&id, &params, &ctx, (chooser, &toolsets), backend) {
                     reply(Err(error));
                 }
             }
@@ -671,12 +765,10 @@ impl Inner {
     /// `tools/call`. Everything a call has to pass is decided on the worker that serves it, since
     /// resolving a device or waiting for the user's answer blocks: [`Safety::check`] first, then the
     /// confirmation it asks for, then the call itself on the policy's guarded backend, then the audit log.
-    fn tools_call(self: &Arc<Self>, id: Value, params: &Value, ctx: &Ctx, client: String) {
+    fn tools_call(self: &Arc<Self>, id: Value, params: &Value, ctx: &Ctx, client: String, principal: Option<&str>) {
+        let chooser = chooser(principal, &client);
         let policy = self.safety.policy_for(&client);
-        let parsed = match &policy.toolsets {
-            None => tools::parse_call(params, &self.toolsets),
-            Some(_) => tools::parse_call(params, &policy.toolsets(&self.toolsets)),
-        };
+        let parsed = tools::parse_call(params, &self.toolsets_of(&chooser, &policy));
         let parsed = parsed.and_then(|(name, mut args)| {
             if policy.tools_disabled.contains(&name) {
                 return Err(RpcError::invalid_params(format!(
@@ -695,6 +787,12 @@ impl Inner {
                     && fields.get("device").is_none_or(Value::is_null)
                 {
                     fields.insert("device".into(), json!(device));
+                }
+                // And carry its owner, which holds the device's lease and keeps the session (#5119).
+                if let Some(owner) = &policy.owner
+                    && let Some(fields) = args.as_object_mut()
+                {
+                    fields.entry("owner").or_insert_with(|| json!(owner));
                 }
             }
             Ok((name, args))
@@ -721,6 +819,7 @@ impl Inner {
         let retry = ["requestState", "inputResponses"].iter().filter_map(|k| params.get(*k).map(|v| ((*k).to_owned(), v.clone())));
         let call = Call {
             client,
+            chooser,
             name,
             args,
             retry: Value::Object(retry.collect()),
@@ -753,6 +852,9 @@ impl Inner {
                 }
             },
         };
+        if call.name == tools::SET_TOOL {
+            return Ok(self.set_tools(&call, era));
+        }
         if !call.sync && tools::as_task(&call.name, ctx) {
             // The task's thread outlives this request, so it is counted on its own.
             let Some(held) = self.drain.enter() else {
@@ -930,7 +1032,7 @@ impl Inner {
         id: &Value,
         params: &Value,
         ctx: &Ctx,
-        toolsets: &Toolsets,
+        (chooser, toolsets): (String, &Toolsets),
         backend: Arc<dyn Backend>,
     ) -> Result<(), RpcError> {
         let filter = params.get("notifications").cloned().unwrap_or_else(|| json!({}));
@@ -946,6 +1048,7 @@ impl Inner {
             strings(&filter, "resourceSubscriptions").into_iter().filter(|u| resources::check(u, toolsets).is_ok()).collect();
         // The list is of devices, which a server without `devices` doesn't say.
         let list_changed = filter["resourcesListChanged"] == true && toolsets.contains("devices");
+        let tools_changed = filter["toolsListChanged"] == true && toolsets.contains(tools::SET_TOOL);
         let sink = self.sink.clone();
         let acknowledge = {
             let (sink, id, uris) = (sink.clone(), id.clone(), uris.clone());
@@ -953,6 +1056,9 @@ impl Inner {
                 let mut agreed = Map::new();
                 if list_changed {
                     agreed.insert("resourcesListChanged".into(), true.into());
+                }
+                if tools_changed {
+                    agreed.insert("toolsListChanged".into(), true.into());
                 }
                 if !uris.is_empty() {
                     agreed.insert("resourceSubscriptions".into(), uris.into());
@@ -980,7 +1086,10 @@ impl Inner {
             });
             watch::spawn(backend, Spec { uris: uris.clone(), list_changed }, self.timing.watch, emit)
         });
-        lock(&self.listens).insert(rpc::id_key(id), Listen { subscription: id.clone(), _watcher: watcher });
+        lock(&self.listens).insert(
+            rpc::id_key(id),
+            Listen { subscription: id.clone(), chooser, tools: tools_changed, resources: list_changed, _watcher: watcher },
+        );
         Ok(())
     }
 
@@ -993,9 +1102,12 @@ impl Inner {
         backend: Arc<dyn Backend>,
     ) -> Result<Value, RpcError> {
         let uri = params.get("uri").and_then(Value::as_str).ok_or_else(|| RpcError::invalid_params("`uri` is required"))?;
-        resources::check(uri, toolsets).map_err(|error| rpc::for_era(error, Era::Legacy))?;
+        // What a client has turned off since it can still be unsubscribed from.
+        let subscribe = method == "resources/subscribe";
+        let within = if subscribe { toolsets } else { &Toolsets::all() };
+        resources::check(uri, within).map_err(|error| rpc::for_era(error, Era::Legacy))?;
         let mut subscribed = lock(&self.subscribed);
-        if method == "resources/subscribe" {
+        if subscribe {
             subscribed.uris.insert(uri.to_owned());
         } else {
             // Whichever spelling it was subscribed under, it is one resource.

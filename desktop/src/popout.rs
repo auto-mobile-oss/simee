@@ -5119,7 +5119,14 @@ mod tests {
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
         let dir = std::env::temp_dir();
-        let avd = sim_android::Avd { name: "flip".into(), dir: dir.clone(), config: Arc::new(config), sysdir: dir, sdk_root: None };
+        let avd = sim_android::Avd {
+            name: "flip".into(),
+            dir: dir.clone(),
+            config: Arc::new(config),
+            sysdir: dir,
+            sdk_root: None,
+            features: Default::default(),
+        };
         let device = sim_android::Device { info: info.clone(), avd: Some(avd), load_error: None, running: None };
         let mut c = popped("pixel_9");
         c.info = info.clone();

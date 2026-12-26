@@ -12,7 +12,7 @@
 //!
 //! A refusal that needs the running device (a point off the screen, an element that isn't there, a
 //! feature the image lacks, the device type for an iPhone Duo's `display`) is not made here: that
-//! call unparks first, then is refused. [`covered`] and the table test in this file make a new
+//! call unparks first, then is refused. `covered` and the table test in this file make a new
 //! unparking method name which of the two it is.
 
 use std::time::Duration;
@@ -36,8 +36,17 @@ pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), 
     if method == "wait_for" {
         return crate::wait_for::Request::parse(p).map(drop);
     }
+    if crate::navigation::is_method(method) {
+        return crate::navigation::Request::parse(method, p).map(drop);
+    }
+    if method == "share_sheet" {
+        return crate::share_sheet::Request::parse(p).map(drop);
+    }
     if method == "set_ui_state" {
         return crate::ui_state::Request::parse(p).map(drop);
+    }
+    if method == "notification" {
+        return crate::notification::Request::parse(p).map(drop);
     }
     // A gesture aimed at an element (#4767): its own parameters, then the rest with a point in its place.
     let aimed = if crate::by_selector::wanted(method, p) { Some(crate::by_selector::stand_in(method, p)?) } else { None };
@@ -53,7 +62,7 @@ pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), 
 /// Whether [`refuse`] makes some refusals of `method` on `platform` before an unpark.
 #[cfg(test)]
 pub(crate) fn covered(platform: Platform, method: &str) -> bool {
-    if matches!(method, "wait_for" | "set_ui_state") {
+    if matches!(method, "wait_for" | "set_ui_state" | "notification" | "share_sheet") || crate::navigation::is_method(method) {
         return true;
     }
     match platform {
@@ -64,7 +73,10 @@ pub(crate) fn covered(platform: Platform, method: &str) -> bool {
 
 /// The iOS methods that refuse a call for its parameters before they reach the device.
 const IOS: &[(&str, Early)] = &[
+    ("trace_start", |p| crate::trace::options("trace_start", Platform::Ios, p).map(drop)),
+    ("trace", |p| crate::trace::options("trace", Platform::Ios, p).map(drop)),
     ("focus_navigate", |p| crate::focus_navigate::early(Platform::Ios, p)),
+    ("device_resources", |p| sim_core::device_resources::Request::parse(Platform::Ios, p).map(drop)),
     ("device_snapshot", |p| crate::device_snapshot::params(p).map(drop)),
     ("tap", |p| {
         crate::backend::refuse_on_bypass("tap", p, "on iOS")?;
@@ -111,7 +123,7 @@ const IOS: &[(&str, Early)] = &[
     }),
     ("location", |p| location_request(p).map(drop)),
     ("push", |p| push_request(p).map(drop)),
-    ("status_bar", |p| status_bar_read(p).and_then(|_| status_bar_values(p)).map(drop)),
+    ("status_bar", |p| status_bar_read(p).and_then(|_| status_bar_values(p, &StatusBarValues::default())).map(drop)),
     ("content_size", |p| content_size_request(p).map(drop)),
     ("ca_debug", |p| ca_debug_request(p).map(drop)),
     ("exec", |p| exec_request(p).map(drop)),
@@ -122,6 +134,7 @@ const IOS: &[(&str, Early)] = &[
     ("open_url", |p| need_str(p, "url").and_then(|_| open_url_route(p)).map(drop)),
     ("clone", |p| clone_name(p).map(drop)),
     ("logs_watch", |p| crate::ios_logs::WatchOptions::parse(p).map(drop)),
+    ("failures_watch", |p| crate::ios_failures::Request::parse(p).map(drop)),
     ("cert_install", |p| crate::certs::ios_install(p).map(drop)),
     ("cert_remove", |p| crate::certs::removal(p).map(drop)),
     ("db_list", |p| crate::db::ios_early("db_list", p)),
@@ -131,8 +144,23 @@ const IOS: &[(&str, Early)] = &[
     ("read", |p| need_str(p, "path").map(drop)),
     ("write", |p| write_request(p).map(drop)),
     ("rm", |p| need_str(p, "path").map(drop)),
-    ("clear_container", |p| need_str(p, "path").map(drop)),
+    ("clear_container", |p| container_to_clear(p).map(drop)),
 ];
+
+/// What iOS `clear_container` empties.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ToClear<'a> {
+    Path(&'a str),
+    App(&'a str),
+}
+
+pub(crate) fn container_to_clear(p: &Value) -> Result<ToClear<'_>, String> {
+    match (str_param(p, "path"), str_param(p, "bundle_id")) {
+        (Some(_), Some(_)) => Err("clear_container takes `path` or `bundle_id`, not both".into()),
+        (_, Some(app)) if !app.is_empty() => Ok(ToClear::App(app)),
+        _ => need_str(p, "path").map(ToClear::Path),
+    }
+}
 
 /// The `panel` parameter of `screen`, `swipe` and `touch`: points in the framebuffer's pixels as
 /// stored, unturned (what the desktop window and the display stream send), instead of upright.
@@ -283,11 +311,21 @@ pub(crate) fn write_request(p: &Value) -> Result<(Vec<u8>, &str), String> {
     Ok((bytes, need_str(p, "path")?))
 }
 
-/// `location`'s latitude and longitude, in range (iOS and Android).
-pub(crate) fn location_request(p: &Value) -> Result<(f64, f64), String> {
+/// `location`'s latitude and longitude, in range, or `None` for `clear: true` (iOS and Android).
+pub(crate) fn location_request(p: &Value) -> Result<Option<(f64, f64)>, String> {
+    if opt_bool(p, "clear")? == Some(true) {
+        let alone = ["latitude", "longitude"].iter().all(|k| p.get(k).is_none_or(Value::is_null));
+        return if alone { Ok(None) } else { Err("give `clear: true` alone, or a `latitude` and `longitude`".into()) };
+    }
+    if p.get("latitude").is_none_or(Value::is_null) {
+        return Err("give `latitude` and its longitude, or `clear`".into());
+    }
+    if p.get("longitude").is_none_or(Value::is_null) {
+        return Err("a `latitude` needs its `longitude`".into());
+    }
     let (latitude, longitude) = (need_f64(p, "latitude")?, need_f64(p, "longitude")?);
     sim_core::input_check::location(latitude, longitude)?;
-    Ok((latitude, longitude))
+    Ok(Some((latitude, longitude)))
 }
 
 /// iOS `push`'s payload and app.
@@ -296,10 +334,11 @@ pub(crate) fn push_request(p: &Value) -> Result<(&Value, &str), String> {
     Ok((payload, need_str(p, "bundle_id")?))
 }
 
-/// iOS `content_size`'s category: the table's index for the size asked.
-pub(crate) fn content_size_request(p: &Value) -> Result<i64, String> {
-    let size = p.get("size").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).ok_or("missing parameter `size`")?;
-    sim_core::debug::content_size(&size).ok_or_else(|| sim_core::debug::unknown_content_size(&size))
+/// iOS `content_size`'s category: the table's index for the size asked, `None` for a read.
+pub(crate) fn content_size_request(p: &Value) -> Result<Option<i64>, String> {
+    let Some(size) = p.get("size").filter(|v| !v.is_null()) else { return Ok(None) };
+    let size = size.as_str().map_or_else(|| size.to_string(), str::to_owned);
+    sim_core::debug::content_size(&size).map(Some).ok_or_else(|| sim_core::debug::unknown_content_size(&size))
 }
 
 /// iOS `ca_debug`'s option id and switch.
@@ -315,19 +354,31 @@ pub(crate) fn exec_request(p: &Value) -> Result<&str, String> {
     need_str(p, "program")
 }
 
-/// What iOS `status_bar` overrides, by the index each name has in its table, and the bars and level
-/// its radios and battery take (with their defaults). The handler (macOS) reads every field.
+/// What iOS `status_bar` overrides, by the number the service has for each name; `None` leaves an item
+/// as it is. The handler (macOS) reads every field.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StatusBarValues {
     pub data_network: Option<u64>,
     pub wifi: Option<(u64, u64)>,
     pub cellular: Option<(u64, u64)>,
+    pub operator: Option<String>,
     pub battery: Option<(u64, u64)>,
 }
 
 /// What `status_bar` sets, on both platforms.
-pub(crate) const STATUS_BAR_KEYS: [&str; 9] =
-    ["time", "data_network", "wifi_mode", "wifi_bars", "cellular_mode", "cellular_bars", "operator", "battery_state", "battery_level"];
+pub(crate) const STATUS_BAR_KEYS: [&str; 10] = [
+    "time",
+    "data_network",
+    "wifi_mode",
+    "wifi_bars",
+    "cellular_mode",
+    "cellular_bars",
+    "operator",
+    "battery_state",
+    "battery_level",
+    "hide_notifications",
+];
 
 /// Whether `status_bar` is asked what it shows (`read: true`), which goes with no value to set.
 pub(crate) fn status_bar_read(p: &Value) -> Result<bool, String> {
@@ -342,47 +393,72 @@ pub(crate) fn status_bar_read(p: &Value) -> Result<bool, String> {
 
 /// `status_bar {read}`'s answer on iOS: the overrides in place, by the parameters that set them.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn status_bar_answer(time: Option<&str>, operator: Option<&str>, v: &StatusBarValues) -> Value {
+pub(crate) fn status_bar_answer(time: Option<&str>, v: &StatusBarValues) -> Value {
     use sim_core::debug;
     let mut out = serde_json::Map::new();
-    let name = |table: &[&str], i: u64| usize::try_from(i).ok().and_then(|i| table.get(i)).map_or_else(|| json!(i), |n| json!(n));
+    let name = |table: &[(&str, u64)], i: u64| table.iter().find(|(_, n)| *n == i).map_or_else(|| json!(i), |(name, _)| json!(name));
     out.extend(time.map(|t| ("time".to_owned(), json!(t))));
-    out.extend(v.data_network.map(|n| ("data_network".to_owned(), name(debug::DATA_NETWORKS, n))));
+    out.extend(v.data_network.map(|n| ("data_network".to_owned(), name(debug::IOS_DATA_NETWORKS, n))));
     for (what, unit, table, held) in [
-        ("wifi_mode", "wifi_bars", debug::RADIO_MODES, v.wifi),
-        ("cellular_mode", "cellular_bars", debug::RADIO_MODES, v.cellular),
-        ("battery_state", "battery_level", debug::BATTERY_STATES, v.battery),
+        ("wifi_mode", "wifi_bars", debug::IOS_RADIO_MODES, v.wifi),
+        ("cellular_mode", "cellular_bars", debug::IOS_RADIO_MODES, v.cellular),
+        ("battery_state", "battery_level", debug::IOS_BATTERY_STATES, v.battery),
     ] {
         if let Some((mode, level)) = held {
             out.insert(what.to_owned(), name(table, mode));
             out.insert(unit.to_owned(), json!(level));
         }
     }
-    out.extend(operator.map(|o| ("operator".to_owned(), json!(o))));
+    out.extend(v.operator.as_ref().map(|o| ("operator".to_owned(), json!(o))));
     json!({"overridden": !out.is_empty(), "overrides": out, "backend_used": "native"})
 }
 
 /// `status_bar`'s values: names found in their tables, bars and a level within their bounds, and a
-/// time that reads as one.
-pub(crate) fn status_bar_values(p: &Value) -> Result<StatusBarValues, String> {
+/// time that reads as one. The service sets a radio's mode with its bars (and the operator), and a
+/// battery's state with its level: a part not given keeps what `held` (the overrides in force) has,
+/// else an active radio with full bars and a full battery off the charger (#4850).
+pub(crate) fn status_bar_values(p: &Value, held: &StatusBarValues) -> Result<StatusBarValues, String> {
     use sim_core::debug;
-    let pick = |key: &str, table: &[&str]| -> Result<Option<u64>, String> {
+    let pick = |key: &str, table: &[(&str, u64)]| -> Result<Option<u64>, String> {
         match str_param(p, key) {
-            Some(name) => debug::index_of(table, name).map(Some).ok_or_else(|| format!("unknown {key} `{name}`")),
+            Some(name) => {
+                let known = table.iter().find(|(n, _)| *n == debug::status_bar_name(name));
+                known.map(|(_, i)| Some(*i)).ok_or_else(|| format!("unknown {key} `{name}`"))
+            }
             None => Ok(None),
         }
     };
-    let check = |key: &str, max: u64, default: u64| sim_core::input_check::bounded(p, key, max, default);
-    let (wifi_bars, cellular_bars, battery_level) =
-        (check("wifi_bars", 3, 3)?, check("cellular_bars", 4, 3)?, check("battery_level", 100, 100)?);
+    let level = |key: &str, max: u64| -> Result<Option<u64>, String> {
+        let given = p.get(key).is_some_and(|v| !v.is_null());
+        sim_core::input_check::bounded(p, key, max, max).map(|n| given.then_some(n))
+    };
+    let pair = |mode: Option<u64>, level: Option<u64>, held: Option<(u64, u64)>, default: (u64, u64)| {
+        let (m, l) = held.unwrap_or(default);
+        (mode.is_some() || level.is_some()).then(|| (mode.unwrap_or(m), level.unwrap_or(l)))
+    };
+    let (wifi_bars, cellular_bars, battery_level) = (level("wifi_bars", 3)?, level("cellular_bars", 4)?, level("battery_level", 100)?);
     if let Some(time) = str_param(p, "time") {
         sim_core::input_check::status_time(time)?;
     }
+    if p.get("hide_notifications").is_some_and(|v| !v.is_null()) {
+        return Err(
+            "`status_bar` takes `hide_notifications` for Android devices only (a simulator's status bar shows no notification icons)"
+                .into(),
+        );
+    }
+    let operator = str_param(p, "operator").map(str::to_owned);
+    // Full bars are 3 for Wi-Fi and 4 for cellular, and a radio with no name given is "Carrier", as `simctl` has them.
+    let (wifi_active, active) = ((3, 3), (3, 4));
+    let cellular = pair(pick("cellular_mode", debug::IOS_RADIO_MODES)?, cellular_bars, held.cellular, active)
+        .or_else(|| operator.as_ref().map(|_| held.cellular.unwrap_or(active)));
+    // The service itself names a failed radio "No Service": not a name to keep for the next mode.
+    let kept = || held.operator.clone().filter(|o| o != "No Service").unwrap_or_else(|| "Carrier".to_owned());
     Ok(StatusBarValues {
-        data_network: pick("data_network", debug::DATA_NETWORKS)?,
-        wifi: pick("wifi_mode", debug::RADIO_MODES)?.map(|m| (m, wifi_bars)),
-        cellular: pick("cellular_mode", debug::RADIO_MODES)?.map(|m| (m, cellular_bars)),
-        battery: pick("battery_state", debug::BATTERY_STATES)?.map(|st| (st, battery_level)),
+        data_network: pick("data_network", debug::IOS_DATA_NETWORKS)?,
+        wifi: pair(pick("wifi_mode", debug::IOS_RADIO_MODES)?, wifi_bars, held.wifi, wifi_active),
+        operator: operator.or_else(|| cellular.map(|_| kept())),
+        cellular,
+        battery: pair(pick("battery_state", debug::IOS_BATTERY_STATES)?, battery_level, held.battery, (0, 100)),
     })
 }
 
@@ -476,13 +552,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_status_bar_value_given_alone_is_applied_over_what_is_held() {
+        let unset = StatusBarValues::default();
+        let alone = |p: Value| status_bar_values(&p, &unset).expect("values");
+        assert_eq!(alone(json!({"wifi_bars": 1})).wifi, Some((3, 1)));
+        assert_eq!(alone(json!({"battery_level": 40})).battery, Some((0, 40)));
+        let bars = alone(json!({"operator": "QA", "cellular_bars": 2}));
+        assert_eq!((bars.cellular, bars.operator.as_deref(), bars.wifi), (Some((3, 2)), Some("QA"), None));
+        assert_eq!(alone(json!({"operator": "QA"})).cellular, Some((3, 4)));
+        // `simctl`'s own defaults: full bars, and "Carrier".
+        let searching = alone(json!({"cellular_mode": "searching"}));
+        assert_eq!((searching.cellular, searching.operator.as_deref()), (Some((1, 4)), Some("Carrier")));
+        let failed = StatusBarValues { cellular: Some((2, 4)), operator: Some("No Service".into()), ..StatusBarValues::default() };
+        let back = status_bar_values(&json!({"cellular_mode": "active"}), &failed).expect("values");
+        assert_eq!((back.cellular, back.operator.as_deref()), (Some((3, 4)), Some("Carrier")));
+        // The rest of the item stays as it was, the operator too.
+        let held = StatusBarValues { cellular: Some((1, 4)), battery: Some((1, 55)), ..bars };
+        let next = status_bar_values(&json!({"cellular_bars": 0, "battery_state": "charged"}), &held).expect("values");
+        assert_eq!((next.cellular, next.operator.as_deref(), next.battery), (Some((1, 0)), Some("QA"), Some((2, 55))));
+        assert_eq!((next.wifi, next.data_network), (None, None));
+    }
+
+    /// The numbers `simctl status_bar override` sets for each name (Xcode 27.2, #4850).
+    #[test]
+    fn status_bar_names_have_simctls_numbers() {
+        use sim_core::debug::{BATTERY_STATES, DATA_NETWORKS, IOS_BATTERY_STATES, IOS_DATA_NETWORKS, IOS_RADIO_MODES, RADIO_MODES};
+        let value = |p: Value| status_bar_values(&p, &StatusBarValues::default()).expect("values");
+        assert_eq!(value(json!({"data_network": "5g"})).data_network, Some(11));
+        assert_eq!(value(json!({"data_network": "3g"})).data_network, Some(6));
+        assert_eq!(value(json!({"battery_state": "charging"})).battery, Some((1, 100)));
+        assert_eq!(value(json!({"cellular_mode": "notSupported"})), value(json!({"cellular_mode": "not-supported"})), "simctl's spelling");
+        for (names, table) in [(DATA_NETWORKS, IOS_DATA_NETWORKS), (RADIO_MODES, IOS_RADIO_MODES), (BATTERY_STATES, IOS_BATTERY_STATES)] {
+            assert_eq!(names.len(), table.len());
+            assert!(names.iter().all(|n| table.iter().any(|(t, _)| t == n)), "{names:?}");
+        }
+    }
+
+    #[test]
     fn a_status_bar_read_names_each_override_as_it_is_set() {
+        let unset = StatusBarValues::default();
         let set = json!({"data_network": "lte", "wifi_mode": "active", "wifi_bars": 2, "battery_state": "charged", "battery_level": 80});
-        let answer = status_bar_answer(Some("9:41"), None, &status_bar_values(&set).expect("values"));
+        let answer = status_bar_answer(Some("9:41"), &status_bar_values(&set, &unset).expect("values"));
         let mut overrides = set;
         overrides["time"] = json!("9:41");
         assert_eq!(answer, json!({"overridden": true, "overrides": overrides, "backend_used": "native"}));
-        let none = status_bar_answer(None, None, &status_bar_values(&json!({})).expect("none"));
+        let none = status_bar_answer(None, &status_bar_values(&json!({}), &unset).expect("none"));
         assert_eq!(none, json!({"overridden": false, "overrides": {}, "backend_used": "native"}));
         assert!(crate::outputs::conforms(&crate::output_schema("status_bar").expect("schema"), &answer), "{answer}");
         assert_eq!(status_bar_read(&json!({"read": true})), Ok(true));
@@ -750,9 +864,11 @@ mod tests {
         assert!(refused("cert_install", json!({})).contains("`pem`"));
         assert!(refused("cert_remove", json!({})).contains("`fingerprint`"));
         assert!(refused("logs_watch", json!({"cursor": 3})).contains("cursor"));
+        assert!(refused("failures_watch", json!({"cursor": "f2||"})).contains("iOS `failures_watch`"));
         assert!(refused("read", json!({})).contains("`path`"));
         assert!(refused("rm", json!({})).contains("`path`"));
         assert!(refused("clear_container", json!({})).contains("`path`"));
+        assert!(refused("clear_container", json!({"path": "Containers/Data/x", "bundle_id": "a.b"})).contains("not both"));
         assert!(refused("write", json!({"path": "a"})).contains("give `text` or `base64`"));
         assert!(refused("db_list", json!({"bundle_id": "a.b", "root": true})).contains("`root` is Android's"));
         assert!(
@@ -769,6 +885,7 @@ mod tests {
             ("write", json!({"path": "Documents/a", "base64": "eA=="})),
             ("rm", json!({"path": "Documents/a"})),
             ("clear_container", json!({"path": "Containers/Data/x"})),
+            ("clear_container", json!({"bundle_id": "a.b"})),
             ("db_list", json!({"bundle_id": "a.b", "root": false})),
             ("db_tables", json!({"bundle_id": "a.b", "path": "a.db", "snapshot": true})),
             ("db_query", json!({"bundle_id": "a.b", "path": "a.db", "sql": "select 1", "params": {"x": 1}, "limit": 2})),

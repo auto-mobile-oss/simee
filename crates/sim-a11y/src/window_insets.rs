@@ -22,7 +22,9 @@
 //! (the same size and rotation), else the display has no `insets`.
 //!
 //! The same lines say where the software keyboard is ([`keyboard`], #4502): a `uiautomator dump`
-//! lists no input method window, and a tap must keep off it.
+//! lists no input method window, and a tap must keep off it. A floating keyboard takes no room from
+//! the app, so its source is empty; the part of its window that takes touches says where it is
+//! (`dumpsys window InputMethod`'s, #4735).
 
 use std::collections::{HashMap, HashSet};
 
@@ -42,6 +44,10 @@ pub const END: &str = "--simee-window-displays-end--";
 /// read, as the `grep -E` pattern the stock read filters the dump through on the device: a
 /// display's header, its `DisplayFrames` line, its `InsetsSource` lines and its `mDisplayCutout=`.
 pub const FILTER: &str = r"^ *(Display: |DisplayFrames |InsetsSource)|^ *mDisplayCutout=";
+
+/// The lines of `dumpsys window InputMethod` that [`keyboard`] reads, filtered the same way: which
+/// display the input method's window is on and the part of it that takes touches.
+pub const KEYBOARD_FILTER: &str = r"^ *(mDisplayId=|touchable region=)";
 
 /// One source's side of the display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -332,8 +338,10 @@ fn section_of(window: &Window, id: i64, size: (i32, i32), rotation: u8) -> Optio
 
 /// Where the software keyboard is on display `id` (`section_of` says when the dump can tell): the
 /// box of its visible `ime` source, which is the part of the input method's window that covers the
-/// app (the window itself is as tall as the screen). `None` when it is hidden, on another display,
-/// or takes no room from the app (a floating keyboard's source is empty).
+/// app (the window itself is as tall as the screen). A floating keyboard's source is empty: its box
+/// is then the one around the part of its window that takes touches, which is the box Android
+/// gives the window to accessibility services, and so the native reader's. It takes in the strip of
+/// the navigation bar the window draws. `None` when it is hidden or on another display.
 pub fn keyboard(window: &Window, id: i64, size: (i32, i32), rotation: u8) -> Option<Bounds> {
     let screen = Bounds { x: 0, y: 0, width: size.0, height: size.1 };
     section_of(window, id, size, rotation)?.iter().map(|l| l.trim()).filter(|l| l.starts_with("InsetsSource")).find_map(|line| {
@@ -343,8 +351,35 @@ pub fn keyboard(window: &Window, id: i64, size: (i32, i32), rotation: u8) -> Opt
             return None;
         }
         let [l, t, r, b] = after(line, &["frame=", "Frame="]).and_then(frame_numbers)?.map(|v| i32::try_from(v).unwrap_or(0));
-        crate::ios_act::intersect(Bounds::from_corners(l, t, r, b), screen).filter(|b| b.width > 0 && b.height > 0)
+        let shown = |b: Bounds| crate::ios_act::intersect(b, screen).filter(|b| b.width > 0 && b.height > 0);
+        shown(Bounds::from_corners(l, t, r, b)).or_else(|| shown(touchable(window.dump.as_deref()?, id)?))
     })
+}
+
+/// [`keyboard`] on the display as the dump itself describes it: `Err` when the dump can't tell.
+pub fn keyboard_now(window: &Window, id: i64) -> Result<Option<Bounds>, String> {
+    let unknown = || format!("no window manager lines for display {id}");
+    let mut sections = window.dump.as_deref().map(sections).ok_or_else(unknown)?;
+    let (w, h, rotation) = sections.remove(&id).and_then(|s| display_frames(&s)).ok_or_else(unknown)?;
+    Ok(keyboard(window, id, (w, h), rotation))
+}
+
+/// The box around what takes touches in the input method's window on display `id`: the `touchable
+/// region=SkRegion((l,t,r,b)…)` line after that display's `mDisplayId=` line.
+fn touchable(dump: &str, id: i64) -> Option<Bounds> {
+    let mut on = None;
+    let region = dump.lines().map(str::trim).find_map(|line| {
+        if let Some(rest) = line.strip_prefix("mDisplayId=") {
+            on = digits(rest).and_then(|d| d.parse::<i64>().ok());
+        }
+        line.strip_prefix("touchable region=SkRegion(").filter(|_| on == Some(id))
+    })?;
+    let rects = region.split('(').filter_map(|r| {
+        let mut sides = r.split(')').next()?.split(',').map(|n| n.trim().parse::<i32>().ok());
+        Some((sides.next()??, sides.next()??, sides.next()??, sides.next()??))
+    });
+    let (l, t, r, b) = rects.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))?;
+    Some(Bounds::from_corners(l, t, r, b))
 }
 
 /// The `insets` a stock frame's display gets: those of the dump's section for the screen the frame

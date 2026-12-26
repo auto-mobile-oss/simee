@@ -223,7 +223,7 @@ broken), and the link is saved with both devices so it survives a reboot.
 | --- | --- |
 | No call audio | needs SCO through the other end's controller; **[inferred]** that rootcanal carries it, unchecked |
 | Cost | netsimd's CPU and memory per device are unmeasured (`bluetooth.md`); don't make it the default before they are |
-| The car image has never booted on emu | EVS, the cluster display and the rotary controller are not modeled |
+| The car image boots on emu (34-ext9, 2026-12-25) | EVS and the cluster display are not modeled |
 | Hardware profiles are Google-defined | AOSP's page says some limits are in the native stack (A2DP: one device) |
 
 Most car *apps* (media, navigation, templated apps) need no paired phone on Automotive: the

@@ -2,7 +2,8 @@ name: Bench Linux KVM
 
 # Linux with KVM numbers from GitHub's x86_64 Ubuntu runner: boot (cold and warm), memory, idle
 # CPU, screenshot latency and frame pacing, scripts/bench/linux-kvm.sh. Nightly and on demand, never
-# on a push or a pull request: a run takes about 25 minutes. A hosted runner is a shared VM, so the
+# on a push or a pull request: a run takes about 40 minutes. emu runs twice a round, with QEMU running
+# the CPU and on its own x86 board (#4812), their order alternating. A hosted runner is a shared VM, so the
 # run records its profile and load, passes --no-quiet-gate, and its numbers are labeled "GitHub
 # runner" (docs/research/linux-kvm-bench.md). The result is one JSON file, an artifact, and a table
 # in the job summary. The stock emulator boots on the same runner in the same job (the stock arm).
@@ -121,15 +122,20 @@ jobs:
           ROUNDS: ${{ github.event.inputs.rounds || '5' }}
         run: |
           case "$ROUNDS" in '' | *[!0-9]*) echo "rounds must be a number"; exit 2 ;; *) ;; esac
-          scripts/bench/linux-kvm.sh --rounds "$ROUNDS" --port 5700 --no-quiet-gate --out bench/results
+          scripts/bench/linux-kvm.sh --arms "native emu" --rounds "$ROUNDS" --port 5700 --no-quiet-gate --out bench/results
           cat bench/results/linux-kvm-summary.md >> "$GITHUB_STEP_SUMMARY"
       # The stock arm: emu against the SDK emulator on this runner, in this job, cold and warm boots
       # of a new AVD per round (scripts/bench/android-boot.sh, the arms' order alternating), after
       # the measures above so its boots never overlap them. It is a comparison, not the regression
       # signal, so a failure here (a download, the stock emulator) is shown and doesn't fail the run.
       # The stock emulator has its own SDK that links this one's image, platform-tools and renderer.
+      # Its emu runs the guest in QEMU, as in every run the history holds (`stock arm: emu`): emu's own
+      # board, the default on KVM, would be a step there with no change behind it. The measures above
+      # have that board as `emu-native`.
       - name: Stock emulator arm
         continue-on-error: true
+        env:
+          EMU_X86_BOARD: qemu
         run: |
           stock_sdk="$RUNNER_TEMP/stock-sdk"
           mkdir -p "$stock_sdk"
@@ -142,7 +148,7 @@ jobs:
             scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320 --port 5720 \
             --rounds 3 --out bench/results-stock --no-quiet-gate | tee bench-stock.md
           {
-            echo "### emu against the stock emulator on this runner (GitHub runner, Linux with KVM)"
+            echo "### emu (in QEMU, EMU_X86_BOARD=qemu) against the stock emulator on this runner (GitHub runner, Linux with KVM)"
             echo
             cat bench-stock.md
           } >> "$GITHUB_STEP_SUMMARY"

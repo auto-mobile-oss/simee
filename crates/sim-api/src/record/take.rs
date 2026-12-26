@@ -13,6 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use sim_core::clock::{CLOCK_SKEW_GUEST, ClockMap, GuestClock, MonotonicPair, SNAPSHOT_EVERY_NS, Snapshot};
+use sim_core::platform::Platform;
 use sim_encode::hub::{RecvError, Subscription};
 use sim_encode::stream::AccessUnit;
 use sim_recording::recording::events::Event;
@@ -523,7 +524,7 @@ impl Take {
     pub fn start_audio(&self, source: AudioSource) {
         let (store, device, id) = (self.store.clone(), self.device.clone(), self.id.clone());
         let first = move |rate: u32| {
-            let _ = store.update(&device, &id, |m| m.audio = Some(pcm_track(rate)));
+            let _ = store.update(&device, &id, |m| m.audio = Some(pcm_track(rate, m.device.platform)));
         };
         match AudioTap::start(source, self.dir.clone(), self.origin_mono_ns, first) {
             Ok(tap) => *self.audio.lock().unwrap_or_else(|p| p.into_inner()) = Some(tap),
@@ -802,6 +803,9 @@ impl Take {
                 .collect()
         };
         let audio = self.audio.lock().unwrap_or_else(|p| p.into_inner()).take().map(|tap| tap.finish());
+        for w in audio.iter().flat_map(|a| &a.warnings) {
+            self.warn(format!("audio: {w}"));
+        }
         if let Some(e) = audio.as_ref().and_then(|a| a.error.clone()) {
             self.warn(format!("error: audio: {e}"));
         }
@@ -849,7 +853,7 @@ impl Take {
             }
             m.clock.snapshots = snapshots;
             if let Some((rate, _)) = audio.as_ref().and_then(|a| a.track) {
-                m.audio = Some(pcm_track(rate));
+                m.audio = Some(pcm_track(rate, m.device.platform));
             }
             if let Some(track) = perf {
                 m.tracks.perf = Some(track);
@@ -864,7 +868,13 @@ impl Take {
     }
 }
 
-/// A live audio track: PCM segments at `rate` in `audio/`.
-fn pcm_track(rate: u32) -> Audio {
-    Audio { state: VideoState::Segments, codec: "pcm".into(), sample_rate: Some(rate), ..Audio::default() }
+/// A live audio track of a device on `platform`: PCM segments at `rate` in `audio/`.
+fn pcm_track(rate: u32, platform: Option<Platform>) -> Audio {
+    Audio {
+        state: VideoState::Segments,
+        codec: "pcm".into(),
+        sample_rate: Some(rate),
+        offset_ms: Audio::offset_ms_on(platform),
+        ..Audio::default()
+    }
 }

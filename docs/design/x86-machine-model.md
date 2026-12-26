@@ -1,6 +1,7 @@
 # The x86_64 machine model and its hypervisor seam
 
-Status: first boot in progress ([#247](https://github.com/auto-mobile-oss/simee/issues/247),
+Status: on x86_64 Linux with KVM this board boots Android and is what `emu` runs by default (#4826).
+On Windows the first boot is in progress ([#247](https://github.com/auto-mobile-oss/simee/issues/247),
 [#2249](https://github.com/auto-mobile-oss/simee/issues/2249)). The backend-neutral pieces in
 `crates/emu-vmm/src/x86/`, the x86 machine (`x86/machine.rs`) and its WHPX backend (`hv/whpx.rs`
 over `crates/emu-whpx`) exist; the `Windows x86 boot` workflow boots an Android x86_64 kernel with
@@ -15,13 +16,13 @@ prompt) boots under WHPX on Windows, with the boot time measured.
 
 | Host | x86_64 guest | How |
 | --- | --- | --- |
-| Linux x86_64 | yes | software mode (`emu-vmm/src/soft.rs`): QEMU runs the CPU (KVM or TCG) on stock's `pc` board, emu serves the devices over vhost-user and vfio-user |
-| Linux x86_64, `EMU_X86_BOARD=native` | to `sys.boot_completed` | this design on KVM (`emu-vmm/src/x86/android.rs`): an AVD's disks, input, network, vsock and console on virtio-pci at the slots QEMU has them at (`layout::x86::virtio_slot`), the goldfish address space on PCI, the goldfish pipe as an ACPI device at a fixed address, and the renderer in emu's process, its blobs mapped as KVM memory slots into a PCI window above RAM |
+| Linux x86_64 without KVM, or with `-accel off` | yes | software mode (`emu-vmm/src/soft.rs`): QEMU runs the CPU (TCG; on KVM with `EMU_X86_BOARD=qemu`, kept for one release) on stock's `pc` board, emu serves the devices over vhost-user and vfio-user |
+| Linux x86_64 with KVM | yes | this design on KVM (`emu-vmm/src/x86/android.rs`): an AVD's disks, input, network, vsock and console on virtio-pci at the slots QEMU has them at (`layout::x86::virtio_slot`), the goldfish address space on PCI, the goldfish pipe and battery as ACPI devices at fixed addresses, and the renderer in emu's process, its blobs mapped as KVM memory slots into a PCI window above RAM |
 | Windows x86_64 | no | nothing runs a guest |
 | Intel Mac | no | |
 
-Software mode needs a QEMU. This design replaces QEMU for the CPU and the board with emu's own
-machine, so the same devices (`virtio/`, `pipe/`, `devices/`) serve the guest in-process, as they do
+Software mode needs a QEMU. On KVM this design has replaced QEMU, for the CPU and the board, with emu's
+own machine, so the same devices (`virtio/`, `pipe/`, `devices/`) serve the guest in-process, as they do
 on arm64.
 
 Without KVM, a CPU translator of simee's own is to take the hypervisor's place on this board:
@@ -130,8 +131,9 @@ zero page, GDT and page tables and checks they fit RAM without overlapping; `Boa
 PIT, RTC, PM block, COM1, the POST port and the PCI configuration ports on the port bus and the
 IOAPIC and HPET on the MMIO bus, with each ISA IRQ wired to the 8259 and to the IOAPIC input of the
 same number (IRQ 0 to GSI 2); `Timers` is the thread that polls the PIT, RTC and HPET when they ask;
-`start` maps RAM, writes the image and runs one vCPU. The 8259's output isn't delivered (Linux masks
-it before enabling interrupts), and application processors (INIT/SIPI) aren't started yet.
+`start` maps RAM, writes the image and runs the vCPUs: as many as the AVD has on KVM, whose kernel
+handles INIT/SIPI, and one on WHPX, which doesn't start application processors yet. The 8259's output
+isn't delivered (Linux masks it before enabling interrupts).
 
 ### KVM (`crates/emu-kvm`, `hv/kvm_x86.rs`)
 
@@ -139,14 +141,15 @@ On x86_64 Linux the kernel has the local APICs, their timers, IPIs, INIT/SIPI an
 PIC, PIT, HPET, RTC and PM block are emu's (`KVM_CAP_SPLIT_IRQCHIP`), the same models as on WHPX.
 
 - The IOAPIC and MSIs send with `KVM_SIGNAL_MSI` from the thread that raises them. An eventfd can
-  send a message with no thread at all (`Vm::msi_line`), which per-queue MSI-X will use (#4807).
+  send a message with no thread at all (`Vm::msi_line`), but no device uses that yet; each virtio queue has its own MSI-X vector (#4807).
 - KVM reports the end of a level-triggered interrupt only for vectors in its GSI route table, so the
   IOAPIC announces each unmasked level entry (`Inject::route`) before it can deliver. A masked entry
   keeps its route, since an interrupt it sent may still be in service: losing that EOI leaves
   remote IRR set, and the line never interrupts again.
 - CPUID is the host's list with the topology rewritten to one package of single-threaded cores whose
   APIC IDs match the MADT (`emu-kvm/src/cpuid.rs`).
-- `.github/workflows/linux-x86-boot.yml` boots `kernel-ranchu` on it, with the same checks as Windows.
+- `.github/workflows/linux-x86-boot.yml` boots `kernel-ranchu` on it, with the same checks as Windows,
+  then a whole API 36 image to a drawn launcher.
 
 ### WHPX (`crates/emu-whpx`)
 
@@ -224,7 +227,7 @@ claim about that backend.
    google_apis x86_64's `kernel-ranchu` with `x86/probe.rs`'s initramfs, whose `/init` prints `simee-x86-boot-ok`
    on the 16550; the job fails without the line. Its summary also lists the boot stages the console reached (`scripts/x86-boot-stage.sh`, through `sys.boot_completed`) and the furthest, so progress toward step 6 shows without reading the console. Its time to the line is a hosted-runner number, not published
    until a run meets the quiet-host rules.
-6. Android: an AVD's x86_64 image, `_PRT` in the DSDT, the goldfish pipe natively, GPU. BAR placement is emu's choice: stock's firmware (SeaBIOS or OVMF) assigns BARs at boot, emu has no firmware and the guest keeps what the VMM wrote. Done: `_PRT` (#2347), the shared memory capability (#2348), and the virtio-pci functions on the board (`Board::add_virtio_pci`: each slot's BARs at `layout::pci_slot_bars` in the PCI hole, INTx on the `_PRT` GSI, MSI-X decoded by `x86/msi.rs` into local APIC interrupts), all unit-tested on every host. Not done, and needing a Windows host to verify: the disks, rng and input devices attached in `start`, `bootconfig` in the initrd, adb, the pipe, gfxstream and the display pipe, per-queue MSI-X vectors (needs a queue-aware `Interrupt::raise`), and the CI job that boots an AVD to `sys.boot_completed`.
+6. Android: an AVD's x86_64 image, `_PRT` in the DSDT, the goldfish pipe natively, GPU. BAR placement is emu's choice: stock's firmware (SeaBIOS or OVMF) assigns BARs at boot, emu has no firmware and the guest keeps what the VMM wrote. Done: `_PRT` (#2347), the shared memory capability (#2348), and the virtio-pci functions on the board (`Board::add_virtio_pci`: each slot's BARs at `layout::pci_slot_bars` in the PCI hole, INTx on the `_PRT` GSI, MSI-X decoded by `x86/msi.rs` into local APIC interrupts), all unit-tested on every host. Done on Linux with KVM, where this board boots Android (#4791). Not done on WHPX, and needing a Windows host to verify: the disks, rng and input devices attached in `start`, `bootconfig` in the initrd, adb, the pipe, gfxstream and the display pipe, per-queue MSI-X vectors (needs a queue-aware `Interrupt::raise`), and the CI job that boots an AVD to `sys.boot_completed`.
 7. #242 on the same model, with a VMM local APIC.
 
 ## Sources

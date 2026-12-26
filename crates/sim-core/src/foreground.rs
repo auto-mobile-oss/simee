@@ -17,7 +17,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::a11y::ios_ax::{Observation, Window, WindowKind};
+use crate::a11y::ios_ax::{Observation, Window, WindowKind, covers_apps};
 use crate::a11y::{A11yNode, Bounds, Role};
 use crate::form_factor::FormFactor;
 
@@ -289,7 +289,7 @@ pub fn ios_front(o: &Observation) -> Option<(String, i32)> {
 /// `a11y_tree`'s iOS tree from observe's helper (#2746), shaped as the host's accessibility
 /// translator reads the frontmost app: one application node the size of `screen` (pixels), with
 /// the front app's windows ([`ios_front`]: its own, its keyboard and its alerts, as the helper
-/// listed them) as its children, then SpringBoard's alerts over it, last because they are on top.
+/// listed them) as its children, then SpringBoard's alerts and Control Center over it, last because they are on top.
 /// SpringBoard in front brings the windows it hosts (the home screen's widgets). The application
 /// node carries `native.bundle_id` and `native.pid`; each window's root its `native.window_kind`
 /// (and `window_class`). Empty layout views and windows are dropped (`drop_empty`). The tree is numbered
@@ -305,7 +305,7 @@ pub fn ios_front_tree(o: &Observation, screen: Bounds) -> Result<A11yNode, Strin
         let why = o.errors.iter().find(|e| e.pid == pid).map_or("no windows", |e| e.error.as_str());
         return Err(format!("{bundle} (pid {pid}) is in front but its accessibility tree couldn't be read: {why}"));
     }
-    windows.extend(o.windows.iter().filter(|w| w.kind == WindowKind::Alert && !own(w)));
+    windows.extend(o.windows.iter().filter(|w| (w.kind == WindowKind::Alert || covers_apps(w)) && !own(w)));
     let mut root = A11yNode::new(Role::Application);
     root.bounds = Some(screen);
     root.native.insert("bundle_id".into(), Value::from(bundle));
@@ -703,7 +703,16 @@ mod tests {
     }
 
     fn observation(windows: Vec<Window>) -> Observation {
-        Observation { windows, focus: None, errors: vec![], enabled_app_accessibility: false, automation: None, helper_ms: 0.0, turn: None }
+        Observation {
+            windows,
+            focus: None,
+            errors: vec![],
+            enabled_app_accessibility: false,
+            automation: None,
+            helper_ms: 0.0,
+            turn: None,
+            card_hits: vec![],
+        }
     }
 
     #[test]

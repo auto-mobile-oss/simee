@@ -48,13 +48,19 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
     Some(match name {
         // devtools (#3862): the panel (every other `panel` is a switch), the Console's filter.
         "panel" | "target" | "find" if method == "devtools" => Str,
+        "touches" if method == "record_calls" => Bool,
         "regex" | "case" if method == "devtools" => Bool,
         "button" if method == "stylus" => Bool,
         // app_links (#2440): a state name or a verification code.
         "state" if method == "app_links" => Doc,
         // An app's lifecycle (#2442): the state waited for and the crash's signal are names.
         "state" if method == "wait_for_app_state" => Str,
+        // The playback state waited for, and the stream a volume is of (#2520).
+        "state" if method == "media_session" => Str,
+        "stream" if method == "audio_volume" => Str,
         "signal" if method == "crash_app" => Str,
+        // A number or a name (`TERM`, `SIGTERM`).
+        "signal" => Doc,
         "kill" if method == "background_app" => Bool,
         // pinch, multi_touch and drag_path (#1176): drag_path's points are {x, y, duration_ms?}.
         "points" if method == "drag_path" => Objects,
@@ -62,7 +68,20 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "selector" if method == "wait_for" => Obj,
         "for" if method == "wait_for" => Str,
         // A form (#4776): each field is {selector, value} or {selector, selected}.
+        // fault_state (#2514): the kill profiles listed.
+        "profiles" if method == "fault_state" => Bool,
+        // integrity (#2514).
+        "preset" if method == "integrity" => Str,
+        "signals" if method == "integrity" => Obj,
+        "reset" if method == "integrity" => Bool,
         "fields" if method == "set_ui_state" => Objects,
+        // An app's screens (#4035).
+        "screen" if method == "navigate_to" => Str,
+        "via" if method == "navigate_to" => Int,
+        "max_interactions" | "reset_every" => Int,
+        "strategy" => Str,
+        "mode" if method == "explore" => Str,
+        "reset" | "dry_run" if method == "explore" => Bool,
         "poll_ms" if method == "wait_for" => Int,
         "selector" | "container" | "look_for" if crate::by_selector::METHODS.contains(&method) => Obj,
         "search" if method == "apps" => Str,
@@ -110,6 +129,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "display" if method == "hit_test" => Int,
         // observe (#4468): merge a `uiautomator dump`'s nodes into a window the reader couldn't read.
         "supplement" if method == "observe" => Bool,
+        "stock_timeout_ms" if method == "observe" => Int,
+        // observe (#4785): how many suggested actions to add.
+        "suggest" if method == "observe" => Int,
         "devices" | "args" | "commands" => Strings,
         // prefs_*
         "store" | "cursor" => Str,
@@ -135,17 +157,22 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // launch's SwiftUI tracer, for ui_updates
         "ui_trace" | "settle_trace" | "nav_reader" => Bool,
         // type (#1120): put the guest clipboard back after a paste; empty the field first.
+        "restore" if method == "device_resources" => Bool,
         "restore_clipboard" | "clear" => Bool,
         // iOS input (#1177): repair a dtuhidd input switch before sending.
         "repair" => Bool,
         // prototype (#3330): the spec (an object, JSON text or a path), the patch's ops, the host revision it builds on, an event cursor.
         "spec" => Doc,
         "patch" => Objects,
-        "base_revision" | "after_sequence" => Int,
+        "base_revision" | "after_sequence" | "advance_time_ms" => Int,
+        "event" | "call" | "icon" if method == "prototype" => Str,
+        "data" | "outcome" if method == "prototype" => Obj,
+        "assets" if method == "prototype" => Objects,
+        "pin" if method == "prototype" => Bool,
         // act, tap, swipe and plan_run (#4465, #4471): `wait_settled` is a switch or its settings; the retry a switch;
         // `system_alert_policy`'s `match` the buttons to press by an alert's text.
         "wait_settled" => Doc,
-        // The alert mode (`off|report|allow|deny|allow_once`, from each method's row).
+        // The alert mode (`off|report|allow|deny|allow_once`, from each method's row), on every input `act_around` wraps (#4785).
         "system_alerts" => Str,
         "retry_if_no_change" => Bool,
         "match" if method == "system_alert_policy" => Objects,
@@ -202,7 +229,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "transparent" => Bool,
         "frame" if method == "scene_render" => Bool,
         // tap and swipe (#4470): the observe frame the coordinates came from, {epoch, seq} or "epoch:seq".
-        "frame" if matches!(method, "tap" | "swipe") => Str,
+        "frame" if matches!(method, "tap" | "swipe") => Doc,
         "renderer" if method == "scene_render" => Str,
         // scene_set's curve for its change, and scene_render's moment in the last change (#2154)
         "ease" if method == "scene_set" => Str,
@@ -256,8 +283,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "mask" if method == "screenshot_compare" => Objects,
         // A named baseline (#4772): `target` is an identifier or a rectangle.
         "mode" if method == "screenshot_compare" => Str,
+        // CtrlProxy's input method (#2516).
+        "keyboard_profile" => Str,
         "target" if method == "screenshot_compare" => Doc,
         "pixel_ratio" => Num,
+        "requires" if method == "manufacturer_profile" => Strings,
         "mask_nodes" if method == "screenshot_compare" => Strings,
         "system_masks" | "keep_text" => Bool,
         "threshold" | "delta_e" if matches!(method, "screenshot_compare" | "screen_compare") => Num,
@@ -289,6 +319,13 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "recursive" | "fail_fast" if matches!(method, "plan_suite" | "plan_list") => Bool,
         "params" if method == "plan_suite" => Obj,
         "screenshots" if method == "plan_suite" => Str,
+        // build_app (#4784): the project, its tool and what each tool is told to build.
+        "project" | "tool" | "target_os" | "configuration" | "scheme" | "simulator" | "derived_data" | "module" | "variant" | "target"
+            if method == "build_app" =>
+        {
+            Str
+        }
+        "timeout_s" if method == "build_app" => Int,
         // host_test (#4486): the test and classpath files, the filter, the deadline and process count, the framework switch, the paths, the Gradle module.
         "tests" | "classpath" if method == "host_test" => Strings,
         "filter" | "system_image" | "project" | "module" | "task" | "cwd" if method == "host_test" => Str,
@@ -304,16 +341,18 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "candidates" if method == "pool_set" => Strings,
         "warm_min" | "max" | "idle_ttl_s" | "max_uses" | "quarantine_after" if method == "pool_set" => Int,
         "park" if method == "pool_set" => Bool,
-        // session_open, session_close, sessions (#3434): the requirement, the lease's seconds, a session's id, closed ones too.
+        // session_open, session_close, session_heartbeat, sessions (#3434): the requirement, a one-shot client and
+        // its idle window (#5119), a session's id, closed ones too.
         "requirements" if method == "session_open" => Obj,
-        "ttl_s" if method == "session_open" => Int,
+        "one_shot" if method == "session_open" => Bool,
+        "idle_s" if method == "session_open" => Int,
         // session_open's scoped MCP endpoint (#4282): {toolsets?, tools_disabled?}, served by `simee mcp --http`.
         "mcp" if method == "session_open" => Obj,
         // session_open's hosted device (#4122): the provider's name in providers.json.
         "provider" if method == "session_open" => Str,
         // session_open's artifact directory (#4283): {dir, capture?}.
         "artifacts" if method == "session_open" => Obj,
-        "session" if method == "session_close" => Str,
+        "session" if matches!(method, "session_close" | "session_heartbeat") => Str,
         "all" if method == "sessions" => Bool,
         // sdk_request (#3338): its object payload, a deadline in ms, one of the app's processes.
         "payload" if method == "sdk_request" => Obj,
@@ -349,30 +388,32 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // screenshot's format (#200): png, jpeg; and JPEG's quality.
         "format" => Str,
         // window_mode (#2483): the task's id, the freeform rectangle (an object) and the split stage.
-        "task" if method == "window_mode" => Int,
-        "bounds" if method == "window_mode" => Obj,
+        "task" | "bounds" if method == "window_mode" => Doc,
         "side" if method == "window_mode" => Str,
         // app_ops and notification_policy (#2472): the op's name and the listener's component; the on/off fields.
         "op" | "listener" => Str,
         // notification_post (#2471): the notification's title.
-        "title" if method == "notification_post" => Str,
+        "title" if matches!(method, "notification" | "notification_post") => Str,
+        // notification (#2471): part of a title or text, and the reply's text; notification_post's image file.
+        "contains" | "reply" if method == "notification" => Str,
+        "picture" if method == "notification_post" => Str,
         "enabled" | "dnd_access" | "listener_access" => Bool,
         // getprop (#2474): the property names to read.
         "keys" if method == "getprop" => Strings,
         // wear (#2523): the surface's carousel-independent slot, and the watch's ambient state, surface and face.
-        "slot" if method == "wear" => Int,
+        "slot" | "index" if method == "wear" => Int,
         "ambient" | "surface" | "watch_face" if method == "wear" => Str,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
         // system and clock (#2446): do not disturb's filter, one scale for the three animations, the
         // screen-off timeout, and the clock's Unix time and signed offset in seconds.
-        "dnd" => Str,
+        "dnd" => Doc,
         // a11y_audit (#672): the WCAG level (aa, aaa) and a region of the screen's pixels.
         "level" if method == "a11y_audit" => Str,
         "animation_scale" | "time_s" | "offset_s" => Num,
         "screen_timeout_ms" => Int,
         // settings (#2444): an Android user id or `current` (a number is taken too).
-        "user" if method == "settings" || method == "content" => Str,
+        "user" if method == "settings" || method == "content" => Doc,
         // content (#2476): the provider's URI, its query's columns, selection and order, a call's
         // method and argument, and an insert or update's column values.
         "uri" | "where" | "sort" | "method" | "arg" => Str,
@@ -380,7 +421,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "values" if method == "content" => Obj,
         // key on Android (#2437): a KEYCODE_* name or number, or a `+`-joined combination; the
         // modifiers held first; whether to hold it as a long press.
-        "android_keycode" => Str,
+        "android_keycode" => Doc,
         // intent and app_links on Android (#2440): the intent's parts; the user and flags take a name or a number;
         // app_links' state is a name or a code.
         "component" => Str,
@@ -391,8 +432,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "categories" | "domains" => Strings,
         // open_url on iOS (#3052): where a universal link goes (auto, app).
         "route" => Str,
+        // `open_url`'s answer to iOS's "Open in <app>?" (#4472).
+        "accept_prompt" => Bool,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
-        "user" if method == "install" => Str,
+        "user" if method == "jobs" => Int,
+        "user" if method == "install" => Doc,
         "reset_data" | "allow_destructive_recovery" if method == "install" => Bool,
         "bundle" if method == "install" => Obj,
         "keep_data" if method == "uninstall" => Bool,
@@ -404,6 +448,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "data" | "wifi" | "bluetooth" | "nfc" | "airplane" | "location" if method == "connectivity" => Bool,
         // jobs (#2513): the id of the job to run now.
         "run" if method == "jobs" => Int,
+        "run_worker" | "namespace" if method == "jobs" => Str,
+        "workers" if method == "jobs" => Bool,
         // push_file and pull_file (#2475): host and device paths, and the APK switch.
         "host_path" | "device_path" => Str,
         "apks" if method == "pull_file" => Bool,
@@ -413,8 +459,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // wake_and_unlock (#2450), screen_lock and biometric's Android enroll (#2473): the PIN, digits as a string (a
         // leading 0 is kept); screen_lock's `password` and `old` are strings too, and `none` clears the lock.
         "pin" if matches!(method, "wake_and_unlock" | "screen_lock" | "biometric") => Str,
-        "password" | "old" if method == "screen_lock" => Str,
+        "password" | "old" | "pattern" if method == "screen_lock" => Str,
         "none" if method == "screen_lock" => Bool,
+        // keystore (#2517): the KeyStore alias to delete.
+        "alias" if method == "keystore" => Str,
         "lock" if method == "rotate" => Bool,
         "user_rotation" => Int,
         "quality" => Int,
@@ -443,15 +491,16 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "invert"
         | "magnification"
         | "extra_dim"
+        | "talkback"
         | "voiceover" => Bool,
         "headless" => Bool,
         "scope" if method == "observe" => Obj,
         "delete" | "window" | "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path"
         | "url" | "bundle_id" | "change" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program"
         | "command" | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope"
-        | "display" | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
-        | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from"
-        | "existing" | "model" => Str,
+        | "display" | "coordinate_space" | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network"
+        | "wifi_mode" | "cellular_mode" | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern"
+        | "appearance" | "restore" | "to" | "from" | "existing" | "model" => Str,
         // keyboard_layout (#1244): a layout name, a Mac input source, `host` or `restore`; the
         // state a read answered, for a restore to put back exactly.
         "layout" => Str,
@@ -481,7 +530,6 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "first_port"
         | "usage"
         | "pid"
-        | "signal"
         | "ticks"
         | "pressure"
         | "level"
@@ -511,6 +559,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "wait_alive_ms" => Int,
         // startup_time (#166): starts to time (iOS also takes settle_ms and timeout_ms).
         "runs" => Int,
+        "compilation" => Str,
+        "drop_caches" | "fully_drawn" => Bool,
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
         "body_limit" | "since" | "seq" | "frames_after" => Int,
         // network_replay (#648): the seq of the flow to send again.
@@ -518,7 +568,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "bodies" | "reveal" => Bool,
         // network_flows: a listing with its log window, and the host and process to keep.
         "page" if method == "network_flows" => Bool,
-        "host" | "process" if method == "network_flows" => Str,
+        "host" | "process" | "status" if matches!(method, "network_flows" | "network_stats") => Str,
+        "min_ms" if matches!(method, "network_flows" | "network_stats") => Int,
+        "min_requests" if method == "network_stats" => Int,
         // network_mock (#708): a rules file the proxy follows.
         "file" => Str,
         // network_release (#709): what to change when it lets a held request or response go.
@@ -589,6 +641,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ttl_ms" if method == "highlight" => Int,
         "append" if method == "highlight" => Bool,
         "highlights" if method == "screenshot" => Bool,
+        // Device settings (#4779): light Doze, the clock back on the host's time, no simulated location.
+        "light" if method == "fault" => Bool,
+        "host" if method == "clock" => Bool,
         // swipe's way back and its place along an edge (#4781).
         "return" if method == "swipe" => Bool,
         "return_pause_ms" | "return_speed" | "inset" | "at" if method == "swipe" => Num,
@@ -599,6 +654,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "finish" | "body" => Str,
         "polarized" => Bool,
         "values" => Numbers,
+        // seed (#2512): records per section, and the tag they carry.
+        "contacts" | "calendar" | "call_log" | "sms_inbox" => Objects,
+        "namespace" if method == "seed" => Str,
+        // device_resources (#2519): group name to on or off.
+        "resources" => Obj,
         // network_mock's compare-and-set (#1209): the rules the new list was built from.
         "rules" | "expect" => Objects,
         // tooling_policy and tooling_pin (#863)
@@ -829,8 +889,7 @@ const IRREGULAR: &[(&str, &[&str])] = &[
 /// Methods whose grammar writes alternative forms with shared names (`touchpad`: a touch is `x, y`,
 /// a swipe adds `to_x, to_y`), which a per-name reading can't tell apart: the parameters every
 /// form needs.
-const REQUIRED: &[(&str, &[&str])] =
-    &[("touchpad", &["device", "x", "y"]), ("stylus", &["device", "x", "y"]), ("pointer", &["device", "x", "y"])];
+const REQUIRED: &[(&str, &[&str])] = &[("touchpad", &["device", "x", "y"]), ("pointer", &["device", "x", "y"])];
 
 /// What `bundle_id` and its alias `package` say on a method Android devices take (#802): the
 /// Android dispatcher reads `package` as `bundle_id` and refuses both at once.
@@ -924,6 +983,7 @@ const OWN_REFUSAL: &[(&str, &[&str])] = &[
     ("button", &["display"]),
     ("mem_meminfo", &["app"]),
     ("prefs_read", &["app"]),
+    ("session_open", &["ttl_s"]),
 ];
 
 /// Refuses a parameter `method` doesn't take, with the closest one it does (`devicee` for `device`),
@@ -931,8 +991,73 @@ const OWN_REFUSAL: &[(&str, &[&str])] = &[
 /// every flag they have, set or not. A method not in [`METHODS`] is left to its own
 /// dispatcher, and a call whose params aren't an object has none to check.
 pub fn check_known(method: &str, p: &Value) -> Result<(), String> {
-    let Some(given) = p.as_object() else { return Ok(()) };
+    match input_schema(method) {
+        Some(schema) => check_names(method, &schema, p),
+        None => Ok(()),
+    }
+}
+
+/// [`check_known`], then that each parameter given has the type the schema publishes: a value of
+/// another type was read as if it were absent, and the call ran with the default (#4846).
+pub fn check_params(method: &str, p: &Value) -> Result<(), String> {
     let Some(schema) = input_schema(method) else { return Ok(()) };
+    check_names(method, &schema, p)?;
+    let Some(given) = p.as_object() else { return Ok(()) };
+    for (key, value) in given.iter().filter(|(_, v)| !v.is_null()) {
+        if let Some(want) = schema["properties"].get(key).and_then(|prop| mistyped(prop, value)) {
+            let quoted = if value.is_number() && want == "a string" { format!(" (write it as \"{value}\")") } else { String::new() };
+            return Err(format!("`{key}` must be {want}, not {value}{quoted}"));
+        }
+    }
+    Ok(())
+}
+
+/// What `value` should have been, when its type isn't one that `prop` (a parameter's schema) takes.
+fn mistyped(prop: &Value, value: &Value) -> Option<String> {
+    let types: Vec<&str> = match &prop["type"] {
+        Value::String(t) => vec![t],
+        Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
+        _ => return None,
+    };
+    if !types.iter().any(|t| is_a(value, t)) {
+        return Some(types.iter().map(|t| type_words(t, prop)).collect::<Vec<_>>().join(" or "));
+    }
+    let item = prop["items"]["type"].as_str()?;
+    value.as_array()?.iter().any(|v| !is_a(v, item)).then(|| type_words("array", prop))
+}
+
+fn is_a(v: &Value, ty: &str) -> bool {
+    match ty {
+        "string" => v.is_string(),
+        "number" => v.is_number(),
+        "integer" => v.is_i64() || v.is_u64(),
+        "boolean" => v.is_boolean(),
+        "array" => v.is_array(),
+        "object" => v.is_object(),
+        _ => true,
+    }
+}
+
+fn type_words(ty: &str, prop: &Value) -> String {
+    let range = match (&prop["minimum"], &prop["maximum"]) {
+        (Value::Number(min), Value::Number(max)) => format!(" from {min} to {max}"),
+        _ => String::new(),
+    };
+    match ty {
+        "string" => "a string".into(),
+        "number" => format!("a number{range}"),
+        "integer" => format!("a whole number{range}"),
+        "boolean" => "true or false".into(),
+        "array" => match prop["items"]["type"].as_str() {
+            Some(item) => format!("a list of {item}s"),
+            None => "a list".into(),
+        },
+        _ => "an object".into(),
+    }
+}
+
+fn check_names(method: &str, schema: &Value, p: &Value) -> Result<(), String> {
+    let Some(given) = p.as_object() else { return Ok(()) };
     let known = &schema["properties"];
     let unknown: Vec<&String> = given
         .iter()
@@ -1066,7 +1191,15 @@ fn property(method: &str, param: &Param) -> Value {
         // An intent's flags and user take a name or a number (flags a list of them too): no example
         // (the rule lines below are a budget's).
         Some(Ty::Doc) if param.name == "flags" => json!({"type": ["string", "integer", "array"]}),
-        Some(Ty::Doc) if param.name == "user" => json!({"type": ["string", "integer"]}),
+        Some(Ty::Doc) if matches!(param.name.as_str(), "user" | "signal" | "android_keycode" | "state") => {
+            json!({"type": ["string", "integer"]})
+        }
+        // What each of these handlers reads (#4846).
+        Some(Ty::Doc) if param.name == "text_size" => json!({"type": ["string", "integer"]}),
+        Some(Ty::Doc) if param.name == "task" => json!({"type": ["integer", "string"]}),
+        Some(Ty::Doc) if param.name == "dnd" => json!({"type": ["string", "boolean"]}),
+        Some(Ty::Doc) if param.name == "frame" => json!({"type": ["string", "object"]}),
+        Some(Ty::Doc) if param.name == "bounds" => json!({"type": ["object", "array"]}),
         // `wait_settled` (#4465): a switch, or the wait's settings.
         Some(Ty::Doc) if param.name == "wait_settled" => json!({"type": ["boolean", "object"]}),
         // observe's and watch's display: an id from the frame's displays, `active` or `all` (#4476).
@@ -1081,7 +1214,12 @@ fn property(method: &str, param: &Param) -> Value {
         if !(uniform(Value::is_string) || uniform(Value::is_boolean) || uniform(Value::is_number)) {
             prop.remove("type");
         }
-        prop.insert("enum".into(), Value::Array(param.choices.clone()));
+        let mut choices = param.choices.clone();
+        if param.name == "dnd" {
+            // On and off by a switch too (`none` and `off`).
+            choices.extend([json!(true), json!(false)]);
+        }
+        prop.insert("enum".into(), Value::Array(choices));
     }
     if let Some((min, max)) = param.range {
         prop.insert("minimum".into(), min.into());
@@ -1144,6 +1282,44 @@ mod tests {
     use super::*;
     use sim_core::platform::Platform;
 
+    /// Every typed parameter of every method refuses a value of another type, by its name (#4846).
+    #[test]
+    fn a_value_of_the_wrong_type_is_refused_on_every_method() {
+        let mut checked = 0;
+        for (method, ..) in METHODS {
+            let schema = input_schema(method).expect("a schema");
+            for (name, prop) in schema["properties"].as_object().expect("properties") {
+                let Some(ty) = prop["type"].as_str() else { continue };
+                let wrong = if ty == "string" { json!(26.5) } else { json!("banana") };
+                let err = check_params(method, &json!({name.as_str(): wrong})).expect_err("the wrong type");
+                assert!(err.starts_with(&format!("`{name}` must be ")), "{method}: {err}");
+                assert_eq!(sim_core::error_detail::classify(&err).code, "bad_request", "{method}: {err}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 1000, "{checked}");
+        let said = |method: &str, p: Value| check_params(method, &p).expect_err("refused");
+        assert_eq!(said("create", json!({"runtime": 26.5})), "`runtime` must be a string, not 26.5 (write it as \"26.5\")");
+        assert!(said("wait_idle", json!({"timeout_ms": "banana"})).contains("number"));
+        assert!(said("exec", json!({"program": "id", "args": [1]})).contains("a list of strings"));
+        assert_eq!(check_params("wait_idle", &json!({"timeout_ms": null})), Ok(()));
+        // Every form a handler reads is let through to it.
+        for (method, p) in [
+            ("tap", json!({"x": 1, "y": 2, "frame": {"epoch": "e", "seq": 3}})),
+            ("swipe", json!({"frame": "e:3"})),
+            ("system", json!({"dnd": true})),
+            ("system", json!({"dnd": "priority"})),
+            ("accessibility", json!({"text_size": 8})),
+            ("accessibility", json!({"text_size": "large"})),
+            ("window_mode", json!({"bounds": [0, 0, 500, 800], "task": "12"})),
+            ("window_mode", json!({"bounds": {"left": 0, "top": 0, "right": 500, "bottom": 800}, "task": 12})),
+        ] {
+            assert_eq!(check_params(method, &p), Ok(()), "{method} {p}");
+        }
+        let dnd = &schema("system")["properties"]["dnd"];
+        assert!(dnd["enum"].as_array().is_some_and(|e| e.contains(&json!(true)) && e.contains(&json!("priority"))), "{dnd}");
+    }
+
     fn schema(method: &str) -> Value {
         input_schema(method).unwrap_or_else(|| panic!("{method} is a method"))
     }
@@ -1188,10 +1364,8 @@ mod tests {
         }
         // iOS-only methods keep `bundle_id` alone.
         assert!(schema("mem_history")["properties"].get("package").is_none());
-        // `open_url`'s `bundle_id` is iOS's (`route: app`): Android ignores it, so no alias.
-        let open_url = schema("open_url");
-        assert!(open_url["properties"].get("package").is_none());
-        assert_eq!(open_url["properties"]["bundle_id"]["description"], "iOS only");
+        // `open_url`'s `bundle_id` is both platforms' (#4472): the app that gets the link.
+        assert_eq!(schema("open_url")["required"], json!(["device", "url"]));
         assert_eq!(schema("launch")["required"], json!(["device", "bundle_id"]));
     }
 
@@ -1280,7 +1454,7 @@ mod tests {
         assert_eq!(schema("audio_route")["required"], json!(["device", "scope", "uid"]));
         let rotary = schema("rotary");
         assert_eq!(rotary["required"], json!(["device"]));
-        assert_eq!(rotary["properties"]["delta"]["description"], "Digital Crown units; iOS; give one of `ticks`, `delta`");
+        assert_eq!(rotary["properties"]["delta"]["description"], "Digital Crown units; iOS; give one of `ticks`, `delta`, `press`");
         assert_eq!(one_of("fold"), [["folded", "angle", "posture"]]);
         assert_eq!(one_of("console"), [["command", "commands"]]);
         assert_eq!(one_of("write"), [["text", "base64"]]);
@@ -1320,10 +1494,11 @@ mod tests {
         // required alone; each says it goes with the other.
         assert_eq!(schema("pointer")["required"], json!(["device", "x", "y"]));
         assert_eq!(schema("rotary")["required"], json!(["device"]));
-        assert_eq!(one_of("rotary"), [["ticks", "delta"]]);
-        assert_eq!(schema("rotary")["properties"]["ticks"]["description"], "give one of `ticks`, `delta`");
+        assert_eq!(one_of("rotary"), [["ticks", "delta", "press"]]);
+        assert_eq!(schema("rotary")["properties"]["ticks"]["description"], "give one of `ticks`, `delta`, `press`");
         let stylus = schema("stylus");
-        assert_eq!(stylus["required"], json!(["device", "x", "y"]));
+        assert_eq!(stylus["required"], json!(["device"]));
+        assert_eq!(one_of("stylus"), [["x", "points"]]);
         assert_eq!(
             (stylus["properties"]["button"]["type"].clone(), stylus["properties"]["pressure"]["type"].clone()),
             (json!("boolean"), json!("integer"))
@@ -1349,6 +1524,12 @@ mod tests {
             (Platform::Android, "method_trace") => text(crate::android_method_trace::options(p)),
             (Platform::Android, "profile_vm") => text(crate::android_vm_profile::options(p)),
             (Platform::Android, "touch_latency") => text(crate::touch_latency::Options::parse(p)),
+            (_, "build_app") => {
+                let mut p = p.clone();
+                p["project"] = json!("app.xcodeproj");
+                p["scheme"] = json!("App");
+                text(crate::build_app::options(&p))
+            }
             (Platform::Android, "host_test") => text(crate::host_test::options(p)),
             (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))
@@ -1365,6 +1546,11 @@ mod tests {
             (_, "a11y_tree") => text(crate::a11y::options(p)),
             (_, "a11y_element") => text(crate::a11y::check_display(p)),
             (_, "a11y_audit") => text(crate::a11y_audit::options(p)),
+            (_, "trace" | "trace_start") => {
+                let mut p = p.clone();
+                p["duration_s"] = json!(1);
+                text(crate::trace::options(method, platform, &p))
+            }
             (_, "signposts") => text(crate::signposts::options(p)),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "screenshot_compare") => text(crate::compare::shot_options(p)),
@@ -1378,6 +1564,7 @@ mod tests {
             (_, "frames") => text(crate::frames::window(p)),
             (_, m) if crate::scene_view::METHODS.contains(&m) => text(crate::scene_view::options(p)),
             (_, "plan_runs") => text(crate::plan_runs::parse(p)),
+            (_, "record_calls") => text(crate::record_calls::parse(p)),
             (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
             (_, "tooling_inventory") => text(crate::tooling::options(p)),
             (_, "tooling_check") => text(crate::tooling::check::options(p)),
@@ -1416,7 +1603,11 @@ mod tests {
                     crate::ios::startup_options(p).map(|(settle, timeout)| (kind.name(), runs, settle, timeout))
                 }))
             }
-            (_, "startup_time") => text(crate::startup::options(&with_app(p)).map(|(_, kind, runs)| (kind.name(), runs))),
+            (_, "startup_time") => {
+                text(crate::startup::options(&with_app(p)).and_then(|(_, kind, runs)| {
+                    crate::startup::android_setup(p, kind).map(|setup| (kind.name(), runs, format!("{setup:?}")))
+                }))
+            }
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]
@@ -1444,6 +1635,25 @@ mod tests {
                 p["for"] = json!("stable");
                 text(crate::wait_for::Request::parse(&p))
             }
+            (_, "notification") => {
+                let mut p = p.clone();
+                p["action"] = json!("find");
+                p["title"] = json!("Ada");
+                for k in ["button", "reply"] {
+                    p.as_object_mut().and_then(|o| o.remove(k));
+                }
+                text(crate::notification::Request::parse(&p))
+            }
+            (_, "nav_graph" | "explore") => text(crate::navigation::Request::parse(method, p)),
+            (_, "navigate_to") => {
+                let mut p = p.clone();
+                if p.get("via").is_none() && p.get("screen").is_none() {
+                    p["screen"] = json!("Home");
+                }
+                text(crate::navigation::Request::parse(method, &p))
+            }
+            (_, "share_sheet") => text(crate::share_sheet::Request::parse(p)),
+            (_, "session_open") => text(crate::session_broker::rules(p)),
             (_, "set_ui_state") => {
                 let mut p = p.clone();
                 p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);

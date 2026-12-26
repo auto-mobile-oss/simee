@@ -515,8 +515,10 @@ fn a_redacted_bundle_holds_no_home_directory_and_no_user_name_in_any_file() {
     assert_eq!(answer["omitted"], json!(["attachments/app.perfetto-trace"]));
     let files = files(&out, &id);
     assert!(files.len() >= 8, "{:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>());
+    // A Windows home as a JSON file holds it, its backslashes escaped.
+    let escaped = home.replace('\\', r"\\");
     for (name, data) in &files {
-        for path in [home.as_str(), "/Users/", "/home/"] {
+        for path in [home.as_str(), &escaped, "/Users/", "/home/"] {
             assert!(!contains(data, path), "{name} holds `{path}`: {}", String::from_utf8_lossy(data));
         }
         assert!(user_in_baseline || !contains(data, &user), "{name} names the user: {}", String::from_utf8_lossy(data));
@@ -531,5 +533,7 @@ fn a_redacted_bundle_holds_no_home_directory_and_no_user_name_in_any_file() {
     // With reveal the rows are as recorded.
     let raw = rig.root.join("raw.tar");
     export(&rig, &id, &raw, json!({"reveal": true})).unwrap();
-    assert!(contains(file(&self::files(&raw, &id), "events.jsonl"), &set));
+    // Read back as JSON, not as bytes: a Windows home (`HOME` is set in Git Bash) has backslashes, escaped in the file.
+    let raw = rows(file(&self::files(&raw, &id), "events.jsonl"));
+    assert!(raw.iter().any(|r| r["type"] == "tap" && r["args"]["set"] == json!(set)), "{raw:?}");
 }

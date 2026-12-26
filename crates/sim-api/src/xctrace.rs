@@ -5,11 +5,13 @@
 //! Every run has a deadline, because a recording that never finishes saving is a known failure
 //! (Xcode 26.6 on an iOS 26.5 simulator; and one of three host recordings with Xcode 27.2 was still
 //! "Stopping recording" after 170 s). Past it the tool's process group is killed and the call
-//! fails saying so. `ui_updates`' source `instruments` is the first user; trace capture (#668) can
-//! use [`Xctrace::record`] and [`Xctrace::export`] as they are.
+//! fails saying so. `ui_updates`' source `instruments` records with [`Xctrace::record`]; an
+//! on-demand trace (#668, `trace.rs`) is a [`Recording`], which its caller ends.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use sim_trace::agtrace::Summary;
 use sim_trace::xctrace::{self, SWIFTUI_GROUPS, SWIFTUI_TEMPLATE, SWIFTUI_UPDATES, Version};
@@ -75,7 +77,7 @@ impl Xctrace {
             }
         })?;
         if out.code != Some(0) || !output.exists() {
-            return Err(format!("xctrace record failed ({}): {}", code(&out), said(&out)));
+            return Err(format!("xctrace record failed ({}): {}", code(out.code), said(&out)));
         }
         Ok(())
     }
@@ -90,27 +92,126 @@ impl Xctrace {
         self.export_bounded(trace, schema, u64::MAX)
     }
 
-    /// [`Xctrace::export`], refusing an export over `max_bytes` before it is read into memory. The
-    /// export is written to a name of its own, so two reads of one recording don't share a file.
+    /// [`Xctrace::export`], refusing an export over `max_bytes` before it is read into memory.
     pub fn export_bounded(&self, trace: &Path, schema: &str, max_bytes: u64) -> Result<String, String> {
+        self.export_to(trace, schema, |xml| {
+            let len = std::fs::metadata(xml).map_err(|e| e.to_string())?.len();
+            if len > max_bytes {
+                return Err(format!("xctrace's export of `{schema}` is {} MiB, over the {} MiB {OVER_CAP}", len >> 20, max_bytes >> 20));
+            }
+            std::fs::read_to_string(xml).map_err(|e| format!("xctrace's export of `{schema}`: {e}"))
+        })
+    }
+
+    /// Exports the table `schema` of `trace` to a file, hands it to `read` and removes it. The file
+    /// has a name of its own, so two reads of one recording don't share it.
+    pub fn export_to<T>(&self, trace: &Path, schema: &str, read: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let xml = trace.with_extension(format!("{schema}.{}-{n}.xml", std::process::id()));
         let args = xctrace::export_args(&trace.display().to_string(), schema, &xml.display().to_string());
-        let out = self.run(&args, EXPORT_TIMEOUT);
-        let size = std::fs::metadata(&xml).map(|m| m.len());
-        let text = match (&size, max_bytes) {
-            (Ok(len), max) if *len > max => {
-                let _ = std::fs::remove_file(&xml);
-                return Err(format!("xctrace's export of `{schema}` is {} MiB, over the {} MiB {OVER_CAP}", len >> 20, max >> 20));
-            }
-            _ => std::fs::read_to_string(&xml),
-        };
+        let answer = self.run(&args, EXPORT_TIMEOUT).and_then(|out| match out.code {
+            Some(0) if xml.is_file() => read(&xml),
+            _ => Err(format!("xctrace export of `{schema}` failed ({}): {}", code(out.code), said(&out))),
+        });
         let _ = std::fs::remove_file(&xml);
-        let out = out?;
-        match (out.code, text) {
-            (Some(0), Ok(text)) => Ok(text),
-            _ => Err(format!("xctrace export of `{schema}` failed ({}): {}", code(&out), said(&out))),
+        answer
+    }
+
+    /// Starts a recording with `args` ([`xctrace::template_record_args`]) that ends by itself after
+    /// `limit`, and returns once `xctrace` says it records. What it prints goes to `log`.
+    /// `canceled` is asked while it starts: a canceled or failed start leaves no `xctrace`.
+    pub fn start(&self, args: &[String], limit: Duration, log: &Path, canceled: &dyn Fn() -> bool) -> Result<Recording, String> {
+        let file = std::fs::File::create(log).map_err(|e| format!("{}: {e}", log.display()))?;
+        let errors = file.try_clone().map_err(|e| format!("{}: {e}", log.display()))?;
+        let mut command = Command::new(&self.program);
+        command.args(&self.prefix).args(args).stdin(Stdio::null()).stdout(file).stderr(errors);
+        let (child, group) = crate::procgroup::spawn(&mut command).map_err(|e| format!("starting xctrace: {e}"))?;
+        let mut recording = Recording { child, group, log: log.to_owned(), ends: Instant::now() + limit, exited: None };
+        let deadline = Instant::now() + START_TIMEOUT;
+        loop {
+            let printed = recording.printed();
+            if ["Ctrl-C to stop", "Starting recording"].iter().any(|t| printed.contains(t)) {
+                recording.ends = Instant::now() + limit;
+                return Ok(recording);
+            }
+            if let Some(status) = recording.poll()? {
+                return Err(format!("xctrace record failed ({}): {}", code(status.code()), last_line(&printed)));
+            }
+            if canceled() {
+                return Err("the trace was canceled while xctrace was starting".into());
+            }
+            if Instant::now() > deadline {
+                return Err(format!("xctrace didn't start recording within {} s: {}", START_TIMEOUT.as_secs(), last_line(&printed)));
+            }
+            sleep(POLL);
+        }
+    }
+}
+
+/// How long `xctrace` may take from its start to recording: AutoMobile's.
+const START_TIMEOUT: Duration = Duration::from_secs(60);
+const POLL: Duration = Duration::from_millis(50);
+
+/// A recording under way. Dropping it kills `xctrace` (its own process group, by the id it was
+/// started with) and waits for it, so none is left whichever way a trace ends.
+#[derive(Debug)]
+pub struct Recording {
+    child: Child,
+    group: crate::procgroup::Group,
+    log: PathBuf,
+    /// When its own time limit ends it.
+    ends: Instant,
+    exited: Option<std::process::ExitStatus>,
+}
+
+impl Recording {
+    fn poll(&mut self) -> Result<Option<std::process::ExitStatus>, String> {
+        if self.exited.is_none() {
+            self.exited = self.child.try_wait().map_err(|e| format!("waiting for xctrace: {e}"))?;
+        }
+        Ok(self.exited)
+    }
+
+    fn printed(&self) -> String {
+        String::from_utf8_lossy(&std::fs::read(&self.log).unwrap_or_default()).into_owned()
+    }
+
+    /// Ends the recording, waits until it is saved as `output`, and answers what `xctrace`
+    /// complained of when it saved a trace and still exited with an error.
+    pub fn finish(mut self, output: &Path, canceled: &dyn Fn() -> bool) -> Result<Option<String>, String> {
+        // One about to end by itself isn't interrupted: a second stop while it saves would lose it.
+        if self.poll()?.is_none() && Instant::now() + Duration::from_secs(1) < self.ends {
+            self.group.interrupt();
+        }
+        let deadline = Instant::now().max(self.ends) + SAVE_TIMEOUT;
+        let status = loop {
+            if let Some(status) = self.poll()? {
+                break status;
+            }
+            if canceled() {
+                return Err("the trace was canceled while xctrace was saving it".into());
+            }
+            if Instant::now() > deadline {
+                return Err(format!("xctrace didn't finish saving the trace within {} s and was stopped", SAVE_TIMEOUT.as_secs()));
+            }
+            sleep(POLL);
+        };
+        let printed = self.printed();
+        match (status.success(), output.exists()) {
+            (true, true) => Ok(None),
+            (false, true) => Ok(Some(format!("xctrace ended with an error ({}): {}", code(status.code()), last_line(&printed)))),
+            (_, false) => Err(format!("xctrace saved no trace ({}): {}", code(status.code()), last_line(&printed))),
+        }
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        // A reaped leader's id may be another group's by now.
+        if self.exited.is_none() {
+            self.group.kill();
+            let _ = self.child.wait();
         }
     }
 }
@@ -118,14 +219,17 @@ impl Xctrace {
 /// The end of the message that refuses an export over the cap.
 const OVER_CAP: &str = "a query reads";
 
-fn code(out: &memtools::Output) -> String {
-    out.code.map_or_else(|| "a signal".to_owned(), |c| format!("exit {c}"))
+fn code(code: Option<i32>) -> String {
+    code.map_or_else(|| "a signal".to_owned(), |c| format!("exit {c}"))
+}
+
+fn last_line(text: &str) -> &str {
+    text.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("no output")
 }
 
 /// The tool's last line of complaint.
-fn said(out: &memtools::Output) -> String {
-    let line = |text: &str| text.lines().map(str::trim).rfind(|l| !l.is_empty()).map(str::to_owned);
-    line(&out.stderr).or_else(|| line(&out.stdout)).unwrap_or_else(|| "no output".to_owned())
+fn said(out: &memtools::Output) -> &str {
+    last_line(if out.stderr.trim().is_empty() { &out.stdout } else { &out.stderr })
 }
 
 /// Where a recording is kept while it is read: a new directory under the host's temporary one.

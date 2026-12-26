@@ -8,6 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::liveness::Lapse;
+
 /// A `releasing` lease resumed this many times is not resumed again. Tied to
 /// `docs/specs/BrokerLeaseNoResumeBudget.cfg`, the model check that shows the loop without it.
 pub const MAX_RESUMES: u32 = 3;
@@ -45,6 +47,7 @@ pub enum ReleaseOutcome {
     SessionClose,
     OwnerLapsed,
     OwnerExited,
+    IdleTimeout,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +85,8 @@ pub enum Liveness {
     Ttl { expires_at: u64 },
     /// Ends when its holder is gone.
     Connection { holder_alive: bool },
+    /// A session's (#5119): ends when `liveness::lapse` says so.
+    Session { lapse: Option<Lapse> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,6 +291,8 @@ fn decide_lease(lease: &LeaseRow, device: Option<&DeviceRow>, now: u64, out: &mu
     let outcome = match lease.liveness {
         Liveness::Ttl { expires_at } if expires_at <= now => ReleaseOutcome::OwnerLapsed,
         Liveness::Connection { holder_alive: false } => ReleaseOutcome::OwnerExited,
+        Liveness::Session { lapse: Some(Lapse::Idle) } => ReleaseOutcome::IdleTimeout,
+        Liveness::Session { lapse: Some(Lapse::OwnerGone) } => ReleaseOutcome::OwnerLapsed,
         _ => return,
     };
     out.push(Action::BeginRelease { lease: lease.id.clone(), outcome });

@@ -46,7 +46,7 @@ impl Rig {
     fn draining(toolsets: Toolsets, wrap: impl FnOnce(Arc<Fake>) -> Arc<dyn Backend>, safety: Arc<Safety>, drain: Arc<Drain>) -> Rig {
         let fake = Arc::new(Fake::with_devices());
         let backend = wrap(fake.clone());
-        let timing = Timing { watch: Pace::uniform(Duration::from_millis(20)), heartbeat: Duration::from_millis(40) };
+        let timing = Timing { watch: Pace::uniform(Duration::from_millis(20)), heartbeat: Duration::from_millis(40), ..Timing::default() };
         let (tx, rx) = channel::<String>();
         let tx = Mutex::new(tx);
         let sink: Sink = Arc::new(move |line| drop(tx.lock().expect("tx").send(line)));
@@ -154,7 +154,7 @@ fn discover_says_what_the_server_offers() {
     let result = &response["result"];
     assert_eq!((result["resultType"].clone(), result["supportedVersions"][0].clone()), (json!("complete"), json!(MODERN)));
     assert_eq!(result["supportedVersions"].as_array().map(Vec::len), Some(1 + LEGACY.len()));
-    assert_eq!(result["capabilities"]["tools"], json!({}));
+    assert_eq!(result["capabilities"]["tools"], json!({"listChanged": true}));
     assert_eq!(result["capabilities"]["resources"], json!({"subscribe": true, "listChanged": true}));
     assert_eq!(result["capabilities"]["extensions"][EXT_TASKS], json!({}));
     assert_eq!(result["_meta"][META_SERVER_INFO]["name"], "simee");
@@ -195,7 +195,7 @@ fn tools_list_has_a_tool_for_every_method() {
     for (method, ..) in METHODS {
         assert!(tools.iter().any(|t| t["name"] == *method), "no tool for `{method}`");
     }
-    assert_eq!(tools.len(), METHODS.len() + 1);
+    assert_eq!(tools.len(), METHODS.len() + 2, "the table, `set_tool_enabled` and the view");
     assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object" && t["description"].is_string()));
     assert_eq!(response["result"]["resultType"], "complete");
     assert_eq!(response["result"]["cacheScope"], "private");
@@ -305,6 +305,9 @@ fn resources_are_listed_and_read() {
             "screenshot",
             "logs",
             "network",
+            "network-errors",
+            "network-slow",
+            "network-stats",
             "apps",
             "app",
             "tree",
@@ -314,6 +317,7 @@ fn resources_are_listed_and_read() {
             "prefs-store",
             "sdk-events",
             "db-query",
+            "prototype-icons",
             "output"
         ]
     );
@@ -726,8 +730,11 @@ fn listening_acknowledges_first_then_sends_what_changed() {
     let ack = rig.next_message().expect("acknowledgement");
     assert_eq!(ack["method"], "notifications/subscriptions/acknowledged");
     assert_eq!(ack["params"]["_meta"][META_SUBSCRIPTION], id);
-    // Only what the server will send: the tools list never changes, and the foreign URI isn't ours.
-    assert_eq!(ack["params"]["notifications"], json!({"resourcesListChanged": true, "resourceSubscriptions": ["simee://devices/phone"]}));
+    // Only what the server will send: the foreign URI isn't ours.
+    assert_eq!(
+        ack["params"]["notifications"],
+        json!({"resourcesListChanged": true, "toolsListChanged": true, "resourceSubscriptions": ["simee://devices/phone"]})
+    );
     rig.until_read("info");
     rig.until_read("devices");
     rig.fake.answer("info", Ok(json!({"state": "Booted"})));
@@ -888,7 +895,7 @@ fn an_older_client_opens_with_initialize_and_is_served_in_its_shape() {
     // Requests carry no `_meta` now; results are the older shape.
     let id = rig.send_raw("tools/list", json!({}));
     let tools = rig.response(id);
-    assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(METHODS.len() + 1));
+    assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(METHODS.len() + 2));
     assert_eq!(tools["result"].get("ttlMs"), None);
     let id = rig.send_raw("tools/call", json!({"name": "devices", "arguments": {}}));
     let devices = rig.response(id);

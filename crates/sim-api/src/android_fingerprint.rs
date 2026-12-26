@@ -13,7 +13,7 @@
 
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use sim_a11y::A11yNode;
 use sim_android::apps::Adb;
 use sim_android::{Android, Device};
@@ -69,6 +69,57 @@ pub(crate) fn enroll(android: &Android, d: &Device, p: &Value) -> Result<Value, 
     let plan = plan(p)?;
     let adb = d.adb(android)?;
     run(&mut OverAdb { adb: &adb, sensor: d, start: Instant::now(), sleep: std::thread::sleep }, &plan)
+}
+
+/// How many fingerprints user 0 has.
+fn count(guest: &impl Guest) -> Result<u64, String> {
+    let (_, out) = guest.sh(COUNT_COMMAND, COMMAND_LIMIT)?;
+    fingerprint_enroll::enrolled_count(&out, 0)
+        .ok_or_else(|| "`dumpsys fingerprint` gave no enrolled count: this image may have no fingerprint sensor".into())
+}
+
+/// `biometric {action: "status"}` (#4785): what is enrolled; changes nothing.
+pub(crate) fn status(android: &Android, d: &Device) -> Result<Value, String> {
+    let n = count(&d.adb(android)?)?;
+    Ok(json!({"action": "status", "enrolled": n > 0, "enrolled_count": n}))
+}
+
+/// `biometric {action: "unenroll"}` (#4785), as AutoMobile does it: the system drops every
+/// fingerprint when the screen lock goes, so the lock is cleared with `pin` and the same PIN set
+/// again. With none enrolled the lock isn't touched.
+pub(crate) fn unenroll(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
+    let pin = str_param(p, "pin").ok_or("give `pin`, the screen lock's PIN: the fingerprints go when the lock is cleared and set again")?;
+    sim_core::wake_unlock::Pin::parse(pin)?;
+    let adb = d.adb(android)?;
+    unenroll_over(&adb, pin, |lock| crate::android_screen_lock::call(android, d, &lock).map(drop), std::thread::sleep)
+}
+
+fn unenroll_over(
+    guest: &impl Guest,
+    pin: &str,
+    mut lock: impl FnMut(Value) -> Result<(), String>,
+    sleep: fn(Duration),
+) -> Result<Value, String> {
+    let answer = |before: u64, already: bool| json!({"action": "unenroll", "enrolled": false, "enrolled_before": before, "enrolled_count": 0, "already": already});
+    let before = count(guest)?;
+    if before == 0 {
+        return Ok(answer(0, true));
+    }
+    lock(json!({"none": true, "old": pin}))?;
+    // The fingerprint service hears of the lock's end a moment later.
+    let mut left = count(guest);
+    for _ in 0..20 {
+        if left == Ok(0) {
+            break;
+        }
+        sleep(Duration::from_millis(500));
+        left = count(guest);
+    }
+    lock(json!({"pin": pin})).map_err(|e| format!("the screen lock was cleared, but setting its PIN again failed: {e}"))?;
+    match left? {
+        0 => Ok(answer(before, false)),
+        n => Err(format!("{n} of {before} fingerprints are still enrolled 10 s after the screen lock was cleared (its PIN is set again)")),
+    }
 }
 
 /// The sensor: the console's `finger touch` then `finger remove`.
@@ -290,6 +341,48 @@ mod tests {
         let mut e = OverAdb { adb: &phone, sensor: &phone, start: Instant::now(), sleep: |_| {} };
         let out = run(&mut e, &plan).expect("enrolled");
         assert_eq!((out["enrolled"].as_bool(), out["enrolled_count"].as_u64(), out["finger_id"].as_u64()), (Some(true), Some(2), Some(2)));
+    }
+
+    /// #4785: every finger goes with the screen lock, whose PIN is set again.
+    #[test]
+    fn unenroll_clears_the_lock_and_sets_the_same_pin_again() {
+        struct Lock(RefCell<Vec<Value>>, u32);
+        impl Guest for Lock {
+            fn sh(&self, line: &str, _: Duration) -> Result<(bool, String), String> {
+                assert_eq!(line, COUNT_COMMAND);
+                // Gone once the lock is, when this guest drops them at all.
+                let n = if self.0.borrow().is_empty() || self.1 > 5 { self.1 } else { 0 };
+                Ok((true, format!("{{\"prints\":[{{\"id\":0,\"count\":{n}}}]}}\n")))
+            }
+            fn sh_unlisted(&self, _: &str, _: Duration) -> Result<(bool, String), String> {
+                Err("nothing is typed".into())
+            }
+        }
+        let go = |guest: &Lock| {
+            super::unenroll_over(
+                guest,
+                "4821",
+                |l| {
+                    guest.0.borrow_mut().push(l);
+                    Ok(())
+                },
+                |_| {},
+            )
+        };
+        let phone = Lock(RefCell::default(), 2);
+        let out = go(&phone).expect("removed");
+        assert_eq!(
+            (out["enrolled_before"].as_u64(), out["enrolled_count"].as_u64(), out["already"].as_bool()),
+            (Some(2), Some(0), Some(false))
+        );
+        assert!(!out.to_string().contains("4821"));
+        assert_eq!(*phone.0.borrow(), [json!({"none": true, "old": "4821"}), json!({"pin": "4821"})]);
+        let bare = Lock(RefCell::default(), 0);
+        assert_eq!(go(&bare).expect("none")["already"], true);
+        assert!(bare.0.borrow().is_empty(), "the lock wasn't touched");
+        let stuck = Lock(RefCell::default(), 6);
+        assert!(go(&stuck).expect_err("stuck").contains("6 of 6 fingerprints are still enrolled"));
+        assert_eq!(stuck.0.borrow().len(), 2, "the PIN is back all the same");
     }
 
     #[test]

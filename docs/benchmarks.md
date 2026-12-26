@@ -47,7 +47,7 @@ recoverable from what was recorded, or they need something the repository doesn'
 | [Idle host CPU, the NAT](#idle-host-cpu) | 5.9% of a core | not measured | M3 Max, 2026-11-25 | `scripts/bench/android-net.sh --mode idle` |
 | [NAT throughput](#idle-host-cpu) | 610 MB/s up, 2.1 GB/s down | not measured | M3 Max, 2026-11-25 | `scripts/bench/android-net.sh --mode throughput` |
 | [Frame pacing](#frame-pacing) | 0% / 0.25% janky | SDK emulator 5.6% / 6.2% | M3 Max, 2026-11-25 | `scripts/bench/android-frames.sh --device tablet\|phone` |
-| [Software mode on KVM, API 36 x86_64](#android-software-mode-on-kvm-githubs-x86_64-runner) | 28.8 s cold, 16.6 s warm, 2.27 GB | SDK emulator 37.3.10 30.3 s, 19.2 s, 3.00 GB | GitHub `ubuntu-latest` VM (4-vCPU Xeon 8573C), 2026-11-27 | `scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320` |
+| [Software mode on KVM, API 36 x86_64](#android-software-mode-on-kvm-githubs-x86_64-runner) (emu on its QEMU board, not today's default) | 28.8 s cold, 16.6 s warm, 2.27 GB | SDK emulator 37.3.10 30.3 s, 19.2 s, 3.00 GB | GitHub `ubuntu-latest` VM (4-vCPU Xeon 8573C), 2026-11-27 | `EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320` |
 | [Software mode, CPU model](#android-software-mode-linux-without-kvm) | zygote 49.4 s | | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "tcg:…"` |
 | [Software mode, boot](#boot-to-sysboot_completed-with-emus-devices) | 168 s, 0.75 cores idle | SDK emulator `-accel off` 2302 s, 1.09 cores | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "emu stock"` |
 | [Software mode, `emu -avd`](#software-mode-through-emu--avd) | 161 s, tap 60.8 ms, screenshot 36.9 ms | SDK emulator unusable | 4-vCPU Xeon VM, 2026-11-26 | `android-frames.sh`, `api-steps.sh --android` |
@@ -59,7 +59,7 @@ recoverable from what was recorded, or they need something the repository doesn'
 | [iOS farm, default and slim](#ios-simee-against-simctl) | slim: 8 of 8 in 392 s, 1158 MB | simee default profile: 5 of 8, 2176 MB | M3 Max, 2026-11-24 | `scripts/bench/ios-farm.sh` |
 | [iOS settle, slim profile](#ios-simee-against-simctl) | 4 clones in 43 s | simee before: 229 s | M3 Max, 2026-11-26/27 | `scripts/bench/ios-settle.sh`, `ios-farm.sh` |
 | [iOS slim profile, 62 or 74 jobs](#ios-the-slim-profiles-jobs-62-against-74) | 20.1 s settled | simee, 62-job profile: 33.2 s | M3 Max, 2026-11-27 | `scripts/bench/ios-settle.sh --baseline …` |
-| [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms (60 ms hold, the old default; 12.6 ms in the next input row), screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
+| [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms (60 ms hold, the old default), screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
 | [Screenshot as a command](#ios-simee-against-simctl) | 36 ms via `simee serve` | `simctl io screenshot` 601 ms | M3 Max, 2026-11-26 | `scripts/bench/ios-command.sh` |
 | [Screenshot as a command, Android](#screenshot-as-a-command-android) | 20.1 ms via `simee serve`, 18.3 ms in its own process | SDK emulator `adb exec-out screencap` 562.7 ms | M3 Max, 2026-12-07 | `scripts/bench/android-command.sh --rounds 5 --calls 10` |
 | [Frame pacing, iOS](#frame-pacing-ios) | 7.5% janky (home-screen swipes, iPhone 17, iOS 27.2) | none: Xcode 27 ships no Simulator.app | M3 Max, 2026-12-07 | `scripts/bench/ios-frames.sh --rounds 5 --runs 3 --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-2` |
@@ -70,7 +70,7 @@ recoverable from what was recorded, or they need something the repository doesn'
 | [Android device resolution](#android-device-resolution) | exact name 0.14 ms, `booted` 0.39 ms (kept); one-shot call 6.7 ms | simee before: 0.25, 2.02 ms; 21 ms | 4-vCPU Xeon VM (Linux), 2026-11-28 | `scripts/bench/android-resolve.py --baseline …` |
 | [Introspection](#introspection-processes-connections-kill-network_state) | 2.5–3.5 ms | `ps`/`lsof`/`kill`: 126–191 ms | M3 Max, 2026-11-27 | `ios-api.py --suite introspection` |
 | [iPad pointer click](#ipad-pointer-click) | 408 ms later click | simee before: 3641 ms | M3 Max, 2026-11-27 | `ios-api.py --suite pointer` (timings) |
-| [iOS input defaults](#ios-input-defaults) | tap 12.6 ms, type 20 chars 121 ms | simee before: 64.5, 749 ms | M3 Max, 2026-11-27 | `ios-api.py --suite input` (timings) |
+| [iOS input defaults](#ios-input-defaults) | tap 12.6 ms (10 ms hold; the default is 40 ms since 2026-12-24, not timed again), type 20 chars 121 ms | simee before: 64.5, 749 ms | M3 Max, 2026-11-27 | `ios-api.py --suite input` (timings) |
 | [iOS app preferences](#ios-app-preferences) | read 0.11 ms | | M3 Max, 2026-11-27 | `ios-api.py --suite prefs` (reads) |
 | [iOS memory tools](#ios-memory-tools) | `mem_vmmap` 0.60 s … `mem_leaks` 2.30 s | | M3 Max, 2026-11-27 | `ios-api.py --suite mem` |
 | [Desktop: Metal against wgpu](#desktop-runes-native-metal-backend-against-wgpu) | | | M3 Max, 2026-11-27 | no script (below) |
@@ -318,8 +318,12 @@ refused as noisy (p99 spread from two early runs), and is not used.
 
 ## Android: software mode on KVM (GitHub's x86_64 runner)
 
-Software mode with QEMU on the host's KVM (`-accel kvm -cpu host`, chosen automatically when
-`/dev/kvm` is usable) against the SDK emulator 37.3.10 on the same KVM, on a GitHub-hosted
+This is emu's QEMU board, not what emu runs on KVM today. Since #4826 that is simee's own x86 board,
+which has no publishable numbers yet ([benchmarks-pending.md](benchmarks-pending.md));
+`EMU_X86_BOARD=qemu` picks the board measured here.
+
+Software mode with QEMU on the host's KVM (`-accel kvm -cpu host`, the default there at the time)
+against the SDK emulator 37.3.10 on the same KVM, on a GitHub-hosted
 `ubuntu-latest` runner: a VM with 4 vCPUs of a Xeon Platinum 8573C and 15.6 GB, Ubuntu 26.04
 (kernel 7.0, Azure), 2026-11-27, simee 4605415. API 36 `default` x86_64 image, 720x1280@320, 4
 vCPUs and 2 GB per AVD, a new AVD each round (`-no-golden`), the arms' order alternating, medians
@@ -327,10 +331,10 @@ of 3 rounds ([run 46070750188](https://github.com/auto-mobile-oss/simee/actions/
 `Software mode` workflow's kvm leg; a manual or main run repeats it):
 
 ```bash
-scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320
+EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320
 ```
 
-| Measure | emu | SDK emulator 37.3.10 |
+| Measure | emu (QEMU board) | SDK emulator 37.3.10 |
 | --- | --- | --- |
 | cold: launch until sys.boot_completed, s | **28.8** (28.8, 29.3, 28.3) | 30.3 (30.7, 30.3, 28.9) |
 | cold: launch until adb lists the device, s | **16.7** (16.7, 17.1, 16.7) | 19.2 (19.9, 19.2, 18.7) |
@@ -904,7 +908,7 @@ host also held 48 AVDs and 100 simulators):
 
 | Measure | before | after |
 | --- | --- | --- |
-| tap (holds 60 ms, the default then; [iOS input defaults](#ios-input-defaults) has the current 12.6 ms) | 137.5 ms | 63.4 ms |
+| tap (holds 60 ms, the default then; [iOS input defaults](#ios-input-defaults) has the later ones) | 137.5 ms | 63.4 ms |
 | screenshot, PNG written to a file | 99.7 ms | 24.5 ms |
 | screenshot, base64 in the reply | 107.8 ms | 34.8 ms |
 | tap, then screenshot to a file | 241.2 ms | 88.9 ms |
@@ -1277,7 +1281,26 @@ booting):
 | `aaabbb` | 10/10 | 10/10 |
 | `Mississippi` | 10/10 | 10/10 |
 
-The defaults are now a 10 ms `tap` hold, a 10 ms hold for `button` `home` and `lock` on an iPhone
+A `UISwitch` was not in that app, and it ignores a touch that begins and ends within one display
+frame. Taps on a `UISwitch` in a UIKit test app that logs its touches and value changes (iPhone 17,
+iOS 27.2, 2026-12-24, M3 Max, macOS 26.6; two runs with the holds taken in turn, at 1-minute load
+256 and 221 from other work; the app is not in the repository, so no script):
+
+| Hold | switch flipped, first run | second run |
+| --- | --- | --- |
+| 0 ms | 0/25 | |
+| 10 ms (the default until then) | 14/25 | |
+| 17 ms | 21/25 | |
+| 20 ms | 20/25 | |
+| 25 ms | 23/25 | 60/60 |
+| 34 ms | 25/25 | 60/60 |
+| 40 ms | | 60/60 |
+| 50 ms | 25/25 | |
+
+So `tap` holds 40 ms by default since 2026-12-24, two frames and a margin; `hold_ms: 10` still
+gives the shorter tap. The timings below are from the 10 ms hold.
+
+The defaults chosen on 2026-11-27 were a 10 ms `tap` hold, a 10 ms hold for `button` `home` and `lock` on an iPhone
 or iPad (every other button, Apple TV and Apple Watch keep 80 ms: not measured), and a key report
 every 3 ms for `type` and `key`,
 sent against deadlines from the first. 10 ms and 3 ms leave a margin over the shortest holds and
@@ -1290,7 +1313,7 @@ target dir) and after against the same device back to back:
 
 | Call | before, quiet | after, quiet | before, loaded | after, loaded |
 | --- | --- | --- | --- | --- |
-| `tap` (default hold) | 64.5 ms | 12.6 ms | 65.0 ms | 12.9 ms |
+| `tap` (default hold, then 10 ms) | 64.5 ms | 12.6 ms | 65.0 ms | 12.9 ms |
 | `button home` (default hold) | 84.1 ms | 13.6 ms | 89.0 ms | 13.9 ms |
 | `key` | 37.0 ms | 6.9 ms | 38.3 ms | 8.0 ms |
 | `type`, 10 characters | 375.8 ms | 61.2 ms | 395.0 ms | 61.4 ms |
@@ -1304,8 +1327,8 @@ the call ends one sample step (17 ms) after the last move, when the finger lifts
 
 ## Desktop: Rune's native Metal backend against wgpu
 
-What the desktop window costs on wgpu's Metal backend (`SIMEE_GPU_BACKEND=wgpu`) against Rune's
-native Metal backend, the default. Both draw the 3D device view since anomalyco/rune#2563 (#193);
+What the desktop window cost on wgpu's Metal backend against Rune's native Metal backend, the
+default. Rune has since retired wgpu, so the comparison can't be run again (#3613). Both drew the 3D device view since anomalyco/rune#2563 (#193);
 its headless cost on each is in [desktop.md](desktop.md#3d-device-view). The flat view is the same in
 both. Apple M3 Max (Mac15,9, 16 CPUs), macOS 26.6.2, Rune `f6f6e04`, 2026-11-27. Each value is the
 median of 5 runs per backend, run alternately (metal then wgpu, then wgpu then metal). The 1-minute
@@ -1690,7 +1713,10 @@ launch time:
   Cold is `am start -W -S` (the app is stopped first). Warm is Back, then a start: the activity is
   gone and the process lives. Hot is Home, then a start. Each key gets 0.7 s to settle before the
   timed start. `LaunchState` (`COLD`, `WARM`, `HOT`) is checked against the kind asked for, and a
-  start that was another kind is dropped, not averaged in.
+  start that was another kind is dropped, not averaged in. `fully_drawn: true` adds the time to the app's
+  `reportFullyDrawn()`, from ActivityManager's `Fully drawn` line, which only an app that calls it logs.
+  `compilation` runs `cmd package compile -m <filter> -f` first, and `drop_caches` writes
+  `/proc/sys/vm/drop_caches` as root after stopping the app: without it a repeated cold start reads the APK from memory.
 - **iOS: content ready, not the screen.** The time from the `launch` call to FrontBoard's
   `scene content state changed: ready` for the app's scene, which SpringBoard logs once the app
   has committed its first frame to it. An in-device `log stream` (ndjson) carries the line; its
@@ -1807,8 +1833,7 @@ python3 -I scripts/bench/summarize.py check bench/results/environment-*.host.jso
 
 Run it as root or with passwordless `sudo` so the gate can read `powermetrics` (bench-protocol.md).
 Check the note under the table: it names the adapter, and must say `timestamps` (without timestamp
-queries there is no GPU time). The desktop's default macOS backend is native Metal; run it again
-with `SIMEE_GPU_BACKEND=wgpu` in the environment for the wgpu row. A publishable result's GPU time
+queries there is no GPU time). The desktop's macOS backend is native Metal. A publishable result's GPU time
 p50 and p95 per quality level replace "Environment effects at 60 fps or more" under "Not yet
 measured", with the date, the Mac and the command.
 

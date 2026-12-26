@@ -34,13 +34,15 @@ here.
 
 `prototype-agent` is AutoMobile's injectable simulator prototype agent (#2528), imported from
 `ios/prototype-agent` at the same commit, `c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (unchanged at
-upstream's `main` of 2026-12-11). Only what the dylib is built from is here, unchanged:
+upstream's `main` of 2026-12-11). What the dylib is built from is here, unchanged except for the fixes
+under "Changes from upstream", with simee's own unit tests:
 
 | Path | Role |
 | --- | --- |
 | `Sources/AutoMobilePrototypeAgent` | the UIKit and SwiftUI half and `Loader.c`, the load-time constructor that starts the agent |
 | `Sources/AutoMobilePrototypeAgentCore` | the UIKit-free core: spec decoding, conditions, the session, the wire protocol and its handshake |
 | `Sources/PrivacyInfo.xcprivacy` | the privacy manifest |
+| `Package.swift`, `BUILD.bazel`, `Tests/` | simee's: the core as a library and its unit tests on the Mac (#4059), run with the runner's |
 | `Shaders/PrototypeEffects.metal` | the effect presets, compiled to a metallib and embedded in the dylib as base64 |
 
 `scripts/ondevice-build.sh ios:prototype-agent` builds it as upstream's
@@ -51,8 +53,8 @@ this host's architecture and the iOS 17 simulator, `-warnings-as-errors`, ad-hoc
 `AUTOMOBILE_PROTOTYPE_PORT` and `AUTOMOBILE_PROTOTYPE_TOKEN`, as AutoMobile's
 `prototypeAgentInjection.ts` does through `SIMCTL_CHILD_` variables.
 
-Not imported: `Package.swift` and `Tests/` (the SwiftPM core's unit tests read fixtures from
-AutoMobile's repository root, `test/fixtures/prototype-spec` and `schemas/`, which are not here),
+Not imported: upstream's `Package.swift` and `Tests/` (they read fixtures from AutoMobile's repository
+root, not all of which are here),
 `Goldens/`, the viewers (`ProtoViewer/`, `Viewer/`), `Sources/AutoMobilePrototypeSPM`, `Fixtures/`,
 `api/` and `ICON-SYMBOLS.md`.
 
@@ -97,6 +99,15 @@ contributors, so the imported tree stays Apache-2.0 under `ondevice/android/LICE
   verified, not the exact direction asked for; the watch runner puts system alerts after the
   app's views and marks the app nodes an alert covers occluded. A watch swipe with a partial `distance`
   stays upstream's slow drag (0.3 s, then held), which scrolls without a fling.
+- #4059, the prototype agent: a map fits the shorter way around the antimeridian; a repeated map's marker
+  taps and web view's navigation handlers bind their row; effects that sample pixels are left out over a
+  map or web view; storage errors are logged by domain and code, never with a stored value; every battery
+  source shares one hold on battery monitoring; upload bodies resolve generated values; a validator refuses
+  `lastGenerated` in a platform callback with no `generate` of its own; a `setState` read of the notification
+  authorization needs only the permissions capability; `notifications.dismissed` and
+  `notifications.scheduledFired` are sent; a completion event counts the calls its follow-ups start; a
+  channel effect applies whole or not at all, and its headers are text; and the first permissions pass
+  reports a change since the baseline.
 - AutoMobile's other iOS projects (`XCTestRunner`, the network shaper, the CarPlay and HID helpers)
   are not part of this import; the runner does not depend on them.
 - The build is `scripts/ondevice-build.sh`, unsigned (`CODE_SIGNING_ALLOWED=NO`) like upstream's

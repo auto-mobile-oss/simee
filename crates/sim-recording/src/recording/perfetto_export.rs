@@ -18,6 +18,8 @@
 //!   and `F` line.
 //! - `perf <metric>`: a counter track per metric of the perf samples, its unit (from the metric's
 //!   name) as the counter's `unit_name`.
+//! - `signposts pid <n>`: the intervals and events of a signpost collection attached to the
+//!   recording (#3305), read from its own trace by [`signposts`], one track per process.
 //! - `attachments`: a slice per attached capture, `video`: a slice per sealed video segment with
 //!   an instant for each of its IDRs, so a frame's place on the timeline is visible.
 //!
@@ -31,6 +33,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
+use sim_core::perfetto::{Phase, Trace};
 
 use super::Clock;
 use super::events::{Event, Flow, LogLine, Sample};
@@ -96,6 +99,45 @@ pub struct Segment {
     pub idr_t_ns: Vec<u64>,
 }
 
+/// An `os_signpost` interval, or an event (`end` is `None`), on the recording clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signpost {
+    pub t: i64,
+    pub end: Option<i64>,
+    pub pid: u32,
+    pub name: String,
+    /// `<subsystem>:<category>`.
+    pub category: String,
+}
+
+/// The signposts in the trace a collection kept (`sim_core::signposts::export::perfetto`), moved
+/// from the host's monotonic clock to the recording's.
+pub fn signposts(trace: &Trace, origin_mono_ns: u64) -> Vec<Signpost> {
+    let at = |ts: u64| i64::try_from(i128::from(ts) - i128::from(origin_mono_ns)).unwrap_or(i64::MAX);
+    let mut out: Vec<Signpost> = Vec::new();
+    // Each track's begins with no end yet: indexes into `out`.
+    let mut open: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    for e in &trace.track_events {
+        if e.phase == Phase::End {
+            if let Some(i) = open.get_mut(&e.track).and_then(Vec::pop) {
+                out[i].end = Some(at(e.ts));
+            }
+            continue;
+        }
+        if e.phase == Phase::Begin {
+            open.entry(e.track).or_default().push(out.len());
+        }
+        out.push(Signpost {
+            t: at(e.ts),
+            end: None,
+            pid: e.pid.unwrap_or(0),
+            name: e.name.to_string(),
+            category: e.categories.first().map(|c| c.to_string()).unwrap_or_default(),
+        });
+    }
+    out
+}
+
 /// What [`fn@write`] puts in the trace. The rows are in whatever order they were read.
 #[derive(Debug, Default)]
 pub struct Input {
@@ -108,6 +150,7 @@ pub struct Input {
     pub logs: Vec<(String, Vec<LogLine>)>,
     pub flows: Vec<Flow>,
     pub samples: Vec<Sample>,
+    pub signposts: Vec<Signpost>,
     pub attachments: Vec<Attachment>,
     pub segments: Vec<Segment>,
 }
@@ -131,7 +174,7 @@ impl Range {
         t >= self.from_ns && t < self.to_ns
     }
 
-    fn overlaps(&self, start: i64, end: i64) -> bool {
+    pub fn overlaps(&self, start: i64, end: i64) -> bool {
         start < self.to_ns && end.max(start.saturating_add(1)) > self.from_ns
     }
 }
@@ -406,6 +449,7 @@ pub fn write(input: &Input, range: Range) -> Vec<u8> {
         logs(&mut p, root, source, lines, range);
     }
     perf(&mut p, root, &input.samples, range);
+    signpost_tracks(&mut p, root, &input.signposts, range);
     attachments(&mut p, root, &input.attachments, range);
     video(&mut p, root, &input.segments, range);
 
@@ -514,6 +558,28 @@ fn perf(p: &mut Packets, root: u64, rows: &[Sample], range: Range) {
         let track =
             *tracks.entry(s.m.as_str()).or_insert_with(|| p.track(&format!("perf {}", s.m), Some(root), Some(unit_of(&s.m).unwrap_or(""))));
         p.counter(ns(s.t), track, s.v);
+    }
+}
+
+fn signpost_tracks(p: &mut Packets, root: u64, rows: &[Signpost], range: Range) {
+    let mut by_pid: BTreeMap<u32, Vec<&Signpost>> = BTreeMap::new();
+    for s in rows.iter().filter(|s| range.overlaps(s.t, s.end.unwrap_or(s.t))) {
+        by_pid.entry(s.pid).or_default().push(s);
+    }
+    for (pid, rows) in by_pid {
+        let spans: Vec<(u64, u64)> = rows.iter().map(|s| (ns(s.t), ns(s.end.unwrap_or(s.t)))).collect();
+        let mut tracks: Vec<u64> = Vec::new();
+        for (s, lane) in rows.iter().zip(lanes(&spans)) {
+            while tracks.len() <= lane {
+                let label = lane_name(&format!("signposts pid {pid}"), tracks.len());
+                tracks.push(p.track(&label, Some(root), None));
+            }
+            let args = vec![("source", Value::from(s.category.as_str()))];
+            match s.end {
+                Some(end) => p.slice(ns(s.t), ns(end), tracks[lane], "signpost", &short(&s.name), args),
+                None => p.instant(ns(s.t), tracks[lane], "signpost", &short(&s.name), args),
+            }
+        }
     }
 }
 

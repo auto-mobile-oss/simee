@@ -4,8 +4,9 @@
 //! console (`frames stats`, [`sim_android::Device::frame_rollup`]), stamped as the guest posts;
 //! on iOS this process's own, fed by the framebuffer's frame callback. An iOS monitor starts on
 //! the first `frames` call for a device (the call then waits a second for frames to count) and
-//! runs while the device stays booted: a parked thread that looks at the device every 2 s, and a
-//! callback that records each frame. Neither reads pixels or runs anything in the device.
+//! runs while the device stays booted and something reads it (`ios::IDLE`, two minutes): a parked thread that
+//! looks at the device every 2 s, and a callback that records each frame. Neither reads pixels or
+//! runs anything in the device.
 //!
 //! **`frame_stats`** (Tier B) runs only when called: Android's `dumpsys gfxinfo` for the
 //! foreground app or `bundle_id`, kept for [`STATS_TTL`] so readers polling faster share one
@@ -213,6 +214,9 @@ fn record_into(
 ) -> usize {
     let sink = &WithLoad(load, sink);
     let mut written = 0;
+    // The samplers' sessions take no call that names a set, so they read the process's own
+    // (`SIMEE_SET` in the desktop, `SIMEE_IOS_DEVICE_SET`), as a call naming none does.
+    s.ios.use_set(crate::default_device_set());
     let backend = s.android.backend().clone();
     for info in backend
         .devices()
@@ -233,7 +237,7 @@ pub mod ios {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use sim_trace::frames::{DEFAULT_VSYNC_HZ, FrameMonitor, Rollup, now_ns};
 
@@ -243,10 +247,32 @@ pub mod ios {
     const CHECK: Duration = Duration::from_secs(2);
     /// How long a call that started a monitor waits for frames to count.
     pub const WARM_UP: Duration = Duration::from_secs(1);
+    /// How long a monitor nobody reads keeps running (#4022): a hidden Performance pane's stops by
+    /// itself, and one a sampler (a pass at most every 10 s) or a polling client reads goes on.
+    pub const IDLE: Duration = Duration::from_secs(120);
 
     struct Watch {
         monitor: Arc<Mutex<FrameMonitor>>,
         alive: Arc<AtomicBool>,
+        used: Used,
+    }
+
+    /// When a monitor was last read, shared with its thread.
+    #[derive(Clone)]
+    struct Used(Arc<Mutex<Instant>>);
+
+    impl Used {
+        fn new(now: Instant) -> Used {
+            Used(Arc::new(Mutex::new(now)))
+        }
+
+        fn touch(&self, now: Instant) {
+            *lock(&self.0) = now;
+        }
+
+        fn idle(&self, now: Instant) -> bool {
+            now.saturating_duration_since(*lock(&self.0)) >= IDLE
+        }
     }
 
     fn watches() -> &'static Mutex<HashMap<String, Watch>> {
@@ -327,21 +353,24 @@ pub mod ios {
     pub fn running(udid: &str, window_s: f64) -> Option<Rollup> {
         let w = lock(watches());
         let watch = w.get(udid).filter(|w| w.alive.load(Ordering::Relaxed))?;
+        watch.used.touch(Instant::now());
         Some(lock(&watch.monitor).rollup(now_ns(), window_s))
     }
 
     fn monitor(udid: &str, open: crate::ios::Opener, set: Option<String>) -> Result<(Arc<Mutex<FrameMonitor>>, bool), String> {
         if let Some(watch) = lock(watches()).get(udid).filter(|w| w.alive.load(Ordering::Relaxed)) {
+            watch.used.touch(Instant::now());
             return Ok((watch.monitor.clone(), false));
         }
         // Register outside the shared lock (it waits up to 10 s): other devices' calls go on.
         let monitor = Arc::new(Mutex::new(FrameMonitor::new(DEFAULT_VSYNC_HZ, now_ns())));
         let alive = Arc::new(AtomicBool::new(true));
         let (tx, rx) = std::sync::mpsc::channel();
-        let (m, a, id) = (monitor.clone(), alive.clone(), udid.to_owned());
+        let used = Used::new(Instant::now());
+        let (m, a, u, id) = (monitor.clone(), alive.clone(), used.clone(), udid.to_owned());
         std::thread::Builder::new()
             .name(format!("frames-{udid}"))
-            .spawn(move || watch(&id, &m, &a, &*open, set.as_deref(), &tx))
+            .spawn(move || watch(&id, &m, (&a, &u), &*open, set.as_deref(), &tx))
             .map_err(|e| format!("frame monitor thread: {e}"))?;
         // The thread says whether the callback registered.
         match rx.recv_timeout(Duration::from_secs(10)) {
@@ -353,18 +382,19 @@ pub mod ios {
         if let Some(watch) = w.get(udid).filter(|w| w.alive.load(Ordering::Relaxed)) {
             // A concurrent call registered first: keep its monitor and stop ours.
             alive.store(false, Ordering::Relaxed);
+            watch.used.touch(Instant::now());
             return Ok((watch.monitor.clone(), false));
         }
-        w.insert(udid.to_owned(), Watch { monitor: monitor.clone(), alive });
+        w.insert(udid.to_owned(), Watch { monitor: monitor.clone(), alive, used });
         Ok((monitor, true))
     }
 
     /// The monitor's thread: registers the frame callback, then holds it while the device stays
-    /// booted. The service's objects stay on this thread.
+    /// booted and something reads it ([`IDLE`]). The service's objects stay on this thread.
     fn watch(
         udid: &str,
         monitor: &Arc<Mutex<FrameMonitor>>,
-        alive: &AtomicBool,
+        (alive, used): (&AtomicBool, &Used),
         open: &(dyn Fn(Option<&str>) -> Result<sim_coresim::Context, String> + Send + Sync),
         set: Option<&str>,
         ready: &std::sync::mpsc::Sender<Result<(), String>>,
@@ -391,10 +421,29 @@ pub mod ios {
                 return;
             }
         };
-        while alive.load(Ordering::Relaxed) && sim_coresim::autoreleasepool(|| device.state()) == sim_core::device::DeviceState::Booted {
+        while alive.load(Ordering::Relaxed)
+            && !used.idle(Instant::now())
+            && sim_coresim::autoreleasepool(|| device.state()) == sim_core::device::DeviceState::Booted
+        {
             std::thread::sleep(CHECK);
         }
         alive.store(false, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_monitor_goes_idle_once_nothing_reads_it() {
+            let t = Instant::now();
+            let used = Used::new(t);
+            let thread = used.clone();
+            assert!(!thread.idle(t + IDLE - Duration::from_millis(1)));
+            assert!(thread.idle(t + IDLE));
+            used.touch(t + IDLE);
+            assert!(!thread.idle(t + IDLE + Duration::from_secs(10)), "a read keeps it for another IDLE");
+        }
     }
 }
 
@@ -499,6 +548,25 @@ mod tests {
         assert!(record_into(&mut s, 1_700_000_010_000, 10.0, None, None, &sink) >= 1);
         assert!(fake.console.lock().expect("log").iter().any(|c| c == "frames stats 10"), "a pass reads its whole interval");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The Performance pane's sampler listed the default set whatever set the window was limited to,
+    /// so its charts stayed empty there (#4022).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pass_reads_the_device_set_of_its_process() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let mut s = Session {
+            ios: crate::ios::Session::with_opener(Arc::new(move |set| {
+                lock(&seen).push(set.map(str::to_owned));
+                Err("no simulator service in this test".to_owned())
+            })),
+            ..Session::default()
+        };
+        s.ios.use_set(Ok(Some("/nonexistent/another-calls-set".into())));
+        record_into(&mut s, 1, 1.0, None, Some(&["no-such-device".to_owned()]), &Recorded::default());
+        assert_eq!(*lock(&asked), [crate::default_device_set().expect("set")]);
     }
 
     #[test]
@@ -900,6 +968,11 @@ pub mod signposts {
 
         /// A fake `log stream`: the fixture's lines re-stamped to end now, so they sit in the window.
         fn stream_of_now() -> Stream {
+            stream_of_now_noting(Arc::new(AtomicBool::new(false)))
+        }
+
+        /// [`stream_of_now`], setting `drained` once the watch has taken in every line.
+        fn stream_of_now_noting(drained: Arc<AtomicBool>) -> Stream {
             let fixture = include_str!("../../sim-core/testdata/hitches-commit-stall-synthetic.ndjson");
             let last = fixture.lines().filter_map(sim_core::hitches::parse).map(|s| s.t_ns).max().expect("commits");
             let shift = unix_ns().saturating_sub(last) as i128;
@@ -910,21 +983,35 @@ pub mod signposts {
                     None => l.to_owned(),
                 })
                 .collect();
-            held(lines.join("\n") + "\n")
+            held(lines.join("\n") + "\n", Arc::new(AtomicBool::new(false)), drained)
         }
 
-        /// A stream that gives `text`, then stays open until stopped (as a device's `log` does).
-        fn held(text: String) -> Stream {
-            held_noting(text, Arc::new(AtomicBool::new(false)))
+        /// `frame_stats` of a fresh [`stream_of_now`] once the watch has taken in all of it. Not a
+        /// warm-up of a fixed length: a loaded host can leave the reader's thread waiting past any.
+        fn stats_of_now(udid: &str, package: &str) -> Result<Value, String> {
+            let drained = Arc::new(AtomicBool::new(false));
+            let flag = drained.clone();
+            // Starts the stream; its answer depends on how far the reader got.
+            let _ = frame_stats_with(udid, 4242, package, 30.0, 60.0, IDLE, Duration::ZERO, move || Ok(stream_of_now_noting(flag)));
+            assert!(wait_for(&drained), "the watch read the whole stream");
+            frame_stats_with(udid, 4242, package, 30.0, 60.0, IDLE, Duration::ZERO, || Err("opened twice".into()))
         }
 
-        /// [`held`], setting `stopped` when it is stopped.
+        /// A stream that gives `text`, then stays open until stopped (as a device's `log` does),
+        /// setting `stopped` when it is.
         fn held_noting(text: String, stopped: Arc<AtomicBool>) -> Stream {
-            struct Held(std::io::Cursor<Vec<u8>>, std::sync::mpsc::Receiver<()>);
+            held(text, stopped, Arc::new(AtomicBool::new(false)))
+        }
+
+        /// [`held_noting`], setting `drained` when its reader comes back after the last line: the
+        /// watch handles each line before it asks for more.
+        fn held(text: String, stopped: Arc<AtomicBool>, drained: Arc<AtomicBool>) -> Stream {
+            struct Held(std::io::Cursor<Vec<u8>>, std::sync::mpsc::Receiver<()>, Arc<AtomicBool>);
             impl Read for Held {
                 fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
                     match self.0.read(buf)? {
                         0 => {
+                            self.2.store(true, Ordering::SeqCst);
                             let _ = self.1.recv();
                             Ok(0)
                         }
@@ -934,7 +1021,7 @@ pub mod signposts {
             }
             let (tx, rx) = std::sync::mpsc::channel();
             Stream {
-                reader: Box::new(Held(std::io::Cursor::new(text.into_bytes()), rx)),
+                reader: Box::new(Held(std::io::Cursor::new(text.into_bytes()), rx, drained)),
                 stop: Box::new(move || {
                     stopped.store(true, Ordering::SeqCst);
                     let _ = tx.send(());
@@ -967,9 +1054,7 @@ pub mod signposts {
 
         #[test]
         fn a_stream_of_commits_answers_with_androids_fields_and_names_the_rest() {
-            let v =
-                frame_stats_with("udid-a", 4242, "dev.simee.stall", 30.0, 60.0, IDLE, Duration::from_millis(300), || Ok(stream_of_now()))
-                    .expect("stats");
+            let v = stats_of_now("udid-a", "dev.simee.stall").expect("stats");
             assert_eq!(v["package"], "dev.simee.stall");
             assert_eq!(v["platform"], "ios");
             assert_eq!(v["janky_frames"], 4);
@@ -1010,7 +1095,7 @@ pub mod signposts {
             // The fake's output ends at once, as a device that shut down: the watch is dead.
             let _ = frame_stats_with("udid-d", 1, "dev.x", 1.0, 60.0, IDLE, Duration::from_millis(100), open);
             assert!(wait_for(&stopped), "the stream was stopped when its output ended");
-            let again = frame_stats_with("udid-d", 4242, "dev.x", 30.0, 60.0, IDLE, Duration::from_millis(300), || Ok(stream_of_now()));
+            let again = stats_of_now("udid-d", "dev.x");
             assert!(again.is_ok(), "a dead watch is replaced by a new stream");
         }
 
@@ -1031,7 +1116,7 @@ pub mod signposts {
                 Ok(held_noting(String::new(), flag))
             });
             assert!(wait_for(&stopped), "the idle stream was stopped");
-            let again = frame_stats_with("udid-e", 4242, "dev.x", 30.0, 60.0, IDLE, Duration::from_millis(300), || Ok(stream_of_now()));
+            let again = stats_of_now("udid-e", "dev.x");
             assert!(again.is_ok(), "started again by the next call");
         }
 
@@ -1120,14 +1205,17 @@ pub mod signposts {
             });
             let joined = join("udid-h").expect("udid-h's stream runs");
             feed.send("{\"signpostEvent\":\"event\",\"machTimestamp\":7}\n".into()).expect("feed");
-            // The joiner stops: its reader ends, and the device's stream runs on for frame_stats.
-            let reader = joined.reader;
-            let after = std::thread::spawn(move || read_all(reader, Duration::from_secs(5)));
-            std::thread::sleep(Duration::from_millis(100));
+            // The joiner stops once it has the line: its reader ends, and the device's stream runs on for frame_stats.
+            let reader = BufReader::new(joined.reader);
+            let (tx, got) = mpsc::channel();
+            std::thread::spawn(move || reader.lines().map_while(Result::ok).try_for_each(|l| tx.send(l)));
+            let within = Duration::from_secs(10);
+            let first = got.recv_timeout(within).expect("a first line");
+            assert!(!first.contains("machTimestamp"), "a first line that isn't a signpost: {first}");
+            let line = got.recv_timeout(within).expect("the shared line");
+            assert!(line.contains("\"machTimestamp\":7"), "the joiner saw the shared line: {line}");
             (joined.stop)();
-            let text = after.join().expect("reader");
-            assert!(text.lines().next().is_some_and(|l| !l.contains("machTimestamp")), "a first line that isn't a signpost: {text}");
-            assert!(text.contains("\"machTimestamp\":7"), "the joiner saw the shared line: {text}");
+            assert_eq!(got.recv_timeout(within), Err(mpsc::RecvTimeoutError::Disconnected), "the joiner's reader ends when it stops");
             assert!(!stopped.load(Ordering::SeqCst), "the shared stream runs on");
             assert_eq!(opened.load(Ordering::SeqCst), 1, "one in-device `log` for both consumers");
             stop_where(|u| u == "udid-h");

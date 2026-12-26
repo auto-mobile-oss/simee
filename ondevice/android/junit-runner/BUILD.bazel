@@ -1,11 +1,10 @@
 load("//bazel/android:defs.bzl", "android_jvm_module")
 
-# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+# docs/bazel.md "On-device Android".
 android_jvm_module(
     junit_platform = True,
-    # The tests that start a daemon find CtrlProxy's debug APK, the daemon's version (VERSION_NAME
-    # in gradle.properties, without -SNAPSHOT) and the repository through these, as Gradle's test
-    # task sets them.
+    # The tests that start a daemon find CtrlProxy's debug APK, the daemon's version (the
+    # AutoMobile release the runner was imported at) and the repository through these.
     test_data = ["//ondevice/android/control-proxy:control-proxy.apk"],
     # The classes here that run under AutoMobileRunner are about the daemon and skip without a
     # device; simee's path has fakes, and SimeePlanE2eTest, which asks for its server by name.

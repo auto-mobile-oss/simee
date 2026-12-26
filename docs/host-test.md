@@ -3,11 +3,11 @@
 `host_test` (#4486) runs a module's JUnit tests without booting a device and without KVM, and answers
 in the shape of an instrumentation run. It is the test tier between JVM unit tests and a booted
 emulator ([research/host-art.md](research/host-art.md) section 6): the tests run on **host ART**,
-Android's own runtime built for a plain Linux host, with the dex a build produced. Tests that need
+Android's own runtime built for a plain Linux host or an Apple silicon Mac, with the dex a build produced. Tests that need
 **Robolectric** run on a plain JVM instead, through the project's Bazel build.
 
 ```bash
-# On Linux x86_64: build the module's tests, dex them and run them on host ART. Anywhere else, or
+# On Linux x86_64 or an Apple silicon Mac: build the module's tests, dex them and run them on host ART. Anywhere else, or
 # when they can't run there, the same command runs the project's own build tool and says why.
 simee host-test --install --project ondevice/android --module :playground:demos
 # One class, one method, or a package:
@@ -16,8 +16,8 @@ simee host-test --project ondevice/android --module :playground:demos --filter '
 simee host-test --project ondevice/android --module :protoviewer --jobs 2
 ```
 
-`--install` fetches the pinned runtime the first time (below). An Android module also needs an API 35
-x86_64 system image in the SDK (`emu -provision 35 -tag default -abi x86_64`). `simee host-test` exits
+`--install` fetches the pinned runtime the first time (below). An Android module also needs a
+system image: API 36 arm64-v8a on a Mac, and on Linux API 35 x86_64 in the SDK (`emu -provision 35 -tag default -abi x86_64`). `simee host-test` exits
 non-zero unless every test ran and passed. The method is `host_test` (`simee call host_test '{...}'`,
 and an MCP tool in the `host` toolset, a task there), Android only, and names no device.
 
@@ -29,7 +29,7 @@ and an MCP tool in the `host` toolset, a task there), Android only, and names no
 |---|---|---|
 | Runs | host ART: `dalvikvm64` over a JUnit runner and the dex you give it | `bazel test` of the module's `:tests` target, or the project's Gradle unit test task |
 | Input | `project` and `module`, whose tests it builds as dex, or `tests` (dex, jar or APK files holding the test classes) and `classpath` (what they need) | `project`, `module`; `task?` (Gradle's) |
-| Needs | Linux x86_64 and the pinned runtime; to make the dex, `bazel` or `bazelisk`, or for a module with no Bazel target python3, a JDK, the project's `gradlew` and the SDK's build tools and `platforms;android-35` | `bazel` or `bazelisk`; for Gradle a JDK and the project's `gradlew` (else `gradle` on the PATH) |
+| Needs | Linux x86_64 or an Apple silicon Mac, and the pinned runtime; to make the dex, `bazel` or `bazelisk`, or for a module with no Bazel target python3, a JDK, the project's `gradlew` and the SDK's build tools and `platforms;android-35` | `bazel` or `bazelisk`; for Gradle a JDK and the project's `gradlew` (else `gradle` on the PATH) |
 | Result | the runner's JSON lines | the same from Bazel's runner, or JUnit XML reports |
 
 `auto` runs native when the host and runtime allow it, else stock when `project` and `module` are
@@ -153,10 +153,31 @@ simee host-test --tests /tmp/demos/tests.jar --classpath /tmp/demos/classpath.ja
     --cwd ondevice/android/playground/demos
 ```
 
-D8 refuses a class with a name a dex can't hold: a Kotlin test called `` `invalid, unsorted and
-duplicate requires are rejected` `` has a comma. The rest of the module runs, and each refused test
-class is an error of the run with D8's reason (`protocol` of `ondevice/android` had 20 of 121 classes
-like that when it was measured). The list travels in `tests.jar` as `META-INF/simee/rejected.json`.
+**Names a dex can't hold** (#4694). D8 refuses a class with a name outside the dex format's: a Kotlin test
+called `` `invalid, unsorted and duplicate requires are rejected` `` has a comma (`protocol` of
+`ondevice/android` had 20 of 121 classes like that when it was measured). So both dexers first change such
+names in the class files: each character c a dex refuses becomes U+F000 + c, a private-use character
+for all of ASCII, in the names of methods, fields and classes (a Kotlin object or coroutine in a test is a
+class named for the test) and wherever a class file refers to one. A class with no such name is passed to D8 as it is.
+The runner turns the names back, so results, the frames of a stack and `filter` have the source's:
+
+```bash
+simee host-test --project ondevice/android --module :test-plan-validation \
+    --filter "*.CoordinationParamsParityTest#shared fixture cases reach the daemon's verdicts and messages"
+```
+
+What D8 refuses was measured, the same in 8.6.2, 9.2.4 and 9.6.3: ASCII but letters, digits, `$`, `-`, `_` and,
+from `--min-api 30`, the space; U+007F to U+009F, U+200B to U+200F (an emoji's joiner), U+2028 to U+202E, U+FEFF and
+U+FFF0 to U+FFFF; and below 30 every other kind of space.
+
+Code in a test that asks for such a name at run time gets the dex's: `Method.getName()`, JUnit 4's
+`TestName`, Jupiter's `TestInfo`, `KFunction.name`. A class looked up by a string with such a name isn't found. The
+names in Kotlin's `@Metadata` are changed with the members they stand for, since kotlin-reflect, and
+through it JUnit 6 for a `suspend` test, finds a function by them; `javaMethod` of a reference to such a
+function (`` ::`a, b` ``) still fails, as the reference holds the name as a string.
+
+**A class D8 refuses all the same** (a class file newer than D8 reads, say) is left out. The rest of the module runs, and each refused test
+class is an error of the run with D8's reason. The list travels in `tests.jar` as `META-INF/simee/rejected.json`.
 That is `backend: native`; `auto` runs a module with such a test class in stock, whole, unless `filter` leaves
 the class out.
 
@@ -164,10 +185,14 @@ the class out.
 (Jupiter, and the vintage engine for JUnit 3 and 4 when it is there), static nested classes included.
 JUnit 3 and 4 classes run even with no vintage engine, where Gradle's `useJUnitPlatform()` passes over them
 and says nothing: `protocol` has 6 such classes with 16 tests, which only native reports.
-The runner is `crates/emu-hostart/runner/SimeeRunner.java`, checked in as a 24 KB dex built by `runner/build.sh`
+The runner is `crates/emu-hostart/runner/SimeeRunner.java`, checked in as a 30 KB dex built by `runner/build.sh`
 (a test fails while the two disagree). `filter` is `Class`, `Class#method` or `pkg.*`, with `*` for
 any run of characters. `cwd` is where the tests run: a module's own directory, as Gradle runs them,
 for tests that read `../../test/fixtures`.
+
+In a test, `localhost` is 127.0.0.1 alone, as a device's own hosts file has it. Linux hosts often list
+`::1` too and answer it first, so a test server on `localhost` was out of reach of a client that dials
+127.0.0.1.
 
 **The process.** Each run starts `dalvikvm64` as a child in a process group of its own, reports its
 PID, waits up to `timeout_s` (900 by default, at most 4 hours) and kills that child and what it
@@ -186,20 +211,30 @@ a size or hash mismatch, never unpacked unverified), keeps only the 92 MB a run 
 archive under `<sdk>/simee/host-art/art-15.0.0-beta2/`, and deletes the archive. It is never fetched
 at build time, and a run with no `install` and no runtime says how to get one.
 
-**The framework.** `framework: true` boots with an API 35 system image's `android.*` on the boot
+**The framework.** `framework: true` boots with a system image's `android.*` on the boot
 classpath: the 40-odd boot jars read out of the image in process (`emu-ext4`; the SDK's
-`system-images/android-35/*/x86_64`, or `system_image`) and cached per image build, with layoutlib
-15.0.1's host `libandroid_runtime` (fetched the same way, 75 MB) for the natives, the image's
+`system-images/android-35/*/x86_64`, on a Mac `android-36/*/arm64-v8a`, or `system_image`) and cached per
+image build, with layoutlib's host `libandroid_runtime` of the same Android release (15.0.1, on a Mac 16.0.1; fetched the same way, 75 MB) for the natives, the image's
 `build.prop` as system properties, layoutlib's fonts, and a main `Looper`. That is the matched set
 the research found runnable ([research/host-art.md](research/host-art.md) section 9): `Uri`,
 `Bundle`, `Parcel` and `Bitmap` run in the end-to-end test; `Binder`, `SurfaceControl` and the
-window system do not exist on host ART yet. `api` other than 35 is refused with why (API 36
-needs an Android 16 host ART nobody publishes).
+window system do not exist on host ART yet. On a Mac layoutlib's library has no natives for `Parcel`,
+`MessageQueue`, `Binder` and a few more: simee's own, in the runtime's
+archive, are loaded after it. A runtime takes the framework of its own Android release only, so any
+other `api` is refused with why.
 
-**Hosts.** Linux x86_64 only. Any other host answers `unsupported: host ART runs on Linux x86_64
-only (this host is ...)`; the whole gate is `emu_hostart::support()`, and macOS follows with its own
-build ([research/host-art.md](research/host-art.md) section 10). The crate and every other piece
-build on macOS and Windows.
+**Hosts.** Two have a runtime (`sim_core::host_art::Build`; the gate is `emu_hostart::support()`):
+
+| Host | Runtime | `framework: true` |
+|---|---|---|
+| Linux x86_64 | R8's prebuilt host ART of Android 15, about 92 MB of a 979 MB archive | yes, with an API 35 image |
+| macOS arm64 | simee's own build of Android 16's ([auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art)), a 24 MB archive, 54 MB on disk | yes, with an API 36 image |
+
+simee's own is built, checked and published by [auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art),
+which holds Android's sources and simee's changes to them; a release's tag is its complete source, and
+its archive holds the licenses. Any other host answers `unsupported: host ART runs on Linux
+x86_64 and Apple silicon Macs only (this host is ...)`. The crate and every other piece build on Windows
+too.
 
 No speed is claimed here: what was measured so far is smoke runs on two kinds of machine, in
 [research/host-art.md](research/host-art.md) section 11, and the comparison with Gradle waits in
@@ -217,14 +252,8 @@ No speed is claimed here: what was measured so far is smoke runs on two kinds of
   resources, so `framework-res.apk` and the asset natives), `Intent` (34), `Looper` (28: a paused,
   steppable main looper), `View` and `ViewGroup` (19 and 13: inflation and a window), `Uri` (20) and
   `Bundle` (18) (these two work), `AccessibilityNodeInfo` and `AccessibilityWindowInfo` (11 and 15),
-  `Settings` (11: a content provider), `Bitmap` (11), `Build` (10: see below). The follow-up is the in-process
+  `Settings` (11: a content provider), `Bitmap` (11), `Build` (10: it works). The follow-up is the in-process
   fake services of research section 6.
-- **`android.os.Build` doesn't initialize** ([#4720](https://github.com/auto-mobile-oss/simee/issues/4720)) with `framework: true`, so a test that reaches it (or
-  `Build.VERSION`) is an `error`, and so is what it uses that asks which Android it is on: OkHttp does,
-  and every one of `prototype-saved`'s tests that runs on host ART errors for it, where Gradle passes them.
-  Layoutlib's library works out `ro.product.cpu.abilist64` while it loads, before a property can be set,
-  finds nothing and keeps the empty value, which `Build` indexes. `auto` runs such a module again in stock
-  and says so in `fallback_reason`; `backend: native` reports the errors.
 - The other 636 files, 4,804 tests: 574 files with 4,279 tests import nothing from `android.*` and
   run on the `jvm` profile; 57 files with 503 tests use `android.*` (mostly `InputType` constants,
   `Log`, accessibility classes) and need `framework: true`, where they see the real framework instead
@@ -236,6 +265,8 @@ No speed is claimed here: what was measured so far is smoke runs on two kinds of
   puts them in other processes.
 - API 36 and later: needs a host ART built from an Android 16 branch.
 - A test whose NDK libraries need bionic: host ART links glibc.
+- `SystemProperties.find`: layoutlib's library has no property handles off a device and ends the runtime. Reads by
+  name (`get`, `getInt`) work.
 - Native dexes a module with no Bazel `tests` target from Gradle's build.
 - macOS and Windows hosts answer `unsupported` for `native`. In stock with Gradle on Windows, a timeout or a cancel ends
   `gradlew.bat` and not the Java processes it started: Gradle's daemon, and the tests it runs, go on until they end.

@@ -61,6 +61,9 @@ pub struct LogView {
     /// Whether the guest log was being read at the last [`crate::debug::Debug`] due check: it
     /// reads at once when a pane showing it comes up, not at the next interval.
     pub(crate) log_on: bool,
+    /// The reader has scrolled up from the newest line: the oldest lines stay, so what they read
+    /// keeps its place while new lines arrive ([`LogView::keeps`]).
+    pub(crate) held: bool,
     pub find: TextEdit,
     pub prefs: LogPrefs,
     /// The window's settings were read into `prefs` ([`sync_main`]).
@@ -72,6 +75,11 @@ pub struct LogView {
     generation: Cell<u64>,
     marks: RefCell<Option<(u64, Rc<Marks>)>>,
 }
+
+/// The lines the pane keeps while it follows the newest one.
+pub const LINES: usize = 300;
+/// The most it keeps for a reader who has scrolled up: about 13 minutes of a busy simulator's log.
+pub const HELD_LINES: usize = 10_000;
 
 /// The compiled find and rules, and how many lines the find matches.
 pub struct Marks {
@@ -95,6 +103,11 @@ fn hash_of(f: impl FnOnce(&mut DefaultHasher)) -> u64 {
 }
 
 impl LogView {
+    /// How many lines a follow read keeps now.
+    pub(crate) fn keeps(&self) -> usize {
+        if self.held { HELD_LINES } else { LINES }
+    }
+
     /// `lines` read once: the same index until the log changes. A window rebuilds its view every
     /// device frame, so the check is a comparison against the lines the index was built from
     /// (it stops at the first difference, and a log that didn't change costs a memcmp), not a hash
@@ -527,7 +540,12 @@ pub fn pane<S: LogHost>(d: &Debug, prefix: &str, lead: Option<El>, none: &str, t
         .grow(1.0)
         .min_h(0.0)
         .child(rows::<S>(d, prefix, t))
-        .scroll(ScrollSpec { stick_bottom: true });
+        .scroll(ScrollSpec { stick_bottom: true })
+        // Nothing drawn depends on it: the next read does.
+        .on_at_bottom_if(|s: &mut S, at| {
+            s.log_edit().held = !at;
+            false
+        });
     if !v.prefs.wrap {
         scroll = scroll.scroll_xy();
     }
@@ -679,6 +697,52 @@ mod tests {
         assert!(!built.is_empty() && built.len() < 200, "built {} of 5000 rows", built.len());
         assert!(rt.find("pane-log-0").is_none(), "the log follows its newest line");
         assert!(rt.find("pane-log-4999").is_some());
+    }
+
+    /// #5025: lines arriving while the reader is scrolled up leave what they read where it is, and
+    /// going back to the end follows, and trims, again.
+    #[test]
+    fn a_reader_scrolled_up_keeps_their_place_until_they_go_back_to_the_end() {
+        fn arrive(rt: &mut Runtime<State>, batch: usize, n: usize) {
+            rt.update(move |s, _| {
+                let v = &mut s.debug.log_view;
+                let fresh = (0..n).map(|i| format!("arrived {batch} {i}")).collect();
+                v.logs = crate::data::follow_log(&v.logs, fresh, v.keeps());
+            });
+            settle(rt);
+        }
+        fn settle(rt: &mut Runtime<State>) {
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+        }
+        let mut rt = window(|s| {
+            crate::sidebar::scene(s, crate::sidebar::PaneId::Logs, true, true);
+            s.debug.log_view.logs = (0..LINES).map(|i| format!("line {i}")).collect();
+        });
+        settle(&mut rt);
+        assert!(!rt.state.debug.log_view.held, "it opens on the newest line");
+        arrive(&mut rt, 0, 50);
+        assert_eq!((rt.state.debug.log_view.logs.len(), rt.state.debug.log_view.logs[0].as_str()), (LINES, "line 50"), "the oldest go");
+
+        rt.update(|_, tx| tx.scroll_to_instant("pane-log-scroll", 0.0, 100.0 * ROW_H));
+        settle(&mut rt);
+        assert!(rt.state.debug.log_view.held);
+        let (line, at) = (rt.state.debug.log_view.logs[102].clone(), rect(&rt, "pane-log-102"));
+        for batch in 1..=8 {
+            arrive(&mut rt, batch, 50);
+        }
+        assert_eq!(rt.state.debug.log_view.logs.len(), LINES + 400);
+        assert_eq!((&rt.state.debug.log_view.logs[102], rect(&rt, "pane-log-102")), (&line, at), "the line stays put");
+
+        rt.update(|_, tx| tx.scroll_to_bottom("pane-log-scroll"));
+        for _ in 0..10 {
+            settle(&mut rt);
+        }
+        assert!(!rt.state.debug.log_view.held);
+        arrive(&mut rt, 9, 1);
+        assert_eq!(rt.state.debug.log_view.logs.len(), LINES);
+        assert!(rt.find(&format!("pane-log-{}", LINES - 1)).is_some(), "it follows the newest line again");
     }
 
     /// Wrap is off at first: every row is one line high and as wide as the widest line, so

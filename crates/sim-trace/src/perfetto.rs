@@ -280,12 +280,43 @@ struct ProfileInterned {
     callstacks: HashMap<u64, Vec<u64>>,
 }
 
+/// What the trace's track descriptors say.
+#[derive(Default)]
+struct Tracks {
+    /// The process and thread of a track that names its owner.
+    owners: HashMap<u64, (Option<u32>, Option<u32>)>,
+    /// The parent of a track that names one.
+    parents: HashMap<u64, u64>,
+}
+
+/// How many parents a track's process is looked for in: a file may name a loop of them.
+const MAX_TRACK_PARENTS: usize = 16;
+
+impl Tracks {
+    /// `track`'s process and thread. A track that names neither is its parent's process's, but not
+    /// its thread's: what nests there isn't what the thread runs.
+    fn owner(&self, track: u64) -> (Option<u32>, Option<u32>) {
+        if let Some(&ids) = self.owners.get(&track) {
+            return ids;
+        }
+        let mut at = track;
+        for _ in 0..MAX_TRACK_PARENTS {
+            let Some(&parent) = self.parents.get(&at) else { break };
+            if let Some(&(pid, _)) = self.owners.get(&parent) {
+                return (pid, None);
+            }
+            at = parent;
+        }
+        (None, None)
+    }
+}
+
 /// Reads a Perfetto trace. Fails only when `bytes` isn't one at all; a trace cut short gives what
 /// was read up to the cut.
 pub fn read(bytes: &[u8]) -> Result<Trace, String> {
     let mut trace = Trace::default();
     let mut sequences: HashMap<u64, Sequence> = HashMap::new();
-    let mut tracks: HashMap<u64, (Option<u32>, Option<u32>)> = HashMap::new();
+    let mut tracks = Tracks::default();
     // Track events wait for the whole trace: a track's descriptor may follow its first events.
     let mut pending: Vec<(u64, TrackEvent)> = Vec::new();
     let mut packets = 0usize;
@@ -300,9 +331,7 @@ pub fn read(bytes: &[u8]) -> Result<Trace, String> {
     }
     for (track, mut event) in pending {
         event.track = track;
-        if let Some((pid, tid)) = tracks.get(&track) {
-            (event.pid, event.tid) = (*pid, *tid);
-        }
+        (event.pid, event.tid) = tracks.owner(track);
         trace.track_events.push(event);
     }
     trace.prints.sort_by_key(|p| p.ts);
@@ -316,7 +345,7 @@ fn read_packet(
     packet: &[u8],
     trace: &mut Trace,
     sequences: &mut HashMap<u64, Sequence>,
-    tracks: &mut HashMap<u64, (Option<u32>, Option<u32>)>,
+    tracks: &mut Tracks,
     pending: &mut Vec<(u64, TrackEvent)>,
 ) {
     // A packet's fields come in any order: the scalars first, then what they qualify.
@@ -556,9 +585,9 @@ fn read_clock_snapshot(body: &[u8], sequence: &mut Sequence, start: &mut Option<
     }
 }
 
-/// `TrackDescriptor { uuid = 1; process = 3 { pid = 1 }; thread = 4 { pid = 1; tid = 2 } }`.
-fn read_track_descriptor(body: &[u8], tracks: &mut HashMap<u64, (Option<u32>, Option<u32>)>) {
-    let (mut uuid, mut ids) = (0, None);
+/// `TrackDescriptor { uuid = 1; process = 3 { pid = 1 }; thread = 4 { pid = 1; tid = 2 }; parent_uuid = 5 }`.
+fn read_track_descriptor(body: &[u8], tracks: &mut Tracks) {
+    let (mut uuid, mut ids, mut parent) = (0, None, None);
     for (number, value) in fields(body) {
         match (number, value) {
             (1, Value::Int(v)) => uuid = v,
@@ -573,11 +602,15 @@ fn read_track_descriptor(body: &[u8], tracks: &mut HashMap<u64, (Option<u32>, Op
                 }
                 ids = Some((pid, tid));
             }
+            (5, Value::Int(v)) => parent = Some(v),
             _ => {}
         }
     }
     if let Some(ids) = ids {
-        tracks.insert(uuid, ids);
+        tracks.owners.insert(uuid, ids);
+    }
+    if let Some(parent) = parent {
+        tracks.parents.insert(uuid, parent);
     }
 }
 
@@ -842,6 +875,35 @@ mod tests {
         assert_eq!((begin.ts, begin.track, begin.pid, begin.tid, begin.phase), (100, 77, Some(40), Some(41), Phase::Begin));
         assert_eq!((&*begin.name, &*begin.categories), ("app.Screen (Main.kt:5)", &[Arc::from("androidx.compose")][..]));
         assert_eq!((t.track_events[1].phase, &*t.track_events[1].name), (Phase::End, ""));
+    }
+
+    #[test]
+    fn a_track_with_no_owner_belongs_to_its_parents_process_and_no_thread() {
+        let describe = |fields: &[(u32, u64)], owner: &[(u32, &[u8])]| message(&[(10, 3)], &[(60, &message(fields, owner))]);
+        let process = message(&[(1, 40)], &[]);
+        let thread = message(&[(1, 40), (2, 41)], &[]);
+        let begin = |track| event(3, 100, &[(9, 1), (11, track)], &[(23, b"s")]);
+        let t = read(&trace(&[
+            describe(&[(1, 1)], &[(3, &process)]),
+            describe(&[(1, 2)], &[(4, &thread)]),
+            describe(&[(1, 10), (5, 1)], &[]),
+            describe(&[(1, 11), (5, 10)], &[]),
+            describe(&[(1, 12), (5, 2)], &[]),
+            // Parents that name each other, and one the trace never describes.
+            describe(&[(1, 20), (5, 21)], &[]),
+            describe(&[(1, 21), (5, 20)], &[]),
+            describe(&[(1, 22), (5, 99)], &[]),
+            begin(1),
+            begin(10),
+            begin(11),
+            begin(12),
+            begin(20),
+            begin(22),
+        ]))
+        .expect("trace");
+        let owners: Vec<_> = t.track_events.iter().map(|e| (e.track, e.pid, e.tid)).collect();
+        let pid = Some(40);
+        assert_eq!(owners, [(1, pid, None), (10, pid, None), (11, pid, None), (12, pid, None), (20, None, None), (22, None, None)]);
     }
 
     #[test]

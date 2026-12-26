@@ -172,6 +172,20 @@ pub(crate) fn holder_after_exit(device: &str) -> Option<String> {
     holder.conn.is_none_or(|c| device_lease::conn_process(c) != mine).then_some(holder.owner)
 }
 
+/// Extends the device lease under a broker session (#5119), or takes it again when it ended. An error
+/// when another owner has the device.
+pub(crate) fn keep_session(lease: &crate::session_broker::Lease) -> Result<(), String> {
+    with_table(|t| {
+        let now = now_ms();
+        match t.renew(&lease.device, &lease.owner, lease.ttl_ms, now) {
+            Err(device_lease::Refusal::NoLease) => t.acquire(&lease.device, &lease.owner, None, lease.ttl_ms, now),
+            renewed => renewed,
+        }
+        .map(|_| ())
+        .map_err(|r| r.message(&lease.device))
+    })?
+}
+
 /// `device_lease {device, action?(status), owner?, ttl_s?(60), persist?(false)}`. A lease that
 /// ends here (`release`, or `force` replacing another owner) gets back what its owner changed
 /// with `screen_awake` and `appearance` (#2463) before this answers: `restored` lists it. An
@@ -256,7 +270,7 @@ pub(crate) fn table_action<'o>(
 }
 
 /// Whether `method` takes the device it works on as its `device` parameter. Computed once.
-fn takes_device(method: &str) -> bool {
+pub(crate) fn takes_device(method: &str) -> bool {
     static TAKING: OnceLock<HashSet<&'static str>> = OnceLock::new();
     let names_device =
         |params: &str| params.split(',').any(|w| w.trim().split(|c: char| !(c.is_alphanumeric() || c == '_')).next() == Some("device"));
@@ -297,6 +311,10 @@ pub(crate) const ORDERED: &[&str] = &[
     "drag_and_drop",
     "act",
     "set_ui_state",
+    "notification",
+    "navigate_to",
+    "explore",
+    "share_sheet",
     "global_action",
     "clipboard_set",
 ];
@@ -454,16 +472,19 @@ mod tests {
         assert!(!tap(&mut b, &d, None).contains("device_owned_by_other"));
     }
 
-    /// `reset` with no `action` (a status read) and `appearance` with no value read the device, so
+    /// `reset` with no `action` (a status read), and `appearance` and `content_size` with no value, read the device, so
     /// another owner's lease doesn't refuse them; `reset apply` and `appearance dark` it still does (#4207).
     #[test]
     fn a_lease_lets_the_status_reads_of_reset_and_appearance_through() {
         let d = udid(21);
         let (mut a, mut b) = (Session::default(), Session::default());
         lease(&mut a, &d, "acquire", "alice").expect("acquire");
-        for (method, params) in
-            [("reset", json!({"device": d})), ("reset", json!({"device": d, "action": "status"})), ("appearance", json!({"device": d}))]
-        {
+        for (method, params) in [
+            ("reset", json!({"device": d})),
+            ("reset", json!({"device": d, "action": "status"})),
+            ("appearance", json!({"device": d})),
+            ("content_size", json!({"device": d})),
+        ] {
             let e = call(&mut b, method, &params).expect_err("no simulator on this host");
             assert!(!e.contains("device_owned_by_other"), "{method}: {e}");
         }
@@ -471,6 +492,7 @@ mod tests {
             ("reset", json!({"device": d, "action": "apply"})),
             ("appearance", json!({"device": d, "mode": "dark"})),
             ("appearance", json!({"device": d, "follow_host": true})),
+            ("content_size", json!({"device": d, "size": "large"})),
         ] {
             let e = call(&mut b, method, &params).expect_err("held");
             assert!(e.starts_with("device_owned_by_other:"), "{method}: {e}");

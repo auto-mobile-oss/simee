@@ -37,6 +37,7 @@ use crate::params::shape_profile;
 
 /// `network_shape` parameters only iOS shapes, and why.
 const IOS_SHAPE_PARAMS: &[(&str, &str)] = &[
+    ("bundle_id", "the emulator's NAT shapes the whole device, not one app"),
     ("rules", "the emulator's NAT shapes the whole device, not one host"),
     ("port_base", "a source-port range is for the iOS in-process shaper"),
     ("port_count", "a source-port range is for the iOS in-process shaper"),
@@ -62,7 +63,11 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             }
             Ok(out)
         }
+        "network_flows" | "network_stats" if !p["bundle_id"].is_null() => Err("`bundle_id` is for an iOS simulator, whose \
+             proxy knows the app behind each connection. On Android filter by `host`"
+            .into()),
         "network_flows" => crate::inspect::flows(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
+        "network_stats" => crate::inspect::stats(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
         "network_replay" => crate::inspect::replay(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
         "network_har" => {
             crate::inspect::har(&key(d), &d.info.udid, p, "no inspection proxy for this device; call network_inspect {on: true}")
@@ -277,6 +282,7 @@ fn port_param(p: &Value, key: &str) -> Result<Option<u16>, String> {
 /// `device_port`. Every action answers the mappings as `list` does.
 fn port_reverse(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
     let call = reverse_request(p)?;
+    let probe = crate::params::opt_bool(p, "probe")?.unwrap_or(false);
     let adb = || d.adb(android);
     let mut recorded = read_reverses(d)?;
     match call {
@@ -308,7 +314,35 @@ fn port_reverse(android: &Android, d: &Device, p: &Value) -> Result<Value, Strin
             write_reverses(d, &recorded)?;
         }
     }
-    reverses_json(android, d, &recorded)
+    let mut out = reverses_json(android, d, &recorded)?;
+    if probe && d.running.is_some() {
+        let adb = adb()?;
+        probe_reverses(&mut out["reverses"], |line| adb.shell_output(line, PROBE_LIMIT).map(|(_, out)| out))?;
+    }
+    Ok(out)
+}
+
+/// How long one probe's shell may take: the probe itself ends within about a second.
+const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Adds `reachable` (and `unreachable_reason` when it isn't true) to each of `rows` the device
+/// holds, by one connection from the guest a row. An immediate close is asked again, as
+/// AutoMobile does: a server may drop one connection.
+fn probe_reverses(rows: &mut Value, sh: impl Fn(&str) -> Result<String, String>) -> Result<(), String> {
+    use sim_core::port_probe::{Probe, command, parse};
+    for row in rows.as_array_mut().into_iter().flatten().filter(|r| r["active"] == true) {
+        let line = command(row["device_port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or_default());
+        let mut found = parse(&sh(&line)?);
+        if found == Probe::Closed {
+            found = parse(&sh(&line)?);
+        }
+        let (reachable, why) = found.answer();
+        row["reachable"] = json!(reachable);
+        if let Some(why) = why {
+            row["unreachable_reason"] = json!(why);
+        }
+    }
+    Ok(())
 }
 
 /// What a `port_reverse` call asks for.
@@ -323,6 +357,9 @@ pub(crate) enum ReverseCall {
 pub(crate) fn reverse_request(p: &Value) -> Result<ReverseCall, String> {
     let action = crate::params::str_param(p, "action").unwrap_or("list");
     let (device_port, host_port) = (port_param(p, "device_port")?, port_param(p, "host_port")?);
+    if crate::params::opt_bool(p, "probe")? == Some(true) && action == "remove" {
+        return Err("`port_reverse` remove takes no `probe`: list or add probes the mappings that are left".into());
+    }
     match action {
         "list" if device_port.is_some() || host_port.is_some() => {
             Err("`port_reverse` list takes no ports; remove takes `device_port`, add both".into())
@@ -744,6 +781,7 @@ mod tests {
         "network_state",
         "network_clear",
         "network_flows",
+        "network_stats",
         "network_mock",
         "network_mocks",
         "network_breakpoints",
@@ -772,7 +810,9 @@ mod tests {
         let port = on["proxy_port"].as_u64().expect("port");
         assert_eq!(on["guest_proxy"], json!(format!("10.0.2.2:{port}")));
         assert_eq!((on["inspecting"].clone(), on["body_limit"].clone()), (json!(true), json!(4096)));
-        assert!(on["ca"]["subject"].as_str().is_some_and(|s| s.starts_with("simee inspection CA ")), "{on}");
+        let label = on["ca"]["label"].as_str().expect("label");
+        assert!(label.starts_with("simee inspection CA "), "{on}");
+        assert_eq!(on["ca"]["subject"], json!(format!("O=simee, CN={label}")), "as inspect_ca says it");
         assert!(on["ca"].get("key").is_none() && !on.to_string().contains("PRIVATE KEY"), "never the key");
         assert!(on["trust"].as_str().is_some_and(|t| t.contains("user store")) && on.get("trust_note").is_none(), "{on}");
         assert!(adb.ca_trusted());
@@ -782,6 +822,19 @@ mod tests {
         assert_eq!((state["inspecting"].clone(), state["proxy_port"].clone()), (json!(true), json!(port)));
         assert!(state.get("trust_note").is_none(), "{state}");
         assert_eq!(run(&mut s, "network_flows", json!({})), Ok(json!([])));
+        let sums = run(&mut s, "network_stats", json!({"status": "failed"})).expect("stats");
+        assert_eq!(
+            (&sums["requests"], &sums["hosts"], &sums["next_seq"], &sums["p50_ms"]),
+            (&json!(0), &json!([]), &json!(1), &Value::Null)
+        );
+        for (p, why) in [
+            (json!({"status": "bad"}), "5xx"),
+            (json!({"limit": 0}), "count from 1"),
+            (json!({"method": ""}), "non-empty"),
+            (json!({"bundle_id": "com.a"}), "iOS"),
+        ] {
+            assert!(run(&mut s, "network_flows", p).expect_err(why).contains(why));
+        }
         // Mock rules (#708) go to the inspection proxy, and are listed while it runs.
         let set = run(&mut s, "network_mock", json!({"rules": [{"id": "m", "respond": {"status": 503}}]})).expect("mock");
         assert_eq!((set["rules"].clone(), set["inspecting"].clone()), (json!(1), json!(true)));
@@ -1584,6 +1637,26 @@ mod tests {
         assert_eq!(record_of(&mut s, "revo"), None);
         assert!(!adb.calls().iter().any(|c| c.starts_with("reverse --remove")), "nothing on the device to remove");
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `probe` (#4785) connects through each reverse the device holds, asking again after a close.
+    #[test]
+    fn port_reverse_probe_says_what_answers_on_the_host() {
+        let rows = json!([row(8081, 9091, true, json!(true)), row(3000, 3000, true, json!(false)), row(5037, 5038, false, json!(true))]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let mut probed = rows.clone();
+        super::probe_reverses(&mut probed, |line| {
+            asked.borrow_mut().push(line.split("127.0.0.1 ").nth(1).and_then(|l| l.split(' ').next()).unwrap_or_default().to_owned());
+            Ok(format!("\nsimee-probe-exit={}\n", if line.contains("8081") { 124 } else { 0 }))
+        })
+        .expect("probed");
+        assert_eq!(*asked.borrow(), ["8081", "5037", "5037"], "not the one the device lost");
+        assert_eq!((&probed[0]["reachable"], probed[0].get("unreachable_reason")), (&json!(true), None));
+        assert_eq!(probed[1], rows[1]);
+        assert_eq!(probed[2]["reachable"], false);
+        assert!(probed[2]["unreachable_reason"].as_str().is_some_and(|w| w.starts_with("closed")), "{probed}");
+        let e = super::reverse_request(&json!({"action": "remove", "device_port": 1, "probe": true})).err().expect("remove");
+        assert!(e.contains("takes no `probe`"), "{e}");
     }
 
     /// After a boot the recorded reverses are made again; one that fails says why.

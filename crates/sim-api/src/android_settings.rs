@@ -36,6 +36,8 @@ pub(crate) enum Plan {
     AppearanceRead,
     Privacy(PrivacyCall),
     ContentSize(FontSize),
+    /// No size: the one in force, nothing set.
+    ContentSizeRead,
     Display(Display),
     Accessibility(sim_core::accessibility::Request),
     AccessibilityReset,
@@ -67,10 +69,10 @@ pub(crate) fn parse(method: &str, p: &Value) -> Result<Plan, String> {
             let (service, package) = (service.to_owned(), sim_android::apps::package_name(bundle)?.to_owned());
             Plan::Privacy(PrivacyCall { action, service, package })
         }
-        "content_size" => {
-            let size = p.get("size").filter(|v| !v.is_null()).ok_or("missing parameter `size`")?;
-            Plan::ContentSize(FontSize::parse(&size.as_str().map_or_else(|| size.to_string(), str::to_owned))?)
-        }
+        "content_size" => match p.get("size").filter(|v| !v.is_null()) {
+            Some(size) => Plan::ContentSize(FontSize::parse(&size.as_str().map_or_else(|| size.to_string(), str::to_owned))?),
+            None => Plan::ContentSizeRead,
+        },
         "display_density" => {
             let dpi = match p.get("dpi").filter(|v| !v.is_null()) {
                 Some(v) => Some(v.as_u64().ok_or_else(|| format!("`dpi` must be a whole number, not {v}"))?),
@@ -108,6 +110,12 @@ fn run(sh: &impl Shell, argv: &Argv, ran: &mut Vec<String>) -> Result<String, St
     }
 }
 
+/// The user the device is in front as: the driver's (10) on Android Automotive. 0 when it can't say.
+fn current_user(sh: &impl Shell) -> Result<u32, String> {
+    let out = read(sh, &vec!["am".to_owned(), "get-current-user".to_owned()])?;
+    Ok(sim_core::android_users::parse_current(&out).unwrap_or(0))
+}
+
 /// Runs one command that reads; its output whatever it exited with (the parser decides).
 fn read(sh: &impl Shell, argv: &Argv) -> Result<String, String> {
     sh.run(argv).map(|(out, _)| out)
@@ -120,6 +128,20 @@ fn api_level(sh: &impl Shell, known: Option<u32>) -> Result<u32, String> {
     }
     let out = read(sh, &vec!["getprop".to_owned(), "ro.build.version.sdk".to_owned()])?;
     out.trim().parse().map_err(|_| format!("ro.build.version.sdk is `{}`", out.trim()))
+}
+
+/// `content_size`'s answer for the `scale` read (`None`: no setting) and the size `asked` for, if
+/// one was. The sizes that share a scale read back as one: the size asked for is the answer, else
+/// the smallest, and all of them are named so the collision is visible.
+fn text_size(asked: Option<&str>, scale: Option<f64>, ran: &[String]) -> Value {
+    let in_force = scale.unwrap_or(settings::DEFAULT_FONT_SCALE);
+    let size = asked.or_else(|| settings::size_of_scale(in_force));
+    let mut out = json!({"size": size, "font_scale": scale, "commands": ran});
+    let same = settings::sizes_of_scale(in_force);
+    if same.len() > 1 {
+        out["shared_scale_with"] = json!(same);
+    }
+    out
 }
 
 /// Carries out a [`Plan`] and reads back what it set.
@@ -141,22 +163,19 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, plan: &Plan) -> Result<Va
             Ok(json!({"mode": mode, "backend_used": "stock"}))
         }
         Plan::ContentSize(size) => {
-            run(sh, &size.set(), &mut ran)?;
-            let scale = settings::parse_font_scale(&read(sh, &settings::font_scale_get())?)?;
+            let user = current_user(sh)?;
+            run(sh, &settings::for_user(size.set(), user), &mut ran)?;
+            let scale = settings::parse_font_scale(&read(sh, &settings::for_user(settings::font_scale_get(), user))?)?;
             let in_force = scale.unwrap_or(settings::DEFAULT_FONT_SCALE);
             if (in_force - size.scale()).abs() > 1e-6 {
                 return Err(format!("font_scale reads {in_force} after setting {}", size.scale()));
             }
-            // The sizes that share a scale read back as one: the size asked for is the answer, and the
-            // others are named so the collision is visible.
-            let same = settings::sizes_of_scale(in_force);
-            let shared: Vec<&str> = if same.len() > 1 { same } else { Vec::new() };
-            let size = size.name().or_else(|| settings::size_of_scale(in_force));
-            let mut out = json!({"size": size, "font_scale": scale, "commands": ran});
-            if !shared.is_empty() {
-                out["shared_scale_with"] = json!(shared);
-            }
-            Ok(out)
+            Ok(text_size(size.name(), scale, &ran))
+        }
+        Plan::ContentSizeRead => {
+            let get = settings::for_user(settings::font_scale_get(), current_user(sh)?);
+            let scale = settings::parse_font_scale(&read(sh, &get)?)?;
+            Ok(text_size(None, scale, &ran))
         }
         Plan::Display(want) => {
             for cmd in want.commands() {
@@ -206,7 +225,8 @@ fn privacy(sh: &impl Shell, api: Option<u32>, call: &PrivacyCall, mut ran: Vec<S
         true => vec![service.clone()],
         false => settings::service_permissions(service, api_level(sh, api)?)?,
     };
-    let before = settings::parse_package(&read(sh, &settings::package_get(package))?, package)?;
+    let user = current_user(sh)?;
+    let before = settings::parse_package_for(&read(sh, &settings::package_get(package))?, package, user)?;
     if service == "all" && matches!(action, PrivacyAction::Read | PrivacyAction::Reset) {
         // The whole app: every runtime permission it has, its own included.
         for p in &before.runtime {
@@ -217,9 +237,9 @@ fn privacy(sh: &impl Shell, api: Option<u32>, call: &PrivacyCall, mut ran: Vec<S
     }
     let change = settings::privacy(package, *action, &wanted, &before, service)?;
     for cmd in &change.commands {
-        run(sh, cmd, &mut ran)?;
+        run(sh, &settings::for_user(cmd.clone(), user), &mut ran)?;
     }
-    let after = settings::parse_package(&read(sh, &settings::package_get(package))?, package)?;
+    let after = settings::parse_package_for(&read(sh, &settings::package_get(package))?, package, user)?;
     let mut permissions = serde_json::Map::new();
     let mut states = serde_json::Map::new();
     for p in wanted.iter().filter(|p| before.requested.contains(p)) {
@@ -249,7 +269,7 @@ fn privacy(sh: &impl Shell, api: Option<u32>, call: &PrivacyCall, mut ran: Vec<S
         if app_ops.contains_key(op) {
             continue;
         }
-        let mode = settings::parse_app_op(&read(sh, &settings::app_op_get(package, op))?, op);
+        let mode = settings::parse_app_op(&read(sh, &settings::for_user(settings::app_op_get(package, op), user))?, op);
         if let Some((_, want)) = change.app_ops.iter().find(|(o, _)| o == op)
             && mode.as_deref() != Some(want.as_str())
         {
@@ -289,6 +309,8 @@ mod tests {
         target_sdk: u32,
         /// A command whose words start with this fails as `pm` does.
         refuse: Option<&'static str>,
+        /// The current user; 0 for a phone's.
+        user: u32,
         /// Commands that change nothing (a guest that ignores them).
         inert: bool,
     }
@@ -310,7 +332,12 @@ mod tests {
         fn dumpsys(&self) -> String {
             let mut out = format!("Packages:\n  Package [com.example.app] (1):\n    versionCode=1 targetSdk={}\n", self.target_sdk);
             out += "    requested permissions:\n      android.permission.CAMERA\n      android.permission.ACCESS_FINE_LOCATION\n";
-            out += "      android.permission.ACCESS_COARSE_LOCATION\n    User 0: installed=true\n      runtime permissions:\n";
+            out += "      android.permission.ACCESS_COARSE_LOCATION\n";
+            if self.user != 0 {
+                // The first user holds everything, and none of it is the current user's.
+                out += "    User 0: installed=true\n      runtime permissions:\n        android.permission.CAMERA: granted=true\n";
+            }
+            out += &format!("    User {}: installed=true\n      runtime permissions:\n", self.user);
             for p in ["CAMERA", "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"] {
                 let g = self.get(&format!("perm:{p}")).unwrap_or("false".into());
                 let f = self.get(&format!("flags:{p}")).map(|f| format!(", flags=[ {f} ]")).unwrap_or_default();
@@ -327,8 +354,16 @@ mod tests {
             if self.refuse.is_some_and(|r| line.starts_with(r)) {
                 return Ok(("Exception occurred while executing 'grant':\njava.lang.SecurityException: nope\n".into(), Some(255)));
             }
-            let w: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let mut w: Vec<&str> = argv.iter().map(String::as_str).collect();
+            // Every per-user command names the current user, or acts on the first one.
+            let user = self.user.to_string();
+            match w.iter().position(|a| *a == "--user") {
+                Some(i) if w.get(i + 1) == Some(&user.as_str()) => drop(w.drain(i..i + 2)),
+                None if self.user == 0 || !matches!(w[0], "settings" | "pm" | "appops") => {}
+                _ => return Ok(("wrong user\n".into(), Some(1))),
+            }
             let out = match w.as_slice() {
+                ["am", "get-current-user"] => format!("{user}\n"),
                 ["cmd", "uimode", "night"] => format!("Night mode: {}\n", self.get("night").unwrap_or("no".into())),
                 ["cmd", "uimode", "night", m] => {
                     self.set("night", Some(m));
@@ -417,6 +452,21 @@ mod tests {
         apply(g, Some(34), &parse(method, &p)?)
     }
 
+    /// #5129: Android Automotive's apps run as the driver's user (10); user 0 has the permission here.
+    #[test]
+    fn privacy_and_content_size_act_on_the_current_user() {
+        let g = Guest { user: 10, ..guest() };
+        let camera = |action: &str| json!({"action": action, "service": "camera", "bundle_id": "com.example.app"});
+        let before = go(&g, "privacy", camera("read")).expect("read");
+        assert_eq!(before["permissions"]["android.permission.CAMERA"], json!(false), "{before}");
+        let granted = go(&g, "privacy", camera("grant")).expect("grant");
+        assert_eq!(granted["commands"], json!(["pm grant --user 10 com.example.app android.permission.CAMERA"]));
+        assert_eq!(granted["permissions"]["android.permission.CAMERA"], json!(true), "{granted}");
+        let size = go(&g, "content_size", json!({"size": "extra-large"})).expect("size");
+        assert_eq!(size["commands"], json!(["settings --user 10 put system font_scale 1.15"]));
+        assert_eq!(go(&g, "content_size", json!({})).expect("read")["font_scale"], json!(1.15));
+    }
+
     #[test]
     fn the_settings_methods_work_on_both_platforms_and_display_density_on_android() {
         use sim_core::platform::Platform;
@@ -461,7 +511,15 @@ mod tests {
         let reset = go(&g, "content_size", json!({"size": "reset"})).expect("reset");
         assert_eq!(reset, json!({"size": "large", "font_scale": null, "commands": ["settings delete system font_scale"]}));
         assert!(parse("content_size", &json!({"size": 12})).expect_err("12").starts_with("unknown size `12`"));
-        assert_eq!(parse("content_size", &json!({})), Err("missing parameter `size`".into()));
+        // No size is a read of the one in force, nothing set.
+        assert_eq!(parse("content_size", &json!({})), Ok(Plan::ContentSizeRead));
+        assert_eq!(go(&g, "content_size", json!({})), Ok(json!({"size": "large", "font_scale": null, "commands": []})));
+        go(&g, "content_size", json!({"size": 11})).expect("11");
+        g.log.borrow_mut().clear();
+        let read = go(&g, "content_size", json!({})).expect("a read");
+        assert_eq!((&read["font_scale"], &read["size"]), (&json!(2.0), &json!("accessibility-large")), "{read}");
+        assert_eq!(read["shared_scale_with"].as_array().map(Vec::len), Some(4), "{read}");
+        assert_eq!(*g.log.borrow(), ["am get-current-user", "settings get system font_scale"], "a read runs no set");
         let inert = Guest { inert: true, ..guest() };
         assert_eq!(go(&inert, "content_size", json!({"size": "small"})), Err("font_scale reads 1 after setting 0.85".into()));
     }
@@ -554,7 +612,9 @@ mod tests {
         assert_eq!(r["service"], "all");
         assert_eq!(r["states"].as_object().map(|o| o.len()), Some(3), "{r}");
         assert!(
-            g.log.borrow()[before..].iter().all(|l| l.starts_with("dumpsys") || l.starts_with("appops get") || l.starts_with("getprop"))
+            g.log.borrow()[before..]
+                .iter()
+                .all(|l| l == "am get-current-user" || l.starts_with("dumpsys") || l.starts_with("appops get") || l.starts_with("getprop"))
         );
         assert_eq!(r["granted"], false);
         // `granted` of a read is what it read, not what it did: one permission's, then all of them.

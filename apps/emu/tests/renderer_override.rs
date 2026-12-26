@@ -3,6 +3,9 @@
 
 use std::process::{Command, Output};
 
+/// A download server that answers at once, offline too: nothing listens on the discard port.
+const NO_SERVER: &str = "http://127.0.0.1:9/";
+
 fn emu(args: &[&str]) -> Output {
     let home = sim_core::scratch::Scratch::new("emu-renderer-override");
     Command::new(env!("CARGO_BIN_EXE_emu"))
@@ -12,6 +15,10 @@ fn emu(args: &[&str]) -> Output {
         .env("ANDROID_AVD_HOME", home.join("avd"))
         .env("HOME", home.path())
         .env_remove("ANDROID_SDK_ROOT")
+        .env("SDK_TEST_BASE_URL", NO_SERVER)
+        .env("SIMEE_GFXSTREAM_BASE_URL", NO_SERVER)
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
         .output()
         .expect("emu runs")
 }
@@ -26,9 +33,10 @@ fn a_bad_override_doesnt_break_modes_that_never_load_the_renderer() {
         let out = emu(args);
         assert!(out.status.success(), "emu {args:?}:\n{}", text(&out));
     }
-    // `-provision-renderer` may fail for its own reasons (no network here), never for the override.
-    let out = emu(&["-provision-renderer", "-dry-run"]);
-    assert!(!text(&out).contains("renderer override"), "{}", text(&out));
+    // `-provision-renderer` gets past the override to the manifest, which nothing serves here (#4891).
+    let out = text(&emu(&["-provision-renderer", "-dry-run"]));
+    assert!(!out.contains("renderer override"), "{out}");
+    assert!(out.contains(&format!("{NO_SERVER}repository2-3.xml")), "{out}");
 }
 
 #[test]

@@ -2,7 +2,8 @@
 //! groups a developer reads as one bug each. A group's signature is what the failure is (the
 //! exception type, the ANR's main-thread stack, the fatal signal) plus its top in-app frames, with
 //! addresses, line numbers, lambda indices and hex ids normalized away, so the same bug on two
-//! devices or two builds is one group. A report whose stack can't be read groups by its first line,
+//! devices or two builds is one group. A stack with no in-app frame is the platform's in any app
+//! (idle in the run loop, say), so its signature names the process too. A report whose stack can't be read groups by its first line,
 //! so no report is dropped.
 
 use std::collections::BTreeSet;
@@ -57,7 +58,7 @@ impl IosCrash {
 }
 
 /// The report's JSON: the text after the header line, else the whole text.
-fn body(text: &str) -> Option<Value> {
+pub(crate) fn body(text: &str) -> Option<Value> {
     let rest = text.split_once('\n').map(|(_, r)| r);
     rest.and_then(|r| serde_json::from_str(r).ok()).or_else(|| serde_json::from_str(text).ok())
 }
@@ -112,11 +113,11 @@ pub struct Group {
 pub fn signature(report: &Report) -> String {
     let parsed = match report {
         Report::Android(e) => match e.kind {
-            Kind::Crash => java_crash(&e.text),
-            Kind::Anr => anr(&e.text),
-            Kind::Native => tombstone(&e.text),
+            Kind::Crash => java_crash(&e.text, e.process.as_deref()),
+            Kind::Anr => anr(&e.text, e.process.as_deref()),
+            Kind::Native => tombstone(&e.text, e.process.as_deref()),
         },
-        Report::Ios(c) => ios(&c.text),
+        Report::Ios(c) => ios(&c.text, c.process.as_deref()),
     };
     parsed.unwrap_or_else(|| format!("raw|{}", normalize_line(first_line(report))))
 }
@@ -180,11 +181,22 @@ fn join(kind: &str, what: &str, frames: &[String]) -> String {
     format!("{kind}|{what}|{}", frames.join(";"))
 }
 
-/// Up to [`TOP_FRAMES`] frames, the in-app ones when there are any.
-fn top(frames: Vec<(String, bool)>) -> Vec<String> {
+/// Up to [`TOP_FRAMES`] frames, the in-app ones when there are any; else the platform's after the
+/// process they ran in, which nothing else in the signature tells apart from another app's.
+fn top(frames: Vec<(String, bool)>, process: Option<&str>) -> Vec<String> {
     let app: Vec<String> = frames.iter().filter(|(_, app)| *app).map(|(f, _)| f.clone()).collect();
-    let all = if app.is_empty() { frames.into_iter().map(|(f, _)| f).collect() } else { app };
-    all.into_iter().take(TOP_FRAMES).collect()
+    if !app.is_empty() {
+        return app.into_iter().take(TOP_FRAMES).collect();
+    }
+    process.map(str::to_owned).into_iter().chain(frames.into_iter().map(|(f, _)| f).take(TOP_FRAMES)).collect()
+}
+
+/// Whether an iOS image is the platform's: a system path, or one in a simulator's runtime, which a
+/// report writes as `/Volumes/VOLUME/*/CoreFoundation.framework/…` (an app's own there, such as
+/// Maps', is under its `.app`).
+fn ios_platform(path: &str) -> bool {
+    let system = ["/System/", "/usr/lib/", "/usr/libexec/"].iter().any(|p| path.starts_with(p));
+    system || ((path.starts_with("/Volumes/VOLUME/") || path.contains("/RuntimeRoot/")) && !path.contains(".app/"))
 }
 
 /// `at pkg.Class.method(File.kt:12)` lines, as normalized frames.
@@ -205,7 +217,7 @@ fn file_of(frame: &str) -> &str {
     inner.split(':').next().unwrap_or("")
 }
 
-fn java_crash(text: &str) -> Option<String> {
+fn java_crash(text: &str, process: Option<&str>) -> Option<String> {
     let mut lines = text.lines().skip_while(|l| !l.trim().is_empty()).skip_while(|l| l.trim().is_empty());
     let first = lines.next()?.trim();
     let kind = first.split(':').next()?.trim();
@@ -217,20 +229,20 @@ fn java_crash(text: &str) -> Option<String> {
     if frames.is_empty() {
         return None;
     }
-    Some(join("crash", kind, &top(frames)))
+    Some(join("crash", kind, &top(frames, process)))
 }
 
-fn anr(text: &str) -> Option<String> {
+fn anr(text: &str, process: Option<&str>) -> Option<String> {
     let mut lines = text.lines();
     lines.find(|l| l.starts_with("\"main\" "))?;
     let frames = java_frames(lines.take_while(|l| !l.trim().is_empty()));
     if frames.is_empty() {
         return None;
     }
-    Some(join("anr", "main", &top(frames)))
+    Some(join("anr", "main", &top(frames, process)))
 }
 
-fn tombstone(text: &str) -> Option<String> {
+fn tombstone(text: &str, process: Option<&str>) -> Option<String> {
     let signal = text.lines().find_map(|l| l.trim().strip_prefix("signal "))?;
     // `11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0`: the names, never the numbers.
     let names: Vec<&str> = signal.split('(').skip(1).filter_map(|p| p.split(')').next()).take(2).collect();
@@ -257,7 +269,7 @@ fn tombstone(text: &str) -> Option<String> {
     if frames.is_empty() {
         return None;
     }
-    Some(join("native", &names.join("/"), &top(frames)))
+    Some(join("native", &names.join("/"), &top(frames, process)))
 }
 
 /// A native frame's symbol: the first parenthesized group after the library path that isn't a
@@ -268,7 +280,7 @@ fn native_symbol(frame: &str) -> Option<&str> {
     Some(symbol.split('+').next().unwrap_or(symbol)).filter(|s| !s.is_empty())
 }
 
-fn ios(text: &str) -> Option<String> {
+fn ios(text: &str, process: Option<&str>) -> Option<String> {
     let v = body(text)?;
     let exception = v.get("exception")?;
     let what: Vec<&str> = ["type", "signal"].iter().filter_map(|k| exception.get(k).and_then(Value::as_str)).collect();
@@ -286,7 +298,7 @@ fn ios(text: &str) -> Option<String> {
             let image = f.get("imageIndex").and_then(Value::as_u64).and_then(|i| images?.get(i as usize));
             let path = image.and_then(|i| i.get("path")).and_then(Value::as_str).unwrap_or("");
             let name = image.and_then(|i| i.get("name")).and_then(Value::as_str).unwrap_or("?");
-            let app = !(path.starts_with("/System/") || path.starts_with("/usr/lib/") || path.starts_with("/usr/libexec/"));
+            let app = !ios_platform(path);
             let label = match f.get("symbol").and_then(Value::as_str) {
                 Some(s) => format!("{name}!{s}"),
                 None => name.to_owned(),
@@ -297,7 +309,7 @@ fn ios(text: &str) -> Option<String> {
     if frames.is_empty() {
         return None;
     }
-    Some(join("ios", &what.join("/"), &top(frames)))
+    Some(join("ios", &what.join("/"), &top(frames, process)))
 }
 
 static HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"0x[0-9a-fA-F]+|@[0-9a-fA-F]{4,}").expect("a valid regex"));

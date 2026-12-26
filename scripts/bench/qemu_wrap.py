@@ -2,8 +2,9 @@
 """Writes the program scripts/bench/qemu-arms.sh gives emu as EMU_QEMU for one arm: it runs the arm's
 QEMU with emu's own command line, edited, and a monitor socket.
 
-    qemu_wrap.py <out> <monitor socket> <qemu>[;cpu=FLAGS][;append=WORDS][;drop=WORDS][;accel=OPTS][;arg=ARG]...
+    qemu_wrap.py <out> <monitor socket> <qemu>[;model=NAME][;cpu=FLAGS][;append=WORDS][;drop=WORDS][;accel=OPTS][;arg=ARG]...
 
+  model=NAME    in place of -cpu's model, whose flags stay (`Nehalem`)
   cpu=FLAGS     added to emu's -cpu (`+invtsc,vendor=GenuineIntel`)
   append=WORDS  added to the guest kernel's command line, space separated; drop=WORDS removes words
   accel=OPTS    added to -accel (`tb-size=2048`)
@@ -21,6 +22,9 @@ if "-kernel" in args:
     for key, value in EDITS:
         if key == "arg":
             args.append(value)
+        elif key == "model":
+            i = args.index("-cpu") + 1
+            args[i] = ",".join([value] + args[i].split(",")[1:])
         elif key in ("cpu", "accel"):
             args[args.index("-" + key) + 1] += "," + value
         else:
@@ -38,8 +42,8 @@ def parse(spec):
     out = []
     for e in edits:
         key, eq, value = e.partition("=")
-        if key not in ("cpu", "append", "drop", "accel", "arg") or not eq or not value:
-            raise ValueError(f"{e!r}: expected cpu=, append=, drop=, accel= or arg=")
+        if key not in ("model", "cpu", "append", "drop", "accel", "arg") or not eq or not value:
+            raise ValueError(f"{e!r}: expected model=, cpu=, append=, drop=, accel= or arg=")
         out.append([key, value])
     return qemu, out
 

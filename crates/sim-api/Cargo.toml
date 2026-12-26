@@ -75,6 +75,8 @@ emu-hostart.workspace = true
 emu-sparse.workspace = true
 # `import` reads a bundle's manifest to route it to its platform; iOS export and import.
 sim-bundle.workspace = true
+# `type {mode: "ime"}` compares what a field took with what was sent, in one spelling of its accents.
+unicode-normalization.workspace = true
 # `device:` camera sources are read here (`src/camera_device.rs`), not in sim-camera, which emu
 # links: emu reads them from this crate's server as a `feed:`.
 sim-camera.workspace = true
@@ -111,15 +113,13 @@ sim-api-tooling = { workspace = true, features = ["testing"] }
 sim-api-stream = { workspace = true, features = ["testing"] }
 # `record_*` tests: the WHIP publisher types of a stream.
 sim-rtc.workspace = true
-sim-android = { workspace = true, features = ["testing"] }
+sim-android = { workspace = true, features = ["synthetic-display", "testing"] }
 # `prototype`'s tests: a fake CtrlProxy on a loopback socket.
 tungstenite.workspace = true
 # `network_inspect`'s image path plans a patch over a fixture system image.
 emu-avd = { workspace = true, features = ["testing"] }
 # `tooling_stage` and `tooling_apply` tests build local archives.
 emu-sdk = { workspace = true, features = ["testing"] }
-# `record_*` tests: the synthetic device display.
-sim-whep-tests.workspace = true
 
 [lints]
 workspace = true

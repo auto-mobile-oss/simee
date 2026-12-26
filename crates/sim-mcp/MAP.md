@@ -11,12 +11,14 @@ the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no F
 - `daemon.rs` (`--pid-file` and the orphan watchdog of `simee mcp --http` as a harness-private daemon, #3537)
 - `docs_gen.rs` (the generated blocks of `docs/api.md` and `docs/mcp.md`, #1764: the method table, the toolsets and the tasks, printed from `METHODS`, the catalog and `tools::LONG_RUNNING`; `cargo xtask docs` rewrites them and a test fails when one is stale)
 - `drain.rs` (stop taking calls on SIGINT/SIGTERM and wait for those in flight). Parameter schemas come from `sim-api`'s `schema.rs`. `tests/conformance.rs` pins the protocol revisions and checks negotiation on both transports (the `MCP conformance` workflow; docs/mcp.md "Conformance"). Docs: `docs/mcp.md`
+- `keeper.rs` (`Keeper`, #5119: `session_heartbeat` every 2 s for the broker sessions opened through a server, until `session_close`, the session's end or the server's; it refuses the one-shot CLI's `one_shot` and `idle_s`)
 - `outputs.rs` (`simee://outputs/{id}`, #4774: results over `SIMEE_MCP_INLINE_MAX_BYTES` kept as files and answered with a summary and a `resource_link`, and the host files a result names; read whole or in ranges for an hour by the client that made the call, the policy asked again)
 - `policy.rs`
 - `prompts/` (the MCP prompts and their tests (`prompts.rs`, with the argument variants each is rendered with))
 - `prototype_guide.rs` (the prototype authoring guide printed from `sim-prototype`'s contract, and the starter specs in `prototype_starters/`, copies of reference concepts a test keeps equal; resources, outside `tools/list`, #4062)
 - `resources.rs` (`simee://` URIs)
-- `scope.rs` (session-scoped bearer tokens, #4282: `session_open`'s `mcp` mints one confined to the session's device, `session_close` and the lease's end revoke it; `Scoping` is the backend wrapper `http.rs` puts in front of the real one)
+- `scope.rs` (session-scoped bearer tokens, #4282: `session_open`'s `mcp` mints one confined to the session's device, `session_close` and the session's end revoke it; `Scoping` is the backend wrapper `http.rs` puts in front of the real one)
+- `selection.rs` (`set_tool_enabled`, #4773: the tools and toolsets each client turned on or off for itself, within what the operator and its policy allow)
 - `server.rs` (which request does what; the current revision statelessly, `initialize` for older clients)
 - `snapshots/` (`tools-list-core.json`, the pinned `tools/list` the tools test compares against (`SIMEE_MCP_UPDATE_SNAPSHOT=1` rewrites it))
 - `tasks.rs` (the Tasks extension)

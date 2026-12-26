@@ -291,6 +291,34 @@ pub fn shape_profile(p: &Value, base: sim_netshape::Profile) -> Result<sim_netsh
     Ok(profile)
 }
 
+/// iOS `network_shape`'s profile (#4969): [`shape_profile`] for the app `bundle_id` names, or for
+/// the whole device without one. What the device has now is kept only when it is for the same; and
+/// a profile that shapes nothing is nobody's. Asking for no shaping of an app that has none leaves
+/// what another app, or the device, has.
+pub fn app_shape_profile(p: &Value, now: sim_netshape::Profile) -> Result<sim_netshape::Profile, String> {
+    let app = str_param(p, "bundle_id").map(str::to_owned);
+    if let Some(app) = &app
+        && (app.is_empty() || !app.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
+    {
+        return Err(format!("`bundle_id` {app:?} isn't a bundle id"));
+    }
+    let ours = now.bundle_id == app;
+    let base = if ours { now.clone() } else { sim_netshape::Profile::default() };
+    let mut profile = shape_profile(p, base)?;
+    profile.bundle_id = None;
+    let fail = network_fail(p)?;
+    if fail.is_some() {
+        profile.fail = None; // the caller sets the new one
+    }
+    if profile != sim_netshape::Profile::default() || matches!(fail, Some(Some(_))) {
+        profile.bundle_id = app;
+    } else if app.is_some() && !ours {
+        // Nothing for an app that isn't the one shaped: what is in force stays.
+        return Ok(now);
+    }
+    Ok(profile)
+}
+
 /// `network_shape`'s `fail` (#4769): `None` when it isn't given, `Some(None)` for `{kind: "none"}`,
 /// which ends the one in force.
 pub fn network_fail(p: &Value) -> Result<Option<Option<sim_core::net_fail::Fail>>, String> {
@@ -558,8 +586,24 @@ pub fn opt_edge(p: &Value) -> Result<Option<ScreenEdge>, String> {
     str_param(p, "edge").map(|v| ScreenEdge::parse(v).ok_or_else(|| format!("unknown edge `{v}` ({})", ScreenEdge::NAMES))).transpose()
 }
 
+/// `stylus`'s `points` ([{x, y}]): the points one stroke goes through, instead of `x`, `y` and
+/// what goes with them.
+fn stroke_points(p: &Value) -> Result<Option<Vec<Point>>, String> {
+    let Some(list) = p.get("points").filter(|v| !v.is_null()) else { return Ok(None) };
+    if let Some(key) = ["x", "y", "to_x", "to_y", "phase"].iter().find(|k| p.get(**k).is_some_and(|v| !v.is_null())) {
+        return Err(format!("`points` is the whole stroke: leave out `{key}`"));
+    }
+    let list = list.as_array().ok_or("`points` must be an array of {x, y}")?;
+    if !stylus::STROKE_POINTS.contains(&list.len()) {
+        let (least, most) = (stylus::STROKE_POINTS.start(), stylus::STROKE_POINTS.end());
+        return Err(format!("`points` takes {least} to {most} points, got {}", list.len()));
+    }
+    let num = |i: usize, v: &Value, k: &str| v.get(k).and_then(Value::as_f64).ok_or_else(|| format!("points[{i}] needs a number `{k}`"));
+    list.iter().enumerate().map(|(i, v)| Ok(Point::new(num(i, v, "x")?, num(i, v, "y")?))).collect::<Result<Vec<_>, String>>().map(Some)
+}
+
 /// `stylus`'s samples on an iPad (the Apple Pencil), in pixels: a stroke from x, y to to_x, to_y
-/// over duration_ms (300 by default), else one phase at x, y (`tap` by default: down, then up
+/// (or through `points`) over duration_ms (300 by default), else one phase at x, y (`tap` by default: down, then up
 /// 60 ms later). Hover, pressure, the barrel button and the eraser, which Android's stylus takes,
 /// are refused with the reason: the simulator's touch screen has none of them.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -572,6 +616,23 @@ pub fn pencil_samples(p: &Value) -> Result<Vec<Sample>, String> {
         if opt_bool(p, key)? == Some(true) {
             return Err(format!("an iPad's stylus has no `{key}`: {NONE}"));
         }
+    }
+    if p.get("tilt").is_some_and(|v| !v.is_null()) {
+        return Err(format!("an iPad's stylus has no `tilt`: {NONE}"));
+    }
+    if let Some(points) = stroke_points(p)? {
+        let segments = points.len() - 1;
+        let each = Duration::from_millis(opt_u64(p, "duration_ms").unwrap_or(300)) / segments as u32;
+        let mut out = Vec::new();
+        for (i, pair) in points.windows(2).enumerate() {
+            // One touch: only the first segment presses, only the last lifts.
+            out.extend(gesture::swipe(pair[0], pair[1], each, Duration::from_millis(17), false).into_iter().filter(|s| match s.phase {
+                Phase::Down => i == 0,
+                Phase::Up => i + 1 == segments,
+                _ => true,
+            }));
+        }
+        return Ok(out);
     }
     let at = Point::new(need_f64(p, "x")?, need_f64(p, "y")?);
     let to = (p.get("to_x").and_then(Value::as_f64), p.get("to_y").and_then(Value::as_f64));
@@ -667,8 +728,8 @@ pub fn vehicle_value(p: &Value) -> Result<Option<String>, String> {
     }
 }
 
-/// `stylus`'s samples and how long to spread them over: a stroke with `to_x`/`to_y` (300 ms by
-/// default), else one phase at a point, `tap` (down, up, out of range) by default.
+/// `stylus`'s samples and how long to spread them over: a stroke to `to_x`, `to_y` or through
+/// `points` (300 ms by default), else one phase at a point, `tap` (down, up, out of range) by default.
 pub fn stylus_samples(p: &Value) -> Result<(Vec<stylus::PenSample>, Duration), String> {
     let coord = |k: &str| -> Result<Option<i32>, String> {
         p.get(k)
@@ -676,19 +737,27 @@ pub fn stylus_samples(p: &Value) -> Result<(Vec<stylus::PenSample>, Duration), S
             .transpose()
     };
     let at = |k: &str| coord(k)?.ok_or(format!("missing number parameter `{k}`"));
-    let (x, y) = (at("x")?, at("y")?);
     let (button, eraser) = (opt_bool(p, "button")?.unwrap_or(false), opt_bool(p, "eraser")?.unwrap_or(false));
     let pressure = match p.get("pressure") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_u64().and_then(|n| u8::try_from(n).ok()).filter(|n| *n > 0).ok_or("`pressure` must be 1-255")?),
     };
-    match (coord("to_x")?, coord("to_y")?) {
-        (Some(tx), Some(ty)) => {
-            let ms = opt_u64(p, "duration_ms").unwrap_or(300);
-            let mut samples = stylus::stroke((x, y), (tx, ty), 10, button, eraser);
-            samples.iter_mut().filter(|s| s.phase != stylus::PenPhase::Leave).for_each(|s| s.pressure = pressure);
-            Ok((samples, Duration::from_millis(ms)))
+    let stroke = |points: &[(i32, i32)]| {
+        let mut samples = stylus::polyline(points, 10, button, eraser);
+        samples.iter_mut().filter(|s| s.phase != stylus::PenPhase::Leave).for_each(|s| s.pressure = pressure);
+        (samples, Duration::from_millis(opt_u64(p, "duration_ms").unwrap_or(300)))
+    };
+    if let Some(points) = stroke_points(p)? {
+        if points.iter().any(|q| q.x < 0.0 || q.y < 0.0) {
+            return Err("`points` must be on the screen: no negative `x` or `y`".into());
         }
+        let points: Vec<(i32, i32)> = points.iter().map(|q| (q.x.round() as i32, q.y.round() as i32)).collect();
+        return Ok(stroke(&points));
+    }
+    let x = at("x")?;
+    let y = coord("y")?.ok_or("`x` goes with a `y`")?;
+    match (coord("to_x")?, coord("to_y")?) {
+        (Some(tx), Some(ty)) => Ok(stroke(&[(x, y), (tx, ty)])),
         (None, None) => {
             let mut samples = match str_param(p, "phase").unwrap_or("tap") {
                 "tap" => stylus::tap(x, y, button, eraser),
@@ -726,7 +795,7 @@ pub fn reading_json(r: &vhal::Reading) -> Value {
 #[cfg(target_os = "macos")]
 pub fn screenshot_result(frame: &Frame, p: &Value) -> Result<Value, String> {
     let shape = shot_shape(p)?;
-    if shape.is_default() {
+    if shape.is_default() && !frame_wanted(p) {
         return png_result(frame.width, frame.height, encode_png(frame)?, p);
     }
     shaped_result(frame, &shape, p)
@@ -746,10 +815,20 @@ pub fn shot_shape(p: &Value) -> Result<Shape, String> {
     Shape::new(scale, whole("max_size")?, format, whole("quality")?)?.simulating(simulate, severity)
 }
 
-/// `frame` at `shape`, written to `path` or inline like [`png_result`].
+/// `frame` at `shape`, written to `path` or inline like [`png_result`], or handed over unencoded to a
+/// caller in [`shot_frame`].
 pub fn shaped_result(frame: &Frame, shape: &Shape, p: &Value) -> Result<Value, String> {
+    shaped_screen_result(frame, (frame.width, frame.height), shape, p)
+}
+
+/// [`shaped_result`] of a `frame` that whoever took it may have shrunk already, from a `screen` this
+/// wide and high; `shape` is what is left to do.
+pub fn shaped_screen_result(frame: &Frame, screen: (u32, u32), shape: &Shape, p: &Value) -> Result<Value, String> {
+    if shape.format == Format::Png && frame_wanted(p) {
+        return Ok(hand_over(shape.pixels(frame).into_owned(), screen));
+    }
     let (w, h, bytes) = shape.render(frame)?;
-    image_result(frame.width, frame.height, (w, h), shape.format, bytes, p)
+    image_result(screen.0, screen.1, (w, h), shape.format, bytes, p)
 }
 
 /// A screenshot the device encoded as a full-size PNG (an emulator's own file), at `p`'s shape:
@@ -757,6 +836,9 @@ pub fn shaped_result(frame: &Frame, shape: &Shape, p: &Value) -> Result<Value, S
 pub fn shaped_png_result(width: u32, height: u32, png: Vec<u8>, p: &Value) -> Result<Value, String> {
     let shape = shot_shape(p)?;
     if shape.is_default() {
+        if frame_wanted(p) {
+            return Ok(hand_over(sim_core::frame::decode_png(&png)?, (width, height)));
+        }
         return png_result(width, height, png, p);
     }
     shaped_result(&sim_core::frame::decode_png(&png)?, &shape, p)
@@ -864,6 +946,64 @@ pub fn inline_bytes<R>(f: impl FnOnce() -> R) -> R {
     }
     let _resume = Resume(TAKEN.with(|t| t.borrow_mut().take()));
     f()
+}
+
+thread_local! {
+    /// `Some` while a caller on this thread wants a screenshot's pixels ([`shot_frame`]), holding
+    /// them once a screenshot was taken.
+    static WANTED: RefCell<Option<Option<Frame>>> = const { RefCell::new(None) };
+}
+
+/// Runs `shoot` (a `screenshot` call for a PNG with no `path`, made by another method that draws on
+/// it, cuts it or compares it): its answer without the image, and the pixels. A screenshot taken on
+/// this thread hands them over as they are; one that comes back as a PNG all the same (from another
+/// thread, or a device's own file) is decoded. Encoding a phone's screen to decode it again costs
+/// more than the capture (#5153).
+pub fn shot_frame(shoot: impl FnOnce() -> Result<Value, String>) -> Result<(Value, Frame), String> {
+    /// Puts an outer caller's want back however `shoot` ends.
+    struct Restore(Option<Option<Frame>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            WANTED.with(|w| *w.borrow_mut() = outer);
+        }
+    }
+    let restore = Restore(WANTED.with(|w| w.borrow_mut().replace(None)));
+    let shot = inline_bytes(shoot);
+    let frame = WANTED.with(|w| w.borrow_mut().take().flatten());
+    drop(restore);
+    let mut shot = shot?;
+    let png = shot.as_object_mut().and_then(|s| s.remove("png"));
+    let frame = match (frame, png) {
+        (Some(frame), _) => frame,
+        (None, Some(Value::String(png))) => {
+            let png = base64::engine::general_purpose::STANDARD.decode(png).map_err(|e| format!("the screenshot's PNG: {e}"))?;
+            sim_core::frame::decode_png(&png)?
+        }
+        _ => return Err("the screenshot came back without a picture".into()),
+    };
+    Ok((shot, frame))
+}
+
+/// Whether a screenshot made for `p` goes to a caller in [`shot_frame`], so encoding it is a waste.
+pub fn frame_wanted(p: &Value) -> bool {
+    str_param(p, "path").is_none() && WANTED.with(|w| w.borrow().is_some())
+}
+
+/// Gives `image` to the caller in [`shot_frame`]: the answer's other fields, as [`image_result`]
+/// writes them for a `screen`-sized screen.
+fn hand_over(image: Frame, screen: (u32, u32)) -> Value {
+    let mut result = json!({"width": screen.0, "height": screen.1});
+    if (image.width, image.height) != screen {
+        result["image_width"] = json!(image.width);
+        result["image_height"] = json!(image.height);
+    }
+    WANTED.with(|w| {
+        if let Some(slot) = &mut *w.borrow_mut() {
+            *slot = Some(image);
+        }
+    });
+    result
 }
 
 /// A bytes field's value: `{"binary": <len>}` with the bytes moved to this thread's taker when it
@@ -1023,6 +1163,36 @@ mod tests {
     /// `network_shape`'s profile, as iOS has always read it (#416 moved it here for Android to
     /// share): a preset replaces the base, each field then overrides it, loss is capped at 100.
     #[test]
+    fn one_apps_profile_is_kept_apart_from_the_devices() {
+        use sim_netshape::Profile;
+        let app = |id: &str| Some(id.to_owned());
+        let slow = Profile { latency_ms: 200, ..Profile::default() };
+        let off = app_shape_profile(&json!({"bundle_id": "com.a", "offline": true}), slow.clone()).expect("offline");
+        assert_eq!(off, Profile { bundle_id: app("com.a"), offline: true, ..Profile::default() }, "not the device's latency");
+        let both = app_shape_profile(&json!({"bundle_id": "com.a", "latency_ms": 5}), off.clone()).expect("both");
+        assert_eq!((both.offline, both.latency_ms, &both.bundle_id), (true, 5, &app("com.a")), "the same app's is added to");
+        let other = app_shape_profile(&json!({"bundle_id": "com.b", "latency_ms": 5}), off.clone()).expect("other");
+        assert_eq!((other.offline, &other.bundle_id), (false, &app("com.b")));
+        let device = app_shape_profile(&json!({"latency_ms": 5}), off.clone()).expect("device");
+        assert_eq!(device, Profile { latency_ms: 5, ..Profile::default() }, "an app's offline never becomes the device's");
+        for none in
+            [json!({"bundle_id": "com.a", "preset": "none"}), json!({"preset": "none"}), json!({"bundle_id": "com.a", "offline": false})]
+        {
+            assert_eq!(app_shape_profile(&none, off.clone()), Ok(Profile::default()), "{none}");
+        }
+        let fail = app_shape_profile(&json!({"bundle_id": "com.a", "fail": {"kind": "dns"}}), Profile::default()).expect("fail");
+        assert_eq!(fail.bundle_id, app("com.a"), "failing calls alone are the app's too");
+        assert_eq!(app_shape_profile(&json!({}), slow.clone()), Ok(slow.clone()));
+        for now in [&off, &slow] {
+            let other = app_shape_profile(&json!({"bundle_id": "com.b", "preset": "none"}), now.clone());
+            assert_eq!(other.as_ref(), Ok(now), "com.b had no shaping to end");
+        }
+        for bad in ["", "com.a b", "com.a\nrule * offline=1"] {
+            assert!(app_shape_profile(&json!({"bundle_id": bad, "offline": true}), Profile::default()).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn the_shape_profile_reads_as_ios_always_did() {
         use sim_netshape::Profile;
         let base = Profile { latency_ms: 7, down_kbps: 9, ..Profile::default() };
@@ -1036,6 +1206,7 @@ mod tests {
         assert_eq!(
             p,
             Profile {
+                bundle_id: None,
                 offline: true,
                 latency_ms: 80,
                 down_kbps: 12_000,
@@ -1130,6 +1301,45 @@ mod tests {
         assert_eq!(held(json!({"x": 1, "y": 2, "hold_ms": null})), ms(10), "the CLI sends null without --hold");
         assert_eq!(button(&json!({"button": "home"}), ms(80)), Ok((Button::Home, ms(80))));
         assert_eq!(button(&json!({"button": "home", "hold_ms": 5}), ms(80)), Ok((Button::Home, ms(5))));
+    }
+
+    #[test]
+    fn a_nested_screenshot_hands_its_pixels_over_and_gives_the_same_ones_as_its_png() {
+        let frame = Frame { width: 6, height: 4, rgba: (0..96).map(|i| if i % 4 == 3 { 255 } else { i * 2 }).collect() };
+        let png = sim_core::frame::encode_png(&frame).expect("png");
+        let shaped = |p: Value| shaped_result(&frame, &shot_shape(&p)?, &p);
+        for p in [json!({}), json!({"scale": 0.5}), json!({"max_size": 5}), json!({"simulate": "protanopia"})] {
+            let (answer, got) = shot_frame(|| shaped(p.clone())).expect("frame");
+            let mut plain = shaped(p.clone()).expect("png");
+            let text = plain.as_object_mut().and_then(|o| o.remove("png")).expect("png");
+            let bytes = base64::engine::general_purpose::STANDARD.decode(text.as_str().expect("text")).expect("base64");
+            assert_eq!(Ok(got), sim_core::frame::decode_png(&bytes), "{p}");
+            assert_eq!(answer, plain, "{p}: the rest of the answer");
+            // A device's own PNG, and a screenshot from another thread, are decoded.
+            let (from_png, again) = shot_frame(|| shaped_png_result(6, 4, png.clone(), &p)).expect("frame");
+            assert_eq!((from_png, Ok(&again)), (answer, sim_core::frame::decode_png(&bytes).as_ref()), "{p}");
+        }
+        let elsewhere = || std::thread::scope(|t| t.spawn(|| shaped(json!({}))).join().expect("thread"));
+        assert_eq!(shot_frame(elsewhere).map(|r| r.1), Ok(frame.clone()));
+        // A screenshot of a screenshot: the inner caller's pixels are its own, and the outer one
+        // gets what the inner one answers.
+        let (_, outer) = shot_frame(|| {
+            let (_, mut inner) = shot_frame(|| shaped(json!({})))?;
+            inner.rgba.fill(7);
+            shaped_result(&inner, &Shape::default(), &json!({}))
+        })
+        .expect("nested");
+        assert_eq!(outer.rgba, [7; 96]);
+        // Nothing is handed over for a file, after a failure, or once the call is over.
+        assert!(shot_frame(|| Ok(json!({"width": 6}))).expect_err("no picture").contains("without a picture"));
+        assert_eq!(shot_frame(|| Err("no screen".into())), Err("no screen".into()));
+        assert!(std::panic::catch_unwind(|| shot_frame(|| panic!("in the call"))).is_err());
+        assert!(!frame_wanted(&json!({})) && shaped(json!({})).expect("png")["png"].is_string());
+        let written = shot_frame(|| {
+            assert!(!frame_wanted(&json!({"path": "/x.png"})));
+            shaped(json!({}))
+        });
+        assert!(written.is_ok());
     }
 
     #[test]
@@ -1333,6 +1543,31 @@ mod tests {
         assert_eq!(stylus_samples(&json!({"x": 1, "y": 2, "pressure": 0})), Err("`pressure` must be 1-255".into()));
         assert_eq!(stylus_samples(&json!({"x": 1, "y": 2, "to_x": 3})), Err("a stroke needs both `to_x` and `to_y`".into()));
         assert_eq!(stylus_samples(&json!({"x": -1, "y": 2})), Err("`x` must be a whole number of pixels".into()));
+    }
+
+    #[test]
+    fn a_stylus_stroke_goes_through_points_in_one_touch() {
+        use stylus::PenPhase::*;
+        let bent = json!({"points": [{"x": 0, "y": 0}, {"x": 100, "y": 0}, {"x": 100, "y": 100}], "duration_ms": 600, "pressure": 9});
+        let (s, d) = stylus_samples(&bent).expect("points");
+        assert_eq!((s.len(), d), (23, Duration::from_millis(600)));
+        assert_eq!((s[0].phase, s[10].x, s[10].y, s[20].y, s[21].phase, s[22].phase), (Down, 100, 0, 100, Up, Leave));
+        assert!(s[1..21].iter().all(|s| s.phase == Move && s.pressure == Some(9)));
+        for (p, says) in [
+            (json!({"points": [{"x": 0, "y": 0}]}), "takes 2 to 100 points"),
+            (json!({"points": [{"x": 0, "y": 0}, {"x": 1}]}), "points[1] needs a number `y`"),
+            (json!({"points": [{"x": 0, "y": 0}, {"x": -1, "y": 0}]}), "no negative"),
+            (json!({"points": [{"x": 0, "y": 0}, {"x": 1, "y": 0}], "x": 4}), "leave out `x`"),
+            (json!({"points": "a"}), "must be an array"),
+        ] {
+            assert!(stylus_samples(&p).expect_err("refused").contains(says), "{p}");
+        }
+        // The Apple Pencil's: down once, up once, through the corner.
+        let ipad = pencil_samples(&json!({"points": bent["points"]})).expect("points");
+        let count = |phase| ipad.iter().filter(|s| s.phase == phase).count();
+        assert_eq!((count(Phase::Down), count(Phase::Up)), (1, 1));
+        assert!(ipad.iter().any(|s| s.point == Point::new(100.0, 0.0)));
+        assert!(pencil_samples(&json!({"x": 1, "y": 2, "tilt": 0.3})).expect_err("tilt").contains("no `tilt`"));
     }
 
     #[test]

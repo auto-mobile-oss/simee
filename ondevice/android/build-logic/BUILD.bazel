@@ -1,6 +1,0 @@
-# Gradle's included build stays Gradle's; auto-mobile-sdk's tests compile one of its sources.
-filegroup(
-    name = "sdk_api_signature",
-    srcs = ["src/main/kotlin/dev/jasonpearson/automobile/buildlogic/api/SdkApiSignature.kt"],
-    visibility = ["//ondevice/android/auto-mobile-sdk:__pkg__"],
-)

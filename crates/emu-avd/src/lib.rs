@@ -18,6 +18,7 @@ pub mod display_link;
 pub mod golden;
 pub mod gpu;
 mod ini;
+pub mod init_wait;
 pub mod private;
 pub mod sdk_device;
 pub mod slow_guest;
@@ -25,6 +26,7 @@ pub mod stock_scan;
 pub mod system_ca;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod unmodified;
 pub mod vendor_fix;
 
 use std::collections::BTreeMap;
@@ -673,6 +675,8 @@ pub struct Avd {
     /// The SDK the image came from (holds the gfxstream renderer in `emulator/lib64` or
     /// `simee/renderer/<revision>/lib64`).
     pub sdk_root: Option<PathBuf>,
+    /// Image features a launch turned on or off ([`Avd::with_features`]).
+    pub features: Arc<BTreeMap<String, bool>>,
 }
 
 /// Whether `sysdir` holds a system image `Avd::new` accepts.
@@ -692,7 +696,7 @@ impl Avd {
             .ok_or_else(|| {
                 Error::MissingImage(format!("{name}: no system image found (image.sysdir.N in config.ini, SDK root {sdk_root:?})"))
             })?;
-        Ok(Avd { name: name.to_string(), dir, config, sysdir, sdk_root: sdk_root.map(Path::to_path_buf) })
+        Ok(Avd { name: name.to_string(), dir, config, sysdir, sdk_root: sdk_root.map(Path::to_path_buf), features: Arc::default() })
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -723,9 +727,13 @@ impl Avd {
     /// configured with 512 MB and the OOM killer takes `system_server` and adbd without it.
     /// Guest RAM is committed lazily, so the padding costs host memory only if it's used.
     pub fn ram_bytes(&self) -> u64 {
-        let mb = self.get("hw.ramSize").and_then(parse_size_mb).unwrap_or(2048);
-        let mb = if mb < 1024 { mb + 512 } else { mb };
-        mb * 1024 * 1024
+        let bytes = self.configured_ram_bytes();
+        if bytes < 1 << 30 { bytes + (512 << 20) } else { bytes }
+    }
+
+    /// `hw.ramSize` as it is, with nothing added: what `-lowram` boots with.
+    pub fn configured_ram_bytes(&self) -> u64 {
+        self.get("hw.ramSize").and_then(parse_size_mb).unwrap_or(2048) * 1024 * 1024
     }
 
     /// `disk.dataPartition.size`, a disk size: `6G`, `2048M`, or plain bytes (`6442450944`, as
@@ -872,9 +880,25 @@ impl Avd {
         if props.is_empty() { self.image_tags().contains("automotive") } else { is_car_build(&props) }
     }
 
+    /// This AVD with image features turned on or off for one launch (`-feature`): what
+    /// [`Avd::image_feature`] says of each; the last of a name wins.
+    pub fn with_features(mut self, features: impl IntoIterator<Item = (String, bool)>) -> Avd {
+        Arc::make_mut(&mut self.features).extend(features);
+        self
+    }
+
+    /// Whether this launch turned the feature `name` on or off itself; None leaves it to the image.
+    pub fn feature_override(&self, name: &str) -> Option<bool> {
+        self.features.get(name).copied()
+    }
+
     /// Whether the image's `advancedFeatures.ini` turns `name` on (`VirtioSndCard = on`); a
     /// feature it doesn't list is off, as stock reads it. None when the image has no such file.
+    /// A launch's own answer ([`Avd::with_features`]) wins over the image's.
     pub fn image_feature(&self, name: &str) -> Option<bool> {
+        if let Some(on) = self.feature_override(name) {
+            return Some(on);
+        }
         let text = std::fs::read_to_string(self.sysdir.join("advancedFeatures.ini")).ok()?;
         Some(text.lines().any(|l| l.split_once('=').is_some_and(|(k, v)| k.trim() == name && v.trim().eq_ignore_ascii_case("on"))))
     }
@@ -892,10 +916,11 @@ impl Avd {
         tags.to_ascii_lowercase()
     }
 
-    /// API level from the system image's `source.properties`, if present.
+    /// API level from the system image's `source.properties`, if present: the major one, 36 for a
+    /// minor release's `36.1` ([`major_api`]), as the image's own `ro.build.version.sdk` says it.
     pub fn api_level(&self) -> Option<u32> {
         let props = std::fs::read_to_string(self.sysdir.join("source.properties")).ok()?;
-        parse_ini(&props).get("AndroidVersion.ApiLevel")?.parse().ok()
+        major_api(parse_ini(&props).get("AndroidVersion.ApiLevel")?)
     }
 
     /// Extra kernel command line the image ships (`kernel_cmdline.txt`).
@@ -917,6 +942,12 @@ impl Avd {
             })
             .collect()
     }
+}
+
+/// The major API level of what Google names a release by: 36 for `36`, `36.1` and `36-ext17`; None
+/// for a preview's codename (`CANARY`).
+pub fn major_api(name: &str) -> Option<u32> {
+    name.split(['.', '-']).next()?.parse().ok()
 }
 
 /// The `config.ini` key recording that the user chose the screen size ([`Avd::lcd_chosen`]).
@@ -1398,6 +1429,26 @@ pub fn running_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches/TemporaryItems/avd/running"))
 }
 
+/// Where the stock emulator advertises itself on Linux, which is where other tools look there
+/// (measured on 37.3.10, #5050): `avd/running` in `$XDG_RUNTIME_DIR`, or in `/run/user/<uid>` when
+/// that is unset or empty. A host with neither (a container) gets `/tmp/android-<user>`, where
+/// AutoMobile looks then. emu writes there as well as to [`running_dir`]: that one doesn't depend
+/// on a login session's variables, so simee finds an emu that a service or another session started.
+#[cfg(target_os = "linux")]
+pub fn linux_discovery_dir(var: &dyn Fn(&str) -> Option<PathBuf>, run_user: &Path) -> Option<PathBuf> {
+    let set = |name: &str| var(name).filter(|v| !v.as_os_str().is_empty());
+    let root = set("XDG_RUNTIME_DIR")
+        .or_else(|| run_user.is_dir().then(|| run_user.to_path_buf()))
+        .or_else(|| Some(Path::new("/tmp").join(format!("android-{}", set("USER")?.display()))))?;
+    Some(root.join("avd").join("running"))
+}
+
+/// This user's `/run/user/<uid>`, which a login session makes.
+#[cfg(target_os = "linux")]
+pub fn run_user_dir() -> PathBuf {
+    Path::new("/run/user").join(rustix::process::getuid().as_raw().to_string())
+}
+
 /// A running emulator, from its advertisement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Running {
@@ -1877,6 +1928,20 @@ mod tests {
         assert_eq!(cfg.get("tag.ids").map(String::as_str), Some("android-automotive,google_apis"));
         assert!(std::fs::read_to_string(tmp.join("avd/ext.ini")).expect("pointer").contains("target=android-34-ext9\n"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_tools_look_in_the_runtime_dir_then_in_tmp() {
+        let run_user = std::env::temp_dir();
+        let dir = |pairs: &[(&str, &str)], run_user: &Path| linux_discovery_dir(&vars(pairs), run_user);
+        let in_session = [("XDG_RUNTIME_DIR", "/run/user/1000"), ("USER", "u")];
+        assert_eq!(dir(&in_session, &run_user), Some(PathBuf::from("/run/user/1000/avd/running")));
+        assert_eq!(dir(&[("USER", "u")], &run_user), Some(run_user.join("avd/running")), "unset");
+        assert_eq!(dir(&[("XDG_RUNTIME_DIR", ""), ("USER", "u")], &run_user), Some(run_user.join("avd/running")), "empty is unset");
+        let none = Path::new("/nonexistent");
+        assert_eq!(dir(&[("USER", "u")], none), Some(PathBuf::from("/tmp/android-u/avd/running")));
+        assert_eq!(dir(&[], none), None);
     }
 
     #[test]
@@ -2434,6 +2499,11 @@ mod tests {
         Arc::make_mut(&mut small.config).insert("hw.ramSize".into(), "512".into());
         assert_eq!(small.ram_bytes(), 1 << 30, "stock pads small devices by 512 MB");
         assert_eq!(avd.api_level(), Some(36));
+        for (level, major) in [("36.1", Some(36)), ("37.0", Some(37)), ("37.2", Some(37)), ("CANARY", None), ("", None)] {
+            std::fs::write(sys.join("source.properties"), format!("AndroidVersion.ApiLevel={level}\n")).expect("write");
+            assert_eq!(avd.api_level(), major, "{level}");
+        }
+        std::fs::write(sys.join("source.properties"), "AndroidVersion.ApiLevel=36\n").expect("write");
         assert!(!avd.is_x86_64());
         assert_eq!(avd.vsync_hz(), 60, "stock's default refresh rate");
         let mut slow = avd.clone();
@@ -2529,6 +2599,10 @@ mod tests {
         env.create_avd(&glasses).expect("create glasses");
         assert_eq!(env.load("glasses").expect("load glasses").touchpad(), Some((1542, 297)), "the temple touchpad");
         assert_eq!(made.image_feature("VirtioDualModeMouse"), None, "no advancedFeatures.ini");
+        let launched = made.clone().with_features([("VirtioDualModeMouse".to_owned(), true), ("GuestAngle".to_owned(), false)]);
+        assert_eq!((launched.image_feature("VirtioDualModeMouse"), launched.image_feature("GuestAngle")), (Some(true), Some(false)));
+        assert_eq!((launched.feature_override("GuestAngle"), made.feature_override("GuestAngle")), (Some(false), None));
+        assert_eq!(launched.image_feature("VirtioSndCard"), None, "left to the image");
         std::fs::write(xr_sys.join("advancedFeatures.ini"), "GuestAngle = on\nVirtioDualModeMouse = on\nXrModeUI=off\n").expect("write");
         assert_eq!(
             ["VirtioDualModeMouse", "XrModeUI", "VirtioMouse"].map(|f| made.image_feature(f)),
@@ -2908,6 +2982,8 @@ mod tests {
         let props: Vec<String> = watch.qemu_props().iter().map(|(k, v)| format!("{k}={v}")).collect();
         assert_eq!(props, ["ro.emulator.circular=true", "qemu.sf.lcd_density=320", "qemu.hw.mainkeys=1"]);
         assert_eq!(watch.sensor_mask(), phone_mask | (1 << 14) | (1 << 16));
+        std::fs::write(watch.sysdir.join("source.properties"), "AndroidVersion.ApiLevel=37.0\n").expect("write");
+        assert_eq!(watch.sensor_mask(), phone_mask | (1 << 14) | (1 << 16), "a minor release (#5199)");
         assert_eq!(watch.get("hw.device.name"), Some("wearos_large_round"));
 
         // TV (the SDK's tv_1080p): no touch screen, light and GPS only, mains power.

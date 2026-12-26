@@ -5,7 +5,7 @@
 //! It builds everywhere so its commands are tested on any host; only Apple silicon serves it.
 #![cfg_attr(not(hv), allow(dead_code))]
 use std::io::{BufRead, BufReader, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,9 +14,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use emu_vmm::Inputs;
 use sim_core::frame::encode_rgba;
+use sim_core::screenshot::Shape;
 
 pub struct ConsoleInfo {
     pub avd_name: String,
+    /// `-id`'s value, which `avd id` answers; the AVD's name without one, as stock.
+    pub instance_id: Option<String>,
     pub stop: Arc<AtomicBool>,
     pub display: Option<Arc<emu_vmm::display::FrameStore>>,
     pub inputs: Arc<std::sync::Mutex<Option<emu_vmm::Inputs>>>,
@@ -47,6 +50,8 @@ pub struct ConsoleInfo {
     pub audio_tee: Option<Arc<emu_vmm::audio::tee::Tee>>,
     /// What the guest's microphone hears (`audio mic`, #2520).
     pub mic: Arc<emu_vmm::audio::mic::Mic>,
+    /// The simulated BLE peripheral in the guest's radio range (`ble`, #2524).
+    pub ble: Arc<emu_vmm::bt::ble::Ble>,
     /// A foldable's hinge (`fold`, `unfold`, `posture`).
     pub fold: Option<Arc<crate::fold::Foldable>>,
     /// The virtio-balloon's handle (`-balloon`), for `memory`.
@@ -54,7 +59,7 @@ pub struct ConsoleInfo {
     /// The guest's RAM as booted (`-memory` or the AVD's `hw.ramSize`): `memory target` never
     /// asks the balloon for more than this less its headroom, even before the guest says its own.
     pub guest_ram_bytes: u64,
-    /// Software mode (QEMU's TCG): no balloon device, whatever `-balloon` says.
+    /// An x86_64 guest, on simee's own board or QEMU's: no balloon device, whatever `-balloon` says.
     pub software_mode: bool,
     /// The guest may turn its display without emu knowing (`crate::instance::rotation_unknown`):
     /// `rotation` says `unknown`.
@@ -470,30 +475,51 @@ fn event(info: &ConsoleInfo, words: &[&str]) -> String {
     }
 }
 
-/// `screenshot [path]`: the latest scanout frame as PNG, turned upright as the guest rotated its
-/// display (as `adb screencap` is; stock's gRPC `getScreenshot` follows the accelerometer instead,
+/// `screenshot [path [<format> <size> <quality>]]`: the latest scanout frame as PNG, turned
+/// upright as the guest rotated its display (as `adb screencap` is; stock's gRPC `getScreenshot` follows the accelerometer instead,
 /// which shows the content sideways when the guest doesn't follow it). Encoded straight from the
 /// capture the display stream shares, so a screenshot of a frame already streamed reads nothing
 /// back.
-fn screenshot(info: &ConsoleInfo, path: Option<&str>) -> String {
+///
+/// With the last three words ([`Shape::from_words`]) the picture is resized and encoded as they say,
+/// so a small JPEG costs no copy of the screen to another process (#5152), and the reply names the
+/// picture's own size after the frame: `(1080x2400, frame 7, image 540x1200)`.
+fn screenshot(info: &ConsoleInfo, words: &[&str]) -> String {
+    let (path, shape) = match words {
+        [] => (None, None),
+        [path] => (Some(*path), None),
+        [path, format, size, quality] => match Shape::from_words([format, size, quality]) {
+            Ok(shape) => (Some(*path), Some(shape)),
+            Err(e) => return format!("KO: {e}"),
+        },
+        _ => return "KO: usage: screenshot [<path> [png|jpeg full|scale=<factor>|max=<pixels> <quality>]]".into(),
+    };
     let Some(display) = &info.display else { return "KO: no display (no renderer installed?)".into() };
     if display.frames() == 0 {
         return "KO: no frame presented yet".into();
     }
-    let Some(shot) = display.latest_upright(|c| (c.width, c.height, c.frame, encode_rgba(c.width, c.height, &c.rgba))) else {
+    let encode = |c: &emu_vmm::display::Capture| match shape {
+        None => encode_rgba(c.width, c.height, &c.rgba).map(|png| (png, String::new())),
+        Some(shape) => shape.render_rgba(c.width, c.height, &c.rgba).map(|(w, h, bytes)| (bytes, format!(", image {w}x{h}"))),
+    };
+    let Some(shot) = display.latest_upright(|c| (c.width, c.height, c.frame, encode(c))) else {
         return "KO: the scanout frame couldn't be read".into();
     };
-    let (width, height, frame, png) = shot;
+    let (width, height, frame, picture) = shot;
     let path = path.map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join(format!("simee-{}.png", std::process::id())));
-    match png.and_then(|png| std::fs::write(&path, png).map_err(|e| e.to_string())) {
-        Ok(()) => format!("{} ({}x{}, frame {})\r\nOK", path.display(), width, height, frame),
+    match picture.and_then(|(bytes, image)| std::fs::write(&path, bytes).map(|()| image).map_err(|e| e.to_string())) {
+        Ok(image) => format!("{} ({width}x{height}, frame {frame}{image})\r\nOK", path.display()),
         Err(e) => format!("KO: {e}"),
     }
 }
 
 /// `geo fix <longitude> <latitude> [<altitude> [<satellites> [<velocity>]]]` (stock syntax;
-/// velocity in knots).
+/// velocity in knots), or `geo clear`, simee's own: the receiver has no fix again.
 fn geo(info: &ConsoleInfo, words: &[&str]) -> String {
+    if words == ["clear"] {
+        info.gps.clear_fix();
+        return "OK".into();
+    }
     let ["fix", rest @ ..] = words else {
         return "KO: usage: geo fix <longitude> <latitude> [<altitude> [<satellites> [<velocity>]]]".into();
     };
@@ -847,6 +873,7 @@ const NO_TOUCH: &str = "KO: this device has no touch screen (hw.screen=no-touch)
 /// Commands this console implements (stock names first, then simee extensions).
 const HELP: &[(&str, &str)] = &[
     ("help|h|?", "print a list of commands"),
+    ("help-verbose", "print a list of commands with descriptions"),
     ("kill", "kill the emulator instance"),
     ("quit|exit", "quit control session"),
     ("event", "simulate hardware events"),
@@ -866,6 +893,7 @@ const HELP: &[(&str, &str)] = &[
         "audio",
         "capture what the guest plays: capture start|stop|status, tee start|stop|status; feed its microphone: mic off|silence|tone|file|status (simee)",
     ),
+    ("ble", "a simulated BLE peripheral in the guest's radio range: start|set|status|stop (simee)"),
     ("ping", "check if the emulator is alive"),
     ("sensor", "manage emulator sensors"),
     ("screenshot", "take a screenshot of the display"),
@@ -914,7 +942,9 @@ fn memory(
     let Some(b) = balloon else {
         return match args {
             [] => format!("{}\r\nOK", Report { guest_ram_resident_bytes: guest_resident, ..Report::without_balloon(host_rss) }.to_line()),
-            ["target", ..] if software => "KO: no balloon: software mode has no balloon device (-balloon needs a hypervisor boot)".into(),
+            ["target", ..] if software => {
+                "KO: no balloon: an x86_64 guest has no balloon device; -balloon works only for arm64 guests".into()
+            }
             ["target", ..] => "KO: no balloon: start emu with -balloon to size the guest's memory".into(),
             _ => USAGE.into(),
         };
@@ -1128,7 +1158,7 @@ impl Slots {
             let at =
                 held.iter().position(|h| !h.authed.load(Ordering::Acquire) && now.saturating_duration_since(h.since) >= limits.grace)?;
             // Its thread ends on the closed socket; its own release then finds nothing to remove.
-            let _ = held.remove(at).sock.shutdown(Shutdown::Both);
+            emu_vmm::end_connection(&held.remove(at).sock);
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let authed = Arc::new(AtomicBool::new(false));
@@ -1214,6 +1244,43 @@ fn read_line(reader: &mut impl BufRead, cap: usize) -> std::io::Result<Option<Re
     String::from_utf8(buf).map(|s| Some(Ok(s))).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
+/// How long a refused client has to read why ([`end_refused`]).
+const REFUSED_WAIT: Duration = Duration::from_secs(1);
+
+/// The most [`end_refused`] reads of what a refused client had already sent.
+const REFUSED_DISCARD: usize = 1 << 20;
+
+/// Ends a session whose client may still be sending, after its last answer: a FIN, then up to
+/// [`REFUSED_WAIT`] for the client to read it and close. Closing at once, with input unread, sends
+/// a reset, and Windows then drops the answer the client hasn't read yet. Reads no more than
+/// [`REFUSED_DISCARD`], so a client that keeps sending isn't read for long; one that sends more
+/// than that before it reads anything still gets the reset. The caller holds the session's slot.
+/// A session that hasn't authenticated can lose the slot to a newer one, and its thread is then
+/// gone within [`REFUSED_WAIT`].
+fn end_refused(sock: &mut TcpStream) {
+    use std::io::Read;
+    let until = Instant::now() + REFUSED_WAIT;
+    let _ = sock.shutdown(std::net::Shutdown::Write);
+    let mut sink = [0u8; 4096];
+    let mut discarded = 0;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        if discarded >= REFUSED_DISCARD {
+            return std::thread::sleep(left);
+        }
+        if sock.set_read_timeout(Some(left)).is_err() {
+            return;
+        }
+        match sock.read(&mut sink) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => discarded += n,
+        }
+    }
+}
+
 fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path::Path>, slot: &Slot) -> std::io::Result<()> {
     // Replies are small and the client waits for each: no Nagle delay behind a delayed ACK.
     stream.set_nodelay(true)?;
@@ -1223,6 +1290,7 @@ fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path:
         Ok(token) => token.flatten(),
         Err(e) => {
             let _ = out.write_all(b"KO: cannot read the console auth token\r\n");
+            end_refused(&mut out);
             return Err(e);
         }
     };
@@ -1246,6 +1314,7 @@ fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path:
         let Some(line) = read_line(&mut reader, cap)? else { break };
         let Ok(line) = line else {
             out.write_all(format!("KO: line over {cap} bytes\r\n").as_bytes())?;
+            end_refused(reader.get_mut());
             return Ok(());
         };
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -1291,7 +1360,10 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
     let Some(&cmd) = words.first() else { return String::new() };
     match cmd {
         // Lists what simee implements, in stock's format (tools probe it, e.g. for "finger").
-        "help" | "h" | "?" => {
+        "help" | "h" | "?" | "help-verbose" => {
+            if let Some(help) = words.get(1).and_then(|name| crate::stock_console::help(name)) {
+                return help;
+            }
             let mut s = String::from("Android console commands:\r\n\r\n");
             for (name, what) in HELP {
                 s.push_str(&format!("    {name:<16} {what}\r\n"));
@@ -1300,7 +1372,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
             s
         }
         "ping" => "I am alive!\r\nOK".to_string(),
-        "screenshot" => screenshot(info, words.get(1).copied()),
+        "screenshot" => screenshot(info, &words[1..]),
         "event" => event(info, &words[1..]),
         "sensor" => sensor(info, &words[1..]),
         "geo" => geo(info, &words[1..]),
@@ -1314,6 +1386,11 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "clock" => clock(&info.clock, &words[1..]),
         "profile" => profile(info, &words[1..]),
         "audio" => audio(info, &words[1..]),
+        // simee, #2524: the words and the answer are `sim_core::ble_console`'s.
+        "ble" => match sim_core::ble_console::Command::parse(&words[1..]).and_then(|c| info.ble.run(c)) {
+            Ok(status) => format!("{}\r\nOK", status.line()),
+            Err(e) => format!("KO: {e}"),
+        },
         "memory" => memory(
             info.balloon.as_deref(),
             info.guest_ram_bytes,
@@ -1465,11 +1542,11 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "avd" => match words.get(1).copied() {
             Some("name") => format!("{}\r\nOK", info.avd_name),
             Some("status") => "virtual device is running\r\nOK".to_string(),
-            Some("id") => format!("{}\r\nOK", info.avd_name),
+            Some("id") => format!("{}\r\nOK", info.instance_id.as_ref().unwrap_or(&info.avd_name)),
             Some("snapshot") => avd_snapshot(&words[2..]),
             _ => "KO: unsupported 'avd' subcommand in simee".to_string(),
         },
-        other => not_dispatched(other),
+        other => crate::stock_console::answer(words).unwrap_or_else(|| not_dispatched(other)),
     }
 }
 
@@ -1523,9 +1600,14 @@ fn not_dispatched(name: &str) -> String {
 /// directory (`emu_hvf::host::DirWatch`: kqueue on macOS, inotify on Linux) and writes it back when it is gone, so an idle
 /// device costs no wakeups for it (#2722). Where there is no watch (Windows, or a directory that can't be watched), the
 /// thread checks every [`ADVERTISEMENT_REFRESH`] instead.
+///
+/// On Linux other tools look somewhere else (`emu_avd::linux_discovery_dir`), so there the same
+/// file is in both places.
 pub struct Advertisement {
     path: PathBuf,
     keeper: Option<Keeper>,
+    /// The same advertisement where Linux's tools look; it goes when this one does.
+    _for_tools: Option<Box<Advertisement>>,
 }
 
 /// The refresh thread and what stops it: dropping the sender ends a polling wait, dropping the
@@ -1561,7 +1643,16 @@ impl Advertisement {
         extra: &str,
     ) -> Option<Advertisement> {
         let who = Ports { console: console_port, adb: adb_port, id };
-        Self::write_with(&emu_avd::running_dir()?, avd_name, avd_dir, who, extra, ADVERTISEMENT_REFRESH)
+        let write = |dir: &std::path::Path| Self::write_with(dir, avd_name, avd_dir, who, extra, ADVERTISEMENT_REFRESH);
+        #[cfg_attr(not(target_os = "linux"), expect(unused_mut, reason = "one place is enough there"))]
+        let mut ours = write(&emu_avd::running_dir()?)?;
+        #[cfg(target_os = "linux")]
+        {
+            let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+            let dir = emu_avd::linux_discovery_dir(&var, &emu_avd::run_user_dir());
+            ours._for_tools = dir.and_then(|dir| write(&dir)).map(Box::new);
+        }
+        Some(ours)
     }
 
     /// [`Advertisement::write`] into `dir` with adb at the console port + 1 and no `-id`, restored
@@ -1615,7 +1706,7 @@ impl Advertisement {
                 .ok()
                 .map(|handle| Keeper { stop: (tx, watch_stop), handle })
         };
-        Some(Advertisement { path, keeper })
+        Some(Advertisement { path, keeper, _for_tools: None })
     }
 }
 
@@ -1710,6 +1801,7 @@ mod tests {
             .then(|| Arc::new(crate::fold::Foldable::new(sim_core::fold::pixel_fold().hinge, (2208, 1840), sensors.clone(), true)));
         ConsoleInfo {
             avd_name: "Test_AVD".into(),
+            instance_id: None,
             stop: Arc::default(),
             display: None,
             inputs: Arc::default(),
@@ -1728,6 +1820,7 @@ mod tests {
             audio: Arc::default(),
             audio_tee: None,
             mic: Arc::new(emu_vmm::audio::mic::Mic::new(Arc::default())),
+            ble: Arc::default(),
             fold,
             balloon: None,
             guest_ram_bytes: 2 << 30,
@@ -1889,6 +1982,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The refusal reaches a client that is slow to read it, with input the server never took: the
+    /// session ends with a FIN, not a reset (after which Windows drops what wasn't read).
+    #[test]
+    fn a_refused_client_that_reads_late_still_gets_the_answer() {
+        use std::io::Read;
+        let (port, _, dir) = served("late-reader", Limits::default());
+        let (mut s, _) = greeted(port);
+        s.write_all(&vec![b'a'; 64 << 10]).expect("an over-long line");
+        std::thread::sleep(Duration::from_millis(200));
+        let mut out = String::new();
+        s.read_to_string(&mut out).expect("a FIN after the answer, not a reset");
+        assert_eq!(out, format!("KO: line over {PRE_AUTH_MAX_LINE} bytes\r\n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Once authenticated a session takes lines past the pre-auth cap, up to [`MAX_LINE`]; a
     /// longer one is refused and ends the session (#1420).
     #[test]
@@ -2002,6 +2110,37 @@ mod tests {
         assert_eq!(slots.held().len(), 1, "dropped slots are given back");
         drop(d);
         assert!(slots.held().is_empty());
+    }
+
+    /// An evicted session's thread ends though its client stays connected and says nothing (#5045).
+    #[test]
+    fn an_evicted_sessions_thread_ends_while_its_silent_client_stays() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let dir = std::env::temp_dir().join(format!("emu-console-evicted-{}-{port}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let token_file = dir.join(".emulator_console_auth_token");
+        token_at(&token_file).expect("token");
+        let limits = Limits { unauthed: 1, sessions: 64, grace: Duration::ZERO };
+        let slots = Arc::new(Slots::default());
+        let connected = std::thread::spawn(move || greeted(port));
+        let (served, _) = listener.accept().expect("accept");
+        let slot = slots.take(&served, limits, Instant::now()).expect("free");
+        let thread = std::thread::spawn(move || drop(session(served, &console(FormFactor::Phone), Some(&token_file), &slot)));
+        let (_silent, greeting) = connected.join().expect("client");
+        assert!(greeting.starts_with("Android Console: Authentication required"), "{greeting}");
+        // Greeted: let its thread get to the read.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!thread.is_finished(), "the session waits for its client");
+        let _second = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+        let (newer, _) = listener.accept().expect("accept");
+        let evicted = Instant::now();
+        let _slot = slots.take(&newer, limits, evicted).expect("evicts the silent one");
+        while !thread.is_finished() {
+            assert!(evicted.elapsed() < Duration::from_secs(5), "the evicted session still holds its thread");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The cap fits the longest lines simee sends: the largest `type` paste, and a restore of the
@@ -2125,6 +2264,21 @@ mod tests {
                 start.elapsed().as_secs_f64() * 1000.0 / f64::from(n)
             );
         }
+    }
+
+    #[test]
+    fn ble_answers_its_status_and_says_what_a_start_needs() {
+        use sim_core::ble_peripheral::{Peripheral, Service};
+        let info = console(FormFactor::Phone);
+        let off = run(&info, "ble status");
+        assert!(off.starts_with(r#"{"state":"off","#) && off.ends_with("}\r\nOK"), "{off}");
+        assert!(run(&info, "ble").starts_with("KO: usage: ble start"));
+        // The built-in controller: no radio a peripheral could be in.
+        let services = vec![Service { uuid: "180F".into(), characteristics: vec![] }];
+        let start = sim_core::ble_console::Command::Start(Peripheral { name: "a b".into(), services, ..Default::default() });
+        let refused = run(&info, &format!("ble {}", start.words().expect("words")));
+        assert!(refused.starts_with("KO: ") && refused.contains("-bt-netsim"), "{refused}");
+        assert_eq!(run(&info, "ble stop"), off);
     }
 
     #[test]
@@ -2279,23 +2433,36 @@ mod tests {
                 assert!(!run(&info, name).contains("is not implemented"), "{name} is listed but not dispatched");
             }
         }
+        assert_eq!(run(&info, "help-verbose"), help);
+        assert_eq!(run(&info, "help proxy").lines().next(), Some("manage network proxy server settings"));
+        assert_eq!(run(&info, "help ping"), help, "simee has no help of its own for one command");
+        assert_eq!(run(&info, "proxy set"), "KO: Argument missing");
         assert_eq!(run(&info, "ping"), "I am alive!\r\nOK");
         assert_eq!(run(&info, "avd name"), "Test_AVD\r\nOK");
+        assert_eq!(run(&info, "avd id"), "Test_AVD\r\nOK", "no -id");
+        let named = ConsoleInfo { instance_id: Some("farm-7".into()), ..console(FormFactor::Phone) };
+        assert_eq!((run(&named, "avd id"), run(&named, "avd name")), ("farm-7\r\nOK".into(), "Test_AVD\r\nOK".into()));
         assert_eq!(run(&info, "cdma ssource nv"), "KO: 'cdma' is not implemented in simee yet");
         // A name that is no console command at all is the stock console's "unknown command" (#4205).
         assert_eq!(run(&info, "frobnicate"), "KO: unknown command, try 'help'");
     }
 
+    /// The sockets that hold a probed port: its TCP one and, when asked for, its UDP one.
+    type Held = (TcpListener, Option<std::net::UdpSocket>);
+
     /// A loopback port nobody holds now, with the sockets that held it: one TCP and one UDP, the
-    /// UDP only when `udp` (the OS gave the TCP port, so the UDP port of that number may be taken).
-    fn probe_port(udp: bool) -> Result<(u16, Vec<Box<dyn std::any::Any>>), String> {
+    /// UDP only when `udp` (the OS gave the TCP port, so the UDP port of that number may be taken:
+    /// then the error, and the TCP socket to hold on to).
+    fn probe_port(udp: bool) -> Result<(u16, Held), (String, TcpListener)> {
         let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let port = tcp.local_addr().expect("addr").port();
-        let mut held: Vec<Box<dyn std::any::Any>> = vec![Box::new(tcp)];
-        if udp {
-            held.push(Box::new(std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| format!("udp:{port} probe: {e}"))?));
+        if !udp {
+            return Ok((port, (tcp, None)));
         }
-        Ok((port, held))
+        match std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(udp) => Ok((port, (tcp, Some(udp)))),
+            Err(e) => Err((format!("udp:{port} probe: {e}"), tcp)),
+        }
     }
 
     /// A loopback port nobody holds now.
@@ -2308,19 +2475,23 @@ mod tests {
     /// protocol in `adds`. It can still be taken before the add binds it (Windows hands a
     /// just-released port out again quickly), so on the bind KO the adds so far are undone and
     /// another port is tried. A refused port stays held until the end, so the OS can't hand the
-    /// same one out again and the tries are all different ports.
+    /// same one out again and the tries are all different ports. Windows refuses UDP (10013) on
+    /// blocks of neighboring ports and hands out neighboring ports, so the tries are many enough
+    /// to walk out of such a block, as in emu-vmm's `free_port`.
     fn redir_on_free_port(info: &ConsoleInfo, adds: &[(&str, u16)]) -> u16 {
+        const TRIES: usize = 1024;
         let cant = "KO: can't setup redirection, port probably used by another program on host";
         let udp = adds.iter().any(|(proto, _)| *proto == "udp");
         let mut refused = Vec::new();
         // Why each port was passed over, for the panic: a flake on a host this can't be run on
         // says what the OS answered.
         let mut why = Vec::new();
-        'ports: for _ in 0..50 {
+        'ports: for _ in 0..TRIES {
             let (port, held) = match probe_port(udp) {
                 Ok(probed) => probed,
-                Err(e) => {
+                Err((e, tcp)) => {
                     why.push(e);
+                    refused.push(tcp);
                     continue;
                 }
             };
@@ -2347,7 +2518,8 @@ mod tests {
             }
             return port;
         }
-        panic!("no host port could be redirected in 50 tries:\n{}", why.join("\n"));
+        why.truncate(50);
+        panic!("no host port could be redirected in {TRIES} tries, the first of them:\n{}", why.join("\n"));
     }
 
     /// A NAT serving the console's `redir` table, as eth0's does (its engine running, as the
@@ -2548,9 +2720,9 @@ mod tests {
         let plain = parse(&memory(None, RAM, false, &[], Some(300 << 20), None));
         assert_eq!(plain, Report::without_balloon(Some(300 << 20)));
         assert!(memory(None, RAM, false, &["target", "256"], None, None).contains("start emu with -balloon"));
-        // Software mode takes -balloon but has no device: say so, not "start emu with -balloon".
+        // An x86_64 guest takes -balloon but has no device: say so, not "start emu with -balloon".
         let soft = memory(None, RAM, true, &["target", "256"], None, None);
-        assert!(soft.starts_with("KO: ") && soft.contains("software mode has no balloon"), "{soft}");
+        assert!(soft.starts_with("KO: ") && soft.contains("an x86_64 guest has no balloon device"), "{soft}");
         assert_eq!(parse(&memory(None, RAM, true, &[], None, None)).balloon, Balloon::None);
         // A balloon no driver has taken yet: the target is kept for when one does.
         let b = emu_vmm::virtio::balloon::Control::default();
@@ -3098,6 +3270,8 @@ mod tests {
     fn phone_services_answer_in_stock_format() {
         let info = console(FormFactor::Phone);
         assert_eq!(run(&info, "geo fix -122.08 37.42 10"), "OK");
+        assert!(info.gps.fix().is_some());
+        assert_eq!((run(&info, "geo clear"), info.gps.fix()), ("OK".to_owned(), None));
         assert_eq!(run(&info, "geo fix 200 0"), "KO: bad geo fix arguments (longitude -180..180, latitude -90..90)");
         assert_eq!(run(&info, "power capacity 42"), "OK");
         assert_eq!(run(&info, "power ac off"), "OK");
@@ -3217,6 +3391,18 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(reply, format!("{} (2x1, frame 1)\r\nOK", path.display()));
         assert_eq!(sim_core::frame::png_size(&png), Some((2, 1)));
+        // Resized and encoded as asked (#5152), as the caller would have done it.
+        let shape = Shape::new(Some(0.5), None, Some("jpeg"), None).expect("shape");
+        let reply = run(&info, &format!("screenshot {} {}", path.display(), shape.to_words().expect("words")));
+        let jpeg = std::fs::read(&path).expect("written");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(reply, format!("{} (2x1, frame 1, image 1x1)\r\nOK", path.display()));
+        let frame = store.latest_upright(|c| sim_core::frame::Frame { width: c.width, height: c.height, rgba: c.rgba.clone() });
+        assert_eq!(shape.render(&frame.expect("frame")), Ok((1, 1, jpeg)));
+        for bad in ["jpeg", "gif full 80", "jpeg scale=2 80", "jpeg full 80 more"] {
+            assert!(run(&info, &format!("screenshot {} {bad}", path.display())).starts_with("KO: "), "{bad}");
+            assert!(!path.exists(), "{bad}: nothing written");
+        }
         assert_eq!(run(&info, "frames"), "1\r\nOK");
         // The frame monitor's rollup, as `sim-android` parses it.
         let stats = run(&info, "frames stats 2");

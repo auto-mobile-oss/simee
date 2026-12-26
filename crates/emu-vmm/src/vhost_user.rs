@@ -31,6 +31,7 @@ use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
 
 use crate::irq::IrqLine;
+use crate::virtio::blob_window::{BlobFds, Exporter};
 use crate::virtio::mmio::F_VERSION_1;
 use crate::virtio::queue::QueueConfig;
 use crate::virtio::{Activation, Interrupt, VirtioDevice};
@@ -852,17 +853,13 @@ fn send_with_fd(sock: &mut UnixStream, bytes: &[u8], fd: Option<BorrowedFd<'_>>)
     Ok(())
 }
 
-/// Exports a blob's memory as an fd (the renderer's `export_blob`).
-pub type Exporter = Box<dyn Fn(u32) -> std::result::Result<OwnedFd, String> + Send + Sync>;
-
 /// The GPU's host-visible region in a vhost-user frontend: each blob exported once as an fd
 /// (kept, since gfxstream hands its own over) and mapped by the frontend at the offset the guest
 /// picked (`SHMEM_MAP` into region `shmid`).
 pub struct ShmemWindow {
     pub chan: BackendChannel,
     pub shmid: u8,
-    export: Exporter,
-    fds: Mutex<std::collections::HashMap<u32, OwnedFd>>,
+    fds: BlobFds,
     /// Unmaps a stopping device couldn't send (the frontend was waiting for the stop), sent
     /// before the next map: (offset, length).
     deferred: Mutex<Vec<(u64, u64)>>,
@@ -874,7 +871,7 @@ impl ShmemWindow {
     }
 
     pub fn with_exporter(chan: BackendChannel, shmid: u8, export: Exporter) -> ShmemWindow {
-        ShmemWindow { chan, shmid, export, fds: Mutex::default(), deferred: Mutex::default() }
+        ShmemWindow { chan, shmid, fds: BlobFds::new(export), deferred: Mutex::default() }
     }
 
     /// `VhostUserMMap`: shmid (u8, then 7 bytes of padding), fd offset, region offset, length,
@@ -934,27 +931,26 @@ impl crate::virtio::gpu::ShmWindow for ShmemWindow {
 
     fn map(&self, id: u32, _host: Option<emu_hvf::HostRange>, offset: u64, len: usize) -> std::result::Result<(), String> {
         self.send_deferred();
-        let mut fds = self.fds.lock().unwrap_or_else(PoisonError::into_inner);
-        let fd = match fds.entry(id) {
-            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::hash_map::Entry::Vacant(e) => e.insert((self.export)(id)?),
-        };
         let msg = self.mmap_msg(offset, len as u64, true);
-        self.chan.request_applied(backend_req::SHMEM_MAP, &msg, Some(fd.as_fd())).map_err(|e| e.to_string())
+        self.fds.map(id, len, |fd| self.chan.request_applied(backend_req::SHMEM_MAP, &msg, Some(fd)).map_err(|e| e.to_string()))
     }
 
-    fn unmap(&self, offset: u64, len: usize) {
+    /// Never an error: the frontend maps the blob through its own fd, which keeps the memory alive
+    /// whatever the renderer frees here.
+    fn unmap(&self, offset: u64, len: usize) -> std::result::Result<(), String> {
         if let Err(e) = self.send_unmap(offset, len as u64) {
             eprintln!("emu: vhost-user gpu: unmapping +{offset:#x}: {e}");
         }
+        Ok(())
     }
 
-    fn unmap_stopping(&self, offset: u64, len: usize) {
+    fn unmap_stopping(&self, offset: u64, len: usize) -> std::result::Result<(), String> {
         self.defer_unmap(offset, len as u64);
+        Ok(())
     }
 
     fn forget(&self, id: u32) {
-        self.fds.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+        self.fds.forget(id);
     }
 }
 
@@ -1241,6 +1237,28 @@ mod tests {
         assert!(window.page().is_power_of_two() && window.page() >= 4096);
     }
 
+    /// A blob as long as the mappings these tests make of it.
+    fn blob() -> OwnedFd {
+        let blob = rustix::fs::memfd_create("blob", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
+        rustix::fs::ftruncate(&blob, 0x4000).expect("size");
+        blob
+    }
+
+    /// The frontend is only asked to map what the blob's descriptor holds.
+    #[test]
+    fn a_blob_shorter_than_its_mapping_is_not_sent_to_the_frontend() {
+        use crate::virtio::gpu::ShmWindow;
+        let (fe, be) = UnixStream::pair().expect("pair");
+        let chan = BackendChannel::default();
+        chan.attach(be, true).expect("attach");
+        let page = rustix::param::page_size().max(0x4000);
+        let blob = blob();
+        let window = ShmemWindow::with_exporter(chan, 1, Box::new(move |_| blob.try_clone().map_err(|e| e.to_string())));
+        window.map(7, None, 0, 2 * page).expect_err("longer than the blob");
+        fe.set_nonblocking(true).expect("nonblocking");
+        assert!((&fe).read(&mut [0u8; 1]).is_err(), "nothing was sent");
+    }
+
     /// Stopping the GPU must not wait on the frontend (QEMU waits for the stop in GET_VRING_BASE
     /// before it reads the backend channel: before, the two deadlocked at QEMU's shutdown). Its
     /// unmaps go out before the next map instead, unmap then map, in order.
@@ -1250,9 +1268,9 @@ mod tests {
         let (fe, be) = UnixStream::pair().expect("pair");
         let chan = BackendChannel::default();
         chan.attach(be, true).expect("attach");
-        let blob = rustix::fs::memfd_create("blob", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
+        let blob = blob();
         let window = Arc::new(ShmemWindow::with_exporter(chan, 1, Box::new(move |_| blob.try_clone().map_err(|e| e.to_string()))));
-        window.unmap_stopping(0x1_0000, 0x4000);
+        window.unmap_stopping(0x1_0000, 0x4000).expect("deferred");
         fe.set_nonblocking(true).expect("nonblocking");
         let mut probe = [0u8; 1];
         assert!((&fe).read(&mut probe).is_err(), "nothing sent while stopping");
@@ -1277,7 +1295,7 @@ mod tests {
         let (mut fe, be) = UnixStream::pair().expect("pair");
         let chan = BackendChannel::default();
         chan.attach(be, true).expect("attach");
-        let blob = rustix::fs::memfd_create("blob", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
+        let blob = blob();
         let window = ShmemWindow::with_exporter(chan, 1, Box::new(move |_| blob.try_clone().map_err(|e| e.to_string())));
         let (tx, rx) = std::sync::mpsc::channel();
         let guest = std::thread::spawn(move || {
@@ -1304,11 +1322,11 @@ mod tests {
         let (mut fe, be) = UnixStream::pair().expect("pair");
         let chan = BackendChannel::default();
         chan.attach(be, true).expect("attach");
-        let blob = rustix::fs::memfd_create("blob", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
+        let blob = blob();
         let window = ShmemWindow::with_exporter(chan.clone(), 1, Box::new(move |_| blob.try_clone().map_err(|e| e.to_string())));
         chan.set_stopping(true);
-        window.unmap(0x1_0000, 0x4000);
-        window.unmap(0x2_0000, 0x4000);
+        window.unmap(0x1_0000, 0x4000).expect("unmap");
+        window.unmap(0x2_0000, 0x4000).expect("unmap");
         assert!(window.map(7, None, 0x3_0000, 0x4000).is_err(), "nothing is mapped during a stop");
         chan.set_stopping(false);
         let frontend = std::thread::spawn(move || (0..4).map(|_| answer(&mut fe, 0)).map(|a| (a.0, a.1)).collect::<Vec<_>>());
@@ -1367,7 +1385,7 @@ mod tests {
         const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
         let (mut fe, be) = Frontend::new();
         fe.sock.set_read_timeout(Some(WAIT)).expect("timeout");
-        let blob = rustix::fs::memfd_create("blob", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
+        let blob = blob();
         let chan = BackendChannel::default();
         let window = ShmemWindow::with_exporter(chan.clone(), 1, Box::new(move |_| blob.try_clone().map_err(|e| e.to_string())));
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1449,7 +1467,7 @@ mod tests {
             fe.send(req::ADD_MEM_REG, FLAG_NEED_REPLY, &p, &[fd]);
             assert_eq!(fe.reply(req::ADD_MEM_REG), 0u64.to_le_bytes(), "acked");
         };
-        let blob = rustix::fs::memfd_create("blob", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
+        let blob = blob();
         rustix::fs::ftruncate(&blob, 0x1_0000).expect("size");
         let ram = fe.memfd.try_clone().expect("dup");
         // RAM's upper region first, then a blob, then RAM's region at 0.

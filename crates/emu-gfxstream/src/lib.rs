@@ -12,11 +12,14 @@
 mod channel;
 #[cfg(target_os = "linux")]
 mod elf;
+#[cfg(feature = "testing")]
+pub mod fake;
 mod loader;
 #[cfg(target_os = "macos")]
 mod macho;
 // Read on Windows, tested everywhere (a PE parser needs no Windows host).
 pub mod metal;
+pub mod metal4;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod pe;
 
@@ -62,8 +65,60 @@ pub mod capset {
     /// Vulkan driver rounds host-visible allocations and sub-allocates mappings in them.
     pub const GUEST_PAGE: u32 = 4096;
 
+    /// The byte offset of `blobAlignment` in capset `id`; the GLES and composer ones have only
+    /// `protocolVersion`, `ringSize` and `bufferSize` before it.
+    fn blob_alignment(id: u32) -> Option<usize> {
+        match id {
+            GFXSTREAM_VULKAN => Some(VULKAN_BLOB_ALIGNMENT),
+            GFXSTREAM_GLES | GFXSTREAM_COMPOSER => Some(12),
+            _ => None,
+        }
+    }
+
+    /// The pages a guest maps blobs in, which the renderer can't know.
+    ///
+    /// x86_64 has no 16 KiB pages: Android's 16 KiB images run a 4 KiB kernel that emulates them
+    /// (`page_shift=14` on its command line). `mmap` rounds its length to 16 KiB there, while
+    /// virtio-gpu rounds a blob to 4 KiB and refuses (`EINVAL`) a mapping longer than the blob. So
+    /// every blob the guest maps must be whole 16 KiB pages, and the guest's driver sizes them by
+    /// `blobAlignment`: the first, a ring of 12 KiB and its 1 MiB buffer, isn't by itself (#4968).
+    /// Mesa takes the larger of that and the guest's page since September 2025 (943ac0828044),
+    /// which API 36's image predates.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct GuestPages {
+        /// The page size, in bytes, that programs in the guest see.
+        pub size: u32,
+        /// The driver places a mapping at the start of its blob, whatever the blob's alignment, so
+        /// deferred mapping works with one over 4 KiB. Android 15's cuts 4 KiB pages from the
+        /// blob's end (`SubAllocator` in `HostVisibleMemoryVirtualization.cpp`), away from where
+        /// the GPU has the memory (see [`for_guest`]); Android 16's starts at 0 (`u_mm`).
+        pub maps_at_start: bool,
+    }
+
+    impl Default for GuestPages {
+        fn default() -> GuestPages {
+            GuestPages { size: GUEST_PAGE, maps_at_start: true }
+        }
+    }
+
+    impl GuestPages {
+        /// The pages of an x86_64 Android image of API level `api` (none: unknown) whose kernel
+        /// starts with `cmdline`. As the kernel does, takes the last `page_shift` and only 13 to 16.
+        pub fn of_x86_64(cmdline: &str, api: Option<u32>) -> GuestPages {
+            let shift = cmdline.split_ascii_whitespace().filter_map(|w| w.strip_prefix("page_shift=")).next_back();
+            match shift.and_then(|v| v.parse::<u32>().ok()) {
+                Some(shift @ 13..=16) => GuestPages { size: 1 << shift, maps_at_start: api.is_some_and(|api| api >= 36) },
+                _ => GuestPages::default(),
+            }
+        }
+    }
+
     /// The capset `id` the renderer filled (`caps`), changed to what the guest should see, for a
     /// VMM that can map blobs into the guest at offsets aligned to `map_page` bytes.
+    ///
+    /// A guest that emulates pages over 4 KiB (`pages`) gets `blobAlignment` raised to its page in
+    /// every capset, and `deferredMapping` cleared if its driver can't have both ([`GuestPages`]).
+    /// The rest is for guests whose kernel's own page is what their programs see.
     ///
     /// The Vulkan capset's `blobAlignment` is the host's page size: 16 KiB on Apple silicon. The
     /// guest driver's deferred mapping path (`deferredMapping`) allocates each host-visible
@@ -83,12 +138,18 @@ pub mod capset {
     /// so binds carry the sub-allocation's offset, at about 46 MB more graphics memory per idle
     /// phone. Stock's guests reach host memory through the address space device and never see
     /// this capset.
-    pub fn for_guest(id: u32, caps: &mut [u8], map_page: u32) {
-        if id != GFXSTREAM_VULKAN || caps.len() < VULKAN_BLOB_ALIGNMENT + 4 {
+    pub fn for_guest(id: u32, caps: &mut [u8], map_page: u32, pages: GuestPages) {
+        let Some(alignment) = blob_alignment(id).filter(|at| caps.len() >= at + 4) else { return };
+        let field = |caps: &[u8], at: usize| u32::from_le_bytes([caps[at], caps[at + 1], caps[at + 2], caps[at + 3]]);
+        if pages.size > GUEST_PAGE {
+            let raised = field(caps, alignment).max(pages.size);
+            caps[alignment..alignment + 4].copy_from_slice(&raised.to_le_bytes());
+            if id == GFXSTREAM_VULKAN && !pages.maps_at_start {
+                caps[VULKAN_DEFERRED_MAPPING..VULKAN_DEFERRED_MAPPING + 4].fill(0);
+            }
             return;
         }
-        let field = |caps: &[u8], at: usize| u32::from_le_bytes([caps[at], caps[at + 1], caps[at + 2], caps[at + 3]]);
-        if field(caps, VULKAN_BLOB_ALIGNMENT) <= GUEST_PAGE {
+        if id != GFXSTREAM_VULKAN || field(caps, VULKAN_BLOB_ALIGNMENT) <= GUEST_PAGE {
             return;
         }
         let (at, value) = if map_page <= GUEST_PAGE { (VULKAN_BLOB_ALIGNMENT, GUEST_PAGE) } else { (VULKAN_DEFERRED_MAPPING, 0) };
@@ -118,7 +179,7 @@ fn retry_without_vulkan_cap(features: Option<&str>, mut attempt: impl FnMut(Opti
     if kept.len() == list.split(',').count() {
         return first;
     }
-    eprintln!("emu: the renderer rejected GuestVulkanMaxApiVersion; retrying without it (the guest's Vulkan version isn't capped)");
+    eprintln!("emu: the renderer didn't start with GuestVulkanMaxApiVersion; retrying without (the guest's Vulkan isn't capped)");
     attempt(Some(&kept.join(",")))
 }
 
@@ -351,7 +412,9 @@ fn iovs(ranges: &[HostRange]) -> Vec<Iov> {
 
 /// A resource's guest memory as the renderer's iovec array, built in place from host ranges
 /// (one allocation, no intermediate list). [`Renderer::attach_backing`] and
-/// [`Renderer::create_blob`] take it and keep it for as long as the renderer may hold it.
+/// [`Renderer::create_blob`] take it and keep the array for as long as the renderer may hold it.
+/// The memory its entries name is the caller's: it stays mapped until the resource's detach or
+/// unref (the GPU device detaches every resource before a reset lets guest RAM go).
 #[derive(Default)]
 pub struct Backing(Vec<Iov>);
 
@@ -400,6 +463,13 @@ impl IovStore {
         if !v.is_empty() {
             self.blobs.insert(res, v);
         }
+    }
+
+    /// The guest memory `res` has, attached or as a blob: what a transfer from it may write.
+    fn attached(&self, res: u32) -> Vec<HostRange> {
+        let ranges = self.attached.get(&res).into_iter().chain(self.blobs.get(&res)).flatten();
+        // SAFETY: each entry was made from a `HostRange`, and means the same memory.
+        ranges.map(|v| unsafe { HostRange::from_raw(v.base.cast(), v.len) }).collect()
     }
 
     /// Drops everything kept for `res` (after its unref); returns how many arrays that was.
@@ -619,22 +689,26 @@ impl Renderer {
     /// as this does: the post worker is one thread, so its GL context still has one owner. The
     /// table's other entries are kept.
     ///
-    /// Fails, changing nothing, when the renderer's revision isn't one whose table is known to
-    /// be `WindowOps` (`window_ops_known`) or it lacks the two symbols.
+    /// Fails, changing nothing, when the renderer isn't a build whose table is known to be
+    /// `WindowOps` (one of [`FORK_BUILDS`], or a Google package revision: `window_ops_known`) or
+    /// it lacks the two symbols.
     pub fn run_ui_tasks_inline(&self) -> Result<()> {
-        window_ops_known(self.revision.as_deref()).map_err(Error::Unavailable)?;
+        window_ops_known(self.revision.as_deref(), self.loaded_build()).map_err(Error::Unavailable)?;
         let h = self.handle;
         let get: GetWindowOps = sym!(h, @GET_WINDOW_OPS);
         let set: SetWindowOps = sym!(h, @SET_WINDOW_OPS);
         // SAFETY: get_gfxstream_window_operations returns a reference to the renderer's static
         // table (never null in practice; checked). Its layout is `WindowOps` (five function
         // pointers, the order of gfxstream's `gfxstream_window_ops`): nothing in the library
-        // states the struct's size, so this runs only for a package revision in
-        // `WINDOW_OPS_REVISIONS`, whose setter was disassembled and copies exactly 40 bytes. The
-        // revision comes from the package's properties file beside `lib64`, which identifies
-        // the build only as far as that file is the package's own (a hand-copied library under
-        // another package's file would pass). set_ copies the struct; our function stays valid
-        // for the process.
+        // states the struct's size, so this runs only for a build whose setter was disassembled
+        // and copies exactly 40 bytes, identified in one of two ways. simee's fork: the loaded
+        // image's own `LC_UUID` is in `FORK_BUILDS`, whose rows were also checked against the
+        // struct in the release's source; the linker derives that id from what it links, so no
+        // other build has it, whatever files lie beside the library. Google's: a package
+        // revision in `WINDOW_OPS_REVISIONS`, read from the properties file beside `lib64`, which
+        // identifies the build only as far as that file is the package's own (a hand-copied
+        // library under another package's file would pass). set_ copies the struct; our function
+        // stays valid for the process.
         unsafe {
             let cur = get();
             if cur.is_null() {
@@ -644,6 +718,14 @@ impl Renderer {
             set(&ops);
         }
         Ok(())
+    }
+
+    /// The `LC_UUID` of the backend image this process loaded; `None` where images have none.
+    fn loaded_build(&self) -> Option<[u8; 16]> {
+        #[cfg(target_os = "macos")]
+        return loaded_uuid(self.handle);
+        #[cfg(not(target_os = "macos"))]
+        None
     }
 
     fn init_attempt(&self, width: u32, height: u32, renderer_flags: u64, features: Option<&str>) -> Result<()> {
@@ -672,13 +754,13 @@ impl Renderer {
     }
 
     /// Capability set `id` at `version`, as the guest should see it from a VMM that maps blobs
-    /// at offsets aligned to `map_page` bytes ([`capset::for_guest`]).
-    pub fn capset(&self, id: u32, version: u32, map_page: u32) -> Vec<u8> {
+    /// at offsets aligned to `map_page` bytes, with `pages` in the guest ([`capset::for_guest`]).
+    pub fn capset(&self, id: u32, version: u32, map_page: u32, pages: capset::GuestPages) -> Vec<u8> {
         let Some((_, size)) = self.capset_info(id) else { return Vec::new() };
         let mut buf = vec![0u8; size as usize];
         // SAFETY: buf has exactly the size the renderer reported for this capset.
         unsafe { (self.api.fill_caps)(id, version, buf.as_mut_ptr().cast()) };
-        capset::for_guest(id, &mut buf, map_page);
+        capset::for_guest(id, &mut buf, map_page, pages);
         buf
     }
 
@@ -706,8 +788,9 @@ impl Renderer {
     pub fn resource_create(&self, mut args: ResourceCreateArgs, backing: &[HostRange]) -> Result<()> {
         let mut v = iovs(backing).into_boxed_slice();
         let p = if v.is_empty() { std::ptr::null_mut() } else { v.as_mut_ptr() };
-        // SAFETY: the iovecs point into guest RAM, which outlives the renderer; the array is kept
-        // until the resource's detach or unref.
+        // SAFETY: the array is kept (in `iovs`) until the resource's detach or unref. The memory it
+        // names is the caller's to keep mapped as long, as [`Backing`] says; the renderer reads and
+        // writes it only within transfer calls for this resource.
         let rc = unsafe { (self.api.resource_create)(&mut args, p, v.len() as u32) };
         if rc == 0 {
             drop(self.iov_store().attach(args.handle, v));
@@ -726,8 +809,8 @@ impl Renderer {
     /// attach, its detach or its unref returns.
     pub fn attach_backing(&self, id: u32, backing: Backing) -> Result<()> {
         let mut v = backing.0.into_boxed_slice();
-        // SAFETY: the array points into guest RAM and stays allocated (in `iovs`) for as long as
-        // the renderer may use it.
+        // SAFETY: the array stays allocated (in `iovs`) for as long as the renderer may use it, and
+        // the caller keeps the memory it names mapped until the detach or unref ([`Backing`]).
         let rc = unsafe { (self.api.attach_iov)(id as c_int, v.as_mut_ptr(), v.len() as c_int) };
         if rc == 0 {
             // The previous array (if any) is dropped only now, after the renderer replaced it.
@@ -742,6 +825,11 @@ impl Renderer {
         // SAFETY: out-pointers reference live locals.
         unsafe { (self.api.detach_iov)(id as c_int, &mut p, &mut n) }
         drop(self.iov_store().detach(id));
+    }
+
+    /// The guest memory of resource `id`, attached or as a blob: what [`Renderer::transfer_read`] without a `dst` may have written.
+    pub fn attached(&self, id: u32) -> Vec<HostRange> {
+        self.iov_store().attached(id)
     }
 
     pub fn ctx_attach_resource(&self, ctx: u32, res: u32) {
@@ -803,9 +891,9 @@ impl Renderer {
         let b = CreateBlob { blob_mem, blob_flags, blob_id, size };
         let v = backing.0.into_boxed_slice();
         let p = if v.is_empty() { std::ptr::null() } else { v.as_ptr() };
-        // SAFETY: the blob descriptor lives for the call; the iovec array points into guest RAM
-        // and is kept until the resource's unref, since the renderer may keep it for
-        // guest-memory blobs.
+        // SAFETY: the blob descriptor lives for the call; the iovec array is kept until the
+        // resource's unref, since a renderer may keep the pointer. gfxstream doesn't read the array
+        // or the memory it names, which the caller keeps mapped as for any [`Backing`].
         let rc = unsafe { (self.api.create_blob)(ctx, res, &b, p, v.len() as u32, std::ptr::null()) };
         if rc == 0 {
             self.iov_store().blob(res, v);
@@ -813,12 +901,18 @@ impl Renderer {
         ok("create_blob", rc)
     }
 
-    /// Host mapping of a mappable blob.
+    /// Host mapping of a mappable blob, as long as the renderer says the blob is.
+    ///
+    /// The range doesn't keep the memory: it is the renderer's. A ring blob's lives until the
+    /// resource's unref. A Vulkan allocation's lives as long as that allocation, which ends with
+    /// its context at the latest and isn't tied to the resource. Whoever maps the range elsewhere
+    /// removes that mapping first, or holds the memory some other way (its own descriptor of it).
     pub fn map(&self, res: u32) -> Result<HostRange> {
         let (mut p, mut size) = (std::ptr::null_mut(), 0u64);
         // SAFETY: out-pointers reference live locals.
         ok("resource_map", unsafe { (self.api.resource_map)(res, &mut p, &mut size) })?;
-        // SAFETY: the renderer keeps the mapping alive until resource_unmap/unref.
+        // SAFETY: the renderer has `size` bytes mapped at `p` now. `HostRange` is an address that
+        // nothing here dereferences; how long it stays good is in this function's doc, for callers.
         Ok(unsafe { HostRange::from_raw(p.cast(), size as usize) })
     }
 
@@ -998,8 +1092,16 @@ pub fn configure_environment(emulator_dir: &Path, icd: Icd) -> Vec<String> {
         // respect to environment access.
         unsafe { std::env::set_var(k, v) };
     }
+    #[cfg(target_os = "macos")]
+    if icd == Icd::KosmicKrisp && std::env::var_os(METAL4_ANY_EVENT).is_none() {
+        metal4::install();
+    }
     notices
 }
+
+/// Set, KosmicKrisp gets events as macOS hands them out ([`metal4`]), for comparing.
+#[cfg(target_os = "macos")]
+const METAL4_ANY_EVENT: &str = "EMU_METAL4_ANY_EVENT";
 
 /// Whether the Vulkan driver manifest `manifest` is a lavapipe (Mesa's `lvp_icd*.json`):
 /// gfxstream has special cases for it, selected by `ANDROID_EMU_VK_ICD=lavapipe`.
@@ -1857,18 +1959,61 @@ fn loaded_uuid(handle: *mut c_void) -> Option<[u8; 16]> {
     macho::image_uuid(image)
 }
 
-/// Resolves a guest-physical address to the host address backing it (null if unmapped).
-pub type DmaTranslator = Box<dyn Fn(u64) -> *mut u8 + Send + Sync>;
-static DMA: std::sync::RwLock<Option<DmaTranslator>> = std::sync::RwLock::new(None);
-
-extern "C" fn dma_get_host_addr(gpa: u64) -> *mut c_void {
-    match DMA.read() {
-        Ok(g) => g.as_ref().map_or(std::ptr::null_mut(), |f| f(gpa).cast()),
-        Err(_) => std::ptr::null_mut(),
-    }
+/// The host memory behind a guest-physical address.
+pub struct DmaAddr {
+    pub host: HostRange,
+    /// Dropped when the render thread is done with the address: what keeps the guest's buffer there
+    /// from becoming another's meanwhile. Dropped on that thread, with no lock held.
+    pub hold: Option<Box<dyn std::any::Any>>,
 }
 
-extern "C" fn dma_unlock(_gpa: u64) {}
+/// Resolves a guest-physical address to the host memory backing it (`None` if unmapped). It owns
+/// the memory it answers with, or a share of it: an address stays good while the translator lives.
+pub type DmaTranslator = Box<dyn Fn(u64) -> Option<DmaAddr> + Send + Sync>;
+static DMA: std::sync::RwLock<Option<Arc<DmaTranslator>>> = std::sync::RwLock::new(None);
+
+/// What a render thread holds of the address it uses. The fields drop in order: the hold may be on
+/// something in the translator's memory.
+struct DmaLease {
+    _hold: Option<Box<dyn std::any::Any>>,
+    _translator: Arc<DmaTranslator>,
+}
+
+thread_local! {
+    /// The translator behind the address this thread was last given, which keeps that memory
+    /// mapped while the thread uses it, whatever [`Renderer::set_dma_translator`] does meanwhile,
+    /// and the address's [`DmaAddr::hold`].
+    /// A render thread uses one address at a time. It gives the lease back with the unlock; the
+    /// decoder's GL buffer copies never unlock, so theirs ends with the thread's next request or
+    /// with the thread.
+    static DMA_LEASE: std::cell::RefCell<Option<DmaLease>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Makes `lease` this thread's, and lets the one it had go. False when the thread is ending and
+/// can hold none.
+fn lease_dma(lease: Option<DmaLease>) -> bool {
+    // Dropped out here: the last lease unmaps guest RAM and a hold takes its owner's lock, which
+    // need no borrow held.
+    DMA_LEASE.try_with(|l| l.replace(lease)).map(drop).is_ok()
+}
+
+extern "C" fn dma_get_host_addr(gpa: u64) -> *mut c_void {
+    let translator = DMA.read().ok().and_then(|t| t.clone());
+    let (at, lease) = match translator.and_then(|t| Some((t(gpa)?, t))) {
+        Some((a, t)) => (a.host.as_ptr().cast(), Some(DmaLease { _hold: a.hold, _translator: t })),
+        None => (std::ptr::null_mut(), None),
+    };
+    if lease_dma(lease) { at } else { std::ptr::null_mut() }
+}
+
+extern "C" fn dma_unlock(_gpa: u64) {
+    lease_dma(None);
+}
+
+fn replace_dma_translator(translate: Option<DmaTranslator>) {
+    let last = std::mem::replace(&mut *DMA.write().unwrap_or_else(|e| e.into_inner()), translate.map(Arc::new));
+    drop(last);
+}
 
 /// gfxstream's `gfxstream_window_ops`: what the renderer asks of the host window.
 #[repr(C)]
@@ -1887,15 +2032,57 @@ struct WindowOps {
 /// after checking its setter the same way.
 const WINDOW_OPS_REVISIONS: &[&str] = &["37.2.13", "37.3.10"];
 
+/// A release build of simee's gfxstream fork for macOS arm64, the one host whose renderer composes
+/// with GL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForkBuild {
+    /// The fork's release tag.
+    pub release: &'static str,
+    /// The SHA-256 of the release's macos-arm64 archive, as `emu-sdk`'s `renderer-pin.txt` has it.
+    pub archive_sha256: &'static str,
+    /// The `LC_UUID` of that archive's `libgfxstream_backend.dylib`.
+    pub uuid: [u8; 16],
+}
+
+/// The fork's builds whose `gfxstream_window_ops` is `WindowOps`. A fork install has no
+/// `Pkg.Revision`, and its marker file says what was installed, not what is loaded, so a build is
+/// known by the id in the library itself.
+///
+/// The build `renderer-pin.txt` names must be here (a test in `apps/emu` holds the two together):
+/// without its row, guests on the GLES encoder (API 30 to 34) fall back to Vulkan composition,
+/// which draws their video wrong (#1542). To add a release, check at its tag that
+/// `host/include/render-utils/window_operations.h` still has the five pointers in `WindowOps`'s
+/// order, and in the macos-arm64 archive's library that the setter copies 40 bytes (`ldp q0, q1` +
+/// `ldr x8, [x0, #0x20]`), then take the id:
+///
+/// ```text
+/// otool -tV -p __ZN9gfxstream4host31set_gfxstream_window_operationsERK20gfxstream_window_ops <dylib> | head
+/// otool -l <dylib> | grep -A2 LC_UUID
+/// ```
+///
+/// `fork_build_id_matches_the_real_library` compares a row with the library itself; Renderer compare's
+/// macOS job runs it on the pinned release whenever the pin changes.
+pub const FORK_BUILDS: &[ForkBuild] = &[ForkBuild {
+    release: "simee-2026.12.26",
+    archive_sha256: "560a21e89bbb3a4d5fbce2627e3f9a765e4d2db463faa8a8c30014bed09f3873",
+    // 59664625-CD8C-3D38-A20C-C804B06381CA
+    uuid: 0x5966_4625_cd8c_3d38_a20c_c804_b063_81ca_u128.to_be_bytes(),
+}];
+
 /// Whether [`Renderer::run_ui_tasks_inline`] may write the renderer's window-ops table: only for
-/// a revision in [`WINDOW_OPS_REVISIONS`]. `Err` says why not.
-fn window_ops_known(revision: Option<&str>) -> std::result::Result<(), String> {
+/// a loaded image (`uuid`) in [`FORK_BUILDS`] or a package revision in [`WINDOW_OPS_REVISIONS`].
+/// `Err` says why not.
+fn window_ops_known(revision: Option<&str>, uuid: Option<[u8; 16]>) -> std::result::Result<(), String> {
+    if uuid.is_some_and(|u| FORK_BUILDS.iter().any(|b| b.uuid == u)) {
+        return Ok(());
+    }
     match revision {
         Some(r) if WINDOW_OPS_REVISIONS.contains(&r) => Ok(()),
         Some(r) => Err(format!("renderer {r}'s window-ops table isn't one known to match (known: {})", WINDOW_OPS_REVISIONS.join(", "))),
-        None => {
-            Err("the renderer's revision is unknown (no Pkg.Revision beside its lib64), so its window-ops table can't be trusted".into())
-        }
+        None => Err(format!(
+            "the renderer's build is unknown (not simee's {}, and no Pkg.Revision beside its lib64), so its window-ops table can't be trusted",
+            FORK_BUILDS.iter().map(|b| b.release).collect::<Vec<_>>().join(", ")
+        )),
     }
 }
 
@@ -1935,10 +2122,11 @@ impl Renderer {
     /// Installs how the renderer turns guest-physical addresses into host pointers. The guest's
     /// gralloc reads color buffers into goldfish address-space memory by physical address
     /// (`rcReadColorBufferDMA`), and direct-mapped GL buffers work the same way; the stock
-    /// emulator registers these through the renderer's exported DMA hooks. Pass `None` before
-    /// the memory the translator points into goes away.
+    /// emulator registers these through the renderer's exported DMA hooks. Pass `None` when the
+    /// guest is gone: the renderer gets no address after that, and the translator, with the memory
+    /// it owns, is dropped once no render thread uses an address it was given before.
     pub fn set_dma_translator(&self, translate: Option<DmaTranslator>) -> Result<()> {
-        *DMA.write().unwrap_or_else(|e| e.into_inner()) = translate;
+        replace_dma_translator(translate);
         let h = self.handle;
         let set_addr: SetDmaGetHostAddr = sym!(h, @mangled::SET_DMA_GET_HOST_ADDR);
         let set_unlock: SetDmaUnlock = sym!(h, @mangled::SET_DMA_UNLOCK);
@@ -1949,13 +2137,6 @@ impl Renderer {
         }
         Ok(())
     }
-}
-
-/// A renderer mapping widened to `len` bytes (whole guest pages). Renderer allocations are
-/// page-aligned and page-granular, so the extra tail is part of the same allocation.
-pub fn page_range(host: HostRange, len: usize) -> HostRange {
-    // SAFETY: see above; the range starts at the renderer's page-aligned mapping.
-    unsafe { HostRange::from_raw(host.as_ptr(), len.max(host.len())) }
 }
 
 #[cfg(test)]
@@ -1969,21 +2150,50 @@ mod tests {
         assert!(mangled::SET_DMA_UNLOCK.ends_with(&format!("PFv{want}E")));
     }
 
+    /// The one check of a [`FORK_BUILDS`] id against the bytes it names, read and never loaded.
+    /// `SIMEE_FORK_LIB64` is a release's `lib64`, unpacked or installed, whose path has its tag.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs SIMEE_FORK_LIB64, a macos-arm64 release's lib64"]
+    fn fork_build_id_matches_the_real_library() {
+        let lib64 = std::env::var("SIMEE_FORK_LIB64").expect("SIMEE_FORK_LIB64");
+        let b = FORK_BUILDS.iter().find(|b| lib64.contains(b.release)).unwrap_or_else(|| panic!("no FORK_BUILDS row for {lib64}"));
+        let commands = macho::load_commands(&Path::new(&lib64).join("libgfxstream_backend.dylib")).expect("the library");
+        let hex = |u: [u8; 16]| format!("{:032x}", u128::from_be_bytes(u));
+        assert_eq!(macho::image_uuid(&commands).map(hex), Some(hex(b.uuid)), "LC_UUID of {} against its row", b.release);
+    }
+
     #[test]
     fn window_ops_match_the_renderers_table() {
         // 37.3.10's set_gfxstream_window_operations copies 40 bytes: five function pointers, the
-        // second of them run_on_ui_thread (its default table's relocations, in this order).
+        // second of them run_on_ui_thread (its default table's relocations, in this order). So does
+        // the fork's, whose header (host/include/render-utils/window_operations.h) has them so.
         assert_eq!(std::mem::size_of::<WindowOps>(), 5 * std::mem::size_of::<usize>());
         assert_eq!(std::mem::offset_of!(WindowOps, run_on_ui_thread), std::mem::size_of::<usize>());
     }
 
     #[test]
     fn window_ops_only_for_revisions_known_to_match() {
-        assert!(window_ops_known(Some("37.3.10")).is_ok());
-        assert!(window_ops_known(Some("37.2.13")).is_ok());
-        let newer = window_ops_known(Some("38.0.0")).expect_err("newer");
+        assert!(window_ops_known(Some("37.3.10"), None).is_ok());
+        assert!(window_ops_known(Some("37.2.13"), Some([7; 16])).is_ok());
+        let newer = window_ops_known(Some("38.0.0"), None).expect_err("newer");
         assert!(newer.contains("38.0.0") && newer.contains("37.3.10"), "{newer}");
-        assert!(window_ops_known(None).expect_err("unknown").contains("unknown"));
+        assert!(window_ops_known(None, None).expect_err("unknown").contains("unknown"));
+    }
+
+    #[test]
+    fn window_ops_of_a_fork_build_are_known_by_the_id_of_the_loaded_library() {
+        for b in FORK_BUILDS {
+            assert!(window_ops_known(None, Some(b.uuid)).is_ok(), "{b:?}");
+            assert_eq!(FORK_BUILDS.iter().filter(|o| o.uuid == b.uuid || o.release == b.release).count(), 1, "{b:?}");
+        }
+        // The id as `otool -l` prints it, in the order the load command holds it.
+        assert_eq!(FORK_BUILDS[0].uuid[..4], [0x59, 0x66, 0x46, 0x25]);
+        // A fork build nobody checked: refused, and the reason names the ones that were.
+        let mut other = FORK_BUILDS[0].uuid;
+        other[15] ^= 1;
+        let why = window_ops_known(None, Some(other)).expect_err("another build");
+        assert!(why.contains(FORK_BUILDS[0].release), "{why}");
     }
 
     #[test]
@@ -2083,14 +2293,14 @@ mod tests {
         // Apple silicon on macOS 26: blobAlignment is the host's 16 KiB page, and the VM's 4 KiB
         // stage-2 granule maps blobs at guest-page offsets (#1133, #1260).
         let mut caps = vulkan_caps(1, 16384);
-        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 4096);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 4096, capset::GuestPages::default());
         assert_eq!(caps, vulkan_caps(1, 4096), "only blobAlignment changes");
     }
 
     #[test]
     fn the_rewritten_blob_alignment_is_the_guest_page() {
         let mut caps = vulkan_caps(1, 65536);
-        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 4096);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 4096, capset::GuestPages::default());
         assert_eq!(u32::from_le_bytes([caps[20], caps[21], caps[22], caps[23]]), capset::GUEST_PAGE);
         assert_eq!(capset::GUEST_PAGE, 4096, "the guest driver sub-allocates in 4 KiB pages");
     }
@@ -2100,23 +2310,72 @@ mod tests {
         // A 16 KiB granule (before macOS 26) can't map a blob at a 4 KiB offset, so the guest
         // takes the pooled non-deferred path (#1215).
         let mut caps = vulkan_caps(1, 16384);
-        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 16384);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 16384, capset::GuestPages::default());
         assert_eq!(caps, vulkan_caps(0, 16384), "only deferredMapping changes");
+    }
+
+    /// x86_64's 16 KiB images (#4968). The first blob a guest maps is a ring and its buffer, sized
+    /// as Mesa does, and `mmap` asks for whole 16 KiB pages of it.
+    #[test]
+    fn a_guest_that_emulates_16k_pages_maps_blobs_in_them() {
+        let pages = capset::GuestPages::of_x86_64("bootconfig page_shift=14", Some(36));
+        let ring_blob = |alignment: u32| (12288 + 1_048_576u32).next_multiple_of(alignment);
+        assert_ne!(ring_blob(4096) % pages.size, 0, "what the guest's kernel refused to map");
+
+        let mut caps = vulkan_caps(1, 4096);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 4096, pages);
+        assert_eq!(caps, vulkan_caps(1, 16384), "only blobAlignment changes");
+        assert_eq!(ring_blob(16384) % pages.size, 0);
+
+        for id in [capset::GFXSTREAM_GLES, capset::GFXSTREAM_COMPOSER] {
+            let layout = |alignment: u32| -> Vec<u8> { [1u32, 12288, 1_048_576, alignment].iter().flat_map(|v| v.to_le_bytes()).collect() };
+            let mut caps = layout(4096);
+            capset::for_guest(id, &mut caps, 4096, pages);
+            assert_eq!(caps, layout(16384), "capset {id}");
+            let mut short = vec![1u8; 15];
+            capset::for_guest(id, &mut short, 4096, pages);
+            assert_eq!(short, vec![1u8; 15]);
+        }
+
+        let mut coarser = vulkan_caps(1, 65536);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut coarser, 4096, pages);
+        assert_eq!(coarser, vulkan_caps(1, 65536), "never lowered");
+    }
+
+    /// Android 15's driver writes a small allocation 12 KiB past where the GPU reads it when its
+    /// blob is 16 KiB and mapped late, as on a 16 KiB host (#1133).
+    #[test]
+    fn android_15_with_16k_pages_maps_pooled_blocks() {
+        let pages = capset::GuestPages::of_x86_64("page_shift=14", Some(35));
+        let mut caps = vulkan_caps(1, 4096);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 4096, pages);
+        assert_eq!(caps, vulkan_caps(0, 16384));
+    }
+
+    #[test]
+    fn the_kernel_command_line_says_which_pages_the_guest_has() {
+        let size = |cmdline| capset::GuestPages::of_x86_64(cmdline, Some(36)).size;
+        assert_eq!(size("8250.nr_uarts=1 clocksource=pit page_shift=14"), 16384);
+        assert_eq!(size("page_shift=14 page_shift=13"), 8192, "the last one counts");
+        for none in ["", "bootconfig", "page_shift", "page_shift=", "page_shift=12", "page_shift=40", "page_shift=x", "xpage_shift=14"] {
+            assert_eq!(capset::GuestPages::of_x86_64(none, Some(35)), capset::GuestPages::default(), "{none}");
+        }
+        assert!(!capset::GuestPages::of_x86_64("page_shift=14", None).maps_at_start, "an unknown image takes the way every driver can");
     }
 
     #[test]
     fn a_4k_host_and_other_capsets_pass_through() {
         for page in [4096, 16384] {
             let mut caps = vulkan_caps(1, 4096);
-            capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, page);
+            capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, page, capset::GuestPages::default());
             assert_eq!(caps, vulkan_caps(1, 4096));
             // The GLES capset has its own layout (blobAlignment is its fourth field).
             let mut gles = vulkan_caps(1, 16384);
-            capset::for_guest(capset::GFXSTREAM_GLES, &mut gles, page);
+            capset::for_guest(capset::GFXSTREAM_GLES, &mut gles, page, capset::GuestPages::default());
             assert_eq!(gles, vulkan_caps(1, 16384));
             // A capset too short to hold the fields is left alone.
             let mut short = vec![1u8; 20];
-            capset::for_guest(capset::GFXSTREAM_VULKAN, &mut short, page);
+            capset::for_guest(capset::GFXSTREAM_VULKAN, &mut short, page, capset::GuestPages::default());
             assert_eq!(short, vec![1u8; 20]);
         }
     }
@@ -2303,6 +2562,79 @@ mod tests {
         assert!(s.attach(5, arr(1)).is_none());
         s.blob(5, arr(1));
         assert_eq!(s.release(5), 2, "unref frees attached and blob arrays");
+    }
+
+    /// Guest RAM as a translator owns it, and whether it is still mapped.
+    fn translator(ram: Arc<emu_hvf::GuestRam>) -> (Option<Arc<DmaTranslator>>, std::sync::Weak<emu_hvf::GuestRam>) {
+        let alive = Arc::downgrade(&ram);
+        let t: DmaTranslator = Box::new(move |gpa| Some(DmaAddr { host: ram.host_range(gpa, 1)?, hold: None }));
+        (Some(Arc::new(t)), alive)
+    }
+
+    #[test]
+    fn guest_ram_stays_while_a_render_thread_uses_an_address_in_it() {
+        const BASE: u64 = 0x4000_0000;
+        let ram = || Arc::new(emu_hvf::GuestRam::new(BASE, 64 * 4096).expect("ram"));
+        let set = |t| *DMA.write().expect("dma") = t;
+        // Unlocked: the RAM goes with the unlock, not before.
+        let (t, alive) = translator(ram());
+        set(t);
+        assert!(!dma_get_host_addr(BASE).is_null());
+        set(None);
+        assert!(alive.upgrade().is_some(), "the thread still uses the address");
+        assert!(dma_get_host_addr(BASE + 4096).is_null(), "no address of a guest that is gone");
+        assert!(alive.upgrade().is_none(), "asking again ends the last use");
+        let (t, alive) = translator(ram());
+        set(t);
+        assert!(!dma_get_host_addr(BASE).is_null());
+        set(None);
+        dma_unlock(BASE);
+        assert!(alive.upgrade().is_none(), "unlocked");
+        // An address outside guest memory holds nothing.
+        let (t, alive) = translator(ram());
+        set(t);
+        assert!(dma_get_host_addr(0).is_null());
+        set(None);
+        assert!(alive.upgrade().is_none());
+        // Never unlocked, as the GL buffer copies: the RAM goes with the thread.
+        let (t, alive) = translator(ram());
+        set(t);
+        let held = std::thread::spawn({
+            let alive = alive.clone();
+            move || {
+                assert!(!dma_get_host_addr(BASE).is_null());
+                *DMA.write().expect("dma") = None;
+                alive.upgrade().is_some()
+            }
+        });
+        assert!(held.join().expect("render thread"), "held by the thread");
+        assert!(alive.upgrade().is_none(), "the thread is gone");
+    }
+
+    /// What the GPU device does after a transfer from the host, with the renderer's writes made here.
+    #[test]
+    fn what_a_transfer_writes_can_be_reported_from_the_attached_memory() {
+        const BASE: u64 = 0x4000_0000;
+        let mem = emu_hvf::GuestRam::new(BASE, 64 * 4096).expect("ram");
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let to = reports.clone();
+        mem.on_write(Box::new(move |at, len| to.lock().expect("reports").push((at, len)))).expect("listener");
+        let mut s = IovStore::default();
+        s.attach(1, backing(&mem, 9).0.into_boxed_slice());
+        let pieces = [(BASE + 0x3010, 100), (BASE + 0x8000, 4096)];
+        let mut b = Backing::default();
+        pieces.iter().for_each(|&(at, len)| b.push(mem.host_range(at, len as usize).expect("range")));
+        s.attach(1, b.0.into_boxed_slice());
+        for v in &s.attached[&1] {
+            // SAFETY: a range of `mem`, which nothing else uses.
+            unsafe { std::ptr::write_bytes(v.base.cast::<u8>(), 0xaa, v.len) };
+        }
+        s.attached(1).into_iter().for_each(|range| mem.wrote_host(range));
+        assert_eq!(*reports.lock().expect("reports"), pieces, "the memory attached last, all of it and no more");
+        s.detach(1);
+        assert!(s.attached(1).is_empty() && s.attached(2).is_empty());
+        s.blob(3, backing(&mem, 2).0.into_boxed_slice());
+        assert_eq!(s.attached(3).len(), 2, "a blob in guest memory, which a renderer may write as well");
     }
 
     /// Building a 16K-entry backing list (a 64 MiB resource in 4 KiB pages): host ranges, then

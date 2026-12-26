@@ -6,8 +6,8 @@ import org.junit.Assert.fail
 import org.junit.Assume
 
 /**
- * Reads the `-Dscreenshot.*` switches (forwarded to the test JVM by
- * `control-proxy/build.gradle.kts`) and turns a captured prototype render into a record, pass or
+ * Reads the `-Dscreenshot.*` switches (docs/bazel.md "On-device Android" says how to pass
+ * them) and turns a captured prototype render into a record, pass or
  * fail outcome. The switches and their semantics match desktop-core's screenshot harness
  * (`android/docs/screenshot-testing.md`):
  * - `screenshot.record` (`true`/`false`, default `false`) — write baselines instead of comparing.
@@ -76,8 +76,8 @@ internal object PrototypeScreenshotEnvironment {
       is PrototypeScreenshotComparator.Result.MissingBaseline ->
         fail(
           "No prototype screenshot baseline for '$name' at ${result.baseline.path}. Record it with " +
-            "./gradlew -p android :control-proxy:testDebugUnitTest -D$RECORD_PROPERTY=true " +
-            "on the reference OS, then commit the PNG with the test.",
+            "-D$RECORD_PROPERTY=true on the reference OS (docs/bazel.md \"On-device Android\"), " +
+            "then commit the PNG with the test.",
         )
       is PrototypeScreenshotComparator.Result.SizeMismatch ->
         fail(

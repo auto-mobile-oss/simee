@@ -549,6 +549,9 @@ jobs:
         env:
           CARGO_INCREMENTAL: ${{ startsWith(runner.name, 'simee-fly') && '1' || '0' }}
           TEST_THREADS: ${{ (startsWith(runner.name, 'simee-fly') || startsWith(runner.name, 'nsc-')) && '16' || '8' }}
+          # simee-whep-tests' `mcp_view` tests fail, not skip, without Chromium (#4588): the hosted and
+          # Namespace images have it, the Fly image doesn't.
+          SIMEE_REQUIRE_CHROME: ${{ startsWith(runner.name, 'simee-fly') && '' || '1' }}
         # `--tests`: the targets with `test = true` (libraries, binaries, integration tests). Without it
         # cargo also builds and links every example (28 of 96 links), none of which a test runs
         # (docs/build.md "The linux job on Fly: the build"); `linux-lint` still compiles them.
@@ -859,9 +862,12 @@ jobs:
       # --jobs=64: a warm run is about 5,600 remote cache lookups, and at one per core (4) they took
       # 3.5 minutes; each waits on the network, not the runner.
       # Bazel's output base, the SDK and the Maven jars need more room than the image leaves free:
-      # drop toolchains this job doesn't use (.NET, Haskell, CodeQL), about 10 GB.
-      - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+      # drop toolchains this job doesn't use (.NET, Haskell, CodeQL), about 10 GB. Beside the build, which
+      # fills the disk over minutes: the deletion took 21 s (median of 21 runs, 2026-12-24) in front of it.
+      - name: Free disk space in the background
+        run: |
+          df -h /
+          nohup sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 </dev/null &
         if: steps.scope.outputs.run == 'true'
       - name: Build the debug APKs and run the unit tests
         timeout-minutes: 45
@@ -1023,15 +1029,15 @@ jobs:
     # `cargo xtask check` about 41 min in all; at 45 the job was canceled in its post steps after
     # every check passed (PRs #2076, #2081). A cold desktop build (#2024) adds more.
     timeout-minutes: 60
-    # Two halves beside each other: `big` tests the three packages whose test builds take the longest and runs the
-    # workspace's clippy, `rest` does everything else (docs/build.md "Windows in two halves"). Both read BIG, so a
+    # Two halves beside each other: `big` tests the packages in BIG (the longest test builds, and crates that build on
+    # little else) and runs the workspace's clippy, `rest` does everything else (docs/build.md "Windows in two halves"). Both read BIG, so a
     # package is in exactly one, and `ci-ok` needs both.
     strategy:
       fail-fast: false
       matrix:
         half: [rest, big]
     env:
-      BIG: simee-core simee-prototype simee-body
+      BIG: simee-core simee-prototype simee-body simee-emu-vmm simee-recording simee-plan simee-a11y simee-trace
     steps:
       # Two commits deep: `cargo xtask check` lists the changed files against the first parent.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1056,8 +1062,8 @@ jobs:
       # `/bin/sh` or a hypervisor compiled out. No separate build first: `cargo build` leaves the
       # dev-dependencies' `testing` features off, so the test build recompiled most of what it built
       # (25 of 38 workspace crates); `windows-openh264` type-checks that feature set instead.
-      # SIMEE_CHECK_NEUTRAL_ELSEWHERE skips fmt and both lockfile checks, which ci.yml's `checks`
-      # runs on every pull request: about 14 s for fmt and 50 s for the lockfiles (the first
+      # SIMEE_CHECK_NEUTRAL_ELSEWHERE skips fmt, the lockfile checks and `ci-scope.py check`, which
+      # `checks` runs in every run: about 14 s for fmt and 50 s for the lockfiles (the first
       # `cargo metadata` outside the root workspace fetches what rust-cache pruned).
       # No debug info for the workspace's crates, like ci.yml's `ci` profile (dev's line tables
       # otherwise). Set on the step, not the job: rust-cache keys its entry on the job's `CARGO_*`.
@@ -1121,19 +1127,18 @@ jobs:
           shared-key: windows
           save-if: false
           cache-bin: false
-      # The workspace with the dev-dependencies' `testing` features off (no test targets), which
-      # every other Windows build turns on: Windows code that calls a `#[cfg(any(test, feature =
+      # The first lint is the workspace with the dev-dependencies' `testing` features off (no test targets),
+      # which every other Windows build turns on: Windows code that calls a `#[cfg(any(test, feature =
       # "testing"))]` item fails here. `windows` built this before its checks until 2026-12-11.
-      - run: cargo check --workspace --locked
-        env:
-          CARGO_PROFILE_DEV_DEBUG: false
-      # Each runs even when an earlier one failed, so an unrelated red does not hide this one.
-      - if: ${{ !cancelled() }}
-        run: cargo clippy --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264 --all-targets -- -D warnings
-        env:
-          CARGO_PROFILE_DEV_DEBUG: false
-      - if: ${{ !cancelled() }}
-        run: cargo test --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264
+      # The lints run beside the tests (scripts/ci/lint-beside-tests.sh), and each command runs even when
+      # another failed, so an unrelated red does not hide this one.
+      - name: Check, clippy and tests with OpenH264
+        shell: bash
+        run: >-
+          scripts/ci/lint-beside-tests.sh
+          'cargo check --workspace --locked'
+          'cargo clippy --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264 --all-targets -- -D warnings'
+          -- cargo test --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264
         env:
           CARGO_PROFILE_DEV_DEBUG: false
 
@@ -1267,7 +1272,7 @@ jobs:
   # The Windows build checked from Linux (#4219): the workspace's clippy for x86_64-pc-windows-msvc
   # through cargo-xwin (it fetches the MSVC headers and libraries; no Visual Studio), so a Windows
   # compile or lint break fails a Linux job on the pull request and the Windows runner only tests
-  # after the merge (`windows`). Same flags as AGENTS.md and scripts/check.sh. The cross target lives
+  # after the merge (`windows`). AGENTS.md's and scripts/check.sh's flags without `simee_no_cross_c`: nasm is here. The cross target lives
   # in this job's own toolchain entry, as in `mac-cross-lint`; the MSVC sysroot (1.1 GB unpacked) has a cache key of its own.
   windows-cross-lint:
     needs: mac-route
@@ -1514,6 +1519,7 @@ jobs:
       # own workspace). The post-merge Linux and Windows desktop workflows build the rest of its platforms.
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: desktop-cache
         with:
           workspaces: desktop
           shared-key: desktop
@@ -1527,6 +1533,11 @@ jobs:
         run: cd desktop && cargo nextest run --locked --profile ci --cargo-profile ci --hide-progress-bar
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
         run: scripts/ci/flaky-report.sh desktop/target/nextest/ci/junit.xml
+      # As in post-merge-desktop-linux.yml, before the entry is saved (#1977).
+      - if: ${{ matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.desktop-cache.outputs.cache-hit != 'true' }}
+        name: Leave simee's crates out of the cache
+        continue-on-error: true
+        run: scripts/ci/cache-mtimes.sh --purge desktop/target
       # The on-device iOS projects (ondevice/ios, #2453, #2455), built by Bazel (docs/bazel.md
       # "On-device iOS"): the placeholder and CtrlProxy's runner in its iPhone, tvOS, visionOS and
       # watchOS variants and AutoMobile's fixture apps (#2488) for the simulator, and the runner's
@@ -1662,7 +1673,7 @@ jobs:
   # only the previous run's, and each key kept two entries between runs (#1977).
   # cache-prune.yml does the same after
   # the other workflows that save (the post-merge desktop workflows among them). `actions: write`
-  # is this job's alone (and cache-prune.yml's), and it runs only on main's pushes.
+  # is this job's, `cache-prune-early`'s and cache-prune.yml's alone, and it runs only on main's pushes.
   cache-usage:
     needs: [linux, linux-lint, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, mac-cross-lint, windows-cross-lint]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -1683,6 +1694,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci/cache-usage.sh
+
+  # `cache-usage`'s prune, once before the longest jobs save: main's jobs each save a new entry beside the
+  # old one, about 2.4 GB in all, and at the cap GitHub evicts entries that later runs restore (#1977). The
+  # jobs named here finish minutes before `linux`, whose entry is the largest, so their old ones go first.
+  cache-prune-early:
+    needs: [linux-lint, linux-tls-off, kvm-arm64-smoke, mac-cross-lint, windows-cross-lint]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write # deletes caches
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/cache-prune.sh
 
   # One check that sums up the run, for the merge loop and branch protection: green when every
   # job passed or was skipped because the change can't reach it, red when any failed or was

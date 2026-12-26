@@ -1,7 +1,7 @@
 # Bazel pilot
 
-A pilot of a second build next to Cargo. It covers `simee` and `simee-api` and the 31 workspace
-crates they build on for x86_64 Linux: 33 crates, each library's unit tests and `simee`'s binary
+A pilot of a second build next to Cargo. It covers `simee`, `simee-api`, `simee-whep-tests` and
+the workspace crates they build on for x86_64 Linux, each library's unit tests and `simee`'s binary
 tests. The question is whether Bazel and
 [grotz](https://github.com/tinkworks/grotz) make simee's CI faster. grotz is a remote cache and
 x86_64 Linux build machine on Fly.io. Cargo stays the build every check and release uses.
@@ -132,7 +132,7 @@ bazel test --test_tag_filters=-simulator //ondevice/ios/...  # the SwiftPM tests
   `Package.swift` (the libraries, `AXBridge`, and one `swift_test` per test target) and
   `project.yml` (each variant's host app and UI-test bundle, with the same bundle IDs, deployment
   targets and source lists). `sdk-wire/BUILD.bazel` and `ondevice/ios/BUILD.bazel` (the placeholder)
-  do the same for theirs. A runner's sources build only inside its bundle, which sets the platform
+  do the same for theirs, and `prototype-agent/BUILD.bazel` for the prototype agent's core and its tests. A runner's sources build only inside its bundle, which sets the platform
   (`target_compatible_with`), so `bazel build //ondevice/ios/...` skips them on the Mac.
 - **Mac tests as SwiftPM runs them.** `mac_swift_test` (`ondevice/ios/bazel/swift.bzl`) defines
   `SWIFT_PACKAGE`, gives a test the files it reads at the paths its `#filePath` expects (the
@@ -151,20 +151,20 @@ bazel test --test_tag_filters=-simulator //ondevice/ios/...  # the SwiftPM tests
   visionOS UI-test bundle rule lacks the platform constraint attributes its unit-test rule has, so
   analysis fails before it can tell its CPU.
 
-Not covered by Bazel: the prototype agent (`ios:prototype-agent` builds it with `swiftc` and the
+Not covered by Bazel: the prototype agent's dylib (`ios:prototype-agent` builds it with `swiftc` and the
 Metal toolchain as before) and the `.xctestrun` files.
 ## On-device Android
 
 Bazel builds `ondevice/android`: CtrlProxy, the SDK and the fixture apps. `scripts/ondevice-build.sh`
-and CI's `ondevice-android` job use nothing else. The Gradle files beside it are there for Android
-Studio and the release tasks nothing here calls, until #4732 removes them; both read the same sources.
+and CI's `ondevice-android` job use nothing else. There is no Gradle build: #4732 removed it
+("What went with Gradle" below).
 
 ```bash
 bazel build --config=android //ondevice/android:apks             # the 10 debug APKs CI uploads
 bazel test --config=android //ondevice/android/protocol:tests    # one module's unit tests
 scripts/ondevice-build.sh --test android             # CI's job: the APKs, copied to ondevice/out/android, and the tests
 scripts/ondevice-bazel-pin.py com.squareup.okhttp3:okhttp:5.5.1   # bump (or add) a Maven artifact and re-pin
-scripts/ondevice-bazel-pin.py --check                # the pins, their lock, the BUILD files and Gradle's catalog agree
+scripts/ondevice-bazel-pin.py --check                # the pins, their lock and the BUILD files agree
 python3 bazel/android/robolectric_sdks.py --check    # each module's Robolectric SDKs match its tests
 ```
 
@@ -172,15 +172,17 @@ It needs no Android SDK installed: `@androidsdk` downloads platform 37.1 and bui
 from Google, each checked against a pinned sha256 (`bazel/android/sdk.bzl`, #4430), on macOS and
 Linux. `ANDROID_HOME` is not read, so every machine, and a remote executor, runs the same actions on
 the same SDK. Bazel also brings its own JDK 21, Kotlin and Maven artifacts. `--config=android`
-turns the SDK on and picks platform 37.1, Gradle's compileSdk; without it `@androidsdk` is empty,
+turns the SDK on and picks platform 37.1, the compileSdk; without it `@androidsdk` is empty,
 so a build of the Rust targets doesn't download it. To bump a package, change its url and sha256 in
 `bazel/android/sdk.bzl` (its docstring says where they come from).
 
 - **Rules.** `ondevice/android/android.MODULE.bazel`, which the root `MODULE.bazel` includes:
   rules_android 0.8.3, rules_jvm_external 7.3, rules_robolectric 4.18.1 and rules_kotlin 2.5.0
-  with Kotlin 2.5.0 (language and API 2.3, JVM target 21, as the Gradle build). rules_kotlin's
+  with Kotlin 2.5.0 (language and API 2.3, JVM target 21). rules_kotlin's
   release has the Build Tools API but not incremental compilation in its worker, so the module
   pins rules_kotlin's 2.5.0 line at a commit that adds it (`archive_override`).
+  Lambdas compile to `invokedynamic`, kotlinc's own default, where rules_kotlin's is a class each;
+  D8 turns them into classes again, so an APK's size barely changes (at most 0.07% over the ten here).
 - **Workers.** `.bazelrc` runs Kotlin and Java compiles in multiplexed persistent workers, as many
   as the host has cores, with the Build Tools API and incremental compilation on, and Android's
   resource and dex tools in multiplexed workers too. A local rebuild after an edit recompiles
@@ -189,19 +191,18 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   BUILD files name and every one those need, each at one version for the whole build.
   `maven_install.json` is its lock. To bump one, or every one a BOM names, run
   `scripts/ondevice-bazel-pin.py GROUP:ARTIFACT:VERSION...` (`androidx.compose:compose-bom:VERSION`).
-  It starts no Gradle: it reads the artifacts' own module files and POMs, raises each artifact to the
+  It reads the artifacts' own module files and POMs, raises each artifact to the
   highest version anything asks for, as Gradle does, adds what a new version needs, drops what
   nothing reaches, says who asked for each change, and has Bazel write the lock (about 7 minutes:
   Coursier is slow on a graph this size). To add an artifact, name it in the BUILD file and in
   the command. A version edited by hand misses what the new version needs. Kotlin Multiplatform
   roots point at their `-android` variant (their `-jvm` one for test libraries such as MockK), since
   Bazel reads POMs. `--check` is offline and part of CI's script tests
-  (`scripts/test-ondevice-bazel-pin.sh`): it fails when the lock, a BUILD file or, while the Gradle
-  build is here, `gradle/libs.versions.toml` disagrees with the list; a bump rewrites the catalog too.
-  Checked against Gradle's own resolution (2026-12-23), for today's versions and for a trial bump of
+  (`scripts/test-ondevice-bazel-pin.sh`): it fails when the lock or a BUILD file disagrees with the list.
+  Checked against Gradle's own resolution before that build went (2026-12-23), for today's versions and for a trial bump of
   Coil and the Compose BOM (85 artifacts changed): every version equal but two. AndroidX's constraints
   ask for `lifecycle-service` 2.11.0 and `viewpager2` 1.1.0-beta02 beside the versions Bazel has of
-  their siblings; Gradle resolves each module alone, where they don't meet, at 2.6.2 and 1.0.0.
+  their siblings; Gradle resolved each module alone, where they don't meet, at 2.6.2 and 1.0.0.
 - **License notices.** ProtoViewer's licenses screen lists every Maven artifact the app packages.
   Bazel collects them from the app's dependencies (`third_party_notices`, `bazel/android/notices.bzl`),
   and `protoviewer/notices.json` says what each one's POM does: name, owner, license. The pin script writes
@@ -211,13 +212,13 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   `SPDX`. The format is AboutLibraries', whose Gradle plugin made the list before (#4732).
 - **BUILD files.** Each module's `BUILD.bazel` calls one macro of `bazel/android/defs.bzl`:
   `android_jvm_module` (the `kotlin("jvm")` modules), `android_lib_module` or `android_app_module`.
-  A module's `deps` are its `build.gradle.kts` dependencies; an APK's `versionName` is simee's
+  An APK's `versionName` is simee's
   version from `Cargo.toml`.
 - **Tests.** `:tests` runs a module's unit tests from the module's directory, as Gradle does,
   since they read files beside it by relative path. One runner on the JUnit Platform runs them all
   (`bazel/android/testing/ModuleTestRunner.kt`), Android modules under Robolectric on the SDKs
   their tests ask for; `--test_filter` is a regular expression over `package.Class#method`. `simee
-  host-test` runs the same targets ([host-test.md](host-test.md) "Bazel, and Robolectric"). The nine modules CI's Gradle job tested run in CI; the others' `:tests` are
+  host-test` runs the same targets ([host-test.md](host-test.md) "Bazel, and Robolectric"). Nine modules' tests run in CI (`scripts/ondevice-build.sh`); the others' `:tests` are
   `manual`. The runner's own test, `//bazel/android/testing:runner_test`, runs with them. `bazel/android/testing/in_module_dir.sh` changes to the module's directory, gives the
   test a short temporary directory (a Unix socket path must fit in 104 bytes) and, for Robolectric,
   rewrites its `test_config.properties` to absolute paths. Plain unit tests run against a mockable
@@ -227,7 +228,7 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
 - **Tests as dex.** `:tests_dex` (`manual`) is the same tests for host ART, which `simee host-test` builds
   (#4732): `host_art_dex.bzl` splits the runtime classpath of the module's JVM test into the test classes,
   the workspace's own code and the libraries, and `HostArtDexer.kt` dexes each in an action of its own with the R8 rules_android
-  pins. It leaves out and lists the classes D8 refuses. Its test, `//bazel/android/testing:host_art_dexer_test`,
+  pins, the names a dex can't hold changed first (`DexNames.kt`, with ASM). It leaves out and lists the classes D8 still refuses. Its test, `//bazel/android/testing:host_art_dexer_test`,
   runs with the runner's.
 - **Matching Gradle's APKs.** Libraries' `uses-permission` merge into an app's manifest
   (`--@rules_android//flags:merge_android_manifest_permissions`), an app's manifest carries its
@@ -253,7 +254,21 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   `bazel/rules_android-no-desugar-deps-check.patch` drops rules_android's deploy-jar
   check for classes a `compileOnly` dependency provides (auto-mobile-sdk's Circuit adapter, which
   Gradle allows); `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
-  friend paths into two modules, as control-proxy's tests do under Gradle.
+  friend paths into two modules, as control-proxy's tests do.
+- **Dependency boundaries.** `//ondevice/android:dependency_boundaries` (CI runs it) fails when the
+  prototype renderer, the saved-prototype store, the template app or ProtoViewer packages a module or an
+  HTTP library it must not, however deep: ProtoViewer must stay free of CtrlProxy's accessibility and input
+  code, for one. Each module's `dependency_boundary` lists what it may have (`bazel/android/boundary.bzl`).
+- **Switches for the tests.** `--test_arg=--jvm_flag=-Dname=value` sets a system property in the test's JVM
+  and `--test_env=NAME=value` an environment variable. A test that writes to the checkout also needs
+  `--strategy=TestRunner=local` (outside Bazel's sandbox) and an absolute path.
+- **What went with Gradle** (#4732). Nothing in simee used these, and Bazel doesn't do them: minified
+  (R8) release builds and the check of what R8 keeps, ProtoViewer's Play bundle, generated baseline
+  profiles, the package that stamps a prototype into the template app, Maven publishing and its API check
+  (`apiCheck`, for #2490), detekt and Android lint. The ProGuard rules, the `api/*.api` files and
+  `baseline-prof.txt` are kept for a port; commit f6ba2c6eb is the last with the Gradle side.
+- **Android Studio** can't open `ondevice/android` as a project any more. Google's Bazel plugin for it is
+  untried here.
 - **CI.** The job builds and tests with `--config=cache`, with no Actions cache for what Bazel
   downloads ([build.md](build.md#the-on-device-repository-cache-2026-12-23)):
   grotz caches every action, so a pull request recompiles and retests only the modules its change

@@ -38,7 +38,7 @@ pub struct Body {
     pub encoding: String,
     #[serde(default)]
     pub data: String,
-    /// The `Content-Encoding` undone to get `data` (`gzip`, `deflate`); absent when none was.
+    /// The `Content-Encoding` undone to get `data` (`gzip`, `deflate`, `br`); absent when none was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decoded: Option<String>,
 }
@@ -194,7 +194,7 @@ impl BodyBuf {
         self.total
     }
 
-    /// The body as logged, its `Content-Encoding` (gzip, deflate) undone when it can be (to at
+    /// The body as logged, its `Content-Encoding` (gzip, deflate, br) undone when it can be (to at
     /// most the limit), else left as received.
     /// Its budget's bytes go back: the log counts the body it becomes.
     pub fn finish(mut self, headers: &[(String, String)]) -> Option<Body> {
@@ -211,7 +211,7 @@ impl BodyBuf {
         // A body the budget cut decodes to no more than it kept.
         let out_limit = if self.starved { kept.len().max(1) } else { self.limit };
         let (bytes, decoded) = match encoding.as_deref() {
-            Some(e @ ("gzip" | "x-gzip" | "deflate")) => match inflate(&kept, e, out_limit) {
+            Some(e @ ("gzip" | "x-gzip" | "deflate" | "br")) => match inflate(&kept, e, out_limit) {
                 Some((plain, cut)) => {
                     truncated |= cut;
                     (plain, Some(e.trim_start_matches("x-").to_owned()))
@@ -292,7 +292,11 @@ impl HeaderHold {
     }
 }
 
-/// Undoes gzip or deflate (zlib, or raw as some servers send it) on what was kept, to at most
+/// Held while a Brotli body is decoded. Its decoder may allocate a window of up to 16 MiB whatever
+/// the body's size, outside the proxy's budget: one at a time, all bodies together take one.
+static BROTLI: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Undoes gzip, deflate (zlib, or raw as some servers send it) or Brotli on what was kept, to at most
 /// `limit` bytes: the bytes and whether the limit (or a body cut short) stopped it. `None` when
 /// nothing decodes.
 fn inflate(data: &[u8], encoding: &str, limit: usize) -> Option<(Vec<u8>, bool)> {
@@ -315,10 +319,13 @@ fn inflate(data: &[u8], encoding: &str, limit: usize) -> Option<(Vec<u8>, bool)>
             }
         }
     }
-    if encoding == "deflate" {
-        run(flate2::read::ZlibDecoder::new(data), limit).or_else(|| run(flate2::read::DeflateDecoder::new(data), limit))
-    } else {
-        run(flate2::read::MultiGzDecoder::new(data), limit)
+    match encoding {
+        "deflate" => run(flate2::read::ZlibDecoder::new(data), limit).or_else(|| run(flate2::read::DeflateDecoder::new(data), limit)),
+        "br" => {
+            let _alone = BROTLI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            run(brotli_decompressor::Decompressor::new(data, 4096), limit)
+        }
+        _ => run(flate2::read::MultiGzDecoder::new(data), limit),
     }
 }
 
@@ -714,7 +721,9 @@ impl Exchange {
             client_port: None,
             pid: None,
             process: None,
+            bundle_id: None,
             conn: 0,
+            replay_of: None,
         }
     }
 }
@@ -965,6 +974,47 @@ mod tests {
         let mut b = BodyBuf::new(100);
         b.push(b"plain");
         assert_eq!(b.finish(&[("content-encoding".into(), "gzip".into())]).expect("body").data, "plain");
+    }
+
+    /// Both bodies are what Node's `brotliCompressSync` writes for them.
+    #[test]
+    fn brotli_is_undone_within_the_limit() {
+        let br = |data: &[u8], limit| {
+            let mut b = BodyBuf::new(limit);
+            b.push(data);
+            b.finish(&[("content-encoding".into(), "br".into())]).expect("body")
+        };
+        let json = br#"{"ok":true,"items":[1,2,3]}"#;
+        let packed = [&[0x0b, 0x0d, 0x80][..], json, &[0x03]].concat();
+        let body = br(&packed, 1024);
+        assert_eq!((body.data.as_bytes(), body.decoded.as_deref(), body.truncated), (&json[..], Some("br"), false));
+        // 5000 times "a", cut at the limit.
+        let body = br(&[0x1b, 0x87, 0x13, 0xf8, 0x25, 0xc2, 0xe2, 0xb1, 0x40, 0x20, 0x68, 0x01, 0x00], 100);
+        assert_eq!((body.data.as_str(), body.truncated), ("a".repeat(100).as_str(), true));
+        // Not really Brotli: kept as received.
+        let body = br(b"plain", 100);
+        assert_eq!((body.data.as_str(), body.decoded), ("plain", None));
+    }
+
+    /// A Brotli body is decoded one at a time, for its window (#4973), and costs the log nothing
+    /// more than its own bytes.
+    #[test]
+    fn a_brotli_body_decodes_alone_and_within_a_full_budget() {
+        let json = br#"{"ok":true,"items":[1,2,3]}"#;
+        let packed = [&[0x0b, 0x0d, 0x80][..], json, &[0x03]].concat();
+        let budget = Budget::new(256);
+        let read = move || {
+            let mut b = BodyBuf::budgeted(1024, Some(Arc::clone(&budget)));
+            b.push(&packed);
+            b.finish(&[("content-encoding".into(), "br".into())]).expect("body")
+        };
+        let held = BROTLI.lock().expect("nobody decodes");
+        let other = std::thread::spawn(read);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!other.is_finished(), "waits for the one being decoded");
+        drop(held);
+        let body = other.join().expect("read");
+        assert_eq!((body.data.as_bytes(), body.truncated), (&json[..], false), "a 4 MiB window, 256 bytes of budget");
     }
 
     #[test]

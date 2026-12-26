@@ -480,6 +480,11 @@ pub fn pick_container(frame: &ObserveFrame, way: Direction, explicit: Option<&Qu
     container_box(frame, way, explicit, fallback).map(|b| swipeable(frame, b))
 }
 
+/// The part of the screen a finger can swipe, for a gesture across no container.
+pub fn screen_area(frame: &ObserveFrame) -> Result<Bounds, Error> {
+    screen_bounds(frame).map(|b| swipeable(frame, b)).ok_or_else(|| Error::Invalid("the observe frame has no display size".into()))
+}
+
 /// `b` inside the screen less its system insets (AutoMobile's `insetSwipeBounds`); inside the screen
 /// when nothing of it is clear of them.
 fn swipeable(frame: &ObserveFrame, b: Bounds) -> Bounds {
@@ -502,6 +507,11 @@ fn container_box(frame: &ObserveFrame, way: Direction, explicit: Option<&Query>,
     Ok(auto_container(frame, way, screen).or(fallback).unwrap_or(screen))
 }
 
+/// Whether `node`'s box is the one a swipe `way` goes across when the call names no container.
+pub(super) fn auto_picks(frame: &ObserveFrame, way: Direction, node: &Node) -> bool {
+    screen_bounds(frame).and_then(|s| auto_container(frame, way, s)).is_some_and(|b| Some(b) == node.bounds)
+}
+
 fn screen_bounds(frame: &ObserveFrame) -> Option<Bounds> {
     let d = frame.displays.first()?;
     Some(Bounds { x: 0, y: 0, width: d.width, height: d.height })
@@ -509,14 +519,14 @@ fn screen_bounds(frame: &ObserveFrame) -> Option<Bounds> {
 
 /// A node a person can scroll: Android's `scrollable` flag or a `scroll` action, an iOS list or
 /// scroll view.
-fn scrollable(node: &Node, ios: bool) -> bool {
+pub(super) fn scrollable(node: &Node, ios: bool) -> bool {
     node.native.get("flags").and_then(Value::as_array).is_some_and(|f| f.iter().any(|v| v == "scrollable"))
         || node.actions.iter().any(|a| a.starts_with("scroll"))
         || (ios && matches!(node.role, Role::List | Role::ScrollView))
 }
 
 /// The axis a node is known to scroll along, from its orientation or the class names that have one.
-fn known_axis(node: &Node) -> Option<bool> {
+pub(super) fn known_axis(node: &Node) -> Option<bool> {
     if let Some(o) = native_str(node, "orientation") {
         match o.to_ascii_lowercase().as_str() {
             "vertical" => return Some(true),

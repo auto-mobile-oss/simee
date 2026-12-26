@@ -15,6 +15,7 @@ allow = [
   { files = "crates/emu-hvf/**", why = "Hypervisor.framework, guest RAM, shared file maps, and `host`: the host syscalls std and rustix don't wrap, such as thread QoS and `_exit`" },
   { files = "crates/emu-kvm/**", why = "Linux KVM" },
   { files = "crates/emu-whpx/**", why = "the Windows Hypervisor Platform" },
+  { files = "crates/emu-x86run/**", why = "simee's own x86-64 CPU: the code cache's two mappings, vCPU areas, entering translated code, its fault handler, raw guest memory" },
   { files = "crates/emu-gfxstream/**", why = "the renderer's FFI" },
   { files = "crates/sim-winpipe/**", why = "Windows named-pipe identity and access lists, Ctrl+Break to a child's process group, private directories' access lists, Job Objects" },
   { files = "crates/sim-hostclock/**", why = "on macOS, one call each: clock_gettime(CLOCK_UPTIME_RAW) for the uptime clock, clock_gettime(CLOCK_MONOTONIC_RAW) for the continuous clock, and mach_timebase_info" },
@@ -34,7 +35,7 @@ why = "use `[lints] workspace = true`; a crate with its own lint table must be l
 files = ["**/Cargo.toml"]
 pattern = '^\[lints\.'
 allow = [
-  { files = "crates/{sim-coresim,emu-hvf,emu-kvm,emu-whpx,emu-gfxstream,sim-winpipe,sim-hostclock,sim-encode,emu-sparse,sim-camera}/Cargo.toml", why = "an unsafe boundary crate sets its own lints" },
+  { files = "crates/{sim-coresim,emu-hvf,emu-kvm,emu-whpx,emu-x86run,emu-gfxstream,sim-winpipe,sim-hostclock,sim-encode,emu-sparse,sim-camera}/Cargo.toml", why = "an unsafe boundary crate sets its own lints" },
   { files = "apps/emu/Cargo.toml", why = "an unsafe boundary: `shutdown_signals` and the console control handler" },
   { files = "{desktop,website}/Cargo.toml", why = "a separate workspace with its own lints (desktop/ has the zero-copy bridge)" },
 ]
@@ -62,7 +63,7 @@ at = [
 
 [[agree]]
 id = "rune-rev"
-why = "bump every Rune rev together, in desktop/ and website/ (and every [patch.crates-io] entry)"
+why = "bump every Rune rev together, in desktop/ and website/"
 at = [
   { file = "desktop/Cargo.toml", pattern = 'rune.*rev = "([0-9a-f]+)"' },
   { file = "website/Cargo.toml", pattern = 'rune.*rev = "([0-9a-f]+)"' },

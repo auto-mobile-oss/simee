@@ -37,7 +37,7 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -160,10 +160,67 @@ pub struct Flow {
     pub pid: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<String>,
+    /// The app `process` belongs to, or loads web pages for (WebKit's networking process); absent
+    /// for a system daemon and for a flow without a `process`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
     /// The proxy's id for the connection this flow came over (0: none, or another process's
     /// proxy): where `Shared::record_at` copies the owner from. Not serialized.
     #[serde(skip)]
     pub conn: u64,
+    /// The `seq` of the flow this one sent again (`network_replay`); `None` for an app's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_of: Option<u64>,
+}
+
+/// The replays going out through a proxy, by their own port on the connection to it: what marks
+/// the flows it logs for them ([`Flow::replay_of`]) and tells the replay which they are.
+#[derive(Clone, Default)]
+pub struct Replays(Arc<Mutex<std::collections::HashMap<u16, Replaying>>>);
+
+#[derive(Default)]
+struct Replaying {
+    of: u64,
+    /// The flow logged for it, once it is.
+    logged: Option<u64>,
+}
+
+impl Replays {
+    /// A replay of flow `of` goes out from `port`: called before it sends anything.
+    pub fn begin(&self, port: u16, of: u64) {
+        if let Ok(mut m) = self.0.lock() {
+            m.insert(port, Replaying { of, logged: None });
+        }
+    }
+
+    fn of(&self, port: u16) -> Option<u64> {
+        self.0.lock().ok()?.get(&port).map(|r| r.of)
+    }
+
+    fn logged(&self, port: u16, seq: u64) {
+        if let Ok(mut m) = self.0.lock()
+            && let Some(r) = m.get_mut(&port)
+        {
+            r.logged.get_or_insert(seq);
+        }
+    }
+
+    /// Ends the replay from `port`: the `seq` of the flow logged for it, waiting up to `wait`, as
+    /// the proxy logs a request just after the answer it passed on.
+    pub fn end(&self, port: u16, wait: Duration) -> Option<u64> {
+        let until = Instant::now() + wait;
+        loop {
+            {
+                let mut m = self.0.lock().ok()?;
+                let logged = m.get(&port)?.logged;
+                if logged.is_some() || Instant::now() >= until {
+                    m.remove(&port);
+                    return logged;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -216,7 +273,9 @@ impl Flow {
             client_port: None,
             pid: None,
             process: None,
+            bundle_id: None,
             conn: 0,
+            replay_of: None,
         }
     }
 
@@ -323,11 +382,26 @@ pub struct LogStats {
     pub headers_dropped: u64,
 }
 
+/// Who opened a connection: what [`Proxy::set_owners`] puts on its flows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FlowOwner {
+    pub pid: i32,
+    pub process: String,
+    /// The app the process belongs to or loads web pages for; `None` for a system daemon.
+    pub bundle_id: Option<String>,
+}
+
+impl FlowOwner {
+    fn name(&self, f: &mut Flow) {
+        (f.pid, f.process, f.bundle_id) = (Some(self.pid), Some(self.process.clone()), self.bundle_id.clone());
+    }
+}
+
 /// One open connection's entry in the table of [`Shared::conns`].
 #[derive(Default)]
 struct ConnEntry {
     client_port: u16,
-    owner: Option<(i32, String)>,
+    owner: Option<FlowOwner>,
     /// How many listings tried to join it and found no socket: it is given up on after a few (a
     /// client that isn't the device's, such as a replay from the host, never matches).
     tries: u8,
@@ -353,6 +427,10 @@ impl Drop for OpenConn<'_> {
 /// A profile file's mtime and length: what [`Shared::profile`] compares to see a rewrite.
 type FileStamp = (SystemTime, u64);
 
+/// How old an mtime must be when its file is read for a later write to be sure to have another one:
+/// the coarsest tick a filesystem keeps (FAT's 2 s).
+pub(crate) const MTIME_TICK: Duration = Duration::from_secs(2);
+
 pub(crate) struct Shared {
     profile_path: std::path::PathBuf,
     profile: Mutex<(Arc<Profile>, Option<FileStamp>, Instant)>,
@@ -361,6 +439,7 @@ pub(crate) struct Shared {
     up_free_at: Mutex<Instant>,
     down_free_at: Mutex<Instant>,
     log: Mutex<Log>,
+    replays: Replays,
     stop: AtomicBool,
     connections: AtomicU64,
     /// This instance's [`Flow::proxy_id`].
@@ -381,12 +460,48 @@ pub(crate) struct Shared {
     /// ends them.
     live: Mutex<std::collections::HashMap<u64, TcpStream>>,
     live_seq: AtomicU64,
+    /// Every connection being relayed now, so going offline ends it (#4102): `end_offline`.
+    relays: Mutex<std::collections::HashMap<u64, Ends>>,
+    relay_seq: AtomicU64,
+    /// Signaled when `relays` stops being empty, and when the proxy stops.
+    relaying: Condvar,
     /// Mock rules (#708), applied to connections inspection decrypts or watches.
     pub(crate) mocks: crate::mock::File,
     /// Breakpoints (#709) and the exchanges they hold now.
     pub(crate) breakpoints: Arc<crate::breakpoint::Registry>,
     observer: Mutex<Option<Arc<dyn FlowObserver>>>,
 }
+
+/// A relayed connection: the host its client named and its two sockets.
+struct Ends {
+    host: String,
+    socks: Vec<TcpStream>,
+}
+
+/// A connection in [`Shared::relays`]; it leaves when this drops.
+pub(crate) struct OpenRelay<'a> {
+    s: &'a Shared,
+    id: u64,
+}
+
+impl Drop for OpenRelay<'_> {
+    fn drop(&mut self) {
+        self.s.relays().remove(&self.id);
+    }
+}
+
+/// Ends a connection from any thread: shuts the socket and wakes whoever is blocked reading or writing
+/// it, through this clone or another. On unix `shutdown` does both. On Windows it leaves a blocked read
+/// waiting until the peer closes, so a client that keeps its end open kept the relay's threads (#5010).
+pub(crate) fn end(sock: &TcpStream) {
+    let _ = sock.shutdown(Shutdown::Both);
+    // Fails when nothing was waiting. After the shutdown, so a read that starts now ends at once.
+    #[cfg(windows)]
+    let _ = sim_winpipe::cancel_socket_io(std::os::windows::io::AsSocket::as_socket(sock));
+}
+
+/// How often the open relays are checked against the profile, while there are any.
+const OFFLINE_CHECK: Duration = Duration::from_millis(250);
 
 /// A connection in [`Shared::live`]; it leaves when this drops.
 pub(crate) struct Live<'a> {
@@ -406,7 +521,8 @@ impl Drop for Live<'_> {
 
 impl Shared {
     /// The current profile, re-read at most every [`Shared::recheck_ms`] (250 ms) when the file
-    /// changed (its mtime or length, so two writes inside one mtime tick still reload).
+    /// changed (its mtime or length). A file written less than [`MTIME_TICK`] ago is read again at the
+    /// next look: a second write of the same length can have the same mtime (#5010).
     /// Shared, not copied: flows ask for every chunk they move.
     pub(crate) fn profile(&self) -> Arc<Profile> {
         let Ok(mut guard) = self.profile.lock() else { return Arc::default() };
@@ -417,8 +533,13 @@ impl Shared {
             let stamp = std::fs::metadata(&self.profile_path).and_then(|m| Ok((m.modified()?, m.len()))).ok();
             // With no throttle the file is read every time: a same-length rewrite in one mtime tick is seen.
             if recheck == 0 || stamp != *mtime {
-                *mtime = stamp;
+                let now = SystemTime::now();
+                *mtime = stamp.filter(|(at, _)| now.duration_since(*at).is_ok_and(|age| age >= MTIME_TICK));
                 *profile = Arc::new(std::fs::read_to_string(&self.profile_path).map(|t| Profile::from_conf(&t)).unwrap_or_default());
+                // One app's profile is the injected shaper's: a proxy can't tell apps apart.
+                if profile.bundle_id.is_some() {
+                    *profile = Arc::default();
+                }
             }
         }
         profile.clone()
@@ -506,11 +627,13 @@ impl Shared {
         if flow.pid.is_none()
             && flow.conn != 0
             && let Ok(c) = self.conns.lock()
-            && let Some((pid, process)) = c.get(&flow.conn).and_then(|e| e.owner.clone())
+            && let Some(owner) = c.get(&flow.conn).and_then(|e| e.owner.as_ref())
         {
-            (flow.pid, flow.process) = (Some(pid), Some(process));
+            owner.name(&mut flow);
         }
         flow.proxy_id = self.id;
+        let client_port = flow.client_port;
+        flow.replay_of = client_port.and_then(|p| self.replays.of(p));
         // Asked and copied before the log's lock: the observer may look up an owner. The copy leaves the
         // bodies out (they would be copied under no lock either, and no observer reads them).
         let mut seen = self.observer.lock().ok().and_then(|o| o.clone()).filter(|o| o.wanted()).map(|o| {
@@ -546,6 +669,9 @@ impl Shared {
             log.flows.push_back(flow);
             // Over the budget (bodies in flight count too): the oldest bodies go first.
             Self::free(&mut log, &self.budget, 0);
+        }
+        if let Some(port) = client_port.filter(|_| flow_seq != 0) {
+            self.replays.logged(port, flow_seq);
         }
         // Outside the log's lock: the observer may write a file.
         if let Some((observer, flow)) = seen {
@@ -663,11 +789,57 @@ impl Shared {
         (self.generation() == generation).then_some(guard)
     }
 
+    fn relays(&self) -> MutexGuard<'_, std::collections::HashMap<u64, Ends>> {
+        self.relays.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Enters a connection about to be relayed to `host`: it ends when `host` goes offline.
+    pub(crate) fn open_relay(&self, host: &str, client: &TcpStream, upstream: &TcpStream) -> OpenRelay<'_> {
+        let id = self.relay_seq.fetch_add(1, Ordering::Relaxed);
+        let socks = [client, upstream].into_iter().filter_map(|s| s.try_clone().ok()).collect();
+        self.relays().insert(id, Ends { host: host.to_owned(), socks });
+        self.relaying.notify_one();
+        OpenRelay { s: self, id }
+    }
+
+    /// Ends the open relays to hosts that are offline now: both sockets shut, which wakes the
+    /// threads blocked reading them.
+    fn end_offline(&self) {
+        let profile = self.profile();
+        self.relays().retain(|_, r| {
+            let offline = profile.offline_for(&r.host);
+            if offline {
+                for sock in &r.socks {
+                    end(sock);
+                }
+            }
+            !offline
+        });
+    }
+
+    /// Checks the open relays every [`OFFLINE_CHECK`], asleep while there are none, until the
+    /// proxy has stopped and its last relay ended. Every check looks at all of them, so one opened
+    /// as the profile changed is seen by the next.
+    fn watch_offline(&self) {
+        loop {
+            let mut relays = self.relays();
+            while relays.is_empty() {
+                if self.stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                relays = self.relaying.wait(relays).unwrap_or_else(PoisonError::into_inner);
+            }
+            drop(relays);
+            std::thread::sleep(OFFLINE_CHECK);
+            self.end_offline();
+        }
+    }
+
     /// Ends every connection being decrypted or watched.
     fn end_live(&self) {
         let socks: Vec<TcpStream> = self.live.lock().map(|mut l| l.drain().map(|(_, s)| s).collect()).unwrap_or_default();
         for s in socks {
-            let _ = s.shutdown(std::net::Shutdown::Both);
+            end(&s);
         }
     }
 }
@@ -706,6 +878,7 @@ impl Proxy {
             up_free_at: Mutex::new(now),
             down_free_at: Mutex::new(now),
             log: Mutex::new(Log::default()),
+            replays: Replays::default(),
             stop: AtomicBool::new(false),
             connections: AtomicU64::new(0),
             id: instance_id(),
@@ -718,6 +891,9 @@ impl Proxy {
             generation: AtomicU64::new(0),
             live: Mutex::default(),
             live_seq: AtomicU64::new(0),
+            relays: Mutex::default(),
+            relay_seq: AtomicU64::new(0),
+            relaying: Condvar::new(),
             mocks: crate::mock::File::default(),
             breakpoints: Arc::default(),
             observer: Mutex::new(None),
@@ -729,6 +905,8 @@ impl Proxy {
                 s.evict(need);
             }
         }));
+        let offline = shared.clone();
+        std::thread::Builder::new().name("simee-proxy-offline".into()).spawn(move || offline.watch_offline())?;
         let accept = shared.clone();
         std::thread::Builder::new().name("simee-proxy".into()).spawn(move || {
             for stream in listener.incoming() {
@@ -764,22 +942,22 @@ impl Proxy {
         out
     }
 
-    /// Records the process behind each `(connection id, pid, process)` that is still open, on the
+    /// Records the owner of each `(connection id, owner)` whose connection is still open, on the
     /// connection and on the flows it already logged. A connection that has ended is left alone: its
     /// port may belong to someone else by now.
-    pub fn set_owners(&self, owners: &[(u64, i32, String)]) {
+    pub fn set_owners(&self, owners: &[(u64, FlowOwner)]) {
         let Ok(mut conns) = self.shared.conns.lock() else { return };
-        let open: Vec<&(u64, i32, String)> = owners.iter().filter(|(id, ..)| conns.contains_key(id)).collect();
-        for (id, pid, process) in &open {
+        let open: Vec<&(u64, FlowOwner)> = owners.iter().filter(|(id, ..)| conns.contains_key(id)).collect();
+        for (id, owner) in &open {
             if let Some(e) = conns.get_mut(id) {
-                e.owner = Some((*pid, process.clone()));
+                e.owner = Some(owner.clone());
             }
         }
         // The lock order is the table's, then the log's (the log's holders never take the table's).
         let Ok(mut log) = self.shared.log.lock() else { return };
         for f in log.flows.iter_mut().filter(|f| f.pid.is_none() && f.conn != 0) {
-            if let Some((_, pid, process)) = open.iter().find(|(id, ..)| *id == f.conn) {
-                (f.pid, f.process) = (Some(*pid), Some(process.clone()));
+            if let Some((_, owner)) = open.iter().find(|(id, _)| *id == f.conn) {
+                owner.name(f);
             }
         }
     }
@@ -842,6 +1020,11 @@ impl Proxy {
     pub fn record_ws_news(&self, seq: u64, delta: crate::ws::Delta) {
         self.shared.budget.add(delta.held);
         self.shared.ws_append(seq, self.shared.generation(), delta);
+    }
+
+    /// The replays going out through this proxy.
+    pub fn replays(&self) -> Replays {
+        self.shared.replays.clone()
     }
 
     /// One flow by its sequence number, with its bodies.
@@ -960,7 +1143,10 @@ impl Drop for Proxy {
         self.shared.generation.fetch_add(1, Ordering::AcqRel);
         self.shared.breakpoints.set(crate::breakpoint::Breakpoints::default());
         self.shared.end_live();
-        // Wake the accept loop so it sees `stop`.
+        // Wake the offline check and the accept loop so they see `stop`. (Taking the lock: the check
+        // is then either waiting, or yet to read `stop`.)
+        drop(self.shared.relays());
+        self.shared.relaying.notify_all();
         let _ = TcpStream::connect(("127.0.0.1", self.port));
     }
 }
@@ -1131,7 +1317,7 @@ pub(crate) fn connect_and_tunnel(
         if !profile.offline {
             std::thread::sleep(Duration::from_secs(10));
         }
-        let _ = client.shutdown(Shutdown::Both);
+        end(&client);
         flow.millis = started.elapsed().as_millis() as u64;
         s.record(flow);
         return;
@@ -1310,6 +1496,7 @@ pub(crate) fn relay_size(len: usize, n: usize, kbps: u32) -> usize {
 /// Pumps both directions until either side closes, shaping each chunk (and showing it to `watch`).
 /// Returns (up, down) bytes.
 pub(crate) fn tunnel(s: &Shared, client: TcpStream, upstream: TcpStream, host: &str, watch: Option<&Watch>) -> (u64, u64) {
+    let _relay = s.open_relay(host, &client, &upstream);
     // A relay mustn't add Nagle's delay to the small writes it forwards; shaping adds its own.
     let _ = client.set_nodelay(true);
     let _ = upstream.set_nodelay(true);
@@ -2316,6 +2503,125 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// Two profiles of one length written in one mtime tick (offline, then back with a latency): the
+    /// proxy kept the first and stayed offline (#5010).
+    #[test]
+    fn a_second_write_in_one_mtime_tick_is_read() {
+        let dir = std::env::temp_dir().join(format!("sim-netshape-tick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let conf = dir.join("p.conf");
+        let tick = SystemTime::now();
+        let write = |p: Profile| {
+            let text = p.to_conf();
+            std::fs::write(&conf, &text).expect("conf");
+            std::fs::File::options().write(true).open(&conf).and_then(|f| f.set_modified(tick)).expect("mtime");
+            text.len()
+        };
+        let offline = write(Profile { offline: true, ..Profile::default() });
+        let proxy = Proxy::start(conf.clone()).expect("proxy");
+        assert!(proxy.shared.profile().offline);
+        assert_eq!(write(Profile { latency_ms: 1, ..Profile::default() }), offline, "the same length");
+        std::thread::sleep(Duration::from_millis(proxy.shared.recheck_ms.load(Ordering::Relaxed) + 50));
+        let now = proxy.shared.profile();
+        assert_eq!((now.offline, now.latency_ms), (false, 1));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Going offline ends the connections already open (#4102): an idle `CONNECT` tunnel and a kept
+    /// HTTP/1.1 connection close within 2 s with no traffic of their own, first under a host's rule,
+    /// then all; a tunnel to a host whose rule doesn't match goes on until then.
+    #[test]
+    fn going_offline_ends_open_connections() {
+        let origin = TcpListener::bind("127.0.0.1:0").expect("origin");
+        let port = origin.local_addr().expect("addr").port();
+        // Answers every read, whatever it says, until the client closes.
+        std::thread::spawn(move || {
+            for mut s in origin.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut b = [0u8; 1024];
+                    while s.read(&mut b).is_ok_and(|n| n > 0) {
+                        if s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("sim-netshape-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let conf = dir.join("p.conf");
+        // As `write_profile` does: a rename, so no reader sees half a file.
+        let set = |p: Profile| {
+            std::fs::write(dir.join("tmp"), p.to_conf()).expect("conf");
+            std::fs::rename(dir.join("tmp"), &conf).expect("rename");
+        };
+        set(Profile::default());
+        let proxy = Proxy::start(conf.clone()).expect("proxy");
+        let ask = |c: &mut TcpStream, req: &str| -> io::Result<()> {
+            c.write_all(req.as_bytes())?;
+            let mut answer = [0u8; 40];
+            c.read_exact(&mut answer)
+        };
+        let connect = || {
+            let c = TcpStream::connect(("127.0.0.1", proxy.port)).expect("connect");
+            c.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+            c
+        };
+        let tunnel_to = |host: &str| {
+            let mut c = connect();
+            c.write_all(format!("CONNECT {host}:{port} HTTP/1.1\r\n\r\n").as_bytes()).expect("head");
+            c.read_exact(&mut [0u8; 39]).expect("established");
+            ask(&mut c, "hello").expect("before");
+            c
+        };
+        let get = format!("GET http://localhost:{port}/ HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n");
+        let (mut other, mut tunnel, mut plain) = (tunnel_to("127.0.0.1"), tunnel_to("localhost"), connect());
+        ask(&mut plain, &get).expect("before");
+        // An end or a reset, not the read timeout: what a client blocked on the connection sees.
+        let ended = |c: &mut TcpStream| match c.read(&mut [0u8; 1]) {
+            Ok(n) => n == 0,
+            Err(e) => e.kind() == io::ErrorKind::ConnectionReset,
+        };
+        set(Profile {
+            rules: vec![crate::Rule { pattern: "localhost".into(), offline: Some(true), ..crate::Rule::default() }],
+            ..Profile::default()
+        });
+        assert!(ended(&mut tunnel), "the tunnel");
+        assert!(ended(&mut plain), "the plain connection");
+        std::thread::sleep(OFFLINE_CHECK * 2);
+        ask(&mut other, "hello").expect("another host's tunnel goes on");
+        set(Profile { offline: true, ..Profile::default() });
+        assert!(ended(&mut other), "all offline");
+        set(Profile { latency_ms: 1, ..Profile::default() });
+        std::thread::sleep(OFFLINE_CHECK * 2);
+        ask(&mut tunnel_to("localhost"), "hello").expect("back online");
+        // Every relay left the table, and with the proxy gone its thread ends.
+        let shared = Arc::downgrade(&proxy.shared);
+        drop(proxy);
+        let until = Instant::now() + Duration::from_secs(10);
+        while shared.strong_count() > 0 {
+            assert!(Instant::now() < until, "the proxy's threads are still there");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Ending a connection wakes the thread blocked reading a clone of it while the peer keeps its end
+    /// open and says nothing (#5010: `shutdown` alone doesn't on Windows).
+    #[test]
+    fn ending_a_connection_wakes_its_reader() {
+        let l = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let peer = TcpStream::connect(l.local_addr().expect("addr")).expect("connect");
+        let (sock, _) = l.accept().expect("accept");
+        let mut reader = sock.try_clone().expect("clone");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(reader.read(&mut [0u8; 1]).unwrap_or(0)));
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "the read blocks");
+        end(&sock);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(0), "the read ended");
+        drop(peer);
+    }
+
     /// A dead address first, then a live one: the dial reaches the live one (#1863).
     #[test]
     fn connect_any_falls_back_to_the_next_address() {
@@ -2436,6 +2742,10 @@ mod tests {
         (c, port)
     }
 
+    fn owner(pid: i32, process: &str, app: Option<&str>) -> FlowOwner {
+        FlowOwner { pid, process: process.into(), bundle_id: app.map(str::to_owned) }
+    }
+
     /// A tunnel listed while it is open gets its owner, and its flow, logged when it closes,
     /// keeps it (#650). Nothing but the open connection's port is known to the proxy.
     #[test]
@@ -2444,7 +2754,7 @@ mod tests {
         let (c, port) = open_tunnel(&proxy, origin_port);
         assert_eq!(proxy.pending_owners().iter().map(|(_, p)| *p).collect::<Vec<_>>(), vec![port]);
         let (id, _) = proxy.pending_owners()[0];
-        proxy.set_owners(&[(id, 41, "Playground".into())]);
+        proxy.set_owners(&[(id, owner(41, "Playground", Some("com.example.playground")))]);
         assert!(proxy.pending_owners().is_empty(), "named: not offered again");
         release.store(true, Ordering::Relaxed);
         drop(c);
@@ -2452,6 +2762,7 @@ mod tests {
         let flows = proxy.flows();
         assert_eq!(flows.len(), 1);
         assert_eq!((flows[0].client_port, flows[0].pid, flows[0].process.as_deref()), (Some(port), Some(41), Some("Playground")));
+        assert_eq!(flows[0].bundle_id.as_deref(), Some("com.example.playground"));
         assert!(proxy.shared.conns.lock().expect("conns").is_empty(), "the entry left with its connection");
         std::fs::remove_dir_all(dir).ok();
     }
@@ -2466,7 +2777,7 @@ mod tests {
         let (id, _) = proxy.pending_owners()[0];
         drop(c);
         std::thread::sleep(Duration::from_millis(300));
-        proxy.set_owners(&[(id, 99, "Reused".into())]);
+        proxy.set_owners(&[(id, owner(99, "Reused", None))]);
         let flows = proxy.flows();
         assert_eq!((flows.len(), flows[0].pid, flows[0].process.clone()), (1, None, None));
         std::fs::remove_dir_all(dir).ok();
@@ -2482,13 +2793,13 @@ mod tests {
         want.sort_unstable();
         got.sort_unstable();
         assert_eq!(got, want);
-        let owners: Vec<(u64, i32, String)> = proxy
+        let owners: Vec<(u64, FlowOwner)> = proxy
             .shared
             .conns
             .lock()
             .expect("conns")
             .iter()
-            .map(|(id, e)| (*id, i32::from(e.client_port % 1000), format!("p{}", e.client_port)))
+            .map(|(id, e)| (*id, owner(i32::from(e.client_port % 1000), &format!("p{}", e.client_port), None)))
             .collect();
         proxy.set_owners(&owners);
         release.store(true, Ordering::Relaxed);
@@ -2508,7 +2819,7 @@ mod tests {
         proxy.set_observer(Some(seen.clone()));
         let (c, _) = open_tunnel(&proxy, origin_port);
         let (id, _) = proxy.pending_owners()[0];
-        proxy.set_owners(&[(id, 41, "Safari".into())]);
+        proxy.set_owners(&[(id, owner(41, "Safari", None))]);
         release.store(true, Ordering::Relaxed);
         drop(c);
         std::thread::sleep(Duration::from_millis(300));

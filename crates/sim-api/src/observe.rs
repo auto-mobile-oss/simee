@@ -263,6 +263,11 @@ pub trait Reader: Send {
         let _ = device;
         Err(coded(code::UNSUPPORTED, "this platform's stock tools have no accessibility tree"))
     }
+    /// [`Reader::observe_stock`] whose dumps get at most `limit` in all (`stock_timeout_ms`, #4913).
+    fn observe_stock_within(&mut self, device: &str, limit: Option<Duration>) -> Result<Value, String> {
+        let _ = limit;
+        self.observe_stock(device)
+    }
     /// The stock path's node action (#2432): a stock read finds the node, and `input` touches or
     /// types at its bounds. Only Android has one.
     fn act_stock(&mut self, device: &str, act: &Act) -> Result<Acted, String> {
@@ -654,7 +659,7 @@ impl Reader for AndroidReader {
         }
         let (adb, sdk) = self.ready(device)?;
         let Some(then) = stock_prints().get(&adb.serial, stamp) else { return Ok(false) };
-        let now = released(device, &adb, sdk, || stock_observe(&adb))?;
+        let now = released(device, &adb, sdk, || stock_observe(&adb, None))?;
         // The read recorded what it looked like under its own stamp.
         let now = Stamp::of_frame(&now).and_then(|s| stock_prints().get(&adb.serial, &s));
         Ok(now == Some(then))
@@ -665,8 +670,12 @@ impl Reader for AndroidReader {
     }
 
     fn observe_stock(&mut self, device: &str) -> Result<Value, String> {
+        self.observe_stock_within(device, None)
+    }
+
+    fn observe_stock_within(&mut self, device: &str, limit: Option<Duration>) -> Result<Value, String> {
         let (adb, sdk) = self.ready(device)?;
-        released(device, &adb, sdk, || stock_observe(&adb))
+        released(device, &adb, sdk, || stock_observe(&adb, limit))
     }
 
     fn act_stock(&mut self, device: &str, act: &Act) -> Result<Acted, String> {
@@ -674,7 +683,7 @@ impl Reader for AndroidReader {
         // The input runs before the reader comes back: it needs no UiAutomation, and the action
         // isn't held up by the reader's start.
         released(device, &adb, sdk, || {
-            let frame = ObserveFrame::from_value(&stock_observe(&adb)?).map_err(|e| coded(code::EXTRACT, e))?;
+            let frame = ObserveFrame::from_value(&stock_observe(&adb, None)?).map_err(|e| coded(code::EXTRACT, e))?;
             let input = sim_a11y::uiautomator_wire::plan(&frame, act).map_err(|e| coded(code::EXTRACT, e))?;
             adb.stock_input(&input.script()).map_err(reader_error)?;
             Ok(input.acted())
@@ -766,8 +775,8 @@ fn stock_print(frame: &ObserveFrame) -> u64 {
 
 /// One stock read of the device `adb` reaches, as an observe frame; what it looked like is kept
 /// under its `epoch` and `seq` (#4470).
-fn stock_observe(adb: &sim_android::apps::Adb) -> Result<Value, String> {
-    let (printed, took) = adb.stock_read().map_err(reader_error)?;
+fn stock_observe(adb: &sim_android::apps::Adb, limit: Option<Duration>) -> Result<Value, String> {
+    let (printed, took) = adb.stock_read_within(limit).map_err(reader_error)?;
     let read = sim_a11y::uiautomator_wire::StockRead {
         device: adb.serial.clone(),
         epoch: stock_epoch().to_owned(),
@@ -950,9 +959,17 @@ pub fn view_args(p: &Value, platform: Platform, method: &str) -> Result<ViewArgs
         return Err("`display` is Android's: it picks the windows AutoMobile's capture reads for one display".to_owned());
     }
     if automobile && display == Some(DisplaySel::All) {
-        return Err("`view: automobile` reads one display: AutoMobile's rules are a display's, with one primary window and one \
-                    occlusion scope; give `display` an id or `active`, or `view: raw` for every display"
-            .to_owned());
+        // `observe` answers a frame for each display (#4552); a diff leads from one frame to the next.
+        if method != "observe" {
+            return Err("with `view: automobile`, `watch` reads one display: its diffs are of one frame, and that view has one for each \
+                        display; give `display` an id or `active`, or `view: raw` for every display"
+                .to_owned());
+        }
+        if p.get("scope").is_some_and(|s| !s.is_null()) {
+            return Err("`scope` cuts one frame, and `view: automobile` with `display: all` has one for each display: give `display` an \
+                        id or `active`"
+                .to_owned());
+        }
     }
     let supplement = opt_bool(p, "supplement")?.unwrap_or(false);
     if supplement {
@@ -1042,18 +1059,33 @@ impl Stream for ViewStream {
 /// (`supplement: true`, #4468): the dump is read (the reader's connection handed over for it, as
 /// `backend: stock` does) only when the frame says it is short of nodes, and a dump that fails
 /// leaves the frame as it was, saying why in `supplement`.
-fn supplement_frame(reader: &mut dyn Reader, device: &str, frame: Value) -> Value {
+fn supplement_frame(reader: &mut dyn Reader, device: &str, frame: Value, limit: Option<Duration>) -> Value {
     if let Err(why) = observe_view::needs_supplement(&frame) {
         return observe_view::declined(&frame, &why);
     }
     // The app in front, before and after the dump: AutoMobile merges only when it didn't change.
     let before = reader.foreground_package(device);
-    let dump = reader.observe_stock(device);
+    let dump = reader.observe_stock_within(device, limit);
     let after = reader.foreground_package(device);
     let foreground = before.filter(|b| after.as_deref() == Some(b.as_str()));
     match dump.and_then(|dump| observe_view::supplement(&frame, &dump, foreground.as_deref())) {
         Ok(merged) => merged,
         Err(why) => observe_view::declined(&frame, &format!("the dump couldn't be read: {why}")),
+    }
+}
+
+/// The most `stock_timeout_ms` may be: what the read's three tries may take without it.
+const MAX_STOCK_TIMEOUT_MS: u64 = 90_000;
+
+/// `stock_timeout_ms`: how long `observe`'s `uiautomator` dumps may take in all (#4913).
+fn stock_timeout(p: &Value, platform: Platform) -> Result<Option<Duration>, String> {
+    let Some(v) = p.get("stock_timeout_ms").filter(|v| !v.is_null()) else { return Ok(None) };
+    if platform != Platform::Android {
+        return Err("`stock_timeout_ms` bounds Android's `uiautomator dump`: iOS has no stock read".to_owned());
+    }
+    match v.as_u64() {
+        Some(ms) if (1..=MAX_STOCK_TIMEOUT_MS).contains(&ms) => Ok(Some(Duration::from_millis(ms))),
+        _ => Err(format!("`stock_timeout_ms` is a whole number of milliseconds from 1 to {MAX_STOCK_TIMEOUT_MS}, not {v}")),
     }
 }
 
@@ -1095,6 +1127,8 @@ fn call_with(
             let automation = automation_arg(p, platform)?;
             let view = view_args(p, platform, "observe")?;
             let scope = crate::part_of_screen::ScopeArgs::of(p)?;
+            let suggest = crate::part_of_screen::suggest_arg(p)?;
+            let stock_limit = stock_timeout(p, platform)?;
             // The resident reader first (#2430). iOS has no stock path: `backend: stock` is
             // answered `unsupported` before anything runs. Android's is `uiautomator dump`
             // (#2432), which `auto` reads when the reader fails.
@@ -1127,18 +1161,28 @@ fn call_with(
                         None if platform == Platform::Android => Ok(()),
                         None => Err(no_stock_path(platform)),
                     },
-                    |(reader, _), ()| reader.observe_stock(device),
+                    |(reader, _), ()| reader.observe_stock_within(device, stock_limit),
                 ),
             )?;
+            // From the frame as it was read: a `view` or a `scope` leaves out what covers a node.
+            let suggested =
+                suggest.map(|n| ObserveFrame::from_value(&frame).map(|f| sim_core::selector::suggest::suggest(&f, n))).transpose()?;
             if let Some(key) = view.view {
                 let api = key.automobile.then(|| reader.api_level(device)).flatten();
                 frame = observe_view::view_of(&frame, key, api)?;
             }
             if view.supplement {
-                frame = supplement_frame(reader, device, frame);
+                frame = supplement_frame(reader, device, frame, stock_limit);
             }
             if let Some(scope) = scope {
                 scope.apply(&mut frame)?;
+            }
+            // Last: a `view` and a `scope` read the identity off the windows they leave.
+            if let Some(host) = crate::sdk_host::SdkHost::of(device) {
+                sim_a11y::screen::stamp_sdk_route(&mut frame, |app| host.route(app));
+            }
+            if let Some(suggested) = suggested {
+                frame["suggestions"] = Value::Array(suggested);
             }
             Ok(frame)
         }

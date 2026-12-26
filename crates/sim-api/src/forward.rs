@@ -26,7 +26,7 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(1);
 ///   emulator booted from the CLI would be the server's child, in its process group (Ctrl-C on
 ///   `simee serve` would kill them all), never waited for (a crashed one stays a zombie that
 ///   reads as running), and started from the server's build of `emu`.
-/// - `network_shape`, `network_state`, `network_flows`, `network_har`, `network_replay`, `network_mock`, `network_mocks`, `network_breakpoints`, `network_paused`, `network_release`, `network_inspect`, `network_clear`: the
+/// - `network_shape`, `network_state`, `network_flows`, `network_stats`, `network_har`, `network_replay`, `network_mock`, `network_mocks`, `network_breakpoints`, `network_paused`, `network_release`, `network_inspect`, `network_clear`: the
 ///   shaping proxy (which inspection decrypts in) is a thread of the process that started it, and
 ///   the others read or stop that process's proxy.
 /// - `audio_capture_start`, `audio_capture_stop`, `audio_mute`, `audio_state`: a capture or a mute
@@ -44,6 +44,7 @@ pub const IN_CALLER: &[&str] = &[
     "network_shape",
     "network_state",
     "network_flows",
+    "network_stats",
     "network_har",
     "network_replay",
     "network_mock",
@@ -151,7 +152,24 @@ fn fnv(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> u64 {
 /// descriptions).
 pub fn build() -> String {
     let table = METHODS.iter().flat_map(|(m, p, d)| [*m, *p, *d]);
-    format!("{}+{:016x}", env!("CARGO_PKG_VERSION"), fnv(table))
+    format!("{}+{:016x}", env!("CARGO_PKG_VERSION"), hash_texts(table))
+}
+
+/// [`fnv`] by the word, not the byte: the method table is long, and every forwarded command hashes
+/// it before it reaches the server. Each text's length counts, so where one ends does too.
+fn hash_texts<'a>(texts: impl IntoIterator<Item = &'a str>) -> u64 {
+    let step = |h: u64, word: u64| (h ^ word).wrapping_mul(0x9e37_79b1_85eb_ca87).rotate_left(29);
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for text in texts {
+        let (words, tail) = text.as_bytes().as_chunks::<8>();
+        for word in words {
+            h = step(h, u64::from_le_bytes(*word));
+        }
+        let mut last = [0; 8];
+        last[..tail.len()].copy_from_slice(tail);
+        h = step(step(h, u64::from_le_bytes(last)), text.len() as u64);
+    }
+    h
 }
 
 /// The executable this process runs, as it was when first asked. On macOS, its Mach-O UUID: the
@@ -347,6 +365,7 @@ mod tests {
                 "network_shape",
                 "network_state",
                 "network_flows",
+                "network_stats",
                 "network_har",
                 "network_replay",
                 "network_mock",
@@ -397,6 +416,23 @@ mod tests {
         }
         // The owner's internal call is not a method at all.
         assert!(!METHODS.iter().any(|(name, ..)| *name == crate::record::FEED));
+    }
+
+    #[test]
+    fn every_byte_of_the_method_table_and_where_a_text_ends_count() {
+        let texts = ["screenshot", "device, path?", "The screen as a PNG."];
+        let h = hash_texts(texts);
+        for (i, text) in texts.iter().enumerate() {
+            for at in 0..text.len() {
+                let changed = format!("{}~{}", &text[..at], &text[at + 1..]);
+                let mut other = texts;
+                other[i] = &changed;
+                assert_ne!(hash_texts(other), h, "text {i} byte {at}");
+            }
+        }
+        assert_ne!(hash_texts(["ab", "c"]), hash_texts(["a", "bc"]));
+        assert_ne!(hash_texts(["a", ""]), hash_texts(["a"]));
+        assert_ne!(hash_texts(["a\0"]), hash_texts(["a"]));
     }
 
     #[test]

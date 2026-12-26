@@ -88,6 +88,11 @@ as a lease lives in the server). While it is held, other owners' mutating comman
 naming the holder, and reads still work. A command acts as the holder with `--owner ci` (or `SIMEE_LEASE_OWNER=ci`).
 See docs/api.md "Device leases and ordering".
 
+**A broker session (`session-open`, `session-close`, `sessions`).** `simee session-open '{"platform":"android"}'` gives a ready
+device and prints its `session` and `owner`; run the commands that use it with `--owner session:<id>`. The session is
+released, and its device reset, 2 minutes after the last of them ends, never during one. `--idle-s 1800` waits longer,
+60 minutes at most. `session-close <id>` ends it at once (docs/design/session-broker.md "When a session is released").
+
 ## Android
 
 **The Android SDK License (#3029, #3622).** `simee tooling install`, `simee create --install` and `emu -provision` download
@@ -125,7 +130,8 @@ simee frames Pixel --watch                   # fps, long frames and p95 each sec
 simee ui-updates Pixel com.example.app       # which composables re-ran over 5 s (--source trace, --duration, --top)
 adb -s emulator-5554 shell                    # it is an ordinary emulator to every tool
 simee fold Fold fold                         # the outer screen; `unfold`, a posture or an angle
-simee rotary Wear 3                          # the rotary input (watches only)
+simee rotary Wear 3                          # a watch's rotary input
+simee rotary Car 2                           # a car's rotary controller; --press up nudges it, --press select clicks
 simee xr XR recenter                         # Android XR head pose, options, pointer
 simee vehicle Car gear drive                 # a vehicle HAL property (Automotive only)
 simee console Pixel sensor get acceleration  # anything the emulator console speaks
@@ -308,6 +314,19 @@ changes says so on stderr. `--json` prints each answer as the method gives it, a
 `--follow` one change per line.
 
 
+## Traces
+
+```bash
+simee trace record booted --seconds 5 --template cpu --app com.example.app --open
+simee trace start booted [--template system] [--max-seconds 30]   # in the running `simee serve`
+simee trace list [device]
+simee trace stop <trace_id> [--open]
+```
+
+A system trace, kept in the performance store: Android's Perfetto, an iOS simulator's Instruments
+([api.md](api.md#system-traces-trace-trace_start-trace_stop-traces) has the templates and limits).
+`record` runs in this process, and a Ctrl-C discards the trace; the others need a running server.
+
 ## Streams
 
 ```bash
@@ -383,7 +402,9 @@ not given.
 
 A method with no subcommand of its own runs by its hyphenated name, its parameters as flags typed by the
 schema: `simee status-bar --device booted --time 9:41` is `status_bar`. A first bare word is the `device`,
-and `simee status-bar --help` lists the flags. Global flags (`--in-process`, `--verbose`, `--set`, `--owner`) go before the method name; after it they are refused, with that said. A command that has nothing to print says what it did
+and `simee status-bar --help` lists the flags. Six take their main parameters as bare words after it:
+`simee kill <device> <pid|bundle-id> [signal]`, `write <device> <path> <text>`, `rm <device> <path>`, `clear-container <device> <path|bundle-id>` (a bundle id on iOS only),
+`ca-debug <device> <option> <on|off>` and `select <device> [extent] [count]`. Global flags (`--in-process`, `--verbose`, `--set`, `--owner`) go before the method name; after it they are refused, with that said. A command that has nothing to print says what it did
 (`booted <device>`, `erased <device>`, `wrote <path>`, `no devices`).
 
 A command forwards to a matching `simee serve` on that socket when one listens. With

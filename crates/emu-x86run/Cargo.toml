@@ -1,0 +1,41 @@
+[package]
+name = "simee-emu-x86run"
+description = "Running translated x86-64 code on an x86-64 Linux host: the code cache, vCPU areas, entry, exit and faults."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["x86", "jit", "emulator"]
+categories = ["emulators"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[dependencies]
+emu-hvf.workspace = true
+emu-x86cache.workspace = true
+emu-x86cpu.workspace = true
+emu-x86dec.workspace = true
+emu-x86gen.workspace = true
+emu-x86math.workspace = true
+emu-x86walk.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+libc.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dev-dependencies]
+emu-x86interp.workspace = true
+
+# The translator's unsafe boundary: every block carries a SAFETY comment.
+[lints.rust]
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "deny"

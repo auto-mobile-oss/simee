@@ -43,15 +43,19 @@ mod android_hang;
 mod android_haptics;
 mod android_ime;
 mod android_intent;
+mod android_keystore;
 mod android_locale;
 mod android_logs;
 mod android_media;
+mod android_media_session;
 mod android_mem;
 mod android_method_trace;
+mod android_motion;
 mod android_net;
 mod android_notify;
 mod android_park;
 mod android_prototype;
+mod android_resources;
 mod android_screen_lock;
 mod android_settings;
 mod android_settings_provider;
@@ -68,10 +72,13 @@ mod app_list;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod app_shim;
 mod app_state;
+mod audio_permission;
 mod audio_wait;
 mod awake;
 pub mod backend;
+mod ble_peripheral;
 mod by_selector;
+mod integrity;
 mod ui_state;
 mod wait_for;
 pub(crate) use sim_api_camera as camera;
@@ -88,6 +95,7 @@ mod carplay_shim;
 pub mod catalog;
 mod certs;
 mod compare;
+mod content_seed;
 mod contrast;
 mod db;
 mod devtools;
@@ -101,6 +109,7 @@ mod device_queue;
 /// The per-device call queue's steps for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
 pub use device_queue::tear as tear_device_queue;
+mod build_app;
 mod demo_list;
 mod demo_render;
 mod device_reset;
@@ -117,6 +126,7 @@ mod host_test;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod icon_drag_shim;
 mod idle;
+mod ime_typing;
 mod inspect;
 mod install_check;
 mod install_guard;
@@ -125,14 +135,21 @@ mod ios;
 #[cfg(not(target_os = "macos"))]
 #[path = "ios_unavailable.rs"]
 mod ios;
+mod kill_profile;
+mod last_action;
 mod lease;
 mod plan_run;
 mod plan_runs;
 mod plan_suite;
 mod pool_runner;
+mod prototype_export;
+mod record_calls;
+mod record_touches;
 mod sdk_request;
 mod session_broker;
+mod share_sheet;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
+mod ios_failures;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;
 // Reads the main thread through macOS's libproc; its watcher and its tests build on every host.
@@ -153,6 +170,7 @@ mod launchctl_helper;
 mod launchctl_slot;
 pub(crate) use sim_api_core::launchd_env;
 mod links;
+mod manufacturer_profile;
 mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
@@ -165,6 +183,7 @@ mod prefs_tests;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod node_text;
+mod notification;
 mod observe;
 mod observe_handoff;
 #[cfg(target_os = "macos")]
@@ -231,6 +250,7 @@ pub mod tear_seams;
 mod thumbnail;
 mod tooling_host;
 mod touch_latency;
+mod trace;
 mod transcode;
 /// The transcode queue's pieces for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
@@ -242,6 +262,7 @@ mod wear;
 // The iOS navigation reader (#4086): only the iOS backend launches with it; its report reads everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod nav_reader;
+mod navigation;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -876,11 +897,13 @@ pub fn spawn_transcode_worker(exe: &std::path::Path) -> std::io::Result<bool> {
 }
 
 /// Stops every running stream, each sending its WHIP DELETE, every recording, finishing its
-/// files, and every iOS device's kept log stream (`logs {stream: true}`), and in a shutdown waits
+/// files, every on-demand trace, so no `perfetto` or `xctrace` outlives the server (#668), and
+/// every iOS device's kept log stream (`logs {stream: true}`), and in a shutdown waits
 /// for the transcode worker to requeue its job: call it before the process exits.
 pub fn stop_streams() {
     stream::stop_all();
     record::stop_all();
+    trace::stop_all();
     ios::stop_log_streams();
     // The reader connections `observe` keeps, and their `adb forward`s: a static is never dropped.
     observe::close_kept();
@@ -918,6 +941,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
     tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     record::startup_scan();
+    watch_sessions();
     serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
 }
 
@@ -930,6 +954,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
     tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     let listener = bind(path)?;
+    watch_sessions();
     let threads = Threads::new(Arc::new(methods::Session::default));
     let mut said = false;
     loop {
@@ -1026,7 +1051,9 @@ fn accept_until_done(listener: &Listener, done: &Stream, threads: &Arc<Threads>)
 
 /// Serves on a background thread; returns once the socket is bound.
 pub fn serve_in_background(path: PathBuf) -> std::io::Result<()> {
-    serve_in_background_with(path, methods::Session::default)
+    serve_in_background_with(path, methods::Session::default)?;
+    watch_sessions();
+    Ok(())
 }
 
 /// [`serve_in_background`] with each connection's session made by `make` (a test's own SDK and
@@ -1062,6 +1089,11 @@ pub fn set_long_lived() {
     LONG_LIVED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether this process outlives the calls it runs: a server, or [`set_long_lived`]'s.
+pub(crate) fn long_lived() -> bool {
+    serving() || LONG_LIVED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether input one call holds (a pinch, a pointer button) can be let go by a later call: a
 /// server, or a long-lived in-process caller ([`set_long_lived`]). The connections `observe` keeps
 /// are kept only then too.
@@ -1070,7 +1102,14 @@ pub(crate) fn holds_across_calls() -> bool {
     if let Some(pinned) = HOLDS_PIN.with(std::cell::Cell::get) {
         return pinned;
     }
-    serving() || LONG_LIVED.load(std::sync::atomic::Ordering::Relaxed)
+    long_lived()
+}
+
+/// Releases broker sessions when their time is up, from now on: whichever process opened them, for
+/// as long as this one runs (#5119). [`serve`] and [`serve_in_background`] call it; an MCP server
+/// calls it for itself.
+pub fn watch_sessions() {
+    session_broker::watch_sessions();
 }
 
 #[cfg(test)]

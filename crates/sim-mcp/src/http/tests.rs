@@ -22,7 +22,11 @@ fn limits() -> Limits {
 }
 
 fn timing() -> Timing {
-    Timing { watch: crate::watch::Pace::uniform(Duration::from_millis(20)), heartbeat: Duration::from_millis(40) }
+    Timing {
+        watch: crate::watch::Pace::uniform(Duration::from_millis(20)),
+        heartbeat: Duration::from_millis(40),
+        session: Duration::from_millis(20),
+    }
 }
 
 /// A scratch directory, removed on drop.
@@ -853,6 +857,44 @@ fn a_big_result_a_crash_report_and_a_recording_are_read_over_http_by_who_made_th
     std::fs::remove_file(&movie).expect("remove");
     let gone = read(&export);
     assert!(refused(&gone), "{gone}");
+}
+
+/// Two tokens and one name: each token's choice of tools is its own, and only its stream hears of it.
+#[test]
+fn two_tokens_under_one_name_choose_their_tools_apart() {
+    let scratch = Scratch::new("choices");
+    let (path, a, b) = two_tokens(&scratch);
+    let rig = Rig::with(|c| {
+        c.no_auth = false;
+        c.token_file = Some(path);
+        c.toolsets = Toolsets::default();
+    });
+    let named = |params: Value| {
+        let mut params = modern(params, false);
+        params["_meta"][crate::rpc::META_CLIENT_INFO] = json!({"name": "same", "version": "1"});
+        params
+    };
+    let client = |token: &str| {
+        let mut c = rig.client();
+        c.token = Some(token.to_owned());
+        c
+    };
+    let has_exec = |c: &mut Client| {
+        let listed = c.call("tools/list", named(json!({})));
+        listed["result"]["tools"].as_array().expect("tools").iter().any(|t| t["name"] == "exec")
+    };
+    let (mut alice, mut bob, mut hears) = (client(&a), client(&b), client(&a));
+    let params = named(json!({"notifications": {"toolsListChanged": true}}));
+    let listen = json!({"jsonrpc": "2.0", "id": "sub", "method": "subscriptions/listen", "params": params});
+    let headers = mirrored_headers(&listen);
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    hears.write_request("POST", &headers, listen.to_string().as_bytes());
+    assert_eq!(hears.read_head().0, 200);
+    hears.event("notifications/subscriptions/acknowledged");
+    let set = alice.call("tools/call", named(json!({"name": "set_tool_enabled", "arguments": {"tools": ["exec"]}})));
+    assert_eq!(set["result"]["structuredContent"]["added"], json!(["exec"]), "{set}");
+    assert_eq!(hears.event("notifications/tools/list_changed")["params"]["_meta"][META_SUBSCRIPTION], "sub");
+    assert!(has_exec(&mut alice) && !has_exec(&mut bob));
 }
 
 #[test]

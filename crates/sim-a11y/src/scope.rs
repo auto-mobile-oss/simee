@@ -100,6 +100,16 @@ pub fn apply(frame: &mut Value, scope: &Scope) -> Result<(), String> {
         }
         applied.push("overview");
     }
+    // A hidden region is of a window: it goes with it.
+    let left: Vec<Value> = windows(frame).iter().map(|w| w["id"].clone()).collect();
+    if let Some(regions) = frame.get_mut("hidden_regions").and_then(Value::as_array_mut) {
+        regions.retain(|r| left.contains(&r["window"]));
+        if regions.is_empty()
+            && let Some(members) = frame.as_object_mut()
+        {
+            members.remove("hidden_regions");
+        }
+    }
     said.insert("applied".into(), json!(applied));
     said.insert("nodes_before".into(), before.into());
     said.insert("nodes_after".into(), nodes(frame).into());

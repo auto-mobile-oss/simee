@@ -1426,7 +1426,7 @@ case "$1" in
         if [ -f "$D/proberr.$n" ]; then echo "error: device offline" >&2; exit 1; fi
         if [ -f "$D/probe.$n" ]; then cat "$D/probe.$n"; else cat "$D/probe"; fi ;;
       *"setsid app_process"*) cat "$D/launched" 2>/dev/null ;;
-      "tr "*)
+      "cat /proc/"*)
         n=$(( $(cat "$D/alives" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/alives"
         if [ "$(cat "$D/alive.$n" 2>/dev/null)" = ERR ]; then exit 1; fi
         cat "$D/alive" 2>/dev/null ;;
@@ -1643,6 +1643,23 @@ fn a_push_goes_to_a_temporary_name_and_spares_this_version() {
     assert!(!calls.iter().any(|c| c.contains("rm -f /data/local/tmp/simee-ui-*.dex")), "{calls:?}");
 }
 
+/// A guest stopped before it wrote the pushed dex out keeps its name with 0 bytes: every start then
+/// failed for good, as the probe called it pushed. The probe on a real shell.
+#[cfg(unix)]
+#[test]
+fn an_empty_dex_is_pushed_again() {
+    let dir = std::env::temp_dir().join(format!("simee-ui-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let script = probe_script().replace(DEVICE_TMP, &dir.to_string_lossy());
+    for (bytes, pushed) in [(&b""[..], false), (b"dex", true)] {
+        std::fs::write(dir.join(dex_name()), bytes).expect("dex");
+        let out = Command::new("/bin/sh").arg("-c").arg(&script).output().expect("sh");
+        assert_eq!(parse_probe(&String::from_utf8_lossy(&out.stdout)).pushed, pushed, "{} bytes", bytes.len());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The install step on a real shell: the pushed file takes this version's name in one rename, and
 /// only other versions' dexes go.
 #[cfg(unix)]
@@ -1698,6 +1715,16 @@ fn a_server_that_outlives_the_stop_says_so() {
     let err = d.adb.ui_stop().expect_err("still running");
     assert_eq!(err, format!("the UI server (pid 812) didn't exit within {STOP_LIMIT:?}"));
     assert_eq!(d.calls().iter().filter(|c| c.starts_with("shell i=0; while ")).count(), 1, "{:?}", d.calls());
+}
+
+/// #4864: Android 11's `tr` never ends when its input can't be read, as an exiting process's
+/// `cmdline` can't, so no script gives it one: `cat` reads, and `tr` sees the end.
+#[test]
+fn no_script_lets_tr_read_a_process_file() {
+    for script in [probe_script(), kill_script(812), stop_wait_script(812, STOP_POLLS)] {
+        assert!(script.contains("/cmdline 2>/dev/null | tr "), "{script}");
+        assert!(!script.contains("' < /proc"), "{script}");
+    }
 }
 
 /// The wait on a real shell, with `/proc` and the pid file in a directory of the test's own:
@@ -2093,21 +2120,31 @@ fn a_connect_that_times_out_is_launched_again_within_the_budget() {
 }
 
 /// Neighboring behavior: a start with nothing but timeouts ends at its budget, says how long it
-/// tried and what to do, and keeps the server's own words.
+/// tried and what to do, and keeps the server's own words. One launch is several `adb` processes,
+/// which a busy host can take longer than a short budget to start (#5210): a budget only one
+/// launch fit in is tried again longer.
 #[cfg(unix)]
 #[test]
 fn a_connect_that_keeps_timing_out_ends_at_the_budget_and_says_how_long_it_tried() {
-    let mut d = FakeDevice::new("connect-timeouts");
-    d.adb.deadlines.ui_start = Duration::from_millis(600);
-    d.set("probe", "api 36\npushed\n");
-    d.set("log", CONNECT_TIMEOUT);
-    let started = Instant::now();
-    let err = d.adb.ui_start_with(&no_build).expect_err("never connects");
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
-    let tries = d.start_logs().len();
-    assert!(tries >= 2, "launched again while the budget lasted: {:?}", d.calls());
-    assert!(err.contains("TimeoutException") && err.contains(&format!("tried {tries} times over ")) && err.contains("`settle`"), "{err}");
-    assert!(err.contains("(a start has 600ms)"), "{err}");
+    let mut once = Vec::new();
+    for budget in [600, 5_000, 30_000].map(Duration::from_millis) {
+        let mut d = FakeDevice::new("connect-timeouts");
+        d.adb.deadlines.ui_start = budget;
+        d.set("probe", "api 36\npushed\n");
+        d.set("log", CONNECT_TIMEOUT);
+        let started = Instant::now();
+        let err = d.adb.ui_start_with(&no_build).expect_err("never connects");
+        assert!(started.elapsed() < budget + Duration::from_secs(10), "{:?}", started.elapsed());
+        let tries = d.start_logs().len();
+        assert!(err.contains("TimeoutException") && err.contains("`settle`"), "{err}");
+        assert!(err.contains(&format!("(a start has {budget:?})")), "{err}");
+        if tries >= 2 {
+            assert!(err.contains(&format!("tried {tries} times over ")), "{err}");
+            return;
+        }
+        once = d.calls();
+    }
+    panic!("launched again while the budget lasted: {once:?}");
 }
 
 /// A conflict is not a slow start: `busy` and a holder found on the device end the start at once,
@@ -2733,6 +2770,43 @@ public final class SimeeUiFrameHarness {
         SimeeUi.watchers.clear();
         SimeeUi.Watch.recheck();
         System.out.println("nobody " + delays);
+
+        // A client that stops reading, with replies already queued.
+        int most = SimeeUi.MAX_QUEUED;
+        SimeeUi.Client slow = new SimeeUi.Client(null);
+        slow.send("reply 1");
+        int taken = 0;
+        for (int i = 0; i < most; i++) {
+            taken += slow.push("diff " + i) ? 1 : 0;
+            if (i == 0) {
+                slow.send("reply 2");
+            }
+        }
+        System.out.println("behind " + (taken == most) + " " + (queued(slow).size() == most + 2) + " " + resyncs(slow));
+        System.out.println("overflow " + slow.push("one more") + " " + queued(slow) + " " + resyncs(slow));
+        System.out.println("after " + slow.push("next") + " " + queued(slow) + " " + resyncs(slow));
+        // Replies are never dropped: too many unread end the connection. Its socket is a stub, whose
+        // every method throws.
+        SimeeUi.Client deaf = new SimeeUi.Client(blank(android.net.LocalSocket.class));
+        int unread = SimeeUi.MAX_REPLIES + most;
+        taken = 0;
+        for (int i = 0; i < unread; i++) {
+            taken += deaf.send("reply") ? 1 : 0;
+        }
+        System.out.println("replies " + (taken == unread) + " " + deaf.closed);
+        try {
+            deaf.send("one more");
+        } catch (RuntimeException stub) {
+            // As said.
+        }
+        System.out.println("too many " + deaf.closed + " " + queued(deaf) + " " + deaf.send("late") + " " + deaf.push("late"));
+    }
+
+    /** Whether `c` is to be sent the whole screen once its queue drains. */
+    static boolean resyncs(SimeeUi.Client c) throws Exception {
+        java.lang.reflect.Field f = SimeeUi.Client.class.getDeclaredField("resync");
+        f.setAccessible(true);
+        return f.getBoolean(c);
     }
 }
 "#;
@@ -3013,6 +3087,11 @@ fn the_java_server_says_a_frame_is_stale_once_the_content_changed_since() {
             "same [500, 500] 0 current false",
             "changed [500, 500, 500] 1 stale current",
             "nobody [500, 500, 500]",
+            "behind true true false",
+            "overflow false [reply 1, reply 2] true",
+            "after true [reply 1, reply 2, next] true",
+            "replies true false",
+            "too many true [] false false",
         ],
         "{text}"
     );

@@ -13,7 +13,7 @@ use crate::graphics::{self, GpuPlace, Renderers, attach_gpu, settled};
 use crate::hv::Hypervisor;
 use crate::irq::IrqLine;
 use crate::layout::*;
-use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, publish_exits, teardown_step, wait_for_stop};
+use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, join_threads, limit_teardown, publish_exits, teardown_step, wait_for_stop};
 use crate::vcpu::Cpus;
 use crate::virtio::Interrupt;
 use crate::virtio::mmio::MmioTransport;
@@ -242,12 +242,10 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
 
     let (reason, _) = wait_for_stop(&cpus, &stop);
     let verbose = cfg.launched.is_some();
+    let _limit = limit_teardown(&reason);
     teardown_step(Some("stopping the vCPUs"), verbose);
     cpus.request_stop(reason.clone());
-    for (i, t) in threads.into_iter().enumerate() {
-        teardown_step(Some(&format!("joining vcpu{i}")), verbose);
-        let _ = t.join();
-    }
+    join_threads(threads, verbose);
     // Done once the renderer is (it waits for nothing else); it holds guest RAM until then.
     let late_dma = late_gpu.and_then(|h| {
         teardown_step(Some("joining renderer-attach"), verbose);
@@ -258,17 +256,17 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     let kernel_notifies = vm.kernel_notifies();
     // Devices (and their worker threads) go first, then the VM, then guest RAM. One device at a
     // time, so a stop that overruns names the one it waits for.
-    let mut cpus = cpus;
     // A reset builds a new machine, and with it a new NAT, on the same `redir` table: an `add`
     // meanwhile waits for it, before the bus release drops the old one (#3421).
     if matches!(reason, StopReason::Reset) {
         cfg.redirects.detach();
     }
-    if let Some(c) = Arc::get_mut(&mut cpus) {
+    if let Some(mut c) = Arc::into_inner(cpus) {
         std::mem::take(&mut c.bus).release_each(|name| teardown_step(Some(&format!("releasing {name}")), verbose));
+        teardown_step(Some("releasing the vCPUs"), verbose);
     }
-    teardown_step(Some("releasing the vCPUs"), verbose);
-    drop(cpus);
+    // The renderer's threads outlive the boot: from here they get no address in guest memory, and one
+    // still using an address keeps that memory until it is done.
     if let Some(r) = dma_renderer {
         let _ = r.set_dma_translator(None);
     }

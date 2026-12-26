@@ -16,7 +16,8 @@
   on the aws-lc-rs provider, whose aws-lc-sys builds C (cmake or NASM on some targets). The Linux
   cross-clippy from macOS has no cross C compiler, so `scripts/check.sh` and `cargo xtask check` run
   it, the macOS one from Linux and the Windows one from any host, with `--no-default-features` and say so; CI's Linux and
-  Windows jobs build the default features. The macOS one from Linux also sets `simee_no_apple_sdk`
+  Windows jobs build the default features. The Linux and Windows ones also set `simee_no_cross_c`, which leaves out
+  the one test that needs aws-lc whatever the features (`sim-aap`'s fake phone), and the macOS one from Linux `simee_no_apple_sdk`
   ([Linting macOS code from Linux](#linting-macos-code-from-linux)).
 - On Linux the shared core, the API, the CLI and the desktop window build and test (CI runs them
   there); there are no devices to run, since both runtimes need macOS.
@@ -230,7 +231,7 @@ touches a Windows-only file or carries the `ci:windows` label (#4219).
 
 Check it from any host, without Windows: `rustup target add x86_64-pc-windows-msvc`, then
 `cargo install cargo-xwin` (it fetches the MSVC headers and libraries; no Visual Studio) and
-`cargo xwin clippy --workspace --no-default-features --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+`cargo xwin clippy --workspace --no-default-features --config 'target.x86_64-pc-windows-msvc.rustflags=["--cfg","simee_no_cross_c"]' --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
 `cargo check --target x86_64-pc-windows-msvc` alone stops at the C dependencies' build scripts,
 which need an MSVC-compatible compiler. Tests only run on Windows (CI): a runtime failure a
 cross-check can't see shows up there. `scripts/check.sh` and `cargo xtask check` run that clippy
@@ -244,12 +245,11 @@ Windows job runs, and what a Windows contributor runs before pushing. A test kee
 equal to the script's. In CI on Windows (`GITHUB_ACTIONS` set) it skips the desktop's clippy, rustdoc
 and tests with a note: the `desktop-windows` job runs them optimized and with a GPU, and a second cold,
 unoptimized run took 44 minutes of the `windows` job's 60 (#2921). A local Windows run keeps them.
-The `windows` job also sets `SIMEE_CHECK_NEUTRAL_ELSEWHERE=1`, which skips fmt and the desktop
-and website lockfile checks: they come out the same on every host, ci.yml's `checks` runs all three
-on every pull request, and they were about 14 s (fmt) and 50 s (the lockfiles) of the job's serial
-path. Skipping only the desktop's saves nothing: the first `cargo metadata` outside the root
-workspace fetches the crates rust-cache pruned, so the website's then costs the 47 s (it was 1 s
-after the desktop's). The job is two halves beside each other (docs/build.md "Windows
+The `windows` job also sets `SIMEE_CHECK_NEUTRAL_ELSEWHERE=1`, which skips fmt, the desktop, website and
+tear lockfile checks and `ci-scope.py check`: they come out the same on every host, and ci.yml's `checks` runs the same
+commands in every run (a test compares them). They were about 14 s (fmt) and 50 s (the lockfiles) of the job's serial
+path. Skipping only some of the lockfiles saves nothing: the first `cargo metadata` outside the root
+workspace fetches the crates rust-cache pruned, so the next one pays for it. The job is two halves beside each other (docs/build.md "Windows
 in two halves"). `rest` runs `cargo xtask check` with `SIMEE_CHECK_TESTS_ELSEWHERE`, which leaves out the tests of the packages
 it names, and `SIMEE_CHECK_CLIPPY_ELSEWHERE=1`, which skips the workspace's clippy and prints why. `big` tests those
 packages and runs `cargo clippy --locked --all-targets -- -D warnings`. `rest` still runs clippy in a run of main that
@@ -298,7 +298,7 @@ long, and the run fails. Ctrl-C (SIGINT or SIGTERM) on unix kills the running st
 | `sim-api`, `simee`, `sim-android` | build; the API (`simee serve`, the CLI's forwarding, `simee call`) runs over a named pipe, `\\.\pipe\simee-<sid>`, open to its owner only, whose server a client checks before it sends anything (`sim-api`'s `transport.rs`, `sim-winpipe`; [docs/api.md](api.md#transport)); `simee mcp` over stdio runs methods in its own process; `serve` and `mcp --http` have no orderly shutdown on Ctrl-C. `sim_core::net`'s `UnixStream` and `UnixListener` there can't be built (`ErrorKind::Unsupported`); the camera feed (`sim_camera::feed`) doesn't use them there but an owner-only named pipe, `\\.\pipe\simee-camera-<hash of the device directory>-<name>` (`sim-camera`'s `link.rs`, over `sim_winpipe::pipe`), and its tests that need a closed-peer poll, a socket file or the unix permission bits stay unix only. The display link is a named pipe there too (`emu_avd::display_link`, over `sim_winpipe::pipe`, the types `sim-api`'s transport uses): `emu`'s display server listens on `\\.\pipe\simee-display-<hash of the AVD's path>` (`sim_core::pipe::display_endpoint`), open to its owner only, and `sim-android`'s `display::Display` connects to it after the same checks of the server's account as the API's client; its frames go through a `frames-<pid>-<n>.ring` file in `<avd>/simee/` that `emu` maps and the client reads by position (Windows has no POSIX shared memory, so the file is the ring, written to the page cache and not synced; a ring's file is removed as soon as the server drops its mapping). A pipe has no read deadline, so the tests that rely on one stay unix only, and `display_server/windows_tests.rs` runs the client against the server over the pipe. The tests that use a fake emulator (a Unix socket, `/bin/sh` scripts) are compiled out. Programs on the `PATH` (QEMU, `bundletool`, `adb`) are found by `sim_core::exe`: `;`-separated, with `.exe` and `PATHEXT`. A child `sim-android` started is stopped through its console's `kill` once it has advertised its port, else Ctrl+Break to its own console process group (`CREATE_NEW_PROCESS_GROUP`, `sim-winpipe`'s `ctrl_break`), then `TerminateProcess` after the grace (`CREATE_NEW_PROCESS_GROUP` also turns off Ctrl+C for that child, unlike unix: only the parent stops it); the DHU is stopped with `taskkill` (`/F` after the grace), as `sim_core::exe::terminate_command` spells it; the stock emulator is stopped through its console too (with the user's console token). A tool that a deadline or a shutdown stops with everything it started (the recording's ffmpeg transcode and WebM export) runs in a Job Object there, `sim-winpipe`'s `Job`: created suspended, put in the job, then resumed, and killed whole by `TerminateJobObject` or when its handle closes (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), so it also dies with a worker that exits without stopping it; unix uses a process group (`sim-api`'s `procgroup`). A directory unix makes 0700 for simee's private state (`<avd>/simee/` and the other directories `emu_avd::private::private_dir` makes, and `sim-api`'s `private_state_dir`) is made with its own protected access list instead, `sim_core::hostfs::PRIVATE_DIR_SDDL` (SYSTEM, Administrators and its owner; `sim-winpipe`'s `create_dir_with_sddl`), which the files made in it inherit, as CPython's `os.mkdir(path, 0o700)` does since 3.12.4: `%TEMP%` is per-user for a user but `C:\Windows\Temp` for a service, and an AVD home can be shared. One that was already there is left as it is. Other files made with a unix mode (`0o600`, `0o700`) elsewhere get no ACL of their own and rely on the directory they are made in | [#245](https://github.com/auto-mobile-oss/simee/issues/245), [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
 | `emu` | builds; lists, creates and provisions AVDs like on any host that can't boot; the stop request is the console's control events (`apps/emu/src/host_windows.rs`, in place of `on_signal.rs`'s `sigwait`; `tests/signals` sends real signals and is unix only) | [#245](https://github.com/auto-mobile-oss/simee/issues/245), [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
 | `emu-container` | empty: the container backend needs a Linux host (the crate is `cfg(unix)`) | |
-| `emu-hostart` | builds and tests (the tests that start a process, over a fake `dalvikvm64` shell script, are unix only); `host_test`'s native backend answers `unsupported: host ART runs on Linux x86_64 only` through `emu_hostart::support()`, and the stock backend (Gradle) is the only one | [#4486](https://github.com/auto-mobile-oss/simee/issues/4486) |
+| `emu-hostart` | builds and tests (the tests that start a process, over a fake `dalvikvm64` shell script, are unix only); `host_test`'s native backend answers `unsupported: host ART runs on Linux x86_64 and Apple silicon Macs only` through `emu_hostart::support()`, and the stock backend (Gradle) is the only one | [#4486](https://github.com/auto-mobile-oss/simee/issues/4486) |
 | `sim-winpipe` | the Win32 calls behind the pipe transport (token and pipe identity, the client open's security level, a pipe's access list, cancelling a blocked read) and its safe `pipe::{Stream, Listener}` (the `pipe` feature, off in the workspace's dependency line and turned on by `sim-api`, `emu-avd` and `sim-camera`, so xtask builds without sim-core); Windows only, empty elsewhere | |
 | `emu-whpx` | the Windows Hypervisor Platform behind safe types (partition, memory, vCPU), looked up at runtime so a host without the feature gets an `Unavailable` error; builds, and its probe test runs; no guest boots yet (the x86 machine model is [design/x86-machine-model.md](design/x86-machine-model.md)) | [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
 | `emu-gfxstream` | builds, lints and tests: the loader (`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` and `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`, so neither the current directory nor `PATH` is searched), `pe.rs` (an import-table reader that orders the preloads; its tests, fuzz-style ones included, run on every host), `vulkan-1.dll` (the renderer's, else `System32`'s) and ANGLE on Direct3D 11. Not yet run against a real Windows renderer: the archive's layout (`DLOPENED`) and the MSVC-mangled `FrameBuffer` exports (readback, post callback) are unverified, so no guest draws through it yet | [#249](https://github.com/auto-mobile-oss/simee/issues/249) |
@@ -354,7 +354,7 @@ starts with a private `SIMEE_STATE_DIR`, `SIMEE_DESKTOP_SETTINGS` and `ANDROID_A
 output folder, so it shows no devices. The script then:
 
 1. finds the window by process id (the process's largest visible top-level window with a title,
-   so winit's untitled helper window is never taken);
+   never the window code's own helper window);
 2. screenshots it, both the screen under its bounds and a `PrintWindow` copy;
 3. dumps its UI Automation tree (`System.Windows.Automation`, raw view, the app's AccessKit nodes
    included) and asserts a window title containing `simee`, the caption buttons (`Minimize`,
@@ -548,8 +548,8 @@ build-for-testing` (`AutoMobileTVTest`, `AutoMobileVisionTest` and `CtrlProxyWat
 test --package-path ondevice/ios/control-proxy`. To run the iPhone runner on a booted simulator:
 `TEST_RUNNER_CTRL_PROXY_IOS_PORT=8765 xcodebuild test-without-building -xctestrun <the ctrlproxy-iphone-xctestrun>
 -destination id=<udid> -only-testing:CtrlProxyUITests/CtrlProxyUITests/testRunService`, then
-`curl http://127.0.0.1:8765/health` (`TEST_RUNNER_CTRL_PROXY_IOS_TIMEOUT=<s>` ends it). Build output (`build/`,
-`.gradle/`, `OnDevice.xcodeproj`, `CtrlProxy.xcodeproj`, SwiftPM's `.build`, derived data) is not tracked.
+`curl http://127.0.0.1:8765/health` (`TEST_RUNNER_CTRL_PROXY_IOS_TIMEOUT=<s>` ends it). Build output (`ondevice/out`,
+`OnDevice.xcodeproj`, `CtrlProxy.xcodeproj`, SwiftPM's `.build`, derived data) is not tracked.
 
 On Android, CtrlProxy is the `control-proxy` module's APK (`control-proxy-debug.apk`). `simee ctrlproxy <device> install --apk
 ondevice/out/android/control-proxy-debug.apk` installs it, `enable` adds its accessibility service to
@@ -1076,7 +1076,9 @@ passes leaves a green job and one `FLAKY` line in its log. `python3 -I scripts/c
 `<flakyFailure>` as a Markdown line for a job summary, and prints a `::warning title=Flaky test::`
 annotation per test under `GITHUB_ACTIONS`. It never fails on a flaky test (exit 0); a missing,
 empty or malformed report exits 2. A test that failed every try is not flaky: nextest fails the job
-for it. Each nextest run rewrites the same `junit.xml`, so a job with several runs has to call the
+for it, and the same call lists it and prints `::error title=failed test::<binary> <test>`, which
+`scripts/ci/stale_base.py` compares with main's failures, in whichever job they ran (#4324; the `windows` jobs use `cargo test`,
+which writes no report, so they are still matched by step). Each nextest run rewrites the same `junit.xml`, so a job with several runs has to call the
 script after each. `scripts/ci/flaky-report.sh [report]` is that step: it runs the script on the
 report, writes the list to the job summary, deletes the report (a later run that stops before
 writing one then finds none, not the last run's flaky tests) and always exits 0, even for a missing
@@ -1092,6 +1094,35 @@ every nextest run (`linux`, `linux-tls-off`, `linux-coverage`'s two runs, `lint-
 **What the warning means:** the test failed on its first try in this run. Fix it in the pull
 request that added or changed it, or file an issue naming the test; don't merge past it. A retry
 that passes is luck, not a pass.
+
+## The x86-64 CPU's coherence tests (#4838, #4840)
+
+`crates/emu-x86soft/tests/coherence.rs` asks whether a guest ever runs or reads what a page used to hold. With the other tests it runs a
+hundredth of its rounds with 1 and 2 vCPUs. After a change to what happens to code that changes, run all of it on an x86-64 Linux host
+that does nothing else (about five minutes with four CPUs):
+
+```bash
+SIMEE_X86_FULL=1 cargo test --release -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1
+```
+
+The same variable has `litmus.rs`, `mmstress.rs`, `smp.rs` and `unmap.rs` beside it run all of their rounds.
+`SIMEE_X86_CPUS=8` runs it with that many vCPUs, and `EMU_X86_CHECK=1` compares every block with the interpreter.
+
+`x86-coherence-nightly.yml` runs all of these every night, and a tenth of the coherence tests' rounds with 8 vCPUs. It also makes sure
+that the tests can fail: `scripts/x86-coherence-mistakes.sh` plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the
+tests that its first lines name. And it runs `invalidate.rs` and `invalidate_smp.rs`, random programs whose mappings and code change, from
+seeds that no night before had; `SIMEE_X86_INVALIDATE_SEED=N SIMEE_X86_INVALIDATE_SEEDS=1` runs the seed N that a failure names. After a
+change to the block cache, the TLBs or `smc.rs`, run `scripts/x86-coherence-mistakes.sh --check`:
+in a second, on any host, it says which patches don't apply any more. When the code under a patch has moved, make the same mistake there
+anew in the same change; for a new kind of store or flush, add one. A red night opens an issue, as for the others on main (`main-red.yml`).
+
+`crates/emu-x86run/tests/serialize.rs` asks whether the host's CPU ever runs old bytes of the code cache (docs/design/x86-translator.md, section 4.1).
+By itself it takes a few seconds. After a change to how a vCPU goes into translated code, run all of it on such a host, of both makers
+if you can (about ten minutes), and the Tear models `x86-serialize-*` and `python3 tear/x86-serialize.py` anywhere:
+
+```bash
+SIMEE_X86_FULL=1 cargo test --release -p simee-emu-x86run --test serialize -- --nocapture --test-threads=1
+```
 
 ## Test order (#4251)
 
@@ -1198,10 +1229,9 @@ workflows: #4318 moves them). The cost of the gate is that Windows starts after 
 | Longest of the two workflows, what a merge waited for | about 12 min 48 s (`windows.yml`) |
 
 After the move a run's wall time is `linux` plus the Windows jobs, about 5 min 42 s + 12 min 48 s,
-so about 18 min 30 s for a change that reaches Windows, until measured. The after numbers
-(the same `pr-wall-time.py` run over `ci.yml`, whose `windows` job it lists, and the share of
-pull requests that never started a Windows runner because the core failed) are recorded here once
-about 30 runs of the new workflow exist; tracked in #4318. Since #4219 a pull request that touches only
+so about 18 min 30 s for a change that reaches Windows, until measured. Measured on 2026-12-24, 13:45Z to 23:10Z, after the gate was gone again (below): 61 successful runs, median
+3 min 57 s, p90 9 min 24 s; the 7 that reached Windows, median 11 min 13 s, with `windows (rest)` waiting 2 s for a
+runner. Of the latest 30, the 27 with no Windows job took a median of 19.7 runner minutes and the 3 with one 43 to 53. Since #4219 a pull request that touches only
 shared code starts no Windows runner at all, so its wall time to `ci-ok` is the Linux jobs'. Since 2026-12-23
 the two no longer wait for `linux`: the gate saved runner minutes only when the core failed.
 
@@ -1215,7 +1245,7 @@ the merge, so on a pull request such a file is linted by `mac-cross-lint` and te
 WHEP tests) is true for the crates the tests are about (`sim-encode`, `sim-rtc`,
 `sim-whep-tests`), for the modules of the other crates in their closure that the tests name
 (`ci-scope.py` reads them from the test crate's sources: `sim_api::video`, `sim_mcp::http`,
-`sim_core::stream`), for code only macOS compiles there, for `tests/mediamtx/`, the MediaMTX and
+and `sim_core::stream` from the synthetic display in `sim-android`), for code only macOS compiles there, for `tests/mediamtx/`, the MediaMTX and
 Chrome scripts and the lockfile; the Linux `mediamtx` job, which followed the wider `streaming`,
 now runs after every merge (`post-merge-mediamtx.yml`).
 The desktop's tests run under nextest with the `ci` profile (`desktop/.config/nextest.toml`, its
@@ -1352,7 +1382,7 @@ that failed on fewer than 5 % of pull request runs and can't be split into short
 | `post-merge-mac.yml` | `lint-test` (macOS tests, lints, desktop and on-device build, scoped to the pushed range) | pull requests run it only with the `ci:mac` label or a macOS-only path (#4220) | push to main, on a free `simee-mac` runner else hosted `macos-26` |
 | `post-merge-kvm-x86.yml` | `kvm-x86` (the KVM notify-cost benchmark) | 0 of 65, under a minute | push to main, nightly |
 | `mcp-conformance.yml` | `conformance` (the `linux` job runs the same test on a pull request) | 0 of 131, 1-2 min | push to main |
-| `software-mode.yml` | `boot (kvm)`, `boot (tcg)` | KVM 0 of 124, 7-8 min; TCG 1 of 133, 5-6 min | push to main that reaches its build (`paths`) |
+| `software-mode.yml` | `boot (kvm)`, `boot (tcg)`: QEMU on KVM (`EMU_X86_BOARD=qemu`) and on TCG; simee's own board is `linux-x86-boot.yml`, which pull requests run | KVM 0 of 124, 7-8 min; TCG 1 of 133, 5-6 min | push to main that reaches its build (`paths`) |
 | `website.yml` | `build` (then `deploy`) | 1 of 111, 2.5 min median, 12-17 min p90 | push to main that touches the site (`paths`) |
 | `post-merge-desktop-windows.yml` | `desktop-windows` | 2 of 73 (2.7 %), 15 min, Windows | push to main, nightly |
 | `post-merge-desktop-linux.yml` | `desktop-linux` (x86_64 and arm64) | 2 of 165 (about 1.5 %), about 6 min | push to main, nightly |
@@ -1407,8 +1437,8 @@ failed job's log, else the first failing step) and lists the commits and pull re
 last green run of that workflow, because a coalesced run covers several merges. While the issue is
 open, a later red run comments only when its first failing test differs from the last one recorded
 there. Nothing closes the issue when main turns green: whoever fixes main closes it. The `Main red` workflow
-([`main-red.yml`](../.github/workflows/main-red.yml), `workflow_run` on CI, Windows, Website and the
-post-merge workflows, main only) calls the script for a failed run, with `issues: write` on that job
+([`main-red.yml`](../.github/workflows/main-red.yml), `workflow_run` on CI, Windows, Website, the
+scheduled `x86 images` and the post-merge workflows, main only) calls the script for a failed run, with `issues: write` on that job
 alone; its "Run workflow" button takes a run ID and is a dry run unless told otherwise. The script's stub-`gh` test
 (`scripts/ci/test-main-red-issue.sh`) runs in `scripts/check.sh`, `cargo xtask check` and the `checks` job.
 
@@ -1493,12 +1523,11 @@ dependencies (#1768). The rules:
   entry beside the old one; a toolchain or Chrome pin change does the same to the
   rust-toolchain action's `rustup-*` and the chrome action's `chrome-*` entries (macOS only: Linux downloads Chrome every time and
   `emu-release` builds cold, #1977). So does a change
-  to the on-device Gradle cache's key (`ondevice-gradle-<hash>`; 3.3 GB when it held all of `~/.gradle/caches`, now only `modules-2`, `jars-*` and the wrapper, sized by the job's "Size the Gradle caches" step), to the Windows system
-  image's (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`, 1.8 GB) and to QEMU's
+  to the Windows system image's (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`, 1.8 GB) and to QEMU's
   (`qemu-<version>-<arch>-<OS>-v<N>`).
   `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per family (`scripts/ci/cache-prefix.jq`:
   rust-cache's key without its two hashes, rustup's host, Chrome's OS and arch, the system image's
-  tag and ABI, QEMU's arch and OS, `ondevice-gradle` as one, on main's ref) it keeps the most
+  tag and ABI, QEMU's arch and OS, on main's ref) it keeps the most
   recently created entry. Golden images prune themselves and are left alone. The family is the key
   without what changes with its inputs, so images with a different tag or ABI never delete each
   other (two that differ only by API level are one family: the newer replaces the older). The
@@ -1507,11 +1536,11 @@ dependencies (#1768). The rules:
   the other's entry (`scripts/test-qemu-build.sh` checks `QEMU_VERSION`). Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
   the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
-  `cache-prune.yml` runs after each finished run on main of `windows-x86-boot.yml` (saves the system image), `software-mode.yml` and
+  `cache-prune.yml` runs after each finished run on main of `windows-x86-boot.yml` (saves the system image), `software-mode.yml`, `verify.yml` and
   the post-merge desktop workflows (`post-merge-desktop-linux.yml`, `post-merge-desktop-windows.yml`)
   and after CI's nightly and manual runs (no `cache-usage` there); a push's CI run and a canceled
-  run (a pending one a newer push replaced: it never started) start none, so a push gets two
-  prunes, not one per completion (nine for one commit on 2026-12-08). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
+  run (a pending one a newer push replaced: it never started) start none, so a push gets three
+  prunes (`ci.yml`'s `cache-prune-early`, once its shorter jobs have saved and before `linux` does, is the third), not one per completion (nine for one commit on 2026-12-08). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
   and every key that changed kept two entries between runs: 11.15 GB on 2026-12-05.) A workflow
   that starts saving an entry joins `cache-prune.yml`'s list, or `cache-usage`'s `needs` for a
   CI job. Jobs that set different
@@ -1526,6 +1555,10 @@ dependencies (#1768). The rules:
   `target/debug`, which rust-cache saved beside `target/ci`: a quarter of a desktop entry
   (149 of 591 MB compressed, the desktop's dependencies on macOS, #1977), and 20 s of a warm
   run. Give a new step that builds in CI the `ci` profile for the same reason.
+- The desktop's entries hold dependencies only. rust-cache drops a workspace's own crates before it
+  saves, but tells them by their path, and `desktop/` builds the root's crates from `../crates`, so it
+  kept them as dependencies although every run builds them again (#1977). Each job that saves a desktop
+  entry therefore runs `scripts/ci/cache-mtimes.sh --purge desktop/target` after its last desktop build.
 - A build that runs rarely and is cheap enough cold gets no entry: `lint-intel` (nightly and
   manual runs only) restores and saves nothing, neither its `macos-x86_64` rust-cache entry nor
   the rust-toolchain action's Intel `rustup-*` entry (Apple silicon only), since the nightly-only
@@ -1538,7 +1571,7 @@ dependencies (#1768). The rules:
   caching it (#1977). `windows-x86-boot.yml` caches only the image's `kernel-ranchu` and
   `source.properties` (about 20 MB), not the 1.8 GB system image.
 - The `cache-usage` job of `ci.yml` runs on main's pushes once CI's saving jobs are done, with
-  `actions: write` (which only it and `cache-prune.yml` have): `scripts/ci/cache-prune.sh`, then
+  `actions: write` (which only it, `cache-prune-early` and `cache-prune.yml` have): `scripts/ci/cache-prune.sh`, then
   `scripts/ci/cache-usage.sh`, which prints the
   usage, the bytes per ref, the largest entries with their last use and main's bytes per family, and
   warns past 8 GB, naming the largest families and any holding two entries (it never fails on the size). Both
@@ -1779,8 +1812,8 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   mek has none it runs lock-rules itself, only on a pull request that changes a `Cargo.lock` (2026-12-20;
   it waited a minute for the check before, on every pull request). To give the job back, restore it in
   `ci.yml` and in `scripts/ci/ci-plan.sh`.
-- `ondevice-android`: mek's `bazel` job carries `report: "ondevice-android"` (tinkworks/mek#455), so mek
-  posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
+- `ondevice-android` (cut from the pipeline during the trial below): mek's `bazel` job carries `report: "ondevice-android"`
+  (tinkworks/mek#455), so mek posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
   When `MEK_JOBS` names the job and the change reaches it, the job's own `scope` step reads that check
   (`scripts/ci/job-scope.sh`, which holds the one map from a job to its check name, `report`): green skips the
   job's steps, red is red, and no finished check in `MEK_REPORT_WAIT` seconds (default 900: mek's whole
@@ -1790,23 +1823,22 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   APKs, while `ci-ok` is a small job that can only re-run a single-binary check like lock-rules. `ci-ok` takes mek's whole
   verdict only for a `MEK_JOBS` entry with no report (or `all`). With `MEK_JOBS` unset nothing here runs.
 
-The pipeline also runs the rest of `ci.yml`'s pull request jobs, so each job's `MEK_JOBS` switch can
-hand it over. What mek's machines can't run (Windows, `/dev/kvm`) mek starts on GitHub's runners with
-`actions()` at the merge, and takes the run's conclusion (owner's choice, 2026-12-19): `windows` and
-`windows-openh264` through `ci-dispatch.yml` when a Windows file changes or the `ci:windows` label is on,
-`kvm-arm64-smoke` the same way when `simee-emu-vmm` is reached, and `simee-emu-kvm`'s KVM tests through
-`mek-kvm.yml`. That needs the mek App's Actions write permission on this repository. `lint-test` (the
-Mac) and `ondevice-android` are their own pipelines' trials.
+From January 2027 the pipeline is a speed trial: `ci.yml`'s Linux Rust jobs as shadows, each cargo command on a
+warm slot of its own, and no other machine job, so the time of the `mek` check is the time of that set. Nothing
+waits for it. The jobs, for the `MEK_JOBS` switch:
 
-Which mek checks stand for which `ci.yml` job, for its `MEK_JOBS` switch:
-
-- `checks`: `features`, `check` (desktop, website, tear), `pythonTest`, `shellLint`, `textLint`, `shellTest`, `repoRules`.
 - `linux-lint`: `lint` and `docs` with profile `ci`, and `lint` with the codec features.
-- `linux`: the two `test` partitions. `linux-tls-off`: `test` on its five packages.
+- `linux`: the two `test` partitions. It leaves out `simee-emu-kvm`'s KVM tests, which need `/dev/kvm`.
+- `linux-tls-off`: `test` on its five packages.
 - `mac-cross-lint`: `lint` and `docs` for `aarch64-apple-darwin`, and the desktop's `lint`.
 - `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.
-- `kvm-arm64-smoke`: `lint` for `aarch64-unknown-linux-gnu` and its `actions` check.
-- `windows`, `windows-openh264` and the KVM tests: the `actions` checks.
+
+Cut while the trial runs, and in `mek/pull-request.js`'s history: `checks` (`format`, `features`, `check` for desktop,
+website and tear, `pythonTest`, `shellLint`, `textLint`, `shellTest`), `ondevice-android` (`bazel`), `kvm-arm64-smoke`, and
+`windows`, `windows-openh264` and the KVM tests, which mek started on GitHub's runners with `actions()`
+(owner's choice, 2026-12-19; `mek-kvm.yml` and `ci-dispatch.yml` stay). **Don't name one of these in `MEK_JOBS`, nor
+`all`:** `ci.yml` would skip the job, and `ci-ok` would take a verdict that never ran it. Only `ondevice-android` is safe:
+with no check of its name it runs on GitHub once mek's verdict is in.
 
 ## Fly runners
 

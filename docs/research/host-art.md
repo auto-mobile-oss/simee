@@ -319,9 +319,15 @@ Four things it takes, each handled by `framework-smoke.sh`:
    take `(JNIEnv*, jclass, …)`. ART calls a `@CriticalNative` method without those two, and the
    first `Matrix.setScale` segfaults. `uncritical.py` repoints those methods (261 in API 35's
    `framework.jar`) at the dex's existing `{@FastNative}` annotation set, which keeps the JNI
-   arguments. Its core natives (`Parcel`) are real `@CriticalNative` and stay so.
-4. `SystemProperties` lives in the lib's memory; the probe sets the image's `build.prop` (99
-   properties) after loading it.
+   arguments. Of its core natives, `ApkAssets`, `XmlBlock`, `SystemProperties` and `MotionEvent`
+   (but for `nativeGetSurfaceRotation`) are plain JNI too **[verified 2026-12-24]**, in the method
+   tables of 15.0.1 (`ApkAssets` excepted, not looked at) and 16.0.1. `Parcel`'s are real
+   `@CriticalNative` in 15.0.1 and plain in 16.0.1; `lib.sh` tries which.
+4. `SystemProperties` lives in the lib's memory, and `JNI_OnLoad` derives
+   `ro.product.cpu.abilist` from it once, for good. It asks Java for `graphics_native_classes`
+   after registering `SystemProperties` and before deriving the list, so the probe answers that
+   question with a `Properties` that first sets the image's `build.prop`. (Until 2026-12-24 it was
+   set after loading, the list stayed empty and `Build.<clinit>` threw.)
 
 **With layoutlib 15.0.1, API 35 image, host ART 15** (all three from the Android 15 era):
 
@@ -329,7 +335,7 @@ Four things it takes, each handled by `framework-smoke.sh`:
 |---|---|
 | Framework classes | 45,830 of 46,196 initialize (99.2%), class pass 3.9 s |
 | Works | `Log`, `SystemClock`, `SystemProperties`, `Looper.prepare`, `Parcel` round trip, `Matrix`, `Path.computeBounds`, `Bitmap.createBitmap`/`setPixel`/`getPixel`, `Canvas.drawColor` into a bitmap (CPU Skia) |
-| Fails | `Paint.measureText` crashes (no fonts loaded: `/system/fonts` and `fonts.xml` aren't set up); `SQLiteDatabase` and 104 framework classes fail in `Build.<clinit>`: the lib derives `ro.product.cpu.abilist` as empty at load, before `build.prop` is set, and a `ro.` property can't be set twice |
+| Failed until 2026-12-24 (#4519) | `Paint.measureText` crashed and `SQLiteDatabase` and 104 framework classes failed in `Build.<clinit>`. `lib.sh` now gives `Typeface` layoutlib's own fonts and the lib the image's `build.prop` while it loads (above), so text measures and wraps and SQLite opens an in-memory database |
 | Still missing natives (44 reached) | `Binder`, `BinderProxy`, `BinderInternal`, `SurfaceControl`, `InputChannel`, `DisplayEventReceiver`, `HwBinder`, GLES/EGL, `AudioSystem`, and the per-module JNI libraries (`libmedia_jni`, `libframework-connectivity-jni`, …) |
 | A release APK | EasterEgg (Compose, R8-minified) from the same image: 2,639 of 2,648 classes initialize in 199 ms; the 9 failures are a missing main looper (2 coroutine dispatchers), `Build`, an AndroidX native library and 3 optional window-extension classes |
 
@@ -367,6 +373,12 @@ Android 16 branch. So both platforms come from one build: simee's own host ART, 
 AOSP release tag, for Linux x86_64 and macOS arm64, published as release assets the way simee's
 QEMU fork is.
 
+Since 2026-12-25 the sources, simee's changes to them, the build scripts and the releases are in their
+own repository, [auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art) (owner decision), so that
+each release has its complete source beside it, as the GPL 2.0 of libcore's OpenJDK code asks. The
+build's notes are in its [build/README.md](https://github.com/auto-mobile-oss/host-art/blob/main/build/README.md).
+Paths named `patches/` or `scripts/host-art/build` below and in older issues are from before the move.
+
 **What the source says** (ART at `android-16.0.0_r4`, read 2026-12-19) **[verified]**:
 
 - Soong disables every ART module on Darwin (`build/Android.bp`: `darwin: { enabled: false }`).
@@ -381,7 +393,8 @@ QEMU fork is.
   trampoline and `BuildNativeCallFrameStateMachine`
   (`runtime/entrypoints/quick/quick_trampoline_entrypoints.cc`) lay out the native frame with
   AAPCS64's rules. Apple packs stack arguments by natural size and passes variadic arguments on
-  the stack, so this state machine needs an Apple variant in stage 1, not later.
+  the stack, so this state machine needs an Apple variant in stage 1, not later
+  (done; until it, `Bitmap.getPixels` left its array untouched).
 
 **Still to do on Darwin** **[inferred]**: the libraries around the runtime (`libartbase`,
 `libdexfile`, `libartpalette` as a host stub, `libnativehelper`, `libnativeloader` and
@@ -449,7 +462,8 @@ A process past the physical cores gained nothing there, so `host_test`'s `jobs` 
 
 - **What didn't run, and why.** 166 of `protocol`'s tests (20 classes) never ran: D8 refuses a
   class holding a method named for a backtick test with a comma in it. No test failed on the
-  runtime itself.
+  runtime itself. (Since #4694 such names are changed before D8 sees them, and those tests run:
+  [host-test.md](../host-test.md).)
 - **Faster where it is for.** A small test of the Android runtime starts and finishes in a
   process of 1.6 s with no daemon and no emulator; the same class through Gradle's warm task is
   6 s, and cold costs minutes more. For the CPU-bound `protocol` it depends on the machine: on the

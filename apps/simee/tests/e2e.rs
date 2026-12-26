@@ -10,7 +10,8 @@ use std::process::{Command, Output};
 // Tests run in parallel threads against one device. These take `front_app()` because they launch,
 // terminate or press home on the shared front app (Settings, SpringBoard) or read what is in front:
 // `input_and_app_commands_succeed`, `foreground_names_the_front_app`,
-// `settle_ready_ui_reads_springboard_both_ways` and `act_runs_accessibility_actions_on_ios_nodes`.
+// `settle_ready_ui_reads_springboard_both_ways`, `act_runs_accessibility_actions_on_ios_nodes` and
+// `wake_and_unlock_right_after_a_lock_stays_unlocked`.
 // The rest touch no shared screen state. A panicking test poisons the lock; the next test ignores it.
 static FRONT_APP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -132,6 +133,50 @@ fn the_first_read_after_a_launch_names_the_launched_app() {
     }
 }
 
+/// An app launched straight after a home press comes to the front, the home screen in front before
+/// the press or not: the press was acted on after the launch and hid the app (#4978).
+#[test]
+fn a_launch_right_after_a_home_press_shows_the_app() {
+    let Some(udid) = udid() else { return };
+    let _front = front_app();
+    for round in 0..4 {
+        sim(&["terminate", &udid, "com.apple.Preferences"]);
+        if round % 2 == 1 {
+            ok(&["launch", &udid, "com.apple.mobilesafari"]);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        ok(&["button", &udid, "home"]);
+        ok(&["launch", &udid, "com.apple.Preferences"]);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let f: serde_json::Value = serde_json::from_str(&ok(&["foreground", &udid, "--json"])).expect("json");
+        assert_eq!(f["bundle_id"], "com.apple.Preferences", "round {round}: {f}");
+        sim(&["terminate", &udid, "com.apple.mobilesafari"]);
+    }
+    // A link's app too.
+    sim(&["terminate", &udid, "com.apple.Preferences"]);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    ok(&["button", &udid, "home"]);
+    ok(&["open-url", &udid, "App-prefs:"]);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let f: serde_json::Value = serde_json::from_str(&ok(&["foreground", &udid, "--json"])).expect("json");
+    assert_eq!(f["bundle_id"], "com.apple.Preferences", "{f}");
+    // The wait after a press is not between the two that open the App Switcher.
+    let r: serde_json::Value = serde_json::from_str(&ok(&["global-action", &udid, "recents"])).expect("json");
+    assert_eq!(r["showing"], true, "{r}");
+    ok(&["button", &udid, "home"]);
+}
+
+/// Refuses the system prompt over the screen, if there is one: once Maps may use the location
+/// (`system_alert_answers_the_location_prompt_both_ways`), iOS 27 asks about its widgets too, some
+/// time later and over whatever app is in front.
+fn refuse_prompt(udid: &str) {
+    let mut session = sim_api::Session::default();
+    let read = sim_api::call_method(&mut session, "system_alert", &serde_json::json!({"device": udid})).expect("system_alert");
+    if !read["alert"].is_null() {
+        sim_api::call_method(&mut session, "system_alert", &serde_json::json!({"device": udid, "press": "deny"})).expect("refused");
+    }
+}
+
 /// Text arrives as given under a German and a French keyboard, hardware keyboard connected or not,
 /// and emptying the field doesn't close the app (#4851: French's Cmd+Q is US Cmd+A). The device keeps
 /// both keyboards in its list, and ends on US English.
@@ -148,6 +193,7 @@ fn text_arrives_as_given_on_other_keyboard_layouts() {
         for connected in ["false", "true"] {
             ok(&["hardware-keyboard", "--device", &udid, "--on", connected]);
             for text in ["yes zoo 42", "az;q!m@x"] {
+                refuse_prompt(&udid);
                 let (window, key, _) = wait_node(&udid, field).unwrap_or_else(|| panic!("no search field: {}", screen(&udid)));
                 let acted = ok(&["act", &udid, &window.to_string(), &key, "set_text", "--text", text]);
                 let acted: serde_json::Value = serde_json::from_str(&acted).expect("json");
@@ -438,6 +484,56 @@ fn logs_since_reads_the_unified_log_by_either_backend() {
     assert!(e.contains("Android"), "{e}");
 }
 
+/// `privacy` (#2536): what one backend sets, both read back: granted, denied and not asked again.
+#[test]
+fn privacy_set_by_either_backend_reads_back_by_both() {
+    let Some(udid) = udid() else { return };
+    struct Restore<'a>(&'a str);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            sim(&["privacy", self.0, "reset", "microphone", "com.apple.mobilesafari"]);
+        }
+    }
+    let _restore = Restore(&udid);
+    let mut session = sim_api::Session::default();
+    let mut call = |action: &str, backend: &str| {
+        let p = serde_json::json!({"device": udid, "bundle_id": "com.apple.mobilesafari", "service": "microphone", "action": action, "backend": backend});
+        sim_api::call_method(&mut session, "privacy", &p).unwrap_or_else(|e| panic!("privacy {p}: {e}"))
+    };
+    for (sets, reads) in [("native", "stock"), ("stock", "native")] {
+        for (action, state) in [("grant", "granted"), ("revoke", "denied"), ("reset", "not_determined")] {
+            let set = call(action, sets);
+            assert_eq!(set["backend_used"], sets, "{set}");
+            for backend in [sets, reads] {
+                let read = call("read", backend);
+                assert_eq!(read["states"]["microphone"]["state"], state, "{action} by {sets}, read by {backend}: {read}");
+            }
+        }
+    }
+}
+
+/// A recording exported as MP4 (#2536): the file starts as an MP4 does and holds H.264.
+#[test]
+fn a_recording_exports_as_an_mp4() {
+    let Some(udid) = udid() else { return };
+    let mut session = sim_api::Session::default();
+    let mut call =
+        |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"));
+    let started = call("record_start", serde_json::json!({"device": udid}));
+    let id = started["id"].as_str().expect("a recording id").to_owned();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    call("record_stop", serde_json::json!({"id": id}));
+    let path = std::env::temp_dir().join(format!("simee-e2e-recording-{}.mp4", std::process::id()));
+    let exported = sim_api::call_method(&mut session, "recording_export", &serde_json::json!({"id": id, "format": "mp4", "path": path}));
+    let file = std::fs::read(&path);
+    std::fs::remove_file(&path).ok();
+    sim_api::call_method(&mut session, "recording_delete", &serde_json::json!({"id": id})).expect("deleted");
+    let (exported, file) = (exported.expect("exported"), file.expect("the file"));
+    assert_eq!(file.get(4..8), Some(&b"ftyp"[..]), "{exported}");
+    let has = |name: &[u8]| file.windows(name.len()).any(|w| w == name);
+    assert!(has(b"avc1") && has(b"moov"), "{exported}");
+}
+
 /// An iPhone Duo's two rotate paths (#3055) agree: each orientation the relay names, asked for
 /// through the relay and then through the sweep, leaves the lit screen showing it. Skipped on any
 /// other device, and on a runtime without the hinge relay. The relay is tried first each time,
@@ -579,6 +675,8 @@ fn system_alert_answers_the_location_prompt_both_ways() {
             sim(&["button", self.0, "home"]);
         }
     }
+    // One an earlier run left would be answered in place of Maps' own.
+    refuse_prompt(&udid);
     let _restore = Restore(&udid);
     let mut call =
         |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"));
@@ -645,4 +743,53 @@ fn crash_app_crashes_an_app_right_after_launch_by_either_backend() {
             assert!(std::path::Path::new(report).exists(), "{report} is gone: {c}");
         }
     }
+}
+
+/// Every network, Wi-Fi, cellular and battery name `status_bar` takes puts the override in place that
+/// `simctl status_bar override` puts there for the same name (#4850), as `simctl` lists them.
+#[test]
+fn status_bar_sets_what_simctl_sets_for_every_name() {
+    let Some(udid) = udid() else { return };
+    let simctl = |args: &[&str]| -> String {
+        let out = Command::new("xcrun").args(["simctl", "status_bar", &udid]).args(args).output().expect("simctl");
+        assert!(out.status.success(), "simctl status_bar {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let names: [(&str, &str, &[&str]); 4] = [
+        ("data_network", "--dataNetwork", &["hide", "wifi", "3g", "4g", "lte", "lte-a", "lte+", "5g", "5g+", "5g-uwb", "5g-uc"]),
+        ("wifi_mode", "--wifiMode", &["searching", "failed", "active"]),
+        ("cellular_mode", "--cellularMode", &["notSupported", "searching", "failed", "active"]),
+        ("battery_state", "--batteryState", &["charging", "charged", "discharging"]),
+    ];
+    let mut wrong = Vec::new();
+    for (param, flag, values) in names {
+        for value in values {
+            simctl(&["clear"]);
+            ok(&["call", "--in-process", "status_bar", &serde_json::json!({"device": udid, param: value}).to_string()]);
+            let ours = simctl(&["list"]);
+            simctl(&["clear"]);
+            simctl(&["override", flag, value]);
+            let theirs = simctl(&["list"]);
+            if ours != theirs {
+                wrong.push(format!("{param} {value}:\nsimee {ours}\nsimctl {theirs}"));
+            }
+        }
+    }
+    simctl(&["clear"]);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// `wake_and_unlock` with no wait after a lock leaves the device unlocked (#4853): it used to read
+/// "unlocked" from a device about to lock.
+#[test]
+fn wake_and_unlock_right_after_a_lock_stays_unlocked() {
+    let Some(udid) = udid() else { return };
+    let _front = front_app();
+    ok(&["button", &udid, "lock"]);
+    let r = ok(&["call", "--in-process", "wake_and_unlock", &serde_json::json!({"device": udid}).to_string()]);
+    let r: serde_json::Value = serde_json::from_str(&r).expect("json");
+    assert_eq!((&r["unlocked"], &r["was_locked"]), (&serde_json::json!(true), &serde_json::json!(true)), "{r}");
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    let f: serde_json::Value = serde_json::from_str(&ok(&["foreground", &udid, "--json"])).expect("json");
+    assert_eq!((&f["locked"], &f["screen_on"]), (&serde_json::json!(false), &serde_json::json!(true)), "{f}");
 }

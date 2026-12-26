@@ -214,6 +214,31 @@ bench_load_json() {
   printf '%s}\n' "$out"
 }
 
+# bench_burn_start N: N CPU burners (one `yes` each, a core apiece), tracked and in BENCH_BURNERS,
+# and a wait: they reach the 1-minute load slowly. bench_burn_stop stops them; so does the exit.
+BENCH_BURNERS=()
+bench_burn_start() {
+  local i
+  for ((i = 0; i < $1; i++)); do
+    # A non-interactive shell starts a background job with SIGINT ignored, and bench_stop_pid's
+    # SIGINT would then wait out its grace on each burner: put SIGINT back first. Not with bash's
+    # `trap - INT`, which can't undo a SIGINT ignored when this script started (run in the
+    # background, as script-tests.sh runs its tests): python resets it, then becomes `yes`.
+    python3 -I -c 'import os, signal
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.execvp("yes", ["yes"])' >/dev/null &
+    BENCH_BURNERS+=("$!")
+    bench_track $! yes
+  done
+  [ "$1" -gt 0 ] && sleep "${BENCH_LOAD_RAMP:-30}"
+  return 0
+}
+bench_burn_stop() {
+  local p
+  for p in ${BENCH_BURNERS[@]+"${BENCH_BURNERS[@]}"}; do bench_stop_pid "$p" 5; done
+  BENCH_BURNERS=()
+}
+
 # bench_load_start [KEY=N...]: (empty arguments are skipped) with --load, starts its burners (tracked; stopped on exit), records
 # the load (BENCH_LOAD, with the script's own background as KEY=N, e.g. clones=2) and takes the
 # host record's start again, so it reads the host under the load the run measures in. Without
@@ -225,18 +250,7 @@ bench_load_start() {
   for i in "$@"; do [ -z "$i" ] || pairs+=("$i"); done
   BENCH_LOAD=$(bench_load_json "$BENCH_LOAD_BURN" ${pairs[@]+"${pairs[@]}"}) || bench_die "bad load description: $*"
   export BENCH_LOAD
-  for ((i = 0; i < BENCH_LOAD_BURN; i++)); do
-    # A non-interactive shell starts a background job with SIGINT ignored, and bench_stop_pid's
-    # SIGINT would then wait out its grace on each burner: put SIGINT back first. Not with bash's
-    # `trap - INT`, which can't undo a SIGINT ignored when this script started (run in the
-    # background, as script-tests.sh runs its tests): python resets it, then becomes `yes`.
-    python3 -I -c 'import os, signal
-signal.signal(signal.SIGINT, signal.SIG_DFL)
-os.execvp("yes", ["yes"])' >/dev/null &
-    bench_track $! yes
-  done
-  # The burners reach the 1-minute load slowly; give them a while before the host is recorded.
-  [ "$BENCH_LOAD_BURN" -gt 0 ] && sleep "${BENCH_LOAD_RAMP:-30}"
+  bench_burn_start "$BENCH_LOAD_BURN"
   python3 -I "$BENCH_DIR/summarize.py" host >"$BENCH_WORK/host-start.json"
   bench_log "busy host on purpose: $BENCH_LOAD, 1-minute load $(load1)"
 }
@@ -516,6 +530,13 @@ android_port() {
   port_free "$1" || bench_die "port $1 or $(($1 + 1)) is in use: pass --port with a free even port"
 }
 
+# emu_not_simees_renderer LOG: the line of emu's LOG that says it runs Google's renderer in place of
+# simee's own (its failed, or it is the default and isn't installed), if there is one. A number
+# measured on that isn't the arm's. An arm that asks for Google's by name prints no such line.
+emu_not_simees_renderer() {
+  grep -m1 -e "^emu: running Google's gfxstream renderer from" -e '^emu: gfxstream renderer from .*preferred but not installed' "$1"
+}
+
 # android_boot ARM AVD PORT LOG [emulator args]: starts emu or the SDK emulator and waits for
 # sys.boot_completed (BOOT_TIMEOUT s, default 600). ARM is emu, stock, or emu:K=V,K=V (env for an
 # A/B arm). Always -no-window -no-audio -no-boot-anim, and -no-snapshot-save unless SNAPSHOT_SAVE=1.
@@ -523,7 +544,8 @@ android_port() {
 # sys.boot_completed), ADB_S (launch to adb listing the device), PEAK_RSS_MB; returns 1 when it
 # didn't boot. The identity is the start time and, for emu (which never re-execs), its command;
 # the stock launcher may exec the real emulator, so it is identified by start time alone. The
-# environment is stripped as scripts/android-bench.sh strips it (no Java on PATH).
+# environment is stripped as scripts/android-bench.sh strips it (no Java on PATH), but for
+# SIMEE_RENDERER_SOURCE. Ends the run when emu used Google's renderer in place of simee's own.
 android_boot() {
   local arm=$1 avd=$2 port=$3 log=$4 bin t0 deadline serial="emulator-$3" tick=0 r track_cmd=""
   shift 4
@@ -543,6 +565,7 @@ android_boot() {
   t0=$(now)
   env -i HOME="$HOME" USER="${USER:-$(id -un)}" TMPDIR="${TMPDIR:-/tmp}" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
     ANDROID_HOME="$BENCH_SDK" ANDROID_SDK_ROOT="$BENCH_SDK" ${ANDROID_AVD_HOME:+ANDROID_AVD_HOME="$ANDROID_AVD_HOME"} \
+    ${SIMEE_RENDERER_SOURCE:+SIMEE_RENDERER_SOURCE="$SIMEE_RENDERER_SOURCE"} \
     ${envs[@]+"${envs[@]}"} "$bin" -avd "$avd" -port "$port" -no-window -no-audio -no-boot-anim \
     ${own[@]+"${own[@]}"} "$@" >"$log" 2>&1 &
   BOOT_PID=$!
@@ -566,6 +589,7 @@ android_boot() {
     [ -z "$ADB_S" ] && grep -q device < <("$BENCH_ADB" -s "$serial" get-state 2>/dev/null) && ADB_S=$(since "$t0")
     if [ -n "$ADB_S" ] && [ "$("$BENCH_ADB" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
       BOOT_S=$(since "$t0")
+      r=$(emu_not_simees_renderer "$log") && bench_die "$arm didn't run simee's renderer: $r"
       return 0
     fi
     sleep 0.25

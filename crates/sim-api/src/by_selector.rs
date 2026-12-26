@@ -27,7 +27,7 @@ use sim_core::a11y::Role;
 use sim_core::a11y::wire::{Node, ObserveFrame};
 use sim_core::platform::Platform;
 use sim_core::selector::scroll_search::{self, Direction, Ended, Limits, Move, Surface};
-use sim_core::selector::{self as lookup, Intent, Query, Resolved, Strategy};
+use sim_core::selector::{self as lookup, Intent, Query, Resolved};
 
 use crate::act_around::{Found, with_found};
 use crate::params::{opt_bool, opt_u64, str_param};
@@ -42,7 +42,7 @@ const PARAMS: [&str; 9] =
 /// The longest `search_ms` (AutoMobile's `searchUntil.duration`).
 const MAX_SEARCH_MS: u64 = 12_000;
 /// Pause between two looks for an element.
-const POLL_MS: u64 = 100;
+pub(crate) const POLL_MS: u64 = 100;
 /// The waits between the reads that judge `ensure_checked` after the tap (AutoMobile's
 /// `ENSURE_CHECKED_POLL_BACKOFF_MS`).
 const CHECKED_POLLS_MS: [u64; 4] = [50, 100, 200, 400];
@@ -54,7 +54,7 @@ const FOCUS_MS: u64 = 3_000;
 /// How long a search's swipe takes: slow, so the list doesn't fling past the element.
 const SEARCH_SWIPE_MS: u64 = 600;
 /// How much of the container one swipe covers.
-const SWIPE_TRAVEL: f64 = 0.8;
+pub(crate) const SWIPE_TRAVEL: f64 = 0.8;
 
 fn given<'a>(p: &'a Value, key: &str) -> Option<&'a Value> {
     p.get(key).filter(|v| !v.is_null())
@@ -330,8 +330,13 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, method: &str, p: &Value) 
         Ask::Drag { from, to, search_ms } => drag(io, call, from, to, search_ms),
         Ask::Swipe { direction, container, look_for: None } => {
             let frame = parsed(&io.observe()?)?;
-            let bounds = scroll_search::pick_container(&frame, direction, container.as_ref().map(|c| &c.query), None)
-                .map_err(|e| format!("the container: {}", lookup_error(container.as_ref().map_or("", |c| &c.name), &e)))?;
+            let bounds =
+                scroll_search::pick_container(&frame, direction, container.as_ref().map(|c| &c.query), None).map_err(
+                    |e| match &container {
+                        Some(c) => format!("the container: {}", lookup_error(&c.name, &elsewhere(&frame, &c.query, e))),
+                        None => format!("the container: {}", lookup_error("", &e)),
+                    },
+                )?;
             let stroke = scroll_search::plan_move(bounds, direction, SWIPE_TRAVEL);
             let mut call = call;
             put_stroke(method, &mut call, &stroke);
@@ -384,6 +389,15 @@ pub(crate) fn describe(found: &Resolved<'_>, (x, y): (i64, i64)) -> Value {
     v
 }
 
+/// A miss of `q` in `frame`, naming the display that has it when that isn't the main one: a drag and a
+/// swipe go where a tap does. [`lookup::resolve`] says so of a tap by itself.
+fn elsewhere(frame: &ObserveFrame, q: &Query, e: lookup::Error) -> lookup::Error {
+    match e {
+        lookup::Error::NotFound => lookup::other_display(frame, q).map_or(e, lookup::Error::OtherDisplay),
+        e => e,
+    }
+}
+
 /// Reads the screen until `target` is on it, for `search_ms` (0: one look). A selector that can't be
 /// used, or that names several where it asked for one, won't change by waiting.
 fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<Seen, String> {
@@ -391,6 +405,7 @@ fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<
     loop {
         let frame = io.observe()?;
         let typed = parsed(&frame)?;
+        let mut absent = false;
         let missed = match pick(&typed, &target.query, goal) {
             Ok(found) => match found.tap_point(&typed) {
                 Ok(point) => {
@@ -400,12 +415,17 @@ fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<
                 Err(why) => format!("selector {}: {why}", target.name),
             },
             Err(e @ (lookup::Error::Invalid(_) | lookup::Error::Ambiguous { .. })) => return Err(lookup_error(&target.name, &e)),
-            Err(e) => lookup_error(&target.name, &e),
+            Err(e) => {
+                let e = elsewhere(&typed, &target.query, e);
+                absent = matches!(e, lookup::Error::NotFound);
+                lookup_error(&target.name, &e)
+            }
         };
         let spent = io.now_ms().saturating_sub(start);
         if spent >= search_ms {
             let waited = if search_ms > 0 { format!(" within {search_ms} ms") } else { String::new() };
-            return Err(format!("{missed}{waited}; nothing was sent. {}", on_screen(&typed)));
+            let hidden = if absent { hidden_content(&typed) } else { String::new() };
+            return Err(format!("{missed}{waited}; nothing was sent. {}{hidden}", on_screen(&typed)));
         }
         if io.canceled() {
             return Err(format!("{}: canceled while looking for {}", sim_android::ui::NOT_SENT, target.name));
@@ -414,19 +434,14 @@ fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<
     }
 }
 
-/// The first texts a person can see, so a miss says what was there instead.
+/// The texts of the main display a person can see, so a miss says what was there instead.
 pub(crate) fn texts_on_screen(frame: &ObserveFrame) -> Vec<String> {
     let mut texts: Vec<String> = Vec::new();
-    for root in frame.windows.iter().filter_map(|w| w.root.as_ref()) {
-        for n in root.walk() {
-            let Some(label) = n.label.as_deref().map(str::trim).filter(|l| !l.is_empty()) else { continue };
-            if n.bounds.is_none_or(|b| b.width <= 0 || b.height <= 0) {
-                continue;
-            }
-            let short: String = label.chars().take(40).collect();
-            if !texts.contains(&short) {
-                texts.push(short);
-            }
+    for n in lookup::nodes_on_screen(frame) {
+        let Some(label) = n.label.as_deref().map(str::trim).filter(|l| !l.is_empty()) else { continue };
+        let short: String = label.chars().take(40).collect();
+        if !texts.contains(&short) {
+            texts.push(short);
         }
     }
     texts
@@ -442,6 +457,20 @@ fn on_screen(frame: &ObserveFrame) -> String {
     let texts: Vec<String> = texts.iter().take(SHOWN).map(|t| format!("{t:?}")).collect();
     let more = if more > 0 { format!(" and {more} more") } else { String::new() };
     format!("On screen: {}{more}", texts.join(", "))
+}
+
+/// Where an element that wasn't found may be all the same: the parts of the screen whose content the
+/// tree likely lacks (`hidden_regions`, #4474). Empty when there is none.
+fn hidden_content(frame: &ObserveFrame) -> String {
+    let regions: Vec<String> = frame
+        .hidden_regions
+        .iter()
+        .map(|r| format!("{}x{} at ({}, {}) in window {}", r.bounds.width, r.bounds.height, r.bounds.x, r.bounds.y, r.window))
+        .collect();
+    if regions.is_empty() {
+        return String::new();
+    }
+    format!(". It may be in content accessibility can't see (hidden_regions: {}): take a screenshot and aim in pixels", regions.join("; "))
 }
 
 /// `answer` with where the gesture went: `null` (a gesture with nothing to say) becomes an object.
@@ -508,11 +537,11 @@ pub(crate) fn ensure_checked(
     if knob.checked == Some(want) {
         return Ok(json!({"skipped": "already-checked", "checked": want, "target": seen.at}));
     }
-    // On iOS only the switch itself flips; Android's row and switch both do, and its press point is
-    // already clear of what covers it.
-    if let Some(b) = knob.bounds.filter(|_| seen.typed.platform == "ios") {
-        let (x, y) = b.center();
-        seen.point = (i64::from(x), i64::from(y));
+    // On iOS only the switch itself flips; Android's row and switch both do.
+    if seen.typed.platform == "ios" {
+        let (x, y) = lookup::press_point(&seen.typed, found.window, &knob.key)
+            .map_err(|e| format!("selector {}: its switch can't be pressed: {e}; nothing was sent", target.name))?;
+        seen.point = (x, y);
         seen.at["x"] = json!(x);
         seen.at["y"] = json!(y);
         call.entry("hold_ms").or_insert(json!(SWITCH_HOLD_MS));
@@ -552,28 +581,33 @@ pub(crate) fn has_focus(frame: &ObserveFrame, key: &str, (x, y): (i64, i64)) -> 
 pub(crate) enum Goal {
     Tap,
     /// To type into: the first text field among the matches, since a row or a caption can have the
-    /// field's name too; else the best match. An `index` or `unique` picks by itself.
+    /// field's name too; else the best match. An `index` or `unique` picks among all that match.
     Field,
     Inspect,
 }
 
 pub(crate) fn pick<'a>(frame: &'a ObserveFrame, q: &Query, goal: Goal) -> Result<Resolved<'a>, lookup::Error> {
-    if goal == Goal::Field && q.index.is_none() && q.strategy == Strategy::First {
-        let is_field = |r: &Resolved<'_>| r.node.role == Role::TextField || r.matched.role == Role::TextField;
-        if let Some(r) = lookup::resolve_all(frame, q, Intent::Tap).ok().and_then(|all| all.into_iter().find(is_field)) {
-            return Ok(r);
-        }
+    if goal == Goal::Field
+        && let Some(field) = lookup::resolve_field(frame, q)
+    {
+        return Ok(field);
     }
     lookup::resolve(frame, q, if goal == Goal::Inspect { Intent::Inspect } else { Intent::Tap })
 }
 
 fn type_into(io: &mut dyn Io, platform: Platform, call: Map<String, Value>, target: &Target, search_ms: u64) -> Result<Value, String> {
     let seen = look(io, target, search_ms, Goal::Field)?;
+    let mut alerts = None;
     let key = seen.at["key"].as_str().unwrap_or_default().to_owned();
     if !has_focus(&seen.typed, &key, seen.point) {
-        let keys: &[&str] = if platform == Platform::Android { &["device", "platform"] } else { &["device", "platform", "set", "repair"] };
+        let keys: &[&str] = if platform == Platform::Android {
+            &["device", "platform", "system_alerts"]
+        } else {
+            &["device", "platform", "system_alerts", "set", "repair"]
+        };
         let press: Map<String, Value> = keys.iter().filter_map(|k| call.get(*k).map(|v| ((*k).to_owned(), v.clone()))).collect();
-        tap(io, press, &seen)?;
+        // What the tap did about system alerts (#4785) is said beside what the typing did.
+        alerts = tap(io, press, &seen)?.get("system_alerts").cloned();
         let start = io.now_ms();
         // The field can move as the keyboard comes up, so it is found again in each read.
         while !io.observe().ok().and_then(|f| parsed(&f).ok()).is_some_and(|f| {
@@ -589,7 +623,11 @@ fn type_into(io: &mut dyn Io, platform: Platform, call: Map<String, Value>, targ
         }
     }
     let answer = io.send("type", Value::Object(call))?;
-    Ok(with_target(answer, seen.at))
+    let mut answer = with_target(answer, seen.at);
+    if let Some(alerts) = alerts {
+        answer["focus_system_alerts"] = alerts;
+    }
+    Ok(answer)
 }
 
 fn drag(io: &mut dyn Io, mut call: Map<String, Value>, from: End, to: End, search_ms: u64) -> Result<Value, String> {

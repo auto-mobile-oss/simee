@@ -34,6 +34,16 @@ mod tests {
         assert_eq!(sha, SOURCE_SHA256.trim(), "SimeeRunner.java changed: run crates/emu-hostart/runner/build.sh and commit the dex");
     }
 
+    /// layoutlib derives `ro.product.cpu.abilist` once, in `JNI_OnLoad`, right after it asks Java for
+    /// `graphics_native_classes`; the runner sets the build.prop in answer to that (#4720). The dex
+    /// names the question and the `System.props` field it answers through.
+    #[test]
+    fn the_runner_sets_build_properties_while_the_native_library_loads() {
+        let has = |needle: &[u8]| DEX.windows(needle.len()).any(|w| w == needle);
+        assert!(has(b"graphics_native_classes") && has(b"props"), "the Seed answer is in the dex");
+        assert!(SOURCE.contains("graphics_native_classes") && SOURCE.contains("loadNative(nativeLibs.get(0), props)"));
+    }
+
     #[test]
     fn the_dex_is_a_dex_file_with_the_runner_class_in_it() {
         assert!(DEX.starts_with(b"dex\n03"), "magic: {:?}", &DEX[..8]);

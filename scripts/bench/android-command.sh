@@ -13,9 +13,12 @@
 # written to a file:
 #   emu    `simee screenshot <avd> f.png` with SIMEE_SOCKET (forwarded to this run's
 #          `simee serve`, SIMEE_REQUIRE_SERVER=1), the same with SIMEE_IN_PROCESS=1, and
-#          `adb -s emulator-<port> exec-out screencap -p > f.png`
+#          `adb -s emulator-<port> exec-out screencap -p > f.png`; simee's two again as
+#          `simee screenshot <avd> f.jpg --scale 0.5` (screencap can't scale)
 #   stock  `adb -s emulator-<port> exec-out screencap -p > f.png` (simee reads emu's display
 #          socket, which the SDK emulator doesn't have), started with -no-snapshot-load
+#
+# Each picture's size in KB is recorded too.
 #
 # Defaults: --image system-images/android-36/google_apis/arm64-v8a, --port 5724, --simee and emu
 # this checkout's release builds. --quick: one round, 1 call, --settle 15.
@@ -113,41 +116,51 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     python3 -I - "$BENCH_ROUND" "$calls" "$arm" "$BENCH_SIMEE" "$sock" "$avd" "$BENCH_ADB" "emulator-$port" "$png" >>"$BENCH_SAMPLES" <<'EOF'
 import os, subprocess, sys, time
 rnd, calls, arm, simee, sock, avd, adb, serial, png = sys.argv[1], int(sys.argv[2]), *sys.argv[3:]
-base = {k: v for k, v in os.environ.items() if not k.startswith('SIMEE_')}
+jpg = png[:-3] + 'jpg'
+half = [simee, 'screenshot', avd, jpg, '--scale', '0.5']
+# The rest of the environment stays as serve_start's server has it: a server answers only a client with the same one.
+base = {k: v for k, v in os.environ.items() if k not in ('SIMEE_SOCKET', 'SIMEE_REQUIRE_SERVER', 'SIMEE_IN_PROCESS')}
 screencap = [adb, '-s', serial, 'exec-out', 'screencap', '-p']
 if arm == 'emu':
     served = dict(base, SIMEE_SOCKET=sock, SIMEE_REQUIRE_SERVER='1')
     alone = dict(base, SIMEE_IN_PROCESS='1')
     arms = [
-        ('simee via simee serve', served, [simee, 'screenshot', avd, png], False),
-        ('simee in its own process', alone, [simee, 'screenshot', avd, png], False),
-        ('emu: adb screencap', base, screencap, True),
+        ('simee via simee serve', 'screenshot', served, [simee, 'screenshot', avd, png], png),
+        ('simee in its own process', 'screenshot', alone, [simee, 'screenshot', avd, png], png),
+        ('emu: adb screencap', 'screenshot', base, screencap, None),
+        ('simee via simee serve', 'half-scale JPEG', served, half, jpg),
+        ('simee in its own process', 'half-scale JPEG', alone, half, jpg),
     ]
 else:
-    arms = [('SDK emulator: adb screencap', base, screencap, True)]
+    arms = [('SDK emulator: adb screencap', 'screenshot', base, screencap, None)]
 
-def run(env, argv, to_file):
-    if os.path.exists(png):
-        os.unlink(png)
+# `written`: the file the command writes itself; None for one that prints the PNG.
+def run(env, argv, written):
+    out = written or png
+    if os.path.exists(out):
+        os.unlink(out)
     t = time.perf_counter()
-    if to_file:
-        with open(png, 'wb') as f:
+    if written is None:
+        with open(out, 'wb') as f:
             r = subprocess.run(argv, env=env, stdout=f, stderr=subprocess.PIPE)
     else:
         r = subprocess.run(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     ms = (time.perf_counter() - t) * 1000
-    ok = r.returncode == 0 and os.path.getsize(png) > 1000 if os.path.exists(png) else False
+    size = os.path.getsize(out) if os.path.exists(out) else 0
+    ok = r.returncode == 0 and size > 1000
     if not ok:
         print(f'{argv[0]} {argv[1:]}: exit {r.returncode}: {r.stderr.decode().strip()}', file=sys.stderr)
-    return ms, ok
+    return ms, size, ok
 
 # One uncounted call of each warms the server's per-device worker and adb's connection.
-for _, env, argv, to_file in arms:
-    run(env, argv, to_file)
+for _, _, env, argv, written in arms:
+    run(env, argv, written)
 for _ in range(calls):
-    for name, env, argv, to_file in arms:
-        ms, ok = run(env, argv, to_file)
-        print(f'{rnd}\t{name}\tscreenshot, ms\t{f"{ms:.1f}" if ok else "failed"}\t{os.getloadavg()[0]:.2f}')
+    for name, metric, env, argv, written in arms:
+        ms, size, ok = run(env, argv, written)
+        print(f'{rnd}\t{name}\t{metric}, ms\t{f"{ms:.1f}" if ok else "failed"}\t{os.getloadavg()[0]:.2f}')
+        if ok:
+            print(f'{rnd}\t{name}\t{metric}, KB\t{size / 1000:.0f}\t{os.getloadavg()[0]:.2f}')
 EOF
     [ -n "$sock" ] && bench_stop_pid "$SERVE_PID"
     android_stop "$BOOT_PID" "$port"
@@ -155,4 +168,4 @@ EOF
   done
 done
 bench_finish "simee via simee serve,simee in its own process,emu: adb screencap,SDK emulator: adb screencap" \
-  "One AVD ($lcd), image $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), warm boots, ${settle} s settle; each call a new process, timed spawn to exit, the PNG written to a file."
+  "One AVD ($lcd), image $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), warm boots, ${settle} s settle; each call a new process, timed spawn to exit, the picture written to a file."

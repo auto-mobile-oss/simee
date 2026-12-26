@@ -3,13 +3,14 @@
 simee's own code is Apache-2.0 ([LICENSE](LICENSE)). The desktop's bundled assets have their own
 notices in [desktop/assets/THIRD_PARTY_NOTICES.md](desktop/assets/THIRD_PARTY_NOTICES.md). This file
 covers what `emu -provision-renderer` downloads at the user's request and installs under
-`<sdk>/simee/renderer-fork/<tag>/`.
+`<sdk>/simee/renderer-fork/<tag>/`, and what `simee host-test --install` does on a Mac under
+`<sdk>/simee/host-art/<release>/`.
 
 ## lavapipe (Mesa and LLVM)
 
 `lib64/vulkan/libvulkan_lvp.so` is Mesa's lavapipe, the software Vulkan driver, built by simee's
-gfxstream fork ([auto-mobile-oss/gfxstream](https://github.com/auto-mobile-oss/gfxstream), release
-`lavapipe-26.2.8-3`, pinned in `crates/emu-sdk/lavapipe-pin.txt`). Each release archive carries
+Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa), release
+`lavapipe-26.2.8-12`, pinned in `crates/emu-sdk/lavapipe-pin.txt`). Each release archive carries
 the license files below in `licenses/`, and the install keeps them beside `lib64`.
 
 | Component | Version | Source | License |
@@ -97,3 +98,23 @@ prospectively choose to deem waived or otherwise exclude such Section(s) of
 the License, but only in their entirety and only with respect to the Combined
 Software.
 ```
+
+## Host ART (Android's runtime and core libraries)
+
+On an Apple silicon Mac `host_test` runs on simee's own build of Android 16's runtime, from
+[auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art) (release
+`art-16.0.0_r4-1`, pinned in `crates/emu-sdk/src/hostart.rs`). It is not an official Android build.
+The release's tag is its complete source: 31 Android Open Source Project repositories at
+`android-16.0.0_r4`, simee's changes to them and the build scripts. The archive holds every
+repository's license files in `LICENSES/`, and the install keeps them beside the runtime.
+
+| Component | License |
+|---|---|
+| ART, libcore's own code, libnativehelper, `libbase`, `liblog`, `libutils`, BoringSSL, Conscrypt, OkHttp, Apache XML, cpu_features | Apache License 2.0 |
+| libcore's OpenJDK code (`java.*`, `libopenjdk`) | GPL 2.0 with the Classpath Exception |
+| ICU | Unicode License |
+| Bouncy Castle, Expat, fmt | MIT |
+| VIXL, lz4's library, zstd | BSD |
+| zlib, tinyxml2 | zlib License |
+| fdlibm | Sun Microsystems' permission notice |
+| dlmalloc, LZMA SDK, the time zone data | public domain |

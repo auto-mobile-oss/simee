@@ -183,7 +183,7 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
 }
 
 /// What an iOS call is refused for by its parameters alone, before the device is asked
-/// ([`crate::refuse_early::IOS`]): `root`, then [`request`].
+/// (`refuse_early::IOS`): `root`, then [`request`].
 pub(crate) fn ios_early(method: &str, p: &Value) -> Result<(), String> {
     ios_root(p)?;
     request(Platform::Ios, method, p).map(drop)

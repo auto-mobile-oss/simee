@@ -1,0 +1,21 @@
+# Forms the model has that no opcode decodes as, with the reason. forms.rs reads the first word of each line.
+# WAIT and the x87 instruction after it are two instructions, each with a form of its own.
+Fstenv_m14byte
+Fstenv_m28byte
+Fstcw_m2byte
+Feni
+Fdisi
+Fclex
+Finit
+Fsetpm
+Fsave_m94byte
+Fsave_m108byte
+Fstsw_m2byte
+Fstsw_AX
+# AMD's 16-bit near branches in 64-bit mode: the model decodes as Intel, which ignores the prefix (SDM 2A 2.2.1).
+Loopne_rel8_16_RCX
+Loope_rel8_16_RCX
+Loop_rel8_16_RCX
+Jrcxz_rel8_16
+# UD0 without a ModRM byte, as old CPUs took it.
+Ud0

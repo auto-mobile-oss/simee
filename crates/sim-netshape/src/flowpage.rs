@@ -55,18 +55,67 @@ impl Window {
     }
 }
 
+/// Which statuses a listing keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// This one (`404`).
+    Code(u16),
+    /// Its first digit (`5xx`).
+    Class(u16),
+    /// Every request that failed ([`failed`]).
+    Failed,
+}
+
+impl Status {
+    /// `404`, `5xx` or `failed`.
+    pub fn parse(s: &str) -> Option<Status> {
+        if s.eq_ignore_ascii_case("failed") {
+            return Some(Status::Failed);
+        }
+        if let [class @ b'1'..=b'5', b'x' | b'X', b'x' | b'X'] = s.as_bytes() {
+            return Some(Status::Class(u16::from(class - b'0')));
+        }
+        s.parse().ok().filter(|code| (100..=599).contains(code)).map(Status::Code)
+    }
+
+    fn keeps(self, f: &Flow) -> bool {
+        match self {
+            Status::Code(code) => f.status == Some(code),
+            Status::Class(class) => f.status.is_some_and(|s| s / 100 == class),
+            Status::Failed => failed(f),
+        }
+    }
+}
+
+/// Whether a flow failed: it didn't go through, or its answer was a 4xx or 5xx.
+pub fn failed(f: &Flow) -> bool {
+    f.outcome != "ok" || f.status.is_some_and(|s| s >= 400)
+}
+
+/// How long a request took to answer: only for one whose status was read. An undecrypted tunnel's
+/// time, or a WebSocket's, is how long the connection lived.
+pub fn request_ms(f: &Flow) -> Option<u64> {
+    f.status.filter(|s| *s != 101).map(|_| f.millis)
+}
+
 /// Which listed flows to keep: `host` matches a flow's host exactly or as a parent domain
-/// (`example.com` keeps `api.example.com`), `process` a process name that contains it, both
-/// ignoring case. An unset field keeps everything.
+/// (`example.com` keeps `api.example.com`), `process` a process name that contains it, `method` a
+/// method, all ignoring case; `min_ms` keeps requests that took at least that long
+/// ([`request_ms`]). An unset field keeps everything.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
     pub host: Option<String>,
     pub process: Option<String>,
+    /// The app's whole id: an app's flows never bring in those of another whose id starts the same.
+    pub bundle_id: Option<String>,
+    pub method: Option<String>,
+    pub status: Option<Status>,
+    pub min_ms: Option<u64>,
 }
 
 impl Filter {
     pub fn is_empty(&self) -> bool {
-        self.host.is_none() && self.process.is_none()
+        *self == Filter::default()
     }
 
     pub fn keeps(&self, f: &Flow) -> bool {
@@ -78,7 +127,12 @@ impl Filter {
             .process
             .as_ref()
             .is_none_or(|want| f.process.as_ref().is_some_and(|p| p.to_ascii_lowercase().contains(&want.to_ascii_lowercase())));
-        host_ok && process_ok
+        host_ok
+            && process_ok
+            && self.bundle_id.as_ref().is_none_or(|want| f.bundle_id.as_ref() == Some(want))
+            && self.method.as_ref().is_none_or(|want| f.method.eq_ignore_ascii_case(want))
+            && self.status.is_none_or(|want| want.keeps(f))
+            && self.min_ms.is_none_or(|min| request_ms(f).is_some_and(|ms| ms >= min))
     }
 }
 
@@ -117,7 +171,7 @@ mod tests {
 
     #[test]
     fn the_host_filter_matches_the_host_and_its_subdomains() {
-        let f = Filter { host: Some("Example.com".into()), process: None };
+        let f = Filter { host: Some("Example.com".into()), ..Filter::default() };
         assert!(f.keeps(&flow("example.com", None)));
         assert!(f.keeps(&flow("API.example.com", None)));
         assert!(!f.keeps(&flow("badexample.com", None)));
@@ -125,12 +179,46 @@ mod tests {
     }
 
     #[test]
+    fn the_method_status_and_time_filters_read_the_answer() {
+        let get = |status: Option<u16>, outcome: &str, millis| Flow {
+            method: "GET".into(),
+            status,
+            outcome: outcome.into(),
+            millis,
+            ..Flow::default()
+        };
+        let (fine, missing, down) = (get(Some(200), "ok", 90), get(Some(404), "ok", 10), get(None, "failed: refused", 5000));
+        let tunnel = Flow { method: "CONNECT".into(), ..get(None, "ok", 60_000) };
+        let socket = get(Some(101), "ok", 60_000);
+        let with = |status: &str| Filter { status: Status::parse(status), ..Filter::default() };
+        let kept = |f: &Filter| [&fine, &missing, &down, &tunnel, &socket].map(|x| f.keeps(x));
+        assert_eq!(kept(&with("404")), [false, true, false, false, false]);
+        assert_eq!(kept(&with("2xx")), [true, false, false, false, false]);
+        assert_eq!(kept(&with("failed")), [false, true, true, false, false]);
+        assert_eq!(kept(&Filter { method: Some("get".into()), ..Filter::default() }), [true, true, true, false, true]);
+        // A tunnel's or a socket's life isn't a slow request.
+        assert_eq!(kept(&Filter { min_ms: Some(50), ..Filter::default() }), [true, false, false, false, false]);
+        for bad in ["", "6xx", "99", "600", "4x", "ok"] {
+            assert_eq!(Status::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn the_process_filter_needs_a_named_process() {
-        let f = Filter { host: None, process: Some("safari".into()) };
+        let f = Filter { process: Some("safari".into()), ..Filter::default() };
         assert!(f.keeps(&flow("a.test", Some("MobileSafari"))));
         assert!(!f.keeps(&flow("a.test", Some("nsurlsessiond"))));
         assert!(!f.keeps(&flow("a.test", None)));
         assert!(Filter::default().keeps(&flow("a.test", None)));
         assert!(Filter::default().is_empty() && !f.is_empty());
+    }
+
+    #[test]
+    fn the_app_filter_wants_the_whole_id() {
+        let f = Filter { bundle_id: Some("com.example.app".into()), ..Filter::default() };
+        let of = |id: Option<&str>| Flow { bundle_id: id.map(str::to_owned), ..flow("a.test", Some("Demo")) };
+        assert!(f.keeps(&of(Some("com.example.app"))));
+        assert!(!f.keeps(&of(Some("com.example.app2"))));
+        assert!(!f.keeps(&of(None)), "a daemon's");
     }
 }

@@ -18,6 +18,10 @@ use crate::rpc::{Ctx, Era, RpcError};
 /// The tool that opens the device view (not an API method: the view's data comes from `screen`).
 pub const VIEW_TOOL: &str = "device_view";
 
+/// The tool that turns others on and off for the client that calls it (`selection.rs`): no
+/// API method, and served whatever the toolsets, unless [`DISABLED_TOOLS_ENV`] removes it.
+pub const SET_TOOL: &str = "set_tool_enabled";
+
 /// Methods that can run for many seconds: a client that declares the Tasks extension gets a task
 /// handle for these, and everything else a progress heartbeat while the call blocks. A method not
 /// listed runs inline. (`provision` and `record` aren't API methods, so they aren't tools.)
@@ -29,6 +33,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "demo_render",
     // Starts host ART processes (or Gradle) over a module's tests, each allowed up to `timeout_s` (900 by default), and installs the pinned runtime on the first call (#4486).
     "host_test",
+    // Runs a project's own build, up to `timeout_s` (1200 by default) (#4784).
+    "build_app",
     // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).
     "car_start",
     // Boots a device when none matching is running (#3434).
@@ -65,6 +71,7 @@ pub const LONG_RUNNING: &[&str] = &[
     "boot_many",
     // `memory_pressure` waits up to 120 s for the holder to fill its memory (#2514).
     "fault",
+    "manufacturer_profile",
     // The first call fetches the model (151 MB for tiny.en); then about a second of CPU per few seconds of audio, up
     // to 600 s of it (#2952).
     "audio_transcribe",
@@ -92,6 +99,7 @@ pub const LONG_RUNNING: &[&str] = &[
     // iOS native's app_state reads `foreground`, whose cold first call starts observe's helper (up to ~35 s).
     "app_state",
     "wait_for_app_state",
+    "media_session",
     "background_app",
     "crash_app",
     // Starting CtrlProxy's runner waits for xcodebuild and the runner's /health: about 20 to 60 s, up to timeout_ms (#2458).
@@ -115,6 +123,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "add_media",
     // Android: an `adb push` per file, then up to 15 s for the media store to list them, as add_media.
     "add_files",
+    // A provider call per row, up to 400 records; stock starts a process in the guest for each.
+    "seed",
     "settle",
     "wait_idle",
     // A long poll of up to 60 s (wait_ms); a feed's first call may start the device's UI reader (#2121).
@@ -136,8 +146,14 @@ pub const LONG_RUNNING: &[&str] = &[
     "hit_test",
     // Waits up to 60 s, and its first read may start the reader as observe does (#4768).
     "wait_for",
+    // A path through an app, and up to an hour of pressing (#4035).
+    "navigate_to",
+    "explore",
     // Up to two minutes of typing and scrolling (#4776).
     "set_ui_state",
+    "notification",
+    // Looks through a long share sheet a swipe at a time (#4100).
+    "share_sheet",
     // Up to 50 starts, each a few seconds (a cold start of a heavy app, or Back/Home and a 0.7 s settle on Android) (#166).
     "startup_time",
     "erase",
@@ -161,6 +177,10 @@ pub const LONG_RUNNING: &[&str] = &[
     "ui_updates",
     // A window of up to 8 s, then the trace's transfer over adb (about 25 to 30 MB a second of it).
     "method_trace",
+    // A trace lasts up to 300 s, starting `xctrace` takes tens of seconds, and saving up to 180 s (#668).
+    "trace",
+    "trace_start",
+    "trace_stop",
     "stream_start",
     // A scripted run of the 3D scene plays its whole timeline: up to ten minutes (#254).
     "scene_play",
@@ -224,6 +244,8 @@ pub struct Toolsets {
     include: Vec<&'static str>,
     /// Tools never served, whichever toolset or `include` names them, sorted.
     exclude: Vec<&'static str>,
+    /// Tools a client turned off for itself, sorted.
+    hidden: Vec<&'static str>,
     /// A narrower set this one is limited to: a client's own toolsets within the server's.
     limit: Option<Box<Toolsets>>,
 }
@@ -231,7 +253,7 @@ pub struct Toolsets {
 impl Default for Toolsets {
     /// `core`: what a general agent needs to drive a device.
     fn default() -> Toolsets {
-        Toolsets { core: true, groups: Vec::new(), include: Vec::new(), exclude: Vec::new(), limit: None }
+        Toolsets { core: true, groups: Vec::new(), include: Vec::new(), exclude: Vec::new(), hidden: Vec::new(), limit: None }
     }
 }
 
@@ -297,8 +319,40 @@ impl Toolsets {
 
     /// Whether `tool` is served.
     pub fn contains(&self, tool: &str) -> bool {
-        let own = (self.core && in_core(tool)) || group(tool).is_some_and(|g| self.groups.contains(&g)) || self.include.contains(&tool);
-        own && !self.disabled(tool) && self.limit.as_ref().is_none_or(|l| l.contains(tool))
+        self.names_tool(tool)
+            && !self.hidden.contains(&tool)
+            && !self.disabled(tool)
+            && self.limit.as_ref().is_none_or(|l| l.contains(tool))
+    }
+
+    /// Whether a toolset or [`TOOLS_ENV`] names `tool`.
+    fn names_tool(&self, tool: &str) -> bool {
+        tool == SET_TOOL
+            || (self.core && in_core(tool))
+            || group(tool).is_some_and(|g| self.groups.contains(&g))
+            || self.include.contains(&tool)
+    }
+
+    /// Turns `tools` and the toolsets `sets` on or off, as a client asked for itself. A tool two
+    /// toolsets have stays while one of them is on, unless it is named.
+    pub fn turn(&mut self, tools: &[&'static str], sets: Option<&Toolsets>, on: bool) {
+        let named = |t: &str| tools.contains(&t) || sets.is_some_and(|s| s.contains(t));
+        let (core, groups) = sets.map_or((false, &[][..]), |s| (s.core, &s.groups[..]));
+        if on {
+            self.core |= core;
+            self.groups.extend(groups.iter().filter(|g| !self.groups.contains(g)).copied().collect::<Vec<_>>());
+            self.hidden.retain(|t| !named(t));
+            let more: Vec<_> = tools.iter().copied().filter(|t| !self.names_tool(t)).collect();
+            self.include.extend(more);
+            self.include.sort_unstable();
+        } else {
+            self.core &= !core;
+            self.groups.retain(|g| !groups.contains(g));
+            self.include.retain(|t| !named(t));
+            let still: Vec<_> = tools.iter().copied().filter(|t| self.names_tool(t) && !self.hidden.contains(t)).collect();
+            self.hidden.extend(still);
+            self.hidden.sort_unstable();
+        }
     }
 
     /// Whether [`DISABLED_TOOLS_ENV`] removes `tool` (a client's limit can't bring it back).
@@ -333,7 +387,7 @@ impl Toolsets {
 
 /// The tools `text` names (commas or spaces between them), sorted and each once, as the table
 /// spells them. A name that isn't a tool is refused, naming `setting` and the tools close to it.
-fn tool_names(text: &str, setting: &str) -> Result<Vec<&'static str>, String> {
+pub(crate) fn tool_names(text: &str, setting: &str) -> Result<Vec<&'static str>, String> {
     let mut names = Vec::new();
     for name in text.split([',', ' ']).map(str::trim).filter(|n| !n.is_empty()) {
         let Some(tool) = all_tools().find(|t| *t == name) else {
@@ -348,9 +402,9 @@ fn tool_names(text: &str, setting: &str) -> Result<Vec<&'static str>, String> {
     Ok(names)
 }
 
-/// Every tool's name: the method table's, then the view.
+/// Every tool's name: the method table's, then the two that are no method.
 pub fn all_tools() -> impl Iterator<Item = &'static str> {
-    METHODS.iter().map(|(method, ..)| *method).chain([VIEW_TOOL])
+    METHODS.iter().map(|(method, ..)| *method).chain([SET_TOOL, VIEW_TOOL])
 }
 
 /// The tools whose names are close to `name`: one contains the other, or a few edits apart. The
@@ -386,7 +440,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 /// Whether `tool` is in the `core` toolset.
 fn in_core(tool: &str) -> bool {
-    tool == VIEW_TOOL || catalog::CORE.contains(&tool)
+    matches!(tool, VIEW_TOOL | SET_TOOL) || catalog::CORE.contains(&tool)
 }
 
 /// The group a tool belongs to (the view is an observation).
@@ -396,7 +450,8 @@ fn group(tool: &str) -> Option<Group> {
 
 /// What a tool does (the view only reads).
 fn effect(tool: &str) -> Option<Effect> {
-    if tool == VIEW_TOOL { Some(Effect::Read) } else { catalog::effect(tool) }
+    // `set_tool_enabled` changes what the client is listed, and no device.
+    if matches!(tool, VIEW_TOOL | SET_TOOL) { Some(Effect::Read) } else { catalog::effect(tool) }
 }
 
 /// Parameters the API takes but a tool doesn't: `screenshot`'s `path` writes a file anywhere on the
@@ -507,7 +562,7 @@ pub fn read_only(tool: &str) -> bool {
 /// and its arguments don't raise it (`network_flows {reveal: true}` returns decrypted bodies and
 /// credential headers: [`catalog::call_effect`]).
 pub fn read_only_call(tool: &str, args: &Value) -> bool {
-    if tool == VIEW_TOOL {
+    if matches!(tool, VIEW_TOOL | SET_TOOL) {
         return read_only(tool);
     }
     catalog::call_effect(tool, args).is_some_and(Effect::read_only)
@@ -515,7 +570,7 @@ pub fn read_only_call(tool: &str, args: &Value) -> bool {
 
 /// Whether `name` is a tool (served or not).
 pub fn exists(name: &str) -> bool {
-    name == VIEW_TOOL || METHODS.iter().any(|(m, ..)| *m == name)
+    matches!(name, VIEW_TOOL | SET_TOOL) || METHODS.iter().any(|(m, ..)| *m == name)
 }
 
 /// The annotations the MCP spec defines, from what `sim-api`'s catalog says the method does. An
@@ -694,6 +749,11 @@ fn output(tool: &str) -> Value {
             // of the schema, which every agent reads on every turn.
             json!({"type": "object", "properties": {"device": {"type": "string"}, "screen": size}, "required": ["device", "screen"]})
         }
+        SET_TOOL => {
+            let names = json!({"type": "array", "items": {"type": "string"}});
+            json!({"type": "object", "properties": {"added": names, "removed": names, "toolsets": {"type": "string"}, "blocked": names},
+                "required": ["added", "removed", "toolsets"]})
+        }
         // The image is a block; the structure is the screen's size, and a shaped image's format
         // and size.
         "screenshot" => json!({"type": "object", "properties": {"width": number, "height": number, "format": {"type": "string"},
@@ -819,13 +879,13 @@ fn definition(method: &str, params: &str, doc: &str, ctx: &Ctx) -> Value {
 
 /// Built tool lists, by what decides them: the toolsets, the era and whether the revision has
 /// output schemas. Every input is static (`sim-api`'s table), so an entry never goes stale; the
-/// keys come from the server's toolsets and its clients' policies, a handful, and past
+/// keys come from the server's toolsets, its clients' policies and what they turned on, and past
 /// [`LISTS_KEPT`] a list is built and not kept.
 type Lists = Vec<((Toolsets, Era, bool), Arc<Vec<Value>>)>;
 static LISTS: OnceLock<Mutex<Lists>> = OnceLock::new();
 const LISTS_KEPT: usize = 64;
 
-/// The tools `toolsets` serves, for this client: the method table in its order, then the view.
+/// The tools `toolsets` serves, for this client: the method table in its order, then the two that are no method.
 /// Built once per toolsets, era and output-schema flag (#3016); `build` is the same uncached.
 pub fn list(toolsets: &Toolsets, ctx: &Ctx) -> Vec<Value> {
     let key = (toolsets.clone(), ctx.era, ctx.output_schemas());
@@ -849,6 +909,24 @@ fn build(toolsets: &Toolsets, ctx: &Ctx) -> Vec<Value> {
         .filter(|(method, ..)| toolsets.contains(method))
         .map(|(method, params, doc)| definition(method, params, doc, ctx))
         .collect();
+    if toolsets.contains(SET_TOOL) {
+        let names = json!({"type": "array", "items": {"type": "string"}});
+        let mut set = json!({
+            "name": SET_TOOL,
+            "title": SET_TOOL,
+            "description": format!("Turn tools on or off in your tools/list, by name or by toolset ({}). \
+                `blocked`: what the operator doesn't allow.", Toolsets::names()),
+            "inputSchema": {"type": "object", "properties": {"tools": names, "toolsets": names, "enabled": {"type": "boolean", "default": true}}},
+            // Not a read to the client: it changes what the agent may call next.
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+        });
+        if ctx.output_schemas() {
+            set["outputSchema"] = output_schema(SET_TOOL, ctx.era);
+        } else {
+            set["annotations"]["title"] = SET_TOOL.into();
+        }
+        tools.push(set);
+    }
     if toolsets.contains(VIEW_TOOL) {
         let schema = json!({"type": "object", "properties": {"device": {"type": "string",
             "description": "A device's UDID, name or `booted` (the default)"}}});
@@ -873,7 +951,7 @@ fn build(toolsets: &Toolsets, ctx: &Ctx) -> Vec<Value> {
 /// Whether `name` is a tool this server has: a method in `sim-api`'s table, or the device view.
 pub fn is_tool(name: &str) -> bool {
     static NAMES: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    name == VIEW_TOOL || NAMES.get_or_init(|| METHODS.iter().map(|(method, ..)| *method).collect()).contains(name)
+    matches!(name, VIEW_TOOL | SET_TOOL) || NAMES.get_or_init(|| METHODS.iter().map(|(method, ..)| *method).collect()).contains(name)
 }
 
 /// The tool's arguments as the method's params: a missing or null `arguments` is none, anything
@@ -1250,6 +1328,16 @@ pub fn toolset_of(tool: &str) -> &'static str {
     group(tool).map_or("all", Group::name)
 }
 
+/// Whether a client served `toolsets` may turn `tool` on for itself.
+pub fn may_turn_on(tool: &str, toolsets: &Toolsets) -> bool {
+    toolsets.contains(SET_TOOL) && !toolsets.disabled(tool) && toolsets.limit().is_none_or(|l| l.contains(tool))
+}
+
+/// How a client turns `tool` on for itself, where it may.
+pub fn turn_on_hint(tool: &str, toolsets: &Toolsets) -> String {
+    if may_turn_on(tool, toolsets) { format!("Turn it on here with `{SET_TOOL}` {{\"tools\": [\"{tool}\"]}}. ") } else { String::new() }
+}
+
 /// The refusal of `tool`, which `toolsets` doesn't serve, naming the toolset that has it. A
 /// resource that reads through a tool is refused the same way.
 pub fn not_enabled(tool: &str, toolsets: &Toolsets) -> RpcError {
@@ -1270,10 +1358,17 @@ pub fn not_enabled(tool: &str, toolsets: &Toolsets) -> RpcError {
         ))
         .with_data(json!({"tool": tool, "toolset": set, "allowed": limit.label()}));
     }
+    if tool == SET_TOOL {
+        return RpcError::invalid_params(format!(
+            "Tool `{tool}` isn't available to a session-scoped token: `session_open` chose its toolsets (docs/mcp-safety.md)"
+        ))
+        .with_data(json!({"tool": tool, "scoped": true}));
+    }
     RpcError::invalid_params(format!(
-        "Tool `{tool}` isn't enabled on this server: it is in the `{set}` toolset, and this server serves `{}`. \
+        "Tool `{tool}` isn't enabled on this server: it is in the `{set}` toolset, and this server serves `{}`. {}\
          Start it with {TOOLSETS_ENV}={},{set} (or all), or add just this tool with {TOOLS_ENV}={tool}",
         toolsets.label(),
+        turn_on_hint(tool, toolsets),
         toolsets.label()
     ))
     .with_data(json!({"tool": tool, "toolset": set, "enabled": toolsets.label()}))

@@ -4,13 +4,15 @@
 use std::path::PathBuf;
 #[cfg(any(test, target_os = "macos"))]
 use std::sync::PoisonError;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use emu_hvf::GuestRam;
 
 use crate::config::GpuSpec;
+use crate::devices::goldfish_as::dma_addr;
 use crate::layout::slots;
 #[cfg(target_os = "macos")]
 use crate::pipe;
@@ -96,8 +98,10 @@ pub fn warm_renderer(lib64: PathBuf, vulkan_only: bool, virtual_queue: bool) -> 
         // Warming is for the virtio-gpu guests (API 33 and newer), not the GLES-pipe ones.
         pipe_gles: false,
         image_features: Vec::new(),
+        features_off: Vec::new(),
         metal_present: false,
         vsync_hz: 60,
+        pages: Default::default(),
     };
     renderer(&spec)?;
     Ok(t.elapsed())
@@ -117,8 +121,9 @@ fn settle_renderer() {
 /// `virtual_queue` ([`GpuSpec::virtual_queue`]), without the virtio-gpu extensions for a
 /// [`GpuSpec::pipe_gles`] guest, the guest's Vulkan capped at stock's 1.3.0
 /// ([`emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION`]), each of `image`'s features
-/// ([`GpuSpec::image_features`]), then `extra` overrides.
-fn renderer_features(virtual_queue: bool, pipe_gles: bool, image: &[&str], extra: Option<&str>) -> String {
+/// ([`GpuSpec::image_features`]), without those in `off` ([`GpuSpec::features_off`]), then `extra`
+/// overrides.
+fn renderer_features(virtual_queue: bool, pipe_gles: bool, image: &[&str], off: &[&str], extra: Option<&str>) -> String {
     let mut features = String::from("RefCountPipe:enabled,GlDirectMem:enabled,");
     features.push_str(emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION);
     if virtual_queue {
@@ -140,6 +145,11 @@ fn renderer_features(virtual_queue: bool, pipe_gles: bool, image: &[&str], extra
         features.push(',');
         features.push_str(name);
         features.push_str(":enabled");
+    }
+    for name in off {
+        features.push(',');
+        features.push_str(name);
+        features.push_str(":disabled");
     }
     if let Some(extra) = extra {
         features.push(',');
@@ -241,8 +251,13 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     // - the YUV cache, for images that list `YUVCache` (`GpuSpec::image_features`): the mapper
     //   reads YUV buffers back only through it and aborts without (#1519).
     // EMU_RENDERER_FEATURES adds overrides, e.g. "HostComposition:disabled".
-    let features =
-        renderer_features(spec.virtual_queue, spec.pipe_gles, &spec.image_features, std::env::var("EMU_RENDERER_FEATURES").ok().as_deref());
+    let features = renderer_features(
+        spec.virtual_queue,
+        spec.pipe_gles,
+        &spec.image_features,
+        &spec.features_off,
+        std::env::var("EMU_RENDERER_FEATURES").ok().as_deref(),
+    );
     // Without GL there's no post callback: fences wake the ticker, and it notices each change of
     // the posted color buffer (a plain load in the renderer). Host composition cycles through
     // three targets, so each post changes it: on API 36, 888 of 889 frames SurfaceFlinger
@@ -258,6 +273,9 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
         let frame = std::time::Duration::from_secs_f64(1.0 / f64::from(spec.vsync_hz.max(1)));
         crate::display::PostTicker::start_probed(spec.display.clone(), w, h, frame, POST_NOTICE_TAIL, probe)
     });
+    if BLOBS_AS_DESCRIPTORS {
+        flags |= blob_flags(std::env::var_os("ANDROID_EMU_VK_ICD").as_deref());
+    }
     let fences = virtio::gpu::fence_handler();
     if let Some(t) = &ticker {
         let _ = TICKER.set(t.clone());
@@ -352,6 +370,49 @@ pub(crate) struct GpuPlace {
     pub(crate) page: u32,
 }
 
+/// Whether the renderer hands blobs over as descriptors, which hold their memory: under KVM, on both
+/// boards. On macOS a blob is a Metal allocation, which has none.
+const BLOBS_AS_DESCRIPTORS: bool = cfg!(target_os = "linux");
+
+/// How the renderer allocates the memory the guest maps, given the driver `ANDROID_EMU_VK_ICD` names
+/// (set before the renderer loads: `emu_gfxstream::configure_environment`). It always comes as
+/// descriptors, which [`blob_window`] maps.
+///
+/// On lavapipe it is shared memory the renderer allocates and the driver imports
+/// (`VK_EXT_external_memory_host`). Otherwise, where lavapipe can open `/dev/udmabuf`, the renderer
+/// asks it for a dma-buf per allocation, and the kernel pins the pages of those and by default
+/// refuses one over 64 MiB. Where it can't, the renderer picks shared memory by itself.
+///
+/// Every other driver allocates its own: the renderer doesn't check that a driver can import before
+/// it follows the flag, so on one that can't, every allocation the guest maps would fail.
+fn blob_flags(icd: Option<&std::ffi::OsStr>) -> u64 {
+    use emu_gfxstream::flags::{USE_EXTERNAL_BLOB, USE_SYSTEM_BLOB};
+    if icd.is_some_and(|name| name == emu_gfxstream::Icd::Lavapipe.name()) {
+        USE_EXTERNAL_BLOB | USE_SYSTEM_BLOB
+    } else {
+        USE_EXTERNAL_BLOB
+    }
+}
+
+/// The GPU's host-visible region ([`virtio::blob_window`]): each blob mapped through its own
+/// descriptor where there are any ([`BLOBS_AS_DESCRIPTORS`]), else from the renderer's pages.
+fn blob_window(place: GpuPlace, renderer: &Arc<emu_gfxstream::Renderer>) -> Arc<dyn virtio::gpu::ShmWindow> {
+    use virtio::blob_window::{BlobWindow, HvWindow, Slots};
+    let slots = Slots {
+        map: Box::new(|host, at| crate::hv::map_memory(host, at).map_err(|e| e.to_string())),
+        pages: Box::new(|host, at| crate::hv::map_pages(host, at).map_err(|e| e.to_string())),
+        unmap: Box::new(|at, len| crate::hv::unmap_memory(at, len).map_err(|e| e.to_string())),
+    };
+    let window = HvWindow::new(place.shm.0, place.page, slots);
+    if !BLOBS_AS_DESCRIPTORS {
+        return Arc::new(window);
+    }
+    let (exporter, mapper) = (renderer.clone(), renderer.clone());
+    let export = Box::new(move |id| exporter.export_blob(id).map(|(fd, _)| fd).map_err(|e| e.to_string()));
+    let pages = Box::new(move |id| mapper.map(id).map_err(|e| e.to_string()));
+    Arc::new(BlobWindow::new(window, export, pages))
+}
+
 /// What [`attach_gpu`] leaves the boot.
 #[derive(Default)]
 pub(crate) struct Renderers {
@@ -380,17 +441,10 @@ pub(crate) fn attach_gpu(
 ) -> Result<Renderers> {
     let Some(spec) = spec else { return Ok(Renderers::default()) };
     let make: GpuMaker = {
-        let (width, height, display, verbose) = (spec.width, spec.height, spec.display.clone(), spec.verbose);
+        let (width, height, display, verbose, pages) = (spec.width, spec.height, spec.display.clone(), spec.verbose, spec.pages);
         Box::new(move |renderer| {
-            virtio::gpu::Gpu::new(virtio::gpu::GpuConfig {
-                width,
-                height,
-                renderer,
-                shm: place.shm,
-                window: Arc::new(virtio::gpu::HvWindow { base: place.shm.0, page: place.page }),
-                display,
-                verbose,
-            })
+            let window = blob_window(place, &renderer);
+            virtio::gpu::Gpu::new(virtio::gpu::GpuConfig { width, height, renderer, shm: place.shm, window, pages, display, verbose })
         })
     };
     if !spec.pipe_gles && RENDERER.get().is_none() {
@@ -424,14 +478,17 @@ type GpuMaker = Box<dyn FnOnce(Arc<emu_gfxstream::Renderer>) -> virtio::gpu::Gpu
 /// Guest-physical → host for the renderer's DMA paths (gralloc CPU reads land in the goldfish
 /// address-space area; direct-mapped buffers may be anywhere in RAM). Returns the renderer when
 /// it took the translator, to remove at teardown.
+///
+/// What the renderer writes there isn't reported ([`GuestRam::wrote`]): it asks for an address without a
+/// length, from its own threads, and doesn't say whether it reads or writes. So it gets none into RAM that
+/// somebody listens to ([`dma_pointer`]).
 fn install_dma_translator(
     r: &Arc<emu_gfxstream::Renderer>,
     ram: Arc<GuestRam>,
     area: Option<Arc<GuestRam>>,
 ) -> Option<Arc<emu_gfxstream::Renderer>> {
-    let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| {
-        ram.host_range(gpa, 1).or_else(|| area.as_ref().and_then(|a| a.host_range(gpa, 1))).map_or(std::ptr::null_mut(), |h| h.as_ptr())
-    });
+    let elsewhere = OnceLock::new();
+    let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| dma_pointer(&ram, area.as_ref(), &elsewhere, gpa));
     match r.set_dma_translator(Some(translate)) {
         Ok(()) => Some(r.clone()),
         Err(e) => {
@@ -439,6 +496,52 @@ fn install_dma_translator(
             None
         }
     }
+}
+
+/// How often the renderer asked for memory it may not have, since `dma_refusals` was last called.
+static DMA_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// How often [`dma_pointer`] refused this boot's renderer.
+#[cfg(any(hv_kvm_x86, test))]
+pub(crate) fn dma_refusals() -> u64 {
+    DMA_REFUSED.swap(0, Ordering::Relaxed)
+}
+
+/// How often the renderer looked up a place in the address-space area that is in no block, since
+/// `dma_without_block` was last called.
+static DMA_NO_BLOCK: AtomicU64 = AtomicU64::new(0);
+
+/// How often this boot's renderer looked up a place in no block: its buffer was freed and no longer
+/// held back, as a rule.
+#[cfg(any(hv_kvm_x86, test))]
+pub(crate) fn dma_without_block() -> u64 {
+    DMA_NO_BLOCK.swap(0, Ordering::Relaxed)
+}
+
+/// [`dma_addr`] for the renderer to use when it likes. It gets none of the RAM whose writes somebody has to hear
+/// of (a CPU translator, which may have code from there), since nobody would tell of these. The renderer uses a null pointer as
+/// it is, so it gets the same place in `elsewhere`: as much memory as the RAM, empty at first and never the guest's.
+fn dma_pointer(
+    ram: &Arc<GuestRam>,
+    area: Option<&Arc<GuestRam>>,
+    elsewhere: &OnceLock<Option<GuestRam>>,
+    gpa: u64,
+) -> Option<emu_gfxstream::DmaAddr> {
+    let in_ram = ram.host_range(gpa, 1).is_some();
+    if !ram.reports_writes() || !in_ram {
+        let at = dma_addr(Some(ram), area, gpa);
+        if !in_ram && at.as_ref().is_some_and(|a| a.hold.is_none()) {
+            DMA_NO_BLOCK.fetch_add(1, Ordering::Relaxed);
+        }
+        return at;
+    }
+    if DMA_REFUSED.fetch_add(1, Ordering::Relaxed) == 0 {
+        eprintln!(
+            "emu: the renderer asked for guest RAM at {gpa:#x} to use directly, which simee's own CPU can't allow; it gets empty memory instead, so that image is wrong"
+        );
+    }
+    let host = elsewhere.get_or_init(|| GuestRam::sparse(ram.base(), ram.len()).ok()).as_ref()?.host_range(gpa, 1)?;
+    Some(emu_gfxstream::DmaAddr { host, hold: None })
 }
 
 /// The GPU of a boot whose vCPUs started while its renderer was still initializing.
@@ -664,8 +767,10 @@ mod tests {
             virtual_queue: false,
             pipe_gles: false,
             image_features: Vec::new(),
+            features_off: Vec::new(),
             metal_present: false,
             vsync_hz: 60,
+            pages: Default::default(),
         }
     }
 
@@ -685,6 +790,27 @@ mod tests {
     }
 
     #[test]
+    fn the_renderer_gets_no_pointer_into_ram_that_is_listened_to() {
+        let [ram, area] = [0x4000_0000, 0x8000_0000].map(|at| Arc::new(GuestRam::new(at, 0x8000).expect("ram")));
+        let elsewhere = OnceLock::new();
+        let at = |gpa| dma_pointer(&ram, Some(&area), &elsewhere, gpa).map(|a| a.host.as_ptr());
+        let of = |ram: &GuestRam, gpa| ram.host_range(gpa, 1).map(|r| r.as_ptr());
+        assert_eq!(at(0x4000_1000), of(&ram, 0x4000_1000));
+        dma_refusals();
+        assert_eq!(dma_without_block(), 0, "guest RAM has no blocks");
+        ram.on_write(Box::new(|_, _| ())).expect("the first listener");
+        let given = at(0x4000_1000);
+        let empty = elsewhere.get_or_init(|| panic!("it isn't there yet"));
+        assert_eq!(given, of(empty.as_ref().expect("memory"), 0x4000_1000));
+        assert!(given.is_some() && given != of(&ram, 0x4000_1000), "neither null nor the guest's");
+        assert_eq!(empty.as_ref().map(|e| (e.base(), e.len())), Some((ram.base(), ram.len())), "as much after it as in the RAM");
+        assert_eq!(at(0x8000_1000), of(&area, 0x8000_1000), "nobody listens to the address space's area");
+        assert_eq!(at(0x9000_0000), None);
+        assert_eq!(dma_refusals(), 1, "an address that isn't memory isn't counted");
+        assert_eq!(dma_without_block(), 1, "the one in the area");
+    }
+
+    #[test]
     fn a_reset_holds_post_notices_before_it_blanks() {
         let display = Arc::new(Blanks::default());
         let ticker = crate::display::PostTicker::start(display.clone(), 720, 1280, Duration::from_millis(1), Duration::from_millis(20));
@@ -701,39 +827,60 @@ mod tests {
     #[test]
     fn the_renderer_offers_the_queues_hwui_on_vulkan_needs_only_to_images_that_take_them() {
         let has = |f: &str, want: &str| f.split(',').any(|x| x == want);
-        let f = renderer_features(true, false, &[], None);
+        let f = renderer_features(true, false, &[], &[], None);
         for want in
             ["RefCountPipe:enabled", "GlDirectMem:enabled", "HasSharedSlotsHostMemoryAllocator:enabled", "VulkanVirtualQueue:enabled"]
         {
             assert!(has(&f, want), "{want} missing from {f}");
         }
         // An image that doesn't advertise it, or a guest on the GLES encoder: one queue.
-        let one = renderer_features(false, false, &[], None);
+        let one = renderer_features(false, false, &[], &[], None);
         assert!(has(&one, "RefCountPipe:enabled") && !one.contains("VulkanVirtualQueue"), "{one}");
         // Overrides come last, so they win.
-        assert!(renderer_features(true, false, &[], Some("VulkanVirtualQueue:disabled")).ends_with(",VulkanVirtualQueue:disabled"));
+        assert!(renderer_features(true, false, &[], &[], Some("VulkanVirtualQueue:disabled")).ends_with(",VulkanVirtualQueue:disabled"));
     }
 
     #[test]
     fn every_guest_sees_vulkan_1_3_as_on_stock() {
         // Stock 37.2.13 caps every image's Vulkan at 1.3.0 (#1211); an override still wins.
         for (queue, pipe) in [(true, false), (false, false), (false, true)] {
-            let f = renderer_features(queue, pipe, &[], None);
+            let f = renderer_features(queue, pipe, &[], &[], None);
             assert!(f.split(',').any(|x| x == "GuestVulkanMaxApiVersion:1.3.0"), "{f}");
         }
-        let lifted = renderer_features(true, false, &[], Some("GuestVulkanMaxApiVersion:1.4.0"));
+        let lifted = renderer_features(true, false, &[], &[], Some("GuestVulkanMaxApiVersion:1.4.0"));
         let caps: Vec<&str> = lifted.split(',').filter(|x| x.starts_with("GuestVulkanMaxApiVersion:")).collect();
         assert_eq!(caps.last(), Some(&"GuestVulkanMaxApiVersion:1.4.0"), "{lifted}");
     }
 
     #[test]
+    fn mapped_memory_is_the_renderers_own_only_on_lavapipe() {
+        use emu_gfxstream::flags::{USE_EXTERNAL_BLOB, USE_SYSTEM_BLOB};
+        use emu_gfxstream::{Icd, named_driver_environment};
+        let named = |manifest: &str| {
+            let env = named_driver_environment(std::path::Path::new(manifest));
+            env.into_iter().find(|(k, _)| *k == "ANDROID_EMU_VK_ICD").and_then(|(_, v)| v)
+        };
+        let ours = |icd: Icd| Some(std::ffi::OsString::from(icd.name()));
+        for (icd, system) in [
+            (ours(Icd::Lavapipe), true),
+            (named("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"), true),
+            (ours(Icd::SwiftShader), false),
+            (named("/usr/share/vulkan/icd.d/radeon_icd.json"), false),
+        ] {
+            let flags = blob_flags(icd.as_deref());
+            assert_ne!(flags & USE_EXTERNAL_BLOB, 0, "{icd:?}: always as descriptors");
+            assert_eq!(flags & USE_SYSTEM_BLOB != 0, system, "{icd:?}");
+        }
+    }
+
+    #[test]
     fn pipe_guests_get_no_virtio_gpu_extensions() {
         let has = |f: &str, want: &str| f.split(',').any(|x| x == want);
-        let pipe = renderer_features(false, true, &[], None);
+        let pipe = renderer_features(false, true, &[], &[], None);
         assert!(has(&pipe, "VirtioGpuNext:disabled") && has(&pipe, "VirtioGpuNativeSync:disabled"), "{pipe}");
         assert!(has(&pipe, "RefCountPipe:enabled") && has(&pipe, "GlDirectMem:enabled"), "{pipe}");
         assert!(!pipe.contains("HasSharedSlots"), "no shared slots for API 29-30 gralloc: {pipe}");
-        assert!(!renderer_features(false, false, &[], None).contains("VirtioGpu"), "virtio-gpu guests keep the defaults");
+        assert!(!renderer_features(false, false, &[], &[], None).contains("VirtioGpu"), "virtio-gpu guests keep the defaults");
     }
 
     #[test]
@@ -761,12 +908,17 @@ mod tests {
         // The ranchu mapper aborts reading a YUV buffer back without it (#1519).
         let has = |f: &str, want: &str| f.split(',').any(|x| x == want);
         for (queue, pipe) in [(true, false), (false, false), (false, true)] {
-            let f = renderer_features(queue, pipe, &["YuvCache"], None);
+            let f = renderer_features(queue, pipe, &["YuvCache"], &[], None);
             assert!(has(&f, "YuvCache:enabled"), "{f}");
-            assert!(!renderer_features(queue, pipe, &[], None).contains("YuvCache"), "not asked for: the renderer's default");
+            assert!(!renderer_features(queue, pipe, &[], &[], None).contains("YuvCache"), "not asked for: the renderer's default");
         }
+        // And one the image's list leaves out is turned off, unless the override asks for it.
+        let seqno = "VulkanQueueSubmitWithCommands";
+        assert!(has(&renderer_features(false, true, &[], &[seqno], None), "VulkanQueueSubmitWithCommands:disabled"));
+        let on = renderer_features(false, true, &[], &[seqno], Some("VulkanQueueSubmitWithCommands:enabled"));
+        assert!(on.ends_with(",VulkanQueueSubmitWithCommands:enabled"), "{on}");
         // Overrides still win.
-        let off = renderer_features(true, false, &["YuvCache"], Some("YuvCache:disabled"));
+        let off = renderer_features(true, false, &["YuvCache"], &[], Some("YuvCache:disabled"));
         assert!(off.ends_with(",YuvCache:disabled"), "{off}");
     }
 
@@ -896,8 +1048,7 @@ mod tests {
         .expect("caps thread");
         assert!(caps > 0, "no capability sets");
         let ram = Arc::new(GuestRam::new(RAM_BASE, 16 << 20).expect("ram"));
-        let translate: emu_gfxstream::DmaTranslator =
-            Box::new(move |gpa| ram.host_range(gpa, 1).map_or(std::ptr::null_mut(), |h| h.as_ptr()));
+        let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| dma_addr(Some(&ram), None, gpa));
         assert!(r.set_dma_translator(Some(translate)).is_ok());
         let _ = r.set_dma_translator(None);
         println!("vulkan ok: {}, capsets: {caps}", emu_gfxstream::vulkan_ok());

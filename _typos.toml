@@ -4,9 +4,6 @@
 [files]
 extend-exclude = [
   "Cargo.lock",
-  # Host ART's patches to AOSP and musl's elf.h: upstream identifiers (SetFPR, RELA, THM) as written there.
-  "scripts/host-art/build/patches/*.patch",
-  "scripts/host-art/build/shims/darwin/elf.h",
   # ProtoViewer's third-party notices: other projects' words.
   "ondevice/android/protoviewer/notices.json",
   "*.png",
@@ -14,6 +11,8 @@ extend-exclude = [
   "crates/sim-debug/fixtures/",
   "crates/sim-api/tests/fixtures/",
   "crates/emu-sdk/testdata/",
+  # x86 instruction names (Setp) with their counts.
+  "docs/research/x86-coverage/",
   # AutoMobile's API 37 pen captures (#3793): raw hex values such as abd.
   "crates/sim-core/testdata/getevent-pen/",
   # AutoMobile's Wear OS captures (#3712): view ids are hashes.
@@ -111,13 +110,24 @@ x_optin = "x_optin"
 labelled_by = "labelled_by"
 # A field of AboutLibraries' notices (bazel/android/notices.py).
 organisationUrl = "organisationUrl"
-# The Gradle maven-publish plugin's property names (ondevice/android/gradle.properties).
-POM_LICENCE_NAME = "POM_LICENCE_NAME"
-POM_LICENCE_URL = "POM_LICENCE_URL"
 # KVM's flag, misspelled in the kernel's own header (crates/emu-kvm/src/x86.rs).
 KVM_CPUID_FLAG_SIGNIFCANT_INDEX = "KVM_CPUID_FLAG_SIGNIFCANT_INDEX"
+# x87 instructions in hex (crates/emu-x86diff): FUCOMI, and FSTP before FNCLEX.
+dbe9 = "dbe9"
+dd10dbe2 = "dd10dbe2"
 
 [default.extend-words]
+# simee's own x86-64 CPU (crates/emu-x86*): DAA and AAS, the decimal adjustments; ENTERD and SETP, as iced-x86 names
+# the forms; the interrupt stack table (IST) of a 64-bit TSS; MXCSR's underflow flag UE; `kvm_fpu`'s x87 registers, FPR;
+# `CMOVcc` cut in two.
+daa = "daa"
+aas = "aas"
+enterd = "enterd"
+setp = "setp"
+ist = "ist"
+ue = "ue"
+fpr = "fpr"
+cmo = "cmo"
 # mek (tinkworks/mek), the CI service whose checks mek/pull-request.js describes.
 mek = "mek"
 # AARE, the Android Auto reverse-engineering project (prototux/AARE), cited in docs/research/car-head-unit-arm64.md.

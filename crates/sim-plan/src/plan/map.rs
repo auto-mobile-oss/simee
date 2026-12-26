@@ -8,7 +8,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{Plan, PlanError, PlanPlatform, Pos, Step, invalid, unsupported};
+use super::{MAX_RETRIES, Plan, PlanError, PlanPlatform, Pos, Step, invalid, unsupported};
 
 /// What the runner works out before it can send a call.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,11 +20,18 @@ pub enum Resolve {
     /// the runner asks the tap to tap once more when it changed nothing (`retry_if_no_change`); a
     /// `doubleTap`'s first call carries it and the runner retries the pair. Where the device isn't
     /// Android the key is left off the call.
-    Element { selector: Map<String, Value>, stable: bool, retry: bool },
-    /// Poll `observe` until the selector matches, at most `timeout_ms`; the call is the poll.
-    Wait { selector: Map<String, Value>, timeout_ms: u64 },
+    /// With `checked` (AutoMobile's `ensureChecked`, #5109) the element is a toggle and the call is
+    /// `tap`'s own lookup with `ensure_checked`: no coordinates are filled in.
+    /// With `field` (`sendKeys`) it is the field that text is to be typed in, looked up as `type` does (#5113).
+    /// An element that isn't there is looked for again for `search_ms` (AutoMobile's `searchUntil`, #5122).
+    Element { selector: Map<String, Value>, stable: bool, retry: bool, checked: Option<bool>, field: bool, search_ms: u64 },
+    /// Poll `observe` until the selector matches (with `gone`, until nothing on screen does), at most
+    /// `timeout_ms`; the call is the poll. With `shown` (`textEquals`, `textContains`) one of the
+    /// matches, or with an empty selector anything on screen, has to show that text (#5120).
+    Wait { selector: Map<String, Value>, timeout_ms: u64, gone: bool, shown: Option<Shown> },
     /// A swipe or scroll in `direction` across the screen, or across the element `container`
-    /// finds; with `look_for`, repeated until that selector shows (#4461). Fills the method's
+    /// finds, or across the scrollable a swipe that way moves unless `screen` (AutoMobile's
+    /// `autoTarget: false`) says the whole screen (#5123); with `look_for`, repeated until that selector shows (#4461). Fills the method's
     /// coordinates. For `swipe`, `direction` is the way the finger moves; for `scroll`, the way the
     /// content scrolls (AutoMobile's `scrollTowardsDirection`). The limits of a search are
     /// AutoMobile's `lookFor.maxSwipes`, `maxTime` and `maxUnchangedSwipes` (`None`: its
@@ -33,6 +40,7 @@ pub enum Resolve {
     Gesture {
         direction: String,
         container: Option<Map<String, Value>>,
+        screen: bool,
         look_for: Option<Map<String, Value>>,
         max_swipes: Option<u32>,
         max_time_ms: Option<u64>,
@@ -41,6 +49,41 @@ pub enum Resolve {
     /// Fill `shapes[0].bounds` (`x`, `y`, `width`, `height`) with the bounds of the element the
     /// selector finds in the `a11y_tree`: `highlight` circles an element, not a point.
     ShapeBounds { selector: Map<String, Value> },
+    /// The call's points (`x`, `y`, or a swipe's `x1`, `y1`, `x2`, `y2`) are in `space`: turn them into
+    /// pixels of the screen the step runs on (`tapAt`, `swipeAt`, #4783).
+    Points { space: Space },
+}
+
+/// The text an element has to show: what a person reads in it, not its description.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    pub text: String,
+    /// The whole text in its own case; else a part of it, in any case.
+    pub exact: bool,
+}
+
+/// What a `tapAt` or `swipeAt` step's coordinates count: AutoMobile's `coordinateSpace`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Space {
+    /// `absolute`, the default: Android's pixels, iOS's points.
+    Native,
+    /// 0 to 1 across the screen.
+    Normalized,
+    /// 0 to 100 across the screen.
+    Percent,
+}
+
+impl Space {
+    /// `v` along a side of `side` pixels, `scale` pixels to a point on iOS (1 on Android), as the
+    /// pixel it names; the far edge is the last pixel.
+    pub fn pixel(self, v: f64, side: i64, scale: f64) -> i64 {
+        let px = match self {
+            Space::Native => return (v * scale).round() as i64,
+            Space::Normalized => v * side as f64,
+            Space::Percent => v / 100.0 * side as f64,
+        };
+        (px.round() as i64).clamp(0, (side - 1).max(0))
+    }
 }
 
 /// One call of a `sim-api` method.
@@ -260,8 +303,42 @@ impl<'a> Params<'a> {
 /// The keys a tool may carry beside the tool name to say which element it means.
 const SELECTOR_KEYS: &[&str] = &["text", "textAny", "id", "elementId", "resourceId", "contentDescription", "testTag", "className"];
 
+/// The other keys AutoMobile's `tapOn` takes (`tapSchemas.ts`) and those its runners add. One the
+/// mapping doesn't use is reported in [`MappedStep::ignored`]; any other key is a mistake, which
+/// AutoMobile's strict schema refuses too (#4855).
+const TAP_KEYS: &[&str] = &[
+    "x",
+    "y",
+    "action",
+    "duration",
+    "durationMs",
+    "display",
+    "layer",
+    "subtext",
+    "searchUntil",
+    "preTapStability",
+    "retryIfNoChange",
+    "ensureTap",
+    "settleTimeoutMs",
+    "ensureChecked",
+    "scrollableContainer",
+    "pointer",
+    "image",
+    "accessibilityLink",
+    "includeExtras",
+    "deviceId",
+    "session",
+    "sessionUuid",
+    "keepScreenAwake",
+];
+
 /// The keys beside a selector that say how it compares and which of its matches it means.
 const SELECTOR_MODIFIERS: &[&str] = &["exactText", "caseSensitive", "match", "index", "selectionStrategy", "container", "sibling"];
+
+/// How long a step looks for its element, and the least and most a plan may ask for: AutoMobile's
+/// `SEARCH_UNTIL_DEFAULT_MS`, `_MIN_MS` and `_MAX_MS`.
+const SEARCH_MS: u64 = 1500;
+const SEARCH_RANGE_MS: (f64, f64) = (100.0, 12_000.0);
 
 const DIRECTIONS: &[&str] = &["up", "down", "left", "right"];
 
@@ -279,6 +356,10 @@ const UNSUPPORTED: &[(&str, &str)] = &[
 /// Map one step.
 pub(super) fn map_step(plan: &Plan, target: Target, index: usize, step: &Step) -> Result<MappedStep, PlanError> {
     let mut p = Params::new(step);
+    if let Some((key, written)) = step.late.first_key_value() {
+        let wants = if *key == "optional" { "true or false".to_owned() } else { format!("a whole number from 0 to {MAX_RETRIES}") };
+        return Err(p.bad(format!("`{key}` is {wants}, and `{written}` has no such value")));
+    }
     if step.tool == "criticalSection" {
         let section = critical_section(plan, target, &mut p)?;
         let mut mapped = p.finish(Vec::new(), index);
@@ -292,6 +373,8 @@ pub(super) fn map_step(plan: &Plan, target: Target, index: usize, step: &Step) -
             vec![call("terminate", object(json!({"bundle_id": id})))]
         }
         "tapOn" | "tapOnText" => tap(plan, target, &mut p)?,
+        "tapAt" => tap_at(&mut p)?,
+        "swipeAt" => swipe_at(&mut p)?,
         "observe" => observe(&mut p)?,
         "inputText" => input_text(plan, target, &mut p)?,
         "sendKeys" => send_keys(&mut p)?,
@@ -317,6 +400,10 @@ pub(super) fn map_step(plan: &Plan, target: Target, index: usize, step: &Step) -
                     return Err(p.bad(format!("`gestureType` is swipeFingerTowardsDirection or scrollTowardsDirection, not `{other}`")));
                 }
             };
+            // AutoMobile renames the old `swipeOnScreen` to a `swipeOn` with `autoTarget: false`.
+            if step.tool == "swipeOnScreen" {
+                p.left.entry("autoTarget").or_insert(false.into());
+            }
             gesture(method, &mut p)?
         }
         "pinchOn" => pinch(&mut p)?,
@@ -432,15 +519,12 @@ fn launch(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, Plan
     let clear = p.flag(&["clearAppData"])?.unwrap_or(false);
     let mut calls = Vec::new();
     if clear {
-        // `pm clear` stops the app and wipes its data dir; iOS has no such method.
-        if platform(plan, p.step, target).is_some_and(|x| x != PlanPlatform::Android) {
-            return Err(unsupported(
-                p.step.at,
-                "launchApp",
-                "launchApp with `clearAppData` is not supported on iOS: simee clears an Android app's data with `pm clear` only",
-            ));
-        }
-        calls.push(call("clear_container", object(json!({"path": format!("data/data/{id}"), "pm_clear": true}))));
+        // Both stop the app first. `pm clear` wipes its data dir; an iOS simulator's app keeps its grants (#4890).
+        let args = match platform(plan, p.step, target) {
+            Some(x) if x != PlanPlatform::Android => json!({"bundle_id": id}),
+            _ => json!({"path": format!("data/data/{id}"), "pm_clear": true}),
+        };
+        calls.push(call("clear_container", object(args)));
     }
     // `launch` restarts by default; a plan's plain launch keeps a running app, so say so.
     calls.push(call("launch", object(json!({"bundle_id": id, "restart": cold}))));
@@ -508,7 +592,12 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
     // AutoMobile reads `preTapStability` of a `tapOn` on Android only: its iOS strategy never runs it, and
     // a tap at `x` and `y` is another tool that doesn't take the key. Elsewhere the key stays unread, in
     // the step's `ignored`, and the tap goes as it would without it.
-    let reads_stable = !selector.is_empty() && platform(plan, p.step, target).is_none_or(|x| x == PlanPlatform::Android);
+    //
+    // `ensureChecked` (#5109): `tap` finds the toggle, taps it once at most and checks it, so the keys
+    // about a second tap or a wait before the first are left unread beside it.
+    let checked = if selector.is_empty() || action != "tap" { None } else { p.flag(&["ensureChecked"])? };
+    let reads_stable =
+        checked.is_none() && !selector.is_empty() && platform(plan, p.step, target).is_none_or(|x| x == PlanPlatform::Android);
     let stable = if reads_stable { p.flag(&["preTapStability"])?.unwrap_or(false) } else { false };
     // AutoMobile's `ensureTap: true` replaces both keys, whatever the step set them to
     // (`TapExecution.ts:223-225`); `false` is as absent. It reads the key where it reads
@@ -519,6 +608,9 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
     let retry_key = if reads_stable { p.flag(&["retryIfNoChange"])?.unwrap_or(false) } else { false };
     let stable = stable || ensure;
     let retry = ensure || retry_key;
+    if let Some(key) = p.left.keys().find(|k| !TAP_KEYS.contains(&k.as_str()) && !SELECTOR_MODIFIERS.contains(&k.as_str())) {
+        return Err(p.bad(format!("has no key `{key}` (the selector's keys are {})", SELECTOR_KEYS.join(", "))));
+    }
     let mut args = Map::new();
     let mut resolve = None;
     match (x, y) {
@@ -526,7 +618,10 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
             args.insert("x".into(), x);
             args.insert("y".into(), y);
         }
-        (None, None) if !selector.is_empty() => resolve = Some(Resolve::Element { selector, stable, retry }),
+        (None, None) if !selector.is_empty() => {
+            let search_ms = search_until(p)?;
+            resolve = Some(Resolve::Element { selector, stable, retry, checked, field: false, search_ms });
+        }
         (None, None) => return Err(p.bad("needs a selector (`text`, `id`, ...) or `x` and `y`")),
         _ => return Err(p.bad("takes a selector, or both `x` and `y`")),
     }
@@ -551,14 +646,105 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
     Ok((0..taps)
         .map(|i| {
             let resolve = match &resolve {
-                Some(Resolve::Element { selector, .. }) if i > 0 => {
-                    Some(Resolve::Element { selector: selector.clone(), stable: false, retry: false })
-                }
+                Some(Resolve::Element { selector, .. }) if i > 0 => Some(Resolve::Element {
+                    selector: selector.clone(),
+                    stable: false,
+                    retry: false,
+                    checked: None,
+                    field: false,
+                    search_ms: 0,
+                }),
                 other => other.clone(),
             };
             Call { method: "tap", args: args.clone(), resolve }
         })
         .collect())
+}
+
+/// `searchUntil: {duration}` of a `tapOn`, in milliseconds.
+fn search_until(p: &mut Params) -> Result<u64, PlanError> {
+    let Some(until) = p.selector_field("searchUntil")? else { return Ok(SEARCH_MS) };
+    match until.get("duration").filter(|d| !d.is_null()) {
+        None => Ok(SEARCH_MS),
+        Some(d) => d
+            .as_f64()
+            .map(|ms| ms.clamp(SEARCH_RANGE_MS.0, SEARCH_RANGE_MS.1) as u64)
+            .ok_or_else(|| p.bad("`searchUntil.duration` is a number of milliseconds")),
+    }
+}
+
+/// `coordinateSpace` of a `tapAt` or `swipeAt`; a point on another display than the main one is refused.
+fn space(p: &mut Params) -> Result<Space, PlanError> {
+    if let Some(d) = p.text(&["display"])?.filter(|d| !matches!(d.as_str(), "active" | "main")) {
+        return Err(unsupported(
+            p.step.at,
+            &p.step.tool,
+            format!("{} on `display: {d}` is not supported: a plan runs on the main display", p.step.tool),
+        ));
+    }
+    match p.text(&["coordinateSpace"])?.as_deref() {
+        None | Some("absolute") => Ok(Space::Native),
+        Some("normalized") => Ok(Space::Normalized),
+        Some("percent") => Ok(Space::Percent),
+        Some(other) => Err(p.bad(format!("`coordinateSpace` is absolute, normalized or percent, not `{other}`"))),
+    }
+}
+
+/// A coordinate, checked against its space when it is written out.
+fn coordinate(p: &Params, key: &str, v: Option<Value>, space: Space) -> Result<Value, PlanError> {
+    let v = v.ok_or_else(|| p.bad(format!("needs `{key}`")))?;
+    let most = match space {
+        Space::Native => f64::MAX,
+        Space::Normalized => 1.0,
+        Space::Percent => 100.0,
+    };
+    match v.as_f64() {
+        Some(n) if !(0.0..=most).contains(&n) => Err(p.bad(match space {
+            Space::Native => format!("`{key}` is 0 or more"),
+            _ => format!("`{key}` is 0 to {most}"),
+        })),
+        _ => Ok(v),
+    }
+}
+
+/// AutoMobile's `tapAt`: a tap, double tap or long press (`durationMs`, 1000 by default) at a point.
+fn tap_at(p: &mut Params) -> Result<Vec<Call>, PlanError> {
+    let space = space(p)?;
+    let mut args = Map::new();
+    for key in ["x", "y"] {
+        let v = p.number(&[key])?;
+        args.insert(key.into(), coordinate(p, key, v, space)?);
+    }
+    let held = p.number(&["durationMs"])?;
+    let taps = match p.text(&["action"])?.as_deref() {
+        None | Some("tap") if held.is_some() => return Err(p.bad("`durationMs` goes with `action: longPress`")),
+        None | Some("tap") => 1,
+        Some("doubleTap") => 2,
+        Some("longPress") => {
+            args.insert("hold_ms".into(), held.unwrap_or_else(|| 1000.into()));
+            1
+        }
+        Some(other) => return Err(p.bad(format!("`action` is tap, longPress or doubleTap, not `{other}`"))),
+    };
+    let tap = Call { method: "tap", args, resolve: Some(Resolve::Points { space }) };
+    Ok(vec![tap; taps])
+}
+
+/// AutoMobile's `swipeAt`: one stroke `from` a point `to` another.
+fn swipe_at(p: &mut Params) -> Result<Vec<Call>, PlanError> {
+    let space = space(p)?;
+    let mut args = Map::new();
+    for (end, xk, yk) in [("from", "x1", "y1"), ("to", "x2", "y2")] {
+        let point = p.selector_field(end)?.ok_or_else(|| p.bad(format!("needs `{end}`: {{x, y}}")))?;
+        for (axis, key) in [("x", xk), ("y", yk)] {
+            let v = point.get(axis).filter(|v| v.is_number() || v.as_str().is_some_and(|s| s.starts_with("${"))).cloned();
+            args.insert(key.into(), coordinate(p, &format!("{end}.{axis}"), v, space)?);
+        }
+    }
+    if let Some(ms) = p.number(&["durationMs"])? {
+        args.insert("duration_ms".into(), ms);
+    }
+    Ok(vec![Call { method: "swipe", args, resolve: Some(Resolve::Points { space }) }])
 }
 
 fn observe(p: &mut Params) -> Result<Vec<Call>, PlanError> {
@@ -573,7 +759,17 @@ fn observe(p: &mut Params) -> Result<Vec<Call>, PlanError> {
             if m.is_empty() {
                 return Err(p.bad("`waitFor` names an element (`text`, `textAny`, `id`, ...)"));
             }
-            Some(Resolve::Wait { selector: m, timeout_ms })
+            // AutoMobile's wait for an element to go: `absent` holds its selector.
+            let gone = m.remove("absent");
+            let mut selector = match gone.clone() {
+                None => m,
+                Some(Value::Object(s)) if m.is_empty() && !s.is_empty() => s,
+                Some(_) => return Err(p.bad("`waitFor.absent` is a selector, with no other key beside it but `timeout`")),
+            };
+            if let Some(how) = selector.remove("textMatch") {
+                selector.insert("match".into(), how);
+            }
+            Some(Resolve::Wait { selector, timeout_ms, gone: gone.is_some(), shown: None })
         }
         Some(_) => return Err(p.bad("`waitFor` is a mapping")),
     };
@@ -612,7 +808,11 @@ fn send_keys(p: &mut Params) -> Result<Vec<Call>, PlanError> {
     };
     let mut calls = Vec::new();
     if !selector.is_empty() {
-        calls.push(Call { method: "tap", args: Map::new(), resolve: Some(Resolve::Element { selector, stable: false, retry: false }) });
+        calls.push(Call {
+            method: "tap",
+            args: Map::new(),
+            resolve: Some(Resolve::Element { selector, stable: false, retry: false, checked: None, field: true, search_ms: SEARCH_MS }),
+        });
     }
     let mut clear = false;
     for (i, c) in commands.iter().enumerate() {
@@ -644,7 +844,10 @@ fn send_keys(p: &mut Params) -> Result<Vec<Call>, PlanError> {
             }
             Some("key") => {
                 let key = field("key").ok_or_else(|| p.bad("a `key` command needs `key`"))?;
-                calls.extend(ime_key(p, key)?);
+                match sim_core::keys::plan_usage(key) {
+                    Some(usage) => calls.push(call("key", object(json!({"usage": usage})))),
+                    None => calls.extend(ime_key(p, key)?),
+                }
             }
             _ => return Err(p.bad("a command's `action` is type, key or clear")),
         }
@@ -684,15 +887,24 @@ fn press_button(p: &mut Params) -> Result<Vec<Call>, PlanError> {
         "volume_up" | "volume-up" => "volume-up",
         "volume_down" | "volume-down" => "volume-down",
         "power" | "lock" => "lock",
+        // The iPhone's Siri and Action buttons, and a TV remote's.
+        "siri" | "action" | "up" | "down" | "left" | "right" | "select" => b.as_str(),
+        "playPause" => "play-pause",
         other => {
             return Err(unsupported(
                 p.step.at,
                 "pressButton",
-                format!("pressButton `{other}` is not supported (home, back, menu, recents, volume_up, volume_down, power)"),
+                format!(
+                    "pressButton `{other}` is not supported (home, back, menu, recents, volume_up, volume_down, power, siri, action, up, down, left, right, select, playPause)"
+                ),
             ));
         }
     };
-    Ok(vec![call("button", object(json!({"button": button})))])
+    let mut args = object(json!({"button": button}));
+    if let Some(ms) = p.number(&["durationMs"])? {
+        args.insert("hold_ms".into(), ms);
+    }
+    Ok(vec![call("button", args)])
 }
 
 fn gesture(method: &'static str, p: &mut Params) -> Result<Vec<Call>, PlanError> {
@@ -707,6 +919,7 @@ fn gesture(method: &'static str, p: &mut Params) -> Result<Vec<Call>, PlanError>
             container.get_or_insert_with(Map::new).entry(field).or_insert(v.into());
         }
     }
+    let screen = p.flag(&["autoTarget"])? == Some(false);
     let mut look_for = p.selector_field("lookFor")?;
     // The limits of the search are written inside `lookFor` and are not part of the selector.
     let mut limit = |p: &Params, key: &str, max: u64| -> Result<Option<u64>, PlanError> {
@@ -728,7 +941,7 @@ fn gesture(method: &'static str, p: &mut Params) -> Result<Vec<Call>, PlanError>
     Ok(vec![Call {
         method,
         args: Map::new(),
-        resolve: Some(Resolve::Gesture { direction, container, look_for, max_swipes, max_time_ms, max_unchanged }),
+        resolve: Some(Resolve::Gesture { direction, container, screen, look_for, max_swipes, max_time_ms, max_unchanged }),
     }])
 }
 

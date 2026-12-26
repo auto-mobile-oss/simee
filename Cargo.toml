@@ -52,6 +52,12 @@ emu-container = { package = "simee-emu-container", path = "crates/emu-container"
 emu-hostart = { package = "simee-emu-hostart", path = "crates/emu-hostart", version = "=0.5.1" }
 emu-avd = { package = "simee-emu-avd", path = "crates/emu-avd", version = "=0.5.1" }
 emu-gfxstream = { package = "simee-emu-gfxstream", path = "crates/emu-gfxstream", version = "=0.5.1" }
+emu-x86cpu = { package = "simee-emu-x86cpu", path = "crates/emu-x86cpu", version = "=0.5.1" }
+emu-x86interp = { package = "simee-emu-x86interp", path = "crates/emu-x86interp", version = "=0.5.1" }
+emu-x86gen = { package = "simee-emu-x86gen", path = "crates/emu-x86gen", version = "=0.5.1" }
+emu-x86cache = { package = "simee-emu-x86cache", path = "crates/emu-x86cache", version = "=0.5.1" }
+emu-x86run = { package = "simee-emu-x86run", path = "crates/emu-x86run", version = "=0.5.1" }
+emu-x86soft = { package = "simee-emu-x86soft", path = "crates/emu-x86soft", version = "=0.5.1" }
 emu-ext4 = { package = "simee-emu-ext4", path = "crates/emu-ext4", version = "=0.5.1" }
 emu-fdt = { package = "simee-emu-fdt", path = "crates/emu-fdt", version = "=0.5.1" }
 emu-diskmath = { package = "simee-emu-diskmath", path = "crates/emu-diskmath", version = "=0.5.1" }
@@ -69,8 +75,10 @@ emu-pipeframe = { package = "simee-emu-pipeframe", path = "crates/emu-pipeframe"
 emu-peermem = { package = "simee-emu-peermem", path = "crates/emu-peermem", version = "=0.5.1" }
 emu-adbframe = { package = "simee-emu-adbframe", path = "crates/emu-adbframe", version = "=0.5.1" }
 emu-blockmath = { package = "simee-emu-blockmath", path = "crates/emu-blockmath", version = "=0.5.1" }
+emu-erofsmath = { package = "simee-emu-erofsmath", path = "crates/emu-erofsmath", version = "=0.5.1" }
 emu-virtq = { package = "simee-emu-virtq", path = "crates/emu-virtq", version = "=0.5.1" }
 emu-x86math = { package = "simee-emu-x86math", path = "crates/emu-x86math", version = "=0.5.1" }
+emu-x86dec = { package = "simee-emu-x86dec", path = "crates/emu-x86dec", version = "=0.5.1" }
 emu-hvf = { package = "simee-emu-hvf", path = "crates/emu-hvf", version = "=0.5.1" }
 emu-kvm = { package = "simee-emu-kvm", path = "crates/emu-kvm", version = "=0.5.1" }
 emu-whpx = { package = "simee-emu-whpx", path = "crates/emu-whpx", version = "=0.5.1" }
@@ -78,6 +86,7 @@ emu-sparse = { package = "simee-emu-sparse", path = "crates/emu-sparse", version
 emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.5.1" }
 emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.5.1" }
 sim-trace = { package = "simee-trace", path = "crates/sim-trace", version = "=0.5.1" }
+sim-png = { package = "simee-png", path = "crates/sim-png", version = "=0.5.1" }
 sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.5.1" }
 # Without its `pipe` feature (and so without sim-core): the crates that use the pipes turn it on.
 sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.5.1", default-features = false }
@@ -94,7 +103,9 @@ jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
 # Camera sources (sim-camera): `image:<path>` JPEG decoding (pure Rust, the decoder the desktop's
 # image stack already uses), `qr:<text>` encoding (Nayuki's reference encoder, no dependencies) and
 # the 8x8 bitmap font the test card and `text:<text>` draw with (public domain, data only).
-zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
+# `neon` and `x86` are zune-jpeg's vector code (#5156), picked at runtime: every Motion JPEG camera
+# frame is decoded here. They bring `unsafe` into the crate, which forbids it without them.
+zune-jpeg = { version = "0.5", default-features = false, features = ["std", "neon", "x86"] }
 qrcodegen = { version = "1", default-features = false }
 font8x8 = { version = "0.3", default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -119,9 +130,13 @@ regex-syntax = "0.8"
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 thiserror = "2"
 crc32fast = { version = "1", default-features = false, features = ["std"] }
+# sim-png's compressor. Pinned: `join_after` relies on how this version ends a stream; its tests cover a bump.
+fdeflate = { version = "=0.3.7", default-features = false }
 # zlib-rs: ~2x miniz_oxide's inflate on a gzip kernel; runtime_detection lets it use the CPU's
 # crc32 instructions.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+# Brotli bodies in inspected flows (sim-netshape's `capture`, #4858): URLSession and Chrome ask for `br`.
+brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
 # xz decoding for the in-process xip reader (sim-apple-tooling's `xip`, #3662): pure Rust, no C.
 lzma-rs = { version = "0.3", default-features = false }
 # Reading the SDK's zip archives (emu-sdk's `archive`, #3671): one code path on every host, so
@@ -157,6 +172,14 @@ sha2 = { version = "0.11", default-features = false }
 # The user-mode NAT behind virtio-net (emu-vmm): smoltcp's TCP state machine, in safe Rust. Its
 # unsafe code is only in the tap, raw-socket and bpf backends, which stay off.
 smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp"] }
+# x86 decoding for simee's own CPU translator (emu-x86dec only; docs/research/x86-coverage.md): pure
+# Rust tables, MIT. `instr_info` is what an instruction does to flags and control flow and the CPUID
+# feature it needs. AVX-512, XOP and 3DNow! are left out: no Android guest is offered them.
+# `encoder` and `code_asm` are for tests alone, and named here so that every command builds the crate once (docs/build.md, "Feature unification").
+iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "encoder", "code_asm", "instr_info", "no_evex", "no_xop", "no_d3now"] }
+# Tests only: a second decoder, written apart from iced-x86, that emu-x86dec is compared with (0BSD).
+yaxpeax-arch = { version = "0.3", default-features = false }
+yaxpeax-x86 = { version = "2.2", default-features = false, features = ["std", "fmt"] }
 # The GDB remote protocol (emu-vmm's `gdb/`): protocol only, no_std-capable; `std` for the
 # `Connection` impls over TCP and Unix sockets. `gdbstub_arch` is the AArch64 register layout.
 gdbstub = { version = "0.7", default-features = false, features = ["std"] }
@@ -263,7 +286,9 @@ unused_must_use = "deny"
 # `cargo xtask check`, docs/development.md "Linting macOS code from Linux"). It swaps out the two
 # dependencies that build Apple-SDK code in their build scripts (blake3's NEON C, str0m's CryptoKit
 # shim); nothing shipped sets it. `kani`: the model checker's harnesses (`cargo kani -p simee-core`).
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)", "cfg(kani)"] }
+# `simee_no_cross_c`: the Linux and Windows cross-lints from a host with no C compiler for them. It
+# leaves out sim-aap's fake phone, whose certificates need aws-lc's C.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)", "cfg(simee_no_cross_c)", "cfg(kani)"] }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
@@ -328,6 +353,26 @@ opt-level = 2
 [profile.dev.package.serde_json]
 opt-level = 3
 
+# The x86-64 translator's tests decode, generate and run every opcode with many operands. At opt-level 0
+# five of them took 45 to 120 s each on a slow runner, where nextest's limit is 120 s, and one was stopped
+# there twice. Overflow checks and assertions stay on. `test` and `ci` inherit these.
+[profile.dev.package.iced-x86]
+opt-level = 2
+[profile.dev.package.yaxpeax-x86]
+opt-level = 2
+[profile.dev.package.yaxpeax-arch]
+opt-level = 2
+[profile.dev.package.simee-emu-x86dec]
+opt-level = 2
+[profile.dev.package.simee-emu-x86gen]
+opt-level = 2
+[profile.dev.package.simee-emu-x86interp]
+opt-level = 2
+[profile.dev.package.simee-emu-x86run]
+opt-level = 2
+[profile.dev.package.simee-emu-x86diff]
+opt-level = 2
+
 # Tests don't run guests: build the VMM crates unoptimized there, which takes the incremental
 # test build after a sim-core change from ~17 s to ~10 s (opt-level 1 is for running `emu`).
 [profile.test.package.simee-emu-vmm]
@@ -341,6 +386,8 @@ opt-level = 0
 [profile.dev.package.png]
 opt-level = 3
 [profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.simee-png]
 opt-level = 3
 [profile.dev.package.miniz_oxide]
 opt-level = 3

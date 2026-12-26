@@ -13,11 +13,11 @@
 //! - **Report** shows the selected group's newest failure's text in the page: both platforms'
 //!   groups already hold it, so showing it makes no second call.
 //! - **Follow** ([`Follow`]) is the page's feed: on open, the cursor first (`failures_watch` with
-//!   none, Android only) and then the `crash_reports` list, so a crash from before the page opened
-//!   is listed and none falls between the two; then a poll every few seconds, `failures_watch`
-//!   from the cursor on Android, `crash_reports` again on iOS (until it has a `failures_watch`
-//!   path). An answer a platform can't give is said in the page ([`FailuresPane::failed`]), never
-//!   shown as "No failures yet".
+//!   none) and then the `crash_reports` list, so a crash from before the page opened is listed and
+//!   none falls between the two; then `failures_watch` from the cursor every few seconds. A device
+//!   without `failures_watch` still gets the list, and the page says that it doesn't follow
+//!   ([`FailuresPane::not_following`]). An answer a device can't give is said in the page
+//!   ([`FailuresPane::failed`]), never shown as "No failures yet".
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -36,7 +36,8 @@ use crate::sidebar::{PaneId, header};
 pub struct Row {
     /// The group's id (12 hex digits of its signature's hash); the selection's key.
     pub id: String,
-    /// What the group says: the newest failure's summary, else its process, else the signature.
+    /// What the group says: the newest failure's process and summary (either alone if that is all
+    /// there is), else the signature.
     pub title: String,
     /// `crash`, `anr`, `native crash` or `ios`.
     pub kind: &'static str,
@@ -63,6 +64,8 @@ pub struct FailuresPane {
     error: Option<String>,
     /// What an answer says is missing (`incomplete`): shown above the list.
     note: Option<String>,
+    /// Why new failures don't appear by themselves on this device, when they don't.
+    unfollowed: Option<String>,
     /// The first listing of the page is out: not "No failures yet" until it is back.
     loading: bool,
 }
@@ -75,8 +78,8 @@ impl FailuresPane {
     /// Add one `failures_watch` answer for `device`; how many failures were new. An answer with no
     /// `failures` array adds none.
     pub fn push_watch(&mut self, device: &str, answer: &Value) -> usize {
-        let entries = answer.get("failures").and_then(Value::as_array).into_iter().flatten().filter_map(entry_of).collect();
-        self.push(device, entries)
+        let failures = answer.get("failures").and_then(Value::as_array).into_iter().flatten();
+        self.push_failures(failures.filter_map(|v| watched(device, v)).collect())
     }
 
     /// Add one answer of the feed for `device`: a `failures_watch` object or a `crash_reports`
@@ -111,11 +114,17 @@ impl FailuresPane {
         self.error = Some(why);
     }
 
+    /// The device lists its failures but has no feed to follow: say so above the list.
+    pub fn not_following(&mut self, why: &str) {
+        self.unfollowed = Some(format!("New failures don't appear by themselves here (reload to read them): {why}"));
+    }
+
     /// The page opened on a device: its first listing is on the way.
     pub fn loading(&mut self) {
         self.loading = true;
         self.error = None;
         self.note = None;
+        self.unfollowed = None;
     }
 
     /// Add DropBox entries seen on `device`; how many were new.
@@ -169,7 +178,7 @@ impl FailuresPane {
     }
 
     pub fn note(&self) -> Option<&str> {
-        self.note.as_deref()
+        self.note.as_deref().or(self.unfollowed.as_deref())
     }
 
     pub fn selected(&self) -> Option<&str> {
@@ -300,7 +309,11 @@ fn kind_of(report: &Report) -> &'static str {
 
 fn title_of(g: &Group) -> String {
     match &g.representative.report {
-        Report::Android(e) => e.summary.clone().or_else(|| e.process.clone()),
+        // Two apps can fail with the same exception: the process tells them apart.
+        Report::Android(e) => match (&e.process, &e.summary) {
+            (Some(p), Some(s)) if !s.contains(p.as_str()) => Some(format!("{p}: {s}")),
+            (p, s) => s.clone().or_else(|| p.clone()),
+        },
         Report::Ios(c) => c.process.clone(),
     }
     .unwrap_or_else(|| g.signature.clone())
@@ -311,18 +324,29 @@ fn title_of(g: &Group) -> String {
 fn failure_of(device: &str, v: &Value) -> Option<Failure> {
     let report = match v {
         Value::String(text) => Report::Android(Entry::from_report(text)?),
-        Value::Object(o) => {
-            let text = o.get("text")?.as_str()?;
-            let mut crash = IosCrash::parse(text);
-            // A file the report doesn't date is dated by its name's `YYYY-MM-DD-HHMMSS`.
-            if crash.time.is_empty() {
-                crash.time = o.get("path").and_then(Value::as_str).and_then(time_of_file).unwrap_or_default();
-            }
-            Report::Ios(crash)
-        }
+        Value::Object(o) => ios_report(o.get("path"), o.get("text")?.as_str()?),
         _ => return None,
     };
     Some(Failure { device: device.to_owned(), report })
+}
+
+/// One item of a `failures_watch` answer as a failure of `device`: an iOS item has the `path` of its
+/// report file and the whole file as its `report`.
+fn watched(device: &str, v: &Value) -> Option<Failure> {
+    let report = match v.get("path") {
+        Some(path) => ios_report(Some(path), v.get("report")?.as_str()?),
+        None => Report::Android(entry_of(v)?),
+    };
+    Some(Failure { device: device.to_owned(), report })
+}
+
+/// An iOS report file's `text`, dated by its file name's `YYYY-MM-DD-HHMMSS` when it has no date.
+fn ios_report(path: Option<&Value>, text: &str) -> Report {
+    let mut crash = IosCrash::parse(text);
+    if crash.time.is_empty() {
+        crash.time = path.and_then(Value::as_str).and_then(time_of_file).unwrap_or_default();
+    }
+    Report::Ios(crash)
 }
 
 /// `YYYY-MM-DD HH:MM:SS` from a report file's name (`App-2026-12-11-234427.ips`).
@@ -371,9 +395,8 @@ fn is_report_path(s: &str) -> bool {
 }
 
 /// How often the page reads the feed again while it shows, seconds: Android's `failures_watch` runs
-/// seven `dumpsys` calls, and iOS's `crash_reports` reads every report on the host.
-pub const POLL_ANDROID: f64 = 5.0;
-pub const POLL_IOS: f64 = 10.0;
+/// seven `dumpsys` calls, iOS's lists the host's reports and reads the new ones.
+pub const POLL: f64 = 5.0;
 
 /// The page's feed: which device it follows, from which cursor, and the one poll out. A device
 /// switch or a hidden page lets go of it, and an answer it didn't ask for is dropped
@@ -381,8 +404,9 @@ pub const POLL_IOS: f64 = 10.0;
 #[derive(Debug, Default)]
 pub struct Follow {
     device: Option<String>,
-    android: bool,
     cursor: Option<String>,
+    /// The device has no `failures_watch`: the list is all there is.
+    refused: bool,
     /// Answers numbered at or below this are an earlier feed's.
     since: u64,
     /// The poll submitted and not answered: one at a time.
@@ -396,8 +420,8 @@ pub struct Follow {
 
 impl Follow {
     /// Start over on `device`: answers numbered up to `since` are dropped from now on.
-    pub fn open(&mut self, device: &str, android: bool, since: u64) {
-        *self = Follow { device: Some(device.to_owned()), android, since, ..Follow::default() };
+    pub fn open(&mut self, device: &str, since: u64) {
+        *self = Follow { device: Some(device.to_owned()), since, ..Follow::default() };
     }
 
     /// The page is gone (or the device): nothing is polled and no late answer is taken.
@@ -431,9 +455,17 @@ impl Follow {
         }
     }
 
-    /// The opening reads are in (the list, and on Android the cursor): polling may start.
+    /// The opening reads are in: the list, and the cursor where there is one.
     fn ready(&self) -> bool {
-        self.listed && (self.cursor.is_some() || !self.android)
+        self.listed && (self.cursor.is_some() || self.refused)
+    }
+
+    /// Whether `why`, a read's error, is the device having no `failures_watch` (an older simee's
+    /// iOS): asked first, so that is the opening's first error. The list is still to come.
+    pub fn refuses(&mut self, why: &str) -> bool {
+        let first = !self.refused && !self.listed && self.cursor.is_none() && why.contains("isn't available on");
+        self.refused |= first;
+        first
     }
 
     /// A read failed: wait longer before the next.
@@ -450,7 +482,7 @@ impl Follow {
 
     /// Seconds between reads now.
     pub fn wait(&self) -> f64 {
-        (if self.android { POLL_ANDROID } else { POLL_IOS }) * f64::from(1u32 << self.fails.min(3))
+        POLL * f64::from(1u32 << self.fails.min(3))
     }
 
     /// The next read at `now`, if one is due: `(method, params without the device)`; and the
@@ -464,15 +496,9 @@ impl Follow {
         if now < at {
             return (None, at - now);
         }
-        let call = if !self.android {
-            ("crash_reports", json!({}))
-        } else if let Some(c) = &self.cursor {
-            ("failures_watch", json!({"cursor": c, "wait_ms": 0}))
-        } else {
-            return (None, wait);
-        };
+        let Some(cursor) = &self.cursor else { return (None, wait) };
         self.last = Some(now);
-        (Some(call), wait)
+        (Some(("failures_watch", json!({"cursor": cursor, "wait_ms": 0}))), wait)
     }
 
     /// The poll was submitted as `seq`.
@@ -491,7 +517,7 @@ impl Follow {
     }
 }
 
-/// One `failures` item of a `failures_watch` answer as an entry. The item's `report` is the
+/// One `failures` item of an Android `failures_watch` answer as an entry. The item's `report` is the
 /// entry's header line then its text.
 fn entry_of(v: &Value) -> Option<Entry> {
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
@@ -725,6 +751,25 @@ mod tests {
         assert_eq!(rows[1].kind, "anr");
     }
 
+    /// #5026: the same exception in two apps is two rows that name the apps.
+    #[test]
+    fn each_row_names_its_process() {
+        let mut p = FailuresPane::new();
+        p.push("d", mock(1));
+        let mine = p.failures[0].clone();
+        let Report::Android(e) = &mine.report else { panic!("an Android entry") };
+        let (process, summary) = (e.process.clone().expect("a process"), e.summary.clone().expect("a summary"));
+        assert_eq!(p.rows()[0].title, format!("{process}: {summary}"));
+        // Neither is said twice, and either alone is enough.
+        let title = |process: Option<&str>, summary: Option<&str>| {
+            let report = Report::Android(Entry { process: process.map(str::to_owned), summary: summary.map(str::to_owned), ..e.clone() });
+            title_of(&failure_group::group(&[Failure { device: "d".into(), report }])[0])
+        };
+        assert_eq!(title(Some("com.b"), Some("boom")), "com.b: boom");
+        assert_eq!(title(Some("com.b"), Some("ANR in com.b")), "ANR in com.b");
+        assert_eq!((title(Some("com.b"), None), title(None, Some("boom"))), ("com.b".into(), "boom".into()));
+    }
+
     #[test]
     fn counts_and_first_and_last_seen() {
         let rows = two_devices().rows();
@@ -937,26 +982,50 @@ mod tests {
     fn the_feed_follows_one_device_at_a_time() {
         let mut f = Follow::default();
         assert_eq!(f.due(0.0).0, None, "nothing open");
-        f.open("a", true, 10);
+        f.open("a", 10);
         assert!(f.accepts("a", 11) && !f.accepts("a", 10) && !f.accepts("b", 11));
         assert_eq!(f.due(0.0).0, None, "not before the cursor and the list");
         f.answered(Some("c1"), false);
         f.answered(None, true);
         f.touch(0.0);
         assert_eq!(f.due(1.0).0, None, "an interval from opening");
-        let (call, _) = f.due(POLL_ANDROID);
+        let (call, _) = f.due(POLL);
         assert_eq!(call, Some(("failures_watch", json!({"cursor": "c1", "wait_ms": 0}))));
         f.sent(20);
-        assert_eq!(f.due(POLL_ANDROID * 3.0).0, None, "one at a time");
+        assert_eq!(f.due(POLL * 3.0).0, None, "one at a time");
         f.polled(20);
         f.failed();
-        assert_eq!(f.wait(), POLL_ANDROID * 2.0, "a failure backs off");
+        assert_eq!(f.wait(), POLL * 2.0, "a failure backs off");
         f.close();
         assert!(!f.accepts("a", 99) && f.device().is_none());
-        f.open("i", false, 0);
+        // No `failures_watch` there: the list is all, and nothing starts over for it.
+        f.open("old", 0);
+        assert!(f.refuses("`failures_watch` isn't available on iOS devices (it works on Android)"));
+        assert!(!f.refuses("`crash_reports` isn't available on iOS devices"), "the list's own error");
         f.answered(None, true);
         f.touch(0.0);
-        assert_eq!(f.due(POLL_IOS).0, Some(("crash_reports", json!({}))));
+        assert_eq!(f.due(POLL * 9.0).0, None);
+        assert!(!f.restart_due(POLL * 9.0));
+        // Any other error is a failed read.
+        f.open("off", 0);
+        assert!(!f.refuses("the device isn't booted"));
+    }
+
+    #[test]
+    fn an_ios_watch_answer_is_the_same_failure_as_its_list_item() {
+        let text = include_str!("../../crates/sim-core/testdata/ips-settings-abort-ios27.ips");
+        let path = "/L/Preferences-2026-12-25-061204.ips";
+        let mut p = FailuresPane::new();
+        p.took("ios", &json!([{"path": path, "text": text}]));
+        let listed = p.rows();
+        assert_eq!((listed.len(), listed[0].count, listed[0].kind), (1, 1, "ios"));
+        let item = sim_core::ips_feed::failure(path, text);
+        assert_eq!(p.took("ios", &json!({"cursor": "i1|1|[]", "failures": [item]})), 0, "counted once");
+        assert_eq!(p.rows(), listed);
+        // Alone, it is the same failure.
+        let mut q = FailuresPane::new();
+        assert_eq!(q.took("ios", &json!({"cursor": "i1|1|[]", "failures": [item]})), 1);
+        assert_eq!((q.rows()[0].id.as_str(), q.rows()[0].last.as_str()), (listed[0].id.as_str(), listed[0].last.as_str()));
     }
 
     use crate::registry::testing::{info, press, window};

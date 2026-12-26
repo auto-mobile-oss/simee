@@ -1215,6 +1215,7 @@ LINT_ONLY = {"scripts/lint.sh"}
 # module file, the Android Maven pin script, the flags they share with the Rust pilot and the root
 # package (which serves ondevice's shared test data) are inputs too.
 ONDEVICE = re.compile(r"^(ondevice/|scripts/ondevice-build\.sh$|scripts/ondevice-bazel-pin\.py$|bazel/"
+                      r"|scripts/ondevice-test-failures\.py$"
                       r"|MODULE\.bazel$|BUILD\.bazel$|\.bazelrc$|\.bazelversion$|\.bazelignore$)")
 CI_YML = ".github/workflows/ci.yml"
 EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo/|rust-toolchain\.toml$|Cargo\.toml$"
@@ -1406,6 +1407,9 @@ STREAMING_CRATE = "simee-whep-tests"
 # tests' closure it reads the modules the tests name (`sim_api::video`, `sim_mcp::http`) and the
 # code only macOS compiles; the Linux `mediamtx` job runs the rest (`streaming`).
 STREAMING_MAC_CRATES = {STREAMING_CRATE, "simee-encode", "simee-rtc"}
+# The synthetic device the tests publish: a module of simee-android, read like the test crate's
+# own sources.
+STREAMING_DISPLAY = "crates/sim-android/src/synthetic_display.rs"
 STREAM_USE = re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)::([a-z_][a-z0-9_]*)\b")
 # The crate whose ignored test the `kvm-x86` job runs, and the one scripts/kvm-smoke.sh boots a
 # guest with (`kvm-arm64-smoke`).
@@ -1415,13 +1419,19 @@ ARM64_SMOKE_CRATE = "simee-emu-vmm"
 
 def stream_modules(crates):
     """The files of the crates in the streaming tests' closure that the tests name: a path such as
-    `sim_api::video::Next` in a source of the test crate is src/video.rs or src/video/ of sim-api."""
+    `sim_api::video::Next` in a source of the test crate is src/video.rs or src/video/ of sim-api.
+    Their display (STREAMING_DISPLAY) is one of them, and what it names counts too."""
     by_ident = {k.replace("-", "_"): crates[n] for k, n in workspace_packages().items() if n in crates}
     out = set()
     test_crate = crates.get(STREAMING_CRATE)
     if test_crate is None:
         return out
-    for f in walk_files(test_crate.dir):
+    sources = list(walk_files(test_crate.dir))
+    # A tree from before the display moved there has no such file.
+    if os.path.isfile(os.path.join(ROOT, STREAMING_DISPLAY)):
+        sources.append(STREAMING_DISPLAY)
+        out.add(STREAMING_DISPLAY)
+    for f in sources:
         if f.endswith(".rs"):
             for m in STREAM_USE.finditer(read(f)):
                 c = by_ident.get(m.group(1))

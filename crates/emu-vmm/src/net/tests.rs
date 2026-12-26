@@ -114,6 +114,29 @@ fn the_gateway_answers_arp_for_its_two_addresses_only() {
     assert!(next_frame(&mut n, Duration::from_millis(200), is_arp_reply).is_none());
 }
 
+/// API 30's `dhcpclient` on `eth0`, which had no address while nothing answered it. The link's
+/// address isn't traffic: `gsm data off` and `network loss 100` leave it.
+#[test]
+fn eth0_gets_its_address_by_dhcp_whatever_the_network_loses() {
+    let cut = Arc::new(AtomicBool::new(true));
+    let mut n = nat(Config { data_off: Some(cut), ..Config::default() });
+    let to_client = |f: &[u8]| f.get(36..38) == Some(&68u16.to_be_bytes()[..]);
+    for (kind, options, want) in [(1, vec![], 2), (3, vec![(50, &[10, 0, 2, 15][..]), (54, &[10, 0, 2, 2][..])], 5)] {
+        n.transmit(&dhcp::tests::client_frame(kind, Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, &options));
+        let reply = next_frame(&mut n, Duration::from_secs(5), to_client).expect("a DHCP reply");
+        let (kind, address, opts) = dhcp::tests::read(&reply);
+        assert_eq!((kind, address), (want, GUEST));
+        assert!(opts.contains(&(3, GW.octets().to_vec())) && opts.contains(&(6, DNS.octets().to_vec())), "{opts:?}");
+    }
+}
+
+#[test]
+fn a_nat_without_a_dhcp_server_stays_quiet() {
+    let mut n = nat(Config { dhcp: None, ..Config::default() });
+    n.transmit(&dhcp::tests::client_frame(1, Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, &[]));
+    assert!(next_frame(&mut n, Duration::from_millis(200), |_| true).is_none());
+}
+
 #[test]
 fn udp_reaches_the_host_and_replies_come_from_the_address_the_guest_used() {
     let server = UdpSocket::bind("127.0.0.1:0").expect("bind");
@@ -369,6 +392,42 @@ fn tcp_handshake_transfer_both_ways_and_teardown() {
         g.pump();
         deadline("the flow is reaped", start);
     }
+}
+
+/// #3936: a guest with Nagle on (smoltcp's default, as Linux's) that writes a request in two small
+/// parts sends the second only once the first is acknowledged, so the NAT acknowledges at once. The
+/// fastest of many exchanges is what counts: a delayed ACK makes every one take 10 ms.
+#[test]
+fn a_request_in_two_small_writes_isnt_held_for_a_delayed_ack() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().expect("accept");
+        s.set_nodelay(true).expect("nodelay");
+        let mut both = [0; 2];
+        while s.read_exact(&mut both).is_ok() {
+            s.write_all(b"!").expect("reply");
+        }
+    });
+    let mut g = Guest::new(Config::default());
+    let h = g.connect(port, 49153);
+    g.until("established", |g| g.sock(h).state() == tcp::State::Established);
+    let mut fastest = Duration::MAX;
+    for _ in 0..30 {
+        let start = Instant::now();
+        assert_eq!(g.sock(h).send_slice(b"h"), Ok(1));
+        g.pump();
+        assert_eq!(g.sock(h).send_slice(b"b"), Ok(1));
+        g.until("the reply", |g| g.sock(h).can_recv());
+        assert_eq!(g.sock(h).recv(|d| (d.len(), d.len())), Ok(1));
+        fastest = fastest.min(start.elapsed());
+    }
+    assert!(fastest < Duration::from_millis(9), "the fastest exchange took {fastest:?}");
+    g.sock(h).abort();
+    g.until("reset", |g| g.sock(h).state() == tcp::State::Closed);
+    g.pump();
+    drop(g);
+    server.join().expect("server");
 }
 
 /// A guest that sends its request and shuts its half (FIN) before reading the reply, which the

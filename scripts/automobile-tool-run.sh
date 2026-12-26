@@ -83,6 +83,16 @@ am_coverage_start() {
   printf 'tool\tresult\tms\tescaped\n' >"$log/coverage.tsv"
 }
 
+# The Android device as a failed tool left it, for HARNESS_FAIL_SHOT=<serial>: <base>.front, the guest's own
+# word on what it shows (the focused window, the resumed activity, the visible windows), and <base>.png.
+#   am_fail_shot <serial> <base>
+am_fail_shot() {
+  "${ADB:-adb}" -s "$1" shell 'dumpsys window displays | grep -E "mCurrentFocus|mFocusedApp"
+    dumpsys activity activities | grep ResumedActivity
+    dumpsys window visible | grep "Window #"' </dev/null 2>&1 | tr -d '\r' >"$2.front" || true
+  "${ADB:-adb}" -s "$1" exec-out 'screencap -p 2>/dev/null' </dev/null >"$2.png" 2>/dev/null || true
+}
+
 # am_run_tools <session uuid> <tool line...>: a line is the tool's name, then its arguments, split on
 # spaces. With no session (acquiring the device failed) every line is `not run`. HARNESS_ONLY=<regex>
 # runs just the matching lines. Needs $log and am_coverage_start; adds to pass, fail, escaped,
@@ -117,6 +127,7 @@ am_run_tools() {
       *)
         fail=$((fail + 1))
         echo "$out" | tail -8 >"$log/fail-$(printf '%s' "$line" | tr -c 'A-Za-z0-9' _).log"
+        [ -z "${HARNESS_FAIL_SHOT:-}" ] || am_fail_shot "$HARNESS_FAIL_SHOT" "$log/fail-$(printf '%s' "$line" | tr -c 'A-Za-z0-9' _)"
         ;;
     esac
     printf '%-40s %s %6d ms%s\n' "$line" "$result" "$ms" "$([ "$calls" -eq 0 ] || echo "  $calls escaped")"
