@@ -20,8 +20,8 @@
 //! The API 34 phones and Wear OS need another on x86_64 ([`YV12_COLORS_API34_X86`]): their driver imports a YV12
 //! buffer, but with U and V swapped.
 //!
-//! API 35's x86_64 `default` image has one more ([`FENCE_WAIT_API35_X86`], #4726): its Vulkan driver
-//! can wait forever on a fence that has signaled.
+//! API 35's x86_64 `default` image and API 34's x86_64 phones, Wear OS and Automotive have one more
+//! ([`FENCE_WAIT_API35_X86`], #4726): their Vulkan driver can wait forever on a fence that has signaled.
 
 use sha2::{Digest, Sha256};
 
@@ -248,20 +248,14 @@ const X86_WEAR_SWAP_AFTER: [u8; 19] = [
 pub const YV12_COLORS_API34: &str = "Vulkan: a decoded YV12 picture keeps its colors when the guest draws it (#5317)";
 
 /// API 34 x86_64 `default` r4, `google_apis` r14 and `google_apis_playstore` r14, and the Play Store images of
-/// extension levels 8, 10 (r2), 11 and 12.
+/// extension levels 8, 10 (r2), 11 and 12. Play Store r6 and level 10's r1 have an older build with the same code, and no
+/// fix: their apps can't draw at all on their ANGLE (docs/android.md).
 pub const YV12_COLORS_API34_X86: VendorFix = VendorFix {
     api: 34,
     path: "/lib64/libvulkan_enc.so",
     sha256: "898c0bbc38077e4b19d112f6c66e2970f1e015fc440fae091974b8f06e40fefb",
     edits: &[Edit { at: 0x1fc19a, before: &X86_SWAP_BEFORE, after: &X86_SWAP_AFTER }],
     what: YV12_COLORS_API34,
-};
-
-/// API 34 x86_64 `google_apis_playstore` r6, and extension level 10's r1.
-pub const YV12_COLORS_API34_PLAY_X86: VendorFix = VendorFix {
-    sha256: "2d66c05512c1e36daab38193f4032305d72079a76cbe837f25129f91e8344c98",
-    edits: &[Edit { at: 0x195b3a, before: &X86_SWAP_BEFORE, after: &X86_SWAP_AFTER }],
-    ..YV12_COLORS_API34_X86
 };
 
 /// API 34 x86_64 Wear OS r1.
@@ -316,6 +310,24 @@ pub const FENCE_WAIT_API35_X86: VendorFix = VendorFix {
     what: "Vulkan: a fence wait with no timeout ends when the fence signals (#4726)",
 };
 
+/// The same wait in API 34's x86_64 phone and Automotive images, whose driver calls it in another library. Every
+/// image in the SDK's list has this build but the two older Play Store ones [`YV12_COLORS_API34_X86`] names.
+pub const FENCE_WAIT_API34_X86: VendorFix = VendorFix {
+    api: 34,
+    path: "/lib64/libandroidemu.so",
+    sha256: "6020e5b8057b9f9338016e0968e6cc3ed3e923d021f74bf35a23f32fd1d3aae5",
+    edits: &[Edit { at: 0x1_19d2, before: &X86_DEADLINE_BEFORE, after: &X86_DEADLINE_AFTER }],
+    ..FENCE_WAIT_API35_X86
+};
+
+/// The same wait in API 34 x86_64 Wear OS r1's driver.
+pub const FENCE_WAIT_WEAR34_X86: VendorFix = VendorFix {
+    api: 34,
+    sha256: YV12_COLORS_WEAR34_X86.sha256,
+    edits: &[Edit { at: 0x17_cba5, before: &X86_DEADLINE_BEFORE, after: &X86_DEADLINE_AFTER }],
+    ..FENCE_WAIT_API35_X86
+};
+
 /// Every fix emu knows.
 pub const FIXES: &[VendorFix] = &[
     ALLOCATOR_YV12_API35,
@@ -323,8 +335,9 @@ pub const FIXES: &[VendorFix] = &[
     ALLOCATOR_YV12_API35_X86,
     ALLOCATOR_YV12_CAR34_X86,
     YV12_COLORS_API34_X86,
-    YV12_COLORS_API34_PLAY_X86,
     YV12_COLORS_WEAR34_X86,
+    FENCE_WAIT_API34_X86,
+    FENCE_WAIT_WEAR34_X86,
     FENCE_WAIT_API35_X86,
 ];
 
@@ -555,8 +568,9 @@ mod tests {
                 &ALLOCATOR_YV12_XR34,
                 &ALLOCATOR_YV12_CAR34_X86,
                 &YV12_COLORS_API34_X86,
-                &YV12_COLORS_API34_PLAY_X86,
-                &YV12_COLORS_WEAR34_X86
+                &YV12_COLORS_WEAR34_X86,
+                &FENCE_WAIT_API34_X86,
+                &FENCE_WAIT_WEAR34_X86
             ]
         );
         assert_eq!(for_api(Some(36)).count(), 0);
