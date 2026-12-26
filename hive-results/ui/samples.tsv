@@ -1,0 +1,534 @@
+1	qemu	from a completed boot until it uses less than a core, s	70.56589208000014
+1	qemu	API: tap, ms	8.700804999989487
+1	qemu	API: screenshot to a file, ms	12.57865999968999
+1	qemu	API: tap, then a screenshot, ms	22.49622499994075
+1	qemu	API: the first observe, which starts its reader, s	8.453904728999987
+1	qemu	API: observe, ms	7805.167690999951
+1	qemu	API: observe after a tap, ms	8002.077197500057
+1	qemu	API: observe with the stock tool, ms	7557.243777000167
+1	qemu	API: launch Settings, ms	7488.163790999806
+1	qemu	tap to frame: api round trip (identity), median ms	0.296204
+1	qemu	tap to frame: touch down reply (API receive + input sent), median ms	0.710128
+1	qemu	tap to frame: input sent -> first changed frame seen, median ms	125.241144
+1	qemu	tap to frame: input sent -> first changed frame seen, p90 ms	528.752107
+1	qemu	tap to frame: tap -> first changed frame seen, median ms	125.99430100000001
+1	qemu	tap to frame: tap -> first changed frame seen, p90 ms	529.542897
+1	qemu	tap to frame: taps without a frame	0
+1	qemu	Settings, the boot's first start, ms	3816
+1	qemu	Settings, cold start, ms	4093
+1	qemu	Settings, start from the background, ms	887
+1	qemu	Settings, start from the background, `am start -W` by adb, ms	1383.8849910002864
+1	qemu	the playground app (Compose), the boot's first start, ms	14235
+1	qemu	the playground app (Compose), cold start, ms	12839.5
+1	qemu	the playground app (Compose), start from the background, ms	491.0
+1	qemu	the playground app (Compose), start from the background, `am start -W` by adb, ms	1012.5298210000437
+1	qemu	launcher swipes, first run: frames a second	14.038360422311204
+1	qemu	launcher swipes, first run: frame time p50, ms	65
+1	qemu	launcher swipes, first run: frame time p90, ms	121
+1	qemu	launcher swipes, first run: frame time p99, ms	250
+1	qemu	launcher swipes, first run: janky frames, %	70.14
+1	qemu	launcher swipes, first run: host CPU, cores	2.0246008017272876
+1	qemu	launcher swipes, second run: frames a second	14.846081460086694
+1	qemu	launcher swipes, second run: frame time p50, ms	57
+1	qemu	launcher swipes, second run: frame time p90, ms	105
+1	qemu	launcher swipes, second run: frame time p99, ms	150
+1	qemu	launcher swipes, second run: janky frames, %	68.91
+1	qemu	launcher swipes, second run: host CPU, cores	1.9884518432292297
+1	qemu	scrolling Settings, first run: frames a second	23.46138496452493
+1	qemu	scrolling Settings, first run: frame time p50, ms	53
+1	qemu	scrolling Settings, first run: frame time p90, ms	73
+1	qemu	scrolling Settings, first run: frame time p99, ms	117
+1	qemu	scrolling Settings, first run: janky frames, %	63.61
+1	qemu	scrolling Settings, first run: host CPU, cores	2.195754864958568
+1	qemu	scrolling Settings, second run: frames a second	23.26911161258514
+1	qemu	scrolling Settings, second run: frame time p50, ms	48
+1	qemu	scrolling Settings, second run: frame time p90, ms	73
+1	qemu	scrolling Settings, second run: frame time p99, ms	105
+1	qemu	scrolling Settings, second run: janky frames, %	59.83
+1	qemu	scrolling Settings, second run: host CPU, cores	2.1119122622265323
+1	qemu	android-jank.sh on the launcher: frame time p50, ms	65.0
+1	qemu	android-jank.sh on the launcher: frame time p90, ms	113.0
+1	qemu	android-jank.sh on the launcher: frames in 20 swipes	257.0
+1	qemu	android-jank.sh on the launcher: janky frames, %	73.93
+1	qemu	the guest's clock against the host's, %	99.98803534595196
+1	qemu	the host's own other guests took, s of CPU	1.3799999999999955
+1	qemu	to stop, s	10.503566819999833
+1	soft	from a completed boot until it uses less than a core, s	40.25777568500007
+1	soft	API: tap, ms	9.130024499881984
+1	soft	API: screenshot to a file, ms	7.862425999974221
+1	soft	API: tap, then a screenshot, ms	17.68976199991812
+1	soft	API: the first observe, which starts its reader, s	7.601771827999983
+1	soft	API: observe, ms	7210.296621999987
+1	soft	API: observe after a tap, ms	6961.452145499834
+1	soft	API: observe with the stock tool, ms	6564.149359000112
+1	soft	API: launch Settings, ms	5672.910077999859
+1	soft	tap to frame: api round trip (identity), median ms	0.208771
+1	soft	tap to frame: touch down reply (API receive + input sent), median ms	0.45928199999999997
+1	soft	tap to frame: input sent -> first changed frame seen, median ms	66.307877
+1	soft	tap to frame: input sent -> first changed frame seen, p90 ms	69.329854
+1	soft	tap to frame: tap -> first changed frame seen, median ms	66.937978
+1	soft	tap to frame: tap -> first changed frame seen, p90 ms	69.928759
+1	soft	tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms	5.035974
+1	soft	tap to frame: guest kernel event -> SurfaceFlinger present, median ms	51.60315000000537
+1	soft	tap to frame: host: tap -> kernel + present -> seen, median ms	15.711630999991186
+1	soft	tap to frame: taps without a frame	0
+1	soft	Settings, the boot's first start, ms	3452
+1	soft	Settings, cold start, ms	2548
+1	soft	Settings, start from the background, ms	461
+1	soft	Settings, start from the background, `am start -W` by adb, ms	958.8652679999541
+1	soft	the playground app (Compose), the boot's first start, ms	10191
+1	soft	the playground app (Compose), cold start, ms	8833.0
+1	soft	the playground app (Compose), start from the background, ms	321.5
+1	soft	the playground app (Compose), start from the background, `am start -W` by adb, ms	858.1787329997042
+1	soft	launcher swipes, first run: frames a second	18.692249225827922
+1	soft	launcher swipes, first run: frame time p50, ms	38
+1	soft	launcher swipes, first run: frame time p90, ms	81
+1	soft	launcher swipes, first run: frame time p99, ms	200
+1	soft	launcher swipes, first run: janky frames, %	47.94
+1	soft	launcher swipes, first run: host CPU, cores	1.863455709858773
+1	soft	launcher swipes, second run: frames a second	18.84555496703448
+1	soft	launcher swipes, second run: frame time p50, ms	40
+1	soft	launcher swipes, second run: frame time p90, ms	81
+1	soft	launcher swipes, second run: frame time p99, ms	150
+1	soft	launcher swipes, second run: janky frames, %	47.14
+1	soft	launcher swipes, second run: host CPU, cores	1.6934077248949546
+1	soft	scrolling Settings, first run: frames a second	33.76909819304996
+1	soft	scrolling Settings, first run: frame time p50, ms	32
+1	soft	scrolling Settings, first run: frame time p90, ms	42
+1	soft	scrolling Settings, first run: frame time p99, ms	65
+1	soft	scrolling Settings, first run: janky frames, %	17.77
+1	soft	scrolling Settings, first run: host CPU, cores	1.9299924229239742
+1	soft	scrolling Settings, second run: frames a second	35.692050098663685
+1	soft	scrolling Settings, second run: frame time p50, ms	28
+1	soft	scrolling Settings, second run: frame time p90, ms	40
+1	soft	scrolling Settings, second run: frame time p99, ms	57
+1	soft	scrolling Settings, second run: janky frames, %	13.36
+1	soft	scrolling Settings, second run: host CPU, cores	1.8999862875797298
+1	soft	android-jank.sh on the launcher: frame time p50, ms	44.0
+1	soft	android-jank.sh on the launcher: frame time p90, ms	93.0
+1	soft	android-jank.sh on the launcher: frames in 20 swipes	292.0
+1	soft	android-jank.sh on the launcher: janky frames, %	59.25
+1	soft	the guest's clock against the host's, %	99.98529611977948
+1	soft	the host's own other guests took, s of CPU	13.0
+1	soft	to stop, s	0.1673240629997963
+1	soft	all vCPUs' counters at the end of oft-1: blocks, thousands	28698.919
+1	soft	all vCPUs' counters at the end of oft-1: lookups, thousands	163674.249
+1	soft	all vCPUs' counters at the end of oft-1: entries, thousands	303731.664
+1	soft-copies	from a completed boot until it uses less than a core, s	85.92558636700005
+1	soft-copies	API: tap, ms	9.048755000094388
+1	soft-copies	API: screenshot to a file, ms	11.30351099982363
+1	soft-copies	API: tap, then a screenshot, ms	23.61292900013723
+1	soft-copies	API: the first observe, which starts its reader, s	10.01152076499966
+1	soft-copies	API: observe, ms	6732.733765000376
+1	soft-copies	API: observe after a tap, ms	6588.20913100044
+1	soft-copies	API: observe with the stock tool, ms	6179.7252939995815
+1	soft-copies	API: launch Settings, ms	8484.0541880003
+1	soft-copies	tap to frame: api round trip (identity), median ms	0.209613
+1	soft-copies	tap to frame: touch down reply (API receive + input sent), median ms	0.433889
+1	soft-copies	tap to frame: input sent -> first changed frame seen, median ms	66.01740399999998
+1	soft-copies	tap to frame: input sent -> first changed frame seen, p90 ms	72.12849800000001
+1	soft-copies	tap to frame: tap -> first changed frame seen, median ms	66.429479
+1	soft-copies	tap to frame: tap -> first changed frame seen, p90 ms	72.5258
+1	soft-copies	tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms	4.5808539999999995
+1	soft-copies	tap to frame: guest kernel event -> SurfaceFlinger present, median ms	51.06802799991783
+1	soft-copies	tap to frame: host: tap -> kernel + present -> seen, median ms	15.852035999923075
+1	soft-copies	tap to frame: taps without a frame	0
+1	soft-copies	Settings, the boot's first start, ms	8880
+1	soft-copies	Settings, cold start, ms	5555
+1	soft-copies	Settings, start from the background, ms	817
+1	soft-copies	Settings, start from the background, `am start -W` by adb, ms	1827.7796610000223
+1	soft-copies	the playground app (Compose), the boot's first start, ms	14918
+1	soft-copies	the playground app (Compose), cold start, ms	12342.5
+1	soft-copies	the playground app (Compose), start from the background, ms	456.5
+1	soft-copies	the playground app (Compose), start from the background, `am start -W` by adb, ms	974.5162164999783
+1	soft-copies	launcher swipes, first run: frames a second	17.423002084582176
+1	soft-copies	launcher swipes, first run: frame time p50, ms	42
+1	soft-copies	launcher swipes, first run: frame time p90, ms	93
+1	soft-copies	launcher swipes, first run: frame time p99, ms	250
+1	soft-copies	launcher swipes, first run: janky frames, %	51.21
+1	soft-copies	launcher swipes, first run: host CPU, cores	1.765761646143861
+1	soft-copies	launcher swipes, second run: frames a second	19.269153809712325
+1	soft-copies	launcher swipes, second run: frame time p50, ms	40
+1	soft-copies	launcher swipes, second run: frame time p90, ms	81
+1	soft-copies	launcher swipes, second run: frame time p99, ms	150
+1	soft-copies	launcher swipes, second run: janky frames, %	47.31
+1	soft-copies	launcher swipes, second run: host CPU, cores	1.7292238628436465
+1	soft-copies	scrolling Settings, first run: frames a second	37.57679074591824
+1	soft-copies	scrolling Settings, first run: frame time p50, ms	23
+1	soft-copies	scrolling Settings, first run: frame time p90, ms	34
+1	soft-copies	scrolling Settings, first run: frame time p99, ms	57
+1	soft-copies	scrolling Settings, first run: janky frames, %	8.09
+1	soft-copies	scrolling Settings, first run: host CPU, cores	1.8469165727932375
+1	soft-copies	scrolling Settings, second run: frames a second	38.30754732541154
+1	soft-copies	scrolling Settings, second run: frame time p50, ms	22
+1	soft-copies	scrolling Settings, second run: frame time p90, ms	30
+1	soft-copies	scrolling Settings, second run: frame time p99, ms	44
+1	soft-copies	scrolling Settings, second run: janky frames, %	4.92
+1	soft-copies	scrolling Settings, second run: host CPU, cores	1.7430703260920166
+1	soft-copies	android-jank.sh on the launcher: frame time p50, ms	46.0
+1	soft-copies	android-jank.sh on the launcher: frame time p90, ms	113.0
+1	soft-copies	android-jank.sh on the launcher: frames in 20 swipes	283.0
+1	soft-copies	android-jank.sh on the launcher: janky frames, %	61.13
+1	soft-copies	the guest's clock against the host's, %	99.98728297595332
+1	soft-copies	the host's own other guests took, s of CPU	285.8
+1	soft-copies	to stop, s	0.11869599700003164
+1	soft-copies	all vCPUs' counters at the end of ies-1: blocks, thousands	28782.971
+1	soft-copies	all vCPUs' counters at the end of ies-1: copied, thousands	17057.826
+1	soft-copies	all vCPUs' counters at the end of ies-1: lookups, thousands	204525.314
+1	soft-copies	all vCPUs' counters at the end of ies-1: entries, thousands	350925.935
+2	soft	from a completed boot until it uses less than a core, s	50.46963940099977
+2	soft	API: tap, ms	8.715422999557632
+2	soft	API: screenshot to a file, ms	7.446131000051537
+2	soft	API: tap, then a screenshot, ms	16.97030300010738
+2	soft	API: the first observe, which starts its reader, s	7.715303354999378
+2	soft	API: observe, ms	7832.887475000462
+2	soft	API: observe after a tap, ms	10395.866044500053
+2	soft	API: observe with the stock tool, ms	6162.375069999143
+2	soft	API: launch Settings, ms	7521.788074999677
+2	soft	tap to frame: api round trip (identity), median ms	0.22555
+2	soft	tap to frame: touch down reply (API receive + input sent), median ms	0.466412
+2	soft	tap to frame: input sent -> first changed frame seen, median ms	114.112462
+2	soft	tap to frame: input sent -> first changed frame seen, p90 ms	497.068203
+2	soft	tap to frame: tap -> first changed frame seen, median ms	114.576719
+2	soft	tap to frame: tap -> first changed frame seen, p90 ms	497.488944
+2	soft	tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms	14.583151
+2	soft	tap to frame: guest kernel event -> SurfaceFlinger present, median ms	91.97942999998077
+2	soft	tap to frame: host: tap -> kernel + present -> seen, median ms	15.13413400001373
+2	soft	tap to frame: taps without a frame	0
+2	soft	Settings, the boot's first start, ms	5872
+2	soft	Settings, cold start, ms	3330
+2	soft	Settings, start from the background, ms	614
+2	soft	Settings, start from the background, `am start -W` by adb, ms	1215.8893739997438
+2	soft	the playground app (Compose), the boot's first start, ms	10923
+2	soft	the playground app (Compose), cold start, ms	9593.5
+2	soft	the playground app (Compose), start from the background, ms	381.5
+2	soft	the playground app (Compose), start from the background, `am start -W` by adb, ms	948.6313000002156
+2	soft	launcher swipes, first run: frames a second	19.269133206645336
+2	soft	launcher swipes, first run: frame time p50, ms	36
+2	soft	launcher swipes, first run: frame time p90, ms	77
+2	soft	launcher swipes, first run: frame time p99, ms	200
+2	soft	launcher swipes, first run: janky frames, %	43.51
+2	soft	launcher swipes, first run: host CPU, cores	1.7507603664001903
+2	soft	launcher swipes, second run: frames a second	19.538355766821553
+2	soft	launcher swipes, second run: frame time p50, ms	38
+2	soft	launcher swipes, second run: frame time p90, ms	81
+2	soft	launcher swipes, second run: frame time p99, ms	150
+2	soft	launcher swipes, second run: janky frames, %	45.67
+2	soft	launcher swipes, second run: host CPU, cores	1.662298693389819
+2	soft	scrolling Settings, first run: frames a second	30.11526197561298
+2	soft	scrolling Settings, first run: frame time p50, ms	34
+2	soft	scrolling Settings, first run: frame time p90, ms	53
+2	soft	scrolling Settings, first run: frame time p99, ms	89
+2	soft	scrolling Settings, first run: janky frames, %	31.93
+2	soft	scrolling Settings, first run: host CPU, cores	1.863069336013658
+2	soft	scrolling Settings, second run: frames a second	32.57677367357425
+2	soft	scrolling Settings, second run: frame time p50, ms	32
+2	soft	scrolling Settings, second run: frame time p90, ms	48
+2	soft	scrolling Settings, second run: frame time p99, ms	69
+2	soft	scrolling Settings, second run: janky frames, %	25.03
+2	soft	scrolling Settings, second run: host CPU, cores	1.846145379376109
+2	soft	android-jank.sh on the launcher: frame time p50, ms	46.0
+2	soft	android-jank.sh on the launcher: frame time p90, ms	113.0
+2	soft	android-jank.sh on the launcher: frames in 20 swipes	264.0
+2	soft	android-jank.sh on the launcher: janky frames, %	62.12
+2	soft	the guest's clock against the host's, %	99.98979139330756
+2	soft	the host's own other guests took, s of CPU	126.19999999999999
+2	soft	to stop, s	0.1687563229997977
+2	soft	all vCPUs' counters at the end of oft-2: blocks, thousands	28714.902
+2	soft	all vCPUs' counters at the end of oft-2: lookups, thousands	183939.317
+2	soft	all vCPUs' counters at the end of oft-2: entries, thousands	326718.599
+2	soft-copies	from a completed boot until it uses less than a core, s	55.46091106099993
+2	soft-copies	API: tap, ms	8.746219999920868
+2	soft-copies	API: screenshot to a file, ms	19.72535249979046
+2	soft-copies	API: tap, then a screenshot, ms	30.096107499957725
+2	soft-copies	API: the first observe, which starts its reader, s	13.205352639999546
+2	soft-copies	API: observe, ms	8184.167467999941
+2	soft-copies	API: observe after a tap, ms	6774.858625999968
+2	soft-copies	API: observe with the stock tool, ms	6029.520410999794
+2	soft-copies	API: launch Settings, ms	9471.690088999821
+2	soft-copies	tap to frame: api round trip (identity), median ms	0.22039
+2	soft-copies	tap to frame: touch down reply (API receive + input sent), median ms	0.45247
+2	soft-copies	tap to frame: input sent -> first changed frame seen, median ms	65.649824
+2	soft-copies	tap to frame: input sent -> first changed frame seen, p90 ms	68.618144
+2	soft-copies	tap to frame: tap -> first changed frame seen, median ms	66.134279
+2	soft-copies	tap to frame: tap -> first changed frame seen, p90 ms	69.209087
+2	soft-copies	tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms	4.279059
+2	soft-copies	tap to frame: guest kernel event -> SurfaceFlinger present, median ms	51.243621000025996
+2	soft-copies	tap to frame: host: tap -> kernel + present -> seen, median ms	14.995746999976006
+2	soft-copies	tap to frame: taps without a frame	0
+2	soft-copies	Settings, the boot's first start, ms	4258
+2	soft-copies	Settings, cold start, ms	3262
+2	soft-copies	Settings, start from the background, ms	530
+2	soft-copies	Settings, start from the background, `am start -W` by adb, ms	1060.7310619998316
+2	soft-copies	the playground app (Compose), the boot's first start, ms	12245
+2	soft-copies	the playground app (Compose), cold start, ms	9530.5
+2	soft-copies	the playground app (Compose), start from the background, ms	427.0
+2	soft-copies	the playground app (Compose), start from the background, `am start -W` by adb, ms	919.1606529998353
+2	soft-copies	launcher swipes, first run: frames a second	22.115298445675958
+2	soft-copies	launcher swipes, first run: frame time p50, ms	30
+2	soft-copies	launcher swipes, first run: frame time p90, ms	65
+2	soft-copies	launcher swipes, first run: frame time p99, ms	150
+2	soft-copies	launcher swipes, first run: janky frames, %	28.35
+2	soft-copies	launcher swipes, first run: host CPU, cores	1.672301176379115
+2	soft-copies	launcher swipes, second run: frames a second	22.61530173378301
+2	soft-copies	launcher swipes, second run: frame time p50, ms	30
+2	soft-copies	launcher swipes, second run: frame time p90, ms	61
+2	soft-copies	launcher swipes, second run: frame time p99, ms	113
+2	soft-copies	launcher swipes, second run: janky frames, %	30.95
+2	soft-copies	launcher swipes, second run: host CPU, cores	1.6561477766270327
+2	soft-copies	scrolling Settings, first run: frames a second	36.884354345528685
+2	soft-copies	scrolling Settings, first run: frame time p50, ms	24
+2	soft-copies	scrolling Settings, first run: frame time p90, ms	36
+2	soft-copies	scrolling Settings, first run: frame time p99, ms	57
+2	soft-copies	scrolling Settings, first run: janky frames, %	8.55
+2	soft-copies	scrolling Settings, first run: host CPU, cores	1.9061403559587067
+2	soft-copies	scrolling Settings, second run: frames a second	36.65364626882546
+2	soft-copies	scrolling Settings, second run: frame time p50, ms	22
+2	soft-copies	scrolling Settings, second run: frame time p90, ms	36
+2	soft-copies	scrolling Settings, second run: frame time p99, ms	61
+2	soft-copies	scrolling Settings, second run: janky frames, %	8.92
+2	soft-copies	scrolling Settings, second run: host CPU, cores	1.760375015450305
+2	soft-copies	android-jank.sh on the launcher: frame time p50, ms	44.0
+2	soft-copies	android-jank.sh on the launcher: frame time p90, ms	93.0
+2	soft-copies	android-jank.sh on the launcher: frames in 20 swipes	296.0
+2	soft-copies	android-jank.sh on the launcher: janky frames, %	54.39
+2	soft-copies	the guest's clock against the host's, %	99.97391428159656
+2	soft-copies	the host's own other guests took, s of CPU	82.03999999999996
+2	soft-copies	to stop, s	0.1677567850001651
+2	soft-copies	all vCPUs' counters at the end of ies-2: blocks, thousands	28752.048
+2	soft-copies	all vCPUs' counters at the end of ies-2: copied, thousands	17073.266
+2	soft-copies	all vCPUs' counters at the end of ies-2: lookups, thousands	181408.86
+2	soft-copies	all vCPUs' counters at the end of ies-2: entries, thousands	323408.429
+2	qemu	from a completed boot until it uses less than a core, s	75.54976754200015
+2	qemu	API: tap, ms	8.70055150016924
+2	qemu	API: screenshot to a file, ms	11.73551400006545
+2	qemu	API: tap, then a screenshot, ms	24.242052999852604
+2	qemu	API: the first observe, which starts its reader, s	11.229131826999946
+2	qemu	API: observe, ms	7901.321000999815
+2	qemu	API: observe after a tap, ms	7709.896670499802
+2	qemu	API: observe with the stock tool, ms	7468.885286999466
+2	qemu	API: launch Settings, ms	7949.065056000109
+2	qemu	tap to frame: api round trip (identity), median ms	0.19249100000000002
+2	qemu	tap to frame: touch down reply (API receive + input sent), median ms	0.416105
+2	qemu	tap to frame: input sent -> first changed frame seen, median ms	92.34911699999999
+2	qemu	tap to frame: input sent -> first changed frame seen, p90 ms	109.88689199999999
+2	qemu	tap to frame: tap -> first changed frame seen, median ms	92.739807
+2	qemu	tap to frame: tap -> first changed frame seen, p90 ms	110.2879
+2	qemu	tap to frame: taps without a frame	0
+2	qemu	Settings, the boot's first start, ms	5630
+2	qemu	Settings, cold start, ms	5385
+2	qemu	Settings, start from the background, ms	969
+2	qemu	Settings, start from the background, `am start -W` by adb, ms	1601.5852339996854
+2	qemu	the playground app (Compose), the boot's first start, ms	22286
+2	qemu	the playground app (Compose), cold start, ms	18063.5
+2	qemu	the playground app (Compose), start from the background, ms	939.0
+2	qemu	the playground app (Compose), start from the background, `am start -W` by adb, ms	2160.7387919993926
+2	qemu	launcher swipes, first run: frames a second	8.538423909955716
+2	qemu	launcher swipes, first run: frame time p50, ms	133
+2	qemu	launcher swipes, first run: frame time p90, ms	300
+2	qemu	launcher swipes, first run: frame time p99, ms	650
+2	qemu	launcher swipes, first run: janky frames, %	92.34
+2	qemu	launcher swipes, first run: host CPU, cores	2.3530665532031136
+2	qemu	launcher swipes, second run: frames a second	11.153792524695966
+2	qemu	launcher swipes, second run: frame time p50, ms	93
+2	qemu	launcher swipes, second run: frame time p90, ms	150
+2	qemu	launcher swipes, second run: frame time p99, ms	250
+2	qemu	launcher swipes, second run: janky frames, %	88.97
+2	qemu	launcher swipes, second run: host CPU, cores	2.1892202431230867
+2	qemu	scrolling Settings, first run: frames a second	24.576794511930363
+2	qemu	scrolling Settings, first run: frame time p50, ms	48
+2	qemu	scrolling Settings, first run: frame time p90, ms	69
+2	qemu	scrolling Settings, first run: frame time p99, ms	89
+2	qemu	scrolling Settings, first run: janky frames, %	60.56
+2	qemu	scrolling Settings, first run: host CPU, cores	2.133450378054426
+2	qemu	scrolling Settings, second run: frames a second	21.269126747658206
+2	qemu	scrolling Settings, second run: frame time p50, ms	61
+2	qemu	scrolling Settings, second run: frame time p90, ms	81
+2	qemu	scrolling Settings, second run: frame time p99, ms	113
+2	qemu	scrolling Settings, second run: janky frames, %	80.83
+2	qemu	scrolling Settings, second run: host CPU, cores	2.105758932069235
+2	qemu	android-jank.sh on the launcher: frame time p50, ms	97.0
+2	qemu	android-jank.sh on the launcher: frame time p90, ms	200.0
+2	qemu	android-jank.sh on the launcher: frames in 20 swipes	223.0
+2	qemu	android-jank.sh on the launcher: janky frames, %	88.79
+2	qemu	the guest's clock against the host's, %	99.97712605044629
+2	qemu	the host's own other guests took, s of CPU	85.58000000000004
+2	qemu	to stop, s	10.499509608000153
+3	soft-copies	from a completed boot until it uses less than a core, s	55.57362613999976
+3	soft-copies	API: tap, ms	8.77885799991418
+3	soft-copies	API: screenshot to a file, ms	7.653567000033945
+3	soft-copies	API: tap, then a screenshot, ms	17.263588500100013
+3	soft-copies	API: the first observe, which starts its reader, s	7.684318464999706
+3	soft-copies	API: observe, ms	6838.452527999834
+3	soft-copies	API: observe after a tap, ms	7051.5516065001975
+3	soft-copies	API: observe with the stock tool, ms	6236.4738819997
+3	soft-copies	API: launch Settings, ms	6288.195228999939
+3	soft-copies	tap to frame: api round trip (identity), median ms	0.217566
+3	soft-copies	tap to frame: touch down reply (API receive + input sent), median ms	0.448095
+3	soft-copies	tap to frame: input sent -> first changed frame seen, median ms	65.610076
+3	soft-copies	tap to frame: input sent -> first changed frame seen, p90 ms	70.568591
+3	soft-copies	tap to frame: tap -> first changed frame seen, median ms	66.06488
+3	soft-copies	tap to frame: tap -> first changed frame seen, p90 ms	71.160904
+3	soft-copies	tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms	4.560759
+3	soft-copies	tap to frame: guest kernel event -> SurfaceFlinger present, median ms	51.51908999999932
+3	soft-copies	tap to frame: host: tap -> kernel + present -> seen, median ms	14.755414000019286
+3	soft-copies	tap to frame: taps without a frame	0
+3	soft-copies	Settings, the boot's first start, ms	4657
+3	soft-copies	Settings, cold start, ms	3303
+3	soft-copies	Settings, start from the background, ms	568
+3	soft-copies	Settings, start from the background, `am start -W` by adb, ms	1122.706682000171
+3	soft-copies	the playground app (Compose), the boot's first start, ms	13225
+3	soft-copies	the playground app (Compose), cold start, ms	11228.5
+3	soft-copies	the playground app (Compose), start from the background, ms	602.5
+3	soft-copies	the playground app (Compose), start from the background, `am start -W` by adb, ms	1290.2038759998504
+3	soft-copies	launcher swipes, first run: frames a second	19.230690483310948
+3	soft-copies	launcher swipes, first run: frame time p50, ms	32
+3	soft-copies	launcher swipes, first run: frame time p90, ms	81
+3	soft-copies	launcher swipes, first run: frame time p99, ms	300
+3	soft-copies	launcher swipes, first run: janky frames, %	36.6
+3	soft-copies	launcher swipes, first run: host CPU, cores	1.7438390130266335
+3	soft-copies	launcher swipes, second run: frames a second	18.345977721239553
+3	soft-copies	launcher swipes, second run: frame time p50, ms	42
+3	soft-copies	launcher swipes, second run: frame time p90, ms	93
+3	soft-copies	launcher swipes, second run: frame time p99, ms	150
+3	soft-copies	launcher swipes, second run: janky frames, %	49.27
+3	soft-copies	launcher swipes, second run: host CPU, cores	1.715752759212777
+3	soft-copies	scrolling Settings, first run: frames a second	35.038257083494074
+3	soft-copies	scrolling Settings, first run: frame time p50, ms	25
+3	soft-copies	scrolling Settings, first run: frame time p90, ms	42
+3	soft-copies	scrolling Settings, first run: frame time p99, ms	61
+3	soft-copies	scrolling Settings, first run: janky frames, %	14.05
+3	soft-copies	scrolling Settings, first run: host CPU, cores	1.8011433361361415
+3	soft-copies	scrolling Settings, second run: frames a second	38.15366414619261
+3	soft-copies	scrolling Settings, second run: frame time p50, ms	21
+3	soft-copies	scrolling Settings, second run: frame time p90, ms	31
+3	soft-copies	scrolling Settings, second run: frame time p99, ms	44
+3	soft-copies	scrolling Settings, second run: janky frames, %	4.74
+3	soft-copies	scrolling Settings, second run: host CPU, cores	1.7607608312627991
+3	soft-copies	android-jank.sh on the launcher: frame time p50, ms	34.0
+3	soft-copies	android-jank.sh on the launcher: frame time p90, ms	73.0
+3	soft-copies	android-jank.sh on the launcher: frames in 20 swipes	334.0
+3	soft-copies	android-jank.sh on the launcher: janky frames, %	44.61
+3	soft-copies	the guest's clock against the host's, %	99.99403957254113
+3	soft-copies	the host's own other guests took, s of CPU	47.25999999999999
+3	soft-copies	to stop, s	0.117584228000851
+3	soft-copies	all vCPUs' counters at the end of ies-3: blocks, thousands	28563.477
+3	soft-copies	all vCPUs' counters at the end of ies-3: copied, thousands	17046.581
+3	soft-copies	all vCPUs' counters at the end of ies-3: lookups, thousands	170476.147
+3	soft-copies	all vCPUs' counters at the end of ies-3: entries, thousands	312020.611
+3	qemu	from a completed boot until it uses less than a core, s	70.45575127800112
+3	qemu	API: tap, ms	9.080333999918366
+3	qemu	API: screenshot to a file, ms	12.524580000899732
+3	qemu	API: tap, then a screenshot, ms	18.399640500319947
+3	qemu	API: the first observe, which starts its reader, s	9.26772029499989
+3	qemu	API: observe, ms	7662.443727998834
+3	qemu	API: observe after a tap, ms	8086.647502500455
+3	qemu	API: observe with the stock tool, ms	7067.610923999382
+3	qemu	API: launch Settings, ms	6604.134763998445
+3	qemu	tap to frame: api round trip (identity), median ms	0.27798500000000004
+3	qemu	tap to frame: touch down reply (API receive + input sent), median ms	0.660682
+3	qemu	tap to frame: input sent -> first changed frame seen, median ms	101.121642
+3	qemu	tap to frame: input sent -> first changed frame seen, p90 ms	116.982389
+3	qemu	tap to frame: tap -> first changed frame seen, median ms	101.70225099999999
+3	qemu	tap to frame: tap -> first changed frame seen, p90 ms	117.69651999999999
+3	qemu	tap to frame: taps without a frame	0
+3	qemu	Settings, the boot's first start, ms	3963
+3	qemu	Settings, cold start, ms	4625
+3	qemu	Settings, start from the background, ms	1282
+3	qemu	Settings, start from the background, `am start -W` by adb, ms	2046.9299310007045
+3	qemu	the playground app (Compose), the boot's first start, ms	18224
+3	qemu	the playground app (Compose), cold start, ms	14544.0
+3	qemu	the playground app (Compose), start from the background, ms	546.5
+3	qemu	the playground app (Compose), start from the background, `am start -W` by adb, ms	1043.7042719995588
+3	qemu	launcher swipes, first run: frames a second	16.038396293032182
+3	qemu	launcher swipes, first run: frame time p50, ms	53
+3	qemu	launcher swipes, first run: frame time p90, ms	101
+3	qemu	launcher swipes, first run: frame time p99, ms	200
+3	qemu	launcher swipes, first run: janky frames, %	60.19
+3	qemu	launcher swipes, first run: host CPU, cores	1.9826842419803645
+3	qemu	launcher swipes, second run: frames a second	15.922990607607137
+3	qemu	launcher swipes, second run: frame time p50, ms	57
+3	qemu	launcher swipes, second run: frame time p90, ms	101
+3	qemu	launcher swipes, second run: frame time p99, ms	150
+3	qemu	launcher swipes, second run: janky frames, %	64.01
+3	qemu	launcher swipes, second run: host CPU, cores	1.9234511118029778
+3	qemu	scrolling Settings, first run: frames a second	24.30758664074355
+3	qemu	scrolling Settings, first run: frame time p50, ms	48
+3	qemu	scrolling Settings, first run: frame time p90, ms	73
+3	qemu	scrolling Settings, first run: frame time p99, ms	97
+3	qemu	scrolling Settings, first run: janky frames, %	64.24
+3	qemu	scrolling Settings, first run: host CPU, cores	2.1734520902981296
+3	qemu	scrolling Settings, second run: frames a second	23.65375911347074
+3	qemu	scrolling Settings, second run: frame time p50, ms	53
+3	qemu	scrolling Settings, second run: frame time p90, ms	69
+3	qemu	scrolling Settings, second run: frame time p99, ms	89
+3	qemu	scrolling Settings, second run: janky frames, %	69.43
+3	qemu	scrolling Settings, second run: host CPU, cores	2.0934538350344942
+3	qemu	android-jank.sh on the launcher: frame time p50, ms	73.0
+3	qemu	android-jank.sh on the launcher: frame time p90, ms	150.0
+3	qemu	android-jank.sh on the launcher: frames in 20 swipes	244.0
+3	qemu	android-jank.sh on the launcher: janky frames, %	80.74
+3	qemu	the guest's clock against the host's, %	99.98787364186919
+3	qemu	the host's own other guests took, s of CPU	2.340000000000032
+3	qemu	to stop, s	10.348729557001207
+3	soft	from a completed boot until it uses less than a core, s	45.340796954000325
+3	soft	API: tap, ms	8.742961500502133
+3	soft	API: screenshot to a file, ms	11.276395000095363
+3	soft	API: tap, then a screenshot, ms	29.348584001127165
+3	soft	API: the first observe, which starts its reader, s	11.446521957999721
+3	soft	API: observe, ms	7262.396861000525
+3	soft	API: observe after a tap, ms	7591.705275499407
+3	soft	API: observe with the stock tool, ms	7082.618533999266
+3	soft	API: launch Settings, ms	6827.118192999478
+3	soft	tap to frame: api round trip (identity), median ms	0.195761
+3	soft	tap to frame: touch down reply (API receive + input sent), median ms	0.406237
+3	soft	tap to frame: input sent -> first changed frame seen, median ms	65.67921400000002
+3	soft	tap to frame: input sent -> first changed frame seen, p90 ms	67.196305
+3	soft	tap to frame: tap -> first changed frame seen, median ms	66.142072
+3	soft	tap to frame: tap -> first changed frame seen, p90 ms	67.602542
+3	soft	tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms	6.229929
+3	soft	tap to frame: guest kernel event -> SurfaceFlinger present, median ms	52.115287999981774
+3	soft	tap to frame: host: tap -> kernel + present -> seen, median ms	14.131993999989731
+3	soft	tap to frame: taps without a frame	0
+3	soft	Settings, the boot's first start, ms	3757
+3	soft	Settings, cold start, ms	3839
+3	soft	Settings, start from the background, ms	661
+3	soft	Settings, start from the background, `am start -W` by adb, ms	1556.5836020014103
+3	soft	the playground app (Compose), the boot's first start, ms	17404
+3	soft	the playground app (Compose), cold start, ms	9205.0
+3	soft	the playground app (Compose), start from the background, ms	387.5
+3	soft	the playground app (Compose), start from the background, `am start -W` by adb, ms	949.9599575001412
+3	soft	launcher swipes, first run: frames a second	19.461397093201175
+3	soft	launcher swipes, first run: frame time p50, ms	36
+3	soft	launcher swipes, first run: frame time p90, ms	73
+3	soft	launcher swipes, first run: frame time p99, ms	150
+3	soft	launcher swipes, first run: janky frames, %	41.11
+3	soft	launcher swipes, first run: host CPU, cores	1.7469103872988119
+3	soft	launcher swipes, second run: frames a second	20.92296761264206
+3	soft	launcher swipes, second run: frame time p50, ms	34
+3	soft	launcher swipes, second run: frame time p90, ms	65
+3	soft	launcher swipes, second run: frame time p99, ms	125
+3	soft	launcher swipes, second run: janky frames, %	36.4
+3	soft	launcher swipes, second run: host CPU, cores	1.6553759670002086
+3	soft	scrolling Settings, first run: frames a second	32.884462121518816
+3	soft	scrolling Settings, first run: frame time p50, ms	31
+3	soft	scrolling Settings, first run: frame time p90, ms	48
+3	soft	scrolling Settings, first run: frame time p99, ms	65
+3	soft	scrolling Settings, first run: janky frames, %	20.47
+3	soft	scrolling Settings, first run: host CPU, cores	1.884606601116283
+3	soft	scrolling Settings, second run: frames a second	27.153751092740492
+3	soft	scrolling Settings, second run: frame time p50, ms	42
+3	soft	scrolling Settings, second run: frame time p90, ms	61
+3	soft	scrolling Settings, second run: frame time p99, ms	77
+3	soft	scrolling Settings, second run: janky frames, %	48.16
+3	soft	scrolling Settings, second run: host CPU, cores	1.7442246629685254
+3	soft	android-jank.sh on the launcher: frame time p50, ms	57.0
+3	soft	android-jank.sh on the launcher: frame time p90, ms	129.0
+3	soft	android-jank.sh on the launcher: frames in 20 swipes	247.0
+3	soft	android-jank.sh on the launcher: janky frames, %	65.18
+3	soft	the guest's clock against the host's, %	99.98944564962363
+3	soft	the host's own other guests took, s of CPU	59.00999999999999
+3	soft	to stop, s	0.16674571099974855
+3	soft	all vCPUs' counters at the end of oft-3: blocks, thousands	28801.603
+3	soft	all vCPUs' counters at the end of oft-3: lookups, thousands	173251.249
+3	soft	all vCPUs' counters at the end of oft-3: entries, thousands	315188.848

@@ -1,0 +1,9 @@
+1	qemu	tap to frame: tap -> first changed frame seen, median ms	125.99430100000001	
+2	qemu	tap to frame: tap -> first changed frame seen, median ms	92.739807	
+3	qemu	tap to frame: tap -> first changed frame seen, median ms	101.70225099999999	
+1	soft	tap to frame: tap -> first changed frame seen, median ms	66.937978	
+2	soft	tap to frame: tap -> first changed frame seen, median ms	114.576719	
+3	soft	tap to frame: tap -> first changed frame seen, median ms	66.142072	
+1	soft-copies	tap to frame: tap -> first changed frame seen, median ms	66.429479	
+2	soft-copies	tap to frame: tap -> first changed frame seen, median ms	66.134279	
+3	soft-copies	tap to frame: tap -> first changed frame seen, median ms	66.06488	

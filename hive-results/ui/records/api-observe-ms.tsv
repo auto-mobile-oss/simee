@@ -1,0 +1,9 @@
+1	qemu	API: observe, ms	7805.167690999951	
+2	qemu	API: observe, ms	7901.321000999815	
+3	qemu	API: observe, ms	7662.443727998834	
+1	soft	API: observe, ms	7210.296621999987	
+2	soft	API: observe, ms	7832.887475000462	
+3	soft	API: observe, ms	7262.396861000525	
+1	soft-copies	API: observe, ms	6732.733765000376	
+2	soft-copies	API: observe, ms	8184.167467999941	
+3	soft-copies	API: observe, ms	6838.452527999834	

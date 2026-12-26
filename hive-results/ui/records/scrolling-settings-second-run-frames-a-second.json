@@ -1,0 +1,196 @@
+{
+ "benchmark": "x86-use-ui",
+ "args": "ui",
+ "note": "qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held; soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held; soft-copies: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held. The disk of the second boots: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it. The builds: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28 copies = 8e9917b36b86864af40f7126645dbec59caa2483",
+ "host_start": {
+  "date": "2026-12-26T16:53:32Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "kvm": false,
+  "load1": 2.57,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "1e3f31597"
+ },
+ "host_end": {
+  "date": "2026-12-26T19:04:22Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "kvm": false,
+  "load1": 1.58,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "1e3f31597"
+ },
+ "record": {
+  "bench": "x86-use-ui",
+  "bench_version": "x86-use.py@b0353b94be93",
+  "rounds": 3,
+  "args": "ui",
+  "date": "2026-12-26T16:53:32Z",
+  "commit": "1e3f31597",
+  "model": "x86_64",
+  "chip": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "cores": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "kvm": false,
+  "load1_start": 2.57,
+  "load1_end": 1.58,
+  "load_source": "loadavg",
+  "thermal_start": "unavailable",
+  "thermal_end": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "steal: 7.77 % of the CPU time of a boot, over 1.0 %",
+  "load": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": false,
+  "not_publishable": [
+   "the quiet gate did not run (steal: 7.77 % of the CPU time of a boot, over 1.0 %)"
+  ],
+  "noisy": []
+ },
+ "arms": [
+  "qemu",
+  "soft",
+  "soft-copies"
+ ],
+ "medians": {
+  "qemu": {
+   "scrolling Settings, second run: frames a second": 23.26911161258514
+  },
+  "soft": {
+   "scrolling Settings, second run: frames a second": 32.57677367357425
+  },
+  "soft-copies": {
+   "scrolling Settings, second run: frames a second": 38.15366414619261
+  }
+ },
+ "spread": {
+  "qemu": {
+   "scrolling Settings, second run: frames a second": {
+    "n": 3,
+    "p50": 23.26911161258514,
+    "p95": 23.61529436338218,
+    "iqr": 1.1923161829062678,
+    "stddev": 1.2802580911646313,
+    "rel_iqr": 0.051240296697077234,
+    "budget": 0.15,
+    "noisy": false
+   }
+  },
+  "soft": {
+   "scrolling Settings, second run: frames a second": {
+    "n": 3,
+    "p50": 32.57677367357425,
+    "p95": 35.38052245615474,
+    "iqr": 4.2691495029615965,
+    "stddev": 4.320815336474893,
+    "rel_iqr": 0.1310488738307643,
+    "budget": 0.15,
+    "noisy": false
+   }
+  },
+  "soft-copies": {
+   "scrolling Settings, second run: frames a second": {
+    "n": 3,
+    "p50": 38.15366414619261,
+    "p95": 38.292159007489644,
+    "iqr": 0.8269505282930396,
+    "stddev": 0.9137033043466684,
+    "rel_iqr": 0.02167420998215087,
+    "budget": 0.15,
+    "noisy": false
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "qemu",
+   "metric": "scrolling Settings, second run: frames a second",
+   "value": 23.26911161258514,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "qemu",
+   "metric": "scrolling Settings, second run: frames a second",
+   "value": 21.269126747658206,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "qemu",
+   "metric": "scrolling Settings, second run: frames a second",
+   "value": 23.65375911347074,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft",
+   "metric": "scrolling Settings, second run: frames a second",
+   "value": 35.692050098663685,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft",
+   "metric": "scrolling Settings, second run: frames a second",
+   "value": 32.57677367357425,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft",
+   "metric": "scrolling Settings, second run: frames a second",
+   "value": 27.153751092740492,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft-copies",
+   "metric": "scrolling Settings, second run: frames a second",
+   "value": 38.30754732541154,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft-copies",
+   "metric": "scrolling Settings, second run: frames a second",
+   "value": 36.65364626882546,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft-copies",
+   "metric": "scrolling Settings, second run: frames a second",
+   "value": 38.15366414619261,
+   "load1": null
+  }
+ ]
+}

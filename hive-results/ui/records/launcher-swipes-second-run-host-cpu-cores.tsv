@@ -1,0 +1,9 @@
+1	qemu	launcher swipes, second run: host CPU, cores	1.9884518432292297	
+2	qemu	launcher swipes, second run: host CPU, cores	2.1892202431230867	
+3	qemu	launcher swipes, second run: host CPU, cores	1.9234511118029778	
+1	soft	launcher swipes, second run: host CPU, cores	1.6934077248949546	
+2	soft	launcher swipes, second run: host CPU, cores	1.662298693389819	
+3	soft	launcher swipes, second run: host CPU, cores	1.6553759670002086	
+1	soft-copies	launcher swipes, second run: host CPU, cores	1.7292238628436465	
+2	soft-copies	launcher swipes, second run: host CPU, cores	1.6561477766270327	
+3	soft-copies	launcher swipes, second run: host CPU, cores	1.715752759212777	

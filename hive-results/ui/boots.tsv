@@ -1,0 +1,10 @@
+round	arm	name	gate	load	seconds	steal_s	steal_percent
+1	qemu	ui-qemu-1	passed after 15 s	1.9033203125	901.0	1.39	0.039
+1	soft	ui-soft-1	passed	1.6708984375	758.2	13.0	0.429
+1	soft-copies	ui-soft-copies-1	passed	1.9375	919.5	285.8	7.77
+2	soft	ui-soft-2	passed after 15 s	1.9091796875	854.9	126.2	3.691
+2	soft-copies	ui-soft-copies-2	passed	1.6259765625	818.2	82.04	2.507
+2	qemu	ui-qemu-2	passed after 15 s	1.85546875	1006.7	85.6	2.126
+3	soft-copies	ui-soft-copies-3	passed after 5 s	1.93798828125	801.9	47.26	1.473
+3	qemu	ui-qemu-3	passed	1.94873046875	905.0	2.35	0.065
+3	soft	ui-soft-3	passed	1.73291015625	814.9	59.01	1.81

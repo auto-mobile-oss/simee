@@ -1,0 +1,200 @@
+{
+ "benchmark": "x86-use-ui",
+ "args": "ui",
+ "note": "qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held; soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held; soft-copies: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held. The disk of the second boots: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it. The builds: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28 copies = 8e9917b36b86864af40f7126645dbec59caa2483",
+ "host_start": {
+  "date": "2026-12-26T16:53:32Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "kvm": false,
+  "load1": 2.57,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "1e3f31597"
+ },
+ "host_end": {
+  "date": "2026-12-26T19:04:22Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "kvm": false,
+  "load1": 1.58,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "1e3f31597"
+ },
+ "record": {
+  "bench": "x86-use-ui",
+  "bench_version": "x86-use.py@b0353b94be93",
+  "rounds": 3,
+  "args": "ui",
+  "date": "2026-12-26T16:53:32Z",
+  "commit": "1e3f31597",
+  "model": "x86_64",
+  "chip": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "cores": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "kvm": false,
+  "load1_start": 2.57,
+  "load1_end": 1.58,
+  "load_source": "loadavg",
+  "thermal_start": "unavailable",
+  "thermal_end": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "steal: 7.77 % of the CPU time of a boot, over 1.0 %",
+  "load": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": false,
+  "not_publishable": [
+   "the quiet gate did not run (steal: 7.77 % of the CPU time of a boot, over 1.0 %)",
+   "noisy: the playground app (Compose), cold start, ms (qemu) IQR/p50 0.18 over its budget 0.10; the playground app (Compose), cold start, ms (soft-copies) IQR/p50 0.13 over its budget 0.10"
+  ],
+  "noisy": [
+   "the playground app (Compose), cold start, ms (qemu) IQR/p50 0.18 over its budget 0.10",
+   "the playground app (Compose), cold start, ms (soft-copies) IQR/p50 0.13 over its budget 0.10"
+  ]
+ },
+ "arms": [
+  "qemu",
+  "soft",
+  "soft-copies"
+ ],
+ "medians": {
+  "qemu": {
+   "the playground app (Compose), cold start, ms": 14544.0
+  },
+  "soft": {
+   "the playground app (Compose), cold start, ms": 9205.0
+  },
+  "soft-copies": {
+   "the playground app (Compose), cold start, ms": 11228.5
+  }
+ },
+ "spread": {
+  "qemu": {
+   "the playground app (Compose), cold start, ms": {
+    "n": 3,
+    "p50": 14544.0,
+    "p95": 17711.55,
+    "iqr": 2612.0,
+    "stddev": 2664.0312967380846,
+    "rel_iqr": 0.17959295929592958,
+    "budget": 0.1,
+    "noisy": true
+   }
+  },
+  "soft": {
+   "the playground app (Compose), cold start, ms": {
+    "n": 3,
+    "p50": 9205.0,
+    "p95": 9554.65,
+    "iqr": 380.25,
+    "stddev": 380.27983117699,
+    "rel_iqr": 0.041309071156979904,
+    "budget": 0.1,
+    "noisy": false
+   }
+  },
+  "soft-copies": {
+   "the playground app (Compose), cold start, ms": {
+    "n": 3,
+    "p50": 11228.5,
+    "p95": 12231.1,
+    "iqr": 1406.0,
+    "stddev": 1416.071090494165,
+    "rel_iqr": 0.12521708153359754,
+    "budget": 0.1,
+    "noisy": true
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "qemu",
+   "metric": "the playground app (Compose), cold start, ms",
+   "value": 12839.5,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "qemu",
+   "metric": "the playground app (Compose), cold start, ms",
+   "value": 18063.5,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "qemu",
+   "metric": "the playground app (Compose), cold start, ms",
+   "value": 14544.0,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft",
+   "metric": "the playground app (Compose), cold start, ms",
+   "value": 8833.0,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft",
+   "metric": "the playground app (Compose), cold start, ms",
+   "value": 9593.5,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft",
+   "metric": "the playground app (Compose), cold start, ms",
+   "value": 9205.0,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft-copies",
+   "metric": "the playground app (Compose), cold start, ms",
+   "value": 12342.5,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft-copies",
+   "metric": "the playground app (Compose), cold start, ms",
+   "value": 9530.5,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft-copies",
+   "metric": "the playground app (Compose), cold start, ms",
+   "value": 11228.5,
+   "load1": null
+  }
+ ]
+}

@@ -1,0 +1,200 @@
+{
+ "benchmark": "x86-use-ui",
+ "args": "ui",
+ "note": "qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held; soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held; soft-copies: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held. The disk of the second boots: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it. The builds: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28 copies = 8e9917b36b86864af40f7126645dbec59caa2483",
+ "host_start": {
+  "date": "2026-12-26T16:53:32Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "kvm": false,
+  "load1": 2.57,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "1e3f31597"
+ },
+ "host_end": {
+  "date": "2026-12-26T19:04:22Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "kvm": false,
+  "load1": 1.58,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "1e3f31597"
+ },
+ "record": {
+  "bench": "x86-use-ui",
+  "bench_version": "x86-use.py@b0353b94be93",
+  "rounds": 3,
+  "args": "ui",
+  "date": "2026-12-26T16:53:32Z",
+  "commit": "1e3f31597",
+  "model": "x86_64",
+  "chip": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "cores": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "kvm": false,
+  "load1_start": 2.57,
+  "load1_end": 1.58,
+  "load_source": "loadavg",
+  "thermal_start": "unavailable",
+  "thermal_end": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "steal: 7.77 % of the CPU time of a boot, over 1.0 %",
+  "load": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": false,
+  "not_publishable": [
+   "the quiet gate did not run (steal: 7.77 % of the CPU time of a boot, over 1.0 %)",
+   "noisy: tap to frame: tap -> first changed frame seen, median ms (qemu) IQR/p50 0.16 over its budget 0.15; tap to frame: tap -> first changed frame seen, median ms (soft) IQR/p50 0.36 over its budget 0.15"
+  ],
+  "noisy": [
+   "tap to frame: tap -> first changed frame seen, median ms (qemu) IQR/p50 0.16 over its budget 0.15",
+   "tap to frame: tap -> first changed frame seen, median ms (soft) IQR/p50 0.36 over its budget 0.15"
+  ]
+ },
+ "arms": [
+  "qemu",
+  "soft",
+  "soft-copies"
+ ],
+ "medians": {
+  "qemu": {
+   "tap to frame: tap -> first changed frame seen, median ms": 101.70225099999999
+  },
+  "soft": {
+   "tap to frame: tap -> first changed frame seen, median ms": 66.937978
+  },
+  "soft-copies": {
+   "tap to frame: tap -> first changed frame seen, median ms": 66.134279
+  }
+ },
+ "spread": {
+  "qemu": {
+   "tap to frame: tap -> first changed frame seen, median ms": {
+    "n": 3,
+    "p50": 101.70225099999999,
+    "p95": 123.56509600000001,
+    "iqr": 16.62724700000001,
+    "stddev": 17.206057396799114,
+    "rel_iqr": 0.1634894688810773,
+    "budget": 0.15,
+    "noisy": true
+   }
+  },
+  "soft": {
+   "tap to frame: tap -> first changed frame seen, median ms": {
+    "n": 3,
+    "p50": 66.937978,
+    "p95": 109.81284489999999,
+    "iqr": 24.217323500000006,
+    "stddev": 27.736853163377315,
+    "rel_iqr": 0.3617874967779876,
+    "budget": 0.15,
+    "noisy": true
+   }
+  },
+  "soft-copies": {
+   "tap to frame: tap -> first changed frame seen, median ms": {
+    "n": 3,
+    "p50": 66.134279,
+    "p95": 66.399959,
+    "iqr": 0.18229949999999917,
+    "stddev": 0.19360255335867685,
+    "rel_iqr": 0.0027565054425103684,
+    "budget": 0.15,
+    "noisy": false
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "qemu",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 125.99430100000001,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "qemu",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 92.739807,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "qemu",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 101.70225099999999,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 66.937978,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 114.576719,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 66.142072,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft-copies",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 66.429479,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft-copies",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 66.134279,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft-copies",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 66.06488,
+   "load1": null
+  }
+ ]
+}

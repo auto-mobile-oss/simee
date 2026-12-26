@@ -1,0 +1,9 @@
+1	qemu	scrolling Settings, second run: frame time p50, ms	48	
+2	qemu	scrolling Settings, second run: frame time p50, ms	61	
+3	qemu	scrolling Settings, second run: frame time p50, ms	53	
+1	soft	scrolling Settings, second run: frame time p50, ms	28	
+2	soft	scrolling Settings, second run: frame time p50, ms	32	
+3	soft	scrolling Settings, second run: frame time p50, ms	42	
+1	soft-copies	scrolling Settings, second run: frame time p50, ms	22	
+2	soft-copies	scrolling Settings, second run: frame time p50, ms	22	
+3	soft-copies	scrolling Settings, second run: frame time p50, ms	21	
