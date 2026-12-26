@@ -726,7 +726,7 @@ fn a_build_that_fails_is_an_error_and_gradle_runs_only_what_bazel_has_no_tests_f
     assert!(e.contains("couldn't build or run //m:tests") && e.contains("does not compile"), "{e}");
     // No `tests` target, or no Bazel, or a Gradle task named: the module's Gradle build, as before.
     let gradle = gradle_project(&d, "exit 1");
-    std::fs::copy(gradle.join("gradlew"), project.join("gradlew")).expect("gradlew");
+    executable(&project.join("gradlew"), &std::fs::read_to_string(gradle.join("gradlew")).expect("gradlew"));
     let asked = |p: &Value| call(&h, p.clone()).expect("gradle runs");
     let mut with_task = p.clone();
     with_task["task"] = json!("test");

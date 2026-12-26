@@ -63,6 +63,9 @@ pub struct Stock {
 }
 
 pub const HARMLESS_VALUE: &[&str] = &[
+    // Stock applies it only to a read-only boot from a snapshot (its `-help-wifi-mac-address`),
+    // which emu has none of.
+    "wifi-mac-address",
     "skin",
     "skindir",
     "keyset",
@@ -157,8 +160,6 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
     // Its features outside `guest_flags::FEATURES`.
     "feature",
     "virtualscene-poster",
-    "dns-server",
-    "http-proxy",
     "snapshot",
     "snapstorage",
     "radio",
@@ -170,7 +171,6 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
     "wifi-tap-script-up",
     "wifi-tap-script-down",
     "wifi-user-mode-options",
-    "tcpdump",
     "acpi-config",
     "screen",
     "check-snapshot-loadable",
@@ -198,7 +198,6 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
     "virtio-console",
     "usb-passthrough",
     "unix-pipe",
-    "wifi-mac-address",
     "wifi-socket",
     "qemu-top-dir",
 ];
@@ -218,7 +217,6 @@ pub const UNSUPPORTED_SWITCH: &[&str] = &[
     "no-direct-adb",
     "camera-hq-edge",
     "legacy-fake-camera",
-    "no-ethernet",
     "vmnet-isolated",
     "vmnet-shared",
     "qcow2-for-userdata",
@@ -297,6 +295,21 @@ pub fn parse_shell_serial(v: &str) -> Result<bool, String> {
     }
 }
 
+/// The most servers `-dns-server` takes, as stock.
+const DNS_SERVERS: usize = 4;
+
+/// `-dns-server <servers>` (#3596): one to four names or addresses, comma-separated, and what to
+/// say about any past the fourth, which stock drops too.
+pub fn parse_dns_servers(v: &str) -> Result<(Vec<String>, Option<String>), String> {
+    let mut servers: Vec<String> = v.split(',').map(|s| s.trim().to_owned()).collect();
+    if servers.iter().any(|s| s.is_empty() || s.contains(char::is_whitespace)) {
+        return Err(format!("-dns-server takes up to {DNS_SERVERS} names or addresses, comma-separated: {v:?}"));
+    }
+    let dropped = servers.split_off(servers.len().min(DNS_SERVERS));
+    let note = (!dropped.is_empty()).then(|| format!("-dns-server takes {DNS_SERVERS} servers: ignoring {}", dropped.join(",")));
+    Ok((servers, note))
+}
+
 /// `-id <name>` (#3594): the instance id discovery files show. Same alphabet as an AVD name, since
 /// it lands in an `.ini` line.
 pub fn parse_instance_id(v: &str) -> Result<String, String> {
@@ -322,6 +335,19 @@ mod tests {
         assert_eq!(parse_ports("5600,5700"), Ok((5600, 5700)));
         for bad in ["5600", "5600,5600", "5600,", ",5601", "5553,5601", "5600,70000", "a,b", "5600,5601,5602"] {
             assert!(parse_ports(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn dns_servers_are_one_to_four_names_or_addresses() {
+        let names = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_dns_servers("1.1.1.1"), Ok((names(&["1.1.1.1"]), None)));
+        assert_eq!(parse_dns_servers("1.1.1.1, dns.test"), Ok((names(&["1.1.1.1", "dns.test"]), None)));
+        let (kept, note) = parse_dns_servers("a,b,c,d,e,f").expect("four of six");
+        assert_eq!(kept, names(&["a", "b", "c", "d"]));
+        assert!(note.is_some_and(|n| n.ends_with("ignoring e,f")));
+        for bad in ["", ",", "1.1.1.1,", "a b"] {
+            assert!(parse_dns_servers(bad).is_err(), "{bad:?}");
         }
     }
 
@@ -355,7 +381,7 @@ mod tests {
         let s = lookup("fuchsia").expect("fuchsia");
         assert_eq!((s.class, s.takes_value), (Class::Boot, false));
         assert!(lookup("writable-system").is_none(), "emu implements -writable-system (#3593)");
-        let s = lookup("dns-server").expect("dns-server");
+        let s = lookup("cache-size").expect("cache-size");
         assert_eq!((s.class, s.takes_value), (Class::Unsupported, true));
         let s = lookup("no-snapshot").expect("no-snapshot");
         assert_eq!((s.class, s.takes_value), (Class::Harmless, false));
@@ -366,7 +392,7 @@ mod tests {
     #[test]
     fn boot_flags_are_refused_by_name_and_the_others_are_not() {
         let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(boot_refusal(&e(&["-no-skin", "-dns-server 8.8.8.8", "-qemu -m 2"])), None);
+        assert_eq!(boot_refusal(&e(&["-no-skin", "-cache-size 66", "-qemu -m 2"])), None);
         let m = boot_refusal(&e(&["-sdcard /k", "-no-skin", "-fuchsia"])).expect("refused");
         assert!(m.contains("-sdcard /k -fuchsia") && !m.contains("-no-skin"), "{m}");
         assert!(m.contains(LENIENT_FLAG), "{m}");
@@ -401,7 +427,7 @@ mod tests {
 
     #[test]
     fn entries_are_classified_by_their_flag() {
-        assert_eq!(class_of_entry("-dns-server 8.8.8.8"), Class::Unsupported);
+        assert_eq!(class_of_entry("-cache-size 66"), Class::Unsupported);
         assert_eq!(class_of_entry("-no-skin"), Class::Harmless);
         assert_eq!(class_of_entry("-sdcard /k"), Class::Boot);
         assert_eq!(class_of_entry("-qemu -m 2048"), Class::Unsupported);
