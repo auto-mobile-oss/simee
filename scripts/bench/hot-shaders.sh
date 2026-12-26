@@ -180,7 +180,7 @@ measure() {
     echo "$BENCH_ROUND $ARM renderer: $lib"
   } >>"$evidence/facts.txt"
   grep -q "$want" <<<"$lib" || problem "no $want loaded: $lib"
-  grep -E 'Gfxstream feature (Async|VulkanBatched)' "$log" | sort -u >>"$evidence/facts.txt"
+  grep -E 'Gfxstream feature (Async|VulkanBatched)|guest spin limit' "$log" | sort -u >>"$evidence/facts.txt"
   grep -m1 'guest CPU on' "$log" >>"$evidence/facts.txt"
   sha256sum "$(awk '/libvulkan_lvp/ { print $6; exit }' "/proc/$BOOT_PID/maps")" >>"$evidence/facts.txt"
   sleep "$settle"

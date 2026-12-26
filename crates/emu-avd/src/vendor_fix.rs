@@ -40,8 +40,43 @@ pub fn for_avd(avd: &crate::Avd) -> Option<Result<Patch, String>> {
 /// [`for_avd`] computed from `system_img`, the image the boot actually reads (a
 /// `-writable-system` boot's copy, #3593).
 pub fn for_image(avd: &crate::Avd, system_img: &Path) -> Option<Result<Patch, String>> {
-    vendor_fix::for_api(avd.api_level()).next()?;
-    Some(patch(system_img, vendor_fix::for_api(avd.api_level())))
+    let spin = std::env::var("EMU_GUEST_SPIN").ok().and_then(|v| v.parse::<u32>().ok());
+    if spin.is_none() {
+        vendor_fix::for_api(avd.api_level()).next()?;
+    }
+    Some(patch(system_img, vendor_fix::for_api(avd.api_level())).and_then(|mut p| {
+        if let Some(n) = spin {
+            spin_limit(system_img, n, &mut p)?;
+        }
+        Ok(p)
+    }))
+}
+
+/// Trial only: the guest graphics libraries' waits for the host sleep after `limit` looks, not 50,000,000.
+fn spin_limit(system_img: &Path, limit: u32, out: &mut Patch) -> Result<(), String> {
+    let file = File::open(system_img).map_err(|e| e.to_string())?;
+    let (base, len) = partition(&file, "vendor", false)?;
+    let fs = emu_ext4::read::Reader::open(&file, base, len).map_err(|e| e.to_string())?;
+    for path in ["/lib64/hw/vulkan.ranchu.so", "/lib64/libOpenglSystemCommon.so"] {
+        let b = fs.read(path).map_err(|e| format!("{path}: {e}"))?;
+        let mut n = 0;
+        for i in 3..b.len().saturating_sub(4) {
+            // cmp r64, 50000001
+            let cmp = b[i - 2..i] == [0x48, 0x3d] || ((b[i - 3] | 1) == 0x49 && b[i - 2] == 0x81 && b[i - 1] >= 0xf8);
+            if b[i..i + 4] != 50_000_001u32.to_le_bytes() || !cmp {
+                continue;
+            }
+            n += 1;
+            let (bytes, mut from) = ((limit + 1).to_le_bytes(), 0);
+            for (off, k) in fs.byte_runs(path, i as u64, 4).map_err(|e| e.to_string())? {
+                out.writes.push((base + off, bytes[from..from + k as usize].to_vec()));
+                from += k as usize;
+            }
+        }
+        eprintln!("emu: guest spin limit {limit}: {n} places in {path}");
+    }
+    out.fixed.push("trial: the guest sleeps sooner while it waits for the host");
+    Ok(())
 }
 
 /// The writes that apply `fixes` to the vendor partition of `system_img` (a GPT disk whose `super`
