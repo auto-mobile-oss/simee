@@ -1009,7 +1009,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{auto_time: boolean|null, epoch_s: number, time_zone: string|null, utc_offset: string|null, utc_offset_s: number|null, host_epoch_s: number,
             skew_s: number, commands: [string]}"#,
     ),
-    ("clipboard_get", "{text: string}"),
+    ("clipboard_get", "{text: string, url?: string, types?: [string]}"),
     ("clipboard_set", "null"),
     (
         "locale",
