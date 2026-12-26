@@ -731,6 +731,8 @@ jobs:
     timeout-minutes: 25
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
+      # Seconds a guest of the x86-64 translator's tests may take (crates/emu-x86soft/tests/rig): under coverage some need over 60.
+      SIMEE_X86_PATIENCE: "240"
       # The profile file name under target/llvm-cov-target (cargo-llvm-cov sets LLVM_PROFILE_FILE
       # itself and only takes the name from here). A pool of 8 files per test binary that every
       # process merges into at exit (`%8m`, no `%p`), instead of cargo-llvm-cov's one file per
