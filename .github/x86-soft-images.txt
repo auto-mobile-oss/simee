@@ -1,8 +1,17 @@
-# XR, Wear and the user builds whose first logcat was empty: two boots on simee's own CPU and on KVM, on one host.
-soft+kvm 34:google-xr
-soft+kvm 36:android-wear-signed
-soft+kvm 37.2:android-wear-signed
-soft+kvm 36:android-tv
-soft+kvm 36:google-tv
-soft+kvm 37.2:google_apis_playstore
-kvm@8 34-ext9:android-automotive
+# The images x86-images.yml does not list, two boots each; 36.1, 37.0 and 37.1 first.
+soft 36.1:android-wear-signed 37.0:android-wear-signed 36.1:google_apis
+soft 37.0:google_apis 36.1:google_apis_playstore 37.0:google_apis_playstore
+soft 37.1:google_apis_ps16k 37.0:google_apis_ps16k 36.1:google_apis_ps16k
+soft 37.1:google_apis_playstore_ps16k 37.0:google_apis_playstore_ps16k 36.1:google_apis_playstore_ps16k
+soft 36.1:android-automotive-playstore 36.1:android-automotive-ps16k 37.1:android-desktop
+soft 37.0:google_atd 37.0:aosp_atd
+soft 35-ext15:android-wear 35:android-wear 38.0-beta2:google_apis_ps16k
+soft 38.0-beta2:google_apis_playstore_ps16k 37.2:google_apis_playstore_ps16k 36:google_apis_playstore_ps16k
+soft 35:google_apis_playstore_ps16k 36:google-tv-ps16k 36:google_apis_tablet
+soft 35:google_apis_tablet 36:google_apis_playstore_tablet 35:google_apis_playstore_tablet
+soft 35-ext15:google_apis 36-ext19:google_apis 35-ext15:google_apis_playstore
+soft 36-ext19:google_apis_playstore 35-ext15:android-automotive-playstore 34:android-desktop
+soft 34:android-xr-v3-playstore 34:android-xr-preview-playstore 36:ai-glasses
+soft 37.2:google_atd 35:google_atd 37.2:aosp_atd
+soft 36:aosp_atd 35:aosp_atd canary-20261209:google_apis_ps16k
+soft 34-ext9:android-automotive-playstore

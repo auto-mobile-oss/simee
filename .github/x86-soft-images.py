@@ -88,6 +88,12 @@ def slow_down(pid, percent):
     return slowed
 
 
+def wake():
+    """A watch turns its screen off after 10 s, and a picture of that is black."""
+    adb("shell", "input keyevent KEYCODE_WAKEUP")
+    time.sleep(5)
+
+
 def boot(emu, arm, avd, once, d):
     cpu, _, percent = arm.partition("@")
     limit = LIMIT["soft" if percent else cpu]
@@ -146,6 +152,7 @@ def boot(emu, arm, avd, once, d):
             time.sleep(8)
         (d / "settings.txt").write_text(adb("shell", "am start -W -a android.settings.SETTINGS", limit=120))
         time.sleep(15)
+        wake()
         row["settings"] = "yes" if shot(d / "settings.png") else "no"
         if once:
             time.sleep(15)
@@ -153,6 +160,7 @@ def boot(emu, arm, avd, once, d):
         # Later, back at the launcher: what a slow image shows once it has settled.
         adb("shell", "input keyevent KEYCODE_HOME")
         time.sleep(LATE)
+        wake()
         row["late"] = "yes" if shot(d / "late.png") else "no"
     if alive:
         (d / "state.txt").write_text(
