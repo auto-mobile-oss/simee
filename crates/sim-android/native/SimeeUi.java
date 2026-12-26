@@ -1991,6 +1991,28 @@ public final class SimeeUi {
         }
     }
 
+    static final java.util.regex.Pattern APP_DISPLAY = java.util.regex.Pattern.compile("virtual:([^,:]+),\\d+,(.+),\\d+");
+
+    /**
+     * The name `tap`, `swipe` and `screenshot` take for an overlay display or one an app created
+     * (#4101), which outlives its id: `overlay:<n>`, `virtual:<package>:<name>`. Null for a built-in
+     * display, and one a recording made as shell. `sim_core::display_inventory` reads the same.
+     */
+    static String displayKey(int id) {
+        try {
+            Object info = displayManager.getClass().getMethod("getDisplayInfo", int.class).invoke(displayManager, id);
+            String unique = (String) info.getClass().getField("uniqueId").get(info);
+            if (unique.startsWith("overlay:")) {
+                return unique;
+            }
+            java.util.regex.Matcher made = APP_DISPLAY.matcher(unique);
+            String key = made.matches() ? "virtual:" + made.group(1) + ":" + made.group(2) : unique;
+            return key.matches("virtual:[^,:]+:.+") && !key.startsWith("virtual:com.android.shell:") ? key : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /**
      * Each display a window is on that can be read, by id: id, real size (`getRealSize`, which is
      * the logical size: `wm size` applied and turned with the rotation, the pixels a tap is in),
@@ -2016,6 +2038,10 @@ public final class SimeeUi {
                 j.put("height", (long) size.y);
                 j.put("scale", m.densityDpi / 160.0);
                 j.put("rotation", (long) d.getRotation());
+                String key = displayKey(id);
+                if (key != null) {
+                    j.put("key", key);
+                }
                 out.put(id, j);
                 shown.put(id, d);
             } catch (Throwable t) {

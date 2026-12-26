@@ -3902,7 +3902,7 @@
     },
     {
       "deprecated": null,
-      "description": "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned)",
+      "description": "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned). display <key>: one of observe's (Android)",
       "input_schema": {
         "properties": {
           "device": {
@@ -3910,13 +3910,7 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "panel": {
@@ -3941,7 +3935,7 @@
         "type": "object"
       },
       "name": "screen",
-      "parameters": "device, display?(main|outer|inner|carplay|car); iOS: set?, panel?",
+      "parameters": "device, display?(main|outer|inner|carplay|car|<key>); iOS: set?, panel?",
       "platforms": [
         "Android",
         "iOS"
@@ -4002,13 +3996,7 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "format": {
@@ -4070,7 +4058,7 @@
         "type": "object"
       },
       "name": "screenshot",
-      "parameters": "device, path?, display?(main|outer|inner|carplay|car), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
+      "parameters": "device, path?, display?(main|outer|inner|carplay|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -6469,13 +6457,7 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "ensure_checked": {
@@ -6552,7 +6534,7 @@
         "type": "object"
       },
       "name": "tap",
-      "parameters": "device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
+      "parameters": "device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car|<key>), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -6595,13 +6577,7 @@
             "type": "string"
           },
           "display": {
-            "enum": [
-              "main",
-              "outer",
-              "inner",
-              "carplay",
-              "car"
-            ],
+            "description": "main|outer|inner|carplay|car|<key>",
             "type": "string"
           },
           "duration_ms": {
@@ -6702,7 +6678,7 @@
         "type": "object"
       },
       "name": "swipe",
-      "parameters": "device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
+      "parameters": "device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car|<key>), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
       "platforms": [
         "Android",
         "iOS"

@@ -4608,7 +4608,7 @@ mod tests {
     }
 
     fn display(position: (i32, i32), size: (u32, u32), primary: bool) -> rune::Display {
-        rune::Display { id: None, name: None, position, size, scale: 2.0, primary }
+        rune::Display { id: None, key: None, name: None, position, size, scale: 2.0, primary }
     }
 
     /// A frame saved on a display that's gone (an unplugged monitor) opens on one that's there,

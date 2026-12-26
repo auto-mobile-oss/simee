@@ -7,17 +7,20 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::gesture::{Phase, Sample};
 use crate::stylus::{PenPhase, PenSample};
 
 const ACTION_DOWN: u32 = 0;
 const ACTION_UP: u32 = 1;
 const ACTION_MOVE: u32 = 2;
 const ACTION_HOVER_MOVE: u32 = 7;
+const TOOL_FINGER: u32 = 1;
 const TOOL_STYLUS: u32 = 2;
 const TOOL_MOUSE: u32 = 3;
 const TOOL_ERASER: u32 = 4;
 /// `SOURCE_STYLUS | SOURCE_TOUCHSCREEN`, what a pen on a touch screen reports.
 const SOURCE_PEN: u32 = 0x5002;
+const SOURCE_TOUCHSCREEN: u32 = 0x1002;
 const SOURCE_MOUSE: u32 = 0x2002;
 const BUTTON_STYLUS_PRIMARY: u32 = 0x20;
 
@@ -63,6 +66,29 @@ pub fn tilted_pen(samples: &[PenSample], tilt: f64, duration: Duration) -> Resul
     Ok(json!({"op": "motion", "tool": tool, "source": SOURCE_PEN, "buttons": buttons, "tilt": tilt, "events": events}))
 }
 
+/// A finger's whole touch on the logical display `display` (#4101), paced as `samples` say.
+pub fn finger(samples: &[Sample], display: u32) -> Result<Value, String> {
+    let mut at = Duration::ZERO;
+    let events: Vec<Value> = samples
+        .iter()
+        .map(|s| {
+            at += s.delay;
+            let action = match s.phase {
+                Phase::Down => ACTION_DOWN,
+                Phase::Move => ACTION_MOVE,
+                Phase::Up => ACTION_UP,
+            };
+            json!({"action": action, "x": s.point.x, "y": s.point.y, "pressure": 1, "at_ms": at.as_millis() as u64})
+        })
+        .collect();
+    if at > MAX_STROKE {
+        return Err(format!("a touch on this display takes at most {} ms", MAX_STROKE.as_millis()));
+    }
+    Ok(
+        json!({"op": "motion", "tool": TOOL_FINGER, "source": SOURCE_TOUCHSCREEN, "buttons": 0, "tilt": 0, "display": display, "events": events}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,5 +125,19 @@ mod tests {
         assert!(tilted_pen(&tap, 0.1, Duration::from_secs(11)).expect_err("long").contains("10000 ms"));
         let down = [PenSample::new(1, 2, PenPhase::Down)];
         assert!(tilted_pen(&down, 0.1, Duration::ZERO).expect_err("down").contains("tap or a stroke"));
+    }
+
+    #[test]
+    fn a_finger_on_another_display_is_paced_by_its_samples() {
+        let at = crate::geometry::Point::new;
+        let swipe = crate::gesture::swipe(at(10.0, 200.0), at(10.0, 100.0), Duration::from_millis(300), Duration::from_millis(100), false);
+        let r = finger(&swipe, 3).expect("swipe");
+        assert_eq!((r["display"].as_u64(), r["tool"].as_u64(), r["source"].as_u64()), (Some(3), Some(1), Some(0x1002)));
+        let events = r["events"].as_array().expect("events");
+        let (first, last) = (&events[0], &events[events.len() - 1]);
+        assert_eq!((first["action"].as_u64(), first["y"].as_f64(), first["at_ms"].as_u64()), (Some(0), Some(200.0), Some(0)));
+        assert_eq!((last["action"].as_u64(), last["y"].as_f64()), (Some(1), Some(100.0)));
+        assert!(events.windows(2).all(|w| w[0]["at_ms"].as_u64() <= w[1]["at_ms"].as_u64()), "{events:?}");
+        assert!(finger(&crate::gesture::tap(at(1.0, 2.0), Duration::from_secs(11)), 3).expect_err("long").contains("10000 ms"));
     }
 }
