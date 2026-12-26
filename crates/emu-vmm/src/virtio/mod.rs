@@ -1,13 +1,14 @@
 //! virtio devices, served over the MMIO transport (arm64) or the PCI transport (x86).
 pub mod balloon;
 pub mod blk;
-#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), target_os = "linux", all(test, unix)))]
 pub mod blob_window;
 pub mod console;
 pub mod deferred;
 mod doorbell;
-// Wherever the renderer loads: emu's own machine on Apple silicon, and vhost-user on Linux.
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), target_os = "linux"))]
+// Wherever the renderer loads: emu's own machine on Apple silicon, and vhost-user on Linux. In tests
+// wherever [`blob_window`] is built, which implements its `ShmWindow`: on Intel Macs too.
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), target_os = "linux", all(test, unix)))]
 pub mod gpu;
 pub mod input;
 pub mod legacy_asg;

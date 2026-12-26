@@ -232,6 +232,7 @@ need them.
 The hierarchy-level fields come from the envelope: `packageName` from `primary_window.app` on Android
 (AutoMobile's primary window, not the focused window's `app`, which is the keyboard's while it has focus: #4469),
 `foregroundActivity` from `foreground_activity`, `accessibility-focused-element` from `a11y_focus`,
+`contentHiddenRegions` from `hidden_regions` (`area_percent` is its `areaPercent`),
 `ctrlProxyIncompleteReason` from the view's `incomplete` and `sources` from `sources` (`docs/observe.md` "AutoMobile's view"), the
 focused window's `app` on iOS,
 `rotation` from the window's display, `updatedAt` from `device_uptime_ms` (it is a device clock, as

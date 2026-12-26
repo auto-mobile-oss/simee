@@ -569,6 +569,36 @@ that changes them:
   and says it in the diff, so a diff that removes the node it named (TalkBack's focus leaving with its screen)
   applies, and the diff says `a11y_focus: null`.
 
+### Hidden regions (Android)
+
+`hidden_regions` (#4474) names the parts of a Compose screen whose content accessibility likely can't see, such as an
+`AndroidView` that hides its descendants (`no-hide-descendants`) or draws its own content. An element that isn't found
+may be in one. It is AutoMobile's `contentHiddenRegions`, worked out on the host from the nodes already read
+(`sim_a11y::hidden_regions`):
+
+```json
+"hidden_regions": [{"window": 1, "bounds": {"x": 0, "y": 478, "width": 1080, "height": 1672},
+                    "reason": "compose-interop-no-hide-descendants", "area_percent": 68}]
+```
+
+- A region is the outermost node under a Compose host (a class containing `ComposeView`) that has no text or
+  description, can't be clicked, long-clicked or scrolled, and has at most 25% of its box under direct children that show
+  something.
+- `bounds` is that node's box inside its host, its window and its display. `area_percent` is its share of that display,
+  rounded down. A region of 25% or less isn't reported.
+- It is a guess from the shape of the tree. A nearly empty page (Contacts with only "No contacts yet") is reported too,
+  as AutoMobile reports it. A region under a dialog or the keyboard is still reported.
+- `reason` is always `compose-interop-no-hide-descendants`.
+- `observe` and `watch` say the same: a diff carries the whole list when it changed, `[]` when there is none now.
+- `view: automobile` and `display` keep the regions of the windows they read, taken from the nodes before pruning, since
+  pruning drops the Compose hosts. `scope` keeps those of the windows it leaves.
+- The stock path applies the rule to the dump's nodes, so only to the windows a dump lists.
+- `tap`, `type` and `drag_and_drop` by selector name the regions in their error when nothing matches.
+- iOS frames have none.
+
+One difference from AutoMobile: from API 30 its extractor drops an empty node that says nothing before it looks for
+regions. simee reports such a node when it is large enough, since a view that hides everything can look like that.
+
 ### Naming the screen (Android)
 
 `sim_a11y::screen::name` and `name_frame` (#4475) name a screen from the first of these that has one, with the
@@ -719,6 +749,7 @@ Every observe frame is one envelope:
 | `window_state` | object | Android: `{package, class}` of the last window-state event the reader saw (a new activity or dialog in front). Left out until the reader has seen one. |
 | `foreground_activity` | string or null | Android: `<package>/<class>` of the activity in front, from `window_state` ([below](#the-frames-own-fields-android)); null when unknown. Derived on the host. |
 | `screen_identity` | object or null | AutoMobile's `screenIdentity`, the screen the device says it is showing: `{platform, source: "heuristic", confidence: "high"\|"medium"\|"low", key, components}`. Android: the foreground app window's pane title ([below](#naming-the-screen-android)), null when it sets none (always null on the stock `uiautomator` read, which can't see one). iOS: the navigation title, selected tab, alert or popover, focus and keyboard ([below](#screen-identity-on-ios)), null with no signal. Derived on the host from the tree already read. |
+| `hidden_regions` | array | Android: the parts of a Compose screen whose content the tree likely lacks, `{window, bounds, reason, area_percent}` each ([below](#hidden-regions-android)). Left out when there is none. Derived on the host. |
 | `view` | object | `{name, display, api}` of the [view](#automobiles-view-android) applied to this frame, when one was (`name`: `automobile`, or `raw` for the reader's frame cut to a [display](#one-display-android)); absent on a frame as the reader read it. `api` is the device's API level the rules were chosen for (wrapper pruning is on from API 30); null says it couldn't be read, after two tries, and the API 30+ rules were assumed. |
 | `incomplete` | string | A view's reason a window it read has no tree: `active_window_null_root`, `app_window_null_root` or `no_app_window_root`. Absent when the tree isn't short. |
 | `covered` | array | A view's subtrees dropped for being covered (95% or more) by another window's nodes, outermost node of each (at most 64): `{window, node, label, bounds, by: {window, node, label}, nodes}`, `by` the node that covers it most and `nodes` the subtree's named nodes (a text, description, resource id or tag; written as a window's nodes, without children; at most 64 of a subtree and 512 of a view; a record the caps cut says how many it left out in `nodes_omitted`), which a selector reads. A tap that names only such a node is refused with the covering window named (#4527) instead of finding nothing. Absent when nothing was dropped. The list is capped, so a frame that dropped more says how many it leaves out in `covered_omitted`. |
@@ -1287,9 +1318,9 @@ A diff frame:
       `id`, `order` or `children`, plus `child_keys`: the keys of its children, in order.
 - `order` (every window id, topmost first), `displays`, `focus` and `keyboard`, as in the envelope,
   each present only when it changed. Absent means unchanged. `focus: null` means no node has input
-  focus now. Android's `a11y_focus`, `primary_window`, `window_state` and `foreground_activity`, both platforms' `screen_identity`, and a
+  focus now. Android's `a11y_focus`, `primary_window`, `window_state` and `foreground_activity`, both platforms' `screen_identity`, Android's `hidden_regions`, and a
   view's `incomplete`, `truncation`, `covered` and `covered_omitted` follow the same rule: present when they changed, null (an
-  empty list for `truncation` and `covered`, 0 for `covered_omitted`) when there is none now. The reader sends `window_state`; the client
+  empty list for `hidden_regions`, `truncation` and `covered`, 0 for `covered_omitted`) when there is none now. The reader sends `window_state`; the client
   adds the others from what it holds, as it does `keyboard`.
   `order` must be present whenever a window is added or removed.
 
@@ -1600,10 +1631,14 @@ keep the order in which they were last seen focused.
 An iPad app in Windowed Apps, Split View or Stage Manager gives its tree from (0, 0) at its window's own
 size. SpringBoard's switcher has a card with each window's box on screen, and every box of the app is
 moved onto it (a window that isn't focused is drawn about 0.5% smaller, so its boxes are scaled too).
-What the focused window covers, by the center of each node, is left out of the windows behind it, as
+What the focused window covers, by the center of each node, is left out of the windows behind it (the
+same app's too), as
 AutoMobile leaves it out: `act` there answers `stale`. Limits:
 
-- Two windows of one app with the same size can't be told apart: they are left out and `errors` says so.
+- Windows of one app with the same size are told apart by what shows on their cards: the helper asks which
+  window context is drawn at a few points of each. A window that can't be told (three of one size, two of
+  them covered) is left out and `errors` says so.
+- A window of an app that isn't drawn (closed to the switcher) is left out, on every iOS device.
 - What one background window covers of another stays in the frame.
 - An app in Stage Manager's strip isn't running: only its card shows, a labeled group in SpringBoard's
   window.

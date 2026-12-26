@@ -1,4 +1,5 @@
-//! What the manual leaves undefined, for whoever compares this interpreter with a CPU: exactly what may differ.
+//! What the manual leaves undefined, for whoever compares this interpreter with a CPU: exactly what may differ. A random number
+//! and whether there was one are in it too: no two runs agree on those.
 
 use emu_x86cpu::{CpuState, rflags};
 use emu_x86dec::{Form, Insn, Op, Operand};
@@ -9,7 +10,8 @@ use crate::alu::masked_count;
 use rflags::{AF, CF, OF, PF, SF, ZF};
 
 /// The flags an instruction of this form may leave undefined (SDM 2, "Flags Affected" of each). The
-/// interpreter leaves them as they were. A form it doesn't list, and any of SSE, MMX and x87, answers 0.
+/// interpreter leaves them as they were, but for RDRAND's and RDSEED's CF, which is the host's. A form it doesn't
+/// list, and any of SSE, MMX and x87, answers 0.
 ///
 /// For shifts and rotates this is the most any count leaves; [`undefined_flags_in`] knows the count.
 pub fn undefined_flags(form: Form) -> u64 {
@@ -54,6 +56,7 @@ pub fn undefined_flags(form: Form) -> u64 {
         Op::Daa | Op::Das => OF,
         Op::Aaa | Op::Aas => OF | SF | ZF | PF,
         Op::Aam | Op::Aad => OF | AF | CF,
+        Op::Rdrand | Op::Rdseed => CF,
         Op::Mov if moves_control(form) => rflags::ARITHMETIC,
         _ => 0,
     }
@@ -78,12 +81,13 @@ pub fn undefined_flags_in(s: &CpuState, insn: &Insn) -> u64 {
 /// Whether `insn`, run in state `s`, leaves its destination undefined. The interpreter leaves it as it was.
 ///
 /// `bsf` and `bsr` of 0 (`source` is the value they scan), `shld` and `shrd` of 16 bits by more, and
-/// `bswap` of 16 bits.
+/// `bswap` of 16 bits. And `rdrand` and `rdseed`, whose number it does write.
 pub fn undefined_result(s: &CpuState, insn: &Insn, source: u64) -> bool {
     match insn.op() {
         Op::Bsf | Op::Bsr => source == 0,
         Op::Shld | Op::Shrd => count(s, insn).is_some_and(|(count, bits)| count > bits),
         Op::Bswap => insn.form() == Form::Bswap_r16,
+        Op::Rdrand | Op::Rdseed => true,
         _ => false,
     }
 }

@@ -818,11 +818,17 @@ pub fn shot_shape(p: &Value) -> Result<Shape, String> {
 /// `frame` at `shape`, written to `path` or inline like [`png_result`], or handed over unencoded to a
 /// caller in [`shot_frame`].
 pub fn shaped_result(frame: &Frame, shape: &Shape, p: &Value) -> Result<Value, String> {
+    shaped_screen_result(frame, (frame.width, frame.height), shape, p)
+}
+
+/// [`shaped_result`] of a `frame` that whoever took it may have shrunk already, from a `screen` this
+/// wide and high; `shape` is what is left to do.
+pub fn shaped_screen_result(frame: &Frame, screen: (u32, u32), shape: &Shape, p: &Value) -> Result<Value, String> {
     if shape.format == Format::Png && frame_wanted(p) {
-        return Ok(hand_over(shape.pixels(frame).into_owned(), (frame.width, frame.height)));
+        return Ok(hand_over(shape.pixels(frame).into_owned(), screen));
     }
     let (w, h, bytes) = shape.render(frame)?;
-    image_result(frame.width, frame.height, (w, h), shape.format, bytes, p)
+    image_result(screen.0, screen.1, (w, h), shape.format, bytes, p)
 }
 
 /// A screenshot the device encoded as a full-size PNG (an emulator's own file), at `p`'s shape:

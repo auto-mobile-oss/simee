@@ -53,6 +53,9 @@ pub mod settings;
 pub mod settings_agent;
 pub mod settle;
 pub mod state;
+/// A device's display socket serving a screen a test controls: unix only.
+#[cfg(all(unix, any(test, feature = "synthetic-display")))]
+pub mod synthetic_display;
 pub mod tasks;
 /// A fake emulator and adb for tests (a Unix socket per device and `/bin/sh` scripts): unix only.
 #[cfg(all(unix, any(test, feature = "testing")))]
@@ -90,6 +93,7 @@ use sim_core::hid::{Button, Direction, KEY_LEFT_SHIFT, KeyEvent, KeyStroke, keys
 use sim_core::paste::{self, Run};
 use sim_core::platform::{AndroidOs, Platform, SubPlatform};
 use sim_core::rotation::Rotation;
+use sim_core::screenshot::Shape;
 use sim_core::stream::Input;
 use sim_core::textedit::{self, ClearOutcome, Extent, TypeMode};
 use sim_core::xr::XrCommand;
@@ -1155,8 +1159,8 @@ fn sysdir_path(image: &str) -> Result<String, String> {
 fn create_blocker(os: &str, arch: &str, system_image: &str) -> Option<String> {
     let sysdir = sysdir_path(system_image).ok()?;
     let [_, platform, tag, abi] = sysdir.split('/').collect::<Vec<_>>()[..] else { return None };
-    let api = platform.strip_prefix("android-").and_then(|n| n.parse().ok());
-    boot_blocker_with_fix(os, arch, abi == "x86_64", api, Some(tag), false)
+    let named = platform.strip_prefix("android-");
+    boot_blocker_with_fix(os, arch, abi == "x86_64", named.and_then(emu_avd::major_api), named.map(|api| (api, tag)), false)
 }
 
 /// The `emu` binary: `$SIMEE_EMU` (or `$EMU_BIN`) if set, else the release build: an `emu` beside
@@ -1534,6 +1538,55 @@ pub struct Rotated {
     pub note: Option<String>,
 }
 
+/// A file emu writes a screenshot to, removed on every path out, a panic included.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    /// A new name each time: calls can run at once on one device.
+    fn new(udid: &str, extension: &str) -> Self {
+        static SHOTS: AtomicU64 = AtomicU64::new(0);
+        let n = SHOTS.fetch_add(1, Ordering::Relaxed);
+        Self(std::env::temp_dir().join(format!("sim-android-{}-{udid}-{n}.{extension}", std::process::id())))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The screen's size and the picture's in emu's reply to a shaped `screenshot`:
+/// `<path> (1080x2400, frame 7, image 540x1200)`.
+fn shot_sizes(reply: &str) -> Option<((u32, u32), (u32, u32))> {
+    let size = |s: &str| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+    let (_, facts) = reply.trim_end().strip_suffix(')')?.rsplit_once('(')?;
+    let mut facts = facts.split(", ");
+    Some((size(facts.next()?)?, size(facts.nth(1)?.strip_prefix("image ")?)?))
+}
+
+/// A running device's screen, for a screenshot ([`Device::screenshot_for`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Capture {
+    /// The pixels, which emu may have shrunk.
+    pub frame: Frame,
+    /// The screen's own width and height.
+    pub screen: (u32, u32),
+    /// What is left to do to `frame`.
+    pub shape: Shape,
+}
+
+/// A screenshot emu resized and encoded ([`Device::screenshot_encoded`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Encoded {
+    /// The screen's own width and height.
+    pub screen: (u32, u32),
+    /// The picture's.
+    pub image: (u32, u32),
+    /// The file, in the shape's format.
+    pub bytes: Vec<u8>,
+}
+
 /// One AVD, running or not.
 #[derive(Clone, Debug)]
 pub struct Device {
@@ -1560,11 +1613,19 @@ fn boot_blocker(os: &str, arch: &str, x86_guest: bool, api: Option<u32>) -> Opti
 }
 
 /// [`boot_blocker`] with the fix when there is one: the `emu -provision` that fetches an image of
-/// the same API level and tag that this host runs (`tag` is the image's, e.g. `google_apis`).
+/// the same API level and tag that this host runs. `named` is the image's own API level and tag as
+/// its package has them (`36.1`, `google_apis`): a minor release is a package of its own.
 ///
 /// `allow_old` is `EMU_ALLOW_OLD_IMAGES=1`: emu then boots API 28 and older images, so the level
 /// alone blocks nothing.
-fn boot_blocker_with_fix(os: &str, arch: &str, x86_guest: bool, api: Option<u32>, tag: Option<&str>, allow_old: bool) -> Option<String> {
+fn boot_blocker_with_fix(
+    os: &str,
+    arch: &str,
+    x86_guest: bool,
+    api: Option<u32>,
+    named: Option<(&str, &str)>,
+    allow_old: bool,
+) -> Option<String> {
     let why = boot_blocker(os, arch, x86_guest, api.filter(|_| !allow_old))?;
     let abi = match (os, arch) {
         ("macos" | "linux", "aarch64") => "arm64-v8a",
@@ -1572,10 +1633,10 @@ fn boot_blocker_with_fix(os: &str, arch: &str, x86_guest: bool, api: Option<u32>
         _ => return Some(why),
     };
     match api {
-        Some(api @ 29..) => Some(format!(
-            "{why}; `emu -provision {api} -tag {} -abi {abi}` tries to fetch one that runs here (if Google publishes it)",
-            tag.unwrap_or("google_apis")
-        )),
+        Some(major @ 29..) => {
+            let (api, tag) = named.map_or_else(|| (major.to_string(), "google_apis"), |(api, tag)| (api.to_owned(), tag));
+            Some(format!("{why}; `emu -provision {api} -tag {tag} -abi {abi}` tries to fetch one that runs here (if Google publishes it)"))
+        }
         _ => Some(why),
     }
 }
@@ -1599,10 +1660,13 @@ impl Device {
     /// says that).
     pub fn boot_blocker(&self) -> Option<String> {
         let avd = self.avd.as_ref()?;
-        let tag = avd.sysdir.parent().and_then(|p| p.file_name()).and_then(|t| t.to_str());
+        let named = avd.sysdir.parent().and_then(|tag| {
+            let platform = tag.parent()?.file_name()?.to_str()?;
+            Some((platform.strip_prefix("android-")?, tag.file_name()?.to_str()?))
+        });
         // The same test emu's `allow_old_images` makes.
         let allow_old = std::env::var("EMU_ALLOW_OLD_IMAGES").is_ok_and(|v| v == "1");
-        boot_blocker_with_fix(std::env::consts::OS, std::env::consts::ARCH, avd.is_x86_64(), avd.api_level(), tag, allow_old)
+        boot_blocker_with_fix(std::env::consts::OS, std::env::consts::ARCH, avd.is_x86_64(), avd.api_level(), named, allow_old)
     }
 
     fn running(&self) -> Result<&Running, String> {
@@ -2143,16 +2207,53 @@ impl Device {
     /// when the socket gives none), its screenshot, decoded.
     pub fn screenshot(&self) -> Result<Frame, String> {
         // Asked for at any width, emu sends the frame as it is.
-        if let Some(Ok(frame)) = self.socket_frame(|| u32::MAX) {
-            return Ok(frame);
+        if let Some(Ok(shot)) = self.socket_frame(|| u32::MAX) {
+            return Ok(shot.frame);
         }
         let (_, _, png) = self.screenshot_png()?;
         sim_core::frame::decode_png(&png)
     }
 
+    /// The current screen for a screenshot of `shape`. When the size is a whole factor of the
+    /// screen's, simee's emu shrinks the frame as [`Shape::pixels`] would have, and only the small
+    /// one crosses the socket (#5152).
+    pub fn screenshot_for(&self, shape: &Shape) -> Result<Capture, String> {
+        // The LCD's own size, which the frame answers with unless the screen is turned or folded.
+        let lcd = self.screen_size().ok().filter(|(w, h)| *w > 0 && *h > 0);
+        if let Some((w, factor)) = lcd.and_then(|(w, h)| Some((w, shape.whole_factor(w, h)?)))
+            && let Some(Ok(Capture { frame, screen, .. })) = self.socket_frame(|| w / factor)
+        {
+            let size = (frame.width, frame.height);
+            if size == screen {
+                return Ok(Capture { frame, screen, shape: *shape });
+            }
+            if shape.whole_factor(screen.0, screen.1).is_some() && size == shape.target(screen.0, screen.1) {
+                return Ok(Capture { frame, screen, shape: shape.at_full_size() });
+            }
+        }
+        let frame = self.screenshot()?;
+        let screen = (frame.width, frame.height);
+        Ok(Capture { frame, screen, shape: *shape })
+    }
+
+    /// The current screen at `shape`, resized and encoded by simee's emu from the frame it holds
+    /// already, so no pixels leave it (#5152). `None` when somebody else has to do that: the stock
+    /// emulator, an emu from before it could, or a shape it doesn't make ([`Shape::to_words`]).
+    pub fn screenshot_encoded(&self, shape: &Shape) -> Option<Encoded> {
+        self.running.as_ref().filter(|r| r.simee)?;
+        let words = shape.to_words()?;
+        let scratch = Scratch::new(&self.info.udid, shape.format.name());
+        // The console splits its line at spaces.
+        let path = scratch.0.to_str().filter(|p| !p.contains(char::is_whitespace))?;
+        let reply = self.console(&[format!("screenshot {path} {words}")]).ok()?;
+        // An older emu ignores the words and writes a full-size PNG: its reply names no image.
+        let (screen, image) = shot_sizes(reply.first()?)?;
+        Some(Encoded { screen, image, bytes: std::fs::read(&scratch.0).ok()? })
+    }
+
     /// The newest frame off the display socket, shrunk by emu for `max_width` as `hello` asks.
     /// `None` on a device that isn't running under simee's emu.
-    fn socket_frame(&self, max_width: impl FnOnce() -> u32) -> Option<Result<Frame, String>> {
+    fn socket_frame(&self, max_width: impl FnOnce() -> u32) -> Option<Result<Capture, String>> {
         let avd = self.avd.as_ref().filter(|_| self.running.as_ref().is_some_and(|r| r.simee))?;
         let read = || {
             let mut display = display::Display::connect(&avd.dir)?;
@@ -2161,7 +2262,8 @@ impl Device {
             emu_avd::display_link::set_read_timeout(&socket, Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
             display.send(&Input::Hello { max_width: max_width() })?;
             let (header, rgba) = display::read_frame(&mut socket).map_err(|e| format!("{}'s display: {e}", self.info.name))?;
-            Ok(Frame { width: header.width, height: header.height, rgba })
+            let screen = (header.device_width, header.device_height);
+            Ok(Capture { frame: Frame { width: header.width, height: header.height, rgba }, screen, shape: Shape::default() })
         };
         Some(read())
     }
@@ -2169,17 +2271,7 @@ impl Device {
     /// The current screen as the emulator encodes it: width, height and PNG bytes, with no
     /// decode and re-encode on the way.
     pub fn screenshot_png(&self) -> Result<(u32, u32, Vec<u8>), String> {
-        // Removes the file on every path out, a panic included.
-        struct Scratch(PathBuf);
-        impl Drop for Scratch {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
-        // Unique per call: calls can run at once on one device.
-        static SHOTS: AtomicU64 = AtomicU64::new(0);
-        let n = SHOTS.fetch_add(1, Ordering::Relaxed);
-        let scratch = Scratch(std::env::temp_dir().join(format!("sim-android-{}-{}-{n}.png", std::process::id(), self.info.udid)));
+        let scratch = Scratch::new(&self.info.udid, "png");
         let size = self.screenshot_png_to(&scratch.0);
         let png = std::fs::read(&scratch.0).map_err(|e| format!("{}: {e}", scratch.0.display()));
         let (w, h) = size?;
@@ -2206,7 +2298,7 @@ impl Device {
         self.running()?;
         let width = || sim_core::pixels::hello_width_for(self.layout_size().unwrap_or((1080, 2400)), long_edge);
         if let Some(frame) = self.socket_frame(width) {
-            return Ok(sim_core::thumbnail::shrink(&frame?, long_edge));
+            return Ok(sim_core::thumbnail::shrink(&frame?.frame, long_edge));
         }
         let (_, _, png) = self.screenshot_png()?;
         Ok(sim_core::thumbnail::shrink(&sim_core::frame::decode_png(&png)?, long_edge))
@@ -3622,6 +3714,11 @@ mod tests {
         );
         let arm_on_linux = create_blocker("linux", "x86_64", "system-images;android-34;google_apis_playstore;arm64-v8a").expect("blocked");
         assert!(arm_on_linux.contains("-provision 34 -tag google_apis_playstore -abi x86_64"), "{arm_on_linux}");
+        // A minor release and an extension level are packages of their own (#5199).
+        for api in ["36.1", "37.0", "34-ext9"] {
+            let why = create_blocker("macos", "aarch64", &format!("system-images;android-{api};default;x86_64")).expect("blocked");
+            assert!(why.contains(&format!("emu -provision {api} -tag default -abi arm64-v8a")), "{why}");
+        }
         assert_eq!(create_blocker("macos", "aarch64", "system-images;android-36;google_apis;arm64-v8a"), None);
         assert_eq!(create_blocker("linux", "x86_64", "system-images;android-36;google_apis;x86_64"), None);
         assert_eq!(create_blocker("macos", "aarch64", "not an image"), None);
@@ -3647,7 +3744,7 @@ mod tests {
         assert!(old(false).expect("old").contains("API 28"));
         assert_eq!(old(true), None);
         // A wrong-architecture image stays blocked, and still names the fix at its own level.
-        let x86 = boot_blocker_with_fix("macos", "aarch64", true, Some(34), Some("google_apis"), true).expect("x86 on mac");
+        let x86 = boot_blocker_with_fix("macos", "aarch64", true, Some(34), Some(("34", "google_apis")), true).expect("x86 on mac");
         assert!(x86.contains("-provision 34 -tag google_apis -abi arm64-v8a"), "{x86}");
     }
 
@@ -4635,6 +4732,58 @@ mod tests {
         // The stock fake's 2x1 screenshot, already under the long edge.
         let t = d.thumbnail(240).expect("thumbnail");
         assert_eq!((t.width, t.height, t.rgba[0]), (2, 1, 9));
+    }
+
+    /// #5152: emu shrinks the frame of a screenshot whose size is a whole factor of the screen's, and
+    /// what it sends is taken only when it is what the shape would have made.
+    #[test]
+    fn a_half_size_screenshot_is_shrunk_by_emu() {
+        let f = fixture("half");
+        f.android.create("half", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let fake = fake_emulator(&f.android, "half");
+        let d = f.android.device("half").expect("running");
+        assert_eq!(d.screen_size(), Ok((720, 1280)));
+        let scaled = |scale: f64| Shape::new(Some(scale), None, Some("jpeg"), None).expect("shape");
+        let shot = |shape: Shape| {
+            let Capture { frame, screen, shape: left } = d.screenshot_for(&shape).expect("screenshot");
+            assert_eq!(screen, (4, 2), "the screen's own size");
+            (frame.width, frame.height, left)
+        };
+        assert_eq!(shot(scaled(0.5)), (2, 1, scaled(0.5).at_full_size()), "nothing left but the format");
+        // This emulator doesn't shrink by 8: its whole frame is shaped here.
+        assert_eq!(shot(scaled(0.125)), (4, 2, scaled(0.125)));
+        // A 1x1 frame is no whole factor of 4x2 (a turned screen's would not be either): asked again.
+        assert_eq!(shot(scaled(0.25)), (4, 2, scaled(0.25)));
+        // No whole factor of the LCD: the whole frame from the start.
+        assert_eq!(shot(scaled(0.3)), (4, 2, scaled(0.3)));
+        assert_eq!(wait_for(&fake.display, 5), ["hello 360", "hello 90", "hello 180", "hello 4294967295", "hello 4294967295"]);
+    }
+
+    /// #5152: emu makes the whole picture where it can, and whoever asks is told where it can't.
+    #[test]
+    fn a_shaped_screenshot_is_encoded_by_emu() {
+        let f = fixture("encoded");
+        f.android.create("encoded", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let fake = fake_emulator(&f.android, "encoded");
+        let d = f.android.device("encoded").expect("running");
+        let half = Shape::new(Some(0.5), None, Some("jpeg"), None).expect("shape");
+        let shot = d.screenshot_encoded(&half).expect("encoded");
+        assert_eq!((shot.screen, shot.image), ((2, 1), (1, 1)));
+        assert!(shot.bytes.starts_with(&[0xff, 0xd8]), "a JPEG");
+        let line = wait_for(&fake.console, 1).into_iter().find(|l| l.starts_with("screenshot ")).expect("asked");
+        assert!(line.ends_with(".jpeg jpeg scale=0.5 80"), "{line}");
+        let file = line.split(' ').nth(1).expect("path");
+        assert!(!Path::new(file).exists(), "the scratch file is gone");
+        let raw = Shape::new(None, None, Some("raw"), None).expect("raw");
+        assert_eq!(d.screenshot_encoded(&raw), None, "raw rows come off the socket");
+        // An emu from before this writes its PNG and names no image.
+        assert_eq!(shot_sizes("/tmp/a.jpeg (1080x2400, frame 7)"), None);
+        assert_eq!(shot_sizes("/tmp/a (b)/c.jpeg (1080x2400, frame 7, image 540x1200)"), Some(((1080, 2400), (540, 1200))));
+
+        let s = fixture("encodedstock");
+        s.android.create("encodedstock", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let _stock = fake_stock_emulator(&s.android, "encodedstock");
+        assert_eq!(s.android.device("encodedstock").expect("running").screenshot_encoded(&half), None);
     }
 
     /// A fake `adb` whose `dumpsys window displays` answers `before` the first time and `after`

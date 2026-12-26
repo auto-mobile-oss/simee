@@ -83,7 +83,6 @@ pub fn answer(words: &[&str]) -> Option<String> {
     Some(match (cmd, args) {
         ("grpc", [port]) if port.parse::<u16>().is_ok() => undone(": start emu with -grpc <port>"),
         ("grpc", _) => "KO: Usage: \"grpc <port>\"".into(),
-        ("qemu", _) => undone(": it runs no QEMU"),
         ("physics", ["stop", ..]) => "OK".into(),
         ("physics", [_]) => "KO: missing <file> argument".into(),
         ("physics", [_, file, ..]) if file.contains(['/', '\\']) || file.contains("..") => {

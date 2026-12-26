@@ -1,7 +1,5 @@
 //! Captured frames and their PNG encoding, shared by every screenshot path (CLI, API, desktop).
 
-use std::time::{Duration, Instant};
-
 /// One captured frame: tightly packed opaque RGBA, top row first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
@@ -75,59 +73,6 @@ pub fn encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Stri
     sim_png::encode(width, height, sim_png::Pixels::Rgba(rgba)).map_err(|e| e.to_string())
 }
 
-/// An opaque frame as tightly packed RGB, converted from a BGRA surface in the one pass that
-/// reads it (a locked IOSurface), with how long that pass took. The screenshot path used to
-/// convert twice (BGRA to RGBA, then RGBA to RGB in [`encode_rgba`]): a 12.6 MB allocation and
-/// pass at 1206x2622.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RgbFrame {
-    pub width: u32,
-    pub height: u32,
-    pub rgb: Vec<u8>,
-    /// The time the conversion took.
-    pub convert: Duration,
-}
-
-/// What one [`RgbFrame::encode_png`] cost: the stages the screenshot's encode time splits into.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PngStages {
-    /// The BGRA to RGB pass (from [`RgbFrame::convert`]).
-    pub convert: Duration,
-    /// Filtering, deflate and joining the strips (`sim_png` does them as one).
-    pub deflate: Duration,
-}
-
-impl RgbFrame {
-    /// Converts `height` rows of `width` BGRA pixels, `stride` bytes apart, ignoring the alpha
-    /// byte (an iOS framebuffer's is not meaningful). `None` when `bgra` is too short or the stride
-    /// is under a row.
-    pub fn from_bgra(bgra: &[u8], width: usize, height: usize, stride: usize) -> Option<Self> {
-        let start = Instant::now();
-        let row = width.checked_mul(4)?;
-        let fits = height == 0 || stride.checked_mul(height - 1).and_then(|n| n.checked_add(row)).is_some_and(|n| bgra.len() >= n);
-        if stride < row || !fits {
-            return None;
-        }
-        // A zeroed Vec this size comes straight from the allocator's zeroed pages: no fill pass.
-        let mut rgb = vec![0u8; width.checked_mul(height)?.checked_mul(3)?];
-        if width > 0 {
-            for (d, s) in rgb.chunks_exact_mut(width * 3).zip(bgra.chunks(stride)) {
-                for (d, p) in d.as_chunks_mut::<3>().0.iter_mut().zip(s[..row].as_chunks::<4>().0) {
-                    *d = [p[2], p[1], p[0]];
-                }
-            }
-        }
-        Some(Self { width: u32::try_from(width).ok()?, height: u32::try_from(height).ok()?, rgb, convert: start.elapsed() })
-    }
-
-    /// The PNG [`encode_rgba`] writes for the same opaque pixels, with the stage timings.
-    pub fn encode_png(&self) -> Result<(Vec<u8>, PngStages), String> {
-        let start = Instant::now();
-        let png = sim_png::encode(self.width, self.height, sim_png::Pixels::Rgb(&self.rgb)).map_err(|e| e.to_string())?;
-        Ok((png, PngStages { convert: self.convert, deflate: start.elapsed() }))
-    }
-}
-
 /// A PNG's width and height, from its header, without decoding it.
 pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     if png.len() < 24 || !png.starts_with(b"\x89PNG\r\n\x1a\n") || &png[12..16] != b"IHDR" {
@@ -178,23 +123,40 @@ pub fn shrink_png(png: &[u8], max_side: u32) -> Result<Vec<u8>, String> {
 pub fn from_i420_bt709(width: u32, height: u32, y: &[u8], u: &[u8], v: &[u8]) -> Option<Frame> {
     let (w, h) = (width as usize, height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-    if y.len() < w * h || u.len() < cw * ch || v.len() < cw * ch {
+    if w == 0 || y.len() < w * h || u.len() < cw * ch || v.len() < cw * ch {
         return None;
     }
     let mut rgba = vec![0u8; w * h * 4];
-    for (row, out) in rgba.chunks_exact_mut(w * 4).enumerate() {
-        for (col, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let c = i32::from(y[row * w + col]) - 16;
-            let d = i32::from(u[row / 2 * cw + col / 2]) - 128;
-            let e = i32::from(v[row / 2 * cw + col / 2]) - 128;
-            let luma = 298 * c + 128;
-            px[0] = ((luma + 459 * e) >> 8).clamp(0, 255) as u8;
-            px[1] = ((luma - 55 * d - 136 * e) >> 8).clamp(0, 255) as u8;
-            px[2] = ((luma + 541 * d) >> 8).clamp(0, 255) as u8;
-            px[3] = 0xff;
+    // Each chroma row at full width, so a row is a plain walk over four slices, which the compiler
+    // turns into vector code (#5155).
+    let (mut wide_u, mut wide_v) = (vec![0u8; cw * 2], vec![0u8; cw * 2]);
+    for (row, (out, y)) in rgba.chunks_exact_mut(w * 4).zip(y.chunks_exact(w)).enumerate() {
+        if row % 2 == 0 {
+            widen(&u[row / 2 * cw..], &mut wide_u);
+            widen(&v[row / 2 * cw..], &mut wide_v);
+        }
+        for (((px, &y), &u), &v) in out.as_chunks_mut::<4>().0.iter_mut().zip(y).zip(&wide_u).zip(&wide_v) {
+            // R = (298c + 459e + 128) / 256, G = (298c - 55d - 136e + 128) / 256 and B = (298c + 541d +
+            // 128) / 256, with the multiples of 256 taken out of each: what is left fits 16 bits, and
+            // plain x86-64 multiplies those in vectors but not 32-bit numbers (#5158).
+            let (c, d, e) = (i16::from(y) - 16, i16::from(u) - 128, i16::from(v) - 128);
+            let luma = 42 * c + 128;
+            *px = [
+                (c + 2 * e + ((luma - 53 * e) >> 8)).clamp(0, 255) as u8,
+                (c - e + ((luma - 55 * d + 120 * e) >> 8)).clamp(0, 255) as u8,
+                (c + 2 * d + ((luma + 29 * d) >> 8)).clamp(0, 255) as u8,
+                0xff,
+            ];
         }
     }
     Some(Frame { width, height, rgba })
+}
+
+/// Each sample twice, until `wide` is full.
+fn widen(samples: &[u8], wide: &mut [u8]) {
+    for (pair, &s) in wide.as_chunks_mut::<2>().0.iter_mut().zip(samples) {
+        *pair = [s; 2];
+    }
 }
 
 /// Linear light of each sRGB-encoded 8-bit level.
@@ -279,34 +241,6 @@ mod tests {
         assert_eq!(mip_chain(&flat), mip_chain(&flat));
         // A frame with a side of 0 has no levels below it, and doesn't underflow.
         assert_eq!(mip_chain(&Frame { width: 0, height: 4, rgba: Vec::new() }).len(), 1);
-    }
-
-    #[test]
-    fn one_pass_bgra_to_rgb_matches_the_two_pass_path_and_skips_stride_padding() {
-        // 3x2 BGRA rows of 16 bytes (4 bytes of padding each), alpha not 0xff: it is ignored.
-        let mut bgra = vec![0xeeu8; 32];
-        for (i, p) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let (y, x) = (i / 4, i % 4);
-            if x < 3 {
-                *p = [(y * 3 + x) as u8 * 7, 20 + x as u8, 30 + y as u8, 0];
-            }
-        }
-        let one = RgbFrame::from_bgra(&bgra, 3, 2, 16).expect("convert");
-        let rgba = crate::pixels::bgra_to_rgba(&bgra, 3, 2, 16).expect("rgba");
-        assert_eq!((one.width, one.height), (3, 2));
-        assert_eq!(&one.rgb[..6], [30, 20, 0, 30, 21, 7]);
-        let (png, stages) = one.encode_png().expect("encode");
-        assert_eq!(png, encode_rgba(3, 2, &rgba).expect("two-pass"));
-        assert_eq!(stages.convert, one.convert);
-    }
-
-    #[test]
-    fn bgra_to_rgb_rejects_short_buffers_and_short_strides_and_takes_empty_frames() {
-        assert!(RgbFrame::from_bgra(&[0; 7], 2, 1, 8).is_none());
-        assert!(RgbFrame::from_bgra(&[0; 8], 2, 1, 4).is_none());
-        assert!(RgbFrame::from_bgra(&[0; 8], usize::MAX, 2, 8).is_none());
-        let empty = RgbFrame::from_bgra(&[], 0, 0, 0).expect("empty");
-        assert!(empty.rgb.is_empty());
     }
 
     #[test]
@@ -413,5 +347,39 @@ mod tests {
             }
         }
         assert!(from_i420_bt709(2, 2, &[0; 3], &[0], &[0]).is_none(), "a short plane is refused");
+        assert!(from_i420_bt709(0, 2, &[], &[], &[]).is_none(), "nothing to show");
+    }
+
+    #[test]
+    fn every_i420_pixel_takes_its_own_samples() {
+        for (w, h) in [(1usize, 1usize), (5, 3), (18, 4), (33, 7)] {
+            let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+            let noise =
+                |n: usize, seed: usize| -> Vec<u8> { (0..n).map(|i| ((i + seed).wrapping_mul(2_654_435_761) >> 11) as u8).collect() };
+            let (y, u, v) = (noise(w * h, 1), noise(cw * ch, 1000), noise(cw * ch, 2000));
+            let f = from_i420_bt709(w as u32, h as u32, &y, &u, &v).expect("planes");
+            for (i, px) in f.rgba.as_chunks::<4>().0.iter().enumerate() {
+                let (luma, at) = (y[i], i / w / 2 * cw + i % w / 2);
+                let alone = from_i420_bt709(1, 1, &[luma], &[u[at]], &[v[at]]).expect("one pixel");
+                assert_eq!(px[..], alone.rgba[..], "pixel {i} of {w}x{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn i420_sums_are_exact_in_sixteen_bits() {
+        // Every luma against chroma across its range, ends included, with the sums in 32 bits.
+        let chroma: Vec<u8> = (0..=255).step_by(5).collect();
+        for &u in &chroma {
+            for &v in &chroma {
+                let y: Vec<u8> = (0..=255).collect();
+                let f = from_i420_bt709(256, 1, &y, &[u; 128], &[v; 128]).expect("planes");
+                for (px, &y) in f.rgba.as_chunks::<4>().0.iter().zip(&y) {
+                    let (l, d, e) = (298 * (i32::from(y) - 16) + 128, i32::from(u) - 128, i32::from(v) - 128);
+                    let want = [l + 459 * e, l - 55 * d - 136 * e, l + 541 * d].map(|sum| (sum >> 8).clamp(0, 255) as u8);
+                    assert_eq!(px[..3], want, "y {y}, u {u}, v {v}");
+                }
+            }
+        }
     }
 }

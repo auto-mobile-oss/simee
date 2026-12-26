@@ -1,7 +1,10 @@
 //! The counter behind the guest's TSC: the host's own where it counts at one rate for ever, and a clock elsewhere.
 
+use std::cell::Cell;
 use std::sync::OnceLock;
 use std::time::Instant;
+
+use crate::apart::Apart;
 
 /// A counter that never stops or changes its rate, the same on every thread.
 ///
@@ -12,6 +15,12 @@ pub struct Counter {
     hosts: bool,
     hz: u64,
     start: Instant,
+    /// The host's CPUs are a little apart in it.
+    waits: bool,
+}
+
+thread_local! {
+    static STAND_IN: Cell<Option<Counter>> = const { Cell::new(None) };
 }
 
 impl Default for Counter {
@@ -21,19 +30,50 @@ impl Default for Counter {
 }
 
 impl Counter {
-    /// Measures the host's counter the first time, for about 20 ms.
+    /// Measures the host's counter the first time, for about 20 ms, or up to 60 on a busy host.
     pub fn new() -> Counter {
         static ONE: OnceLock<Counter> = OnceLock::new();
-        *ONE.get_or_init(|| {
-            let start = Instant::now();
-            let steady = tsc::is_steady().then(tsc::measure).filter(|hz| *hz > 0);
-            Counter { hosts: steady.is_some(), hz: steady.unwrap_or(1_000_000_000), start }
+        STAND_IN.get().unwrap_or_else(|| {
+            *ONE.get_or_init(|| {
+                let start = Instant::now();
+                match tsc::is_steady().then(tsc::measure) {
+                    Some((hz, apart)) if hz > 0 && apart != Apart::Much => {
+                        Counter { hosts: true, hz, start, waits: apart == Apart::Little }
+                    }
+                    _ => Counter { hosts: false, hz: 1_000_000_000, start, waits: false },
+                }
+            })
         })
     }
 
-    /// Its value now.
+    /// For tests: this thread's [`Counter::new`] is this one from now on, as it is on a host that `waits` or on one that doesn't need to.
+    #[doc(hidden)]
+    pub fn stand_in(self, waits: bool) {
+        STAND_IN.set(Some(Counter { waits, ..self }));
+    }
+
+    /// Its value now, read after every load before it. It is never behind what another thread read before one of those, though the host's CPUs
+    /// may be [`emu_x86gen::APART`] counts apart.
     pub fn now(&self) -> u64 {
-        if self.hosts { tsc::read() } else { self.start.elapsed().as_nanos() as u64 }
+        if !self.hosts {
+            return self.start.elapsed().as_nanos() as u64;
+        }
+        let first = tsc::read();
+        if !self.waits {
+            return first;
+        }
+        loop {
+            // On a CPU that is behind the difference is huge: moving there took longer.
+            let now = tsc::read();
+            if now.wrapping_sub(first) >= emu_x86gen::APART.into() {
+                return now;
+            }
+        }
+    }
+
+    /// Whether translated code has to wait as [`Counter::now`] does: `emu_x86gen::HostCpu::waits`.
+    pub fn waits(&self) -> bool {
+        self.waits
     }
 
     /// How often it counts a second.
@@ -48,8 +88,10 @@ impl Counter {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod tsc {
+pub(crate) mod tsc {
     use std::time::Duration;
+
+    use crate::apart::{self, Apart};
 
     pub fn read() -> u64 {
         // First every load before it: RDTSCP waits for those, and the guest's is this (SDM volume 2B, "RDTSCP").
@@ -90,17 +132,21 @@ mod tsc {
         (counter, clock)
     }
 
-    pub fn measure() -> u64 {
+    /// Its rate, and how far apart the host's CPUs are, which is found out in the time that the rate takes.
+    pub fn measure() -> (u64, Apart) {
         let (from, begin) = both();
-        std::thread::sleep(Duration::from_millis(20));
+        let apart = apart::apart(&apart::measure(&apart::cpus()));
+        std::thread::sleep(Duration::from_millis(20).saturating_sub(Duration::from_nanos(clock().saturating_sub(begin))));
         let (to, end) = both();
         let ns = end.saturating_sub(begin).max(1);
-        (u128::from(to.wrapping_sub(from)) * 1_000_000_000 / u128::from(ns)) as u64
+        ((u128::from(to.wrapping_sub(from)) * 1_000_000_000 / u128::from(ns)) as u64, apart)
     }
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod tsc {
+    use crate::apart::{self, Apart};
+
     pub fn read() -> u64 {
         0
     }
@@ -109,8 +155,8 @@ mod tsc {
         false
     }
 
-    pub fn measure() -> u64 {
-        0
+    pub fn measure() -> (u64, Apart) {
+        (0, apart::apart(&[]))
     }
 }
 

@@ -5,13 +5,13 @@
 //! The guest's flags are in the host's at every exit, so what is compared here is compared with `lea` and
 //! `jrcxz`, which leave them alone.
 
-use emu_x86math::{align_padding, page_tag};
+use emu_x86math::{PAGE, align_padding, page_tag};
 
 use crate::emit::{Address, Alu, Asm, Bytes, NE, Opcode, Rm};
 use crate::flags::{given, needed};
 use crate::flow::Cold;
 use crate::regs::{RCX, SCRATCH, SCRATCH2};
-use crate::{Exit, ExitKind, Gen, Tally, area};
+use crate::{Beyond, Exit, ExitKind, Gen, Tally, area};
 
 /// How an exit leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,30 +29,24 @@ impl Gen<'_> {
     /// Leaves for `target`, with the guest's flags in the host's.
     pub fn exit(&mut self, how: Go, target: u64) {
         needed(&self.asm);
+        // The displacement's four bytes are zeros for now.
+        let (opcode, len) = match how {
+            Go::If(c) => (0x800f | u64::from(c) << 8, 2),
+            Go::Jump | Go::Returned => (0xe9, 1),
+            Go::Call => (0xe8, 1),
+        };
         // A link is to a block of this one's mode. The one behind a returned call has looked.
         if self.mode != self.key.mode && how != Go::Returned {
-            let opcode: &[u8] = match how {
-                Go::If(c) => &[0x0f, 0x80 | c],
-                Go::Call => &[0xe8],
-                _ => &[0xe9],
-            };
-            self.asm.bytes(opcode);
-            self.asm.bytes(&[0; 4]);
+            self.asm.low(opcode, len as usize + 4);
             self.out_of_line(Cold::Away(self.asm.here() - 4, target));
             return;
         }
-        let opcode: &[u8] = match how {
-            Go::If(c) => &[0x0f, 0x80 | c],
-            Go::Jump | Go::Returned => &[0xe9],
-            Go::Call => &[0xe8],
-        };
         let same = how != Go::Returned && page_tag(target) == page_tag(self.key.pc);
         let kind = if same { ExitKind::SamePage } else { ExitKind::OtherPage };
-        pad(&mut self.asm, opcode.len() as u32);
-        self.asm.bytes(opcode);
+        pad(&mut self.asm, len);
+        self.asm.low(opcode, len as usize + 4);
         let number = self.exits.len() as u16;
-        self.exits.push(Exit { at: self.asm.here(), kind, target });
-        self.asm.bytes(&[0; 4]);
+        self.exits.push(Exit { at: self.asm.here() - 4, kind, target });
         self.out_of_line(Cold::Landing(number));
     }
 
@@ -136,6 +130,37 @@ impl Gen<'_> {
         self.exit(Go::Returned, next);
     }
 
+    /// Goes on only if the next page is the one that `beyond` says and begins with the same `len` bytes. Before anything else in the block.
+    pub fn goes_on(&mut self, beyond: &Beyond<'_>, len: usize) {
+        self.flags.clobber(false, &mut self.asm, self.counts);
+        let table = if self.key.mode.cpl() == 3 { area::USER_PAGES } else { area::KERNEL_PAGES };
+        let next = self.key.pc.wrapping_add(PAGE);
+        self.asm.alu_imm(Alu::Cmp, Rm::area(table + area::page_offset(next)), beyond.number as i32, 4);
+        self.interpret_if_not_equal();
+        self.asm.constant(SCRATCH, beyond.host);
+        let mut at = 0;
+        while at < len {
+            // The largest piece that is left, up to 8 bytes.
+            let size = 1 << (len - at).min(8).ilog2();
+            let (from, bytes) = (Rm::at(SCRATCH, at as i32), &beyond.bytes[at..at + size]);
+            match size {
+                8 => {
+                    self.asm.constant(SCRATCH2, bytes.iter().rev().fold(0, |all, b| all << 8 | u64::from(*b)));
+                    self.asm.alu(Alu::Cmp, SCRATCH2, from, 8);
+                }
+                1 => self.asm.modrm(Opcode::sized(0x80, 1), Alu::Cmp as u8, from, Bytes::None, bytes),
+                _ => self.asm.modrm(Opcode::sized(0x81, size as u8), Alu::Cmp as u8, from, Bytes::None, bytes),
+            }
+            self.interpret_if_not_equal();
+            at += size;
+        }
+    }
+
+    fn interpret_if_not_equal(&mut self) {
+        let at = self.asm.jcc(NE);
+        self.out_of_line(Cold::Interpret(at));
+    }
+
     /// The entry for links from other pages: goes on to the block if its page, `number`, is the one this process
     /// has here. Returns its offset.
     pub fn outer(&mut self, number: u32) -> u32 {
@@ -161,11 +186,7 @@ impl Gen<'_> {
 
 /// Makes the displacement of a jump with `opcode` bytes of opcode a multiple of 4.
 fn pad(asm: &mut Asm, opcode: u32) {
-    let nops: &[u8] = match align_padding(asm.here(), opcode) {
-        0 => &[],
-        1 => &[0x90],
-        2 => &[0x66, 0x90],
-        _ => &[0x0f, 0x1f, 0x00],
-    };
-    asm.bytes(nops);
+    let len = align_padding(asm.here(), opcode);
+    // nop; 66 nop; nop dword ptr [rax]
+    asm.low([0, 0x90, 0x9066, 0x00_1f0f][len as usize], len as usize);
 }

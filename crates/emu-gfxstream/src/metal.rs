@@ -247,7 +247,7 @@ impl LastPost {
 pub use imp::{HeapLookup, MachSender, MetalGpu, MetalSurface, capabilities, deallocate_port, system_gate};
 
 #[cfg(target_os = "macos")]
-mod imp {
+pub(crate) mod imp {
     use std::ffi::{CString, c_char, c_void};
 
     pub(crate) type Id = *mut c_void;
@@ -364,8 +364,6 @@ mod imp {
             }
         }};
     }
-    // For the tests' own Metal objects.
-    #[cfg(test)]
     pub(crate) use send;
 
     pub(crate) fn conforms(obj: Id, protocol: &str) -> bool {
@@ -381,6 +379,12 @@ mod imp {
             // SAFETY: the caller owns one reference to the live object.
             unsafe { objc_release(obj) }
         }
+    }
+
+    /// The Mac's GPU, +1; null where there is none.
+    pub(crate) fn default_device() -> Id {
+        // SAFETY: takes nothing; returns a +1 object or null.
+        unsafe { MTLCreateSystemDefaultDevice() }
     }
 
     /// Runs `f` in an autorelease pool: command buffers and encoders are autoreleased, and the

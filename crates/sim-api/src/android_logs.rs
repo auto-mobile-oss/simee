@@ -282,6 +282,21 @@ fn kept(all: &[String], q: &Query, re: Option<&LinePattern>, pids: Option<&[i32]
     keep(matched, &q.filters, pids, q.lines)
 }
 
+/// The first API level whose logd empties a buffer on `clear` whoever reads it.
+const CLEARS_ALL_API: u32 = 31;
+
+/// What a `clear` leaves on an `api` device. Before Android 12, logd keeps the 3 s before the oldest
+/// reader's place, and the emulator's images always run one (`logcat -Q`): measured on API 30, every
+/// clear left the last 3 s of lines, on both paths and as root.
+fn clear_warning(q: &Query, api: u32) -> Option<String> {
+    (q.clear && api < CLEARS_ALL_API).then(|| {
+        format!(
+            "Android before API {CLEARS_ALL_API} can keep the last 3 seconds of lines through a clear, while anything on the device reads its log: \
+             give `since` the device's time at the clear to read only newer ones"
+        )
+    })
+}
+
 /// A routed read on `d`: native, simee's guest agent reading logd's sockets (API 30+, the agent's
 /// floor), or stock, `adb logcat -d -b ..` (`-c` to clear). The result is [`result`]'s, with
 /// `backend_used`.
@@ -290,7 +305,7 @@ fn device_read(android: &Android, d: &sim_android::Device, p: &Value, re: Option
     if d.running.is_none() {
         return Err(format!("{} isn't running: backend, buffer, since and clear read the running device's log", d.info.name));
     }
-    crate::backend::run(
+    let mut out = crate::backend::run(
         "logs",
         sim_core::platform::Platform::Android,
         p,
@@ -312,7 +327,13 @@ fn device_read(android: &Android, d: &sim_android::Device, p: &Value, re: Option
             },
             |_: &mut (), adb| run_stock(&adb, &q, re),
         ),
-    )
+    )?;
+    if q.clear
+        && let Some(w) = d.api_level(android).and_then(|api| clear_warning(&q, api))
+    {
+        out["warning"] = json!(w);
+    }
+    Ok(out)
 }
 
 /// The native path: one `logs` request of the guest agent, its entries printed as logcat's
