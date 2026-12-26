@@ -7848,7 +7848,7 @@ pub(crate) mod tests {
         assert!(refused(&mut s, json!({"device": "p"})).contains("not both"));
         assert!(refused(&mut s, json!({"at_ms": 5})).contains("`at_ms` is a device's"));
         assert!(refused(&mut s, json!({"renderer": "gpu"})).contains("isn't drawn on the GPU"));
-        assert!(refused(&mut s, json!({"body": "iPhone-17-Prp"})).contains("nearest: `iPhone-17-Pro`"));
+        assert!(refused(&mut s, json!({"body": "iphone-17-pro"})).contains("nearest: `iPhone-17-Pro`"));
         assert!(refused(&mut s, json!({"hinge": 90})).contains("doesn't fold"));
     }
 
