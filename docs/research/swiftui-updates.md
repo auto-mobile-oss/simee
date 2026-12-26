@@ -142,9 +142,21 @@ call each): the app's answers to start and stop, reading the trace, and removing
 Settings (`com.apple.Preferences`), launched with the library, names its views
 (`SettingsListItem<SettingsSidebarListItemIdentifier>`, `ListLink`, `SidebarSection`,
 `NavigationLinkLabel<Label>`); 883 body evaluations in a 4 s window after launch. A process with no
-AttributeGraph in it answers that it has no SwiftUI. Not tried: watchOS and visionOS simulators
-(the library is built for iOS and tvOS, like the network shaper), an app with a hardened runtime
+AttributeGraph in it answers that it has no SwiftUI. Not tried: an app with a hardened runtime
 that refuses inserted libraries, and physical devices, which simee doesn't drive.
+
+**Other platforms** ([#740](https://github.com/auto-mobile-oss/simee/issues/740)). The library is
+built for the platform of the device's runtime. The same sample, built by `build.sh <out dir> debug
+<platform>`, a 5 s window on each (2026-12-25, one run each, on a busy Mac). Its label changes four
+times a second, so 20 is the count to expect:
+
+| Simulator | `CounterLabel` | `PulseDot` | Updates | Commits |
+| --- | --- | --- | --- | --- |
+| Apple TV 4K, tvOS 26.5 | 20 | 301 | 3233 | 336 |
+| Apple Watch Series 12, watchOS 27.2 | 20 | 315 | 675 | 346 |
+| Apple Vision Pro, visionOS 27.2 | 20 | 296 | 1555 | 511 |
+
+The older runtimes (watchOS and visionOS 26.5) weren't tried.
 
 ## Modules
 
@@ -277,7 +289,7 @@ pass, or without commits the passes that begin within 8 ms of each other); `exac
 | `module`, `app` | the app's types: their module and `true`; others: null and `false`, except the SwiftUI row of a name the app also declares (`SwiftUI`, `false`); both null from a tracer that lists no modules | The trace has no module: the library lists the app's types at `stop` ([Modules](#modules), [#737](https://github.com/auto-mobile-oss/simee/issues/737)). A name the app and SwiftUI share is two rows where the body's value type tells them apart, listed or not (SwiftUI's nested `RootView`s aren't). Checked on an iOS 27.2 simulator ([Modules](#modules)); an app's nested view is classed a framework's; no `app_only` filter yet |
 | A running app | must be launched with `ui_trace` | Tracing starts from inside the process ([#738](https://github.com/auto-mobile-oss/simee/issues/738)) |
 | `instruments` | default device set only, unverified | `xctrace` doesn't see other sets ([#739](https://github.com/auto-mobile-oss/simee/issues/739)) |
-| watchOS, visionOS | refused | The library is built for iOS and tvOS ([#740](https://github.com/auto-mobile-oss/simee/issues/740)) |
+| tvOS, watchOS, visionOS | as on iOS | The library is built for each ([#740](https://github.com/auto-mobile-oss/simee/issues/740)) |
 | UIKit screens | source `trace`: nothing counted; `limits` says so in every window, with the time SwiftUI's graph took and its share of the window. Source `uikit`: the app's update cycles, their time and instructions, Core Animation commits, and a node per UIKit signpost kind | Only SwiftUI bodies are graph nodes ([#741](https://github.com/auto-mobile-oss/simee/issues/741)). The share is wall time (the trace has no thread ids) and the rest includes idle: the sample app, all SwiftUI, spends 20 ms of a 2 s window (1 %) in its graph, so a small share does not mean UIKit. Source `uikit` reads UIKit's own signposts ([UIKit screens](#uikit-screens)); it has no per-view-class counts |
 | `record` | null | The measurement is not written to the performance store yet ([#742](https://github.com/auto-mobile-oss/simee/issues/742)) |
 

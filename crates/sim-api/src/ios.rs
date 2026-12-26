@@ -651,7 +651,8 @@ fn app_pid(tree: &[i32], p: &Value) -> Result<i32, String> {
 /// The library `launch {ui_trace: true}` inserts into an app so `ui_updates` can have SwiftUI
 /// trace its updates (built on first use for the device's simulator SDK).
 fn ui_tracer(device: &Device) -> Result<std::path::PathBuf, String> {
-    sim_netshape::c_dylib(shaper_sdk(device)?, crate::ui_trace::HELPER_NAME, crate::ui_trace::HELPER_SOURCE, &[])
+    sim_netshape::Sdk::for_helper(&device.info().runtime_id)
+        .and_then(|sdk| sim_netshape::c_dylib(sdk, crate::ui_trace::HELPER_NAME, crate::ui_trace::HELPER_SOURCE, &[]))
         .map_err(|e| format!("the SwiftUI tracer can't be built for this device: {e}"))
 }
 
