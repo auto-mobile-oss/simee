@@ -690,11 +690,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "recording_attach",
-        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: number, t1_ns: number, record_id?: string}, attachments: [object]}",
+        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: number, t1_ns: number, record_id?: string, source?: string}, attachments: [object]}",
     ),
     (
         "recording_export",
-        "{id: string, format: \"har\"|\"perfetto\"|\"automobile_plan\"|\"webm\"|\"mp4\"|\"bundle\", path: string, bytes: number, redacted: boolean, warnings: [string], start_ns?: number, duration_ns?: number, copied?: boolean, audio?: boolean, entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number}}",
+        "{id: string, format: \"har\"|\"perfetto\"|\"automobile_plan\"|\"webm\"|\"mp4\"|\"bundle\", path: string, bytes: number, redacted: boolean, warnings: [string], start_ns?: number, duration_ns?: number, copied?: boolean, audio?: boolean, entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number, signposts: number}}",
     ),
     ("recording_delete", "{deleted: string}"),
     (
@@ -1186,9 +1186,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             errors?: [{pid: number, app: string|null, error: string}], keyboard?: object,
             a11y_focus?: {window: number, node: string}|null, primary_window?: {window: number, app: string|null}|null,
             window_state?: {package: string|null, class: string|null}, foreground_activity?: string|null,
-            screen_identity?: {platform: "android"|"ios", source: "heuristic", confidence: "high"|"medium"|"low", key: string,
-                               components: {bundle_id?: string, navigation_title?: string, selected_tab?: string, modal_class?: string, modal_title?: string,
-                               presentation?: "popover", focused_element_id?: string, keyboard_visible?: boolean}}|null,
+            screen_identity?: {platform: "android"|"ios", source: "heuristic"|"sdk", confidence: "high"|"medium"|"low", key: string,
+                               components: {bundle_id?: string, navigation_route?: string, navigation_title?: string, selected_tab?: string, modal_class?: string, modal_title?: string,
+                               presentation?: string, focused_element_id?: string, keyboard_visible?: boolean}}|null,
             hidden_regions?: [{window: number, bounds: object, reason: string, area_percent: number}],
             suggestions?: [{type: "input"|"toggle"|"scroll"|"navigation"|"action", label: string|null, confidence: number, method: "tap"|"swipe",
                             params: object, window: number, key: string}],

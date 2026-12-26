@@ -4,7 +4,7 @@ Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
 
 --- a/crates/emu-x86soft/src/mmu.rs
 +++ b/crates/emu-x86soft/src/mmu.rs
-@@ -759,7 +759,9 @@
+@@ -660,7 +660,9 @@ impl Env for Bus<'_> {
          if s.cr0 & cr0::PG != 0 && !s.in_long_mode() {
              self.unsupported = Some("paging outside long mode");
          }
@@ -12,6 +12,6 @@ Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
 +        if !matches!(what, Flush::Page { .. }) {
 +            self.tlb.flush(what);
 +        }
-         self.shortcuts.forget();
-         self.here = None;
-         if self.code.is_some() && what != Flush::Nothing {
+         if let Some(known) = &mut self.known {
+             known.flush(what);
+             let n = self.dropped.back().map_or(0, |d| d.0 + 1);

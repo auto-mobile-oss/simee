@@ -2252,13 +2252,18 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   software-drawn windows never post and its watchdog restarts it; stock doesn't offer slots to
   these images either (its `HostComposition ext` line, 2026-11-26).
 
-- **Over virtio-gpu, a guest process gets no process number (#5285).** From API 33 on, GL objects
-  belong to the virtio-gpu context that made them, and the renderer frees them when the context is
-  destroyed. The guest still asks for a number over a `GLProcessPipe` on virtio-gpu and sends it
-  with `rcSetPuid`. Google's renderers 37.2.13 and 37.3.10 answer with a count of their own from 1,
-  and file the process's objects under it: when context 21 went, the app numbered 21 lost its GL
-  contexts and drew black (API 33, 2026-12-25). `virtio::gpu` answers -1, which `rcSetPuid`
-  ignores, as gfxstream itself does since 3e2c11b7 (in simee's fork release).
+- **Over virtio-gpu, a guest process's number is the context its process pipe is on (#5285, #5288).**
+  From API 33 on, the renderer frees the GL objects of owner N when virtio-gpu context N is
+  destroyed. A guest process asks once for a number over a `GLProcessPipe`, and every thread sends
+  that number with `rcSetPuid` as the owner of what it makes. On API 33 each thread that uses GL has
+  a context of its own; the API 34 Automotive and API 35 images have one for the process.
+  Google's renderers 37.2.13 and 37.3.10 answer with a count of their own from 1: when context 21
+  went, the app numbered 21 lost its GL contexts and drew black. gfxstream since 3e2c11b7 (and
+  simee's fork release) answers -1, which leaves each thread's own context as the owner: a context
+  or surface made on a thread that had ended drew nothing on another thread, with no EGL error
+  (API 33, 2026-12-25). `virtio::gpu` answers with the pipe's context instead. It belongs to the
+  first thread of the process that used GL or Vulkan, and the guest keeps the pipe's buffer mapped, so it
+  lasts until the process ends, also when that thread ends before.
 
 - **API 29's first boot runs the host GLES on SwiftShader (#94).** On ANGLE's Metal backend a
   fresh API 29 `default` AVD (or `-wipe-data`) stops before the launcher: `sys.boot_completed`
