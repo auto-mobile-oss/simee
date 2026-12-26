@@ -494,13 +494,10 @@ impl Blocks {
         Some(Pin { shared: self.0.clone(), block })
     }
 
-    /// The end, as a guest-physical address, of the block that holds `gpa`, when the guest sees the
-    /// renderer's memory in it.
-    fn covered_end(&self, gpa: u64) -> Option<u64> {
-        let off = gpa.checked_sub(self.0.area.base())?;
-        let mut s = self.0.lock();
-        let (block, b) = s.block_at(off)?;
-        (b.covered > 0).then(|| self.0.area.base() + block + b.size)
+    /// Whether the guest sees the renderer's memory in the block that holds `gpa`.
+    fn is_covered(&self, gpa: u64) -> bool {
+        let Some(off) = gpa.checked_sub(self.0.area.base()) else { return false };
+        self.0.lock().block_at(off).is_some_and(|(_, b)| b.covered > 0)
     }
 }
 
@@ -509,7 +506,9 @@ impl Blocks {
 /// address in no block has nothing to pin, and is translated all the same.
 ///
 /// The area's own memory in a block that shows the renderer's isn't the guest's to see, so nobody gets
-/// it. The renderer uses a null pointer as it is, so it gets empty memory for this one use instead.
+/// it. The renderer uses a null pointer as it is, so it gets empty memory for this one use instead. It
+/// copies as much as the guest says, so there is as much as the area has from there, and after it
+/// memory nobody can access ([`GuestRam::guarded`]).
 pub fn dma_addr(ram: Option<&Arc<GuestRam>>, area: Option<&Arc<GuestRam>>, gpa: u64) -> Option<emu_gfxstream::DmaAddr> {
     if let Some(host) = ram.and_then(|m| m.host_range(gpa, 1)) {
         return Some(emu_gfxstream::DmaAddr { host, hold: None });
@@ -517,10 +516,9 @@ pub fn dma_addr(ram: Option<&Arc<GuestRam>>, area: Option<&Arc<GuestRam>>, gpa: 
     let area = area?;
     let host = area.host_range(gpa, 1)?;
     let blocks = Blocks::of(area);
-    if let Some(end) = blocks.as_ref().and_then(|b| b.covered_end(gpa)) {
-        const WHOLE: u64 = 0x4000;
-        let base = gpa & !(WHOLE - 1);
-        let empty = GuestRam::sparse(base, (end - base).next_multiple_of(WHOLE)).ok()?;
+    if blocks.as_ref().is_some_and(|b| b.is_covered(gpa)) {
+        let base = gpa & !(emu_hvf::DISCARD_GRANULE - 1);
+        let empty = GuestRam::guarded(base, area.end() - base).ok()?;
         let host = empty.host_range(gpa, 1)?;
         return Some(emu_gfxstream::DmaAddr { host, hold: Some(Box::new(empty)) });
     }
@@ -1376,12 +1374,19 @@ pub(crate) mod tests {
         assert!(!early.write(&[2; 16]), "covered since");
         assert!(blocks.claim(off, 16).is_none() && blocks.claim(off + 0x3000, 16).is_none(), "nor past what is covered");
         assert!(blocks.claim(other, 16).is_some());
-        // The renderer gets empty memory, up to the block's end, and other memory each time.
+        // The renderer gets empty memory instead, as much as the area has from there, and other memory
+        // each time.
         for at in [AREA + off, AREA + off + 0x3010] {
             let a = dma_addr(None, Some(&area), at).expect("not null");
             let hidden = area.host_range(at, 1).expect("range");
             assert_ne!(a.host.as_ptr(), hidden.as_ptr());
-            assert!(a.hold.is_some());
+            let empty = a.hold.as_ref().and_then(|h| h.downcast_ref::<GuestRam>()).expect("its own memory");
+            let left = (area.end() - at) as usize;
+            assert_eq!(empty.host_range(at, left).expect("to the area's end").as_ptr(), a.host.as_ptr());
+            assert!(empty.host_range(at, left + 1).is_none(), "the guard");
+            let mut last = [1; 4];
+            empty.read(area.end() - 4, &mut last).expect("read");
+            assert_eq!(last, [0; 4]);
         }
         let a = dma_addr(None, Some(&area), AREA + other).expect("mapped");
         assert_eq!(a.host.as_ptr(), area.host_range(AREA + other, 1).expect("range").as_ptr());

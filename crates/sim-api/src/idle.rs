@@ -19,8 +19,10 @@
 //!
 //! `criterion: jank` (#4477) swaps what counts as still: not "no frames for `quiet_ms`" but
 //! AutoMobile's reading of the app's `dumpsys gfxinfo` ([`sim_core::frames::JankCriterion`]) held
-//! for `quiet_ms` (60 ms by default), after zeroing the app's stats. It reads gfxinfo, so it is
-//! stock-only and Android-only; the native side is #4556.
+//! for `quiet_ms` (60 ms by default), after zeroing the app's stats. Android only. Both paths read
+//! the same report ([`JankGuest`]): stock with an adb shell a read, native (#4556, from API 30)
+//! through simee's guest agent (`sim_android::settings_agent`), which asks the `gfxinfo` and
+//! activity services for their dumps itself, with no adb shell.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -30,9 +32,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_android::apps::Adb;
 use sim_core::idle::{COUNTED, Counted, FirstFrame, HostClock, Still, StockCount};
 use sim_core::idle_layers::{self, Layers};
 
+use crate::android_ime::DeviceAgent;
 use crate::params::{opt_bool, opt_u64, str_param};
 
 /// How often the native path reads emu's count: a console exchange costs well under a frame.
@@ -69,7 +73,7 @@ pub(crate) fn options(default_quiet: Duration, p: &Value) -> Result<(Duration, D
 }
 
 /// What counts as a still screen (`criterion`): `frames` (the default) is no frame for `quiet_ms`;
-/// `jank` (Android, stock) is AutoMobile's thresholds on the app's `dumpsys gfxinfo` (#4477).
+/// `jank` (Android) is AutoMobile's thresholds on the app's `dumpsys gfxinfo` (#4477).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Criterion {
     Frames,
@@ -101,57 +105,178 @@ fn setup_error(e: String, begun: Instant, timeout: Duration, step: &str) -> Stri
     }
 }
 
-/// A frame report read's failure, told apart (#4653, #4679): an adb timeout of a read given `left`,
+/// A frame report read's failure, told apart (#4653, #4679): an adb timeout (of the command, or of
+/// adbd taking it, as on a guest busy starting an app) of a read given `left`,
 /// which is all the wait had (under the adb query deadline), is a read cut short
 /// ([`sim_core::idle::ReadError::CutShort`]; `wait_calm` says from the time it had whether it hung
 /// or the wait ran out); anything else, a hang past the query deadline and a real adb failure
 /// included, is reported as adb said it.
 fn read_error(e: String, left: Duration, query: Duration) -> sim_core::idle::ReadError {
-    if sim_android::mem::timed_out(&e) && left <= query {
-        sim_core::idle::ReadError::CutShort
-    } else {
-        sim_core::idle::ReadError::Failed(e)
+    let timed_out = sim_android::mem::timed_out(&e) || e.contains(sim_android::adb::native::OPEN_TIMED_OUT);
+    if timed_out && left <= query { sim_core::idle::ReadError::CutShort } else { sim_core::idle::ReadError::Failed(e) }
+}
+
+/// What `criterion: jank` asks of a guest, each question given at most `limit` (and never more than
+/// the device's query deadline).
+trait JankGuest {
+    /// The package of the app in front.
+    fn front(&self, limit: Duration) -> Result<Option<String>, String>;
+    /// Zeroes `package`'s frame stats.
+    fn reset(&self, package: &str, limit: Duration) -> Result<(), String>;
+    /// `package`'s frame report; `None` while it has none.
+    fn stats(&self, package: &str, limit: Duration) -> Result<Option<sim_core::frames::AppFrameStats>, String>;
+    /// The device's query deadline.
+    fn query(&self) -> Duration;
+}
+
+/// Stock: an adb shell a question.
+impl JankGuest for Adb {
+    fn front(&self, limit: Duration) -> Result<Option<String>, String> {
+        self.foreground_package_within(limit)
     }
+
+    fn reset(&self, package: &str, limit: Duration) -> Result<(), String> {
+        self.reset_frame_stats(package, limit)
+    }
+
+    fn stats(&self, package: &str, limit: Duration) -> Result<Option<sim_core::frames::AppFrameStats>, String> {
+        self.frame_stats_if_any(package, limit)
+    }
+
+    fn query(&self) -> Duration {
+        self.deadlines.query
+    }
+}
+
+/// `dumpsys <service> <args>` through the guest agent. One that ran out of time says so as adb's
+/// timeouts do, whichever way the agent is reached, so [`read_error`] reads both alike.
+fn agent_dump(agent: &DeviceAgent<'_>, service: &str, args: &[&str], limit: Duration) -> Result<String, String> {
+    let limit = limit.min(agent.adb.deadlines.query).max(Duration::from_millis(1));
+    let request = json!({"op": "svc", "call": "dump", "service": service, "args": args});
+    let begun = Instant::now();
+    let dex = || sim_android::settings_agent::local_dex(agent.android);
+    let reply = agent.adb.agent_request(&dex, &request, limit).map_err(|e| dump_error(e, begun.elapsed(), limit))?;
+    let output = reply.get("output").and_then(Value::as_str);
+    output.map(str::to_owned).ok_or_else(|| format!("the agent's reply to `dumpsys {service}` has no output: {reply}"))
+}
+
+/// An agent request's error, `took` into the `limit` it had: over it, a timeout, unless the agent
+/// never ran the request.
+fn dump_error(e: String, took: Duration, limit: Duration) -> String {
+    if took < limit || sim_android::mem::timed_out(&e) || sim_android::settings_agent::nothing_ran(&e) {
+        return e;
+    }
+    format!("the settings agent timed out after {}ms: {e}", limit.as_millis())
+}
+
+/// Native (#4556): simee's guest agent.
+impl JankGuest for DeviceAgent<'_> {
+    fn front(&self, limit: Duration) -> Result<Option<String>, String> {
+        agent_dump(self, "activity", &["activities"], limit).map(|out| sim_android::state::foreground_package(&out))
+    }
+
+    fn reset(&self, package: &str, limit: Duration) -> Result<(), String> {
+        agent_dump(self, "gfxinfo", &[package, "reset"], limit).map(drop)
+    }
+
+    fn stats(&self, package: &str, limit: Duration) -> Result<Option<sim_core::frames::AppFrameStats>, String> {
+        let out = agent_dump(self, "gfxinfo", &[package], limit)?;
+        Ok(sim_core::frames::AppFrameStats::parse_gfxinfo(package, &out))
+    }
+
+    fn query(&self) -> Duration {
+        self.adb.deadlines.query
+    }
+}
+
+/// The path [`crate::backend::run`] picked for `criterion: jank`. As for `frames` ([`Picked`]),
+/// picking ends once the app's stats are zeroed, so the wait's own end never falls back.
+#[derive(Default)]
+struct JankPicked {
+    adb: Option<Adb>,
+    native: bool,
+    package: String,
+    /// When `timeout_ms` began: a native path that failed has spent some of it.
+    begun: Option<Instant>,
+}
+
+/// What a pick does on either path: names the app and zeroes its stats, within `timeout`.
+fn jank_setup(picked: &mut JankPicked, guest: &impl JankGuest, p: &Value, timeout: Duration) -> Result<(), String> {
+    let begun = *picked.begun.get_or_insert_with(Instant::now);
+    let left = || timeout.saturating_sub(begun.elapsed()).max(Duration::from_millis(1));
+    let package = match str_param(p, "bundle_id") {
+        Some(b) => b.to_owned(),
+        None => guest
+            .front(left())
+            .map_err(|e| setup_error(e, begun, timeout, "the foreground check"))?
+            .ok_or("no app is in the foreground; give `bundle_id`")?,
+    };
+    // The agent has no shell to protect, but takes the same names stock does.
+    let package = sim_android::apps::package_name(&package)?.to_owned();
+    guest.reset(&package, left()).map_err(|e| setup_error(e, begun, timeout, "the frame stats reset"))?;
+    picked.package = package;
+    Ok(())
+}
+
+/// Reads `package`'s report every [`JANK_POLL`] until it has been calm for `hold`.
+fn jank_poll(guest: &impl JankGuest, package: &str, hold: Duration, timeout: Duration) -> Result<sim_core::idle::Calm, String> {
+    let mut criterion = sim_core::frames::JankCriterion::default();
+    // Each read gets what is left of the wait, so a hung guest can't overrun `timeout_ms`.
+    let read = |left: Duration| match guest.stats(package, left) {
+        Ok(stats) => Ok(stats.map(|s| criterion.calm(&s))),
+        Err(e) => Err(read_error(e, left, guest.query())),
+    };
+    sim_core::idle::wait_calm(read, canceled, &mut HostClock, JANK_POLL, hold, timeout)
 }
 
 /// Android's `wait_idle {criterion: jank}`: zeroes the app's gfxinfo stats, then reads them every
 /// [`JANK_POLL`] until [`sim_core::frames::JankCriterion`] has called them calm for `quiet_ms`
 /// (default [`JANK_HOLD`]); the stats are zeroed first, so an input sent before is counted and
-/// `after_input` doesn't apply. Stock only: nothing else reports jank, so `backend: native` is refused
-/// and `auto` runs stock.
+/// `after_input` doesn't apply. The foreground check and the reset count against `timeout_ms`;
+/// starting the native path's agent, once per device, does not.
 pub(crate) fn jank_wait(android: &sim_android::Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
-    if sim_core::backend::Requested::parse(str_param(p, "backend"))? == sim_core::backend::Requested::Native {
-        return Err("wait_idle criterion jank reads the app's `dumpsys gfxinfo`, which only the stock path has (backend: stock or auto; the native side is #4556)"
-            .to_owned());
-    }
     let (hold, timeout, _) = android_options(p)?;
-    // The foreground check and the reset count against `timeout_ms` too.
-    let begun = Instant::now();
-    let adb = d.adb(android)?;
-    let package = match str_param(p, "bundle_id") {
-        Some(b) => b.to_owned(),
-        None => adb
-            .foreground_package_within(timeout)
-            .map_err(|e| setup_error(e, begun, timeout, "the foreground check"))?
-            .ok_or("no app is in the foreground; give `bundle_id`")?,
-    };
-    let left = timeout.saturating_sub(begun.elapsed()).max(Duration::from_millis(1));
-    adb.reset_frame_stats(&package, left).map_err(|e| setup_error(e, begun, timeout, "the frame stats reset"))?;
-    let timeout = timeout.saturating_sub(begun.elapsed());
-    let mut criterion = sim_core::frames::JankCriterion::default();
-    // Each read gets what is left of the wait, so a hung adb can't overrun `timeout_ms`.
-    let read = |left: Duration| match adb.frame_stats_if_any(&package, left) {
-        Ok(stats) => Ok(stats.map(|s| criterion.calm(&s))),
-        Err(e) => Err(read_error(e, left, adb.deadlines.query)),
-    };
-    let calm = sim_core::idle::wait_calm(read, canceled, &mut HostClock, JANK_POLL, hold, timeout)?;
-    Ok(json!({
-        "waited_ms": calm.waited.as_millis() as u64,
-        "polls": calm.polls,
-        "criterion": "jank",
-        "bundle_id": package,
-        "backend_used": "stock",
-    }))
+    let mut picked = JankPicked::default();
+    let mut out = crate::backend::run(
+        "wait_idle",
+        sim_core::platform::Platform::Android,
+        p,
+        &mut picked,
+        |_| None,
+        (
+            |_: &mut JankPicked| crate::tasks::native_agent(d, android).map(|a| a.adb),
+            |picked: &mut JankPicked, adb: Adb| {
+                // The clock runs from here, less the time the agent takes to start.
+                let (now, mut starting) = (Instant::now(), Duration::ZERO);
+                let dex = || sim_android::settings_agent::local_dex(android);
+                let ready = adb.settings_agent_ready(&dex, timeout.min(adb.deadlines.query), &mut starting);
+                picked.begun = Some(now + starting);
+                ready?;
+                let agent = DeviceAgent { adb, android };
+                jank_setup(picked, &agent, p, timeout)?;
+                (picked.adb, picked.native) = (Some(agent.adb), true);
+                Ok(json!({}))
+            },
+        ),
+        (
+            |_: &mut JankPicked| d.adb(android),
+            |picked: &mut JankPicked, adb: Adb| {
+                jank_setup(picked, &adb, p, timeout)?;
+                (picked.adb, picked.native) = (Some(adb), false);
+                Ok(json!({}))
+            },
+        ),
+    )?;
+    let JankPicked { adb, native, package, begun } = picked;
+    let adb = adb.ok_or("wait_idle: no path was picked")?;
+    let left = timeout.saturating_sub(begun.map_or(Duration::ZERO, |b| b.elapsed()));
+    let calm =
+        if native { jank_poll(&DeviceAgent { adb, android }, &package, hold, left)? } else { jank_poll(&adb, &package, hold, left)? };
+    out["waited_ms"] = json!(calm.waited.as_millis() as u64);
+    out["polls"] = json!(calm.polls);
+    out["criterion"] = json!("jank");
+    out["bundle_id"] = json!(package);
+    Ok(out)
 }
 
 /// When simee last finished sending input to each device (by UDID or AVD name), from any
@@ -425,6 +550,18 @@ pub(crate) fn android_wait(picked: Picked<'_>, look: &Look, stamp: Value, p: &Va
 mod tests {
     use super::*;
 
+    /// #4556: a socket's own words for a timeout differ by how the agent is reached.
+    #[test]
+    fn an_agent_read_cut_short_reads_as_a_timeout_and_a_failure_as_itself() {
+        let ms = Duration::from_millis;
+        let slow = "the guest socket @simee-settings through adb's port 5: Resource temporarily unavailable (os error 35)";
+        let cut = dump_error(slow.into(), ms(92), ms(92));
+        assert_eq!(read_error(cut, ms(92), ms(10_000)), sim_core::idle::ReadError::CutShort);
+        assert_eq!(dump_error("dumpsys gfxinfo: x".into(), ms(5), ms(92)), "dumpsys gfxinfo: x");
+        let never = format!("{}no d8", sim_android::settings_agent::START_FAILED);
+        assert_eq!(dump_error(never.clone(), ms(900), ms(92)), never, "it never ran");
+    }
+
     #[test]
     fn a_read_that_ran_out_of_the_waits_time_is_told_from_an_adb_failure() {
         use sim_core::idle::ReadError::{CutShort, Failed};
@@ -433,6 +570,10 @@ mod tests {
         for left in [1, 59, 92, 120, 139, 3000] {
             assert_eq!(read_error(timeout("92.49"), ms(left), ms(10_000)), CutShort, "left {left}");
         }
+        // adbd hadn't taken the command yet.
+        let opening = "`adb -s emulator-5554 shell dumpsys gfxinfo com.x` timed out waiting for adbd; stopped it";
+        assert_eq!(read_error(opening.into(), ms(92), ms(10_000)), CutShort);
+        assert_eq!(read_error(opening.into(), ms(30_000), ms(10_000)), Failed(opening.into()));
         // The adb query deadline ended it, not the wait: a hung adb.
         assert_eq!(read_error(timeout("10000"), ms(30_000), ms(10_000)), Failed(timeout("10000")));
         // Not a timeout.

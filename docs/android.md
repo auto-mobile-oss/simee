@@ -2474,7 +2474,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   loop per pixel format (no per-pixel `match`) takes 7.8 ms: 86 → 19 ms. The API passes the
   emulator's PNG straight through (with `path`, emu writes the file itself) instead of decoding
   and re-encoding it. A smaller or JPEG screenshot is made by emu too: the console's `screenshot <path>
-  jpeg scale=0.5 80` (`png` or `jpeg`; `full`, `scale=` or `max=`; the quality) resizes and encodes the
+  jpeg scale=0.5 80` (`png`, `jpeg`, or `hash`, 16 digits in place of a picture; `full`, `scale=` or `max=`; the quality) resizes and encodes the
   capture emu holds, so no pixels go to another process (#5152). The display socket's frame loop no longer clones the whole frame just
   to read its size. The display socket's per-frame downscale (a box filter) went from 22.7 to
   7.2 ms at factor 2 (16.4 to 7.5 ms at 3): const-generic kernels for factors 2–4 and division by
@@ -3190,7 +3190,8 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
 - Because the memory outlives `vkFreeMemory`, it has to be Metal's: Hypervisor.framework keeps those
   pages, and `malloc`'s go to their next owner (`discard_probe`'s `guest_ram_cover` tests). So emu does
   this only with KosmicKrisp, or MoltenVK with `MVK_CONFIG_USE_MTLHEAP=1`, which emu sets unless the user
-  has. With a software driver on macOS nothing is shared, on API 34 too: its blobs are the renderer's pages as
+  has, and without the `EMU_RENDERER_FEATURES` that take the memory from elsewhere (such as
+  `VulkanAllocateHostMemory:enabled`). With a software driver on macOS nothing is shared, on API 34 too: its blobs are the renderer's pages as
   well (`blob_window.rs`). emu says so on stderr.
 - On Linux the renderer gets no such functions, and API 34 always goes without `GlDirectMem` and maps
   blobs. emu maps each blob's own descriptor and keeps that mapping until KVM has let go of it, so the
