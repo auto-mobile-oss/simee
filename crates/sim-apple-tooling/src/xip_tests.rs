@@ -189,6 +189,30 @@ fn a_fresh_expansion_checks_each_directory_once() {
     rm(&dest);
 }
 
+#[test]
+fn small_and_large_files_and_one_replaced_while_it_waits_all_arrive() {
+    let dest = scratch("helpers");
+    let large = vec![7u8; SMALL as usize + 1];
+    let mut payload = odc("d", 0o040_755, 1, 2, b"");
+    for i in 0..200u64 {
+        payload.extend(odc(&format!("d/{i}"), 0o100_644, i + 2, 1, format!("file {i}").as_bytes()));
+        // The same name again: the later one wins, however far the helpers are.
+        payload.extend(odc("d/again", 0o100_600, i + 300, 1, format!("take {i}").as_bytes()));
+    }
+    payload.extend(odc("d/large", 0o100_644, 900, 1, &large));
+    payload.extend(odc(TRAILER, 0, 0, 1, b""));
+    let mut w = CpioWriter::new(dest.clone());
+    payload.chunks(1000).for_each(|c| w.feed(c).unwrap());
+    let stats = w.finish().unwrap();
+    assert_eq!(stats.files, 401);
+    for i in 0..200 {
+        assert_eq!(fs::read_to_string(dest.join(format!("d/{i}"))).unwrap(), format!("file {i}"));
+    }
+    assert_eq!(fs::read_to_string(dest.join("d/again")).unwrap(), "take 199");
+    assert!(fs::read(dest.join("d/large")).unwrap() == large);
+    rm(&dest);
+}
+
 /// Times writing a tree of Xcode's shape (11,000 directories, 126,000 files) from a decoded archive:
 /// `cargo test --release -p simee-apple-tooling expand_costs -- --ignored --nocapture`.
 #[test]
