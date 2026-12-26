@@ -1501,7 +1501,8 @@ fn signposts_native_and_stock_agree_on_ios() {
             .as_array()
             .expect("kinds")
             .iter()
-            .filter(|k| k["name"] == "UpdateSequence" || k["category"] == "ScrollView")
+            // Not `UpdateCycle.Stalls`: whether an update stalls is the host's load, not the path's.
+            .filter(|k| k["category"] == "UpdateCycle" || k["category"] == "ScrollView")
             .map(|k| format!("{}/{}", k["category"].as_str().unwrap_or(""), k["name"].as_str().unwrap_or("")))
             .collect();
         assert!(names.contains("UpdateCycle/UpdateSequence"), "{backend}: {stopped}");
