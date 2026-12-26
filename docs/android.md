@@ -119,6 +119,17 @@ start, in a `build.prop` added to the ramdisk. Both boots end there anyway, so t
 The log of `-verbose` has a line `adb` for it. `adb_enabled` stays 0, as the image has it. Other images don't get the file: Wear images
 before API 36 are userdebug builds, and those of API 37 turn adb on in Android's settings.
 
+Measured on simee's x86 board on KVM (GitHub's `ubuntu-24.04` runners, 2026-12-26), boots that ended with adb `offline`:
+
+| Image (x86_64) | As shipped | With the properties set |
+| --- | --- | --- |
+| 36 | 38 of 417, and 1 of 60 with `-unmodified-image` | 0 of 546 |
+| 36.1 | 5 of 36 with `-unmodified-image` | 0 of 72 |
+
+As shipped, adb also loses the device for about 1 s at the end of each good boot; with the properties set it doesn't. QEMU's board was
+offline in 1 of 60 boots before and in 0 of 42 after, too few to tell. The arm64 image of 36 has the same init files and `services.jar`;
+its boots weren't counted.
+
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
 GPU driver loaded earlier ([x86, kernel 6.12 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
