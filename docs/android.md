@@ -379,7 +379,7 @@ What KVM does in the kernel, where Hypervisor.framework makes `emu` do it in use
 | PSCI CPU_ON/OFF/SUSPEND | `emu` (`hv/hvf.rs`) | in the kernel (`KVM_ARM_VCPU_PSCI_0_2`); only SYSTEM_OFF/RESET return, as system events |
 | virtio QueueNotify | an MMIO exit to userspace per notify | an ioeventfd per queue: the store completes in the kernel, and a dispatcher thread passes it to the device |
 | MMIO decoding | from the data abort's syndrome | decoded by the kernel |
-| Graphics memory the guest maps | the renderer's own pages (`HvWindow`) | the buffer's descriptor, mapped by `emu` (`BlobWindow`): KVM follows the host's mapping, so the memory has to stay until the guest's mapping is gone ([#5056](https://github.com/auto-mobile-oss/simee/issues/5056)) |
+| Graphics memory the guest maps | Metal's, the renderer's own pages (`HvWindow`), which Hypervisor.framework keeps; with lavapipe, or MoltenVK without heaps, as under KVM ([#5219](https://github.com/auto-mobile-oss/simee/issues/5219)) | the buffer's descriptor, mapped by `emu` (`BlobWindow`): KVM follows the host's mapping, so the memory has to stay until the guest's mapping is gone ([#5056](https://github.com/auto-mobile-oss/simee/issues/5056)) |
 
 Interrupts use `KVM_IRQ_LINE` rather than irqfd because the board's SPIs are level-triggered
 (the DT says so, as stock's does). An irqfd raises an edge and needs a resample eventfd and an
@@ -565,6 +565,11 @@ each, not a quiet host): emu used 1.3 to 1.5 GB for all four, against about 0.8 
 With Google's renderer (`SIMEE_RENDERER_SOURCE=prebuilt`, or simee's not installed) on x86_64, only
 `-gpu lavapipe` or `hw.gpu.mode=lavapipe` runs lavapipe, Google's, which can crash `emu` late in boot
 (#4033). Every other mode runs SwiftShader, with a notice for `host` and for the other software modes.
+
+On macOS the memory a guest maps under lavapipe is shared memory the renderer makes (#5219). Google's
+37.2.13 can't make any there, so a guest with a virtio-gpu (API 33 and newer) is refused before the boot,
+with the fix: `emu -provision-renderer` installs a renderer that can (`emu -provision` keeps a 37.2.13 the
+SDK has).
 
 `emu -gpu-driver FILE` names any Vulkan driver by its loader manifest (for example
 `/usr/share/vulkan/icd.d/radeon_icd.json`). It is passed as `VK_DRIVER_FILES` and
@@ -3249,8 +3254,9 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
   pages, and `malloc`'s go to their next owner (`discard_probe`'s `guest_ram_cover` tests). So emu does
   this only with KosmicKrisp, or MoltenVK with `MVK_CONFIG_USE_MTLHEAP=1`, which emu sets unless the user
   has, and without the `EMU_RENDERER_FEATURES` that take the memory from elsewhere (such as
-  `VulkanAllocateHostMemory:enabled`). With a software driver on macOS nothing is shared, on API 34 too: its blobs are the renderer's pages as
-  well (`blob_window.rs`). emu says so on stderr.
+  `VulkanAllocateHostMemory:enabled`). Otherwise, as with lavapipe, API 34 goes without `GlDirectMem` too:
+  its blobs are shared memory there, which emu holds until the unmap ([#5219](https://github.com/auto-mobile-oss/simee/issues/5219)).
+  API 33 shares nothing then, and emu says so on stderr.
 - On Linux the renderer gets no such functions, and API 34 always goes without `GlDirectMem` and maps
   blobs. emu maps each blob's own descriptor and keeps that mapping until KVM has let go of it, so the
   guest never sees memory that was freed and used again. google-xr 34 maps blobs even with
