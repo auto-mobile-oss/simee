@@ -485,10 +485,10 @@ pub(crate) fn refuse_nav_reader_without_restart(nav_reader: bool, restart: bool)
 }
 
 /// An intent's parameters are Android's: an iOS app starts with its bundle id and arguments.
+/// `backend` is iOS's too (#2451).
 pub(crate) fn refuse_intent_keys(p: &Value) -> Result<(), String> {
-    if let Some(key) = sim_core::launch::INTENT_KEYS.iter().find(|k| p.get(**k).is_some_and(|v| !v.is_null())) {
-        let hint = if *key == "backend" { "" } else { " (an Android app starts from an intent: see `intent`)" };
-        return Err(format!("`launch` takes `{key}` for Android devices only{hint}"));
+    if let Some(key) = sim_core::launch::INTENT_KEYS.iter().find(|k| **k != "backend" && p.get(**k).is_some_and(|v| !v.is_null())) {
+        return Err(format!("`launch` takes `{key}` for Android devices only (an Android app starts from an intent: see `intent`)"));
     }
     Ok(())
 }
@@ -658,6 +658,7 @@ mod tests {
         // A good call is not refused, and a method nothing lists decides after the unpark.
         assert_eq!(refuse(Platform::Ios, "tap", &json!({"x": 1, "y": 2})), Ok(()));
         assert_eq!(refuse(Platform::Ios, "launch", &json!({"bundle_id": "a"})), Ok(()));
+        assert_eq!(refuse(Platform::Ios, "launch", &json!({"bundle_id": "a", "backend": "stock"})), Ok(()));
         assert_eq!(refuse(Platform::Ios, "exec", &json!({"program": "/bin/ls"})), Ok(()));
         assert_eq!(refuse(Platform::Ios, "apps", &json!({"all": "yes"})), Ok(()));
     }
