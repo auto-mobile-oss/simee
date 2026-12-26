@@ -167,17 +167,17 @@ until [#3283](https://github.com/auto-mobile-oss/simee/issues/3283). The snapsho
 has each node's inputs, and an indirect attribute there names the node it reads: a view's parent is the
 first body one of its inputs leads to.
 
-The sample's views in 4 s of a trace of the running app (iPhone 17, iOS 27.2, 2026-12-25), in which
-`RootView` ran 16 times:
+The sample on an iPhone 17 simulator (iOS 27.2, 2026-12-25): three 12 s windows of the running app, in each
+of which `RootView` ran 48 times and every count was the same. The updates match the app's own count of its bodies.
 
 | View | Its input changes | Updates | Skips |
 | --- | --- | --- | --- |
-| `CounterLabel` | every tick | 16 | 0 |
-| `EighthLabel` | every 8th | 2 | 14 |
-| `Rows` | every 4th | 4 | 12 |
-| `StaticHeader`, `Spinner` | never | 0 | 16 |
-| `PublishedLabel` | never: it observes a model that changes every 2nd | 8 | 16 |
-| `ObservedLabel` | never: it reads a value that changes every 4th | 4 | 16 |
+| `CounterLabel` | every tick | 48 | 0 |
+| `EighthLabel` | every 8th | 6 | 42 |
+| `Rows` | every 4th | 12 | 36 |
+| `StaticHeader`, `Spinner` | never | 0 | 48 |
+| `PublishedLabel` | never: it observes a model that changes every 2nd | 24 | 48 |
+| `ObservedLabel` | never: it reads a value that changes every 4th | 12 | 48 |
 
 A `List`'s rows have no body as their parent in the graph, so they have no skips.
 
