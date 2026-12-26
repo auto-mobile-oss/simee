@@ -186,8 +186,8 @@ gdbstub = { version = "0.7", default-features = false, features = ["std"] }
 gdbstub_arch = { version = "0.3", default-features = false }
 # SDK repository manifests (emu-sdk): a small read-only XML tree.
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
-# The SDK repository publishes sha1 checksums; dependency-free pure Rust.
-sha1_smol = { version = "1", default-features = false }
+# The SDK repository publishes sha1 checksums of multi-GB archives: this one uses the CPU's SHA instructions.
+sha1 = { version = "0.11", default-features = false }
 # Device bundles (sim-bundle): chunk and whole-disk hashes, and per-chunk compression. blake3's
 # `std` gives `update_reader` (it falls back to Rust intrinsics when no C compiler targets the
 # build). lz4_flex is pure Rust with its unsafe fast paths off (`safe-encode`, `safe-decode`): no
@@ -322,7 +322,7 @@ opt-level = 3
 [profile.dev.package.base64]
 opt-level = 3
 # `-provision` checks each multi-GB system image download's SHA-1.
-[profile.dev.package.sha1_smol]
+[profile.dev.package.sha1]
 opt-level = 3
 [profile.dev.package.cpal]
 opt-level = 2

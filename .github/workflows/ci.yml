@@ -48,7 +48,8 @@ env:
   # and a longer slow-timeout, so a test that fails once on a loaded runner shows as FLAKY
   # instead of failing the job. `--cargo-profile ci` is the cargo build profile, not this one.
   NEXTEST_PROFILE: ci
-  # The jobs mek (tinkworks/mek) owns on a pull request, comma-separated, or `all`: a scoped job skips its
+  # The jobs mek (tinkworks/mek) owns on a pull request, comma-separated, or `all`: `mek-route` waits for mek's
+  # answer to the lints, `wasm` and `linux-tls-off`, which run here only when it has none; another scoped job skips its
   # steps (scripts/ci/job-scope.sh), the others (checks, lint-test, windows, windows-openh264) don't start
   # (their `if:`, and scripts/ci/ci-plan.sh plans them out), and `ci-ok` takes mek's verdict instead
   # (tinkworks/mek#161). Empty: none. A push, a merge group and a dispatch still run every job.
@@ -283,6 +284,30 @@ jobs:
           QUEUE_READ_TOKEN: ${{ github.token }}
         run: bash scripts/ci/linux-pool-routing.sh
 
+  # The jobs mek (tinkworks/mek) answers on a pull request (MEK_JOBS): this waits for mek's checks, on one runner
+  # for all of them, and each of those jobs starts only when mek had no answer for it (scripts/ci/mek-route.sh). So
+  # GitHub's runners are the fallback: mek being down, slow, out of machines or at its monthly limit costs time,
+  # never a red `ci-ok`. A command that failed on mek fails this job. Skipped with MEK_JOBS empty and on any other event.
+  mek-route:
+    if: github.event_name == 'pull_request' && vars.MEK_JOBS != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: read # mek's checks on the pull request's head
+    outputs:
+      done: ${{ steps.route.outputs.done }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/ci/mek-route.sh
+
   # The shared core, the API, the CLI and the Android device models build everywhere; the
   # macOS-only backends (and the VMM's hypervisor half) compile to nothing here, so this job checks
   # everything that isn't FFI without a macOS runner. `linux-coverage` measures its coverage beside
@@ -295,8 +320,8 @@ jobs:
   # time. Its own cache entry (`-lint-`): clippy's metadata and the test build share only build
   # scripts and proc macros.
   linux-lint:
-    needs: mac-route
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-lint,'))
+    needs: [mac-route, mek-route]
+    if: ${{ !cancelled() && !contains(needs.mek-route.outputs.done, ',linux-lint,') && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-lint,')) }}
     runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && contains(needs.mac-route.outputs.ns_jobs, ',linux-lint,') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 25
     steps:
@@ -614,8 +639,8 @@ jobs:
   # 56 s of compile and 88 s of `linux` when it ran there. Restore-only from `linux`'s entry, whose
   # dependency builds it shares, so it adds no cache entry.
   linux-tls-off:
-    needs: mac-route
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-tls-off,'))
+    needs: [mac-route, mek-route]
+    if: ${{ !cancelled() && !contains(needs.mek-route.outputs.done, ',linux-tls-off,') && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-tls-off,')) }}
     runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && contains(needs.mac-route.outputs.ns_jobs, ',linux-tls-off,') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 25
     env:
@@ -1166,8 +1191,8 @@ jobs:
   # the one entry `mac-cross` that only main saves (a pull request restores it, or runs cold):
   # check builds only, so the entry is small next to `linux`'s, and `cache-usage` prunes it.
   mac-cross-lint:
-    needs: mac-route
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',mac-cross-lint,'))
+    needs: [mac-route, mek-route]
+    if: ${{ !cancelled() && !contains(needs.mek-route.outputs.done, ',mac-cross-lint,') && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',mac-cross-lint,')) }}
     runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && contains(needs.mac-route.outputs.ns_jobs, ',mac-cross-lint,') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
@@ -1275,8 +1300,8 @@ jobs:
   # after the merge (`windows`). AGENTS.md's and scripts/check.sh's flags without `simee_no_cross_c`: nasm is here. The cross target lives
   # in this job's own toolchain entry, as in `mac-cross-lint`; the MSVC sysroot (1.1 GB unpacked) has a cache key of its own.
   windows-cross-lint:
-    needs: mac-route
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-cross-lint,'))
+    needs: [mac-route, mek-route]
+    if: ${{ !cancelled() && !contains(needs.mek-route.outputs.done, ',windows-cross-lint,') && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-cross-lint,')) }}
     runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && contains(needs.mac-route.outputs.ns_jobs, ',windows-cross-lint,') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
@@ -1353,7 +1378,8 @@ jobs:
   # runs for a change to sim-core, sim-body or what they build on, and for a toolchain or lockfile
   # change; main, the nightly run and manual runs always run it. No cache: it is a check build.
   wasm:
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',wasm,'))
+    needs: mek-route
+    if: ${{ !cancelled() && !contains(needs.mek-route.outputs.done, ',wasm,') && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',wasm,')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1724,7 +1750,7 @@ jobs:
   # never hold one.
   ci-ok:
     if: always()
-    needs: [runner-scope, mac-route, checks, script-tests, linux-lint, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, windows-cross-lint, wasm, lint-test, lint-intel, emu-release]
+    needs: [runner-scope, mac-route, mek-route, checks, script-tests, linux-lint, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, windows-cross-lint, wasm, lint-test, lint-intel, emu-release]
     runs-on: ubuntu-latest
     # 5 minutes, or 60 while mek owns jobs (MEK_JOBS): mek's verdict, taken for a job with no check of its own,
     # waits for every job of its pipeline, the Windows jobs it starts on GitHub's runners too (about 40 minutes
@@ -1809,6 +1835,7 @@ jobs:
           sparse-checkout: |
             scripts/ci/mek-check.sh
             scripts/ci/job-scope.sh
+            scripts/ci/mek-route.sh
           sparse-checkout-cone-mode: false
       - id: lock-files
         if: github.event_name == 'pull_request'
@@ -1863,7 +1890,13 @@ jobs:
           printf '%s\n' "$NEEDS_JSON" >"$RUNNER_TEMP/needs.json"
           printf '%s\n' "$PLAN_JSON" >"$RUNNER_TEMP/plan.json"
           "$RUNNER_TEMP/ci-verdict/ci-verdict" result --plan "$RUNNER_TEMP/plan.json" --needs "$RUNNER_TEMP/needs.json" | tee -a "$GITHUB_STEP_SUMMARY"
-      # The jobs mek owns (MEK_JOBS) skipped their steps on this pull request. A job mek reports on its own
+      # A job `mek-route` waits for is skipped when mek passed it. The plan can't know that, so this fails a skip
+      # that mek-route didn't list (scripts/ci/mek-route.sh --verify).
+      - if: always() && github.event_name == 'pull_request' && env.MEK_JOBS != ''
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: bash scripts/ci/mek-route.sh --verify
+      # The other jobs mek owns (MEK_JOBS) skipped their steps on this pull request. A job mek reports on its own
       # (`ondevice-android`: scripts/ci/job-scope.sh `report`) read its `mek / <job>` check in its own job, which
       # ran itself when mek posted none, so it is already in the verdict above. For the others mek's verdict, the
       # `mek` check (every job of mek/pull-request.js), stands. It comes once every job has answered, the

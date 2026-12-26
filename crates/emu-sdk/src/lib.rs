@@ -31,6 +31,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
+use sha1::Digest;
+
 pub use manifest::{
     Archive, CHANNELS, Download, Host, License, Manifest, RemotePackage, Revision, SysImagePath, channels_up_to, install_dir,
     parse_site_list, system_image_path,
@@ -126,18 +128,22 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
 
 /// Lowercase hex sha1 of `data`.
 pub fn sha1_hex(data: &[u8]) -> String {
-    sha1_smol::Sha1::from(data).digest().to_string()
+    hex(&sha1::Sha1::digest(data))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Lowercase hex sha1 of a file, streamed.
 pub fn sha1_file(path: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(path)?;
-    let mut h = sha1_smol::Sha1::new();
+    let mut h = sha1::Sha1::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
         let n = f.read(&mut buf)?;
         if n == 0 {
-            return Ok(h.digest().to_string());
+            return Ok(hex(&h.finalize()));
         }
         h.update(&buf[..n]);
     }
@@ -905,76 +911,136 @@ fn flush_fragment(frag: &mut Vec<u8>, out: &mut impl std::io::Write, last: &mut 
     frag.clear();
 }
 
+/// The block [`write_sparse`] finds zeros in: APFS's and ext4's.
+const BLOCK: usize = 4096;
+/// The buffer [`write_sparse`] hands over at a time.
+const CHUNK: usize = 1 << 20;
+/// Buffers [`write_sparse`] reads ahead of the disk with: 4 MiB of memory in all.
+const CHUNKS: usize = 4;
+
 /// Copies `src` into the empty file `dst`, writing only blocks that aren't all zeros (4 KiB, the
 /// APFS and ext4 block size), and deallocates the zero runs: they read back as zeros without
 /// taking space. Returns the length and how many bytes were written.
+///
+/// `src` is read here and `dst` written on a second thread, so inflating a disk image and writing
+/// it overlap. An error on either side ends both, and the one on `dst` is the one returned.
 ///
 /// ext4 leaves skipped ranges as holes by itself; APFS allocates them (zero-filled) whether the
 /// file grows by a write past its end or by truncating, so on macOS each zero run is punched out
 /// explicitly, and NTFS keeps a file dense until it is marked sparse, which a punch does on
 /// Windows. A filesystem without holes keeps the file dense.
 pub fn write_sparse(mut src: impl std::io::Read, dst: &std::fs::File) -> std::io::Result<(u64, u64)> {
-    use sim_core::hostfs::FileExt;
-    const BLOCK: usize = 4096;
-    let mut buf = vec![0u8; 1 << 20];
-    let (mut offset, mut written) = (0u64, 0u64);
-    // Where the current zero run started (file offset), across chunks.
-    let mut zeros: Option<u64> = None;
-    // Best effort: the range already reads as zeros either way. Linux filesystems leave skipped
-    // ranges as holes by themselves, and each punch is a journal transaction there, so only APFS
-    // and NTFS.
-    let punch = |start: u64, end: u64| {
-        if cfg!(any(target_os = "macos", windows)) {
-            let _ = emu_sparse::punch_hole(dst, start, end - start);
+    use std::sync::mpsc::channel;
+    std::thread::scope(|s| {
+        let (full, filled) = channel::<(Vec<u8>, usize)>();
+        let (empty, spare) = channel::<Vec<u8>>();
+        for _ in 0..CHUNKS {
+            let _ = empty.send(vec![0u8; CHUNK]);
         }
-    };
-    loop {
-        let mut n = 0;
-        while n < buf.len() {
-            match src.read(&mut buf[n..]) {
-                Ok(0) => break,
-                Ok(k) => n += k,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
+        let writer = s.spawn(move || {
+            let mut out = SparseWriter { dst, offset: 0, written: 0, zeros: None };
+            for (buf, n) in filled {
+                out.write(&buf[..n])?;
+                let _ = empty.send(buf);
+            }
+            out.finish()
+        });
+        let mut read = Ok(());
+        // No spare buffer comes once the writer has failed.
+        while let Ok(mut buf) = spare.recv() {
+            match read_full(&mut src, &mut buf) {
+                Ok(n) => {
+                    if full.send((buf, n)).is_err() || n < CHUNK {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    read = Err(e);
+                    break;
+                }
             }
         }
-        dst.set_len(offset + n as u64)?;
+        drop(full);
+        let wrote = writer.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        read.map(|()| wrote)
+    })
+}
+
+/// Fills `buf` from `src`; less than all of it only at the end.
+fn read_full(src: &mut impl std::io::Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match src.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+/// The file side of [`write_sparse`].
+struct SparseWriter<'a> {
+    dst: &'a std::fs::File,
+    offset: u64,
+    written: u64,
+    /// Where the current zero run started (file offset), across chunks.
+    zeros: Option<u64>,
+}
+
+impl SparseWriter<'_> {
+    /// Best effort: the range already reads as zeros either way. Linux filesystems leave skipped
+    /// ranges as holes by themselves, and each punch is a journal transaction there, so only APFS
+    /// and NTFS.
+    fn punch(&self, start: u64, end: u64) {
+        if cfg!(any(target_os = "macos", windows)) {
+            let _ = emu_sparse::punch_hole(self.dst, start, end - start);
+        }
+    }
+
+    /// Appends `buf`, a whole number of blocks unless it is the last.
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        use sim_core::hostfs::FileExt;
+        let (dst, offset) = (self.dst, self.offset);
+        dst.set_len(offset + buf.len() as u64)?;
         // Each run of non-zero blocks goes out in one write.
         let mut run: Option<usize> = None;
-        for (i, block) in buf[..n].chunks(BLOCK).enumerate() {
+        for (i, block) in buf.chunks(BLOCK).enumerate() {
             let at = offset + (i * BLOCK) as u64;
             // A short final block is written: holes cover whole blocks.
-            let zero = block.len() == BLOCK && block.iter().all(|&b| b == 0);
+            let zero = block.len() == BLOCK && emu_sparse::is_zero(block);
             match (zero, run) {
                 (false, None) => {
                     run = Some(i * BLOCK);
-                    if let Some(z) = zeros.take() {
-                        punch(z, at);
+                    if let Some(z) = self.zeros.take() {
+                        self.punch(z, at);
                     }
                 }
                 (true, Some(start)) => {
                     dst.write_all_at(&buf[start..i * BLOCK], offset + start as u64)?;
-                    written += (i * BLOCK - start) as u64;
+                    self.written += (i * BLOCK - start) as u64;
                     run = None;
-                    zeros = Some(at);
+                    self.zeros = Some(at);
                 }
                 (true, None) => {
-                    zeros.get_or_insert(at);
+                    self.zeros.get_or_insert(at);
                 }
                 (false, Some(_)) => {}
             }
         }
         if let Some(start) = run {
-            dst.write_all_at(&buf[start..n], offset + start as u64)?;
-            written += (n - start) as u64;
+            dst.write_all_at(&buf[start..], offset + start as u64)?;
+            self.written += (buf.len() - start) as u64;
         }
-        offset += n as u64;
-        if n < buf.len() {
-            break;
+        self.offset += buf.len() as u64;
+        Ok(())
+    }
+
+    fn finish(mut self) -> std::io::Result<(u64, u64)> {
+        if let Some(z) = self.zeros.take() {
+            self.punch(z, self.offset);
         }
+        Ok((self.offset, self.written))
     }
-    if let Some(z) = zeros {
-        punch(z, offset);
-    }
-    Ok((offset, written))
 }
