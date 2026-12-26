@@ -725,7 +725,7 @@ How Android runs on x86-64 Linux without KVM: on simee's own CPU, the default th
 (`EMU_X86_BOARD=qemu`). API 36's `default` image, 4 vCPUs and 2 GB, 720x1280, Android's timeouts stretched ten times for both, the
 same renderer and, for second boots, a copy of the same disk. The arms take turns within one job, 5 rounds each. `/dev/kvm`
 is closed to both, and checked in each boot, as is which CPU ran the guest. A boot in which the host's other guests took more than 1 % of
-the CPU time is thrown away with its round and repeated.
+the CPU time is thrown away with its round and repeated. The build measured is a6bcd51aa, for both; main has a newer renderer since.
 
 ## Cloud agent hosts
 
