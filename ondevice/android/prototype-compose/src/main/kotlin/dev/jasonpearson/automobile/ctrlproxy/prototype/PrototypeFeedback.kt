@@ -104,6 +104,7 @@ class PrototypeFeedbackLog(private val capacity: Int = MAX_ENTRIES) {
 class HapticsModule(private val player: HapticsPlayer) : PrototypePlatformModule {
   override val name = "haptics"
   override val capability = "prototype_platform_haptics_v1"
+  override val supportsSimulation = true
   override val events = emptyFlow<PlatformEvent>()
   override val state = MutableStateFlow(JsonObject(emptyMap())).asStateFlow()
 
@@ -124,6 +125,7 @@ class HapticsModule(private val player: HapticsPlayer) : PrototypePlatformModule
 class SoundModule(private val player: SoundPlayer) : PrototypePlatformModule {
   override val name = "sound"
   override val capability = "prototype_platform_sound_v1"
+  override val supportsSimulation = true
   override val events = emptyFlow<PlatformEvent>()
   override val state = MutableStateFlow(JsonObject(emptyMap())).asStateFlow()
 

@@ -1530,5 +1530,469 @@
       "one": [{ "id": "a" }],
       "hundred": 3
     }
+  },
+  {
+    "name": "first reads a field of the selected row",
+    "spec": {
+      "derive": {
+        "title": {
+          "collection": {
+            "of": {
+              "data": "/orders"
+            },
+            "where": [
+              {
+                "field": "id",
+                "op": "eq",
+                "value": {
+                  "state": "selected"
+                }
+              }
+            ]
+          },
+          "reduce": {
+            "op": "first",
+            "field": "title"
+          }
+        },
+        "total": {
+          "collection": {
+            "of": {
+              "data": "/orders"
+            },
+            "where": [
+              {
+                "field": "id",
+                "op": "eq",
+                "value": {
+                  "state": "selected"
+                }
+              }
+            ]
+          },
+          "reduce": {
+            "op": "first",
+            "field": "total"
+          }
+        },
+        "lines": {
+          "collection": {
+            "of": {
+              "data": "/orders"
+            },
+            "where": [
+              {
+                "field": "id",
+                "op": "eq",
+                "value": {
+                  "state": "selected"
+                }
+              }
+            ]
+          },
+          "reduce": {
+            "op": "first",
+            "field": "lines"
+          }
+        },
+        "newest": {
+          "collection": {
+            "of": {
+              "data": "/orders"
+            },
+            "sort": {
+              "field": "id",
+              "order": "desc"
+            }
+          },
+          "reduce": {
+            "op": "first",
+            "field": "title"
+          }
+        }
+      }
+    },
+    "data": {
+      "orders": [
+        {
+          "id": "a",
+          "title": "Tea order",
+          "total": 12.5,
+          "lines": [
+            {
+              "sku": "Green tea",
+              "qty": 2,
+              "notes": [
+                {
+                  "text": "Loose leaf"
+                },
+                {
+                  "text": "Gift wrap"
+                }
+              ]
+            },
+            {
+              "sku": "Mug",
+              "qty": 1,
+              "notes": []
+            }
+          ]
+        },
+        {
+          "id": "b",
+          "title": "Paper order",
+          "total": 4,
+          "lines": [
+            {
+              "sku": "Notebook",
+              "qty": 3,
+              "notes": [
+                {
+                  "text": "Dotted"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "c",
+          "title": "Empty order"
+        }
+      ]
+    },
+    "state": {
+      "selected": "a"
+    },
+    "expected": {
+      "title": "Tea order",
+      "total": 12.5,
+      "lines": [
+        {
+          "sku": "Green tea",
+          "qty": 2,
+          "notes": [
+            {
+              "text": "Loose leaf"
+            },
+            {
+              "text": "Gift wrap"
+            }
+          ]
+        },
+        {
+          "sku": "Mug",
+          "qty": 1,
+          "notes": []
+        }
+      ],
+      "newest": "Empty order"
+    },
+    "changes": [
+      {
+        "state": {
+          "selected": "b"
+        },
+        "expectRecomputed": [
+          "title",
+          "total",
+          "lines"
+        ]
+      },
+      {
+        "state": {
+          "unrelated": 1
+        },
+        "expectRecomputed": []
+      },
+      {
+        "data": {
+          "orders": []
+        },
+        "expectRecomputed": [
+          "title",
+          "total",
+          "lines",
+          "newest"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "first of a row without the field has no value",
+    "spec": {
+      "derive": {
+        "title": {
+          "collection": {
+            "of": {
+              "data": "/orders"
+            },
+            "where": [
+              {
+                "field": "id",
+                "op": "eq",
+                "value": {
+                  "state": "selected"
+                }
+              }
+            ]
+          },
+          "reduce": {
+            "op": "first",
+            "field": "title"
+          }
+        },
+        "total": {
+          "collection": {
+            "of": {
+              "data": "/orders"
+            },
+            "where": [
+              {
+                "field": "id",
+                "op": "eq",
+                "value": {
+                  "state": "selected"
+                }
+              }
+            ]
+          },
+          "reduce": {
+            "op": "first",
+            "field": "total"
+          }
+        },
+        "lines": {
+          "collection": {
+            "of": {
+              "data": "/orders"
+            },
+            "where": [
+              {
+                "field": "id",
+                "op": "eq",
+                "value": {
+                  "state": "selected"
+                }
+              }
+            ]
+          },
+          "reduce": {
+            "op": "first",
+            "field": "lines"
+          }
+        },
+        "newest": {
+          "collection": {
+            "of": {
+              "data": "/orders"
+            },
+            "sort": {
+              "field": "id",
+              "order": "desc"
+            }
+          },
+          "reduce": {
+            "op": "first",
+            "field": "title"
+          }
+        }
+      }
+    },
+    "data": {
+      "orders": [
+        {
+          "id": "a",
+          "title": "Tea order",
+          "total": 12.5,
+          "lines": [
+            {
+              "sku": "Green tea",
+              "qty": 2,
+              "notes": [
+                {
+                  "text": "Loose leaf"
+                },
+                {
+                  "text": "Gift wrap"
+                }
+              ]
+            },
+            {
+              "sku": "Mug",
+              "qty": 1,
+              "notes": []
+            }
+          ]
+        },
+        {
+          "id": "b",
+          "title": "Paper order",
+          "total": 4,
+          "lines": [
+            {
+              "sku": "Notebook",
+              "qty": 3,
+              "notes": [
+                {
+                  "text": "Dotted"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "c",
+          "title": "Empty order"
+        }
+      ]
+    },
+    "state": {
+      "selected": "c"
+    },
+    "expected": {
+      "title": "Empty order",
+      "total": null,
+      "lines": null,
+      "newest": "Empty order"
+    }
+  },
+  {
+    "name": "first with no matching row has no value",
+    "spec": {
+      "derive": {
+        "title": {
+          "collection": {
+            "of": {
+              "data": "/orders"
+            },
+            "where": [
+              {
+                "field": "id",
+                "op": "eq",
+                "value": {
+                  "state": "selected"
+                }
+              }
+            ]
+          },
+          "reduce": {
+            "op": "first",
+            "field": "title"
+          }
+        },
+        "total": {
+          "collection": {
+            "of": {
+              "data": "/orders"
+            },
+            "where": [
+              {
+                "field": "id",
+                "op": "eq",
+                "value": {
+                  "state": "selected"
+                }
+              }
+            ]
+          },
+          "reduce": {
+            "op": "first",
+            "field": "total"
+          }
+        },
+        "lines": {
+          "collection": {
+            "of": {
+              "data": "/orders"
+            },
+            "where": [
+              {
+                "field": "id",
+                "op": "eq",
+                "value": {
+                  "state": "selected"
+                }
+              }
+            ]
+          },
+          "reduce": {
+            "op": "first",
+            "field": "lines"
+          }
+        },
+        "newest": {
+          "collection": {
+            "of": {
+              "data": "/orders"
+            },
+            "sort": {
+              "field": "id",
+              "order": "desc"
+            }
+          },
+          "reduce": {
+            "op": "first",
+            "field": "title"
+          }
+        }
+      }
+    },
+    "data": {
+      "orders": [
+        {
+          "id": "a",
+          "title": "Tea order",
+          "total": 12.5,
+          "lines": [
+            {
+              "sku": "Green tea",
+              "qty": 2,
+              "notes": [
+                {
+                  "text": "Loose leaf"
+                },
+                {
+                  "text": "Gift wrap"
+                }
+              ]
+            },
+            {
+              "sku": "Mug",
+              "qty": 1,
+              "notes": []
+            }
+          ]
+        },
+        {
+          "id": "b",
+          "title": "Paper order",
+          "total": 4,
+          "lines": [
+            {
+              "sku": "Notebook",
+              "qty": 3,
+              "notes": [
+                {
+                  "text": "Dotted"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "c",
+          "title": "Empty order"
+        }
+      ]
+    },
+    "state": {
+      "selected": ""
+    },
+    "expected": {
+      "title": null,
+      "total": null,
+      "lines": null,
+      "newest": "Empty order"
+    }
   }
 ]

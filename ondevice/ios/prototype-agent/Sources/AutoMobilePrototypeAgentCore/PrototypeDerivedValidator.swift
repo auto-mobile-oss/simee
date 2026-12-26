@@ -68,10 +68,11 @@ enum PrototypeDerivedValidator {
                         "Unknown derived value \(PrototypeContractValidator.quoted(name))"
                     )
                 }
-                guard entry["collection"] != nil, entry["reduce"] == nil else {
+                let reduce = entry["reduce"]?.objectFields
+                guard entry["collection"] != nil, reduce == nil || PrototypeCollection.readsFirst(reduce) else {
                     throw PrototypeContractValidator.invalid(
                         at,
-                        "Repeat derived items must name a collection without reduce"
+                        "Repeat derived items must name a collection without reduce, or with op first"
                     )
                 }
                 items = values[name]

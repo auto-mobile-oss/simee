@@ -24,7 +24,7 @@ deletes its own devices.
 | Screenshot as a command, median | n/m / **36 ms** | n/m | 601 ms (`simctl io screenshot`) | [↗](docs/benchmarks.md#ios-simee-against-simctl "iOS: M3 Max, 2026-11-26, scripts/bench/ios-command.sh") |
 | Janky frames swiping the launcher, phone | **0.25%** / n/m | 6.2% | n/m | [↗](docs/benchmarks.md#frame-pacing "Android: M3 Max, 2026-11-25, scripts/bench/android-frames.sh") |
 | Idle host CPU, of a core | **2.1%** / 13.6% (noisy) | 3.7% | **12.5%** (noisy) | [↗](docs/benchmarks.md#api-29-and-30-first-boots-and-idle-host-cpu "Android: M3 Max, 2026-11-26, scripts/bench/android-idle.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
-| Warm boot, Linux without KVM | **168 s** / n/a | 2302 s | n/a | [↗](docs/benchmarks.md#boot-to-sysboot_completed-with-emus-devices "Android: 4-vCPU Xeon VM, 2026-11-26, scripts/bench/software-mode.sh") |
+| Warm boot, Linux without KVM (emu's guest in QEMU) | **168 s** / n/a | 2302 s | n/a | [↗](docs/benchmarks.md#boot-to-sysboot_completed-with-emus-devices "Android: 4-vCPU Xeon VM, 2026-11-26, scripts/bench/software-mode.sh") |
 
 n/m: not measured. n/a: nothing to compare; iOS devices need a Mac. Bold marks the better of a
 pair; a pair within 5% has none. A boot ends at `sys.boot_completed` on Android and when the boot
@@ -45,7 +45,7 @@ iOS screenshot is `simee screenshot` forwarded to `simee serve`; in its own proc
 Android's idle CPU is API 30's; on API 29 it is 2.9% against 5.4%. On the Pixel Tablet 0% of
 frames were janky against 5.6%: emu drew about 530 frames to stock's 1350, and on the phone both
 drew about 790. The Linux row ran on a 4-vCPU Xeon VM with the stock emulator under `-accel off`,
-where 1 of 3 boots never finished in 40 minutes. Every other row ran on an M3 Max: Android
+where 1 of 3 boots never finished in 40 minutes; emu ran its guest in QEMU then, no longer the default. Every other row ran on an M3 Max: Android
 2026-11-24 to 26, iOS 2026-11-27. `scripts/bench/run-all.sh --list` names the scripted benchmarks behind
 the numbers on this page; the iOS boot, memory and idle rows have no script yet. The Android
 comparison below is from SDK emulator 37.2.13.0 and is due a rerun ([#3271](https://github.com/auto-mobile-oss/simee/issues/3271)).
@@ -86,19 +86,26 @@ To boot x86_64 images faster, emu changes two bytes of Android's `/init`, in mem
 
 ### Android on Linux without KVM
 
-Software mode, for cloud and CI machines with no `/dev/kvm` and no GPU: QEMU's TCG runs the
-guest's CPU and emu serves its devices. The API 36 x86_64 image on a 4-vCPU Xeon VM with 8 GiB,
-2026-11-26 ([benchmarks](docs/benchmarks.md#android-software-mode-linux-without-kvm)).
+Software mode, for cloud and CI machines with no `/dev/kvm` and no GPU: emu runs the guest on simee's own
+x86-64 CPU, a translator in its own process, with no QEMU (from the release after v0.5.1; v0.5.1 uses QEMU).
+It is new. Three crashes of apps in guests are unexplained
+([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)), and some work, such as starting programs from
+`adb shell`, is slower than in QEMU: [the limits](docs/android.md#limits-of-simees-own-cpu).
+`EMU_X86_BOARD=qemu` goes back to QEMU for one release.
 
-| | emu | SDK emulator, `-accel off` |
+It has no published numbers yet ([what is owed](docs/benchmarks-pending.md)). These are QEMU's, with emu's
+devices: the API 36 x86_64 image on a 4-vCPU Xeon VM with 8 GiB, 2026-11-26
+([benchmarks](docs/benchmarks.md#android-software-mode-linux-without-kvm)).
+
+| | emu, guest in QEMU | SDK emulator, `-accel off` |
 | --- | --- | --- |
 | Warm boot, until `sys.boot_completed`, median of 3 or more | **168 s** | 2302 s (1 of 3 never finished in 40 minutes) |
 | Host CPU once idle | **0.75 cores** | 1.09 cores |
 | Peak RSS, QEMU and emu | 3.29 GB | **3.12 GB** |
 | Tap / screenshot through the API, median | **60.8 ms / 36.9 ms** | no display socket; its framework kept restarting |
 
-The SDK emulator runs every vCPU on one translator thread, and emu's QEMU runs one per vCPU.
-Everything is drawn on the CPU, so the launcher draws about 7 frames a second.
+The SDK emulator runs every vCPU on one translator thread, and emu's QEMU ran one per vCPU.
+Everything is drawn on the CPU: the launcher drew about 7 frames a second there.
 
 ### iOS: simee against Simulator.app and `simctl`
 
@@ -191,8 +198,8 @@ v0.5.1's `simee` doesn't start on Ubuntu 24.04, so build from source there; adb 
 
 - With a usable `/dev/kvm`, the renderer's host libraries are all that is left to install:
   [the steps](docs/install.md#linux-android-with-kvm).
-- Without one the guest runs in software mode, in QEMU 11.1 or newer. Distro packages are older;
-  `emu -provision` fetches a prebuilt one. A first boot took 7.5 minutes on a 4-vCPU VM, and
+- Without one the guest runs in software mode, on simee's own CPU, and needs the same libraries. (v0.5.1
+  needs QEMU 11.1 or newer, which its `emu -provision` fetches.) Boots take minutes, and
   `simee boot` waits up to 900 s: [the steps](docs/install.md#linux-android-in-software-mode).
 
 To put emu behind tools that launch `emulator` themselves: `make shim`, then
@@ -209,7 +216,7 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 
 - iOS needs an Apple silicon Mac (Intel: [#241](https://github.com/auto-mobile-oss/simee/issues/241)). Android
   runs on Apple silicon (Intel: [#242](https://github.com/auto-mobile-oss/simee/issues/242)), and on x86_64 Linux
-  (x86_64 images). Without KVM that needs QEMU and draws slowly (see above). arm64 Linux with KVM boots the board (a Linux
+  (x86_64 images). Without KVM it is slow, and its CPU is new, with three unexplained crashes (see above). arm64 Linux with KVM boots the board (a Linux
   guest, under KVM inside an emulated machine in CI), but no Android image has been booted on
   arm64 KVM hardware yet. KVM boots attach the renderer on software Vulkan (lavapipe), also
   unverified with a guest

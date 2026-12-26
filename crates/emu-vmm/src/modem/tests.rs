@@ -578,6 +578,9 @@ fn radio_on_registers_home_on_lte() {
     // Query forms (n = 2): unsolMode,state,lac,ci,act.
     let q = parse_reg(&r.cmd("AT+CREG?", "CREG")).expect("CREG? parses");
     assert_eq!(q, (1, Some((3, 91, 7))));
+    // API 31-35's reference RIL asks with n = 1 and still reads the technology, as stock answers.
+    r.send("AT+CGREG=1");
+    assert_eq!(r.cmd("AT+CGREG?", "CGREG"), "1,1,\"0003\",\"0000005B\",7");
 }
 
 #[test]

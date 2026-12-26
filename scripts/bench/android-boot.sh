@@ -22,8 +22,9 @@
 # passes only EMU_* and SIMEE_RENDERER_SOURCE through), e.g. --arms "emu:EMU_VCPU_WAKE=targeted emu:EMU_VCPU_WAKE=none".
 # Default: "emu stock stock-gpu" on a Mac, "emu stock" elsewhere. A second arm of one tool gets an AVD
 # of its own, so its cold boot is a first boot too. The result names the renderer each arm ran.
-# On x86_64 Linux with KVM emu runs the guest on its own board; EMU_X86_BOARD=qemu in the environment
-# (or an arm emu:EMU_X86_BOARD=qemu) measures it in QEMU, and the result's note says so.
+# On x86_64 Linux emu runs the guest on its own board, on KVM or without it on simee's own CPU;
+# EMU_X86_BOARD=qemu in the environment (or an arm emu:EMU_X86_BOARD=qemu) measures it in QEMU. The
+# result's note says what ran it.
 #
 # --api N picks system-images/android-N/TAG/ABI (--tag default, --abi the host's: x86_64 on an
 # x86_64 host, else arm64-v8a) in place of --image.
@@ -114,6 +115,8 @@ emu_ready
 
 read -r -a arm_list <<<"$arms"
 field() { printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
+# What ran the guest's CPU in each emu arm, for the note.
+cpus=""
 # One boot through android-bench.sh; records its numbers under PHASE.
 bench_boot() {
   local arm=$1 avd=$2 phase=$3 kind=emu envs=() line state extra=() log
@@ -128,8 +131,10 @@ bench_boot() {
   line=$(env ${envs[@]+"${envs[@]}"} BENCH_EMU="$BENCH_EMU" PORT="$port" BENCH_BOOT="$([ "$phase" = cold ] && echo first || echo warm)" BENCH_GROUP="$image:$arm:$$" "$BENCH_REPO/scripts/android-bench.sh" \
     "$log" "$avd" "$kind" ${extra[@]+"${extra[@]}"} | tail -1)
   state=$(field state "$line")
-  local a
+  local a cpu
   a=$(arm_label "$arm")
+  cpu=$(guest_cpu "$BENCH_REPO/bench/$log.log")
+  if [ "$kind" = emu ] && [ -n "$cpu" ] && [[ $cpus != *" $a: $cpu."* ]]; then cpus+=" $a: $cpu."; fi
   [ "$state" != wrong-renderer ] || bench_die "$arm ran the wrong renderer (scripts/android-bench.sh says which above)"
   if [ "$state" != booted ]; then
     bench_sample "$a" "$phase: launch until sys.boot_completed, s" "${state:-failed}"
@@ -174,4 +179,4 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
   for a in $(arm_avds "$avd" "$arms"); do avd_delete "$a"; done
   bench_round_end
 done
-bench_finish "$ARM_LABELS" "Image: $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), $cores vCPUs, $ram MB. Boots with -no-window -no-audio -no-boot-anim -no-snapshot-save (scripts/android-bench.sh); per-boot logs in bench/.${EMU_X86_BOARD:+ emu with EMU_X86_BOARD=$EMU_X86_BOARD.}"
+bench_finish "$ARM_LABELS" "Image: $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), $cores vCPUs, $ram MB. Boots with -no-window -no-audio -no-boot-anim -no-snapshot-save (scripts/android-bench.sh); per-boot logs in bench/.$cpus"

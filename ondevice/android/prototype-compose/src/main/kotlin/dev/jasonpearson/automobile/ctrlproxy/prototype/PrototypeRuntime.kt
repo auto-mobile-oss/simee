@@ -581,6 +581,9 @@ class PrototypeRuntime(
 
   /** Start streams only after the host has installed this runtime in its surface table. */
   fun startPlatformModules() {
+    platformRegistry.modules.filterIsInstance<PrototypeAssetAwareModule>().forEach {
+      it.useAssets(uploadAssets)
+    }
     configureSpecModules()
     platformDispatcher.subscribe()
     platformModulesStarted = true
@@ -761,6 +764,7 @@ class PrototypeRuntime(
     locationModules().forEach { it.detach() }
     sensorsModules().forEach { it.detach() }
     platformRegistry.modules.filterIsInstance<PrototypeWebViewModule>().forEach { it.close() }
+    platformRegistry.modules.filterIsInstance<PrototypePerRuntimeModule>().forEach { it.detach() }
     platformDispatcher.close()
     realtimeModule?.close()
     platformState.close()
@@ -1732,6 +1736,7 @@ class PrototypeRuntime(
     put("call", call.action.call)
     put("outcome", if (error == null) "success" else "error")
     put("durationMs", durationMs)
+    if (call.simulated) put("simulated", true)
     error?.let { failure ->
       put(
         "error",
@@ -1759,6 +1764,7 @@ class PrototypeRuntime(
     if (call.action.call != "location.request") return JsonObject(payload - "callId" - "call")
     return buildJsonObject {
       put("durationMs", duration)
+      if (call.simulated) put("simulated", true)
       if (error != null) {
         val reported = payload.getValue("error").jsonObject
         val code =

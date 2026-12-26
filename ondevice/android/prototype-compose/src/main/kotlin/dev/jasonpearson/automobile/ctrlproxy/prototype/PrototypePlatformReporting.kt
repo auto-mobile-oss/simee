@@ -36,7 +36,10 @@ internal class PrototypePlatformReporting(
     inFlight: Int,
   ): PrototypePlatformReport.Module {
     val availability = module.availability()
-    val mode = (module as? PrototypePlatformModeSource)?.platformMode ?: defaultMode
+    val simulating = (module as? PrototypeSimulatedModule)?.simulating == true
+    val mode =
+      if (simulating) PrototypePlatformReport.Mode.SIMULATED
+      else (module as? PrototypePlatformModeSource)?.platformMode ?: defaultMode
     val reason =
       when (availability) {
         is PlatformAvailability.NeedsPermission -> PrototypePlatformReport.Reason.PERMISSION_DENIED
@@ -53,6 +56,7 @@ internal class PrototypePlatformReporting(
       mode,
       reason,
       inFlight,
+      (module as? PrototypePlatformReportSource)?.platformReport,
     )
   }
 

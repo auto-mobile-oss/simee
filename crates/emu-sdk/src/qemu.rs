@@ -1,4 +1,4 @@
-//! A prebuilt, patched `qemu-system-x86_64` for software mode (#4397), fetched instead of built
+//! A prebuilt, patched `qemu-system-x86_64` for `EMU_X86_BOARD=qemu` (#4397), fetched instead of built
 //! with `scripts/qemu-build.sh`, from simee's QEMU repository (auto-mobile-oss/qemu) the way
 //! [`crate::fork`] fetches the gfxstream renderer.
 //!
@@ -87,7 +87,7 @@ impl Pin {
     }
 }
 
-/// The pin's name for `host`: the hosts software mode runs on (no hypervisor, so Linux).
+/// The pin's name for `host`: the hosts whose guests can run in QEMU (Linux).
 pub fn host_key(host: Host) -> Option<&'static str> {
     match (host.os, host.arch) {
         ("linux", "x64") => Some("linux-x86_64"),
