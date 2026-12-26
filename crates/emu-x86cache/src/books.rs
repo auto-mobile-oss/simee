@@ -117,6 +117,9 @@ struct Region {
     exits: Vec<Exit>,
 }
 
+/// How many blocks' places in the table [`Books::clear_out`] has fetched together.
+const TOGETHER: usize = 16;
+
 /// A page of RAM that has marked lines.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
@@ -549,7 +552,12 @@ impl Books {
         // From here on no block is added to it, so that none is missed below.
         self.closed = true;
         let from = self.cleared;
-        for i in from..self.region[r].blocks.len().min(from.saturating_add(most)) {
+        let to = self.region[r].blocks.len().min(from.saturating_add(most));
+        for i in from..to {
+            if (i - from).is_multiple_of(TOGETHER) {
+                let next = (i..to.min(i + TOGETHER)).map(|i| self.indexed(At::new(r, i)));
+                table.touch(next.filter(|b| b.is_alive()).map(|b| b.packed()));
+            }
             let Record { exits_at, exits, .. } = self.region[r].blocks[i];
             let b = self.indexed(At::new(r, i));
             let (key, alive) = (b.packed(), b.is_alive());

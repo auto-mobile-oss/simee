@@ -3,12 +3,12 @@ Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
 
 --- a/crates/emu-x86run/src/area.rs
 +++ b/crates/emu-x86run/src/area.rs
-@@ -609,7 +609,7 @@ impl Area {
+@@ -604,7 +604,7 @@ impl Area {
                  self.renew_view();
              }
              Flush::Pcid(pcid) => {
 -                let space = std::mem::take(&mut self.spaces[usize::from(pcid) % 4096]);
 +                let space = if pcid == self.pcid { std::mem::take(&mut self.spaces[usize::from(pcid) % 4096]) } else { 0 };
                  if space != 0 {
-                     self.drop_where(|s| s.has(flag::KERNEL) && !s.has(flag::GLOBAL) && s.space() == space);
+                     self.drop_locals(|s| s.space() == space);
                  }

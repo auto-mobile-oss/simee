@@ -46,8 +46,8 @@ pub const SCPROXY_SOURCE: &str = include_str!("../native/scproxy.m");
 
 /// The simulator SDK an in-device program is built for: a program built for one platform's
 /// simulator doesn't start in another's (dyld refuses its `dyld_sim`). The shaper and the proxy tool
-/// run on iOS and tvOS ([`Sdk::for_runtime`]); the accessibility helper on all four
-/// ([`Sdk::for_helper`]).
+/// run on iOS and tvOS ([`Sdk::for_runtime`]); the accessibility helper and the SwiftUI tracer on all
+/// four ([`Sdk::for_helper`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sdk {
     /// iPhone and iPad simulators.
@@ -74,8 +74,8 @@ impl Sdk {
         }
     }
 
-    /// The SDK the accessibility helper is built with for a runtime identifier, any Apple
-    /// platform's (#2522), or why there is none.
+    /// The SDK the accessibility helper and the SwiftUI tracer are built with for a runtime
+    /// identifier, any Apple platform's (#2522, #740), or why there is none.
     pub fn for_helper(runtime_id: &str) -> Result<Self, String> {
         let name = runtime_id.rsplit('.').next().unwrap_or(runtime_id);
         match name.split('-').next() {
