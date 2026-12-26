@@ -15,6 +15,11 @@
 //! The ceiling is a number in a file beside the queue: at most that many devices run on the host
 //! ([`apply_ceiling`]). With no file there is no ceiling, and admission is what it was.
 //!
+//! A platform's boots cap ([`Caps::boots`]) limits the boots in progress, not the devices running.
+//! While one is set, every boot of that platform, queued or not, holds a file of its own beside the
+//! tickets with how many devices it boots at once ([`Farm::start`]): the same text and lock, never
+//! part of the queue. Those files are what the cap counts.
+//!
 //! Every read and write of the directory happens under `queue.lock`, held exclusively for the few
 //! file operations it takes: a ticket is created and locked before anyone else can see it, and
 //! its contents never change while another process reads them.
@@ -96,6 +101,8 @@ pub struct Ticket {
     entry: Entry,
     enqueued_ms: u64,
     booting_ms: Option<u64>,
+    /// The boots in progress this is for ([`Farm::start`]); `None` for a place in the queue.
+    boots: Option<(Platform, usize)>,
     /// Already removed (a failed `join`): `Drop` must not take `queue.lock`, which is held.
     cleaned: bool,
 }
@@ -189,6 +196,34 @@ impl Farm {
     pub fn join(&self, entry: Entry) -> io::Result<Ticket> {
         let _held = self.lock()?;
         let (_, last) = self.scan_all()?;
+        self.add(entry, None, last)
+    }
+
+    /// Counts boots of `platform` as in progress until the ticket drops: `want` of them at once, or
+    /// as many as `cap` leaves room for ([`Ticket::boots`]). `None` when there is no room, unless
+    /// `over`, which takes one place past the cap. Counted and taken under one lock, so no two
+    /// callers take the same place.
+    pub fn start(&self, entry: Entry, platform: Platform, want: usize, cap: usize, over: bool) -> io::Result<Option<Ticket>> {
+        let _held = self.lock()?;
+        let (live, last) = self.scan_all()?;
+        let room = cap.saturating_sub(Booting::of(&live).get(platform)).max(usize::from(over));
+        match want.min(room) {
+            0 => Ok(None),
+            n => self.add(entry, Some((platform, n)), last).map(Some),
+        }
+    }
+
+    /// The boots in progress, of the platforms that had a cap on them when they started.
+    pub fn booting(&self) -> io::Result<Booting> {
+        if !self.dir.exists() {
+            return Ok(Booting::default());
+        }
+        let _held = self.lock()?;
+        Ok(Booting::of(&self.scan_all()?.0))
+    }
+
+    /// A ticket numbered after `last`. Called under `queue.lock`.
+    fn add(&self, entry: Entry, boots: Option<(Platform, usize)>, last: u64) -> io::Result<Ticket> {
         // After every ticket there is: the queue stays in order. Numbers restart at 1 once the
         // queue empties, which is fine, since only the tickets present are ever compared.
         let seq = last + 1;
@@ -198,8 +233,18 @@ impl Farm {
         // Nobody else can see the ticket before this: every reader holds `queue.lock` too, and the
         // lock is taken before the text exists.
         lock.lock()?;
-        let mut t =
-            Ticket { farm: self.clone(), seq, path, lock_path, lock, entry, enqueued_ms: now_ms(), booting_ms: None, cleaned: false };
+        let mut t = Ticket {
+            farm: self.clone(),
+            seq,
+            path,
+            lock_path,
+            lock,
+            entry,
+            enqueued_ms: now_ms(),
+            booting_ms: None,
+            boots,
+            cleaned: false,
+        };
         if let Err(e) = t.write() {
             // `queue.lock` is held here, and `Drop` takes it again: clean up directly instead.
             t.cleaned = true;
@@ -221,12 +266,14 @@ impl Farm {
         Ok(self.scan()?.into_iter().enumerate().map(|(i, (seq, t))| t.queued(i + 1, seq, now)).collect())
     }
 
-    /// The live tickets in order, deleting those nobody holds. Called under `queue.lock`.
+    /// The live places in the queue in order, deleting those nobody holds. Called under `queue.lock`.
     fn scan(&self) -> io::Result<Vec<(u64, TicketText)>> {
-        Ok(self.scan_all()?.0)
+        let mut live = self.scan_all()?.0;
+        live.retain(|(_, t)| t.boots.is_none());
+        Ok(live)
     }
 
-    /// [`Farm::scan`], and the highest ticket number seen (0 for none), lock files included.
+    /// Every live ticket, boots in progress included, and the highest ticket number seen (0 for none), lock files included.
     fn scan_all(&self) -> io::Result<(Vec<(u64, TicketText)>, u64)> {
         let mut texts: Vec<u64> = Vec::new();
         let mut locks: Vec<u64> = Vec::new();
@@ -330,6 +377,19 @@ impl Ticket {
         self.write()
     }
 
+    /// Says the boot waits again: a `boot_many` between two chunks under a boots cap, which gives
+    /// it the next free place before the boots queued behind it.
+    pub fn waiting(&mut self) -> io::Result<()> {
+        let _held = self.farm.lock()?;
+        self.booting_ms = None;
+        self.write()
+    }
+
+    /// How many devices it may boot at once ([`Farm::start`]); 0 for a place in the queue.
+    pub fn boots(&self) -> usize {
+        self.boots.map_or(0, |(_, n)| n)
+    }
+
     /// The queue's directory.
     pub fn farm_dir(&self) -> &Path {
         self.farm.dir()
@@ -350,6 +410,9 @@ impl Ticket {
         );
         if let Some(b) = self.booting_ms {
             text.push_str(&format!("booting_ms={b}\n"));
+        }
+        if let Some((platform, n)) = self.boots {
+            text.push_str(&format!("{}_boots={n}\n", platform.as_str()));
         }
         for d in &self.entry.devices {
             text.push_str(&format!("device={}\n", one_line(d)));
@@ -421,6 +484,7 @@ struct TicketText {
     entry: Entry,
     enqueued_ms: u64,
     booting_ms: Option<u64>,
+    boots: Option<(Platform, usize)>,
 }
 
 impl TicketText {
@@ -434,6 +498,8 @@ impl TicketText {
                 "subject" => t.entry.subject = v.to_owned(),
                 "enqueued_ms" => t.enqueued_ms = v.parse().unwrap_or(0),
                 "booting_ms" => t.booting_ms = v.parse().ok(),
+                ANDROID_BOOTS => t.boots = v.parse().ok().map(|n| (Platform::Android, n)),
+                IOS_BOOTS => t.boots = v.parse().ok().map(|n| (Platform::Ios, n)),
                 "device" => t.entry.devices.push(v.to_owned()),
                 _ => {}
             }
@@ -460,12 +526,15 @@ impl TicketText {
 /// Limits on devices running on the host beside the host ceiling (#4244): at most `android`
 /// Android devices, `ios` iOS ones, and `by_form_factor` of each form factor, across platforms.
 /// `android_vcpus` counts vCPUs, not devices: those the running AVDs asked for, together (AutoMobile's
-/// `AUTOMOBILE_ANDROID_BOOT_BUDGET_VCPUS`). Every one is optional; each judges independently of the others.
+/// `AUTOMOBILE_ANDROID_BOOT_BUDGET_VCPUS`). `android_boots` and `ios_boots` count boots in progress,
+/// not devices running (its `AUTOMOBILE_IOS_SIM_BOOT_CONCURRENCY`; [`apply_boot_caps`]). Every one is optional; each judges independently of the others.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Caps {
     pub android: Option<usize>,
     pub ios: Option<usize>,
     pub android_vcpus: Option<usize>,
+    pub android_boots: Option<usize>,
+    pub ios_boots: Option<usize>,
     pub by_form_factor: BTreeMap<FormFactor, usize>,
 }
 
@@ -483,12 +552,41 @@ impl From<&Item> for Running {
     }
 }
 
-const VCPUS: &str = "android_vcpus";
+/// Devices booting now, per platform ([`Farm::booting`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Booting {
+    pub android: usize,
+    pub ios: usize,
+}
 
-/// One cap's use: what it limits, how much counts against it (devices, or vCPUs) and the limit.
+impl Booting {
+    fn of(live: &[(u64, TicketText)]) -> Booting {
+        let mut b = Booting::default();
+        for (platform, n) in live.iter().filter_map(|(_, t)| t.boots) {
+            match platform {
+                Platform::Android => b.android += n,
+                Platform::Ios => b.ios += n,
+            }
+        }
+        b
+    }
+
+    pub fn get(&self, platform: Platform) -> usize {
+        match platform {
+            Platform::Android => self.android,
+            Platform::Ios => self.ios,
+        }
+    }
+}
+
+const VCPUS: &str = "android_vcpus";
+const ANDROID_BOOTS: &str = "android_boots";
+const IOS_BOOTS: &str = "ios_boots";
+
+/// One cap's use: what it limits, how much counts against it (devices, vCPUs or boots in progress) and the limit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CapUse {
-    /// `android`, `ios`, `android_vcpus` or `form_factor:<name>`.
+    /// `android`, `ios`, `android_vcpus`, `android_boots`, `ios_boots` or `form_factor:<name>`.
     pub scope: String,
     pub used: usize,
     pub limit: usize,
@@ -509,6 +607,8 @@ impl Caps {
                 "android" => caps.android = Some(n),
                 "ios" => caps.ios = Some(n),
                 VCPUS => caps.android_vcpus = Some(n),
+                ANDROID_BOOTS => caps.android_boots = Some(n),
+                IOS_BOOTS => caps.ios_boots = Some(n),
                 other => {
                     if let Some(ff) =
                         other.strip_prefix("form_factor:").and_then(|f| FormFactor::ALL.into_iter().find(|ff| ff.as_str() == f))
@@ -541,11 +641,26 @@ impl Caps {
         if let Some(n) = self.android_vcpus {
             v.push((VCPUS.to_owned(), n));
         }
+        if let Some(n) = self.android_boots {
+            v.push((ANDROID_BOOTS.to_owned(), n));
+        }
+        if let Some(n) = self.ios_boots {
+            v.push((IOS_BOOTS.to_owned(), n));
+        }
         v.extend(self.by_form_factor.iter().map(|(f, n)| (format!("form_factor:{}", f.as_str()), *n)));
         v
     }
 
-    /// What `d` counts against the cap `scope`: one device or its vCPUs, 0 when the cap isn't about it.
+    /// How many boots of `platform` may be in progress at once, when that is capped.
+    pub fn boots(&self, platform: Platform) -> Option<usize> {
+        match platform {
+            Platform::Android => self.android_boots,
+            Platform::Ios => self.ios_boots,
+        }
+    }
+
+    /// What `d` counts against the cap `scope`: one device or its vCPUs, 0 when the cap isn't about it
+    /// (a boots cap never is: a device running isn't a boot).
     fn weight(scope: &str, d: &Running) -> usize {
         match scope {
             "android" => usize::from(d.platform == Platform::Android),
@@ -555,12 +670,16 @@ impl Caps {
         }
     }
 
-    /// Each cap set with the devices of `running` that count against it.
-    pub fn usage(&self, running: &[Running]) -> Vec<CapUse> {
+    /// Each cap set with what counts against it: the devices of `running`, or the boots of `booting`.
+    pub fn usage(&self, running: &[Running], booting: Booting) -> Vec<CapUse> {
         self.scopes()
             .into_iter()
             .map(|(scope, limit)| {
-                let used = running.iter().map(|d| Self::weight(&scope, d)).sum();
+                let used = match scope.as_str() {
+                    ANDROID_BOOTS => booting.android,
+                    IOS_BOOTS => booting.ios,
+                    _ => running.iter().map(|d| Self::weight(&scope, d)).sum(),
+                };
                 CapUse { scope, used, limit, remaining: limit.saturating_sub(used) }
             })
             .collect()
@@ -577,7 +696,7 @@ pub fn apply_caps(a: &mut Admission, items: &[Item], running: &[Running], caps: 
         return;
     }
     // Reasons are inserted at the front, so go through the caps in reverse to read in cap order.
-    for u in caps.usage(running).into_iter().rev() {
+    for u in caps.usage(running, Booting::default()).into_iter().rev() {
         let each: Vec<usize> = items.iter().map(|i| Caps::weight(&u.scope, &i.into())).collect();
         let new: usize = each.iter().sum();
         if new == 0 || u.used + new <= u.limit {
@@ -600,6 +719,20 @@ pub fn apply_caps(a: &mut Admission, items: &[Item], running: &[Running], caps: 
         let mut left = u.remaining;
         let fit = each.iter().take_while(|w| left.checked_sub(**w).inspect(|l| left = *l).is_some()).count();
         hold(a, reason, fit);
+    }
+}
+
+/// The boots caps' verdict on `a`, which boots `items`: held while as many boots of a platform in
+/// `items` are in progress (`booting`) as its cap allows. With a place free nothing is held: the
+/// call boots no more devices at once than are free ([`Farm::start`]).
+pub fn apply_boot_caps(a: &mut Admission, items: &[Item], booting: Booting, caps: &Caps) {
+    for (platform, scope, name) in [(Platform::Ios, IOS_BOOTS, "iOS"), (Platform::Android, ANDROID_BOOTS, "Android")] {
+        let (Some(limit), used) = (caps.boots(platform), booting.get(platform)) else { continue };
+        if used < limit || !items.iter().any(|i| i.platform == platform) {
+            continue;
+        }
+        let fit = items.iter().take_while(|i| i.platform != platform).count();
+        hold(a, format!("cap {scope}: {used} {name} boots are in progress and the farm's cap is {limit} (farm_ceiling)"), fit);
     }
 }
 
@@ -937,7 +1070,14 @@ mod tests {
     fn caps_round_trip_and_tolerate_junk() {
         let farm = Farm::at(dir("caps"));
         assert!(farm.caps().expect("unset").is_empty());
-        let caps = Caps { android: Some(3), ios: None, android_vcpus: Some(12), by_form_factor: BTreeMap::from([(FormFactor::Tablet, 1)]) };
+        let caps = Caps {
+            android: Some(3),
+            ios: None,
+            android_vcpus: Some(12),
+            android_boots: None,
+            ios_boots: Some(2),
+            by_form_factor: BTreeMap::from([(FormFactor::Tablet, 1)]),
+        };
         farm.set_caps(&caps).expect("set");
         assert_eq!(Farm::at(farm.dir()).caps().expect("read"), caps, "another handle reads it");
         fs::write(farm.dir().join(CAPS), "android=0\nios=x\nform_factor:toaster=2\nnoise\nios=4\n").expect("write");
@@ -1005,7 +1145,7 @@ mod tests {
         assert_eq!(capped(&[item(Platform::Ios, FormFactor::Phone)], &full, &budget).verdict, Verdict::Admit, "iOS has no vCPUs");
         // A device whose count isn't known, running or new, counts as the default.
         let phone = item(Platform::Android, FormFactor::Phone);
-        let u = budget.usage(&[Running::from(&phone)]);
+        let u = budget.usage(&[Running::from(&phone)], Booting::default());
         assert_eq!((u[0].scope.as_str(), u[0].used, u[0].remaining), ("android_vcpus", DEFAULT_ANDROID_VCPUS as usize, 4));
         assert_eq!(capped(&[phone, phone], &[], &budget).verdict, Verdict::Admit);
         assert_eq!(capped(&[phone, phone, phone], &[], &budget).predicted.admissible, 2);
@@ -1065,24 +1205,77 @@ mod tests {
         }
     }
 
+    /// A boots cap counts every caller's boots in progress through its own handle on the farm: it
+    /// queues a boot until one ends (at 10 s here), refuses it with no time to wait, and says
+    /// nothing of the other platform's boots or of the devices already running.
+    #[test]
+    fn a_boots_cap_queues_and_refuses_by_the_boots_in_progress() {
+        use Platform::{Android, Ios};
+        use std::cell::{Cell, RefCell};
+        use std::time::Duration;
+        let farm = Farm::at(dir("boots"));
+        for (platform, other, scope) in [(Ios, Android, "ios_boots"), (Android, Ios, "android_boots")] {
+            let caps = Caps { android_boots: Some(2), ios_boots: Some(2), ..Caps::default() };
+            let start = |p, want, over| Farm::at(farm.dir()).start(who("boot", "x"), p, want, 2, over).expect("start");
+            let held = RefCell::new(Some((start(platform, 1, false), start(platform, 1, false))));
+            assert!(start(platform, 1, false).is_none(), "{scope}: no third place");
+            assert_eq!(start(platform, 4, true).map(|t| t.boots()), Some(1), "over the cap takes one, freed when it drops");
+            assert_eq!(start(other, 4, false).map(|t| t.boots()), Some(2), "the other platform's places, no more than its cap");
+            assert!(farm.queue().expect("queue").is_empty(), "a boot in progress is not in the queue");
+            let boot = |p: Platform, timeout: u64| {
+                let clock = FakeClock(Cell::new(Duration::ZERO));
+                let wait = Wait { timeout: Duration::from_secs(timeout), poll: Duration::from_secs(5) };
+                let check = |rest: &[Item]| {
+                    if clock.0.get() >= Duration::from_secs(10) {
+                        held.borrow_mut().take();
+                    }
+                    let mut a = capped(rest, &[Running::from(&rest[0]); 5], &caps);
+                    apply_boot_caps(&mut a, rest, farm.booting().expect("booting"), &caps);
+                    a
+                };
+                pace(&[item(p, FormFactor::Phone)], |_| true, &clock, wait, || false, check, |c: &[Item]| c.len(), |_| {})
+            };
+            assert_eq!((boot(other, 0).waited_s, boot(other, 0).not_started), (0.0, 0), "{scope} says nothing of the other platform");
+            let refused = boot(platform, 0);
+            assert!(refused.timed_out && refused.not_started == 1, "{scope} refuses");
+            let last = refused.last.expect("judged");
+            assert_eq!(last.verdict, Verdict::Hold);
+            assert!(last.reasons[0].starts_with(&format!("cap {scope}: 2 ")), "{:?}", last.reasons);
+            let queued = boot(platform, 60);
+            assert_eq!((queued.waited_s, queued.not_started), (10.0, 0), "{scope} waits for a boot to end");
+            assert_eq!(farm.booting().expect("booting"), Booting::default());
+        }
+        fs::remove_dir_all(farm.dir()).ok();
+    }
+
     #[test]
     fn usage_lists_used_and_limit_per_cap() {
         use FormFactor::{Phone, Tablet};
         use Platform::{Android, Ios};
-        let caps = Caps { android: Some(3), ios: Some(1), android_vcpus: Some(7), by_form_factor: BTreeMap::from([(Tablet, 2)]) };
+        let caps = Caps {
+            android: Some(3),
+            ios: Some(1),
+            android_vcpus: Some(7),
+            android_boots: Some(3),
+            ios_boots: Some(1),
+            by_form_factor: BTreeMap::from([(Tablet, 2)]),
+        };
         let running = [
             Running::from(&cores(2)),
             Running::from(&item(Android, Tablet)),
             Running::from(&item(Ios, Tablet)),
             Running { form_factor: None, ..Running::from(&item(Ios, Phone)) },
         ];
-        let u: Vec<_> = caps.usage(&running).into_iter().map(|c| (c.scope, c.used, c.limit, c.remaining)).collect();
+        let u: Vec<_> =
+            caps.usage(&running, Booting { android: 1, ios: 2 }).into_iter().map(|c| (c.scope, c.used, c.limit, c.remaining)).collect();
         assert_eq!(
             u,
             [
                 ("android".to_owned(), 2, 3, 1),
                 ("ios".to_owned(), 2, 1, 0),
                 ("android_vcpus".to_owned(), 6, 7, 1),
+                ("android_boots".to_owned(), 1, 3, 2),
+                ("ios_boots".to_owned(), 2, 1, 0),
                 ("form_factor:tablet".to_owned(), 2, 2, 0)
             ]
         );
