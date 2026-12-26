@@ -1824,19 +1824,20 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   APKs, while `ci-ok` is a small job that can only re-run a single-binary check like lock-rules. `ci-ok` takes mek's whole
   verdict only for a `MEK_JOBS` entry with no report (or `all`). With `MEK_JOBS` unset nothing here runs.
 
-Since 2026-12-25 the pipeline is a speed trial: `ci.yml`'s Linux clippy, rustdoc and wasm jobs as shadows, each cargo command on a
+From January 2027 the pipeline is a speed trial: `ci.yml`'s Linux Rust jobs as shadows, each cargo command on a
 warm slot of its own, and no other machine job, so the time of the `mek` check is the time of that set. Nothing
 waits for it. The jobs, for the `MEK_JOBS` switch:
 
 - `linux-lint`: `lint` and `docs` with profile `ci`, and `lint` with the codec features.
+- `linux`: `test`, only the tests Bazel doesn't run on grotz ([bazel.md](bazel.md)): about 4,780 of 15,334 when a
+  change reaches every crate (2026-12-26). Grotz has the other 10,550, the library tests of the crates in
+  `mek/pull-request.js`'s `onGrotz` and `simee`'s binary tests; `ci.yml` runs and gates all of them. It leaves out
+  `simee-emu-kvm`'s KVM tests, which need `/dev/kvm`.
+- `linux-tls-off`: `test` on its five packages.
 - `mac-cross-lint`: `lint` and `docs` for `aarch64-apple-darwin`, and the desktop's `lint`.
 - `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.
 
-mek runs no tests: those are for Bazel on grotz ([bazel.md](bazel.md)), and mek takes what grotz doesn't cover. Today
-grotz runs the library tests of 33 crates and `simee`'s binary tests. The integration tests and the codec and TLS-off
-builds run only in `ci.yml` (`linux`, `linux-tls-off`), which still gates every test.
-
-Cut while the trial runs, and in `mek/pull-request.js`'s history: `linux` and `linux-tls-off` (`test`), `checks` (`format`, `features`, `check` for desktop,
+Cut while the trial runs, and in `mek/pull-request.js`'s history: `checks` (`format`, `features`, `check` for desktop,
 website and tear, `pythonTest`, `shellLint`, `textLint`, `shellTest`), `ondevice-android` (`bazel`), `kvm-arm64-smoke`, and
 `windows`, `windows-openh264` and the KVM tests, which mek started on GitHub's runners with `actions()`
 (owner's choice, 2026-12-19; `mek-kvm.yml` and `ci-dispatch.yml` stay). **Don't name one of these in `MEK_JOBS`, nor
