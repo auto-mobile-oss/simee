@@ -396,7 +396,8 @@ impl Gen<'_> {
                 Home::Area(m) => m,
             };
             self.asm.alu(Alu::Sub, SCRATCH2, base, 8);
-            self.asm.store(Rm::area(slot), SCRATCH2);
+            // mov gs:[slot], r11
+            self.asm.template([0x65, 0x4c, 0x89, 0x1c, 0x25, 0, 0, 0, 0], [(5, slot as u32)]);
         }
         if self.kept {
             self.flags.recorded(&mut self.asm, self.counts);
@@ -412,7 +413,8 @@ impl Gen<'_> {
         self.counts.covered += 1;
         self.flags.recorded(&mut self.asm, self.counts);
         let from = slot.unwrap_or(area::STACK_ENTRY[usize::from(self.mode.cpl() == 3)] + DIFFERENCE);
-        self.asm.load(SCRATCH, Rm::area(from), 8);
+        // mov r10, gs:[from]
+        self.asm.template([0x65, 0x4c, 0x8b, 0x14, 0x25, 0, 0, 0, 0], [(5, from as u32)]);
         let (base, disp) = place.simple().expect("a group's accesses are off one register");
         match home(base) {
             // r10 is the base: with rbp or rsp in its place a fault would be #SS, which is another signal.
@@ -432,9 +434,9 @@ impl Gen<'_> {
         let (kept, flags) = (matches!(m.place, Place::Stack(_)), self.flags);
         m.low.address(&mut self.asm);
         // and r10d, 4095; cmp r10d, limit; ja
-        self.asm.alu_imm(Alu::And, Rm::Reg(SCRATCH), PAGE as i32 - 1, 4);
-        self.asm.alu_imm(Alu::Cmp, Rm::Reg(SCRATCH), PAGE as i32 - m.span.len as i32, 4);
-        let crosses = self.asm.jcc(A);
+        let limit = PAGE as u32 - m.span.len;
+        self.asm.template([0x41, 0x81, 0xe2, 0xff, 0x0f, 0, 0, 0x41, 0x81, 0xfa, 0, 0, 0, 0, 0x0f, 0x87, 0, 0, 0, 0], [(10, limit)]);
+        let crosses = self.asm.here() - 4;
         self.recorded_point();
         self.call_miss(m.place, m.access);
         m.low.address(&mut self.asm);
