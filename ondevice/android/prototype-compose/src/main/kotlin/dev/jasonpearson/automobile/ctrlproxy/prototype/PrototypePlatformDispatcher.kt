@@ -35,6 +35,8 @@ internal class PrototypePlatformDispatcher(
     val args: JsonObject? = null,
   ) {
     var clipboardBytes: Int = 0
+    /** The host chose the result, by queuing it or by setting what the module answers (#4049). */
+    var simulated: Boolean = false
     lateinit var job: Job
   }
 
@@ -79,7 +81,14 @@ internal class PrototypePlatformDispatcher(
     if (!module.simulate(event)) return false
     // The realtime module delivers a simulated frame through its own sink, routes and all, in
     // order with real frames (#14269); its state here is always empty and must not be published.
-    if (module !is PrototypeRealtimeModule) deliverEvent(module, event, simulated = true)
+    if (module is PrototypeRealtimeModule) return true
+    if (module !is PrototypeSimulatedModule) {
+      deliverEvent(module, event, simulated = true)
+      return true
+    }
+    val data = module.delivered(event)
+    if (data != null) deliverEvent(module, PlatformEvent(event.name, data), simulated = true)
+    else publish(module.name, module.state.value)
     return true
   }
 
@@ -129,6 +138,7 @@ internal class PrototypePlatformDispatcher(
         if (closed) false
         else {
           val scripted = outcomes.consume(action.call)
+          call.simulated = scripted != null
           call.job =
             scope.launch(start = CoroutineStart.LAZY) {
               if (scripted != null) exclusively { settle(call, scripted) }
@@ -163,6 +173,7 @@ internal class PrototypePlatformDispatcher(
   }
 
   private suspend fun runCall(call: Pending, action: PrototypePlatformAction, args: JsonObject) {
+    call.simulated = (registry.module(action.call) as? PrototypeSimulatedModule)?.simulating == true
     val result =
       try {
         // A permission dialog waits for the user. Teardown/caller cancellation still releases it;

@@ -112,7 +112,9 @@ filegroup(
 # Files above crates/ that crates/sim-prototype's tests read.
 filegroup(
     name = "simee_prototype_repo_files",
-    srcs = glob(["assets/**"]),
+    srcs = [
+        "ondevice/test/fixtures/prototype-spec/derive/collections.json",
+    ] + glob(["assets/**"]),
     visibility = ["//crates/sim-prototype:__pkg__"],
 )
 

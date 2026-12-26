@@ -1,8 +1,8 @@
 name: QEMU arms
 
-# QEMU builds and settings compared under Android in software mode (scripts/bench/qemu-arms.sh,
+# QEMU builds and settings compared under Android in QEMU's TCG (EMU_X86_BOARD=qemu -accel off; scripts/bench/qemu-arms.sh,
 # docs/research/tcg-performance.md): which patch, configure flag, CPU flag or guest argument makes a
-# software-mode device cheaper idle and faster in use. By hand only, and never a required check:
+# device there cheaper idle and faster in use. By hand only, and never a required check:
 #
 #   gh workflow run qemu-arms.yml --ref <branch> -f builds='...' -f arms='...'
 #

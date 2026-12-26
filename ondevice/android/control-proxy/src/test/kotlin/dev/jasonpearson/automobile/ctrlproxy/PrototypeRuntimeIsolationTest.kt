@@ -173,7 +173,7 @@ class PrototypeRuntimeIsolationTest {
         ACTIVITY_IDENTITY_MODULES +
         setOf("permissions", "contacts", "calendar")) - expected
     assertTrue(
-      blocked.containsAll(setOf("camera", "map", "mediaLibrary", "audioRecorder", "notifications")),
+      blocked.containsAll(setOf("camera", "map", "mediaLibrary", "audioRecorder")),
     )
     blocked.forEach { name ->
       assertFalse("$name is registered", name in registered(platform))
@@ -187,9 +187,10 @@ class PrototypeRuntimeIsolationTest {
     }
     expected.forEach { name ->
       assertTrue("$name is missing from the registry", name in registered(platform))
-      capabilities(modules.getValue(name).jsonObject).forEach { capability ->
-        assertTrue("$name server omits $capability", capability in commands)
-      }
+      (capabilities(modules.getValue(name).jsonObject) - EXEMPT_CALL_CAPABILITIES[name].orEmpty())
+        .forEach { capability ->
+          assertTrue("$name server omits $capability", capability in commands)
+        }
     }
   }
 
@@ -200,6 +201,7 @@ class PrototypeRuntimeIsolationTest {
         "haptics",
         "sound",
         "location",
+        "notifications",
         "sensors",
         "connectivity",
         "battery",
@@ -210,9 +212,15 @@ class PrototypeRuntimeIsolationTest {
       )
     private val ACTIVITY_IDENTITY_MODULES = setOf("biometric", "secureStorage")
     private val ACTIVITY_MODULES = SERVICE_MODULES + ACTIVITY_IDENTITY_MODULES + "permissions"
-    private val SERVICE_PERMISSIONED_MODULES = setOf("location", "sensors")
-    private val ACTIVITY_PERMISSIONED_MODULES = setOf("location", "sensors", "permissions")
+    private val SERVICE_PERMISSIONED_MODULES = setOf("location", "notifications", "sensors")
+    private val ACTIVITY_PERMISSIONED_MODULES = SERVICE_PERMISSIONED_MODULES + "permissions"
     private val debugModules = if (BuildConfig.DEBUG) setOf("test", "media") else emptySet()
+    /**
+     * Per-call capabilities a registered module deliberately does not advertise, so the host
+     * refuses those calls: notifications are only posted at once (#4092).
+     */
+    private val EXEMPT_CALL_CAPABILITIES =
+      mapOf("notifications" to setOf("prototype_platform_notifications_scheduled_v1"))
     /** Of [debugModules], the ones whose calls need permissions: the fake media player has none. */
     private val debugPermissionedModules = if (BuildConfig.DEBUG) setOf("test") else emptySet()
 

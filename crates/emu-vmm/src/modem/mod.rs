@@ -674,6 +674,9 @@ impl Modem {
         let stat = if self.radio_on { state as u8 } else { 0 };
         let loc = format!("\"{:04X}\",\"{:08X}\",{}", self.lac, self.cell_id, self.act());
         match (query, n) {
+            // As stock: API 31-35's reference RIL sets `AT+CGREG=1`, asks once, and has the data
+            // technology from this answer only (`gsm.network.type` read Unknown without it).
+            (true, 1) if name != "CREG" => format!("+{name}: {n},{stat},{loc}"),
             (true, 0 | 1) => format!("+{name}: {n},{stat}"),
             (true, _) => format!("+{name}: {n},{stat},{loc}"),
             (false, 1) => format!("+{name}: {stat}"),

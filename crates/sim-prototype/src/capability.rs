@@ -145,6 +145,7 @@ pub const GATES: &[Gate] = &[
     g::SEMANTICS,
     g::NESTED_REPEAT,
     g::DERIVE,
+    g::DERIVE_FIRST,
     g::FORMAT,
     g::STRING_CONDITIONS,
     g::SCROLL_MOTION,
