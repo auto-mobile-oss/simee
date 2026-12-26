@@ -1,6 +1,7 @@
 //! The stock console commands simee doesn't carry out (#4608): their help and what stock answers when
 //! the arguments are missing or wrong, or when there is nothing to undo. A call that would do
-//! something on stock is a `KO` that says simee doesn't do it. `testdata/console-37.2.13.txt` is
+//! something on stock is a `KO` that says simee doesn't do it (but `proxy`'s, which the console
+//! carries out itself, #3596). `testdata/console-37.2.13.txt` is
 //! what stock answered.
 
 /// A group's sub-commands and what each does.
