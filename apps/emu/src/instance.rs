@@ -2711,8 +2711,9 @@ fn qemu_renderer_features_off(avd: &Avd) -> Vec<&'static str> {
 /// Whether software mode's boot of `plan` fixes the image's allocator, which the YUV cache needs.
 #[cfg_attr(not(soft), allow(dead_code))]
 fn software_vendor_fixed(plan: &BootPlan) -> bool {
-    let what = sim_core::vendor_fix::ALLOCATOR_YV12_API35_X86.what;
-    system_is_ephemeral(plan) && matches!(&plan.vendor_fix, Some(Ok(p)) if p.fixed.contains(&what))
+    use sim_core::vendor_fix::{ALLOCATOR_YV12_API35_X86, ALLOCATOR_YV12_CAR34_X86};
+    let fixes = [ALLOCATOR_YV12_API35_X86.what, ALLOCATOR_YV12_CAR34_X86.what];
+    system_is_ephemeral(plan) && matches!(&plan.vendor_fix, Some(Ok(p)) if p.fixed.iter().any(|f| fixes.contains(f)))
 }
 
 /// Whether the guest's writes to the system disk are discarded: the only kind software mode's QEMU

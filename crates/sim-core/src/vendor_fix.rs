@@ -163,6 +163,47 @@ pub const ALLOCATOR_YV12_API35_X86: VendorFix = VendorFix {
     what: "gralloc: YV12 buffers carry their DRM fourcc, so ANGLE can import decoded video (#4723)",
 };
 
+/// API 34 Automotive's x86_64 allocator. The format is in `r15d`, the handle's fourcc goes to `ebx`: `YU12` for
+/// `YCBCR_420_888` (0x23), else 0. The data segment follows the code in the file here, with no padding between
+/// them, so the fix makes do with the fourteen bytes of the original test and the fifteen `int3` between two
+/// functions. `eax` and the flags are dead after it: the next instruction sets the flags, and `eax` is
+/// written before it is read.
+const X86_CAR_TEST_AT: u64 = 0x4b3a;
+const X86_CAR_REST_AT: u64 = 0x4f31;
+const X86_CAR_TEST_BEFORE: [u8; 14] = [
+    0x31, 0xc0, // xor eax, eax
+    0x41, 0x83, 0xff, 0x23, // cmp r15d, 0x23
+    0xbb, b'Y', b'U', b'1', b'2', // mov ebx, 'YU12'
+    0x0f, 0x45, 0xd8, // cmovne ebx, eax
+];
+const X86_CAR_TEST_AFTER: [u8; 14] = [
+    0xbb, b'Y', b'V', b'1', b'2', // mov ebx, 'YV12'
+    0x41, 0x39, 0xdf, // cmp r15d, ebx
+    0x0f, 0x85, 0xe9, 0x03, 0x00, 0x00, // jne 0x4f31
+];
+const X86_CAR_REST_BEFORE: [u8; 15] = [0xcc; 15];
+const X86_CAR_REST_AFTER: [u8; 15] = [
+    0xfe, 0xcf, // dec bh                       'YV12' to 'YU12'
+    0x41, 0x83, 0xff, 0x23, // cmp r15d, 0x23
+    0x74, 0x02, // je +2
+    0x31, 0xdb, // xor ebx, ebx
+    0xe9, 0x08, 0xfc, 0xff, 0xff, // jmp 0x4b48                  the instruction after the original test
+];
+
+/// API 34 `android-automotive` x86_64 (extension level 9, revision 6, and the same file in its Play Store
+/// image's revision 5): YV12 buffers get the `YV12` fourcc. The API 34 phone and Wear OS allocators
+/// keep no fourcc at all, and their Vulkan driver doesn't look for one.
+pub const ALLOCATOR_YV12_CAR34_X86: VendorFix = VendorFix {
+    api: 34,
+    path: "/bin/hw/android.hardware.graphics.allocator@3.0-service.ranchu",
+    sha256: "15c94b986b290f6026b075a2ad6b73e283d3c6ef8c39d775cf36a894ffeb7e6b",
+    edits: &[
+        Edit { at: X86_CAR_TEST_AT, before: &X86_CAR_TEST_BEFORE, after: &X86_CAR_TEST_AFTER },
+        Edit { at: X86_CAR_REST_AT, before: &X86_CAR_REST_BEFORE, after: &X86_CAR_REST_AFTER },
+    ],
+    what: "gralloc: YV12 buffers carry their DRM fourcc, so ANGLE can import decoded video (#5317)",
+};
+
 /// Where the guest Vulkan driver's fence wait has read the wall clock into the `timeval` at `[rsp]`
 /// and turns it and the timeout (`r14`, in microseconds) into the `timespec`, in the same place,
 /// that it gives `pthread_cond_timedwait`.
@@ -208,7 +249,8 @@ pub const FENCE_WAIT_API35_X86: VendorFix = VendorFix {
 };
 
 /// Every fix emu knows.
-pub const FIXES: &[VendorFix] = &[ALLOCATOR_YV12_API35, ALLOCATOR_YV12_XR34, ALLOCATOR_YV12_API35_X86, FENCE_WAIT_API35_X86];
+pub const FIXES: &[VendorFix] =
+    &[ALLOCATOR_YV12_API35, ALLOCATOR_YV12_XR34, ALLOCATOR_YV12_API35_X86, ALLOCATOR_YV12_CAR34_X86, FENCE_WAIT_API35_X86];
 
 /// The fixes for images of API level `api`: whether a boot reads the vendor partition at all.
 pub fn for_api(api: Option<u32>) -> impl Iterator<Item = &'static VendorFix> {
@@ -330,6 +372,23 @@ mod tests {
         assert_eq!(X86_CAVE_AT / 4096, (X86_CAVE_AT + X86_CAVE_AFTER.len() as u64 - 1) / 4096);
     }
 
+    #[test]
+    fn the_car34_fix_goes_through_the_gap_between_two_functions_and_back() {
+        let (test, rest) = (&X86_CAR_TEST_AFTER, &X86_CAR_REST_AFTER);
+        let rel = |code: &[u8]| i64::from(i32::from_le_bytes(code.try_into().expect("4 bytes")));
+        let end = X86_CAR_TEST_AT + test.len() as u64;
+        assert_eq!((test[8], test[9]), (0x0f, 0x85), "jne");
+        assert_eq!(end.wrapping_add_signed(rel(&test[10..])), X86_CAR_REST_AT);
+        assert_eq!(rest[10], 0xe9, "jmp");
+        assert_eq!((X86_CAR_REST_AT + rest.len() as u64).wrapping_add_signed(rel(&rest[11..])), end);
+        // `dec bh` takes one from the second byte, which makes YV12 the fourcc the shipped code has for 0x23.
+        assert_eq!(&test[1..5], b"YV12");
+        assert_eq!([test[1], test[2] - 1, test[3], test[4]], X86_CAR_TEST_BEFORE[7..11]);
+        // Both compare with 0x23 alike, and the je skips just the xor.
+        assert_eq!(rest[2..6], X86_CAR_TEST_BEFORE[2..6]);
+        assert_eq!((rest[6], rest[7]), (0x74, 2));
+    }
+
     /// The deadline the two versions of the driver's code compute, `now` and `timeout` in
     /// microseconds: (tv_sec, tv_nsec).
     fn deadlines(now: i64, timeout: u64) -> [(i64, i64); 2] {
@@ -393,7 +452,7 @@ mod tests {
         assert_eq!(edits(&past, &contents), None);
         // Only API 34 and 35 images are read for the fixes.
         assert_eq!(for_api(Some(35)).collect::<Vec<_>>(), vec![&ALLOCATOR_YV12_API35, &ALLOCATOR_YV12_API35_X86, &FENCE_WAIT_API35_X86]);
-        assert_eq!(for_api(Some(34)).collect::<Vec<_>>(), vec![&ALLOCATOR_YV12_XR34]);
+        assert_eq!(for_api(Some(34)).collect::<Vec<_>>(), vec![&ALLOCATOR_YV12_XR34, &ALLOCATOR_YV12_CAR34_X86]);
         assert_eq!(for_api(Some(36)).count(), 0);
         assert_eq!(for_api(Some(33)).count(), 0);
         assert_eq!(for_api(None).count(), 0);
