@@ -747,6 +747,7 @@ impl Instance {
                 let booted = self.booted.clone();
                 let adb = self.delay_adb(opts);
                 let locale = crate::locale::AtBoot::new(&self.avd, &opts.guest.locale, self.console_port);
+                let refresh_rate = crate::refresh_rate::at_boot(&self.avd, plan.unmodified.is_some(), self.console_port);
                 Some(std::sync::Arc::new(move |event: &str| {
                     if event == "bootcomplete" {
                         // `-delay-adb`: held clients go to adbd now (the first-boot key push
@@ -761,8 +762,8 @@ impl Instance {
                         booted.store(true, std::sync::atomic::Ordering::Release);
                         // On stdout, like the launch line: tools can watch for it.
                         println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
-                        if let Some(l) = &locale {
-                            l.change();
+                        for change in [&locale, &refresh_rate].into_iter().flatten() {
+                            change.change();
                         }
                         // What the boot cost the vCPUs (scripts/android-bench.sh reads vcpu0's).
                         if let Some(exits) = emu_vmm::exit_counts().filter(|_| verbose) {
@@ -933,6 +934,7 @@ impl Instance {
         let started = std::time::Instant::now();
         let adb = self.delay_adb(opts);
         let locale = crate::locale::AtBoot::new(&self.avd, &opts.guest.locale, self.console_port);
+        let refresh_rate = crate::refresh_rate::at_boot(&self.avd, plan.unmodified.is_some(), self.console_port);
         Ok(emu_vmm::soft::Config {
             qemu,
             // Short: unix socket paths are limited to 108 bytes.
@@ -954,8 +956,8 @@ impl Instance {
                     }
                     // On stdout, like the launch line: tools can watch for it.
                     println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
-                    if let Some(l) = &locale {
-                        l.change();
+                    for change in [&locale, &refresh_rate].into_iter().flatten() {
+                        change.change();
                     }
                 }
             })),

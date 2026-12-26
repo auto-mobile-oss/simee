@@ -7,9 +7,22 @@ load("//ondevice/ios/bazel:swift.bzl", "SWIFTPM_COPTS", "SWIFT_FEATURES", "mac_s
 
 package(features = SWIFT_FEATURES)
 
+# The contract as a Swift literal: the injected dylib has no bundle to read a resource from.
+genrule(
+    name = "contract_data",
+    srcs = ["//:ondevice_schemas"],
+    outs = ["PrototypeContractData.swift"],
+    cmd = "$(location contract-swift.sh) $@ $(SRCS)",
+    tools = ["contract-swift.sh"],
+)
+
 swift_library(
     name = "AutoMobilePrototypeAgentCore",
-    srcs = glob(["Sources/AutoMobilePrototypeAgentCore/**/*.swift"]),
+    srcs = glob(
+        ["Sources/AutoMobilePrototypeAgentCore/**/*.swift"],
+        # scripts/ondevice-build.sh writes it into the tree, untracked; the genrule below is Bazel's.
+        exclude = ["Sources/AutoMobilePrototypeAgentCore/PrototypeContractData.swift"],
+    ) + [":contract_data"],
     copts = SWIFTPM_COPTS,
     module_name = "AutoMobilePrototypeAgentCore",
 )
