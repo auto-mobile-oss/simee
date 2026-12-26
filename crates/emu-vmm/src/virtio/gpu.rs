@@ -1758,10 +1758,13 @@ mod tests {
     fn a_process_pipe_over_virtio_gpu_answers_with_its_context() {
         let mut w = worker(window());
         w.ask(cmd::CTX_CREATE, 5, &[0, 0]);
+        w.ask(cmd::CTX_CREATE, 6, &[0, 0]);
+        // Buffer 20 is another process's.
+        let ctx = |id: u32| if id == 20 { 6 } else { 5 };
         // A buffer in two pieces, which the pipe's name and its answer both straddle.
         let page = [(RAM_BASE + 0x5000, 3u32), (RAM_BASE + 0x9000, 4093)];
         let mut buffer = |id: u32, bind: u32| {
-            assert_eq!(w.ask(cmd::RESOURCE_CREATE_3D, 5, &[id, 0, 64, bind, 4096, 1, 1, 0, 0, 0, 0, 0]), cmd::OK_NODATA);
+            assert_eq!(w.ask(cmd::RESOURCE_CREATE_3D, ctx(id), &[id, 0, 64, bind, 4096, 1, 1, 0, 0, 0, 0, 0]), cmd::OK_NODATA);
             let list: Vec<u32> = page.iter().flat_map(|&(at, len)| [at as u32, (at >> 32) as u32, len, 0]).collect();
             assert_eq!(w.ask(cmd::RESOURCE_ATTACH_BACKING, 0, &[&[id, 2][..], &list].concat()), cmd::OK_NODATA);
         };
@@ -1769,8 +1772,9 @@ mod tests {
         buffer(10, custom);
         buffer(11, custom);
         buffer(12, 2);
+        buffer(20, custom);
         let transfer = |w: &mut Worker, typ: u32, id: u32, len: usize| {
-            assert_eq!(w.ask(typ, 5, &[0, 0, 0, len as u32, 1, 1, 0, 0, id, 0, 0, 0]), cmd::OK_NODATA);
+            assert_eq!(w.ask(typ, ctx(id), &[0, 0, 0, len as u32, 1, 1, 0, 0, id, 0, 0, 0]), cmd::OK_NODATA);
         };
         let put = |w: &Worker, bytes: &[u8]| {
             let (first, rest) = bytes.split_at(3);
@@ -1790,12 +1794,13 @@ mod tests {
             w.mem.read(page[1].0, &mut got[3..]).expect("rest");
             u64::from_le_bytes(got)
         };
-        for id in [10, 12] {
+        for id in [10, 12, 20] {
             send(&mut w, id, PROCESS_PIPE);
             send(&mut w, id, &100u32.to_le_bytes());
         }
         send(&mut w, 11, b"pipe:opengles\0");
         assert_eq!(answer(&mut w, 10, 8), 5, "the context the pipe is on");
+        assert_eq!(answer(&mut w, 20, 8), 6, "another process has its own");
         assert_eq!(answer(&mut w, 11, 8), 7, "the GLES encoder's stream is the renderer's");
         assert_eq!(answer(&mut w, 12, 8), 7, "not a pipe's buffer");
         assert_eq!(answer(&mut w, 10, 4), 7, "not a process id");

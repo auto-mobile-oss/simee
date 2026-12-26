@@ -2260,7 +2260,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   simee's fork release) answers -1, which leaves each thread's own context as the owner: a context
   or surface made on a thread that had ended drew nothing on another thread, with no EGL error
   (API 33, 2026-12-25). `virtio::gpu` answers with the pipe's context instead. It belongs to the
-  first thread of the process that used GL, and the guest keeps the pipe's buffer mapped, so it
+  first thread of the process that used GL or Vulkan, and the guest keeps the pipe's buffer mapped, so it
   lasts until the process ends, also when that thread ends before.
 
 - **API 29's first boot runs the host GLES on SwiftShader (#94).** On ANGLE's Metal backend a
