@@ -2784,13 +2784,16 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   that cannot write its manifest (a full disk) finishes as `partial` with its error in
   `warnings`, sealing the segment it holds.
 - **Events.** `recording_events {id, track, ...}` pages one track (#1050): `events` (`events.jsonl`),
-  `logs` (`source` names the file when the recording has several), `network` (flows) or `perf`
-  (samples), through the track's seek index, so a page is a binary search and a short read, not a
-  scan. Rows come back in time order as they were written, in `rows`, with `next_cursor`
+  `logs` (`source` names the file when the recording has several), `network` (flows), `perf`
+  (samples) or `signposts` (iOS, #3305: the intervals and events of every `signposts` collection stopped
+  while it recorded, `{t, end, name, category, pid, open?}`, `end` null for an event and for an interval
+  still `open` at the stop), through the track's seek index, so a page is a binary search and a short
+  read, not a scan; signposts are read from the attached traces, and one that can't be is named in
+  `warnings`. Rows come back in time order as they were written, in `rows`, with `next_cursor`
   (`<t_ns>:<line>`: the row's time and its place among rows of that time) or `null` at the end;
   `from_ns` is inclusive, `to_ns` exclusive, both on the recording clock. `q` is a
   case-insensitive substring of the row's text (an event's type, source and arguments; a log's tag
-  and message; a flow's method, URL and status; a sample's metric), applied before `limit`
+  and message; a flow's method, URL and status; a sample's metric; a signpost's name and category), applied before `limit`
   (default 100, at most 1000), so a page holds that many matches whenever the track has them.
   `reverse: true` returns the newest `limit` rows before `cursor` (or `to_ns`), still oldest
   first, with a `next_cursor` that goes further back: a pane pages both ways from the playhead.
