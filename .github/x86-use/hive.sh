@@ -11,6 +11,8 @@
 # without QEMU; 8 rounds). Two more are about something else:
 #   check   what work/4837-check-links gains in a first boot whose blocks' first 3 runs are compared with the interpreter
 #           (EMU_X86_CHECK=3), against the commit it starts from; 3 rounds
+#   unpatched   QEMU 11.1.3 as its release is against the same with simee's patches, both built here by scripts/qemu-build.sh: both boots, idle,
+#           launcher swipes; 3 rounds
 #   stock   the SDK emulator's own `-accel off` beside QEMU and simee's own CPU, both boots; 3 rounds
 #
 # One at a time on a machine. A second start goes on where the first one stopped: steps that are done and rounds that are finished stay.
@@ -43,6 +45,7 @@ case $part in
   pulls) arms="soft soft-copies" rounds=8 ;;
   check) arms="soft-base soft-links" rounds=3 ;;
   stock) arms="stock qemu soft" rounds=3 ;;
+  unpatched) arms="qemu-unpatched qemu-built" rounds=3 ;;
   *)
     awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
     exit 2
@@ -129,6 +132,7 @@ packages() {
     libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1)
   # What the SDK emulator's programs link to beside these.
   if [ "$part" = stock ]; then list+=(libnss3 libnspr4 libasound2 libxcomposite1 libxcursor1 libxdamage1 libxi6 libxtst6 libxkbcommon0 libdbus-1-3 libsm6 libice6); fi
+  if [ "$part" = unpatched ]; then list+=(ninja-build patch python3-venv python3-tomli libglib2.0-dev libpixman-1-dev libslirp-dev); fi
   "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive apt-get update -q >"$work/apt.log" 2>&1 || true
   "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends "${list[@]}" >>"$work/apt.log" 2>&1 ||
     fail "apt-get install: $(tail -n 5 "$work/apt.log")"
@@ -204,6 +208,19 @@ stock() {
   echo "the SDK emulator = $(sed -n 's/^Pkg.Revision *= *//p' "$sdk/emulator/source.properties"), build $(sed -n 's/^Pkg.BuildId *= *//p' "$sdk/emulator/source.properties")" >>"$work/bins/builds"
 }
 
+# Both ways to build QEMU, by one compiler and with the same flags. 4 GB while it builds.
+qemus() {
+  local path
+  path=$("$root/scripts/qemu-build.sh" --dest "$work/qemu" --no-patches 2>"$work/build-qemu-unpatched.log")
+  echo "$path" >"$work/bins/qemu-unpatched.path"
+  path=$("$root/scripts/qemu-build.sh" --dest "$work/qemu" 2>"$work/build-qemu-built.log")
+  echo "$path" >"$work/bins/qemu-built.path"
+  {
+    echo "qemu-unpatched = $(sed 's#.*/qemu/##' "$work/bins/qemu-unpatched.path"), by $(cc --version | head -n 1)"
+    echo "qemu-built = $(sed 's#.*/qemu/##' "$work/bins/qemu-built.path")"
+  } >>"$work/bins/builds"
+}
+
 SETTINGS=$(printf '{"arms": "%s", "rounds": "%s", "windows": "", "loads": "", "gate": "yes", "prepare": "soft", "check": "3"}' "${ARMS:-$arms}" "${ROUNDS:-$rounds}")
 export SETTINGS
 # A guest whose blocks are compared is up to 100 times slower, and gives up on itself without this, as the soak found.
@@ -216,7 +233,7 @@ say "$part on $(uname -r), $(nproc) CPUs, $(free -g | awk '/^Mem/ { print $2 }')
 [ ! -e /dev/kvm ] || say "this host has /dev/kvm: its rights are taken away for each boot"
 if ! compgen -G "$work/done/provision*" >/dev/null && [ "$(df -BG --output=avail "$work" | tail -n 1 | tr -dc 0-9)" -lt 25 ]; then fail "less than 25 GB free"; fi
 
-step "packages$([ "$part" != stock ] || echo -stock)" packages
+case $part in stock | unpatched) step "packages-$part" packages ;; *) step packages packages ;; esac
 if [ "$part" = check ]; then
   step build-base build base "$COPIES" -p simee-emu
   step build-links build links "$LINKS" -p simee-emu
@@ -226,6 +243,11 @@ elif [ "$part" = stock ]; then
   # Another part may have done it here.
   if [ ! -e "$work/done/provision" ]; then step provision-stock provision "$work/bins/emu"; fi
   step stock-emulator stock
+elif [ "$part" = unpatched ]; then
+  step files files
+  step build-soft build soft "$SOFT" -p simee-emu -p simee
+  if [ ! -e "$work/done/provision" ] && [ ! -e "$work/done/provision-stock" ]; then step provision-stock provision "$work/bins/emu"; fi
+  step qemus qemus
 else
   step files files
   step build-soft build soft "$SOFT" -p simee-emu -p simee

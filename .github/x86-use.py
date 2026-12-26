@@ -12,6 +12,8 @@ Fixed on 2026-12-26, before the first run under the quiet gate:
   at least 3 rounds, neither one's spread (IQR over median) is over the row's noise budget (scripts/bench/noise-budgets.tsv),
   their medians are at least 5 % apart, and no round of one lies among the other's. Else the row is `level or not shown`, or
   `too noisy`. With 3 rounds, two arms that are the same lie apart by chance in 1 row of 10.
+- A boot during which the host's memory changed (Hive adds some while a machine runs), or that left less than 1 GB of it available, makes the row
+  unfit to publish too. boots.tsv has both for each boot. Without its file in cells/ a round's arm runs again at the next start.
 - A boot in which the host's own other guests took more than 1 % of its CPU time makes the row unfit to publish.
 - `pulls`: copies pass if the median of all pulls, and that of all pushes, is at most 5 % below the first arm's, and the share
   of transfers under 70 % of the first arm's median is at most 5 percentage points above the first arm's.
@@ -20,6 +22,7 @@ Fixed on 2026-12-26, before the first run under the quiet gate:
   3600 s, or whose emulator ends by itself, is a result of its own. One over the limit counts as 3600 s, in favor of the slower arm. Where the
   worst round of one arm is at most half of the best round of the other, it is better or worse whatever the spread; whether the figure may be
   published is still for the noise budget to say.
+- `unpatched`: QEMU 11.1.3 as its release is against the same with simee's patches, both built on this host by scripts/qemu-build.sh with the same flags.
 - `check`: first boots with EMU_X86_CHECK=3, the depth of the soak's checked arm. The change passes if it is better, as above, in the
   time of the boot, and it doesn't check less: the median of the runs compared for each block made is at least 95 % of the first arm's, the
   share of runs compared only in part is at most 1 percentage point above the first arm's, and no boot of either arm found a mismatch.
@@ -37,6 +40,7 @@ import socket
 import statistics
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -70,13 +74,24 @@ ARMS = {
     "soft-count": ({"EMU_X86_BOARD": "soft", "EMU_X86_COUNT": "1"}, [], False, r"guest CPU i[ns] simee's own x86-64 CPU"),
 }
 # What each arm is compared with, and the rows that count: see the top.
-AGAINST = {"soft": "qemu", "soft-copies": "soft", "soft-links": "soft-base"}
+AGAINST = {"soft": "qemu", "soft-copies": "soft", "soft-links": "soft-base", "qemu-built": "qemu-unpatched"}
 if sys.argv[-1] == "stock":
     AGAINST = {"soft": "stock", "qemu": "stock"}
 # An SDK of the stock emulator's own, so that nothing else finds its libraries there.
 STOCK = WORK / "stock-sdk"
 MOST_STEAL = 1.0
+LEAST_MB = 1024
 COUNT = {
+    "unpatched": """first boot, s
+second boot, s
+second boot, host CPU seconds
+host CPU 60 to 120 s after a boot, cores
+idle: host CPU 240 to 300 s after a boot, cores
+launcher swipes, second run: frames a second
+launcher swipes, second run: frame time p50, ms
+launcher swipes, second run: frame time p90, ms
+launcher swipes, second run: janky frames, %
+launcher swipes, second run: host CPU, cores""",
     "stock": """first boot, s
 second boot, s
 second boot, host CPU seconds
@@ -133,9 +148,17 @@ MORE_IS_BETTER = ("MiB/s", "frames a second")
 HIDDEN = "avx avx2 fma f16c bmi1 bmi2 movbe abm rdrand rdseed adx vaes pclmulqdq sse4a xsave xsaveopt".split()
 
 
+def built_qemu(arm):
+    """The QEMU that hive.sh built for this arm, or None."""
+    at = BIN / f"{arm}.path"
+    return at.read_text().strip() if at.exists() else None
+
+
 def arm_of(arm):
     """How `arm` is started, and its emu. `soft-NAME` is the emu that the setting `emus` built from another branch,
     and `soft-NAME+N` the same with `EMU_X86_SHARED=N`. With `soft-count...` it counts."""
+    if qemu := built_qemu(arm):
+        return {**ARMS["qemu"][0], "EMU_QEMU": qemu}, *ARMS["qemu"][1:], BIN / "emu"
     arm, _, runs = arm.partition("+")
     emu = BIN / f"emu-{arm.removeprefix('soft-')}"
     if arm in ARMS and not (arm == "soft-count" and emu.exists()):
@@ -247,6 +270,61 @@ def leftovers():
             except ProcessLookupError:
                 pass
     kept.unlink(missing_ok=True)
+
+
+def host_memory():
+    """MB the host has, and MB that are available."""
+    found = dict(re.findall(r"(?m)^(MemTotal|MemAvailable): +(\d+)", Path("/proc/meminfo").read_text()))
+    return int(found["MemTotal"]) // 1024, int(found["MemAvailable"]) // 1024
+
+
+def stalled():
+    """Seconds in which some process waited for memory, or None if this kernel doesn't count them."""
+    try:
+        return int(re.search(r"some .*total=(\d+)", Path("/proc/pressure/memory").read_text())[1]) / 1e6
+    except (OSError, TypeError):
+        return None
+
+
+class Memory(threading.Thread):
+    """Looks at the host's memory every 5 s while a boot runs."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.ended, self.began = threading.Event(), stalled()
+        self.seen = [host_memory()]
+        self.start()
+
+    def run(self):
+        while not self.ended.wait(5):
+            self.seen.append(host_memory())
+
+    def end(self):
+        self.ended.set()
+        self.join()
+        self.seen.append(host_memory())
+        total, available = zip(*self.seen)
+        waited = None if self.began is None else round(stalled() - self.began, 2)
+        return {"host_mb_first": total[0], "host_mb_last": total[-1], "changes": sum(a != b for a, b in zip(total, total[1:])),
+                "least_available_mb": min(available), "stalled_for_memory_s": waited}
+
+
+def grow(goal=15000):
+    """Has a host that adds memory only when little is left add it now, before anything is measured: takes some, always leaving 1.2 GB."""
+    kept, since = [], time.monotonic()
+    before = total = host_memory()[0]
+    while total < goal:
+        now, available = host_memory()
+        if now > total:
+            total, since = now, time.monotonic()
+        if available > 1200 + 256:
+            kept.append(bytearray(b"\1") * (256 << 20))
+        elif time.monotonic() - since > 60:
+            break
+        else:
+            time.sleep(1)
+    kept.clear()
+    say(f"the host has {total} MB, and had {before} before it was asked for more")
 
 
 def kvm(usable):
@@ -423,15 +501,22 @@ class Use:
             waited = [b["gate"] for b in self.boots if b["gate"] != "passed"]
             text += ["", f"**The host**: {len(self.boots)} boots, all behind the quiet gate, {len(waited)} of them after a wait; most steal in one: "
                      f"{worst['steal_percent']:.2f} % of the CPU time ({worst['name']}). Each boot is in boots.tsv."]
+            if short := self.short_of_memory():
+                text += ["", f"**The host's memory**: not the same all through, or too little, in {'; '.join(short)}"]
         text += ["", "**What didn't work**", ""]
         text += [f"- round {r}, {a}, {w}: {t}" for r, a, w, t in self.broken] or ["- nothing"]
         (OUT / "table.md").write_text("\n".join(text) + "\n")
         if self.boots:
-            keys = list(self.boots[0])
-            (OUT / "boots.tsv").write_text("\n".join("\t".join(str(b[k]) for k in keys) for b in [dict(zip(keys, keys)), *self.boots]) + "\n")
+            keys = list(max(self.boots, key=len))
+            (OUT / "boots.tsv").write_text("\n".join("\t".join(str(b.get(k, "")) for k in keys) for b in [dict(zip(keys, keys)), *self.boots]) + "\n")
         print("\n=== TABLE", *text, "=== END", sep="\n", flush=True)
         if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
             Path(summary).write_text("\n".join(text) + "\n")
+
+    def short_of_memory(self):
+        """The boots in which the host's memory changed, or was nearly all in use."""
+        return [f"{b['name']} ({b['host_mb_first']} to {b['host_mb_last']} MB, at least {b['least_available_mb']} available)"
+                for b in self.boots if b.get("changes") or b.get("least_available_mb", LEAST_MB) < LEAST_MB]
 
     def records(self):
         """A result and a host record for each row that counts, in the form of scripts/bench, and what `summarize.py check` says of them."""
@@ -445,6 +530,8 @@ class Use:
         gate = "passed before each of " + f"{len(gates)} boots, {sum(g != 'passed' for g in gates)} after a wait"
         if not all(g.startswith("passed") for g in gates):
             gate = "not passed before every boot"
+        if short := self.short_of_memory():
+            gate = f"the host's memory changed or ran short in {len(short)} boots: {short[0]}"
         if steal_most > MOST_STEAL:
             gate = f"steal: {steal_most:.2f} % of the CPU time of a boot, over {MOST_STEAL} %"
         env = {**os.environ, "BENCH_GATE_STATUS": gate, "BENCH_SCRIPT": str(Path(__file__).resolve())}
@@ -518,6 +605,7 @@ class Use:
             cmd += ["-gpu", "swiftshader_indirect", "-no-snapshot", "-no-metrics"]
             env = {**env, "ANDROID_HOME": str(STOCK), "ANDROID_SDK_ROOT": str(STOCK)}
         self.cpu_began, self.steal_began = None, steal()
+        self.memory = Memory()
         with self.log.open("wb") as to:
             self.began = time.monotonic()
             self.emu = subprocess.Popen(cmd, stdout=to, stderr=to, env={**{k: v for k, v in os.environ.items() if not k.startswith("EMU_X86_")}, **env})
@@ -556,6 +644,8 @@ class Use:
         say(f"{name}: CPU: {line} | open of /dev/kvm: {answer} | KVM files the processes hold: {opened}")
         if not re.search(says, line) or bool(opened) != usable:
             sys.exit(f"{name}: this isn't the CPU that {arm} is about")
+        if (qemu := built_qemu(arm)) and qemu not in line:
+            sys.exit(f"{name}: this isn't {qemu}")
         if arm == "qemu" and self.gated and "/simee/qemu/" not in line:
             sys.exit(f"{name}: this isn't the patched QEMU that simee installs")
         self.note(arm, "The guest's CPU, as emu says", f"{line}; /dev/kvm: {answer}, {opened} KVM files held")
@@ -602,7 +692,7 @@ class Use:
                 self.broken.append((self.round, arm, "stop", f"still there 45 s after {sig.name if sig else 'emu kill'}"))
         self.add(arm, "to stop, s", time.monotonic() - began)
         lasted, stolen = time.monotonic() - self.began, steal() - self.steal_began
-        self.boots.append({**self.about_boot, "seconds": round(lasted, 1), "steal_s": round(stolen, 2), "steal_percent": round(100 * stolen / lasted / os.cpu_count(), 3)})
+        self.boots.append({**self.about_boot, "seconds": round(lasted, 1), "steal_s": round(stolen, 2), "steal_percent": round(100 * stolen / lasted / os.cpu_count(), 3), **self.memory.end()})
         if arm == "stock":
             self.stock_left()
         (WORK / "emu.pids").unlink(missing_ok=True)
@@ -845,7 +935,23 @@ class Use:
             with (OUT / "table.md").open("a") as to:
                 to.write(f"\n{text}\n")
 
-    def part_boot(self, arm, name):
+    def part_unpatched(self, arm, name):
+        """`boot`, and then swipes on the launcher."""
+
+        def swiping(arm):
+            self.api = Api(str(BIN / "simee"))
+            try:
+                shell("input keyevent KEYCODE_HOME")
+                time.sleep(5)
+                for run in ("first", "second"):
+                    self.swipes(arm, f"launcher swipes, {run} run", "com.android.launcher3")
+                    time.sleep(3)
+            finally:
+                self.api.close()
+
+        self.part_boot(arm, name, swiping)
+
+    def part_boot(self, arm, name, then=None):
         self.disk("virgin")
         took = self.boot(f"{name}-first", arm)
         if took is not None:
@@ -870,6 +976,8 @@ class Use:
         self.add(arm, "memory: sum of the peaks of the resident sets, MB", peak)
         self.about(arm)
         self.screen(arm, f"{name}-second")
+        if then:
+            self.trying(arm, "swipes", lambda: then(arm))
         self.add(arm, "the host's own other guests took, s of CPU", steal() - self.steal_began)
         self.stop(arm)
 
@@ -1420,6 +1528,8 @@ class Use:
         if (vendor := {"intel": "GenuineIntel", "amd": "AuthenticAMD", "epyc1": "EPYC 9V74", "amd1": "AuthenticAMD"}.get(self.part)) and vendor not in Path("/proc/cpuinfo").read_text():
             sys.exit(f"this host has {cpu_model()}: run the job again for another one")
         leftovers()
+        if self.gated:
+            grow()
         try:
             if self.part not in ("check", "stock"):
                 self.prepare()
