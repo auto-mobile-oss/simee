@@ -291,6 +291,9 @@ class Split(bench.Bench):
                 "others ran": round(sum(v[1] for v in r["threads"].values()) - sum(v[1] for v in vcpu), 2),
                 "stat": r.get("stat"), "regions": {k: {e: round(c / 1e9, 4) for e, c in v.items()} for k, v in total[i].items()},
             }  # fmt: skip
+            said = re.search(r"(?m)^emu: gfxstream renderer from .*passed over.*$", r["log"].read_text(errors="replace"))
+            if said:
+                sys.exit(f"{arm} ran with another renderer than its own: {said[0][:400]}")
             spent = re.findall(r"vcpu\d+ Counters \{(.*?)\}", r["log"].read_text(errors="replace"))
             row["counters"] = [dict(re.findall(r"(\w+): (\d+)", c)) for c in spent]
             row["spent"] = re.findall(r"(?m)^.*vCPUs?.*(?:lock|grace|serialize).*$", r["log"].read_text(errors="replace"))[:12]
