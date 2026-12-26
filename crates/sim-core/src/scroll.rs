@@ -346,15 +346,22 @@ pub const WHEEL_MAX_EVENTS: usize = 120;
 /// doesn't coast on (a phased scroll that ends moving flings).
 pub const WHEEL_REST: usize = 8;
 
+/// What iPadOS adds to a phased scroll, in moving events: it goes half an event further than the
+/// deltas sent, whatever their size (iOS 27.2: one event of 8 points moved 12, two of 10 moved 25,
+/// 120 of 33.3 moved 4016.5). On a loaded host, where events arrive unevenly, it adds up to
+/// another few points; nothing here can allow for that.
+pub const WHEEL_EXTRA: f64 = 0.5;
+
 /// A trackpad-style scroll by `(dx, dy)` points (dy > 0 scrolls down, as `plan` takes it): a
-/// may-begin, the delta split evenly over a began and changed events [`WHEEL_STEP`] apart, still
-/// events, and the end. Nothing for a delta under half a point or one that isn't a number.
+/// may-begin, equal began and changed events [`WHEEL_STEP`] apart that move the content by the delta
+/// (they add up to less: [`WHEEL_EXTRA`]), still events, and the end. Nothing for a delta under half a point or one that isn't a number.
 pub fn wheel(dx: f64, dy: f64) -> Vec<WheelEvent> {
     if !dx.is_finite() || !dy.is_finite() || dx.abs().max(dy.abs()) < 0.5 {
         return Vec::new();
     }
     let n = ((dx.abs().max(dy.abs()) / WHEEL_POINTS).ceil() as usize).clamp(1, WHEEL_MAX_EVENTS);
-    let (sx, sy) = (dx / n as f64, dy / n as f64);
+    let share = n as f64 + WHEEL_EXTRA;
+    let (sx, sy) = (dx / share, dy / share);
     let event = |delay, dx, dy, phase| WheelEvent { delay, dx, dy, phase };
     let mut out = vec![event(Duration::ZERO, 0.0, 0.0, WheelPhase::MayBegin), event(WHEEL_STEP, sx, sy, WheelPhase::Began)];
     out.extend((1..n).map(|_| event(WHEEL_STEP, sx, sy, WheelPhase::Changed)));
@@ -803,14 +810,28 @@ mod tests {
         }
     }
 
+    /// How far iPadOS scrolls for `plan`: its events, and half of one more.
+    fn moved(plan: &[WheelEvent]) -> (f64, f64) {
+        let (x, y) = plan.iter().fold((0.0, 0.0), |(x, y), e| (x + e.dx, y + e.dy));
+        (x + plan[1].dx / 2.0, y + plan[1].dy / 2.0)
+    }
+
+    #[test]
+    fn a_short_wheel_is_not_half_as_far_again() {
+        for (dy, events) in [(8.0, 1), (16.0, 1), (20.0, 2), (4_000.0, WHEEL_MAX_EVENTS)] {
+            let plan = wheel(0.0, dy);
+            assert_eq!(plan.iter().filter(|e| e.dy != 0.0).count(), events);
+            assert!((moved(&plan).1 - dy).abs() < 1e-9, "{dy}");
+        }
+    }
+
     #[test]
     fn a_wheel_moves_the_whole_delta_then_rests_before_it_ends() {
         let plan = wheel(0.0, 100.0);
         assert_eq!(plan[0].phase, WheelPhase::MayBegin);
         assert_eq!(plan[1].phase, WheelPhase::Began);
         assert_eq!(plan.last().map(|e| e.phase), Some(WheelPhase::Ended));
-        let total: f64 = plan.iter().map(|e| e.dy).sum();
-        assert!((total - 100.0).abs() < 1e-9);
+        assert!((moved(&plan).1 - 100.0).abs() < 1e-9);
         assert!(plan.iter().all(|e| e.dy.abs() <= WHEEL_POINTS + 1e-9 && e.dx == 0.0));
         // The last moving event is followed by WHEEL_REST still ones and the end.
         let tail = &plan[plan.len() - WHEEL_REST - 1..];
@@ -821,7 +842,7 @@ mod tests {
     #[test]
     fn a_wheel_keeps_the_sign_and_both_axes() {
         let plan = wheel(-30.0, -60.0);
-        let (x, y) = plan.iter().fold((0.0, 0.0), |(x, y), e| (x + e.dx, y + e.dy));
+        let (x, y) = moved(&plan);
         assert!((x + 30.0).abs() < 1e-9 && (y + 60.0).abs() < 1e-9);
     }
 
