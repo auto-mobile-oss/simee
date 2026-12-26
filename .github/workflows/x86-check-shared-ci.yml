@@ -1,0 +1,30 @@
+name: x86 check shared ci
+on:
+  push:
+    branches: [x86-check-shared-ci]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  RUSTUP_MAX_RETRIES: 10
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: clippy rustfmt
+      - uses: ./.github/actions/enable-kvm
+      - run: |
+          lscpu | grep 'Model name'
+          cargo test --locked -p simee-emu-x86dec -p simee-emu-x86soft --lib
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p simee-emu-x86dec -p simee-emu-x86soft --all-targets -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast -p simee-emu-x86dec -p simee-emu-x86soft --all-targets
