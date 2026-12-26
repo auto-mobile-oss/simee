@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use emu_hvf::GuestRam;
 
-use crate::config::GpuSpec;
-use crate::devices::goldfish_as::dma_addr;
+use crate::config::{GpuSpec, VulkanMaps};
+use crate::devices::goldfish_as::{Blocks, dma_addr};
 use crate::layout::slots;
 #[cfg(target_os = "macos")]
 use crate::pipe;
@@ -99,6 +99,7 @@ pub fn warm_renderer(lib64: PathBuf, vulkan_only: bool, virtual_queue: bool) -> 
         pipe_gles: false,
         image_features: Vec::new(),
         features_off: Vec::new(),
+        vulkan_maps: Default::default(),
         metal_present: false,
         vsync_hz: 60,
         pages: Default::default(),
@@ -206,6 +207,28 @@ pub fn runs_without_gl(vulkan_only: bool, lib64: &std::path::Path) -> bool {
     vulkan_only && !gl_requested() && emu_gfxstream::has_vulkan_readback(lib64)
 }
 
+/// Has the renderer put Vulkan memory in the blocks the guest maps it through, where it does, with
+/// `enable` ([`emu_gfxstream::Renderer::enable_direct_memory`]). When that fails the renderer would
+/// map nothing and call it success (#5317), so an API 34 guest gets the renderer feature to turn off
+/// that sends it to blobs. That was checked on macOS, with a driver whose memory is Metal's (`metal`,
+/// [`emu_gfxstream::metal_memory`]): a blob there is the renderer's own pages too
+/// ([`virtio::blob_window`]). Otherwise the guest keeps the feature, nothing is shared, and the log says
+/// what doesn't work, as for older guests, which can't do without.
+fn without_direct_memory<E: std::fmt::Display>(
+    maps: VulkanMaps,
+    metal: bool,
+    enable: impl FnOnce() -> std::result::Result<(), E>,
+) -> Option<&'static str> {
+    if maps == VulkanMaps::Blobs {
+        return None;
+    }
+    let why = enable().err()?;
+    let blobs = maps == VulkanMaps::BlocksOrBlobs && metal && cfg!(target_os = "macos");
+    let then = if blobs { "the guest maps it through virtio-gpu" } else { "what apps write there never reaches the GPU" };
+    eprintln!("emu: Vulkan memory can't be shared through the address space device ({why}): {then}");
+    blobs.then_some("GlDirectMem")
+}
+
 /// Why [`init_renderer`] fails where the renderer has no host GL to run a GL backend on.
 const NEEDS_HOST_GL: &str = "this boot needs a renderer with host GL, which Linux has none of here: boot an image whose GLES is \
      ANGLE (API 35 or newer), without EMU_RENDERER_GL, EMU_GL_COMPOSITION, EMU_READBACK=gl or EMU_GUEST_EGL=emulation";
@@ -251,13 +274,13 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     // - the YUV cache, for images that list `YUVCache` (`GpuSpec::image_features`): the mapper
     //   reads YUV buffers back only through it and aborts without (#1519).
     // EMU_RENDERER_FEATURES adds overrides, e.g. "HostComposition:disabled".
-    let features = renderer_features(
-        spec.virtual_queue,
-        spec.pipe_gles,
-        &spec.image_features,
-        &spec.features_off,
-        std::env::var("EMU_RENDERER_FEATURES").ok().as_deref(),
-    );
+    let extra = std::env::var("EMU_RENDERER_FEATURES").ok();
+    let features = |off: &[&str]| renderer_features(spec.virtual_queue, spec.pipe_gles, &spec.image_features, off, extra.as_deref());
+    let mut off = spec.features_off.clone();
+    let wanted = features(&off);
+    let metal = emu_gfxstream::metal_memory(&wanted).is_ok();
+    off.extend(without_direct_memory(spec.vulkan_maps, metal, || r.enable_direct_memory(&wanted)));
+    let features = features(&off);
     // Without GL there's no post callback: fences wake the ticker, and it notices each change of
     // the posted color buffer (a plain load in the renderer). Host composition cycles through
     // three targets, so each post changes it: on API 36, 888 of 889 frames SurfaceFlinger
@@ -487,6 +510,7 @@ fn install_dma_translator(
     ram: Arc<GuestRam>,
     area: Option<Arc<GuestRam>>,
 ) -> Option<Arc<emu_gfxstream::Renderer>> {
+    install_direct_memory(r, area.as_ref());
     let elsewhere = OnceLock::new();
     let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| dma_pointer(&ram, area.as_ref(), &elsewhere, gpa));
     match r.set_dma_translator(Some(translate)) {
@@ -496,6 +520,52 @@ fn install_dma_translator(
             None
         }
     }
+}
+
+/// The blocks of this boot's address space device, for the memory the renderer puts there.
+struct DirectBlocks(Blocks);
+
+impl DirectBlocks {
+    fn log(&self, what: &str, gpa: u64) {
+        if virtio::gpu::trace() {
+            let (n, bytes) = self.0.covered();
+            eprintln!("gpu: direct memory {what} at {gpa:#x}: {n} blocks have {bytes:#x} bytes of the renderer's");
+        }
+    }
+}
+
+impl emu_gfxstream::DirectMemory for DirectBlocks {
+    fn map(&self, gpa: u64, host: emu_hvf::HostRange) -> std::result::Result<(), String> {
+        self.0.cover(gpa, host)?;
+        self.log("mapped", gpa);
+        Ok(())
+    }
+
+    fn unmap(&self, gpa: u64) {
+        self.0.uncover(gpa);
+        self.log("unmapped", gpa);
+    }
+}
+
+/// Lets the renderer put memory in the blocks of `area`, until [`forget_guest`].
+fn install_direct_memory(r: &Arc<emu_gfxstream::Renderer>, area: Option<&Arc<GuestRam>>) {
+    let Some(blocks) = area.and_then(Blocks::of) else { return };
+    let direct = Arc::new(DirectBlocks(blocks.clone()));
+    // Weak: the blocks keep this.
+    let (renderer, log) = (r.clone(), Arc::downgrade(&direct));
+    blocks.on_uncovered(Some(Box::new(move |gpa| {
+        renderer.direct_block_freed(gpa);
+        if let Some(d) = log.upgrade() {
+            d.log("freed", gpa);
+        }
+    })));
+    r.set_direct_memory(Some(direct));
+}
+
+/// Takes the guest's memory away from a renderer [`install_dma_translator`] gave it to.
+pub(crate) fn forget_guest(r: &emu_gfxstream::Renderer) {
+    r.set_direct_memory(None);
+    let _ = r.set_dma_translator(None);
 }
 
 /// How often the renderer asked for memory it may not have, since `dma_refusals` was last called.
@@ -768,6 +838,7 @@ mod tests {
             pipe_gles: false,
             image_features: Vec::new(),
             features_off: Vec::new(),
+            vulkan_maps: Default::default(),
             metal_present: false,
             vsync_hz: 60,
             pages: Default::default(),
@@ -838,6 +909,25 @@ mod tests {
         assert!(has(&one, "RefCountPipe:enabled") && !one.contains("VulkanVirtualQueue"), "{one}");
         // Overrides come last, so they win.
         assert!(renderer_features(true, false, &[], &[], Some("VulkanVirtualQueue:disabled")).ends_with(",VulkanVirtualQueue:disabled"));
+    }
+
+    #[test]
+    fn only_api_34_goes_without_direct_memory_the_renderer_cant_share() {
+        let of = VulkanMaps::of_api;
+        assert_eq!([of(Some(30)), of(Some(33))], [VulkanMaps::Blocks; 2]);
+        assert_eq!(of(Some(34)), VulkanMaps::BlocksOrBlobs);
+        assert_eq!([of(Some(35)), of(Some(37)), of(None)], [VulkanMaps::Blobs; 3]);
+        for maps in [VulkanMaps::Blocks, VulkanMaps::BlocksOrBlobs] {
+            assert_eq!(without_direct_memory(maps, true, || Ok::<(), &str>(())), None, "{maps:?}: shared");
+        }
+        let cant = || Err("an unknown build");
+        assert_eq!(without_direct_memory(VulkanMaps::Blocks, true, cant), None, "its vkAllocateMemory needs the feature");
+        assert_eq!(without_direct_memory(VulkanMaps::BlocksOrBlobs, true, cant), cfg!(target_os = "macos").then_some("GlDirectMem"));
+        assert_eq!(without_direct_memory(VulkanMaps::BlocksOrBlobs, false, cant), None, "a software driver's blobs are no better");
+        // Newer guests map blobs: the renderer isn't touched.
+        assert_eq!(without_direct_memory(VulkanMaps::Blobs, true, || -> Result<(), &str> { panic!("asked") }), None);
+        let f = renderer_features(false, false, &[], &["GlDirectMem"], None);
+        assert!(f.rfind("GlDirectMem:disabled") > f.rfind("GlDirectMem:enabled"), "the last one wins: {f}");
     }
 
     #[test]

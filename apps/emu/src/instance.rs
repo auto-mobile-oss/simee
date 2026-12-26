@@ -599,6 +599,7 @@ impl Instance {
             #[cfg(soft)]
             image_features: software_renderer_features(&self.avd, software_vendor_fixed(&self.plan(opts))),
             features_off: image_renderer_features_off(&self.avd),
+            vulkan_maps: emu_vmm::VulkanMaps::of_api(self.avd.api_level()),
             metal_present: opts.metal_present,
             vsync_hz: self.avd.vsync_hz(),
             pages: guest_pages(&self.avd),
