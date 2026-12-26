@@ -104,11 +104,11 @@ impl Board {
     }
 
     fn contents(&self) -> Contents {
-        let string = |kind: &str| -> Option<String> {
-            // SAFETY: `stringForType:` takes an NSString and returns an NSString or nil.
-            let held: Option<Retained<NSString>> = unsafe { msg_send![&*self.0, stringForType: &*rt::nsstring(kind)] };
-            held.map(|s| s.to_string())
-        };
+        // SAFETY: `stringForType:` takes an NSString and returns an NSString or nil.
+        let text: Option<Retained<NSString>> = unsafe { msg_send![&*self.0, stringForType: &*rt::nsstring(TEXT)] };
+        // Not `stringForType:`: a device's link is a property list (`sim_core::pasteboard::link`).
+        // SAFETY: `dataForType:` takes an NSString and returns an NSData or nil.
+        let link: Option<Obj> = unsafe { msg_send![&*self.0, dataForType: &*rt::nsstring(LINK)] };
         // SAFETY: `pasteboardItems` takes nothing and returns an NSArray of NSPasteboardItem or nil.
         let items: Option<Obj> = unsafe { msg_send![&*self.0, pasteboardItems] };
         let types = |item: &Obj| -> Vec<String> {
@@ -117,10 +117,21 @@ impl Board {
             rt::array_items(&types).iter().map(|t| rt::string_prop(t, sel!(description))).collect()
         };
         Contents {
-            text: string(TEXT).unwrap_or_default(),
-            url: string(LINK).filter(|u| !u.is_empty()),
+            text: text.map(|t| t.to_string()).unwrap_or_default(),
+            url: link.and_then(|data| sim_core::pasteboard::link(&bytes_of(&data))),
             items: items.map(|items| rt::array_items(&items).iter().map(types).collect()).unwrap_or_default(),
         }
+    }
+}
+
+/// A copy of an NSData's bytes.
+fn bytes_of(data: &Obj) -> Vec<u8> {
+    // SAFETY: `length` returns NSUInteger and `bytes` a pointer to that many bytes, alive while
+    // `data` is (null only for none).
+    unsafe {
+        let len: usize = msg_send![&**data, length];
+        let ptr: *const std::ffi::c_void = msg_send![&**data, bytes];
+        if ptr.is_null() { Vec::new() } else { std::slice::from_raw_parts(ptr.cast::<u8>(), len).to_vec() }
     }
 }
 
