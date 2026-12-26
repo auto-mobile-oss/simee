@@ -161,6 +161,135 @@ fn udp_reaches_the_host_and_replies_come_from_the_address_the_guest_used() {
     assert_eq!(ip[8], 64, "TTL");
 }
 
+/// A proxy that answers one CONNECT with `answer`, then sends `then` and echoes: its address, and
+/// the request it was sent.
+fn proxy(answer: &'static [u8], then: &'static [u8]) -> (SocketAddr, std::thread::JoinHandle<String>) {
+    let l = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let at = l.local_addr().expect("addr");
+    let asked = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().expect("accept");
+        s.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+        let mut request = Vec::new();
+        let mut b = [0u8; 1];
+        while !request.ends_with(b"\r\n\r\n") {
+            s.read_exact(&mut b).expect("request");
+            request.push(b[0]);
+        }
+        // The answer in two pieces, the second with the server's first bytes behind it.
+        let (a, rest) = answer.split_at(9);
+        s.write_all(a).expect("answer");
+        std::thread::sleep(Duration::from_millis(20));
+        s.write_all(&[rest, then].concat()).expect("answer");
+        while let Ok(1) = s.read(&mut b) {
+            s.write_all(&b).expect("echo");
+        }
+        String::from_utf8(request).expect("text")
+    });
+    (at, asked)
+}
+
+fn through(at: SocketAddr) -> Config {
+    let cfg = Config::default();
+    let proxy = sim_core::http_proxy::Proxy::parse(&at.to_string(), |h, p| h.parse().ok().map(|ip| SocketAddr::new(ip, p)));
+    cfg.flows.lock().expect("flows").proxy = Some(proxy.expect("proxy"));
+    cfg
+}
+
+#[test]
+fn an_outside_connection_is_a_tunnel_through_the_proxy() {
+    let (at, asked) = proxy(b"HTTP/1.1 200 Connection established\r\nVia: test\r\n\r\n", b"hello");
+    let cfg = through(at);
+    let flows = cfg.flows.clone();
+    let mut g = Guest::new(cfg);
+    let outside = Ipv4Addr::new(192, 0, 2, 1); // TEST-NET-1: nothing is there to reach without the proxy
+    let h = g.connect_to(outside, 80, 49160);
+    g.until("established", |g| g.sock(h).state() == tcp::State::Established);
+    g.sock(h).send_slice(b"ping").expect("send");
+    let mut got = Vec::new();
+    g.until("the server's first bytes and the echo", |g| {
+        let s = g.sock(h);
+        if s.can_recv() {
+            s.recv(|b| (b.len(), got.extend_from_slice(b))).expect("recv");
+        }
+        got.len() >= 9
+    });
+    assert_eq!(got, b"helloping", "nothing of the proxy's answer, all of the server's");
+    g.sock(h).close();
+    g.until("closed", |g| matches!(g.sock(h).state(), tcp::State::TimeWait | tcp::State::Closed));
+    let request = asked.join().expect("proxy");
+    assert_eq!(request, "CONNECT 192.0.2.1:80 HTTP/1.1\r\nHost: 192.0.2.1:80\r\n\r\n");
+
+    // The gateway is the host's loopback, not the proxy's to reach; and the next connection after
+    // `proxy clear` goes direct.
+    let direct = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let h = g.connect(direct.local_addr().expect("addr").port(), 49161);
+    g.until("established past the proxy", |g| g.sock(h).state() == tcp::State::Established);
+    flows.lock().expect("flows").proxy = None;
+    let h = g.connect_to(Ipv4Addr::LOCALHOST, direct.local_addr().expect("addr").port(), 49162);
+    g.until("established without one", |g| g.sock(h).state() == tcp::State::Established);
+}
+
+#[test]
+fn a_connection_the_proxy_refuses_is_reset() {
+    let (at, asked) = proxy(b"HTTP/1.1 403 Forbidden\r\n\r\n", b"");
+    let mut g = Guest::new(through(at));
+    let h = g.connect_to(Ipv4Addr::new(192, 0, 2, 1), 443, 49160);
+    g.until("reset", |g| g.sock(h).state() == tcp::State::Closed);
+    assert!(asked.join().expect("proxy").starts_with("CONNECT 192.0.2.1:443 "));
+}
+
+/// `-dns-server a,b` (#3596): each server has its own address from the resolver's on, which answers
+/// ARP and pings; the address after the last is nobody's. And both sides' frames are captured.
+#[test]
+fn each_dns_server_answers_at_its_own_address_and_frames_are_captured() {
+    let servers: Vec<UdpSocket> = (0..2).map(|_| UdpSocket::bind("127.0.0.1:0").expect("bind")).collect();
+    let flows: Arc<Mutex<sim_core::network::NatFlows>> = Arc::default();
+    let dir = std::env::temp_dir().join(format!("simee-nat-pcap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("nat.pcap");
+    {
+        let mut f = flows.lock().expect("flows");
+        f.dns_servers = servers.iter().map(|s| s.local_addr().expect("addr")).collect();
+        f.capture.start(Box::new(sim_core::pcap::create(&path).expect("file"))).expect("start");
+    }
+    let mut n = nat(Config { flows: flows.clone(), ..Config::default() });
+    let mut sent = 0;
+    let mut got = Vec::new();
+    let query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x01a\x04test\x00\x00\x01\x00\x01";
+    for (i, s) in servers.iter().enumerate() {
+        let at = Ipv4Addr::from(u32::from(DNS) + i as u32);
+        n.transmit(&arp_request(at));
+        got.push(next_frame(&mut n, Duration::from_secs(5), |f| f[12..14] == [0x08, 0x06]).expect("ARP reply"));
+        let from = SocketAddrV4::new(GUEST, 51000 + i as u16);
+        n.transmit(&udp_frame(from, SocketAddrV4::new(at, 53), query));
+        s.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        let mut b = [0u8; 512];
+        let (len, nat) = s.recv_from(&mut b).expect("the query reaches its server");
+        assert_eq!(&b[..len], query);
+        s.send_to(&[i as u8], nat).expect("answer");
+        let f = next_frame(&mut n, Duration::from_secs(5), |f| matches!(packet::parse(f), Frame::Udp { .. })).expect("answer");
+        assert_eq!(packet::parse(&f), Frame::Udp { src: SocketAddrV4::new(at, 53), dst: from, payload: &[i as u8] });
+        got.push(f);
+        sent += 2;
+    }
+    n.transmit(&arp_request(Ipv4Addr::from(u32::from(DNS) + 2)));
+    assert!(next_frame(&mut n, Duration::from_millis(200), |f| f[12..14] == [0x08, 0x06]).is_none(), "no third server");
+    sent += 1;
+    assert!(flows.lock().expect("flows").capture.stop());
+
+    let file = std::fs::read(&path).expect("capture");
+    std::fs::remove_dir_all(&dir).expect("clean");
+    let (mut at, mut frames) = (24, Vec::new());
+    while at < file.len() {
+        let len = u32::from_le_bytes(file[at + 8..at + 12].try_into().expect("length")) as usize;
+        frames.push(&file[at + 16..at + 16 + len]);
+        at += 16 + len;
+    }
+    assert_eq!(frames.len(), sent + got.len());
+    assert!(got.iter().all(|f| frames.contains(&&f[..])), "what the guest took");
+    assert_eq!(frames[0], arp_request(DNS), "what it sent, first");
+}
+
 #[test]
 fn dns_to_the_resolver_address_is_forwarded_and_a_long_answer_is_fragmented() {
     let resolver = UdpSocket::bind("127.0.0.1:0").expect("bind");
@@ -173,7 +302,7 @@ fn dns_to_the_resolver_address_is_forwarded_and_a_long_answer_is_fragmented() {
         resolver.send_to(&answer, from).expect("answer");
         b[..len].to_vec()
     });
-    let mut n = nat(Config { dns: Dns::Fixed(at), ..Config::default() });
+    let mut n = nat(Config { dns: Dns::Fixed(vec![at]), ..Config::default() });
     let src = SocketAddrV4::new(GUEST, 51000);
     let query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06google\x03com\x00\x00\x01\x00\x01";
     n.transmit(&udp_frame(src, SocketAddrV4::new(DNS, 53), query));
@@ -221,7 +350,7 @@ fn a_forwarded_query_and_its_answer_land_in_the_dns_log() {
         resolver.send_to(&answer, from).expect("answer");
     });
     let flows: Arc<std::sync::Mutex<sim_core::network::NatFlows>> = Arc::default();
-    let mut n = nat(Config { dns: Dns::Fixed(at), flows: flows.clone(), ..Config::default() });
+    let mut n = nat(Config { dns: Dns::Fixed(vec![at]), flows: flows.clone(), ..Config::default() });
     let src = SocketAddrV4::new(GUEST, 51001);
     let query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06google\x03com\x00\x00\x01\x00\x01";
     n.transmit(&udp_frame(src, SocketAddrV4::new(DNS, 53), query));
@@ -310,10 +439,14 @@ impl Guest {
     }
 
     fn connect(&mut self, port: u16, local: u16) -> SocketHandle {
+        self.connect_to(GW, port, local)
+    }
+
+    fn connect_to(&mut self, to: Ipv4Addr, port: u16, local: u16) -> SocketHandle {
         let s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; 65536]), tcp::SocketBuffer::new(vec![0; 65536]));
         let h = self.sockets.add(s);
         let cx = self.iface.context();
-        self.sockets.get_mut::<tcp::Socket>(h).connect(cx, (IpAddress::Ipv4(GW), port), local).expect("connect");
+        self.sockets.get_mut::<tcp::Socket>(h).connect(cx, (IpAddress::Ipv4(to), port), local).expect("connect");
         h
     }
 
@@ -668,7 +801,7 @@ fn a_lookup_network_fail_fails_is_answered_with_no_such_name() {
     let resolver = UdpSocket::bind("127.0.0.1:0").expect("bind");
     let at = resolver.local_addr().expect("addr");
     let flows = failing("dns google.com 1 0");
-    let mut n = nat(Config { dns: Dns::Fixed(at), flows: flows.clone(), ..Config::default() });
+    let mut n = nat(Config { dns: Dns::Fixed(vec![at]), flows: flows.clone(), ..Config::default() });
     let src = SocketAddrV4::new(GUEST, 51001);
     let query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06google\x03com\x00\x00\x01\x00\x01";
     n.transmit(&udp_frame(src, SocketAddrV4::new(DNS, 53), query));
@@ -698,7 +831,7 @@ fn a_dns_flow_is_dropped_once_every_query_is_answered() {
         resolver.send_to(&q1, from).expect("answer 1");
         resolver.send_to(&q2, from).expect("answer 2");
     });
-    let mut n = nat(Config { dns: Dns::Fixed(at), ..Config::default() });
+    let mut n = nat(Config { dns: Dns::Fixed(vec![at]), ..Config::default() });
     let src = SocketAddrV4::new(GUEST, 51001);
     n.transmit(&udp_frame(src, SocketAddrV4::new(DNS, 53), b"query-a"));
     n.transmit(&udp_frame(src, SocketAddrV4::new(DNS, 53), b"query-aaaa"));
