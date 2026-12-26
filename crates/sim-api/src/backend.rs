@@ -354,8 +354,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("add_files", Platform::Ios, Support::All, Support::Missing),
     // `widgets` (#3050). Native: simee's guest agent from API 30 (the appwidget service's dump,
     // and bind and delete as its own host) and observe's frame for `read`. Stock: `dumpsys
-    // appwidget` and `uiautomator dump` for `list` and `read`; no shell command binds or deletes a
-    // widget, so stock refuses `bind` and `remove` in its check. `list` and `read` never fall back
+    // appwidget` and `uiautomator dump` for `list` and `read`; no shell command binds, places or
+    // deletes a widget, so stock refuses `bind`, `place` and `remove` in its check. `list` and `read` never fall back
     // after a native failure (`widgets` is classed as acting): only a failed native check, such as
     // no agent on this host, runs stock; a failed dump or observe frame is the error.
     ("widgets", Platform::Android, Support::Since(30), Support::All),

@@ -8920,7 +8920,7 @@
     },
     {
       "deprecated": null,
-      "description": "Android's home-screen widgets (app widgets). list (the default) returns {count, providers: [{provider, package, user, min, min_resize ({width, height, unit}: as the provider's XML declared them, dp for a layout, decoded from the dump's complex value on every release), update_period_ms, resize_mode, categories, zombie}], widgets: [{id, provider, user, host: {package, id}, simee_bound}], skipped (provider rows simee couldn't read)}, only bundle_id's (package's) when given. bind (provider: package/class from list) allocates an id under simee's own host and binds it, as the shell user after granting it the bind permission (the appwidget service's own call, as the guest agent makes it): the provider sees an instance; nothing is on the home screen. read returns the widgets on screen {count, widgets: [{name, bounds, texts, class}]} from the accessibility tree (the launcher's AppWidgetHostView, labeled with the widget's name; name filters, case-insensitive; the picker's previews are left out). remove (id) deletes an id simee bound and reads the dump back; a launcher's widget is refused (only its host can delete it: on Launcher3, drag it to the Remove target). Placing on the home screen is the launcher's (Launcher3: observe's Home `custom:Widgets`, then `custom:Add to home screen` on the widget's cell). backend: list and read have both paths (stock: `dumpsys appwidget` and `uiautomator dump`; native: simee's guest agent's appwidget dump, API 30+, and observe's frame, which needs no agent); bind and remove are native only. list and read never fall back after a native failure (a failed dump or frame is the error; only a failed native check, such as no agent on this host, runs stock). Bound ids and the shell's bind grant persist, across reboots and into a golden or a bundle, until remove (by id; the grant has no shell command to revoke it: `cmd appwidget` has none on API 35). Not on iOS",
+      "description": "Android's home-screen widgets (app widgets). list (the default) returns {count, providers: [{provider, package, user, min, min_resize ({width, height, unit}: as the provider's XML declared them, dp for a layout, decoded from the dump's complex value on every release), update_period_ms, resize_mode, categories, zombie}], widgets: [{id, provider, user, host: {package, id}, simee_bound}], skipped (provider rows simee couldn't read)}, only bundle_id's (package's) when given. bind (provider: package/class from list) allocates an id under simee's own host and binds it, as the shell user after granting it the bind permission (the appwidget service's own call, as the guest agent makes it): the provider sees an instance; nothing is on the home screen. read returns the widgets on screen {count, widgets: [{name, bounds, texts, class}]} from the accessibility tree (the launcher's AppWidgetHostView, labeled with the widget's name; name filters, case-insensitive; the picker's previews are left out). place (provider) puts a widget on the home screen: it opens the app, asks the launcher as the app's own uid (a debuggable app, or an image with `su`), presses the launcher's add button and goes home, returning {id, provider, host, on_home_screen}. remove (id) deletes an id simee bound and reads the dump back; remove (name, from read) drags that widget on the home screen page in front onto Launcher3's Remove target (list has its id until the launcher's Undo message closes). backend: list and read have both paths (stock: `dumpsys appwidget` and `uiautomator dump`; native: simee's guest agent's appwidget dump, API 30+, and observe's frame, which needs no agent); bind, place and remove are native only. list and read never fall back after a native failure (a failed dump or frame is the error; only a failed native check, such as no agent on this host, runs stock). Bound ids and the shell's bind grant persist, across reboots and into a golden or a bundle, until remove (by id; the grant has no shell command to revoke it: `cmd appwidget` has none on API 35). Not on iOS",
       "input_schema": {
         "properties": {
           "action": {
@@ -8928,6 +8928,7 @@
               "list",
               "bind",
               "read",
+              "place",
               "remove"
             ],
             "type": "string"
@@ -8975,7 +8976,7 @@
         "type": "object"
       },
       "name": "widgets",
-      "parameters": "device, action?(list|bind|read|remove), bundle_id?, provider?, name?, id?, backend?(auto|native|stock)",
+      "parameters": "device, action?(list|bind|read|place|remove), bundle_id?, provider?, name?, id?, backend?(auto|native|stock)",
       "platforms": [
         "Android"
       ]
