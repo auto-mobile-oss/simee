@@ -89,7 +89,7 @@ because they make a boot faster or keep known faults away.
 | --- | --- |
 | `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
 | The GPU driver in the first stage | x86_64, kernel 6.12 and later (API 37): a boot takes about 5 s longer, and surfaceflinger restarts once |
-| The fixes to vendor files | API 35, and XR's API 34: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
+| The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
 | Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
 | The USB properties of API 36 watches | Wear OS 36 and 36.1: in some boots adb goes `offline` as Android finishes booting and stays so until the next boot |
 | The debug boot that brings in adb's key | API 29 and 30 Play Store images on arm64: a new AVD's adb says `unauthorized` |
@@ -159,9 +159,9 @@ emulator accepts it, that is a reason to file an issue (the fixture is then repl
 
 | Class | Flags | What emu does |
 |---|---|---|
-| Implemented | `-avd`/`@name`, `-port`, `-report-console`, `-quit-after-boot`, `-ports`, `-id`, `-android-serialno`, `-delay-adb`, `-shell`, `-shell-serial stdio`, `-cores`, `-memory`, `-read-only`, `-writable-system`, `-wipe-data`, `-show-kernel`, `-verbose`/`-debug-init`, `-logcat`, `-logcat-output`, `-no-boot-anim`, `-no-window`, `-no-audio`/`-noaudio`, `-audio none`, `-allow-host-audio`, `-gpu`, `-grpc`, `-netspeed`, `-netdelay`, `-netfast`, `-camera-back`, `-camera-front`, `-prop`, `-timezone`, `-change-locale`, `-change-language`, `-change-country`, `-selinux`, `-lowram`, `-append-userspace-opt`, `-bootchart`, `-dalvik-vm-checkjni`, `-feature` (the names below), `-phone-number`, `-no-sim`, `-sysdir`, `-kernel`, `-ramdisk`, `-system`/`-image`, `-vendor`, `-data`, `-accel`/`-no-accel` (software mode only), `-accel-check`, `-list-avds`, `-version`, `-help` | acts on it |
-| Harmless | `-skin`, `-skindir`, `-keyset`, `-scale`, `-dpi-device`, `-metrics-to-file`, `-metrics-collection`, `-idle-grpc-timeout`, `-grpc-tls-key`, `-grpc-tls-cert`, `-grpc-tls-ca`, `-grpc-allowlist`, `-engine`, `-debug`, `-charmap`, `-studio-params`, `-audio-in`, `-audio-out`, `-cpu-delay`, `-onion`, `-onion-alpha`, `-onion-rotation`, `-trace`, `-code-profile`, `-shared-net-id`, `-nand-limits`, `-gps`, `-waterfall`, `-stdouterr-file`, `-sim-access-rules-file`, `-rootcanal-default-commands-file`, `-rootcanal-controller-properties-file`, `-icc-profile`, `-help-keyset-file`, `-accel`, `-window-size`, `-lcd-scaling-factor`, `-display-modality`, `-crash-report-mode`, `-perf-stat`, `-google-maps-key`, `-adb-path`, `-monitor-adb`, `-vulkan-validation-exclude-filter`, `-vulkan-validation-include-filter`, `-qt-hide-window`, `-grpc-use-token`, `-grpc-use-jwt`, `-no-skin`, `-noskin`, `-no-jni`, `-nojni`, `-use-system-libs`, `-no-hidpi-scaling`, `-no-mouse-reposition`, `-no-location-ui`, `-no-metrics`, `-metrics-to-console`, `-restart-when-stalled`, `-ranchu`, `-no-cache`, `-nocache`, `-no-snapshot`, `-no-snapshot-load`, `-no-snapshot-save`, `-no-snapshot-update-time`, `-skip-adb-auth`, `-is-restart`, `-dynamic_skin`, `-enable-kvm`, `-raw-keys`, `-useaudio`, `-fixed-scale`, `-no-nested-warnings`, `-detect-image-hang`, `-no-accel`, `-log-detailed`, `-log-nofilter`, `-grpc-ui`, `-hands-in-space`, `-no-display-layout`, `-no-snapstorage`, `-use-keycode-forwarding`, `-vulkan-validation`, `-debug-<tag>`, `-debug-no-<tag>`, `-help-<option>` | no effect on the guest here; `emu: no effect here, ignored: ...` (`-no-snapshot*` and `-no-cache` match emu: every boot is a full boot) |
-| Unsupported | `-packet-streamer-endpoint`, `-feature` (the names emu doesn't act on, below), `-virtualscene-poster`, `-dns-server`, `-http-proxy`, `-snapshot`, `-snapstorage`, `-radio`, `-cache-size`, `-gsm-modem`, `-wifi-client-port`, `-wifi-server-port`, `-wifi-tap`, `-wifi-tap-script-up`, `-wifi-tap-script-down`, `-wifi-user-mode-options`, `-tcpdump`, `-acpi-config`, `-screen`, `-check-snapshot-loadable`, `-camera-delay-adjust`, `-netsim-args`, `-record-session`, `-save-path`, `-ui-only`, `-systemui-renderer`, `-vsync-rate`, `-gnss-file-path`, `-gnss-grpc-port`, `-multidisplay`, `-avd-arch`, `-modem-simulator-port`, `-net-socket`, `-net-tap`, `-net-tap-script-up`, `-net-tap-script-down`, `-network-user-mode-options`, `-vmnet-bridged`, `-vmnet-end-address`, `-vmnet-start-address`, `-vmnet-subnet-mask`, `-virtio-console`, `-usb-passthrough`, `-unix-pipe`, `-wifi-mac-address`, `-wifi-socket`, `-qemu-top-dir`, `-snapshot-list`, `-no-passive-gps`, `-webcam-list`, `-force-snapshot-load`, `-netsim`, `-no-netsim`, `-wait-for-debugger`, `-xts`, `-google`, `-fishtank`, `-hotplug-multi-display`, `-no-direct-adb`, `-camera-hq-edge`, `-legacy-fake-camera`, `-no-ethernet`, `-vmnet-isolated`, `-vmnet-shared`, `-qcow2-for-userdata`, `-share-vid`, `-qemu ...` | the guest or a client behaves differently from stock; `emu: not implemented, ignored: ...` |
+| Implemented | `-avd`/`@name`, `-port`, `-report-console`, `-quit-after-boot`, `-ports`, `-id`, `-android-serialno`, `-delay-adb`, `-shell`, `-shell-serial stdio`, `-cores`, `-memory`, `-read-only`, `-writable-system`, `-wipe-data`, `-show-kernel`, `-verbose`/`-debug-init`, `-logcat`, `-logcat-output`, `-no-boot-anim`, `-no-window`, `-no-audio`/`-noaudio`, `-audio none`, `-allow-host-audio`, `-gpu`, `-grpc`, `-netspeed`, `-netdelay`, `-netfast`, `-dns-server`, `-http-proxy`, `-tcpdump`, `-no-ethernet`, `-camera-back`, `-camera-front`, `-prop`, `-timezone`, `-change-locale`, `-change-language`, `-change-country`, `-selinux`, `-lowram`, `-append-userspace-opt`, `-bootchart`, `-dalvik-vm-checkjni`, `-feature` (the names below), `-phone-number`, `-no-sim`, `-sysdir`, `-kernel`, `-ramdisk`, `-system`/`-image`, `-vendor`, `-data`, `-accel`/`-no-accel` (software mode only), `-accel-check`, `-list-avds`, `-version`, `-help` | acts on it |
+| Harmless | `-wifi-mac-address`, `-skin`, `-skindir`, `-keyset`, `-scale`, `-dpi-device`, `-metrics-to-file`, `-metrics-collection`, `-idle-grpc-timeout`, `-grpc-tls-key`, `-grpc-tls-cert`, `-grpc-tls-ca`, `-grpc-allowlist`, `-engine`, `-debug`, `-charmap`, `-studio-params`, `-audio-in`, `-audio-out`, `-cpu-delay`, `-onion`, `-onion-alpha`, `-onion-rotation`, `-trace`, `-code-profile`, `-shared-net-id`, `-nand-limits`, `-gps`, `-waterfall`, `-stdouterr-file`, `-sim-access-rules-file`, `-rootcanal-default-commands-file`, `-rootcanal-controller-properties-file`, `-icc-profile`, `-help-keyset-file`, `-accel`, `-window-size`, `-lcd-scaling-factor`, `-display-modality`, `-crash-report-mode`, `-perf-stat`, `-google-maps-key`, `-adb-path`, `-monitor-adb`, `-vulkan-validation-exclude-filter`, `-vulkan-validation-include-filter`, `-qt-hide-window`, `-grpc-use-token`, `-grpc-use-jwt`, `-no-skin`, `-noskin`, `-no-jni`, `-nojni`, `-use-system-libs`, `-no-hidpi-scaling`, `-no-mouse-reposition`, `-no-location-ui`, `-no-metrics`, `-metrics-to-console`, `-restart-when-stalled`, `-ranchu`, `-no-cache`, `-nocache`, `-no-snapshot`, `-no-snapshot-load`, `-no-snapshot-save`, `-no-snapshot-update-time`, `-skip-adb-auth`, `-is-restart`, `-dynamic_skin`, `-enable-kvm`, `-raw-keys`, `-useaudio`, `-fixed-scale`, `-no-nested-warnings`, `-detect-image-hang`, `-no-accel`, `-log-detailed`, `-log-nofilter`, `-grpc-ui`, `-hands-in-space`, `-no-display-layout`, `-no-snapstorage`, `-use-keycode-forwarding`, `-vulkan-validation`, `-debug-<tag>`, `-debug-no-<tag>`, `-help-<option>` | no effect on the guest here; `emu: no effect here, ignored: ...` (`-no-snapshot*` and `-no-cache` match emu: every boot is a full boot) |
+| Unsupported | `-packet-streamer-endpoint`, `-feature` (the names emu doesn't act on, below), `-virtualscene-poster`, `-snapshot`, `-snapstorage`, `-radio`, `-cache-size`, `-gsm-modem`, `-wifi-client-port`, `-wifi-server-port`, `-wifi-tap`, `-wifi-tap-script-up`, `-wifi-tap-script-down`, `-wifi-user-mode-options`, `-acpi-config`, `-screen`, `-check-snapshot-loadable`, `-camera-delay-adjust`, `-netsim-args`, `-record-session`, `-save-path`, `-ui-only`, `-systemui-renderer`, `-vsync-rate`, `-gnss-file-path`, `-gnss-grpc-port`, `-multidisplay`, `-avd-arch`, `-modem-simulator-port`, `-net-socket`, `-net-tap`, `-net-tap-script-up`, `-net-tap-script-down`, `-network-user-mode-options`, `-vmnet-bridged`, `-vmnet-end-address`, `-vmnet-start-address`, `-vmnet-subnet-mask`, `-virtio-console`, `-usb-passthrough`, `-unix-pipe`, `-wifi-socket`, `-qemu-top-dir`, `-snapshot-list`, `-no-passive-gps`, `-webcam-list`, `-force-snapshot-load`, `-netsim`, `-no-netsim`, `-wait-for-debugger`, `-xts`, `-google`, `-fishtank`, `-hotplug-multi-display`, `-no-direct-adb`, `-camera-hq-edge`, `-legacy-fake-camera`, `-vmnet-isolated`, `-vmnet-shared`, `-qcow2-for-userdata`, `-share-vid`, `-qemu ...` | the guest or a client behaves differently from stock; `emu: not implemented, ignored: ...` |
 | Boot-changing | `-initdata`, `-sdcard`, `-partition-size`, `-cache`, `-datadir`, `-encryption-key`, `-init-data`, `-fuchsia` | stock boots other images, disks or another OS with them, so ignoring one boots a different device; refused by default, and with `-simee-lenient-flags` a `emu: not implemented, ignored (stock boots something else with it): ...` line |
 | Unknown | any other name | refused as stock refuses it: `unknown option: -name` and `please use -help for a list of valid options` on stderr, exit status 1 |
 
@@ -170,6 +170,26 @@ gRPC service Android Studio's Running Devices talks to is partly there (`-grpc`:
 `injectAudio`, `getStatus`, `sendTouch`, `sendKey`, `getScreenshot` and `setVmState`); every other
 method answers UNIMPLEMENTED. On x86_64 Linux emu's own board, the one KVM hosts run, serves it; a
 guest in QEMU (no KVM, `-accel off` or `EMU_X86_BOARD=qemu`) has no gRPC, and emu says so (#5050).
+
+Network flags (#3596):
+
+- `-dns-server <name|ip>[,...]`: up to four servers. The first answers at 10.0.2.3, which the guest's
+  network settings name, and the rest at 10.0.2.4 to 10.0.2.6. A server may carry a port
+  (`127.0.0.1:5353`), which stock doesn't take.
+- `-http-proxy [http://][user:password@]host:port`, else the `http_proxy` variable: each TCP connection
+  the guest opens to the outside is a `CONNECT` tunnel through the proxy, by IP address (the NAT sees no
+  names). The console's `proxy set <url>` and `proxy clear` change it for the next connections. Stock
+  rewrites port 80's requests for the proxy instead of tunneling them, so a proxy that refuses `CONNECT`
+  to port 80 (Squid does by default) serves plain HTTP on stock and not here. UDP, so HTTP/3, doesn't go
+  through it.
+- `-tcpdump <file>`: every Ethernet frame between the guest and emu's NATs, in libpcap's format, from
+  the first. The console's `network capture start <file>` and `network capture stop` do the same on a
+  running device. eth0's and Wi-Fi's frames share the file, told apart by the guest's address
+  (10.0.2.15 and 10.0.2.16). A file that exists and isn't a capture is refused, where stock
+  overwrites it.
+- `-no-ethernet`: an Android TV device with Wi-Fi (`-feature VirtioWifi`) boots without eth0. It does
+  nothing on any other device, as on stock.
+- `-wifi-mac-address` does nothing: stock applies it only when it loads a snapshot read-only.
 
 `-report-console` and `-quit-after-boot` (#3594) follow stock 37.2.13 as measured on API 36 AVDs:
 the report is the bare decimal port (no newline) sent before the guest starts, with stock's error
@@ -345,7 +365,8 @@ Host requirements:
   and xcb libraries listed there. Without a renderer `emu` refuses the boot and names
   `emu -provision-renderer`; `-no-renderer` boots anyway, as far as Android gets without graphics
   ([#2270](https://github.com/auto-mobile-oss/simee/issues/2270)).
-- **An image whose GLES is ANGLE**: API 35 or newer, or an API 34 image that lists `GuestAngle`.
+- **An image whose GLES is ANGLE**: API 35 or newer, or an API 34 image that lists `GuestAngle`
+  (Automotive 34 without the Play Store only [on x86-64](#api-34-on-x86-64-linux)).
   Older ones draw with the host's GL, which this renderer comes without, so `emu` refuses them
   with that reason.
 
@@ -565,7 +586,8 @@ overrides it. A guest also needs bootconfig for the Vulkan-only renderer (`guest
 | Image | Guest GLES | Renderer | Why |
 |---|---|---|---|
 | API 29 to 33, every form factor | GLES encoder | GL, GL composition | their ANGLE finds no EGL config for SurfaceFlinger on the renderer's Vulkan (API 33 aborts "no suitable EGLConfig found" and restarts forever) |
-| API 34 phone, TV, Automotive (no `GuestAngle`) | GLES encoder | GL, GL composition | their 2024 ANGLE (2.1.24303) feeds a float vertex format to a `uvec2` shader input: black on every host driver, and MoltenVK drops the pipelines (#1290). Boot 15.8 s on the encoder against 9 to 10 s on ANGLE (research note; not in [benchmarks](benchmarks.md)). TV and Automotive 34 weren't checked on a device |
+| API 34 phone, TV, Wear, Automotive (no `GuestAngle`) | GLES encoder | GL, GL composition | their 2024 ANGLE (2.1.24303) feeds a float vertex format to a `uvec2` shader input: black on every host driver, and MoltenVK drops the pipelines (#1290). Boot 15.8 s on the encoder against 9 to 10 s on ANGLE (research note; not in [benchmarks](benchmarks.md)). TV and Automotive 34 weren't checked on a device |
+| API 34 Automotive (Google APIs) on x86-64 Linux | ANGLE | Vulkan-only | there is no host GL for the encoder, and its newer ANGLE (2.1.25633) draws right with the memory shared (#5317). The API 34 phones, Wear OS and the Play Store Automotive image stay refused there ([why](#api-34-on-x86-64-linux)) |
 | API 34 google-xr (`GuestAngle`) | ANGLE | Vulkan-only | its 2026 ANGLE draws with no pipeline errors |
 | API 35 | ANGLE | Vulkan-only | draws on ANGLE |
 | API 36 and newer | ANGLE, UI drawn with Skia on Vulkan (`VulkanVirtualQueue`) | Vulkan-only | as stock's `GuestAngle` mode |
@@ -1183,9 +1205,10 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   every device but the disks, and supervises QEMU. QEMU resets the machine itself when the guest
   reboots. `apps/emu/src/software.rs` is the boot. AVDs from arm64 images are refused with the
   reason, on KVM too: an x86_64 host has only x86 boards.
-- **Images:** the ones whose GLES is ANGLE: API 35 or newer, or an API 34 image that lists
-  `GuestAngle`. Older ones draw with the host's GL, which this board runs the renderer without, so
-  `emu` refuses them with that reason (`-no-renderer` boots them short of the home screen). Video
+- **Images:** the ones whose GLES is ANGLE: API 35 or newer, or an API 34 image that lists `GuestAngle` (google-xr);
+  Automotive from API 36, as QEMU has no sound card here ([API 34 on x86-64 Linux](#api-34-on-x86-64-linux)). The others draw with the host's GL, which this board runs the renderer without, so
+  `emu` refuses them with that reason (`-no-renderer` boots them short of the home screen; [API 34 on
+  x86-64 Linux](#api-34-on-x86-64-linux)). Video
   plays from API 36, and on API 35 images whose allocator emu knows how to fix
   (`sim_core::vendor_fix`): the fix is a few bytes over the vendor partition, given to QEMU as a small
   qcow2 overlay in the boot's temporary directory with the SDK's image as its backing file
@@ -3215,14 +3238,47 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
   well (`blob_window.rs`). emu says so on stderr.
 - On Linux the renderer gets no such functions, and API 34 always goes without `GlDirectMem` and maps
   blobs. emu maps each blob's own descriptor and keeps that mapping until KVM has let go of it, so the
-  guest never sees memory that was freed and used again. No image that boots on Linux by default needs
-  this: google-xr 34 maps blobs even with `GlDirectMem`, and the other API 34 images draw with the host's
-  GL, so emu refuses them ([above](#linux-hosts-with-kvm)).
-- With `EMU_GUEST_EGL=angle` the API 34 phone and Automotive images do boot on Linux. They were black
-  before; with the memory shared they draw the launcher and Settings (GitHub runner, KVM, lavapipe,
-  2026-12-26).
+  guest never sees memory that was freed and used again. google-xr 34 maps blobs even with
+  `GlDirectMem`.
 - Not done: API 33 on Linux with `EMU_GUEST_EGL=angle`, where the memory still isn't shared (it doesn't
   finish booting in any case), a guest in QEMU, and Windows hosts.
+
+### API 34 on x86-64 Linux
+
+There is no host GL on Linux for the GLES encoder, so an API 34 image boots only if its own ANGLE draws
+everything. The phones and Automotive were black until the memory was shared (above). What each does now,
+on GitHub runners with KVM and lavapipe, 2026-12-26:
+
+| API 34 image | Launcher, Settings, a WebView page | Video | Unfinished screenshots of a still screen | By default |
+|---|---|---|---|---|
+| Automotive (`34-ext9`, Google APIs) | right | plays, with a fix to its allocator (`sim_core::vendor_fix`) | 0 of 1200 | boots |
+| Automotive (`34-ext9`, Play Store) | right | the decoder stops: its vendor partition is EROFS, which emu writes no fix to | not counted | refused |
+| Phones (`default`, `google_apis`, Play Store) | right | the decoder stops | 13 of 800 (`google_apis`) | refused |
+| Wear OS | drawn, but the first boot can say that Wear OS isn't responding, and the sensor service restarts twice | the decoder stops | not counted | refused |
+| google-xr | as before | as before | not counted | boots |
+| TV | there is no x86-64 image | | | |
+
+- **The unfinished screenshots** come from the renderer, #5355. An app may export a `VkFence` as a sync
+  fd and destroy the fence at once. The export reaches the renderer through virtio-gpu and the destroy
+  through the ring, so the destroy can be first; the renderer then finds no fence to wait for and says
+  that the GPU is done. A test program saw that on API 34, 35 and 36, for 33 to 183 of 200 fences.
+  `screencap` was right in all 1200 captures on API 35 and 800 on API 36, so their ANGLE doesn't seem to
+  destroy the fence early.
+- **Video on the phones:** the decoder stops because the image's allocator records no format for a YV12
+  buffer, as on API 35 (#1542). With `EMU_RENDERER_FEATURES=YuvCache:enabled` it plays, but the guest's
+  Vulkan driver then takes the V plane for U, so yellow shows as cyan in the guest's screenshots. Both
+  could be fixed in the image's vendor files, as Automotive's allocator is.
+- `EMU_GUEST_EGL=angle` boots a refused image as it is. `EMU_GUEST_EGL=emulation` and `-feature -GuestAngle`
+  take any image off its ANGLE, so on Linux `emu` refuses the boot and names the setting to remove.
+- **When the fix can't be applied** (another build of the allocator, or `-writable-system`), `emu` says at
+  boot that videos won't play.
+- **AutoMobile's harness** passes 47 of 54 steps on Automotive. Five of the failures are expected there. The
+  other two, `app_ops` and `content`, fail on the API 34 phone too.
+- **On the QEMU board** (`-accel off`, or no KVM without `EMU_X86_CPU=soft`) `emu` refuses Automotive before API 36.
+  That board has no sound card, and without one the car's audio service crashes at every start, so Android
+  never finishes booting (34-ext9 and 35-ext15, 2 CPUs and 2048 MB; 36.1 boots). `EMU_X86_CPU=soft` runs the
+  image without KVM. google-xr 34 boots there with 2048 MB. With 4096 MB no image does, whatever its API
+  level (`hostMalloc failed`, #4967).
 
 ### Post-boot tail of a golden clone (#2720)
 

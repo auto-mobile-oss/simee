@@ -107,11 +107,17 @@ needs=$(sed -n '/^  ci-ok:/,$p' "$ci" | sed -n 's/^    needs: \[\(.*\)\]$/\1/p' 
 rows=$(jq -r '.checks | keys[]' <<<"$(plan pull_request "" "$none")" | sort | tr '\n' ' ')
 check "the plan names the jobs ci-ok needs" "$([[ $needs == "$rows" ]] && echo ok || echo "$needs != $rows")"
 
-# mek's jobs (MEK_JOBS): on a pull request the unscoped ones are planned out; a scoped one stays planned (it
+# mek's jobs (MEK_JOBS): on a pull request the unscoped ones are planned out, and so are the ones mek-route starts
+# only when mek has no answer (`mek-route.sh --verify` judges their skips); another scoped one stays planned (it
 # starts and skips its steps); a push plans them as before.
 p=$(MEK_JOBS=checks,linux-lint plan pull_request "" "$mac")
 expect "MEK_JOBS plans checks out on a pull request" "$p" checks false
-expect "a scoped job mek owns stays planned" "$p" linux-lint true
+expect "a job mek-route waits for may be skipped" "$p" linux-lint false
+expect "mek-route is planned then" "$p" mek-route true
+expect "another scoped job mek owns stays planned" "$(MEK_JOBS=linux plan pull_request "" "$mac")" linux true
+expect "mek-route is not planned with MEK_JOBS empty" "$(plan pull_request "" "$mac")" mek-route false
+expect "a push plans the jobs mek-route waits for" "$(MEK_JOBS=linux-lint plan push "" "$mac")" linux-lint true
+expect "a push doesn't plan mek-route" "$(MEK_JOBS=linux-lint plan push "" "$mac")" mek-route false
 expect "MEK_JOBS=checks plans script-tests out too (it was a step of checks)" "$p" script-tests false
 expect "MEK_JOBS=script-tests plans it out and leaves checks" "$(MEK_JOBS=script-tests plan pull_request "" "$mac")" checks true
 expect "MEK_JOBS=script-tests plans script-tests out" "$(MEK_JOBS=script-tests plan pull_request "" "$mac")" script-tests false
@@ -136,6 +142,11 @@ has() {
 for j in checks script-tests lint-test windows windows-openh264; do
   check "$j's if: lets mek own it on a pull request" "$(has "$j" "contains(format(',{0},', vars.MEK_JOBS), ',$j,')" && has "$j" "contains(format(',{0},', vars.MEK_JOBS), ',all,')" && echo ok || echo missing)"
 done
+# The jobs mek-route waits for: ci.yml holds each back until mek-route is done, and starts it unless mek answered.
+while read -r j; do
+  check "$j waits for mek-route" "$(grep -qE '^    needs: (\[mac-route, mek-route\]|mek-route)$' <<<"$(block "$j")" && has "$j" "if: \${{ !cancelled() && !contains(needs.mek-route.outputs.done, ',$j,')" && echo ok || echo missing)"
+done < <(sed -n 's/^routed=(\(.*\))$/\1/p' "$here/mek-route.sh" | tr ' ' '\n')
+check "ci-ok verifies the jobs mek-route held back" "$(has ci-ok 'bash scripts/ci/mek-route.sh --verify' && has ci-ok '            scripts/ci/mek-route.sh' && echo ok || echo missing)"
 filter="contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',%s,')"
 for j in checks script-tests linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm lint-test lint-intel emu-release windows windows-openh264; do
   # shellcheck disable=SC2059
