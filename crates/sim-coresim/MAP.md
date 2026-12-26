@@ -9,6 +9,7 @@ the service boundary: `Context` (service + device set), `Device` (lifecycle, app
 - `axwatch.rs` (the iOS watch loop, #2119: the helper's trigger stream and simee's pokes in, `sim_core::a11y::watch`'s debounce, settle and read, a `Change` with its causes out; a turn of the interface alone is a change too, #4455)
 - `bundle.rs` (the simulator service as `sim-bundle`'s iOS `Service` (#421), so export and import read and make devices in process)
 - `carplay.rs` (attaching the CarPlay display)
+- `coalition.rs` (the CPU time of a process's coalition, which the kernel tells any user, #3987)
 - `display.rs` (the framebuffer: a retained `IOSurface` handle for zero-copy display, its change counter and capture)
 - `dtuhid.rs` (the `dtuhidd` input transport, #2741: an XPC connection from the host to the device's `dtuhidd` digitizer service that answered a barrier; `Hid` sends touches, keys and buttons through it while the device's input switch is set; messages are `sim_core::dtuhidd`'s)
 - `error.rs` (`Error` for service calls, `Unavailable` naming the missing private class, method or symbol and the Xcode to pin)
