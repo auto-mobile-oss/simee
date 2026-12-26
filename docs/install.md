@@ -261,10 +261,11 @@ removed, through `simee tooling setup` in place of `emu -provision`. This exact 
 
 What to know before you rely on it ([all of it](android.md#limits-of-simees-own-cpu)):
 
-- **Three crashes are unexplained** ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)): in 3.2 hours of
+- **Two crashes are unexplained** ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)): in 3.2 hours of
   continuous use the API 36 Play Store image crashed once in WebView and once in the garbage collector of Android's
   runtime, in the Google app. KVM beside it had no crash, nor had API 36 `default` and Google TV on this CPU.
-  `system_server` crashed once after a first boot of the API 35 image with 16 KB pages, and Android restarted it.
+- **The API 35 image with 16 KB pages crashes now and then, on KVM too**: Android's own programs did in 5 of 18 first boots here
+  and in 7 of 18 on KVM.
 - **Automotive images of API 34 and 35 boot, but their launcher and other apps crashed in a second boot**
   ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). QEMU doesn't run them at all.
 - **Some things are slower than in the QEMU that ran the guest before**: starting programs from `adb shell` (`getprop`,

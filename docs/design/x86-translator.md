@@ -7,7 +7,7 @@ guest on an x86_64 Linux host without KVM, in place of QEMU's. It plugs into the
 **Status (2026-12-26).** `emu` runs x86_64 guests on it by default on x86_64 Linux without a usable KVM, and with `-accel off`
 ([section 10](#10-choosing-between-kvm-and-the-translator)). That is the owner's decision in
 [#4841](https://github.com/auto-mobile-oss/simee/issues/4841), taken before all of that issue's goals were met: some work is slower than in
-patched QEMU, and three crashes are unexplained ([where it stands](#where-it-stands)). QEMU stays behind an option for one release. Pieces 1 to
+patched QEMU, and two crashes are unexplained ([where it stands](#where-it-stands)). QEMU stays behind an option for one release. Pieces 1 to
 14 of section 9 are built, but for the group checks of section 2; piece 15 is still open.
 
 Each claim is one of:
@@ -1151,7 +1151,9 @@ Against patched QEMU on GitHub's hosted runners, 2026-12-25 and 26, 4 vCPUs, med
 - **Crashes:** two in 3.2 hours of soak on the API 36 Play Store image, one in WebView and one in ART's garbage collector in the Google app, both
   unexplained; none on KVM beside it ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). The soaks of API 36 `default` and Google TV had none.
   The one in WebView may be the image's own fault: its Vulkan driver refuses some valid binds on KVM too, and refusing one there on purpose
-  gives the same crash ([run 51961094469](https://github.com/auto-mobile-oss/simee/actions/runs/51961094469)). A third, of `system_server` by a call to address 0, came once after a first boot of API 35 `google_apis_ps16k`.
+  gives the same crash ([run 51961094469](https://github.com/auto-mobile-oss/simee/actions/runs/51961094469)). API 35 `google_apis_ps16k` loses
+  `system_server` in 1 of 18 first boots, and on KVM in 3 of 18, with crashes of the same kind in other programs, so that isn't particular to this CPU
+  ([run 51962252818](https://github.com/auto-mobile-oss/simee/actions/runs/51962252818)).
 
 So #4841's "faster on every row" and "no crash" are not reached. A quiet host has to repeat the comparison ([what is owed](../benchmarks-pending.md)).
 

@@ -1207,13 +1207,16 @@ EMU_X86_BOARD=qemu emu -avd phone   # QEMU, for one release
 
 ### Limits of simee's own CPU
 
-**Three crashes without an explanation** ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). In 3.2 hours of
-continuous use on this CPU, the API 36 Play Store image had two: one in WebView, and
+**Two crashes without an explanation** ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). In 3.2 hours of
+continuous use on this CPU, the API 36 Play Store image had one in WebView and
 one in the garbage collector of Android's runtime (ART), in the Google app. The one in WebView may be the image's own fault: its
 graphics driver sometimes refuses a valid call, on KVM too, and refusing that call on purpose there gives the same crash. KVM beside it had none, and neither had the
-other images tried this way on this CPU, API 36 `default` and Google TV. The third was `system_server`, once, after a first boot of the API 35 image with 16 KB pages (`google_apis_ps16k`):
-Android restarted it and went on. If an app crashes here and not elsewhere, run it with
+other images tried this way on this CPU, API 36 `default` and Google TV. If an app crashes here and not elsewhere, run it with
 `EMU_X86_BOARD=qemu` and add what you saw to that issue.
+
+**API 35 with 16 KB pages (`google_apis_ps16k`) crashes now and then, on KVM too.** Of 18 first boots on GitHub's hosted runners,
+5 had a crash in Android's own code on this CPU and 7 on KVM; `system_server` was among them in 1 and in 3, and Android restarted
+it. So it isn't particular to this CPU. The cause isn't known yet (the same issue).
 
 **Automotive images before API 36 don't always stay up** ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). The API 34 and API 35
 images boot and draw, and their first boots were fine. In the one second boot tried of each, the audio service (API 34) or the car service (API 35)
