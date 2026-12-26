@@ -890,8 +890,10 @@ class Soak:
         if not self.install():
             raise Gone("the app can't be installed")
         self.batch(16)
-        if not self.planted:
-            self.batch(6, plant=True)
+        for _ in range(3):
+            # Without them the whole boot counts for nothing, and adb can be away for a moment.
+            if not self.planted:
+                self.batch(6, plant=True)
         while self.started < n and time.monotonic() < self.work_end:
             if self.batch(min(100, n - self.started)) is False:
                 raise Gone("the starts stopped")
@@ -953,7 +955,7 @@ class Soak:
             print(f"cleaning up: {e}", flush=True)
         if plant:
             self.planted = ok is True
-        if not ok and not lines:
+        if not ok and not lines and not plant:
             # A number that may have been used isn't used again.
             self.started += count
         self.rounds += 1
