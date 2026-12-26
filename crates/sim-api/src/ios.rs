@@ -51,6 +51,7 @@ mod clone_isolation;
 mod ctrlproxy;
 mod golden;
 mod hardware_kb;
+pub(crate) mod helpers;
 mod park;
 mod paste;
 mod privacy;
@@ -674,23 +675,19 @@ fn app_pid(tree: &[i32], p: &Value) -> Result<i32, String> {
 /// trace its updates (built on first use for the device's simulator SDK).
 fn ui_tracer(device: &Device) -> Result<std::path::PathBuf, String> {
     sim_netshape::Sdk::for_helper(&device.info().runtime_id)
-        .and_then(|sdk| sim_netshape::c_dylib(sdk, crate::ui_trace::HELPER_NAME, crate::ui_trace::HELPER_SOURCE, &[]))
+        .and_then(helpers::ui_tracer)
         .map_err(|e| format!("the SwiftUI tracer can't be built for this device: {e}"))
 }
 
 /// The library `launch {nav_reader: true}` inserts into an app so its screens are reported
 /// (`crate::nav_reader`, built on first use for the device's simulator SDK).
 fn nav_reader_lib(device: &Device) -> Result<std::path::PathBuf, String> {
-    use crate::nav_reader::{BUILD_FLAGS, BUILD_NAME, SOURCE};
-    sim_netshape::c_dylib(shaper_sdk(device)?, BUILD_NAME, SOURCE, BUILD_FLAGS)
-        .map_err(|e| format!("the navigation reader can't be built for this device: {e}"))
+    helpers::nav_reader(shaper_sdk(device)?).map_err(|e| format!("the navigation reader can't be built for this device: {e}"))
 }
 
 /// simee's in-app shim for the device's runtime (`crate::app_shim`), built on first use.
 fn app_shim(device: &Device) -> Result<std::path::PathBuf, String> {
-    use crate::app_shim::{BUILD_FLAGS, BUILD_NAME, SOURCE};
-    sim_netshape::c_dylib(shaper_sdk(device)?, BUILD_NAME, SOURCE, BUILD_FLAGS)
-        .map_err(|e| format!("simee's in-app shim can't be built for this device: {e}"))
+    helpers::app_shim(shaper_sdk(device)?).map_err(|e| format!("simee's in-app shim can't be built for this device: {e}"))
 }
 
 /// Adds simee's in-app shim to a launch's `env` when one of its modules applies to the app
@@ -1979,7 +1976,7 @@ fn icon_drags(device: &Device, on: bool) -> Result<(), String> {
     let data = device.data_path();
     let data = Path::new(&data);
     let staged = if on {
-        let built = sim_netshape::c_dylib(shaper_sdk(device)?, shim::BUILD_NAME, shim::SOURCE, shim::BUILD_FLAGS)?;
+        let built = helpers::icon_drag_shim(shaper_sdk(device)?)?;
         Some(shim::stage(data, &built)?)
     } else {
         None
@@ -4029,7 +4026,7 @@ fn carplay_shim(device: &Device, on: bool) -> Result<(), String> {
     let mut launchctl =
         |args: &[String], env: &[(String, String)]| crate::launchctl_helper::run(device, args, env, crate::launchd_env::TIMEOUT);
     let staged = if on {
-        let built = sim_netshape::c_dylib(shaper_sdk(device)?, shim::BUILD_NAME, shim::SOURCE, shim::BUILD_FLAGS)?;
+        let built = helpers::carplay_shim(shaper_sdk(device)?)?;
         Some(shim::stage(Path::new(&device.data_path()), &built)?)
     } else {
         None

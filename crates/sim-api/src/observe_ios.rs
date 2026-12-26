@@ -353,17 +353,11 @@ fn ios_error(e: Error) -> String {
 fn program(device: &Device) -> Result<PathBuf, String> {
     crate::observe::check_ios_reader_runtime(&device.info().runtime_id)?;
     let sdk = sim_netshape::Sdk::for_helper(&device.info().runtime_id).map_err(|e| coded(code::UNSUPPORTED, e))?;
-    let built = || {
-        let dir = sim_netshape::cache_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let plist = dir.join("axserver.entitlements");
-        std::fs::write(&plist, AXSERVER_ENTITLEMENTS).map_err(|e| format!("{}: {e}", plist.display()))?;
-        let section = format!("-Wl,-sectcreate,__TEXT,__entitlements,{}", plist.display());
-        // The entitlements are part of the build: other ones make another helper.
-        let source = format!("{AXSERVER_SOURCE}\n/* entitlements:\n{AXSERVER_ENTITLEMENTS}*/\n");
-        sim_netshape::objc_tool(sdk, "axserver", &source, &["-framework", "Foundation", &section])
-    };
-    built().map_err(|e| coded(code::NOT_BUILT, format!("the accessibility helper can't be built: {e}")))
+    built(sdk).map_err(|e| coded(code::NOT_BUILT, format!("the accessibility helper can't be built: {e}")))
+}
+
+pub(crate) fn built(sdk: sim_netshape::Sdk) -> Result<PathBuf, String> {
+    sim_netshape::entitled_tool(sdk, "axserver", AXSERVER_SOURCE, AXSERVER_ENTITLEMENTS, &["-framework", "Foundation"])
 }
 
 /// The kept helper's answer when an op on it fails for its own reason (a refused assert), not
