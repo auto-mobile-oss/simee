@@ -600,6 +600,8 @@ internal object PrototypeEnvelopeFeatures {
     val entries = (spec["derive"] as? JsonObject).orEmpty().values.mapNotNull { it as? JsonObject }
     if (entries.any { "collection" !in it || "format" in it }) add("format")
     if (entries.any { "collection" in it }) add("derive")
+    if (entries.any { PrototypeCollection.readsFirst(it["reduce"] as? JsonObject) })
+      add("derive_first")
   }
 
   private fun MutableList<String>.presentation(spec: JsonObject) {
