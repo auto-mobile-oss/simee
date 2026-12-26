@@ -398,7 +398,7 @@
         }()
 
         /// What the runtime can do because it owns channels.
-        var realtimeCapabilities: [String] { realtimeConfig == nil ? [] : PrototypeRealtimeConfig.capabilities }
+        var realtimeCapabilities: [String] { realtimeConfig == nil ? [] : platformRegistry.realtimeCapabilities() }
 
         @ObservationIgnored private let clock: PrototypeClock
 
