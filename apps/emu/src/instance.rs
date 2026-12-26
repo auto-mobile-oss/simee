@@ -2656,8 +2656,8 @@ fn own_angle_fault(api: Option<u32>, image: AngleImage) -> &'static str {
     match api {
         _ if image.glasses => "its own ANGLE can't draw the paired phone's picture",
         Some(34) if cfg!(target_arch = "x86_64") => {
-            "of API 34's images, Wear OS hasn't been checked enough on its own ANGLE, and Automotive's Play Store image \
-             plays no videos (EMU_GUEST_EGL=angle boots it like that)"
+            "of API 34's images, only the current phone images and Automotive with Google APIs are known to work on their \
+             own ANGLE (EMU_GUEST_EGL=angle tries another)"
         }
         Some(34) => "its own ANGLE hasn't been checked on arm64 Linux (EMU_GUEST_EGL=angle tries it)",
         _ => "its own ANGLE can't draw Android's screen",
@@ -2685,6 +2685,21 @@ struct AngleImage {
     vk_bgra_broken: bool,
 }
 
+/// [`AngleImage::draws_34`] for an API 34 image; `known` is whether its Vulkan driver is the build that was checked. The
+/// Play Store images of 2023 have an older one, and get no window surface from their ANGLE.
+fn draws_34(avd: &Avd, known: impl FnOnce() -> bool) -> bool {
+    let tags = avd.image_tags();
+    if avd.is_car() {
+        return !tags.contains("playstore");
+    }
+    tags.split(',').all(|t| PHONE_TAGS.contains(&t.trim())) && known()
+}
+
+/// Whether an API 34 phone's Vulkan driver is the build `emu` has a fix for.
+fn known_34_driver(avd: &Avd) -> bool {
+    matches!(emu_avd::vendor_fix::for_avd(avd), Some(Ok(p)) if p.fixed.contains(&sim_core::vendor_fix::YV12_COLORS_API34))
+}
+
 /// The tags of a phone's image. Tablets and foldables boot them too.
 const PHONE_TAGS: [&str; 3] = ["default", "google_apis", "google_apis_playstore"];
 
@@ -2694,10 +2709,7 @@ impl AngleImage {
             virtual_queue: avd.image_feature("VulkanVirtualQueue") == Some(true),
             guest_angle: avd.image_feature("GuestAngle") == Some(true),
             glasses: avd.image_tags().split(',').any(|t| t.trim() == "ai-glasses"),
-            draws_34: match avd.image_tags() {
-                tags if avd.is_car() => !tags.contains("playstore"),
-                tags => tags.split(',').all(|t| PHONE_TAGS.contains(&t.trim())),
-            },
+            draws_34: ANGLE_34 && avd.api_level() == Some(34) && draws_34(avd, || known_34_driver(avd)),
             vk_bgra_broken: vk_bgra_broken(&avd.build_props()),
         }
     }
@@ -3475,6 +3487,11 @@ mod tests {
         assert_eq!(default_egl(Some(34), AngleImage::default(), true), "emulation", "one that wasn't checked");
         let xr = AngleImage { guest_angle: true, ..AngleImage::default() };
         assert_eq!(default_egl(Some(34), xr, false), "angle", "google-xr 34 (GuestAngle) draws on ANGLE");
+        // On another host and on x86-64 Linux. `known`: the image's driver is the one that was checked.
+        let egls = |avd: &Avd, known: bool| {
+            let image = AngleImage { draws_34: draws_34(avd, || known), ..AngleImage::of(avd) };
+            [false, true].map(|on| default_egl(avd.api_level(), image, on))
+        };
         // From the images' own advancedFeatures.ini, at the API level a real one states.
         let s = sdk("egl34");
         for (dir, api) in [
@@ -3491,8 +3508,7 @@ mod tests {
             [("phone", "angle", "angle"), ("tv", "emulation", "emulation"), ("car", "emulation", "angle"), ("headset", "angle", "angle")]
         {
             let avd = s.env.load(name).expect("load");
-            let image = AngleImage::of(&avd);
-            assert_eq!([false, true].map(|on| default_egl(avd.api_level(), image, on)), [want, on_x86_linux], "{name}");
+            assert_eq!(egls(&avd, true), [want, on_x86_linux], "{name}");
         }
         // The Play Store car can't have the fix its videos need.
         let config = s.root.join("avd/car.avd/config.ini");
@@ -3501,9 +3517,8 @@ mod tests {
         std::fs::write(&config, ini + "tag.ids=android-automotive,google_apis_playstore\n").expect("config.ini");
         let play = s.env.load("car").expect("load");
         assert!(play.is_car());
-        assert_eq!(default_egl(play.api_level(), AngleImage::of(&play), true), "emulation");
+        assert_eq!(egls(&play, true), ["emulation"; 2]);
         add_image(&s, "u", 34, "AndroidbootProps2 = on\n");
-        let u = s.env.load("u").expect("load");
         for tags in [
             "google_apis",
             "default",
@@ -3518,7 +3533,9 @@ mod tests {
             std::fs::write(&config, format!("{ini}tag.ids={tags}\n")).expect("config.ini");
             let u = s.env.load("u").expect("load");
             let on_x86_linux = if tags.contains("wear") { "emulation" } else { "angle" };
-            assert_eq!([false, true].map(|on| default_egl(u.api_level(), AngleImage::of(&u), on)), ["emulation", on_x86_linux], "{tags}");
+            assert_eq!(egls(&u, true), ["emulation", on_x86_linux], "{tags}");
+            assert_eq!(egls(&u, false), ["emulation"; 2], "{tags}, with a driver that wasn't checked");
+            assert!(!AngleImage::of(&u).draws_34, "this image has no vendor files");
         }
     }
 
@@ -3528,7 +3545,7 @@ mod tests {
         let plain = AngleImage::default();
         assert!(fault(33, plain).contains("can't draw Android's screen"));
         assert!(fault(36, AngleImage { glasses: true, ..plain }).contains("paired phone"));
-        assert_eq!(fault(34, plain).contains("Wear OS"), cfg!(target_arch = "x86_64"));
+        assert_eq!(fault(34, plain).contains("current phone images"), cfg!(target_arch = "x86_64"));
         assert!(fault(34, plain).contains("EMU_GUEST_EGL=angle"));
     }
 
