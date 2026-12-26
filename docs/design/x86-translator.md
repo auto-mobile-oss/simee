@@ -1150,7 +1150,8 @@ Against patched QEMU on GitHub's hosted runners, 2026-12-25 and 26, 4 vCPUs, med
   time; the first run of new code; random memory loads and setting memory; page faults and `mprotect`; some Java work (maps, sorting, first runs).
 - **Crashes:** two in 3.2 hours of soak on the API 36 Play Store image, one in WebView and one in ART's garbage collector in the Google app, both
   unexplained; none on KVM beside it ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). The soaks of API 36 `default` and Google TV had none.
-  A third, of `system_server` by a call to address 0, came once after a first boot of API 35 `google_apis_ps16k`.
+  The one in WebView may be the image's own fault: its Vulkan driver refuses some valid binds on KVM too, and refusing one there on purpose
+  gives the same crash ([run 51961094469](https://github.com/auto-mobile-oss/simee/actions/runs/51961094469)). A third, of `system_server` by a call to address 0, came once after a first boot of API 35 `google_apis_ps16k`.
 
 So #4841's "faster on every row" and "no crash" are not reached. A quiet host has to repeat the comparison ([what is owed](../benchmarks-pending.md)).
 

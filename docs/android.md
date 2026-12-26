@@ -1124,7 +1124,8 @@ EMU_X86_BOARD=qemu emu -avd phone   # QEMU, for one release
 
 **Three crashes without an explanation** ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). In 3.2 hours of
 continuous use on this CPU, the API 36 Play Store image had two: one in WebView, and
-one in the garbage collector of Android's runtime (ART), in the Google app. KVM beside it had none, and neither had the
+one in the garbage collector of Android's runtime (ART), in the Google app. The one in WebView may be the image's own fault: its
+graphics driver sometimes refuses a valid call, on KVM too, and refusing that call on purpose there gives the same crash. KVM beside it had none, and neither had the
 other images tried this way on this CPU, API 36 `default` and Google TV. The third was `system_server`, once, after a first boot of the API 35 image with 16 KB pages (`google_apis_ps16k`):
 Android restarted it and went on. If an app crashes here and not elsewhere, run it with
 `EMU_X86_BOARD=qemu` and add what you saw to that issue.

@@ -64,7 +64,7 @@ impl Adb {
 const EMULATED: [&str; 2] = ["simee virtual x86-64 CPU", "QEMU TCG CPU"];
 
 /// Whether the guest's CPU is emulated, from its first `model name` line (`/proc/cpuinfo`): only
-/// the [`EMULATED`] ones have these names. A KVM guest runs the
+/// simee's own CPU and QEMU's TCG name themselves so. A KVM guest runs the
 /// host's model (`-cpu host`), or on a generic CPU says "QEMU Virtual CPU", which is not TCG. Nothing
 /// else in cpuinfo tells an emulated CPU from KVM (`hypervisor` is set in both), so this stays narrow: a guest
 /// whose line says something else counts as accelerated. `None` when there is no line (an arm64 guest).
