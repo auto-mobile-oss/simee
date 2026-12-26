@@ -108,7 +108,7 @@ pub mod slots {
     pub const RNG: u32 = 25;
     pub const NET: u32 = 26;
     /// The second virtio-net, `net-segment`'s NIC on a link subnet (#539). Not on the stock board.
-    /// Below `NET`, so the board describes it after the others (`BoardInfo::late_slot`): the guest
+    /// Below `NET`, so the board describes it after the others (`BoardInfo::late_slots`): the guest
     /// then names the NAT's NIC `eth0` (the radio HAL configures that name) and this one `eth1`.
     pub const SEGMENT: u32 = 15;
     /// virtio mac80211_hwsim, the Wi-Fi radio (#836); stock puts it on PCI (`virtio-wifi-pci`)
@@ -122,6 +122,11 @@ pub mod slots {
     /// virtio-balloon (free page reporting), only with `-balloon`. Not on the stock board, which
     /// has no balloon; the slot is empty there, and the device tree describes every slot anyway.
     pub const BALLOON: u32 = 14;
+    /// vdf: `-sdcard`'s disk (`hw.sdCard=yes`), described last (`BoardInfo::late_slots`) so it takes
+    /// that name and the others keep theirs: `fstab.ranchu` has vold manage `vdf` as the SD card. Stock
+    /// 37.2.13 gives the card slot 31 and moves every other disk down one while `boot_devices` still
+    /// names slot 27, so an API 30 image never finds `super` and reboots forever (#3592).
+    pub const SDCARD: u32 = 11;
     /// vda: system.img (GPT: vbmeta, super). `androidboot.boot_devices` points here.
     pub const SYSTEM: u32 = 27;
     /// vdb: cache.img.
@@ -144,7 +149,8 @@ pub mod x86 {
     /// The goldfish pipe's PCI function (emu's carrier for it), out of the way of stock's slots.
     pub const PIPE_SLOT: u8 = 0x1e;
 
-    /// The PCI slot of each of the five disks, by serial.
+    /// The PCI slot of each disk, by serial. The guest names disks in slot order, so the SD card's is
+    /// the highest (`vdf`).
     pub fn disk_slot(serial: &str) -> Option<u8> {
         match serial {
             "system" => Some(3),
@@ -152,6 +158,7 @@ pub mod x86 {
             "userdata" => Some(5),
             "metadata" => Some(6),
             "vendor" => Some(7),
+            "sdcard" => Some(23),
             _ => None,
         }
     }
@@ -184,6 +191,7 @@ pub mod x86 {
             MOUSE => 20,
             TOUCHPAD => 21,
             STYLUS => 22,
+            SDCARD => 23,
             _ => return None,
         })
     }
@@ -198,7 +206,7 @@ mod tests {
         use slots::*;
         let mut all = [
             GPU, TOUCH, KEYBOARD, ROTARY, MOUSE, TOUCHPAD, STYLUS, VSOCK, RNG, NET, SEGMENT, WIFI, VPORTS, SOUND, BALLOON, SYSTEM, CACHE,
-            USERDATA, METADATA, VENDOR,
+            USERDATA, METADATA, VENDOR, SDCARD,
         ];
         all.sort_unstable();
         assert!(all.windows(2).all(|w| w[0] != w[1]) && all.iter().all(|s| *s < 32), "{all:?}");
@@ -210,7 +218,7 @@ mod tests {
         let mut unique = placed.clone();
         unique.sort_unstable();
         unique.dedup();
-        assert_eq!((placed.len(), unique.len()), (20, 20), "every number in `slots`, once");
+        assert_eq!((placed.len(), unique.len()), (21, 21), "every number in `slots`, once");
         // 0 and 1 are the host and ISA bridges, 9 the goldfish address space.
         assert!(placed.iter().all(|s| ![0, 1, 9, x86::PIPE_SLOT].contains(s) && *s < 32), "{placed:?}");
         for (n, serial) in [
@@ -219,6 +227,7 @@ mod tests {
             (slots::USERDATA, "userdata"),
             (slots::METADATA, "metadata"),
             (slots::VENDOR, "vendor"),
+            (slots::SDCARD, "sdcard"),
         ] {
             assert_eq!(x86::virtio_slot(n), x86::disk_slot(serial), "{serial}");
         }

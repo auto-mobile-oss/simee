@@ -102,6 +102,7 @@ class PrototypeCapabilityAdvertisementTest {
         "prototype_platform_haptics_v1",
         "prototype_platform_links_v1",
         "prototype_platform_location_v1",
+        "prototype_platform_media_queue_v1",
         "prototype_platform_media_v1",
         "prototype_platform_notifications_v1",
         "prototype_platform_power_v1",

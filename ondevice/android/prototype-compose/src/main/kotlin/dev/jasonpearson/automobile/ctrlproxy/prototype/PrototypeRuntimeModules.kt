@@ -20,7 +20,8 @@ interface PrototypePerRuntimeModule {
 
 /**
  * A module that needs the shown spec (#14257), such as one that loads the spec's media players. The
- * runtime calls [configure] when its platform modules start and on every replacement.
+ * runtime calls [configure] when its platform modules start, on every replacement, and after a data
+ * action when a player's queue is in `/data`.
  */
 @InternalAutoMobilePrototypeApi
 interface PrototypeSpecAwareModule {

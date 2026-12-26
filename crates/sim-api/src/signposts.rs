@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_core::perf::record::{Manifest, Records};
@@ -40,6 +40,9 @@ pub const DRAIN: Duration = Duration::from_secs(5);
 pub const TRACE_FILE: &str = "signposts.perfetto-trace";
 /// How often queued rows are written to the perf store.
 pub const FLUSH_EVERY: Duration = Duration::from_secs(1);
+/// How long `start` waits for the stream's first line: 0.7 to 1.0 s on a Mac at a load of 72, and
+/// what is posted before it is never seen (iOS 27.2, 2026-12-25).
+const LIVE_WITHIN: Duration = if cfg!(test) { Duration::from_secs(1) } else { Duration::from_secs(5) };
 /// The most rows queued while the store's writer is busy; older ones are refused past it.
 pub const MAX_PENDING: usize = 4_096;
 
@@ -261,8 +264,11 @@ fn read_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<Option<
     }
 }
 
+/// Reads the stream until it ends. `live` is dropped at its first line: `log` prints its banner
+/// once it is attached, and what was posted before that never comes.
 fn pump(
     reader: Box<dyn Read + Send>,
+    live: mpsc::Sender<()>,
     filters: Filters,
     clock: StreamClock,
     wall_minus_uptime_ms: f64,
@@ -271,7 +277,9 @@ fn pump(
 ) {
     let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
+    let mut live = Some(live);
     while let Ok(Some(cut)) = read_line(&mut reader, &mut buf) {
+        live.take();
         let line = String::from_utf8_lossy(&buf);
         let mut st = lock(&state);
         if st.stopped {
@@ -336,7 +344,8 @@ impl Clocks {
 /// Starts `device`'s collection with `filters`: `open` starts the stream, `via` names the path
 /// that did (`native`, `stock`), `sink` takes the rows (`Err`: why there are none). Refused while
 /// one runs on the device; one whose stream ended on its own (a device reboot) is replaced, its
-/// rows already written and its collection not kept (`replaced` says so).
+/// rows already written and its collection not kept (`replaced` says so). Answers once the stream
+/// is attached (or [`LIVE_WITHIN`] passed), so what the caller does next is collected.
 pub fn start(
     device: &str,
     filters: Filters,
@@ -388,8 +397,10 @@ pub fn start(
     let (tx, done) = mpsc::channel();
     let (st, sk, f, clock, offset) = (state.clone(), sink.clone(), filters.clone(), clocks.stream, clocks.wall_minus_uptime_ms);
     let reader = stream.reader;
+    let (live, attached) = mpsc::channel();
+    let opened = Instant::now();
     let spawned = std::thread::Builder::new().name(format!("signposts-session-{device}")).spawn(move || {
-        pump(reader, f, clock, offset, st, sk);
+        pump(reader, live, f, clock, offset, st, sk);
         let _ = tx.send(());
     });
     if let Err(e) = spawned {
@@ -412,11 +423,20 @@ pub fn start(
         done,
         _quit: quit,
     };
-    let mut v = status_json(device, Some(&session));
+    all.insert(device.to_owned(), session);
+    drop(all);
+    // Other devices' sessions go on meanwhile; nothing is ever sent, the first line drops the sender.
+    let _ = attached.recv_timeout(LIVE_WITHIN);
+    let waited = opened.elapsed();
+    let mut all = lock(sessions());
+    if let Some(s) = all.get_mut(device) {
+        s.started_ms += waited.as_millis() as i64;
+        s.started_s += waited.as_secs_f64();
+    }
+    let mut v = status_json(device, all.get(device));
     if !replaced.is_null() {
         v["replaced"] = replaced;
     }
-    all.insert(device.to_owned(), session);
     Ok(v)
 }
 
@@ -950,6 +970,26 @@ mod tests {
         let b = sim_core::signposts::metric("s", "c", "b");
         // The second `a` moves 1 ms on; `b` is another metric and keeps its time.
         assert_eq!(*lock(&rows), [(a.clone(), WALL + 10, 10.0), (a, WALL + 11, 5.0), (b, WALL + 10, 5.0)]);
+        stop(device, 0, Duration::from_secs(5), clocks(1.0), Err("no store".into())).expect("stopped");
+    }
+
+    #[test]
+    fn a_start_answers_once_the_stream_is_attached() {
+        let device = "SIGNPOSTS-ATTACHING";
+        let (stopped, more) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::<u8>::new())));
+        let (banner, attached) = (more.clone(), Arc::new(AtomicBool::new(false)));
+        let told = attached.clone();
+        let log = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            told.store(true, Ordering::SeqCst);
+            lock(&banner).extend(b"Filtering the log data\n");
+        });
+        let (_rows, sink) = rows_sink();
+        let v = start(device, Filters::default(), "native", clocks(0.0), Ok(sink), feed(String::new(), stopped, more)).expect("started");
+        assert!(attached.load(Ordering::SeqCst), "answered before the stream's first line");
+        // The session starts when the stream does, not when it was asked for.
+        assert!(v["started_ms"].as_i64() >= Some(WALL + 30), "{v}");
+        log.join().expect("the log's thread");
         stop(device, 0, Duration::from_secs(5), clocks(1.0), Err("no store".into())).expect("stopped");
     }
 

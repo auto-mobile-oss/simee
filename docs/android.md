@@ -145,7 +145,7 @@ not refused by default, so a script written for stock keeps starting; `-strict-f
 one of them, naming each. The Boot-changing ones are refused by default (owner decision,
 2026-12-12): ignoring `-kernel` or `-system` boots a different device than the script asked for.
 `-simee-lenient-flags` ignores them with the warning instead. When emu implements one, its name
-leaves `BOOT_VALUE` or `BOOT_SWITCH` in `emu_flags.rs` and gains a `parse` arm: one table line.
+leaves its table in `emu_flags.rs` and gains a `parse` arm: one table line.
 A flag stock doesn't have either is refused as stock refuses it: the same two stderr lines
 (`unknown option: -bogus-flag`, then `please use -help for a list of valid options`) and exit
 status 1, naming the first such flag.
@@ -159,10 +159,10 @@ emulator accepts it, that is a reason to file an issue (the fixture is then repl
 
 | Class | Flags | What emu does |
 |---|---|---|
-| Implemented | `-avd`/`@name`, `-port`, `-report-console`, `-quit-after-boot`, `-ports`, `-id`, `-android-serialno`, `-delay-adb`, `-shell`, `-shell-serial stdio`, `-cores`, `-memory`, `-read-only`, `-writable-system`, `-wipe-data`, `-show-kernel`, `-verbose`/`-debug-init`, `-logcat`, `-logcat-output`, `-no-boot-anim`, `-no-window`, `-no-audio`/`-noaudio`, `-audio none`, `-allow-host-audio`, `-gpu`, `-grpc`, `-netspeed`, `-netdelay`, `-netfast`, `-dns-server`, `-http-proxy`, `-tcpdump`, `-no-ethernet`, `-camera-back`, `-camera-front`, `-prop`, `-timezone`, `-change-locale`, `-change-language`, `-change-country`, `-selinux`, `-lowram`, `-append-userspace-opt`, `-bootchart`, `-dalvik-vm-checkjni`, `-feature` (the names below), `-phone-number`, `-no-sim`, `-sysdir`, `-kernel`, `-ramdisk`, `-system`/`-image`, `-vendor`, `-data`, `-accel`/`-no-accel` (software mode only), `-accel-check`, `-list-avds`, `-version`, `-help` | acts on it |
-| Harmless | `-wifi-mac-address`, `-skin`, `-skindir`, `-keyset`, `-scale`, `-dpi-device`, `-metrics-to-file`, `-metrics-collection`, `-idle-grpc-timeout`, `-grpc-tls-key`, `-grpc-tls-cert`, `-grpc-tls-ca`, `-grpc-allowlist`, `-engine`, `-debug`, `-charmap`, `-studio-params`, `-audio-in`, `-audio-out`, `-cpu-delay`, `-onion`, `-onion-alpha`, `-onion-rotation`, `-trace`, `-code-profile`, `-shared-net-id`, `-nand-limits`, `-gps`, `-waterfall`, `-stdouterr-file`, `-sim-access-rules-file`, `-rootcanal-default-commands-file`, `-rootcanal-controller-properties-file`, `-icc-profile`, `-help-keyset-file`, `-accel`, `-window-size`, `-lcd-scaling-factor`, `-display-modality`, `-crash-report-mode`, `-perf-stat`, `-google-maps-key`, `-adb-path`, `-monitor-adb`, `-vulkan-validation-exclude-filter`, `-vulkan-validation-include-filter`, `-qt-hide-window`, `-grpc-use-token`, `-grpc-use-jwt`, `-no-skin`, `-noskin`, `-no-jni`, `-nojni`, `-use-system-libs`, `-no-hidpi-scaling`, `-no-mouse-reposition`, `-no-location-ui`, `-no-metrics`, `-metrics-to-console`, `-restart-when-stalled`, `-ranchu`, `-no-cache`, `-nocache`, `-no-snapshot`, `-no-snapshot-load`, `-no-snapshot-save`, `-no-snapshot-update-time`, `-skip-adb-auth`, `-is-restart`, `-dynamic_skin`, `-enable-kvm`, `-raw-keys`, `-useaudio`, `-fixed-scale`, `-no-nested-warnings`, `-detect-image-hang`, `-no-accel`, `-log-detailed`, `-log-nofilter`, `-grpc-ui`, `-hands-in-space`, `-no-display-layout`, `-no-snapstorage`, `-use-keycode-forwarding`, `-vulkan-validation`, `-debug-<tag>`, `-debug-no-<tag>`, `-help-<option>` | no effect on the guest here; `emu: no effect here, ignored: ...` (`-no-snapshot*` and `-no-cache` match emu: every boot is a full boot) |
-| Unsupported | `-packet-streamer-endpoint`, `-feature` (the names emu doesn't act on, below), `-virtualscene-poster`, `-snapshot`, `-snapstorage`, `-radio`, `-cache-size`, `-gsm-modem`, `-wifi-client-port`, `-wifi-server-port`, `-wifi-tap`, `-wifi-tap-script-up`, `-wifi-tap-script-down`, `-wifi-user-mode-options`, `-acpi-config`, `-screen`, `-check-snapshot-loadable`, `-camera-delay-adjust`, `-netsim-args`, `-record-session`, `-save-path`, `-ui-only`, `-systemui-renderer`, `-vsync-rate`, `-gnss-file-path`, `-gnss-grpc-port`, `-multidisplay`, `-avd-arch`, `-modem-simulator-port`, `-net-socket`, `-net-tap`, `-net-tap-script-up`, `-net-tap-script-down`, `-network-user-mode-options`, `-vmnet-bridged`, `-vmnet-end-address`, `-vmnet-start-address`, `-vmnet-subnet-mask`, `-virtio-console`, `-usb-passthrough`, `-unix-pipe`, `-wifi-socket`, `-qemu-top-dir`, `-snapshot-list`, `-no-passive-gps`, `-webcam-list`, `-force-snapshot-load`, `-netsim`, `-no-netsim`, `-wait-for-debugger`, `-xts`, `-google`, `-fishtank`, `-hotplug-multi-display`, `-no-direct-adb`, `-camera-hq-edge`, `-legacy-fake-camera`, `-vmnet-isolated`, `-vmnet-shared`, `-qcow2-for-userdata`, `-share-vid`, `-qemu ...` | the guest or a client behaves differently from stock; `emu: not implemented, ignored: ...` |
-| Boot-changing | `-initdata`, `-sdcard`, `-partition-size`, `-cache`, `-datadir`, `-encryption-key`, `-init-data`, `-fuchsia` | stock boots other images, disks or another OS with them, so ignoring one boots a different device; refused by default, and with `-simee-lenient-flags` a `emu: not implemented, ignored (stock boots something else with it): ...` line |
+| Implemented | `-avd`/`@name`, `-port`, `-report-console`, `-quit-after-boot`, `-ports`, `-id`, `-android-serialno`, `-delay-adb`, `-shell`, `-shell-serial stdio`, `-cores`, `-memory`, `-read-only`, `-writable-system`, `-wipe-data`, `-show-kernel`, `-verbose`/`-debug-init`, `-logcat`, `-logcat-output`, `-no-boot-anim`, `-no-window`, `-no-audio`/`-noaudio`, `-audio none`, `-allow-host-audio`, `-gpu`, `-grpc`, `-netspeed`, `-netdelay`, `-netfast`, `-dns-server`, `-http-proxy`, `-tcpdump`, `-no-ethernet`, `-camera-back`, `-camera-front`, `-prop`, `-timezone`, `-change-locale`, `-change-language`, `-change-country`, `-selinux`, `-lowram`, `-append-userspace-opt`, `-bootchart`, `-dalvik-vm-checkjni`, `-feature` (the names below), `-phone-number`, `-no-sim`, `-sysdir`, `-kernel`, `-ramdisk`, `-system`/`-image`, `-vendor`, `-data`, `-partition-size`, `-cache`, `-cache-size`, `-encryption-key`, `-sdcard`, `-accel`/`-no-accel` (software mode only), `-accel-check`, `-list-avds`, `-version`, `-help` | acts on it |
+| Harmless | `-wifi-mac-address`, `-datadir`, `-initdata`, `-init-data`, `-skin`, `-skindir`, `-keyset`, `-scale`, `-dpi-device`, `-metrics-to-file`, `-metrics-collection`, `-idle-grpc-timeout`, `-grpc-tls-key`, `-grpc-tls-cert`, `-grpc-tls-ca`, `-grpc-allowlist`, `-engine`, `-debug`, `-charmap`, `-studio-params`, `-audio-in`, `-audio-out`, `-cpu-delay`, `-onion`, `-onion-alpha`, `-onion-rotation`, `-trace`, `-code-profile`, `-shared-net-id`, `-nand-limits`, `-gps`, `-waterfall`, `-stdouterr-file`, `-sim-access-rules-file`, `-rootcanal-default-commands-file`, `-rootcanal-controller-properties-file`, `-icc-profile`, `-help-keyset-file`, `-accel`, `-window-size`, `-lcd-scaling-factor`, `-display-modality`, `-crash-report-mode`, `-perf-stat`, `-google-maps-key`, `-adb-path`, `-monitor-adb`, `-vulkan-validation-exclude-filter`, `-vulkan-validation-include-filter`, `-qt-hide-window`, `-grpc-use-token`, `-grpc-use-jwt`, `-no-skin`, `-noskin`, `-no-jni`, `-nojni`, `-use-system-libs`, `-no-hidpi-scaling`, `-no-mouse-reposition`, `-no-location-ui`, `-no-metrics`, `-metrics-to-console`, `-restart-when-stalled`, `-ranchu`, `-no-cache`, `-nocache`, `-no-snapshot`, `-no-snapshot-load`, `-no-snapshot-save`, `-no-snapshot-update-time`, `-skip-adb-auth`, `-is-restart`, `-dynamic_skin`, `-enable-kvm`, `-raw-keys`, `-useaudio`, `-fixed-scale`, `-no-nested-warnings`, `-detect-image-hang`, `-no-accel`, `-log-detailed`, `-log-nofilter`, `-grpc-ui`, `-hands-in-space`, `-no-display-layout`, `-no-snapstorage`, `-use-keycode-forwarding`, `-vulkan-validation`, `-debug-<tag>`, `-debug-no-<tag>`, `-help-<option>` | no effect on the guest here; `emu: no effect here, ignored: ...` (`-no-snapshot*` and `-no-cache` match emu: every boot is a full boot) |
+| Unsupported | `-packet-streamer-endpoint`, `-feature` (the names emu doesn't act on, below), `-virtualscene-poster`, `-snapshot`, `-snapstorage`, `-radio`, `-gsm-modem`, `-wifi-client-port`, `-wifi-server-port`, `-wifi-tap`, `-wifi-tap-script-up`, `-wifi-tap-script-down`, `-wifi-user-mode-options`, `-acpi-config`, `-screen`, `-check-snapshot-loadable`, `-camera-delay-adjust`, `-netsim-args`, `-record-session`, `-save-path`, `-ui-only`, `-systemui-renderer`, `-vsync-rate`, `-gnss-file-path`, `-gnss-grpc-port`, `-multidisplay`, `-avd-arch`, `-modem-simulator-port`, `-net-socket`, `-net-tap`, `-net-tap-script-up`, `-net-tap-script-down`, `-network-user-mode-options`, `-vmnet-bridged`, `-vmnet-end-address`, `-vmnet-start-address`, `-vmnet-subnet-mask`, `-virtio-console`, `-usb-passthrough`, `-unix-pipe`, `-wifi-socket`, `-qemu-top-dir`, `-snapshot-list`, `-no-passive-gps`, `-webcam-list`, `-force-snapshot-load`, `-netsim`, `-no-netsim`, `-wait-for-debugger`, `-xts`, `-google`, `-fishtank`, `-hotplug-multi-display`, `-no-direct-adb`, `-camera-hq-edge`, `-legacy-fake-camera`, `-vmnet-isolated`, `-vmnet-shared`, `-qcow2-for-userdata`, `-share-vid`, `-qemu ...` | the guest or a client behaves differently from stock; `emu: not implemented, ignored: ...` |
+| Boot-changing | `-fuchsia` | stock boots another OS with it, so ignoring it boots a different device; refused by default, and with `-simee-lenient-flags` a `emu: not implemented, ignored (stock boots something else with it): ...` line |
 | Unknown | any other name | refused as stock refuses it: `unknown option: -name` and `please use -help for a list of valid options` on stderr, exit status 1 |
 
 The Boot-changing row is an error by default (exit 1 and `refusing stock flags that change what boots`, naming each flag and `-simee-lenient-flags`); with `-simee-lenient-flags` it is a warning. `-strict-flags` turns the Harmless, Unsupported and Boot-changing rows into errors (exit 1, all offenders named), lenient or not. The
@@ -238,8 +238,30 @@ disks stay in `<avd>/simee/`. Nothing is written beside the files, which stock d
   `~/Library/Caches/simee/data-locks/`). With `-read-only` a missing file is an error: emu
   doesn't create it.
 
-What is left of #3592: `-initdata`/`-init-data`, `-sdcard` (a disk the board doesn't have yet),
-`-cache`, `-partition-size`, `-datadir` and `-encryption-key`, still refused by default.
+The other disk flags (#3592), measured against stock 37.2.13 on an API 30 AVD (google_apis arm64) on
+2026-12-26 by the paths, sizes and QEMU arguments its `-verbose` log prints:
+
+- `-partition-size MB`: emu makes a new user data disk of that size (a first boot, `-wipe-data`, or
+  a missing `-data` file) instead of `disk.dataPartition.size`. A disk that exists keeps its size and
+  emu says so. Stock differs: asked for 99999999 it logs `userdata partition is resized from 6144 M to
+  99999999 M`, and `-wipe-data -partition-size 4096` still made the AVD's 6 GiB. Sizes outside 10 to
+  8796093022207 MB and values that aren't numbers are refused in stock's words.
+- `-cache F` and `-encryption-key F` replace the AVD's cache and metadata disks in their stock slots,
+  with `-data`'s rules above. Stock attaches the same files through a `<file>.qcow2` overlay.
+  `-cache-size MB` sizes a cache disk emu makes (66 without it, as stock).
+- `-datadir` changes nothing in stock with an AVD: every path in the log stays the AVD's and the
+  directory stays empty. A missing directory only logs `Invalid -datadir directory`. emu prints that
+  the flag has no effect.
+- `-initdata` (`-init-data`): stock records the file as `disk.dataPartition.initPath` and still makes
+  new user data from the image's `data/` directory. All seven images checked (API 30 to 37, phone,
+  car and watch) have that directory, so emu prints that the flag has no effect.
+- `-sdcard F`: with `hw.sdCard=no` stock logs `Emulated hardware doesn't support SD Cards. -sdcard
+  option ignored.` and boots without it; emu does the same. With `hw.sdCard=yes` stock attaches the
+  card first and moves every other disk down one slot, and an arm64 API 30 image then never boots
+  (`docs/reference/stock-board.md`). emu attaches it in a slot of its own as `vdf`, which the guest
+  mounts as its SD card. The file follows `-data`'s rules, must exist, and `-wipe-data` leaves it. An
+  AVD's own `sdcard.img` isn't attached without the flag. Stock leaves it out too on arm64 from API 30
+  (`INFO: ignore sdcard for arm at api level >= 30`, seen on API 35).
 
 `-delay-adb`, `-shell` and `-shell-serial` (#3594), measured against stock 37.2.13 on fresh API 36
 AVDs (google_apis arm64) on 2026-12-12:
@@ -379,7 +401,7 @@ What KVM does in the kernel, where Hypervisor.framework makes `emu` do it in use
 | PSCI CPU_ON/OFF/SUSPEND | `emu` (`hv/hvf.rs`) | in the kernel (`KVM_ARM_VCPU_PSCI_0_2`); only SYSTEM_OFF/RESET return, as system events |
 | virtio QueueNotify | an MMIO exit to userspace per notify | an ioeventfd per queue: the store completes in the kernel, and a dispatcher thread passes it to the device |
 | MMIO decoding | from the data abort's syndrome | decoded by the kernel |
-| Graphics memory the guest maps | the renderer's own pages (`HvWindow`) | the buffer's descriptor, mapped by `emu` (`BlobWindow`): KVM follows the host's mapping, so the memory has to stay until the guest's mapping is gone ([#5056](https://github.com/auto-mobile-oss/simee/issues/5056)) |
+| Graphics memory the guest maps | Metal's, the renderer's own pages (`HvWindow`), which Hypervisor.framework keeps; with lavapipe, or MoltenVK without heaps, as under KVM ([#5219](https://github.com/auto-mobile-oss/simee/issues/5219)) | the buffer's descriptor, mapped by `emu` (`BlobWindow`): KVM follows the host's mapping, so the memory has to stay until the guest's mapping is gone ([#5056](https://github.com/auto-mobile-oss/simee/issues/5056)) |
 
 Interrupts use `KVM_IRQ_LINE` rather than irqfd because the board's SPIs are level-triggered
 (the DT says so, as stock's does). An irqfd raises an edge and needs a resample eventfd and an
@@ -565,6 +587,11 @@ each, not a quiet host): emu used 1.3 to 1.5 GB for all four, against about 0.8 
 With Google's renderer (`SIMEE_RENDERER_SOURCE=prebuilt`, or simee's not installed) on x86_64, only
 `-gpu lavapipe` or `hw.gpu.mode=lavapipe` runs lavapipe, Google's, which can crash `emu` late in boot
 (#4033). Every other mode runs SwiftShader, with a notice for `host` and for the other software modes.
+
+On macOS the memory a guest maps under lavapipe is shared memory the renderer makes (#5219). Google's
+37.2.13 can't make any there, so a guest with a virtio-gpu (API 33 and newer) is refused before the boot,
+with the fix: `emu -provision-renderer` installs a renderer that can (`emu -provision` keeps a 37.2.13 the
+SDK has).
 
 `emu -gpu-driver FILE` names any Vulkan driver by its loader manifest (for example
 `/usr/share/vulkan/icd.d/radeon_icd.json`). It is passed as `VK_DRIVER_FILES` and
@@ -978,8 +1005,10 @@ are not removed at install (a running emu may still load a library from the one 
 with): the one `current` named before is recorded in `simee/renderer/previous.json` as the
 rollback copy, and pruning (`Sdk::prune`) removes the others, and that one after 7 days.
 
-At boot emu uses the SDK's own `emulator/lib64` when present, else the revision `current`
-names (the newest complete one if `current` names none), and points gfxstream's launcher directory at its parent (where it
+At boot emu takes Google's from the SDK's own `emulator/lib64` when present, unless simee's copy is
+newer, else from the revision `current` names (the newest complete one if `current` names none). On
+Linux and Apple silicon simee's own renderer, laid over it, loads instead ([below](#the-forks-renderer-release-3098)).
+emu points gfxstream's launcher directory at its parent (where it
 finds `lib64/vulkan` and `lib64/gles_*`). `emu-gfxstream` preloads the backend's dependencies
 leaves-first from that directory (`@rpath` load commands on macOS, `DT_NEEDED` on Linux, whose
 backend has no `RUNPATH`), so they resolve without any rpath. On macOS libraries gfxstream
@@ -1011,7 +1040,8 @@ directory's names are SDK revisions, and a fork tag would be ignored or win by n
 newest two tags are kept; `Sdk::prune` removes older ones.
 
 Which loads: `SIMEE_RENDERER_SOURCE=prebuilt|fork`, else the fork's on Linux (its lavapipe is
-much faster than SwiftShader, #4160) and on arm64 Windows, and Google's prebuilt elsewhere. Google
+much faster than SwiftShader, #4160), on Apple silicon Macs (since 2026-12-26, #2102) and on arm64 Windows, and Google's prebuilt
+on x86_64 Windows and Intel Macs (where emu boots no guest). Google
 ships none for arm64 Linux or arm64 Windows, so there the overlay holds the backend alone. A preferred source that isn't installed
 falls back to the other, and `Choice::skipped` says so, unless `SIMEE_RENDERER_SOURCE` names it: then a boot is refused with the reason, and `-dry-run` fails with it (`-no-renderer` waives both). An invalid value is ignored: the host's default is used, and `Choice::skipped` names the value. Only the pinned tag loads as the fork, so pinning back to an older installed tag rolls a bad release back; `prune` keeps the pinned tag. `SIMEE_RENDERER` still wins over both.
 `SIMEE_GFXSTREAM_BASE_URL` points the download at a mirror (the pin still checks it).
@@ -1021,9 +1051,21 @@ exports without a leading underscore, `uint64_t` as `unsigned long long`), the n
 and arm64 DLLs. `emu-gfxstream`'s `FrameBuffer` lookups use the same names on Windows as on
 macOS, read from the release's DLLs; they are untested on a Windows host (no Windows run yet).
 
+**On a Mac (#2102).** `emu -provision API`, `emu -provision-renderer` and `simee tooling setup --platform android` install simee's
+renderer (a 2 MB download) over Google's, also where the SDK already has the stock emulator. A boot never downloads: on a
+Mac that has only Google's, or after an update of simee that pins a newer release, Google's runs and stderr says that
+`emu -provision-renderer` installs simee's. The release has only `libgfxstream_backend`; MoltenVK, KosmicKrisp, lavapipe
+and ANGLE stay Google's. To go back to Google's:
+
+```bash
+export SIMEE_RENDERER_SOURCE=prebuilt    # for every emu started from this shell; unset it for simee's again
+```
+
+The two haven't been compared for speed on a Mac yet ([pending](benchmarks-pending.md)).
+
 **Google's in its place when it doesn't run (#2102).** Where the fork is the default and Google's renderer is
 installed too, a boot checks the fork before it derives anything from it (`apps/emu/src/renderer_check.rs`). Today that is
-x86_64 Linux on the QEMU board. Two boots there keep the fork, and end with its error when it doesn't load: one on simee's
+Apple silicon, and x86_64 Linux on the QEMU board. Two boots on Linux keep the fork, and end with its error when it doesn't load: one on simee's
 own x86 board, where Google's renderer has never run, and one that asks for lavapipe by name (`-gpu lavapipe` or
 `hw.gpu.mode=lavapipe`), which with Google's would be Google's lavapipe (#4033).
 
@@ -1084,10 +1126,10 @@ its memory at allocation, and an unbound resource never takes itself out when de
 `vkFreeMemory` then calls through the freed object (SIGSEGV in `MVKDeviceMemory::~MVKDeviceMemory`,
 under `FrameBuffer::Impl::cleanupGuestProcess`). MoltenVK 1.4.1 and newer write through it
 instead of calling it, which still corrupts the heap. The fix frees the memory first, in
-`destroyDeviceObjects`: auto-mobile-oss/gfxstream PR #2, which no renderer release carries yet.
+`destroyDeviceObjects`: auto-mobile-oss/gfxstream PR #2, in simee's releases since `simee-2026.12.13`.
 It covers teardown only: a guest app that destroys an unbound dedicated resource and then frees
 its memory still hits the same use-after-free. `scripts/gfxstream/dedicated-exit.sh <serial> <emu pid>` triggers
-it on demand. Both renderers die on its first round; the patched fork survived 50 rounds.
+it on demand. Google's and `simee-2026.12.12` die on its first round; the patched fork survived 50 rounds.
 
 AVD defaults favor cheap, fast boots: 720×1280 screen, 2 GB RAM, 4 vCPU, 4 GB data.
 Benchmarks of the stock emulator found that smaller screens boot markedly faster and that RAM
@@ -3234,8 +3276,9 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
   pages, and `malloc`'s go to their next owner (`discard_probe`'s `guest_ram_cover` tests). So emu does
   this only with KosmicKrisp, or MoltenVK with `MVK_CONFIG_USE_MTLHEAP=1`, which emu sets unless the user
   has, and without the `EMU_RENDERER_FEATURES` that take the memory from elsewhere (such as
-  `VulkanAllocateHostMemory:enabled`). With a software driver on macOS nothing is shared, on API 34 too: its blobs are the renderer's pages as
-  well (`blob_window.rs`). emu says so on stderr.
+  `VulkanAllocateHostMemory:enabled`). Otherwise, as with lavapipe, API 34 goes without `GlDirectMem` too:
+  its blobs are shared memory there, which emu holds until the unmap ([#5219](https://github.com/auto-mobile-oss/simee/issues/5219)).
+  API 33 shares nothing then, and emu says so on stderr.
 - On Linux the renderer gets no such functions, and API 34 always goes without `GlDirectMem` and maps
   blobs. emu maps each blob's own descriptor and keeps that mapping until KVM has let go of it, so the
   guest never sees memory that was freed and used again. google-xr 34 maps blobs even with
