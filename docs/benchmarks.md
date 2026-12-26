@@ -1847,6 +1847,35 @@ almost nothing next to lavapipe's rasterizing of the 3D scene itself, and frames
 second apart, so the interval is empty and the governor is never fed (#1520). That is why no row
 comes from it.
 
+## Shared hosted machines
+
+These numbers come from GitHub's hosted runners: virtual machines that share their host with other work and are never quiet, so none
+of them passed the [quiet-host protocol](research/bench-protocol.md). They are kept in this section only. Compare the two columns of a
+row with each other, never with another row or section: absolute times move between runners. What a run needs to be listed here is in
+[Shared hosted machines](research/bench-protocol.md#shared-hosted-machines).
+
+"Change" is the mean of the paired changes, with its 95% interval; the values are medians, so the two can differ a little.
+
+### Linux with KVM: lavapipe before and after its drawing patches
+
+simee's lavapipe release `lavapipe-26.2.8-3` against `lavapipe-26.2.8-12`, under one build of emu (7144ef000) on its own x86 board. This compares
+simee with an earlier simee; the SDK emulator was not in the run. API 36 `default` x86_64, 720x1280@320, 4 vCPUs and 2 GB, warm boots, 2026-12-26.
+18 pairs: 3 on each of 6 `ubuntu-24.04` runners (4 vCPUs; 4 with an EPYC 7763, 1 EPYC 9V45, 1 Xeon 6975P-C), the order alternating.
+[Run 51879110256](https://github.com/auto-mobile-oss/simee/actions/runs/51879110256), by `scripts/bench/hot-shaders.sh --rounds 3 --no-quiet-gate`
+on branch `bench/hot-shaders-native`, which is not merged.
+
+| Measure | `-3` | `-12` | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: emu CPU per frame, without the guest, ms | 14.43 | 5.11 | -64% (-65 to -62) | 18 |
+| Settings scroll: all cores | 1.16 | 0.58 | -49% (-51 to -47) | 18 |
+| Settings scroll: frame time p90, ms | 8 | 5 | -31% (-41 to -19) | 18 |
+| Settings: start, ms | 422 | 389 | -11% (-15 to -8) | 18 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 25.1 | 8.09 | -65% (-68 to -63) | 18 |
+| Launcher swipes: all cores | 0.87 | 0.50 | -41% (-43 to -39) | 18 |
+| Launcher swipes: frame time p90, ms | 48 | 9 | -79% (-81 to -75) | 18 |
+| Warm boot, s | 7.36 | 7.36 | no clear change (-3 to +1) | 18 |
+| RSS of the process tree, MB | 2406 | 2398 | -0.3% (-0.5 to -0.2) | 18 |
+
 ## Not yet measured
 
 The claims nobody has run yet are in [benchmarks-pending.md](benchmarks-pending.md), one bullet
