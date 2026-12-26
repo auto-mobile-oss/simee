@@ -327,6 +327,10 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   gained nothing outside the spread: with 4 vCPUs 94.3 s (94.0 to 95.4) with 256 MiB and 93.5 (91.7 to 94.4) with 1 GiB (EPYC 7763), with one
   172.5 (166.6 to 175.3) and 167.0 (160.3 to 183.0) (Xeon 8370C). At the end of the boot all processes together had 3.9 GB in place of 2.7
   (proportional set).
+- **The seldom-used paths at a cold end of the region**, so that the in-line code of blocks lies closer together: counted, not built. In a first boot
+  of API 36 with 4 vCPUs (3.88 million blocks, EPYC 7763, run 51891635028, 2026-12-25), 90% of the fetches come from 402,000 cache lines. They still
+  need 402,000 if the entry for other pages stays in line, and 335,000 (17% fewer) if it moves away too. A model of the caches gives 0 to 1% fewer L1I
+  misses and 0 to 4% fewer L2 misses. The cache's records, point tables and removal would have to take a block as two ranges.
 - **MXCSR always loaded at an entry**, not only when it isn't there already: neither built nor measured in a boot.
 
 ### Interrupts
