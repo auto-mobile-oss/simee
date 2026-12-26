@@ -3180,13 +3180,16 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
 - With a renderer build emu doesn't know, API 34 goes without `GlDirectMem` and maps blobs; `screencap`
   and a Vulkan app were right that way on API 34 Automotive. API 33 can't: it asks the renderer for the
   blob's size, which the renderer never fills in, and `vkAllocateMemory` aborts. emu says so on stderr.
-- On Linux the renderer gets no such functions. API 34 always goes without `GlDirectMem` there and maps
-  blobs, as API 35 and newer do: emu maps each blob's own descriptor and keeps that mapping until KVM has
-  let go of it, so the guest never sees memory that was freed and used again. Of the images up to API 34
-  only google-xr 34 boots on Linux by default; the others draw with the host's GL
-  ([above](#linux-hosts-with-kvm)).
-- Not done: API 33 on Linux with `EMU_GUEST_EGL=angle`, where the memory still isn't shared, a guest in
-  QEMU, and Windows hosts.
+- On Linux the renderer gets no such functions, and API 34 always goes without `GlDirectMem` and maps
+  blobs. emu maps each blob's own descriptor and keeps that mapping until KVM has let go of it, so the
+  guest never sees memory that was freed and used again. No image that boots on Linux by default needs
+  this: google-xr 34 maps blobs even with `GlDirectMem`, and the other API 34 images draw with the host's
+  GL, so emu refuses them ([above](#linux-hosts-with-kvm)).
+- With `EMU_GUEST_EGL=angle` the API 34 phone and Automotive images do boot on Linux. They were black
+  before; with the memory shared they draw the launcher and Settings (GitHub runner, KVM, lavapipe,
+  2026-12-26).
+- Not done: API 33 on Linux with `EMU_GUEST_EGL=angle`, where the memory still isn't shared (it doesn't
+  finish booting in any case), a guest in QEMU, and Windows hosts.
 
 ### Post-boot tail of a golden clone (#2720)
 
