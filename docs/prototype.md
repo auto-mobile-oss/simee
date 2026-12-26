@@ -2,8 +2,8 @@
 
 `crates/sim-prototype` is a pure-Rust port of AutoMobile's prototype spec host logic
 (`src/features/prototype/*`), so simee can validate, patch and track a spec without a Node
-process. It has no device code and no FFI; it is below `sim-api` and has no API method yet (#2526,
-part of #2427).
+process. It has no device code and no FFI; `sim-api`'s `prototype` method shows what it accepts on a
+device, and `prototype_export` writes it as Compose or SwiftUI code.
 
 | Piece | Module | What it does |
 | --- | --- | --- |
@@ -14,6 +14,22 @@ part of #2427).
 | Revisions | `revisions` | The specs the host saw land, per id: the first show is 1, each show or landed patch adds one, 20 kept per id, 32 MiB overall, session filters. |
 | Conflicts | `conflict` | A host `/data` patch after a device data write needs a `baseRevision`, and conflicts when a newer write touched an overlapping path (`DataPatchGuard`); `parse_patch_reply` keeps the well-formed fields of a device's answer. |
 | Events | `events` | One bounded buffer (64) per session, device and prototype; the high-water sequence drops duplicates and late arrivals; delivery is destructive and filtered. |
+
+## Showing one on a device
+
+`prototype` has the same actions and answers on both platforms; what draws the spec differs:
+
+| | Android | iOS simulator |
+| --- | --- | --- |
+| Drawn by | the CtrlProxy app, over any app | the prototype agent, in a window over the app it was inserted into |
+| Start with | `ctrlproxy {action: install}`, then `enable` | `prototype_launch {bundle_id}` on your own app, from the same server |
+| Reached over | CtrlProxy's WebSocket, forwarded by `adb` | a loopback socket with a token per launch |
+| At a time | several | one: a new one takes its place |
+| `save`, `list_saved`, `delete_saved` | yes | no: nothing keeps a prototype without the app |
+| `assets` | images, fonts, shaders, video, audio, captions | images |
+
+Both dismiss what they show when the server's connection closes, so run a `simee serve` (or
+`simee mcp`) for as long as the prototype should stay.
 
 ## Input and errors
 
