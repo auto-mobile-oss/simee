@@ -2011,8 +2011,6 @@ case "$2" in
       if [ -e "$d/compiled" ]; then printf 'Dexopt state:\n  [com.example.app]\n    path: /data/app/base.apk\n      arm64: [status=verify] [reason=cmdline] [primary-abi]\n'; exit 0; fi
       if [ -e "$d/dumpsys.package" ]; then cat "$d/dumpsys.package"
       else printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    versionName=1.0\n'; fi;;
-    # That dump's lastUpdateTime in Unix seconds, the device six hours behind UTC.
-    "date -d '2026-12-02 11:30:00' +%s 2>/dev/null || echo -") echo 1796232600;;
     # Scheduled work (#2513): the dumps are `dumpsys.jobscheduler` and `dumpsys.alarm` beside the
     # script (empty when absent); a job run prints what AOSP does: started, or why not.
     "dumpsys jobscheduler"*) if [ -e "$d/dumpsys.jobscheduler" ]; then cat "$d/dumpsys.jobscheduler"; fi;;
@@ -3242,6 +3240,8 @@ proc_memory() {
 stat() { echo "$1 ($2) S $3 1 1 0 -1 4194560 100 0 0 0 $4 $5 0 0 20 0 1 0 100 0 0"; }
 installed() { printf 'package:android\npackage:com.android.systemui\npackage:com.google.android.apps.turbo\npackage:com.google.android.apps.wellbeing\npackage:com.google.android.partnersetup\n'; }
 case "$2" in
+    # The fake package dump's lastUpdateTime (`app_info`) in Unix seconds, the device six hours behind UTC.
+    "date -d '2026-12-02 11:30:00' +%s 2>/dev/null || echo -") echo 1796232600;;
     # The crash log since a start: `crash.log` beside the script.
     "logcat -b crash -d -v raw -T "*) cat "$d/crash.log" 2>/dev/null; true;;
     "logcat -d -v epoch -t 500 "*) cat "$d/fully.drawn" 2>/dev/null; true;;
