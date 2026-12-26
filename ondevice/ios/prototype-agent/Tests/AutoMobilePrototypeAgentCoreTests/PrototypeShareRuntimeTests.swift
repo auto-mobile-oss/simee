@@ -182,7 +182,7 @@ final class PrototypeShareRuntimeTests: XCTestCase {
     private func shown(_ action: String) throws -> (PrototypeSession, [PrototypePlatformJob]) {
         var session = PrototypeSession()
         try session.show(decodeSpec("""
-        {"id":"p","window":{"placement":{"type":"fullscreen"}},"requires":{"platform":["share"]},
+        {"id":"p","window":{"placement":{"type":"fullscreen"}},"requires":{"platform":["share","secureStorage"]},
          "state":{"user":"Ada","token":"hunter2","seen":"no"},"data":{"title":"Post","photo":"photo"},
          "storage":{"version":1,"keys":["state:user"],"secure":["state:token"]},"root":{"type":"text","text":"x"}}
         """))
@@ -236,7 +236,7 @@ final class PrototypeShareRuntimeTests: XCTestCase {
 
     func testARowFillsInItsOwnPlaceholders() throws {
         let spec = try decodeSpec("""
-        {"id":"p","window":{"placement":{"type":"fullscreen"}},"root":{"type":"column",
+        {"id":"p","window":{"placement":{"type":"fullscreen"}},"requires":{"platform":["share"]},"root":{"type":"column",
          "repeat":{"as":"row","items":[{"name":"Pen"},{"name":"Ink"}]},"children":[{"type":"button","label":"Share",
          "onTap":[{"type":"platform","call":"share.open","args":{"text":{"value":"{index} {row.name} for {user}"},
          "subject":{"item":"name"}}}]}]}}

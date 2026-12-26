@@ -138,7 +138,12 @@
         )
             -> Any?
         {
-            if activity != nil { onPick() }
+            if activity != nil {
+                let onPick = onPick
+                // UIKit asks on the main thread, but the protocol doesn't promise it.
+                if Thread.isMainThread { MainActor.assumeIsolated { onPick() } }
+                else { Task { @MainActor in onPick() } }
+            }
             return value
         }
 
