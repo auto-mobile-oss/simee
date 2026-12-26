@@ -635,9 +635,13 @@ impl CpioWriter {
     }
 
     /// Remove whatever is at `path` and forget what was recorded at or under it: a hard-link
-    /// source, a directory mode to apply at the end, the verified parent.
+    /// source, a directory mode to apply at the end, the verified parent. Everything recorded exists,
+    /// so where nothing was there is nothing to forget: a fresh expansion never searches the records
+    /// (Xcode has 126,000 files and 11,000 directories).
     fn replace(&mut self, path: &Path) -> io::Result<()> {
-        remove_if_exists(path)?;
+        if !remove_if_exists(path)? {
+            return Ok(());
+        }
         self.links.retain(|_, p| !p.starts_with(path));
         self.dir_modes.retain(|(p, _)| !p.starts_with(path));
         self.checked_parent = None;
@@ -702,12 +706,14 @@ fn open_existing(path: &Path) -> io::Result<File> {
     o.open(path)
 }
 
-fn remove_if_exists(path: &Path) -> io::Result<()> {
+/// Removes what is at `path`; whether anything was.
+fn remove_if_exists(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
-        Ok(m) if m.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(_) => Ok(()),
+        Ok(m) if m.is_dir() => fs::remove_dir_all(path)?,
+        Ok(_) => fs::remove_file(path)?,
+        Err(_) => return Ok(false),
     }
+    Ok(true)
 }
 
 /// `name` under `dest` when every component is a plain name; `None` for `.`, `..` or an absolute path.

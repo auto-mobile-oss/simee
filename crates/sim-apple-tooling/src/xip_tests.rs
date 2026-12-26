@@ -174,6 +174,47 @@ fn modes_symlinks_and_hard_links_are_kept() {
 }
 
 #[test]
+fn a_fresh_expansion_checks_each_directory_once() {
+    let dest = scratch("parents");
+    let mut w = CpioWriter::new(dest.clone());
+    let mut feed = |name: &str, mode: u32, ino: u64| {
+        w.feed(&odc(name, mode, ino, 1, b"")).unwrap();
+        w.checked_parent.clone()
+    };
+    feed("d", 0o040_755, 1);
+    for (ino, name) in ["d/a", "d/b", "d/c"].into_iter().enumerate() {
+        assert_eq!(feed(name, 0o100_644, ino as u64 + 2), Some(dest.join("d")), "{name} leaves its parent verified");
+    }
+    assert_eq!(feed("d/b", 0o100_644, 9), None, "a replaced file ends what was verified");
+    rm(&dest);
+}
+
+/// Times writing a tree of Xcode's shape (11,000 directories, 126,000 files) from a decoded archive:
+/// `cargo test --release -p simee-apple-tooling expand_costs -- --ignored --nocapture`.
+#[test]
+#[ignore = "a benchmark: writes 126,000 files"]
+fn expand_costs() {
+    let dest = scratch("costs");
+    let mut payload = Vec::new();
+    let mut ino = 0;
+    for d in 0..11_000 {
+        let dir = format!("Xcode.app/Contents/Developer/g{}/d{d}", d / 100);
+        payload.extend(odc(&dir, 0o040_755, ino, 2, b""));
+        for f in 0..126 / 11 {
+            ino += 1;
+            payload.extend(odc(&format!("{dir}/file{f}"), 0o100_644, ino & 0o777_777, 1, &[7; 4096]));
+        }
+    }
+    payload.extend(odc(TRAILER, 0, 0, 1, b""));
+    let mut w = CpioWriter::new(dest.clone());
+    let start = std::time::Instant::now();
+    payload.chunks(16 << 20).for_each(|c| w.feed(c).unwrap());
+    let stats = w.finish().unwrap();
+    println!("{} files, {} directories in {:.2?}", stats.files, stats.dirs, start.elapsed());
+    rm(&dest);
+}
+
+#[test]
 fn an_entry_leaving_the_destination_is_refused() {
     for name in ["../escape", "/abs/path", "a/../../escape"] {
         let dest = scratch("trav");

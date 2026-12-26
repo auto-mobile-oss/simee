@@ -1,5 +1,9 @@
 # iOS Playground
 
+## Device Events
+
+`DeviceEventsDemo` shows what the app receives from the device, for checks that a call had an effect and not only an answer. `device_events_authenticate` asks for Face ID or Touch ID with no passcode fallback, and `device_events_biometric_result` shows the answer (`accepted`, `failed: not recognized`, `unavailable: not enrolled`). `device_events_shakes` counts shakes while the screen shows. `device_events_url_count` and `device_events_last_url` show the `automobile://` URLs the app was opened with. `automobile://playground/demos/device_events` opens the screen.
+
 ## Tap At Targets
 
 `TapAtTargetsDemo` is a screenshot-only fixture for checking `tapAt` coordinate accuracy. It draws 11 colored targets in a fixed, non-scrolling canvas. T1–T8 are squares of 120, 88, 44, 32, 24, 16, 10, and 6 pt respectively; T9 is a 64×8 pt horizontal bar, T10 an 8×64 pt vertical bar, and T11 a 36 pt circle. Targets are distributed near the upper and lower corners, top and side edges, and center. Their point dimensions stay fixed while positions follow the canvas size.
