@@ -270,7 +270,11 @@ fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, s
     // The pinned adb and renderer simee builds are not Google packages: no Google license covers them.
     let terms = (!matches!(how, How::Adb(_) | How::Fork)).then(|| (h.terms)(&d));
     let need = tooling_apply::space_needed(d.size);
-    if let Err(why) = tooling_apply::check_space((h.free)(h.sdk.root()), need, &format!("{} {}{rev}", d.path, if matches!(how, How::Fork) { "" } else { "r" })) {
+    if let Err(why) = tooling_apply::check_space(
+        (h.free)(h.sdk.root()),
+        need,
+        &format!("{} {}{rev}", d.path, if matches!(how, How::Fork) { "" } else { "r" }),
+    ) {
         return result(item, "refused", json!({"reason": why, "package": d.path, "revision": rev, "space_needed": need}));
     }
     if o.dry_run {
@@ -358,11 +362,7 @@ fn own_renderer(sdk: &Sdk) -> emu_sdk::Result<emu_sdk::fork::Installed> {
 /// The download of simee's pinned renderer when boots with source `prefer` should load it and
 /// `chosen`, what they load now, is another (Google's, or an older release of simee's). `size`
 /// counts the lavapipe that comes with it.
-fn missing_own_renderer(
-    root: &Path,
-    prefer: emu_sdk::fork::Preference,
-    chosen: Option<&emu_sdk::renderer::Choice>,
-) -> Option<Download> {
+fn missing_own_renderer(root: &Path, prefer: emu_sdk::fork::Preference, chosen: Option<&emu_sdk::renderer::Choice>) -> Option<Download> {
     use emu_sdk::{fork, renderer::Source};
     let pin = fork::pin().ok()?;
     let there = chosen.is_some_and(|c| c.source == Source::Override || c.lib64 == fork::dir(root, &pin.release).join("lib64"));
