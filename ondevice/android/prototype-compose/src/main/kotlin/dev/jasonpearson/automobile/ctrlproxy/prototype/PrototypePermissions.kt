@@ -113,6 +113,7 @@ private constructor(
   }
   override val name = "permissions"
   override val capability = CAPABILITY
+  override val supportsSimulation = true
   private val mutableState =
     MutableStateFlow(
       buildJsonObject { sources.forEach { (name, source) -> put(name, source.status().wire) } },
