@@ -31,6 +31,25 @@ device, and `prototype_export` writes it as Compose or SwiftUI code.
 Both dismiss what they show when the server's connection closes, so run a `simee serve` (or
 `simee mcp`) for as long as the prototype should stay.
 
+## Simulating what the device reports
+
+`prototype {action: simulate}` gives a shown prototype what a device would, without changing the
+device. It works the same way on Android and on iOS simulators:
+
+| `simulate` | Effect |
+| --- | --- |
+| `event: battery.changed`, `power.changed`, `audio.changed`, `connectivity.changed` with some of the module's values | `/platform/<module>` shows them, over the device's own, and the handler runs |
+| `event: location.updated` with `latitude` and `longitude` (and any of the fix's other fields) | `/platform/location` shows the fix, `location.request` answers with it, permission or not; the event carries only `accuracyM` and `approximate`, as a real one does |
+| any of these with `data: {}` | back to the device's own readings |
+| `event: sensors.shake`, `biometric.attemptFailed` with `data: {}` | the handler runs |
+| `event: realtime.frame` with `channel` and `data` | the frame arrives on that channel |
+| `call` with `outcome: {result}` or `{error}` | the next such call gets that answer |
+
+A simulated value holds over later readings of the device, in that prototype alone, until `{}` or the
+next `show`. `status` reports the module's mode as `simulated`, and events and call results made
+this way carry `simulated: true`. A value the module doesn't have, or one out of range, is refused and
+changes nothing.
+
 ## Input and errors
 
 `validate_spec` takes JSON text and decodes it strictly: no duplicate member names, no lone
