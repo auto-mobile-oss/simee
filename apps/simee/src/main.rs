@@ -758,7 +758,7 @@ enum Cmd {
         /// Shrink so the longest side is at most this many pixels (0: full size).
         #[arg(long)]
         max_size: Option<u64>,
-        /// `png` (default) or `jpeg`.
+        /// `png` (default), `jpeg`, `raw` (RGBA rows), or `hash`: with path `-`, prints 16 digits that change when the picture does.
         #[arg(long)]
         format: Option<String>,
         /// JPEG quality, 1-100 (default 80).
@@ -4507,6 +4507,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if path == "-" {
                 let (reply, image) = transport.call_binary("screenshot", params)?;
                 check_shot_reply(&ask, &reply)?;
+                if let Some(hash) = reply["hash"].as_str() {
+                    writeln!(out, "{hash}")?;
+                    return Ok(());
+                }
                 out.write_all(&image.context("the screenshot came back without its image")?)?;
                 out.flush()?;
             } else {

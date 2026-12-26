@@ -2425,11 +2425,23 @@ fn remember_interface(udid: &str, o: Orientation) {
 /// answers with the bytes encoded before; a miss is captured on the worker and encoded here, so the
 /// worker is free for input meanwhile, then kept. The CarPlay screen is captured and encoded per
 /// call, as before. A scaled or JPEG screenshot (#200) is kept the same way (#5152), beside the
-/// full-size PNG. Raw rows, which cost no encoding and are as big as the screen, are not, nor is one
+/// full-size PNG. Raw rows, which cost no encoding and are as big as the screen, and hashes are not, nor is one
 /// whose pixels another method wants ([`crate::params::shot_frame`]).
 fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
     let (which, shape) = (display(p)?, shot_shape(p)?);
-    if which == duo::Display::CarPlay || shape.format == Format::Raw || crate::params::frame_wanted(p) {
+    // Whether the screen changed: hashed where it is, with no copy, conversion or encode.
+    if which != duo::Display::CarPlay && shape == (Shape { format: Format::Hash, ..Shape::default() }) && !crate::params::frame_wanted(p) {
+        let (stamp, hash, turn) = on_display(s, p, which, |screens, d, device| {
+            let (_, turn) = screens.size_and_turn(device, d)?;
+            let (stamp, hash) = d.content_hash().map_err(err)?;
+            Ok((stamp, hash, turn))
+        })?;
+        let (width, height) = turn.turned((stamp.width, stamp.height));
+        // The same framebuffer shown at another turn is another picture.
+        let text = sim_core::screenshot::hash_text(hash.wrapping_add(turn as u64));
+        return image_result(width, height, (width, height), shape.format, text.into_bytes(), p);
+    }
+    if which == duo::Display::CarPlay || matches!(shape.format, Format::Raw | Format::Hash) || crate::params::frame_wanted(p) {
         return screenshot_result(&capture(s, p)?, p);
     }
     let (looked, turn) = on_display(s, p, which, move |screens, d, device| {
