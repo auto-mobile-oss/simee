@@ -22,7 +22,7 @@ mod model;
 mod tests;
 
 pub use iced_x86::{Code as Form, CpuidFeature as Feature, FlowControl as Flow, Mnemonic as Op, Register as Reg};
-pub use insn::{Flags, Insn, Mem, Operand, Operands};
+pub use insn::{Flags, Insn, Mem, Operand, Operands, Uses};
 pub use model::Model;
 
 use iced_x86::{Decoder, DecoderError, DecoderOptions, Instruction};

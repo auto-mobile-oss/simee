@@ -483,7 +483,8 @@ fn event(info: &ConsoleInfo, words: &[&str]) -> String {
 ///
 /// With the last three words ([`Shape::from_words`]) the picture is resized and encoded as they say,
 /// so a small JPEG costs no copy of the screen to another process (#5152), and the reply names the
-/// picture's own size after the frame: `(1080x2400, frame 7, image 540x1200)`.
+/// picture's own size after the frame: `(1080x2400, frame 7, image 540x1200)`. Format `hash` writes
+/// 16 digits that change when the pixels do, and no picture.
 fn screenshot(info: &ConsoleInfo, words: &[&str]) -> String {
     let (path, shape) = match words {
         [] => (None, None),
@@ -492,7 +493,7 @@ fn screenshot(info: &ConsoleInfo, words: &[&str]) -> String {
             Ok(shape) => (Some(*path), Some(shape)),
             Err(e) => return format!("KO: {e}"),
         },
-        _ => return "KO: usage: screenshot [<path> [png|jpeg full|scale=<factor>|max=<pixels> <quality>]]".into(),
+        _ => return "KO: usage: screenshot [<path> [png|jpeg|hash full|scale=<factor>|max=<pixels> <quality>]]".into(),
     };
     let Some(display) = &info.display else { return "KO: no display (no renderer installed?)".into() };
     if display.frames() == 0 {
@@ -3399,7 +3400,17 @@ mod tests {
         assert_eq!(reply, format!("{} (2x1, frame 1, image 1x1)\r\nOK", path.display()));
         let frame = store.latest_upright(|c| sim_core::frame::Frame { width: c.width, height: c.height, rgba: c.rgba.clone() });
         assert_eq!(shape.render(&frame.expect("frame")), Ok((1, 1, jpeg)));
-        for bad in ["jpeg", "gif full 80", "jpeg scale=2 80", "jpeg full 80 more"] {
+        // A hash is written in place of a picture, the same one for the same frame.
+        let hash = || {
+            let reply = run(&info, &format!("screenshot {} hash full 80", path.display()));
+            assert!(reply.ends_with(", image 2x1)\r\nOK"), "{reply}");
+            let text = std::fs::read_to_string(&path).expect("written");
+            let _ = std::fs::remove_file(&path);
+            text
+        };
+        let first = hash();
+        assert_eq!((first.len(), hash()), (16, first.clone()));
+        for bad in ["jpeg", "gif full 80", "raw full 80", "jpeg scale=2 80", "jpeg full 80 more"] {
             assert!(run(&info, &format!("screenshot {} {bad}", path.display())).starts_with("KO: "), "{bad}");
             assert!(!path.exists(), "{bad}: nothing written");
         }

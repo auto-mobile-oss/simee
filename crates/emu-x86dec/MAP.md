@@ -6,7 +6,7 @@ x86 decoding for simee's own CPU translator (#4827): `iced-x86` behind the small
 (#4833) and a code generator (#4836) need, with what a CPU does around decoding.
 docs/research/x86-coverage.md has why this decoder, which instructions a guest executes and the CPU model.
 
-- `insn.rs` (`Insn`: form, operands, flags, control flow; `Operand` and `Mem`, one shape for every memory form with its address arithmetic; `Flags` in RFLAGS' layout)
+- `insn.rs` (`Insn`: form, operands, flags, control flow; `Operand` and `Mem`, one shape for every memory form with its address arithmetic; `Flags` in RFLAGS' layout; `Uses`, what it reads and writes)
 - `lib.rs` (`decode` from up to 15 bytes, the code size `Mode`, and the `Fault`s: more bytes needed, #UD, not offered, too long)
 - `model.rs` (`Model`: the CPUID features the guest is offered; `Model::ANDROID`, x86-64-v2; an instruction it lacks is #UD or the older one with the same bytes)
 - `tests.rs` (unit tests, random bytes included)

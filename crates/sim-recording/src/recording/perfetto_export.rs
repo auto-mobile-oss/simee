@@ -32,6 +32,7 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sim_core::perfetto::{Phase, Trace};
 
@@ -99,11 +100,15 @@ pub struct Segment {
     pub idr_t_ns: Vec<u64>,
 }
 
-/// An `os_signpost` interval, or an event (`end` is `None`), on the recording clock.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An `os_signpost` interval, or an event (`end` is `None`), on the recording clock: a row of
+/// `recording_events`' `signposts` track.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signpost {
     pub t: i64,
     pub end: Option<i64>,
+    /// An interval that hadn't ended when the collection stopped (`end` is `None`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
     pub pid: u32,
     pub name: String,
     /// `<subsystem>:<category>`.
@@ -121,6 +126,7 @@ pub fn signposts(trace: &Trace, origin_mono_ns: u64) -> Vec<Signpost> {
         if e.phase == Phase::End {
             if let Some(i) = open.get_mut(&e.track).and_then(Vec::pop) {
                 out[i].end = Some(at(e.ts));
+                out[i].open = false;
             }
             continue;
         }
@@ -130,6 +136,7 @@ pub fn signposts(trace: &Trace, origin_mono_ns: u64) -> Vec<Signpost> {
         out.push(Signpost {
             t: at(e.ts),
             end: None,
+            open: e.phase == Phase::Begin,
             pid: e.pid.unwrap_or(0),
             name: e.name.to_string(),
             category: e.categories.first().map(|c| c.to_string()).unwrap_or_default(),

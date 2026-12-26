@@ -19,6 +19,7 @@ use sim_core::redact;
 use sim_recording::recording::Manifest;
 use sim_recording::recording::events::{Event, Flow, LogLine, Sample};
 use sim_recording::recording::har;
+use sim_recording::recording::manifest::Attachment;
 use sim_recording::recording::perfetto_export::{self, Input, Range, Segment, Signpost};
 use sim_recording::recording::plan_export;
 use sim_recording::recording::track::TrackReader;
@@ -322,11 +323,21 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
     Ok(Report { bytes, warnings, extra: json!({"rows": rows}) })
 }
 
-/// The signposts of every collection attached to the recording (#3305), those that overlap `range`:
-/// at most [`max_rows`]. A collection that can't be read is a warning, not a failed export.
-fn signposts(dir: &Path, m: &Manifest, range: Range, warnings: &mut Vec<String>) -> Vec<Signpost> {
+/// The signpost collections attached to a recording.
+fn collections(m: &Manifest) -> impl Iterator<Item = &Attachment> {
+    m.attachments.iter().filter(|a| a.extra.get(SOURCE).is_some_and(|s| s == SIGNPOSTS))
+}
+
+/// Whether the recording has a signpost collection.
+pub(super) fn has_signposts(m: &Manifest) -> bool {
+    collections(m).next().is_some()
+}
+
+/// The signposts of every collection attached to the recording (#3305). A collection that can't be
+/// read is a warning, not a failed read.
+pub(super) fn all_signposts(dir: &Path, m: &Manifest, warnings: &mut Vec<String>) -> Vec<Signpost> {
     let mut out = Vec::new();
-    for a in m.attachments.iter().filter(|a| a.extra.get(SOURCE).is_some_and(|s| s == SIGNPOSTS)) {
+    for a in collections(m) {
         let read = || -> Result<Vec<Signpost>, String> {
             let path = inside(dir, &a.path)?;
             if std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > MAX_BYTES {
@@ -336,10 +347,17 @@ fn signposts(dir: &Path, m: &Manifest, range: Range, warnings: &mut Vec<String>)
             Ok(perfetto_export::signposts(&trace, m.clock.origin_mono_ns))
         };
         match read() {
-            Ok(rows) => out.extend(rows.into_iter().filter(|s| range.overlaps(s.t, s.end.unwrap_or(s.t)))),
+            Ok(rows) => out.extend(rows),
             Err(e) => warnings.push(format!("unreadable:signposts: {}: {e}", a.path)),
         }
     }
+    out
+}
+
+/// The signposts an export of `range` holds: those that overlap it, at most [`max_rows`].
+fn signposts(dir: &Path, m: &Manifest, range: Range, warnings: &mut Vec<String>) -> Vec<Signpost> {
+    let mut out = all_signposts(dir, m, warnings);
+    out.retain(|s| range.overlaps(s.t, s.end.unwrap_or(s.t)));
     if out.len() > max_rows() {
         out.sort_by_key(|s| s.t);
         out.truncate(max_rows());

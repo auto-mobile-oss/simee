@@ -610,7 +610,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far fewer bytes. width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
+      "description": "The screen as a full-size PNG by default. To read it, use max_size 1024 and format jpeg: far fewer bytes. width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -642,7 +642,8 @@
             "enum": [
               "png",
               "jpeg",
-              "raw"
+              "raw",
+              "hash"
             ],
             "type": "string"
           },

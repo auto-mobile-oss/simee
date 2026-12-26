@@ -78,9 +78,14 @@ fn count(guest: &impl Guest) -> Result<u64, String> {
         .ok_or_else(|| "`dumpsys fingerprint` gave no enrolled count: this image may have no fingerprint sensor".into())
 }
 
+/// How many fingerprints the running device `d` has.
+pub(crate) fn enrolled(android: &Android, d: &Device) -> Result<u64, String> {
+    count(&d.adb(android)?)
+}
+
 /// `biometric {action: "status"}` (#4785): what is enrolled; changes nothing.
 pub(crate) fn status(android: &Android, d: &Device) -> Result<Value, String> {
-    let n = count(&d.adb(android)?)?;
+    let n = enrolled(android, d)?;
     Ok(json!({"action": "status", "enrolled": n > 0, "enrolled_count": n}))
 }
 

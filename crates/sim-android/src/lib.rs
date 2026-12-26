@@ -4776,6 +4776,8 @@ mod tests {
         assert!(!Path::new(file).exists(), "the scratch file is gone");
         let raw = Shape::new(None, None, Some("raw"), None).expect("raw");
         assert_eq!(d.screenshot_encoded(&raw), None, "raw rows come off the socket");
+        let hash = d.screenshot_encoded(&Shape::new(None, None, Some("hash"), None).expect("hash")).expect("hashed by emu");
+        assert_eq!((hash.screen, hash.image, hash.bytes.len()), ((2, 1), (2, 1), 16), "digits, no pixels");
         // An emu from before this writes its PNG and names no image.
         assert_eq!(shot_sizes("/tmp/a.jpeg (1080x2400, frame 7)"), None);
         assert_eq!(shot_sizes("/tmp/a (b)/c.jpeg (1080x2400, frame 7, image 540x1200)"), Some(((1080, 2400), (540, 1200))));

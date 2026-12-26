@@ -458,7 +458,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("scene_set", "{...@scene_fields, fold?: object, fold_error?: string}"),
     (
         "scene_describe",
-        r#"{device: string, platform: "ios"|"android", scene_revision: number,
+        r#"{device: string|null, platform: "ios"|"android", scene_revision: number,
             body: {id: string, name: string, source: "published"|"generic", note: string, size_mm: [number], foldable: boolean,
                 hinge_range: [number]|null},
             finish: {choice: string, frame: string, frame_color: string, back: string, back_color: string, note?: string},
@@ -474,7 +474,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "scene_render",
-        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, renderer: string, renderer_note?: string, handed_off?: string, scene_revision: number, progress?: number}",
+        "{width: number, height: number, png?: string, path?: string, device: string|null, body: string, frame: boolean, frame_error?: string, renderer: string, renderer_note?: string, handed_off?: string, scene_revision: number, progress?: number}",
     ),
     (
         "scene_play",
@@ -624,7 +624,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screenshot",
-        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, crop?: {requested: object, shown: object, clipped: boolean, pixels: object, screen: {width: number, height: number}, scale: number, element?: object}, backend_used?: string, fallback_reason?: string}",
+        "{width: number, height: number, png?: string, jpeg?: string, hash?: string, path?: string, format?: string, image_width?: number, image_height?: number, crop?: {requested: object, shown: object, clipped: boolean, pixels: object, screen: {width: number, height: number}, scale: number, element?: object}, backend_used?: string, fallback_reason?: string}",
     ),
     (
         "thumbnail",
@@ -633,8 +633,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "wait_idle",
-        r#"{waited_ms: number, frames: number, first_frame_ms?: number|null, ignored?: [string], width?: number, height?: number, png?: string, path?: string,
-            backend_used?: "native"|"stock", fallback_reason?: string, bundle_id?: string}"#,
+        r#"{waited_ms: number, frames?: number, first_frame_ms?: number|null, ignored?: [string], width?: number, height?: number, png?: string, path?: string,
+            backend_used?: "native"|"stock", fallback_reason?: string, bundle_id?: string, polls?: number, criterion?: string}"#,
     ),
     (
         "frames",
@@ -682,7 +682,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("recording", "object"),
     (
         "recording_events",
-        "{id: string, track: \"events\"|\"logs\"|\"network\"|\"perf\", source?: string, rows: [object], next_cursor: string|null, redacted: boolean}",
+        "{id: string, track: \"events\"|\"logs\"|\"network\"|\"perf\"|\"signposts\", source?: string, rows: [object], next_cursor: string|null, redacted: boolean, warnings?: [string]}",
     ),
     (
         "recording_frame",
@@ -1054,11 +1054,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("reset_keychain", "null"),
     ("memory_warning", "null | {scope: \"device\", backend_used: \"native\", note?: string}"),
     ("notify", "null | {name: string, state: number|null, backend_used: \"native\"}"),
-    // Android's enroll (#2473) answers what it did; every other action null.
+    // Android's enroll (#2473) answers what it did; every action says what it was (#4207).
     (
         "biometric",
-        "null | {enrolled: boolean, finger_id: number, enrolled_before: number, enrolled_count: number, touches: number, \
-         taps: [string], pin_entries: number} | {action: string, face?: boolean, enrolled?: boolean, enrolled_count?: number, enrolled_before?: number, already?: boolean}",
+        "{enrolled: boolean, finger_id: number, enrolled_before: number, enrolled_count: number, touches: number, \
+         taps: [string], pin_entries: number} | {action: string, face?: boolean, finger_id?: number, note?: string, enrolled?: boolean, enrolled_count?: number, enrolled_before?: number, already?: boolean}",
     ),
     // Android intents and app links over adb (#2440).
     (

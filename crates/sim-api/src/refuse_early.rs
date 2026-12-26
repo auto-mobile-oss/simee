@@ -24,7 +24,7 @@ use sim_core::ios_status_bar::StatusBar;
 use sim_core::platform::Platform;
 
 use crate::params::{
-    button, crown_delta, display, need_bool, need_f64, need_str, opt_bool, opt_edge, opt_u64, pencil_samples, pointer_request,
+    button, crown_delta, display, need_bool, need_f64, need_str, opt_bool, opt_edge, opt_u64, pencil_request, pointer_request,
     remote_swipe_samples, scroll_params, str_param, swipe_samples, tap_samples, touch_sample,
 };
 
@@ -107,7 +107,7 @@ const IOS: &[(&str, Early)] = &[
         let (which, _) = screen(p)?;
         carplay_edge(which, opt_edge(p)?)
     }),
-    ("stylus", |p| pencil_samples(p).map(drop)),
+    ("stylus", |p| pencil_request(p).map(drop)),
     ("pointer", |p| pointer_request(p).map(drop)),
     ("vision", |p| vision_command(p).map(drop)),
     ("rotary", |p| crown_delta(p).map(drop)),

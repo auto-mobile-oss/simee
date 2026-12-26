@@ -25,6 +25,7 @@ use sim_core::rotation::{Epoch, Rotation};
 use sim_core::screenshot::{Format, Shape};
 use sim_core::scroll::WheelStopped;
 use sim_core::shot::{Lookup, ShotCache};
+use sim_core::stylus::PenPhase;
 use sim_core::vision::{self, VisionCommand, VisionState};
 use sim_core::worker::Workers;
 use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientation, StateWatch, WatchGesture};
@@ -32,7 +33,7 @@ use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientat
 use crate::ios_logs::{LogPipe, LogSource, LogStreams};
 use crate::params::{
     PointerRequest, button, crown_delta, display, err, image_result, need_bool, need_str, opt_bool, opt_edge, opt_form_factor,
-    opt_orientation, opt_u64, pairs, pencil_samples, pointer_request, remote_swipe_samples, screenshot_result, scroll_params, shot_shape,
+    opt_orientation, opt_u64, pairs, pencil_request, pointer_request, remote_swipe_samples, screenshot_result, scroll_params, shot_shape,
     str_param, strings, swipe_samples, tap_samples, touch_sample,
 };
 use crate::pointer_mark::{self, PointerMark};
@@ -1432,6 +1433,9 @@ struct Input {
     /// boot, and ended (its program with it) on `shutdown`, `erase` or `delete`, on a failure, or
     /// when the idle worker lets go.
     hinge: Reuse<BootKey, sim_coresim::HingeRelay>,
+    /// An iPad's Apple Pencil (`stylus` with pressure, tilt or hover, #4124): its program is started
+    /// on first use and ended as the hinge relay is.
+    pencil: Reuse<BootKey, sim_coresim::Pencil>,
     /// The last read of the device's `dtuhidd` flag (#1177), reused for a couple of seconds.
     dtuhidd: sim_core::dtuhidd::Probe,
     /// Whether the call in hand asked to repair a `dtuhidd` switch before its input (`repair`).
@@ -1787,6 +1791,41 @@ impl Input {
         let Self { set, open, ctx, device, changes, watch, hinge, .. } = self;
         let result = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)
             .and_then(|(device, key)| hinge.with(key, || crate::duo::relay(device), use_it));
+        if result.is_err() {
+            self.device = None;
+            self.watch = None;
+        }
+        result
+    }
+
+    /// Whether the pencil's program holds its tip over or on the screen.
+    fn pencil_near(&self) -> bool {
+        self.pencil.value().is_some_and(|pencil| pencil.tip() != sim_core::pencil::Tip::Away)
+    }
+
+    /// Plays `request` on `screen` with the device's Apple Pencil, started on first use in this boot.
+    fn pencil(&mut self, udid: &str, screen: Touched, request: &sim_core::pencil::Request) -> Result<(), String> {
+        let hold = sim_core::pencil::Hold {
+            grams: request.grams(),
+            tilt: request.tilt.unwrap_or(0.0),
+            azimuth: sim_core::pencil::azimuth(screen.turn),
+        };
+        let Self { set, open, ctx, device, changes, watch, pencil, .. } = self;
+        let result = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid).and_then(|(device, key)| {
+            pencil.with(
+                key,
+                || helpers::pencil(device),
+                |pencil| {
+                    let started = Instant::now();
+                    let mut due = Duration::ZERO;
+                    request.samples.iter().try_for_each(|s| {
+                        due += s.delay;
+                        sleep(due.saturating_sub(started.elapsed()));
+                        pencil.send(screen.on_panel(s.point, None).0, s.phase, hold).map_err(err)
+                    })
+                },
+            )
+        });
         if result.is_err() {
             self.device = None;
             self.watch = None;
@@ -2388,11 +2427,23 @@ fn remember_interface(udid: &str, o: Orientation) {
 /// answers with the bytes encoded before; a miss is captured on the worker and encoded here, so the
 /// worker is free for input meanwhile, then kept. The CarPlay screen is captured and encoded per
 /// call, as before. A scaled or JPEG screenshot (#200) is kept the same way (#5152), beside the
-/// full-size PNG. Raw rows, which cost no encoding and are as big as the screen, are not, nor is one
+/// full-size PNG. Raw rows, which cost no encoding and are as big as the screen, and hashes are not, nor is one
 /// whose pixels another method wants ([`crate::params::shot_frame`]).
 fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
     let (which, shape) = (display(p)?, shot_shape(p)?);
-    if which == duo::Display::CarPlay || shape.format == Format::Raw || crate::params::frame_wanted(p) {
+    // Whether the screen changed: hashed where it is, with no copy, conversion or encode.
+    if which != duo::Display::CarPlay && shape == (Shape { format: Format::Hash, ..Shape::default() }) && !crate::params::frame_wanted(p) {
+        let (stamp, hash, turn) = on_display(s, p, which, |screens, d, device| {
+            let (_, turn) = screens.size_and_turn(device, d)?;
+            let (stamp, hash) = d.content_hash().map_err(err)?;
+            Ok((stamp, hash, turn))
+        })?;
+        let (width, height) = turn.turned((stamp.width, stamp.height));
+        // The same framebuffer shown at another turn is another picture.
+        let text = sim_core::screenshot::hash_text(hash.wrapping_add(turn as u64));
+        return image_result(width, height, (width, height), shape.format, text.into_bytes(), p);
+    }
+    if which == duo::Display::CarPlay || matches!(shape.format, Format::Raw | Format::Hash) || crate::params::frame_wanted(p) {
         return screenshot_result(&capture(s, p)?, p);
     }
     let (looked, turn) = on_display(s, p, which, move |screens, d, device| {
@@ -3423,15 +3474,22 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             sent
         }
         "stylus" => {
-            let samples = pencil_samples(p)?;
-            null(input.run(udid, true, |hid, screen| {
+            let request = pencil_request(p)?;
+            // The screen the touch lands on, and a touch the simulator's own input can make, unless
+            // the pencil is over or on the screen already: that one goes on.
+            let touches = request.touches().filter(|_| !input.pencil_near());
+            let screen = input.run(udid, true, |hid, screen| {
                 let screen = screen.ok_or("no screen size")?;
-                let (size, first) = (screen.size(), samples.first().ok_or("no point to touch")?);
-                if first.phase == sim_core::gesture::Phase::Down {
+                let (size, first) = (screen.size(), request.samples.first().ok_or("no point to touch")?);
+                if matches!(first.phase, PenPhase::Down | PenPhase::Hover) {
                     sim_core::input_check::point_on_screen(first.point.x, first.point.y, size.width, size.height)?;
                 }
-                paced(&samples, |s| hid.pencil(screen.on_panel(s.point, None).0, s.phase).map_err(err))
-            }))
+                if let Some(touches) = &touches {
+                    paced(touches, |s| hid.pencil(screen.on_panel(s.point, None).0, s.phase).map_err(err))?;
+                }
+                Ok(screen)
+            })?;
+            null(if touches.is_some() { Ok(()) } else { input.pencil(udid, screen, &request) })
         }
         "pointer" => pointer_on(input, udid, p),
         "vision" => vision_on(input, udid, p),
@@ -4594,12 +4652,13 @@ fn fold_continuous(s: &mut Session, p: &Value) -> Result<Value, String> {
 }
 
 /// Ends what the device's input worker keeps for the boot before the device stops, is erased or
-/// deleted: the hinge relay (so its program exits on its own) and a held button's pointer mark
+/// deleted: the hinge relay and the Apple Pencil (so their programs exit on their own) and a held button's pointer mark
 /// lock, marked let go (the guest lets go of the button as it stops; an `erase` removes the file).
 fn end_hinge(udid: &str) {
     if !udid.is_empty() {
         let _ = INPUT.run(&udid.to_owned(), |input| {
             input.hinge.clear();
+            input.pencil.clear();
             if let Some(kept) = input.held_mark.take() {
                 kept.release();
             }

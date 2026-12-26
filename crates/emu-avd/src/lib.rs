@@ -20,6 +20,7 @@ pub mod gpu;
 mod ini;
 pub mod init_wait;
 pub mod private;
+pub mod ramdisk_props;
 pub mod sdk_device;
 pub mod slow_guest;
 pub mod stock_scan;
@@ -28,6 +29,7 @@ pub mod system_ca;
 pub mod testing;
 pub mod unmodified;
 pub mod vendor_fix;
+pub mod watch_adb;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
