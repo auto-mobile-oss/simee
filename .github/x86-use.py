@@ -286,6 +286,10 @@ class Use:
             time.sleep(0.05)
         text = self.log.read_text(errors="replace")
         line = next((x.strip() for x in text.splitlines() if "guest CPU" in x), "no line about the CPU")
+        if over := re.search(r"emu: gfxstream renderer.*passed over.*", text):
+            sys.exit(f"{name}: another renderer than the one this build pins: {over[0][:400]}")
+        if found := re.search(r"emu: gfxstream renderer from \S+", text):
+            self.note(arm, "Host: renderer", found[0])
         held = []
         for pid in children(self.emu.pid) if self.emu.poll() is None else ():
             for fd in Path(f"/proc/{pid}/fd").glob("*"):

@@ -232,7 +232,10 @@ jobs:
         run: |
           EMU_X86_BOARD=qemu bins/emu -provision 36 -tag default -abi x86_64 -accel off
           bins/emu -create-avd bench -sysdir system-images/android-36/default/x86_64 -no-golden -cores 4 -memory 2048 -lcd 720x1280@320
-          bins/emu -provision-renderer
+          # Each build's own: one that lacks the release it pins falls back to another renderer and says so only in its log.
+          for emu in bins/emu bins/emu-*; do
+            case $emu in *.board | *'*') ;; *) "$emu" -provision-renderer ;; esac
+          done
           # simee dexes its programs for the device, `observe`'s reader among them, on the host.
           bins/emu -provision-package 'build-tools;36.0.0'
           bins/emu -provision-package 'platforms;android-36'
