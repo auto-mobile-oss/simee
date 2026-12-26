@@ -33,7 +33,7 @@ mkdir -p "$out/classes" "$out/stubs" "$out/lib/$abi"
   # start.c without the NDK: empty libraries with the names of Android's have the device's linker load those.
   link=("${CLANG:-clang}" "${target[@]}" -O2 -fPIC -shared -nostdlib -fuse-ld=lld "-Wl,-z,max-page-size=16384")
   for name in c dl; do "${link[@]}" -Wl,-soname,"lib$name.so" -x c /dev/null -o "$out/stubs/lib$name.so"; done
-  "${link[@]}" -std=c11 -Wall -Wextra -Werror -fno-builtin -fno-strict-aliasing -fvisibility=hidden -Wl,-soname,libstart.so \
+  "${link[@]}" -std=c11 -Wall -Wextra -Werror -ffreestanding -nostdlibinc -fno-strict-aliasing -fvisibility=hidden -Wl,-soname,libstart.so \
     "$here/start.c" -Wl,--no-as-needed "$out/stubs/libc.so" "$out/stubs/libdl.so" -o "$out/lib/$abi/libstart.so"
   javac -Xlint:-options --release 8 -cp "$jar" -d "$out/classes" "$here"/src/dev/simee/soak/*.java
   "$tools/aapt2" link -o "$out/base.apk" --manifest "$here/AndroidManifest.xml" -A "$here/assets" -I "$jar"
