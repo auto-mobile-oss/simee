@@ -913,13 +913,13 @@ fn status_bar_native_and_stock_agree_on_ios() {
     }
     call("clear_status_bar", "native", json!({}));
     let opened = ["native", "stock"].map(|backend| {
-        let mut r = call("open_url", backend, json!({"url": "prefs:root=General"}));
+        let mut r = call("open_url", backend, json!({"url": "calshow:0"}));
         assert_eq!(r["backend_used"], backend);
         r["backend_used"].take();
         r
     });
     assert_eq!(opened[0], opened[1]);
-    call("terminate", "", json!({"bundle_id": "com.apple.Preferences"}));
+    call("terminate", "", json!({"bundle_id": "com.apple.mobilecal"}));
 }
 
 /// `launch`, `terminate`, `uninstall` and `install` answer alike by both paths (#2451): a running Settings
