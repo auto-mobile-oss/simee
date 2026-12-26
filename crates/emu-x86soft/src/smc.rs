@@ -31,8 +31,9 @@ impl Code<'_> {
     /// A device stored there, and nobody has told the guest yet. The length may be the guest's.
     pub fn ram_written(&self, at: u64, len: u64) {
         let stored = |at, len| {
-            self.store(at, len, || ());
-            // Also when this one found no block: another store may have taken it away just now, and still wait for a vCPU that is in it.
+            // Not waited for by its `Removed`, but by the cache's count, which has these blocks too. So it also waits when it found none:
+            // another store may have taken them away just now, and still wait for a vCPU that is in one.
+            let _ = self.store(at, len, || ());
             self.translator.cache.settle(&self.inner.grace, None, &|c| self.poke(c));
         };
         // Nearly every one is a few bytes of RAM without code: two looks at the page's marks, and no lock or list.
