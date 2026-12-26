@@ -233,6 +233,7 @@ class Soak:
         self.installed = False
         self.kept = None
         self.apps = []
+        self.settings = None
         self.asked = 0
         self.seen = {}
         self.planted, self.logcat_by = False, None
@@ -622,8 +623,12 @@ class Soak:
                 width, height = shape(self.shell("dumpsys window displays")) or (540, 960)
                 x, low, high = width // 2, height * 3 // 4, height // 4
                 self.shell(f"for i in 1 2; do input swipe {x} {low} {x} {high} 150; input swipe {x} {high} {x} {low} 150; done")
-                if package == "com.android.settings":
+                if component == self.settings:
                     ok, note = self.drawn(note)
+            elif "Error type 3" in note and component in self.apps and component not in self.listed():
+                # Live TV on Google TV turns its own entry off once it ran.
+                self.apps.remove(component)
+                ok, note = None, "it is no longer among the image's apps"
             self.shell(f"input keyevent KEYCODE_HOME; am force-stop {package}")
             return ok, f"{component}: {note}"
 
@@ -645,18 +650,23 @@ class Soak:
         shot.rename(self.path(f"blank-{self.round}.png"))
         return False, "the screen has one color"
 
+    def listed(self):
+        """The apps that the image shows, a phone's and a television's."""
+        query = "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category."
+        return components("\n".join(self.shell(query + c) for c in ("LAUNCHER", "LEANBACK_LAUNCHER")))
+
     def find_apps(self):
-        for category in ("LAUNCHER", "LEANBACK_LAUNCHER"):
-            query = f"cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.{category}"
-            self.until = min(time.monotonic() + 60 * self.slow, self.work_end)
-            try:
-                self.apps = components(self.shell(query))
-            except Late:
-                pass
-            if self.apps:
-                break
-        # Settings is there on every image, and its lists scroll.
-        self.apps = [a for a in self.apps if not a.startswith("com.android.settings/")]
+        """Settings is there on every image, and its lists scroll; a television's has a name of its own."""
+        self.until = min(time.monotonic() + 60 * self.slow, self.work_end)
+        try:
+            if self.settings is None:
+                usual = "com.android.settings/.Settings"
+                has = components(self.shell("cmd package resolve-activity --brief -a android.settings.SETTINGS"))
+                self.settings = usual if not has or has[0].startswith("com.android.settings/") else has[0]
+            self.apps = self.listed()
+        except Late:
+            pass
+        self.apps = [a for a in self.apps if a.partition("/")[0] != (self.settings or "").partition("/")[0]]
 
     def install(self):
         def do():
@@ -954,7 +964,7 @@ class Soak:
         if not self.apps:
             self.find_apps()
         at = (self.round - 1) * 2 % max(len(self.apps), 1)
-        came = [self.launch("com.android.settings/.Settings")]
+        came = [self.launch(self.settings or "com.android.settings/.Settings")]
         came += [self.launch(c) for c in (self.apps * 2)[at : at + min(2, len(self.apps))]]
         came.append(self.install())
         if self.installed and not self.planted:
@@ -1019,7 +1029,8 @@ class Soak:
         """A start that has to give a device which launches an app and has its files, and a clean stop."""
         self.round = self.rounds + 1
         self.start()
-        self.launch("com.android.settings/.Settings")
+        self.find_apps()
+        self.launch(self.settings or "com.android.settings/.Settings")
         self.files()
         self.collect()
         if last or self.round % 10 == 0:
