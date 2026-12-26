@@ -1,0 +1,196 @@
+{
+ "benchmark": "x86-use-work",
+ "args": "work",
+ "note": "qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held; soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held; soft-copies: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held. The disk of the second boots: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it. The builds: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28 copies = 8e9917b36b86864af40f7126645dbec59caa2483",
+ "host_start": {
+  "date": "2026-12-26T17:47:29Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "kvm": false,
+  "load1": 2.88,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "1e3f31597"
+ },
+ "host_end": {
+  "date": "2026-12-26T18:35:09Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "kvm": false,
+  "load1": 2.09,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "1e3f31597"
+ },
+ "record": {
+  "bench": "x86-use-work",
+  "bench_version": "x86-use.py@b0353b94be93",
+  "rounds": 3,
+  "args": "work",
+  "date": "2026-12-26T17:47:29Z",
+  "commit": "1e3f31597",
+  "model": "x86_64",
+  "chip": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "cores": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "kvm": false,
+  "load1_start": 2.88,
+  "load1_end": 2.09,
+  "load_source": "loadavg",
+  "thermal_start": "unavailable",
+  "thermal_end": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "steal: 3.42 % of the CPU time of a boot, over 1.0 %",
+  "load": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": false,
+  "not_publishable": [
+   "the quiet gate did not run (steal: 3.42 % of the CPU time of a boot, over 1.0 %)"
+  ],
+  "noisy": []
+ },
+ "arms": [
+  "qemu",
+  "soft",
+  "soft-copies"
+ ],
+ "medians": {
+  "qemu": {
+   "integer: a bytecode interpreter's step, ns": 13.858
+  },
+  "soft": {
+   "integer: a bytecode interpreter's step, ns": 91.003
+  },
+  "soft-copies": {
+   "integer: a bytecode interpreter's step, ns": 84.821
+  }
+ },
+ "spread": {
+  "qemu": {
+   "integer: a bytecode interpreter's step, ns": {
+    "n": 3,
+    "p50": 13.858,
+    "p95": 16.9945,
+    "iqr": 1.7530000000000001,
+    "stddev": 2.01815518068689,
+    "rel_iqr": 0.12649733006205802,
+    "budget": 0.15,
+    "noisy": false
+   }
+  },
+  "soft": {
+   "integer: a bytecode interpreter's step, ns": {
+    "n": 3,
+    "p50": 91.003,
+    "p95": 92.695,
+    "iqr": 2.0785000000000053,
+    "stddev": 2.081657112334624,
+    "rel_iqr": 0.022839906376712914,
+    "budget": 0.15,
+    "noisy": false
+   }
+  },
+  "soft-copies": {
+   "integer: a bytecode interpreter's step, ns": {
+    "n": 3,
+    "p50": 84.821,
+    "p95": 85.6733,
+    "iqr": 0.972999999999999,
+    "stddev": 0.9731157861905906,
+    "rel_iqr": 0.011471215854564306,
+    "budget": 0.15,
+    "noisy": false
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "qemu",
+   "metric": "integer: a bytecode interpreter's step, ns",
+   "value": 17.343,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "qemu",
+   "metric": "integer: a bytecode interpreter's step, ns",
+   "value": 13.858,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "qemu",
+   "metric": "integer: a bytecode interpreter's step, ns",
+   "value": 13.837,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft",
+   "metric": "integer: a bytecode interpreter's step, ns",
+   "value": 91.003,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft",
+   "metric": "integer: a bytecode interpreter's step, ns",
+   "value": 92.883,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft",
+   "metric": "integer: a bytecode interpreter's step, ns",
+   "value": 88.726,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft-copies",
+   "metric": "integer: a bytecode interpreter's step, ns",
+   "value": 84.821,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft-copies",
+   "metric": "integer: a bytecode interpreter's step, ns",
+   "value": 83.822,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft-copies",
+   "metric": "integer: a bytecode interpreter's step, ns",
+   "value": 85.768,
+   "load1": null
+  }
+ ]
+}

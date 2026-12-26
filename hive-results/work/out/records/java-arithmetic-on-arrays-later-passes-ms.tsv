@@ -1,0 +1,9 @@
+1	qemu	java: arithmetic on arrays, later passes, ms	26.79064	
+2	qemu	java: arithmetic on arrays, later passes, ms	34.016017	
+3	qemu	java: arithmetic on arrays, later passes, ms	26.393686	
+1	soft	java: arithmetic on arrays, later passes, ms	9.086964	
+2	soft	java: arithmetic on arrays, later passes, ms	12.167645	
+3	soft	java: arithmetic on arrays, later passes, ms	5.305583	
+1	soft-copies	java: arithmetic on arrays, later passes, ms	5.292591	
+2	soft-copies	java: arithmetic on arrays, later passes, ms	5.297031	
+3	soft-copies	java: arithmetic on arrays, later passes, ms	8.735177	

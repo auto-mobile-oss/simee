@@ -1,0 +1,9 @@
+1	qemu	floating point: SSE matrix product, a multiply-add, ns	15.875	
+2	qemu	floating point: SSE matrix product, a multiply-add, ns	15.915	
+3	qemu	floating point: SSE matrix product, a multiply-add, ns	15.253	
+1	soft	floating point: SSE matrix product, a multiply-add, ns	0.422	
+2	soft	floating point: SSE matrix product, a multiply-add, ns	0.522	
+3	soft	floating point: SSE matrix product, a multiply-add, ns	0.429	
+1	soft-copies	floating point: SSE matrix product, a multiply-add, ns	0.389	
+2	soft-copies	floating point: SSE matrix product, a multiply-add, ns	0.384	
+3	soft-copies	floating point: SSE matrix product, a multiply-add, ns	0.646	

@@ -1,0 +1,9 @@
+1	qemu	adb pull, MiB/s	56.91244391234886	
+2	qemu	adb pull, MiB/s	60.965620885290875	
+3	qemu	adb pull, MiB/s	76.23089281156905	
+1	soft	adb pull, MiB/s	102.71845613957048	
+2	soft	adb pull, MiB/s	105.29137425130922	
+3	soft	adb pull, MiB/s	122.50096054621	
+1	soft-copies	adb pull, MiB/s	93.08515175740204	
+2	soft-copies	adb pull, MiB/s	94.76760959436206	
+3	soft-copies	adb pull, MiB/s	77.67864609673603	

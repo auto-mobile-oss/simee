@@ -1,0 +1,9 @@
+1	qemu	kernel: fork and exec of true, ns	268973911.0	
+2	qemu	kernel: fork and exec of true, ns	145788688.0	
+3	qemu	kernel: fork and exec of true, ns	141943162.0	
+1	soft	kernel: fork and exec of true, ns	213647756.0	
+2	soft	kernel: fork and exec of true, ns	145793283.0	
+3	soft	kernel: fork and exec of true, ns	154245811.0	
+1	soft-copies	kernel: fork and exec of true, ns	115089064.0	
+2	soft-copies	kernel: fork and exec of true, ns	128079032.0	
+3	soft-copies	kernel: fork and exec of true, ns	193220698.0	

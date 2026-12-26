@@ -1,0 +1,9 @@
+1	qemu	integer: a SHA-256 round in C, ns	11.506	
+2	qemu	integer: a SHA-256 round in C, ns	10.988	
+3	qemu	integer: a SHA-256 round in C, ns	8.039	
+1	soft	integer: a SHA-256 round in C, ns	6.21	
+2	soft	integer: a SHA-256 round in C, ns	7.808	
+3	soft	integer: a SHA-256 round in C, ns	7.372	
+1	soft-copies	integer: a SHA-256 round in C, ns	6.503	
+2	soft-copies	integer: a SHA-256 round in C, ns	6.069	
+3	soft-copies	integer: a SHA-256 round in C, ns	6.155	

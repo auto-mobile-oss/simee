@@ -1,0 +1,39 @@
+{
+ "bench": "x86-use-work",
+ "bench_version": "x86-use.py@b0353b94be93",
+ "rounds": 3,
+ "args": "work",
+ "date": "2026-12-26T17:47:29Z",
+ "commit": "1e3f31597",
+ "model": "x86_64",
+ "chip": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+ "cores": 4,
+ "cores_physical": 4,
+ "mem_gb": 7.8,
+ "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+ "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+ "kvm": false,
+ "load1_start": 2.88,
+ "load1_end": 2.09,
+ "load_source": "loadavg",
+ "thermal_start": "unavailable",
+ "thermal_end": "unavailable",
+ "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+ "power_start": "unknown",
+ "power_end": "unknown",
+ "laptop": false,
+ "quiet_gate": "steal: 3.42 % of the CPU time of a boot, over 1.0 %",
+ "load": null,
+ "memory_start": {},
+ "memory_end": {},
+ "publishable": false,
+ "not_publishable": [
+  "the quiet gate did not run (steal: 3.42 % of the CPU time of a boot, over 1.0 %)",
+  "noisy: dex2oat: the launcher to `speed`, s (qemu) IQR/p50 0.11 over its budget 0.10; dex2oat: the launcher to `speed`, s (soft) IQR/p50 0.20 over its budget 0.10; dex2oat: the launcher to `speed`, s (soft-copies) IQR/p50 0.31 over its budget 0.10"
+ ],
+ "noisy": [
+  "dex2oat: the launcher to `speed`, s (qemu) IQR/p50 0.11 over its budget 0.10",
+  "dex2oat: the launcher to `speed`, s (soft) IQR/p50 0.20 over its budget 0.10",
+  "dex2oat: the launcher to `speed`, s (soft-copies) IQR/p50 0.31 over its budget 0.10"
+ ]
+}

@@ -1,0 +1,200 @@
+{
+ "benchmark": "x86-use-work",
+ "args": "work",
+ "note": "qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held; soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held; soft-copies: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held. The disk of the second boots: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it. The builds: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28 copies = 8e9917b36b86864af40f7126645dbec59caa2483",
+ "host_start": {
+  "date": "2026-12-26T17:47:29Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "kvm": false,
+  "load1": 2.88,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "1e3f31597"
+ },
+ "host_end": {
+  "date": "2026-12-26T18:35:09Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "kvm": false,
+  "load1": 2.09,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "1e3f31597"
+ },
+ "record": {
+  "bench": "x86-use-work",
+  "bench_version": "x86-use.py@b0353b94be93",
+  "rounds": 3,
+  "args": "work",
+  "date": "2026-12-26T17:47:29Z",
+  "commit": "1e3f31597",
+  "model": "x86_64",
+  "chip": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+  "cores": 4,
+  "cores_physical": 4,
+  "mem_gb": 7.8,
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "kvm": false,
+  "load1_start": 2.88,
+  "load1_end": 2.09,
+  "load_source": "loadavg",
+  "thermal_start": "unavailable",
+  "thermal_end": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "steal: 3.42 % of the CPU time of a boot, over 1.0 %",
+  "load": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": false,
+  "not_publishable": [
+   "the quiet gate did not run (steal: 3.42 % of the CPU time of a boot, over 1.0 %)",
+   "noisy: floating point: libm's sin, exp and pow, ns (qemu) IQR/p50 0.28 over its budget 0.15; floating point: libm's sin, exp and pow, ns (soft) IQR/p50 0.18 over its budget 0.15"
+  ],
+  "noisy": [
+   "floating point: libm's sin, exp and pow, ns (qemu) IQR/p50 0.28 over its budget 0.15",
+   "floating point: libm's sin, exp and pow, ns (soft) IQR/p50 0.18 over its budget 0.15"
+  ]
+ },
+ "arms": [
+  "qemu",
+  "soft",
+  "soft-copies"
+ ],
+ "medians": {
+  "qemu": {
+   "floating point: libm's sin, exp and pow, ns": 1468.888
+  },
+  "soft": {
+   "floating point: libm's sin, exp and pow, ns": 132.988
+  },
+  "soft-copies": {
+   "floating point: libm's sin, exp and pow, ns": 119.297
+  }
+ },
+ "spread": {
+  "qemu": {
+   "floating point: libm's sin, exp and pow, ns": {
+    "n": 3,
+    "p50": 1468.888,
+    "p95": 1965.1597,
+    "iqr": 416.5004999999999,
+    "stddev": 423.7213636959238,
+    "rel_iqr": 0.2835481670488151,
+    "budget": 0.15,
+    "noisy": true
+   }
+  },
+  "soft": {
+   "floating point: libm's sin, exp and pow, ns": {
+    "n": 3,
+    "p50": 132.988,
+    "p95": 168.41559999999998,
+    "iqr": 23.555500000000023,
+    "stddev": 25.261917405454405,
+    "rel_iqr": 0.1771250037597379,
+    "budget": 0.15,
+    "noisy": true
+   }
+  },
+  "soft-copies": {
+   "floating point: libm's sin, exp and pow, ns": {
+    "n": 3,
+    "p50": 119.297,
+    "p95": 120.60560000000001,
+    "iqr": 1.1659999999999968,
+    "stddev": 1.1777962472346437,
+    "rel_iqr": 0.009773925580693536,
+    "budget": 0.15,
+    "noisy": false
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "qemu",
+   "metric": "floating point: libm's sin, exp and pow, ns",
+   "value": 1468.888,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "qemu",
+   "metric": "floating point: libm's sin, exp and pow, ns",
+   "value": 2020.301,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "qemu",
+   "metric": "floating point: libm's sin, exp and pow, ns",
+   "value": 1187.3,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft",
+   "metric": "floating point: libm's sin, exp and pow, ns",
+   "value": 132.988,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft",
+   "metric": "floating point: libm's sin, exp and pow, ns",
+   "value": 172.352,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft",
+   "metric": "floating point: libm's sin, exp and pow, ns",
+   "value": 125.241,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft-copies",
+   "metric": "floating point: libm's sin, exp and pow, ns",
+   "value": 118.419,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft-copies",
+   "metric": "floating point: libm's sin, exp and pow, ns",
+   "value": 119.297,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft-copies",
+   "metric": "floating point: libm's sin, exp and pow, ns",
+   "value": 120.751,
+   "load1": null
+  }
+ ]
+}

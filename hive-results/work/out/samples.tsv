@@ -1,0 +1,660 @@
+1	qemu	from a completed boot until it uses less than a core, s	85.8354211740002
+1	qemu	adb shell echo, ms	124.12690600012866
+1	qemu	adb shell getprop, ms	235.8585919998859
+1	qemu	adb shell pm list packages, ms	462.8357810001944
+1	qemu	adb shell am start, ms	804.513734000011
+1	qemu	adb shell dumpsys activity, ms	598.1688659999236
+1	qemu	adb push, MiB/s	37.42094669334127
+1	qemu	adb pull, MiB/s	56.91244391234886
+1	qemu	a shell loop of 100,000, ms	7792.559248000089
+1	qemu	4 md5 of 64 MiB at once, ms	2290.2694079998582
+1	qemu	integer: xorshift and multiply, ns	2.638
+1	qemu	integer: the same on 4 threads, ns	3.797
+1	qemu	integer: 64 bit division, ns	16.368
+1	qemu	integer: quicksort, an element, ns	259.485
+1	qemu	integer: libc's qsort, an element, ns	781.321
+1	qemu	integer: a call and return, ns	11.892
+1	qemu	integer: a call through a table, ns	17.871
+1	qemu	integer: a bytecode interpreter's step, ns	17.343
+1	qemu	integer: a bytecode step, operations 32 bytes apart, ns	12.772
+1	qemu	strings: repe cmpsw of 16 characters, ns	180.668
+1	qemu	strings: the same in a loop, ns	391.471
+1	qemu	integer: a SHA-256 round in C, ns	11.506
+1	qemu	floating point: scalar, a step of an orbit, ns	116.516
+1	qemu	floating point: SSE matrix product, a multiply-add, ns	15.875
+1	qemu	floating point: the same on 4 threads, ns	34.323
+1	qemu	floating point: libm's sin, exp and pow, ns	1468.888
+1	qemu	memory: copy 32 MiB, a KiB, ns	664.864
+1	qemu	memory: copy 4 KiB, a KiB, ns	599.118
+1	qemu	memory: copy 64 bytes, ns	83.535
+1	qemu	memory: set 32 MiB, a KiB, ns	197.782
+1	qemu	memory: strlen and strchr of 1 KiB, ns	7991.304
+1	qemu	kernel: a system call, ns	601.654
+1	qemu	kernel: clock_gettime, ns	140.314
+1	qemu	kernel: a byte through a pipe to a process and back, ns	711455.938
+1	qemu	kernel: a page fault, new page, ns	21948.332
+1	qemu	kernel: mprotect twice, ns	42286.642
+1	qemu	kernel: fork and exit, ns	32727358.667
+1	qemu	kernel: fork and exec of true, ns	268973911.0
+1	qemu	threads: an atomic add, alone, ns	21.064
+1	qemu	threads: an atomic add, 4 at once, ns	142.008
+1	qemu	threads: a mutex, 4 at once, ns	1589.506
+1	qemu	memory: a random load in 256 KiB, ns	24.442
+1	qemu	memory: a random load in 4 MiB, ns	134.457
+1	qemu	memory: a random load in 64 MiB, ns	295.211
+1	qemu	new code: dlopen, ms	28.658
+1	qemu	new code: first run, a function, ns	182237.5
+1	qemu	new code: second run, ns	66549.4
+1	qemu	new code: later runs, ns	1575.7
+1	qemu	new code: dlopen, ms	7.647
+1	qemu	new code: first run, a function, ns	2392.3
+1	qemu	new code: second run, ns	1518.1
+1	qemu	new code: later runs, ns	1496.2
+1	qemu	new code: dlopen, ms	8.043
+1	qemu	new code: first run, a function, ns	2164.1
+1	qemu	new code: second run, ns	5045.3
+1	qemu	new code: later runs, ns	1481.4
+1	qemu	java: hash maps and strings, first pass, ms	101.829585
+1	qemu	java: hash maps and strings, later passes, ms	37.72213
+1	qemu	java: sorting strings, first pass, ms	62.289511
+1	qemu	java: sorting strings, later passes, ms	67.891374
+1	qemu	java: arithmetic on arrays, first pass, ms	76.75474
+1	qemu	java: arithmetic on arrays, later passes, ms	26.79064
+1	qemu	java: allocating trees, first pass, ms	44.152702
+1	qemu	java: allocating trees, later passes, ms	14.634155
+1	qemu	adb install of a 4 MB app, s	2.2046398939996834
+1	qemu	adb install of a 39 MB app, s	2.9157657345001553
+1	qemu	dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s	5.565823466999973
+1	qemu	dex2oat: the launcher to `speed`, s	35.54949242600014
+1	qemu	the guest's clock against the host's, %	99.91562008610973
+1	qemu	the host's own other guests took, s of CPU	29.49000000000001
+1	qemu	to stop, s	10.49793488100022
+1	soft	from a completed boot until it uses less than a core, s	40.31678522300035
+1	soft	adb shell echo, ms	151.84212799977104
+1	soft	adb shell getprop, ms	225.20753799972226
+1	soft	adb shell pm list packages, ms	461.76879500035284
+1	soft	adb shell am start, ms	830.9349370001655
+1	soft	adb shell dumpsys activity, ms	498.9524039997377
+1	soft	adb push, MiB/s	52.088092942172906
+1	soft	adb pull, MiB/s	102.71845613957048
+1	soft	a shell loop of 100,000, ms	3432.3340450000615
+1	soft	4 md5 of 64 MiB at once, ms	1358.7578719998419
+1	soft	integer: xorshift and multiply, ns	1.706
+1	soft	integer: the same on 4 threads, ns	2.169
+1	soft	integer: 64 bit division, ns	9.005
+1	soft	integer: quicksort, an element, ns	132.405
+1	soft	integer: libc's qsort, an element, ns	452.615
+1	soft	integer: a call and return, ns	5.26
+1	soft	integer: a call through a table, ns	9.418
+1	soft	integer: a bytecode interpreter's step, ns	91.003
+1	soft	integer: a bytecode step, operations 32 bytes apart, ns	16.368
+1	soft	strings: repe cmpsw of 16 characters, ns	39.584
+1	soft	strings: the same in a loop, ns	96.101
+1	soft	integer: a SHA-256 round in C, ns	6.21
+1	soft	floating point: scalar, a step of an orbit, ns	15.441
+1	soft	floating point: SSE matrix product, a multiply-add, ns	0.422
+1	soft	floating point: the same on 4 threads, ns	0.733
+1	soft	floating point: libm's sin, exp and pow, ns	132.988
+1	soft	memory: copy 32 MiB, a KiB, ns	437.262
+1	soft	memory: copy 4 KiB, a KiB, ns	205.567
+1	soft	memory: copy 64 bytes, ns	28.054
+1	soft	memory: set 32 MiB, a KiB, ns	115.217
+1	soft	memory: strlen and strchr of 1 KiB, ns	2332.144
+1	soft	kernel: a system call, ns	382.502
+1	soft	kernel: clock_gettime, ns	104.007
+1	soft	kernel: a byte through a pipe to a process and back, ns	154281.094
+1	soft	kernel: a page fault, new page, ns	14988.516
+1	soft	kernel: mprotect twice, ns	16689.376
+1	soft	kernel: fork and exit, ns	12769056.571
+1	soft	kernel: fork and exec of true, ns	213647756.0
+1	soft	threads: an atomic add, alone, ns	7.526
+1	soft	threads: an atomic add, 4 at once, ns	63.913
+1	soft	threads: a mutex, 4 at once, ns	494.66
+1	soft	memory: a random load in 256 KiB, ns	19.6
+1	soft	memory: a random load in 4 MiB, ns	121.77
+1	soft	memory: a random load in 64 MiB, ns	393.03
+1	soft	new code: dlopen, ms	21.737
+1	soft	new code: first run, a function, ns	29645.2
+1	soft	new code: second run, ns	17629.5
+1	soft	new code: later runs, ns	1230.3
+1	soft	new code: dlopen, ms	2.785
+1	soft	new code: first run, a function, ns	35145.6
+1	soft	new code: second run, ns	17878.3
+1	soft	new code: later runs, ns	960.2
+1	soft	new code: dlopen, ms	4.117
+1	soft	new code: first run, a function, ns	35140.5
+1	soft	new code: second run, ns	15962.5
+1	soft	new code: later runs, ns	987.1
+1	soft	java: hash maps and strings, first pass, ms	200.775566
+1	soft	java: hash maps and strings, later passes, ms	49.137283
+1	soft	java: sorting strings, first pass, ms	75.017
+1	soft	java: sorting strings, later passes, ms	57.585071
+1	soft	java: arithmetic on arrays, first pass, ms	68.80053
+1	soft	java: arithmetic on arrays, later passes, ms	9.086964
+1	soft	java: allocating trees, first pass, ms	47.973138
+1	soft	java: allocating trees, later passes, ms	17.872813
+1	soft	adb install of a 4 MB app, s	2.1880457700003717
+1	soft	adb install of a 39 MB app, s	2.506827195999904
+1	soft	dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s	5.292655274000026
+1	soft	dex2oat: the launcher to `speed`, s	23.644555798000056
+1	soft	the guest's clock against the host's, %	99.94452161632239
+1	soft	the host's own other guests took, s of CPU	36.53
+1	soft	to stop, s	0.21760402300014903
+1	soft	all vCPUs' counters at the end of oft-1: blocks, thousands	9162.55
+1	soft	all vCPUs' counters at the end of oft-1: lookups, thousands	67654.706
+1	soft	all vCPUs' counters at the end of oft-1: entries, thousands	127493.597
+1	soft-copies	from a completed boot until it uses less than a core, s	45.369766118999905
+1	soft-copies	adb shell echo, ms	123.30233049988237
+1	soft-copies	adb shell getprop, ms	219.26699999994526
+1	soft-copies	adb shell pm list packages, ms	396.5667089996714
+1	soft-copies	adb shell am start, ms	644.8035549997257
+1	soft-copies	adb shell dumpsys activity, ms	392.39576899990425
+1	soft-copies	adb push, MiB/s	63.50302778117497
+1	soft-copies	adb pull, MiB/s	93.08515175740204
+1	soft-copies	a shell loop of 100,000, ms	3009.3305230002443
+1	soft-copies	4 md5 of 64 MiB at once, ms	1303.012919000139
+1	soft-copies	integer: xorshift and multiply, ns	1.878
+1	soft-copies	integer: the same on 4 threads, ns	2.016
+1	soft-copies	integer: 64 bit division, ns	8.574
+1	soft-copies	integer: quicksort, an element, ns	125.303
+1	soft-copies	integer: libc's qsort, an element, ns	410.287
+1	soft-copies	integer: a call and return, ns	4.929
+1	soft-copies	integer: a call through a table, ns	9.334
+1	soft-copies	integer: a bytecode interpreter's step, ns	84.821
+1	soft-copies	integer: a bytecode step, operations 32 bytes apart, ns	14.801
+1	soft-copies	strings: repe cmpsw of 16 characters, ns	33.325
+1	soft-copies	strings: the same in a loop, ns	96.011
+1	soft-copies	integer: a SHA-256 round in C, ns	6.503
+1	soft-copies	floating point: scalar, a step of an orbit, ns	15.234
+1	soft-copies	floating point: SSE matrix product, a multiply-add, ns	0.389
+1	soft-copies	floating point: the same on 4 threads, ns	0.488
+1	soft-copies	floating point: libm's sin, exp and pow, ns	118.419
+1	soft-copies	memory: copy 32 MiB, a KiB, ns	381.413
+1	soft-copies	memory: copy 4 KiB, a KiB, ns	213.319
+1	soft-copies	memory: copy 64 bytes, ns	26.316
+1	soft-copies	memory: set 32 MiB, a KiB, ns	94.966
+1	soft-copies	memory: strlen and strchr of 1 KiB, ns	2238.334
+1	soft-copies	kernel: a system call, ns	331.009
+1	soft-copies	kernel: clock_gettime, ns	81.723
+1	soft-copies	kernel: a byte through a pipe to a process and back, ns	185428.118
+1	soft-copies	kernel: a page fault, new page, ns	12065.801
+1	soft-copies	kernel: mprotect twice, ns	11419.475
+1	soft-copies	kernel: fork and exit, ns	20486779.833
+1	soft-copies	kernel: fork and exec of true, ns	115089064.0
+1	soft-copies	threads: an atomic add, alone, ns	7.314
+1	soft-copies	threads: an atomic add, 4 at once, ns	59.924
+1	soft-copies	threads: a mutex, 4 at once, ns	379.702
+1	soft-copies	memory: a random load in 256 KiB, ns	13.755
+1	soft-copies	memory: a random load in 4 MiB, ns	99.708
+1	soft-copies	memory: a random load in 64 MiB, ns	228.909
+1	soft-copies	new code: dlopen, ms	15.318
+1	soft-copies	new code: first run, a function, ns	36859.5
+1	soft-copies	new code: second run, ns	14136.0
+1	soft-copies	new code: later runs, ns	680.5
+1	soft-copies	new code: dlopen, ms	2.301
+1	soft-copies	new code: first run, a function, ns	17287.2
+1	soft-copies	new code: second run, ns	8267.6
+1	soft-copies	new code: later runs, ns	703.4
+1	soft-copies	new code: dlopen, ms	2.394
+1	soft-copies	new code: first run, a function, ns	29326.4
+1	soft-copies	new code: second run, ns	11033.5
+1	soft-copies	new code: later runs, ns	943.4
+1	soft-copies	java: hash maps and strings, first pass, ms	90.658915
+1	soft-copies	java: hash maps and strings, later passes, ms	23.158554
+1	soft-copies	java: sorting strings, first pass, ms	58.473434
+1	soft-copies	java: sorting strings, later passes, ms	33.166896
+1	soft-copies	java: arithmetic on arrays, first pass, ms	53.333883
+1	soft-copies	java: arithmetic on arrays, later passes, ms	5.292591
+1	soft-copies	java: allocating trees, first pass, ms	31.691712
+1	soft-copies	java: allocating trees, later passes, ms	9.520614
+1	soft-copies	adb install of a 4 MB app, s	1.2846107099999244
+1	soft-copies	adb install of a 39 MB app, s	2.031570431999853
+1	soft-copies	dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s	3.7483107279999786
+1	soft-copies	dex2oat: the launcher to `speed`, s	15.629095666000012
+1	soft-copies	the guest's clock against the host's, %	99.92130673545248
+1	soft-copies	the host's own other guests took, s of CPU	6.479999999999961
+1	soft-copies	to stop, s	0.16912437900009536
+1	soft-copies	all vCPUs' counters at the end of ies-1: blocks, thousands	9109.649
+1	soft-copies	all vCPUs' counters at the end of ies-1: copied, thousands	4345.741
+1	soft-copies	all vCPUs' counters at the end of ies-1: lookups, thousands	61702.892
+1	soft-copies	all vCPUs' counters at the end of ies-1: entries, thousands	121138.94
+2	soft	from a completed boot until it uses less than a core, s	40.36288873600006
+2	soft	adb shell echo, ms	168.2385005001379
+2	soft	adb shell getprop, ms	321.84130049995474
+2	soft	adb shell pm list packages, ms	563.1846730002508
+2	soft	adb shell am start, ms	719.0618610002275
+2	soft	adb shell dumpsys activity, ms	464.2732390002493
+2	soft	adb push, MiB/s	54.90995485952289
+2	soft	adb pull, MiB/s	105.29137425130922
+2	soft	a shell loop of 100,000, ms	3750.9995519999393
+2	soft	4 md5 of 64 MiB at once, ms	1673.7687889999506
+2	soft	integer: xorshift and multiply, ns	2.061
+2	soft	integer: the same on 4 threads, ns	3.406
+2	soft	integer: 64 bit division, ns	9.228
+2	soft	integer: quicksort, an element, ns	149.901
+2	soft	integer: libc's qsort, an element, ns	469.529
+2	soft	integer: a call and return, ns	5.712
+2	soft	integer: a call through a table, ns	12.404
+2	soft	integer: a bytecode interpreter's step, ns	92.883
+2	soft	integer: a bytecode step, operations 32 bytes apart, ns	7.038
+2	soft	strings: repe cmpsw of 16 characters, ns	37.411
+2	soft	strings: the same in a loop, ns	133.139
+2	soft	integer: a SHA-256 round in C, ns	7.808
+2	soft	floating point: scalar, a step of an orbit, ns	15.789
+2	soft	floating point: SSE matrix product, a multiply-add, ns	0.522
+2	soft	floating point: the same on 4 threads, ns	0.777
+2	soft	floating point: libm's sin, exp and pow, ns	172.352
+2	soft	memory: copy 32 MiB, a KiB, ns	586.724
+2	soft	memory: copy 4 KiB, a KiB, ns	226.314
+2	soft	memory: copy 64 bytes, ns	35.218
+2	soft	memory: set 32 MiB, a KiB, ns	126.209
+2	soft	memory: strlen and strchr of 1 KiB, ns	3448.784
+2	soft	kernel: a system call, ns	518.889
+2	soft	kernel: clock_gettime, ns	90.844
+2	soft	kernel: a byte through a pipe to a process and back, ns	272892.162
+2	soft	kernel: a page fault, new page, ns	23391.648
+2	soft	kernel: mprotect twice, ns	15981.816
+2	soft	kernel: fork and exit, ns	13020749.571
+2	soft	kernel: fork and exec of true, ns	145793283.0
+2	soft	threads: an atomic add, alone, ns	8.602
+2	soft	threads: an atomic add, 4 at once, ns	63.648
+2	soft	threads: a mutex, 4 at once, ns	553.692
+2	soft	memory: a random load in 256 KiB, ns	19.419
+2	soft	memory: a random load in 4 MiB, ns	130.223
+2	soft	memory: a random load in 64 MiB, ns	464.823
+2	soft	new code: dlopen, ms	37.194
+2	soft	new code: first run, a function, ns	43886.7
+2	soft	new code: second run, ns	17912.6
+2	soft	new code: later runs, ns	940.5
+2	soft	new code: dlopen, ms	2.808
+2	soft	new code: first run, a function, ns	27148.1
+2	soft	new code: second run, ns	16346.9
+2	soft	new code: later runs, ns	1075.8
+2	soft	new code: dlopen, ms	5.261
+2	soft	new code: first run, a function, ns	37551.3
+2	soft	new code: second run, ns	23474.3
+2	soft	new code: later runs, ns	1271.8
+2	soft	java: hash maps and strings, first pass, ms	138.276029
+2	soft	java: hash maps and strings, later passes, ms	78.729838
+2	soft	java: sorting strings, first pass, ms	49.13568
+2	soft	java: sorting strings, later passes, ms	48.451802
+2	soft	java: arithmetic on arrays, first pass, ms	81.221964
+2	soft	java: arithmetic on arrays, later passes, ms	12.167645
+2	soft	java: allocating trees, first pass, ms	53.732106
+2	soft	java: allocating trees, later passes, ms	16.855243
+2	soft	adb install of a 4 MB app, s	1.986102610999751
+2	soft	adb install of a 39 MB app, s	2.8999953610000375
+2	soft	dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s	6.04418864299987
+2	soft	dex2oat: the launcher to `speed`, s	20.208217502000025
+2	soft	the guest's clock against the host's, %	99.95600790566137
+2	soft	the host's own other guests took, s of CPU	18.180000000000007
+2	soft	to stop, s	0.16717115099982038
+2	soft	all vCPUs' counters at the end of oft-2: blocks, thousands	9184.697
+2	soft	all vCPUs' counters at the end of oft-2: lookups, thousands	64761.25
+2	soft	all vCPUs' counters at the end of oft-2: entries, thousands	123785.444
+2	soft-copies	from a completed boot until it uses less than a core, s	50.452823335000176
+2	soft-copies	adb shell echo, ms	123.20488199998181
+2	soft-copies	adb shell getprop, ms	199.38866749998851
+2	soft-copies	adb shell pm list packages, ms	430.1618330000565
+2	soft-copies	adb shell am start, ms	573.7921580002876
+2	soft-copies	adb shell dumpsys activity, ms	398.05892200001836
+2	soft-copies	adb push, MiB/s	69.64651099430903
+2	soft-copies	adb pull, MiB/s	94.76760959436206
+2	soft-copies	a shell loop of 100,000, ms	3012.2972360004496
+2	soft-copies	4 md5 of 64 MiB at once, ms	1228.9434630001779
+2	soft-copies	integer: xorshift and multiply, ns	1.879
+2	soft-copies	integer: the same on 4 threads, ns	2.21
+2	soft-copies	integer: 64 bit division, ns	8.887
+2	soft-copies	integer: quicksort, an element, ns	139.495
+2	soft-copies	integer: libc's qsort, an element, ns	426.363
+2	soft-copies	integer: a call and return, ns	5.242
+2	soft-copies	integer: a call through a table, ns	9.108
+2	soft-copies	integer: a bytecode interpreter's step, ns	83.822
+2	soft-copies	integer: a bytecode step, operations 32 bytes apart, ns	10.784
+2	soft-copies	strings: repe cmpsw of 16 characters, ns	33.374
+2	soft-copies	strings: the same in a loop, ns	89.369
+2	soft-copies	integer: a SHA-256 round in C, ns	6.069
+2	soft-copies	floating point: scalar, a step of an orbit, ns	15.2
+2	soft-copies	floating point: SSE matrix product, a multiply-add, ns	0.384
+2	soft-copies	floating point: the same on 4 threads, ns	0.603
+2	soft-copies	floating point: libm's sin, exp and pow, ns	119.297
+2	soft-copies	memory: copy 32 MiB, a KiB, ns	417.979
+2	soft-copies	memory: copy 4 KiB, a KiB, ns	205.661
+2	soft-copies	memory: copy 64 bytes, ns	25.792
+2	soft-copies	memory: set 32 MiB, a KiB, ns	100.031
+2	soft-copies	memory: strlen and strchr of 1 KiB, ns	2358.388
+2	soft-copies	kernel: a system call, ns	329.82
+2	soft-copies	kernel: clock_gettime, ns	81.628
+2	soft-copies	kernel: a byte through a pipe to a process and back, ns	170812.586
+2	soft-copies	kernel: a page fault, new page, ns	13577.027
+2	soft-copies	kernel: mprotect twice, ns	11116.955
+2	soft-copies	kernel: fork and exit, ns	17238330.5
+2	soft-copies	kernel: fork and exec of true, ns	128079032.0
+2	soft-copies	threads: an atomic add, alone, ns	7.407
+2	soft-copies	threads: an atomic add, 4 at once, ns	61.697
+2	soft-copies	threads: a mutex, 4 at once, ns	406.07
+2	soft-copies	memory: a random load in 256 KiB, ns	14.803
+2	soft-copies	memory: a random load in 4 MiB, ns	103.748
+2	soft-copies	memory: a random load in 64 MiB, ns	250.261
+2	soft-copies	new code: dlopen, ms	26.019
+2	soft-copies	new code: first run, a function, ns	31650.0
+2	soft-copies	new code: second run, ns	14937.5
+2	soft-copies	new code: later runs, ns	608.8
+2	soft-copies	new code: dlopen, ms	2.568
+2	soft-copies	new code: first run, a function, ns	18119.5
+2	soft-copies	new code: second run, ns	11081.3
+2	soft-copies	new code: later runs, ns	801.2
+2	soft-copies	new code: dlopen, ms	2.145
+2	soft-copies	new code: first run, a function, ns	15869.5
+2	soft-copies	new code: second run, ns	11344.9
+2	soft-copies	new code: later runs, ns	741.6
+2	soft-copies	java: hash maps and strings, first pass, ms	83.248126
+2	soft-copies	java: hash maps and strings, later passes, ms	23.62013
+2	soft-copies	java: sorting strings, first pass, ms	40.07984
+2	soft-copies	java: sorting strings, later passes, ms	30.706594
+2	soft-copies	java: arithmetic on arrays, first pass, ms	45.932204
+2	soft-copies	java: arithmetic on arrays, later passes, ms	5.297031
+2	soft-copies	java: allocating trees, first pass, ms	32.18394
+2	soft-copies	java: allocating trees, later passes, ms	12.525119
+2	soft-copies	adb install of a 4 MB app, s	1.3220156629995472
+2	soft-copies	adb install of a 39 MB app, s	1.844014459000391
+2	soft-copies	dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s	3.6977788020003572
+2	soft-copies	dex2oat: the launcher to `speed`, s	15.626630658999602
+2	soft-copies	the guest's clock against the host's, %	99.94333101384855
+2	soft-copies	the host's own other guests took, s of CPU	4.910000000000025
+2	soft-copies	to stop, s	0.11764601100003347
+2	soft-copies	all vCPUs' counters at the end of ies-2: blocks, thousands	9175.565
+2	soft-copies	all vCPUs' counters at the end of ies-2: copied, thousands	4341.523
+2	soft-copies	all vCPUs' counters at the end of ies-2: lookups, thousands	62005.832
+2	soft-copies	all vCPUs' counters at the end of ies-2: entries, thousands	122615.673
+2	qemu	from a completed boot until it uses less than a core, s	85.64849137500005
+2	qemu	adb shell echo, ms	134.01326000030167
+2	qemu	adb shell getprop, ms	235.88426700007403
+2	qemu	adb shell pm list packages, ms	704.9744189998819
+2	qemu	adb shell am start, ms	873.3542449999732
+2	qemu	adb shell dumpsys activity, ms	790.8331509997879
+2	qemu	adb push, MiB/s	24.64388157732552
+2	qemu	adb pull, MiB/s	60.965620885290875
+2	qemu	a shell loop of 100,000, ms	8446.117783999398
+2	qemu	4 md5 of 64 MiB at once, ms	2270.6317089996446
+2	qemu	integer: xorshift and multiply, ns	2.933
+2	qemu	integer: the same on 4 threads, ns	3.8
+2	qemu	integer: 64 bit division, ns	18.782
+2	qemu	integer: quicksort, an element, ns	184.616
+2	qemu	integer: libc's qsort, an element, ns	891.638
+2	qemu	integer: a call and return, ns	13.397
+2	qemu	integer: a call through a table, ns	20.048
+2	qemu	integer: a bytecode interpreter's step, ns	13.858
+2	qemu	integer: a bytecode step, operations 32 bytes apart, ns	10.956
+2	qemu	strings: repe cmpsw of 16 characters, ns	131.135
+2	qemu	strings: the same in a loop, ns	284.934
+2	qemu	integer: a SHA-256 round in C, ns	10.988
+2	qemu	floating point: scalar, a step of an orbit, ns	151.371
+2	qemu	floating point: SSE matrix product, a multiply-add, ns	15.915
+2	qemu	floating point: the same on 4 threads, ns	21.627
+2	qemu	floating point: libm's sin, exp and pow, ns	2020.301
+2	qemu	memory: copy 32 MiB, a KiB, ns	628.245
+2	qemu	memory: copy 4 KiB, a KiB, ns	576.876
+2	qemu	memory: copy 64 bytes, ns	80.64
+2	qemu	memory: set 32 MiB, a KiB, ns	194.806
+2	qemu	memory: strlen and strchr of 1 KiB, ns	5206.154
+2	qemu	kernel: a system call, ns	646.79
+2	qemu	kernel: clock_gettime, ns	142.376
+2	qemu	kernel: a byte through a pipe to a process and back, ns	1563347.094
+2	qemu	kernel: a page fault, new page, ns	23627.499
+2	qemu	kernel: mprotect twice, ns	41087.014
+2	qemu	kernel: fork and exit, ns	26558794.0
+2	qemu	kernel: fork and exec of true, ns	145788688.0
+2	qemu	threads: an atomic add, alone, ns	17.893
+2	qemu	threads: an atomic add, 4 at once, ns	106.658
+2	qemu	threads: a mutex, 4 at once, ns	1073.305
+2	qemu	memory: a random load in 256 KiB, ns	16.833
+2	qemu	memory: a random load in 4 MiB, ns	114.332
+2	qemu	memory: a random load in 64 MiB, ns	247.77
+2	qemu	new code: dlopen, ms	23.09
+2	qemu	new code: first run, a function, ns	122568.9
+2	qemu	new code: second run, ns	49160.4
+2	qemu	new code: later runs, ns	1264.6
+2	qemu	new code: dlopen, ms	8.179
+2	qemu	new code: first run, a function, ns	1654.6
+2	qemu	new code: second run, ns	1303.7
+2	qemu	new code: later runs, ns	1459.2
+2	qemu	new code: dlopen, ms	7.527
+2	qemu	new code: first run, a function, ns	2092.5
+2	qemu	new code: second run, ns	1557.6
+2	qemu	new code: later runs, ns	1155.7
+2	qemu	java: hash maps and strings, first pass, ms	92.062743
+2	qemu	java: hash maps and strings, later passes, ms	48.943828
+2	qemu	java: sorting strings, first pass, ms	58.581989
+2	qemu	java: sorting strings, later passes, ms	75.220557
+2	qemu	java: arithmetic on arrays, first pass, ms	71.292987
+2	qemu	java: arithmetic on arrays, later passes, ms	34.016017
+2	qemu	java: allocating trees, first pass, ms	41.451577
+2	qemu	java: allocating trees, later passes, ms	17.299628
+2	qemu	adb install of a 4 MB app, s	2.9283115319994977
+2	qemu	adb install of a 39 MB app, s	5.045108357000117
+2	qemu	dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s	7.785052559999713
+2	qemu	dex2oat: the launcher to `speed`, s	37.0369410229996
+2	qemu	the guest's clock against the host's, %	99.94853658020389
+2	qemu	the host's own other guests took, s of CPU	21.75999999999999
+2	qemu	to stop, s	10.398242690999723
+3	soft-copies	from a completed boot until it uses less than a core, s	50.375899030000255
+3	soft-copies	adb shell echo, ms	128.55853749988455
+3	soft-copies	adb shell getprop, ms	238.79126900010306
+3	soft-copies	adb shell pm list packages, ms	436.8951630003721
+3	soft-copies	adb shell am start, ms	698.7733870000739
+3	soft-copies	adb shell dumpsys activity, ms	478.40267199990194
+3	soft-copies	adb push, MiB/s	46.71903915242546
+3	soft-copies	adb pull, MiB/s	77.67864609673603
+3	soft-copies	a shell loop of 100,000, ms	3649.0515899995444
+3	soft-copies	4 md5 of 64 MiB at once, ms	1707.181192000462
+3	soft-copies	integer: xorshift and multiply, ns	2.407
+3	soft-copies	integer: the same on 4 threads, ns	3.362
+3	soft-copies	integer: 64 bit division, ns	8.759
+3	soft-copies	integer: quicksort, an element, ns	143.198
+3	soft-copies	integer: libc's qsort, an element, ns	424.521
+3	soft-copies	integer: a call and return, ns	4.976
+3	soft-copies	integer: a call through a table, ns	13.236
+3	soft-copies	integer: a bytecode interpreter's step, ns	85.768
+3	soft-copies	integer: a bytecode step, operations 32 bytes apart, ns	10.843
+3	soft-copies	strings: repe cmpsw of 16 characters, ns	35.484
+3	soft-copies	strings: the same in a loop, ns	108.473
+3	soft-copies	integer: a SHA-256 round in C, ns	6.155
+3	soft-copies	floating point: scalar, a step of an orbit, ns	15.54
+3	soft-copies	floating point: SSE matrix product, a multiply-add, ns	0.646
+3	soft-copies	floating point: the same on 4 threads, ns	0.858
+3	soft-copies	floating point: libm's sin, exp and pow, ns	120.751
+3	soft-copies	memory: copy 32 MiB, a KiB, ns	499.542
+3	soft-copies	memory: copy 4 KiB, a KiB, ns	245.743
+3	soft-copies	memory: copy 64 bytes, ns	32.918
+3	soft-copies	memory: set 32 MiB, a KiB, ns	110.223
+3	soft-copies	memory: strlen and strchr of 1 KiB, ns	3098.657
+3	soft-copies	kernel: a system call, ns	372.609
+3	soft-copies	kernel: clock_gettime, ns	64.797
+3	soft-copies	kernel: a byte through a pipe to a process and back, ns	187985.987
+3	soft-copies	kernel: a page fault, new page, ns	22547.387
+3	soft-copies	kernel: mprotect twice, ns	15979.854
+3	soft-copies	kernel: fork and exit, ns	13772083.125
+3	soft-copies	kernel: fork and exec of true, ns	193220698.0
+3	soft-copies	threads: an atomic add, alone, ns	7.577
+3	soft-copies	threads: an atomic add, 4 at once, ns	68.634
+3	soft-copies	threads: a mutex, 4 at once, ns	544.958
+3	soft-copies	memory: a random load in 256 KiB, ns	18.63
+3	soft-copies	memory: a random load in 4 MiB, ns	124.35
+3	soft-copies	memory: a random load in 64 MiB, ns	398.405
+3	soft-copies	new code: dlopen, ms	23.141
+3	soft-copies	new code: first run, a function, ns	58919.4
+3	soft-copies	new code: second run, ns	29030.3
+3	soft-copies	new code: later runs, ns	1290.6
+3	soft-copies	new code: dlopen, ms	4.128
+3	soft-copies	new code: first run, a function, ns	29155.4
+3	soft-copies	new code: second run, ns	12663.1
+3	soft-copies	new code: later runs, ns	975.6
+3	soft-copies	new code: dlopen, ms	4.394
+3	soft-copies	new code: first run, a function, ns	31049.3
+3	soft-copies	new code: second run, ns	14660.0
+3	soft-copies	new code: later runs, ns	1011.7
+3	soft-copies	java: hash maps and strings, first pass, ms	155.120615
+3	soft-copies	java: hash maps and strings, later passes, ms	49.192983
+3	soft-copies	java: sorting strings, first pass, ms	62.544106
+3	soft-copies	java: sorting strings, later passes, ms	56.848407
+3	soft-copies	java: arithmetic on arrays, first pass, ms	90.839414
+3	soft-copies	java: arithmetic on arrays, later passes, ms	8.735177
+3	soft-copies	java: allocating trees, first pass, ms	61.044446
+3	soft-copies	java: allocating trees, later passes, ms	18.658005
+3	soft-copies	adb install of a 4 MB app, s	2.3576211600002352
+3	soft-copies	adb install of a 39 MB app, s	2.8627608205001707
+3	soft-copies	dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s	6.252121516999978
+3	soft-copies	dex2oat: the launcher to `speed`, s	25.192189585999586
+3	soft-copies	the guest's clock against the host's, %	99.97110512851535
+3	soft-copies	the host's own other guests took, s of CPU	26.20999999999998
+3	soft-copies	to stop, s	0.21858070000052976
+3	soft-copies	all vCPUs' counters at the end of ies-3: blocks, thousands	9208.17
+3	soft-copies	all vCPUs' counters at the end of ies-3: copied, thousands	4352.246
+3	soft-copies	all vCPUs' counters at the end of ies-3: lookups, thousands	65945.886
+3	soft-copies	all vCPUs' counters at the end of ies-3: entries, thousands	125936.866
+3	qemu	from a completed boot until it uses less than a core, s	70.49508426800003
+3	qemu	adb shell echo, ms	150.84888999990653
+3	qemu	adb shell getprop, ms	214.08362500051226
+3	qemu	adb shell pm list packages, ms	455.80685299955803
+3	qemu	adb shell am start, ms	541.7235629993229
+3	qemu	adb shell dumpsys activity, ms	570.5627549996279
+3	qemu	adb push, MiB/s	40.24895854954951
+3	qemu	adb pull, MiB/s	76.23089281156905
+3	qemu	a shell loop of 100,000, ms	7509.6105840002565
+3	qemu	4 md5 of 64 MiB at once, ms	1890.967515999364
+3	qemu	integer: xorshift and multiply, ns	2.532
+3	qemu	integer: the same on 4 threads, ns	3.804
+3	qemu	integer: 64 bit division, ns	14.029
+3	qemu	integer: quicksort, an element, ns	183.036
+3	qemu	integer: libc's qsort, an element, ns	709.126
+3	qemu	integer: a call and return, ns	8.818
+3	qemu	integer: a call through a table, ns	14.096
+3	qemu	integer: a bytecode interpreter's step, ns	13.837
+3	qemu	integer: a bytecode step, operations 32 bytes apart, ns	10.198
+3	qemu	strings: repe cmpsw of 16 characters, ns	77.972
+3	qemu	strings: the same in a loop, ns	191.153
+3	qemu	integer: a SHA-256 round in C, ns	8.039
+3	qemu	floating point: scalar, a step of an orbit, ns	98.856
+3	qemu	floating point: SSE matrix product, a multiply-add, ns	15.253
+3	qemu	floating point: the same on 4 threads, ns	18.482
+3	qemu	floating point: libm's sin, exp and pow, ns	1187.3
+3	qemu	memory: copy 32 MiB, a KiB, ns	568.882
+3	qemu	memory: copy 4 KiB, a KiB, ns	513.977
+3	qemu	memory: copy 64 bytes, ns	88.845
+3	qemu	memory: set 32 MiB, a KiB, ns	163.765
+3	qemu	memory: strlen and strchr of 1 KiB, ns	5234.168
+3	qemu	kernel: a system call, ns	624.121
+3	qemu	kernel: clock_gettime, ns	120.634
+3	qemu	kernel: a byte through a pipe to a process and back, ns	265033.244
+3	qemu	kernel: a page fault, new page, ns	18507.922
+3	qemu	kernel: mprotect twice, ns	24334.472
+3	qemu	kernel: fork and exit, ns	24948702.0
+3	qemu	kernel: fork and exec of true, ns	141943162.0
+3	qemu	threads: an atomic add, alone, ns	14.047
+3	qemu	threads: an atomic add, 4 at once, ns	141.159
+3	qemu	threads: a mutex, 4 at once, ns	969.303
+3	qemu	memory: a random load in 256 KiB, ns	15.225
+3	qemu	memory: a random load in 4 MiB, ns	91.976
+3	qemu	memory: a random load in 64 MiB, ns	147.942
+3	qemu	new code: dlopen, ms	19.21
+3	qemu	new code: first run, a function, ns	128714.6
+3	qemu	new code: second run, ns	45444.9
+3	qemu	new code: later runs, ns	950.4
+3	qemu	new code: dlopen, ms	2.971
+3	qemu	new code: first run, a function, ns	1071.8
+3	qemu	new code: second run, ns	900.9
+3	qemu	new code: later runs, ns	924.7
+3	qemu	new code: dlopen, ms	3.204
+3	qemu	new code: first run, a function, ns	1106.6
+3	qemu	new code: second run, ns	922.2
+3	qemu	new code: later runs, ns	988.3
+3	qemu	java: hash maps and strings, first pass, ms	90.883825
+3	qemu	java: hash maps and strings, later passes, ms	35.346903
+3	qemu	java: sorting strings, first pass, ms	82.793723
+3	qemu	java: sorting strings, later passes, ms	58.327428
+3	qemu	java: arithmetic on arrays, first pass, ms	68.057154
+3	qemu	java: arithmetic on arrays, later passes, ms	26.393686
+3	qemu	java: allocating trees, first pass, ms	35.387269
+3	qemu	java: allocating trees, later passes, ms	15.215504
+3	qemu	adb install of a 4 MB app, s	1.8880786870004158
+3	qemu	adb install of a 39 MB app, s	2.706880286499654
+3	qemu	dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s	6.04108607299986
+3	qemu	dex2oat: the launcher to `speed`, s	29.13041989300018
+3	qemu	the guest's clock against the host's, %	99.96238701103664
+3	qemu	the host's own other guests took, s of CPU	2.7099999999999795
+3	qemu	to stop, s	10.502536418999625
+3	soft	from a completed boot until it uses less than a core, s	50.4387482559996
+3	soft	adb shell echo, ms	143.74801949998073
+3	soft	adb shell getprop, ms	249.19787899989387
+3	soft	adb shell pm list packages, ms	500.71441100044467
+3	soft	adb shell am start, ms	856.6111370000726
+3	soft	adb shell dumpsys activity, ms	623.1607919999078
+3	soft	adb push, MiB/s	52.13732520794683
+3	soft	adb pull, MiB/s	122.50096054621
+3	soft	a shell loop of 100,000, ms	3308.7832100000014
+3	soft	4 md5 of 64 MiB at once, ms	1770.094782000342
+3	soft	integer: xorshift and multiply, ns	1.909
+3	soft	integer: the same on 4 threads, ns	2.158
+3	soft	integer: 64 bit division, ns	8.726
+3	soft	integer: quicksort, an element, ns	129.324
+3	soft	integer: libc's qsort, an element, ns	443.406
+3	soft	integer: a call and return, ns	5.333
+3	soft	integer: a call through a table, ns	10.222
+3	soft	integer: a bytecode interpreter's step, ns	88.726
+3	soft	integer: a bytecode step, operations 32 bytes apart, ns	9.662
+3	soft	strings: repe cmpsw of 16 characters, ns	35.897
+3	soft	strings: the same in a loop, ns	118.887
+3	soft	integer: a SHA-256 round in C, ns	7.372
+3	soft	floating point: scalar, a step of an orbit, ns	16.431
+3	soft	floating point: SSE matrix product, a multiply-add, ns	0.429
+3	soft	floating point: the same on 4 threads, ns	0.99
+3	soft	floating point: libm's sin, exp and pow, ns	125.241
+3	soft	memory: copy 32 MiB, a KiB, ns	444.927
+3	soft	memory: copy 4 KiB, a KiB, ns	198.519
+3	soft	memory: copy 64 bytes, ns	26.751
+3	soft	memory: set 32 MiB, a KiB, ns	99.494
+3	soft	memory: strlen and strchr of 1 KiB, ns	2323.973
+3	soft	kernel: a system call, ns	338.504
+3	soft	kernel: clock_gettime, ns	79.459
+3	soft	kernel: a byte through a pipe to a process and back, ns	153159.22
+3	soft	kernel: a page fault, new page, ns	11349.185
+3	soft	kernel: mprotect twice, ns	11642.361
+3	soft	kernel: fork and exit, ns	20521791.25
+3	soft	kernel: fork and exec of true, ns	154245811.0
+3	soft	threads: an atomic add, alone, ns	7.307
+3	soft	threads: an atomic add, 4 at once, ns	61.895
+3	soft	threads: a mutex, 4 at once, ns	424.309
+3	soft	memory: a random load in 256 KiB, ns	14.319
+3	soft	memory: a random load in 4 MiB, ns	106.242
+3	soft	memory: a random load in 64 MiB, ns	247.251
+3	soft	new code: dlopen, ms	32.654
+3	soft	new code: first run, a function, ns	30174.6
+3	soft	new code: second run, ns	11803.8
+3	soft	new code: later runs, ns	677.2
+3	soft	new code: dlopen, ms	2.261
+3	soft	new code: first run, a function, ns	27643.8
+3	soft	new code: second run, ns	13353.7
+3	soft	new code: later runs, ns	861.8
+3	soft	new code: dlopen, ms	2.377
+3	soft	new code: first run, a function, ns	27726.0
+3	soft	new code: second run, ns	13901.7
+3	soft	new code: later runs, ns	752.4
+3	soft	java: hash maps and strings, first pass, ms	94.42175
+3	soft	java: hash maps and strings, later passes, ms	22.709768
+3	soft	java: sorting strings, first pass, ms	35.350545
+3	soft	java: sorting strings, later passes, ms	34.512
+3	soft	java: arithmetic on arrays, first pass, ms	44.247241
+3	soft	java: arithmetic on arrays, later passes, ms	5.305583
+3	soft	java: allocating trees, first pass, ms	30.987069
+3	soft	java: allocating trees, later passes, ms	10.220952
+3	soft	adb install of a 4 MB app, s	1.1793725100005759
+3	soft	adb install of a 39 MB app, s	1.8474644274997445
+3	soft	dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s	3.76083231299981
+3	soft	dex2oat: the launcher to `speed`, s	15.405227661000026
+3	soft	the guest's clock against the host's, %	100.05397639897419
+3	soft	the host's own other guests took, s of CPU	15.07000000000005
+3	soft	to stop, s	0.16796319500008394
+3	soft	all vCPUs' counters at the end of oft-3: blocks, thousands	9184.512
+3	soft	all vCPUs' counters at the end of oft-3: lookups, thousands	66474.535
+3	soft	all vCPUs' counters at the end of oft-3: entries, thousands	127140.981

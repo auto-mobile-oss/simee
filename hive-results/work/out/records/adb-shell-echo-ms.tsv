@@ -1,0 +1,9 @@
+1	qemu	adb shell echo, ms	124.12690600012866	
+2	qemu	adb shell echo, ms	134.01326000030167	
+3	qemu	adb shell echo, ms	150.84888999990653	
+1	soft	adb shell echo, ms	151.84212799977104	
+2	soft	adb shell echo, ms	168.2385005001379	
+3	soft	adb shell echo, ms	143.74801949998073	
+1	soft-copies	adb shell echo, ms	123.30233049988237	
+2	soft-copies	adb shell echo, ms	123.20488199998181	
+3	soft-copies	adb shell echo, ms	128.55853749988455	

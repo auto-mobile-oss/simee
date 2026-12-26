@@ -1,0 +1,10 @@
+round	arm	name	gate	load	seconds	steal_s	steal_percent
+1	qemu	work-qemu-1	passed after 21 s	1.95166015625	395.7	29.5	1.864
+1	soft	work-soft-1	passed after 10 s	1.95849609375	266.6	36.53	3.425
+1	soft-copies	work-soft-copies-1	passed after 21 s	1.89306640625	233.4	6.48	0.694
+2	soft	work-soft-2	passed after 21 s	1.90576171875	246.9	18.18	1.841
+2	soft-copies	work-soft-copies-2	passed after 36 s	1.87255859375	237.3	4.91	0.517
+2	qemu	work-qemu-2	passed after 31 s	1.92041015625	399.8	21.85	1.366
+3	soft-copies	work-soft-copies-3	passed after 10 s	1.98486328125	269.0	26.23	2.438
+3	qemu	work-qemu-3	passed after 20 s	1.90234375	348.7	3.02	0.217
+3	soft	work-soft-3	passed after 20 s	1.96533203125	254.0	15.07	1.483
