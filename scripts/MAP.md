@@ -49,7 +49,7 @@
 - `check-feature-unification.py`: fails a registry dependency that the commands CI runs in turn (clippy, the codec-feature clippy, doc) build with different features, which rebuilds it and every crate above it (#4293); reads `cargo --unit-graph`, compiles nothing
 - `check-fixture-provenance.py`: fails a `testdata/` or `fixtures/` directory with no `provenance.jsonc` here or above it (#4111); `check-fixture-provenance-baseline.txt` lists the directories that predate it and only shrinks
 - `check-rustdoc-fresh.py`: fails a CI job that uses `tinkworks/ci-setup` and runs `cargo doc` without an `rm -rf target/doc` step before the first one and after the last: rustdoc merges each crate into the restored doc directory, 200 s against 23 s on an empty one (#3309, docs/build.md "rustdoc's restored output")
-- `check-broker-lease.sh` (TLC over every `docs/specs/BrokerLease` config, each with its expected exit code: a passing config passes, a seeded-gap config still fails; `--quick` skips the liveness run; not in PR CI, #2792)
+- `check-broker-lease.sh` (tlala over every `docs/specs/BrokerLease` config, each with its expected exit code: a passing config passes, a seeded-gap config still fails; not in PR CI, #2792, #5163)
 - `check-imports.sh` (fails when a release `emu` or `simee` strongly imports a symbol newer than macOS 11.0 (CoreAudio imports must be weak))
 - `check-map.py`: checks every crate's `MAP.md` against its modules (#1763); `check-map-baseline.txt` lists the modules that predate it and only shrinks
 - `check-merge.sh` (pre-push checks `check.sh` can't see from the branch alone: every workspace's lockfile resolves offline, and the branch merged with a moved `origin/main` still builds)
@@ -111,10 +111,10 @@
 - `test-qemu-build.sh` (tests for `qemu-build.sh` that need no QEMU build: its pin agrees with the other places, a mismatched tarball is refused and deleted, a missing dependency is named, every patch is a described unified diff)
 - `test-release-changelog.sh` (tests for `release-changelog.py`, #1333: the Unreleased heading is matched as a whole line; `release.sh` itself is never run)
 - `test-xcode-env.sh` (tests for `xcode-env.sh` with fake Xcode trees and stub `xcode-select` and `plutil` (macOS only))
-- `tlc-fetch.sh` (the pinned `tla2tools.jar` (TLC v1.8.0), SHA-256 checked every run; prints its path; docs/specs/README.md, #2792)
+- `tlala-fetch.sh` (the pinned `tlala` binary, the TLA+ model checker, SHA-256 checked every run; prints its path; docs/specs/README.md, #5163)
 - `tear.sh` (runs the Tear models in `tear/` on a binary built from this checkout: `test`, `plant` (every planted bug must fail), `build`, `install` (the CLI at `tear-host`'s pinned rev) and `summary` (a run's log as markdown for a job summary); docs/tear.md; `test-tear.sh` tests it with stub cargo and tear)
 
-- `test-tlc-fetch.sh`: `tlc-fetch.sh` against a mirror serving a wrong jar (refused, nothing cached)
+- `test-tlala-fetch.sh`: `tlala-fetch.sh` against a mirror serving a wrong archive (refused, nothing cached)
 - `test-check-devtools-absent.sh`: `check-devtools-absent.sh` on fixture binaries
 - `test-capture-fixture.sh`: `capture-fixture.py` with a fake adb (scrubbing, JSON still parses, the record) and `check-fixture-provenance.py` on a fixture tree
 - `test-check-rustdoc-fresh.sh`: `check-rustdoc-fresh.py` on workflows written by the test (a job that removes the doc directory passes, one that doesn't is named) and on the committed `ci.yml`
