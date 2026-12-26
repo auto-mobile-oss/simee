@@ -163,6 +163,37 @@ pub fn system_img_dlkm(dir: &Path, files: &[(&str, &[u8])]) -> PathBuf {
     img
 }
 
+/// A system image in `dir` (`system.img`) whose super holds an ext4 `vendor` with `vendor` as its
+/// `/build.prop`, and an EROFS `product` with `product` as its `/etc/build.prop` (#5297).
+pub fn system_img_props(dir: &Path, vendor: &str, product: &str) -> PathBuf {
+    use emu_ext4::erofs::fixture::{Node, image};
+    let ext4 = dir.join("vendor.fs");
+    let fs = File::options().read(true).write(true).create(true).truncate(true).open(&ext4).expect("fs");
+    emu_ext4::format(&fs, emu_ext4::MIN_SIZE, "vendor", [2; 16]).expect("format");
+    let mut ed = emu_ext4::edit::Editor::open(&fs, 0, emu_ext4::MIN_SIZE).expect("editor");
+    ed.add_file("/", "build.prop", vendor.as_bytes()).expect("props");
+    for (off, b) in ed.writes() {
+        fs.write_all_at(&b, off).expect("apply");
+    }
+    let vendor = std::fs::read(&ext4).expect("fs bytes");
+    std::fs::remove_file(&ext4).expect("scratch");
+    let ctx = "u:object_r:system_file:s0";
+    let etc = Node::Dir(ctx, vec![("build.prop".into(), Node::File(ctx, product.as_bytes().to_vec()))]);
+    let (product, _) = image(Node::Dir(ctx, vec![("etc".into(), etc)]), 1 << 20);
+    let (super_lba, at) = (2048u64, 2048u64);
+    let (v, p) = (vendor.len() as u64 / 512, product.len() as u64 / 512);
+    let mut disk = gpt(super_lba + at + v + p, &[("vbmeta", 34, 8), ("super", super_lba, at + v + p)]);
+    let s = (super_lba * 512) as usize;
+    let meta = lp(&[("vendor", &[(at, v)]), ("product", &[(at + v, p)])]);
+    disk[s..s + meta.len()].copy_from_slice(&meta);
+    let at = s + (at * 512) as usize;
+    disk[at..at + vendor.len()].copy_from_slice(&vendor);
+    disk[at + vendor.len()..at + vendor.len() + product.len()].copy_from_slice(&product);
+    let img = dir.join("system.img");
+    std::fs::write(&img, &disk).expect("disk");
+    img
+}
+
 /// A ramdisk as the SDK ships one (the legacy LZ4 frame) whose first stage loads `load`'s modules
 /// with `dep`'s dependencies.
 pub fn ramdisk(load: &str, dep: &str) -> Vec<u8> {

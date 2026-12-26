@@ -27,7 +27,7 @@ class Methods:
         return self.call("identity", {k: v for k, v in params.items() if v is not None})
 
     def host(self, **extra: Any) -> Any:
-        """Host health, sampled without forking: load averages and CPU count, memory pressure (macOS: the kernel's level; Linux: available memory and PSI), swap, free disk on the data volume, thermal state (macOS: the system thermal state; Linux: thermal zones, frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a 1 s ring (with time spent in each thermal state), the load trend, and an admit/hold/backoff verdict with every reason; `hogs` lists host processes outside the devices that spin (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS without root, other users' processes are judged by respawns only, as `hogs_note` says) Platforms: Android, iOS."""
+        """Host health, sampled without forking: load averages and CPU count, memory pressure (macOS: the kernel's level; Linux: available memory and PSI), swap, free disk on the data volume, thermal state (macOS: the system thermal state; Linux: thermal zones, frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a 1 s ring (with time spent in each thermal state), the load trend, and an admit/hold/backoff verdict with every reason; `hogs` lists host processes outside the devices that spin (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS another user's daemon counts with the processes it started, and one whose CPU time can't be read is judged by respawns only, as `hogs_note` says) Platforms: Android, iOS."""
         params: Dict[str, Any] = {}
         params.update(extra)
         return self.call("host", {k: v for k, v in params.items() if v is not None})
@@ -62,9 +62,9 @@ class Methods:
         params.update(extra)
         return self.call("form_factors", {k: v for k, v in params.items() if v is not None})
 
-    def devices(self, *, booted: Optional[bool] = None, form_factor: Optional[str] = None, platform: Optional[Literal["android", "ios"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it) Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"booted": booted, "form_factor": form_factor, "platform": platform, "set": set}
+    def devices(self, *, booted: Optional[bool] = None, brief: Optional[bool] = None, form_factor: Optional[str] = None, platform: Optional[Literal["android", "ios"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"booted": booted, "brief": brief, "form_factor": form_factor, "platform": platform, "set": set}
         params.update(extra)
         return self.call("devices", {k: v for k, v in params.items() if v is not None})
 
@@ -1221,7 +1221,7 @@ class Methods:
         return self.call("prototype", {k: v for k, v in params.items() if v is not None})
 
     def clipboard_get(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: native reads it in process, through CoreSimulator; stock is `simctl pbpaste`. Android: emu's clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the stock emulator) Platforms: Android, iOS."""
+        """The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: native reads it in process, through CoreSimulator; stock is `simctl pbpaste`; a copied link or image leaves no text, so `types` names what it holds besides text, and `url` is its link (native only: `simctl` can't print one). Android: emu's clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the stock emulator) Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "backend": backend, "platform": platform, "set": set}
         params.update(extra)
         return self.call("clipboard_get", {k: v for k, v in params.items() if v is not None})

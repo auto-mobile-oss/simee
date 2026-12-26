@@ -50,6 +50,7 @@ mod clone_isolation;
 mod ctrlproxy;
 mod golden;
 mod hardware_kb;
+pub(crate) mod helpers;
 mod park;
 mod paste;
 mod privacy;
@@ -676,23 +677,19 @@ fn app_pid(tree: &[i32], p: &Value) -> Result<i32, String> {
 /// trace its updates (built on first use for the device's simulator SDK).
 fn ui_tracer(device: &Device) -> Result<std::path::PathBuf, String> {
     sim_netshape::Sdk::for_helper(&device.info().runtime_id)
-        .and_then(|sdk| sim_netshape::c_dylib(sdk, crate::ui_trace::HELPER_NAME, crate::ui_trace::HELPER_SOURCE, &[]))
+        .and_then(helpers::ui_tracer)
         .map_err(|e| format!("the SwiftUI tracer can't be built for this device: {e}"))
 }
 
 /// The library `launch {nav_reader: true}` inserts into an app so its screens are reported
 /// (`crate::nav_reader`, built on first use for the device's simulator SDK).
 fn nav_reader_lib(device: &Device) -> Result<std::path::PathBuf, String> {
-    use crate::nav_reader::{BUILD_FLAGS, BUILD_NAME, SOURCE};
-    sim_netshape::c_dylib(shaper_sdk(device)?, BUILD_NAME, SOURCE, BUILD_FLAGS)
-        .map_err(|e| format!("the navigation reader can't be built for this device: {e}"))
+    helpers::nav_reader(shaper_sdk(device)?).map_err(|e| format!("the navigation reader can't be built for this device: {e}"))
 }
 
 /// simee's in-app shim for the device's runtime (`crate::app_shim`), built on first use.
 fn app_shim(device: &Device) -> Result<std::path::PathBuf, String> {
-    use crate::app_shim::{BUILD_FLAGS, BUILD_NAME, SOURCE};
-    sim_netshape::c_dylib(shaper_sdk(device)?, BUILD_NAME, SOURCE, BUILD_FLAGS)
-        .map_err(|e| format!("simee's in-app shim can't be built for this device: {e}"))
+    helpers::app_shim(shaper_sdk(device)?).map_err(|e| format!("simee's in-app shim can't be built for this device: {e}"))
 }
 
 /// Adds simee's in-app shim to a launch's `env` when one of its modules applies to the app
@@ -1981,7 +1978,7 @@ fn icon_drags(device: &Device, on: bool) -> Result<(), String> {
     let data = device.data_path();
     let data = Path::new(&data);
     let staged = if on {
-        let built = sim_netshape::c_dylib(shaper_sdk(device)?, shim::BUILD_NAME, shim::SOURCE, shim::BUILD_FLAGS)?;
+        let built = helpers::icon_drag_shim(shaper_sdk(device)?)?;
         Some(shim::stage(data, &built)?)
     } else {
         None
@@ -3610,9 +3607,10 @@ fn clipboard(
     )
 }
 
-/// `clipboard_get` (#162): the pasteboard's plain text, as {text}.
+/// `clipboard_get` (#162): the pasteboard's plain text, as {text}, with its link and its other types
+/// when it has any (#5321).
 fn clipboard_get(board: &dyn paste::Pasteboard) -> Result<Value, String> {
-    Ok(json!({ "text": board.get()? }))
+    Ok(board.held()?.json())
 }
 
 /// `clipboard_set` (#162): puts `text` on the pasteboard and reads it back, as `type` does before
@@ -4030,7 +4028,7 @@ fn carplay_shim(device: &Device, on: bool) -> Result<(), String> {
     let mut launchctl =
         |args: &[String], env: &[(String, String)]| crate::launchctl_helper::run(device, args, env, crate::launchd_env::TIMEOUT);
     let staged = if on {
-        let built = sim_netshape::c_dylib(shaper_sdk(device)?, shim::BUILD_NAME, shim::SOURCE, shim::BUILD_FLAGS)?;
+        let built = helpers::carplay_shim(shaper_sdk(device)?)?;
         Some(shim::stage(Path::new(&device.data_path()), &built)?)
     } else {
         None
@@ -8022,6 +8020,21 @@ mod tests {
         let text = "\u{e9}t\u{e9} \u{65e5}\u{672c}\u{8a9e} \u{1f44b}\u{1f3fd}\ntwo  spaces";
         assert_eq!(clipboard_set(&board, text), Ok(Value::Null));
         assert_eq!(clipboard_get(&board), Ok(json!({ "text": text })));
+        // Types that can't be listed don't cost the text; those that can are named (#5321).
+        struct Other(Result<Vec<String>, String>);
+        impl paste::Pasteboard for Other {
+            fn get(&self) -> Result<String, String> {
+                Ok("a".into())
+            }
+            fn set(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn lost(&self) -> Result<Vec<String>, String> {
+                self.0.clone()
+            }
+        }
+        assert_eq!(clipboard_get(&Other(Ok(vec!["public.png".into()]))), Ok(json!({ "text": "a", "types": ["public.png"] })));
+        assert_eq!(clipboard_get(&Other(Err("simctl pbinfo: gone".into()))), Ok(json!({ "text": "a" })));
         let garbled = Board { text: Default::default(), garble: true };
         assert!(clipboard_set(&garbled, "\u{e9}t\u{e9}").expect_err("garbled").contains("after setting it to"));
     }

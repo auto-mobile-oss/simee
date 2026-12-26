@@ -29,6 +29,8 @@ const FRAMEWORK: &str =
 const SERVICE: &str = "com.apple.CoreSimulator.SimPasteboardInterface";
 /// `NSPasteboardTypeString`.
 const TEXT: &str = "public.utf8-plain-text";
+/// `NSPasteboardTypeURL`: what an app's "Copy link" leaves, often with no text beside it (#5321).
+const LINK: &str = "public.url";
 /// How long the device has to answer a pull, or to show what was pushed.
 const WITHIN: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(1);
@@ -38,6 +40,8 @@ const POLL: Duration = Duration::from_millis(1);
 pub struct Contents {
     /// Its plain text: empty when it holds none, as `simctl pbpaste` prints.
     pub text: String,
+    /// Its first link, when it holds one.
+    pub url: Option<String>,
     /// Each item's types, in the order the item lists them.
     pub items: Vec<Vec<String>>,
 }
@@ -102,6 +106,9 @@ impl Board {
     fn contents(&self) -> Contents {
         // SAFETY: `stringForType:` takes an NSString and returns an NSString or nil.
         let text: Option<Retained<NSString>> = unsafe { msg_send![&*self.0, stringForType: &*rt::nsstring(TEXT)] };
+        // Not `stringForType:`: a device's link is a property list (`sim_core::pasteboard::link`).
+        // SAFETY: `dataForType:` takes an NSString and returns an NSData or nil.
+        let link: Option<Obj> = unsafe { msg_send![&*self.0, dataForType: &*rt::nsstring(LINK)] };
         // SAFETY: `pasteboardItems` takes nothing and returns an NSArray of NSPasteboardItem or nil.
         let items: Option<Obj> = unsafe { msg_send![&*self.0, pasteboardItems] };
         let types = |item: &Obj| -> Vec<String> {
@@ -111,8 +118,20 @@ impl Board {
         };
         Contents {
             text: text.map(|t| t.to_string()).unwrap_or_default(),
+            url: link.and_then(|data| sim_core::pasteboard::link(&bytes_of(&data))),
             items: items.map(|items| rt::array_items(&items).iter().map(types).collect()).unwrap_or_default(),
         }
+    }
+}
+
+/// A copy of an NSData's bytes.
+fn bytes_of(data: &Obj) -> Vec<u8> {
+    // SAFETY: `length` returns NSUInteger and `bytes` a pointer to that many bytes, alive while
+    // `data` is (null only for none).
+    unsafe {
+        let len: usize = msg_send![&**data, length];
+        let ptr: *const std::ffi::c_void = msg_send![&**data, bytes];
+        if ptr.is_null() { Vec::new() } else { std::slice::from_raw_parts(ptr.cast::<u8>(), len).to_vec() }
     }
 }
 
