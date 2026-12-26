@@ -95,6 +95,48 @@ fn a_devices_store_takes_a_copy_away_too() {
     }
 }
 
+/// The function goes on in a second block, and one address runs it until the first block's exit is linked to that. The copy's exit isn't.
+#[test]
+fn a_copy_of_a_linked_block_goes_to_its_own_next_one() {
+    const ROUNDS: u32 = 16;
+    let number = |n: u32| 0x100 * (n + 1);
+    // As `numbered`, with a jump over three bytes after the first instruction.
+    let function = |n: u32| {
+        let mut bytes = numbered(n);
+        bytes.splice(5..5, [0xeb, 0x03, 0xcc, 0xcc, 0xcc]);
+        bytes
+    };
+    let order = |n: u32| if n % 2 == 0 { [HERE, THERE] } else { [THERE, HERE] };
+    let right: Vec<u32> =
+        (0..ROUNDS).flat_map(|n| [order(n), order(n)].concat().into_iter().map(move |at| answer(number(n), at))).collect();
+    for engine in engines() {
+        let g = guest(engine, 8 << 20, &function(0), |a| {
+            for n in 0..ROUNDS {
+                a.mov(eax, n)?;
+                a.mov(dx, DEVICE)?;
+                a.out(dx, eax)?;
+                for at in [order(n), order(n)].concat() {
+                    // More often than a link waits.
+                    a.mov(ebx, 1000)?;
+                    let mut again = a.create_label();
+                    a.set_label(&mut again)?;
+                    a.mov(rax, at + FUNCTION)?;
+                    a.call(rax)?;
+                    a.dec(ebx)?;
+                    a.jnz(again)?;
+                    say(a, eax)?;
+                }
+            }
+            exit(a)
+        });
+        let writes = (0..ROUNDS).map(|n| (FRAME + FUNCTION, function(number(n)))).collect();
+        assert!(g.ports.writes.set((g.ram.clone(), writes)).is_ok());
+        let ran = g.run();
+        assert_eq!((ran.end, ran.said), (End::Stopped, right.clone()), "{engine:?}");
+        assert!(engine == Engine::Interpret || ran.counters.copied >= u64::from(2 * ROUNDS), "{:?}", ran.counters);
+    }
+}
+
 /// Between two calls of the function other code fills a part of a small cache, from none of it to more than all. So the regions of either
 /// address's block go while the other's stays, and their places are other blocks' then. Now and then the function changes as well: what is
 /// left of the two has to go, though the block that it was copied from went before.
