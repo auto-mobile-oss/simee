@@ -20,10 +20,9 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 2
       matrix:
         args:
-          - host
           - guest kvm 35 google_apis_ps16k 1500 20
           - guest kvm 35 google_apis 1500 20
     env:

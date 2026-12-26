@@ -117,15 +117,15 @@ def guest(cpu, api, tag, stress_s, arm_s):
         n = gcs = crashed = 0
         while time.monotonic() < end and p.poll() is None:
             n += 1
-            took = int(min(600, max(30, end - time.monotonic())))
-            got = adb(["shell", f"CLASSPATH=/data/local/tmp/s.dex app_process64 /system/bin Stress /data/local/tmp/g.dex 16 {CLASSES} 6 {took}; echo EXIT $?"], took * 2 + 240)
+            took = int(min(300, max(30, end - time.monotonic())))
+            got = adb(["shell", f"CLASSPATH=/data/local/tmp/s.dex app_process64 /system/bin Stress /data/local/tmp/g.dex {4 if n % 2 else 16} {CLASSES} 6 {took}; echo EXIT $?"], took * 2 + 240)
             (OUT / f"stress-{n}.txt").write_text(got[-20000:])
             m = re.findall(r"GCS (\d+) CALLS (\d+) ERRORS (\d+)", got)
             gcs += int(m[-1][0]) if m else 0
             code = re.search(r"EXIT (\d+)", got)
             bad = not code or code[1] != "0"
             crashed += bad
-            say(f"STRESS run {n} for {took}s: {m[-1] if m else 'nothing'} exit {code and code[1]} {'CRASH' if bad else ''}")
+            say(f"STRESS run {n}, {4 if n % 2 else 16} threads, for {took}s: {m[-1] if m else 'nothing'} exit {code and code[1]} {'CRASH' if bad else ''}")
         say(f"STRESS TOTAL {cpu} {api}:{tag}: runs {n}, collections counted {gcs}, crashed {crashed}")
         adb(["pull", "/data/tombstones", str(OUT / "tombstones")], 300)
     finally:
