@@ -197,8 +197,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `settle {ready: "ui"}` (#2485): how SpringBoard's screen is waited for on a booted device
     // (the quiet wait has one path). Native: reads through observe's accessibility helper until
     // SpringBoard's tree holds a labeled button. Stock: `simctl bootstatus -b`, then `simctl io
-    // screenshot` until one gives a PNG. `boot {ready: "ui"}` runs the same wait on `auto` (its
-    // core tool takes no `backend`, for the core tools/list's size budget).
+    // screenshot` until one gives a PNG. `boot {ready: "ui"}` runs the same wait
+    // on the path its own `backend` picks for the boot.
     ("settle", Platform::Ios, Support::All, Support::All),
     // `wake_and_unlock` (#2450). Android: native over simee's own adb client (no `adb` binary or
     // server; devices simee's emu runs), stock through the `adb` binary; both run `input keyevent
@@ -363,11 +363,12 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("uninstall", Platform::Ios, Support::All, Support::All),
     ("terminate", Platform::Ios, Support::All, Support::All),
     ("launch", Platform::Ios, Support::All, Support::All),
-    // A simulator made, copied, shut down, erased and deleted (#2451): `simctl`'s of the same names.
+    // A simulator made, copied, booted, shut down, erased and deleted (#2451): `simctl`'s of the same names.
     // Both paths pick the type and runtime, and relocate a copy, the same way. `erase` and
     // `delete` answer null, as a plain `shutdown` does; `shutdown {force}` is native only.
     ("create", Platform::Ios, Support::All, Support::All),
     ("clone", Platform::Ios, Support::All, Support::All),
+    ("boot", Platform::Ios, Support::All, Support::All),
     ("shutdown", Platform::Ios, Support::All, Support::All),
     ("erase", Platform::Ios, Support::All, Support::All),
     ("delete", Platform::Ios, Support::All, Support::All),
