@@ -19,7 +19,6 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePermissionsModul
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRemoteImageTransport
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureStorageModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureValueStores
-import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeWebFetchResult
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeWebFetcher
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeWebViewModule
@@ -273,7 +272,10 @@ class ProtoViewerServices(
 internal fun protoViewerMcpAbout(versionCode: Long, versionName: String?): McpAbout =
   McpAbout(versionCode, versionName, protoViewerCapabilities)
 
-/** Capabilities of the renderer and the app-owned modules registered by ViewerActivity. */
+/**
+ * Capabilities of the renderer and the app-owned modules registered by ViewerActivity. `share` is
+ * not one: every spec here is a library spec, whose validation refuses the sensitive `share.open`.
+ */
 internal val protoViewerCapabilities: Set<String>
   get() =
     AutoMobilePrototype.capabilities +
@@ -282,5 +284,4 @@ internal val protoViewerCapabilities: Set<String>
       PrototypeNotificationsModule.CAPABILITY +
       PrototypePermissionsModule.CAPABILITY +
       PrototypeSecureStorageModule.CAPABILITY +
-      PrototypeShareModule.CAPABILITY +
       PrototypeWebViewModule.CAPABILITY

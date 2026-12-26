@@ -81,7 +81,7 @@ internal constructor(
     gate,
     ProviderShareFiles(context),
     { context.startActivity(shareActivityIntent(context, it)) },
-    Dispatchers.Main.immediate,
+    Dispatchers.Main,
     Dispatchers.IO,
     CoroutineScope(SupervisorJob() + Dispatchers.IO),
   )

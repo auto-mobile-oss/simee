@@ -30,6 +30,30 @@ enum PrototypeShareOutcome: Equatable, Sendable {
     case failed
 }
 
+/// What a share sheet's callbacks mean. On iPad the popover closes when the user picks an activity,
+/// before the activity runs, so a sheet that closes is a cancel only when nothing was picked.
+struct PrototypeShareProgress: Equatable, Sendable {
+    private var picked = false
+    private var closed = false
+
+    /// The system asked for the items to give the activity the user picked.
+    mutating func pick() { picked = true }
+
+    mutating func close() { closed = true }
+
+    /// The sheet closed with no activity running.
+    var isAbandoned: Bool { closed && !picked }
+
+    /// The completion handler ran. Nil when the user backed out of one activity and the sheet is still
+    /// up for another.
+    mutating func end(activity: String?, completed: Bool, failed: Bool) -> PrototypeShareOutcome? {
+        if completed { return .shared(target: activity) }
+        if failed { return .failed }
+        picked = false
+        return activity == nil || closed ? .cancelled : nil
+    }
+}
+
 /// Presents one system share sheet and waits for it.
 @MainActor
 protocol PrototypeShareSheet: AnyObject {

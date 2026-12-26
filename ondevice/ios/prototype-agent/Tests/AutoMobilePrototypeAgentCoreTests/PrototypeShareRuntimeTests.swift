@@ -142,6 +142,31 @@ final class PrototypeShareRuntimeTests: XCTestCase {
         XCTAssertNil(code(next))
     }
 
+    func testASheetThatClosesIsACancelOnlyWhenNothingWasPicked() {
+        var progress = PrototypeShareProgress()
+        XCTAssertFalse(progress.isAbandoned)
+        progress.close()
+        XCTAssertTrue(progress.isAbandoned)
+
+        // An iPad's popover closes first, then the activity runs.
+        progress = PrototypeShareProgress()
+        progress.pick()
+        progress.close()
+        XCTAssertFalse(progress.isAbandoned)
+        XCTAssertEqual(progress.end(activity: "mail", completed: true, failed: false), .shared(target: "mail"))
+        XCTAssertEqual(progress.end(activity: "mail", completed: false, failed: true), .failed)
+        XCTAssertEqual(progress.end(activity: "mail", completed: false, failed: false), .cancelled)
+    }
+
+    func testBackingOutOfAnActivityLeavesTheSheetUp() {
+        var progress = PrototypeShareProgress()
+        progress.pick()
+        XCTAssertNil(progress.end(activity: "mail", completed: false, failed: false))
+        progress.close()
+        XCTAssertTrue(progress.isAbandoned)
+        XCTAssertEqual(progress.end(activity: nil, completed: false, failed: false), .cancelled)
+    }
+
     func testEachFileKeepsItsNameAndTheCopiesGo() throws {
         let file = PrototypeShareFile(name: "r.pdf", mimeType: "application/pdf", data: Data([1]))
         let files = try PrototypeShareFiles.write([file, file])
@@ -159,7 +184,7 @@ final class PrototypeShareRuntimeTests: XCTestCase {
         try session.show(decodeSpec("""
         {"id":"p","window":{"placement":{"type":"fullscreen"}},"requires":{"platform":["share"]},
          "state":{"user":"Ada","token":"hunter2","seen":"no"},"data":{"title":"Post","photo":"photo"},
-         "storage":{"version":1,"secure":["state:token"]},"root":{"type":"text","text":"x"}}
+         "storage":{"version":1,"keys":["state:user"],"secure":["state:token"]},"root":{"type":"text","text":"x"}}
         """))
         _ = try session.run(decodeActions("[\(action)]"))
         let jobs = session.takePlatformCommands().compactMap { command in
@@ -176,6 +201,15 @@ final class PrototypeShareRuntimeTests: XCTestCase {
         XCTAssertEqual(jobs.first?.call.args, [
             "text": .string("Ada: Post {token}"), "images": .array([.string("photo")]),
         ])
+    }
+
+    func testABindingToASecureKeyOpensNoSheet() throws {
+        let (session, jobs) = try shown("""
+        {"type":"platform","call":"share.open","args":{"text":{"state":"token"}},
+         "onError":[{"type":"setState","key":"seen","value":"error"}]}
+        """)
+        XCTAssertTrue(jobs.isEmpty)
+        XCTAssertEqual(session.state["seen"], .string("error"))
     }
 
     func testTheSheetWaitsForTheUserUnlessTheActionSetsATimeout() throws {
@@ -208,9 +242,11 @@ final class PrototypeShareRuntimeTests: XCTestCase {
          "subject":{"item":"name"}}}]}]}}
         """)
         let args = nodes("button", in: spec.root).compactMap { $0.onTap?.first?.args }
-        XCTAssertEqual(args.map { $0["text"] }, [
-            ["value": .string("0 Pen for {user}")], ["value": .string("1 Ink for {user}")],
+        let texts: [JSONValue?] = args.map { $0["text"] }
+        XCTAssertEqual(texts, [
+            JSONValue.object(["value": .string("0 Pen for {user}")]),
+            JSONValue.object(["value": .string("1 Ink for {user}")]),
         ])
-        XCTAssertEqual(args.last?["subject"], ["value": .string("Ink")])
+        XCTAssertEqual(args.last?["subject"], JSONValue.object(["value": .string("Ink")]))
     }
 }

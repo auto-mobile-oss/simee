@@ -1882,6 +1882,17 @@ extension PrototypeSession {
         return events + completePlatformCall(id, .success(PrototypeClipboardModule.pasteValue(text)), durationMs: 0)
     }
 
+    /// Whether a binding copies a secure state key, by name, through a derived value or in an object.
+    private static func readsSecureState(_ binding: JSONValue, secure: Set<String>, spec: PrototypeSpec) -> Bool {
+        guard !secure.isEmpty, let fields = binding.objectFields else { return false }
+        if let members = fields["object"]?.objectFields {
+            return members.values.contains { readsSecureState($0, secure: secure, spec: spec) }
+        }
+        if let key = fields["state"]?.stringValue { return secure.contains("state:\(key)") }
+        guard let name = fields["derived"]?.stringValue, let entry = spec.derive?[name] else { return false }
+        return PrototypeDerive.stateKeys(entry).contains { secure.contains("state:\($0)") }
+    }
+
     private mutating func runPlatform(_ action: PrototypeAction) -> [PrototypeEvent] {
         guard let spec else { return [] }
         var events: [PrototypeEvent] = []
@@ -1904,8 +1915,11 @@ extension PrototypeSession {
             }
         }
         if action.call == "share.open" {
-            // A secure key is left out, so its placeholder stays as written.
+            // A secure key is left out, so its placeholder stays as written; a binding to one is refused.
             let secure = Set(spec.storage?.secure ?? [])
+            if (action.args ?? [:]).values.contains(where: { Self.readsSecureState($0, secure: secure, spec: spec) }) {
+                failure = .failure(.invalidArgs, "Secure state cannot be copied to platform args")
+            }
             var shareInputs: [String: JSONValue] = [
                 "state": .object(state.filter { !secure.contains("state:\($0.key)") }),
             ]

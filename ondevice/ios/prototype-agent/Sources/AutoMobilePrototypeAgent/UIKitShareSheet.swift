@@ -10,16 +10,21 @@
 
         private var controller: ActivityController?
         private var waiting: CheckedContinuation<PrototypeShareOutcome, Never>?
+        private var progress = PrototypeShareProgress()
+        /// Set by a cancel that comes before the sheet is up, while its files are written.
+        private var isCancelled = false
 
         func open(_ content: PrototypeShareContent) async -> PrototypeShareOutcome {
             guard !Task.isCancelled else { return .cancelled }
+            isCancelled = false
             let sources = content.files
             guard let files = try? await Task.detached(operation: { try PrototypeShareFiles.write(sources) }).value
             else { return .failed }
             defer { files.remove() }
-            guard !Task.isCancelled else { return .cancelled }
+            guard !Task.isCancelled, !isCancelled else { return .cancelled }
             guard waiting == nil, let presenter = UIKitLinkOpener.topViewController() else { return .unavailable }
-            let items = Self.items(content, files: files.urls)
+            progress = PrototypeShareProgress()
+            let items = Self.items(content, files: files.urls) { [weak self] in self?.progress.pick() }
             guard !items.isEmpty else { return .failed }
             let controller = ActivityController(activityItems: items, applicationActivities: nil)
             // Saving to Photos without this key ends the app.
@@ -38,6 +43,7 @@
         }
 
         func cancel() {
+            isCancelled = true
             guard let controller else { return }
             controller.dismiss(animated: false)
             finish(controller, .cancelled)
@@ -53,16 +59,17 @@
                 waiting = continuation
                 self.controller = controller
                 controller.completionWithItemsHandler = { [weak self, weak controller] activity, completed, _, error in
-                    guard let self, let controller else { return }
-                    if completed { finish(controller, .shared(target: activity?.rawValue)) }
-                    else if error != nil { finish(controller, .failed) }
-                    else if activity == nil { finish(controller, .cancelled) }
-                    // Else one activity was backed out of; the sheet may still be up for another.
+                    guard let self, let controller, self.controller === controller else { return }
+                    if let outcome = progress.end(
+                        activity: activity?.rawValue, completed: completed, failed: error != nil
+                    ) { finish(controller, outcome) }
                 }
                 controller.onDismissed = { [weak self, weak controller] in
+                    guard let self, let controller, self.controller === controller else { return }
+                    progress.close()
                     Task { @MainActor in
                         try? await Task.sleep(for: Self.outcomeGrace)
-                        guard let self, let controller else { return }
+                        guard self.controller === controller, self.progress.isAbandoned else { return }
                         self.finish(controller, .cancelled)
                     }
                 }
@@ -80,14 +87,20 @@
             continuation.resume(returning: outcome)
         }
 
-        private static func items(_ content: PrototypeShareContent, files: [URL]) -> [Any] {
+        private static func items(
+            _ content: PrototypeShareContent,
+            files: [URL],
+            onPick: @escaping @MainActor () -> Void
+        )
+            -> [Any]
+        {
             var items: [Any] = []
             if let text = content.text, !text.isEmpty { items.append(text) }
             if let link = content.url, !link.isEmpty { items.append(URL(string: link) ?? link) }
             items += content.images.compactMap { UIImage(data: $0) }
             items += files
-            if let subject = content.subject, let first = items.first {
-                items[0] = SubjectItem(value: first, subject: subject)
+            if let first = items.first {
+                items[0] = FirstItem(value: first, subject: content.subject ?? "", onPick: onPick)
             }
             return items
         }
@@ -104,25 +117,29 @@
         }
     }
 
-    /// An item that carries the subject, which only an item source can give (Mail reads it).
-    private final class SubjectItem: NSObject, UIActivityItemSource {
+    /// The first item, as an item source: only one can carry the subject, which Mail reads, and hear
+    /// that the user picked an activity, which is when the system asks for the item to give it.
+    private final class FirstItem: NSObject, UIActivityItemSource {
         private let value: Any
         private let subject: String
+        private let onPick: @MainActor () -> Void
 
-        init(value: Any, subject: String) {
+        init(value: Any, subject: String, onPick: @escaping @MainActor () -> Void) {
             self.value = value
             self.subject = subject
+            self.onPick = onPick
         }
 
         func activityViewControllerPlaceholderItem(_: UIActivityViewController) -> Any { value }
 
         func activityViewController(
             _: UIActivityViewController,
-            itemForActivityType _: UIActivity.ActivityType?
+            itemForActivityType activity: UIActivity.ActivityType?
         )
             -> Any?
         {
-            value
+            if activity != nil { onPick() }
+            return value
         }
 
         func activityViewController(

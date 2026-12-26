@@ -40,7 +40,6 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidBiometricSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidLocationSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidNotificationSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeCaptureSupport
-import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidShareSheet
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBiometricModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeCaptureModules
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeHttpClient
@@ -53,7 +52,6 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRuntime
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeScheduledTask
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureStorageModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureValueStore
-import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeWebFetcher
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeWebViewModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.androidPrototypePermissionSources
@@ -368,7 +366,6 @@ private class ViewerContent(
               PrototypePermissionsModule(androidPrototypePermissionSources(activity)),
               secure?.let(::PrototypeSecureStorageModule),
               PrototypeWebViewModule(webFetcher),
-              PrototypeShareModule(AndroidShareSheet(activity)),
             ),
             AndroidPrototypeCaptureSupport(context),
           ),

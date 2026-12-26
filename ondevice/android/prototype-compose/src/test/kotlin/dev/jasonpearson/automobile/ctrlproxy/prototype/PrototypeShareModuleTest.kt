@@ -187,7 +187,7 @@ class PrototypeShareModuleTest {
           "token" to PrototypeScalar.Text("hunter2"),
         ),
       data = json("""{"title":"Post","photo":"photo","result":"old"}"""),
-      storage = PrototypeStorageBlock(version = 1, secure = listOf("state:token")),
+      storage = PrototypeStorageBlock(1, listOf("state:user"), listOf("state:token")),
     )
 
   private fun action(args: String = """{"text":{"value":"Hi"}}""", timeoutMs: Int? = null) =
@@ -243,6 +243,16 @@ class PrototypeShareModuleTest {
   }
 
   @Test
+  fun `a binding to a secure key opens no sheet`() = runTest {
+    val runtime = runtime()
+    runtime.tap(action("""{"text":{"state":"token"}}"""))
+    runCurrent()
+    assertTrue(sheet.opened.isEmpty())
+    assertEquals("invalid_args", errorCode())
+    runtime.close()
+  }
+
+  @Test
   fun `a row fills in its own placeholders`() {
     val template =
       Json.decodeFromString(
@@ -253,7 +263,7 @@ class PrototypeShareModuleTest {
         "text":{"value":"{index} {row.name} for {user}"},"subject":{"item":"name"}}}]}]}}""",
       )
     val rows = mapPrototypeSpec(template).root.children
-    val args = rows.map { (it.onTap!!.single() as PrototypePlatformAction).args }
+    val args = rows.map { (it.source!!.onTap!!.single() as PrototypePlatformAction).args }
     assertEquals(
       listOf("0 Pen for {user}", "1 Ink for {user}").map { json("""{"value":"$it"}""") },
       args.map { it!!["text"] },

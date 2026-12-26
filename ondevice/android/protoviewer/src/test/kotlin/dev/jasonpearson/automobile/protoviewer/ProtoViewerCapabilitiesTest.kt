@@ -5,6 +5,7 @@ import dev.jasonpearson.automobile.protocol.PrototypeSpecValidation
 import dev.jasonpearson.automobile.protocol.PrototypeSpecValidator
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
@@ -94,14 +95,15 @@ class ProtoViewerCapabilitiesTest {
   }
 
   @Test
-  fun reportedCapabilitiesAcceptAShareSpec() {
+  fun shareIsNotReportedBecauseALibrarySpecMayNotCallIt() {
     val input =
       """{"id":"share","window":{"placement":{"type":"fullscreen"}},"requires":{"platform":["share"]},"root":{"type":"button","label":"Share","onTap":[{"type":"platform","call":"share.open","args":{"text":{"value":"Hi"}}}]}}"""
-    val capabilities = protoViewerMcpAbout(42, "test").capabilities
-    assertTrue("prototype_platform_share_v1" in capabilities)
-    assertTrue(
-      PrototypeSpecValidator.validate(input, capabilities, library = true)
-        is PrototypeSpecValidation.Success,
+    assertFalse("prototype_platform_share_v1" in protoViewerMcpAbout(42, "test").capabilities)
+    assertTrue(PrototypeSpecValidator.validate(input) is PrototypeSpecValidation.Success)
+    val refused = PrototypeSpecValidator.validate(input, library = true)
+    assertEquals(
+      "Sensitive platform call share.open is unavailable in a library",
+      (refused as PrototypeSpecValidation.Failure).error.message,
     )
   }
 

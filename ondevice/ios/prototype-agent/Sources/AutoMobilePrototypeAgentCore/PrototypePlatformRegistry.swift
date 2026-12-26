@@ -74,12 +74,12 @@ public protocol PrototypePlatformModule: Sendable {
     func simulate(_ event: PlatformEvent) -> Bool
 }
 
-public extension PrototypePlatformModule {
-    var requiredInfoPlistKeys: [String] { [] }
-    var supportsSimulation: Bool { false }
-    func simulate(_: PlatformEvent) -> Bool { false }
-    func stop() {}
-    func configure(root _: JSONValue?) {}
+extension PrototypePlatformModule {
+    public var requiredInfoPlistKeys: [String] { [] }
+    public var supportsSimulation: Bool { false }
+    public func simulate(_: PlatformEvent) -> Bool { false }
+    public func stop() {}
+    public func configure(root _: JSONValue?) {}
 }
 
 @MainActor
