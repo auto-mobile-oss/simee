@@ -38,9 +38,11 @@ jobs:
           ls -l "$d"
           file "$d"/*.img
           mkdir -p un
-          sudo debugfs -R "rdump /lib64 un" "$d/vendor.img" 2>&1 | tail -3
+          start=$(sfdisk -J "$d/vendor.img" | jq '.partitiontable.partitions | max_by(.size) | .start')
+          sudo debugfs -R "rdump /lib64 un" "$d/vendor.img?offset=$((start * 512))" 2>&1 | tail -3
           sudo chown -R "$USER" un
-          { echo "$IMAGE"; grep -E 'Revision|SystemImage.TagId|ApiLevel' "$d/source.properties"; python3 -I scripts/bench/guest-spin.py un; } | tee out/libs.txt
+          { echo "$IMAGE"; grep -E 'Revision|SystemImage.TagId|ApiLevel' "$d/source.properties"; python3 -I scripts/bench/guest-spin.py un; }  | tee out/libs.txt
+          grep -q compare out/libs.txt
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
