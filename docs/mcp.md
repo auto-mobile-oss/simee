@@ -1025,7 +1025,8 @@ JWKS file in step with the issuer's by hand or with a cron job; fetching it is a
   "When a session is released").
 - `session_open` with `mcp` over HTTP mints a bearer token for one session's device only, with no fleet
   tools, that dies at `session_close` or the session's end ([mcp-safety.md](mcp-safety.md) "A token for one
-  session's device").
+  session's device"). The client sends it to the answered `mcp.url` as `Authorization: Bearer <token>`: the
+  token is the line in the file `mcp.token_file` names, or `mcp.token` when `inline_token: true` asked for it.
 - A `--no-default-features` build has no TLS and no OAuth. Over HTTPS the token is protected from the
   network. Without TLS, for access from another
   machine put the server behind a TLS-terminating reverse proxy (nginx, Caddy) on the same host,

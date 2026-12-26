@@ -1557,7 +1557,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "session_open",
         r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",
-            requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string]}"#,
+            requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string],
+            mcp?: {url: string, token_file?: string, token?: string}}"#,
     ),
     (
         "session_close",
