@@ -511,6 +511,7 @@
                     prepared?.spec ?? spec,
                     previousLocationBlock: session.spec?.locationBlock,
                     previousSensorsBlock: session.spec?.sensorsBlock,
+                    previousSpec: session.spec,
                     previousSessionID: showRevision,
                     sessionID: showRevision + 1
                 ) {
@@ -847,6 +848,7 @@
                 platformDriver.resetNotificationEvents()
                 platformRegistry.configure(locationBlock: nil)
                 platformRegistry.configure(sensorsBlock: nil)
+                platformRegistry.configureMedia(for: nil)
                 hitRects.removeAll()
                 onVisibilityChange?(false)
             }
@@ -854,6 +856,10 @@
             timers.perform(timerCommands)
             platformDriver.perform(platformCommands)
             requestDriver?.perform(requestCommands)
+            // Last: a queue that moves on delivers its own transition.
+            if session.isShown, previous.structureRevision != next.structureRevision {
+                platformDriver.dataChanged(session.spec)
+            }
         }
 
         private func publish(_ event: PrototypeEvent, timestamp: Int) {
