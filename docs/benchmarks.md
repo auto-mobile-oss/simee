@@ -1879,14 +1879,22 @@ on branch `bench/hot-shaders-native`, which is not merged.
 ### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, one device
 
 emu on its own x86 board (its default), emu with QEMU's board on KVM (`EMU_X86_BOARD=qemu`, QEMU 11.1.3), and the SDK emulator 37.3.10, all with
-`-accel on`. simee 54bbeb957, whose emu renders with `lavapipe-26.2.8-12`; the SDK emulator uses its own default renderer. API 36 `default` x86_64,
-720x1280@320, 4 vCPUs and 2 GB, a new AVD for every arm and round, 60 s to settle and a 60 s idle window, 2026-12-26. 18 pairs: 3 rounds on each of 6
-GitHub-hosted runners (shared VMs, 4 vCPUs, `ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 3 with an EPYC 7763, 1 EPYC 9V74, 1 EPYC 9V45 and
-1 Xeon 6975P-C, so Intel is one runner of the six. The first arm changes with the round and the runner.
+`-accel on`. simee 54bbeb957. API 36 `default` x86_64, 720x1280@320, 4 vCPUs and 2 GB (the SDK emulator raises its guest to 2560 MB), a new AVD for
+every arm and round, 60 s to settle and a 60 s idle window, 2026-12-26. 18 pairs: 3 rounds on each of 6 GitHub-hosted runners (shared VMs, 4 vCPUs,
+`ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 3 with an EPYC 7763, 1 EPYC 9V74, 1 EPYC 9V45 and 1 Xeon 6975P-C, so Intel is one runner of the
+six. The first arm changes with the round and the runner.
 [Run 51964939820](https://github.com/auto-mobile-oss/simee/actions/runs/51964939820), by
 `gh workflow run bench-linux.yml -f suite=one-device -f runners=6 -f rounds=3`, which runs
 `scripts/bench/linux-kvm.sh --arms native emu stock --scroll-apk APK --taps 60 --io --rounds 3 --no-quiet-gate`; the changes are from
 `scripts/bench/paired.py`. No boot failed and no pair was dropped.
+
+**The frame rows compare two software renderers more than two boards.** These runners have no GPU, so every arm draws on the CPU. The SDK emulator's
+own choice is `lavapipe` for Vulkan and `swangle` for GLES, and Android's UI there draws with GLES, so its frames come from ANGLE on SwiftShader. emu's
+guest draws its UI with Vulkan, on simee's lavapipe (`lavapipe-26.2.8-12`), on both of its boards. With a GPU the frame rows may look different.
+The renderers are from the logs of [run 51981992441](https://github.com/auto-mobile-oss/simee/actions/runs/51981992441), with the same releases and
+image; this run kept none.
+
+The memory rows aren't like for like against the SDK emulator either: its guest has 512 MB more RAM.
 
 A change is simee's board against the other column: minus is lower on simee's board.
 
@@ -1938,6 +1946,52 @@ Worse on simee's board: more halt exits during the Compose scroll than either, a
 MMIO count leaves out doorbells the kernel completes itself, so the idle MMIO row doesn't compare simee's board with QEMU's; the totals do. Two medians
 are better on the SDK emulator without a clear change: writing 256 MiB with fsync, and a 4 KiB write and fsync. The SDK emulator has no row for
 simee's screenshots and taps, which need emu's display socket.
+
+#### The SDK emulator with `-gpu lavapipe`
+
+The same comparison with the SDK emulator asked for the renderer nearest to simee's. `-gpu lavapipe` is what it picks by itself: its log names the same
+two renderers either way (`vulkan_mode_selected:lavapipe gles_mode_selected:swangle`), so its UI is still drawn by SwiftShader and the two SDK columns
+are one configuration measured twice. 2026-12-26, simee 4a5d33d, 18 pairs on 6 other runners of the same image (3 EPYC 7763, 2 EPYC 9V74, 1 Xeon Platinum
+8573C), the image, AVD and method above, no failed boot and no dropped pair.
+[Run 51981992441](https://github.com/auto-mobile-oss/simee/actions/runs/51981992441), by
+`gh workflow run bench-linux.yml -f suite=one-device-lavapipe -f runners=6 -f rounds=3`. Only the frame rows are listed.
+
+| Measure | simee's board | SDK emulator, `-gpu lavapipe` | SDK emulator | Against `-gpu lavapipe` (95% interval) | Against its default (95% interval) | Pairs |
+| --- | --- | --- | --- | --- | --- | --- |
+| Launcher swipes: janky frames, % | 1.13 | 94.6 | 95.1 | -99% (-99 to -98) | -99% (-99 to -98) | 18 |
+| Launcher swipes: frame time p50, ms | 5 | 105 | 109 | -95% (-96 to -95) | -95% (-96 to -95) | 18 |
+| Launcher swipes: frame time p90, ms | 11 | 200 | 200 | -94% (-95 to -94) | -94% (-95 to -94) | 18 |
+| Launcher swipes: frame time p99, ms | 25.5 | 300 | 300 | -91% (-93 to -88) | -91% (-93 to -88) | 18 |
+| Launcher swipes: frames rendered | 532 | 268 | 270 | +97% (+89 to +104) | +96% (+89 to +104) | 18 |
+| Compose scroll: janky frames, % | 0 | 91.4 | 90.2 | -87 points (-98 to -77) | -86 points (-97 to -75) | 18 |
+| Compose scroll: frame time p50, ms | 5 | 71 | 71 | -93% (-93 to -92) | -93% (-93 to -92) | 18 |
+| Compose scroll: frame time p90, ms | 5 | 85 | 81 | -94% (-94 to -93) | -94% (-94 to -93) | 18 |
+| Compose scroll: frame time p99, ms | 7 | 121 | 105 | -94% (-95 to -94) | -94% (-95 to -93) | 18 |
+| Compose scroll: frames rendered | 1,215 | 630 | 647 | +89% (+70 to +110) | +86% (+65 to +110) | 18 |
+
+Worse on simee's board: about half again as many halt and host interrupt exits during the Compose scroll, inside a total that is 62% lower.
+
+### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, four devices at once
+
+**Four devices at once don't start reliably on emu.** Of the 72 second (warm) boots of each arm, 16 never finished on simee's board, 2 on QEMU's
+board and none on the SDK emulator. The guest's graphics allocator crashes in all 18
+([#5423](https://github.com/auto-mobile-oss/simee/issues/5423)). On simee's board all 16 were on the two Xeon runners, out of 24 boots there. On
+QEMU's, 1 was on a Xeon and 1 on the EPYC 9V45. All 216 first (cold) boots finished.
+
+So only the cold boots have a table. With a device missing there is no warm boot time, no memory and no idle CPU for all four, which drops 6 of the 18
+pairs with the SDK emulator and 7 with QEMU, and with them both Intel runners.
+
+The same arms, AVDs and method as for one device, but four of each arm's devices start together and share the runner's 4 vCPUs. simee 5d7498be1,
+2026-12-26, 18 pairs: 3 rounds on each of 6 GitHub-hosted runners (shared VMs, 4 vCPUs, `ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 2 with a
+Xeon 6975P-C, 2 EPYC 9V74, 1 EPYC 7763 and 1 EPYC 9V45.
+[Run 51981047515](https://github.com/auto-mobile-oss/simee/actions/runs/51981047515), by
+`gh workflow run bench-linux.yml -f suite=four-devices -f runners=6 -f rounds=3`, which runs
+`scripts/bench/linux-kvm.sh --arms native emu stock --devices 4 --rounds 3 --no-quiet-gate`.
+
+| Measure | simee's board | QEMU | SDK emulator | Against QEMU (95% interval) | Against the SDK emulator (95% interval) | Pairs |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cold boot: launch until all booted, s | 69 | 101 | 113 | -34% (-37 to -31) | -42% (-46 to -37) | 18 |
+| Cold boot: launch until the median device booted, s | 65.6 | 98.2 | 110 | -33% (-37 to -30) | -41% (-47 to -35) | 18 |
 
 ## Not yet measured
 
