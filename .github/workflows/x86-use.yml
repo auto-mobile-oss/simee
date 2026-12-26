@@ -17,6 +17,8 @@ name: x86 use
 #   arms: qemu soft kvm     in this order in odd rounds and the other way round in even ones
 #   rounds: 3
 #   bins: RUN               programs that an earlier run built, instead of building them
+#   parts: intel amd        `short` and long loads with 1 and with 4 vCPUs on one host, which fails at once on the other vendor's: run
+#                           that job again. At the end the arms in `loads` (soft-count...) boot once for each of `windows` to count
 #   emus: NAME=BRANCH ...   other branches' `emu`, for arms called soft-NAME, or soft-NAME+N with EMU_X86_SHARED=N; `bins` is about
 #                           the rest
 #   tests: PACKAGE ...      whose tests have to pass on each of those branches; PACKAGE+N has EMU_X86_SHARED=N
