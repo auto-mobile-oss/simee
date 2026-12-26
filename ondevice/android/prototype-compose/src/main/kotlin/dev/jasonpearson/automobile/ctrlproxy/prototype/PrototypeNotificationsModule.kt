@@ -67,6 +67,7 @@ internal constructor(
 
   override val name = "notifications"
   override val capability = CAPABILITY
+  override val supportsSimulation = true
   override val platformMode = PrototypePlatformReport.Mode.REAL
 
   private val eventQueue = Channel<PlatformEvent>(EVENT_BUFFER, BufferOverflow.DROP_OLDEST)
@@ -311,6 +312,29 @@ internal constructor(
         ),
       )
     }
+  }
+
+  /**
+   * A tap, an action, a reply or a dismissal that nobody made (#4049). Only the event is delivered:
+   * a posted notification stays in the shade.
+   */
+  override suspend fun simulate(event: PlatformEvent): Boolean {
+    val occurrence =
+      PrototypeNotificationOccurrence.entries.firstOrNull { it.event == event.name } ?: return false
+    require(event.data.text("notificationId") != null) {
+      "invalid_args: ${event.name} needs notificationId, the notification's id"
+    }
+    val wanted =
+      when (occurrence) {
+        PrototypeNotificationOccurrence.ACTION -> listOf("actionId")
+        PrototypeNotificationOccurrence.REPLY -> listOf("actionId", "reply")
+        else -> emptyList()
+      }
+    val missing = wanted.filter { event.data.text(it) == null }
+    require(missing.isEmpty()) { "invalid_args: ${event.name} needs ${missing.joinToString()}" }
+    val unknown = event.data.keys - wanted - setOf("notificationId", "data")
+    require(unknown.isEmpty()) { "invalid_args: ${event.name} has no ${unknown.joinToString()}" }
+    return true
   }
 
   private fun event(response: PrototypeNotificationResponse) =

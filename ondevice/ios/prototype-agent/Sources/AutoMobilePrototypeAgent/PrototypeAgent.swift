@@ -236,6 +236,8 @@ final class PrototypeAgent: NSObject {
 
     let model: PrototypeModel
     private var outbox: PrototypeEventOutbox<[String: Any]>
+    /// The channels a prototype opens through the host; linked to the server once it runs.
+    private let hostChannels = PrototypeHostChannelTransport()
 
     init(
         mode: PrototypeLifecycleMode = .session,
@@ -249,7 +251,11 @@ final class PrototypeAgent: NSObject {
             mode: mode,
             runtime: runtime,
             storage: PrototypeStorageCoordinator.fileBacked(secure: registry.secureStorage),
-            registry: registry.withTestHooks(environment: environment)
+            registry: registry.withTestHooks(environment: environment),
+            realtime: .init(host: hostChannels, device: PrototypeDeviceChannelTransport(
+                dial: PrototypePinnedHttpClient().dial, clock: SystemPrototypeClock(),
+                transportSecurity: PrototypeTransportSecurity.ofTheApp
+            ))
         )
         outbox = PrototypeEventOutbox(mode: mode)
         super.init()
@@ -317,7 +323,8 @@ final class PrototypeAgent: NSObject {
             configuration: configuration,
             capabilities: model.mode.advertising(PrototypeTestHooks.capabilities(
                 enabled: testHooksEnabled,
-                registryCapabilities: model.platformRegistry.capabilities + PrototypeURLDelivery.capabilities
+                registryCapabilities: model.platformRegistry.capabilities + PrototypeURLDelivery.capabilities +
+                    model.realtimeCapabilities
             ))
         ) { [weak self] message, reply in
             self?.handle(message, reply: reply)
@@ -360,10 +367,22 @@ final class PrototypeAgent: NSObject {
             return true
         }
         driver.onHostCancel = { [weak self] frame in
-            self?.server?.cancelHostRequest(frame, requestId: frame["requestId"] as? String ?? "")
+            self?.server?.sendToOwner(frame, requestId: frame["requestId"] as? String ?? "")
         }
         driver.onHostSettled = { [weak self] requestId in self?.server?.hostRequestFinished(requestId) }
-        server?.onHostRequestsLost = { [weak driver] ids in driver?.hostRequestsLost(ids) }
+        server?.onHostRequestsLost = { [weak driver, weak hostChannels] ids in
+            driver?.hostRequestsLost(ids)
+            hostChannels?.hostLost(ids)
+        }
+        hostChannels.link = .init(
+            open: { [weak self] frame, id in
+                guard let self, connectedClients > 0, let server else { return false }
+                server.sendToHost(frame, requestId: id)
+                return true
+            },
+            send: { [weak self] frame, id in self?.server?.sendToOwner(frame, requestId: id) },
+            forget: { [weak self] id in self?.server?.hostRequestFinished(id) }
+        )
         driver.onComplete = { [weak model] requestId, response in
             model?.completeRequest(requestId, response)
         }
@@ -619,6 +638,8 @@ final class PrototypeAgent: NSObject {
             model.requestDriver?.receiveHostResponse(message)
             return
         }
+        // Nor is a frame of a channel the host relays.
+        if hostChannels.receive(message) { return }
         if let rejection = PrototypeTestHooks.rejection(requestType: type, enabled: testHooksEnabled) {
             return result(false, rejection)
         }

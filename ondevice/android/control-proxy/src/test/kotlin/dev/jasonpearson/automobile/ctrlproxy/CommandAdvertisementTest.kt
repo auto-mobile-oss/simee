@@ -106,6 +106,7 @@ class CommandAdvertisementTest {
       "prototype_linkify_v1",
       "prototype_format_v1",
       "prototype_derive_v1",
+      "prototype_derive_first_v1",
       "prototype_nested_repeat_v1",
       "prototype_chat_scroll_v1",
       "prototype_adaptive_v1",

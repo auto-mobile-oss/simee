@@ -23,7 +23,9 @@ final class PrototypePlatformDriver {
     }
 
     func simulate(id: String, event: String, data: JSONValue, session: PrototypeSession) -> String? {
-        PrototypePlatformSimulation.apply(id: id, event: event, data: data, session: session, registry: registry) {
+        PrototypePlatformSimulation.apply(
+            id: id, event: event, data: data, session: session, registry: registry, realtime: realtime
+        ) {
             onState?(registry.snapshot)
             onEvent?($0)
         }
@@ -34,7 +36,8 @@ final class PrototypePlatformDriver {
             id: id,
             call: call,
             session: session,
-            registry: registry
+            registry: registry,
+            realtime: realtime
         ) {
             return refusal
         }

@@ -747,6 +747,7 @@ impl Instance {
                 let booted = self.booted.clone();
                 let adb = self.delay_adb(opts);
                 let locale = crate::locale::AtBoot::new(&self.avd, &opts.guest.locale, self.console_port);
+                let refresh_rate = crate::refresh_rate::at_boot(&self.avd, plan.unmodified.is_some(), self.console_port);
                 Some(std::sync::Arc::new(move |event: &str| {
                     if event == "bootcomplete" {
                         // `-delay-adb`: held clients go to adbd now (the first-boot key push
@@ -761,8 +762,8 @@ impl Instance {
                         booted.store(true, std::sync::atomic::Ordering::Release);
                         // On stdout, like the launch line: tools can watch for it.
                         println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
-                        if let Some(l) = &locale {
-                            l.change();
+                        for change in [&locale, &refresh_rate].into_iter().flatten() {
+                            change.change();
                         }
                         // What the boot cost the vCPUs (scripts/android-bench.sh reads vcpu0's).
                         if let Some(exits) = emu_vmm::exit_counts().filter(|_| verbose) {
@@ -933,6 +934,7 @@ impl Instance {
         let started = std::time::Instant::now();
         let adb = self.delay_adb(opts);
         let locale = crate::locale::AtBoot::new(&self.avd, &opts.guest.locale, self.console_port);
+        let refresh_rate = crate::refresh_rate::at_boot(&self.avd, plan.unmodified.is_some(), self.console_port);
         Ok(emu_vmm::soft::Config {
             qemu,
             // Short: unix socket paths are limited to 108 bytes.
@@ -954,8 +956,8 @@ impl Instance {
                     }
                     // On stdout, like the launch line: tools can watch for it.
                     println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
-                    if let Some(l) = &locale {
-                        l.change();
+                    for change in [&locale, &refresh_rate].into_iter().flatten() {
+                        change.change();
                     }
                 }
             })),
@@ -2771,7 +2773,7 @@ fn asked_off_angle(var: Option<&str>, feature: Option<bool>, default: &str) -> O
 }
 
 /// What a boot on x86-64 Linux says when the image's videos won't play in it. The image's allocator records no format for a decoded
-/// picture, so emu has to fix the allocator (`fixed`: [`software_vendor_fixed`]) or the decoder stops ([`software_renderer_features`]).
+/// picture, so emu has to fix the allocator, or the Vulkan driver on API 34's phones (`fixed`: [`software_vendor_fixed`]) or the decoder stops ([`software_renderer_features`]).
 /// API 34's images that ask for ANGLE themselves (google-xr) have another allocator.
 #[cfg(any(soft, test))]
 fn video_gap(api: Option<u32>, image: AngleImage, fixed: bool, ephemeral: bool) -> Option<String> {
@@ -2779,9 +2781,9 @@ fn video_gap(api: Option<u32>, image: AngleImage, fixed: bool, ephemeral: bool) 
         return None;
     }
     let why = if ephemeral {
-        "emu has no fix for this build of the image's graphics allocator"
+        "emu has no fix for this build of the image's graphics files"
     } else {
-        "emu fixes the image's graphics allocator only in a system disk whose writes are discarded: drop -writable-system"
+        "emu fixes the image's graphics files only in a system disk whose writes are discarded: drop -writable-system"
     };
     Some(format!("videos won't play on this boot (#5317): {why}"))
 }
@@ -2800,7 +2802,8 @@ fn own_angle_fault(api: Option<u32>, image: AngleImage) -> &'static str {
     match api {
         _ if image.glasses => "its own ANGLE can't draw the paired phone's picture",
         Some(34) if cfg!(target_arch = "x86_64") => {
-            "on its own ANGLE videos don't play, and a phone's screenshot can be unfinished (EMU_GUEST_EGL=angle boots it like that)"
+            "on its own ANGLE a screenshot can be unfinished, and Automotive's Play Store image plays no videos \
+             (EMU_GUEST_EGL=angle boots it like that)"
         }
         Some(34) => "its own ANGLE hasn't been checked on arm64 Linux (EMU_GUEST_EGL=angle tries it)",
         _ => "its own ANGLE can't draw Android's screen",
@@ -2943,11 +2946,12 @@ fn software_renderer_features(avd: &Avd, fixed: bool) -> Vec<&'static str> {
     features
 }
 
-/// Whether software mode's boot of `plan` fixes the image's allocator, which the YUV cache needs.
+/// Whether software mode's boot of `plan` fixes the image's allocator or, on the API 34 phones, its Vulkan driver, which the YUV
+/// cache needs.
 #[cfg_attr(not(soft), allow(dead_code))]
 fn software_vendor_fixed(plan: &BootPlan) -> bool {
-    use sim_core::vendor_fix::{ALLOCATOR_YV12_API35_X86, ALLOCATOR_YV12_CAR34_X86};
-    let fixes = [ALLOCATOR_YV12_API35_X86.what, ALLOCATOR_YV12_CAR34_X86.what];
+    use sim_core::vendor_fix::{ALLOCATOR_YV12_API35_X86, ALLOCATOR_YV12_CAR34_X86, YV12_COLORS_API34};
+    let fixes = [ALLOCATOR_YV12_API35_X86.what, ALLOCATOR_YV12_CAR34_X86.what, YV12_COLORS_API34];
     system_is_ephemeral(plan) && matches!(&plan.vendor_fix, Some(Ok(p)) if p.fixed.iter().any(|f| fixes.contains(f)))
 }
 
@@ -3180,7 +3184,11 @@ mod tests {
         let fixed = |what| Some(Ok(emu_avd::vendor_fix::Patch { writes: vec![(9, vec![9])], fixed: vec![what] }));
         p.vendor_fix = fixed("another fix");
         assert!(!software_vendor_fixed(&p), "only the allocator's fix counts");
-        for fix in [sim_core::vendor_fix::ALLOCATOR_YV12_API35_X86, sim_core::vendor_fix::ALLOCATOR_YV12_CAR34_X86] {
+        for fix in [
+            sim_core::vendor_fix::ALLOCATOR_YV12_API35_X86,
+            sim_core::vendor_fix::ALLOCATOR_YV12_CAR34_X86,
+            sim_core::vendor_fix::YV12_COLORS_WEAR34_X86,
+        ] {
             p.vendor_fix = fixed(fix.what);
             assert!(software_vendor_fixed(&p), "{}", fix.what);
         }
@@ -3689,7 +3697,7 @@ mod tests {
         let plain = AngleImage::default();
         assert!(fault(33, plain).contains("can't draw Android's screen"));
         assert!(fault(36, AngleImage { glasses: true, ..plain }).contains("paired phone"));
-        assert_eq!(fault(34, plain).contains("videos"), cfg!(target_arch = "x86_64"));
+        assert_eq!(fault(34, plain).contains("screenshot"), cfg!(target_arch = "x86_64"));
         assert!(fault(34, plain).contains("EMU_GUEST_EGL=angle"));
     }
 

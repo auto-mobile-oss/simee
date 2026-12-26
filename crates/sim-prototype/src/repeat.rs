@@ -750,6 +750,10 @@ fn repeat_source_errors(node: &Raw, path: &str, walk: &mut Walk<'_>) -> Failure 
         (Some(pointer), None) => (walk.data.source(pointer), "path"),
         (None, None) => return None,
     };
+    if bound == "derived" && items.is_none() {
+        // `first` without a row, or a row without the field: no rows. `derived_errors` names an unknown entry.
+        return None;
+    }
     let at = format!("{path}.repeat.items.{bound}");
     if let Some(error) = resolved_items_error(items, node, &at, walk.data.list_items) {
         return Some(error);

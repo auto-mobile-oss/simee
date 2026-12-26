@@ -9,9 +9,8 @@ second boots, frames while scrolling, file transfers, installs and `dex2oat` wer
 Slower were: starting programs from `adb shell` (`echo`, `getprop`, `pm`, `am`, `dumpsys`) and the stock path of `observe`,
 the first run of new code, random memory loads and setting memory, page faults and `mprotect`, and some Java work (maps,
 sorting, first runs). Most of those runs included a further change to the translator that isn't in this release, and no
-quiet host has measured either side yet. Known problems (#5377): in 3.2 hours of continuous use, the API 36 Play Store image had two
-crashes that are not explained, one in WebView and one in the garbage collector of Android's runtime, in the Google app;
-KVM beside it had none. After a first boot of the API 35 image with 16 KB pages `system_server` crashed once, and Android
-restarted it. Automotive images of API 34 and 35 boot, but their launcher and other apps crashed in a second boot (#5402).
+quiet host has measured either side yet. Known problems (#5377): in 345 rounds of continuous use, the API 36 Play Store image had three
+crashes that are not explained: in WebView, in Google Maps, and in the garbage collector of Android's runtime, in the Google app;
+KVM beside it had none in 401 rounds. The API 35 image with 16 KB pages crashes now and then, on KVM too. Automotive images of API 34 and 35 boot, but their launcher and other apps crashed in a second boot (#5402).
 `simee doctor` no longer calls a host without KVM unable to run Android: it warns that guests are slower. The console's `clock` changes and `profile start` don't work on this CPU, as they didn't in
 QEMU.
