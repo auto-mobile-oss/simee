@@ -21,7 +21,7 @@ mod covered;
 mod resolve;
 pub use resolve::{
     Error, Intent, Matching, Mode, Query, Resolved, Strategy, normalize_quotes, other_display, press_point, resolve, resolve_all,
-    resolve_field,
+    resolve_field, shows,
 };
 pub mod scroll_search;
 mod sibling;
