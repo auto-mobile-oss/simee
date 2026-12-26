@@ -2,7 +2,7 @@ Found by: shared code_in_host_memory_is_never_shared
 
 --- a/crates/emu-x86soft/src/translate.rs
 +++ b/crates/emu-x86soft/src/translate.rs
-@@ -627,7 +627,7 @@ impl Vcpu<'_> {
+@@ -630,7 +630,7 @@ impl Vcpu<'_> {
      /// Translates the block at `key`, if that is in RAM. Code in mapped host memory is the interpreter's: whoever else has that memory,
      /// as the renderer does, writes there without telling anyone, and so vCPUs' stores there needn't be watched either.
      fn make(&mut self, code: Code<'_>, key: &Key) -> Made {

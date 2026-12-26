@@ -850,15 +850,16 @@ impl Area {
             // again, they say which invalidation drops it, and another number is another page's code.
             self.drop_jumps(table, slot);
         }
-        self.code_pages(table).put(slot, page | flags);
+        self.code_pages(table).put(slot, page | flags, key.frame);
         self.put_page_number(table, slot, id.0);
     }
 
-    /// Whether [`Area::set_page`] was told of this page, and it still holds.
+    /// Whether [`Area::set_page`] was told of this page, with this page of RAM there, and it still holds.
     pub fn has_page(&self, key: &Key, entry: Entry) -> bool {
         let table = self.table_for(key.mode);
         let code = table.map_or(&self.kernel, |view| &self.views[view].code);
-        code.at(area::page_offset(key.pc) / 4).page == key.pc & PAGE_MASK | flags_of(entry)
+        let there = code.at(area::page_offset(key.pc) / 4);
+        there.page == key.pc & PAGE_MASK | flags_of(entry) && there.frame == key.frame
     }
 
     /// Whether the exit of the last [`Left::NoBlock`] was a shared block's.
@@ -886,7 +887,7 @@ impl Area {
     }
 
     /// Has indirect jumps to `key.pc` in `key.mode` go to `block`, of the code memory the area ran from last. Only once its page
-    /// has a number ([`Area::set_page`]); without one, or before the area ran, nothing is stored.
+    /// has a number ([`Area::set_page`]); without one, or with another page of RAM's, or before the area ran, nothing is stored.
     ///
     /// Panics when the block isn't in that code memory.
     pub fn set_jump(&mut self, key: &Key, block: Block) {
@@ -895,7 +896,7 @@ impl Area {
         }
         assert!((block.entry as usize) < self.here.code.len(), "a block outside the cache");
         let table = self.table_for(key.mode);
-        if !self.code_pages(table).note_jump(key.pc) {
+        if !self.code_pages(table).note_jump(key.pc, key.frame) {
             return;
         }
         self.mark.found(block.id);

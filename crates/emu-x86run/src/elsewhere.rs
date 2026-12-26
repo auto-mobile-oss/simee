@@ -104,6 +104,18 @@ impl Area {
         match self.never {}
     }
 
+    pub fn has_page(&self, _key: &Key, _entry: Entry) -> bool {
+        match self.never {}
+    }
+
+    pub fn left_shared(&self) -> bool {
+        match self.never {}
+    }
+
+    pub fn count_shared(&mut self, _runs: u32) {
+        match self.never {}
+    }
+
     pub fn why_no_jump(&self, _va: u64, _mode: CodeMode) -> &'static str {
         match self.never {}
     }

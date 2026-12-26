@@ -1,0 +1,24 @@
+Found by: x86run/run a_jump_needs_the_number_of_its_own_page_of_ram
+
+--- a/crates/emu-x86run/src/held.rs
++++ b/crates/emu-x86run/src/held.rs
+@@ -182,7 +182,7 @@ impl CodePages {
+     /// Notes that the jump cache has an entry for `va`, in this page of RAM, now. False, and then it may not, when that page has no number.
+     pub fn note_jump(&mut self, va: u64, frame: u64) -> bool {
+         let it = &mut self.page[area::page_offset(va) / 4];
+-        let here = it.page != 0 && (it.page ^ va) & PAGE_MASK == 0 && it.frame == frame;
++        let here = it.page != 0 && (it.page ^ va) & PAGE_MASK == 0;
+         if here {
+             it.lines |= 1 << (va >> 6 & 63);
+         }
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -859,7 +859,7 @@ impl Area {
+         let table = self.table_for(key.mode);
+         let code = table.map_or(&self.kernel, |view| &self.views[view].code);
+         let there = code.at(area::page_offset(key.pc) / 4);
+-        there.page == key.pc & PAGE_MASK | flags_of(entry) && there.frame == key.frame
++        there.page == key.pc & PAGE_MASK | flags_of(entry)
+     }
+ 
+     /// Whether the exit of the last [`Left::NoBlock`] was a shared block's.

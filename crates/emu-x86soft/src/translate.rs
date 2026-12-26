@@ -312,6 +312,7 @@ impl Vcpu<'_> {
         self.because(Why::NoPlace);
         let Some(place) = self.place() else { return self.interpret() };
         let within = self.ahead.from.is_some() && self.ahead.from_shared;
+        let blocks = self.bus.counters.blocks;
         let Form { block, shared } = match self.find(code, &place, !first, own) {
             Ok(found) => found,
             Err(Some(plain)) => {
@@ -325,6 +326,11 @@ impl Vcpu<'_> {
             return self.checked(code, block, shared, &place);
         }
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
+        if own && self.bus.counters.blocks == blocks {
+            // It had its own already, and came to the shared one by a link from another. So that one runs as often, and the next asks: a loop
+            // whose length divides the count would have the same one ask each time, and the others never.
+            area.count_shared(1);
+        }
         let missed = std::mem::take(&mut self.ahead.missed) || first;
         if shared {
             // From its own page there will be a link, and the jump cache may have a block of this address.
@@ -334,10 +340,7 @@ impl Vcpu<'_> {
                 {
                     area.set_page(&place.key, place.entry, id);
                 }
-                // An invalidation finds the jumps to a page by that.
-                if area.has_page(&place.key, place.entry) {
-                    area.set_jump(&place.key, block);
-                }
+                area.set_jump(&place.key, block);
             }
         } else if missed && let Some(id) = self.bus.inside.as_ref().and_then(|i| code.translator.cache.page_of(i, block)) {
             enter_page(area, &place, id, block);

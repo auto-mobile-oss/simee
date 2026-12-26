@@ -1721,6 +1721,48 @@ fn a_page_that_changed_number_or_kind_keeps_no_jumps() {
     assert_eq!(rig.run(jump), Left::NoBlock { from: None });
 }
 
+/// What a shared block asks before it gets a jump without a look at the page's number.
+#[test]
+fn a_page_is_there_with_its_page_of_ram_its_kind_and_until_it_is_invalidated() {
+    let mut rig = Rig::new();
+    let at = key(0x5000, USER);
+    let entry = |global| Kind { global, ..USER_PAGE }.entry(at.pc, 5, 0).0;
+    assert!(!rig.area.has_page(&at, entry(false)));
+    rig.area.set_page(&at, entry(false), PageId(1));
+    assert!(rig.area.has_page(&Key { pc: at.pc + 0x123, ..at }, entry(false)));
+    let others = [Key { pc: at.pc + 4096, ..at }, Key { frame: at.frame + 4096, ..at }, Key { mode: KERNEL, ..at }];
+    assert!(others.iter().all(|k| !rig.area.has_page(k, entry(false))) && !rig.area.has_page(&at, entry(true)));
+    rig.area.flush(Flush::Page { va: at.pc, pcid: 0 });
+    assert!(!rig.area.has_page(&at, entry(false)));
+}
+
+/// Another page of RAM is at an address, and its old one's number and jumps are still here: nobody has to invalidate before a CPU looks
+/// again. The new page's jumps never join the old one's.
+#[test]
+fn a_jump_needs_the_number_of_its_own_page_of_ram() {
+    let mut rig = Rig::new();
+    let jump = jump_to_rcx(&mut rig, USER);
+    let end = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let old = key(0x5000, USER);
+    let new = Key { pc: old.pc + 0x80, frame: old.frame + 4096, ..old };
+    let entry = USER_PAGE.entry(old.pc, 5, 0).0;
+    let goes = |rig: &mut Rig, pc: u64| {
+        rig.area.state().gpr[1] = pc;
+        rig.run(jump) == Left::Interpret
+    };
+    assert!(!goes(&mut rig, old.pc));
+    rig.area.set_page(&old, entry, PageId(1));
+    rig.area.set_jump(&old, end);
+    rig.area.set_jump(&new, end);
+    assert_eq!((goes(&mut rig, old.pc), goes(&mut rig, new.pc)), (true, false), "one without its number");
+    // What a vCPU does for a block that doesn't compare the number.
+    if !rig.area.has_page(&new, entry) {
+        rig.area.set_page(&new, entry, PageId(2));
+    }
+    rig.area.set_jump(&new, end);
+    assert_eq!((goes(&mut rig, old.pc), goes(&mut rig, new.pc)), (false, true), "the old page's went with its number");
+}
+
 /// Another page in its place takes a page's number, and with it the jumps into every part of it; no other page's.
 #[test]
 fn a_page_that_loses_its_place_keeps_no_jumps() {

@@ -157,6 +157,24 @@ fn linked_blocks_stay_at_their_address() {
     }
 }
 
+/// Four blocks that lead to each other round and round. One in so many runs of a shared block asks for its own, and that mustn't be the same
+/// one each time.
+#[test]
+fn every_block_of_a_loop_gets_its_own() {
+    // mov ecx, 20000; again: jmp to the next; jmp to the next; jmp to the next; dec ecx; jnz again; lea eax, [ecx + 7]; ret
+    let function = [0xb9, 0x20, 0x4e, 0, 0, 0xeb, 0, 0xeb, 0, 0xeb, 0, 0xff, 0xc9, 0x75, 0xf6, 0x8d, 0x41, 7, 0xc3];
+    for engine in engines() {
+        let g = guest(engine, 8 << 20, &function, |a| {
+            ask(a, AT[0] + FUNCTION)?;
+            ask(a, AT[1] + FUNCTION)?;
+            exit(a)
+        });
+        let ran = g.run();
+        assert_eq!((ran.end, ran.said), (End::Stopped, vec![7, 7]), "{engine:?}");
+        assert!(!shares(engine) || ran.counters.promoted >= 4, "{:?}", ran.counters);
+    }
+}
+
 /// Between two calls of the function other code fills a part of a small cache, from none of it to more than all. So the regions of either
 /// address's block go while the shared one stays, or the other way round, and their places are other blocks' then. Now and then the function
 /// changes as well: what is left of the two has to go.

@@ -131,6 +131,8 @@ pub(crate) struct CodePages {
 pub(crate) struct Numbered {
     /// The page, with its [`flag`]s in the low bits, or 0. The first page of memory has some flag set too.
     pub page: u64,
+    /// The page of RAM that is there.
+    pub frame: u64,
     /// Which cache lines of the jump cache may have jumps to it: a bit for each [`JUMPS_IN_LINE`] of its entries.
     lines: u64,
 }
@@ -163,9 +165,9 @@ impl CodePages {
         self.page[slot]
     }
 
-    /// Puts `page`, with its flags, in `slot`, whose jumps are gone.
-    pub fn put(&mut self, slot: usize, page: u64) {
-        self.page[slot] = Numbered { page, lines: 0 };
+    /// Puts `page`, with its flags and its page of RAM, in `slot`, whose jumps are gone.
+    pub fn put(&mut self, slot: usize, page: u64, frame: u64) {
+        self.page[slot] = Numbered { page, frame, lines: 0 };
         self.filled.add(slot);
         match page_size(page) {
             Size::Small => {}
@@ -177,10 +179,10 @@ impl CodePages {
         self.local |= !global;
     }
 
-    /// Notes that the jump cache has an entry for `va` now. False, and then it may not, when its page has no number.
-    pub fn note_jump(&mut self, va: u64) -> bool {
+    /// Notes that the jump cache has an entry for `va`, in this page of RAM, now. False, and then it may not, when that page has no number.
+    pub fn note_jump(&mut self, va: u64, frame: u64) -> bool {
         let it = &mut self.page[area::page_offset(va) / 4];
-        let here = it.page != 0 && (it.page ^ va) & PAGE_MASK == 0;
+        let here = it.page != 0 && (it.page ^ va) & PAGE_MASK == 0 && it.frame == frame;
         if here {
             it.lines |= 1 << (va >> 6 & 63);
         }

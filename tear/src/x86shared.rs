@@ -374,7 +374,7 @@ impl Machine {
                 let frame = self.cpus[v].map[to.page];
                 let ram = &mut self.ram[frame][to.line];
                 let (_, removed) = self.cache.store((1 + frame as u64) * 4096 + to.line as u64 * 64, 8, &self.memory, || *ram += 1);
-                removed.start(&self.grace, None);
+                let _ = removed.start(&self.grace, None);
                 self.obey();
                 Ok(())
             }

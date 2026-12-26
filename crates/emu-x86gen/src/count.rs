@@ -55,6 +55,7 @@ tallies! {
     Time = "reads of the time",
     TimeInOrder = "of those, after what came before",
     Shared = "checks in the table that an earlier one of the block covers",
+    Everywhere = "blocks begun that are for every address of their page",
 }
 
 impl Gen<'_> {
@@ -79,6 +80,7 @@ impl Gen<'_> {
             self.tally(Tally::Blocks, 1);
             self.tally(Tally::Instructions, block.len() as i32);
             self.tally(Tally::Shared, shared(block));
+            self.tally(Tally::Everywhere, self.asm.shared.into());
         }
     }
 }

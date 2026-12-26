@@ -1,8 +1,8 @@
-Found by: coherence shared
+Found by: x86soft translate::tests::a_block_over_two_pages_is_never_shared
 
 --- a/crates/emu-x86soft/src/translate.rs
 +++ b/crates/emu-x86soft/src/translate.rs
-@@ -636,7 +636,10 @@ impl Vcpu<'_> {
+@@ -639,7 +639,10 @@ impl Vcpu<'_> {
          let most = SOURCE.min((PAGE - from) as usize);
          let mut len = FIRST.min(most);
          // An instruction that goes on in the next page has another one at each address, so a shared block never has one.
