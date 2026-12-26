@@ -1,0 +1,14 @@
+Found by: emu-x86run/groups a_page_that_goes_between_two_accesses_isnt_used_again
+Found by: emu-x86soft/lib translate::tests::a_checked_block_may_lose_the_page_of_a_group
+
+--- a/crates/emu-x86gen/src/mem.rs
++++ b/crates/emu-x86gen/src/mem.rs
+@@ -393,7 +393,7 @@ impl Gen<'_> {
+     /// An access that its group's first has checked for, whose difference is in `slot`, or in the entry kept for the stack. Somebody may
+     /// have taken that away since: then the access itself faults on the host.
+     fn covered(&mut self, place: Place, slot: Option<usize>) -> Rm {
+-        self.kept = true;
++        self.kept = false;
+         self.tally(if slot.is_some() { Tally::Covered } else { Tally::StackCovered }, 1);
+         self.counts.covered += 1;
+         self.flags.recorded(&mut self.asm, self.counts);

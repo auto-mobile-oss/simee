@@ -1,0 +1,14 @@
+Found by: groups a_register_that_changes_ends_its_group
+Found by: emu-x86gen/lib tests::groups::what_is_in_a_group
+
+--- a/crates/emu-x86gen/src/group.rs
++++ b/crates/emu-x86gen/src/group.rs
+@@ -110,7 +110,7 @@ impl Plan {
+             }
+             // The code after `stac` and `clac` looks in another table.
+             let all = matches!(d.shape.kind, Kind::Access(_));
+-            for g in self.groups.iter_mut().filter(|g| all || writes & bit(g.base) != 0) {
++            for g in self.groups.iter_mut().filter(|_| all) {
+                 g.open = false;
+             }
+             guest += d.insn.len() as u16;

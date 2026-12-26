@@ -1,0 +1,13 @@
+Found by: emu-x86cache/lib tests::the_block_without_groups_is_reached_by_its_own_kind_of_exit_only
+
+--- a/crates/emu-x86cache/src/books.rs
++++ b/crates/emu-x86cache/src/books.rs
+@@ -377,7 +377,7 @@ impl Books {
+         let arrives = match was.kind {
+             // The vCPU has this page, so it needs no check.
+             ExitKind::SamePage | ExitKind::Alone
+-                if from.key.page() == to.key.page() && to.key.is_alone() == (was.kind == ExitKind::Alone) =>
++                if from.key.page() == to.key.page() =>
+             {
+                 Some(to.entry)
+             }

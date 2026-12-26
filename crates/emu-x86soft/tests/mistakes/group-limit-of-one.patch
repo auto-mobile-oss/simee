@@ -1,0 +1,14 @@
+Found by: groups each_access_has_its_own_fault
+Found by: emu-x86gen/lib tests::groups::random_groups_keep_the_rules
+
+--- a/crates/emu-x86gen/src/mem.rs
++++ b/crates/emu-x86gen/src/mem.rs
+@@ -366,7 +366,7 @@ impl Gen<'_> {
+         *if self.kept { &mut self.counts.stack } else { &mut self.counts.table } += 1;
+         self.flags.clobber(self.kept, &mut self.asm, self.counts);
+         let low = place.with(group.low);
+-        let span = Span { len: (group.high - group.low) as u32, write: group.write };
++        let span = Span { len: access.size.into(), write: group.write };
+         low.address(&mut self.asm);
+         let at = self.passes(self.kept, span);
+         let done = self.asm.here();

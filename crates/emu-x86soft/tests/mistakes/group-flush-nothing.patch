@@ -1,0 +1,12 @@
+Found by: emu-x86run/groups a_page_that_goes_between_two_accesses_isnt_used_again
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -712,7 +712,6 @@ impl Area {
+                 self.clear_tlb(self.view, area::KERNEL_TLB);
+                 self.empty_kept(0);
+                 self.empty_kept(1);
+-                self.lose_differences(None);
+             }
+         }
+     }

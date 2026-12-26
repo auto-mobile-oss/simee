@@ -1,0 +1,14 @@
+Found by: groups a_page_isnt_dirty_before_its_store
+Found by: emu-x86run/groups a_check_that_can_not_pass_leaves_for_the_block_without_groups
+
+--- a/crates/emu-x86gen/src/mem.rs
++++ b/crates/emu-x86gen/src/mem.rs
+@@ -422,7 +422,7 @@ impl Gen<'_> {
+         self.asm.alu_imm(Alu::Cmp, Rm::Reg(SCRATCH), PAGE as i32 - m.span.len as i32, 4);
+         let crosses = self.asm.jcc(A);
+         self.recorded_point();
+-        self.call_miss(m.place, m.access);
++        self.call_miss(m.place, Access { write: m.span.write, ..m.access });
+         m.low.address(&mut self.asm);
+         let fails = self.passes(kept, m.span);
+         self.asm.jmp_back(m.done);

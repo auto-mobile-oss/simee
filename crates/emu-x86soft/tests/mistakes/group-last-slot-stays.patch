@@ -1,0 +1,13 @@
+Found by: emu-x86run/groups each_of_four_groups_has_its_own_slot
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -720,7 +720,7 @@ impl Area {
+     /// Has the accesses that an earlier one of their block checked for fault on the host, where the difference between the two addresses is `which`:
+     /// another page's may be the same. All of them for `None`.
+     fn lose_differences(&mut self, which: Option<u64>) {
+-        for slot in (0..area::GROUPS).map(|n| area::GROUP + 8 * n) {
++        for slot in (0..area::GROUPS - 1).map(|n| area::GROUP + 8 * n) {
+             if which.is_none_or(|d| d == self.get(slot)) {
+                 self.put(slot, area::NOWHERE);
+             }

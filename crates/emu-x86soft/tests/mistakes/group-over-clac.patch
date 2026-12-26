@@ -1,0 +1,13 @@
+Found by: groups rights_that_change_in_a_block
+
+--- a/crates/emu-x86gen/src/group.rs
++++ b/crates/emu-x86gen/src/group.rs
+@@ -110,7 +110,7 @@ impl Plan {
+             }
+             // The code after `stac` and `clac` looks in another table.
+             let all = matches!(d.shape.kind, Kind::Access(_));
+-            for g in self.groups.iter_mut().filter(|g| all || writes & bit(g.base) != 0) {
++            for g in self.groups.iter_mut().filter(|g| writes & bit(g.base) != 0 || all && g.moved < 0) {
+                 g.open = false;
+             }
+             guest += d.insn.len() as u16;

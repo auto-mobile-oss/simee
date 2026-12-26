@@ -1,0 +1,14 @@
+Found by: groups many_groups_at_a_time
+Found by: emu-x86run/groups each_of_four_groups_has_its_own_slot
+
+--- a/crates/emu-x86gen/src/group.rs
++++ b/crates/emu-x86gen/src/group.rs
+@@ -173,7 +173,7 @@ impl Plan {
+             match until.iter().position(|u| u.is_none_or(|last| last < g.first)) {
+                 Some(slot) => {
+                     until[slot] = Some(g.last);
+-                    self.groups[i].slot = Some(area::GROUP + 8 * slot);
++                    self.groups[i].slot = Some(area::GROUP + 8 * (slot & 1));
+                 }
+                 // As if it had one access: each of them checks.
+                 None => self.groups[i].last = g.first,

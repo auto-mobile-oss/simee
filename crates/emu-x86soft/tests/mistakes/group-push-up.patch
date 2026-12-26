@@ -1,0 +1,14 @@
+Found by: groups the_stacks_known_moves
+Found by: emu-x86gen/lib tests::groups::random_groups_keep_the_rules
+
+--- a/crates/emu-x86gen/src/group.rs
++++ b/crates/emu-x86gen/src/group.rs
+@@ -250,7 +250,7 @@ fn accesses(d: &Decoded) -> [Option<(Place, Access)>; 2] {
+ fn stack_moves(d: &Decoded) -> Option<i32> {
+     let s = &d.shape;
+     match s.kind {
+-        Kind::Push(_) | Kind::PushFlags => Some(-8),
++        Kind::Push(_) | Kind::PushFlags => Some(8),
+         Kind::PopTo | Kind::PopFlags => Some(8),
+         // `pop rsp` takes it from memory.
+         Kind::Pop if s.rm != RSP => Some(8),
