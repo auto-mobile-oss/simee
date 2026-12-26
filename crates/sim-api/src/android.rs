@@ -4921,6 +4921,11 @@ mod tests {
         assert_eq!(out["attempts"][0]["outcome"], "not_reached", "{out}");
         assert!(out["method"].as_str().is_some_and(|m| m.ends_with("WMShell moveToSideStage 12 1")), "{out}");
 
+        // An app that has no picture in picture stays out of it: the error says whose move it is.
+        let e = run(&mut s, "window_mode", json!({"task": 12, "mode": "pip"})).expect_err("no picture in picture");
+        assert!(e.contains("supportsPictureInPicture") && e.contains("in the background now"), "{e}");
+        std::fs::write(tools.join("activities.dump"), dump_with("multi-window", "[0,1200][1080,2400]")).expect("split again");
+
         // A start `am` refuses on a zero exit is a failed attempt, and the call says so.
         std::fs::write(tools.join("wm.refuse"), "").expect("refuse");
         let e = run(&mut s, "window_mode", json!({"task": 12, "mode": "fullscreen"})).expect_err("refused");
