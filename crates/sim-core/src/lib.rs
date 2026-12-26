@@ -71,6 +71,7 @@ pub mod car_state;
 pub mod car_templates;
 pub mod carplay;
 pub mod cert;
+pub mod child_wait;
 pub mod clipboard;
 pub mod clock;
 #[cfg(not(target_family = "wasm"))]

@@ -57,6 +57,7 @@
 - `car_templates.rs` (the car-app template document an app's SDK route returns from `content call`, #3578: the command line, and the bundle parsed into sessions, screens, templates, items, actions, action strips and tabs, read as absent, disabled, enabled or malformed; fixture in `testdata/car-templates/`)
 - `carplay.rs` (StarkConfig, runtime gate)
 - `cert.rs` (certificates as a device's trust store holds them, #685: PEM or DER read into subject, issuer, expiry and CA flag, and the names stores key them by (SHA-256 for iOS, `<subject_hash_old>.<n>` for Android))
+- `child_wait.rs` (the rests between two looks at a child process: short at first, an eighth of the wait so far, up to the caller's most)
 - `clipboard.rs` (`clipboard_get` and `clipboard_set`, #162: a device's clipboard as plain text, on Android through emu's clipboard pipe (`set-hex`, `status`, `get-hex`), refusing a stock emulator with the fix)
 - `clock.rs` (the recording clock, #1034: `Instant` and wall-time mappings, the Android guest's adb pair and HVF vtimer, staleness after a `clock` step/freeze/rate and the tightest fresh pair; the raw reading is injected, callers pass `sim_hostclock::mono_ns`)
 - `clone_relocate.rs` (an iOS clone's data directory made to refer to itself, #3278: the template's UDID rewritten to the clone's in place (ASCII and UTF-16, both cases, same length) in files and symlink targets outside `var/db/diagnostics`, write-ahead logs checkpointed first by the caller, and a clone that can't be relocated discarded)
