@@ -115,9 +115,9 @@ final class PrototypeServer {
         delivery.sendToHost(message, requestId: requestId)
     }
 
-    /// A `prototype_request_cancel` frame for a pending host request, to its owning connection only.
-    func cancelHostRequest(_ message: [String: Any], requestId: String) {
-        delivery.cancelHostRequest(message, requestId: requestId)
+    /// Another frame about a host request (its cancel, or a channel's send), to its owning connection only.
+    func sendToOwner(_ message: [String: Any], requestId: String) {
+        delivery.sendToOwner(message, requestId: requestId)
     }
 
     /// The host request ended (answered, timed out or cancelled): its owning connection is forgotten.

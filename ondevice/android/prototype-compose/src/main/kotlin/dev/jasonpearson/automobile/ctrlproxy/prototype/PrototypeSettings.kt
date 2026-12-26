@@ -50,6 +50,7 @@ fun interface SettingsOpener {
 class PrototypeSettingsModule(private val opener: SettingsOpener) : PrototypePlatformModule {
   override val name = "settings"
   override val capability = "prototype_platform_settings_v1"
+  override val supportsSimulation = true
   override val events = emptyFlow<PlatformEvent>()
   override val state = MutableStateFlow(JsonObject(emptyMap())).asStateFlow()
 

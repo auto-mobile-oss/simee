@@ -232,10 +232,11 @@ pub fn probe_within(path: &Path, origin: Origin, limit: Duration) -> Result<Repo
             out
         });
         let deadline = Instant::now() + limit;
+        let pace = crate::child_wait::Pace::new(Duration::from_millis(10));
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                Ok(None) if Instant::now() < deadline => pace.rest(),
                 Ok(None) => {
                     let _ = child.kill();
                     let _ = child.wait();

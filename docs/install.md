@@ -121,6 +121,18 @@ Open Anyway the first time it runs (it is ad-hoc signed with the hypervisor enti
 `xattr -d com.apple.quarantine emu` on the extracted file. [The install line](#the-install-line)
 downloads with curl, which sets no quarantine, so its `emu` needs neither.
 
+## macOS: the Android renderer
+
+`emu -provision` and `simee tooling setup --platform android` install Google's gfxstream renderer (unless the SDK has the
+stock emulator, whose copy serves) and simee's own build of it, 2 MB, which `emu` uses by default. Without simee's,
+`emu` runs on Google's and says so. After an update of simee that names a newer build, get it with:
+
+```sh
+emu -provision-renderer
+```
+
+`export SIMEE_RENDERER_SOURCE=prebuilt` goes back to Google's ([details](android.md#the-forks-renderer-release-3098)).
+
 ## Windows: the installer
 
 The `.msi` installs for the current user only, with no administrator prompt, into
@@ -198,7 +210,7 @@ adb -s emulator-5554 shell
 downloads, so read it first. On an SDK where nobody has accepted it, setup without the flag stops at the
 first download and names the license.
 
-The `user` job of `.github/workflows/linux-x86-boot.yml` runs these `simee` commands on an Ubuntu 24.04
+The `user (kvm)` job of `.github/workflows/linux-x86-boot.yml` runs these `simee` commands on an Ubuntu 24.04
 runner (`scripts/ci/x86-user-boot.sh`), with programs built from the tree and
 `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1` in place of the flag; its other jobs use `emu -provision` and
 `emu -create-avd`. This exact list hasn't been timed on a fresh host.
@@ -206,10 +218,10 @@ runner (`scripts/ci/x86-user-boot.sh`), with programs built from the tree and
 - No `/dev/kvm` at all: turn on virtualization (VT-x or AMD-V) in the firmware and load the module
   (`sudo modprobe kvm_intel` or `kvm_amd`); a VM needs nested virtualization on its host. Where that
   isn't possible, use [software mode](#linux-android-in-software-mode).
-- `emu` moves to software mode by itself when it can't use KVM, and then asks for QEMU. `-accel on`
-  makes that an error instead. `-accel off` runs QEMU's software translation even with KVM
-  (`emu -provision 36 -accel off` fetches a QEMU for it).
-- `EMU_X86_BOARD=qemu` runs the guest in QEMU on KVM, as v0.5.1 did. It stays for one release.
+- `emu` moves to software mode by itself when it can't use KVM, and says why. `-accel on`
+  makes that an error instead. `-accel off` picks software mode even with KVM.
+- `EMU_X86_BOARD=qemu` runs the guest in QEMU on KVM, as v0.5.1 did. It stays for one release, and needs
+  [a QEMU](#in-qemu-instead).
 - Frames are drawn on the CPU by simee's lavapipe. If `emu` says a library for it is missing it uses
   SwiftShader, which is slower; the packages are in
   [android.md](android.md#rendering-modes).
@@ -223,61 +235,86 @@ runner (`scripts/ci/x86-user-boot.sh`), with programs built from the tree and
 ## Linux: Android in software mode
 
 This is for x86_64 hosts without a usable `/dev/kvm`; with one, follow
-[the section above](#linux-android-with-kvm). arm64 AVDs are refused on x86_64, and `emu -provision`
-picks `x86_64` on its own there.
+[the section above](#linux-android-with-kvm), which is much faster. arm64 AVDs are refused on x86_64, and
+`emu -provision` picks `x86_64` on its own there.
 
-**Booting needs no KVM**: a cloud VM or CI machine with no `/dev/kvm` and no GPU works, only slowly
-(below), in QEMU's software translation (TCG). This needs **QEMU 11.1 or newer** as
-`qemu-system-x86_64`. Distro packages are older (Ubuntu 24.04 ships 8.2, and 6.2 panics this
-guest), so build one with the script in the simee source tree: it downloads the pinned release
-(SHA-256 checked), applies simee's patches and prints the binary's path. `scripts/qemu-deps.sh`
-checks the build's tools and libraries in a second and prints the exact `apt-get` line for what is
-missing; `scripts/bench/cloud-host.sh` runs it before its build rounds and exits 2, not 0, when QEMU
-can't be had.
-
-Instead of building, `emu -provision` fetches the prebuilt, patched QEMU 11.1.3 of auto-mobile-oss/qemu's
-release `simee-2026.12.24.1` (about 57 MB, SHA-256 checked against `crates/emu-sdk/qemu-pin.txt`) into
-`<sdk>/simee/qemu/`, when no usable QEMU is found; `emu` uses it when `EMU_QEMU` is unset and no new enough
-QEMU is on the `PATH`, and passes its `share/qemu` with `-L`. It needs x86_64 Linux and glibc 2.35 or newer
-(Ubuntu 22.04's); on an older or musl host provisioning says so and the build above is the way.
-A download that fails is a warning: the image and the AVD are still made, and `emu -provision` again
-retries. `SIMEE_QEMU_BASE_URL` mirrors the download. `emu -accel-check` points at both ways.
-
-This is the whole path on a fresh Ubuntu 24.04 x86_64 host (4 vCPUs, 4 GB of RAM, no `/dev/kvm`),
-as run on 2026-12-15 in a clean Ubuntu 24.04 chroot on a 4-vCPU VM (a different machine from the
-benchmarks'; times are for orientation, not published numbers):
+**Booting needs no KVM, no GPU and no QEMU**: a cloud VM or CI machine works, only slowly. `emu` runs the guest on
+simee's own x86-64 CPU, a translator inside its own process, and draws frames on the CPU. This is from the release
+after v0.5.1, which still needs QEMU here, so until then install from main. The steps are the ones for KVM without
+the `kvm` group. On Ubuntu 24.04:
 
 ```sh
-sudo apt install build-essential ninja-build python3-venv python3-tomli pkg-config \
-  libglib2.0-dev libpixman-1-dev libslirp-dev curl git unzip    # Debian and Ubuntu; 30 s
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Rust, 13 s; open a new shell after it
-cargo install --locked simee simee-emu                           # 7 min; `simee` and `emu` in ~/.cargo/bin
-git clone https://github.com/auto-mobile-oss/simee && cd simee   # 10 s; only for scripts/qemu-build.sh
-export EMU_QEMU=$(scripts/qemu-build.sh)               # 4 min, cached under ~/.cache/simee/qemu
-emu -accel-check                                       # says which QEMU runs the guest, and on what
-emu -provision 36 -tag google_apis                     # 1 min: platform-tools, the x86_64 image (1.9 GB), the renderer
+sudo apt install build-essential curl \
+  libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1      # a compiler, then what the renderer links to
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Rust; open a new shell after it
+cargo install --locked --git https://github.com/auto-mobile-oss/simee simee simee-emu
+emu -accel-check                                                 # says what runs the guest, and why not KVM
+emu -provision 36 -tag google_apis                               # platform-tools, the x86_64 image, the renderer
 simee create Pixel --platform android --system-image 36
-simee boot Pixel                                       # TCG boots take minutes; the wait defaults to 900 s
-export PATH=$HOME/Android/Sdk/platform-tools:$PATH     # provisioning doesn't put adb on the PATH
+simee boot Pixel                                                 # takes minutes; the wait defaults to 900 s
+export PATH=$HOME/Android/Sdk/platform-tools:$PATH               # provisioning doesn't put adb on the PATH
 adb -s emulator-5554 shell
 ```
 
-- Build from source on Ubuntu 24.04: v0.5.1's archive has a `simee` that needs glibc 2.43 and stops
-  with ``version `GLIBC_2.43' not found`` there
-  ([#4258](https://github.com/auto-mobile-oss/simee/issues/4258)); its `emu` runs. `emu -provision`
-  needs `curl` and `tar`, and in v0.5.1 `unzip`; `qemu-build.sh` needs `curl`.
-- If you built QEMU, keep `EMU_QEMU` exported in the shell that runs `simee boot`: `simee` starts `emu`,
-  and `emu` reads it. Without it `emu` takes a new enough `qemu-system-x86_64` on the `PATH`, then the one
-  `emu -provision` installed. With KVM neither is used.
-- Disk after the run above: `~/Android` 3.8 GB (image and renderer), the AVD in `~/.android` 1.0 GB, QEMU 0.5 GB, Rust
-  1 GB: about 6.5 GB, and the QEMU build itself needs a few GB more while it runs.
+The `user (soft)` job of `.github/workflows/linux-x86-boot.yml` boots this way on an Ubuntu 24.04 runner with `/dev/kvm`
+removed, through `simee tooling setup` in place of `emu -provision`. This exact list hasn't been timed on a fresh host.
 
-Without a QEMU that is new enough, `emu -avd` and `emu -accel-check` stop with a message that
-names this build script, or that says which QEMU it found and that 11.1 is the minimum. TCG is
-slow (a boot to `sys.boot_completed` took 168 s on an 8 GiB 4-vCPU Xeon VM, 2026-11-26, and
-frames are drawn on the CPU; the first boot of the run above, on 4 GB, took 7 min 34 s): numbers in
-[benchmarks.md](benchmarks.md#android-software-mode-linux-without-kvm), design in
-[android.md](android.md#software-mode-linux-without-kvm).
+What to know before you rely on it ([all of it](android.md#limits-of-simees-own-cpu)):
+
+- **Three crashes are unexplained** ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)): in 3.2 hours of
+  continuous use the API 36 Play Store image crashed once in WebView and once in the garbage collector of Android's
+  runtime, in the Google app. KVM beside it had no crash, nor had API 36 `default` and Google TV on this CPU.
+  `system_server` crashed once after a first boot of the API 35 image with 16 KB pages, and Android restarted it.
+- **Automotive images of API 34 and 35 boot, but their launcher and other apps crashed in a second boot**
+  ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). QEMU doesn't run them at all.
+- **Some things are slower than in the QEMU that ran the guest before**: starting programs from `adb shell` (`getprop`,
+  `pm`, `am`, `dumpsys`) and the stock path of `observe`, the first run of new code, random memory loads and
+  setting memory, page faults and `mprotect`, and some Java work (maps, sorting, first runs). Boots, frames while
+  scrolling, file transfers and installs are faster, and memory and idle CPU lower. No quiet host has measured either yet
+  ([what is owed](benchmarks-pending.md)).
+- **The console's `clock` changes and `profile start` don't work** without KVM.
+- The host's CPU needs SSE4.2, POPCNT and CMPXCHG16B. On one without, `emu` says so and uses QEMU.
+- `EMU_X86_BOARD=qemu` goes back to QEMU, for one release, as below.
+
+### In QEMU instead
+
+For a crash or a slowdown that QEMU doesn't have. Set the variable for every command, so export it:
+
+```sh
+export EMU_X86_BOARD=qemu
+emu -provision 36 -tag google_apis     # fetches a QEMU too
+emu -accel-check                       # says which QEMU runs the guest, and on what
+simee boot Pixel
+```
+
+- With the variable set and no usable QEMU found, `emu -provision` fetches the prebuilt, patched QEMU 11.1.3 of
+  auto-mobile-oss/qemu's release `simee-2026.12.24.1` (about 57 MB, SHA-256 checked against
+  `crates/emu-sdk/qemu-pin.txt`) into `<sdk>/simee/qemu/`, and `emu` passes its `share/qemu` with `-L`. It needs x86_64
+  Linux and glibc 2.35 or newer (Ubuntu 22.04's); on an older or musl host provisioning says so and the build below is
+  the way. A download that fails is a warning: the image and the AVD are still made, and `emu -provision` again
+  retries. `SIMEE_QEMU_BASE_URL` mirrors the download.
+- **QEMU has to be 11.1 or newer.** Distro packages are older (Ubuntu 24.04 ships 8.2, and 6.2 panics this
+  guest). To build one, run `export EMU_QEMU=$(scripts/qemu-build.sh)` in the simee source tree: it downloads the
+  pinned release (SHA-256 checked), applies simee's patches and prints the binary's path. `scripts/qemu-deps.sh`
+  checks the build's tools and libraries in a second and prints the exact `apt-get` line for what is
+  missing.
+- `emu` takes the QEMU that `EMU_QEMU` names, then a new enough `qemu-system-x86_64` on the `PATH`, then the one
+  `emu -provision` installed. `simee` starts `emu`, so keep the variables exported in the shell that runs
+  `simee boot`. Without `EMU_X86_BOARD=qemu` none of them is used.
+- Without a QEMU that is new enough, `emu -avd` and `emu -accel-check` stop with a message that
+  says how to get one, or which QEMU they found and that 11.1 is the minimum.
+
+v0.5.1 always works this way without KVM, with no variable. There, build QEMU or let `emu -provision` fetch it. Build
+v0.5.1 from source on Ubuntu 24.04 (`cargo install --locked simee simee-emu`): its archive has a `simee` that needs
+glibc 2.43 and stops with ``version `GLIBC_2.43' not found``
+([#4258](https://github.com/auto-mobile-oss/simee/issues/4258)); its `emu` runs. Its `emu -provision` also needs `unzip`.
+
+QEMU was measured at 168 s for a boot to `sys.boot_completed` on an 8 GiB 4-vCPU Xeon VM (2026-11-26). The first boot of
+a walk through v0.5.1's steps, on a clean Ubuntu 24.04 with 4 vCPUs and 4 GB (2026-12-15, for orientation only), took
+7 min 34 s and left about 6.5 GB on the disk: 3.8 GB in `~/Android` (image and renderer), 1.0 GB for the AVD, 0.5 GB of
+QEMU, 1 GB of Rust. The QEMU build needs a few GB more while it runs. Numbers are in
+[benchmarks.md](benchmarks.md#android-software-mode-linux-without-kvm), the design in
+[android.md](android.md#in-qemu).
 
 ## Linux: the desktop
 
