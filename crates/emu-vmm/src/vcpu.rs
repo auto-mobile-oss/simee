@@ -322,8 +322,8 @@ impl DataAbort {
         })
     }
 
-    /// Whether nothing was mapped at the address (DFSC: a translation fault at any level), not a
-    /// permission the mapping lacks.
+    /// Whether nothing was mapped at the address (DFSC, or IFSC of an instruction abort: a translation
+    /// fault at any level), not a permission the mapping lacks.
     pub fn is_translation_fault(iss: u64) -> bool {
         iss & 0b11_1100 == 0b00_0100
     }

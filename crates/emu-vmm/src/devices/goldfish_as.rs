@@ -410,13 +410,13 @@ impl Blocks {
     }
 
     /// The `len` bytes at `at`, an offset in the area or a guest-physical address; `None` when they
-    /// aren't inside one block in use.
+    /// aren't inside one block in use, or the guest sees the renderer's memory in it.
     pub fn claim(&self, at: u64, len: usize) -> Option<Claim> {
         let off = at.checked_sub(self.0.area.base()).unwrap_or(at);
         let end = off.checked_add(len as u64)?;
         let mut s = self.0.lock();
         let (&block, b) = s.used.range_mut(..=off).next_back()?;
-        if end > block + b.size {
+        if end > block + b.size || b.covered > 0 {
             return None;
         }
         b.pins += 1;
@@ -431,6 +431,9 @@ impl Blocks {
     pub fn cover(&self, gpa: u64, host: HostRange) -> Result<(), String> {
         let off = gpa.checked_sub(self.0.area.base()).ok_or("the address isn't in the address space device's area")?;
         let mut s = self.0.lock();
+        if s.stop {
+            return Err("the device is gone".into());
+        }
         let b = s.used.get_mut(&off).ok_or("no block in use starts there")?;
         // From here the renderer may have something registered for this address.
         b.mapped = true;
@@ -490,18 +493,38 @@ impl Blocks {
         drop(s);
         Some(Pin { shared: self.0.clone(), block })
     }
+
+    /// The end, as a guest-physical address, of the block that holds `gpa`, when the guest sees the
+    /// renderer's memory in it.
+    fn covered_end(&self, gpa: u64) -> Option<u64> {
+        let off = gpa.checked_sub(self.0.area.base())?;
+        let mut s = self.0.lock();
+        let (block, b) = s.block_at(off)?;
+        (b.covered > 0).then(|| self.0.area.base() + block + b.size)
+    }
 }
 
 /// The host memory at guest-physical `gpa`, in guest RAM or in the address-space area, for the
 /// renderer (`emu_gfxstream::DmaTranslator`). In the area it comes with a [`Pin`] on its block. An
 /// address in no block has nothing to pin, and is translated all the same.
+///
+/// The area's own memory in a block that shows the renderer's isn't the guest's to see, so nobody gets
+/// it. The renderer uses a null pointer as it is, so it gets empty memory for this one use instead.
 pub fn dma_addr(ram: Option<&Arc<GuestRam>>, area: Option<&Arc<GuestRam>>, gpa: u64) -> Option<emu_gfxstream::DmaAddr> {
     if let Some(host) = ram.and_then(|m| m.host_range(gpa, 1)) {
         return Some(emu_gfxstream::DmaAddr { host, hold: None });
     }
     let area = area?;
     let host = area.host_range(gpa, 1)?;
-    let pin = Blocks::of(area).and_then(|b| b.pin(gpa));
+    let blocks = Blocks::of(area);
+    if let Some(end) = blocks.as_ref().and_then(|b| b.covered_end(gpa)) {
+        const WHOLE: u64 = 0x4000;
+        let base = gpa & !(WHOLE - 1);
+        let empty = GuestRam::sparse(base, (end - base).next_multiple_of(WHOLE)).ok()?;
+        let host = empty.host_range(gpa, 1)?;
+        return Some(emu_gfxstream::DmaAddr { host, hold: Some(Box::new(empty)) });
+    }
+    let pin = blocks.and_then(|b| b.pin(gpa));
     Some(emu_gfxstream::DmaAddr { host, hold: pin.map(|p| Box::new(p) as _) })
 }
 
@@ -539,10 +562,12 @@ pub struct Claim {
 
 impl Claim {
     /// Writes `data` at the start of what was claimed. False, with nothing written, when it is longer
-    /// than the claim. What a block freed meanwhile gets is cleared before anyone else has it.
+    /// than the claim, or when the guest sees the renderer's memory in the block by now. What a block
+    /// freed meanwhile gets is cleared before anyone else has it.
     pub fn write(&self, data: &[u8]) -> bool {
         let area = &self.pin.shared.area;
-        data.len() <= self.len && area.write(area.base() + self.off, data).is_ok()
+        let covered = self.pin.shared.lock().block_at(self.off).is_some_and(|(_, b)| b.covered > 0);
+        data.len() <= self.len && !covered && area.write(area.base() + self.off, data).is_ok()
     }
 }
 
@@ -904,12 +929,13 @@ impl GoldfishAddressSpace {
 }
 
 impl Drop for GoldfishAddressSpace {
-    /// The renderer outlives the device: it takes its memory back, and hears that the blocks are gone.
+    /// The renderer outlives the device: its memory goes, it hears that the blocks are gone, and it gets
+    /// no block after that.
     fn drop(&mut self) {
-        let s = self.shared.lock();
-        let mapped: Vec<u64> = s.used.iter().filter(|(_, b)| b.mapped).map(|(&off, _)| off).collect();
-        self.release(s, &mapped);
-        self.shared.lock().stop = true;
+        let mut s = self.shared.lock();
+        s.stop = true;
+        let all: Vec<u64> = s.used.keys().copied().collect();
+        self.release(s, &all);
         self.shared.work.notify_all();
         if let Some(t) = self.clearer.take() {
             let _ = t.join();
@@ -1324,6 +1350,47 @@ pub(crate) mod tests {
         assert_eq!(seen(), []);
         assert_eq!(told.try_iter().collect::<Vec<_>>(), [AREA + last]);
         assert!(blocks.cover(AREA + last, host).is_err(), "no block is left");
+    }
+
+    #[test]
+    fn a_map_that_comes_after_the_device_is_refused() {
+        let (d, blocks, theirs, _) = covering(SEES);
+        let host = theirs.host_range(0, 0x1000).expect("range");
+        // One the renderer never had, so the device's end has nothing to take out.
+        let off = block(&d, 0x1000).expect("block");
+        drop(d);
+        assert!(blocks.0.lock().used.is_empty());
+        assert_eq!(blocks.cover(AREA + off, host), Err("the device is gone".into()));
+        assert_eq!(seen(), []);
+    }
+
+    #[test]
+    fn nobody_reaches_the_memory_behind_the_renderers() {
+        let (d, blocks, theirs, _) = covering(SEES);
+        let area = d.shared.area.clone();
+        let host = theirs.host_range(0, 0x1000).expect("range");
+        let (off, other) = (block(&d, 0x4000).expect("block"), block(&d, 0x4000).expect("other"));
+        let early = blocks.claim(off, 16).expect("the area's own so far");
+        assert!(early.write(&[1; 16]));
+        blocks.cover(AREA + off, host).expect("cover");
+        assert!(!early.write(&[2; 16]), "covered since");
+        assert!(blocks.claim(off, 16).is_none() && blocks.claim(off + 0x3000, 16).is_none(), "nor past what is covered");
+        assert!(blocks.claim(other, 16).is_some());
+        // The renderer gets empty memory, up to the block's end, and other memory each time.
+        for at in [AREA + off, AREA + off + 0x3010] {
+            let a = dma_addr(None, Some(&area), at).expect("not null");
+            let hidden = area.host_range(at, 1).expect("range");
+            assert_ne!(a.host.as_ptr(), hidden.as_ptr());
+            assert!(a.hold.is_some());
+        }
+        let a = dma_addr(None, Some(&area), AREA + other).expect("mapped");
+        assert_eq!(a.host.as_ptr(), area.host_range(AREA + other, 1).expect("range").as_ptr());
+        let mut now = [0; 16];
+        area.read(AREA + off, &mut now).expect("read");
+        assert_eq!(now, [1; 16]);
+        // Once the renderer has taken its memory back, the block is as before.
+        blocks.uncover(AREA + off);
+        assert!(early.write(&[3; 16]) && blocks.claim(off, 16).is_some());
     }
 
     #[test]

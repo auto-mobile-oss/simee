@@ -3187,6 +3187,11 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
 - With a renderer build emu doesn't know, API 34 goes without `GlDirectMem` and maps blobs; `screencap`
   and a Vulkan app were right that way on API 34 Automotive. API 33 can't: it asks the renderer for the
   blob's size, which the renderer never fills in, and `vkAllocateMemory` aborts. emu says so on stderr.
+- Because the memory outlives `vkFreeMemory`, it has to be Metal's: Hypervisor.framework keeps those
+  pages, and `malloc`'s go to their next owner (`discard_probe`'s `guest_ram_cover` tests). So emu does
+  this only with KosmicKrisp, or MoltenVK with `MVK_CONFIG_USE_MTLHEAP=1`, which emu sets unless the user
+  has. With a software driver nothing is shared, on API 34 too: its blobs are the renderer's pages as
+  well (`blob_window.rs`). emu says so on stderr.
 - Not done: Linux and Windows hosts, where the memory still isn't shared. KVM's memory slots can't
   overlap, so it would take mapping the renderer's descriptor over the area's own memory.
 

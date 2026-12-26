@@ -491,7 +491,9 @@ impl VcpuThread<'_> {
         let ec = (syndrome >> 26) & 0x3f;
         let iss = syndrome & 0x01ff_ffff;
         match ec {
-            EC_DABT_LOWER if DataAbort::is_translation_fault(iss) && self.hv.area.get().is_some_and(|a| a.guest_reaches(ipa)) => {}
+            // A load, store or fetch that came while a part of the area was being replaced.
+            EC_DABT_LOWER | EC_IABT_LOWER
+                if DataAbort::is_translation_fault(iss) && self.hv.area.get().is_some_and(|a| a.guest_reaches(ipa)) => {}
             EC_DABT_LOWER => {
                 let Some(abort) = DataAbort::decode(iss) else {
                     let pc = vcpu.reg(Reg::PC)?;

@@ -8,16 +8,19 @@
 //! when that device runs it because the guest has freed the block there. emu has a device of its own,
 //! which runs them with [`Renderer::direct_block_freed`]. The fork registers one too, and refuses the
 //! address to anyone else until it has run.
+//!
+//! So with Google's build the guest still has the pages after the driver has freed them, and only a
+//! driver whose memory is Metal's will do ([`metal_memory`]).
 // Only a host whose VM can do it hands the renderer the functions here (`enable_direct_memory`); the
 // tests run them everywhere.
 #![cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
-use std::ffi::{c_char, c_void};
+use std::ffi::{OsStr, c_char, c_void};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use emu_hvf::HostRange;
 
-use crate::{Error, Renderer, Result};
+use crate::{Error, Icd, Renderer, Result};
 
 /// The VM's side: where the guest has memory of its own that the renderer's can take the place of.
 /// Called on the renderer's threads, which hold its locks.
@@ -26,6 +29,32 @@ pub trait DirectMemory: Send + Sync {
     fn map(&self, gpa: u64, host: HostRange) -> std::result::Result<(), String>;
     /// Takes away what the guest sees at `gpa`; nothing may be there.
     fn unmap(&self, gpa: u64);
+}
+
+/// Whether the guest may still have a page of this boot's Vulkan driver after the driver has freed it:
+/// the memory is Metal's, which Hypervisor.framework keeps as it was. `Err` says why not. Software
+/// drivers take theirs from `malloc`, and so does MoltenVK without heaps; there emu itself gets the
+/// pages next (`emu-hvf/tests/discard_probe.rs`).
+///
+/// Read from the environment the driver gets ([`crate::configure_environment`]). emu turns MoltenVK's
+/// heaps on only where the user hasn't set the variable.
+pub fn metal_memory() -> std::result::Result<(), String> {
+    is_metal_memory(std::env::var_os(DRIVER).as_deref(), std::env::var_os(HEAPS).as_deref())
+}
+
+const DRIVER: &str = "ANDROID_EMU_VK_ICD";
+const HEAPS: &str = "MVK_CONFIG_USE_MTLHEAP";
+
+fn is_metal_memory(driver: Option<&OsStr>, heaps: Option<&OsStr>) -> std::result::Result<(), String> {
+    let name = driver.map(OsStr::to_string_lossy).unwrap_or_default();
+    match Icd::from_name(&name) {
+        Some(Icd::KosmicKrisp) => Ok(()),
+        // 1 is what was tried (37.3.10's MoltenVK).
+        Some(Icd::MoltenVk) if heaps.is_some_and(|v| v == "1") => Ok(()),
+        Some(Icd::MoltenVk) => Err(format!("MoltenVK runs without {HEAPS}=1, so its memory isn't Metal's")),
+        Some(Icd::Lavapipe | Icd::SwiftShader) => Err(format!("{name} is a software driver, whose memory isn't Metal's")),
+        None => Err("the Vulkan driver is unknown".into()),
+    }
 }
 
 static DIRECT: RwLock<Option<Arc<dyn DirectMemory>>> = RwLock::new(None);
@@ -46,7 +75,7 @@ extern "C" fn map_user_memory(gpa: u64, hva: *mut c_void, size: u64) {
     let done = match usize::try_from(size) {
         Ok(len) if !hva.is_null() => {
             // SAFETY: the renderer has mapped `size` bytes at `hva`, from the page they start in to the
-            // page they end in; the VM keeps the pages it maps (`GuestRam::cover`).
+            // page they end in, and they are Metal's (`enable_direct_memory`), as `GuestRam::cover` wants.
             vm.map(gpa, unsafe { HostRange::from_raw(hva.cast(), len) })
         }
         _ => Err("no such memory".into()),
@@ -109,13 +138,15 @@ impl Renderer {
     /// Has the renderer put the memory the guest maps where the guest wants it, through whatever
     /// [`Renderer::set_direct_memory`] installed. Before [`Renderer::init`], once a process.
     ///
-    /// Fails, changing nothing, on a host whose VM can't do it, and for a renderer whose tables aren't
+    /// Fails, changing nothing, on a host whose VM can't do it, with a Vulkan driver whose memory the
+    /// guest can't be given ([`metal_memory`]), and for a renderer whose tables aren't
     /// known to be `VmOps` and `AddressSpaceOps`. Those are the builds whose window ops are known
     /// (`FORK_BUILDS` and `WINDOW_OPS_REVISIONS`): in each, `set_gfxstream_vm_operations` copies 80
     /// bytes, `set_gfxstream_address_space_ops` 128, and the fork's headers at the releases' tags have
     /// the entries in this order.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub fn enable_direct_memory(&self) -> Result<()> {
+        metal_memory().map_err(Error::Unavailable)?;
         crate::window_ops_known(self.revision.as_deref(), self.loaded_build()).map_err(Error::Unavailable)?;
         let [get, set, get_address_space] =
             crate::image_symbols(self.handle, &self.backend, SYMBOLS).ok_or(Error::Symbol("set_gfxstream_vm_operations"))?;
@@ -186,6 +217,26 @@ mod tests {
         assert_eq!(size_of::<AddressSpaceOps>(), 16 * P);
         assert_eq!(offset_of!(AddressSpaceOps, run_deallocation_callbacks), 13 * P);
         assert_eq!(offset_of!(AddressSpaceOps, after), 14 * P);
+    }
+
+    #[test]
+    fn only_metals_memory_is_shared() {
+        let ok = |driver: &str, heaps: Option<&str>| is_metal_memory(Some(OsStr::new(driver)), heaps.map(OsStr::new));
+        assert_eq!(ok("moltenvk", Some("1")), Ok(()));
+        assert_eq!([ok("kosmickrisp", None), ok("kosmickrisp", Some("0"))], [Ok(()), Ok(())]);
+        for heaps in [None, Some("0"), Some(""), Some("2"), Some("true")] {
+            assert!(ok("moltenvk", heaps).is_err_and(|e| e.contains(HEAPS)), "{heaps:?}");
+        }
+        for driver in ["lavapipe", "swiftshader"] {
+            assert!(ok(driver, Some("1")).is_err_and(|e| e.contains(driver)));
+        }
+        assert!(ok("bogus", Some("1")).is_err() && is_metal_memory(None, Some(OsStr::new("1"))).is_err());
+        // What emu gives each driver, as long as the user set nothing.
+        for (icd, metal) in [(Icd::MoltenVk, true), (Icd::KosmicKrisp, true), (Icd::Lavapipe, false), (Icd::SwiftShader, false)] {
+            let env = crate::environment(std::path::Path::new("/sdk/emulator"), icd);
+            let get = |k: &str| env.iter().find(|(name, _)| *name == k).map(|(_, v)| v.as_os_str());
+            assert_eq!(is_metal_memory(get(DRIVER), get(HEAPS)).is_ok(), metal, "{icd:?}");
+        }
     }
 
     #[derive(Default)]

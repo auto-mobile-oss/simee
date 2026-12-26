@@ -417,6 +417,46 @@ fn guest_ram_cover_in_a_vm() {
     assert_eq!(g.load(AT), HOST_TAG);
 }
 
+/// Why `GuestRam::cover` isn't for memory from `malloc`: after the free, the guest sees what the next
+/// owner of the same address writes.
+#[test]
+#[ignore = "needs Apple silicon and the hypervisor entitlement"]
+fn guest_ram_cover_with_malloc_memory_in_a_vm() {
+    const AT: u64 = DATA + (16 << 20);
+    const N: usize = 256 << 10;
+    let (_vm, ram, g) = setup();
+    ram.write(AT, &HOST_TAG.to_le_bytes()).unwrap();
+    let take = || {
+        let mut p = std::ptr::null_mut();
+        // SAFETY: a valid out pointer, a power of two and a size that is a multiple of it.
+        assert_eq!(unsafe { libc::posix_memalign(&mut p, 0x4000, N) }, 0);
+        p
+    };
+    let first = take();
+    // SAFETY: the allocation just made, of N bytes.
+    let host = unsafe { HostRange::from_raw(first.cast(), N) };
+    tag(host, 0xaa);
+    ram.cover(AT, host).unwrap();
+    assert_eq!(g.load(AT), 0xaa);
+    // SAFETY: allocated above and freed once.
+    unsafe { libc::free(first) };
+    let mut others = Vec::new();
+    let again = (0..256).any(|_| {
+        others.push(take());
+        others.last() == Some(&first)
+    });
+    assert!(again, "malloc gave out another address each time, so this run shows nothing");
+    // SAFETY: a live allocation of N bytes.
+    tag(unsafe { HostRange::from_raw(first.cast(), N) }, 0xee);
+    assert_eq!(g.load(AT), 0xee, "the guest has the next owner's memory");
+    ram.uncover(AT, N).unwrap();
+    assert_eq!(g.load(AT), HOST_TAG);
+    for p in others {
+        // SAFETY: each allocated above and freed once.
+        unsafe { libc::free(p) };
+    }
+}
+
 /// Where the `probe_host_pages` tests map memory that isn't the VM's own: past `DATA`'s, in the
 /// guest's identity map.
 const BLOB: u64 = DATA + (128 << 20);

@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-pub use direct::DirectMemory;
+pub use direct::{DirectMemory, metal_memory};
 pub use emu_hvf::HostRange;
 
 #[derive(Debug, thiserror::Error)]
@@ -2093,7 +2093,8 @@ pub struct ForkBuild {
 pub const FORK_BUILDS: &[ForkBuild] = &[ForkBuild {
     release: "simee-2026.12.27",
     archive_sha256: "2baea7326676dfbe954d769e0bdc3fb36240b23f18054500d282fe6c6664652e",
-    // 9D30EC0D-1651-3E48-A8DF-7C0873AED5BA
+    // 9D30EC0D-1651-3E48-A8DF-7C0873AED5BA. In this library (disassembled 2026-12-25),
+    // set_gfxstream_vm_operations copies 80 bytes and set_gfxstream_address_space_ops 128.
     uuid: 0x9d30_ec0d_1651_3e48_a8df_7c08_73ae_d5ba_u128.to_be_bytes(),
 }];
 

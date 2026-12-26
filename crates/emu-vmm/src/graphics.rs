@@ -210,17 +210,20 @@ pub fn runs_without_gl(vulkan_only: bool, lib64: &std::path::Path) -> bool {
 /// Has the renderer put Vulkan memory in the blocks the guest maps it through, where it does, with
 /// `enable` ([`emu_gfxstream::Renderer::enable_direct_memory`]). When that fails the renderer would
 /// map nothing and call it success (#5317), so an API 34 guest gets the renderer feature to turn off
-/// that sends it to blobs. That was checked on macOS; elsewhere the guest keeps the feature, and the
-/// log says what doesn't work, as for older guests, which can't do without.
+/// that sends it to blobs. That was checked on macOS, with a driver whose memory is Metal's (`metal`,
+/// [`emu_gfxstream::metal_memory`]): a blob there is the renderer's own pages too
+/// ([`virtio::blob_window`]). Otherwise the guest keeps the feature, nothing is shared, and the log says
+/// what doesn't work, as for older guests, which can't do without.
 fn without_direct_memory<E: std::fmt::Display>(
     maps: VulkanMaps,
+    metal: bool,
     enable: impl FnOnce() -> std::result::Result<(), E>,
 ) -> Option<&'static str> {
     if maps == VulkanMaps::Blobs {
         return None;
     }
     let why = enable().err()?;
-    let blobs = maps == VulkanMaps::BlocksOrBlobs && cfg!(target_os = "macos");
+    let blobs = maps == VulkanMaps::BlocksOrBlobs && metal && cfg!(target_os = "macos");
     let then = if blobs { "the guest maps it through virtio-gpu" } else { "what apps write there never reaches the GPU" };
     eprintln!("emu: Vulkan memory can't be shared through the address space device ({why}): {then}");
     blobs.then_some("GlDirectMem")
@@ -272,7 +275,7 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     //   reads YUV buffers back only through it and aborts without (#1519).
     // EMU_RENDERER_FEATURES adds overrides, e.g. "HostComposition:disabled".
     let mut off = spec.features_off.clone();
-    off.extend(without_direct_memory(spec.vulkan_maps, || r.enable_direct_memory()));
+    off.extend(without_direct_memory(spec.vulkan_maps, emu_gfxstream::metal_memory().is_ok(), || r.enable_direct_memory()));
     let features = renderer_features(
         spec.virtual_queue,
         spec.pipe_gles,
@@ -917,13 +920,14 @@ mod tests {
         assert_eq!(of(Some(34)), VulkanMaps::BlocksOrBlobs);
         assert_eq!([of(Some(35)), of(Some(37)), of(None)], [VulkanMaps::Blobs; 3]);
         for maps in [VulkanMaps::Blocks, VulkanMaps::BlocksOrBlobs] {
-            assert_eq!(without_direct_memory(maps, || Ok::<(), &str>(())), None, "{maps:?}: shared");
+            assert_eq!(without_direct_memory(maps, true, || Ok::<(), &str>(())), None, "{maps:?}: shared");
         }
         let cant = || Err("an unknown build");
-        assert_eq!(without_direct_memory(VulkanMaps::Blocks, cant), None, "its vkAllocateMemory needs the feature");
-        assert_eq!(without_direct_memory(VulkanMaps::BlocksOrBlobs, cant), cfg!(target_os = "macos").then_some("GlDirectMem"));
+        assert_eq!(without_direct_memory(VulkanMaps::Blocks, true, cant), None, "its vkAllocateMemory needs the feature");
+        assert_eq!(without_direct_memory(VulkanMaps::BlocksOrBlobs, true, cant), cfg!(target_os = "macos").then_some("GlDirectMem"));
+        assert_eq!(without_direct_memory(VulkanMaps::BlocksOrBlobs, false, cant), None, "a software driver's blobs are no better");
         // Newer guests map blobs: the renderer isn't touched.
-        assert_eq!(without_direct_memory(VulkanMaps::Blobs, || -> Result<(), &str> { panic!("asked") }), None);
+        assert_eq!(without_direct_memory(VulkanMaps::Blobs, true, || -> Result<(), &str> { panic!("asked") }), None);
         let f = renderer_features(false, false, &[], &["GlDirectMem"], None);
         assert!(f.rfind("GlDirectMem:disabled") > f.rfind("GlDirectMem:enabled"), "the last one wins: {f}");
     }
