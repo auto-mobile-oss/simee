@@ -18,7 +18,8 @@
 # Env: MEK_JOBS, GITHUB_EVENT_NAME, GH_TOKEN, GITHUB_REPOSITORY, HEAD_SHA (the pull request's head), GITHUB_OUTPUT,
 #      MEK_APP_ID, MEK_ROUTE_WAIT (seconds for all checks, default 600), MEK_ALIVE_WAIT (seconds for the first
 #      check of any kind, default 150: `mek / repo-rules` needs no machine and comes at once),
-#      MEK_ROUTE_POLL (seconds between reads, default 10), JOB_SCOPE (default scripts/ci/job-scope.sh).
+#      MEK_ROUTE_POLL (seconds between reads, default 20: the token of a
+#      repository's runs has 1,000 requests an hour for all of them), JOB_SCOPE (default scripts/ci/job-scope.sh).
 set -uo pipefail
 
 routed=(linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm)
@@ -74,7 +75,7 @@ case ${1:-} in
 esac
 
 app=${MEK_APP_ID:-6201009}
-poll=${MEK_ROUTE_POLL:-10}
+poll=${MEK_ROUTE_POLL:-20}
 done_list=,
 red=0
 finish() {
