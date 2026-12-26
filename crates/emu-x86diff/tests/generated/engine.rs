@@ -8,7 +8,7 @@ use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId};
 use emu_x86cpu::{CodeMode, CpuModel, CpuState, Exception, rflags, seg, vector};
 use emu_x86dec::{Insn, Mode, Op, decode};
-use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
+use emu_x86gen::{Counts, HostCpu, Key, Point, Unit, generate_counting};
 use emu_x86interp::{By, Env, Flush, Random, step};
 use emu_x86run::{Area, Blocks, CodeMemory, Left, Memory, Vector};
 use emu_x86walk::tlb::entry;
@@ -191,6 +191,10 @@ pub struct Generated {
     slot: Slot,
     table: Table,
     next: u32,
+    /// Of all blocks made.
+    pub counts: Counts,
+    /// How often a check for several accesses failed for good.
+    pub alone: u64,
 }
 
 impl Generated {
@@ -209,6 +213,8 @@ impl Generated {
             slot: Slot::new(0),
             table: Table::default(),
             next: 0,
+            counts: Counts::default(),
+            alone: 0,
         }
     }
 
@@ -261,7 +267,9 @@ impl Generated {
             let without = if std::mem::take(&mut alone) { CodeMode::ALONE } else { 0 };
             let key = Key { pc: s.rip, frame: s.rip & !(PAGE - 1), mode: CodeMode(s.code_mode().0 | without) };
             let mut unit = Unit::default();
-            if !found.contains_key(&key) && generate(HostCpu::default(), &offered(), &key, Some(1), &page, &mut unit).is_ok() {
+            if !found.contains_key(&key)
+                && generate_counting(HostCpu::default(), &offered(), &key, Some(1), &page, &mut unit, &mut self.counts).is_ok()
+            {
                 self.code.write(self.next, &unit.code);
                 let mut blocks = self.table.0.lock().unwrap();
                 found.insert(key, Block { id: BlockId(blocks.len() as u32), entry: self.next });
@@ -288,6 +296,7 @@ impl Generated {
                 left = self.area.resume(&self.code, &self.memory, &self.table).expect("where the miss was");
             }
             alone = matches!(left, Left::Alone { .. });
+            self.alone += u64::from(alone);
             if matches!(left, Left::Miss { .. } | Left::Interpret | Left::Exception(_)) {
                 let rip = self.area.registers().rip;
                 let (insn, bytes, _) = match self.fetch(&self.area.registers().clone()) {
