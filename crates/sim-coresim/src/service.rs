@@ -977,6 +977,7 @@ pub enum SimCall {
     Uninstall,
     Terminate,
     Launch,
+    Boot,
     Shutdown,
     Erase,
 }
@@ -1001,6 +1002,7 @@ impl SimCall {
             SimCall::Uninstall => sel!(uninstallApplication:withOptions:error:),
             SimCall::Terminate => sel!(terminateApplicationWithID:error:),
             SimCall::Launch => sel!(launchApplicationWithID:options:error:),
+            SimCall::Boot => sel!(bootWithOptions:error:),
             SimCall::Shutdown => sel!(shutdownWithError:),
             SimCall::Erase => sel!(eraseContentsAndSettingsWithError:),
         }

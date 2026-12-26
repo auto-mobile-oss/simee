@@ -1021,9 +1021,20 @@ fn lifecycle_native_and_stock_agree_on_ios() {
         assert_eq!((&copy["backend_used"], copy["relocated"].is_object()), (&json!(backend), true), "{copy}");
         let copy = [&copy["state"], &copy["runtime_id"], &copy["device_type_id"]].map(Clone::clone);
         drop(copied);
-        call("boot", &json!({"device": made.0})).expect("boot");
+        // Either path boots with the environment asked for, in every process launchd starts, and
+        // answers the same when the simulator already runs.
+        let boot =
+            json!({"device": made.0, "backend": backend, "env": {"SIMEE_PARITY": "booted here"}, "profile": "slim", "timeout_s": 240});
+        let booted = call("boot", &boot).expect("boot");
+        assert_eq!((&booted["backend_used"], &booted["was_booted"]), (&json!(backend), &json!(false)), "{booted}");
+        assert_eq!(booted["profile"]["failed"], json!([]), "{booted}");
+        let has =
+            call("exec", &json!({"device": made.0, "program": "/bin/launchctl", "args": ["getenv", "SIMEE_PARITY"]})).expect("getenv");
+        assert_eq!(has["stdout"].as_str().map(str::trim), Some("booted here"), "{backend}: {has}");
+        assert_eq!(call("boot", &boot).expect("boot again")["was_booted"], true);
+        let disabled = booted["profile"]["disabled"].clone();
         let refused = ["erase", "delete"].map(|m| call(m, &on).is_err());
-        let mut out = vec![json!(refused), json!(copy), state()];
+        let mut out = vec![json!(refused), json!(copy), disabled, state()];
         for method in ["shutdown", "shutdown", "erase", "delete"] {
             let mut answer = call(method, &on).unwrap_or_else(|e| panic!("{backend} {method}: {e}"));
             if let Some(o) = answer.as_object_mut() {

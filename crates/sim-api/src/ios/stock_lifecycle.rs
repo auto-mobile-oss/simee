@@ -1,12 +1,13 @@
-//! `create`, `clone`, `shutdown`, `erase` and `delete` on iOS with two paths (#2451, #2428):
+//! `create`, `clone`, `boot`, `shutdown`, `erase` and `delete` on iOS with two paths (#2451, #2428):
 //!
 //! - native: CoreSimulator in process.
 //! - stock: `xcrun simctl` with the same verbs.
 //!
 //! What simee keeps for a device (its links, a hinge, camera feeds, launchd's leftovers) is kept or
-//! cleaned up the same way on both, and a copy is relocated the same way (`clone_isolation`). `shutdown {force}` is native only: simctl has no such thing.
+//! cleaned up the same way on both, and a copy is relocated the same way (`clone_isolation`). A boot differs only in who asks for it: `simctl boot` takes the environment
+//! and the disabled launchd jobs too, and simee watches either boot the same way. `shutdown {force}` is native only: simctl has no such thing.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use sim_core::device::DeviceState;
@@ -127,6 +128,86 @@ pub(super) fn clone(s: &mut Session, p: &Value, template: &Device, name: &str) -
     )
 }
 
+/// `boot` on iOS by the path `backend` asks for.
+pub(super) fn boot(s: &mut Session, p: &Value) -> Result<Value, String> {
+    crate::android::reject_android_hw("boot", p)?;
+    // One deadline for the connect, the boot call and the wait (#2380).
+    let called = Instant::now();
+    let wait_for = super::ready::ready_param(p)?;
+    super::boot_connect(&super::Budget::new(called, super::boot_timeout(p)))?;
+    crate::backend::run(
+        "boot",
+        Platform::Ios,
+        p,
+        s,
+        |_| None,
+        (|s: &mut Session| native_check(s, p, SimCall::Boot), |s: &mut Session, d: Device| boot_by(s, p, &d, wait_for, called, false)),
+        (|s: &mut Session| stock_check(s, p), |s: &mut Session, d: Device| boot_by(s, p, &d, wait_for, called, true)),
+    )
+}
+
+/// Boots `d` as `p` asks, through `simctl` when `stock`.
+fn boot_by(
+    s: &mut Session,
+    p: &Value,
+    d: &Device,
+    wait_for: sim_core::boot_ready::Ready,
+    called: Instant,
+    stock: bool,
+) -> Result<Value, String> {
+    use super::ready;
+    let ui = wait_for == sim_core::boot_ready::Ready::Ui;
+    if ui {
+        ready::supported(d)?;
+    }
+    let mut plan = super::boot_plan(p, 1, false, || super::build_shapers(&[d.info().runtime_id]))?;
+    plan.stock = stock;
+    plan.charged = called.elapsed();
+    let mut timed = super::boot_device(d, &plan, &crate::progress::launching)?;
+    // The device's saved camera links (#323): its feed and the device-wide injection.
+    crate::camera::ios_booted(&mut crate::camera_host::Backend(s), &crate::camera_host::PROCESS, &d.info().udid);
+    // `ready: "ui"` (#2485): then SpringBoard's screen readable, before the boot's deadline
+    // (after the settle wait, when there is one): `settle {ready: "ui"}`'s wait, by the same
+    // `backend`. A UI that isn't readable in time leaves the boot's result and adds
+    // `ui_ready: false`, `ui_error` (as `settle` answers `settled: false`).
+    if ui {
+        let deadline = called + super::boot_timeout(p);
+        let (set, udid) = (s.set()?, d.info().udid);
+        let ui = ready::run_ui(
+            p,
+            (|| ready::native_check(d), || ready::native(set, &udid, deadline, called)),
+            (|| ready::stock_check(d), || ready::stock(d, deadline, called)),
+        )
+        .map_err(|e| format!("{} booted, but {e}", d.info().name))?;
+        ready::merge(&mut timed, ui);
+        return Ok(timed);
+    }
+    // Without settle or a profile, `boot` answers as it always has.
+    Ok(if plan.settle.is_some() || plan.profile.is_some() { timed } else { Value::Null })
+}
+
+/// `simctl boot`'s arguments (after the device) for `opts`: the launchd jobs it turns off and on.
+fn boot_jobs(opts: &sim_coresim::BootOptions<'_>) -> Vec<String> {
+    opts.jobs.iter().map(|(label, off)| format!("--{}Job={label}", if *off { "disabled" } else { "enabled" })).collect()
+}
+
+/// The environment `simctl boot` hands the device's launchd: its own, prefixed.
+fn boot_env(opts: &sim_coresim::BootOptions<'_>) -> Vec<(String, String)> {
+    opts.env.iter().map(|(k, v)| (format!("SIMCTL_CHILD_{k}"), v.clone())).collect()
+}
+
+/// Asks `simctl` to boot `d`, which returns once the service has started it. A device another
+/// caller booted meanwhile is booted all the same.
+pub(super) fn request_boot(d: &Device, opts: &sim_coresim::BootOptions<'_>, within: Duration) -> Result<(), String> {
+    let mut cmd = super::simctl_for(d);
+    cmd.arg("boot").arg(d.udid()).args(boot_jobs(opts)).envs(boot_env(opts));
+    let out = crate::memtools::run_command(cmd, "simctl boot", within)?;
+    if out.code != Some(0) && !matches!(d.state(), DeviceState::Booted | DeviceState::Booting) {
+        return Err(format!("simctl boot: {}", out.stderr.trim()));
+    }
+    Ok(())
+}
+
 /// `shutdown` on iOS by the path `backend` asks for.
 pub(super) fn shutdown(s: &mut Session, p: &Value) -> Result<Value, String> {
     let force = opt_bool(p, "force")?.unwrap_or(false);
@@ -216,4 +297,20 @@ pub(super) fn delete(s: &mut Session, p: &Value) -> Result<Value, String> {
 /// Whether the device is off, which a `shutdown` finds already done.
 pub(super) fn is_off(d: &Device) -> bool {
     d.state() == DeviceState::Shutdown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simctl_boots_with_the_same_options() {
+        let env = [("DYLD_INSERT_LIBRARIES".to_owned(), "/a b.dylib".to_owned())];
+        let jobs = [("com.apple.chronod".to_owned(), true), ("com.apple.kept".to_owned(), false)];
+        let opts = sim_coresim::BootOptions { env: &env, jobs: &jobs };
+        assert_eq!(boot_jobs(&opts), ["--disabledJob=com.apple.chronod", "--enabledJob=com.apple.kept"]);
+        assert_eq!(boot_env(&opts), [("SIMCTL_CHILD_DYLD_INSERT_LIBRARIES".to_owned(), "/a b.dylib".to_owned())]);
+        let none = sim_coresim::BootOptions::default();
+        assert!(boot_jobs(&none).is_empty() && boot_env(&none).is_empty());
+    }
 }
