@@ -108,6 +108,18 @@ jobs:
           name: desktop-windows-scenes
           path: desktop/scenes/*.png
           if-no-files-found: warn
+      # Microsoft's license forbids passing the WARP file on, and rust-cache saves target/: take it out first. No
+      # `continue-on-error`: a job that fails here saves no cache.
+      - if: ${{ always() }}
+        name: Take the WARP file out again
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path target)) { exit 0 }
+          Get-ChildItem target -Recurse -Force -Filter d3d10warp.dll | Remove-Item -Force
+          $left = @(Get-ChildItem target -Recurse -Force -Filter d3d10warp.dll)
+          if ($left) { throw "still there: $left" }
+          Write-Host 'no d3d10warp.dll under target'
       # Before rust-cache's post step saves: simee's own crates are built again every run, and rust-cache
       # keeps them because they live outside desktop/ (#1977).
       - if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.rust-cache.outputs.cache-hit != 'true' }}
