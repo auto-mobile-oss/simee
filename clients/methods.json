@@ -1137,7 +1137,7 @@
     },
     {
       "deprecated": null,
-      "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest memory, balloon_mib MiB held once settled; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too, phone first. admission: refuse fails unless admitted, wait waits",
+      "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest memory, balloon_mib: MiB held; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too. admission: refuse fails unless admitted, wait waits",
       "input_schema": {
         "properties": {
           "admission": {
@@ -1156,6 +1156,15 @@
             "default": false,
             "description": "Android only",
             "type": "boolean"
+          },
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
           },
           "balloon": {
             "description": "Android only",
@@ -1272,7 +1281,7 @@
         "type": "object"
       },
       "name": "boot",
-      "parameters": "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?",
+      "parameters": "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?",
       "platforms": [
         "Android",
         "iOS"
@@ -10287,7 +10296,7 @@
     },
     {
       "deprecated": null,
-      "description": "Android only (#2517): an app's KeyStore keys, and a key attestation chain, with no code in the app. list: bundle_id's key aliases; returns {bundle_id, aliases}. reset: deletes the key named alias, or every key with all: true, then lists again, and fails naming what is still there; returns {bundle_id, deleted}. Data encrypted with a deleted key can't be read again. Both run the image's `keystore_cli_v2` as the app's uid (user 0's app), which needs a debuggable app (`run-as`) or an image with root (google_apis); any other app is unsupported, since the keystore serves an app's keys to that app only. An alias that isn't ASCII or ends in a space is listed and can't be deleted. native is simee's own adb client, stock the `adb` binary. attestation: the CtrlProxy app (`ctrlproxy` installs it) makes a temporary key and exports its chain; returns {certificates (base64 DER, leaf first), attestation: what the leaf says (security levels, challenge, app, root of trust) and the chain's names; no signature is checked}. It attests CtrlProxy, not the app under test, whose own code must ask for its own: bundle_id with it is unsupported, and so is backend: stock (no stock tool exports a chain). An app's declared test scopes are `sdk_request` {kind: keystore.reset}. iOS: `reset_keychain`",
+      "description": "Android only (#2517): an app's KeyStore keys, and a key attestation chain, with no code in the app. list: bundle_id's key aliases; returns {bundle_id, aliases}. reset: deletes the key named alias, or every key with all: true, then lists again, and fails naming what is still there; returns {bundle_id, deleted}. Data encrypted with a deleted key can't be read again. Both run the image's `keystore_cli_v2` as the app's uid (user 0's app), which needs a debuggable app (`run-as`) or an image with root (google_apis); any other app is unsupported, since the keystore serves an app's keys to that app only. An alias that isn't ASCII or ends in a space is listed and can't be deleted. native is simee's own adb client, stock the `adb` binary. attestation: the CtrlProxy app (`ctrlproxy` installs it) makes a temporary key and exports its chain; returns {certificates (base64 DER, leaf first), attestation: what the leaf says (security levels, challenge, app, root of trust) and the chain's names; no signature is checked}. It attests CtrlProxy, not the app under test, whose own code must ask for its own: bundle_id with it is unsupported, and so is backend: stock (no stock tool exports a chain). An app's declared test scopes are `sdk_request` {kind: keystore.reset}. iOS: `keychain_items`",
       "input_schema": {
         "properties": {
           "action": {
@@ -11142,6 +11151,80 @@
       },
       "name": "reset_keychain",
       "parameters": "device, set?",
+      "platforms": [
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "One app's keychain items on a booted iOS simulator (#2518), with no code in the app. list (the default) answers {bundle_id, groups, items}: the keychain access groups the app's entitlements name (keychain-access-groups, its application identifier, its app groups) and every item in them: class, group, account, service, server, label, tag, port, accessible (when_unlocked, after_first_unlock and so on), synchronizable, created and modified. No item's secret is read or answered. class, account, service, server and group pick items: each one given must match exactly. delete needs one of them, or all: true for every item of the app, and answers {bundle_id, groups, deleted}, the items it deleted: none when nothing matched. An item in a group other apps share is deleted for them too. An account or tag that isn't UTF-8 reads as 0x and hex. An app whose entitlements name no group has no keychain (SecItemAdd answers -34018): a note says so. Items stay when an app is uninstalled. simee builds a small program with the app's own groups, once per set of groups (about a second; it needs Xcode), and runs it in the device, where securityd serves it those groups only. native starts it through CoreSimulator, stock with `simctl spawn` (`simctl keychain` itself can only empty the whole keychain: `reset_keychain`). Android: `keystore`",
+      "input_schema": {
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "list",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "all": {
+            "type": "boolean"
+          },
+          "backend": {
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "bundle_id": {
+            "type": "string"
+          },
+          "class": {
+            "enum": [
+              "generic_password",
+              "internet_password",
+              "certificate",
+              "key"
+            ],
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "group": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "server": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "set": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "bundle_id"
+        ],
+        "type": "object"
+      },
+      "name": "keychain_items",
+      "parameters": "device, bundle_id, action?(list|delete), class?(generic_password|internet_password|certificate|key), account?, service?, server?, group?, all?, backend?(auto|native|stock), set?",
       "platforms": [
         "iOS"
       ]
