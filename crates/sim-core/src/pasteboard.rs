@@ -56,6 +56,38 @@ pub fn lost_types_in(pbinfo: &str) -> Result<Vec<String>, String> {
     Ok(lost_types(&items))
 }
 
+/// What `clipboard_get` answers of an iOS pasteboard.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Held {
+    /// Its plain text: empty when it holds none.
+    pub text: String,
+    /// Its link, where the backend can read one (`simctl` can't).
+    pub url: Option<String>,
+    /// The types it holds besides plain text, each once: a copied link or image leaves no text, and
+    /// this is what tells it from an empty pasteboard (#5321).
+    pub types: Vec<String>,
+}
+
+impl Held {
+    /// `{text}`, with `url` and `types` when there are any.
+    pub fn json(&self) -> serde_json::Value {
+        let mut out = serde_json::json!({ "text": self.text });
+        if let Some(url) = &self.url {
+            out["url"] = url.as_str().into();
+        }
+        let mut types: Vec<&str> = Vec::new();
+        for t in &self.types {
+            if !types.contains(&t.as_str()) {
+                types.push(t);
+            }
+        }
+        if !types.is_empty() {
+            out["types"] = types.into();
+        }
+        out
+    }
+}
+
 /// What `type`'s `restore_clipboard` did to the pasteboard.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Restore {
@@ -108,6 +140,18 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].types, ["public.utf8-plain-text", "public.plain-text", "public.text"]);
         assert!(lost_types(&items).is_empty());
+    }
+
+    #[test]
+    fn a_copied_link_is_told_from_an_empty_pasteboard() {
+        // Safari's share sheet > Copy on iOS 27.2: one item, one type, no text (#5321).
+        let types = lost_types_in("Item 1: public.url: Promised\n").unwrap();
+        let link = Held { text: String::new(), url: Some("https://example.com/".into()), types };
+        assert_eq!(link.json(), serde_json::json!({"text": "", "url": "https://example.com/", "types": ["public.url"]}));
+        let empty = Held { types: lost_types_in(EMPTY).unwrap(), ..Held::default() };
+        assert_eq!(empty.json(), serde_json::json!({"text": ""}));
+        let two = Held { text: "a".into(), url: None, types: vec!["public.png".into(), "public.png".into()] };
+        assert_eq!(two.json(), serde_json::json!({"text": "a", "types": ["public.png"]}), "each type once");
     }
 
     #[test]

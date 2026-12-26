@@ -29,6 +29,8 @@ const FRAMEWORK: &str =
 const SERVICE: &str = "com.apple.CoreSimulator.SimPasteboardInterface";
 /// `NSPasteboardTypeString`.
 const TEXT: &str = "public.utf8-plain-text";
+/// `NSPasteboardTypeURL`: what an app's "Copy link" leaves, often with no text beside it (#5321).
+const LINK: &str = "public.url";
 /// How long the device has to answer a pull, or to show what was pushed.
 const WITHIN: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(1);
@@ -38,6 +40,8 @@ const POLL: Duration = Duration::from_millis(1);
 pub struct Contents {
     /// Its plain text: empty when it holds none, as `simctl pbpaste` prints.
     pub text: String,
+    /// Its first link, when it holds one.
+    pub url: Option<String>,
     /// Each item's types, in the order the item lists them.
     pub items: Vec<Vec<String>>,
 }
@@ -100,8 +104,11 @@ impl Board {
     }
 
     fn contents(&self) -> Contents {
-        // SAFETY: `stringForType:` takes an NSString and returns an NSString or nil.
-        let text: Option<Retained<NSString>> = unsafe { msg_send![&*self.0, stringForType: &*rt::nsstring(TEXT)] };
+        let string = |kind: &str| -> Option<String> {
+            // SAFETY: `stringForType:` takes an NSString and returns an NSString or nil.
+            let held: Option<Retained<NSString>> = unsafe { msg_send![&*self.0, stringForType: &*rt::nsstring(kind)] };
+            held.map(|s| s.to_string())
+        };
         // SAFETY: `pasteboardItems` takes nothing and returns an NSArray of NSPasteboardItem or nil.
         let items: Option<Obj> = unsafe { msg_send![&*self.0, pasteboardItems] };
         let types = |item: &Obj| -> Vec<String> {
@@ -110,7 +117,8 @@ impl Board {
             rt::array_items(&types).iter().map(|t| rt::string_prop(t, sel!(description))).collect()
         };
         Contents {
-            text: text.map(|t| t.to_string()).unwrap_or_default(),
+            text: string(TEXT).unwrap_or_default(),
+            url: string(LINK).filter(|u| !u.is_empty()),
             items: items.map(|items| rt::array_items(&items).iter().map(types).collect()).unwrap_or_default(),
         }
     }
