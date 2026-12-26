@@ -355,7 +355,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "create",
-        "name, platform?(ios|android), form_factor?, boot?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime?(default: the newest installed runtime of the device type's OS; `26.5` and `iOS 26` match), profile?(slim|automobile), set?; Android: lcd?(WxH[@DPI]), ram_mb?, heap_mb?, cores?, disk_mb?, system_image?(default: the newest installed image that fits the form factor, the host ABI first; an API level such as `36` takes the default tag and the host ABI; giving one implies platform android), install?, confirm?, accept_android_sdk_license?, device?(pixel_fold|surface_duo)",
+        "name, platform?(ios|android), form_factor?, boot?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime?(default: the newest installed runtime of the device type's OS; `26.5` and `iOS 26` match), profile?(slim|automobile), backend?(auto|native|stock), set?; Android: lcd?(WxH[@DPI]), ram_mb?, heap_mb?, cores?, disk_mb?, system_image?(default: the newest installed image that fits the form factor, the host ABI first; an API level such as `36` takes the default tag and the host ABI; giving one implies platform android), install?, confirm?, accept_android_sdk_license?, device?(pixel_fold|surface_duo)",
         "Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. \
          iOS: profile writes that set of daemons off before the first boot (`automobile`: wallpaper, widgets and Live Activities, \
          as AutoMobile provisions a simulator; returned as `profile` with `applied` and `reason` on every runtime: `true` on iOS 18.6 and newer (measured to read the file), \
@@ -685,7 +685,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "clone",
-        "device, name, admission?(ignore|refuse), created_by?; iOS: set?",
+        "device, name, admission?(ignore|refuse), created_by?; iOS: backend?(auto|native|stock), set?",
         "Create a device as a copy of a shut-down one. iOS: a simulator (data, settings, apps; APFS clones of its files); Android: an AVD \
          from a golden that has booted under simee (copy-on-write clones of its disks). A booted-once template's copies skip the \
          first-boot work. iOS: the copy is then relocated (#3278): the template's UDID in its data (the LaunchServices store, \

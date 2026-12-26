@@ -982,7 +982,9 @@ fn lifecycle_native_and_stock_agree_on_ios() {
     }
     let answers = ["native", "stock"].map(|backend| {
         let name = format!("simee-parity-{backend}-{}", std::process::id());
-        let made = call("create", &json!({"platform": "ios", "name": name, "device_type": device_type})).expect("create");
+        let made =
+            call("create", &json!({"platform": "ios", "name": name, "device_type": device_type, "backend": backend})).expect("create");
+        assert_eq!((&made["backend_used"], &made["name"]), (&json!(backend), &json!(name)), "{made}");
         let made = Made(made["udid"].as_str().expect("udid").to_owned());
         let on = json!({"device": made.0, "backend": backend});
         let state = || {
@@ -990,9 +992,16 @@ fn lifecycle_native_and_stock_agree_on_ios() {
             let found = all.as_array().expect("array").iter().find(|d| d["udid"] == made.0.as_str()).map(|d| d["state"].clone());
             found.unwrap_or(Value::Null)
         };
+        // A copy of the new simulator: itself, relocated, and shut down.
+        let copy = call("clone", &json!({"device": made.0, "name": format!("{name}-copy"), "backend": backend})).expect("clone");
+        let copied = Made(copy["udid"].as_str().expect("udid").to_owned());
+        assert_ne!(copied.0, made.0);
+        assert_eq!((&copy["backend_used"], copy["relocated"].is_object()), (&json!(backend), true), "{copy}");
+        let copy = [&copy["state"], &copy["runtime_id"], &copy["device_type_id"]].map(Clone::clone);
+        drop(copied);
         call("boot", &json!({"device": made.0})).expect("boot");
         let refused = ["erase", "delete"].map(|m| call(m, &on).is_err());
-        let mut out = vec![json!(refused), state()];
+        let mut out = vec![json!(refused), json!(copy), state()];
         for method in ["shutdown", "shutdown", "erase", "delete"] {
             let mut answer = call(method, &on).unwrap_or_else(|e| panic!("{backend} {method}: {e}"));
             if let Some(o) = answer.as_object_mut() {

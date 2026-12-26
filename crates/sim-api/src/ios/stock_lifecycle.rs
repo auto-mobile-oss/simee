@@ -1,10 +1,10 @@
-//! `shutdown`, `erase` and `delete` on iOS with two paths (#2451, #2428):
+//! `create`, `clone`, `shutdown`, `erase` and `delete` on iOS with two paths (#2451, #2428):
 //!
 //! - native: CoreSimulator in process.
-//! - stock: `xcrun simctl shutdown`, `erase` and `delete`.
+//! - stock: `xcrun simctl` with the same verbs.
 //!
 //! What simee keeps for a device (its links, a hinge, camera feeds, launchd's leftovers) is kept or
-//! cleaned up the same way on both. `shutdown {force}` is native only: simctl has no such thing.
+//! cleaned up the same way on both, and a copy is relocated the same way (`clone_isolation`). `shutdown {force}` is native only: simctl has no such thing.
 
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use sim_core::platform::Platform;
 use sim_coresim::{Device, SimCall};
 
 use super::stock_settings::{native_check, simctl_within};
-use super::{Session, simctl_found};
+use super::{Session, clone_isolation, simctl_found};
 use crate::params::{err, opt_bool};
 
 /// How long one `simctl` run may take: a shutdown waits for the device's processes to go.
@@ -29,6 +29,102 @@ fn stock_check(s: &mut Session, p: &Value) -> Result<Device, String> {
 
 fn simctl(d: &Device, verb: &str) -> Result<(), String> {
     simctl_within(d, verb, &[Some(verb), None], LIMIT).map(drop)
+}
+
+/// How long CoreSimulator in this process may take to list a device `simctl` just made.
+const LISTED_WITHIN: Duration = Duration::from_secs(10);
+
+/// The simulator `create` is to make: the type's identifier (or name) and the runtime's identifier.
+pub(super) struct New<'a> {
+    pub name: &'a str,
+    pub device_type: &'a str,
+    pub runtime: &'a str,
+}
+
+/// The simulator whose UDID `simctl` printed as it made it.
+fn made(s: &mut Session, printed: &str) -> Result<Device, String> {
+    let udid = printed.lines().map(str::trim).rfind(|l| sim_core::device::is_udid(l));
+    let udid = udid.ok_or_else(|| format!("simctl named no new device: {}", printed.trim()))?;
+    let deadline = std::time::Instant::now() + LISTED_WITHIN;
+    loop {
+        match s.ctx()?.device(udid) {
+            Ok(d) => return Ok(d),
+            Err(e) if std::time::Instant::now() >= deadline => return Err(err(e)),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+/// `create`'s last step on iOS, by the path `backend` asks for: `refused` says more about the
+/// service's refusal, and `answer` is the result for the new device.
+pub(super) fn create(
+    s: &mut Session,
+    p: &Value,
+    new: &New<'_>,
+    refused: &dyn Fn(String) -> String,
+    answer: &dyn Fn(&Device) -> Result<Value, String>,
+) -> Result<Value, String> {
+    crate::backend::run(
+        "create",
+        Platform::Ios,
+        p,
+        s,
+        |_| None,
+        (
+            |s: &mut Session| s.ctx()?.can_create().map_err(err),
+            |s: &mut Session, ()| {
+                let d = s.ctx()?.create(new.name, new.device_type, new.runtime).map_err(|e| match e {
+                    e @ sim_coresim::Error::Service { .. } => refused(err(e)),
+                    e => err(e),
+                })?;
+                answer(&d)
+            },
+        ),
+        (
+            |_: &mut Session| simctl_found(),
+            |s: &mut Session, ()| {
+                let mut cmd = sim_apple_tooling::xcode_host::xcrun();
+                cmd.arg("simctl");
+                if let Some(set) = s.set()? {
+                    cmd.arg("--set").arg(set);
+                }
+                cmd.args(["create", new.name, new.device_type, new.runtime]);
+                let out = crate::memtools::run_command(cmd, "simctl create", LIMIT)?;
+                if out.code != Some(0) {
+                    return Err(refused(format!("simctl create: {}", out.stderr.trim())));
+                }
+                answer(&made(s, &out.stdout)?)
+            },
+        ),
+    )
+}
+
+/// `clone` of `template` (shut down) on iOS by the path `backend` asks for.
+pub(super) fn clone(s: &mut Session, p: &Value, template: &Device, name: &str) -> Result<Value, String> {
+    let answer = |(d, relocated): (Device, Value)| {
+        let mut out = serde_json::to_value(d.info()).map_err(err)?;
+        out["relocated"] = relocated;
+        Ok(out)
+    };
+    crate::backend::run(
+        "clone",
+        Platform::Ios,
+        p,
+        s,
+        |_| None,
+        (
+            |s: &mut Session| s.ctx()?.can_clone().map_err(err),
+            |s: &mut Session, ()| answer(clone_isolation::clone(s.ctx()?, template, name)?),
+        ),
+        (
+            |_: &mut Session| simctl_found(),
+            |s: &mut Session, ()| {
+                let printed = simctl_within(template, "clone", &[Some("clone"), None, Some(name)], LIMIT)?;
+                let d = made(s, &printed)?;
+                answer(clone_isolation::isolate(s.ctx()?, template, d, name)?)
+            },
+        ),
+    )
 }
 
 /// `shutdown` on iOS by the path `backend` asks for.

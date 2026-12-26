@@ -362,8 +362,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("uninstall", Platform::Ios, Support::All, Support::All),
     ("terminate", Platform::Ios, Support::All, Support::All),
     ("launch", Platform::Ios, Support::All, Support::All),
-    // A simulator's shutdown, erase and delete (#2451): `simctl`'s of the same names. `erase` and
+    // A simulator made, copied, shut down, erased and deleted (#2451): `simctl`'s of the same names.
+    // Both paths pick the type and runtime, and relocate a copy, the same way. `erase` and
     // `delete` answer null, as a plain `shutdown` does; `shutdown {force}` is native only.
+    ("create", Platform::Ios, Support::All, Support::All),
+    ("clone", Platform::Ios, Support::All, Support::All),
     ("shutdown", Platform::Ios, Support::All, Support::All),
     ("erase", Platform::Ios, Support::All, Support::All),
     ("delete", Platform::Ios, Support::All, Support::All),

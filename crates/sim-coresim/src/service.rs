@@ -667,6 +667,16 @@ impl Context {
         done.map_err(|e| rt::service_error("rename", &e))
     }
 
+    /// Whether this CoreSimulator has what [`Context::create`] calls.
+    pub fn can_create(&self) -> Result<()> {
+        rt::require(&self.set, sel!(createDeviceWithType:runtime:name:error:))
+    }
+
+    /// Whether this CoreSimulator has what [`Context::clone_device`] calls.
+    pub fn can_clone(&self) -> Result<()> {
+        rt::require(&self.set, sel!(cloneDevice:name:error:))
+    }
+
     /// Whether this CoreSimulator has what [`Context::delete`] calls.
     pub fn can_delete(&self) -> Result<()> {
         rt::require(&self.set, sel!(deleteDevice:error:))

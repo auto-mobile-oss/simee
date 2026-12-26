@@ -404,7 +404,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "[{identifier: string, name: string, model: string, product_family: string, screen_width: number, screen_height: number,
             screen_scale: number, platform: string, form_factor: string|null}]",
     ),
-    ("create", "{...@device_fields, admission?: @admission, device_picked?: string, system_image_picked?: string}"),
+    ("create", "{...@device_fields, admission?: @admission, backend_used?: string, fallback_reason?: string, device_picked?: string, system_image_picked?: string}"),
     ("delete", "null"),
     (
         "boot",
@@ -495,7 +495,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number}"),
     (
         "clone",
-        "{...@device_fields, admission?: @admission, relocated?: {files: number, links: number, checkpointed: number, verified: number,
+        "{...@device_fields, admission?: @admission, backend_used?: string, fallback_reason?: string, relocated?: {files: number, links: number, checkpointed: number, verified: number,
             relocate_s: number, checkpoint_failed?: [string], reindexed?: [string]}}",
     ),
     (

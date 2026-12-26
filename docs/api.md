@@ -286,6 +286,8 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `uninstall` | n/a | n/a | CoreSimulator's `uninstallApplication:withOptions:` | `simctl uninstall`; whether the app is there is read from `simctl listapps` |
 | `launch` (iOS) | n/a | n/a | CoreSimulator's `launchApplicationWithID:options:` | `simctl launch`, the environment as `SIMCTL_CHILD_` variables |
 | `terminate` | n/a | n/a | CoreSimulator's `terminateApplicationWithID:` | `simctl terminate` |
+| `create` (iOS) | n/a | n/a | CoreSimulator's `createDeviceWithType:runtime:name:` | `simctl create`; simee picks the type and runtime on both |
+| `clone` (iOS) | n/a | n/a | CoreSimulator's `cloneDevice:name:` | `simctl clone`; simee relocates the copy on both |
 | `shutdown` | n/a | n/a | CoreSimulator's `shutdownWithError:`; `force` | `simctl shutdown`; no `force` |
 | `erase` | n/a | n/a | CoreSimulator's `eraseContentsAndSettingsWithError:` | `simctl erase` |
 | `delete` | n/a | n/a | CoreSimulator's `deleteDevice:` | `simctl delete` |

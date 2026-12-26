@@ -6211,26 +6211,26 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     (found.identifier.clone(), Some(found.name.clone()))
                 }
             };
-            let runtime = runtime.as_str();
             // The service's own refusal ("Incompatible device") names neither: say which runtime.
-            let d = s.ctx()?.create(need_str(p, "name")?, device_type, runtime).map_err(|e| match e {
-                sim_coresim::Error::Service { .. } => {
-                    let name = runtimes.iter().find(|r| r.identifier == runtime).map_or("", |r| r.name.as_str());
-                    format!("{} (`{device_type}` on {name} {runtime})", err(e))
+            let refused = |e: String| {
+                let name = runtimes.iter().find(|r| r.identifier == runtime).map_or("", |r| r.name.as_str());
+                format!("{e} (`{device_type}` on {name} {runtime})")
+            };
+            let answer = |d: &Device| {
+                let mut v = serde_json::to_value(d.info()).map_err(err)?;
+                if let Some(name) = &picked {
+                    v["runtime_picked"] = json!(format!(
+                        "{name} (the call's `runtime` {})",
+                        if str_param(p, "runtime").is_some() { "matched it" } else { "was omitted: the newest usable one" }
+                    ));
                 }
-                e => err(e),
-            })?;
-            let mut v = serde_json::to_value(d.info()).map_err(err)?;
-            if let Some(name) = picked {
-                v["runtime_picked"] = json!(format!(
-                    "{name} (the call's `runtime` {})",
-                    if str_param(p, "runtime").is_some() { "matched it" } else { "was omitted: the newest usable one" }
-                ));
-            }
-            if let Some(profile) = profile {
-                v["profile"] = created_profile(&d.info(), profile);
-            }
-            Ok(v)
+                if let Some(profile) = profile {
+                    v["profile"] = created_profile(&d.info(), profile);
+                }
+                Ok(v)
+            };
+            let new = stock_lifecycle::New { name: need_str(p, "name")?, device_type: type_id.unwrap_or(device_type), runtime: &runtime };
+            stock_lifecycle::create(s, p, &new, &refused, &answer)
         }
         "delete" => stock_lifecycle::delete(s, p),
         "boot" => {
@@ -6334,10 +6334,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if template.state() != DeviceState::Shutdown {
                 return Err(format!("{} must be shut down to clone it", template.info().name));
             }
-            let (d, relocated) = clone_isolation::clone(s.ctx()?, &template, crate::refuse_early::clone_name(p)?)?;
-            let mut out = serde_json::to_value(d.info()).map_err(err)?;
-            out["relocated"] = relocated;
-            Ok(out)
+            stock_lifecycle::clone(s, p, &template, crate::refuse_early::clone_name(p)?)
         }
         "device_resources" => resources::call(s, p),
         "rename" => {
