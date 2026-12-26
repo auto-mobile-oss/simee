@@ -50,6 +50,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // The performance store: files on the host, keyed by device id (#664). A `device` given as a
     // name lists the simulators through the service to find its id (#4544); a UDID or none doesn't.
     "perf_series",
+    "perf_watch",
     "perf_metrics",
     "perf_records",
     "perf_record",
@@ -102,6 +103,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "session_open",
     "session_close",
     "session_heartbeat",
+    "device_incidents",
     "sessions",
     // The host's inspection CA: simee's state directory (#1372).
     "inspect_ca",

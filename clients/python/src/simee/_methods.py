@@ -422,6 +422,12 @@ class Methods:
         params.update(extra)
         return self.call("perf_series", {k: v for k, v in params.items() if v is not None})
 
+    def perf_watch(self, *, device: str, app: Optional[str] = None, cursor: Optional[str] = None, metrics: Optional[List[Any]] = None, platform: Optional[Literal["ios", "android"]] = None, wait_ms: Optional[int] = None, **extra: Any) -> Any:
+        """A device's performance samples as a feed, a long poll like failures_watch's: without a cursor it answers {cursor, samples: []} (where the feed stands now; `perf_series` has the past); with the cursor, the samples recorded after it, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor. Each sample is {t (Unix ms), values: {metric: number}}: the metrics recorded at that time, those of `metrics` (default frames.fps, frames.long, frames.still, cpu.pct, mem.footprint, energy.w and host.load_per_cpu; with app: that app's cpu.pct, mem.footprint and energy.w). The device is sampled once a second from the first call until 90 s after the last, with no need for `SIMEE_PERF_SAMPLE`. At most 2000 times an answer (more: true says call again); missed_possible: true says the cursor is older than the raw samples kept (24 h by default). One path (the host's store), as perf_series Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "app": app, "cursor": cursor, "metrics": metrics, "platform": platform, "wait_ms": wait_ms}
+        params.update(extra)
+        return self.call("perf_watch", {k: v for k, v in params.items() if v is not None})
+
     def perf_metrics(self, *, device: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> Any:
         """Recorded metrics per device and the span of each tier Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "platform": platform}
@@ -835,6 +841,12 @@ class Methods:
         params: Dict[str, Any] = {"all": all}
         params.update(extra)
         return self.call("sessions", {k: v for k, v in params.items() if v is not None})
+
+    def device_incidents(self, *, device: Optional[str] = None, limit: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> Any:
+        """The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it (a crash, an out-of-memory kill, `adb emu kill`), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} when the exit was seen, output_tail (the end of its emu.log), last_frame (a host PNG of the last thumbnail kept during that run, absent when none was) and session when a broker session held it. `shutdown` leaves none, and an emulator simee didn't boot isn't followed. Needs no device Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "limit": limit, "platform": platform}
+        params.update(extra)
+        return self.call("device_incidents", {k: v for k, v in params.items() if v is not None})
 
     def a11y_tree(self, *, device: str, app: Optional[str] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, display: Optional[str] = None, flat: Optional[bool] = None, interactive_only: Optional[bool] = None, max_nodes: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """The screen's accessibility tree (#671; iOS: through observe's in-device helper, or with backend stock Apple's host-side AXPTranslator, #2746; Android: from the host, no agent in the device): each element has id (its path, `0.2.1`), role (application, group, button, text, image, text_field, switch, checkbox, radio, slider, heading, link, list, list_item, tab, scroll_view, web, other), label, value, hint, identifier, bounds {x, y, width, height} in screen pixels (the space tap takes), enabled, focusable, focused, selected, checked, heading, actions, order (reading order from 0) and native (the platform's own fields), with children nested, or with flat a list in reading order where each element has its parent's id instead (`elements`). interactive_only keeps controls and what leads to them. A tree past max_nodes (default 2000) is trimmed deepest first and `truncated` counts what was left out. A field the platform can't give is null: iOS has no focusable flag, Android's dump has no heading flag; a switch's state is `checked` on both. iOS reads the frontmost app (its windows, its keyboard and SpringBoard's alerts over it, under one application node) through observe's in-device helper (native: about 0.5 to 1 s to start the helper, 50 to 100 ms a read after), or with backend stock through the host's accessibility translator (1 to 3 s the first time on a host after a boot, about 0.1 s in a later process, 50 to 150 ms a read after; source ax); auto falls back to it; Android runs `uiautomator dump --compressed` over adb (about 2 s per call, and a running TalkBack may lose its focus ring; source uiautomator), or, while observe or watch holds the device's one UiAutomation connection, reads through simee's UI server instead (source uiautomation, #2114): that read holds every window on the display (status bar, navigation bar, keyboard; each window root's native.window_kind says which) and keeps the nodes AutoMobile's CtrlProxy keeps (its extractor's pruning and occlusion, at most 10000 nodes and depth 100; native.truncation on the root says when a read stopped short), so its nodes and total differ from a dump's both ways (docs/observe.md "The tree read through the reader"). app narrows either read to that package's windows. Answers {source, read_ms, nodes, total, truncated, scale?, tree | elements} Platforms: Android, iOS."""
@@ -2221,6 +2233,7 @@ METHOD_NAMES = (
     "links",
     "link_status",
     "perf_series",
+    "perf_watch",
     "perf_metrics",
     "perf_records",
     "perf_record",
@@ -2290,6 +2303,7 @@ METHOD_NAMES = (
     "session_close",
     "session_heartbeat",
     "sessions",
+    "device_incidents",
     "a11y_tree",
     "a11y_element",
     "a11y_audit",
