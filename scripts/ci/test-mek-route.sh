@@ -168,6 +168,14 @@ rc=0
 out=$(NEEDS_JSON='{"mek-route":{"result":"success","outputs":{"done":",wasm,"}}}' bash "$here/mek-route.sh" --verify 2>&1) || rc=$?
 want "verify: a job missing from the needs is red" 1 "" "::error::linux-lint is missing"
 
+reset
+c "mek / linux-tls-off" success Passed | answer
+route linux-tls-off
+want "linux-tls-off: mek passed it" 0 ,linux-tls-off,
+c "mek / linux-tls-off" neutral Skipped | answer
+route linux-tls-off
+want "linux-tls-off: a skip by mek runs it on GitHub" 0 , "no answer"
+
 # The map and mek's pipeline name the same reports.
 want_reports=$(sed -n 's/^routed=(\(.*\))$/\1/p' "$here/mek-route.sh" | tr ' ' '\n' | while read -r j; do
   bash "$here/mek-route.sh" --checks "$j" | tr ' ' '\n'
