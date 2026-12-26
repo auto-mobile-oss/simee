@@ -1946,13 +1946,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 
 [[package]]
-name = "lzma-rs"
-version = "0.3.0"
+name = "lzma-rust2"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "297e814c836ae64db86b36cf2a557ba54368d03f6afcd7d947c266692f71115e"
+checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
 dependencies = [
- "byteorder",
- "crc",
+ "sha2",
 ]
 
 [[package]]
@@ -3165,12 +3164,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sha1_smol"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
-
-[[package]]
 name = "sha2"
 version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3421,9 +3414,10 @@ dependencies = [
 name = "simee-apple-tooling"
 version = "0.5.1"
 dependencies = [
+ "crc32fast",
  "flate2",
  "libc",
- "lzma-rs",
+ "lzma-rust2",
  "roxmltree",
  "serde",
  "serde_json",
@@ -3512,7 +3506,7 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
- "sha1_smol",
+ "sha1",
  "sha2",
  "simee-a11y",
  "simee-emu-proto",
@@ -3732,7 +3726,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "sha1_smol",
+ "sha1",
  "sha2",
  "simee-apple-tooling",
  "simee-core",

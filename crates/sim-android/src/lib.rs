@@ -1485,10 +1485,11 @@ fn launch_check(mut cmd: Command, wait: Duration) -> Result<(), String> {
         text
     });
     let deadline = Instant::now() + wait;
+    let pace = sim_core::child_wait::Pace::new(Duration::from_millis(20));
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < deadline => pace.rest(),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -1834,6 +1835,12 @@ impl Device {
     pub fn screen_size(&self) -> Result<(u32, u32), String> {
         let (w, h, _) = self.avd()?.lcd();
         Ok((w, h))
+    }
+
+    /// How often a swipe moves the finger: once a frame of the AVD's display (`hw.lcd.vsync`), and at 60 Hz or below, or on a device
+    /// with no AVD, as on a 60 Hz one. A drag is drawn no more often than the finger moves.
+    pub fn touch_step(&self) -> Duration {
+        touch_step(self.avd.as_ref().map_or(60, Avd::vsync_hz))
     }
 
     /// The size the guest lays out for, which [`play`](Self::play) and [`touch`](Self::touch)
@@ -3296,10 +3303,11 @@ fn run_limited(mut cmd: Command, limit: Duration) -> Result<Finished, String> {
     let out = reader(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = reader(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let deadline = Instant::now() + limit;
+    let pace = sim_core::child_wait::Pace::new(Duration::from_millis(10));
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => sleep(Duration::from_millis(10)),
+            Ok(None) if Instant::now() < deadline => pace.rest(),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -3624,10 +3632,22 @@ impl FrameCounter {
 
 /// These run against `testing`'s fake emulator (a Unix socket per device, `/bin/sh` scripts for
 /// adb), which Windows can't host until it has a transport.
+/// The whole milliseconds a frame lasts at `hz`, rounded down so that no frame goes without a move, and 17 ms up to 60 Hz.
+fn touch_step(hz: u32) -> Duration {
+    Duration::from_millis(if hz > 60 { u64::from(1000 / hz) } else { 17 })
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     /// #3261: a holder past the old 30 s staleness mark keeps its lock, and its release leaves the
     /// next holder's alone.
+    #[test]
+    fn a_swipe_moves_once_a_frame_of_a_fast_display() {
+        let ms = |hz| touch_step(hz).as_millis();
+        assert_eq!((ms(30), ms(60)), (17, 17), "as before");
+        assert_eq!((ms(90), ms(120), ms(240)), (11, 8, 4));
+    }
+
     #[test]
     fn state_lock_is_held_for_as_long_as_its_holder_lives() {
         let dir = std::env::temp_dir().join(format!("sa-statelock-{}", std::process::id()));

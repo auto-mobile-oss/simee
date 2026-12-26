@@ -2,9 +2,11 @@
 //!
 //! The framework loads SIM records with `iccIoForApp`, which the HAL turns into
 //! `AT+CRSM=<cmd>,<fileid>,<p1>,<p2>,<p3>[,<data>,<aid>]` (decimal file ids, no path). It first
-//! sends GET RESPONSE (192, p3 = 15) and reads the file size (bytes 2-3), structure (byte 13)
-//! and record length (byte 14) from the classic 15-byte GSM 11.11 header; the HAL passes such a
-//! header through unchanged (it only converts USIM FCP templates, which start with 0x62). Then
+//! sends GET RESPONSE (192, p3 = 15) for the file's size, structure and record length. As stock
+//! does, a radio on the console port gets a USIM's FCP template (TS 102 221 11.1.1.3), which it
+//! converts to the 15-byte GSM 11.11 header the framework reads, and the `qemud:gsm` RIL (API 30
+//! and older) gets that header itself. API 33's RIL fails the read on a bare header: the framework
+//! then has no ICCID, never calls the SIM loaded and never asks for mobile data (#5409). Then
 //! READ BINARY (176, offset p1:p2, length p3) or READ RECORD (178, record p1, mode p2 = 4
 //! absolute, length p3). Status words go back as `+CRSM: <sw1>,<sw2>[,<hex>]`; 0x94 0x04
 //! (file not found) and 0x6A 0x83 (record not found) make the framework skip the file
@@ -83,8 +85,9 @@ impl SimFiles {
     }
 
     /// Handles the arguments of `AT+CRSM=`; returns the `+CRSM:` line, or `None` for
-    /// malformed arguments.
-    pub fn crsm(&mut self, args: &str) -> Option<String> {
+    /// malformed arguments. `gsm_header` describes files with the GSM 11.11 header instead of an
+    /// FCP template.
+    pub fn crsm(&mut self, args: &str, gsm_header: bool) -> Option<String> {
         let mut fields = args.split(',').map(|f| f.trim().trim_matches('"'));
         let mut num = || -> Option<u32> { fields.next()?.parse().ok() };
         let cmd = num()?;
@@ -106,8 +109,11 @@ impl SimFiles {
             };
         };
         match (cmd, ef) {
-            (GET_RESPONSE, Ef::Transparent(d)) => ok(&header(id, d.len(), 0, 0)),
-            (GET_RESPONSE, Ef::LinearFixed { record_len, records }) => ok(&header(id, *record_len * records.len(), 1, *record_len)),
+            (GET_RESPONSE, Ef::Transparent(d)) if gsm_header => ok(&header(id, d.len(), 0, 0)),
+            (GET_RESPONSE, Ef::LinearFixed { record_len, records }) if gsm_header => {
+                ok(&header(id, *record_len * records.len(), 1, *record_len))
+            }
+            (GET_RESPONSE, ef) => ok(&fcp(id, ef)),
             (READ_BINARY, Ef::Transparent(d)) => {
                 let off = (p1 << 8) | p2;
                 let len = if p3 == 0 { d.len().saturating_sub(off) } else { p3 };
@@ -168,6 +174,26 @@ fn header(id: u16, size: usize, structure: u8, record_len: usize) -> [u8; 15] {
     [0x00, 0x00, s0, s1, f0, f1, 0x04, 0x00, 0x11, 0xa0, 0xaa, 0x01, 0x02, structure, record_len as u8]
 }
 
+/// The FCP template of a working EF (TS 102 221 11.1.1.3), with the objects stock's has: file
+/// descriptor, file id, life cycle, access rule, size and an empty short file id.
+fn fcp(id: u16, ef: &Ef) -> Vec<u8> {
+    let (descriptor, size) = match ef {
+        Ef::Transparent(d) => (vec![0x82, 2, 0x41, 0x21], d.len()),
+        Ef::LinearFixed { record_len, records } => {
+            (vec![0x82, 5, 0x42, 0x21, 0, *record_len as u8, records.len() as u8], record_len * records.len())
+        }
+    };
+    let [f0, f1] = id.to_be_bytes();
+    let [s0, s1] = (size as u16).to_be_bytes();
+    // The access rules of the MF's files are in EF_ARR 2F06, the USIM's in 6F06.
+    let (arr, rule) = if f0 == 0x2f { (0x2f, 3) } else { (0x6f, 5) };
+    let mut body = descriptor;
+    body.extend([0x83, 2, f0, f1, 0x8a, 1, 5, 0x8b, 3, arr, 6, rule, 0x80, 2, s0, s1, 0x88, 0]);
+    let mut out = vec![0x62, body.len() as u8];
+    out.extend(body);
+    out
+}
+
 /// EF_ICCID holds the ICCID in swapped BCD, F-padded to 10 bytes.
 fn iccid_bytes(iccid: &str) -> Vec<u8> {
     let nibbles: Vec<u8> = iccid.bytes().filter(u8::is_ascii_digit).map(|d| d - b'0').collect();
@@ -183,20 +209,35 @@ mod tests {
     #[test]
     fn iccid_and_msisdn_match_the_stock_sim() {
         let mut sim = SimFiles::new("89014103211118510720", "+15555215554");
-        assert_eq!(sim.crsm("192,12258,0,0,15").as_deref(), Some("+CRSM: 144,0,0000000A2FE2040011A0AA01020000"));
-        assert_eq!(sim.crsm("176,12258,0,0,10").as_deref(), Some("+CRSM: 144,0,98101430121181157002"));
-        assert_eq!(sim.crsm("192,28480,0,0,15").as_deref(), Some("+CRSM: 144,0,000000806F40040011A0AA01020120"));
-        let rec = sim.crsm("178,28480,1,4,32").expect("msisdn");
+        assert_eq!(sim.crsm("192,12258,0,0,15", true).as_deref(), Some("+CRSM: 144,0,0000000A2FE2040011A0AA01020000"));
+        assert_eq!(sim.crsm("176,12258,0,0,10", true).as_deref(), Some("+CRSM: 144,0,98101430121181157002"));
+        assert_eq!(sim.crsm("192,28480,0,0,15", true).as_deref(), Some("+CRSM: 144,0,000000806F40040011A0AA01020120"));
+        let rec = sim.crsm("178,28480,1,4,32", true).expect("msisdn");
         assert!(rec.ends_with(&format!("07915155255155F4{}", "FF".repeat(6))), "{rec}");
-        assert_eq!(sim.crsm("178,28480,9,4,32").as_deref(), Some("+CRSM: 106,131"));
-        assert_eq!(sim.crsm("192,28486,0,0,15").as_deref(), Some("+CRSM: 148,4"));
+        assert_eq!(sim.crsm("178,28480,9,4,32", true).as_deref(), Some("+CRSM: 106,131"));
+        assert_eq!(sim.crsm("192,28486,0,0,15", true).as_deref(), Some("+CRSM: 148,4"));
     }
 
     #[test]
     fn records_can_be_updated() {
         let mut sim = SimFiles::new("8901", "123");
         let data = "41".repeat(32);
-        assert_eq!(sim.crsm(&format!("220,28615,1,4,32,{data},")).as_deref(), Some("+CRSM: 144,0"));
-        assert_eq!(sim.crsm("178,28615,1,4,32"), Some(format!("+CRSM: 144,0,{data}")));
+        assert_eq!(sim.crsm(&format!("220,28615,1,4,32,{data},"), true).as_deref(), Some("+CRSM: 144,0"));
+        assert_eq!(sim.crsm("178,28615,1,4,32", true), Some(format!("+CRSM: 144,0,{data}")));
+    }
+
+    /// The form of stock 37.2.13's templates on API 33 (radio log), with this SIM's record sizes and
+    /// no short file id for EF_ICCID.
+    #[test]
+    fn a_usim_file_is_described_by_an_fcp_template() {
+        let mut sim = SimFiles::new("89014103211118510720", "+15555215554");
+        assert_eq!(sim.crsm("192,12258,0,0,15", false).as_deref(), Some("+CRSM: 144,0,62168202412183022FE28A01058B032F06038002000A8800"));
+        assert_eq!(
+            sim.crsm("192,28480,0,0,15", false).as_deref(),
+            Some("+CRSM: 144,0,62198205422100200483026F408A01058B036F0605800200808800")
+        );
+        assert_eq!(sim.crsm("192,28486,0,0,15", false).as_deref(), Some("+CRSM: 148,4"));
+        // Only the description differs, not the contents.
+        assert_eq!(sim.crsm("176,12258,0,0,10", false), sim.crsm("176,12258,0,0,10", true));
     }
 }

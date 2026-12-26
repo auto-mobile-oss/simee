@@ -24,7 +24,9 @@ You can mix the two: boot with simee, install with Xcode.
 | Peak RSS, process tree, cold / warm | 3.76 / 2.09 GB | 4.99 / 3.78 GB |
 | Janky frames swiping the launcher, Pixel Tablet / phone | 0% / 0.25% | 5.6% / 6.2% |
 
-Medians of 3 boots of one API 36 AVD; the setup is in [benchmarks.md](benchmarks.md).
+Medians of 3 boots of one API 36 AVD; the setup is in [benchmarks.md](benchmarks.md). They were measured on
+a Mac with Google's build of the renderer, which was emu's default there until 2026-12-26; simee's own build,
+the default since, hasn't been measured against it yet.
 
 Guest code runs at the same speed under both, since both execute it natively on the CPU. The
 difference is the work the emulator does around the guest:

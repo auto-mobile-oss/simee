@@ -16,7 +16,7 @@ include = ["/Cargo.toml", "/LICENSE", "/build.rs", "/examples", "/src", "/export
 doctest = false
 
 [features]
-# `fake`: a renderer that only keeps the books, for `simee-emu-vmm`'s tests of its GPU device.
+# `fake`: a renderer that only keeps the books, for `simee-emu-vmm`'s tests of its GPU device (this crate's own have it anyway).
 testing = []
 
 [dependencies]

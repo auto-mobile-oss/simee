@@ -628,7 +628,8 @@ From the images' vendor partitions (`strings` on `vendor.img`) and boots under e
 | 31–33 | the same | the same | as API 30 with `ro.boot.qemu.*` for `ro.kernel.qemu.*`, and `vendor.qemu.sf.fake_camera` |
 | 34–36 (and 37) | AIDL `android.hardware.camera.provider.ranchu` | `offset=` only, RGB32 buffers (it converts to YUV and JPEG itself) | `ro.boot.qemu.camera_hq_edge_processing`, `ro.boot.qemu.legacy_fake_camera`, `vendor.qemu.sf.fake_camera` |
 
-None of the properties is needed for the qemud cameras: emu sets none, the provider waits a
+None of the properties is needed for the qemud cameras. emu sets only `camera_hq_edge_processing=0`,
+as stock does unless it runs with `-camera-hq-edge`. The provider waits a
 moment for `vendor.qemu.sf.fake_camera` and goes on, and `qemu.sf.fake_camera` unset means none
 of the HAL's own fake cameras, so every camera is one of simee's.
 

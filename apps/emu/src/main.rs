@@ -38,9 +38,10 @@ mod profile;
 mod provision;
 #[cfg_attr(not(hv), allow(dead_code))]
 mod quit_after_boot;
+#[cfg_attr(not(boots), allow(dead_code))]
+mod refresh_rate;
 #[cfg(boots)]
 mod renderer_check;
-#[cfg_attr(not(boots), allow(dead_code))]
 mod report_console;
 #[cfg(test)]
 mod sdk_root;
@@ -608,6 +609,10 @@ fn real_main() -> Result<ExitCode> {
         }
         return Ok(ExitCode::SUCCESS);
     }
+    if opts.webcam_list {
+        print!("{}", args::webcam_list(&emu_vmm::pipe::camera::host_cameras()?));
+        return Ok(ExitCode::SUCCESS);
+    }
     if opts.list_images {
         provision::list_images(&env, &opts)?;
         return Ok(ExitCode::SUCCESS);
@@ -716,7 +721,7 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     let mut no_board = None::<String>;
     #[cfg(soft)]
     if let Some(board) = &mut plan.x86_board {
-        match software::x86_board(opts.accel) {
+        match software::x86_board(opts.accel, instance::missing_in_qemu(&avd, opts)) {
             Ok((picked, needs)) => {
                 *board = picked;
                 if let Some(needs) = needs {
@@ -742,9 +747,9 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     }
     // The boot itself would refuse the image, or a renderer that isn't the one asked for by name;
     // `-no-renderer` boots it short of the home screen.
-    let no_gl = (instance::host_gl_missing(&avd) && !opts.no_renderer)
-        .then(|| emu_avd::gpu::renderer_gap(true, true, avd.sdk_root.as_deref()))
-        .flatten()
+    let no_gl = instance::no_gl_for(&avd)
+        .filter(|_| !opts.no_renderer)
+        .and_then(|no_gl| emu_avd::gpu::renderer_gap(true, Some(no_gl), avd.sdk_root.as_deref()))
         .or_else(|| instance::named_source_refusal(&avd, opts).filter(|_| cfg!(boots)));
     if let Some(why) = &no_gl {
         eprintln!("emu: {why}");
