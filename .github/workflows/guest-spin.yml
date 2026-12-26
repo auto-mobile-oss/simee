@@ -3,7 +3,7 @@ name: guest spin
 # One-off, not for merging: how the guest graphics libraries wait for the host's replies.
 on:
   push:
-    branches: [bench/guest-spin]
+    branches: ["bench/guest-spin*"]
     paths: [.github/workflows/guest-spin.yml]
 
 permissions:
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ["36 default", "36 google_apis", "35 default", "34 default"]
+        image: ["36 default", "35 default", "35 google_apis", "34 default", "34 google_apis"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,7 +37,10 @@ jobs:
           d=$(dirname "$(find "$ANDROID_HOME/system-images" -name system.img | head -1)")
           ls -l "$d"
           file "$d"/*.img
-          python3 -I scripts/bench/guest-spin.py "$d" out
+          mkdir -p un
+          sudo debugfs -R "rdump /lib64 un" "$d/vendor.img" 2>&1 | tail -3
+          sudo chown -R "$USER" un
+          { echo "$IMAGE"; grep -E 'Revision|SystemImage.TagId|ApiLevel' "$d/source.properties"; python3 -I scripts/bench/guest-spin.py un; } | tee out/libs.txt
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

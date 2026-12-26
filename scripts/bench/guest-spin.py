@@ -1,31 +1,18 @@
-"""One-off: the code around the ring's spin limit in the guest's two graphics libraries.
-guest-spin.py IMAGE_DIR OUT. The libraries are found in the raw images by their ELF headers, so any file system
-that stores them uncompressed and in one piece works."""
-import hashlib, mmap, os, re, struct, subprocess, sys
+"""One-off: every compare with the wait limit in an unpacked vendor partition's libraries, as path, SHA-256 and offsets.
+guest-spin.py DIR (DIR holds the partition's lib64)."""
+import hashlib, os, re, sys
 
-d, out = sys.argv[1:]
-for img in sorted(os.listdir(d)):
-    if img not in ("vendor.img", "system.img"):
-        continue
-    with open(os.path.join(d, img), "rb") as f:
-        m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-    pos = 0
-    while (pos := m.find(b"\x7fELF\x02\x01\x01", pos)) >= 0:
-        at, pos = pos, pos + 4096
-        if at % 4096:
+root = sys.argv[1]
+for d, _, names in sorted(os.walk(root)):
+    for n in sorted(names):
+        p = os.path.join(d, n)
+        if os.path.islink(p) or not os.path.isfile(p):
             continue
-        h = m[at:at + 64]
-        shoff, shent, shnum = struct.unpack_from("<Q", h, 40)[0], *struct.unpack_from("<HH", h, 58)
-        size = shoff + shent * shnum
-        if h[18] != 62 or not 4096 < size < 64 << 20:
+        b = open(p, "rb").read()
+        at = [m.start() for m in re.finditer(rb"[\x80\x81]\xf0\xfa\x02", b)]
+        if not at:
             continue
-        b = m[at:at + size]
-        name = "vulkan" if b"gfxstream_vk_QueueSubmit" in b or b"vulkan.ranchu.so" in b else "gl" if b"libOpenglSystemCommon.so\0" in b and b"AddressSpaceStream" in b else None
-        if not name or b"\x80\xf0\xfa\x02" not in b and b"\x81\xf0\xfa\x02" not in b:
-            continue
-        sha = hashlib.sha256(b).hexdigest()
-        places = [r.start() for r in re.finditer(rb"[\x7f\x80\x81]\xf0\xfa\x02", b)]
-        lo, hi = (places[0] - 1024) & ~15, places[-1] + 1024
-        with open(os.path.join(out, f"{name}-{sha[:8]}.txt"), "w") as o:
-            o.write(f"{img} at {at} size {size} sha256 {sha}\nfrom {lo:#x}\n{b[lo:hi].hex()}\n")
-        print(img, name, sha, size, len(places))
+        print(f"/{os.path.relpath(p, root)} size {len(b)} sha256 {hashlib.sha256(b).hexdigest()}")
+        for i in at:
+            cmp = b[i - 2:i] == b"\x48\x3d" or (b[i - 3] | 1) == 0x49 and b[i - 2] == 0x81 and b[i - 1] >= 0xF8
+            print(f"  {i:#x} {b[i - 7:i + 4].hex(' ')} {'compare' if cmp else ''}")
