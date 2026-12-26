@@ -1316,12 +1316,10 @@ mod tests {
 
     #[test]
     fn flags_that_change_what_boots_are_ignored_and_classed() {
-        for f in ["-fuchsia"] {
-            let o = p(&format!("-avd x -simee-lenient-flags {f} -port 5570"));
-            assert_eq!(o.ignored, [format!("-{}", f.trim_start_matches('-'))], "{f}");
-            assert_eq!(stock_flags::class_of_entry(&o.ignored[0]), Class::Boot, "{f}");
-            assert_eq!(o.port, Some(5570));
-        }
+        let o = p("-avd x -simee-lenient-flags -fuchsia -port 5570");
+        assert_eq!(o.ignored, ["-fuchsia"]);
+        assert_eq!(stock_flags::class_of_entry(&o.ignored[0]), Class::Boot);
+        assert_eq!(o.port, Some(5570));
     }
 
     fn unknown(s: &str) -> Option<String> {
@@ -1377,12 +1375,9 @@ mod tests {
     #[test]
     fn default_mode_warns_about_harmless_and_unsupported_flags_and_refuses_boot_flags() {
         assert!(parse("-avd x -no-skin -radio r".split(' ').map(String::from)).is_ok());
-        for f in ["-fuchsia"] {
-            let e = err(&format!("-avd x -no-skin {f} -port 5570"));
-            let name = f.split(' ').next().expect("name");
-            assert!(e.contains(name) && e.contains("-simee-lenient-flags") && !e.contains("-no-skin"), "{f}: {e}");
-            assert!(unknown(&format!("-avd x {f}")).is_none(), "{f} is refused, not unknown");
-        }
+        let e = err("-avd x -no-skin -fuchsia -port 5570");
+        assert!(e.contains("-fuchsia") && e.contains("-simee-lenient-flags") && !e.contains("-no-skin"), "{e}");
+        assert!(unknown("-avd x -fuchsia").is_none(), "refused, not unknown");
     }
 
     #[test]
