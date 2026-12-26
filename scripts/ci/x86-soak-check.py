@@ -467,9 +467,10 @@ class Shard:
         self.events.append(Event("complete", what, plain(line), line))
 
 
-# What may come before one of the two crashes that 36 Play had on the translator, counted with a crash and without.
+# What came with the three crashes that 36 Play had on the translator, counted with a crash and without.
 SIGNS = {
     "a WebView surface that failed": re.compile(r"(?m)^.* chromium: .*eglCreatePbufferSurface failed with error EGL_\w+"),
+    "an EGL that didn't start": re.compile(r"(?m)^.* libEGL *: eglInitialize\(\w+\) failed \(EGL_\w+\)"),
     "a collection that met 0x20002": re.compile(r"(?m)^.* F (?!DEBUG)\S+ *: .*GC tried to mark invalid reference 0x20002\b"),
 }
 

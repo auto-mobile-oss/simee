@@ -145,12 +145,13 @@ class Soak(Case):
 
     def test_signs_of_the_two_crashes_are_counted_by_arm(self):
         surface = "01-01 00:18:00.000   700   720 E chromium: [ERROR:gl_surface_egl.cc(1055)] eglCreatePbufferSurface failed with error EGL_BAD_SURFACE\n"
+        surface += "01-01 00:18:30.000   900   920 W libEGL  : eglInitialize(0x79c73227e080) failed (EGL_NOT_INITIALIZED)\n"
         for tag in ("verification.cc:124", "runtime.cc:717"):
             surface += f"01-01 00:19:00.000   800   804 F earchbox:search: {tag}] GC tried to mark invalid reference 0x20002\n"
         self.shard("kvm")
         self.shard("soft", logcat=START + surface)
         _, out = self.check("soak")
-        self.assertIn("a WebView surface that failed: soft 1, kvm 0; a collection that met 0x20002: soft 1, kvm 0.", out)
+        self.assertIn("a WebView surface that failed: soft 1, kvm 0; an EGL that didn't start: soft 1, kvm 0; a collection that met 0x20002: soft 1, kvm 0.", out)
 
     def test_kills_and_collections_stand_beside_the_crashes(self):
         kill = "01-01 00:18:00.{:03}   216   216 I lowmemorykiller: Kill 'a.b' (1), uid 1, oom_score_adj 915 to free 1kB rss\n"
