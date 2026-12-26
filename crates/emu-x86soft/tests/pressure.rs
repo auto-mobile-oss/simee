@@ -596,11 +596,10 @@ fn act(a: &mut CodeAssembler, cpus: usize, begin: &mut CodeLabel, drop_all: Code
 }
 
 /// User mode: calls pages at random. r13 is the vCPU's own page, r14 its random number, r12 the process.
-fn user(a: &mut CodeAssembler) -> Asm {
-    let [mut next, mut check, mut wrong, mut read, mut call, mut direct, mut indirect, mut across, mut write, mut patch] =
+fn user(a: &mut CodeAssembler, next: &mut CodeLabel) -> Asm {
+    let [mut check, mut read, mut call, mut direct, mut indirect, mut across, mut write, mut patch] =
         std::array::from_fn(|_| a.create_label());
-    let mut first = a.create_label();
-    a.set_label(&mut next)?;
+    a.set_label(next)?;
     a.dec(dword_ptr(r13 + LEFT))?;
     let mut goes_on = a.create_label();
     a.jnz(goes_on)?;
@@ -642,7 +641,7 @@ fn user(a: &mut CodeAssembler) -> Asm {
     a.shr(rax, 50)?;
     a.and(eax, SPACES as i32 - 1)?;
     a.int(i32::from(LEAVE))?;
-    a.jmp(next)?;
+    a.jmp(*next)?;
     a.set_label(&mut stays)?;
     a.and(esi, 7)?;
     for (n, label) in [(1, call), (2, direct), (3, indirect), (4, across), (5, write), (6, patch), (7, call)] {
@@ -690,19 +689,17 @@ fn user(a: &mut CodeAssembler) -> Asm {
 
     a.set_label(&mut check)?;
     a.cmp(eax, edx)?;
-    a.je(next)?;
-    a.set_label(&mut wrong)?;
+    a.je(*next)?;
     a.mov(ecx, 1)?;
     a.lock().xadd(dword_ptr(BAD), ecx)?;
     a.test(ecx, ecx)?;
-    a.jnz(next)?;
-    a.set_label(&mut first)?;
+    a.jnz(*next)?;
     a.mov(qword_ptr(BAD + 8), rdi)?;
     a.mov(dword_ptr(BAD + 16), eax)?;
     a.mov(dword_ptr(BAD + 20), edx)?;
     a.mov(dword_ptr(BAD + 24), r12d)?;
     a.mov(dword_ptr(BAD + 28), esi)?;
-    a.jmp(next)
+    a.jmp(*next)
 }
 
 const SAVED: [AsmRegister64; 11] = [rax, rbx, rcx, rdx, rsi, rdi, rbp, r8, r9, r10, r11];
@@ -813,8 +810,7 @@ fn code(a: &mut CodeAssembler, cpus: usize) -> Asm {
     a.sti()?;
     finish(a, cpus)?;
 
-    a.set_label(&mut users)?;
-    user(a)?;
+    user(a, &mut users)?;
 
     a.set_label(&mut over)?;
     let mut other = a.create_label();
