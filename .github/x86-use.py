@@ -13,6 +13,11 @@ Fixed on 2026-12-26, before the first run under the quiet gate:
   their medians are at least 5 % apart, and no round of one lies among the other's. Else the row is `level or not shown`, or
   `too noisy`. With 3 rounds, two arms that are the same lie apart by chance in 1 row of 10.
 - A boot in which the host's own other guests took more than 1 % of its CPU time makes the row unfit to publish.
+- `access` (#5367, two commits of simee's own CPU; fixed on 2026-12-26 before its first run): the second one goes on if the medians of its first
+  and of its second boots are each at most 0.5 s over the first one's. That is 0.7 % of a first boot on GitHub's runners (67 to 72 s). A boot takes
+  longer here, so one that is over 0.5 s and at most 0.7 % slower is reported as OPEN and not as passed. Every round has to have its number.
+  A push of 200 MB has no part in that: one whose median is over 5 % slower is looked into first. How far medians move by chance is said
+  beside them, and changes nothing.
 - `pulls`: copies pass if the median of all pulls, and that of all pushes, is at most 5 % below the first arm's, and the share
   of transfers under 70 % of the first arm's median is at most 5 percentage points above the first arm's.
 """
@@ -20,6 +25,7 @@ Fixed on 2026-12-26, before the first run under the quiet gate:
 import importlib.util
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -57,7 +63,8 @@ ARMS = {
     "soft-count": ({"EMU_X86_BOARD": "soft", "EMU_X86_COUNT": "1"}, [], False, r"guest CPU i[ns] simee's own x86-64 CPU"),
 }
 # What each arm is compared with, and the rows that count: see the top.
-AGAINST = {"soft": "qemu", "soft-copies": "soft"}
+AGAINST = {"soft": "qemu", "soft-copies": "soft", "soft-head": "soft-base"}
+MOST_SECONDS, MOST_PERCENT = 0.5, 0.7
 MOST_STEAL = 1.0
 COUNT = {
     "boot": """first boot, s
@@ -101,6 +108,11 @@ new code: first run, a function, ns
 java: arithmetic on arrays, first pass, ms
 java: arithmetic on arrays, later passes, ms
 java: hash maps and strings, later passes, ms""",
+    "access": """first boot, s
+first boot, host CPU seconds
+second boot, s
+second boot, host CPU seconds
+adb push of 200 MB, MiB/s""",
     "pulls": """adb push, MiB/s, median of 40 in a boot
 adb pull, MiB/s, median of 40 in a boot""",
 }
@@ -702,6 +714,71 @@ class Use:
         self.screen(arm, f"{name}-second")
         self.add(arm, "the host's own other guests took, s of CPU", steal() - self.steal_began)
         self.stop(arm)
+
+    def part_access(self, arm, name):
+        """Both boots, and three pushes in the second one."""
+        for disk, what in (("virgin", "first boot"), ("kept", "second boot")):
+            self.disk(disk)
+            took = self.boot(f"{name}-{what[:6].strip()}", arm)
+            if took is not None:
+                self.add(arm, f"{what}, s", took)
+                self.add(arm, f"{what}, host CPU seconds", cpu_seconds(self.emu.pid))
+                if disk == "kept":
+                    self.quiet(arm)
+                    self.trying(arm, "adb push", lambda: self.pushes(arm))
+                    self.about(arm)
+                self.add(arm, "the host's own other guests took, s of CPU", steal() - self.steal_began)
+            self.stop(arm)
+
+    def pushes(self, arm):
+        data = Path(os.environ["RUNNER_TEMP"]) / "200m"
+        if not data.exists():
+            data.write_bytes(os.urandom(200 << 20))
+        # After one that isn't counted. `add` keeps all, and a round's number is their median.
+        for n in range(4):
+            began = time.monotonic()
+            adb("push", str(data), "/data/local/tmp/200m")
+            if n:
+                self.add(arm, "adb push of 200 MB, MiB/s", 200 / (time.monotonic() - began))
+
+    def part_counted(self, arm, name):
+        """A first boot with `EMU_X86_COUNT`, for how often a block was left for an access and what followed. No time of it counts."""
+        self.disk("virgin")
+        if self.boot(name, arm) is not None:
+            time.sleep(30)
+        self.stop(arm)
+        found = [x for x in self.log.read_text(errors="replace").splitlines() if re.search(r"for an access|, Miss$|, Behind$|Counters \{", x)]
+        print(f"\n=== COUNT {arm}", *[x[:400] for x in found], "=== END", sep="\n", flush=True)
+
+    def rule(self):
+        """What the rule of `access` at the top says."""
+        base, head = self.arms
+        for what in "first boot, s", "second boot, s", "adb push of 200 MB, MiB/s":
+            each = [{r: self.one(r, a, what) for r in range(1, self.rounds + 1)} for a in (base, head)]
+            both = [r for r in each[0] if None not in (each[0][r], each[1][r])]
+            if not both:
+                say(f"RULE {what}: no round has both")
+                continue
+            pairs = [(each[0][r], each[1][r]) for r in both]
+            ours, theirs = (statistics.median(p[i] for p in pairs) for i in (1, 0))
+            more, percent = ours - theirs, 100 * (ours / theirs - 1)
+            # Rounds drawn anew from those there are, always the same ones.
+            draw = random.Random(5367)
+            moved = sorted(statistics.median(p[1] for p in x) - statistics.median(p[0] for p in x) for x in (draw.choices(pairs, k=len(pairs)) for _ in range(4000)))
+            if what.endswith("MiB/s"):
+                says = "LOOK INTO IT: over 5 % slower" if percent < -5 else "nothing to look into"
+            elif len(both) < self.rounds:
+                says = f"NOT DONE: {len(both)} of {self.rounds} rounds have both"
+            elif more <= MOST_SECONDS:
+                says = "PASSES"
+            else:
+                says = f"OPEN: over {MOST_SECONDS} s, within {MOST_PERCENT} %" if percent <= MOST_PERCENT else "FAILS"
+            say(f"RULE {what}: {theirs:.2f} -> {ours:.2f}, {more:+.2f} ({percent:+.2f} %), by chance {moved[200]:+.2f} to {moved[3799]:+.2f} in 9 of 10; "
+                f"each round's difference {' '.join(f'{b - a:+.2f}' for a, b in pairs)}: {says}")
+
+    def one(self, r, arm, what):
+        found = [v for q, a, w, v in self.samples if (q, a, w) == (r, arm, what)]
+        return statistics.median(found) if found else None
 
     def part_intel(self, arm, name):
         """With 1 vCPU and then with 4, on the same host: `short` and the loads that run long. `run` looks at whose CPU the host has."""
@@ -1323,6 +1400,8 @@ class Use:
         self.records()
         self.samples = shown
         self.compared()
+        if self.part == "access" and len(self.arms) == 2:
+            self.rule()
 
 
 def cpu_model():

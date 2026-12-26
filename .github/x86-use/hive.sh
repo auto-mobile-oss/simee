@@ -8,7 +8,8 @@
 #   .github/x86-use/hive.sh table PART   the table and the records again, from what is there
 #
 # PART is boot, ui, work (each: QEMU, simee's own CPU as shipped, and with copied blocks; 3 rounds) or pulls (transfers with 1 vCPU,
-# without QEMU; 8 rounds). One at a time on a machine. A second start goes on where the first one stopped: steps that are done and rounds
+# without QEMU; 8 rounds), or access (#5367: the boots and `adb push` of two commits of simee's own CPU, without QEMU; 8 rounds, then one
+# boot of each that counts and isn't timed; needs none of the other builds). One at a time on a machine. A second start goes on where the first one stopped: steps that are done and rounds
 # that are finished stay. Everything is below $X86_HIVE_DIR (~/x86-hive): progress-PART.log, whose last line is `HIVE DONE <exit code>`,
 # and out/PART with table.md, check.txt, records/, boots.tsv and samples.tsv.
 #
@@ -21,6 +22,9 @@ set -euo pipefail
 # What is compared. `soft` is also the build that starts QEMU.
 SOFT=a6bcd51aa656abdc0f31546b9cd8162cb3f66b28   # work/4841-soft-default: the switch, what users get
 COPIES=8e9917b36b86864af40f7126645dbec59caa2483 # work/4837-copies
+# For `access`: main, and work/5367-device-access, which has that main merged in.
+BASE=ea98abeb727b6832badc5d49567445efeeb32674
+HEAD=059f43cac616152cb94cedaed7fbd34cc00bdbdc
 # The guest's load programs (run 51953754805, `use-more`) and the apps (run 51797311094, `ondevice-android-apks`).
 FILES=refs/x86-hive/files
 REPO=https://github.com/auto-mobile-oss/simee.git
@@ -32,7 +36,9 @@ case $command in
   start | wait | table) part=${2:-} ;;
   *) part=$command command=run ;;
 esac
+maker=soft
 case $part in
+  access) arms="soft-base soft-head" rounds=8 maker=soft-base ;;
   boot | ui | work) arms="qemu soft soft-copies" rounds=3 ;;
   pulls) arms="soft soft-copies" rounds=8 ;;
   *)
@@ -57,7 +63,7 @@ case $command in
   wait)
     for _ in $(seq 27); do
       if [[ $(tail -n 1 "$log" 2>/dev/null) == 'HIVE DONE'* ]]; then
-        tail -n 3 "$log"
+        tail -n 6 "$log"
         exit 0
       fi
       sleep 20
@@ -170,6 +176,20 @@ build() {
   rm -rf "$work/target"
 }
 
+# For `access`: the image and each build's own renderer, and no QEMU. The arms that count are the same programs by another name.
+provision_access() {
+  local a
+  EMU_X86_BOARD=native EMU_X86_CPU=soft "$work/bins/emu-base" -provision 36 -tag default -abi x86_64 -no-renderer
+  for a in base head; do
+    "$work/bins/emu-$a" -provision-renderer
+    cp "$work/bins/emu-$a" "$work/bins/emu-count-$a"
+    cp "$work/bins/emu-$a.board" "$work/bins/emu-count-$a.board"
+  done
+  rm -rf "$ANDROID_AVD_HOME/bench.avd" "$ANDROID_AVD_HOME/bench.virgin"
+  EMU_X86_BOARD=native EMU_X86_CPU=soft "$work/bins/emu-base" -create-avd bench -sysdir system-images/android-36/default/x86_64 -no-golden -cores 4 -memory 2048 -lcd 720x1280@320
+  mv "$ANDROID_AVD_HOME/bench.avd" "$ANDROID_AVD_HOME/bench.virgin"
+}
+
 provision() {
   local emu
   EMU_X86_BOARD=qemu "$work/bins/emu" -provision 36 -tag default -abi x86_64 -accel off
@@ -183,7 +203,7 @@ provision() {
   mv "$ANDROID_AVD_HOME/bench.avd" "$ANDROID_AVD_HOME/bench.virgin"
 }
 
-SETTINGS=$(printf '{"arms": "%s", "rounds": "%s", "windows": "", "loads": "", "gate": "yes", "prepare": "soft"}' "${ARMS:-$arms}" "${ROUNDS:-$rounds}")
+SETTINGS=$(printf '{"arms": "%s", "rounds": "%s", "windows": "", "loads": "", "gate": "yes", "prepare": "%s"}' "${ARMS:-$arms}" "${ROUNDS:-$rounds}" "$maker")
 export SETTINGS
 cd "$root"
 if [ "$command" = table ]; then exec python3 -B .github/x86-use.py table "$part"; fi
@@ -191,16 +211,27 @@ if [ "$command" = table ]; then exec python3 -B .github/x86-use.py table "$part"
 say "$part on $(uname -r), $(nproc) CPUs, $(free -g | awk '/^Mem/ { print $2 }') GB, $(df -BG --output=avail "$work" | tail -n 1 | tr -d ' ') free; tree $(git rev-parse HEAD)"
 [ "$(uname -m)" = x86_64 ] || fail "this needs an x86-64 host"
 [ ! -e /dev/kvm ] || say "this host has /dev/kvm: its rights are taken away for each boot"
-if [ ! -e "$work/done/provision" ] && [ "$(df -BG --output=avail "$work" | tail -n 1 | tr -dc 0-9)" -lt 25 ]; then fail "less than 25 GB free"; fi
+if [ ! -e "$work/done/provision" ] && [ ! -e "$work/done/provision-access" ] && [ "$(df -BG --output=avail "$work" | tail -n 1 | tr -dc 0-9)" -lt 25 ]; then fail "less than 25 GB free"; fi
 
 step packages packages
 step files files
-step build-soft build soft "$SOFT" -p simee-emu -p simee
-step build-copies build copies "$COPIES" -p simee-emu
-step provision provision
+if [ "$part" = access ]; then
+  step build-base build base "$BASE" -p simee-emu
+  step build-head build head "$HEAD" -p simee-emu
+  step provision-access provision_access
+else
+  step build-soft build soft "$SOFT" -p simee-emu -p simee
+  step build-copies build copies "$COPIES" -p simee-emu
+  step provision provision
+fi
 "$ANDROID_HOME/platform-tools/adb" start-server >/dev/null 2>&1 9>&-
 
 say "measuring: $SETTINGS"
 # Whoever waits for this run is not a foreign process.
 BENCH_QUIET_ALLOW_PIDS="$$ ${BENCH_QUIET_ALLOW_PIDS:-}" python3 -B -u .github/x86-use.py "$part"
+if [ "$part" = access ]; then
+  SETTINGS=$(printf '{"arms": "soft-count-base soft-count-head", "rounds": "1", "windows": "", "loads": "", "gate": "no", "prepare": "%s"}' "$maker") \
+    python3 -B -u .github/x86-use.py counted
+  python3 -B .github/x86-use.py table access
+fi
 say "the results: $work/out/$part (table.md, check.txt, boots.tsv, records/)"
