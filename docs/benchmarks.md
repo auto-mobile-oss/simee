@@ -1876,6 +1876,152 @@ on branch `bench/hot-shaders-native`, which is not merged.
 | Warm boot, s | 7.36 | 7.36 | no clear change (-3 to +1) | 18 |
 | RSS of the process tree, MB | 2406 | 2398 | -0.3% (-0.5 to -0.2) | 18 |
 
+### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, one device
+
+emu on its own x86 board (its default), emu with QEMU's board on KVM (`EMU_X86_BOARD=qemu`, QEMU 11.1.3), and the SDK emulator 37.3.10, all with
+`-accel on`. simee 54bbeb957. API 36 `default` x86_64, 720x1280@320, 4 vCPUs and 2 GB (the SDK emulator raises its guest to 2560 MB), a new AVD for
+every arm and round, 60 s to settle and a 60 s idle window, 2026-12-26. 18 pairs: 3 rounds on each of 6 GitHub-hosted runners (shared VMs, 4 vCPUs,
+`ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 3 with an EPYC 7763, 1 EPYC 9V74, 1 EPYC 9V45 and 1 Xeon 6975P-C, so Intel is one runner of the
+six. The first arm changes with the round and the runner.
+[Run 51964939820](https://github.com/auto-mobile-oss/simee/actions/runs/51964939820), by
+`gh workflow run bench-linux.yml -f suite=one-device -f runners=6 -f rounds=3`, which runs
+`scripts/bench/linux-kvm.sh --arms native emu stock --scroll-apk APK --taps 60 --io --rounds 3 --no-quiet-gate`; the changes are from
+`scripts/bench/paired.py`. No boot failed and no pair was dropped.
+
+**The frame rows compare two software renderers more than two boards.** These runners have no GPU, so every arm draws on the CPU. The SDK emulator's
+own choice is `lavapipe` for Vulkan and `swangle` for GLES, and Android's UI there draws with GLES, so its frames come from ANGLE on SwiftShader. emu's
+guest draws its UI with Vulkan, on simee's lavapipe (`lavapipe-26.2.8-12`), on both of its boards. With a GPU the frame rows may look different.
+The renderers are from the logs of [run 51981992441](https://github.com/auto-mobile-oss/simee/actions/runs/51981992441), with the same releases and
+image; this run kept none.
+
+The memory rows aren't like for like against the SDK emulator either: its guest has 512 MB more RAM.
+
+A change is simee's board against the other column: minus is lower on simee's board.
+
+| Measure | simee's board | QEMU | SDK emulator | Against QEMU (95% interval) | Against the SDK emulator (95% interval) | Pairs |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cold boot: until booted, s | 18.5 | 27.8 | 31.8 | -36% (-40 to -32) | -46% (-54 to -38) | 18 |
+| Cold boot: until adb lists the device, s | 10.5 | 17.9 | 20.6 | -42% (-46 to -38) | -52% (-61 to -42) | 18 |
+| Cold boot: peak RSS, MB | 2,314 | 2,413 | 3,002 | -4% (-5 to -2) | -23% (-23 to -22) | 18 |
+| Warm boot: until booted, s | 8.12 | 13.3 | 20.3 | -41% (-45 to -37) | -64% (-69 to -57) | 18 |
+| Warm boot: until adb lists the device, s | 3.67 | 5.89 | 11.5 | -40% (-46 to -32) | -72% (-79 to -62) | 18 |
+| Warm boot: peak RSS, MB | 1,831 | 1,978 | 2,024 | -7% (-10 to -4) | -9% (-13 to -6) | 18 |
+| Memory: RSS, MB | 2,326 | 2,436 | 2,646 | -4% (-5 to -4) | -12% (-13 to -11) | 18 |
+| Memory: PSS, MB | 2,304 | 2,365 | 2,640 | -2% (-3 to -2) | -13% (-13 to -12) | 18 |
+| Idle: KVM exits per second, all | 1,086 | 1,071 | 1,180 | no clear change (-6 to +8) | -10% (-15 to -5) | 18 |
+| Idle: KVM exits per second, port I/O | 0 | 0 | 13 | +8.0 per second (+2.2 to +14) | -11 per second (-19 to -2.5) | 18 |
+| Idle: KVM exits per second, MMIO | 17 | 1 | 32 | +1566% (+1542 to +1591) | -48% (-54 to -42) | 18 |
+| Idle: KVM exits per second, halt | 260 | 257 | 298 | no clear change (-3 to +8) | -15% (-18 to -10) | 18 |
+| Idle: KVM exits per second, host interrupt | 37 | 39 | 36 | no clear change (-17 to +4) | no clear change (-23 to +4) | 18 |
+| Idle host CPU over 60 s, % of one core | 3.65 | 5.4 | 5.7 | -36% (-40 to -31) | -40% (-43 to -36) | 18 |
+| Screenshot via simee: p50, ms | 16.5 | 17 | not measured | -2% (-4 to -0.05) | not measured | 18 |
+| Screenshot via simee: p95, ms | 18.8 | 19.3 | not measured | no clear change (-35 to +33) | not measured | 18 |
+| Screenshot via adb: p50, ms | 481 | 737 | 485 | -35% (-37 to -33) | no clear change (-8 to +1) | 18 |
+| Screenshot via adb: p95, ms | 489 | 762 | 491 | -35% (-41 to -29) | no clear change (-7 to +4) | 18 |
+| Launcher swipes: janky frames, % | 1.04 | 1.59 | 94.4 | -40% (-58 to -13) | -99% (-100 to -97) | 18 |
+| Launcher swipes: frame time p50, ms | 5 | 5 | 99 | no clear change (-14 to +2) | -95% (-96 to -93) | 18 |
+| Launcher swipes: frame time p90, ms | 9.5 | 11 | 175 | -13% (-19 to -7) | -95% (-95 to -94) | 18 |
+| Launcher swipes: frame time p99, ms | 22 | 29 | 300 | no clear change (-46 to +30) | -91% (-94 to -87) | 18 |
+| Launcher swipes: frames rendered | 536 | 532 | 272 | no clear change (-0.9 to +2) | +94% (+77 to +114) | 18 |
+| Compose scroll: KVM exits per second, all | 6,638 | 8,093 | 17,420 | -17% (-19 to -15) | -64% (-69 to -58) | 18 |
+| Compose scroll: KVM exits per second, port I/O | 0 | 0 | 32 | +8.0 per second (+2.2 to +14) | -30 per second (-38 to -21) | 18 |
+| Compose scroll: KVM exits per second, MMIO | 498 | 787 | 12,658 | -35% (-40 to -30) | -96% (-97 to -95) | 18 |
+| Compose scroll: KVM exits per second, halt | 1,748 | 1,612 | 1,132 | +8% (+8 to +9) | +46% (+31 to +63) | 18 |
+| Compose scroll: KVM exits per second, host interrupt | 802 | 820 | 552 | no clear change (-6 to +1.0) | no clear change (-3 to +81) | 18 |
+| Compose scroll: janky frames, % | 0 | 0 | 85.7 | no clear change (-0.02 to +0.03) | -71 points (-104 to -37) | 18 |
+| Compose scroll: frame time p50, ms | 5 | 5 | 67 | no change | -91% (-94 to -88) | 18 |
+| Compose scroll: frame time p90, ms | 5 | 5 | 79 | no clear change (-11 to +4) | -93% (-94 to -91) | 18 |
+| Compose scroll: frame time p99, ms | 7 | 8 | 91 | -12% (-15 to -8) | -93% (-94 to -91) | 18 |
+| Compose scroll: frames rendered | 1,204 | 1,210 | 648 | no clear change (-0.9 to +0.6) | +65% (+26 to +117) | 18 |
+| Tap to the first changed frame: median, ms | 33.1 | 50 | not measured | -34% (-34 to -34) | not measured | 18 |
+| Tap to the first changed frame: p90, ms | 33.5 | 51.7 | not measured | -35% (-35 to -35) | not measured | 18 |
+| Taps with no changed frame | 0 | 0 | not measured | no change | not measured | 18 |
+| Disk read, MiB/s | 1,016 | 640 | 905 | +51% (+38 to +65) | +20% (+5 to +37) | 18 |
+| Disk write with fsync, MiB/s | 798 | 688 | 1,007 | +19% (+14 to +24) | no clear change (-33 to +12) | 18 |
+| 4 KiB write and fsync, ms | 7.61 | 9.14 | 6.5 | -15% (-19 to -11) | no clear change (-17 to +35) | 18 |
+| Network to the guest, MiB/s | 607 | 229 | 77.3 | +196% (+171 to +225) | +746% (+548 to +1004) | 18 |
+| Network from the guest, MiB/s | 138 | 158 | 53.5 | no clear change (-22 to +14) | +141% (+56 to +270) | 18 |
+
+Worse on simee's board: more halt exits during the Compose scroll than either, and a few more port I/O exits than QEMU, both inside a lower total. KVM's
+MMIO count leaves out doorbells the kernel completes itself, so the idle MMIO row doesn't compare simee's board with QEMU's; the totals do. Two medians
+are better on the SDK emulator without a clear change: writing 256 MiB with fsync, and a 4 KiB write and fsync. The SDK emulator has no row for
+simee's screenshots and taps, which need emu's display socket.
+
+#### The SDK emulator with `-gpu lavapipe`
+
+The same comparison with the SDK emulator asked for the renderer nearest to simee's. `-gpu lavapipe` is what it picks by itself: its log names the same
+two renderers either way (`vulkan_mode_selected:lavapipe gles_mode_selected:swangle`), so its UI is still drawn by SwiftShader and the two SDK columns
+are one configuration measured twice. 2026-12-26, simee 4a5d33d, 18 pairs on 6 other runners of the same image (3 EPYC 7763, 2 EPYC 9V74, 1 Xeon Platinum
+8573C), the image, AVD and method above, no failed boot and no dropped pair.
+[Run 51981992441](https://github.com/auto-mobile-oss/simee/actions/runs/51981992441), by
+`gh workflow run bench-linux.yml -f suite=one-device-lavapipe -f runners=6 -f rounds=3`. Only the frame rows are listed.
+
+| Measure | simee's board | SDK emulator, `-gpu lavapipe` | SDK emulator | Against `-gpu lavapipe` (95% interval) | Against its default (95% interval) | Pairs |
+| --- | --- | --- | --- | --- | --- | --- |
+| Launcher swipes: janky frames, % | 1.13 | 94.6 | 95.1 | -99% (-99 to -98) | -99% (-99 to -98) | 18 |
+| Launcher swipes: frame time p50, ms | 5 | 105 | 109 | -95% (-96 to -95) | -95% (-96 to -95) | 18 |
+| Launcher swipes: frame time p90, ms | 11 | 200 | 200 | -94% (-95 to -94) | -94% (-95 to -94) | 18 |
+| Launcher swipes: frame time p99, ms | 25.5 | 300 | 300 | -91% (-93 to -88) | -91% (-93 to -88) | 18 |
+| Launcher swipes: frames rendered | 532 | 268 | 270 | +97% (+89 to +104) | +96% (+89 to +104) | 18 |
+| Compose scroll: janky frames, % | 0 | 91.4 | 90.2 | -87 points (-98 to -77) | -86 points (-97 to -75) | 18 |
+| Compose scroll: frame time p50, ms | 5 | 71 | 71 | -93% (-93 to -92) | -93% (-93 to -92) | 18 |
+| Compose scroll: frame time p90, ms | 5 | 85 | 81 | -94% (-94 to -93) | -94% (-94 to -93) | 18 |
+| Compose scroll: frame time p99, ms | 7 | 121 | 105 | -94% (-95 to -94) | -94% (-95 to -93) | 18 |
+| Compose scroll: frames rendered | 1,215 | 630 | 647 | +89% (+70 to +110) | +86% (+65 to +110) | 18 |
+
+Worse on simee's board: about half again as many halt and host interrupt exits during the Compose scroll, inside a total that is 62% lower.
+
+### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, two devices at once
+
+The same arms, AVDs and method as for one device, but two of each arm's devices start together and share the runner's 4 vCPUs; each value is for both
+devices. The SDK emulator's guests have 512 MB more RAM each. simee a00b66a22, 2026-12-26, 18 pairs: 3 rounds on each of 6 GitHub-hosted runners
+(shared VMs, 4 vCPUs, `ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 3 with a Xeon 6975P-C, 1 Xeon Platinum 8573C and 2 EPYC 9V45.
+[Run 51989766911](https://github.com/auto-mobile-oss/simee/actions/runs/51989766911), by
+`gh workflow run bench-linux.yml -f suite=two-devices -f runners=6 -f rounds=3`, which runs
+`scripts/bench/linux-kvm.sh --arms native emu stock --devices 2 --rounds 3 --no-quiet-gate`. No boot failed and no pair was dropped.
+
+| Measure | simee's board | QEMU | SDK emulator | Against QEMU (95% interval) | Against the SDK emulator (95% interval) | Pairs |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cold boot: launch until all booted, s | 25.9 | 37 | 50.3 | -39% (-51 to -22) | -48% (-58 to -36) | 18 |
+| Cold boot: launch until the median device booted, s | 25 | 36.4 | 49.2 | -39% (-52 to -23) | -49% (-58 to -38) | 18 |
+| Warm boot: launch until all booted, s | 14.1 | 21.3 | 32.8 | -42% (-53 to -29) | -60% (-67 to -51) | 18 |
+| Warm boot: launch until the median device booted, s | 13.6 | 20.6 | 32.4 | -42% (-54 to -28) | -60% (-68 to -52) | 18 |
+| Memory: RSS of all, MB | 4,674 | 4,822 | 5,108 | -3% (-4 to -3) | -8% (-9 to -7) | 18 |
+| Memory: PSS of all, MB | 4,574 | 4,618 | 4,985 | -1.0% (-2 to -0.4) | -8% (-9 to -7) | 18 |
+| Idle: KVM exits per second, all | 2,146 | 2,406 | 2,615 | -12% (-20 to -4) | -18% (-21 to -15) | 18 |
+| Idle: KVM exits per second, port I/O | 0 | 0 | 58 | +8.0 per second (+0.5 to +16) | -53 per second (-67 to -39) | 18 |
+| Idle: KVM exits per second, MMIO | 33 | 2.5 | 85.5 | +1032% (+681 to +1542) | -61% (-62 to -59) | 18 |
+| Idle: KVM exits per second, halt | 521 | 522 | 641 | no clear change (-4 to +3) | -20% (-22 to -17) | 18 |
+| Idle: KVM exits per second, host interrupt | 60.5 | 83.5 | 91.5 | no clear change (-51 to +12) | -31% (-44 to -15) | 18 |
+| Idle host CPU over 60 s, % of one core | 6.6 | 10.6 | 11.3 | -44% (-59 to -24) | -45% (-54 to -34) | 18 |
+
+Worse on simee's board: a few more port I/O exits than QEMU, inside a lower total. As with one device, the MMIO row doesn't compare it with QEMU's board.
+
+### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, four devices at once
+
+**Four devices at once don't start reliably on emu.** Of the 72 second (warm) boots of each arm, 16 never finished on simee's board, 2 on QEMU's
+board and none on the SDK emulator. The guest's graphics allocator crashes in all 18
+([#5423](https://github.com/auto-mobile-oss/simee/issues/5423)). On simee's board all 16 were on the two Xeon runners, out of 24 boots there. On
+QEMU's, 1 was on a Xeon and 1 on the EPYC 9V45. All 216 first (cold) boots finished.
+
+So only the cold boots have a table. With a device missing there is no warm boot time, no memory and no idle CPU for all four, which drops 6 of the 18
+pairs with the SDK emulator and 7 with QEMU, and with them both Intel runners.
+
+The same arms, AVDs and method as for one device, but four of each arm's devices start together and share the runner's 4 vCPUs. simee 5d7498be1,
+2026-12-26, 18 pairs: 3 rounds on each of 6 GitHub-hosted runners (shared VMs, 4 vCPUs, `ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 2 with a
+Xeon 6975P-C, 2 EPYC 9V74, 1 EPYC 7763 and 1 EPYC 9V45.
+[Run 51981047515](https://github.com/auto-mobile-oss/simee/actions/runs/51981047515), by
+`gh workflow run bench-linux.yml -f suite=four-devices -f runners=6 -f rounds=3`, which runs
+`scripts/bench/linux-kvm.sh --arms native emu stock --devices 4 --rounds 3 --no-quiet-gate`.
+
+| Measure | simee's board | QEMU | SDK emulator | Against QEMU (95% interval) | Against the SDK emulator (95% interval) | Pairs |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cold boot: launch until all booted, s | 69 | 101 | 113 | -34% (-37 to -31) | -42% (-46 to -37) | 18 |
+| Cold boot: launch until the median device booted, s | 65.6 | 98.2 | 110 | -33% (-37 to -30) | -41% (-47 to -35) | 18 |
+
+Not measured with two or four devices: the time until adb lists each device, peak memory, screenshots, swipes, the Compose scroll, taps, disk and network. The
+benchmark measures those on one device only.
+
 ## Not yet measured
 
 The claims nobody has run yet are in [benchmarks-pending.md](benchmarks-pending.md), one bullet
