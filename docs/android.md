@@ -1132,6 +1132,10 @@ other images tried this way on this CPU, API 36 `default` and Google TV. The thi
 Android restarted it and went on. If an app crashes here and not elsewhere, run it with
 `EMU_X86_BOARD=qemu` and add what you saw to that issue.
 
+**Automotive images before API 36 don't always stay up** ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). The API 34 and API 35
+images boot and draw, and their first boots were fine. In the one second boot tried of each, the audio service (API 34) or the car service (API 35)
+ran into a time limit and took the launcher and other apps down with it. QEMU is no way out: `emu` refuses these images there.
+
 **Slower than QEMU with simee's patches:**
 
 - starting programs from `adb shell`: `echo`, `getprop`, `pm`, `am`, `dumpsys`; and so the stock path of `observe`, which

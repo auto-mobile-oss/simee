@@ -12,5 +12,6 @@ sorting, first runs). Most of those runs included a further change to the transl
 quiet host has measured either side yet. Known problems (#5377): in 3.2 hours of continuous use, the API 36 Play Store image had two
 crashes that are not explained, one in WebView and one in the garbage collector of Android's runtime, in the Google app;
 KVM beside it had none. After a first boot of the API 35 image with 16 KB pages `system_server` crashed once, and Android
-restarted it. `simee doctor` no longer calls a host without KVM unable to run Android: it warns that guests are slower. The console's `clock` changes and `profile start` don't work on this CPU, as they didn't in
+restarted it. Automotive images of API 34 and 35 boot, but their launcher and other apps crashed in a second boot (#5402).
+`simee doctor` no longer calls a host without KVM unable to run Android: it warns that guests are slower. The console's `clock` changes and `profile start` don't work on this CPU, as they didn't in
 QEMU.
