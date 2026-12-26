@@ -10464,6 +10464,7 @@
       "name": "prototype",
       "parameters": "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, backend?(auto|native|stock); iOS: set?",
       "platforms": [
+        "Android",
         "iOS"
       ]
     },
