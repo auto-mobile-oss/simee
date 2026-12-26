@@ -1,1 +1,21 @@
-../../../../crates/sim-prototype/testdata/prototype-spec/provenance.jsonc
+// The corpus itself (the links here) is crates/sim-prototype/testdata/prototype-spec's: its own provenance.jsonc says where that came from.
+{
+  "provenance": "synthetic",
+  "summary": "Prototype per-feature cases for the Kotlin and Swift renderers, beside links to the spec corpus",
+  "source": "PR #11323, scripts/README.md",
+  "reason": "authored cases for pure rendering logic",
+  "parts": {
+    "strings/plural-categories.json": {
+      "provenance": "generated",
+      "summary": "String-table plural categories per language",
+      "source": "scripts/README.md",
+      "generator": "scripts/prototype/generate-plural-categories-fixture.ts",
+    },
+    "repeat/nested-cell-limit.json": {
+      "provenance": "generated",
+      "summary": "Nested repeat at the cell limit",
+      "source": "scripts/README.md",
+      "generator": "scripts/prototype/generate-nested-repeat-boundaries.ts",
+    },
+  },
+}

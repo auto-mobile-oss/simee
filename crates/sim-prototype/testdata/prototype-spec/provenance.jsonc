@@ -10,18 +10,6 @@
       "source": "scripts/capture-prototype-strict-fixtures.ts",
       "generator": "scripts/capture-prototype-strict-fixtures.ts --in-place --inventory-only",
     },
-    "strings/plural-categories.json": {
-      "provenance": "generated",
-      "summary": "String-table plural categories per language",
-      "source": "scripts/README.md",
-      "generator": "scripts/prototype/generate-plural-categories-fixture.ts",
-    },
-    "repeat/nested-cell-limit.json": {
-      "provenance": "generated",
-      "summary": "Nested repeat at the cell limit",
-      "source": "scripts/README.md",
-      "generator": "scripts/prototype/generate-nested-repeat-boundaries.ts",
-    },
     "invalid/nested-repeat-cell-limit.json": {
       "provenance": "generated",
       "summary": "Nested repeat one cell over the limit",

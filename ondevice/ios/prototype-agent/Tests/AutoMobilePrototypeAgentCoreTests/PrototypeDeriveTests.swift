@@ -29,7 +29,7 @@ final class PrototypeDeriveTests: XCTestCase {
     /// `equalsKey` compares structure: numbers by value inside arrays and objects too.
     func testEqualsKeyComparesStructure() throws {
         let shared = try JSONDecoder().decode([String: JSONValue].self, from: fixture("derive/equals-key-structural.json"))
-        let condition = PrototypeCondition.equalsKey(key: "chosen", other: "saved")
+        let condition = Condition.equalsKey(key: "chosen", other: "saved")
         guard case let .array(changes)? = shared["changes"] else { return XCTFail("no changes") }
         for change in changes.compactMap(\.objectFields) {
             let state = try XCTUnwrap(change["state"]?.objectFields)
