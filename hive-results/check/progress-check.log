@@ -1,0 +1,379 @@
+--- 2026-12-26T18:44:42Z check
+[18:44:42] check on 6.1.189, 4 CPUs, 7 GB, 35G free; tree 39c54b5c537480ee12d246c49b949ebd05294afc
+[18:44:42] build-base
+[18:49:10] build-links
+[18:53:36] provision-check
+SDK: /workspaces/x86-hive/sdk
+have platform-tools
+have system-images;android-36;default;x86_64
+have QEMU 11.1 (/workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64)
+have renderer (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64: simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+have renderer fork simee-2026.12.27 (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64, over simee r37.3.10)
+emu will use /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+SDK: /workspaces/x86-hive/sdk
+have renderer r37.3.10 (/workspaces/x86-hive/sdk/simee/renderer/37.3.10/lib64)
+have renderer fork simee-2026.12.27 (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64, over simee r37.3.10)
+emu will use /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+SDK: /workspaces/x86-hive/sdk
+have renderer r37.3.10 (/workspaces/x86-hive/sdk/simee/renderer/37.3.10/lib64)
+have renderer fork simee-2026.12.27 (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64, over simee r37.3.10)
+emu will use /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+SDK: /workspaces/x86-hive/sdk
+have build-tools;36.0.0
+SDK: /workspaces/x86-hive/sdk
+have platforms;android-36
+emu: error: AVD 'bench' already exists
+HIVE DONE 1
+--- 2026-12-26T18:53:52Z check
+[18:53:52] check on 6.1.189, 4 CPUs, 7 GB, 36G free; tree 39c54b5c537480ee12d246c49b949ebd05294afc
+[18:53:52] provision-check
+SDK: /workspaces/x86-hive/sdk
+have platform-tools
+have system-images;android-36;default;x86_64
+have QEMU 11.1 (/workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64)
+have renderer (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64: simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+have renderer fork simee-2026.12.27 (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64, over simee r37.3.10)
+emu will use /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+SDK: /workspaces/x86-hive/sdk
+have renderer r37.3.10 (/workspaces/x86-hive/sdk/simee/renderer/37.3.10/lib64)
+have renderer fork simee-2026.12.27 (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64, over simee r37.3.10)
+emu will use /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+SDK: /workspaces/x86-hive/sdk
+have renderer r37.3.10 (/workspaces/x86-hive/sdk/simee/renderer/37.3.10/lib64)
+have renderer fork simee-2026.12.27 (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64, over simee r37.3.10)
+emu will use /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+SDK: /workspaces/x86-hive/sdk
+have build-tools;36.0.0
+SDK: /workspaces/x86-hive/sdk
+have platforms;android-36
+created bench at /workspaces/x86-hive/avd/bench.avd
+[18:53:52] measuring: {"arms": "soft-base soft-links", "rounds": "3", "windows": "", "loads": "", "gate": "yes", "prepare": "soft", "check": "3"}
+[18:53:58] the host has 16099 MB, and had 8035 before it was asked for more
+[18:57:04] warm-soft-base: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[18:57:04] warm-up, not counted: soft-base: 186.0 s
+[18:57:04] 0 soft-base | to stop, s = 0.1398
+[18:57:04] 0 soft-base | all vCPUs' counters at the end of -base: blocks, thousands = 6206
+[18:57:04] 0 soft-base | all vCPUs' counters at the end of -base: copied, thousands = 3492
+[18:57:04] 0 soft-base | all vCPUs' counters at the end of -base: lookups, thousands = 3.213e+04
+[18:57:04] 0 soft-base | all vCPUs' counters at the end of -base: entries, thousands = 6.383e+04
+[18:57:04] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.78, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[19:00:40] warm-soft-links: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[19:00:40] warm-up, not counted: soft-links: 195.2 s
+[19:00:40] 0 soft-links | to stop, s = 0.1292
+[19:00:40] 0 soft-links | all vCPUs' counters at the end of links: blocks, thousands = 6201
+[19:00:40] 0 soft-links | all vCPUs' counters at the end of links: copied, thousands = 3492
+[19:00:40] 0 soft-links | all vCPUs' counters at the end of links: lookups, thousands = 3.588e+04
+[19:00:40] 0 soft-links | all vCPUs' counters at the end of links: entries, thousands = 6.716e+04
+[19:00:40] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.11, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:09:22] check-soft-base-1-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:09:22] 1 soft-base | first boot, s = 4091
+[20:09:22] 1 soft-base | first boot, host CPU seconds = 1.122e+04
+[20:09:22] 1 soft-base | to stop, s = 0.1746
+[20:09:22] 1 soft-base | all vCPUs' counters at the end of first: blocks, thousands = 6248
+[20:09:22] 1 soft-base | all vCPUs' counters at the end of first: copied, thousands = 3472
+[20:09:22] 1 soft-base | all vCPUs' counters at the end of first: lookups, thousands = 2.283e+07
+[20:09:22] 1 soft-base | all vCPUs' counters at the end of first: entries, thousands = 2.273e+07
+[20:09:23] 1 soft-base | counted: checked, thousands = 3.215e+04
+[20:09:23] 1 soft-base | counted: checked_in_part, thousands = 3.853
+[20:09:23] 1 soft-base | counted: rechecked, thousands = 0.47
+[20:09:23] 1 soft-base | counted: blocks, thousands = 6248
+[20:09:23] 1 soft-base | counted: copied, thousands = 3472
+[20:09:23] 1 soft-base | counted: entries, thousands = 2.273e+07
+[20:09:23] 1 soft-base | counted: evictions, thousands = 0.121
+[20:09:23] 1 soft-base | runs compared, for each block made = 5.147
+[20:09:23] 1 soft-base | runs compared only in part, % of them = 0.01198
+[20:09:23] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 4.02, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:09:54] waiting for a quiet host (31 of 900 s): load: the 1-minute load is 2.68, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:22:04] check-soft-links-1-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:22:04] 1 soft-links | first boot, s = 714.9
+[20:22:04] 1 soft-links | first boot, host CPU seconds = 1638
+[20:22:04] 1 soft-links | to stop, s = 0.1684
+[20:22:05] 1 soft-links | all vCPUs' counters at the end of first: blocks, thousands = 6236
+[20:22:05] 1 soft-links | all vCPUs' counters at the end of first: copied, thousands = 3471
+[20:22:05] 1 soft-links | all vCPUs' counters at the end of first: lookups, thousands = 2.638e+06
+[20:22:05] 1 soft-links | all vCPUs' counters at the end of first: entries, thousands = 2.676e+06
+[20:22:05] 1 soft-links | counted: checked, thousands = 2.964e+04
+[20:22:05] 1 soft-links | counted: checked_in_part, thousands = 3.649
+[20:22:05] 1 soft-links | counted: rechecked, thousands = 0.496
+[20:22:05] 1 soft-links | counted: blocks, thousands = 6236
+[20:22:05] 1 soft-links | counted: copied, thousands = 3471
+[20:22:05] 1 soft-links | counted: entries, thousands = 2.676e+06
+[20:22:05] 1 soft-links | counted: unlinked, thousands = 2.567e+06
+[20:22:05] 1 soft-links | counted: evictions, thousands = 0.121
+[20:22:05] 1 soft-links | runs compared, for each block made = 4.753
+[20:22:05] 1 soft-links | runs compared only in part, % of them = 0.01231
+
+=== TABLE
+## check, 1 rounds, on Intel(R) Xeon(R) Processor @ 3.60GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | soft-base | soft-links | soft-links / soft-base |  |
+|---|---|---|---|---|
+| first boot, s | 4091 (4091) | 714.9 (714.9) | 0.17 | too few rounds |
+| first boot, host CPU seconds | 1.122e+04 (1.122e+04) | 1638 (1638) | 0.15 | too few rounds |
+| *Only to explain:* | | | | |
+| to stop, s | 0.1746 (0.1746) | 0.1684 (0.1684) | 0.96 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | 6248 (6248) | 6236 (6236) | 1.00 |  |
+| all vCPUs' counters at the end of first: copied, thousands | 3472 (3472) | 3471 (3471) | 1.00 |  |
+| all vCPUs' counters at the end of first: lookups, thousands | 2.283e+07 (2.283e+07) | 2.638e+06 (2.638e+06) | 0.12 |  |
+| all vCPUs' counters at the end of first: entries, thousands | 2.273e+07 (2.273e+07) | 2.676e+06 (2.676e+06) | 0.12 |  |
+| counted: checked, thousands | 3.215e+04 (3.215e+04) | 2.964e+04 (2.964e+04) | 0.92 |  |
+| counted: checked_in_part, thousands | 3.853 (3.853) | 3.649 (3.649) | 0.95 |  |
+| counted: rechecked, thousands | 0.47 (0.47) | 0.496 (0.496) | 1.06 |  |
+| counted: blocks, thousands | 6248 (6248) | 6236 (6236) | 1.00 |  |
+| counted: copied, thousands | 3472 (3472) | 3471 (3471) | 1.00 |  |
+| counted: entries, thousands | 2.273e+07 (2.273e+07) | 2.676e+06 (2.676e+06) | 0.12 |  |
+| counted: evictions, thousands | 0.121 (0.121) | 0.121 (0.121) | 1.00 |  |
+| runs compared, for each block made | 5.147 (5.147) | 4.753 (4.753) | 0.92 |  |
+| runs compared only in part, % of them | 0.01198 (0.01198) | 0.01231 (0.01231) | 1.03 |  |
+| counted: unlinked, thousands | none | 2.567e+06 (2.567e+06) |  |  |
+
+
+**Host: renderer**
+
+- soft-base: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64
+- soft-links: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64
+
+**The guest's CPU, as emu says**
+
+- soft-base: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held
+- soft-links: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held
+
+**emu's trouble**
+
+- soft-base: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command)
+- soft-links: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28 copies = 8e9917b36b86864af40f7126645dbec59caa2483 base = 8e9917b36b86864af40f7126645dbec59caa2483 links = e1d094382222d6a7fded0c8a483ea89495746d6a
+
+**The host**: 2 boots, all behind the quiet gate, 2 of them after a wait; most steal in one: 0.39 % of the CPU time (check-soft-links-1-first). Each boot is in boots.tsv.
+
+**The host's memory**: not the same all through, or too little, in check-soft-base-1-first (16227 to 8035 MB, at least 3281 available)
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+NOT publishable first-boot-s.json: the quiet gate did not run (the host's memory changed or ran short in 1 boots: check-soft-base-1-first (16227 to 8035 MB, at least 3281 available)); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable first-boot-host-cpu-seconds.json: the quiet gate did not run (the host's memory changed or ran short in 1 boots: check-soft-base-1-first (16227 to 8035 MB, at least 3281 available)); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+=== END
+[20:22:05] COMPARED soft-links with soft-base: the time of a boot is 0.175 of it (too few rounds); runs compared for each block made: 0.923 of it; compared only in part: +0.000 points; runs compared in all: 0.922 of it; mismatches: 0: FAILS
+[20:22:06] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.76, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:22:36] waiting for a quiet host (30 of 900 s): load: the 1-minute load is 2.28, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:35:04] check-soft-links-2-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:35:04] 2 soft-links | first boot, s = 737.4
+[20:35:04] 2 soft-links | first boot, host CPU seconds = 1531
+[20:35:04] 2 soft-links | to stop, s = 0.118
+[20:35:04] 2 soft-links | all vCPUs' counters at the end of first: blocks, thousands = 6235
+[20:35:04] 2 soft-links | all vCPUs' counters at the end of first: copied, thousands = 3472
+[20:35:04] 2 soft-links | all vCPUs' counters at the end of first: lookups, thousands = 3.262e+06
+[20:35:04] 2 soft-links | all vCPUs' counters at the end of first: entries, thousands = 3.3e+06
+[20:35:04] 2 soft-links | counted: checked, thousands = 2.969e+04
+[20:35:04] 2 soft-links | counted: checked_in_part, thousands = 3.632
+[20:35:04] 2 soft-links | counted: rechecked, thousands = 0.481
+[20:35:04] 2 soft-links | counted: blocks, thousands = 6235
+[20:35:04] 2 soft-links | counted: copied, thousands = 3472
+[20:35:04] 2 soft-links | counted: entries, thousands = 3.3e+06
+[20:35:04] 2 soft-links | counted: unlinked, thousands = 3.193e+06
+[20:35:04] 2 soft-links | counted: evictions, thousands = 0.121
+[20:35:04] 2 soft-links | runs compared, for each block made = 4.761
+[20:35:04] 2 soft-links | runs compared only in part, % of them = 0.01224
+[20:35:04] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.57, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:35:35] waiting for a quiet host (31 of 900 s): load: the 1-minute load is 2.16, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[21:36:12] check-soft-base-2-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[21:36:12] 2 soft-base | first boot, s = 3632
+[21:36:12] 2 soft-base | first boot, host CPU seconds = 9391
+[21:36:12] 2 soft-base | to stop, s = 0.2191
+[21:36:12] 2 soft-base | all vCPUs' counters at the end of first: blocks, thousands = 6191
+[21:36:12] 2 soft-base | all vCPUs' counters at the end of first: copied, thousands = 3452
+[21:36:12] 2 soft-base | all vCPUs' counters at the end of first: lookups, thousands = 2.164e+07
+[21:36:12] 2 soft-base | all vCPUs' counters at the end of first: entries, thousands = 2.158e+07
+[21:36:13] 2 soft-base | counted: checked, thousands = 3.143e+04
+[21:36:13] 2 soft-base | counted: checked_in_part, thousands = 3.812
+[21:36:13] 2 soft-base | counted: rechecked, thousands = 0.48
+[21:36:13] 2 soft-base | counted: blocks, thousands = 6191
+[21:36:13] 2 soft-base | counted: copied, thousands = 3452
+[21:36:13] 2 soft-base | counted: entries, thousands = 2.158e+07
+[21:36:13] 2 soft-base | counted: evictions, thousands = 0.12
+[21:36:13] 2 soft-base | runs compared, for each block made = 5.076
+[21:36:13] 2 soft-base | runs compared only in part, % of them = 0.01213
+
+=== TABLE
+## check, 2 rounds, on Intel(R) Xeon(R) Processor @ 3.60GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | soft-base | soft-links | soft-links / soft-base |  |
+|---|---|---|---|---|
+| first boot, s | 3862 (4091, 3632) | 726.2 (714.9, 737.4) | 0.19 | too few rounds |
+| first boot, host CPU seconds | 1.03e+04 (1.122e+04, 9391) | 1585 (1638, 1531) | 0.15 | too few rounds |
+| *Only to explain:* | | | | |
+| to stop, s | 0.1968 (0.1746, 0.2191) | 0.1432 (0.1684, 0.118) | 0.73 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | 6219 (6248, 6191) | 6236 (6236, 6235) | 1.00 |  |
+| all vCPUs' counters at the end of first: copied, thousands | 3462 (3472, 3452) | 3472 (3471, 3472) | 1.00 |  |
+| all vCPUs' counters at the end of first: lookups, thousands | 2.224e+07 (2.283e+07, 2.164e+07) | 2.95e+06 (2.638e+06, 3.262e+06) | 0.13 |  |
+| all vCPUs' counters at the end of first: entries, thousands | 2.216e+07 (2.273e+07, 2.158e+07) | 2.988e+06 (2.676e+06, 3.3e+06) | 0.13 |  |
+| counted: checked, thousands | 3.179e+04 (3.215e+04, 3.143e+04) | 2.966e+04 (2.964e+04, 2.969e+04) | 0.93 |  |
+| counted: checked_in_part, thousands | 3.833 (3.853, 3.812) | 3.641 (3.649, 3.632) | 0.95 |  |
+| counted: rechecked, thousands | 0.475 (0.47, 0.48) | 0.4885 (0.496, 0.481) | 1.03 |  |
+| counted: blocks, thousands | 6219 (6248, 6191) | 6236 (6236, 6235) | 1.00 |  |
+| counted: copied, thousands | 3462 (3472, 3452) | 3472 (3471, 3472) | 1.00 |  |
+| counted: entries, thousands | 2.216e+07 (2.273e+07, 2.158e+07) | 2.988e+06 (2.676e+06, 3.3e+06) | 0.13 |  |
+| counted: evictions, thousands | 0.1205 (0.121, 0.12) | 0.121 (0.121, 0.121) | 1.00 |  |
+| runs compared, for each block made | 5.112 (5.147, 5.076) | 4.757 (4.753, 4.761) | 0.93 |  |
+| runs compared only in part, % of them | 0.01206 (0.01198, 0.01213) | 0.01227 (0.01231, 0.01224) | 1.02 |  |
+| counted: unlinked, thousands | none | 2.88e+06 (2.567e+06, 3.193e+06) |  |  |
+
+
+**Host: renderer**
+
+- soft-base: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x2)
+- soft-links: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x2)
+
+**The guest's CPU, as emu says**
+
+- soft-base: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x2)
+- soft-links: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x2)
+
+**emu's trouble**
+
+- soft-base: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x2)
+- soft-links: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x2)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28 copies = 8e9917b36b86864af40f7126645dbec59caa2483 base = 8e9917b36b86864af40f7126645dbec59caa2483 links = e1d094382222d6a7fded0c8a483ea89495746d6a
+
+**The host**: 4 boots, all behind the quiet gate, 4 of them after a wait; most steal in one: 0.39 % of the CPU time (check-soft-links-1-first). Each boot is in boots.tsv.
+
+**The host's memory**: not the same all through, or too little, in check-soft-base-1-first (16227 to 8035 MB, at least 3281 available); check-soft-base-2-first (8035 to 8035 MB, at least 606 available)
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+NOT publishable first-boot-s.json: the quiet gate did not run (the host's memory changed or ran short in 2 boots: check-soft-base-1-first (16227 to 8035 MB, at least 3281 available)); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable first-boot-host-cpu-seconds.json: the quiet gate did not run (the host's memory changed or ran short in 2 boots: check-soft-base-1-first (16227 to 8035 MB, at least 3281 available)); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+=== END
+[21:36:14] COMPARED soft-links with soft-base: the time of a boot is 0.188 of it (too few rounds); runs compared for each block made: 0.931 of it; compared only in part: +0.000 points; runs compared in all: 0.933 of it; mismatches: 0: FAILS
+[21:36:14] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.77, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[21:36:45] waiting for a quiet host (31 of 900 s): load: the 1-minute load is 2.29, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[22:40:07] check-soft-base-3-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[22:40:07] 3 soft-base | first boot, s = 3792
+[22:40:07] 3 soft-base | first boot, host CPU seconds = 1.018e+04
+[22:40:07] 3 soft-base | to stop, s = 0.1751
+[22:40:07] 3 soft-base | all vCPUs' counters at the end of first: blocks, thousands = 6205
+[22:40:07] 3 soft-base | all vCPUs' counters at the end of first: copied, thousands = 3455
+[22:40:07] 3 soft-base | all vCPUs' counters at the end of first: lookups, thousands = 2.217e+07
+[22:40:07] 3 soft-base | all vCPUs' counters at the end of first: entries, thousands = 2.21e+07
+[22:40:08] 3 soft-base | counted: checked, thousands = 3.135e+04
+[22:40:08] 3 soft-base | counted: checked_in_part, thousands = 3.832
+[22:40:08] 3 soft-base | counted: rechecked, thousands = 0.462
+[22:40:08] 3 soft-base | counted: blocks, thousands = 6205
+[22:40:08] 3 soft-base | counted: copied, thousands = 3455
+[22:40:08] 3 soft-base | counted: entries, thousands = 2.21e+07
+[22:40:08] 3 soft-base | counted: evictions, thousands = 0.12
+[22:40:08] 3 soft-base | runs compared, for each block made = 5.052
+[22:40:08] 3 soft-base | runs compared only in part, % of them = 0.01222
+[22:40:08] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 4.00, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[22:40:39] waiting for a quiet host (31 of 900 s): load: the 1-minute load is 2.42, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[22:51:57] check-soft-links-3-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[22:51:57] 3 soft-links | first boot, s = 662.7
+[22:51:57] 3 soft-links | first boot, host CPU seconds = 1403
+[22:51:57] 3 soft-links | to stop, s = 0.1248
+[22:51:57] 3 soft-links | all vCPUs' counters at the end of first: blocks, thousands = 6185
+[22:51:57] 3 soft-links | all vCPUs' counters at the end of first: copied, thousands = 3463
+[22:51:57] 3 soft-links | all vCPUs' counters at the end of first: lookups, thousands = 2.97e+06
+[22:51:57] 3 soft-links | all vCPUs' counters at the end of first: entries, thousands = 3.006e+06
+[22:51:57] 3 soft-links | counted: checked, thousands = 2.942e+04
+[22:51:57] 3 soft-links | counted: checked_in_part, thousands = 3.65
+[22:51:57] 3 soft-links | counted: rechecked, thousands = 0.481
+[22:51:57] 3 soft-links | counted: blocks, thousands = 6185
+[22:51:57] 3 soft-links | counted: copied, thousands = 3463
+[22:51:57] 3 soft-links | counted: entries, thousands = 3.006e+06
+[22:51:57] 3 soft-links | counted: unlinked, thousands = 2.901e+06
+[22:51:57] 3 soft-links | counted: evictions, thousands = 0.12
+[22:51:57] 3 soft-links | runs compared, for each block made = 4.756
+[22:51:57] 3 soft-links | runs compared only in part, % of them = 0.01241
+
+=== TABLE
+## check, 3 rounds, on Intel(R) Xeon(R) Processor @ 3.60GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | soft-base | soft-links | soft-links / soft-base |  |
+|---|---|---|---|---|
+| first boot, s | 3792 (4091, 3632, 3792) | 714.9 (714.9, 737.4, 662.7) | 0.19 | **better** |
+| first boot, host CPU seconds | 1.018e+04 (1.122e+04, 9391, 1.018e+04) | 1531 (1638, 1531, 1403) | 0.15 | **better** |
+| *Only to explain:* | | | | |
+| to stop, s | 0.1751 (0.1746, 0.2191, 0.1751) | 0.1248 (0.1684, 0.118, 0.1248) | 0.71 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | 6205 (6248, 6191, 6205) | 6235 (6236, 6235, 6185) | 1.00 |  |
+| all vCPUs' counters at the end of first: copied, thousands | 3455 (3472, 3452, 3455) | 3471 (3471, 3472, 3463) | 1.00 |  |
+| all vCPUs' counters at the end of first: lookups, thousands | 2.217e+07 (2.283e+07, 2.164e+07, 2.217e+07) | 2.97e+06 (2.638e+06, 3.262e+06, 2.97e+06) | 0.13 |  |
+| all vCPUs' counters at the end of first: entries, thousands | 2.21e+07 (2.273e+07, 2.158e+07, 2.21e+07) | 3.006e+06 (2.676e+06, 3.3e+06, 3.006e+06) | 0.14 |  |
+| counted: checked, thousands | 3.143e+04 (3.215e+04, 3.143e+04, 3.135e+04) | 2.964e+04 (2.964e+04, 2.969e+04, 2.942e+04) | 0.94 |  |
+| counted: checked_in_part, thousands | 3.832 (3.853, 3.812, 3.832) | 3.649 (3.649, 3.632, 3.65) | 0.95 |  |
+| counted: rechecked, thousands | 0.47 (0.47, 0.48, 0.462) | 0.481 (0.496, 0.481, 0.481) | 1.02 |  |
+| counted: blocks, thousands | 6205 (6248, 6191, 6205) | 6235 (6236, 6235, 6185) | 1.00 |  |
+| counted: copied, thousands | 3455 (3472, 3452, 3455) | 3471 (3471, 3472, 3463) | 1.00 |  |
+| counted: entries, thousands | 2.21e+07 (2.273e+07, 2.158e+07, 2.21e+07) | 3.006e+06 (2.676e+06, 3.3e+06, 3.006e+06) | 0.14 |  |
+| counted: evictions, thousands | 0.12 (0.121, 0.12, 0.12) | 0.121 (0.121, 0.121, 0.12) | 1.01 |  |
+| runs compared, for each block made | 5.076 (5.147, 5.076, 5.052) | 4.756 (4.753, 4.761, 4.756) | 0.94 |  |
+| runs compared only in part, % of them | 0.01213 (0.01198, 0.01213, 0.01222) | 0.01231 (0.01231, 0.01224, 0.01241) | 1.01 |  |
+| counted: unlinked, thousands | none | 2.901e+06 (2.567e+06, 3.193e+06, 2.901e+06) |  |  |
+
+
+**Host: renderer**
+
+- soft-base: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x3)
+- soft-links: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x3)
+
+**The guest's CPU, as emu says**
+
+- soft-base: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x3)
+- soft-links: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x3)
+
+**emu's trouble**
+
+- soft-base: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x3)
+- soft-links: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x3)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28 copies = 8e9917b36b86864af40f7126645dbec59caa2483 base = 8e9917b36b86864af40f7126645dbec59caa2483 links = e1d094382222d6a7fded0c8a483ea89495746d6a
+
+**The host**: 6 boots, all behind the quiet gate, 6 of them after a wait; most steal in one: 0.39 % of the CPU time (check-soft-links-1-first). Each boot is in boots.tsv.
+
+**The host's memory**: not the same all through, or too little, in check-soft-base-1-first (16227 to 8035 MB, at least 3281 available); check-soft-base-2-first (8035 to 8035 MB, at least 606 available); check-soft-base-3-first (8035 to 8035 MB, at least 550 available)
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+NOT publishable first-boot-s.json: the quiet gate did not run (the host's memory changed or ran short in 3 boots: check-soft-base-1-first (16227 to 8035 MB, at least 3281 available))
+NOT publishable first-boot-host-cpu-seconds.json: the quiet gate did not run (the host's memory changed or ran short in 3 boots: check-soft-base-1-first (16227 to 8035 MB, at least 3281 available))
+=== END
+[22:51:58] COMPARED soft-links with soft-base: the time of a boot is 0.189 of it (better); runs compared for each block made: 0.937 of it; compared only in part: +0.000 points; runs compared in all: 0.943 of it; mismatches: 0: FAILS
+[22:51:58] the results: /workspaces/x86-hive/out/check (table.md, check.txt, boots.tsv, records/)
+HIVE DONE 0

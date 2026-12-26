@@ -1,0 +1,7 @@
+round	arm	name	gate	load	seconds	steal_s	steal_percent	host_mb_first	host_mb_last	changes	least_available_mb	stalled_for_memory_s
+1	soft-base	check-soft-base-1-first	passed after 31 s	1.810546875	4091.6	46.29	0.283	16227	8035	2	3281	0.11
+1	soft-links	check-soft-links-1-first	passed after 46 s	1.91748046875	715.2	11.01	0.385	8035	8035	0	3238	0.0
+2	soft-links	check-soft-links-2-first	passed after 40 s	1.92626953125	737.6	1.24	0.042	8035	8035	0	3263	0.0
+2	soft-base	check-soft-base-2-first	passed after 36 s	1.9873046875	3632.4	31.65	0.218	8035	8035	5	606	0.21
+3	soft-base	check-soft-base-3-first	passed after 41 s	1.93359375	3792.0	3.19	0.021	8035	8035	3	550	0.05
+3	soft-links	check-soft-links-3-first	passed after 46 s	1.88525390625	662.9	0.59	0.022	8035	8035	0	3234	0.0
