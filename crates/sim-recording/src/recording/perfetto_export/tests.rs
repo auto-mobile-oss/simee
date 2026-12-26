@@ -215,6 +215,7 @@ fn input() -> Input {
             Sample { t: 20, m: "cpu.pct".into(), v: 40.0 },
             Sample { t: 30, m: "mem.footprint_mb".into(), v: 256.0 },
         ],
+        signposts: Vec::new(),
         attachments: vec![Attachment {
             name: "trace.perfetto".into(),
             path: "attachments/trace.perfetto".into(),
@@ -341,6 +342,50 @@ fn overlapping_slices_get_their_own_lane_and_back_to_back_ones_share_one() {
             assert!((0..=1).contains(&open), "slices on one track must not nest here");
         }
     }
+}
+
+/// #3305: a collection's own trace, read back and placed on the recording clock.
+#[test]
+fn an_attached_signpost_collection_becomes_tracks_per_process() {
+    use sim_core::signposts::{Collected, Interval, export};
+    let interval = |pid, name: &str, begin_s, end_s| Interval {
+        pid,
+        subsystem: "com.acme".into(),
+        category: "net".into(),
+        name: name.into(),
+        id: 1,
+        begin_s,
+        end_s,
+        message: String::new(),
+    };
+    let collected = Collected {
+        intervals: vec![interval(7, "fetch", 2.0, 3.0), interval(7, "parse", 2.5, 2.75), interval(8, "sync", 0.5, 1.5)],
+        ..Collected::default()
+    };
+    let trace = perfetto::read(&export::perfetto(&collected, 4.0)).unwrap();
+    // The recording began at one second on the host's clock.
+    let mut rows = signposts(&trace, 1_000_000_000);
+    rows.sort_by_key(|s| s.t);
+    let got: Vec<(i64, Option<i64>, u32, &str, &str)> =
+        rows.iter().map(|s| (s.t, s.end, s.pid, s.name.as_str(), s.category.as_str())).collect();
+    assert_eq!(
+        got,
+        [
+            (-500_000_000, Some(500_000_000), 8, "sync", "com.acme:net"),
+            (1_000_000_000, Some(2_000_000_000), 7, "fetch", "com.acme:net"),
+            (1_500_000_000, Some(1_750_000_000), 7, "parse", "com.acme:net"),
+        ]
+    );
+    let i = Input { signposts: rows, ..Input::default() };
+    let d = decode(&write(&i, Range::default()));
+    let begin = |name: &str| d.events.iter().find(|e| e.name == name).unwrap();
+    assert_eq!((begin("fetch").ts, track_name(&d, begin("fetch").track)), (1_000_000_000, "signposts pid 7"));
+    assert_eq!(track_name(&d, begin("parse").track), "signposts pid 7 #2", "it overlaps `fetch`");
+    // An interval that began before the recording starts with it.
+    assert_eq!((begin("sync").ts, track_name(&d, begin("sync").track)), (0, "signposts pid 8"));
+    assert_eq!(begin("sync").args["source"], "com.acme:net");
+    let later = decode(&write(&i, Range { from_ns: 1_800_000_000, to_ns: i64::MAX }));
+    assert_eq!(later.events.iter().filter(|e| !e.name.is_empty()).map(|e| e.name.as_str()).collect::<Vec<_>>(), ["fetch"]);
 }
 
 #[test]

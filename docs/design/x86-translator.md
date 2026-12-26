@@ -343,16 +343,23 @@ entered by the jump cache when that has it.
   byte is read, since a living block is up to date: its lines are marked as long as it lives, and a store takes the lock and removes it first.
   The block is found and its code read without the lock, as its region isn't emptied while the vCPU is inside; under the lock the vCPU looks
   whether it still lives, moves the code and publishes it. A model in Tear lets others in between, and plants a version that doesn't look.
-  Boots of API 36 with and without copies, 3 of each in turn on one hosted runner (AMD EPYC 9V74), 2026-12-25, the median and all three in seconds:
+  They pay where a program starts, whose blocks other processes have already. API 36 with 4 vCPUs on one hosted runner (AMD EPYC 7763), 4 rounds
+  in turn, 2026-12-25, run 51862017687, the median and all four:
 
-  | | without | with |
-  |---|---|---|
-  | zygote, 1 vCPU | 25.8 (25.8 25.8 26.9) | 24.4 (24.1 24.4 25.4) |
-  | zygote, 4 vCPUs | 19.7 (19.7 19.5 20.8) | 19.1 (19.1 19.2 18.1) |
-  | `sys.boot_completed`, 1 vCPU | 85.1 (84.9 85.1 88.4) | 83.0 (83.0 82.2 87.4) |
-  | `sys.boot_completed`, 4 vCPUs | 52.8 (52.8 52.6 53.9) | 52.1 (52.1 51.5 52.2) |
+  | | without | with | patched QEMU |
+  |---|---|---|---|
+  | `true`, 50 times in a shell, ms | 3829 (3826 3826 3833 3861) | 3157 (3151 3150 3181 3162) | 3274 (3174 3260 3365 3287) |
+  | `getprop`, ms | 172.9 (173.8 174.9 168.3 172.0) | 145.8 (144.5 146.0 145.5 147.3) | 144.8 (145.2 151.2 144.3 142.5) |
+  | `echo`, ms | 83.6 (84.5 82.6 82.3 84.7) | 69.5 (68.8 69.8 70.0 69.2) | 65.5 (63.4 67.0 66.4 64.5) |
+  | first boot, s | 94.3 (95.4 94.2 94.0 94.4) | 92.1 (93.3 92.0 91.5 92.2) | 148.8 (147.5 150.1 148.1 149.6) |
+  | second boot, s | 48.7 (46.9 48.2 49.2 49.3) | 47.2 (46.4 46.8 48.2 47.7) | 79.9 (76.0 79.3 82.5 80.4) |
+  | memory after the first boot, MB | 2709 | 2745 | 3495 |
 
-  About half of the blocks made until then are copies. Doing all of a copy under the lock boots as fast, but 4 vCPUs then wait 13% longer for the
+  Boots gain little: 5 of each on an Intel Xeon 6975P-C don't tell the two apart (run 51858763955, the same day). First boots took 122.2 s without
+  and 116.6 with on 1 vCPU, from 117.2 to 123.5 and from 113.0 to 122.8, and 68.8 and 67.6 s on 4. Second boots took 64.1 s with and
+  without on 1, and 38.3 and 39.8 s on 4.
+
+  About half of the blocks made in a boot are copies. Doing all of a copy under the lock boots as fast, but 4 vCPUs then wait 13% longer for the
   lock: 12.7 s against 11.2 s, all vCPUs together, means of 6 boots of each (Intel Xeon 6973P-C, 2026-12-25).
 - **One block for all addresses is for later.** It would address its page relative to a register, and save a boot more than copies do, but cost
   each run of a user block 0.2 to 1.8 cycles (small mixes, Xeon 8573C and EPYC 7763). Derived from counts of blocks and runs on a Xeon 6975P-C and
@@ -599,10 +606,15 @@ launch without the two and 0.37 s with them, and init starts zygote at 13.64 and
 - `EMU_X86_CHECK=1` runs every block twice, interpreted, on a copy of the state with its stores kept aside, and generated,
   and compares them. It finds what random states don't reach. In any build: it takes a kernel to use it on, and a debug
   build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.
+  A mismatch ends the vCPU with what tells a stale TLB entry from a wrong block: the block's key, what it is a copy of, what the tables lead to now,
+  what each TLB has, and the last invalidations.
   Of one repeated string instruction it checks the first pages only, or a long one would take minutes. A block is checked up to its first
   access to host memory that is mapped for the guest, which the renderer writes to as well, and up to what no two
-  runs agree on, a clock or a random number. At the end it says how
-  many runs it compared only in part, and why.
+  runs agree on, a clock or a random number. The counters that `emu` prints at the end have how many runs it compared (`checked`), and
+  of how many not the end (`checked_in_part`). A log without a mismatch says nothing where `checked` is 0.
+  A CPU may use a page until its `invlpg`, also when another CPU has changed its entry in memory by then. The interpreter and
+  generated code don't throw out the same pages, so one alone would find such a change. While blocks are checked a vCPU therefore
+  remembers every page until an instruction drops it, for both. One that generated code uses after that is still found.
 - `EMU_X86_COUNT=1` has blocks count how they end and what they check, and the machine what it interprets and why:
   `Machine::profile`. "Counted" above means by this, in boots of API 36 to zygote on one vCPU with piece 14's branch merged in.
 

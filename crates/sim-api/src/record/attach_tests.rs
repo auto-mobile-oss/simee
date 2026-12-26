@@ -50,6 +50,69 @@ fn record(rig: &Rig, device: &str, kind: &str, format: &str, file: &str, t0: i64
         .unwrap()
 }
 
+/// #3305: `signposts stop` keeps a trace record; attached, its intervals are in the recording's export.
+#[test]
+fn an_attached_signpost_collection_is_drawn_in_the_perfetto_export() {
+    use sim_core::signposts::{Collected, Interval, export};
+    let rig = Rig::new();
+    let (id, dir) = rig.make();
+    rig.rec.store.update("pixel", &id, |m| m.span.t1_ns = 9_000_000_000).unwrap();
+    let fetch = Interval {
+        pid: 7,
+        subsystem: "com.acme".into(),
+        category: "net".into(),
+        name: "fetch".into(),
+        id: 1,
+        begin_s: 3.0,
+        end_s: 3.4,
+        message: String::new(),
+    };
+    let trace = export::perfetto(&Collected { intervals: vec![fetch], ..Collected::default() }, 5.0);
+    let commit = |file: &str, summary: Value| {
+        let records = records(&rig);
+        let id = Records::new_id("trace", ORIGIN_UNIX_MS + 1_000);
+        std::fs::write(records.create_dir("pixel", &id).unwrap().join(file), &trace).unwrap();
+        let (t0, t1) = (ORIGIN_UNIX_MS + 1_000, ORIGIN_UNIX_MS + 4_000);
+        let made = PerfRecord {
+            id,
+            kind: "trace".into(),
+            device: "pixel".into(),
+            platform: Platform::Ios,
+            app: None,
+            t0,
+            t1,
+            tool: "simee".into(),
+            tool_version: None,
+            format: "perfetto-trace".into(),
+            bytes: 0,
+            path: file.into(),
+            open_with: None,
+            summary,
+        };
+        records.commit(made).unwrap()
+    };
+    let out = rig.root.join("out.pftrace");
+    let export = || rig.call("recording_export", json!({"id": id, "format": "perfetto", "path": out.to_str().unwrap()})).unwrap();
+    // Any other trace stays an attachment's bar.
+    let other = commit("other.perfetto-trace", json!({}));
+    rig.call("recording_attach", json!({"id": id, "record_id": other.id})).unwrap();
+    assert_eq!(export()["rows"]["signposts"], 0);
+
+    let mine = commit("signposts.perfetto-trace", json!({"source": "signposts"}));
+    let attached = rig.call("recording_attach", json!({"id": id, "record_id": mine.id})).unwrap();
+    assert_eq!(attached["attached"]["source"], "signposts");
+    let answer = export();
+    assert_eq!((&answer["rows"]["signposts"], &answer["warnings"]), (&json!(1), &json!([])));
+    let merged = sim_core::perfetto::read(&std::fs::read(&out).unwrap()).unwrap();
+    // The host's clock, as in the collection's own trace.
+    assert!(merged.track_events.iter().any(|e| &*e.name == "fetch" && e.ts == 3_000_000_000), "{:?}", merged.track_events);
+
+    std::fs::write(dir.join("attachments/signposts.perfetto-trace"), "not a trace").unwrap();
+    let answer = export();
+    assert_eq!(answer["rows"]["signposts"], 0);
+    assert!(answer["warnings"][0].as_str().unwrap().starts_with("unreadable:signposts"), "{answer}");
+}
+
 fn manifest(rig: &Rig, id: &str) -> Manifest {
     serde_json::from_value(rig.call("recording", json!({"id": id})).unwrap()).unwrap()
 }

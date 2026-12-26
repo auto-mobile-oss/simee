@@ -454,6 +454,9 @@ impl Cache {
         let (page, source_len) = (Some(page), *source_len);
         let new = New { key, entry, len, outer, page, beyond: None, source_len, exits: &[], points, spots: Some(spots) };
         let id = self.add(books, new, exits, code, host);
+        if let Some(from) = from.at.found(&self.index) {
+            host.copied(id, from.key());
+        }
         Copied::Block(Block { id, entry })
     }
 
@@ -663,6 +666,12 @@ impl Cache {
     pub fn point(&self, _inside: &Inside<'_>, host: u32) -> Option<(Key, Point)> {
         let found = self.at_host(host)?;
         Some((found.key(), found.point(host)?))
+    }
+
+    /// What the block is of whose code holds a host offset, forgotten or not: for a report. [`Cache::point`] has nothing to say of a block
+    /// without points. `inside` as for that.
+    pub fn key_at(&self, _inside: &Inside<'_>, host: u32) -> Option<Key> {
+        self.at_host(host).map(|b| b.key())
     }
 
     /// The block whose code holds a host offset: whose exit it is that a vCPU left through. `inside` as for [`Cache::point`].

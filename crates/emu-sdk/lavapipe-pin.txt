@@ -12,8 +12,8 @@
 #   and BUILD-INFO.json. The values are the release's own SHA256SUMS, cross-checked against
 #   `sha256sum` and the size of each downloaded asset
 #   (`gh release download --repo auto-mobile-oss/mesa <release>`).
-release=lavapipe-26.2.8-10
+release=lavapipe-26.2.8-12
 mesa=26.2.8
 llvm=22.1.8
-asset=linux-x86_64 lavapipe-26.2.8-10-linux-x86_64.tar.gz 21081807 884e7681f16a12cfe469fce5a358f1cdf3af59f29febf44aec33086d4ea858f3
-asset=linux-arm64 lavapipe-26.2.8-10-linux-arm64.tar.gz 19763389 1b3db3d936ab9e8aba4ec50aee7a2f5afa6a62faa21da58a1f6086a88962b707
+asset=linux-x86_64 lavapipe-26.2.8-12-linux-x86_64.tar.gz 21087405 6afb5dfe3d07d06c43fe0e060bf62fec9f2ab18dd53d1819a79fd6065f53fc67
+asset=linux-arm64 lavapipe-26.2.8-12-linux-arm64.tar.gz 19764068 8cdf78360986714ab437778d97c69e0faaf0e531994ee69158760806aa6525a3

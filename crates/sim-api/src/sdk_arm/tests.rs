@@ -137,6 +137,9 @@ fn sdk_arm_reverses_a_device_port_to_a_listener_a_fake_sdk_gets_welcome_from() {
     let f = fixture("welcome", Root::None);
     let file = f.arm(APP).unwrap();
     assert_eq!(f.fake.reverses().len(), 1);
+    // The methods find the host by the id they resolve a device to: the AVD's name.
+    assert_eq!(f.device().info.udid, "phone");
+    assert!(SdkHost::of("phone").is_some());
     let host_port = f.host_port(41001);
     let welcome = hello(host_port, APP, &file.token);
     assert_eq!(welcome["t"], "welcome", "{welcome}");

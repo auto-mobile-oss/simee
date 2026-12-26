@@ -193,6 +193,65 @@ static void test_app(void) {
     set_conf("");
 }
 
+/// Opens (making it) a file at `rel` under the test's scratch directory.
+static int open_under(const char *rel) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s.d/%s", conf_path, rel);
+    for (char *c = path + strlen(conf_path); (c = strchr(c + 1, '/'));) {
+        *c = 0;
+        mkdir(path, 0700);
+        *c = '/';
+    }
+    return open(path, O_CREAT | O_RDWR, 0600);
+}
+
+/// WebKit's networking process belongs to the app whose website data it has open (#5209).
+static void test_web_app(void) {
+#define BOX "data/Containers/Data/Application/0A1B/Library/"
+    const struct { const char *path, *id; int extension; } files[] = {
+        {"/d/" BOX "WebKit/com.example.app/WebsiteData/ResourceLoadStatistics/observations.db", "com.example.app", 0},
+        {"/d/" BOX "Caches/com.example.app/WebKit/AlternativeServices/AlternativeService.sqlite-wal", "com.example.app", 0},
+        {"/d/data/Containers/Data/PluginKitPlugin/0A/Library/WebKit/com.example.app.share/WebsiteData/x", "com.example.app.share", 1},
+        {"/d/" BOX "Caches/com.example.app/Cache.db", NULL, 0},
+        {"/d/" BOX "WebKit/WebsiteData/LocalStorage/x", NULL, 0},
+        {"/d/" BOX "WebKit/com.example.app", NULL, 0},
+        {"/d/data/Library/WebKit/com.example.app/x", NULL, 0},
+        {"/dev/null", NULL, 0},
+    };
+    for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
+        web_app_t a;
+        int is = web_app_of(files[i].path, &a);
+        CHECK(is == (files[i].id != NULL));
+        if (is && files[i].id) CHECK(!strcmp(a.id, files[i].id) && a.extension == files[i].extension);
+    }
+
+    const char *conf = "app com.example.app offline=1\n";
+    setenv("XPC_SERVICE_NAME", "com.apple.WebKit.Networking", 1);
+    set_conf(conf);
+    CHECK(effective(0).offline == 0); // its app isn't known yet
+    int fd = open_under(BOX "WebKit/com.example.app/WebsiteData/observations.db");
+    CHECK(fd >= 0);
+    atomic_store(&g_next_check, 0); // the profile is the same file: only the app is new
+    CHECK(effective(0).offline == 1);
+    close(fd);
+    set_conf("app com.example.app latency_ms=3\n"); // known from then on
+    CHECK(effective(0).latency_ms == 3);
+    set_conf("app com.example latency_ms=3\n");
+    CHECK(effective(0).latency_ms == 0);
+    set_conf("app com.example.app.beta latency_ms=3\n");
+    CHECK(effective(0).latency_ms == 0);
+
+    memset(&g_web_app, 0, sizeof g_web_app);
+    fd = open_under("data/Containers/Data/PluginKitPlugin/0A/Library/WebKit/com.example.app.share/WebsiteData/x");
+    set_conf(conf);
+    CHECK(effective(0).offline == 1); // an extension's web view goes with its app
+    close(fd);
+    memset(&g_web_app, 0, sizeof g_web_app);
+    unsetenv("XPC_SERVICE_NAME");
+    set_conf("");
+#undef BOX
+}
+
 static void test_fail(void) {
     char hits[320];
     snprintf(hits, sizeof hits, "%s.hits", conf_path);
@@ -1274,6 +1333,7 @@ int main(int argc, char **argv) {
         test_file_comes_back();
         test_fail();
         test_app();
+    test_web_app();
         test_match();
         test_dns_alias();
         test_fd_state();

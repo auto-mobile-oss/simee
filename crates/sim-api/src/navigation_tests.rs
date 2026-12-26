@@ -17,12 +17,24 @@ struct App {
     bare: bool,
     /// Until then the screen shows no app.
     blank_until: u64,
+    /// The app says its routes, 600 ms after it draws a screen: until then the one it was on.
+    route: Option<(&'static str, u64)>,
     sent: Vec<(String, Value)>,
     now: u64,
 }
 
 fn app(stack: &[&'static str]) -> App {
-    App { stack: stack.to_vec(), scrolled: false, moved: false, prompt: false, bare: false, blank_until: 0, sent: Vec::new(), now: 0 }
+    App {
+        stack: stack.to_vec(),
+        scrolled: false,
+        moved: false,
+        prompt: false,
+        bare: false,
+        blank_until: 0,
+        route: None,
+        sent: Vec::new(),
+        now: 0,
+    }
 }
 
 impl App {
@@ -69,6 +81,10 @@ impl App {
             all.remove(0);
         }
         let mut s = screen(all);
+        if let Some((old, until)) = self.route {
+            let route = sim_a11y::screen::SdkRoute { destination: if self.now < until { old } else { top }.into(), ..Default::default() };
+            s["screen_identity"] = json!(sim_a11y::screen::sdk_identity(sim_a11y::screen::IdentityPlatform::Android, "a.b", &route));
+        }
         if self.bare && self.now.is_multiple_of(40) {
             s["foreground_activity"] = json!("a.b/.Alias");
         }
@@ -81,6 +97,9 @@ impl App {
     }
 
     fn press(&mut self, label: &str) {
+        if self.route.is_some() {
+            self.route = self.stack.last().map(|top| (*top, self.now + 600));
+        }
         match (*self.stack.last().expect("in front"), label) {
             ("Home", "List") => self.stack.push("List"),
             ("Home", "About") => self.stack.push(if self.moved { "Item" } else { "About" }),
@@ -225,6 +244,19 @@ fn the_callers_own_calls_are_learned_by_the_element_they_hit() {
         [(json!("Home"), json!("List"), json!({"selector": {"text": "List"}})), (json!("List"), json!("Home"), json!({"button": "back"}))]
     );
     assert_eq!(r.call("nav_graph", json!({"action": "clear"})).expect("cleared")["screens"], json!([]));
+}
+
+/// #4553
+#[test]
+fn a_call_leads_to_the_route_the_app_says_after_it_draws() {
+    let mut r = Rig::new("nav-route", &["Home"]);
+    r.app.route = Some(("Home", 0));
+    r.call("nav_graph", json!({"action": "record"})).expect("on");
+    let store = r.store();
+    send_recorded(&mut r.app, Platform::Android, store, "tap", &json!({"device": "d", "x": 200, "y": 250})).expect("tapped");
+    let g = r.call("nav_graph", json!({"action": "stop"})).expect("off");
+    let ways: Vec<_> = g["transitions"].as_array().expect("t").iter().map(|t| (t["from"].clone(), t["to"].clone())).collect();
+    assert_eq!(ways, [(json!("Home"), json!("List"))], "{g}");
 }
 
 #[test]

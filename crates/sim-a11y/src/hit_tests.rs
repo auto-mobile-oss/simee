@@ -39,3 +39,19 @@ fn an_empty_part_of_the_screen_answers_the_same_element_in_both() {
     let [node, element] = both(SWIFTUI, 603, 1500);
     assert_eq!(node, element);
 }
+
+#[test]
+fn a_view_of_no_size_does_not_hide_what_is_under_it() {
+    // #5134: as the Home Screen's icons and Safari's toolbar buttons are on iOS.
+    let mut v: serde_json::Value = serde_json::from_str(SWIFTUI).expect("json");
+    let app = v["windows"].as_array_mut().expect("windows").iter_mut().find(|w| w["kind"] == "app").expect("app");
+    let button = serde_json::json!({"key": "icon", "id": "9.0", "role": "button", "label": "Icon", "order": 900, "enabled": true,
+        "bounds": {"x": 500, "y": 1400, "width": 200, "height": 200}, "actions": ["click"], "native": {}, "children": []});
+    let wrapper = serde_json::json!({"key": "wrap", "id": "9", "role": "group", "label": "Wrapper", "order": 899, "enabled": true,
+        "bounds": {"x": 0, "y": 0, "width": 0, "height": 0}, "actions": [], "native": {}, "children": [button]});
+    app["root"]["children"].as_array_mut().expect("children").push(wrapper);
+    let hit = |x, y| both(&v.to_string(), x, y).map(|n| n.1);
+    assert_eq!(hit(603, 1500), [Some("Icon".to_owned()), Some("Icon".to_owned())]);
+    // It has no pixel of its own.
+    assert!(hit(0, 0).iter().all(|l| l.as_deref() != Some("Wrapper")));
+}
