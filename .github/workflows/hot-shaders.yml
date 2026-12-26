@@ -18,12 +18,12 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: the pinned driver and gfxstream, then gfxstream polling an empty ring for 12 us, on simee's own board
-  BUILDS: base=mesa:lavapipe-26.2.8-12 park=mesa:lavapipe-26.2.8-12
+  # The first is what the others are compared with: one build; the guest kernel's page sizes, in one boot
+  BUILDS: new=mesa:lavapipe-26.2.8-12
   # Runs of simee-release.yml in auto-mobile-oss/gfxstream, for the builds that do not use the pinned one.
-  RENDERERS: park=51821458939
-  MODE: ""
-  ROUNDS: "3"
+  RENDERERS: ""
+  MODE: --guest-pages
+  ROUNDS: "1"
 
 jobs:
   driver:
@@ -51,29 +51,13 @@ jobs:
           name: drivers
           path: out/
 
-  simee:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      - run: cargo build --locked --release -p simee-emu -p simee
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: simee-bin
-          path: |
-            target/release/emu
-            target/release/simee
-
   boot:
     name: boot ${{ matrix.replica }}
-    needs: [driver, simee]
+    needs: driver
     strategy:
       fail-fast: false
       matrix:
-        replica: [0, 1, 2, 3, 4, 5]
+        replica: [0, 1, 2, 3, 4, 5, 6, 7]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -85,6 +69,8 @@ jobs:
         with:
           name: simee-bin
           path: target/release
+          run-id: 51952146469
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: drivers

@@ -10,11 +10,12 @@
 set -uo pipefail
 export SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
 . "$(dirname "$0")/lib.sh"
-port=5760 settle=45 window=20 profile=0 names=() dirs=()
+guestpages=0 port=5760 settle=45 window=20 profile=0 names=() dirs=()
 while [ $# -gt 0 ]; do
   case $1 in
     --lib64) names+=("${2%%=*}"); dirs+=("${2#*=}"); shift 2 ;;
     --profile) profile=1; shift ;;
+    --guest-pages) guestpages=1; shift ;;
     *) bench_opt "$@"; shift "$BENCH_SHIFT" ;;
   esac
 done
@@ -107,6 +108,27 @@ settings_scene() {
   record settings swipes 10
 }
 launcher_scene() { record launcher bench_jank "$evidence/$BENCH_ROUND-$ARM-jank.log" "$serial" "$BOOT_PID"; }
+# Cold starts of Settings with the guest kernel handing out memory in pages of one size, the sizes taking turns.
+T=/sys/kernel/mm/transparent_hugepage
+guest_pages() {
+  local i k n=0 sizes=(4 16 32 64 2048 4b) ms c0 c1 pss
+  with_timeout "$BENCH_ADB" -s "$serial" root >/dev/null 2>&1; sleep 4; with_timeout "$BENCH_ADB" -s "$serial" wait-for-device
+  [ "$(sh_ id -u)" = 0 ] || { problem "no root in the guest"; return; }
+  { sh_ uname -r; sh_ "grep . $T/enabled $T/hugepages-*/enabled"; } >"$evidence/$BENCH_ROUND-guest-thp.txt"
+  for i in 1 2 3 4 5 6 7 8 9; do
+    for n in 0 1 2 3 4 5; do
+      k=${sizes[$(((n * (i % 2 ? 1 : 5) + i) % 6))]}
+      sh_ "for f in $T/hugepages-*/enabled; do echo never >\$f; done; [ ${k%b} = 4 ] || echo always >$T/hugepages-${k%b}kB/enabled; am force-stop com.android.settings"
+      sleep 0.7
+      c0=$(tree)
+      ms=$(sh_ am start -W -n com.android.settings/.Settings | sed -n 's/^TotalTime: //p')
+      sleep 1
+      c1=$(tree)
+      pss=$(sh_ "dumpsys meminfo -s com.android.settings" | sed -n 's/.*TOTAL PSS: *\([0-9]*\).*/\1/p')
+      echo "$BENCH_ROUND $i $k ${ms:-failed} $(awk -v a="$c0" -v b="$c1" 'BEGIN { printf "%.2f", b - a }') ${pss:-0} $(sh_ "cat $T/hugepages-$([ "${k%b}" = 4 ] && echo 64 || echo "$k")kB/stats/anon_fault_alloc")" >>"$evidence/guest-pages.txt"
+    done
+  done
+}
 # arm_flags ARM: how that arm boots.
 arm_flags() {
   local i
@@ -143,6 +165,11 @@ measure() {
   sha256sum "$(awk '/libvulkan_lvp/ { print $6; exit }' "/proc/$BOOT_PID/maps")" >>"$evidence/facts.txt"
   sleep "$settle"
   with_timeout "$BENCH_SIMEE" screenshot "$avd" "$evidence/$BENCH_ROUND-$ARM-launcher.png" >/dev/null 2>&1 || problem "screenshot failed"
+  if [ "$guestpages" = 1 ]; then
+    guest_pages
+    android_stop "$BOOT_PID" "$port"
+    return 0
+  fi
   if [ "$profile" = 1 ]; then
     settings_scene
     with_timeout "$BENCH_SIMEE" screenshot "$avd" "$evidence/$BENCH_ROUND-$ARM-settings.png" >/dev/null 2>&1
