@@ -5,11 +5,18 @@ import android.content.res.Configuration
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -18,6 +25,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -27,6 +35,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.test.core.app.ApplicationProvider
 import dev.jasonpearson.automobile.protocol.PrototypeWebView
@@ -35,6 +44,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -50,6 +60,8 @@ import org.robolectric.annotation.GraphicsMode
  * Chrome only, using repository/settings fakes and no database or network. Accessibility Test
  * Framework / ui-test-junit4-accessibility was NOT added: in-repo semantics assertions keep the
  * dependency set unchanged. Each method reuses one Compose rule across all configuration cells.
+ * Checked on every screen: a name and a 48dp target for each control, no cut text, and text
+ * contrast (WCAG 1.4.3) in light and dark.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -92,6 +104,14 @@ class ChromeA11yMatrixTest {
   @Test fun dialogsAndImportPhone() = dialogsAndImportMatrix()
 
   @Test fun dialogsAndImportTablet() = dialogsAndImportMatrix(TABLET)
+
+  @Test
+  fun lowContrastTextIsAFinding() {
+    val cell = Cell("en", dark = false, scale = 1f)
+    render(cell, "gray on white") { Text("Faint", color = Color.LightGray) }
+    val finding = assertThrows(AssertionError::class.java) { assertChrome(cell) }
+    assertTrue("$finding", finding.message.orEmpty().contains("contrast"))
+  }
 
   private fun startMatrix(sizeQualifiers: String) {
     size = sizeQualifiers
@@ -334,6 +354,8 @@ class ChromeA11yMatrixTest {
       assertAccessibleTarget(cell, current)
     }
     assertTextLayouts(cell, overlay)
+    // Colors don't depend on the language, the text size or the window's.
+    if (cell.locale == "en" && cell.scale == 1f && size == PHONE) assertContrast(cell, overlay)
   }
 
   private fun inOverlay(node: SemanticsNode): Boolean =
@@ -356,16 +378,65 @@ class ChromeA11yMatrixTest {
     )
   }
 
+  private fun textNodes(overlay: Boolean): List<SemanticsNode> =
+    compose
+      .onAllNodes(
+        SemanticsMatcher("text layout in active surface") {
+          it.config.contains(SemanticsActions.GetTextLayoutResult) && (!overlay || inOverlay(it))
+        },
+        useUnmergedTree = true,
+      )
+      .fetchSemanticsNodes()
+
+  /**
+   * WCAG 1.4.3: text against what it is drawn on needs 4.5:1, or 3:1 from 24sp (bold: 18.66sp) up.
+   * The text's color is its style's; the background is the commonest color drawn in the text's box.
+   * Disabled controls are exempt, and text partly scrolled away is checked where it is shown whole.
+   */
+  private fun assertContrast(cell: Cell, overlay: Boolean) {
+    for (node in textNodes(overlay)) {
+      val shown = node.boundsInRoot
+      val disabled =
+        generateSequence(node) { it.parent }
+          .any { it.config.contains(SemanticsProperties.Disabled) }
+      if (disabled || shown.width + 1 < node.size.width || shown.height + 1 < node.size.height) {
+        continue
+      }
+      val layouts = mutableListOf<TextLayoutResult>()
+      compose.runOnIdle {
+        node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
+      }
+      val input = layouts.firstOrNull()?.layoutInput ?: continue
+      if (input.text.isBlank()) continue
+      val message = "$cell/${frame?.name}: ${input.text}"
+      assertTrue("$message has no text color", input.style.color.isSpecified)
+      val pixels =
+        compose
+          .onNode(SemanticsMatcher("node ${node.id}") { it.id == node.id }, useUnmergedTree = true)
+          .captureToImage()
+          .toPixelMap()
+      val background =
+        (0 until pixels.height)
+          .flatMap { y -> (0 until pixels.width).map { x -> pixels[x, y].toArgb() } }
+          .groupingBy { it }
+          .eachCount()
+          .maxBy { it.value }
+          .key
+          .let { Color(it) }
+      val ratio = contrast(input.style.color.compositeOver(background), background)
+      val bold = (input.style.fontWeight ?: FontWeight.Normal) >= FontWeight.Bold
+      val needed = if (input.style.fontSize.value >= if (bold) 18.66f else 24f) 3f else 4.5f
+      assertTrue("$message has contrast $ratio:1, needs $needed:1", ratio >= needed)
+    }
+  }
+
+  private fun contrast(a: Color, b: Color): Float {
+    val (dark, light) = listOf(a.luminance(), b.luminance()).sorted()
+    return (light + 0.05f) / (dark + 0.05f)
+  }
+
   private fun assertTextLayouts(cell: Cell, overlay: Boolean) {
-    val texts =
-      compose
-        .onAllNodes(
-          SemanticsMatcher("text layout in active surface") {
-            it.config.contains(SemanticsActions.GetTextLayoutResult) && (!overlay || inOverlay(it))
-          },
-          useUnmergedTree = true,
-        )
-        .fetchSemanticsNodes()
+    val texts = textNodes(overlay)
     assertTrue("$cell/${frame?.name} must expose text layouts", texts.isNotEmpty())
     compose.runOnIdle {
       for (node in texts) {

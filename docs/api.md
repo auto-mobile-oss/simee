@@ -559,7 +559,8 @@ simee explore emulator-5554 com.example.app --mode validate         # do the kno
 
 - **`explore` really presses.** A button that sends, buys or deletes does so: use a test account, or `--dry-run`
   first, which lists what would be pressed. It leaves text fields and switches alone, accepts permission prompts,
-  goes back from a screen with nothing left, and starts the app again when a press leaves it.
+  goes back from a screen with nothing left, and starts the app again when a press leaves it. On Android it puts an
+  open keyboard away first; it never presses one.
 - **To learn from your own calls instead**, `nav_graph {action: "record"}` keeps where each `tap`, `swipe`,
   `button`, `key`, `open_url` and `launch` sent to the device led, until `stop`. Each takes two or three screen reads longer.
 - **A screen's id is a name simee read off it**: its title, its selected tab or its activity. It is a guess, in
@@ -588,7 +589,7 @@ an element", and may name a field by the caption before it.
 
 | `kind` | What it is | How it is set |
 | --- | --- | --- |
-| `text` | A text field | Its text is replaced; an empty `value` clears it. |
+| `text` | A text field, or a chip that opens one where it stands (the hour and minute of Android's time picker) | Its text is replaced; an empty `value` clears it. A chip is tapped first. |
 | `switch` | A switch, checkbox or radio button, with `selected` | Tapped when it is in the other state. |
 | `wheel` | An iOS picker wheel | Turned a row at a time until it names `value`. |
 | `menu` | A spinner, a menu, or anything else that opens on a tap | Opened, and the choice with exactly that text tapped; a long list is scrolled. |
