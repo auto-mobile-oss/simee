@@ -47,7 +47,7 @@ test-group = 'whpx'
 # tests/rig is a lock in one process, which does the same under `cargo test`.) They take about 70 s on four CPUs, and start early
 # so that the run doesn't end with them alone.
 [[profile.default.overrides]]
-filter = 'package(simee-emu-x86soft) & (binary(apart) | binary(coherence) | binary(invalidate_smp) | binary(litmus) | binary(mmstress) | binary(smp))'
+filter = 'package(simee-emu-x86soft) & (binary(apart) | binary(coherence) | binary(invalidate_smp) | binary(litmus) | binary(mmstress) | binary(pressure) | binary(smp))'
 test-group = 'vcpus'
 threads-required = "num-cpus"
 priority = 90

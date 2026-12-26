@@ -1112,7 +1112,9 @@ The same variable has `litmus.rs`, `mmstress.rs`, `smp.rs` and `unmap.rs` beside
 that the tests can fail: `scripts/x86-coherence-mistakes.sh` plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the
 tests that its first lines name. `x86cache` there is a unit test of `crates/emu-x86cache`.
 And it runs `invalidate.rs` and `invalidate_smp.rs`, random programs whose mappings and code change, from
-seeds that no night before had; `SIMEE_X86_INVALIDATE_SEED=N SIMEE_X86_INVALIDATE_SEEDS=1` runs the seed N that a failure names. After a
+seeds that no night before had; `SIMEE_X86_INVALIDATE_SEED=N SIMEE_X86_INVALIDATE_SEEDS=1` runs the seed N that a failure names.
+`pressure.rs` is a guest with too little memory: code pages are dropped and read again by a disk, and their frames become other code and
+page tables, all at once (`SIMEE_X86_FULL=1` for all of it, `SIMEE_X86_PRESSURE_SEED` and `_SEEDS` for some). After a
 change to the block cache, the TLBs or `smc.rs`, run `scripts/x86-coherence-mistakes.sh --check`:
 in a second, on any host, it says which patches don't apply any more. When the code under a patch has moved, make the same mistake there
 anew in the same change; for a new kind of store or flush, add one. A red night opens an issue, as for the others on main (`main-red.yml`).
