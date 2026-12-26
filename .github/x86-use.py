@@ -279,6 +279,9 @@ class Use:
             self.began = time.monotonic()
             self.emu = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, **env})
         self.completed = None
+        if started := getattr(self, "started", None):
+            time.sleep(0.2)
+            started()
         while time.monotonic() - self.began < BOOT_LIMIT and self.emu.poll() is None:
             if b"emu: boot completed in" in self.log.read_bytes():
                 self.completed = time.monotonic()
@@ -785,13 +788,19 @@ class Use:
 
     def window(self, arm, name, what, step):
         """`step` under `perf`: host CPU seconds by thread and by symbol. The clock of `perf` counts a thread only while it runs."""
-        data = OUT / "perf.data"
-        pids = ",".join(map(str, children(self.emu.pid)))
-        perf = subprocess.Popen(["perf", "record", "-q", "-F", str(HERTZ), "-e", "cpu-clock", "-o", str(data), "-p", pids], stderr=subprocess.DEVNULL)
+        perf = self.record()
         time.sleep(1)
         before, began = cpu_seconds(self.emu.pid), time.monotonic()
         self.trying(arm, what, step)
-        took, used = time.monotonic() - began, cpu_seconds(self.emu.pid) - before
+        self.recorded(perf, arm, name, what, time.monotonic() - began, cpu_seconds(self.emu.pid) - before)
+
+    def record(self):
+        pids = ",".join(map(str, children(self.emu.pid)))
+        perf = ["perf", "record", "-q", "-F", str(HERTZ), "-e", "cpu-clock", "-o", str(OUT / "perf.data"), "-p", pids]
+        return subprocess.Popen(perf, stderr=subprocess.DEVNULL)
+
+    def recorded(self, perf, arm, name, what, took, used):
+        data = OUT / "perf.data"
         perf.send_signal(signal.SIGINT)
         perf.wait(120)
         report = ["perf", "report", "-i", str(data), "-F", "sample,comm,dso,sym", "-t", "~", "--stdio"]
@@ -817,6 +826,25 @@ class Use:
         with (OUT / "profiles.md").open("a") as to:
             to.write("\n".join(lines) + "\n\n")
         print("\n=== PROFILE", *lines, "=== END", sep="\n", flush=True)
+
+    def part_epyc1(self, arm, name):
+        """Both boots with 1 vCPU, all of each under `perf`, on an EPYC 9V74 alone."""
+        self.cpus = 1
+        for disk in "virgin", "kept":
+            self.disk(disk)
+            began = {}
+            self.started = lambda began=began: began.update(perf=self.record())
+            took = self.boot(f"{name}-{disk}", arm)
+            self.started = None
+            if took is None:
+                return self.stop(arm)
+            used = cpu_seconds(self.emu.pid)
+            self.add(arm, f"{disk} boot, s", took)
+            self.add(arm, f"{disk} boot, host CPU seconds", used)
+            self.recorded(began["perf"], arm, name, f"{disk} boot", took, used)
+            if disk == "virgin":
+                self.lived(arm, name)
+            self.stop(arm)
 
     def part_profile(self, arm, name):
         def use(arm):
@@ -943,7 +971,7 @@ class Use:
                 self.window(arm, f"load-{self.round}", name.strip(), lambda name=name: self.lines(arm, "load", f"/data/local/tmp/load '{name.strip()}'", ", ns"))
 
     def run(self):
-        if (vendor := {"intel": "GenuineIntel", "amd": "AuthenticAMD"}.get(self.part)) and vendor not in Path("/proc/cpuinfo").read_text():
+        if (vendor := {"intel": "GenuineIntel", "amd": "AuthenticAMD", "epyc1": "EPYC 9V74"}.get(self.part)) and vendor not in Path("/proc/cpuinfo").read_text():
             sys.exit(f"this host has {cpu_model()}: run the job again for another one")
         self.prepare()
         for self.round in range(1, self.rounds + 1):
