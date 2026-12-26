@@ -555,7 +555,7 @@ fn a_division_that_faults_is_the_guests() {
 }
 
 #[test]
-fn a_misaligned_operand_is_a_protection_fault() {
+fn a_misaligned_operand_is_the_interpreters() {
     let mut rig = Rig::new();
     let mut code = code!(check!("TABLE", "0", "4080", "WORD", "movaps xmm3, [r10 + r11]"), mark!(1), "call qword ptr gs:[{INTERPRET}]";
         TABLE = area::USER_TLB, WORD = 0x7777_7777, MISS = area::stub::MISS, INTERPRET = area::stub::INTERPRET)
@@ -576,7 +576,8 @@ fn a_misaligned_operand_is_a_protection_fault() {
             expect.fpu.0[216..224].copy_from_slice(&((40 << 16) | (offset / 8 + 1)).to_le_bytes());
             assert_eq!(rig.area.state().fpu, expect.fpu);
         } else {
-            assert_eq!(left, Left::Exception(Exception::protection(0)));
+            // On the host it is the same signal as a covered access whose page was taken away. The interpreter raises the #GP.
+            assert_eq!(left, Left::Interpret);
             expect.rip = PC;
             assert_state(rig.area.state(), &expect, &format!("{offset}"));
         }

@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId, PageId, Patch};
-use emu_x86cpu::{CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
+use emu_x86cpu::{CodeMode, CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
 use emu_x86dec::{Feature, Insn, Mode, Model, Op, decode};
-use emu_x86gen::{ExitKind, HostCpu, Key, Point, Unit, generate};
+use emu_x86gen::{Counts, ExitKind, HostCpu, Key, Point, Unit, generate, generate_counting};
 use emu_x86interp::{By, Env, Flush, undefined_flags_in, undefined_result};
 use emu_x86walk::tlb::{Entry, entry};
 use emu_x86walk::{Operation, Page, Size};
@@ -335,6 +335,11 @@ struct Seen {
     parts: u64,
     /// Times the interpreter ran a repeated string instruction or went on with one, without a fault.
     strings_interpreted: u64,
+    /// Accesses that an earlier one of their block checks for, as often as they were translated.
+    covered: u64,
+    /// Groups whose check failed, and blocks without groups that were linked to them.
+    alone: u64,
+    alone_linked: u64,
 }
 
 /// The CPU with generated code.
@@ -374,7 +379,10 @@ impl Cpu {
     fn translate(&mut self, key: Key, source: &[u8]) -> Option<Block> {
         let mut unit = Unit::default();
         let page = &source[..source.len().min(4096 - (key.pc & 4095) as usize)];
-        generate(HostCpu::default(), &offered(), &key, Some(self.world.place.number(key.pc)), page, &mut unit).ok()?;
+        let number = Some(self.world.place.number(key.pc));
+        let mut counts = Counts::default();
+        generate_counting(HostCpu::default(), &offered(), &key, number, page, &mut unit, &mut counts).ok()?;
+        self.seen.covered += counts.covered;
         let mut left = &page[..usize::from(unit.source_len)];
         let mut count = 0;
         while let Ok(insn) = decode(&offered(), Mode::Bits64, left, 0) {
@@ -396,6 +404,8 @@ impl Cpu {
         let (a, b) = (&blocks[from.0 as usize], &blocks[to.id.0 as usize]);
         let e = a.unit.exits[usize::from(exit)];
         assert_eq!(e.target, b.key.pc);
+        assert_eq!(e.kind == ExitKind::Alone, b.key.mode.has(CodeMode::ALONE));
+        self.seen.alone_linked += u64::from(e.kind == ExitKind::Alone);
         let to = if e.kind == ExitKind::OtherPage { b.start + b.unit.outer.expect("an outer entry") } else { b.start };
         self.code.patch(Patch { at: a.start + e.at, to });
         self.seen.linked += 1;
@@ -412,7 +422,7 @@ impl Cpu {
         self.area.reset_returns();
         *self.area.state() = state.clone();
         let mut found: HashMap<(u64, u32), Block> = HashMap::new();
-        let mut from = None;
+        let (mut from, mut alone) = (None, false);
         self.seen.programs += 1;
         self.count = state.gpr[1];
         loop {
@@ -429,7 +439,9 @@ impl Cpu {
                 continue;
             }
             // `stac` and `clac`, which the interpreter runs, change it.
-            let mode = self.area.registers().code_mode();
+            let own = self.area.registers().code_mode();
+            // A group's check has failed here.
+            let mode = if std::mem::take(&mut alone) { CodeMode(own.0 | CodeMode::ALONE) } else { own };
             let key = Key { pc: rip, frame: rip & !4095, mode };
             let block = match found.get(&(rip, mode.0)) {
                 Some(b) => *b,
@@ -460,7 +472,10 @@ impl Cpu {
                     dirty: false,
                 };
                 self.area.set_page(&key, entry(rip, 0, code), PageId(if random.one_in(8) { 99 } else { place.number(rip) }));
-                self.area.set_jump(&key, block);
+                // A jump finds the one with groups.
+                if mode == own {
+                    self.area.set_jump(&key, block);
+                }
             }
             if random.one_in(4) {
                 self.area.flush(Flush::All);
@@ -493,6 +508,10 @@ impl Cpu {
                     // It came out behind a call of its own, which wasn't for this mode or address.
                     self.seen.another_mode += u64::from(exit.is_none() && calls > self.area.returns_left());
                     from = exit;
+                }
+                Left::Alone { from: exit } => {
+                    self.seen.alone += 1;
+                    (from, alone) = (exit, true);
                 }
                 Left::Request => {
                     self.area.take_requests();
@@ -649,6 +668,85 @@ fn put_back(r: &mut Random, parts: &mut [Vec<u8>]) {
     let own: [&[u8]; 6] =
         [&[0x0f, 0xae, 0x54], &[0x0f, 0xae, 0x5c], &[0x01, 0x44], &[0x89, 0x44], &[0x0f, 0x28, 0x44], &[0x0f, 0x44, 0x44]];
     parts[at + 2] = [own[r.below(6) as usize], &[0x24, 8 * r.below(8) as u8]].concat();
+}
+
+/// Accesses near each other off one register, most of them near the end of a page, with what computes and reads flags between them.
+fn grouped(r: &mut Random, place: Place, s: &mut CpuState) -> Vec<Vec<u8>> {
+    // rbx, rsp, rbp, rsi, r10, r12
+    let base = [3, 4, 4, 5, 6, 10, 12][r.below(7) as usize];
+    let reach = [40, 300, 700][r.below(3) as usize];
+    if !r.one_in(6) {
+        let page = place.data + 4096 * r.below(PAGES);
+        let at = if r.one_in(3) { r.below(3000) } else { 4096 - r.below(reach + 60) };
+        // Most of them where the end of the page may be among the accesses.
+        s.gpr[base] = (page + at) & !(r.below(2) * 15);
+    }
+    // The prefix and opcode of accesses with a register, reads and writes; the last six take the host's flags or an aligned operand.
+    const ACCESSES: [&[u8]; 22] = [
+        &[0x48, 0x8b],
+        &[0x48, 0x8b],
+        &[0x8b],
+        &[0x8a],
+        &[0x0f, 0xb7],
+        &[0x48, 0x89],
+        &[0x48, 0x89],
+        &[0x89],
+        &[0x88],
+        &[0x66, 0x89],
+        &[0x48, 0x03],
+        &[0x48, 0x01],
+        &[0x48, 0x39],
+        &[0x48, 0x0f, 0xc1],
+        &[0xf0, 0x48, 0x0f, 0xc1],
+        &[0x0f, 0x10],
+        &[0x0f, 0x11],
+        &[0x0f, 0x28],
+        &[0x0f, 0x29],
+        &[0x48, 0x11],
+        &[0x48, 0x13],
+        &[0x0f, 0x42],
+    ];
+    let access = |r: &mut Random| {
+        let mut code = ACCESSES[r.below(ACCESSES.len() as u64) as usize].to_vec();
+        // REX.B for r10 and r12, behind the older prefixes.
+        if base > 7 {
+            let at = code.iter().take_while(|b| [0x66, 0xf0].contains(b)).count();
+            if code[at] & 0xf0 == 0x40 { code[at] |= 1 } else { code.insert(at, 0x41) }
+        }
+        let disp = r.below(reach) as i32 - if r.one_in(3) { reach as i32 / 2 } else { 0 };
+        let disp = if r.one_in(3) { disp } else { disp & !7 };
+        // Now and then the base itself.
+        code.push(0x80 | (r.below(8) as u8) << 3 | base as u8 & 7);
+        if base & 7 == 4 {
+            code.push(0x24);
+        }
+        code.extend(disp.to_le_bytes());
+        code
+    };
+    (0..2 + r.below(14))
+        .map(|_| match r.below(16) {
+            // cmp rax, rcx; add rdx, rdi; setb al; cmovz ecx, edx; adc eax, 1
+            0 => vec![0x48, 0x39, 0xc8],
+            1 => vec![0x48, 0x01, 0xfa],
+            2 => vec![0x0f, 0x92, 0xc0],
+            3 => vec![0x0f, 0x44, 0xca],
+            4 => vec![0x83, 0xd0, 1],
+            // push and pop of rax to rdi
+            5 | 6 if base == 4 => vec![0x50 | r.below(8) as u8],
+            7 if base == 4 => vec![0x58 | r.below(8) as u8],
+            // sub rsp, 24; add rsp, 24; lea rsp, [rsp + 16]
+            8 if base == 4 => {
+                [&[0x48, 0x83, 0xec, 24][..], &[0x48, 0x83, 0xc4, 24], &[0x48, 0x8d, 0x64, 0x24, 16]][r.below(3) as usize].to_vec()
+            }
+            // add rbx, 8 and lea rsi, [rsi + 1], which are a base's or not
+            8 => [&[0x48, 0x83, 0xc3, 8][..], &[0x48, 0x8d, 0x76, 1]][r.below(2) as usize].to_vec(),
+            // stac and clac
+            9 if s.cpl() == 0 && r.one_in(3) => vec![0x0f, 0x01, 0xca + r.below(2) as u8],
+            // Any instruction at all, off other registers most of the time: groups at the same time, and others' entries.
+            10 | 11 => instruction(r),
+            _ => access(r),
+        })
+        .collect()
 }
 
 /// Puts jumps, calls and returns between the instructions, most of them to instructions.
@@ -902,6 +1000,25 @@ fn programs_do_what_the_interpreter_does() {
 fn programs_with_jumps_do_what_the_interpreter_does() {
     let seen = programs(3, 8_000, 16, true);
     assert!(seen.linked > 1_000 && seen.requests > 200 && seen.known > 1_000, "{seen:?}");
+}
+
+/// One check for several accesses. Its groups end at pages that are missing, read-only or another's, and at others that are there.
+#[test]
+fn groups_of_accesses_do_what_the_interpreter_does() {
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
+    for n in 0..20_000u64 {
+        let mut r = Random(11 ^ n.wrapping_mul(0x2545_f491_4f6c_dd1d));
+        let place = PLACES[r.below(PLACES.len() as u64) as usize];
+        let mut start = state(&mut r, place);
+        let mut parts = grouped(&mut r, place, &mut start);
+        aimed(&mut r, &mut parts, start.rip, place.data..place.data + PAGES * 4096);
+        let fill = r.next();
+        compare(&mut cpu, &mut other, place, &parts, &start, fill, &mut r);
+    }
+    let unmade = cpu.area.unmade();
+    println!("{:?}, {unmade} left to the interpreter by a host fault", cpu.seen);
+    assert!(cpu.seen.covered > 20_000 && cpu.seen.alone > 2_000 && cpu.seen.alone_linked > 200, "{:?}", cpu.seen);
+    assert!(cpu.seen.faults > 5_000 && unmade > 500, "{:?}, {unmade}", cpu.seen);
 }
 
 /// Instructions that may write no flags at all, between a compare and what reads its flags.

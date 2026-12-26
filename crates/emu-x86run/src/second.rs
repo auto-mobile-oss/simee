@@ -1,7 +1,7 @@
 //! The second TLB: 4,096 entries in sets of 4, which the miss stub probes before it goes out to Rust.
 //!
-//! It is the one that knows: whatever is in a first table or a kept entry is in here too, so an
-//! invalidation looks only here and [`Area`](crate::Area) empties the few slots that copy what it drops.
+//! It is the one that knows: whatever is in a first table, a kept entry or a group's slot is in here too, so an
+//! invalidation looks only here and [`Area`](crate::Area) empties the few slots that copy what it drops ([`Gone`]).
 //!
 //! An entry is 32 bytes: the read tag, the write tag, the host page with [`flag`]s in its low bits, and a mask. A tag is
 //! the page's address with a *space* in its low 12 bits: a number that stands for a PCID until that PCID is
@@ -80,6 +80,18 @@ impl Slot {
     }
 }
 
+/// What was taken away here, and is to be taken from everything that was copied from it: `Area::gone`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use = "copies of it are still in the first tables, the kept entries and the groups' slots: `Area::gone`"]
+pub(crate) enum Gone {
+    Nothing,
+    /// An entry, or its write tag.
+    Entry(Slot),
+    /// Every write tag.
+    WriteTags,
+    Everything,
+}
+
 /// Spaces are 1 to 2,047.
 pub(crate) const SPACES: u16 = 1 << 11;
 
@@ -114,7 +126,8 @@ impl Second {
         let slots = Mapping::zeroed(SLOTS * size_of::<[u64; 4]>())?;
         let frames = Box::new([0; SLOTS]);
         let mut second = Second { slots, frames, pieces: Pieces::NONE, locals: Slots::NONE, local: 0, scattered: 0, turn: 0 };
-        second.clear();
+        // Nothing has a copy yet.
+        let _ = second.clear();
         Ok(second)
     }
 
@@ -170,11 +183,11 @@ impl Second {
         self.count(i, slot, 1);
     }
 
-    pub fn remove(&mut self, i: usize) {
-        if let Some(slot) = self.get(i) {
-            self.count(i, slot, -1);
-            self.store(i, EMPTY);
-        }
+    pub fn remove(&mut self, i: usize) -> Gone {
+        let Some(slot) = self.get(i) else { return Gone::Nothing };
+        self.count(i, slot, -1);
+        self.store(i, EMPTY);
+        Gone::Entry(slot)
     }
 
     fn count(&mut self, i: usize, s: Slot, by: i16) {
@@ -199,19 +212,21 @@ impl Second {
     }
 
     /// Takes the write tag of slot `i` away.
-    pub fn make_read_only(&mut self, i: usize) {
-        let mut slot = self.load(i);
-        slot.write = NO_WRITE;
-        slot.host &= !flag::WRITABLE;
-        self.store(i, slot);
+    pub fn make_read_only(&mut self, i: usize) -> Gone {
+        let slot = self.load(i);
+        if !slot.has(flag::WRITABLE) {
+            return Gone::Nothing;
+        }
+        self.store(i, Slot { write: NO_WRITE, host: slot.host & !flag::WRITABLE, ..slot });
+        Gone::Entry(slot)
     }
 
-    pub fn make_all_read_only(&mut self) {
+    pub fn make_all_read_only(&mut self) -> Gone {
         for i in 0..SLOTS {
-            if self.load(i).has(flag::WRITABLE) {
-                self.make_read_only(i);
-            }
+            // Each is a part of what this answers.
+            let _ = self.make_read_only(i);
         }
+        Gone::WriteTags
     }
 
     /// The writable slots for the physical page at `frame`, from slot `from` on.
@@ -233,12 +248,13 @@ impl Second {
         None
     }
 
-    pub fn clear(&mut self) {
+    pub fn clear(&mut self) -> Gone {
         for i in 0..SLOTS {
             self.store(i, EMPTY);
         }
         self.pieces = Pieces::NONE;
         (self.locals, self.local) = (Slots::NONE, 0);
         self.scattered = 0;
+        Gone::Everything
     }
 }

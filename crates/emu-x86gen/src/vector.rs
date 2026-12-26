@@ -157,6 +157,7 @@ impl Gen<'_> {
         let Some((place, access)) = d.shape.memory else { return };
         let from = self.check(place, access);
         self.before(d);
+        self.free_flags();
         self.touch();
         self.asm.load(SCRATCH2, from, 4);
         self.flags.lose();

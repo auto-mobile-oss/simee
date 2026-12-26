@@ -18,7 +18,7 @@ use emu_x86walk::tlb::{Entry, Flush};
 
 use crate::code::Mark;
 use crate::held::{CodePages, JUMPS_IN_LINE, Owners, page_size};
-use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
+use crate::second::{Gone, PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
 use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
 
@@ -268,6 +268,8 @@ pub struct Area {
     /// The [`Memory`] the entries' host pages come from; 0 before there are any.
     memory: u64,
     pub(crate) resume: Option<Resume>,
+    /// See [`Area::unmade`].
+    pub(crate) unmade: u64,
     /// What [`Area::learn_calls`] last went by.
     calls: Option<[u64; 6]>,
     pub(crate) here: Box<fault::Here>,
@@ -330,6 +332,7 @@ impl Area {
             both: (1 << VIEWS) - 1,
             memory: 0,
             resume: None,
+            unmade: 0,
             calls: None,
             here: Box::new(here),
             code: 0,
@@ -503,6 +506,7 @@ impl Area {
         self.clock += 1;
         // The process's stack page is in the shared part.
         self.empty_kept(1);
+        self.lose_differences(None);
         if changed {
             self.hide_local_kernel();
         }
@@ -646,6 +650,8 @@ impl Area {
         self.owners.0[self.view] = space;
         self.views[self.view].used = self.clock;
         self.empty_kept(1);
+        // The entries under the old space are still in the second table, where nothing finds them.
+        self.lose_differences(None);
     }
 
     fn drop_page(&mut self, va: u64, pcid: u16, global: bool) {
@@ -678,9 +684,47 @@ impl Area {
 
     /// Empties slot `i` of the second table and what the first tables and kept entries copied from it.
     fn drop_second(&mut self, i: usize) {
-        let Some(slot) = self.second.get(i) else { return };
-        self.second.remove(i);
-        self.drop_copies(slot);
+        let gone = self.second.remove(i);
+        self.gone(gone);
+    }
+
+    /// The one thing to do with what was taken out of the second table: takes it from all that was copied from there. A block that goes on
+    /// after this may have checked an access already for others that are still to come.
+    fn gone(&mut self, gone: Gone) {
+        match gone {
+            Gone::Nothing => {}
+            Gone::Entry(slot) => {
+                self.drop_copies(slot);
+                self.lose_differences(Some((slot.host & PAGE_MASK).wrapping_sub(slot.va())));
+            }
+            Gone::WriteTags => {
+                self.clear_tlb(self.view, area::KERNEL_TLB);
+                for view in 0..VIEWS {
+                    self.clear_tlb(view, area::USER_TLB);
+                    self.clear_both(view);
+                }
+                self.empty_kept(0);
+                self.empty_kept(1);
+                self.lose_differences(None);
+            }
+            // `renew_view` empties the current view, and the others before they are used again.
+            Gone::Everything => {
+                self.clear_tlb(self.view, area::KERNEL_TLB);
+                self.empty_kept(0);
+                self.empty_kept(1);
+                self.lose_differences(None);
+            }
+        }
+    }
+
+    /// Has the accesses that an earlier one of their block checked for fault on the host, where the difference between the two addresses is `which`:
+    /// another page's may be the same. All of them for `None`.
+    fn lose_differences(&mut self, which: Option<u64>) {
+        for slot in (0..area::GROUPS).map(|n| area::GROUP + 8 * n) {
+            if which.is_none_or(|d| d == self.get(slot)) {
+                self.put(slot, area::NOWHERE);
+            }
+        }
     }
 
     fn drop_copies(&mut self, slot: crate::second::Slot) {
@@ -725,25 +769,16 @@ impl Area {
     }
 
     fn take_all_write_tags(&mut self) {
-        self.second.make_all_read_only();
+        let gone = self.second.make_all_read_only();
         // What was copied from it comes back from there.
-        self.clear_tlb(self.view, area::KERNEL_TLB);
-        for view in 0..VIEWS {
-            self.clear_tlb(view, area::USER_TLB);
-            self.clear_both(view);
-        }
-        for which in 0..2 {
-            self.empty_kept(which);
-        }
+        self.gone(gone);
     }
 
     fn take_write_tags(&mut self, frame: u64) {
         let mut from = 0;
         while let Some(i) = self.second.writable(frame, from) {
-            if let Some(slot) = self.second.get(i) {
-                self.second.make_read_only(i);
-                self.drop_copies(slot);
-            }
+            let gone = self.second.make_read_only(i);
+            self.gone(gone);
             from = i + 1;
         }
     }
@@ -760,10 +795,9 @@ impl Area {
 
     /// Everything: both tables, kept entries, page numbers and jump caches, of every PCID.
     fn clear_tables(&mut self) {
-        self.second.clear();
-        self.clear_tlb(self.view, area::KERNEL_TLB);
+        let gone = self.second.clear();
+        self.gone(gone);
         self.clear_code(None);
-        self.empty_kept(0);
         self.spaces.fill(0);
         self.next_space = 1;
         self.owners = Owners::default();
@@ -809,6 +843,7 @@ impl Area {
         self.put(at, area::KEPT_EMPTY);
         self.put(at + 8, area::KEPT_EMPTY);
         self.put(at + 16, self.here.kept as u64);
+        self.put(at + 24, area::NOWHERE);
     }
 
     // ---- page numbers and jump caches. `None` is the kernel's tables, `Some` a view's.
@@ -1037,6 +1072,12 @@ impl Area {
     /// How often a TLB check of translated code failed.
     pub fn misses(&self) -> u64 {
         self.get(own::MISSES)
+    }
+
+    /// How often an access of translated code faulted on the host and was left to the interpreter: its page was taken away after an earlier access
+    /// of the block had checked for it, or it went through a kept entry that holds nothing, or its operand wasn't aligned.
+    pub fn unmade(&self) -> u64 {
+        self.unmade
     }
 
     /// How often its CPU serialized before it went into translated code.

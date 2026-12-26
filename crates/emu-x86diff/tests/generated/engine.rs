@@ -236,6 +236,8 @@ impl Generated {
     fn execute(&mut self, case: &Case) -> End {
         *self.area.state() = case.state(self.slot.at);
         let mut found: HashMap<Key, Block> = HashMap::new();
+        // A check for several accesses has failed, and the next block is the one for its place without any.
+        let mut alone = false;
         for _ in 0..10_000 {
             let s = self.area.registers().clone();
             let (insn, _, page) = match self.fetch(&s) {
@@ -256,7 +258,8 @@ impl Generated {
                     None => continue,
                 }
             }
-            let key = Key { pc: s.rip, frame: s.rip & !(PAGE - 1), mode: s.code_mode() };
+            let without = if std::mem::take(&mut alone) { CodeMode::ALONE } else { 0 };
+            let key = Key { pc: s.rip, frame: s.rip & !(PAGE - 1), mode: CodeMode(s.code_mode().0 | without) };
             let mut unit = Unit::default();
             if !found.contains_key(&key) && generate(HostCpu::default(), &offered(), &key, Some(1), &page, &mut unit).is_ok() {
                 self.code.write(self.next, &unit.code);
@@ -284,6 +287,7 @@ impl Generated {
                 self.area.insert(va, entry(va, 0, page), host, page.writable && page.dirty);
                 left = self.area.resume(&self.code, &self.memory, &self.table).expect("where the miss was");
             }
+            alone = matches!(left, Left::Alone { .. });
             if matches!(left, Left::Miss { .. } | Left::Interpret | Left::Exception(_)) {
                 let rip = self.area.registers().rip;
                 let (insn, bytes, _) = match self.fetch(&self.area.registers().clone()) {

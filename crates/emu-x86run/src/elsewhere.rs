@@ -132,6 +132,10 @@ impl Area {
         match self.never {}
     }
 
+    pub fn unmade(&self) -> u64 {
+        match self.never {}
+    }
+
     pub fn serialized(&self) -> Serialized {
         match self.never {}
     }

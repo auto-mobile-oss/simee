@@ -23,6 +23,8 @@ pub(crate) enum Go {
     Call,
     /// Where a call came back. The page may be another by now, even at the same address.
     Returned,
+    /// To the block for the same place without groups.
+    Alone,
 }
 
 impl Gen<'_> {
@@ -32,7 +34,7 @@ impl Gen<'_> {
         // The displacement's four bytes are zeros for now.
         let (opcode, len) = match how {
             Go::If(c) => (0x800f | u64::from(c) << 8, 2),
-            Go::Jump | Go::Returned => (0xe9, 1),
+            Go::Jump | Go::Returned | Go::Alone => (0xe9, 1),
             Go::Call => (0xe8, 1),
         };
         // A link is to a block of this one's mode. The one behind a returned call has looked.
@@ -42,7 +44,11 @@ impl Gen<'_> {
             return;
         }
         let same = how != Go::Returned && page_tag(target) == page_tag(self.key.pc);
-        let kind = if same { ExitKind::SamePage } else { ExitKind::OtherPage };
+        let kind = match how {
+            Go::Alone => ExitKind::Alone,
+            _ if same => ExitKind::SamePage,
+            _ => ExitKind::OtherPage,
+        };
         pad(&mut self.asm, len);
         self.asm.low(opcode, len as usize + 4);
         let number = self.exits.len() as u16;

@@ -4,7 +4,7 @@
 //! it builds and is tested on every host.
 //!
 //! [`generate`] translates 64-bit code: integer, SSE, MMX and x87 instructions. A block ends before an instruction it
-//! doesn't know, through [`area::stub::LEAVE`]. Not built yet: one check for several accesses (`group.rs`).
+//! doesn't know, through [`area::stub::LEAVE`].
 //!
 //! # The contract with the runtime
 //!
@@ -44,7 +44,7 @@
 //! | [`MISS`](area::stub::MISS) | `call` | linear address | [`area::access`] | with the host address |
 //! | [`POLL`](area::stub::POLL) | `call` | | | with everything as it was |
 //! | [`INTERPRET`](area::stub::INTERPRET) | `call` | | | never |
-//! | [`EXIT`](area::stub::EXIT) | `call` | the exit's number | guest address to go to | never |
+//! | [`EXIT`](area::stub::EXIT) | `call` | the exit's number, and [`ALONE_EXIT`] | guest address to go to | never |
 //! | [`X87`](area::stub::X87) | `call` | | | with everything as it was |
 //! | [`STRING`](area::stub::STRING) | `call` | the offset of the TLB | the access word of an element | see below |
 //! | [`COMPARE`](area::stub::COMPARE) | `call` | the offset of the TLB | the access word of an element | see below |
@@ -116,6 +116,13 @@
 //! - **An address that was checked is good until the next call of a stub**, whichever stub. Rust may have run, and
 //!   another vCPU may have been told that this one is done with the page. An instruction with two
 //!   memory operands makes its first access before it checks for the second, or checks again.
+//! - **One check may stand for several accesses** of a block, all off one register and in one page. The first checks for all, and puts
+//!   the host's address less the guest's in the area, at [`area::GROUP`] or beside the kept entry's page. The others take it from there,
+//!   each at its own instruction. It stays there over calls of stubs, so what takes the page's entry away puts [`area::NOWHERE`] in
+//!   its place, and an access that comes later faults on the host.
+//! - A group's check that fails calls `MISS` for the first access alone and is made again. If that fails too, the block leaves through an exit of
+//!   kind [`ExitKind::Alone`], to the block for the same place whose [`Key::mode`] has [`CodeMode::ALONE`]: there each access has its own check.
+//!   That block has no [`Unit::outer`]: only its own page leads to it.
 //! - **A locked access that crosses a cache line is the interpreter's**, which runs it with the other vCPUs stopped.
 //!   Generated code never makes one: on the host it would be a split lock.
 //! - When there is no translation, the runtime leaves the block with the state before the instruction.
@@ -158,7 +165,7 @@
 //! - It gives RIP (`Key::pc + guest`) and where the six flags are. The state has to be the one before
 //!   that guest instruction; it runs again from its start, by the interpreter or as a new block.
 //! - Points are needed where `MISS`, `POLL` or `INTERPRET` is called, at each access through the kept
-//!   entry, and at each host instruction that can raise #DE, #XM, #MF or a misaligned operand's #GP.
+//!   entry, at each that an earlier one has checked for, and at each host instruction that can raise #DE, #XM, #MF or a misaligned operand's #GP.
 //!   `EXIT`, `LEAVE` and `INDIRECT` need none: RIP is r11, and the flags are the host's. `X87` always comes back.
 //! - [`FlagsAt::Host`] means the host's flags as they are at the faulting instruction or at the `call`. After a
 //!   check has compared they are no longer the guest's.
@@ -239,6 +246,7 @@ use emu_x86cpu::{CodeMode, CodeSize};
 use emu_x86dec::{Fault, MAX_LEN, Mode, Model, Op, Reader};
 use flags::Flags;
 use flow::OutOfLine;
+use group::Plan;
 
 /// What a block is found by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -249,6 +257,9 @@ pub struct Key {
     pub frame: u64,
     pub mode: CodeMode,
 }
+
+/// With the exit's number in r10: one of kind [`ExitKind::Alone`].
+pub const ALONE_EXIT: u32 = 1 << 30;
 
 /// Host instructions the generator may use besides x86-64-v2, and what else is one choice for all blocks.
 #[derive(Clone, Copy, Debug, Default)]
@@ -298,6 +309,8 @@ pub enum ExitKind {
     OtherPage,
     Return,
     Indirect,
+    /// To the block for the same place without groups: the one whose [`Key::mode`] has [`CodeMode::ALONE`].
+    Alone,
 }
 
 /// The first instruction can't be translated: interpret it.
@@ -364,6 +377,8 @@ fn generate_any(
     out: &mut Unit,
     counts: &mut Counts,
 ) -> Result<(), Interpret> {
+    let alone = key.mode.has(CodeMode::ALONE);
+    let key = &Key { mode: key.mode.own(), ..*key };
     if key.mode.size() != CodeSize::Bits64 || key.mode.has(CodeMode::ALIGN) {
         return Err(Interpret);
     }
@@ -377,9 +392,13 @@ fn generate_any(
         }
     };
     let unknown = decode(host, model, key, code, most, &mut kept.block);
-    let Kept { block, cold } = kept;
+    let Kept { block, cold, mut plan } = kept;
+    plan.clear();
+    if !alone && beyond.is_none() {
+        plan.make(&block);
+    }
     if block.is_empty() || beyond.is_some() && block[0].insn.len() <= source.len() {
-        KEPT.set(Kept { block, cold });
+        KEPT.set(Kept { block, cold, plan });
         return Err(Interpret);
     }
     out.code.clear();
@@ -402,8 +421,10 @@ fn generate_any(
         x87: false,
         fenced: false,
         cold,
+        plan,
     };
     g.tally_block(&block);
+    g.plan.count(g.counts);
     if let Some(b) = beyond {
         g.goes_on(&b, block[0].insn.len() - source.len());
     }
@@ -432,10 +453,10 @@ fn generate_any(
     }
     g.counts.hot += u64::from(g.asm.here());
     g.mode = key.mode;
-    let outer = page.map(|number| g.outer(number));
+    let outer = page.filter(|_| !alone).map(|number| g.outer(number));
     g.finish();
     g.cold.clear();
-    KEPT.set(Kept { block, cold: g.cold });
+    KEPT.set(Kept { block, cold: g.cold, plan: g.plan });
     out.outer = outer;
     Ok(())
 }
@@ -445,10 +466,11 @@ fn generate_any(
 struct Kept {
     block: Vec<Decoded>,
     cold: Vec<OutOfLine>,
+    plan: Plan,
 }
 
 thread_local! {
-    static KEPT: Cell<Kept> = const { Cell::new(Kept { block: Vec::new(), cold: Vec::new() }) };
+    static KEPT: Cell<Kept> = const { Cell::new(Kept { block: Vec::new(), cold: Vec::new(), plan: Plan::NONE }) };
 }
 
 /// Whether the last `left` bytes of `source`, which no instruction is in, begin one that goes on in the next page.
@@ -522,6 +544,8 @@ struct Gen<'a> {
     /// The block has had an `lfence` or `mfence`.
     fenced: bool,
     cold: Vec<OutOfLine>,
+    /// Which accesses one check stands for.
+    plan: Plan,
 }
 
 impl Gen<'_> {
@@ -549,11 +573,17 @@ pub mod area {
     pub const REQUEST: usize = 0x400;
     /// 16 bits: the flags as `lahf` and `seto al` leave them in AX.
     pub const SAVED_FLAGS: usize = 0x808;
-    /// Six words of 8 bytes for the generator's own use inside a block.
+    /// Two words of 8 bytes for the generator's own use inside a block.
     pub const SPILL: usize = 0x810;
-    pub const SPILL_WORDS: usize = 6;
-    /// The kept TLB entry for the stack: the kernel's and the user's. The tag is at 0 and the host
-    /// page at 16.
+    pub const SPILL_WORDS: usize = 2;
+    /// The host's address less the guest's, for the accesses that an earlier one of their block has checked for: a word for each of up to
+    /// [`GROUPS`] registers at a time. The block fills one before it reads it. The runtime puts [`NOWHERE`] there when the page's entry goes.
+    pub const GROUP: usize = 0x820;
+    pub const GROUPS: usize = 4;
+    /// Added to any canonical address this gives one that isn't, so that the access faults on the host.
+    pub const NOWHERE: u64 = 1 << 62;
+    /// The kept TLB entry for the stack: the kernel's and the user's. The tag is at 0, the host
+    /// page at 16, and at 24 what [`GROUP`] is for the others.
     pub const STACK_ENTRY: [usize; 2] = [0x840, 0x860];
     /// The tag of a kept entry that holds nothing.
     pub const KEPT_EMPTY: u64 = 1 << 63;

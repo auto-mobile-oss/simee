@@ -59,8 +59,11 @@ fn tables(area: &Area) -> Tables {
     Tables { second, pages, jumps }
 }
 
+/// What a group's check left in a slot: for which page, whether it was one for writes, and the kinds of page it could reach.
+type Groups = [Option<(u64, bool, u64)>; area::GROUPS];
+
 /// What must hold between any two operations.
-fn check(area: &Area, now: &Tables) {
+fn check(area: &Area, now: &Tables, groups: &Groups) {
     let (mut local, mut near) = (0, Vec::new());
     for (i, slot) in now.second.iter().enumerate() {
         let is_local = slot.is_some_and(|s| s.has(flag::KERNEL) && !s.has(flag::GLOBAL));
@@ -104,8 +107,21 @@ fn check(area: &Area, now: &Tables) {
     }
     for (which, kind) in [flag::KERNEL, flag::USER].into_iter().enumerate() {
         let tag = area.get(area::STACK_ENTRY[which]);
+        let (host, difference) = (area.get(area::STACK_ENTRY[which] + 16), area.get(area::STACK_ENTRY[which] + 24));
         if tag != area::KEPT_EMPTY {
-            copied(tag, true, area.get(area::STACK_ENTRY[which] + 16), area.owners.0[area.view], kind);
+            copied(tag, true, host, area.owners.0[area.view], kind);
+            assert_eq!(difference, host.wrapping_sub(tag));
+        } else {
+            assert_eq!(difference, area::NOWHERE);
+        }
+    }
+    // An access that comes after any operation goes where an entry leads, or nowhere.
+    for (n, group) in groups.iter().enumerate() {
+        let difference = area.get(area::GROUP + 8 * n);
+        if let Some((va, write, kind)) = *group
+            && difference != area::NOWHERE
+        {
+            copied(va, write, difference.wrapping_add(va), area.owners.0[area.view], kind);
         }
     }
     for ((table, _), (page, _)) in &now.pages {
@@ -118,14 +134,15 @@ fn check(area: &Area, now: &Tables) {
     }
 }
 
-/// What the miss stub does for an access that `user` code makes, or the kernel's with `both` kinds of page in reach.
-fn miss(area: &mut Area, va: u64, user: bool, both: bool, kept: bool) {
+/// What the miss stub does for an access that `user` code makes, or the kernel's with `both` kinds of page in reach. The entry's page, if
+/// there is one, whether it may be written, and the host's page less the guest's.
+fn miss(area: &mut Area, va: u64, user: bool, both: bool, kept: bool) -> Option<(u64, bool, u64)> {
     let space = area.spaces[usize::from(area.pcid)];
     let set = set_of(va, space);
     let slot = (set * WAYS..(set + 1) * WAYS)
         .filter_map(|i| area.second.get(i))
         .find(|s| s.va() == va & PAGE_MASK && (s.has(flag::GLOBAL) || s.space() == space));
-    let Some(s) = slot.filter(|s| both || s.has(flag::USER) == user) else { return };
+    let s = slot.filter(|s| both || s.has(flag::USER) == user)?;
     let table = if both { area::BOTH_TLB } else { [area::KERNEL_TLB, area::USER_TLB][usize::from(user)] };
     let offset = tlb_offset(va, TLB_MASK);
     let at = table + offset as usize;
@@ -141,7 +158,9 @@ fn miss(area: &mut Area, va: u64, user: bool, both: bool, kept: bool) {
         area.put(at, s.va());
         area.put(at + 8, s.va());
         area.put(at + 16, s.host & PAGE_MASK);
+        area.put(at + 24, (s.host & PAGE_MASK).wrapping_sub(s.va()));
     }
+    Some((s.va(), writable, (s.host & PAGE_MASK).wrapping_sub(s.va())))
 }
 
 /// The addresses are few, so that they meet: neighbors in small, large and huge pages, both ends of the address space, and pages that
@@ -173,8 +192,11 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
     // As after a run: jumps are kept only for one code memory.
     (area.code, area.here.code) = (1, 0..1 << 32);
     let mut last = address(&mut r);
+    let mut groups = [None; area::GROUPS];
     for step in 0..times {
         let before = tables(&area);
+        let differences = |area: &Area| std::array::from_fn::<u64, { area::GROUPS }, _>(|n| area.get(area::GROUP + 8 * n));
+        let slots = differences(&area);
         let mut then = before.clone();
         let va = if r.one_in(3) { last } else { address(&mut r) };
         last = va;
@@ -325,7 +347,12 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                     let va = address(&mut r);
                     let user = r.one_in(2);
                     let (both, kept) = (!user && r.one_in(3), r.one_in(3));
-                    miss(&mut area, va, user, both, kept);
+                    if let Some((va, writable, difference)) = miss(&mut area, va, user, both, kept) {
+                        let n = r.next(area::GROUPS as u64) as usize;
+                        area.put(area::GROUP + 8 * n, difference);
+                        let kind = if both { flag::KERNEL | flag::USER } else { [flag::KERNEL, flag::USER][usize::from(user)] };
+                        groups[n] = Some((va, writable && r.one_in(2), kind));
+                    }
                 }
                 ("misses", nothing())
             }
@@ -361,7 +388,13 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
             assert!(now.pages == then.pages, "step {step}, {what} {va:#x}: other pages than the model's");
             assert!(now.jumps == then.jumps, "step {step}, {what} {va:#x}: other jumps than the model's");
         }
-        check(&area, &now);
+        check(&area, &now, &groups);
+        if what != "misses" {
+            for (was, is) in slots.into_iter().zip(differences(&area)).filter(|(was, _)| *was != area::NOWHERE) {
+                assert!(is == was || is == area::NOWHERE);
+                *dropped.entry((what, if is == was { "group kept" } else { "group" })).or_default() += 1;
+            }
+        }
     }
 }
 
@@ -376,7 +409,11 @@ fn an_area_drops_what_a_plain_model_drops() {
     let page = kinds.map(|kind| ("flush a page", kind));
     let others = [("flush a PCID", "small entry"), ("flush a PCID", "small page"), ("flush a PCID", "jump")];
     let orders = [("write tags", "entry"), ("forget", "jump"), ("other code", "page"), ("other memory", "entry")];
-    for what in page.chain(others).chain(orders) {
+    // Whatever takes an entry takes the groups that used it, and most of the others go on.
+    let groups =
+        ["insert", "flush a page", "flush a PCID", "flush all", "take write tags", "select", "other memory"].map(|what| (what, "group"));
+    let kept = ["insert", "flush a page", "take write tags"].map(|what| (what, "group kept"));
+    for what in page.chain(others).chain(orders).chain(groups).chain(kept) {
         assert!(dropped.get(&what).is_some_and(|n| *n >= 10), "{what:?} hardly happened: {dropped:?}");
     }
 }
@@ -392,10 +429,10 @@ fn another_process_finds_nothing_of_the_kernels_that_is_not_global() {
             let page =
                 Page { frame: i << 12, size: Size::Small, writable: true, user: false, no_execute: false, global: i == 7, dirty: true };
             area.insert(va, Entry { base: va, pcid: 1, page }, HostPage { address: 1 << 40, stamp: 1 }, true);
-            miss(&mut area, va, false, false, true);
+            assert!(miss(&mut area, va, false, false, true).is_some());
         }
         area.select(2);
-        check(&area, &tables(&area));
+        check(&area, &tables(&area), &Groups::default());
         let left = (0..area::TLB_ENTRIES as usize).filter(|i| area.get(area::KERNEL_TLB + 32 * i) == KERNEL | (*i as u64) << 12).count();
         assert_eq!(left, usize::from(pages == 1 + u64::from(MOST_LOCALS)), "{pages}");
         assert_eq!(area.get(area::STACK_ENTRY[0]), area::KEPT_EMPTY);

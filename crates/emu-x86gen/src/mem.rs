@@ -18,6 +18,13 @@
 //! have no index to compute: an address known now has its slot built in, and one off rsp uses the entry
 //! kept for the stack. An access through that entry can fault on the host ([`crate`], "The kept stack
 //! entry"), so it gets a point of its own ([`Gen::touch`]).
+//!
+//! Where one check stands for several accesses (`group.rs`), the first has the check, for all of their bytes, and the others are
+//!
+//! ```text
+//! mov r10, gs:[SLOT]          ; the host's address less the guest's
+//! mov rax, [r10 + base + disp]
+//! ```
 
 use emu_x86cpu::{CodeMode, offset};
 use emu_x86dec::{Mem, Reg};
@@ -25,6 +32,8 @@ use emu_x86math::{ENTRY, INDEX_SHIFT, PAGE, page_tag, tlb_offset};
 
 use crate::emit::{A, Address, Alu, Asm, Bytes, NE, Opcode, Rm};
 use crate::flow::Cold;
+use crate::group::{Group, Part};
+use crate::link::Go;
 use crate::regs::{Home, RBP, RSP, SCRATCH, SCRATCH2, STACK, home};
 use crate::{Gen, Tally, area};
 
@@ -34,6 +43,8 @@ pub(crate) const MASK: u32 = (area::TLB_ENTRIES - 1) * ENTRY;
 const READ_TAG: usize = 0;
 const WRITE_TAG: usize = 8;
 const HOST_PAGE: usize = 16;
+/// Only in the entries kept for the stack: the host page less the guest's.
+const DIFFERENCE: usize = 24;
 
 /// What an instruction does to its memory operand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +133,24 @@ impl Place {
             Place::Other(s) => Place::Bit(s, number, size),
             Place::Bit(..) => return None,
         })
+    }
+
+    /// The register and the distance from it, for an address with nothing else.
+    pub fn simple(self) -> Option<(u8, i32)> {
+        match self {
+            Place::Stack(disp) => Some((RSP, disp)),
+            Place::Other(s) => s.simple(),
+            Place::Fixed(_) | Place::Bit(..) => None,
+        }
+    }
+
+    /// The same with another distance.
+    fn with(self, disp: i32) -> Place {
+        match self {
+            Place::Stack(_) => Place::Stack(disp),
+            Place::Other(s) => Place::Other(Sum { disp, ..s }),
+            other => other,
+        }
     }
 
     /// Puts the address in [`SCRATCH`]. Leaves the flags but for [`Place::Bit`], and changes [`SCRATCH2`].
@@ -223,10 +252,46 @@ pub(crate) struct Miss {
     access: Access,
 }
 
+/// A group's check that failed, out of line.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GroupMiss {
+    /// As for a [`Miss`], but `done` is where [`SCRATCH`] has the address of the group's first byte.
+    at: u32,
+    done: u32,
+    place: Place,
+    access: Access,
+    /// The group's first byte.
+    low: Place,
+    span: Span,
+}
+
+/// What a check lets through: so many bytes from the address on, in one page.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    len: u32,
+    write: bool,
+}
+
+impl From<Access> for Span {
+    fn from(a: Access) -> Span {
+        Span { len: a.size.into(), write: a.write }
+    }
+}
+
 impl Gen<'_> {
     /// Checks an access and returns its operand on the host. Before anything of the instruction has
-    /// changed the guest's state. Changes both scratch registers and the host's flags.
+    /// changed the guest's state. Changes both scratch registers and the host's flags, unless an earlier access has checked for it: then
+    /// the flags stay.
     pub fn check(&mut self, place: Place, access: Access) -> Rm {
+        match self.plan.part(self.guest, place, access) {
+            // The way out of a group is an exit: to a block in the same mode, and not between an `sti` and the end of the next instruction.
+            Part::First(group) if !self.held && self.mode == self.key.mode => {
+                self.plan.made(group);
+                return self.check_for_all(place, access, group);
+            }
+            Part::Covered(slot) => return self.covered(place, slot),
+            _ => {}
+        }
         self.kept = matches!(place, Place::Stack(_));
         self.tally(
             match place {
@@ -242,84 +307,16 @@ impl Gen<'_> {
             self.flags.recorded(&mut self.asm, self.counts);
         }
         self.flags.clobber(self.kept || matches!(place, Place::Bit(..)), &mut self.asm, self.counts);
-        let tag = if access.write { WRITE_TAG } else { READ_TAG };
-        let limit = PAGE as u32 - u32::from(access.size);
         let (at, operand) = match place {
-            Place::Stack(_) => {
-                self.counts.stack += 1;
-                place.address(&mut self.asm);
-                self.in_a_line(access);
-                let entry = area::STACK_ENTRY[usize::from(self.mode.cpl() == 3)] as u32;
-                // xor r10, gs:[entry]; cmp r10, limit; ja; add r10, gs:[entry + HOST_PAGE]
-                self.asm.template(
-                    [
-                        0x65, 0x4c, 0x33, 0x14, 0x25, 0, 0, 0, 0, 0x49, 0x81, 0xfa, 0, 0, 0, 0, 0x0f, 0x87, 0, 0, 0, 0, 0x65, 0x4c, 0x03,
-                        0x14, 0x25, 0, 0, 0, 0,
-                    ],
-                    [(5, entry), (12, limit), (27, entry + HOST_PAGE as u32)],
-                );
-                (self.asm.here() - 13, Rm::at(SCRATCH, 0))
-            }
             Place::Fixed(va) => {
                 self.counts.fixed += 1;
-                (self.fixed(va, tag), Rm::at(SCRATCH, (va % PAGE) as i32))
+                (self.fixed(va, if access.write { WRITE_TAG } else { READ_TAG }), Rm::at(SCRATCH, (va % PAGE) as i32))
             }
-            Place::Other(_) | Place::Bit(..) => {
-                self.counts.table += 1;
+            _ => {
+                *if self.kept { &mut self.counts.stack } else { &mut self.counts.table } += 1;
                 place.address(&mut self.asm);
                 self.in_a_line(access);
-                let table = self.table();
-                // mov r11, r10; shr r11, INDEX_SHIFT; and r11d, MASK; xor r10, gs:[r11 + tag]; cmp r10, limit; ja;
-                // add r10, gs:[r11 + page]
-                self.asm.template(
-                    [
-                        0x4d,
-                        0x89,
-                        0xd3,
-                        0x49,
-                        0xc1,
-                        0xeb,
-                        INDEX_SHIFT as u8,
-                        0x41,
-                        0x81,
-                        0xe3,
-                        0,
-                        0,
-                        0,
-                        0,
-                        0x65,
-                        0x4d,
-                        0x33,
-                        0x93,
-                        0,
-                        0,
-                        0,
-                        0,
-                        0x49,
-                        0x81,
-                        0xfa,
-                        0,
-                        0,
-                        0,
-                        0,
-                        0x0f,
-                        0x87,
-                        0,
-                        0,
-                        0,
-                        0,
-                        0x65,
-                        0x4d,
-                        0x03,
-                        0x93,
-                        0,
-                        0,
-                        0,
-                        0,
-                    ],
-                    [(10, MASK), (18, (table + tag) as u32), (25, limit), (39, (table + HOST_PAGE) as u32)],
-                );
-                (self.asm.here() - 12, Rm::at(SCRATCH, 0))
+                (self.passes(self.kept, access.into()), Rm::at(SCRATCH, 0))
             }
         };
         let miss = Miss { at, done: self.asm.here(), place, access };
@@ -328,6 +325,113 @@ impl Gen<'_> {
             self.flags.recorded(&mut self.asm, self.counts);
         }
         operand
+    }
+
+    /// The check of the address in [`SCRATCH`], which becomes the host's. `kept`: with the entry kept for the stack, and in the table
+    /// otherwise, which changes [`SCRATCH2`]. Returns where the displacement of the jump for a failure is.
+    fn passes(&mut self, kept: bool, span: Span) -> u32 {
+        let limit = PAGE as u32 - span.len;
+        if kept {
+            let entry = area::STACK_ENTRY[usize::from(self.mode.cpl() == 3)] as u32;
+            // xor r10, gs:[entry]; cmp r10, limit; ja; add r10, gs:[entry + HOST_PAGE]
+            self.asm.template(
+                [
+                    0x65, 0x4c, 0x33, 0x14, 0x25, 0, 0, 0, 0, 0x49, 0x81, 0xfa, 0, 0, 0, 0, 0x0f, 0x87, 0, 0, 0, 0, 0x65, 0x4c, 0x03, 0x14,
+                    0x25, 0, 0, 0, 0,
+                ],
+                [(5, entry), (12, limit), (27, entry + HOST_PAGE as u32)],
+            );
+            return self.asm.here() - 13;
+        }
+        let tag = if span.write { WRITE_TAG } else { READ_TAG };
+        let table = self.table();
+        // mov r11, r10; shr r11, INDEX_SHIFT; and r11d, MASK; xor r10, gs:[r11 + tag]; cmp r10, limit; ja;
+        // add r10, gs:[r11 + page]
+        const SHIFT: u8 = INDEX_SHIFT as u8;
+        self.asm.template(
+            [
+                0x4d, 0x89, 0xd3, 0x49, 0xc1, 0xeb, SHIFT, 0x41, 0x81, 0xe3, 0, 0, 0, 0, 0x65, 0x4d, 0x33, 0x93, 0, 0, 0, 0, 0x49, 0x81,
+                0xfa, 0, 0, 0, 0, 0x0f, 0x87, 0, 0, 0, 0, 0x65, 0x4d, 0x03, 0x93, 0, 0, 0, 0,
+            ],
+            [(10, MASK), (18, (table + tag) as u32), (25, limit), (39, (table + HOST_PAGE) as u32)],
+        );
+        self.asm.here() - 12
+    }
+
+    /// The first access of a group: the check of all its bytes, and the difference between the host's addresses and the guest's for the
+    /// others.
+    fn check_for_all(&mut self, place: Place, access: Access, group: Group) -> Rm {
+        self.kept = matches!(place, Place::Stack(_));
+        self.tally(if self.kept { Tally::Stack } else { Tally::Table }, 1);
+        *if self.kept { &mut self.counts.stack } else { &mut self.counts.table } += 1;
+        self.flags.clobber(self.kept, &mut self.asm, self.counts);
+        let low = place.with(group.low);
+        let span = Span { len: (group.high - group.low) as u32, write: group.write };
+        low.address(&mut self.asm);
+        let at = self.passes(self.kept, span);
+        let done = self.asm.here();
+        self.out_of_line(Cold::Group(GroupMiss { at, done, place, access, low, span }));
+        if let Some(slot) = group.slot {
+            if group.low == 0 {
+                self.asm.mov(SCRATCH2, SCRATCH);
+            } else {
+                self.asm.lea(SCRATCH2, Address { base: Some(SCRATCH), index: None, disp: -group.low }, 8);
+            }
+            let base = match home(place.simple().map_or(RSP, |(base, _)| base)) {
+                Home::Host(r) => Rm::Reg(r),
+                Home::Area(m) => m,
+            };
+            self.asm.alu(Alu::Sub, SCRATCH2, base, 8);
+            self.asm.store(Rm::area(slot), SCRATCH2);
+        }
+        if self.kept {
+            self.flags.recorded(&mut self.asm, self.counts);
+        }
+        Rm::at(SCRATCH, place.simple().map_or(0, |(_, disp)| disp) - group.low)
+    }
+
+    /// An access that its group's first has checked for, whose difference is in `slot`, or in the entry kept for the stack. Somebody may
+    /// have taken that away since: then the access itself faults on the host.
+    fn covered(&mut self, place: Place, slot: Option<usize>) -> Rm {
+        self.kept = true;
+        self.tally(if slot.is_some() { Tally::Covered } else { Tally::StackCovered }, 1);
+        self.counts.covered += 1;
+        self.flags.recorded(&mut self.asm, self.counts);
+        let from = slot.unwrap_or(area::STACK_ENTRY[usize::from(self.mode.cpl() == 3)] + DIFFERENCE);
+        self.asm.load(SCRATCH, Rm::area(from), 8);
+        let (base, disp) = place.simple().expect("a group's accesses are off one register");
+        match home(base) {
+            // r10 is the base: with rbp or rsp in its place a fault would be #SS, which is another signal.
+            Home::Host(r) => Rm::Mem(Address { base: Some(SCRATCH), index: Some((r, 0)), disp }),
+            Home::Area(m) => {
+                self.asm.load(SCRATCH2, m, 8);
+                self.asm.lea(SCRATCH, Address { base: Some(SCRATCH), index: Some((SCRATCH2, 0)), disp }, 8);
+                Rm::at(SCRATCH, 0)
+            }
+        }
+    }
+
+    /// Out of line for a group. The first access gets its page as if it were alone, so that a fault is its own. If the group's check then
+    /// fails again, or its bytes are in two pages, the block for the same place without groups takes over.
+    pub fn group_missed(&mut self, m: &GroupMiss) {
+        self.asm.land(m.at);
+        let (kept, flags) = (matches!(m.place, Place::Stack(_)), self.flags);
+        m.low.address(&mut self.asm);
+        // and r10d, 4095; cmp r10d, limit; ja
+        self.asm.alu_imm(Alu::And, Rm::Reg(SCRATCH), PAGE as i32 - 1, 4);
+        self.asm.alu_imm(Alu::Cmp, Rm::Reg(SCRATCH), PAGE as i32 - m.span.len as i32, 4);
+        let crosses = self.asm.jcc(A);
+        self.recorded_point();
+        self.call_miss(m.place, m.access);
+        m.low.address(&mut self.asm);
+        let fails = self.passes(kept, m.span);
+        self.asm.jmp_back(m.done);
+        self.asm.land(crosses);
+        self.asm.land(fails);
+        self.flags = flags;
+        self.tally(Tally::GroupLeft, 1);
+        self.bring_back_uncounted();
+        self.exit(Go::Alone, self.key.pc.wrapping_add(self.guest.into()));
     }
 
     /// Leaves a locked access at the address in [`SCRATCH`] to the interpreter if it crosses into another cache line. One
@@ -354,7 +458,8 @@ impl Gen<'_> {
         self.interpret();
     }
 
-    /// Right before the host instruction that makes the access: through the kept entry it can fault.
+    /// Right before the host instruction that makes the access: through the kept entry it can fault, and so can one that isn't checked
+    /// itself.
     pub fn touch(&mut self) {
         if self.kept {
             self.point();
@@ -393,17 +498,21 @@ impl Gen<'_> {
     /// The call of `MISS`, which answers with the offset in the page and the host page. Its point is
     /// placed already.
     pub fn missed(&mut self, m: &Miss) {
-        m.place.address(&mut self.asm);
-        let kept = matches!(m.place, Place::Stack(_));
-        let word = area::access(self.mode, m.access.size.into(), m.access.write, kept);
-        self.asm.constant(SCRATCH2, word.into());
-        self.call(area::stub::MISS);
+        self.call_miss(m.place, m.access);
         if let Place::Fixed(_) = m.place {
             self.asm.mov(SCRATCH, SCRATCH2);
         } else {
             self.asm.lea(SCRATCH, Address { base: Some(SCRATCH), index: Some((SCRATCH2, 0)), disp: 0 }, 8);
         }
         self.asm.jmp_back(m.done);
+    }
+
+    fn call_miss(&mut self, place: Place, access: Access) {
+        place.address(&mut self.asm);
+        let kept = matches!(place, Place::Stack(_));
+        let word = area::access(self.mode, access.size.into(), access.write, kept);
+        self.asm.constant(SCRATCH2, word.into());
+        self.call(area::stub::MISS);
     }
 
     /// The jumps that come here.

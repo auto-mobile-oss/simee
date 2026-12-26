@@ -17,7 +17,7 @@ pub enum CodeSize {
 /// Two states with equal modes may run the same translation. What the mode leaves out, a block can't
 /// have built in: the TLB check covers CR0.WP, SMEP and the page tables, a block doesn't start with
 /// RFLAGS.TF or a hardware breakpoint on, and the interpreter runs what depends on anything else
-/// (IOPL, CR4.PCE, segment limits). Bits 12:0 are used.
+/// (IOPL, CR4.PCE, segment limits). Bits 12:0 and 14 are used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CodeMode(pub u32);
 
@@ -42,6 +42,13 @@ impl CodeMode {
     pub const NO_TSC: u32 = 1 << 11;
     /// CR4.FSGSBASE: without it `rdfsbase` and its kin are #UD.
     pub const FSGSBASE: u32 = 1 << 12;
+    /// No state has it: in the key of a block in which every access has its own TLB check (`emu_x86gen::ExitKind::Alone`).
+    pub const ALONE: u32 = 1 << 14;
+
+    /// The mode of the state that such a block runs in.
+    pub const fn own(self) -> CodeMode {
+        CodeMode(self.0 & !Self::ALONE)
+    }
 
     pub const fn size(self) -> CodeSize {
         match self.0 & Self::SIZE {

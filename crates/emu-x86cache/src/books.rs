@@ -208,13 +208,19 @@ impl Packed {
         self.place >> 24 << 12
     }
 
+    /// What a block without groups has beside its state's mode ([`CodeMode::ALONE`]).
+    fn is_alone(self) -> bool {
+        self.place & u64::from(CodeMode::ALONE) != 0
+    }
+
+    /// The state's.
     fn mode(self) -> u64 {
-        self.place & 0xff_ffff
+        unpack(self).mode.own().0.into()
     }
 
     /// The virtual page, the physical page and the mode.
     fn page(self) -> (u64, u64) {
-        (self.pc >> 12, self.place)
+        (self.pc >> 12, self.place & !u64::from(CodeMode::ALONE))
     }
 }
 
@@ -370,7 +376,11 @@ impl Books {
         }
         let arrives = match was.kind {
             // The vCPU has this page, so it needs no check.
-            ExitKind::SamePage if from.key.page() == to.key.page() => Some(to.entry),
+            ExitKind::SamePage | ExitKind::Alone
+                if from.key.page() == to.key.page() && to.key.is_alone() == (was.kind == ExitKind::Alone) =>
+            {
+                Some(to.entry)
+            }
             // No exit changes the mode: the interpreter does that.
             ExitKind::OtherPage if from.key.mode() == to.key.mode() => to.outer,
             _ => None,

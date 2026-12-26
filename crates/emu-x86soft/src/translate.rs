@@ -206,6 +206,8 @@ pub(crate) struct Ahead {
     from: Option<(BlockId, u16)>,
     /// Links to blocks that are too new for one, and how often each was taken.
     links: Vec<(Link, u32)>,
+    /// Where a check for several accesses failed: the block without any goes on there.
+    alone: Option<u64>,
     /// It left for want of a block, so the area has no way to the next one.
     missed: bool,
     /// The last instruction was the interpreter's. Those come in runs, so the next one's name is looked up before a block's.
@@ -346,6 +348,7 @@ impl Vcpu<'_> {
                 Left::Interpret => ("for the interpreter", Why::Asked),
                 Left::NoBlock { from: Some(_) } => ("at an exit without a link", Why::default()),
                 Left::NoBlock { from: None } => ("at an address the jump cache doesn't have", Why::default()),
+                Left::Alone { .. } => ("for the block without groups", Why::default()),
                 Left::Request => ("for a request", Why::default()),
                 Left::Exception(_) => ("at an exception", Why::default()),
             };
@@ -362,9 +365,19 @@ impl Vcpu<'_> {
                 (self.ahead.from, self.ahead.missed) = (from, true);
                 Ok(())
             }
+            Left::Alone { from } => {
+                self.ahead.from = from;
+                self.without_groups()
+            }
             Left::Request => Ok(()),
             Left::Exception(e) => deliver(self.regs.get_mut(), &mut self.bus, Event::Exception(e)),
         }
+    }
+
+    /// The next block is the one for RIP in which each access has its own check. No jump finds that one, so it is found by the exit or here.
+    fn without_groups(&mut self) -> Result<(), Stop> {
+        self.ahead.alone = Some(self.regs.get().rip);
+        Ok(())
     }
 
     fn start(&mut self, code: Code<'_>, block: Block) -> Left {
@@ -455,6 +468,7 @@ impl Vcpu<'_> {
         match left {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
             Left::Exception(e) => deliver(self.regs.get_mut(), &mut self.bus, Event::Exception(e)),
+            Left::Alone { .. } => self.without_groups(),
             Left::NoBlock { .. } | Left::Request => Ok(()),
         }
     }
@@ -522,6 +536,8 @@ impl Vcpu<'_> {
         }
         let page = self.bus.code_page(s, s.rip)?;
         let at = physical(page, s.rip);
+        let alone = self.ahead.alone.take() == Some(s.rip);
+        let mode = if alone { CodeMode(mode.0 | CodeMode::ALONE) } else { mode };
         let key = Key { pc: s.rip, frame: at & !(PAGE - 1), mode };
         Some(Place { key, entry: entry(s.rip, current_pcid(s.cr3, s.cr4), page) })
     }
@@ -641,6 +657,7 @@ impl Vcpu<'_> {
     /// The interpreter's instruction, and then what it changed in the area.
     fn interpret(&mut self) -> Result<(), Stop> {
         (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
+        self.ahead.alone = None;
         self.instruction()
     }
 }

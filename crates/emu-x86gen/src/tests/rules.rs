@@ -25,6 +25,38 @@ struct Allowed {
     page: bool,
 }
 
+/// Where a guest register is on the host.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Base {
+    Host(Register),
+    /// In the area, at this offset.
+    Area(usize),
+}
+
+/// What a register or a slot has of a group's check: the host's address less the guest register's value and `off`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Difference {
+    base: Option<Base>,
+    off: i64,
+    /// The first byte that was checked, from the register on.
+    low: i64,
+    allowed: Allowed,
+}
+
+/// Follows the differences that a group's first access leaves for the others, through the code in line.
+#[derive(Default)]
+struct Groups {
+    r10: Option<Difference>,
+    r11: Option<Difference>,
+    slots: BTreeMap<usize, Difference>,
+    /// Guest register r11 was loaded from.
+    loaded: Option<Base>,
+    /// The address in r10 as `lea` made it, from rsp.
+    from_stack: Option<i64>,
+    /// How many accesses had no check of their own.
+    covered: u32,
+}
+
 fn writes(a: OpAccess) -> bool {
     matches!(a, OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite)
 }
@@ -37,8 +69,104 @@ fn area_word(i: &Instruction) -> Option<usize> {
         .map(|()| i.memory_displacement32() as usize)
 }
 
-/// Panics with the block when a rule is broken.
-pub fn check(unit: &Unit, key: &Key) {
+impl Groups {
+    /// Before the instruction's own effects are known to be allowed: what an access through a difference may reach.
+    fn reaches(&mut self, i: &Instruction, size: u64, write: bool) -> bool {
+        let Some(d) = self.r10 else { return false };
+        let index = (i.memory_index() != Register::None).then(|| Base::Host(i.memory_index().full_register()));
+        // The register is added by the access, or was before.
+        if index != d.base || i.memory_index_scale() != 1 && index.is_some() {
+            return false;
+        }
+        let at = d.off + i.memory_displacement64() as i64;
+        self.covered += 1;
+        at >= d.low && at + size as i64 <= d.low + d.allowed.size as i64 && (!write || d.allowed.write)
+    }
+
+    /// The instruction was made. `allowed`: what the check that ended with it has let through at r10.
+    fn step(&mut self, i: &Instruction, written: &[Register], allowed: Option<Allowed>) {
+        let word = area_word(i);
+        let stack = area::STACK_ENTRY.map(|e| e + 24);
+        let (to, by) = (i.op0_register(), i.memory_displacement64() as i64);
+        let (r10, r11) = (self.r10, self.r11);
+        let plain = i.memory_segment() != Register::GS && i.mnemonic() == Mnemonic::Lea;
+        let from_r10 = plain && i.memory_base() == Register::R10;
+        // rsp's own moves.
+        let moved = plain && to == Register::R13 && i.memory_base() == Register::R13 && i.memory_index() == Register::None;
+        if moved {
+            for d in self.slots.values_mut().filter(|d| d.base == Some(Base::Host(Register::R13))) {
+                (d.off, d.low) = (d.off - by, d.low - by);
+            }
+        }
+        for r in written.iter().filter(|_| !moved) {
+            self.slots.retain(|_, d| d.base != Some(Base::Host(*r)));
+        }
+        if i.op0_kind() == OpKind::Memory
+            && let Some(at) = word
+        {
+            self.slots.retain(|_, d| d.base != Some(Base::Area(at & !7)));
+        }
+        if written.contains(&Register::R10) {
+            let stacks = plain && i.memory_base() == Register::R13 && i.memory_index() == Register::None;
+            let was = self.from_stack.take();
+            self.r10 = match i.mnemonic() {
+                Mnemonic::Mov if to == Register::R10 && word.is_some() => word.and_then(|w| self.slots.get(&w)).copied(),
+                Mnemonic::Mov if i.op1_register() == Register::R13 => {
+                    self.from_stack = Some(0);
+                    None
+                }
+                Mnemonic::Lea if from_r10 && i.memory_index() == Register::R11 && self.loaded.is_some() => {
+                    r10.filter(|d| d.base == self.loaded).map(|d| Difference { base: None, off: d.off + by, ..d })
+                }
+                Mnemonic::Lea if stacks => {
+                    self.from_stack = Some(by);
+                    None
+                }
+                Mnemonic::Xor => {
+                    self.from_stack = was;
+                    None
+                }
+                // The last step of a check with the kept entry leaves the entry's difference to the others.
+                Mnemonic::Add if word.is_some_and(|w| area::STACK_ENTRY.contains(&(w & !31))) => {
+                    self.slots.retain(|w, _| !stack.contains(w));
+                    if let (Some(low), Some(allowed)) = (was, allowed) {
+                        let base = Some(Base::Host(Register::R13));
+                        self.slots.insert(word.expect("an entry") + 8, Difference { base, off: 0, low, allowed });
+                    }
+                    None
+                }
+                _ => None,
+            };
+        }
+        if written.contains(&Register::R11) {
+            self.loaded = None;
+            // From the first byte, of which `off` isn't known until the register is taken off.
+            let first = |low: i64| allowed.map(|allowed| Difference { base: None, off: 0, low, allowed });
+            self.r11 = match i.mnemonic() {
+                Mnemonic::Mov if i.op1_register() == Register::R10 => first(0),
+                Mnemonic::Lea if from_r10 && i.memory_index() == Register::None => first(-by),
+                Mnemonic::Sub => {
+                    let base = word.map_or(Base::Host(i.op1_register()), Base::Area);
+                    r11.filter(|d| d.base.is_none()).map(|d| Difference { base: Some(base), ..d })
+                }
+                Mnemonic::Mov if word.is_some() => {
+                    self.loaded = word.map(Base::Area);
+                    None
+                }
+                _ => None,
+            };
+        }
+        if let Some(at) = word.filter(|w| (area::GROUP..area::GROUP + 8 * area::GROUPS).contains(w))
+            && i.op0_kind() == OpKind::Memory
+        {
+            assert_eq!((i.mnemonic(), i.op1_register()), (Mnemonic::Mov, Register::R11), "a group's slot");
+            self.slots.insert(at, self.r11.filter(|d| d.base.is_some()).expect("a slot gets a difference"));
+        }
+    }
+}
+
+/// Panics with the block when a rule is broken. Returns how many accesses had no check of their own.
+pub fn check(unit: &Unit, key: &Key) -> u32 {
     let all: Vec<Instruction> = Decoder::with_ip(64, &unit.code, 0, DecoderOptions::NONE).into_iter().collect();
     let listing = || all.iter().map(|i| format!("{:#06x} {i:?}\n", i.ip())).collect::<String>();
     let starts: BTreeMap<u64, usize> = all.iter().enumerate().map(|(n, i)| (i.ip(), n)).collect();
@@ -56,10 +184,16 @@ pub fn check(unit: &Unit, key: &Key) {
         rule!(landing + 2 < all.len(), "exit {n} has no landing");
         let (target, number, call) = (&all[landing], &all[landing + 1], &all[landing + 2]);
         rule!(target.op0_register().full_register() == Register::R11 && target.immediate(1) == exit.target, "exit {n}'s target");
-        rule!(number.op0_register() == Register::R10D && number.immediate(1) == n as u64, "exit {n}'s number");
+        rule!(
+            number.op0_register() == Register::R10D
+                && number.immediate(1) == n as u64 | if exit.kind == ExitKind::Alone { ALONE_EXIT.into() } else { 0 },
+            "exit {n}'s number"
+        );
         rule!(call.mnemonic() == Mnemonic::Call && area_word(call) == Some(area::stub::EXIT), "exit {n}'s call");
         let same = exit.target & !4095 == key.pc & !4095;
         rule!(same || exit.kind == ExitKind::OtherPage, "exit {n} leaves the page");
+        let alone = key.mode.has(CodeMode::ALONE);
+        rule!(exit.kind != ExitKind::Alone || !alone, "exit {n} goes from a block without groups to itself");
     }
 
     // No loop without a poll: every way on without one goes up in the page. Not the one behind a returned call: the
@@ -69,7 +203,7 @@ pub fn check(unit: &Unit, key: &Key) {
         let before = all.iter().take_while(|i| i.next_ip() < u64::from(exit.at) + 4).filter(|i| i.mnemonic() != Mnemonic::Nop).last();
         let returned = before.and_then(area_word) == Some(area::SPILL);
         let up = exit.target > key.pc && exit.target & !4095 == key.pc & !4095;
-        rule!(polls || returned || up, "exit {n} needs a poll");
+        rule!(polls || returned || up || exit.kind == ExitKind::Alone, "exit {n} needs a poll");
     }
 
     // Points, in order.
@@ -81,6 +215,7 @@ pub fn check(unit: &Unit, key: &Key) {
     let mut limit = 0;
     // What the address in r10 was found to be a multiple of.
     let mut aligned = 1;
+    let mut groups = Groups::default();
     // The accesses that came with a way out of line, by where it comes back.
     let mut back: BTreeMap<u64, Allowed> = BTreeMap::new();
     let mut own: BTreeSet<usize> = [10, 11, 13].map(|r| area::STATE + emu_x86cpu::offset::GPR + 8 * r).into();
@@ -185,12 +320,19 @@ pub fn check(unit: &Unit, key: &Key) {
                 }
                 continue;
             }
-            rule!(m.base() == Register::R10 && m.index() == Register::None, "guest memory by another way at {:#x}", i.ip());
+            rule!(m.base() == Register::R10, "guest memory by another way at {:#x}", i.ip());
             let size = m.memory_size().size() as u64;
+            if groups.r10.is_some() {
+                rule!(groups.reaches(i, size, writes(m.access())), "an access its group's check didn't allow at {:#x}", i.ip());
+                rule!(!i.has_lock_prefix(), "a lock that wasn't looked at at {:#x}", i.ip());
+                rule!(unit.points.iter().any(|p| u64::from(p.host) == i.ip()), "no point for the covered access at {:#x}", i.ip());
+                continue;
+            }
+            rule!(m.index() == Register::None, "guest memory by another way at {:#x}", i.ip());
             let ok = match allowed {
                 None => false,
                 Some(a) if a.page => (!writes(m.access()) || a.write) && at as u64 + size <= 4096,
-                Some(a) => (!writes(m.access()) || a.write) && at == 0 && size <= a.size,
+                Some(a) => (!writes(m.access()) || a.write) && at as u64 + size <= a.size,
             };
             let locked = i.has_lock_prefix() || i.mnemonic() == Mnemonic::Xchg;
             let whole = if allowed.is_some_and(|a| a.page) { at as u64 % 64 + size <= 64 } else { size == 16 || aligned >= size };
@@ -232,6 +374,9 @@ pub fn check(unit: &Unit, key: &Key) {
             }
             _ => {}
         }
+        let changed: Vec<Register> =
+            used.used_registers().iter().filter(|r| writes(r.access())).map(|r| r.register().full_register()).collect();
+        groups.step(i, &changed, allowed);
         if allowed.is_some() && i.memory_base() == Register::R10 {
             // An access through the kept entry has a point at itself.
             let through = all.iter().take_while(|b| b.ip() < i.ip()).filter(|b| b.op0_register() == Register::R10).last();
@@ -240,6 +385,7 @@ pub fn check(unit: &Unit, key: &Key) {
         }
     }
     rule!(ends, "it runs off its end");
+    groups.covered
 }
 
 /// Follows the host's flags through the block: wherever the generator relies on them for the guest's, no way there has

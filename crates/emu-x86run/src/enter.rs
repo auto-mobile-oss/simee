@@ -9,7 +9,7 @@ use std::ffi::c_void;
 
 use emu_x86cache::Block;
 use emu_x86cpu::{CpuState, Msrs, offset, rflags, seg};
-use emu_x86gen::area;
+use emu_x86gen::{ALONE_EXIT, area};
 use emu_x86walk::{Access, By, Operation};
 
 use crate::area::{Area, Resume, own};
@@ -28,7 +28,7 @@ pub(crate) mod reason {
     pub const INDIRECT_POLL: u32 = 6;
     /// An exception of the host's CPU.
     pub const FAULT: u32 = 7;
-    /// An access through a kept entry that holds nothing.
+    /// An access through a kept entry that holds nothing, or by a difference that was taken away, or to a misaligned operand.
     pub const KEPT: u32 = 8;
     /// The interpreter's turn, at the address in r11.
     pub const LEAVE: u32 = 9;
@@ -258,6 +258,10 @@ std::arch::global_asm!(
     "mov gs:[{STACK_KERNEL}], rsi",
     "mov gs:[{STACK_KERNEL} + 8], rsi",
     "mov gs:[{STACK_KERNEL} + 16], rcx",
+    // For the accesses that one through the entry checks for: the host's page less the guest's.
+    "mov rdx, rcx",
+    "sub rdx, rsi",
+    "mov gs:[{STACK_KERNEL} + 24], rdx",
     "jmp 50b",
     "61:",
     "test r11d, {ACCESS_KERNEL}",
@@ -265,6 +269,9 @@ std::arch::global_asm!(
     "mov gs:[{STACK_USER}], rsi",
     "mov gs:[{STACK_USER} + 8], rsi",
     "mov gs:[{STACK_USER} + 16], rcx",
+    "mov rdx, rcx",
+    "sub rdx, rsi",
+    "mov gs:[{STACK_USER} + 24], rdx",
     "jmp 50b",
     "80:",
     "mov dword ptr gs:[{REASON}], {INTERPRET}",
@@ -1019,7 +1026,7 @@ impl Area {
             reason::EXIT => {
                 jump(self);
                 let from = code.offset(site - 1).and_then(|o| blocks.block(o)).map(|id| (id, r10 as u16));
-                return Left::NoBlock { from };
+                return if r10 as u32 & ALONE_EXIT != 0 { Left::Alone { from } } else { Left::NoBlock { from } };
             }
             reason::INDIRECT => {
                 jump(self);
@@ -1051,6 +1058,10 @@ impl Area {
                 Left::Miss { va, access }
             }
             reason::POLL => Left::Request,
+            reason::KEPT => {
+                self.unmade += 1;
+                Left::Interpret
+            }
             reason::FAULT => Left::Exception(fault::exception(self.get(own::TRAP), self.registers())),
             _ => Left::Interpret,
         }
