@@ -749,9 +749,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "install",
         "null|object",
     ),
-    ("uninstall", "null | {already?: boolean, data_kept?: boolean, unparked?: boolean, warning?: string}"),
+    ("uninstall", "null | {already?: boolean, data_kept?: boolean, unparked?: boolean, warning?: string, backend_used?: string, fallback_reason?: string}"),
     ("launch", "{pid: number|null, activity?: string, backend_used?: string, fallback_reason?: string}"),
-    ("terminate", "null | {already?: boolean, unparked?: boolean, warning?: string}"),
+    ("terminate", "null | {already?: boolean, unparked?: boolean, warning?: string, backend_used?: string, fallback_reason?: string}"),
     (
         "app_state",
         r#"{bundle_id: string, state: "foreground"|"background"|"suspended"|"terminated", running: boolean, pid: number|null,

@@ -282,6 +282,10 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `open_url` | n/a | n/a | CoreSimulator's `openURL:` | `simctl openurl` |
 | `status_bar` | n/a | n/a | CoreSimulator's `overrideStatusBar...` calls and `currentStatusBarOverrides...` | `simctl status_bar override` and `list`; no Wi-Fi mode `not-supported` |
 | `clear_status_bar` | n/a | n/a | CoreSimulator's `clearStatusBarOverrides:` | `simctl status_bar clear` |
+| `install` (iOS) | n/a | n/a | CoreSimulator's `installApplication:withOptions:` | `simctl install` |
+| `uninstall` | n/a | n/a | CoreSimulator's `uninstallApplication:withOptions:` | `simctl uninstall`; whether the app is there is read from `simctl listapps` |
+| `launch` (iOS) | n/a | n/a | CoreSimulator's `launchApplicationWithID:options:` | `simctl launch`, the environment as `SIMCTL_CHILD_` variables |
+| `terminate` | n/a | n/a | CoreSimulator's `terminateApplicationWithID:` | `simctl terminate` |
 | `notifications` | simee's guest agent dumping the notification service through its binder (API 30+), no adb shell | `adb shell dumpsys notification --noredact`, the `Notification List:` read into one notification type | Notification Center, opened with simee's input and read by `observe`'s helper | missing (simctl lists no notifications) |
 | `notification` | the list as `notifications`; the shade through `observe`'s UI reader (`global_action`, `act`) | the list as `notifications`; the shade opened with `cmd statusbar`, read by `uiautomator dump` and driven by `input` | Notification Center through `observe`'s helper and simee's HID | missing (simctl has no input) |
 | `notification_post` | the guest agent running the notification service's `post` shell command through its binder (API 30+), read back from the dump by tag; a `picture` is pushed over adb first | `adb shell cmd notification post [-S bigpicture --picture file://…] [-t title] <tag> <text>`, read back from `dumpsys notification` (`cmd` exits 0 on failure) | n/a | n/a |

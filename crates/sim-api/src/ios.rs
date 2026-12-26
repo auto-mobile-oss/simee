@@ -59,6 +59,7 @@ mod resources;
 mod rows;
 mod shake;
 mod siri;
+mod stock_apps;
 mod stock_settings;
 mod stock_tools;
 mod text;
@@ -6576,91 +6577,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 },
             ),
         ),
-        "install" => {
-            crate::backend::refuse_on_bypass("install", p, "on iOS")?;
-            for key in
-                ["paths", "downgrade", "grant_all", "test", "user", "existing", "bundle", "signing_sha256", "allow_destructive_recovery"]
-            {
-                if p.get(key).is_some_and(|v| !v.is_null() && *v != json!(false) && *v != json!([])) {
-                    return Err(format!("`install` takes `{key}` for Android devices only (an iOS device installs one .app: `path`)"));
-                }
-            }
-            let path = need_str(p, "path")?;
-            let d = s.device(p)?;
-            // `if_changed` and `reset_data` (#3051): skip an identical build, clear the app's data.
-            let Some(mut check) = crate::install_check::Ios::read(p, Path::new(path))? else { return ok(d.install(path)) };
-            let data = d.data_path();
-            let terminate = |id: &str| {
-                // Not running is nothing to stop.
-                let _ = d.terminate(id);
-            };
-            if let Some(skipped) = check.skip(Path::new(&data), terminate)? {
-                return Ok(skipped);
-            }
-            d.install(path).map_err(err)?;
-            check.after(Path::new(&data), terminate)
-        }
-        "uninstall" => {
-            let d = s.device(p)?;
-            let bundle = bundle_id(p)?;
-            for key in ["keep_data", "signing_sha256"] {
-                if p.get(key).is_some_and(|v| !v.is_null() && *v != json!(false)) {
-                    return Err(format!("`uninstall` takes `{key}` for Android devices only"));
-                }
-            }
-            // An app that isn't installed is already uninstalled (#4205); a list that can't be read decides nothing.
-            if d.installed_apps().is_ok_and(|apps| !apps.iter().any(|a| a == bundle)) {
-                return Ok(sim_core::already::answer());
-            }
-            ok(d.uninstall(bundle))
-        }
-        "launch" => {
-            let d = s.device(p)?;
-            let bundle = bundle_id(p)?;
-            refuse_being_updated(&d, bundle)?;
-            let launch = launch_flags(p)?;
-            let mut env = pairs(p, "env");
-            if launch.shaped {
-                env.extend(shaper_env(&d)?);
-            }
-            if launch.malloc_stack_logging {
-                env.push(("MallocStackLogging".into(), "1".into()));
-            }
-            if launch.ui_trace {
-                insert_library(&mut env, &ui_tracer(&d)?)?;
-            }
-            let nav_reader = launch.nav_reader;
-            if nav_reader {
-                insert_library(&mut env, &nav_reader_lib(&d)?)?;
-            }
-            add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), bundle), || app_shim(&d))?;
-            let wait_alive = launch.wait_alive_ms;
-            let pid = launch_app(&d, bundle, &strings(p, "args"), &env, launch.restart)
-                .map_err(|e| sim_core::ios_error_text::launch_failed(bundle, &e, || is_installed(&d, bundle)))?;
-            // An app that dies at once still gets a pid from the service (#4203): watch it.
-            let alive = || u32::try_from(pid).is_ok_and(crate::process_alive);
-            let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
-            if let Some(after) = sim_core::launch::watch_alive(wait_alive, alive, pause) {
-                return Err(sim_core::launch::exited_message(bundle, pid, after));
-            }
-            if !nav_reader {
-                return Ok(json!({"pid": pid}));
-            }
-            // Where the reader writes: the app's own TMPDIR, read off the process.
-            let tmpdir = match sim_coresim::procs::procargs(pid) {
-                None => Err("the app's arguments couldn't be read (it may have exited)"),
-                Some(buf) => match sim_debug::process::ProcArgs::parse(&buf) {
-                    None => Err("the app's arguments couldn't be parsed"),
-                    Some(a) => a.var("TMPDIR").map(str::to_owned).ok_or("the app has no TMPDIR"),
-                },
-            };
-            Ok(match tmpdir {
-                Ok(t) => json!({"pid": pid, "nav_report": crate::nav_reader::report_path(&t, pid).display().to_string()}),
-                Err(why) => json!({"pid": pid, "nav_report": null, "nav_report_error": why}),
-            })
-        }
+        "install" => stock_apps::install(s, p),
+        "uninstall" => stock_apps::uninstall(s, p),
+        "launch" => stock_apps::launch(s, p),
         // An app that isn't running is already stopped (#4205).
-        "terminate" => sim_core::already::settle(ok(s.device(p)?.terminate(bundle_id(p)?)), terminate_found_nothing),
+        "terminate" => stock_apps::terminate(s, p),
         // The user's apps; `all` adds the runtime's system apps (#4207).
         "apps" if crate::app_list::wanted(p) => crate::backend::run(
             "apps",

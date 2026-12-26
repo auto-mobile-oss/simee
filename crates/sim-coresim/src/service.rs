@@ -945,9 +945,9 @@ unsafe extern "C" {
 }
 
 /// Runs a `BOOL`-returning, `NSError**`-taking device method by name.
-/// A device setting's CoreSimulator call, for [`Device::offers`].
+/// A CoreSimulator call behind a method that also has a `simctl` path, for [`Device::offers`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SettingCall {
+pub enum SimCall {
     Location,
     ClearLocation,
     Appearance,
@@ -958,24 +958,32 @@ pub enum SettingCall {
     StatusBar,
     ReadStatusBar,
     ClearStatusBar,
+    Install,
+    Uninstall,
+    Terminate,
+    Launch,
 }
 
-impl SettingCall {
+impl SimCall {
     fn selector(self) -> Sel {
         match self {
-            SettingCall::Location => sel!(setLocationWithLatitude:andLongitude:error:),
-            SettingCall::ClearLocation => sel!(clearSimulatedLocationWithError:),
-            SettingCall::Appearance => sel!(setUIInterfaceStyle:error:),
-            SettingCall::ContentSize => sel!(setContentSizeCategory:error:),
-            SettingCall::ReadContentSize => sel!(currentContentSizeCategory),
-            SettingCall::Push => sel!(sendPushNotificationForBundleID:jsonPayload:error:),
-            SettingCall::OpenUrl => sel!(openURL:error:),
+            SimCall::Location => sel!(setLocationWithLatitude:andLongitude:error:),
+            SimCall::ClearLocation => sel!(clearSimulatedLocationWithError:),
+            SimCall::Appearance => sel!(setUIInterfaceStyle:error:),
+            SimCall::ContentSize => sel!(setContentSizeCategory:error:),
+            SimCall::ReadContentSize => sel!(currentContentSizeCategory),
+            SimCall::Push => sel!(sendPushNotificationForBundleID:jsonPayload:error:),
+            SimCall::OpenUrl => sel!(openURL:error:),
             // One of five that came together.
-            SettingCall::StatusBar => sel!(overrideStatusBarTimeString:error:),
-            SettingCall::ReadStatusBar => {
+            SimCall::StatusBar => sel!(overrideStatusBarTimeString:error:),
+            SimCall::ReadStatusBar => {
                 sel!(currentStatusBarOverridesForTimeString:dataNetworkType:wiFiMode:wiFiBars:cellularMode:operatorName:cellularBars:batteryState:batteryLevel:showNotCharging:error:)
             }
-            SettingCall::ClearStatusBar => sel!(clearStatusBarOverrides:error:),
+            SimCall::ClearStatusBar => sel!(clearStatusBarOverrides:error:),
+            SimCall::Install => sel!(installApplication:withOptions:error:),
+            SimCall::Uninstall => sel!(uninstallApplication:withOptions:error:),
+            SimCall::Terminate => sel!(terminateApplicationWithID:error:),
+            SimCall::Launch => sel!(launchApplicationWithID:options:error:),
         }
     }
 }
@@ -1303,7 +1311,7 @@ impl Device {
 
     /// Whether the CoreSimulator in use has `call`: [`Error::Unavailable`], naming it, when it doesn't.
     /// Nothing reaches the device.
-    pub fn offers(&self, call: SettingCall) -> Result<()> {
+    pub fn offers(&self, call: SimCall) -> Result<()> {
         rt::require(&self.obj, call.selector())
     }
 

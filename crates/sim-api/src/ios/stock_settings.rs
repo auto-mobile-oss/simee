@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sim_core::debug::CONTENT_SIZES;
 use sim_core::platform::Platform;
-use sim_coresim::{Appearance, Device, SettingCall};
+use sim_coresim::{Appearance, Device, SimCall};
 
 use super::{Session, booted_with_simctl, simctl_for};
 use crate::params::{err, need_str, str_param};
@@ -27,19 +27,23 @@ use sim_core::ios_status_bar::{self, StatusBar};
 const LIMIT: Duration = Duration::from_secs(30);
 
 /// The device, once CoreSimulator is known to have `call`.
-fn native_check(s: &mut Session, p: &Value, call: SettingCall) -> Result<Device, String> {
+pub(super) fn native_check(s: &mut Session, p: &Value, call: SimCall) -> Result<Device, String> {
     let d = s.device(p)?;
     d.offers(call).map_err(err)?;
     Ok(d)
 }
 
-/// Runs `simctl <args>` on `d`, whose UDID goes where `args` has `None`: what it printed.
 fn simctl(d: &Device, what: &str, args: &[Option<&str>]) -> Result<String, String> {
+    simctl_within(d, what, args, LIMIT)
+}
+
+/// Runs `simctl <args>` on `d` for at most `limit`; the UDID goes where `args` has `None`. What it printed.
+pub(super) fn simctl_within(d: &Device, what: &str, args: &[Option<&str>], limit: Duration) -> Result<String, String> {
     let udid = d.udid();
     let mut cmd = simctl_for(d);
     cmd.args(args.iter().map(|a| a.unwrap_or(&udid)));
     let program = format!("simctl {what}");
-    let out = crate::memtools::run_command(cmd, &program, LIMIT)?;
+    let out = crate::memtools::run_command(cmd, &program, limit)?;
     if out.code != Some(0) {
         return Err(format!("{program}: {}", out.stderr.trim()));
     }
@@ -49,7 +53,7 @@ fn simctl(d: &Device, what: &str, args: &[Option<&str>]) -> Result<String, Strin
 /// `location` on iOS by the path `backend` asks for.
 pub(super) fn location(s: &mut Session, p: &Value) -> Result<Value, String> {
     let at = location_request(p)?;
-    let call = if at.is_some() { SettingCall::Location } else { SettingCall::ClearLocation };
+    let call = if at.is_some() { SimCall::Location } else { SimCall::ClearLocation };
     crate::backend::run(
         "location",
         Platform::Ios,
@@ -103,7 +107,7 @@ pub(super) fn appearance(s: &mut Session, p: &Value) -> Result<Value, String> {
         s,
         |_| None,
         (
-            |s: &mut Session| if mode.is_some() { native_check(s, p, SettingCall::Appearance) } else { s.device(p) },
+            |s: &mut Session| if mode.is_some() { native_check(s, p, SimCall::Appearance) } else { s.device(p) },
             |_: &mut Session, d: Device| match mode {
                 Some((_, style)) => d.set_appearance(style).map(|()| Value::Null).map_err(err),
                 None => Ok(json!({"mode": super::appearance_of(set.as_deref(), &d)?})),
@@ -135,7 +139,7 @@ fn style_name(out: &str) -> Result<&'static str, String> {
 pub(super) fn content_size(s: &mut Session, p: &Value) -> Result<Value, String> {
     let asked = content_size_request(p)?;
     let name = |i: i64| usize::try_from(i).ok().and_then(|i| CONTENT_SIZES.get(i)).copied();
-    let call = if asked.is_some() { SettingCall::ContentSize } else { SettingCall::ReadContentSize };
+    let call = if asked.is_some() { SimCall::ContentSize } else { SimCall::ReadContentSize };
     crate::backend::run(
         "content_size",
         Platform::Ios,
@@ -192,7 +196,7 @@ pub(super) fn push(s: &mut Session, p: &Value) -> Result<Value, String> {
         s,
         |_| None,
         (
-            |s: &mut Session| native_check(s, p, SettingCall::Push),
+            |s: &mut Session| native_check(s, p, SimCall::Push),
             |_: &mut Session, d: Device| d.push(bundle, &payload).map(|()| Value::Null).map_err(|e| failed(&d, err(e))),
         ),
         (
@@ -220,7 +224,7 @@ pub(super) fn open_url(s: &mut Session, p: &Value) -> Result<Value, String> {
         s,
         |_| None,
         (
-            |s: &mut Session| native_check(s, p, SettingCall::OpenUrl),
+            |s: &mut Session| native_check(s, p, SimCall::OpenUrl),
             |s: &mut Session, d: Device| super::open_url(s, &d, p, |d, url| d.open_url(url).map_err(err)),
         ),
         (
@@ -251,9 +255,9 @@ pub(super) fn status_bar(s: &mut Session, p: &Value) -> Result<Value, String> {
         |_| None,
         (
             |s: &mut Session| {
-                let d = native_check(s, p, SettingCall::ReadStatusBar)?;
+                let d = native_check(s, p, SimCall::ReadStatusBar)?;
                 if !read {
-                    d.offers(SettingCall::StatusBar).map_err(err)?;
+                    d.offers(SimCall::StatusBar).map_err(err)?;
                 }
                 Ok(d)
             },
@@ -298,7 +302,7 @@ pub(super) fn clear_status_bar(s: &mut Session, p: &Value) -> Result<Value, Stri
         s,
         |_| None,
         (
-            |s: &mut Session| native_check(s, p, SettingCall::ClearStatusBar),
+            |s: &mut Session| native_check(s, p, SimCall::ClearStatusBar),
             |_: &mut Session, d: Device| d.clear_status_bar().map(|()| Value::Null).map_err(err),
         ),
         (

@@ -922,6 +922,44 @@ fn status_bar_native_and_stock_agree_on_ios() {
     call("terminate", "", json!({"bundle_id": "com.apple.Preferences"}));
 }
 
+/// `launch`, `terminate`, `uninstall` and `install` answer alike by both paths (#2451): a running Settings
+/// stopped, one not running already so, an app that isn't there already uninstalled, a system app
+/// kept, and a bundle that doesn't exist refused.
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn app_calls_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_UDID", "a booted simulator");
+    };
+    const SETTINGS: &str = "com.apple.Preferences";
+    let mut session = sim_api::Session::default();
+    let mut answers = ["native", "stock"].map(|backend| {
+        let mut call = |method: &str, mut p: Value| {
+            p["device"] = json!(udid);
+            sim_api::call_method(&mut session, method, &p)
+        };
+        let launched = call("launch", json!({"bundle_id": SETTINGS, "backend": backend})).expect("launch");
+        assert!(launched["pid"].as_i64().is_some_and(|pid| pid > 0) && launched["backend_used"] == backend, "{launched}");
+        assert!(call("launch", json!({"bundle_id": "dev.simee.none", "backend": backend})).is_err(), "{backend} launches no missing app");
+        let stopped = call("terminate", json!({"bundle_id": SETTINGS, "backend": backend}));
+        assert_eq!(stopped, Ok(Value::Null), "{backend} stops a running app");
+        let again = call("terminate", json!({"bundle_id": SETTINGS, "backend": backend})).expect("again");
+        let gone = call("uninstall", json!({"bundle_id": "dev.simee.none", "backend": backend})).expect("gone");
+        assert_eq!((&again["already"], &gone["already"]), (&json!(true), &json!(true)), "{backend}: {again} {gone}");
+        for (method, p) in [("uninstall", json!({"bundle_id": SETTINGS})), ("install", json!({"path": "/nowhere/None.app"}))] {
+            let mut p = p.clone();
+            p["backend"] = json!(backend);
+            assert!(call(method, p).is_err(), "{backend} {method}");
+        }
+        [again, gone]
+    });
+    for answer in answers.iter_mut().flatten() {
+        answer["backend_used"].take();
+    }
+    assert_eq!(answers[0], answers[1]);
+}
+
 /// `wake_and_unlock` on a simulator (#2450): the lock button locks it, and the native path (Home,
 /// a swipe up from the bottom edge) unlocks it; stock has no path, and a PIN is refused.
 #[test]

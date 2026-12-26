@@ -1683,25 +1683,29 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "install",
-        "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, \
-         allow_destructive_recovery?, backend?(auto|native|stock); iOS: set?",
+        "device, path | existing, if_changed?, reset_data?, backend?(auto|native|stock); Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, \
+         allow_destructive_recovery?; iOS: set?",
         "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build \
          ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. \
          allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer",
     ),
     (
         "uninstall",
-        "device, bundle_id; Android: user?, keep_data?, signing_sha256?; iOS: set?",
+        "device, bundle_id; Android: user?, keep_data?, signing_sha256?; iOS: backend?(auto|native|stock), set?",
         "Uninstall an app (Android: the package name; `pm uninstall`). keep_data: `-k`; signing_sha256: the certificates it must have",
     ),
     (
         "launch",
-        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, \
-         flags?, user?, wait_foreground?, backend?(auto|native|stock)",
+        "device, bundle_id, restart?, malloc_stack_logging?, backend?(auto|native|stock); iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, \
+         flags?, user?, wait_foreground?",
         "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). \
          wait_foreground: 30 s. nav_reader: native only (#4139)",
     ),
-    ("terminate", "device, bundle_id; Android: user?; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
+    (
+        "terminate",
+        "device, bundle_id; Android: user?; iOS: backend?(auto|native|stock), set?",
+        "Terminate an app (Android: `am force-stop`)",
+    ),
     // An app's lifecycle (#2442): AutoMobile's AppStateWaiter, LaunchForegroundWait, AppLifecycle and CrashApp.
     (
         "app_state",
