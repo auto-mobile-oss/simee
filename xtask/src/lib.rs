@@ -59,12 +59,14 @@ pub fn docs_command() -> (&'static str, Vec<&'static str>) {
 }
 
 /// The generated doc files `cargo xtask docs` may rewrite, under the repository root.
-const DOC_FILES: [&str; 5] = [
+const DOC_FILES: [&str; 7] = [
     "docs/api/methods",
     "docs/mcp.md",
     "clients/methods.json",
     "clients/python/src/simee/_methods.py",
     "clients/python/src/simee/results.py",
+    "clients/go/methods.go",
+    "clients/go/results.go",
 ];
 
 /// The environment the generator test runs with: bless mode, and the checkout to write into. The
@@ -370,7 +372,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 23] = [
+pub const SHARED_LABELS: [&str; 24] = [
     "script tests",
     "fmt",
     "fmt (desktop)",
@@ -387,6 +389,7 @@ pub const SHARED_LABELS: [&str; 23] = [
     "repo rules",
     "fixture provenance",
     "python client",
+    "go client",
     "clippy (transcribe)",
     "tests",
     "desktop clippy",
@@ -547,6 +550,14 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("python client", "python3", &["-I", "-m", "unittest", "discover", "-s", "clients/python/tests"]));
     } else {
         steps.push(skip("python client", "python3 not installed"));
+    }
+    // It says so itself when Go isn't installed.
+    if host.os == "windows" {
+        steps.push(skip("go client", "its fake server is a unix socket; CI's checks job runs it"));
+    } else if have.bash {
+        steps.push(step("go client", "bash", &["scripts/go-client.sh"]));
+    } else {
+        steps.push(skip("go client", "bash not installed"));
     }
     // `audio_transcribe`'s Whisper engine (candle) is behind sim-api's off-by-default `transcribe`
     // feature, so the clippy above never compiles it (#2952). A heavy first build: with --all, or

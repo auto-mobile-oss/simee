@@ -7,7 +7,7 @@ API method needs no client work; only the connection, sessions, errors and feeds
 | Client | Status | Where |
 | --- | --- | --- |
 | Python | starting a server, sessions, typed calls, results and errors, feeds; not on PyPI yet (the name waits on #3893) | [clients/python](../clients/python/README.md) |
-| Go | after Python | #4126 |
+| Go | the same; no version tagged yet | [clients/go](../clients/go/README.md) |
 
 ## Python
 
@@ -27,6 +27,33 @@ named pipe on Windows). With `simee.Client(start=True)` it starts one when none 
 call raises `simee.ApiError` with the server's code, its class and whether a retry can succeed
 ([api.md](api.md) "Typed errors"). The client's README has the rest and what is missing.
 
+## Go
+
+```go
+client, err := simee.Connect(ctx, simee.Options{Start: "simee"})
+if err != nil {
+	return err
+}
+defer client.Close()
+session, err := client.OpenSession(ctx, map[string]any{"platform": "android"})
+if err != nil {
+	return err
+}
+defer session.Close(ctx)
+if _, err := session.Tap(ctx, simee.TapParams{X: simee.Ptr(600.0), Y: simee.Ptr(1300.0)}); err != nil {
+	return err
+}
+for answer, err := range session.FollowLogsWatch(ctx, simee.LogsWatchParams{}) {
+	if err != nil {
+		return err
+	}
+	fmt.Println(strings.Join(answer.Lines, "\n"))
+}
+```
+
+It finds the server the same way and, with `Options.Start`, starts one when none answers. A failed call returns a
+`*simee.APIError` with the same fields. The client's README has the rest.
+
 ## `methods.json`
 
 `clients/methods.json` is the method table for a client in any language. Each release has it as an
@@ -41,10 +68,10 @@ asset, so a client can pin a version and a diff between two versions shows what 
 
 ## Keeping the generated files current
 
-`clients/methods.json` and `_methods.py` and `results.py` in `clients/python/src/simee/` come from
-`crates/sim-mcp/src/client_gen.rs`. After changing an API method run `cargo xtask docs` (it
-regenerates these files with the docs blocks) and commit the result. `generated_clients_are_current`
+`clients/methods.json`, `_methods.py` and `results.py` in `clients/python/src/simee/`, and `methods.go` and
+`results.go` in `clients/go/` come from `crates/sim-mcp/src/client_gen.rs` and `client_go.rs`. After changing an API
+method run `cargo xtask docs` (it regenerates these files with the docs blocks) and commit the result. `generated_clients_are_current`
 (part of `cargo t`) fails when they are stale; after a merge conflict in one, regenerate it
 and never merge by hand. The Python tests run with
-`python3 -I -m unittest discover -s clients/python/tests`, against a fake server, and are one of
-`scripts/check.sh`'s steps.
+`python3 -I -m unittest discover -s clients/python/tests`, against a fake server, the Go client's
+checks with `scripts/go-client.sh`; both are steps of `scripts/check.sh` and of CI's `checks` job.
