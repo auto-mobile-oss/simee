@@ -28,7 +28,7 @@ enum PrototypePlatformSimulation {
     static func apply(
         id: String, event: String, data: JSONValue, session: PrototypeSession,
         registry: PrototypePlatformRegistry, realtime: PrototypeRealtimeModule? = nil,
-        deliver: (PlatformEvent) -> Void
+        refresh: () -> Void = {}, deliver: (PlatformEvent) -> Void
     )
         -> String?
     {
@@ -57,11 +57,22 @@ enum PrototypePlatformSimulation {
                 ? nil
                 : "unsupported: only realtime.frame {channel, data} on a declared channel can be simulated"
         }
-        guard let module = registry.modules[name], module.supportsSimulation,
-              module.simulate(PlatformEvent(event: event, data: data))
+        guard let module = registry.modules[name], module.supportsSimulation
         else { return "unsupported: platform module does not support simulation" }
-        deliver(PlatformEvent(simulating: event, data: data))
+        let asked = PlatformEvent(event: event, data: data)
+        let holder = module as? any PrototypeSimulatedModule
+        if let refusal = holder?.refusal(asked) { return "invalid_args: \(refusal)" }
+        guard module.simulate(asked) else { return "unsupported: \(event) can't be simulated" }
+        if let carried = holder == nil ? data : holder?.delivered(asked) {
+            deliver(PlatformEvent(simulating: event, data: carried))
+        } else { refresh() }
         return nil
+    }
+
+    static func message(_ error: Error) -> String {
+        if let refusal = error as? PrototypeSimulationRefusal { return refusal.message }
+        if case let .invalidSpec(path, message)? = error as? PrototypeLoadError { return "\(path): \(message)" }
+        return String(describing: error)
     }
 }
 

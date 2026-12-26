@@ -27,6 +27,8 @@ rustix.workspace = true
 
 [lints.rust]
 unused_must_use = "deny"
+# `simee_profile_training`: the build whose boot makes the release's profile (`scripts/release/pgo.sh`). Nothing shipped sets it.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_profile_training)"] }
 
 [lints.clippy]
 dbg_macro = "deny"
