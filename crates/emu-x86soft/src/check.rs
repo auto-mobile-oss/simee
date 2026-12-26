@@ -103,8 +103,8 @@ pub(crate) struct Trace {
     failed: Option<Insn>,
     /// Why it ends before the block may.
     cut: Option<Short>,
-    /// Generated code doesn't stop where it was cut.
-    goes_on: bool,
+    /// Where generated code doesn't stop as the interpreter did, at the clock say: the registers that the rest of the block writes.
+    rest: Option<u64>,
     /// The last access that the interpreter got no page for.
     fault: Option<(u64, Exception)>,
 }
@@ -165,7 +165,7 @@ impl Trace {
         let mut images = vec![s.fpu.clone()];
         let mut states = vec![At::new(&s, 0, 0, 0)];
         let mut path = Vec::new();
-        let (mut open, mut repeats, mut short, mut goes_on, mut failed) = (0, 0, None, false, None);
+        let (mut open, mut repeats, mut short, mut rest, mut failed) = (0, 0, None, None, None);
         while states.len() <= MOST {
             let Some(insn) = aside.instruction(&s) else { break };
             let before = aside.writes.len();
@@ -174,7 +174,9 @@ impl Trace {
             aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Rdrand | Op::Rdseed | Op::Hlt);
             // What it pushes, or has in R11, is neither right nor wrong: AF after a shift, say.
             aside.cut |= matches!(insn.op(), Op::Pushfq | Op::Syscall) && open & rflags::ARITHMETIC != 0;
-            goes_on = aside.cut && insn.op() != Op::Hlt;
+            if aside.cut && insn.op() != Op::Hlt {
+                rest = Some(aside.writes_from(&s));
+            }
             let ran = if aside.cut { Err(NOTHING) } else { step(&mut s, &mut aside, &insn) };
             if aside.cut || matches!(ran, Err(_) | Ok(Step::Unsupported)) {
                 if repeats_a_string(&insn) {
@@ -207,7 +209,7 @@ impl Trace {
         // Generated code may be further in a long `rep` than this.
         let cut = short.or(aside.cut.then_some(Short::Reach)).or((states.len() > MOST).then_some(Short::Long));
         let Aside { writes, reads, shared, fault, .. } = aside;
-        Trace { states, path, images, writes, reads, shared, failed, cut, goes_on, fault }
+        Trace { states, path, images, writes, reads, shared, failed, cut, rest, fault }
     }
 
     pub fn fault(&self) -> Option<(u64, Exception)> {
@@ -227,8 +229,12 @@ impl Trace {
                 None => return Verdict::Same,
             }
         }
-        // It went on from where the trace ends, and has come back to an instruction that is in it by a jump: a loop that waits for the clock.
-        if let (true, Some(why), Left::NoBlock { .. }) = (self.goes_on, self.cut, left) {
+        // It went on from where the trace ends, and has jumped back to an instruction that is in it: a loop that waits for the clock. What
+        // the rest of the block doesn't write is still as it was there.
+        if let (Some(registers), Some(why), Left::NoBlock { .. }) = (self.rest, self.cut, left)
+            && let theirs = (Theirs { registers, anywhere: true, ..Theirs::default() })
+            && self.differs(&self.states[self.states.len() - 1], s, memory, &theirs).is_none()
+        {
             return Verdict::Partly(why);
         }
         // In the middle of a `rep` each has stopped where it liked.
@@ -273,8 +279,7 @@ impl Trace {
         let mut reads = self.reads.iter().peekable();
         for (n, insn) in self.path.iter().chain(&self.failed).enumerate().take(upto + 1) {
             let uses = insn.uses();
-            let steps = uses.steps & t.registers != 0;
-            t.data = steps || uses.reads & !uses.steps & t.registers != 0;
+            t.data = uses.reads & t.registers != 0;
             while let Some(&(_, at, len)) = reads.next_if(|r| r.0 <= n) {
                 t.data |= (at..at + len as u64).any(|at| t.has(at, memory));
             }
@@ -282,7 +287,7 @@ impl Trace {
                 break;
             }
             t.registers &= !uses.replaces;
-            t.registers |= if t.data { uses.writes & !uses.steps } else { 0 } | if steps { uses.steps } else { 0 };
+            t.registers |= if t.data { uses.writes } else { 0 };
             for (at, _) in &self.writes[self.states[n].writes..self.states[n + 1].writes] {
                 if t.data {
                     t.memory.insert(*at);
@@ -329,13 +334,15 @@ impl Trace {
 }
 
 /// What a store to mapped host memory by somebody else can have changed: what was read there, and all that was made of it. The rest has
-/// to agree as in any other block, also after such an access.
+/// to agree as in any other block, also after such an access, and so has what an instruction writes that [`Insn::uses`] doesn't know of.
 #[derive(Default)]
 struct Theirs {
     /// As [`Uses`] has them.
     registers: u64,
     /// All of the mapped memory.
     mapped: bool,
+    /// All memory.
+    anywhere: bool,
     /// Bytes of RAM.
     memory: HashSet<u64>,
     /// What the next instruction works with: whether a branch is taken, say.
@@ -344,7 +351,7 @@ struct Theirs {
 
 impl Theirs {
     fn has(&self, at: u64, memory: &Memory) -> bool {
-        self.mapped && !memory.is_ram(at) || self.memory.contains(&at)
+        self.anywhere || self.mapped && !memory.is_ram(at) || self.memory.contains(&at)
     }
 }
 
@@ -382,6 +389,20 @@ impl Aside<'_, '_> {
         self.fetch(s, s.rip.wrapping_add(have as u64), &mut more).ok()?;
         bytes[have..].copy_from_slice(&more[..MAX_LEN - have]);
         decode(self.bus.decodes, Mode::Bits64, &bytes, s.rip).ok()
+    }
+
+    /// The registers that the instructions from RIP to the end of the block write.
+    fn writes_from(&mut self, s: &CpuState) -> u64 {
+        let (mut s, mut writes) = (s.clone(), 0);
+        for _ in 0..MOST {
+            let Some(insn) = self.instruction(&s) else { break };
+            writes |= insn.uses().writes;
+            s.rip = insn.next_pc();
+            if insn.ends_block() {
+                break;
+            }
+        }
+        writes
     }
 
     /// Reads the bytes at `at` and answers where each is. `reads`: the instruction does so too.

@@ -674,7 +674,7 @@ fn what_comes_of_mapped_memory_is_followed() {
     let end = |s: &mut CpuState| (s.rip, s.gpr[1], s.gpr[2]) = (0x8006, 7, 7);
     let pushed = beside_others(&through, [7, 7], end);
     assert_eq!(pushed, THEIRS);
-    assert!(wrong(beside_others(&through, [7, 7], |s| (end(s), s.gpr[4] -= 8).0)), "RSP moves by 8 whatever is popped");
+    assert!(wrong(beside_others(&through, [7, 7], |s| (end(s), s.gpr[5] = 1).0)));
 
     // mov [rbx], eax; mov ecx, [rbx]; jmp to itself: somebody else's 6 came after its 5
     let store: [&[u8]; 3] = [&[0x89, 0x03], &[0x8b, 0x0b], &[0xeb, 0xfe]];
@@ -682,6 +682,12 @@ fn what_comes_of_mapped_memory_is_followed() {
     assert_eq!(beside_others(&store, [0, 5], end(5)), Verdict::Same);
     assert_eq!(beside_others(&store, [0, 6], end(6)), THEIRS);
     assert_eq!(beside_others(&store, [0, 6], end(5)), THEIRS);
+
+    // ldmxcsr [rbx]; jmp to itself. The table of what an instruction writes doesn't have MXCSR for it: then nothing is excused.
+    let unknown: [&[u8]; 2] = [&[0x0f, 0xae, 0x13], &[0xeb, 0xfe]];
+    let end = |loaded: u8| move |s: &mut CpuState| (s.rip, s.fpu.0[24], s.fpu.0[25]) = (0x8003, loaded, 0);
+    assert_eq!(beside_others(&unknown, [0, 0], end(0)), Verdict::Same);
+    assert!(wrong(beside_others(&unknown, [0, 1], end(1))));
 }
 
 /// The trace ends at the clock, and generated code reads it and comes back: a kernel measures its clock in such a loop.
@@ -706,6 +712,13 @@ fn a_loop_around_the_clock_is_checked_in_part() {
         let jumped = compare(&s, Left::NoBlock { from: None });
         assert!(if goes_on { jumped == Verdict::Partly(Short::Reach) } else { matches!(jumped, Verdict::Wrong(_)) }, "{jumped:?}");
         assert!(matches!(compare(&s, Left::Interpret), Verdict::Wrong(_)), "it stopped there, and didn't come back");
+        // Nothing in the loop writes these.
+        let changes: [fn(&mut CpuState); 3] = [|s| s.gpr[9] ^= 1, |s| s.fpu.0[175] ^= 1, |s| s.rflags ^= rflags::IF];
+        for (n, change) in changes.iter().enumerate() {
+            let mut other = s.clone();
+            change(&mut other);
+            assert!(matches!(compare(&other, Left::NoBlock { from: None }), Verdict::Wrong(_)), "change {n}");
+        }
     }
 }
 
