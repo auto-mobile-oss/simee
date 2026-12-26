@@ -52,6 +52,7 @@ mod ctrlproxy;
 mod golden;
 mod hardware_kb;
 pub(crate) mod helpers;
+mod keychain;
 mod park;
 mod paste;
 mod privacy;
@@ -1128,7 +1129,7 @@ fn boot_inject(device: &Device) -> Result<(), String> {
             sleep(Duration::from_millis(200));
         }
     }
-    boot(device, &sim_coresim::BootOptions { env: &env, jobs: &[] }, Budget::new(Instant::now(), Duration::from_secs(600)))
+    boot(device, &sim_coresim::BootOptions { env: &env, jobs: &[] }, false, Budget::new(Instant::now(), Duration::from_secs(600)))
 }
 
 /// Runs one program with the shaper injected first (the device must be booted). A shaper the
@@ -5072,7 +5073,7 @@ fn boot_look(device: &Device) -> boot_watch::Sample {
 /// with the time left, the wait gets what remains after it, each stage reached is a `call_step`,
 /// and a boot that runs out of time says how far it got. A boot call abandoned at the deadline is
 /// followed by a bounded shutdown, so the device doesn't boot on with no caller.
-fn boot(device: &Device, opts: &sim_coresim::BootOptions<'_>, budget: Budget) -> Result<(), String> {
+fn boot(device: &Device, opts: &sim_coresim::BootOptions<'_>, stock: bool, budget: Budget) -> Result<(), String> {
     let udid = device.udid();
     // A device stuck between states gets a way out, not the service's "current state" error (#2381).
     match sim_core::device_stuck::boot_start(&device.info().name, &device_arg(device), device.state()) {
@@ -5087,6 +5088,11 @@ fn boot(device: &Device, opts: &sim_coresim::BootOptions<'_>, budget: Budget) ->
     }
     if device.state() != DeviceState::Booted {
         boot_step(Stage::BootRequested, &udid);
+        if stock {
+            stock_lifecycle::request_boot(device, opts, budget.left())?;
+        }
+    }
+    if !stock && device.state() != DeviceState::Booted {
         match device.boot_within(opts, budget.left()) {
             Ok(()) => {}
             Err(sim_coresim::Error::TimedOut { after, .. }) => {
@@ -5135,6 +5141,8 @@ struct BootPlan {
     settle_trace: bool,
     /// Daemons to turn off once booted (a named profile).
     profile: Option<&'static Profile>,
+    /// Ask `simctl` for the boot, not CoreSimulator in this process (`boot`'s stock path, #2451).
+    stock: bool,
 }
 
 /// A named set of in-device launchd jobs a farm device runs without.
@@ -5301,6 +5309,7 @@ fn boot_plan(
             .map_or_else(|| crate::settle::default_settle_timeout(concurrent), Duration::from_secs),
         settle_trace: opt_bool(p, "settle_trace")?.unwrap_or(false),
         profile: profile_param(p)?,
+        stock: false,
     })
 }
 
@@ -5359,7 +5368,7 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
     // A device booted (by another caller) since `was_booted` was read gets no options: it only
     // waits.
     let opts = if was_booted { sim_coresim::BootOptions::default() } else { sim_coresim::BootOptions { env: &env, jobs: &jobs } };
-    boot(device, &opts, Budget::charged(start, plan.timeout, plan.charged))?;
+    boot(device, &opts, plan.stock, Budget::charged(start, plan.timeout, plan.charged))?;
     let boot_s = start.elapsed().as_secs_f64();
     let mut result = json!({"device": udid, "boot_s": round(boot_s), "was_booted": was_booted});
     if let Some(profile) = plan.profile {
@@ -6339,40 +6348,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             stock_lifecycle::create(s, p, &new, &refused, &answer)
         }
         "delete" => stock_lifecycle::delete(s, p),
-        "boot" => {
-            crate::android::reject_android_hw("boot", p)?;
-            // One deadline for the connect, the boot call and the wait (#2380).
-            let called = Instant::now();
-            let ready = ready::ready_param(p)?;
-            boot_connect(&Budget::new(called, boot_timeout(p)))?;
-            let d = s.device(p)?;
-            if ready == sim_core::boot_ready::Ready::Ui {
-                ready::supported(&d)?;
-            }
-            let mut plan = boot_plan(p, 1, false, || build_shapers(&[d.info().runtime_id]))?;
-            plan.charged = called.elapsed();
-            let mut timed = boot_device(&d, &plan, &crate::progress::launching)?;
-            // The device's saved camera links (#323): its feed and the device-wide injection.
-            crate::camera::ios_booted(&mut crate::camera_host::Backend(s), &crate::camera_host::PROCESS, &d.info().udid);
-            // `ready: "ui"` (#2485): then SpringBoard's screen readable, before the boot's deadline
-            // (after the settle wait, when there is one): `settle {ready: "ui"}`'s wait, on `auto`
-            // (`boot` takes no `backend`). A UI that isn't readable in time leaves the boot's
-            // result and adds `ui_ready: false`, `ui_error` (as `settle` answers `settled: false`).
-            if ready == sim_core::boot_ready::Ready::Ui {
-                let deadline = called + boot_timeout(p);
-                let (set, udid) = (s.set()?, d.info().udid);
-                let ui = ready::run_ui(
-                    p,
-                    (|| ready::native_check(&d), || ready::native(set, &udid, deadline, called)),
-                    (|| ready::stock_check(&d), || ready::stock(&d, deadline, called)),
-                )
-                .map_err(|e| format!("{} booted, but {e}", d.info().name))?;
-                ready::merge(&mut timed, ui);
-                return Ok(timed);
-            }
-            // Without settle or a profile, `boot` answers as it always has.
-            Ok(if plan.settle.is_some() || plan.profile.is_some() { timed } else { Value::Null })
-        }
+        "boot" => stock_lifecycle::boot(s, p),
         "boot_many" => boot_many_hooked(s, p, &crate::progress::Unwatched),
         "golden_ensure" => golden::ensure(s, p),
         "golden_list" => golden::list(s),
@@ -6887,6 +6863,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "shake" => shake::call(s, p),
         // A typed Siri request (#2486): simee's in-device tool asks assistantd; stock has none.
         "siri" => siri::call(s, p),
+        "keychain_items" => keychain::call(s, p),
         // AutoMobile's prototype agent inserted at launch (#2528): native only, stock `unsupported`.
         "prototype_launch" => {
             let d = s.device(p)?;
@@ -6908,11 +6885,19 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     |_: &mut Session, ready| {
                         // The in-app shim as `launch` inserts it (a mic source, #2948), then the agent.
                         add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), &bundle), || app_shim(&d))?;
-                        prototype::launch(ready, &mut env, prototype::CONNECT_WITHIN, |env| launch_app(&d, &bundle, &args, env, true))
+                        let out =
+                            prototype::launch(ready, &mut env, prototype::CONNECT_WITHIN, |env| launch_app(&d, &bundle, &args, env, true))?;
+                        prototype::remember(&d.info().udid, &bundle, &out);
+                        Ok(out)
                     },
                 ),
                 (|_: &mut Session| Err::<(), _>(prototype::no_stock()), |_: &mut Session, ()| Err(prototype::no_stock())),
             )
+        }
+        // A prototype in the app `prototype_launch` started (#2529): native only, stock `unsupported`.
+        "prototype" => {
+            let udid = s.device(p)?.info().udid;
+            crate::prototype::call_ios(&udid, p)
         }
         // CtrlProxy's XCTest runner (#2458): native installs through CoreSimulator, stock `simctl install`;
         // both start it with `xcodebuild test-without-building`.
@@ -8223,6 +8208,7 @@ mod tests {
                 }
                 "navigate_to" => p["screen"] = json!("Home"),
                 "nav_graph" => p["action"] = json!("read"),
+                "keychain_items" => p["action"] = json!("list"),
                 "explore" => p["mode"] = json!("hybrid"),
                 // It names a target or lists them all: this sweep lists.
                 "share_sheet" => {
@@ -9136,6 +9122,7 @@ mod tests {
         ("notify", &["com.apple.notifyd"]),
         ("memory_warning", &["com.apple.notifyd"]),
         ("reset_keychain", &["com.apple.securityd"]),
+        ("keychain_items", &["com.apple.securityd"]),
         ("defaults_read", &["com.apple.cfprefsd.xpc.daemon"]),
         ("defaults_write", &["com.apple.cfprefsd.xpc.daemon"]),
         ("install", &["com.apple.mobile.installd", "com.apple.lsd"]),

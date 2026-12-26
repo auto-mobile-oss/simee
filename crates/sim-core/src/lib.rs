@@ -214,6 +214,7 @@ pub mod junit_xml;
 #[cfg(not(target_family = "wasm"))]
 pub mod kernel;
 pub mod keyboard_layout;
+pub mod keychain;
 pub mod keys;
 pub mod keystore;
 pub mod launch;

@@ -389,11 +389,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
-         settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), set?; \
+         settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; \
          Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?",
         "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
          ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest \
-         memory, balloon_mib MiB held once settled; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too, phone first. admission: refuse fails unless admitted, wait waits",
+         memory, balloon_mib: MiB held; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too. admission: refuse fails unless admitted, wait waits",
     ),
     (
         "boot_many",
@@ -629,8 +629,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "highlight",
         "device?, shapes?, ttl_ms?(5000), append?(false), clear?(false), backend?(auto|native|stock)",
-        "Shapes drawn over a device's frames on the host (#2525), on both platforms: screenshots (`screenshot` with `highlights: true`) and Linux \
-         streams draw what this keeps (the desktop, and macOS streams and recordings, are still to come); the device, its windows and its observe tree never change, and no device call is made. `shapes` \
+        "Shapes drawn over a device's frames on the host (#2525), on both platforms: screenshots (`screenshot` with `highlights: true`), Linux \
+         streams and the desktop's main window draw what this keeps (macOS streams and recordings are still to come); the device, its windows and its observe tree never change, and no device call is made. `shapes` \
          (at most 32) replaces what the device shows (`append: true` adds to it) and every shape ends `ttl_ms` from now (1 to 3600000, \
          default 5000); `clear: true`, or an empty list, removes them; with neither it reads. A shape is `{type, bounds: {x, y, width, height, \
          source_width?, source_height?}, color?, stroke_width?}` in the frame's pixels (a box given in another image's pixels, with \
@@ -2233,13 +2233,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          exports its chain; returns {certificates (base64 DER, leaf first), attestation: what the leaf says (security levels, \
          challenge, app, root of trust) and the chain's names; no signature is checked}. It attests CtrlProxy, not the app under \
          test, whose own code must ask for its own: bundle_id with it is unsupported, and so is backend: stock (no stock tool \
-         exports a chain). An app's declared test scopes are `sdk_request` {kind: keystore.reset}. iOS: `reset_keychain`",
+         exports a chain). An app's declared test scopes are `sdk_request` {kind: keystore.reset}. iOS: `keychain_items`",
     ),
     (
         "prototype",
-        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, backend?(auto|native|stock)",
-        "Android only (#3330): a prototype spec shown, patched, dismissed and read on the device through CtrlProxy's WebSocket \
-         (the CtrlProxy app must be running; the host reaches it over an `adb forward`). show: spec (an object, JSON text or a file \
+        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, backend?(auto|native|stock); iOS: set?",
+        "A prototype spec shown, patched, dismissed and read on the device: on Android through CtrlProxy's WebSocket \
+         (the CtrlProxy app must be running; the host reaches it over an `adb forward`), on an iOS simulator through the prototype agent \
+         in the app the same server's last `prototype_launch` started, whose window draws over it, one prototype at a time. show: spec (an object, JSON text or a file \
          path) is validated first and sent as show_prototype; an invalid one is refused with its JSON path before anything is sent. \
          Returns {id, revision (the host's: 1 for the first show, one more for each show or landed patch), device}. patch: id and \
          patch (an array of add, replace, remove, test and replaceNode ops on /data and /state) apply to the stored spec on the host \
@@ -2259,10 +2260,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and location.request answers with it. sensors.shake, biometric.attemptFailed and notifications.opened, action, reply and dismissed deliver the event alone. Events and results made this way \
          carry simulated: true, and inspect shows the module's mode as simulated. A module that can't simulate answers unsupported (permissions.changed, webview.navigate, a module the prototype's host lacks). save: spec, label? (default the spec's id), icon? (an \
          asset's id) and pin? keep it on the device, and ask the launcher for a home-screen shortcut, which a person confirms; a refused pin is pin_error, the save stands. \
-         list_saved, delete_saved (id) and clear_storage (id: the values a prototype stored). assets on show and save: [{id, path}], host files sent first: images \
-         (4 MiB), fonts (2 MiB), .agsl shaders, and video, audio (64 MiB) and WebVTT. One connection per device, kept between calls; a broken one is reported and dropped, never \
-         replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb has \
-         no command for a prototype. iOS answers unsupported until its agent lands (#3321). Returns {backend_used}",
+         list_saved and delete_saved (id) go with it; these three are Android only. clear_storage (id) drops the values a prototype stored. assets on show and save: [{id, path}], host files sent first: images \
+         (4 MiB), fonts (2 MiB), .agsl shaders, and video, audio (64 MiB) and WebVTT; iOS takes images only. One connection per device, kept between calls; a broken one is reported and dropped, never \
+         replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb and simctl \
+         have no command for a prototype. Returns {backend_used}",
     ),
     (
         "clipboard_get",
@@ -2391,6 +2392,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("ca_debug", "device, option, on, set?", "Render overlay (see ca_debug_state for names)"),
     ("ca_debug_state", "device, set?", "Every render overlay and whether it is on"),
     ("reset_keychain", "device, set?", "Delete every keychain item"),
+    (
+        "keychain_items",
+        "device, bundle_id, action?(list|delete), class?(generic_password|internet_password|certificate|key), account?, service?, server?, \
+         group?, all?, backend?(auto|native|stock), set?",
+        "One app's keychain items on a booted iOS simulator (#2518), with no code in the app. list (the default) answers {bundle_id, \
+         groups, items}: the keychain access groups the app's entitlements name (keychain-access-groups, its application identifier, \
+         its app groups) and every item in them: class, group, account, service, server, label, tag, port, accessible \
+         (when_unlocked, after_first_unlock and so on), synchronizable, created and modified. No item's secret is read or \
+         answered. class, account, service, server and group pick items: each one given must match exactly. delete needs one of \
+         them, or all: true for every item of the app, and answers {bundle_id, groups, deleted}, the items it deleted: none when \
+         nothing matched. An item in a group other apps share is deleted for them too. An account or tag that isn't UTF-8 reads as 0x and hex. \
+         An app whose entitlements name no group has no keychain (SecItemAdd answers -34018): a note says so. Items stay when an app is \
+         uninstalled. simee builds a small program with the app's own groups, once per set of groups (about a second; it needs \
+         Xcode), and runs it in the device, where securityd serves it those groups only. native starts it through CoreSimulator, \
+         stock with `simctl spawn` (`simctl keychain` itself can only empty the whole keychain: `reset_keychain`). Android: `keystore`",
+    ),
     (
         "memory_warning",
         "device; iOS: set?; Android: bundle_id?",
@@ -4375,6 +4392,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "pool_run",
     "pool_set",
     "pool_delete",
+    // Through CtrlProxy on Android and the prototype agent on iOS (#2529).
+    "prototype",
     // Writes code from a prototype spec on the host; no device (#2533).
     "prototype_export",
     // Reads clip files on the host; no device (#3605).
@@ -4451,9 +4470,7 @@ const ANDROID_ONLY: &[&str] = &[
     "ble_peripheral",
     // An app's KeyStore keys and an attestation chain (#2517); iOS has the device's keychain (`reset_keychain`).
     "keystore",
-    // A prototype shown over CtrlProxy's WebSocket (#3330); iOS comes with its agent (#2528).
     "keyboard_profiles",
-    "prototype",
     // Audio focus changes and interruptions (#2953); iOS comes with the in-process shim (#2948).
     "audio_event",
     "push_file",
@@ -4748,8 +4765,7 @@ fn not_on_platform(platform: Platform, m: &str) -> String {
             "touch_latency" => Some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
             "audio_event" => Some(sim_core::audio_event::IOS_UNSUPPORTED_WHY),
             "ble_peripheral" => Some("a simulator has no Bluetooth radio"),
-            "keystore" => Some("iOS keeps one keychain for the device, which `reset_keychain` empties, and simulators attest no keys"),
-            "prototype" => Some("an iOS prototype needs its on-device agent (#2528, `prototype_launch` inserts it)"),
+            "keystore" => Some("an iOS app's keychain items are `keychain_items`, and simulators attest no keys"),
             _ => None,
         },
     };
@@ -7198,13 +7214,6 @@ pub(crate) mod tests {
         let err = not_on_platform(Platform::Ios, "audio_event");
         assert!(err.starts_with("`audio_event` isn't available on iOS devices (it works on Android): "), "{err}");
         assert!(err.contains("#2948"), "{err}");
-    }
-
-    #[test]
-    fn an_ios_prototype_is_unsupported_and_says_why() {
-        let err = not_on_platform(Platform::Ios, "prototype");
-        assert!(err.starts_with("`prototype` isn't available on iOS devices (it works on Android): "), "{err}");
-        assert!(err.contains("#2528"), "{err}");
     }
 
     #[test]
@@ -10727,7 +10736,7 @@ pub(crate) mod tests {
         ),
         (
             "prototype",
-            "its native path is CtrlProxy's WebSocket, which the fake emulator doesn't serve: android_prototype/tests.rs runs it on a fake CtrlProxy",
+            "its native path is CtrlProxy's WebSocket, which the fake emulator doesn't serve: prototype/tests.rs runs it on a fake CtrlProxy",
         ),
         (
             "haptics",
