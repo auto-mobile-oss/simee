@@ -38,7 +38,7 @@ gh workflow run bench-linux.yml -f suite=four-devices   # --devices 4: boots, me
 ```
 
 GitHub picks the runner's CPU. `-f runners=6 -f rounds=3` repeats a suite on six runners at once, which is what
-[the protocol](bench-protocol.md) asks of a published row from a shared machine; each has its own artifact.
+[the protocol](bench-protocol.md#shared-hosted-machines) asks of a published row from a shared machine; each has its own artifact.
 Values of different runners are never averaged with each other. `scripts/bench/paired.py` compares the arms inside each
 round of each runner and prints the table's rows from those changes:
 

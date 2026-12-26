@@ -1876,6 +1876,69 @@ on branch `bench/hot-shaders-native`, which is not merged.
 | Warm boot, s | 7.36 | 7.36 | no clear change (-3 to +1) | 18 |
 | RSS of the process tree, MB | 2406 | 2398 | -0.3% (-0.5 to -0.2) | 18 |
 
+### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, one device
+
+emu on its own x86 board (its default), emu with QEMU's board on KVM (`EMU_X86_BOARD=qemu`, QEMU 11.1.3), and the SDK emulator 37.3.10, all with
+`-accel on`. simee 54bbeb957, whose emu renders with `lavapipe-26.2.8-12`; the SDK emulator uses its own default renderer. API 36 `default` x86_64,
+720x1280@320, 4 vCPUs and 2 GB, a new AVD for every arm and round, 60 s to settle and a 60 s idle window, 2026-12-26. 18 pairs: 3 rounds on each of 6
+GitHub-hosted runners (shared VMs, 4 vCPUs, `ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 3 with an EPYC 7763, 1 EPYC 9V74, 1 EPYC 9V45 and
+1 Xeon 6975P-C, so Intel is one runner of the six. The first arm changes with the round and the runner.
+[Run 51964939820](https://github.com/auto-mobile-oss/simee/actions/runs/51964939820), by
+`gh workflow run bench-linux.yml -f suite=one-device -f runners=6 -f rounds=3`, which runs
+`scripts/bench/linux-kvm.sh --arms native emu stock --scroll-apk APK --taps 60 --io --rounds 3 --no-quiet-gate`; the changes are from
+`scripts/bench/paired.py`. No boot failed and no pair was dropped.
+
+A change is simee's board against the other column: minus is lower on simee's board.
+
+| Measure | simee's board | QEMU | SDK emulator | Against QEMU (95% interval) | Against the SDK emulator (95% interval) | Pairs |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cold boot: until booted, s | 18.5 | 27.8 | 31.8 | -36% (-40 to -32) | -46% (-54 to -38) | 18 |
+| Cold boot: until adb lists the device, s | 10.5 | 17.9 | 20.6 | -42% (-46 to -38) | -52% (-61 to -42) | 18 |
+| Cold boot: peak RSS, MB | 2,314 | 2,413 | 3,002 | -4% (-5 to -2) | -23% (-23 to -22) | 18 |
+| Warm boot: until booted, s | 8.12 | 13.3 | 20.3 | -41% (-45 to -37) | -64% (-69 to -57) | 18 |
+| Warm boot: until adb lists the device, s | 3.67 | 5.89 | 11.5 | -40% (-46 to -32) | -72% (-79 to -62) | 18 |
+| Warm boot: peak RSS, MB | 1,831 | 1,978 | 2,024 | -7% (-10 to -4) | -9% (-13 to -6) | 18 |
+| Memory: RSS, MB | 2,326 | 2,436 | 2,646 | -4% (-5 to -4) | -12% (-13 to -11) | 18 |
+| Memory: PSS, MB | 2,304 | 2,365 | 2,640 | -2% (-3 to -2) | -13% (-13 to -12) | 18 |
+| Idle: KVM exits per second, all | 1,086 | 1,071 | 1,180 | no clear change (-6 to +8) | -10% (-15 to -5) | 18 |
+| Idle: KVM exits per second, port I/O | 0 | 0 | 13 | +8.0 per second (+2.2 to +14) | -11 per second (-19 to -2.5) | 18 |
+| Idle: KVM exits per second, MMIO | 17 | 1 | 32 | +1566% (+1542 to +1591) | -48% (-54 to -42) | 18 |
+| Idle: KVM exits per second, halt | 260 | 257 | 298 | no clear change (-3 to +8) | -15% (-18 to -10) | 18 |
+| Idle: KVM exits per second, host interrupt | 37 | 39 | 36 | no clear change (-17 to +4) | no clear change (-23 to +4) | 18 |
+| Idle host CPU over 60 s, % of one core | 3.65 | 5.4 | 5.7 | -36% (-40 to -31) | -40% (-43 to -36) | 18 |
+| Screenshot via simee: p50, ms | 16.5 | 17 | not measured | -2% (-4 to -0.05) | not measured | 18 |
+| Screenshot via simee: p95, ms | 18.8 | 19.3 | not measured | no clear change (-35 to +33) | not measured | 18 |
+| Screenshot via adb: p50, ms | 481 | 737 | 485 | -35% (-37 to -33) | no clear change (-8 to +1) | 18 |
+| Screenshot via adb: p95, ms | 489 | 762 | 491 | -35% (-41 to -29) | no clear change (-7 to +4) | 18 |
+| Launcher swipes: janky frames, % | 1.04 | 1.59 | 94.4 | -40% (-58 to -13) | -99% (-100 to -97) | 18 |
+| Launcher swipes: frame time p50, ms | 5 | 5 | 99 | no clear change (-14 to +2) | -95% (-96 to -93) | 18 |
+| Launcher swipes: frame time p90, ms | 9.5 | 11 | 175 | -13% (-19 to -7) | -95% (-95 to -94) | 18 |
+| Launcher swipes: frame time p99, ms | 22 | 29 | 300 | no clear change (-46 to +30) | -91% (-94 to -87) | 18 |
+| Launcher swipes: frames rendered | 536 | 532 | 272 | no clear change (-0.9 to +2) | +94% (+77 to +114) | 18 |
+| Compose scroll: KVM exits per second, all | 6,638 | 8,093 | 17,420 | -17% (-19 to -15) | -64% (-69 to -58) | 18 |
+| Compose scroll: KVM exits per second, port I/O | 0 | 0 | 32 | +8.0 per second (+2.2 to +14) | -30 per second (-38 to -21) | 18 |
+| Compose scroll: KVM exits per second, MMIO | 498 | 787 | 12,658 | -35% (-40 to -30) | -96% (-97 to -95) | 18 |
+| Compose scroll: KVM exits per second, halt | 1,748 | 1,612 | 1,132 | +8% (+8 to +9) | +46% (+31 to +63) | 18 |
+| Compose scroll: KVM exits per second, host interrupt | 802 | 820 | 552 | no clear change (-6 to +1.0) | no clear change (-3 to +81) | 18 |
+| Compose scroll: janky frames, % | 0 | 0 | 85.7 | no clear change (-0.02 to +0.03) | -71 points (-104 to -37) | 18 |
+| Compose scroll: frame time p50, ms | 5 | 5 | 67 | no change | -91% (-94 to -88) | 18 |
+| Compose scroll: frame time p90, ms | 5 | 5 | 79 | no clear change (-11 to +4) | -93% (-94 to -91) | 18 |
+| Compose scroll: frame time p99, ms | 7 | 8 | 91 | -12% (-15 to -8) | -93% (-94 to -91) | 18 |
+| Compose scroll: frames rendered | 1,204 | 1,210 | 648 | no clear change (-0.9 to +0.6) | +65% (+26 to +117) | 18 |
+| Tap to the first changed frame: median, ms | 33.1 | 50 | not measured | -34% (-34 to -34) | not measured | 18 |
+| Tap to the first changed frame: p90, ms | 33.5 | 51.7 | not measured | -35% (-35 to -35) | not measured | 18 |
+| Taps with no changed frame | 0 | 0 | not measured | no change | not measured | 18 |
+| Disk read, MiB/s | 1,016 | 640 | 905 | +51% (+38 to +65) | +20% (+5 to +37) | 18 |
+| Disk write with fsync, MiB/s | 798 | 688 | 1,007 | +19% (+14 to +24) | no clear change (-33 to +12) | 18 |
+| 4 KiB write and fsync, ms | 7.61 | 9.14 | 6.5 | -15% (-19 to -11) | no clear change (-17 to +35) | 18 |
+| Network to the guest, MiB/s | 607 | 229 | 77.3 | +196% (+171 to +225) | +746% (+548 to +1004) | 18 |
+| Network from the guest, MiB/s | 138 | 158 | 53.5 | no clear change (-22 to +14) | +141% (+56 to +270) | 18 |
+
+Worse on simee's board: more halt exits during the Compose scroll than either, and a few more port I/O exits than QEMU, both inside a lower total. KVM's
+MMIO count leaves out doorbells the kernel completes itself, so the idle MMIO row doesn't compare simee's board with QEMU's; the totals do. Two medians
+are better on the SDK emulator without a clear change: writing 256 MiB with fsync, and a 4 KiB write and fsync. The SDK emulator has no row for
+simee's screenshots and taps, which need emu's display socket.
+
 ## Not yet measured
 
 The claims nobody has run yet are in [benchmarks-pending.md](benchmarks-pending.md), one bullet

@@ -84,7 +84,9 @@ def signed(v, relative):
     text = f'{v:+.0f}' if not relative or abs(v) >= 1 else f'{v:+.1f}'
     if not relative and abs(v) < 10:
         text = f'{v:+.1f}'
-    return '0' if float(text) == 0 else text
+    if float(text) == 0 and v:
+        text = f'{v:+.1g}'  # a bound just off zero must not read as zero
+    return '0' if abs(v) < 1e-9 else text
 
 
 def cell(pairs):
