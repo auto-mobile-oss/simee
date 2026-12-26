@@ -284,8 +284,7 @@ mode (images, renderer, display profile) in [that section](#software-mode-linux-
 needs KVM with ioeventfd, irqfd and `KVM_CAP_IMMEDIATE_EXIT` (Linux 4.13), and Linux 5.16 for the
 [guest clock](#guest-clock). CI boots API 36 on it on GitHub's runners. A foldable folds as on a Mac
 (`fold`, `unfold` and `posture`; folded, the screen is the outer one's size), and on QEMU's board too
-(#5274). The size goes to the guest over adb, which on QEMU's board stays offline after a guest reboot
-until `adb reconnect offline`. Not there yet: `-balloon` and stdin for `-shell`. Its boot time and
+(#5274). Not there yet: `-balloon` and stdin for `-shell`. Its boot time and
 memory haven't been measured on a quiet host ([owed](benchmarks-pending.md)).
 
 **arm64.** The rest of this section. No Android image has been booted on arm64 KVM hardware yet.
@@ -2812,7 +2811,8 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   A guest can also take the first request and never answer it: emu sends it as soon as the guest turns its vsock device on.
   API 34's kernel (6.1) lost it in 9 of 13 boots on KVM, API 31's (5.10) and 36's (6.6) in none of 26, and adb then said
   `offline` until `adb reconnect offline`. So a request that isn't answered within 250 ms is made again (then after 500 ms,
-  and so on up to 8 s).
+  and so on up to 8 s). A guest reboot on QEMU's board resets the vsock device while emu goes on, and with it any request
+  the old guest hadn't answered: that is made again too (#5275; adb stayed `offline` after 4 of 5 reboots before).
 - **goldfish-logcat.** `init.ranchu.rc` runs `logcat -f /dev/hvc1` all the time. hvc1 had no
   backend, so logcat restarted every ~5 s. The virtio-console's third port (unnamed, so a console
   port, which makes it hvc1) now backs it. Its output is discarded with filter `*:S` unless
