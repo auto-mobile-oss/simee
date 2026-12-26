@@ -577,7 +577,10 @@ launch without the two and 0.37 s with them, and init starts zygote at 13.64 and
   has, and the last invalidations.
   Of one repeated string instruction it checks the first pages only, or a long one would take minutes. It stops before what no two
   runs agree on, a clock or a random number. The counters that `emu` prints at the end have how many runs it compared (`checked`), and
-  of how many not the end (`checked_in_part`). A log without a mismatch says nothing where `checked` is 0.
+  of how many not the end (`checked_in_part`, and `in_part` by reason). A log without a mismatch says nothing where `checked` is 0.
+  The renderer writes to host memory that is mapped for the guest, and may do so between the two runs. So where they differ it follows
+  what was read there through the block: that, and what was made of it, may be another value, which counts as compared in part. All else
+  still has to agree.
   A CPU may use a page until its `invlpg`, also when another CPU has changed its entry in memory by then. The interpreter and
   generated code don't throw out the same pages, so one alone would find such a change. While blocks are checked a vCPU therefore
   remembers every page until an instruction drops it, for both. One that generated code uses after that is still found.

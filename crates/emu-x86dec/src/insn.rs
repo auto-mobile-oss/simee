@@ -1,8 +1,8 @@
 //! A decoded instruction: what it is, its operands, and what it does to control flow and flags.
 
-use iced_x86::{CodeSize, Instruction, OpKind};
+use iced_x86::{CodeSize, Instruction, InstructionInfoFactory, OpAccess, OpKind};
 
-use crate::{Flow, Form, MAX_LEN, Op, Reg};
+use crate::{Feature, Flow, Form, MAX_LEN, Op, Reg};
 
 /// One decoded instruction and the bytes it was, 56 bytes and `Copy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -21,6 +21,39 @@ pub struct Flags {
     pub set: u64,
     /// Left with a value the manuals don't define.
     pub undefined: u64,
+}
+
+/// What an instruction reads and writes of the registers, those that it doesn't name included. Each is a mask: bit n is general register
+/// n, and bit 16 + n vector register n.
+///
+/// Where the manual leaves a doubt it is in `reads` and `writes`, and not in `replaces`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Uses {
+    pub reads: u64,
+    pub writes: u64,
+    /// Of `writes`, those in which nothing of the old value is left.
+    pub replaces: u64,
+    /// Of `writes`, those that go on by a step whatever the data is: RSP in `push`, and RSI, RDI and RCX in `rep movs`.
+    pub steps: u64,
+}
+
+impl Uses {
+    /// The arithmetic flags.
+    pub const FLAGS: u64 = 1 << 32;
+    /// The x87 registers and what belongs to them, MMX included.
+    pub const X87: u64 = 1 << 33;
+    pub const MXCSR: u64 = 1 << 34;
+    /// Segment registers and their bases, and the flags that aren't arithmetic.
+    pub const SYSTEM: u64 = 1 << 35;
+    pub const VECTORS: u64 = 0xffff << 16;
+    pub const ALL: u64 = (1 << 36) - 1;
+
+    pub const fn gpr(n: usize) -> u64 {
+        1 << n
+    }
+    pub const fn vector(n: usize) -> u64 {
+        1 << (16 + n)
+    }
 }
 
 /// An explicit operand. What an instruction uses without naming it in its encoding (`push`'s stack
@@ -310,6 +343,80 @@ impl Insn {
             set: rflags(self.0.rflags_set()),
             undefined: rflags(self.0.rflags_undefined()),
         }
+    }
+}
+
+impl Insn {
+    /// Takes about as long as decoding.
+    pub fn uses(&self) -> Uses {
+        use OpAccess::{CondRead, CondWrite, Read, ReadCondWrite, ReadWrite, Write};
+        const ARITHMETIC: u64 = 0x8d5;
+        let mut u = Uses::default();
+        let mut factory = InstructionInfoFactory::new();
+        for used in factory.info(&self.0).used_registers() {
+            let full = used.register().full_register();
+            let bit = match used.register() {
+                Reg::RIP | Reg::EIP => continue,
+                r if r.is_gpr() => Uses::gpr(full.number()),
+                r if r.is_vector_register() => Uses::vector(full.number() % 16),
+                r if r.is_st() || r.is_mm() => Uses::X87,
+                _ => Uses::SYSTEM,
+            };
+            let access = used.access();
+            if matches!(access, Read | CondRead | ReadWrite | ReadCondWrite) {
+                u.reads |= bit;
+            }
+            if matches!(access, Write | CondWrite | ReadWrite | ReadCondWrite) {
+                u.writes |= bit;
+            }
+            // One of 32 bits has its upper half zeroed (SDM volume 1, 3.4.1.1). A vector register's may stay.
+            if matches!(access, Write | ReadWrite) && used.register().is_gpr() && used.register().size() >= 4 {
+                u.replaces |= bit;
+            }
+        }
+        let flags = self.flags();
+        let modified = flags.written | flags.cleared | flags.set | flags.undefined;
+        if flags.read & ARITHMETIC != 0 {
+            u.reads |= Uses::FLAGS;
+        }
+        if modified & ARITHMETIC != 0 {
+            u.writes |= Uses::FLAGS;
+        }
+        if modified & ARITHMETIC == ARITHMETIC && !self.may_keep_flags() {
+            u.replaces |= Uses::FLAGS;
+        }
+        if modified & !ARITHMETIC != 0 {
+            u.writes |= Uses::SYSTEM;
+        }
+        if self.0.cpuid_features().iter().any(|f| matches!(f, Feature::FPU | Feature::FPU287 | Feature::FPU387)) {
+            u.reads |= Uses::X87;
+            u.writes |= Uses::X87;
+        }
+        if (u.reads | u.writes) & Uses::VECTORS != 0 {
+            // Exceptions leave their flags there. That it also has the rounding is `ldmxcsr`'s matter below.
+            u.writes |= Uses::MXCSR;
+        }
+        match self.op() {
+            // What comes after works by another rounding.
+            Op::Ldmxcsr | Op::Vldmxcsr => u.writes |= Uses::MXCSR | Uses::VECTORS,
+            Op::Stmxcsr | Op::Vstmxcsr => u.reads |= Uses::MXCSR,
+            Op::Fxsave | Op::Fxsave64 | Op::Xsave | Op::Xsave64 | Op::Xsaveopt | Op::Xsaveopt64 | Op::Xsavec | Op::Xsavec64 => {
+                u.reads |= Uses::MXCSR | Uses::VECTORS | Uses::X87;
+            }
+            Op::Fxrstor | Op::Fxrstor64 | Op::Xrstor | Op::Xrstor64 => u.writes |= Uses::MXCSR | Uses::VECTORS | Uses::X87,
+            Op::Wrfsbase | Op::Wrgsbase | Op::Popfq | Op::Iretq => u.writes |= Uses::SYSTEM,
+            _ => {}
+        }
+        let string = Uses::gpr(1) | Uses::gpr(6) | Uses::gpr(7);
+        // How far a repeated compare gets is up to the data.
+        if self.0.is_string_instruction() && !((self.rep() || self.repne()) && flags.written != 0) {
+            u.steps = u.writes & string;
+        }
+        let rsp = self.0.op_kind(0) == OpKind::Register && self.0.op0_register().full_register() == Reg::RSP;
+        if matches!(self.op(), Op::Push | Op::Pushfq | Op::Pop | Op::Popfq | Op::Call | Op::Ret) && !rsp {
+            u.steps = u.writes & Uses::gpr(4);
+        }
+        u
     }
 }
 

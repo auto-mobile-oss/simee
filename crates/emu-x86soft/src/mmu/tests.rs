@@ -588,6 +588,127 @@ fn a_block_that_did_something_else_is_noticed() {
     assert_eq!(compare(&s), Verdict::Partly(Short::Reach));
 }
 
+/// Host memory that is mapped for the guest, as a renderer's buffer is.
+const SHARED: u64 = 0xd000_0000;
+
+/// What `code` at 0x8000 is taken for when it ends as `end` says, `ends` with a word in RAM at 0x9000 and one at [`SHARED`]. Both are 0
+/// before, and RAX is 5, RBX [`SHARED`], RSI 0x9000 and RSP 0xa000.
+fn beside_others(code: &[&[u8]], ends: [u32; 2], end: impl Fn(&mut CpuState)) -> crate::check::Verdict {
+    let (r, mut s) = (Rig::new(1), kernel());
+    let other = Arc::new(GuestRam::new(0, 1 << 16).expect("RAM"));
+    r.inner.memory.map(Arc::new(emu_hvf::RamRange::new(other, 0, 1 << 16).expect("in it")), SHARED).expect("free");
+    let mut b = r.bus(0);
+    assert!(b.memory.write(0x8000, &code.concat()));
+    (s.rip, s.gpr[0], s.gpr[3], s.gpr[6], s.gpr[4]) = (0x8000, 5, SHARED, 0x9000, 0xa000);
+    let trace = crate::check::Trace::new(&s, &mut b);
+    for (at, value) in [0x9000, SHARED].into_iter().zip(ends) {
+        assert!(b.memory.write(at, &value.to_le_bytes()));
+    }
+    end(&mut s);
+    trace.compare(&s, &r.inner.memory, &emu_x86run::Left::NoBlock { from: None })
+}
+
+/// The renderer stores between the two, and generated code finds another value than the interpreter did. Only that, and what comes of it,
+/// may differ.
+#[test]
+fn what_others_do_to_mapped_memory_is_no_mistake_of_a_block() {
+    use crate::check::{Short, Verdict};
+    const THEIRS: Verdict = Verdict::Partly(Short::Shared);
+    let wrong = |v: Verdict| matches!(v, Verdict::Wrong(_));
+
+    // mov [rsi], eax; inc edi; mov ecx, [rbx]; lea edx, [rcx + 1]; inc r8d; mov ecx, r8d; jmp to the first
+    let code: [&[u8]; 7] =
+        [&[0x89, 0x06], &[0xff, 0xc7], &[0x8b, 0x0b], &[0x8d, 0x51, 1], &[0x41, 0xff, 0xc0], &[0x44, 0x89, 0xc1], &[0xeb, 0xef]];
+    let end = |loaded: u64| {
+        move |s: &mut CpuState| {
+            (s.gpr[7], s.gpr[2], s.gpr[8], s.gpr[1]) = (1, loaded + 1, 1, 1);
+            s.rflags &= !rflags::ARITHMETIC;
+        }
+    };
+    assert_eq!(beside_others(&code, [5, 0], end(0)), Verdict::Same, "nobody stored there");
+    assert_eq!(beside_others(&code, [5, 7], end(7)), THEIRS);
+    // Before the access: a register, and a store.
+    assert!(wrong(beside_others(&code, [5, 7], |s| (end(7)(s), s.gpr[7] = 2).0)));
+    assert!(wrong(beside_others(&code, [6, 7], end(7))));
+    // After it, what doesn't come from there: ECX, too, is another value by then.
+    assert!(wrong(beside_others(&code, [5, 7], |s| (end(7)(s), s.gpr[8] = 2).0)));
+    assert!(wrong(beside_others(&code, [5, 7], |s| (end(7)(s), s.gpr[1] = 7).0)));
+    assert!(wrong(beside_others(&code, [5, 7], |s| (end(7)(s), s.rflags ^= rflags::ZF).0)));
+    assert!(wrong(beside_others(&code, [5, 7], |s| (end(7)(s), s.fpu.0[175] ^= 1).0)));
+    // Stopped before the access, as at a TLB miss, and wrong there. And it never goes elsewhere.
+    let at_the_load = |s: &mut CpuState| (s.rip, s.gpr[7]) = (0x8004, 1);
+    assert_eq!(beside_others(&code, [5, 7], at_the_load), Verdict::Same);
+    assert!(wrong(beside_others(&code, [5, 7], |s| (at_the_load(s), s.gpr[2] = 8).0)));
+    assert!(wrong(beside_others(&code, [5, 7], |s| (end(7)(s), s.rip = 0x8100).0)));
+
+    // The same without such memory: mov ecx, [rsi + 4] for the load.
+    let mut plain = code;
+    plain[2] = &[0x8b, 0x4e, 4];
+    let end_plain = |loaded: u64| move |s: &mut CpuState| (end(loaded)(s), s.rip = 0x8000).0;
+    plain[6] = &[0xeb, 0xee];
+    assert_eq!(beside_others(&plain, [5, 7], end_plain(0)), Verdict::Same);
+    assert!(wrong(beside_others(&plain, [5, 7], end_plain(7))));
+}
+
+/// Its value may decide on a jump, and go through RAM and back. A store there is seen by nobody but them.
+#[test]
+fn what_comes_of_mapped_memory_is_followed() {
+    use crate::check::{Short, Verdict};
+    const THEIRS: Verdict = Verdict::Partly(Short::Shared);
+    let wrong = |v: Verdict| matches!(v, Verdict::Wrong(_));
+
+    // inc edi; cmp [rbx], eax; je 0x8010, which the interpreter doesn't
+    let jump: [&[u8]; 3] = [&[0xff, 0xc7], &[0x39, 0x03], &[0x74, 0x0a]];
+    let equal = |s: &mut CpuState| {
+        (s.rip, s.gpr[7]) = (0x8010, 1);
+        s.rflags = s.rflags & !rflags::ARITHMETIC | rflags::ZF | rflags::PF;
+    };
+    assert_eq!(beside_others(&jump, [0, 5], equal), THEIRS);
+    assert!(wrong(beside_others(&jump, [0, 5], |s| (equal(s), s.gpr[7] = 2).0)), "what it did before the jump is known");
+    // add edi, 1 between them: the flags are its own then.
+    let own: [&[u8]; 3] = [&[0x39, 0x03], &[0x83, 0xc7, 1], &[0x74, 0x09]];
+    assert!(wrong(beside_others(&own, [0, 5], equal)), "a jump that has nothing to do with that memory");
+
+    // mov ecx, [rbx]; push rcx; pop rdx; mov [rsi], edx; jmp to itself
+    let through: [&[u8]; 5] = [&[0x8b, 0x0b], &[0x51], &[0x5a], &[0x89, 0x16], &[0xeb, 0xfe]];
+    let end = |s: &mut CpuState| (s.rip, s.gpr[1], s.gpr[2]) = (0x8006, 7, 7);
+    let pushed = beside_others(&through, [7, 7], end);
+    assert_eq!(pushed, THEIRS);
+    assert!(wrong(beside_others(&through, [7, 7], |s| (end(s), s.gpr[4] -= 8).0)), "RSP moves by 8 whatever is popped");
+
+    // mov [rbx], eax; mov ecx, [rbx]; jmp to itself: somebody else's 6 came after its 5
+    let store: [&[u8]; 3] = [&[0x89, 0x03], &[0x8b, 0x0b], &[0xeb, 0xfe]];
+    let end = |loaded: u64| move |s: &mut CpuState| (s.rip, s.gpr[1]) = (0x8004, loaded);
+    assert_eq!(beside_others(&store, [0, 5], end(5)), Verdict::Same);
+    assert_eq!(beside_others(&store, [0, 6], end(6)), THEIRS);
+    assert_eq!(beside_others(&store, [0, 6], end(5)), THEIRS);
+}
+
+/// The trace ends at the clock, and generated code reads it and comes back: a kernel measures its clock in such a loop.
+#[test]
+fn a_loop_around_the_clock_is_checked_in_part() {
+    use crate::check::{Short, Trace, Verdict};
+    use emu_x86run::Left;
+
+    // rdtsc, or a load from a device, which the interpreter makes; dec esi; jmp to the first
+    let clock: &[u8] = &[0x0f, 0x31];
+    let device: &[u8] = &[0x67, 0x8b, 0x14, 0x25, 0, 0, 0, 0xd0];
+    for (first, goes_on) in [(clock, true), (device, false)] {
+        let (r, mut s) = (Rig::new(1), kernel());
+        let mut b = r.bus(0);
+        let back = 0u8.wrapping_sub(first.len() as u8 + 4);
+        assert!(b.memory.write(0x8000, &[first, &[0xff, 0xce, 0xeb, back]].concat()));
+        (s.rip, s.gpr[6]) = (0x8000, 9);
+        let trace = Trace::new(&s, &mut b);
+        let compare = |s: &CpuState, left| trace.compare(s, &r.inner.memory, &left);
+        assert_eq!(compare(&s, Left::Interpret), Verdict::Same);
+        (s.gpr[0], s.gpr[6]) = (0x1234, 8);
+        let jumped = compare(&s, Left::NoBlock { from: None });
+        assert!(if goes_on { jumped == Verdict::Partly(Short::Reach) } else { matches!(jumped, Verdict::Wrong(_)) }, "{jumped:?}");
+        assert!(matches!(compare(&s, Left::Interpret), Verdict::Wrong(_)), "it stopped there, and didn't come back");
+    }
+}
+
 /// The interpreter follows a `rep stos` for a few pages only, and generated code is done with it: that counts as checked in part.
 #[test]
 fn a_long_rep_is_checked_in_part_and_says_so() {

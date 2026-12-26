@@ -363,6 +363,56 @@ fn reads_as_decode(model: &Model, bytes: &[u8], pc: u64) {
     assert_eq!(reader.next(), None, "it doesn't go on behind bytes that are none");
 }
 
+#[test]
+fn what_an_instruction_uses() {
+    const FLAGS: u64 = Uses::FLAGS;
+    let r = Uses::gpr;
+    let x = Uses::vector;
+    let (rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi) = (r(0), r(1), r(2), r(3), r(4), r(5), r(6), r(7));
+    // Bytes, then `reads`, `writes`, `replaces` and `steps`.
+    type Case = (&'static [u8], [u64; 4]);
+    let cases: [Case; 27] = [
+        // mov eax, [rbx]; mov al, [rbx]; mov ah, bl; mov [rbx + r9 * 4], ecx
+        (&[0x8b, 0x03], [rbx, rax, rax, 0]),
+        (&[0x8a, 0x03], [rbx, rax, 0, 0]),
+        (&[0x88, 0xdc], [rbx, rax, 0, 0]),
+        (&[0x42, 0x89, 0x0c, 0x8b], [rbx | rcx | r(9), 0, 0, 0]),
+        // lea rax, [rip]; xor eax, eax, which needs no EAX; add rax, r15; inc edx, which leaves CF
+        (&[0x48, 0x8d, 0x05, 0, 0, 0, 0], [0, rax, rax, 0]),
+        (&[0x31, 0xc0], [0, rax | FLAGS, rax | FLAGS, 0]),
+        (&[0x4c, 0x01, 0xf8], [rax | r(15), rax | FLAGS, rax | FLAGS, 0]),
+        (&[0xff, 0xc2], [rdx, rdx | FLAGS, rdx, 0]),
+        // shl edx, cl: a count of 0 keeps the flags; cmovz rax, rbx; adc eax, edx; jz
+        (&[0xd3, 0xe2], [rdx | rcx, rdx | FLAGS, rdx, 0]),
+        (&[0x48, 0x0f, 0x44, 0xc3], [FLAGS | rbx, rax, 0, 0]),
+        (&[0x11, 0xd0], [rax | rdx | FLAGS, rax | FLAGS, rax | FLAGS, 0]),
+        (&[0x74, 0], [FLAGS, 0, 0, 0]),
+        // mul ebx; cmpxchg [rsi], edx
+        (&[0xf7, 0xe3], [rax | rbx, rax | rdx | FLAGS, rax | rdx | FLAGS, 0]),
+        (&[0x0f, 0xb1, 0x16], [rax | rdx | rsi, rax | FLAGS, FLAGS, 0]),
+        // push rbx; pop rbx; pop rsp; leave; call; ret
+        (&[0x53], [rbx | rsp, rsp, rsp, rsp]),
+        (&[0x5b], [rsp, rbx | rsp, rbx | rsp, rsp]),
+        (&[0x5c], [rsp, rsp, rsp, 0]),
+        (&[0xc9], [rbp, rbp | rsp, rbp | rsp, 0]),
+        (&[0xe8, 0, 0, 0, 0], [rsp, rsp, rsp, rsp]),
+        (&[0xc3], [rsp, rsp, rsp, rsp]),
+        // movsb; rep movsb; repe cmpsb, which stops where the data has it stop
+        (&[0xa4], [rsi | rdi, rsi | rdi, rsi | rdi, rsi | rdi]),
+        (&[0xf3, 0xa4], [rcx | rsi | rdi, rcx | rsi | rdi, 0, rcx | rsi | rdi]),
+        (&[0xf3, 0xa6], [rcx | rsi | rdi, rcx | rsi | rdi | FLAGS, 0, 0]),
+        // addps xmm3, xmm12; movd eax, xmm3
+        (&[0x41, 0x0f, 0x58, 0xdc], [x(3) | x(12), x(3) | Uses::MXCSR, 0, 0]),
+        (&[0x66, 0x0f, 0x7e, 0xd8], [x(3), rax | Uses::MXCSR, rax, 0]),
+        // fadd st, st(1); ldmxcsr [rbx]
+        (&[0xd8, 0xc1], [Uses::X87, Uses::X87, 0, 0]),
+        (&[0x0f, 0xae, 0x13], [rbx, Uses::MXCSR | Uses::VECTORS, 0, 0]),
+    ];
+    for (bytes, [reads, writes, replaces, steps]) in cases {
+        assert_eq!(insn(Mode::Bits64, bytes).uses(), Uses { reads, writes, replaces, steps }, "{bytes:02x?}");
+    }
+}
+
 /// Every opcode, and every place that a page can end at.
 #[test]
 fn a_reader_gives_what_decode_gives() {
