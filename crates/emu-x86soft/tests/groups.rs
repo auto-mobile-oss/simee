@@ -64,6 +64,7 @@ struct How {
 const KERNEL: How = How { user: false, smap: false, protect: true };
 const USER: How = How { user: true, ..KERNEL };
 const SMAP: How = How { smap: true, ..KERNEL };
+const NO_WP: How = How { protect: false, ..KERNEL };
 
 /// What one engine made of it all: the records, memory, and what the device was asked.
 type Outcome = (Vec<Record>, Vec<u8>, Vec<(u64, Vec<u8>)>, u64);
@@ -271,43 +272,71 @@ fn bases(register: usize) -> Vec<Set> {
 
 // (a), (e), (f): whichever access it is that faults, and at the page's end.
 
-#[test]
-fn each_access_has_its_own_fault() {
-    for how in [KERNEL, USER, SMAP, How { protect: false, ..KERNEL }] {
-        let loads = same("loads", how, 4, &bases(3), |a| {
-            a.mov(rax, qword_ptr(rbx))?;
-            a.mov(ecx, dword_ptr(rbx + 28))?;
-            a.movzx(edx, byte_ptr(rbx + 9))?;
-            a.add(rsi, qword_ptr(rbx - 8))?;
-            a.movups(xmm0, xmmword_ptr(rbx + 8))?;
-            a.movq(rdi, xmm0)
-        });
-        if !how.smap {
-            // The first is there and the second isn't, and the other way round.
-            let of = |at: u64| loads[2 * bases(3).iter().position(|s| s[0].1 == at).expect("a base")];
-            let missing = if how.user { 4 } else { 0 };
-            let r = of(MISSING - 16);
-            assert_eq!((r[VECTOR], r[ERROR], r[CR2], r[RIP]), (14, missing, MISSING + 12, BODY + 3));
-            let r = of(MISSING);
-            assert_eq!((r[VECTOR], r[ERROR], r[CR2], r[RIP]), (14, missing, MISSING, BODY));
-        }
-        same("stores", how, 4, &bases(3), |a| {
-            a.mov(qword_ptr(rbx), rax)?;
-            a.mov(dword_ptr(rbx + 28), ecx)?;
-            a.mov(byte_ptr(rbx + 9), dl)?;
-            a.add(qword_ptr(rbx - 8), rsi)?;
-            a.movq(xmm0, rdi)?;
-            a.movups(xmmword_ptr(rbx + 8), xmm0)
-        });
-        same("both", how, 5, &bases(3), |a| {
-            a.mov(rax, qword_ptr(rbx + 8))?;
-            a.mov(qword_ptr(rbx + 16), rax)?;
-            a.cmp(rsi, qword_ptr(rbx))?;
-            a.adc(dword_ptr(rbx + 28), ecx)?;
-            a.sbb(rdi, qword_ptr(rbx - 8))?;
-            a.setb(byte_ptr(rbx + 33))
-        });
+fn loads_have_their_own_faults(how: How) {
+    let loads = same("loads", how, 4, &bases(3), |a| {
+        a.mov(rax, qword_ptr(rbx))?;
+        a.mov(ecx, dword_ptr(rbx + 28))?;
+        a.movzx(edx, byte_ptr(rbx + 9))?;
+        a.add(rsi, qword_ptr(rbx - 8))?;
+        a.movups(xmm0, xmmword_ptr(rbx + 8))?;
+        a.movq(rdi, xmm0)
+    });
+    if !how.smap {
+        // The first is there and the second isn't, and the other way round.
+        let of = |at: u64| loads[2 * bases(3).iter().position(|s| s[0].1 == at).expect("a base")];
+        let missing = if how.user { 4 } else { 0 };
+        let r = of(MISSING - 16);
+        assert_eq!((r[VECTOR], r[ERROR], r[CR2], r[RIP]), (14, missing, MISSING + 12, BODY + 3));
+        let r = of(MISSING);
+        assert_eq!((r[VECTOR], r[ERROR], r[CR2], r[RIP]), (14, missing, MISSING, BODY));
     }
+}
+
+fn stores_have_their_own_faults(how: How) {
+    same("stores", how, 4, &bases(3), |a| {
+        a.mov(qword_ptr(rbx), rax)?;
+        a.mov(dword_ptr(rbx + 28), ecx)?;
+        a.mov(byte_ptr(rbx + 9), dl)?;
+        a.add(qword_ptr(rbx - 8), rsi)?;
+        a.movq(xmm0, rdi)?;
+        a.movups(xmmword_ptr(rbx + 8), xmm0)
+    });
+}
+
+fn loads_and_stores_have_their_own_faults(how: How) {
+    same("both", how, 5, &bases(3), |a| {
+        a.mov(rax, qword_ptr(rbx + 8))?;
+        a.mov(qword_ptr(rbx + 16), rax)?;
+        a.cmp(rsi, qword_ptr(rbx))?;
+        a.adc(dword_ptr(rbx + 28), ecx)?;
+        a.sbb(rdi, qword_ptr(rbx - 8))?;
+        a.setb(byte_ptr(rbx + 33))
+    });
+}
+
+/// A test for each case: as one they took 64 s on a hosted runner, and more than the 120 s a test may on a slower CPU.
+macro_rules! own_faults {
+    ($($name:ident: $check:ident($how:expr);)*) => {
+        $(#[test]
+        fn $name() {
+            $check($how);
+        })*
+    };
+}
+
+own_faults! {
+    each_load_has_its_own_fault: loads_have_their_own_faults(KERNEL);
+    each_load_has_its_own_fault_in_a_program: loads_have_their_own_faults(USER);
+    each_load_has_its_own_fault_with_smap: loads_have_their_own_faults(SMAP);
+    each_load_has_its_own_fault_without_wp: loads_have_their_own_faults(NO_WP);
+    each_store_has_its_own_fault: stores_have_their_own_faults(KERNEL);
+    each_store_has_its_own_fault_in_a_program: stores_have_their_own_faults(USER);
+    each_store_has_its_own_fault_with_smap: stores_have_their_own_faults(SMAP);
+    each_store_has_its_own_fault_without_wp: stores_have_their_own_faults(NO_WP);
+    each_access_has_its_own_fault: loads_and_stores_have_their_own_faults(KERNEL);
+    each_access_has_its_own_fault_in_a_program: loads_and_stores_have_their_own_faults(USER);
+    each_access_has_its_own_fault_with_smap: loads_and_stores_have_their_own_faults(SMAP);
+    each_access_has_its_own_fault_without_wp: loads_and_stores_have_their_own_faults(NO_WP);
 }
 
 /// (b): a page is dirty when it was written, not when it is about to be. And one that may only be read is read.
