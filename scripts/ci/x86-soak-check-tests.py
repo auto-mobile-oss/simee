@@ -429,6 +429,9 @@ class Soak(Case):
         self.assertIn("| came back on |", self.row(out, "logs-soft-2"))
 
     def test_a_play_store_that_stays_on_fails(self):
+        self.fails("complete", "stretched 3 times, not 10", events=[{"what": "stretch", "note": "Android's timeouts are stretched 3 times, not 10"}])
+        for d in self.dir.iterdir():
+            shutil.rmtree(d)
         self.fails("complete", "it can't be turned off", events=[{"what": "store", "note": "it can't be turned off: SecurityException"}])
 
     def test_a_reboot_that_was_not(self):

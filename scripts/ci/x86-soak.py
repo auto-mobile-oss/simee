@@ -455,6 +455,10 @@ class Soak:
             self.timeouts = int(got) if got.isdigit() else 1
             print(f"Android's timeouts are stretched {self.timeouts} times", flush=True)
             self.write_run()
+            if str(self.timeouts) != STRETCHED["EMU_TIMEOUT_MULTIPLIER"]:
+                # Arms with other timeouts can't be compared, and a slow one would have ANRs for hours.
+                self.note("stretch", False, 0, f"Android's timeouts are stretched {self.timeouts} times, not {STRETCHED['EMU_TIMEOUT_MULTIPLIER']}")
+                raise Wrong("Android's timeouts aren't as asked for")
             self.follow_logcat()
             self.shell(
                 "settings put global stay_on_while_plugged_in 7; settings put global hide_error_dialogs 1;"
