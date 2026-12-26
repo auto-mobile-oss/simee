@@ -595,6 +595,7 @@ fn a_link_that_has_to_wait_takes_no_lock() {
         fn write(&self, _: BlockId, _: u32, _: &[u8]) {
             self.2.set(Some(self.0.cache.link(self.1, &self.0.m)));
         }
+        fn read(&self, _: u32, _: &mut [u8]) {}
         fn patch(&self, _: Patch) {}
         fn serialize(&self) {}
         fn forget(&self, _: usize) {}
@@ -608,7 +609,7 @@ fn a_link_that_has_to_wait_takes_no_lock() {
     let link = Link { from, exit: 0, to };
     let asks = Asks(&r, link, None.into());
     let third = key(1, 128);
-    r.cache.publish(&r.source(0x1000, !0), &third, r.cache.page(&third), &unit(16, 0, 64, &[]), &asks).expect("room");
+    r.cache.publish(&r.source(0x1000, !0), &third, r.cache.page(&third), &unit(16, 0, 64, &[]), None, &asks).expect("room");
     assert_eq!(asks.2.get(), Some(Linked::Later));
 
     // Another link's barrier was good for this one, and it is made at once.
