@@ -96,6 +96,12 @@ impl Plan {
     /// Finds the groups of `block`.
     pub fn make(&mut self, block: &[Decoded]) {
         self.clear();
+        // Many blocks have one access or none. This look is much of what they cost here.
+        let most: usize = block.iter().map(|d| most_accesses(d.shape.kind, d.shape.memory.is_some())).sum();
+        if most < 2 {
+            debug_assert!(block.iter().flat_map(accesses).flatten().count() <= most, "{block:?}");
+            return;
+        }
         let mut guest = 0;
         // How far rsp is from where it was at the block's start.
         let mut moved = 0;
@@ -103,19 +109,23 @@ impl Plan {
             for (place, access) in accesses(d).into_iter().flatten() {
                 self.add(guest, place, access, moved, joins(d, access));
             }
-            let mut writes = d.shape.writes(&d.raw);
-            if let Some(by) = stack_moves(d).and_then(|by| i32::checked_add(moved, by)) {
-                moved = by;
-                writes &= !bit(RSP);
-            }
-            // The code after `stac` and `clac` looks in another table.
-            let all = matches!(d.shape.kind, Kind::Access(_));
-            for g in self.groups.iter_mut().filter(|g| all || writes & bit(g.base) != 0) {
-                g.open = false;
+            let by = stack_moves(d).and_then(|by| i32::checked_add(moved, by));
+            moved = by.unwrap_or(moved);
+            if self.groups.iter().any(|g| g.open) {
+                let writes = d.shape.writes(&d.raw) & if by.is_some() { !bit(RSP) } else { !0 };
+                // The code after `stac` and `clac` looks in another table.
+                let all = matches!(d.shape.kind, Kind::Access(_));
+                for g in self.groups.iter_mut().filter(|g| all || writes & bit(g.base) != 0) {
+                    g.open = false;
+                }
             }
             guest += d.insn.len() as u16;
         }
-        self.give_slots();
+        if self.groups.iter().any(Found::several) {
+            self.give_slots();
+        } else {
+            self.clear();
+        }
     }
 
     fn add(&mut self, guest: u16, place: Place, access: Access, moved: i32, joins: bool) {
@@ -185,6 +195,7 @@ impl Plan {
     pub fn part(&mut self, guest: u16, place: Place, access: Access) -> Part {
         let is = |m: &Member| (m.guest, m.place, m.access) == (guest, place, access);
         let Some(at) = self.members.get(self.next..).and_then(|rest| rest.iter().position(is)).map(|n| self.next + n) else {
+            // Also a block without any groups.
             debug_assert!(self.members.is_empty(), "an access that isn't in the plan: {guest} {place:?} {access:?}");
             return Part::Own;
         };
@@ -244,6 +255,21 @@ fn accesses(d: &Decoded) -> [Option<(Place, Access)>; 2] {
         // `lea` has an operand and no access, and the stubs for the strings have their own checks.
         _ => [None; 2],
     }
+}
+
+/// No fewer than [`accesses`] has.
+fn most_accesses(kind: Kind, memory: bool) -> usize {
+    let stack = matches!(
+        kind,
+        Kind::Push(_)
+            | Kind::PushFlags
+            | Kind::Pop
+            | Kind::PopTo
+            | Kind::PopFlags
+            | Kind::Leave
+            | Kind::Flow(Flow::Call(_) | Flow::Return(_) | Flow::Indirect { call: true })
+    );
+    usize::from(stack) + usize::from(memory)
 }
 
 /// By how much an instruction moves rsp, if that is known.

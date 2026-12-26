@@ -133,7 +133,9 @@ fn speed_of_accesses_near_each_other() {
                 a.mov(r12, 0x20_0000u64)?;
                 a.mov(qword_ptr(r12), r12)
             };
-            let (ns, _) = time(engine, rounds(engine, 100_000, 10_000_000), |_| (), start, body);
+            // The stack is the kernel's alone, as a kernel has it: one that a user could reach isn't kept.
+            let own = |g: &Guest| g.word(TABLE + 8 * ((CODE >> 12) - 1), (CODE - 0x1000) | 3);
+            let (ns, _) = time(engine, rounds(engine, 100_000, 10_000_000), own, start, body);
             println!("{engine:?}: {ns:.2} ns for {what}");
         }
     }
