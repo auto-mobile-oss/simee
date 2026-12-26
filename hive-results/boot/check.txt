@@ -1,0 +1,7 @@
+publishable     /workspaces/x86-hive/out-steal/boot/records/first-boot-s.json
+publishable     /workspaces/x86-hive/out-steal/boot/records/first-boot-host-cpu-seconds.json
+publishable     /workspaces/x86-hive/out-steal/boot/records/second-boot-s.json
+publishable     /workspaces/x86-hive/out-steal/boot/records/second-boot-host-cpu-seconds.json
+publishable     /workspaces/x86-hive/out-steal/boot/records/host-cpu-60-to-120-s-after-a-boot-cores.json
+publishable     /workspaces/x86-hive/out-steal/boot/records/idle-host-cpu-240-to-300-s-after-a-boot-cores.json
+publishable     /workspaces/x86-hive/out-steal/boot/records/memory-proportional-set-of-all-processes-mb.json

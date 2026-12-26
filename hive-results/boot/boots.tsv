@@ -1,0 +1,21 @@
+round	arm	name	gate	load	steal_percent_until_booted	seconds	steal_s	steal_percent	host_mb_first	host_mb_last	changes	least_available_mb	stalled_for_memory_s
+1	qemu	boot-qemu-1-first	passed after 10 s	1.8583984375	0.006	288.9	0.07	0.006	16227	16227	0	10287	0.0
+1	qemu	boot-qemu-1-second	passed after 41 s	1.87939453125	0.007	427.7	0.08	0.005	16227	16227	0	10352	0.0
+1	soft	boot-soft-1-first	passed	0.4326171875	0.006	242.1	0.05	0.005	16227	16227	0	11010	0.0
+1	soft	boot-soft-1-second	passed after 31 s	1.92822265625	0.006	383.8	0.06	0.004	16227	16227	0	11070	0.0
+2	soft	boot-soft-2-first	passed	0.5390625	0.007	240.2	0.06	0.006	16227	16227	0	10994	0.0
+2	soft	boot-soft-2-second	passed after 30 s	1.86279296875	0.009	383.0	0.07	0.005	16227	16227	0	11072	0.0
+2	qemu	boot-qemu-2-first	passed	0.595703125	0.007	299.0	0.08	0.007	16227	16227	0	10236	0.0
+2	qemu	boot-qemu-2-second	passed after 41 s	1.8837890625	0.006	435.6	0.09	0.005	16227	16227	0	10333	0.0
+3	qemu	boot-qemu-3-first	passed	0.33642578125	0.004	288.3	0.05	0.004	16227	16227	0	10229	0.0
+3	qemu	boot-qemu-3-second	passed after 36 s	1.8857421875	0.009	430.2	0.12	0.007	16227	16227	0	10344	0.0
+3	soft	boot-soft-3-first	passed	0.24365234375	0.007	241.6	0.06	0.006	16227	16227	0	11013	0.0
+3	soft	boot-soft-3-second	passed after 36 s	1.8486328125	0.006	386.4	0.08	0.005	16227	16227	0	11072	0.0
+4	soft	boot-soft-4-first	passed	0.291015625	0.006	242.5	0.05	0.005	16227	16227	0	10976	0.0
+4	soft	boot-soft-4-second	passed after 26 s	1.97021484375	0.009	386.1	0.09	0.006	16227	16227	0	11047	0.0
+4	qemu	boot-qemu-4-first	passed	0.28857421875	0.006	291.4	0.07	0.006	16227	16227	0	10172	0.0
+4	qemu	boot-qemu-4-second	passed after 31 s	1.953125	0.004	437.7	0.09	0.005	16227	16227	0	10313	0.0
+5	qemu	boot-qemu-5-first	passed	0.44677734375	0.007	314.4	0.09	0.007	16227	16227	0	10172	0.0
+5	qemu	boot-qemu-5-second	passed after 36 s	1.97412109375	0.004	438.0	0.09	0.005	16227	16227	0	10292	0.0
+5	soft	boot-soft-5-first	passed	0.42041015625	0.007	252.8	0.08	0.008	16227	16227	0	10965	0.0
+5	soft	boot-soft-5-second	passed after 35 s	1.9833984375	0.009	390.9	0.1	0.006	16227	16227	0	11021	0.0

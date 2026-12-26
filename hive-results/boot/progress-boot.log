@@ -1,0 +1,749 @@
+--- 2026-12-26T20:11:21Z boot
+[20:11:21] boot on 6.1.189, 4 CPUs, 15 GB, 32G free; tree 0ae72560775c7e8c8ac20ab599144f1bec65ec17
+[20:11:21] build-soft
+[20:28:03] provision-boot
+SDK: /workspaces/x86-hive/sdk
+have platform-tools
+have system-images;android-36;default;x86_64
+installing QEMU 11.1.3 simee-2026.12.24.1 (qemu-11.1.3-simee-2026.12.24.1-linux-x86_64.tar.gz, 56.8 MB)
+downloading https://github.com/auto-mobile-oss/qemu/releases/download/simee-2026.12.24.1/qemu-11.1.3-simee-2026.12.24.1-linux-x86_64.tar.gz (56.8 MB)
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+ 85 54.1M   85 46.3M    0     0  40.3M      0  0:00:01  0:00:01 --:--:-- 40.3M100 54.1M  100 54.1M    0     0  42.8M      0  0:00:01  0:00:01 --:--:-- 67.7M
+verifying qemu-11.1.3-simee-2026.12.24.1-linux-x86_64.tar.gz
+unpacking qemu-11.1.3-simee-2026.12.24.1-linux-x86_64.tar.gz
+installed QEMU at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64
+have renderer (/workspaces/x86-hive/sdk/simee/renderer/37.3.10/lib64: simee's r37.3.10: the SDK has none)
+installing renderer fork simee-2026.12.27 (gfxstream-backend-simee-2026.12.27-linux-x86_64.tar.gz, 2.6 MB)
+  with lavapipe lavapipe-26.2.8-12 (lavapipe-26.2.8-12-linux-x86_64.tar.gz, 21.1 MB)
+downloading https://github.com/auto-mobile-oss/gfxstream/releases/download/simee-2026.12.27/gfxstream-backend-simee-2026.12.27-linux-x86_64.tar.gz (2.6 MB)
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+100 2560k  100 2560k    0     0  5330k      0 --:--:-- --:--:-- --:--:-- 5330k
+verifying gfxstream-backend-simee-2026.12.27-linux-x86_64.tar.gz
+unpacking gfxstream-backend-simee-2026.12.27-linux-x86_64.tar.gz
+keeping the installed lavapipe lavapipe-26.2.8-12 of simee-2026.12.28
+installed renderer fork simee-2026.12.27 at /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (over simee r37.3.10)
+emu will use /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+SDK: /workspaces/x86-hive/sdk
+have renderer r37.3.10 (/workspaces/x86-hive/sdk/simee/renderer/37.3.10/lib64)
+have renderer fork simee-2026.12.27 (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64, over simee r37.3.10)
+emu will use /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+SDK: /workspaces/x86-hive/sdk
+installing build-tools;36.0.0 r36
+downloading https://dl.google.com/android/repository/build-tools_r36_linux.zip (63.7 MB)
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100 60.7M  100 60.7M    0     0   126M      0 --:--:-- --:--:-- --:--:--  126M
+verifying build-tools_r36_linux.zip
+unpacking build-tools_r36_linux.zip
+installed build-tools;36.0.0 r36 at /workspaces/x86-hive/sdk/build-tools/36.0.0
+SDK: /workspaces/x86-hive/sdk
+installing platforms;android-36 r2
+downloading https://dl.google.com/android/repository/platform-36_r02.zip (65.9 MB)
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100 62.8M  100 62.8M    0     0   142M      0 --:--:-- --:--:-- --:--:--  142M
+verifying platform-36_r02.zip
+unpacking platform-36_r02.zip
+installed platforms;android-36 r2 at /workspaces/x86-hive/sdk/platforms/android-36
+created bench at /workspaces/x86-hive/avd/bench.avd
+[20:28:12] measuring: {"arms": "qemu soft", "rounds": "5", "windows": "", "loads": "", "gate": "yes", "prepare": "soft", "check": "3"}
+[20:28:12] the host has 16227 MB, and had 16227 before it was asked for more
+[20:32:07] prepare: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:33:23] 0 soft | from a completed boot until it uses less than a core, s = 60.21
+[20:34:42] 0 soft | to stop, s = 9.893e-05
+[20:34:42] 0 soft | all vCPUs' counters at the end of epare: blocks, thousands = 9452
+[20:34:42] 0 soft | all vCPUs' counters at the end of epare: lookups, thousands = 6.966e+04
+[20:34:42] 0 soft | all vCPUs' counters at the end of epare: entries, thousands = 1.449e+05
+[20:36:35] warm-qemu: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:36:35] warm-up, not counted: qemu: 110.3 s
+[20:36:45] 0 qemu | to stop, s = 10.45
+[20:36:48] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.16, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:38:35] warm-soft: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:38:35] warm-up, not counted: soft: 81.2 s
+[20:38:35] 0 soft | to stop, s = 0.173
+[20:38:35] 0 soft | all vCPUs' counters at the end of -soft: blocks, thousands = 4231
+[20:38:35] 0 soft | all vCPUs' counters at the end of -soft: lookups, thousands = 2.048e+04
+[20:38:35] 0 soft | all vCPUs' counters at the end of -soft: entries, thousands = 3.68e+04
+[20:38:36] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.20, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:42:57] boot-qemu-1-first: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:42:57] 1 qemu | first boot, s = 251.4
+[20:42:57] 1 qemu | first boot, host CPU seconds = 518.2
+[20:43:24] 1 qemu | first boot, to the launcher, s = 278.3
+[20:43:35] 1 qemu | to stop, s = 10.52
+[20:43:37] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.67, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:44:08] waiting for a quiet host (31 of 900 s): load: the 1-minute load is 2.22, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:46:13] boot-qemu-1-second: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:46:13] 1 qemu | second boot, s = 114.3
+[20:46:13] 1 qemu | second boot, host CPU seconds = 270.4
+[20:46:34] 1 qemu | second boot, to the launcher, s = 135.5
+[20:48:13] 1 qemu | host CPU 60 to 120 s after a boot, cores = 0.7255
+[20:51:13] 1 qemu | idle: host CPU 240 to 300 s after a boot, cores = 0.3381
+[20:51:13] 1 qemu | memory: proportional set of all processes, MB = 3396
+[20:51:13] 1 qemu | memory: sum of the peaks of the resident sets, MB = 3466
+[20:51:15] 1 qemu | the host's own other guests took, s of CPU = 0.07
+[20:51:26] 1 qemu | to stop, s = 10.51
+[20:55:12] boot-soft-1-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:55:12] 1 soft | first boot, s = 225.9
+[20:55:12] 1 soft | first boot, host CPU seconds = 421.5
+[20:55:28] 1 soft | first boot, to the launcher, s = 241.7
+[20:55:28] 1 soft | to stop, s = 0.388
+[20:55:29] 1 soft | all vCPUs' counters at the end of first: blocks, thousands = 7259
+[20:55:29] 1 soft | all vCPUs' counters at the end of first: lookups, thousands = 4.266e+04
+[20:55:29] 1 soft | all vCPUs' counters at the end of first: entries, thousands = 8.413e+04
+[20:55:31] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.18, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[20:57:22] boot-soft-1-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[20:57:22] 1 soft | second boot, s = 80.61
+[20:57:22] 1 soft | second boot, host CPU seconds = 185.9
+[20:57:36] 1 soft | second boot, to the launcher, s = 94.56
+[20:59:22] 1 soft | host CPU 60 to 120 s after a boot, cores = 0.2251
+[21:02:22] 1 soft | idle: host CPU 240 to 300 s after a boot, cores = 0.2113
+[21:02:22] 1 soft | memory: proportional set of all processes, MB = 2667
+[21:02:22] 1 soft | memory: sum of the peaks of the resident sets, MB = 2942
+[21:02:25] 1 soft | the host's own other guests took, s of CPU = 0.06
+[21:02:25] 1 soft | to stop, s = 0.1722
+[21:02:26] 1 soft | all vCPUs' counters at the end of econd: blocks, thousands = 6133
+[21:02:26] 1 soft | all vCPUs' counters at the end of econd: lookups, thousands = 4.215e+04
+[21:02:26] 1 soft | all vCPUs' counters at the end of econd: entries, thousands = 8.393e+04
+
+=== TABLE
+## boot, 1 of 5 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | qemu | soft | soft / qemu |  |
+|---|---|---|---|---|
+| first boot, s | 251.4 (251.4) | 225.9 (225.9) | 0.90 | not all rounds yet |
+| first boot, host CPU seconds | 518.2 (518.2) | 421.5 (421.5) | 0.81 | not all rounds yet |
+| second boot, s | 114.3 (114.3) | 80.61 (80.61) | 0.71 | not all rounds yet |
+| second boot, host CPU seconds | 270.4 (270.4) | 185.9 (185.9) | 0.69 | not all rounds yet |
+| host CPU 60 to 120 s after a boot, cores | 0.7255 (0.7255) | 0.2251 (0.2251) | 0.31 | not all rounds yet |
+| idle: host CPU 240 to 300 s after a boot, cores | 0.3381 (0.3381) | 0.2113 (0.2113) | 0.62 | not all rounds yet |
+| memory: proportional set of all processes, MB | 3396 (3396) | 2667 (2667) | 0.79 | not all rounds yet |
+| *Only to explain:* | | | | |
+| first boot, to the launcher, s | 278.3 (278.3) | 241.7 (241.7) | 0.87 |  |
+| to stop, s | 10.51 (10.51) | 0.2801 (0.2801) | 0.03 |  |
+| second boot, to the launcher, s | 135.5 (135.5) | 94.56 (94.56) | 0.70 |  |
+| memory: sum of the peaks of the resident sets, MB | 3466 (3466) | 2942 (2942) | 0.85 |  |
+| the host's own other guests took, s of CPU | 0.07 (0.07) | 0.06 (0.06) | 0.86 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | none | 7259 (7259) |  |  |
+| all vCPUs' counters at the end of first: lookups, thousands | none | 4.266e+04 (4.266e+04) |  |  |
+| all vCPUs' counters at the end of first: entries, thousands | none | 8.413e+04 (8.413e+04) |  |  |
+| all vCPUs' counters at the end of econd: blocks, thousands | none | 6133 (6133) |  |  |
+| all vCPUs' counters at the end of econd: lookups, thousands | none | 4.215e+04 (4.215e+04) |  |  |
+| all vCPUs' counters at the end of econd: entries, thousands | none | 8.393e+04 (8.393e+04) |  |  |
+
+
+**Host: renderer**
+
+- qemu: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x2)
+- soft: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x2)
+
+**The guest's CPU, as emu says**
+
+- qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held (x2)
+- soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x2)
+
+**emu's trouble**
+
+- qemu: emu: /workspaces/x86-hive/sdk/simee/qemu/simee-#.12.24.1/bin/qemu-system-x86_64 -nodefaults -no-user-config -display none -M pc,memory-backend=mem -accel tcg,th (x2); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-as.sock","type":"unix"},"x-no-posted-writes":true}: war (x2); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-pipe.sock","type":"unix"},"x-no-posted-writes":true,"ad (x2); emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x2)
+- soft: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x2)
+
+**Guest: clock source**
+
+- qemu: tsc
+- soft: tsc
+
+**Guest: ro.hw_timeout_multiplier**
+
+- qemu: 10
+- soft: 10
+
+**Guest: CPU flags**
+
+- qemu: fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush acpi mmx fxsr sse sse2 ss ht syscall nx mmxext pdpe1gb rdtscp lm 3dnowext 3dnow nopl cpuid pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a 3dnowprefetch vmmcall fsgsbase bmi1 avx2 smep bmi2 mpx rdseed adx smap clflushopt clwb sha_ni xsaveopt xgetbv1 xsaveerptr wbnoinvd arat npt vgif umip pku ospke vaes rdpid
+- soft: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities
+
+**Guest: CPUs, memory**
+
+- qemu: 4 MemTotal:        2019380 kB
+- soft: 4 MemTotal:        2019572 kB
+
+**Guest: renderer**
+
+- qemu: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu
+- soft: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28
+
+**The host**: 4 boots, all behind the quiet gate, 3 of them after a wait; most steal in one: 0.01 % of the CPU time (boot-qemu-1-first). Each boot is in boots.tsv.
+
+**Thrown away for steal**, over 1.0 % in a boot (cells, not boots): qemu 0, soft 0
+
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+NOT publishable first-boot-s.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable first-boot-host-cpu-seconds.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable second-boot-s.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable second-boot-host-cpu-seconds.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable host-cpu-60-to-120-s-after-a-boot-cores.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable idle-host-cpu-240-to-300-s-after-a-boot-cores.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable memory-proportional-set-of-all-processes-mb.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+=== END
+[21:06:11] boot-soft-2-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[21:06:11] 2 soft | first boot, s = 223.7
+[21:06:11] 2 soft | first boot, host CPU seconds = 419.8
+[21:06:27] 2 soft | first boot, to the launcher, s = 240
+[21:06:27] 2 soft | to stop, s = 0.2361
+[21:06:27] 2 soft | all vCPUs' counters at the end of first: blocks, thousands = 7353
+[21:06:27] 2 soft | all vCPUs' counters at the end of first: lookups, thousands = 4.203e+04
+[21:06:27] 2 soft | all vCPUs' counters at the end of first: entries, thousands = 8.264e+04
+[21:06:30] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.17, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[21:08:20] boot-soft-2-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[21:08:20] 2 soft | second boot, s = 79.9
+[21:08:20] 2 soft | second boot, host CPU seconds = 184.3
+[21:08:33] 2 soft | second boot, to the launcher, s = 92.92
+[21:10:20] 2 soft | host CPU 60 to 120 s after a boot, cores = 0.2299
+[21:13:20] 2 soft | idle: host CPU 240 to 300 s after a boot, cores = 0.2204
+[21:13:20] 2 soft | memory: proportional set of all processes, MB = 2669
+[21:13:20] 2 soft | memory: sum of the peaks of the resident sets, MB = 2945
+[21:13:23] 2 soft | the host's own other guests took, s of CPU = 0.07
+[21:13:23] 2 soft | to stop, s = 0.1707
+[21:13:23] 2 soft | all vCPUs' counters at the end of econd: blocks, thousands = 6152
+[21:13:23] 2 soft | all vCPUs' counters at the end of econd: lookups, thousands = 4.163e+04
+[21:13:23] 2 soft | all vCPUs' counters at the end of econd: entries, thousands = 8.264e+04
+[21:17:37] boot-qemu-2-first: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[21:17:37] 2 qemu | first boot, s = 253.6
+[21:17:37] 2 qemu | first boot, host CPU seconds = 529.5
+[21:18:12] 2 qemu | first boot, to the launcher, s = 288.4
+[21:18:23] 2 qemu | to stop, s = 10.62
+[21:18:25] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.68, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[21:18:56] waiting for a quiet host (31 of 900 s): load: the 1-minute load is 2.23, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[21:21:08] boot-qemu-2-second: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[21:21:08] 2 qemu | second boot, s = 122.1
+[21:21:08] 2 qemu | second boot, host CPU seconds = 289.1
+[21:21:32] 2 qemu | second boot, to the launcher, s = 145.4
+[21:23:08] 2 qemu | host CPU 60 to 120 s after a boot, cores = 0.8337
+[21:26:08] 2 qemu | idle: host CPU 240 to 300 s after a boot, cores = 0.3534
+[21:26:09] 2 qemu | memory: proportional set of all processes, MB = 3405
+[21:26:09] 2 qemu | memory: sum of the peaks of the resident sets, MB = 3479
+[21:26:11] 2 qemu | the host's own other guests took, s of CPU = 0.09
+[21:26:22] 2 qemu | to stop, s = 10.51
+
+=== TABLE
+## boot, 2 of 5 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | qemu | soft | soft / qemu |  |
+|---|---|---|---|---|
+| first boot, s | 252.5 (251.4, 253.6) | 224.8 (225.9, 223.7) | 0.89 | not all rounds yet |
+| first boot, host CPU seconds | 523.8 (518.2, 529.5) | 420.6 (421.5, 419.8) | 0.80 | not all rounds yet |
+| second boot, s | 118.2 (114.3, 122.1) | 80.26 (80.61, 79.9) | 0.68 | not all rounds yet |
+| second boot, host CPU seconds | 279.8 (270.4, 289.1) | 185.1 (185.9, 184.3) | 0.66 | not all rounds yet |
+| host CPU 60 to 120 s after a boot, cores | 0.7796 (0.7255, 0.8337) | 0.2275 (0.2251, 0.2299) | 0.29 | not all rounds yet |
+| idle: host CPU 240 to 300 s after a boot, cores | 0.3457 (0.3381, 0.3534) | 0.2159 (0.2113, 0.2204) | 0.62 | not all rounds yet |
+| memory: proportional set of all processes, MB | 3401 (3396, 3405) | 2668 (2667, 2669) | 0.78 | not all rounds yet |
+| *Only to explain:* | | | | |
+| first boot, to the launcher, s | 283.3 (278.3, 288.4) | 240.8 (241.7, 240) | 0.85 |  |
+| to stop, s | 10.54 (10.51, 10.56) | 0.2417 (0.2801, 0.2034) | 0.02 |  |
+| second boot, to the launcher, s | 140.4 (135.5, 145.4) | 93.74 (94.56, 92.92) | 0.67 |  |
+| memory: sum of the peaks of the resident sets, MB | 3472 (3466, 3479) | 2944 (2942, 2945) | 0.85 |  |
+| the host's own other guests took, s of CPU | 0.08 (0.07, 0.09) | 0.065 (0.06, 0.07) | 0.81 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | none | 7306 (7259, 7353) |  |  |
+| all vCPUs' counters at the end of first: lookups, thousands | none | 4.234e+04 (4.266e+04, 4.203e+04) |  |  |
+| all vCPUs' counters at the end of first: entries, thousands | none | 8.339e+04 (8.413e+04, 8.264e+04) |  |  |
+| all vCPUs' counters at the end of econd: blocks, thousands | none | 6143 (6133, 6152) |  |  |
+| all vCPUs' counters at the end of econd: lookups, thousands | none | 4.189e+04 (4.215e+04, 4.163e+04) |  |  |
+| all vCPUs' counters at the end of econd: entries, thousands | none | 8.328e+04 (8.393e+04, 8.264e+04) |  |  |
+
+
+**Host: renderer**
+
+- qemu: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x4)
+- soft: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x4)
+
+**The guest's CPU, as emu says**
+
+- qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held (x4)
+- soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x4)
+
+**emu's trouble**
+
+- qemu: emu: /workspaces/x86-hive/sdk/simee/qemu/simee-#.12.24.1/bin/qemu-system-x86_64 -nodefaults -no-user-config -display none -M pc,memory-backend=mem -accel tcg,th (x4); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-as.sock","type":"unix"},"x-no-posted-writes":true}: war (x4); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-pipe.sock","type":"unix"},"x-no-posted-writes":true,"ad (x4); emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x4)
+- soft: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x4)
+
+**Guest: clock source**
+
+- qemu: tsc (x2)
+- soft: tsc (x2)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- qemu: 10 (x2)
+- soft: 10 (x2)
+
+**Guest: CPU flags**
+
+- qemu: fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush acpi mmx fxsr sse sse2 ss ht syscall nx mmxext pdpe1gb rdtscp lm 3dnowext 3dnow nopl cpuid pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a 3dnowprefetch vmmcall fsgsbase bmi1 avx2 smep bmi2 mpx rdseed adx smap clflushopt clwb sha_ni xsaveopt xgetbv1 xsaveerptr wbnoinvd arat npt vgif umip pku ospke vaes rdpid (x2)
+- soft: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x2)
+
+**Guest: CPUs, memory**
+
+- qemu: 4 MemTotal:        2019380 kB; 4 MemTotal:        2019384 kB
+- soft: 4 MemTotal:        2019572 kB; 4 MemTotal:        2019568 kB
+
+**Guest: renderer**
+
+- qemu: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x2)
+- soft: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x2)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28
+
+**The host**: 8 boots, all behind the quiet gate, 5 of them after a wait; most steal in one: 0.01 % of the CPU time (boot-qemu-2-first). Each boot is in boots.tsv.
+
+**Thrown away for steal**, over 1.0 % in a boot (cells, not boots): qemu 0, soft 0
+
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+NOT publishable first-boot-s.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable first-boot-host-cpu-seconds.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable second-boot-s.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable second-boot-host-cpu-seconds.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable host-cpu-60-to-120-s-after-a-boot-cores.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable idle-host-cpu-240-to-300-s-after-a-boot-cores.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable memory-proportional-set-of-all-processes-mb.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+=== END
+[21:30:33] boot-qemu-3-first: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[21:30:33] 3 qemu | first boot, s = 249.8
+[21:30:33] 3 qemu | first boot, host CPU seconds = 519.7
+[21:31:01] 3 qemu | first boot, to the launcher, s = 277.5
+[21:31:11] 3 qemu | to stop, s = 10.76
+[21:31:15] waiting for a quiet host (1 of 900 s): load: the 1-minute load is 3.39, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[21:31:45] waiting for a quiet host (31 of 900 s): load: the 1-minute load is 2.05, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[21:33:47] boot-qemu-3-second: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[21:33:47] 3 qemu | second boot, s = 116.7
+[21:33:47] 3 qemu | second boot, host CPU seconds = 275.7
+[21:34:09] 3 qemu | second boot, to the launcher, s = 138.6
+[21:35:47] 3 qemu | host CPU 60 to 120 s after a boot, cores = 0.6729
+[21:38:47] 3 qemu | idle: host CPU 240 to 300 s after a boot, cores = 0.3427
+[21:38:47] 3 qemu | memory: proportional set of all processes, MB = 3395
+[21:38:47] 3 qemu | memory: sum of the peaks of the resident sets, MB = 3466
+[21:38:50] 3 qemu | the host's own other guests took, s of CPU = 0.12
+[21:39:00] 3 qemu | to stop, s = 10.56
+[21:42:46] boot-soft-3-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[21:42:46] 3 soft | first boot, s = 224.8
+[21:42:46] 3 soft | first boot, host CPU seconds = 421
+[21:43:02] 3 soft | first boot, to the launcher, s = 241.1
+[21:43:02] 3 soft | to stop, s = 0.4281
+[21:43:03] 3 soft | all vCPUs' counters at the end of first: blocks, thousands = 7258
+[21:43:03] 3 soft | all vCPUs' counters at the end of first: lookups, thousands = 4.305e+04
+[21:43:03] 3 soft | all vCPUs' counters at the end of first: entries, thousands = 8.464e+04
+[21:43:05] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.32, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[21:43:36] waiting for a quiet host (31 of 900 s): load: the 1-minute load is 2.01, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[21:45:04] boot-soft-3-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[21:45:04] 3 soft | second boot, s = 83.09
+[21:45:04] 3 soft | second boot, host CPU seconds = 192.5
+[21:45:18] 3 soft | second boot, to the launcher, s = 97.5
+[21:47:04] 3 soft | host CPU 60 to 120 s after a boot, cores = 0.2319
+[21:50:04] 3 soft | idle: host CPU 240 to 300 s after a boot, cores = 0.2214
+[21:50:04] 3 soft | memory: proportional set of all processes, MB = 2662
+[21:50:04] 3 soft | memory: sum of the peaks of the resident sets, MB = 2935
+[21:50:07] 3 soft | the host's own other guests took, s of CPU = 0.08
+[21:50:07] 3 soft | to stop, s = 0.2203
+[21:50:07] 3 soft | all vCPUs' counters at the end of econd: blocks, thousands = 6133
+[21:50:07] 3 soft | all vCPUs' counters at the end of econd: lookups, thousands = 4.23e+04
+[21:50:07] 3 soft | all vCPUs' counters at the end of econd: entries, thousands = 8.442e+04
+
+=== TABLE
+## boot, 3 of 5 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | qemu | soft | soft / qemu |  |
+|---|---|---|---|---|
+| first boot, s | 251.4 (251.4, 253.6, 249.8) | 224.8 (225.9, 223.7, 224.8) | 0.89 | not all rounds yet |
+| first boot, host CPU seconds | 519.7 (518.2, 529.5, 519.7) | 421 (421.5, 419.8, 421) | 0.81 | not all rounds yet |
+| second boot, s | 116.7 (114.3, 122.1, 116.7) | 80.61 (80.61, 79.9, 83.09) | 0.69 | not all rounds yet |
+| second boot, host CPU seconds | 275.7 (270.4, 289.1, 275.7) | 185.9 (185.9, 184.3, 192.5) | 0.67 | not all rounds yet |
+| host CPU 60 to 120 s after a boot, cores | 0.7255 (0.7255, 0.8337, 0.6729) | 0.2299 (0.2251, 0.2299, 0.2319) | 0.32 | not all rounds yet |
+| idle: host CPU 240 to 300 s after a boot, cores | 0.3427 (0.3381, 0.3534, 0.3427) | 0.2204 (0.2113, 0.2204, 0.2214) | 0.64 | not all rounds yet |
+| memory: proportional set of all processes, MB | 3396 (3396, 3405, 3395) | 2667 (2667, 2669, 2662) | 0.79 | not all rounds yet |
+| *Only to explain:* | | | | |
+| first boot, to the launcher, s | 278.3 (278.3, 288.4, 277.5) | 241.1 (241.7, 240, 241.1) | 0.87 |  |
+| to stop, s | 10.56 (10.51, 10.56, 10.66) | 0.2801 (0.2801, 0.2034, 0.3242) | 0.03 |  |
+| second boot, to the launcher, s | 138.6 (135.5, 145.4, 138.6) | 94.56 (94.56, 92.92, 97.5) | 0.68 |  |
+| memory: sum of the peaks of the resident sets, MB | 3466 (3466, 3479, 3466) | 2942 (2942, 2945, 2935) | 0.85 |  |
+| the host's own other guests took, s of CPU | 0.09 (0.07, 0.09, 0.12) | 0.07 (0.06, 0.07, 0.08) | 0.78 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | none | 7259 (7259, 7353, 7258) |  |  |
+| all vCPUs' counters at the end of first: lookups, thousands | none | 4.266e+04 (4.266e+04, 4.203e+04, 4.305e+04) |  |  |
+| all vCPUs' counters at the end of first: entries, thousands | none | 8.413e+04 (8.413e+04, 8.264e+04, 8.464e+04) |  |  |
+| all vCPUs' counters at the end of econd: blocks, thousands | none | 6133 (6133, 6152, 6133) |  |  |
+| all vCPUs' counters at the end of econd: lookups, thousands | none | 4.215e+04 (4.215e+04, 4.163e+04, 4.23e+04) |  |  |
+| all vCPUs' counters at the end of econd: entries, thousands | none | 8.393e+04 (8.393e+04, 8.264e+04, 8.442e+04) |  |  |
+
+
+**Host: renderer**
+
+- qemu: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x6)
+- soft: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x6)
+
+**The guest's CPU, as emu says**
+
+- qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held (x6)
+- soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x6)
+
+**emu's trouble**
+
+- qemu: emu: /workspaces/x86-hive/sdk/simee/qemu/simee-#.12.24.1/bin/qemu-system-x86_64 -nodefaults -no-user-config -display none -M pc,memory-backend=mem -accel tcg,th (x6); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-as.sock","type":"unix"},"x-no-posted-writes":true}: war (x6); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-pipe.sock","type":"unix"},"x-no-posted-writes":true,"ad (x6); emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x6)
+- soft: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x6)
+
+**Guest: clock source**
+
+- qemu: tsc (x3)
+- soft: tsc (x3)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- qemu: 10 (x3)
+- soft: 10 (x3)
+
+**Guest: CPU flags**
+
+- qemu: fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush acpi mmx fxsr sse sse2 ss ht syscall nx mmxext pdpe1gb rdtscp lm 3dnowext 3dnow nopl cpuid pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a 3dnowprefetch vmmcall fsgsbase bmi1 avx2 smep bmi2 mpx rdseed adx smap clflushopt clwb sha_ni xsaveopt xgetbv1 xsaveerptr wbnoinvd arat npt vgif umip pku ospke vaes rdpid (x3)
+- soft: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x3)
+
+**Guest: CPUs, memory**
+
+- qemu: 4 MemTotal:        2019380 kB (x2); 4 MemTotal:        2019384 kB
+- soft: 4 MemTotal:        2019572 kB (x2); 4 MemTotal:        2019568 kB
+
+**Guest: renderer**
+
+- qemu: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x3)
+- soft: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x3)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28
+
+**The host**: 12 boots, all behind the quiet gate, 7 of them after a wait; most steal in one: 0.01 % of the CPU time (boot-qemu-2-first). Each boot is in boots.tsv.
+
+**Thrown away for steal**, over 1.0 % in a boot (cells, not boots): qemu 0, soft 0
+
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+NOT publishable first-boot-s.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable first-boot-host-cpu-seconds.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable second-boot-s.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable second-boot-host-cpu-seconds.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable host-cpu-60-to-120-s-after-a-boot-cores.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable idle-host-cpu-240-to-300-s-after-a-boot-cores.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable memory-proportional-set-of-all-processes-mb.json: the quiet gate did not run (only 3 of 5 rounds are there)
+=== END
+[21:53:55] boot-soft-4-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[21:53:55] 4 soft | first boot, s = 226
+[21:53:55] 4 soft | first boot, host CPU seconds = 422.6
+[21:54:11] 4 soft | first boot, to the launcher, s = 242.1
+[21:54:11] 4 soft | to stop, s = 0.3804
+[21:54:11] 4 soft | all vCPUs' counters at the end of first: blocks, thousands = 7212
+[21:54:11] 4 soft | all vCPUs' counters at the end of first: lookups, thousands = 4.191e+04
+[21:54:11] 4 soft | all vCPUs' counters at the end of first: entries, thousands = 8.227e+04
+[21:54:14] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.99, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[21:56:03] boot-soft-4-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[21:56:03] 4 soft | second boot, s = 82.91
+[21:56:03] 4 soft | second boot, host CPU seconds = 192
+[21:56:17] 4 soft | second boot, to the launcher, s = 97.4
+[21:58:03] 4 soft | host CPU 60 to 120 s after a boot, cores = 0.2273
+[22:01:03] 4 soft | idle: host CPU 240 to 300 s after a boot, cores = 0.2191
+[22:01:03] 4 soft | memory: proportional set of all processes, MB = 2650
+[22:01:03] 4 soft | memory: sum of the peaks of the resident sets, MB = 2925
+[22:01:06] 4 soft | the host's own other guests took, s of CPU = 0.09
+[22:01:06] 4 soft | to stop, s = 0.2218
+[22:01:06] 4 soft | all vCPUs' counters at the end of econd: blocks, thousands = 6170
+[22:01:06] 4 soft | all vCPUs' counters at the end of econd: lookups, thousands = 4.207e+04
+[22:01:06] 4 soft | all vCPUs' counters at the end of econd: entries, thousands = 8.514e+04
+[22:05:22] boot-qemu-4-first: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[22:05:22] 4 qemu | first boot, s = 255.5
+[22:05:22] 4 qemu | first boot, host CPU seconds = 525.2
+[22:05:47] 4 qemu | first boot, to the launcher, s = 280.8
+[22:05:58] 4 qemu | to stop, s = 10.62
+[22:06:01] waiting for a quiet host (1 of 900 s): load: the 1-minute load is 3.22, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[22:08:35] boot-qemu-4-second: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[22:08:35] 4 qemu | second boot, s = 123.9
+[22:08:35] 4 qemu | second boot, host CPU seconds = 297.5
+[22:08:58] 4 qemu | second boot, to the launcher, s = 146.7
+[22:10:35] 4 qemu | host CPU 60 to 120 s after a boot, cores = 0.7981
+[22:13:35] 4 qemu | idle: host CPU 240 to 300 s after a boot, cores = 0.392
+[22:13:35] 4 qemu | memory: proportional set of all processes, MB = 3396
+[22:13:35] 4 qemu | memory: sum of the peaks of the resident sets, MB = 3468
+[22:13:38] 4 qemu | the host's own other guests took, s of CPU = 0.09
+[22:13:49] 4 qemu | to stop, s = 10.51
+
+=== TABLE
+## boot, 4 of 5 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | qemu | soft | soft / qemu |  |
+|---|---|---|---|---|
+| first boot, s | 252.5 (251.4, 253.6, 249.8, 255.5) | 225.3 (225.9, 223.7, 224.8, 226) | 0.89 | not all rounds yet |
+| first boot, host CPU seconds | 522.5 (518.2, 529.5, 519.7, 525.2) | 421.2 (421.5, 419.8, 421, 422.6) | 0.81 | not all rounds yet |
+| second boot, s | 119.4 (114.3, 122.1, 116.7, 123.9) | 81.76 (80.61, 79.9, 83.09, 82.91) | 0.68 | not all rounds yet |
+| second boot, host CPU seconds | 282.4 (270.4, 289.1, 275.7, 297.5) | 189 (185.9, 184.3, 192.5, 192) | 0.67 | not all rounds yet |
+| host CPU 60 to 120 s after a boot, cores | 0.7618 (0.7255, 0.8337, 0.6729, 0.7981) | 0.2286 (0.2251, 0.2299, 0.2319, 0.2273) | 0.30 | not all rounds yet |
+| idle: host CPU 240 to 300 s after a boot, cores | 0.348 (0.3381, 0.3534, 0.3427, 0.392) | 0.2198 (0.2113, 0.2204, 0.2214, 0.2191) | 0.63 | not all rounds yet |
+| memory: proportional set of all processes, MB | 3396 (3396, 3405, 3395, 3396) | 2664 (2667, 2669, 2662, 2650) | 0.78 | not all rounds yet |
+| *Only to explain:* | | | | |
+| first boot, to the launcher, s | 279.6 (278.3, 288.4, 277.5, 280.8) | 241.4 (241.7, 240, 241.1, 242.1) | 0.86 |  |
+| to stop, s | 10.57 (10.51, 10.56, 10.66, 10.57) | 0.2906 (0.2801, 0.2034, 0.3242, 0.3011) | 0.03 |  |
+| second boot, to the launcher, s | 142 (135.5, 145.4, 138.6, 146.7) | 95.98 (94.56, 92.92, 97.5, 97.4) | 0.68 |  |
+| memory: sum of the peaks of the resident sets, MB | 3467 (3466, 3479, 3466, 3468) | 2939 (2942, 2945, 2935, 2925) | 0.85 |  |
+| the host's own other guests took, s of CPU | 0.09 (0.07, 0.09, 0.12, 0.09) | 0.075 (0.06, 0.07, 0.08, 0.09) | 0.83 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | none | 7258 (7259, 7353, 7258, 7212) |  |  |
+| all vCPUs' counters at the end of first: lookups, thousands | none | 4.234e+04 (4.266e+04, 4.203e+04, 4.305e+04, 4.191e+04) |  |  |
+| all vCPUs' counters at the end of first: entries, thousands | none | 8.339e+04 (8.413e+04, 8.264e+04, 8.464e+04, 8.227e+04) |  |  |
+| all vCPUs' counters at the end of econd: blocks, thousands | none | 6143 (6133, 6152, 6133, 6170) |  |  |
+| all vCPUs' counters at the end of econd: lookups, thousands | none | 4.211e+04 (4.215e+04, 4.163e+04, 4.23e+04, 4.207e+04) |  |  |
+| all vCPUs' counters at the end of econd: entries, thousands | none | 8.417e+04 (8.393e+04, 8.264e+04, 8.442e+04, 8.514e+04) |  |  |
+
+
+**Host: renderer**
+
+- qemu: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x8)
+- soft: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x8)
+
+**The guest's CPU, as emu says**
+
+- qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held (x8)
+- soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x8)
+
+**emu's trouble**
+
+- qemu: emu: /workspaces/x86-hive/sdk/simee/qemu/simee-#.12.24.1/bin/qemu-system-x86_64 -nodefaults -no-user-config -display none -M pc,memory-backend=mem -accel tcg,th (x8); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-as.sock","type":"unix"},"x-no-posted-writes":true}: war (x8); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-pipe.sock","type":"unix"},"x-no-posted-writes":true,"ad (x8); emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x8)
+- soft: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x8)
+
+**Guest: clock source**
+
+- qemu: tsc (x4)
+- soft: tsc (x4)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- qemu: 10 (x4)
+- soft: 10 (x4)
+
+**Guest: CPU flags**
+
+- qemu: fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush acpi mmx fxsr sse sse2 ss ht syscall nx mmxext pdpe1gb rdtscp lm 3dnowext 3dnow nopl cpuid pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a 3dnowprefetch vmmcall fsgsbase bmi1 avx2 smep bmi2 mpx rdseed adx smap clflushopt clwb sha_ni xsaveopt xgetbv1 xsaveerptr wbnoinvd arat npt vgif umip pku ospke vaes rdpid (x4)
+- soft: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x4)
+
+**Guest: CPUs, memory**
+
+- qemu: 4 MemTotal:        2019380 kB (x3); 4 MemTotal:        2019384 kB
+- soft: 4 MemTotal:        2019572 kB (x3); 4 MemTotal:        2019568 kB
+
+**Guest: renderer**
+
+- qemu: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x4)
+- soft: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x4)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28
+
+**The host**: 16 boots, all behind the quiet gate, 9 of them after a wait; most steal in one: 0.01 % of the CPU time (boot-qemu-2-first). Each boot is in boots.tsv.
+
+**Thrown away for steal**, over 1.0 % in a boot (cells, not boots): qemu 0, soft 0
+
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+NOT publishable first-boot-s.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable first-boot-host-cpu-seconds.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable second-boot-s.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable second-boot-host-cpu-seconds.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable host-cpu-60-to-120-s-after-a-boot-cores.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable idle-host-cpu-240-to-300-s-after-a-boot-cores.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable memory-proportional-set-of-all-processes-mb.json: the quiet gate did not run (only 4 of 5 rounds are there)
+=== END
+[22:18:27] boot-qemu-5-first: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[22:18:27] 5 qemu | first boot, s = 276.1
+[22:18:27] 5 qemu | first boot, host CPU seconds = 584.4
+[22:18:54] 5 qemu | first boot, to the launcher, s = 303.8
+[22:19:05] 5 qemu | to stop, s = 10.6
+[22:19:08] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.63, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[22:19:38] waiting for a quiet host (30 of 900 s): load: the 1-minute load is 2.15, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[22:21:48] boot-qemu-5-second: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[22:21:48] 5 qemu | second boot, s = 124.4
+[22:21:48] 5 qemu | second boot, host CPU seconds = 298.5
+[22:22:12] 5 qemu | second boot, to the launcher, s = 148.7
+[22:23:48] 5 qemu | host CPU 60 to 120 s after a boot, cores = 0.779
+[22:26:48] 5 qemu | idle: host CPU 240 to 300 s after a boot, cores = 0.4005
+[22:26:48] 5 qemu | memory: proportional set of all processes, MB = 3417
+[22:26:48] 5 qemu | memory: sum of the peaks of the resident sets, MB = 3494
+[22:26:51] 5 qemu | the host's own other guests took, s of CPU = 0.08
+[22:27:02] 5 qemu | to stop, s = 10.51
+[22:30:57] boot-soft-5-first: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[22:30:57] 5 soft | first boot, s = 234.6
+[22:30:57] 5 soft | first boot, host CPU seconds = 437.9
+[22:31:14] 5 soft | first boot, to the launcher, s = 252.4
+[22:31:15] 5 soft | to stop, s = 0.4398
+[22:31:15] 5 soft | all vCPUs' counters at the end of first: blocks, thousands = 7241
+[22:31:15] 5 soft | all vCPUs' counters at the end of first: lookups, thousands = 4.209e+04
+[22:31:15] 5 soft | all vCPUs' counters at the end of first: entries, thousands = 8.421e+04
+[22:31:18] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.56, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[22:31:48] waiting for a quiet host (30 of 900 s): load: the 1-minute load is 2.16, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[22:33:21] boot-soft-5-second: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[22:33:21] 5 soft | second boot, s = 87.48
+[22:33:21] 5 soft | second boot, host CPU seconds = 205.8
+[22:33:37] 5 soft | second boot, to the launcher, s = 103.2
+[22:35:21] 5 soft | host CPU 60 to 120 s after a boot, cores = 0.3242
+[22:38:21] 5 soft | idle: host CPU 240 to 300 s after a boot, cores = 0.2647
+[22:38:21] 5 soft | memory: proportional set of all processes, MB = 2664
+[22:38:21] 5 soft | memory: sum of the peaks of the resident sets, MB = 2937
+[22:38:24] 5 soft | the host's own other guests took, s of CPU = 0.1
+[22:38:24] 5 soft | to stop, s = 0.18
+[22:38:24] 5 soft | all vCPUs' counters at the end of econd: blocks, thousands = 6162
+[22:38:24] 5 soft | all vCPUs' counters at the end of econd: lookups, thousands = 4.309e+04
+[22:38:24] 5 soft | all vCPUs' counters at the end of econd: entries, thousands = 8.549e+04
+
+=== TABLE
+## boot, 5 of 5 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | qemu | soft | soft / qemu |  |
+|---|---|---|---|---|
+| first boot, s | 253.6 (251.4, 253.6, 249.8, 255.5, 276.1) | 225.9 (225.9, 223.7, 224.8, 226, 234.6) | 0.89 | **better** |
+| first boot, host CPU seconds | 525.2 (518.2, 529.5, 519.7, 525.2, 584.4) | 421.5 (421.5, 419.8, 421, 422.6, 437.9) | 0.80 | **better** |
+| second boot, s | 122.1 (114.3, 122.1, 116.7, 123.9, 124.4) | 82.91 (80.61, 79.9, 83.09, 82.91, 87.48) | 0.68 | **better** |
+| second boot, host CPU seconds | 289.1 (270.4, 289.1, 275.7, 297.5, 298.5) | 192 (185.9, 184.3, 192.5, 192, 205.8) | 0.66 | **better** |
+| host CPU 60 to 120 s after a boot, cores | 0.779 (0.7255, 0.8337, 0.6729, 0.7981, 0.779) | 0.2299 (0.2251, 0.2299, 0.2319, 0.2273, 0.3242) | 0.30 | **better** |
+| idle: host CPU 240 to 300 s after a boot, cores | 0.3534 (0.3381, 0.3534, 0.3427, 0.392, 0.4005) | 0.2204 (0.2113, 0.2204, 0.2214, 0.2191, 0.2647) | 0.62 | **better** |
+| memory: proportional set of all processes, MB | 3396 (3396, 3405, 3395, 3396, 3417) | 2664 (2667, 2669, 2662, 2650, 2664) | 0.78 | **better** |
+| *Only to explain:* | | | | |
+| first boot, to the launcher, s | 280.8 (278.3, 288.4, 277.5, 280.8, 303.8) | 241.7 (241.7, 240, 241.1, 242.1, 252.4) | 0.86 |  |
+| to stop, s | 10.56 (10.51, 10.56, 10.66, 10.57, 10.56) | 0.3011 (0.2801, 0.2034, 0.3242, 0.3011, 0.3099) | 0.03 |  |
+| second boot, to the launcher, s | 145.4 (135.5, 145.4, 138.6, 146.7, 148.7) | 97.4 (94.56, 92.92, 97.5, 97.4, 103.2) | 0.67 |  |
+| memory: sum of the peaks of the resident sets, MB | 3468 (3466, 3479, 3466, 3468, 3494) | 2937 (2942, 2945, 2935, 2925, 2937) | 0.85 |  |
+| the host's own other guests took, s of CPU | 0.09 (0.07, 0.09, 0.12, 0.09, 0.08) | 0.08 (0.06, 0.07, 0.08, 0.09, 0.1) | 0.89 |  |
+| all vCPUs' counters at the end of first: blocks, thousands | none | 7258 (7259, 7353, 7258, 7212, 7241) |  |  |
+| all vCPUs' counters at the end of first: lookups, thousands | none | 4.209e+04 (4.266e+04, 4.203e+04, 4.305e+04, 4.191e+04, 4.209e+04) |  |  |
+| all vCPUs' counters at the end of first: entries, thousands | none | 8.413e+04 (8.413e+04, 8.264e+04, 8.464e+04, 8.227e+04, 8.421e+04) |  |  |
+| all vCPUs' counters at the end of econd: blocks, thousands | none | 6152 (6133, 6152, 6133, 6170, 6162) |  |  |
+| all vCPUs' counters at the end of econd: lookups, thousands | none | 4.215e+04 (4.215e+04, 4.163e+04, 4.23e+04, 4.207e+04, 4.309e+04) |  |  |
+| all vCPUs' counters at the end of econd: entries, thousands | none | 8.442e+04 (8.393e+04, 8.264e+04, 8.442e+04, 8.514e+04, 8.549e+04) |  |  |
+
+
+**Host: renderer**
+
+- qemu: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x10)
+- soft: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x10)
+
+**The guest's CPU, as emu says**
+
+- qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held (x10)
+- soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x10)
+
+**emu's trouble**
+
+- qemu: emu: /workspaces/x86-hive/sdk/simee/qemu/simee-#.12.24.1/bin/qemu-system-x86_64 -nodefaults -no-user-config -display none -M pc,memory-backend=mem -accel tcg,th (x10); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-as.sock","type":"unix"},"x-no-posted-writes":true}: war (x10); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-pipe.sock","type":"unix"},"x-no-posted-writes":true,"ad (x10); emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x10)
+- soft: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x10)
+
+**Guest: clock source**
+
+- qemu: tsc (x5)
+- soft: tsc (x5)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- qemu: 10 (x5)
+- soft: 10 (x5)
+
+**Guest: CPU flags**
+
+- qemu: fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush acpi mmx fxsr sse sse2 ss ht syscall nx mmxext pdpe1gb rdtscp lm 3dnowext 3dnow nopl cpuid pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a 3dnowprefetch vmmcall fsgsbase bmi1 avx2 smep bmi2 mpx rdseed adx smap clflushopt clwb sha_ni xsaveopt xgetbv1 xsaveerptr wbnoinvd arat npt vgif umip pku ospke vaes rdpid (x5)
+- soft: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x5)
+
+**Guest: CPUs, memory**
+
+- qemu: 4 MemTotal:        2019380 kB (x4); 4 MemTotal:        2019384 kB
+- soft: 4 MemTotal:        2019572 kB (x4); 4 MemTotal:        2019568 kB
+
+**Guest: renderer**
+
+- qemu: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x5)
+- soft: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x5)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28
+
+**The host**: 20 boots, all behind the quiet gate, 11 of them after a wait; most steal in one: 0.01 % of the CPU time (boot-soft-5-first). Each boot is in boots.tsv.
+
+**Thrown away for steal**, over 1.0 % in a boot (cells, not boots): qemu 0, soft 0
+
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+publishable     first-boot-s.json
+publishable     first-boot-host-cpu-seconds.json
+publishable     second-boot-s.json
+publishable     second-boot-host-cpu-seconds.json
+publishable     host-cpu-60-to-120-s-after-a-boot-cores.json
+publishable     idle-host-cpu-240-to-300-s-after-a-boot-cores.json
+publishable     memory-proportional-set-of-all-processes-mb.json
+=== END
+[22:38:26] the results: /workspaces/x86-hive/out-steal/boot (thrown/, table.md, check.txt, boots.tsv, records/)
+HIVE DONE 0
