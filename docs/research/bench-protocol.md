@@ -72,10 +72,10 @@ the same host) and exits 4.
 - **`--no-quiet-gate`** skips the gate, for CI smoke runs and a developer's check that a script
   works. The record says `quiet_gate: disabled (--no-quiet-gate)` and the run is not publishable.
   `software-mode.yml`'s KVM leg and `bench-linux.yml` pass it: a hosted runner is a shared VM that
-  has just built the workspace and is never quiet. Runner data is not published
+  has just built the workspace and is never quiet. Runner data is published only as [Shared hosted machines](#shared-hosted-machines) says
   ([#453](https://github.com/auto-mobile-oss/simee/issues/453)): `summarize.py check` calls it not
   publishable, so it stays in the workflow's artifact, the history and research notes
-  (`docs/research/linux-kvm-bench.md`), never in `docs/benchmarks.md`. The history compares a run only with
+  (`docs/research/linux-kvm-bench.md`), never in the other tables of `docs/benchmarks.md`. The history compares a run only with
   earlier runs on the same CPU model and with at least 3 rounds and a settled runner (`scripts/bench/linux-history.py`; `docs/research/linux-kvm-bench.md` "History and regressions").
 - **`--load T`** measures on a busy host on purpose
   ([#3086](https://github.com/auto-mobile-oss/simee/issues/3086)): the gate is skipped, T CPU
@@ -147,6 +147,21 @@ A result is publishable when it passed the gate (not `--no-quiet-gate` or `--loa
 at the end. `python3 -I scripts/bench/summarize.py check bench/results/*.host.json` prints each
 result's verdict and exits 1 if any is not. A noisy or unpublishable run is kept (its JSON says why)
 and stays out of `docs/benchmarks.md`'s tables and the README; re-run it on a quieter host.
+
+## Shared hosted machines
+
+Numbers from hosted runners (GitHub's, or any virtual machine on a shared host) may be published, labeled as such, in one place: the
+"Shared hosted machines" section of `docs/benchmarks.md`. They never enter that page's summary table or its quiet-host tables, the README's
+headline rows or `docs/comparison.md`, and no row mixes them with quiet-host numbers. `summarize.py check` still calls these runs not publishable: it
+judges the quiet-host tables. A run is listed only when:
+
+- **Paired:** every arm ran on the same runner, in alternating order. Only the comparison is claimed, not the absolute value.
+- **Enough pairs:** at least 3 rounds on each of at least 6 runners, and 18 pairs or more for each row. Intel and AMD are both there, or the text says which is missing.
+- **With its spread:** each row has both medians, the mean paired change with its 95% interval, and the number of pairs. A change whose interval
+  includes zero is written "no clear change".
+- **Complete:** failed boots and dropped pairs are counted in the text, and measures that got worse are listed with those that got better.
+- **Traceable:** the text gives the date, the runner image, its vCPUs, the CPU models and how many runners had each, the image and AVD, the commits or
+  releases compared, the run's link and the command.
 
 ## Choices and sources
 
