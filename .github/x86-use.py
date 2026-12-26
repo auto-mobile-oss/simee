@@ -44,13 +44,13 @@ HIDDEN = "avx avx2 fma f16c bmi1 bmi2 movbe abm rdrand rdseed adx vaes pclmulqdq
 
 def arm_of(arm):
     """How `arm` is started, and its emu. `soft-NAME` is the emu that the setting `emus` built from another branch,
-    and `soft-NAME+N` the same with `EMU_X86_SHARED=N`."""
+    and `soft-NAME+N` the same with `EMU_X86_SHARED=N`. With `soft-count...` it counts."""
     arm, _, runs = arm.partition("+")
     emu = BIN / f"emu-{arm.removeprefix('soft-')}"
     if arm in ARMS and not (arm == "soft-count" and emu.exists()):
         return *ARMS[arm], BIN / "emu"
     env = {"EMU_X86_BOARD": Path(f"{emu}.board").read_text().strip(), "EMU_X86_CPU": "soft"}
-    if arm == "soft-count":
+    if arm.startswith("soft-count"):
         env["EMU_X86_COUNT"] = "1"
     if runs:
         env["EMU_X86_SHARED"] = runs
