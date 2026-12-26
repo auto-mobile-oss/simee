@@ -98,7 +98,7 @@ fn read(id: &str, path: &str) -> Result<Asset, String> {
     let mut file = File::open(path).map_err(unreadable)?;
     let about = file.metadata().map_err(unreadable)?;
     let mut bytes = Vec::new();
-    file.by_ref().take(media::HEAD_BYTES as u64).read_to_end(&mut bytes).map_err(unreadable)?;
+    (&mut file).take(media::HEAD_BYTES as u64).read_to_end(&mut bytes).map_err(unreadable)?;
     let id = id.to_owned();
     // A pipe can't be read twice; it goes on below, and is refused for its type if it holds media.
     if about.is_file() && kind(path, &bytes).is_some_and(|k| k.chunked) {
@@ -168,7 +168,7 @@ fn stream(
     let mut offset = 0;
     loop {
         part.clear();
-        file.by_ref().take(CHUNK_BYTES as u64).read_to_end(&mut part).map_err(unreadable)?;
+        (&mut file).take(CHUNK_BYTES as u64).read_to_end(&mut part).map_err(unreadable)?;
         if part.is_empty() {
             break;
         }
