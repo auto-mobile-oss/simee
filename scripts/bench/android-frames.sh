@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # Android frame pacing under launcher swipes: emu against the SDK emulator, phone or tablet.
 #
-#   scripts/bench/android-frames.sh [--device phone|tablet] [--image DIR] [--arms "emu stock"]
+#   scripts/bench/android-frames.sh [--device phone|tablet] [--image DIR] [--arms "emu stock stock-gpu"]
 #                                   [--settle S] [--runs N] [--port N] [--rounds N] [--quick] [--out DIR]
 #
 # One AVD of the device's size (phone 1080x2400@420, tablet 2560x1600@320; 4 vCPUs, 2 GB),
-# deleted at the end. Every arm boots it once uncounted (first-boot work isn't frame pacing).
+# deleted at the end; a second arm of one tool gets its own. Every arm boots it once uncounted (first-boot work isn't frame pacing).
 # Each round then warm-boots it under every arm in turn (order alternating), lets it settle
 # --settle s (60) and runs scripts/android-jank.sh --runs times (1): 10 app-drawer swipes up and
 # down on the launcher, then the launcher's own `dumpsys gfxinfo`. Per run: janky frames (%),
 # frame-time p50/p90/p99 (ms), frames rendered, and the emulator process tree's host CPU over the
 # swipes. The SDK emulator boots with -no-snapshot-load.
 #
-# Arms: emu, stock, or emu:K=V[,K=V] (an A/B arm of emu with environment settings).
+# Arms: emu; stock (the SDK emulator with no -gpu, which on a Mac draws on the CPU); stock-gpu (the
+# SDK emulator with -gpu host); or emu:K=V[,K=V] (an A/B arm of emu with environment settings).
+# Default: "emu stock stock-gpu" on a Mac, "emu stock" elsewhere. The result names the renderer each arm ran.
 # Defaults: --image system-images/android-36/google_apis/arm64-v8a, --port 5720.
 # --quick: one round, --settle 20.
 # Reproduces docs/benchmarks.md "Frame pacing". On Linux without KVM, emu runs the
@@ -22,7 +24,7 @@ set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 device=phone
 image=""
-arms="emu stock"
+arms=$(android_arms)
 settle=""
 runs=1
 port=5720
@@ -70,40 +72,41 @@ fi
 settle=${settle:-60}
 android_env
 image_dir "$image"
-case " $arms " in *" stock "*) stock_ready ;; *) ;; esac
+arms_ready "$arms"
 android_port "$port"
 bench_start android-frames
 emu_ready
 read -r -a arm_list <<<"$arms"
-label() { if [[ $1 == stock ]]; then echo "SDK emulator"; else echo "$1"; fi; }
-extra() { [ "${1%%:*}" = stock ] && echo -no-snapshot-load; }
+extra() { [ "$(arm_tool "$1")" = stock ] && echo -no-snapshot-load; }
 field() { printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
 avd="bench-frames-$$"
-avd_create "$avd" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd "$lcd"
+for a in $(arm_avds "$avd" "$arms"); do avd_create "$a" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd "$lcd"; done
 BENCH_ROUND=0
 cpus=""
 for arm in "${arm_list[@]}"; do
   # shellcheck disable=SC2046
-  android_boot "$arm" "$avd" "$port" "$BENCH_WORK/first-${arm%%:*}.log" $(extra "$arm") && bench_log "$arm first boot ${BOOT_S}s (not counted)"
+  android_boot "$arm" "$(arm_avd "$avd" "$arms" "$arm")" "$port" "$BENCH_WORK/first-${arm%%:*}.log" $(extra "$arm") && bench_log "$arm first boot ${BOOT_S}s (not counted)"
   cpu=$(guest_cpu "$BENCH_WORK/first-${arm%%:*}.log")
-  [ -z "$cpu" ] || cpus+=" $(label "$arm"): $cpu."
+  [ -z "$cpu" ] || cpus+=" $(arm_label "$arm"): $cpu."
   android_stop "$BOOT_PID" "$port"
 done
 
 for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
+  bench_round_start || break
   order=("${arm_list[@]}")
   if [ $((BENCH_ROUND % 2)) = 0 ]; then
     order=()
     for ((i = ${#arm_list[@]} - 1; i >= 0; i--)); do order+=("${arm_list[i]}"); done
   fi
   for arm in "${order[@]}"; do
-    a=$(label "$arm")
+    a=$(arm_label "$arm")
     # shellcheck disable=SC2046
-    if ! android_boot "$arm" "$avd" "$port" "$BENCH_WORK/boot-$BENCH_ROUND-${arm%%:*}.log" $(extra "$arm"); then
+    if ! android_boot "$arm" "$(arm_avd "$avd" "$arms" "$arm")" "$port" "$BENCH_WORK/boot-$BENCH_ROUND-${arm%%:*}.log" $(extra "$arm"); then
       bench_sample "$a" "janky frames, %" "no-boot"
       android_stop "$BOOT_PID" "$port"
       continue
     fi
+    bench_renderer "$a" "$BENCH_WORK/boot-$BENCH_ROUND-${arm%%:*}.log"
     sleep "$settle"
     for _ in $(seq 1 "$runs"); do
       line=$(BENCH_CALL_TIMEOUT=${BENCH_JANK_TIMEOUT:-300} bench_jank "$BENCH_WORK/jank.log" "emulator-$port" "$BOOT_PID") || bench_log "$arm: android-jank.sh failed: $(tail -1 "$BENCH_WORK/jank.log" 2>/dev/null)"
@@ -117,5 +120,6 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     done
     android_stop "$BOOT_PID" "$port"
   done
+  bench_round_end
 done
-bench_finish "emu,SDK emulator" "Device: $device ($lcd), image $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), warm boots, ${settle} s settle, scripts/android-jank.sh.$cpus"
+bench_finish "$ARM_LABELS" "Device: $device ($lcd), image $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), warm boots, ${settle} s settle, scripts/android-jank.sh.$cpus"
