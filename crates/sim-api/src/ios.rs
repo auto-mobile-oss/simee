@@ -1128,6 +1128,15 @@ fn shape_steps(inject_mode: &str, proxy: bool, booted: bool, back: bool) -> Vec<
     steps
 }
 
+/// What a profile for one app misses on a device whose boot didn't inject the shaper: WebKit loads an
+/// app's web pages in an ExtensionKit process, which gets no launchd injection (#5209).
+fn web_view_warning(profile: &sim_netshape::Profile, boot_injected: bool) -> Option<String> {
+    let app = profile.bundle_id.as_deref().filter(|_| !boot_injected)?;
+    Some(format!(
+        "`{app}`'s web views aren't shaped: they load in WebKit's own process, which only `inject: \"boot\"` (it reboots the device) reaches"
+    ))
+}
+
 /// The network shaper in launchd's `DYLD_INSERT_LIBRARIES`: any build of it.
 const SHAPER: crate::launchd_env::Library = crate::launchd_env::Library { what: "the network shaper", owned: sim_netshape::DYLIB };
 
@@ -7103,6 +7112,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if let Some(fail) = &profile.fail {
                 out["fail"] = json!(sim_netshape::fail_report(&udid, fail, unix_ms()));
             }
+            if let Some(w) = web_view_warning(&profile, now.boot_injected) {
+                out["warnings"] = json!([w]);
+            }
             Ok(out)
         }
         "network_state" => {
@@ -9101,6 +9113,14 @@ mod tests {
         // A set with a runtime that has no shaper is refused before anything boots.
         assert!(shaper_sdks([ios.as_str(), &format!("{rt}watchOS-26-5")]).is_err());
         assert!(shaper_for(&shapers[..1], &tv).is_err(), "a device whose SDK wasn't built fails, not given the wrong build");
+    }
+
+    #[test]
+    fn one_apps_profile_says_when_web_views_are_missed() {
+        let app = sim_netshape::Profile { bundle_id: Some("com.example.app".into()), offline: true, ..Default::default() };
+        assert!(web_view_warning(&app, false).is_some_and(|w| w.starts_with("`com.example.app`'s web views") && w.contains("boot")));
+        assert_eq!(web_view_warning(&app, true), None);
+        assert_eq!(web_view_warning(&sim_netshape::Profile { offline: true, ..Default::default() }, false), None);
     }
 
     #[test]
