@@ -41,8 +41,8 @@ empty; without it the board is unchanged.
 
 With `hw.sdCard=yes` and `-sdcard F`, stock 37.2.13 puts the card at slot 31 and moves vendor, metadata, userdata,
 cache and system down one each, while `androidboot.boot_devices` still names slot 27. Measured on an arm64 API 30
-image on 2026-12-26: init finds no `/dev/block/by-name/super`, reboots and starts over, 14 times
-in 200 s. simee puts the card at slot 11, described last, so it is `vdf` (which `fstab.ranchu` has vold manage as
+image on 2026-12-26: init finds no `/dev/block/by-name/super`, reboots and starts over, 21
+times before the run was stopped. simee puts the card at slot 11, described last, so it is `vdf` (which `fstab.ranchu` has vold manage as
 `sdcard`) and the other five keep their slots and names (#3592).
 
 ## PCI devices (stock)
