@@ -949,6 +949,12 @@ tree"), with two additions:
 - `native` (object): fields only one platform has. Android puts its flag names in `native.flags`; iOS
   puts its traits in `native.traits`.
 
+`visible` is left out unless it is `false` (#4264, iOS): the element's box lies wholly outside a scroll
+view or list that holds it, or it is in a list row that does. iOS lists every row a list has loaded, each
+at the place it would be drawn, so a hidden row's box can lie over a control that is on the screen: don't
+tap by such a box, scroll to the element first. It isn't hashed. Android gives a row like that an empty
+box instead, and a neighbor card a carousel shows past its own edge reads `false` too, as XCTest has it.
+
 An observe frame's nodes also carry `id`, the node's path from its window's root (`0`, `0.2.1`), and
 `order`, its position in a depth-first, pre-order walk of its window, from 0. Neither is an identity
 across reads: inserting one row changes the path and order of every node after it. So neither is sent
