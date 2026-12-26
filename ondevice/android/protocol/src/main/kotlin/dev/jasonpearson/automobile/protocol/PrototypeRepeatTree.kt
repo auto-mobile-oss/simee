@@ -87,6 +87,9 @@ internal object PrototypeRepeatTree {
     val source = (node["repeat"] as? JsonObject)?.get("items") as? JsonObject ?: return null
     val pointer = source.text("path")
     val derived = source.text("derived")
+    // `first` without a row, or a row without the field: no rows. An unknown name is refused by
+    // `PrototypeDerivedRules`.
+    if (derived != null && state.data.derived[derived] == null) return null
     val at = "$path.repeat.items.${if (derived != null) "derived" else "path"}"
     val items =
       (if (derived != null) state.data.derived[derived] as? JsonArray

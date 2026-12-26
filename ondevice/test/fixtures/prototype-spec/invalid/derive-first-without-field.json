@@ -31,5 +31,5 @@
       "text": "{derived:name}"
     }
   },
-  "expectedPath": "derive.name.reduce.field"
+  "expectedPath": "derive.name.reduce.op"
 }
