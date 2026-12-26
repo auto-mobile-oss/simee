@@ -122,6 +122,9 @@ pub struct Hypervisor {
     profiler: OnceLock<(Arc<Bound>, Arc<GuestRam>)>,
     /// The image's API level ([`Hypervisor::use_api_level`]): what the guest's `ID_AA64PFR1_EL1` shows.
     api_level: OnceLock<Option<u32>>,
+    /// RAM whose pages are replaced while the guest runs ([`Hypervisor::use_area`]). After `vm`, as
+    /// guest RAM has to be.
+    area: OnceLock<Arc<GuestRam>>,
 }
 
 /// What the guest clock drives the vCPUs through ([`crate::clock`]): `mach_absolute_time`'s
@@ -164,6 +167,7 @@ impl Hypervisor {
             clock: OnceLock::new(),
             profiler: OnceLock::new(),
             api_level: OnceLock::new(),
+            area: OnceLock::new(),
         })
     }
 
@@ -202,6 +206,13 @@ impl Hypervisor {
     /// Maps `ram` into the guest at its base address (the caller keeps it alive past the VM).
     pub fn map_ram(&self, ram: &GuestRam) -> Result<(), Error> {
         self.vm.map_ram(ram)
+    }
+
+    /// Has a vCPU that finds nothing in `area`, which is all mapped, try again: it came while a part
+    /// was being replaced ([`GuestRam::cover`], [`GuestRam::discard`]). Call before
+    /// [`Hypervisor::start_vcpus`].
+    pub fn use_area(&self, area: &Arc<GuestRam>) {
+        let _ = self.area.set(area.clone());
     }
 
     /// Creates the in-kernel GICv3. Must run before any vCPU is created.
@@ -480,6 +491,7 @@ impl VcpuThread<'_> {
         let ec = (syndrome >> 26) & 0x3f;
         let iss = syndrome & 0x01ff_ffff;
         match ec {
+            EC_DABT_LOWER if DataAbort::is_translation_fault(iss) && self.hv.area.get().is_some_and(|a| a.guest_reaches(ipa)) => {}
             EC_DABT_LOWER => {
                 let Some(abort) = DataAbort::decode(iss) else {
                     let pc = vcpu.reg(Reg::PC)?;

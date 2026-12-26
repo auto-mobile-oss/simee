@@ -10,6 +10,7 @@
 // The opengles pipe's channel reads the renderer's Mach-O code to size its objects.
 #[cfg(target_os = "macos")]
 mod channel;
+mod direct;
 #[cfg(target_os = "linux")]
 mod elf;
 #[cfg(feature = "testing")]
@@ -32,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+pub use direct::DirectMemory;
 pub use emu_hvf::HostRange;
 
 #[derive(Debug, thiserror::Error)]
@@ -1794,6 +1796,29 @@ fn private_vk_member(handle: *mut c_void, backend: &Path, member: &str) -> Optio
     Some(VkSymbols { slide, has_vk_live, read })
 }
 
+/// Where functions of the loaded renderer are, private ones too, by their names in the symbol table of
+/// the file it was loaded from.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn image_symbols<const N: usize>(handle: *mut c_void, backend: &Path, names: [&str; N]) -> Option<[usize; N]> {
+    // As in `private_vk_member`: the file must still be the image that's loaded.
+    if loaded_uuid(handle)? != macho::image_uuid(&macho::load_commands(backend).ok()?)? {
+        return None;
+    }
+    let get_fb = CString::new(GET_FB).ok()?;
+    // SAFETY: dlsym with a live handle and a NUL-terminated name.
+    let live = unsafe { libc::dlsym(handle, get_fb.as_ptr()) } as usize;
+    let at = (*macho::symbols(backend, &[GET_FB]).ok()?.first()?)? as usize;
+    if live == 0 {
+        return None;
+    }
+    let found = macho::symbols(backend, &names).ok()?;
+    let mut out = [0; N];
+    for (out, found) in out.iter_mut().zip(found) {
+        *out = (found? as usize).wrapping_add(live.wrapping_sub(at));
+    }
+    out.iter().all(|&a| a != 0).then_some(out)
+}
+
 #[cfg(target_os = "macos")]
 const COLOR_BUFFER_METAL: &str = "_ZN9gfxstream4host2vk11VkEmulation31getColorBufferMetalMemoryHandleEj";
 
@@ -2053,7 +2078,10 @@ pub struct ForkBuild {
 /// which draws their video wrong (#1542). To add a release, check at its tag that
 /// `host/include/render-utils/window_operations.h` still has the five pointers in `WindowOps`'s
 /// order, and in the macos-arm64 archive's library that the setter copies 40 bytes (`ldp q0, q1` +
-/// `ldr x8, [x0, #0x20]`), then take the id:
+/// `ldr x8, [x0, #0x20]`). The same rows say that [`Renderer::enable_direct_memory`] knows the build's
+/// tables (`direct.rs`): check `vm_operations.h` and `address_space_operations.h`, and that
+/// `set_gfxstream_vm_operations` and `set_gfxstream_address_space_ops`, which are private there, copy 80
+/// and 128 bytes. Then take the id:
 ///
 /// ```text
 /// otool -tV -p __ZN9gfxstream4host31set_gfxstream_window_operationsERK20gfxstream_window_ops <dylib> | head
@@ -2080,7 +2108,7 @@ fn window_ops_known(revision: Option<&str>, uuid: Option<[u8; 16]>) -> std::resu
         Some(r) if WINDOW_OPS_REVISIONS.contains(&r) => Ok(()),
         Some(r) => Err(format!("renderer {r}'s window-ops table isn't one known to match (known: {})", WINDOW_OPS_REVISIONS.join(", "))),
         None => Err(format!(
-            "the renderer's build is unknown (not simee's {}, and no Pkg.Revision beside its lib64), so its window-ops table can't be trusted",
+            "the renderer's build is unknown (not simee's {}, and no Pkg.Revision beside its lib64), so its tables of functions can't be trusted",
             FORK_BUILDS.iter().map(|b| b.release).collect::<Vec<_>>().join(", ")
         )),
     }

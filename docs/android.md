@@ -3165,6 +3165,24 @@ before. arm64 is left alone until somebody has tried it on a Mac. Not done: bloc
 Measured in the issue (GitHub runner, KVM, 37.2 `default`, 4 CPUs, 4096 MB, arms taking turns, medians
 of 6): boot completed 18.0 s (17.7 to 18.1) before, 13.2 s (12.9 to 13.4) with the driver loaded early.
 
+### Vulkan memory on API 34 and older (#5317)
+
+These guests map host-visible Vulkan memory through a block of the goldfish address space
+(`GlDirectMem`): the renderer asks the VM to put its pages at the block's address. API 35 and newer map a
+virtio-gpu blob. gfxstream has no C API for the first way, and its default does nothing and reports
+success. `emu_gfxstream::DirectMemory` fills in the renderer's table (`gfxstream_vm_ops`), only for the
+builds whose tables were checked; `GuestRam::cover` replaces the guest's view of the block.
+
+- 37.3.10 doesn't unmap at `vkFreeMemory`. It waits for the address space device to say that the guest
+  freed the block, as stock's does, so the block's free takes the memory out.
+- Hypervisor.framework refuses to map over a mapping, so a replacement leaves a gap: 14 us for 256 KiB
+  (M3 Max, macOS 26). A vCPU that reads there meanwhile exits and tries the instruction again.
+- With a renderer build emu doesn't know, API 34 goes without `GlDirectMem` and maps blobs; `screencap`
+  and a Vulkan app were right that way on API 34 Automotive. API 33 can't: it asks the renderer for the
+  blob's size, which the renderer never fills in, and `vkAllocateMemory` aborts. emu says so on stderr.
+- Not done: Linux and Windows hosts, where the memory still isn't shared. KVM's memory slots can't
+  overlap, so it would take mapping the renderer's descriptor over the area's own memory.
+
 ### Post-boot tail of a golden clone (#2720)
 
 What a clone of a settled golden does between `sys.boot_completed` and settled (the API's

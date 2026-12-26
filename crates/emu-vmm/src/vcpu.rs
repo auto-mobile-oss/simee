@@ -322,6 +322,12 @@ impl DataAbort {
         })
     }
 
+    /// Whether nothing was mapped at the address (DFSC: a translation fault at any level), not a
+    /// permission the mapping lacks.
+    pub fn is_translation_fault(iss: u64) -> bool {
+        iss & 0b11_1100 == 0b00_0100
+    }
+
     /// The register value a load of `data` (little-endian, `size` bytes) leaves in Rt.
     pub fn load_value(&self, data: &[u8]) -> u64 {
         let mut v = le_value(&data[..self.size]);
@@ -530,6 +536,14 @@ mod tests {
         assert_eq!((ldrsb.size, ldrsb.rt, ldrsb.write), (1, 30, false));
         // No valid syndrome (ISV clear): the VMM can't emulate it.
         assert_eq!(DataAbort::decode(iss(2, false, 3, false, true) & !(1 << 24)), None);
+    }
+
+    #[test]
+    fn a_translation_fault_is_told_from_a_permission_fault() {
+        let of = |dfsc: u64| DataAbort::is_translation_fault(iss(3, false, 0, true, true) | dfsc);
+        assert!((4..8).all(of), "levels 0 to 3");
+        assert!(!of(0b00_1111) && !of(0b10_0001) && !of(0b00_1011), "permission, alignment, access flag");
+        assert!(DataAbort::is_translation_fault(7), "a load pair, which has no syndrome");
     }
 
     #[test]
