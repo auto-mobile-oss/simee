@@ -464,9 +464,11 @@ A selector is an object, with the keys and the rules a plan step has (AutoMobile
 | `className` | The Android or UIKit class, whole. |
 | `match`, `exactText`, `caseSensitive` | `exact`, `contains` or `regex`. Without `match` an exact text wins over one that contains it; case is ignored. |
 | `index`, `selectionStrategy` | Which of several: the `index`th, the best (`first`), or an error when there are two (`unique`). |
-| `container`, `sibling` | A selector for what holds the element, or stands beside it. |
+| `container`, `sibling` | A selector for what holds the element, or stands beside it. Of iOS views nested under one identifier, the outermost is the container. |
 
 - `search_ms` (at most 12000) looks again every 100 ms until the element shows: AutoMobile's `searchUntil`.
+- Only the main display is searched, as the gesture goes there. When just another display has a match, the error names it.
+- `type` takes a text field that matches before anything else, one whose hint has the text included: a caption may say the same.
 - A text never finds a key of the soft keyboard: on Android at all, on iOS while the app has a match.
 - `tap` presses the element's clickable owner at a point no keyboard or window covers. It answers `target {x, y, window, key, bounds, label?, identifier?}`.
 - `tap {ensure_checked}` needs a switch, a checkbox or a radio button, or a row that holds one. In the wanted state already it answers
@@ -476,6 +478,9 @@ A selector is an object, with the keys and the rules a plan step has (AutoMobile
   (after `clear`, through the same connection) and puts the user's keyboard back. `keyboard_profile` types like
   one of `keyboard_profiles` for the call. `mode: ime_keys` sends printable ASCII as the method's key events, for
   editors that react to keystrokes. Both need CtrlProxy running (`ctrlproxy {action: enable}`), and nothing changes without it.
+  A field that lost some of the text (a length limit, a filter) is an error that says what it holds; one that only formatted it
+  answers `inserted`, the text as it stands, with a `warning` when punctuation of it is gone. When the editor restarts before any of the text lands, it is sent again, twice at most.
+  The user's keyboard is noted in the AVD's `simee/ime_before.json` (a physical device's under simee's state directory) until it is back, so a call that was killed is made good by the next.
 - `type {selector}` takes the first text field among the matches (a row or a caption can have its name too), taps it unless it has the input focus, and types once it does; nothing is typed when it doesn't within 3 s.
 - `drag_and_drop`'s `from` and `to` are each a point or a selector. Both must be on one screen.
 - `swipe {direction}` moves the finger that way across 80% of `container`, else of the innermost list that scrolls that way, else of the
@@ -563,6 +568,7 @@ an element", and may name a field by the caption before it.
 | `menu` | A spinner, a menu, or anything else that opens on a tap | Opened, and the choice with exactly that text tapped; a long list is scrolled. |
 
 - The fields on screen go first, top to bottom. The rest are scrolled to, `direction` first (`down`), then back.
+- A keyboard that covers the next field is hidden before anything is scrolled.
 - The first field that can't be set ends the call; those after it are `not_attempted`. `set` is then false and the CLI exits non-zero.
 - Each field answers `{selector, kind, ok, changed, verified}`, with `error` when it isn't `ok`. `normalized: true` means the app
   formatted the text that was typed, and `observed` is what it holds. Formatting is AutoMobile's rule: spaces, the commas between
@@ -581,7 +587,7 @@ One call instead of a loop of `observe` calls (#4768): AutoMobile's `observe {wa
 | `appear` (default) | `selector` matches an element. |
 | `disappear` | Nothing matches `selector`, in a read of the app's window: one that failed, is empty or lacks that window's elements never counts (nor for `count_stable` and `stable`). |
 | `clickable` | The element is enabled, takes taps, and has a point no keyboard or window covers. |
-| `focused` | The element has the input focus; without `selector`, anything has. |
+| `focused` | The element has the input focus; without `selector`, anything on screen has. |
 | `text_equals` | The element shows exactly `text`, case included; without `selector`, anything on screen does. |
 | `count_stable` | The number of matches stayed the same for `quiet_ms`. |
 | `stable` | Everything on screen stayed the same for `quiet_ms`; no `selector`. |
@@ -1502,7 +1508,7 @@ fields start with `_`, as HAR requires of custom fields.
 **Replay.** `network_replay {device, flow}` (#648) sends the request flow `flow` (its `seq`)
 captured again, from the host, through the device's own proxy: the device's shaping profile
 (offline, loss, latency, rates, per-host rules) applies to the replay as it did to the original,
-and with inspection on the proxy decrypts and logs it as a new flow (the replay's TLS client trusts
+and with inspection on the proxy decrypts and logs it as a new flow, which the answer's `new_flow` names and whose `replay_of` is `flow` (the replay's TLS client trusts
 the simee CA as well as the public roots). It always speaks HTTP/1.1: an HTTP/2 request's
 pseudo-headers become the request line and `Host`; hop-by-hop headers (`Connection`, `Keep-Alive`,
 `TE`, `Transfer-Encoding`, `Upgrade`, `Proxy-*`) and the captured `Content-Length` go; the body is

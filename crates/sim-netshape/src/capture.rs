@@ -722,6 +722,7 @@ impl Exchange {
             pid: None,
             process: None,
             conn: 0,
+            replay_of: None,
         }
     }
 }

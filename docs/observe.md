@@ -435,6 +435,8 @@ simee's own rules, past AutoMobile's:
   (`WcagAudit.ts`, `isInputMethodElement`); `include_keyboard: true` audits it too. The status bar
   and navigation bar are audited, as AutoMobile audits them, so a server-read audit can find more
   than a dump's, which reads only the active window.
+  Contrast is read from the screenshot, so text that the keyboard or another window covers, even in part, is counted in
+  `not_evaluated` and not judged (`ContrastCoverage.ts`).
 - `biometric enroll` reads Settings' windows when it has one on screen, else every window but the
   keyboard's, so a keyboard key or a status bar text isn't taken for Settings' button (AutoMobile's
   lookups prefer the active window first, and leave keyboard keys out of a text match).

@@ -99,8 +99,9 @@ profile for one app the shaper there reads the app's id off its own file descrip
 `DYLD_INSERT_LIBRARIES`, and gives that value to every process in place of the one a launch asked for; `launchctl setenv`
 doesn't change it (iOS 27.2). Other variables arrive as the launch set them. So `launch` names its own libraries (the SwiftUI
 tracer, the navigation reader, a prototype's agent) in `SIMEE_INSERT`, and the shaper loads them as it starts. A library that
-interposes functions can't be added that way, so a launch that needs the microphone source's shim is refused. What inserts through `launchctl setenv` (the camera, CarPlay and
-icon drag shims) is refused too: `setenv` prints nothing and `getenv` still answers nothing.
+interposes functions can't be added that way, so a launch that needs the microphone source's shim is refused. What
+inserts through `launchctl setenv` (the camera, CarPlay and icon drag shims) is refused too: `setenv` prints nothing and
+`getenv` still answers nothing.
 
 ## Limits found
 

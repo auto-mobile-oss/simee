@@ -51,6 +51,7 @@ use sim_plan::plan::run::{Capture, Clock, Outcome, PortError, Ports, RunOptions,
 use sim_plan::plan::{DeviceFacts, Plan, PlanPlatform, Resolve, Target};
 
 use crate::act_around::Found;
+use crate::by_selector::{Goal, pick};
 use crate::methods::Session;
 use crate::params::str_param;
 
@@ -982,7 +983,7 @@ impl StepPort for Port<'_> {
                 self.target = None;
                 Ok(())
             }
-            Resolve::Element { selector, stable, retry, checked: None } => {
+            Resolve::Element { selector, stable, retry, checked: None, field } => {
                 let query = self.query(selector)?;
                 // AutoMobile runs `preTapStability` and `retryIfNoChange` (together, as `ensureTap`) on Android
                 // only: elsewhere the tap goes as it would without them.
@@ -998,7 +999,8 @@ impl StepPort for Port<'_> {
                 if stable {
                     return self.stable_point(selector, &query, &frame_of(&frame)?, args);
                 }
-                let (x, y) = tap_point(&frame, &query)
+                let goal = if *field { Goal::Field } else { Goal::Tap };
+                let (x, y) = tap_point(&frame, &query, goal)
                     .map_err(|e| PortError::Failed(format!("selector {}: {e}", Value::Object(selector.clone()))))?
                     .ok_or_else(|| not_found(selector))?;
                 args.insert("x".into(), json!(x));
@@ -1337,9 +1339,9 @@ type Rect = (i64, i64, i64, i64);
 /// center of the node's clickable owner, or on Android its visible part, off the keyboard and any
 /// window over it (`sim_a11y::android_press`, #4460); a node nothing of which shows is an `Err`
 /// naming what covers it.
-fn tap_point(frame: &Value, query: &Query) -> Result<Option<(i64, i64)>, String> {
+fn tap_point(frame: &Value, query: &Query, goal: Goal) -> Result<Option<(i64, i64)>, String> {
     let frame = ObserveFrame::from_value(frame)?;
-    match lookup::resolve(&frame, query, Intent::Tap) {
+    match pick(&frame, query, goal) {
         Ok(found) => found.tap_point(&frame).map(Some),
         Err(lookup::Error::NotFound) => Ok(None),
         Err(e) => Err(e.to_string()),

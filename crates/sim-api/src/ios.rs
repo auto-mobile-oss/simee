@@ -144,6 +144,14 @@ fn simee_proxy_set(device: &Device) -> Result<bool, String> {
     Ok(sim_netshape::is_simee_proxy(&out.stdout))
 }
 
+/// `trust` chooses how an Android image takes the CA; a simulator's keychain always takes it.
+fn refuse_trust(p: &Value) -> Result<(), String> {
+    match p.get("trust") {
+        None | Some(Value::Null) => Ok(()),
+        Some(_) => Err("`trust` is for Android images: on an iOS simulator simee puts the CA in the keychain itself, so omit it".into()),
+    }
+}
+
 /// The device's trust store, where trustd keeps the roots a user (or `simctl keychain
 /// add-root-cert`) added: one row per certificate, keyed by its SHA-256.
 fn trust_store(device: &Device) -> std::path::PathBuf {
@@ -157,6 +165,7 @@ fn trust_store(device: &Device) -> std::path::PathBuf {
 /// before.
 fn inspect_on(d: &Device, p: &Value) -> Result<Value, String> {
     let limit = crate::inspect::body_limit(p)?;
+    refuse_trust(p)?;
     #[cfg(not(feature = "inspect"))]
     {
         let _ = (d, limit);
@@ -651,7 +660,8 @@ fn app_pid(tree: &[i32], p: &Value) -> Result<i32, String> {
 /// The library `launch {ui_trace: true}` inserts into an app so `ui_updates` can have SwiftUI
 /// trace its updates (built on first use for the device's simulator SDK).
 fn ui_tracer(device: &Device) -> Result<std::path::PathBuf, String> {
-    sim_netshape::c_dylib(shaper_sdk(device)?, crate::ui_trace::HELPER_NAME, crate::ui_trace::HELPER_SOURCE, &[])
+    sim_netshape::Sdk::for_helper(&device.info().runtime_id)
+        .and_then(|sdk| sim_netshape::c_dylib(sdk, crate::ui_trace::HELPER_NAME, crate::ui_trace::HELPER_SOURCE, &[]))
         .map_err(|e| format!("the SwiftUI tracer can't be built for this device: {e}"))
 }
 
@@ -1529,6 +1539,14 @@ impl Screens {
         self.size_under(display, display.ui_orientation())
     }
 
+    /// [`Screens::size`] and the [`upright_turn`] of `display`, from one read of its interface
+    /// orientation, which is a call to the simulator service.
+    fn size_and_turn(&self, device: &Device, display: &Display) -> Result<((u32, u32), Rotation), String> {
+        let ui = display.ui_orientation();
+        let raw = self.size_under(display, ui)?;
+        Ok((raw, upright_turn_under(device, raw, ui)))
+    }
+
     /// The pixels per point of `display`, one of these ([`Display::scale`]): read once, then kept.
     fn scale(&self, display: &Display) -> Option<f64> {
         *self.scales[usize::from(!std::ptr::eq(display, &self.main))].get_or_init(|| display.scale())
@@ -2042,8 +2060,11 @@ fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
     match display(p)? {
         duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.size()).map_err(err),
         which => on_display(s, p, which, move |screens, d, device| {
-            let raw = screens.size(d)?;
-            Ok(if panel { raw } else { upright_turn(device, d, raw).turned(raw) })
+            if panel {
+                return screens.size(d);
+            }
+            let (raw, turn) = screens.size_and_turn(device, d)?;
+            Ok(turn.turned(raw))
         }),
     }
 }
@@ -2053,10 +2074,7 @@ fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
 /// so this answers with what iOS reported for the device type on a booted simulator
 /// ([`sim_core::ios_display`], source `measured`), else simee's screen model (`model`).
 fn safe_area(s: &mut Session, p: &Value) -> Result<Value, String> {
-    let (raw, turn) = on_display(s, p, duo::Display::Active, |screens, d, device| {
-        let raw = screens.size(d)?;
-        Ok((raw, upright_turn(device, d, raw)))
-    })?;
+    let (raw, turn) = on_display(s, p, duo::Display::Active, |screens, d, device| screens.size_and_turn(device, d))?;
     let info = s.device(p)?.info();
     let row = sim_core::ios_display::get(&info.device_type_id);
     let area = match row {
@@ -2366,7 +2384,7 @@ fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
         return screenshot_result(&capture(s, p)?, p);
     }
     let (looked, turn) = on_display(s, p, which, move |screens, d, device| {
-        let turn = upright_turn(device, d, screens.size(d)?);
+        let (_, turn) = screens.size_and_turn(device, d)?;
         Ok((screens.shot(d, shape, turn)?, turn))
     })?;
     let shot = match looked {
@@ -3065,7 +3083,7 @@ impl crate::a11y::Target for A11yTarget<'_> {
             let screen = sim_a11y::Bounds { x: 0, y: 0, width: width as i32, height: height as i32 };
             let tree = sim_core::foreground::ios_front_tree(&o, screen)?;
             let scale = device.device_type().ok().map(|t| t.screen_scale).filter(|s| *s > 0.0);
-            return Ok(crate::a11y::Reading { tree, source: "axserver", scale });
+            return Ok(crate::a11y::Reading { tree, source: "axserver", scale, covered: None });
         }
         let root = device.accessibility_tree().map_err(err)?;
         let points = root.frame.map(|f| f.width).filter(|w| *w > 0.0).ok_or("the accessibility tree has no application frame")?;
@@ -3074,7 +3092,7 @@ impl crate::a11y::Target for A11yTarget<'_> {
             return Err(format!("the screen is {width} px wide but the app's frame is {points} points: no usable scale"));
         }
         let tree = sim_a11y::ax::convert(&root, scale);
-        Ok(crate::a11y::Reading { tree, source: "ax", scale: Some(scale) })
+        Ok(crate::a11y::Reading { tree, source: "ax", scale: Some(scale), covered: None })
     }
 }
 
@@ -7678,6 +7696,12 @@ mod tests {
         assert!(super::replaces_shot(&(0, png, Deg0), &(0, png, Deg90)), "another turn");
         assert!(!super::replaces_shot(&(0, png, Deg0), &(0, half, Deg0)));
         assert!(!super::replaces_shot(&(1, half, Deg0), &(0, half, Deg0)), "the other screen's");
+    }
+
+    #[test]
+    fn inspecting_a_simulator_refuses_androids_trust() {
+        assert_eq!(refuse_trust(&json!({"on": true, "trust": null})), Ok(()));
+        assert!(refuse_trust(&json!({"on": true, "trust": "manual"})).is_err_and(|e| e.contains("Android") && e.contains("omit")));
     }
 
     #[test]

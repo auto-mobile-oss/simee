@@ -139,17 +139,15 @@ fn shown(n: &Node) -> Vec<&str> {
     [native, n.value.as_deref(), n.label.as_deref()].into_iter().flatten().collect()
 }
 
-/// The condition with no element named: any element's focus or text, or the screen itself.
+/// The condition with no element named: the focus or text of any element on screen, or the screen itself.
 fn judge_any(req: &Request, frame: &ObserveFrame) -> Seen {
     let first = |holds: &dyn Fn(&Node) -> bool| {
-        let nodes = frame.windows.iter().filter_map(|w| w.root.as_ref()).flat_map(Node::walk);
-        nodes.into_iter().find(|n| holds(n)).map(|n| json!({"key": n.key, "label": n.label}))
+        lookup::nodes_on_screen(frame).into_iter().find(|n| holds(n)).map(|n| json!({"key": n.key, "label": n.label}))
     };
     let (at, why) = match (req.what, &req.text) {
         (For::Focused, _) => (first(&|n| n.focused == Some(true)), "nothing has the input focus".to_owned()),
         (For::TextEquals, Some(want)) => {
-            let drawn = |n: &Node| n.bounds.is_some_and(|b| b.width > 0 && b.height > 0);
-            (first(&|n| drawn(n) && shown(n).contains(&want.as_str())), format!("nothing on screen shows exactly {want:?}"))
+            (first(&|n| shown(n).contains(&want.as_str())), format!("nothing on screen shows exactly {want:?}"))
         }
         _ => return Seen::met(None),
     };
