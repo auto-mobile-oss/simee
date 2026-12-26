@@ -2745,9 +2745,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          AutoMobile's pick of the app in front), a11y_focus ({window, node}: the node with accessibility focus, focus being input \
          focus), window_state (the last window-state event), foreground_activity (package/class of the activity in front, \
          null until the reader has seen one), and a window with no root says why in incomplete (null_root, read_failed, root_timeout or read_busy). Both platforms' frames and diffs say \
-         screen_identity, AutoMobile's screenIdentity {platform: android|ios, source: heuristic, confidence: high|medium|low, key, components}, read from the tree \
+         screen_identity, AutoMobile's screenIdentity {platform: android|ios, source: heuristic|sdk, confidence: high|medium|low, key, components}, read from the tree \
          already read: Android's [package, paneTitle] of the foreground app window (medium); iOS's navigation title, selected tab, \
-         alert or popover, focused element and keyboard (high with a title or modal, else medium); null with no signal. Android's stock uiautomator read \
+         alert or popover, focused element and keyboard (high with a title or modal, else medium); null with no signal. \
+         In observe, an app whose AutoMobile SDK is connected names its own screen: source sdk, high, components.navigation_route. \
+         Android's stock uiautomator read \
          always has null: a dump carries no pane title, so it can't know the app set one. \
          hidden_regions (Android frames and diffs, left out when there is none): [{window, bounds, reason, area_percent}], the parts of a Compose screen, over 25% of \
          the display each, whose content the tree likely lacks (an AndroidView that hides its descendants), so an element not found may still be there. \
@@ -6834,6 +6836,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::observe::is_method(m) => {
             let (platform, udid) = resolve(s, p)?;
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+            let udid = ios_state_id(s, platform, &udid)?;
             if platform == Platform::Ios {
                 s.observe.ios.use_set(s.ios.set()?);
             }
