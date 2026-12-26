@@ -308,7 +308,9 @@ class Split(bench.Bench):
         guests, vcpus = (int(several[1]), 1) if several else (1, int(alone[1]))
         apart, traced = bool(alone and alone[2]), bool(alone and alone[3] == "t")
         avds = [self.disk(i) for i in range(guests)]
-        subprocess.run("sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null", shell=True, check=True)
+        # With $SPLIT_WARM the files stay in the host's memory: a hosted runner's disk varies more than what is measured.
+        warm = os.environ.get("SPLIT_WARM")
+        subprocess.run("sync" if warm else "sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null", shell=True, check=True)
         (a, b), rest = self.cores[0], self.cores[1]
         pins, others = {("1", ""): ([a], rest), ("2", "o"): ([a, b], rest), ("2", "s"): ([a, rest[0]], None), ("4", ""): ([a, rest[0], b, rest[1]], None)}[(several[1], several[2])] if several else ([], None)
         env = {"EMU_X86_BOARD": "qemu"} if who == "qemu" else {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_64", "EMU_X86_CPU": "soft"}
