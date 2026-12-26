@@ -2736,7 +2736,7 @@ fn default_egl(api: Option<u32>, image: AngleImage, angle_34: bool) -> &'static 
     }
 }
 
-/// Whether API 34's phones and Automotive draw on their ANGLE on this host ([`AngleImage::draws_34`]): on x86-64
+/// Whether API 34's phones, Wear OS and Automotive draw on their ANGLE on this host ([`AngleImage::draws_34`]): on x86-64
 /// Linux, where there is no host GL for the encoder. What left API 34 screens black on lavapipe was the memory ANGLE
 /// writes its vertices to, which the GPU never saw (#5317), and the phones' unfinished screenshots were a fence the
 /// renderer lost (#5355). Other hosts have the encoder, or weren't checked (arm64 Linux).
@@ -2799,8 +2799,8 @@ fn own_angle_fault(api: Option<u32>, image: AngleImage) -> &'static str {
     match api {
         _ if image.glasses => "its own ANGLE can't draw the paired phone's picture",
         Some(34) if cfg!(target_arch = "x86_64") => {
-            "of API 34's images, only the current phone images and Automotive with Google APIs are known to work on their \
-             own ANGLE (EMU_GUEST_EGL=angle tries another)"
+            "of API 34's images, only the current phone and Wear OS images and Automotive with Google APIs are \
+             known to work on their own ANGLE (EMU_GUEST_EGL=angle tries another)"
         }
         Some(34) => "its own ANGLE hasn't been checked on arm64 Linux (EMU_GUEST_EGL=angle tries it)",
         _ => "its own ANGLE can't draw Android's screen",
@@ -2819,7 +2819,7 @@ struct AngleImage {
     /// Display glasses (the `ai-glasses` tag): what they show is the phone's stream, decoded
     /// into YUV buffers and drawn with GL, which their ANGLE can't sample (see [`default_egl`]).
     glasses: bool,
-    /// A phone or Automotive image whose API 34 was checked on its ANGLE on x86-64 Linux ([`ANGLE_34`]): the screen,
+    /// A phone, Wear OS or Automotive image whose API 34 was checked on its ANGLE on x86-64 Linux ([`ANGLE_34`]): the screen,
     /// screenshots and videos are right. Not Automotive with the Play Store: its vendor partition is EROFS, which no
     /// vendor fix is written to, so videos don't play on it.
     draws_34: bool,
@@ -2835,16 +2835,16 @@ fn draws_34(avd: &Avd, known: impl FnOnce() -> bool) -> bool {
     if avd.is_car() {
         return !tags.contains("playstore");
     }
-    tags.split(',').all(|t| PHONE_TAGS.contains(&t.trim())) && known()
+    tags.split(',').all(|t| CHECKED_34_TAGS.contains(&t.trim())) && known()
 }
 
-/// Whether an API 34 phone's Vulkan driver is the build `emu` has a fix for.
+/// Whether the Vulkan driver of an API 34 phone or watch is the build `emu` has a fix for.
 fn known_34_driver(avd: &Avd) -> bool {
     matches!(emu_avd::vendor_fix::for_avd(avd), Some(Ok(p)) if p.fixed.contains(&sim_core::vendor_fix::YV12_COLORS_API34))
 }
 
-/// The tags of a phone's image. Tablets and foldables boot them too.
-const PHONE_TAGS: [&str; 3] = ["default", "google_apis", "google_apis_playstore"];
+/// The tags of the phones' images, which tablets and foldables boot too, and of Wear OS's.
+const CHECKED_34_TAGS: [&str; 4] = ["default", "google_apis", "google_apis_playstore", "android-wear"];
 
 impl AngleImage {
     fn of(avd: &Avd) -> Self {
@@ -3730,14 +3730,15 @@ mod tests {
             "google_apis_playstore",
             "google_apis, google_apis_playstore",
             "android-wear",
-            "android-wear,google_apis",
+            "android-tv",
+            "google_apis,android-desktop",
         ] {
             let config = s.root.join("avd/u.avd/config.ini");
             let ini = std::fs::read_to_string(&config).expect("config.ini");
             let ini: String = ini.lines().filter(|l| !l.starts_with("tag.id")).map(|l| format!("{l}\n")).collect();
             std::fs::write(&config, format!("{ini}tag.ids={tags}\n")).expect("config.ini");
             let u = s.env.load("u").expect("load");
-            let on_x86_linux = if tags.contains("wear") { "emulation" } else { "angle" };
+            let on_x86_linux = if tags.contains("tv") || tags.contains("desktop") { "emulation" } else { "angle" };
             assert_eq!(egls(&u, true), ["emulation", on_x86_linux], "{tags}");
             assert_eq!(egls(&u, false), ["emulation"; 2], "{tags}, with a driver that wasn't checked");
             assert!(!AngleImage::of(&u).draws_34, "this image has no vendor files");
@@ -3750,7 +3751,7 @@ mod tests {
         let plain = AngleImage::default();
         assert!(fault(33, plain).contains("can't draw Android's screen"));
         assert!(fault(36, AngleImage { glasses: true, ..plain }).contains("paired phone"));
-        assert_eq!(fault(34, plain).contains("current phone images"), cfg!(target_arch = "x86_64"));
+        assert_eq!(fault(34, plain).contains("current phone and Wear OS images"), cfg!(target_arch = "x86_64"));
         assert!(fault(34, plain).contains("EMU_GUEST_EGL=angle"));
     }
 
