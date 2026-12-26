@@ -98,8 +98,10 @@ fn a_signpost_collection_has_a_lane_and_its_intervals_a_tooltip() {
     data.push_signpost(&row(20 * S, Some(30 * S), "fetch"));
     data.push_signpost(&row(40 * S, None, "tick"));
     data.finish();
-    rt.state.tl.data = std::sync::Arc::new(data);
-    rt.state.tl.generation += 1;
+    rt.update(|h, _| {
+        h.tl.data = std::sync::Arc::new(data);
+        h.tl.generation += 1;
+    });
     settle(&mut rt);
     assert!(rt.find(&label_key(Track::Signposts)).is_some());
     assert_eq!(rect(&rt, LANES_KEY)[3], before + lanes::height(Track::Signposts) + GAP);

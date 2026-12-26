@@ -507,6 +507,49 @@ fn a_link_waits_until_every_cpu_has_serialized_since_its_target_was_stored() {
     assert_eq!(did(), ["serialize"]);
 }
 
+/// The look without the lock decides nothing but to wait. Whatever it finds, the one under the lock has to refuse the link too.
+#[test]
+fn a_link_to_a_new_block_is_refused_under_the_lock_too() {
+    let r = Rig::new(1 << 16);
+    let (a, b) = (key(1, 0), key(1, 64));
+    let from = r.publish(&a, &unit(16, 0, 64, &[(ExitKind::SamePage, b.pc)])).expect("room");
+    let to = r.publish(&b, &unit(16, 0, 64, &[])).expect("room");
+    let link = Link { from, exit: 0, to };
+    r.cache.hurry_links();
+    assert_eq!(r.cache.link(link, &r.m), Linked::Later);
+    assert_eq!(r.cache.link_all(&[link], &r.m), 1, "once every CPU has serialized");
+}
+
+/// Only a link that can be made is worth the lock.
+#[test]
+fn a_link_that_has_to_wait_takes_no_lock() {
+    /// Asks for a link to a new block while its caller has the lock. It would hang if that took it.
+    struct Asks<'a>(&'a Rig, Link, std::cell::Cell<Option<Linked>>);
+    impl Host for Asks<'_> {
+        fn write(&self, _: BlockId, _: u32, _: &[u8]) {
+            self.2.set(Some(self.0.cache.link(self.1, &self.0.m)));
+        }
+        fn patch(&self, _: Patch) {}
+        fn serialize(&self) {}
+        fn forget(&self, _: usize) {}
+        fn clear_write_tags(&self, _: usize, _: u64) {}
+        fn poke(&self, _: usize) {}
+    }
+    let r = Rig::new(1 << 16);
+    let (a, b) = (key(1, 0), key(1, 64));
+    let from = r.publish(&a, &unit(16, 0, 64, &[(ExitKind::SamePage, b.pc)])).expect("room");
+    let to = r.publish(&b, &unit(16, 0, 64, &[])).expect("room");
+    let link = Link { from, exit: 0, to };
+    let asks = Asks(&r, link, None.into());
+    let third = key(1, 128);
+    r.cache.publish(&r.source(0x1000, !0), &third, r.cache.page(&third), &unit(16, 0, 64, &[]), &asks).expect("room");
+    assert_eq!(asks.2.get(), Some(Linked::Later));
+
+    // Another link's barrier was good for this one, and it is made at once.
+    assert_eq!(r.cache.link_all(&[], &r.m), 0);
+    assert_eq!(r.cache.link(link, &r.m), Linked::Done);
+}
+
 /// A vCPU serializes after it took the order to forget. If the order came first, its CPU could fetch the old link after that.
 #[test]
 fn links_are_taken_away_before_a_vcpu_is_told_to_forget() {

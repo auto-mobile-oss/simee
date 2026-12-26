@@ -96,6 +96,12 @@ pub struct GuestRam {
     /// isn't: [`GuestRam::discard`] has to replace the guest's view of the pages too.
     #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
     hv_flags: AtomicU64,
+    /// The pages the VM maps this RAM in ([`GuestRam::granule`]).
+    granule: AtomicU64,
+    /// Held while part of the guest's view is taken away and replaced; in it, what couldn't be put
+    /// back and the guest no longer reaches ([`GuestRam::guest_reaches`]).
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    holes: std::sync::Mutex<Vec<Range<u64>>>,
     /// A shared mapping of another process's memory ([`GuestRam::map_shared`]): pages are
     /// freed in the file, not replaced in this mapping.
     shared: bool,
@@ -150,10 +156,42 @@ impl GuestRam {
         const { assert!(emu_rammap::GRANULE == DISCARD_GRANULE) };
         let emu_rammap::Ram { len, hole_start, hole_end, .. } = emu_rammap::split(base, low, high_base, high)
             .ok_or(Error::Invalid("split guest RAM needs two non-empty pieces in order, all multiples of 16 KiB"))?;
-        let hole = hole_start..hole_end;
+        Self::reserved(base, len, hole_start..hole_end)
+    }
+
+    /// `len` bytes at `base` with [`GuestRam::GUARD`] bytes after them that nothing can access: a copy
+    /// by somebody who has only a pointer into this RAM, and runs past its end, faults there and
+    /// reaches none of this process's memory. The guard is a hole ([`GuestRam::split`]), so
+    /// [`GuestRam::len`] and [`GuestRam::end`] span it. Only what is touched takes memory.
+    pub fn guarded(base: u64, len: u64) -> Result<GuestRam> {
+        if len == 0 || !len.is_multiple_of(DISCARD_GRANULE) || !base.is_multiple_of(DISCARD_GRANULE) {
+            return Err(Error::Invalid("guest RAM base and size must be non-zero multiples of 16 KiB"));
+        }
+        let total = len.checked_add(Self::GUARD).filter(|n| base.checked_add(*n).is_some());
+        let total = total.ok_or(Error::Invalid("guest RAM and its guard don't fit the address space"))?;
+        Self::reserved(base, total, len..total)
+    }
+
+    /// What [`GuestRam::guarded`] puts after the RAM: more than a 32-bit length can span.
+    pub const GUARD: u64 = 4 << 30;
+
+    /// Address space for `len` bytes, with memory everywhere but in `hole`.
+    fn reserved(base: u64, len: u64, hole: Range<u64>) -> Result<GuestRam> {
         let ptr = sys::reserve(len as usize).ok_or(Error::Mmap(len as usize))?;
         // Owns the reservation from here, so an error below frees it.
-        let ram = GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false, sparse: false, hole, listener: OnceLock::new() };
+        let ram = GuestRam {
+            ptr,
+            len,
+            base,
+            hv_flags: AtomicU64::new(0),
+            granule: AtomicU64::new(0x1000),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            holes: Default::default(),
+            shared: false,
+            sparse: false,
+            hole,
+            listener: OnceLock::new(),
+        };
         for (gpa, n) in ram.regions() {
             // SAFETY: a piece is inside the reservation just made, which nothing else uses yet.
             if !unsafe { sys::commit(ram.ptr.add((gpa - base) as usize), n as usize) } {
@@ -168,7 +206,19 @@ impl GuestRam {
             return Err(Error::Invalid("guest RAM base and size must be non-zero multiples of 16 KiB"));
         }
         let ptr = map(len as usize).ok_or(Error::Mmap(len as usize))?;
-        Ok(GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false, sparse: false, hole: NO_HOLE, listener: OnceLock::new() })
+        Ok(GuestRam {
+            ptr,
+            len,
+            base,
+            hv_flags: AtomicU64::new(0),
+            granule: AtomicU64::new(0x1000),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            holes: Default::default(),
+            shared: false,
+            sparse: false,
+            hole: NO_HOLE,
+            listener: OnceLock::new(),
+        })
     }
 
     /// Maps `len` bytes of `fd` from `offset` as guest RAM at `base`, shared: the memory another
@@ -196,6 +246,9 @@ impl GuestRam {
             len,
             base,
             hv_flags: AtomicU64::new(0),
+            granule: AtomicU64::new(0x1000),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            holes: Default::default(),
             shared: true,
             sparse: false,
             hole: NO_HOLE,
@@ -251,7 +304,19 @@ impl GuestRam {
             return Err(Error::Invalid("shared guest RAM base must be page aligned"));
         }
         let ptr = sys::alloc(len as usize).ok_or(Error::Mmap(len as usize))?;
-        Ok(GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false, sparse: false, hole: NO_HOLE, listener: OnceLock::new() })
+        Ok(GuestRam {
+            ptr,
+            len,
+            base,
+            hv_flags: AtomicU64::new(0),
+            granule: AtomicU64::new(0x1000),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            holes: Default::default(),
+            shared: false,
+            sparse: false,
+            hole: NO_HOLE,
+            listener: OnceLock::new(),
+        })
     }
 
     /// Applies the host `madvise` hints `advice` selects to the whole mapping (Linux only: other
@@ -365,9 +430,16 @@ impl GuestRam {
         self.ptr
     }
 
-    /// Records that `Vm::map_ram` mapped this RAM into the guest with `flags`.
+    /// The smallest page part of this RAM can be replaced in ([`GuestRam::cover`]): the granule of the
+    /// VM it is mapped into, 16 KiB before macOS 26, and 4 KiB for RAM in none.
+    pub fn granule(&self) -> u64 {
+        self.granule.load(Ordering::Acquire)
+    }
+
+    /// Records that `Vm::map_ram` mapped this RAM into the guest with `flags`, in pages of `granule`.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub(crate) fn set_hv_mapped(&self, flags: u64) {
+    pub(crate) fn set_hv_mapped(&self, flags: u64, granule: u64) {
+        self.granule.store(granule, Ordering::Release);
         self.hv_flags.store(flags, std::sync::atomic::Ordering::Release);
     }
 
@@ -409,32 +481,93 @@ impl GuestRam {
             return remove_shared(host, n).map(|()| n as u64);
         }
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        {
-            let flags = self.hv_flags.load(std::sync::atomic::Ordering::Acquire);
-            if flags != 0 {
-                let ipa = self.base + start;
-                // SAFETY: plain FFI call; unmapping only affects the guest's view of the range.
-                let rc = unsafe { crate::ffi::hv_vm_unmap(ipa, n) };
-                if rc != 0 {
-                    return Err(Error::Hv { call: "hv_vm_unmap", code: rc });
-                }
-                let replaced = replace_pages(host, n, self.sparse);
-                // SAFETY: `host..host + n` is part of this RAM's live mapping (the new pages or,
-                // if replacing failed, the old ones), which outlives the VM mapping as
-                // `Vm::map_ram` requires.
-                let map = || unsafe { crate::ffi::hv_vm_map(host.cast(), ipa, n, flags) };
-                // Once more on failure: a range left unmapped is a hole in guest memory.
-                let rc = match map() {
-                    0 => 0,
-                    _ => map(),
-                };
-                if rc != 0 {
-                    return Err(Error::GuestHole { ipa, len: n, code: rc });
-                }
-                return replaced.map(|()| n as u64);
-            }
+        if self.hv_flags.load(std::sync::atomic::Ordering::Acquire) != 0 {
+            let mut replaced = Ok(());
+            self.swap_guest_view(start, n, || {
+                replaced = replace_pages(host, n, self.sparse);
+                host
+            })?;
+            return replaced.map(|()| n as u64);
         }
         replace_pages(host, n, self.sparse).map(|()| n as u64)
+    }
+
+    /// Replaces the guest's view of the `n` bytes at `start` in the mapping with the host memory
+    /// `with` answers, called while the guest has nothing there: Hypervisor.framework refuses to map
+    /// over a mapping. A vCPU that touches the range meanwhile exits; [`GuestRam::guest_reaches`]
+    /// tells it to try again. When the memory can't be mapped, the guest gets this RAM back.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn swap_guest_view(&self, start: u64, n: usize, with: impl FnOnce() -> *mut u8) -> Result<()> {
+        let (ipa, flags) = (self.base + start, self.hv_flags.load(std::sync::atomic::Ordering::Acquire));
+        let mut holes = self.holes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: plain FFI call; unmapping only affects the guest's view of the range.
+        let rc = unsafe { crate::ffi::hv_vm_unmap(ipa, n) };
+        if rc != 0 {
+            return Err(Error::Hv { call: "hv_vm_unmap", code: rc });
+        }
+        // SAFETY: `host..host + n` is live host memory: part of this RAM's own mapping, which outlives
+        // the VM mapping as `Vm::map_ram` requires, or what `cover`'s caller answers for.
+        let map = |host: *mut u8| unsafe { crate::ffi::hv_vm_map(host.cast(), ipa, n, flags) };
+        let host = with();
+        let rc = map(host);
+        if rc == 0 {
+            holes.retain(|h| h.end <= ipa || h.start >= ipa + n as u64);
+            return Ok(());
+        }
+        // A range left unmapped is a hole in guest memory: this RAM goes back there, which is a second
+        // try where it is what was refused.
+        // SAFETY: `start + n` is inside the mapping (the callers check).
+        let own = unsafe { self.ptr.add(start as usize) };
+        match map(own) {
+            0 if own == host => Ok(()),
+            0 => Err(Error::Hv { call: "hv_vm_map", code: rc }),
+            code => {
+                holes.push(ipa..ipa + n as u64);
+                Err(Error::GuestHole { ipa, len: n, code })
+            }
+        }
+    }
+
+    /// Has the guest see `host` in place of this RAM at `addr`, reading and writing it directly, until
+    /// [`GuestRam::uncover`]. The host's accessors here keep reaching the RAM itself. A range that is
+    /// covered already gets the new memory. `addr` and the address of `host` are at multiples of
+    /// [`GuestRam::granule`]. Answers how much of the guest's view it replaced: the length of `host`
+    /// up to the next granule, so the guest gets the rest of the last host page too. On an error the
+    /// guest sees this RAM there, but for [`Error::GuestHole`].
+    ///
+    /// The guest keeps the pages, whatever their owner does with them, until [`GuestRam::uncover`]. So
+    /// `host` has to be memory whose pages nobody else gets before that: this RAM, or Metal's, which
+    /// the framework keeps when the buffer or heap is released. Memory from `malloc` isn't: the process
+    /// uses the same pages again (both in `tests/discard_probe.rs`). Only this hypervisor can cover RAM.
+    pub fn cover(&self, addr: u64, host: HostRange) -> Result<u64> {
+        let granule = self.granule();
+        let outside = Error::Invalid("covered range outside guest RAM");
+        let Some(len) = (host.len as u64).checked_next_multiple_of(granule).filter(|&n| n > 0) else { return Err(outside) };
+        let start = self.offset(addr, len as usize).map_err(|_| outside)? as u64;
+        if !addr.is_multiple_of(granule) || !(host.ptr as u64).is_multiple_of(granule) {
+            return Err(Error::Invalid("covered range or its memory not at a multiple of the VM's pages"));
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if self.hv_flags.load(std::sync::atomic::Ordering::Acquire) != 0 {
+            return self.swap_guest_view(start, len as usize, || host.ptr).map(|()| len);
+        }
+        let _ = start;
+        Err(Error::Invalid("only RAM that Hypervisor.framework has mapped can be covered"))
+    }
+
+    /// Has the guest see this RAM again at `[addr, addr + len)`, which [`GuestRam::cover`] covered.
+    pub fn uncover(&self, addr: u64, len: usize) -> Result<u64> {
+        let start = self.offset(addr, len).map_err(|_| Error::Invalid("covered range outside guest RAM"))?;
+        // SAFETY: `start + len` is inside the mapping (checked above).
+        self.cover(addr, HostRange { ptr: unsafe { self.ptr.add(start) }, len })
+    }
+
+    /// Whether the guest reaches this RAM, or what covers it, at `addr`, once a replacement under way
+    /// there is done. A vCPU that found nothing at `addr` then only has to try again.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub fn guest_reaches(&self, addr: u64) -> bool {
+        self.offset(addr, 1).is_ok()
+            && !self.holes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|h| h.contains(&addr))
     }
 
     /// The host address range behind guest `[addr, addr + len)`, for native code that DMAs
@@ -1014,6 +1147,35 @@ mod tests {
         }
         assert!(ram.read_u16(LOW - 1).is_err() && ram.write_u32(HIGH_BASE - 2, 0).is_err());
         assert!(ram.advise(RamAdvice::default()).is_empty());
+    }
+
+    #[test]
+    fn nothing_reaches_the_guard_behind_guarded_ram() {
+        let ram = GuestRam::guarded(HIGH_BASE, LOW).expect("guarded");
+        assert_eq!(ram.regions().collect::<Vec<_>>(), [(HIGH_BASE, LOW)]);
+        ram.write(HIGH_BASE + LOW - 4, b"last").expect("write");
+        assert!(ram.host_range(HIGH_BASE + LOW - 4, 4).is_some());
+        for (at, len) in [(LOW - 3, 4), (LOW, 1), (LOW + GuestRam::GUARD - 1, 1)] {
+            assert!(ram.host_range(HIGH_BASE + at, len).is_none(), "{at:#x}");
+        }
+        // Nor does one with only the pointer: the kernel says so, where a copy would fault.
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let (_rx, tx) = std::io::pipe().expect("pipe");
+            let send = |at: u64| {
+                // SAFETY: the address is inside the reservation; the kernel reads the byte and answers
+                // EFAULT where it can't.
+                let n = unsafe { libc::write(tx.as_raw_fd(), ram.ptr.add(at as usize).cast(), 1) };
+                (n == 1).then_some(()).ok_or_else(|| std::io::Error::last_os_error().raw_os_error())
+            };
+            assert_eq!(send(LOW - 1), Ok(()));
+            for at in [LOW, LOW + GuestRam::GUARD / 2, LOW + GuestRam::GUARD - 1] {
+                assert_eq!(send(at), Err(Some(libc::EFAULT)), "{at:#x}");
+            }
+        }
+        assert!(GuestRam::guarded(0, 0).is_err() && GuestRam::guarded(0, 0x1000).is_err());
+        assert!(GuestRam::guarded(0, !0x3fff).is_err() && GuestRam::guarded(!0x3fff, 0x4000).is_err());
     }
 
     #[test]

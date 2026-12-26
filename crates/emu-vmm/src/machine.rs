@@ -138,6 +138,8 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
             let (dev, regs) = if cfg.hda.is_some() { (GOLDFISH_AS_DEV_STOCK, GOLDFISH_AS_REGS_STOCK) } else { (1, GOLDFISH_AS_REGS) };
             let area = Arc::new(GuestRam::sparse(GOLDFISH_AS_AREA, GOLDFISH_AS_AREA_SIZE)?);
             vm.map_ram(&area)?;
+            #[cfg(hv_hvf)]
+            vm.use_area(&area);
             functions.push(Placed {
                 dev,
                 function: PciFunction {
@@ -268,10 +270,10 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     // The renderer's threads outlive the boot: from here they get no address in guest memory, and one
     // still using an address keeps that memory until it is done.
     if let Some(r) = dma_renderer {
-        let _ = r.set_dma_translator(None);
+        graphics::forget_guest(&r);
     }
     if let Some(r) = late_dma {
-        let _ = r.set_dma_translator(None);
+        graphics::forget_guest(&r);
     }
     teardown_step(Some("destroying the VM"), verbose);
     drop(vm);

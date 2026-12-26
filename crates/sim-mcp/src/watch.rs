@@ -559,9 +559,9 @@ mod tests {
     #[test]
     fn a_screen_that_changes_every_10_ms_is_announced_once_a_second_by_default() {
         let fake = Fake::with_devices();
-        fake.answer("screenshot", Ok(json!({"png": "0"})));
+        fake.answer("screenshot", Ok(json!({"hash": "0"})));
         let mut run = Stepped::new(Pace::default(), spec(&[SCREEN], false));
-        run.run(&fake, 3000, |t| fake.answer("screenshot", Ok(json!({"png": t.to_string()}))));
+        run.run(&fake, 3000, |t| fake.answer("screenshot", Ok(json!({"hash": t.to_string()}))));
         // Read at 0 (the baseline), then every second: 3 announcements in 3 s, 4 reads in all.
         assert_eq!(run.updates(SCREEN), [1000, 2000, 3000]);
         assert_eq!(fake.called("screenshot").len(), 4);
@@ -570,7 +570,7 @@ mod tests {
     #[test]
     fn the_screen_rate_is_configurable_and_a_still_screen_says_nothing() {
         let fake = Fake::with_devices();
-        fake.answer("screenshot", Ok(json!({"png": "same"})));
+        fake.answer("screenshot", Ok(json!({"hash": "same"})));
         let pace = Pace::with_screen_fps("10").expect("fps");
         assert_eq!(pace.screen, 100 * MS);
         let mut run = Stepped::new(pace, spec(&[SCREEN], false));
@@ -578,7 +578,7 @@ mod tests {
         assert_eq!(run.sent.len(), 0);
         assert_eq!(fake.called("screenshot").len(), 11, "read ten times a second");
         // Then it changes once: one announcement, at the next read.
-        fake.answer("screenshot", Ok(json!({"png": "new"})));
+        fake.answer("screenshot", Ok(json!({"hash": "new"})));
         run.run(&fake, 1200, |_| {});
         assert_eq!(run.updates(SCREEN), [1100]);
     }
@@ -851,7 +851,7 @@ mod tests {
         let holds: Arc<Holds> = Arc::default();
         let mut one = Stepped::with_holds(Pace::default(), spec(&[PREFS], false), holds.clone());
         let mut two = Stepped::with_holds(Pace::default(), spec(&[PREFS, SCREEN], false), holds.clone());
-        fake.answer("screenshot", Ok(json!({"png": "AAAA"})));
+        fake.answer("screenshot", Ok(json!({"hash": "AAAA"})));
         one.run(&fake, 1000, |_| {});
         two.run(&fake, 1000, |_| {});
         // One of two subscribers goes: the feed is shared, so it keeps running.
@@ -1046,7 +1046,7 @@ mod tests {
     fn unsubscribing_stops_its_reads_and_subscribing_keeps_the_others_baselines() {
         let fake = Fake::with_devices();
         fake.answer("apps", Ok(json!(["a"])));
-        fake.answer("screenshot", Ok(json!({"png": "1"})));
+        fake.answer("screenshot", Ok(json!({"hash": "1"})));
         let apps = "simee://devices/phone/apps";
         let mut run = Stepped::new(Pace::uniform(100 * MS), spec(&[apps], false));
         run.run(&fake, 300, |_| {});
@@ -1070,11 +1070,11 @@ mod tests {
     fn two_spellings_of_a_resource_are_one_read_a_period_and_each_is_announced() {
         let (a, b) = ("simee://device/phone/screen", "simee://devices/phone/screen");
         let fake = Fake::with_devices();
-        fake.answer("screenshot", Ok(json!({"png": "0"})));
+        fake.answer("screenshot", Ok(json!({"hash": "0"})));
         let mut run = Stepped::new(Pace::default(), spec(&[a, b], false));
         run.run(&fake, 3000, |t| {
             if t == 1500 {
-                fake.answer("screenshot", Ok(json!({"png": "changed"})));
+                fake.answer("screenshot", Ok(json!({"hash": "changed"})));
             }
         });
         // Reads at 0, 1 s, 2 s and 3 s: one for the pair each time.
@@ -1244,7 +1244,7 @@ mod tests {
             ("the resource list", vec![], true),
         ] {
             let fake = Arc::new(Fake::with_devices());
-            fake.answer("screenshot", Ok(json!({"png": "AAAA"})));
+            fake.answer("screenshot", Ok(json!({"hash": "AAAA"})));
             let (emit, _rx) = collecting();
             let watcher = spawn(fake.clone(), Spec { uris, list_changed }, Pace::default(), emit);
             std::thread::sleep(Duration::from_millis(500));
