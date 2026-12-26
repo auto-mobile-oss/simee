@@ -1,0 +1,129 @@
+name: apksim fps
+
+# Research only (docs/research/apksim-comparison.md): frame rate of the same apps on simee without KVM and on apksim, in turns
+# on one hosted runner. No quiet gate, so nothing here is for docs/benchmarks.md. Never merged: it runs on pushes to its branch.
+#
+# The head commit's message sets it: `rounds: 3`, `replicas: 0 1 2`, `arms: qemu soft apksim apksim-120 kvm`, `bins: RUN` (an
+# earlier run's programs instead of a build).
+on:
+  push:
+    branches: ['bench/apksim-fps']
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  EMU_TIMEOUT_MULTIPLIER: "10"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      settings: ${{ steps.plan.outputs.settings }}
+      replicas: ${{ steps.plan.outputs.replicas }}
+      bins: ${{ steps.plan.outputs.bins }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re
+          found = {"arms": "qemu soft apksim apksim-120 kvm", "rounds": "1", "replicas": "0", "bins": ""}
+          for line in os.environ["MESSAGE"].splitlines():
+              key, colon, value = line.partition(":")
+              if colon and key.strip() in found:
+                  found[key.strip()] = value.strip()
+          for key, value in found.items():
+              assert re.fullmatch(r"[a-z0-9 -]*", value), (key, value)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"settings={json.dumps(found)}\nreplicas={json.dumps(found['replicas'].split())}\nbins={found['bins'] or os.environ['GITHUB_RUN_ID']}\n")
+          print(found)
+          PY
+      - if: steps.plan.outputs.bins == github.run_id
+        uses: ./.github/actions/rust-toolchain
+      - name: Build
+        if: steps.plan.outputs.bins == github.run_id
+        run: |
+          mkdir -p bins
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends nasm > /dev/null
+          cargo build --locked --profile dist -p simee-emu -p simee
+          cp target/dist/emu target/dist/simee bins/
+          git rev-parse HEAD > bins/commit
+      - if: steps.plan.outputs.bins == github.run_id
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fps-bins
+          path: bins/
+          retention-days: 7
+
+  fps:
+    name: fps (${{ matrix.replica }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: ${{ fromJSON(needs.build.outputs.replicas) }}
+    env:
+      SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+      # Release 0.106.0, by digest.
+      APKSIM_IMAGE: ghcr.io/aglose/apksim@sha256:fad05f9539a7f157572a1cad51b1016af860cbfc0a4ea34b68ae296387ddc819
+    steps:
+      - name: Paths
+        run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - run: lscpu | grep -E 'Model name|Flags' ; free -m; df -h /
+      - name: Programs and apps
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BINS: ${{ needs.build.outputs.bins }}
+        run: |
+          gh run download "$BINS" -n fps-bins -D bins
+          # A run of `ondevice-android` on main.
+          gh run download 51797311094 -n ondevice-android-apks -D apks
+          curl -fsSL -o apks/apksim-testapp.apk https://github.com/aglose/apksim/releases/download/v0.106.0/apksim-testapp-0.106.0.apk
+          echo "2efc30d608b6552a55aa129743120740b3ec8b9913cea4c3225db5563069e408  apks/apksim-testapp.apk" | sha256sum -c
+          chmod +x bins/*
+          cat bins/commit
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 > /dev/null
+          docker pull -q "$APKSIM_IMAGE"
+          docker volume create apksim-cache
+      - name: Provision API 36
+        run: |
+          EMU_X86_BOARD=qemu bins/emu -provision 36 -tag default -abi x86_64 -accel off
+          bins/emu -create-avd bench -sysdir system-images/android-36/default/x86_64 -no-golden -cores 4 -memory 2048 -lcd 720x1280@320
+          bins/emu -provision-renderer
+          bins/emu -provision-package 'build-tools;36.0.0'
+          bins/emu -provision-package 'platforms;android-36'
+          mv "$ANDROID_AVD_HOME/bench.avd" "$ANDROID_AVD_HOME/bench.virgin"
+          "$ANDROID_HOME/platform-tools/adb" start-server
+      - name: Measure
+        env:
+          SETTINGS: ${{ needs.build.outputs.settings }}
+          REPLICA: ${{ matrix.replica }}
+        run: python3 -I .github/apksim-fps/fps.py
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fps-${{ matrix.replica }}
+          path: out/
+          if-no-files-found: ignore
