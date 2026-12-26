@@ -224,6 +224,7 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
             first_launch_done: xcodebuild_passes(dir, &["-checkFirstLaunchStatus"]),
             core_simulator: sim_apple_tooling::xcode_host::api_host().core_simulator,
             xcode_core_simulator: xcode_core_simulator(dir),
+            prebuilt_helpers: sim_apple_tooling::prebuilt::count(),
         }),
         _ => None,
     };

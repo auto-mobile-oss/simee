@@ -776,7 +776,7 @@ fn nothing_is_read_for_resources_nobody_subscribed_to() {
 #[test]
 fn a_listener_hears_when_a_screen_changes_under_the_name_it_gave() {
     let rig = Rig::new();
-    rig.fake.answer("screenshot", Ok(json!({"png": "AAAA"})));
+    rig.fake.answer("screenshot", Ok(json!({"png": "AAAA", "hash": "AAAA"})));
     rig.fake.answer("processes", Ok(json!([{"pid": 1, "path": "/a"}])));
     let screen = "simee://device/phone/screen";
     let processes = "simee://devices/phone/processes";
@@ -790,7 +790,7 @@ fn a_listener_hears_when_a_screen_changes_under_the_name_it_gave() {
     rig.until_read("screenshot");
     rig.until_read("processes");
     // A new frame is announced; a busier process list is not, but a new process is.
-    rig.fake.answer("screenshot", Ok(json!({"png": "BBBB"})));
+    rig.fake.answer("screenshot", Ok(json!({"png": "BBBB", "hash": "BBBB"})));
     rig.fake.answer("processes", Ok(json!([{"pid": 1, "path": "/a", "cpu": 80.0}])));
     let updated = rig.notification("notifications/resources/updated");
     assert_eq!((updated["params"]["uri"].clone(), updated["params"]["_meta"][META_SUBSCRIPTION].clone()), (json!(screen), json!(id)));
@@ -817,7 +817,7 @@ fn a_listener_hears_when_a_device_boots_or_is_deleted() {
 #[test]
 fn ending_the_connection_ends_its_subscriptions() {
     let Rig { server, fake, rx, .. } = Rig::new();
-    fake.answer("screenshot", Ok(json!({"png": "AAAA"})));
+    fake.answer("screenshot", Ok(json!({"png": "AAAA", "hash": "AAAA"})));
     let meta = Rig::meta(false);
     let listen = json!({"jsonrpc": "2.0", "id": 1, "method": "subscriptions/listen",
         "params": {"_meta": meta, "notifications": {"resourcesListChanged": true, "resourceSubscriptions": ["simee://devices/phone/screen"]}}});
@@ -848,7 +848,7 @@ fn ending_the_connection_ends_its_subscriptions() {
         seen = now;
     }
     while rx.try_recv().is_ok() {}
-    fake.answer("screenshot", Ok(json!({"png": "BBBB"})));
+    fake.answer("screenshot", Ok(json!({"png": "BBBB", "hash": "BBBB"})));
     fake.answer("devices", Ok(json!([])));
     fake.answer("apps", Ok(json!(["x"])));
     std::thread::sleep(SHORT * 3);
@@ -991,13 +991,13 @@ fn an_older_client_is_not_offered_list_changed_and_keeps_baselines_across_subscr
     let id = rig.send_raw("initialize", json!({"protocolVersion": "2025-11-25", "capabilities": {}}));
     let init = rig.response(id);
     assert_eq!(init["result"]["capabilities"]["resources"], json!({"subscribe": true}), "no list_changed to promise");
-    rig.fake.answer("screenshot", Ok(json!({"png": "AAAA"})));
+    rig.fake.answer("screenshot", Ok(json!({"png": "AAAA", "hash": "AAAA"})));
     let uri = "simee://devices/phone/screen";
     let id = rig.send_raw("resources/subscribe", json!({"uri": uri}));
     assert_eq!(rig.response(id)["result"], json!({}));
     rig.until_read("screenshot");
     // A second subscription doesn't restart the first one's baseline: its change is still announced.
-    rig.fake.answer("screenshot", Ok(json!({"png": "BBBB"})));
+    rig.fake.answer("screenshot", Ok(json!({"png": "BBBB", "hash": "BBBB"})));
     let id = rig.send_raw("resources/subscribe", json!({"uri": "simee://devices/phone/apps"}));
     assert_eq!(rig.response(id)["result"], json!({}));
     assert_eq!(rig.notification("notifications/resources/updated")["params"], json!({"uri": uri}));
@@ -1010,13 +1010,13 @@ fn an_older_client_is_not_offered_list_changed_and_keeps_baselines_across_subscr
 #[test]
 fn two_spellings_of_a_resource_are_read_once_and_each_announced_under_its_own() {
     let rig = Rig::new();
-    rig.fake.answer("screenshot", Ok(json!({"png": "AAAA"})));
+    rig.fake.answer("screenshot", Ok(json!({"png": "AAAA", "hash": "AAAA"})));
     let (a, b) = ("simee://device/phone/screen", "simee://devices/phone/screen");
     let id = rig.send_modern("subscriptions/listen", json!({"notifications": {"resourceSubscriptions": [a, b]}}), false);
     assert_eq!(rig.next_message().expect("ack")["params"]["notifications"], json!({"resourceSubscriptions": [a, b]}));
     rig.until_read("screenshot");
     // (That it is one read a period, not two, is the schedule's test in `watch`.)
-    rig.fake.answer("screenshot", Ok(json!({"png": "BBBB"})));
+    rig.fake.answer("screenshot", Ok(json!({"png": "BBBB", "hash": "BBBB"})));
     let first = rig.notification("notifications/resources/updated");
     let second = rig.notification("notifications/resources/updated");
     let mut uris: Vec<String> = [first, second].iter().filter_map(|n| n["params"]["uri"].as_str().map(str::to_owned)).collect();

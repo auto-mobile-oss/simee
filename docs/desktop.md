@@ -1700,7 +1700,8 @@ lane per track, in the design's order (docs/design/record-playback.md section 7)
 band where the player's filmstrip goes), input (taps as dots, swipes as bars), device events, app events (a crash in
 purple, a failed call in red), network flows (bars colored by status as the Network pane colors
 them, overlapping flows in three rows), logs (density on a log scale, an error or fatal line as a
-red tick), perf sparklines (`frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint`, each scaled to
+red tick), signposts (iOS, #3305: the intervals and events of a `signposts` collection stopped while it
+recorded, overlapping ones in three rows; no lane without one), perf sparklines (`frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint`, each scaled to
 the values on screen), attachments (bars) and markers.
 
 - **The pointer's item** is named in a tooltip: an event's type and arguments, a flow's method, URL

@@ -107,7 +107,24 @@ fn an_attached_signpost_collection_is_drawn_in_the_perfetto_export() {
     // The host's clock, as in the collection's own trace.
     assert!(merged.track_events.iter().any(|e| &*e.name == "fetch" && e.ts == 3_000_000_000), "{:?}", merged.track_events);
 
+    let page = |more: Value| {
+        let mut p = json!({"id": id, "track": "signposts"});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        rig.call("recording_events", p)
+    };
+    let all = page(json!({})).unwrap();
+    assert_eq!((&all["next_cursor"], &all["redacted"], all.get("warnings")), (&json!(null), &json!(false), None));
+    let row = &all["rows"][0];
+    assert_eq!(
+        (&row["name"], &row["category"], &row["pid"], row["end"].as_i64().unwrap() - row["t"].as_i64().unwrap()),
+        (&json!("fetch"), &json!("com.acme:net"), &json!(7), 400_000_000)
+    );
+    assert_eq!(page(json!({"q": "ACME"})).unwrap()["rows"], all["rows"]);
+    assert_eq!(page(json!({"q": "other"})).unwrap()["rows"], json!([]));
+    assert_eq!(page(json!({"from_ns": row["end"]})).unwrap()["rows"], json!([]), "a row is at its start");
+
     std::fs::write(dir.join("attachments/signposts.perfetto-trace"), "not a trace").unwrap();
+    assert!(page(json!({})).unwrap_err().starts_with("unreadable:signposts"));
     let answer = export();
     assert_eq!(answer["rows"]["signposts"], 0);
     assert!(answer["warnings"][0].as_str().unwrap().starts_with("unreadable:signposts"), "{answer}");

@@ -295,6 +295,27 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   6975P-C, four alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51848914956, 2026-12-25): the first boot took 70.7 s (70.0 to 72.5)
   against 72.0 (71.2 to 72.7), the second 36.6 (36.5 to 37.7) against 37.2 (36.3 to 38.0). That is inside the spread, and starting programs
   took as long. `work/4837-jump-index`.
+- **A larger code cache.** Evictions are the largest reason why blocks are translated again. A first boot of API 36 with 4 vCPUs made 3.27 million
+  for 1.51 million places in the guest's memory (counted, one boot, EPYC 7763, with user code at several addresses in shared blocks, run
+  51888021550):
+
+  | Why a block was made | Blocks | |
+  | --- | --- | --- |
+  | The first at its place | 1,507,924 | 46.1% |
+  | Evicted, and needed again: by the same key | 902,607 | 27.6% |
+  | by another key | 108,335 | 3.3% |
+  | One for its address, beside a shared one | 347,950 | 10.6% |
+  | At another address, without a shared one | 251,807 | 7.7% |
+  | A shared one, beside one for an address | 142,632 | 4.4% |
+  | In another mode | 6,213 | 0.2% |
+  | A store took the last one away | 2,409 | 0.1% |
+  | The place has other bytes now | 1,444 | 0.04% |
+
+  All of them, each made once a key, are 845 MiB, so 1 GiB evicts nothing. That saves 0.90 million translations of 6.8 µs, 2.1 s of the boot's
+  100 by arithmetic. Booted before blocks were shared, four alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51862017687, 2026-12-25), it
+  gained nothing outside the spread: with 4 vCPUs 94.3 s (94.0 to 95.4) with 256 MiB and 93.5 (91.7 to 94.4) with 1 GiB (EPYC 7763), with one
+  172.5 (166.6 to 175.3) and 167.0 (160.3 to 183.0) (Xeon 8370C). At the end of the boot all processes together had 3.9 GB in place of 2.7
+  (proportional set).
 - **MXCSR always loaded at an entry**, not only when it isn't there already: neither built nor measured in a boot.
 
 ### Interrupts

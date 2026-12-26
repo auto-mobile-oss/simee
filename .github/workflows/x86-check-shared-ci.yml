@@ -25,6 +25,11 @@ jobs:
           lscpu | grep 'Model name'
           cargo test --locked -p simee-emu-x86dec -p simee-emu-x86soft --lib
       - if: ${{ !cancelled() }}
-        run: cargo clippy --locked -p simee-emu-x86dec -p simee-emu-x86soft --all-targets -- -D warnings
+        run: |
+          cargo clippy --locked -p simee-emu-x86dec -p simee-emu-x86soft --all-targets -- -D warnings
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked -p simee-emu-x86dec -p simee-emu-x86soft --no-deps
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked -p simee-emu-x86dec -p simee-emu-x86soft --no-deps --document-private-items
+          python3 -I scripts/check-map.py
+          scripts/repo-rules.sh
       - if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast -p simee-emu-x86dec -p simee-emu-x86soft --all-targets

@@ -385,7 +385,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // stream_* (#266)
         "whip_url" | "token" | "stream_id" => Str,
         "fps" | "max_size" | "bitrate" => Int,
-        // screenshot's format (#200): png, jpeg; and JPEG's quality.
+        // screenshot's format (#200): png, jpeg, raw, hash; and JPEG's quality.
         "format" => Str,
         // window_mode (#2483): the task's id, the freeform rectangle (an object) and the split stage.
         "task" | "bounds" if method == "window_mode" => Doc,

@@ -674,7 +674,7 @@ codesign -s - -f --entitlements scripts/hypervisor.entitlements ~/.cargo/bin/emu
 ```
 
 Or a binary archive from the [GitHub releases](https://github.com/auto-mobile-oss/simee/releases):
-`simee-vX.Y.Z-<target>.tar.gz` holds `simee` and `emu` (and on macOS `ios-camera/`, the iOS camera shim `camera_link` inserts) for `aarch64-apple-darwin` (emu already
+`simee-vX.Y.Z-<target>.tar.gz` holds `simee` and `emu` (and on macOS `ios-camera/`, the iOS camera shim `camera_link` inserts, and on Apple silicon `ios-helpers/`, the programs and libraries simee uses in a simulator, already built) for `aarch64-apple-darwin` (emu already
 signed), `x86_64-apple-darwin` (the CLI and the API build and start; iOS devices on Intel are
 unverified, [#241](https://github.com/auto-mobile-oss/simee/issues/241); `emu` lists, creates and
 provisions AVDs but can't boot one on an Intel Mac yet), `x86_64-unknown-linux-gnu` and
