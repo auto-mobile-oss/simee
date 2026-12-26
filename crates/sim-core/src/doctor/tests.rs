@@ -291,6 +291,20 @@ fn versions_compare_numerically() {
     assert_eq!(compare_versions("1200.1", "1200.1.beta"), None);
 }
 
+#[test]
+fn the_simulator_helpers_say_where_they_come_from() {
+    let mut f = mac();
+    let helpers = |n| Apple { prebuilt_helpers: n, ..Apple::default() };
+    f.apple = Some(helpers(0));
+    assert!(find(&findings(&f), "ios_helpers").finding.contains("on first use"));
+    f.apple = Some(helpers(32));
+    let all = findings(&f);
+    assert_eq!(
+        (find(&all, "ios_helpers").status, &*find(&all, "ios_helpers").finding),
+        (Level::Info, "32 simulator helpers came with simee already built")
+    );
+}
+
 /// A system CoreSimulator older than the Xcode's needs warns with the first-launch fix; newer is
 /// information with nothing to fix; equal is ok; an unreadable side is information naming it.
 #[test]
@@ -301,6 +315,7 @@ fn core_simulator_warns_only_when_older_than_xcodes() {
         first_launch_done: Some(true),
         core_simulator: sys.map(Into::into),
         xcode_core_simulator: xc.map(Into::into),
+        prebuilt_helpers: 0,
     };
     f.apple = Some(versions(Some("1200.9"), Some("1200.10")));
     let all = findings(&f);

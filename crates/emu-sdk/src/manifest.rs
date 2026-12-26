@@ -383,6 +383,11 @@ impl Manifest {
         }
     }
 
+    /// Whether any system image here is `tag`'s, whatever its API level, host or channel.
+    pub(crate) fn lists_tag(&self, tag: &str) -> bool {
+        self.packages.iter().any(|p| SysImagePath::parse(&p.path).is_some_and(|s| s.tag == tag))
+    }
+
     /// The newest stable version of every package that has an archive for `host`, by path.
     pub fn latest(&self, host: Host) -> Vec<Download> {
         self.latest_in(host, &["stable"])

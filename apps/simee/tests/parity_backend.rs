@@ -236,6 +236,28 @@ fn wait_idle_native_and_stock_agree_on_android() {
     }
 }
 
+/// `wait_idle {criterion: jank}` both ways on a still screen (#4556): the guest agent and adb name
+/// the same app and both call it calm within the hold and a few reads.
+#[test]
+#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+fn wait_idle_for_jank_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_AVD", "a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    close_settings(&mut session, &avd);
+    sim_api::call_method(&mut session, "launch", &json!({"device": avd, "bundle_id": "com.android.settings"})).expect("launch");
+    sim_api::call_method(&mut session, "wait_idle", &json!({"device": avd, "quiet_ms": 2000, "timeout_ms": 20000})).expect("settled");
+    let run = parity("wait_idle", &json!({"device": avd, "criterion": "jank"}));
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    for r in [&run.native, &run.stock] {
+        assert_eq!(r["bundle_id"], "com.android.settings", "{r}");
+        assert!(r["polls"].as_u64().is_some_and(|n| n >= 1), "{r}");
+    }
+    eprintln!("jank parity on {avd}: native {}, stock {}", run.native, run.stock);
+}
+
 /// `display_profile` has one path until the guest channel's exists (#2484): `backend: stock` answers,
 /// `native` says it is missing, and the same read comes back on `auto`.
 #[test]

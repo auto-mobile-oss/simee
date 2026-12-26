@@ -42,8 +42,9 @@ const STROKE_MS: (u64, u64) = (60, 400);
 const STEP: Duration = Duration::from_millis(17);
 /// The wait between one stroke's lift and the next one's touch.
 const GAP: Duration = Duration::from_millis(40);
-/// The wait between a touch and its first move past the slop ([`samples`]): two steps, so the
-/// service never coalesces that move away (a move sent under ~16 ms after the last is dropped).
+/// The wait between a touch and its first move past the slop ([`samples`]): two steps, so
+/// that SimulatorKit's touch builder, which drops a move under 16 ms after the last, keeps it
+/// (`SIMEE_HID_BUILDERS=1`).
 const LEAD: Duration = Duration::from_millis(34);
 /// The moves a stroke's last step is spread over, each half the one before, so the finger comes
 /// to rest before it lifts (#2181): iOS takes the fling's velocity from the last moves that went
