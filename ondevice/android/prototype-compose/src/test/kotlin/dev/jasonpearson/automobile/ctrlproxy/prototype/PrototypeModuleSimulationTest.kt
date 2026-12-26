@@ -190,7 +190,7 @@ class PrototypeModuleSimulationTest {
     assertTrue(runtime.simulatePlatformEvent("biometric.attemptFailed", JsonObject(emptyMap())))
     runtime.queueCallOutcome(
       "biometric.authenticate",
-      buildJsonObject { putJsonObject("error") { put("code", "cancelled") } },
+      buildJsonObject { putJsonObject("error") { put("code", "unavailable") } },
     )
     runtime.handle(
       PrototypeInteraction.Tap(
