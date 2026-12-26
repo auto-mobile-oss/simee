@@ -1115,17 +1115,18 @@ EMU_X86_BOARD=qemu emu -avd phone   # QEMU, for one release
   VMware holds VT-x). KVM is much faster than a translator, so fix it where you can.
 - **`EMU_X86_CPU`** names the CPU of simee's own board. `soft` is simee's own even where KVM is usable.
   `interpreter` is the same without translated code, much slower, for finding the translator's mistakes. `-accel on`
-  and `EMU_X86_BOARD=qemu` contradict either, and end the start.
+  and `EMU_X86_BOARD=qemu` contradict either, and end the start. `kvm` is KVM or an error, like `-accel on`.
 - **A host that can't run simee's own CPU** gets QEMU, and emu says why. The host's CPU needs SSE4.2, POPCNT and
   CMPXCHG16B, and the system has to let a process make executable code.
 - **No QEMU is fetched** by `emu -provision` unless `EMU_X86_BOARD=qemu` is set or the host can't run simee's own CPU.
 
 ### Limits of simee's own CPU
 
-**Two crashes without an explanation** ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). In 3.2 hours of
-continuous use on this CPU, the API 36 Play Store image had two crashes that nobody has explained: one in WebView, and
+**Three crashes without an explanation** ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). In 3.2 hours of
+continuous use on this CPU, the API 36 Play Store image had two: one in WebView, and
 one in the garbage collector of Android's runtime (ART), in the Google app. KVM beside it had none, and neither had the
-other images tried this way on this CPU, API 36 `default` and Google TV. If an app crashes here and not elsewhere, run it with
+other images tried this way on this CPU, API 36 `default` and Google TV. The third was `system_server`, once, after a first boot of the API 35 image with 16 KB pages (`google_apis_ps16k`):
+Android restarted it and went on. If an app crashes here and not elsewhere, run it with
 `EMU_X86_BOARD=qemu` and add what you saw to that issue.
 
 **Slower than QEMU with simee's patches:**

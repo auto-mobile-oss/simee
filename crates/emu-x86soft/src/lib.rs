@@ -33,7 +33,7 @@ pub use emu_x86cache::Took;
 use emu_x86cpu::{Activity, CpuModel, CpuState};
 use emu_x86dec::{Feature, Model};
 pub use emu_x86run::Error;
-use emu_x86run::{Area, Counter, Memory};
+use emu_x86run::{Area, CodeMemory, Counter, Memory};
 
 use crate::mailbox::{Mail, request};
 pub use crate::spent::{Part, Spent};
@@ -106,11 +106,16 @@ fn with_hosts_instructions(mut model: CpuModel) -> CpuModel {
 }
 
 /// Whether this host can run guests on [`Engine::Translate`]: its CPU has the instructions that a guest is offered, and the
-/// system lets a process make code. The error says what is missing.
+/// system lets a process make code. The error says what is missing. What may pass, such as too little memory just now, is no
+/// reason to say no: a boot that meets it says so.
 pub fn usable() -> Result<(), Error> {
     // The counter's rate has no part in it, and takes time to measure.
     let model = with_hosts_instructions(CpuModel::android(40, None));
-    Translator::new(decodes(&model), 1 << 20, 256, 1).map(drop)
+    let tried = CodeMemory::new(1 << 20).and_then(|_| Area::new(decodes(&model)));
+    match tried {
+        Err(e @ Error::Unavailable(_)) => Err(e),
+        Ok(_) | Err(Error::Os(..)) => Ok(()),
+    }
 }
 
 /// The instructions that `model`'s CPUID says it has.

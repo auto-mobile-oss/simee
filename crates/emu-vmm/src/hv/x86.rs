@@ -34,9 +34,15 @@ pub enum Cpu {
     Soft(Engine),
 }
 
-/// The CPU that `EMU_X86_CPU` asks for, for a caller that then builds the machine on it.
+/// The CPU that `EMU_X86_CPU` asks for, for a caller that then builds the machine on it: KVM's where it says nothing.
 #[cfg(hv_kvm_x86)]
 pub fn cpu() -> anyhow::Result<Cpu> {
+    Ok(named_cpu()?.unwrap_or(Cpu::Kvm))
+}
+
+/// The CPU that `EMU_X86_CPU` names, if it does.
+#[cfg(hv_kvm_x86)]
+pub fn named_cpu() -> anyhow::Result<Option<Cpu>> {
     chosen(std::env::var_os(CPU_VAR).as_deref()).map_err(anyhow::Error::msg)
 }
 
@@ -48,12 +54,13 @@ pub fn soft_usable() -> anyhow::Result<()> {
 
 /// What [`CPU_VAR`]'s value `var` asks for.
 #[cfg(any(hv_kvm_x86, test))]
-fn chosen(var: Option<&std::ffi::OsStr>) -> Result<Cpu, String> {
+fn chosen(var: Option<&std::ffi::OsStr>) -> Result<Option<Cpu>, String> {
     // What isn't UTF-8 is no CPU's name either way.
     match var.map(|v| v.to_string_lossy()).as_deref().map(str::trim) {
-        None | Some("" | "kvm") => Ok(Cpu::Kvm),
-        Some("soft") => Ok(Cpu::Soft(Engine::Translate)),
-        Some("interpreter") => Ok(Cpu::Soft(Engine::Interpret)),
+        None | Some("") => Ok(None),
+        Some("kvm") => Ok(Some(Cpu::Kvm)),
+        Some("soft") => Ok(Some(Cpu::Soft(Engine::Translate))),
+        Some("interpreter") => Ok(Some(Cpu::Soft(Engine::Interpret))),
         Some(other) => Err(format!("EMU_X86_CPU={other}: use kvm, soft or interpreter")),
     }
 }
@@ -286,13 +293,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_cpu_is_kvms_unless_another_is_asked_for_by_name() {
+    fn no_cpu_is_named_unless_the_variable_names_one() {
         let chosen = |var: Option<&str>| chosen(var.map(std::ffi::OsStr::new));
-        for var in [None, Some(""), Some("kvm")] {
-            assert_eq!(chosen(var), Ok(Cpu::Kvm), "{var:?}");
+        for var in [None, Some("")] {
+            assert_eq!(chosen(var), Ok(None), "{var:?}");
         }
-        assert_eq!(chosen(Some("soft")), Ok(Cpu::Soft(Engine::Translate)));
-        assert_eq!(chosen(Some("interpreter")), Ok(Cpu::Soft(Engine::Interpret)));
+        assert_eq!(chosen(Some("kvm")), Ok(Some(Cpu::Kvm)));
+        assert_eq!(chosen(Some("soft")), Ok(Some(Cpu::Soft(Engine::Translate))));
+        assert_eq!(chosen(Some("interpreter")), Ok(Some(Cpu::Soft(Engine::Interpret))));
         assert_eq!(chosen(Some("tcg")), Err("EMU_X86_CPU=tcg: use kvm, soft or interpreter".into()));
     }
 

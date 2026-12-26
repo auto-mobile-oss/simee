@@ -131,7 +131,7 @@ fn can_boot(avd: &Avd) -> Result<(), String> {
         if !avd.is_x86_64() {
             return Err("this host boots x86_64 images only".into());
         }
-        let (ok, what) = crate::software::accel_check();
+        let (ok, what) = crate::software::accel_check(None);
         if !ok {
             return Err(format!("no way to boot it here: {what}"));
         }

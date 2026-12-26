@@ -649,7 +649,7 @@ fn real_main() -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if opts.accel_check {
-        let (ok, what) = accel_check();
+        let (ok, what) = accel_check(&opts);
         println!("accel:\n{}\n{what}\naccel", if ok { 0 } else { 1 });
         return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
@@ -664,7 +664,8 @@ fn real_main() -> Result<ExitCode> {
 
 /// `-accel-check`: whether this host can boot a guest, and what runs it or what's missing (stock
 /// prints the same `accel:` block).
-fn accel_check() -> (bool, String) {
+#[cfg_attr(not(soft), allow(unused_variables))]
+fn accel_check(opts: &args::Opts) -> (bool, String) {
     #[cfg(hv_hvf)]
     return match android_support(host_macos()) {
         Ok(off) => {
@@ -683,7 +684,7 @@ fn accel_check() -> (bool, String) {
         Err(e) => (false, e.to_string()),
     };
     #[cfg(soft)]
-    return software::accel_check();
+    return software::accel_check(opts.accel);
     #[cfg(not(boots))]
     (false, format!("{NO_BOOT}{INTEL_MAC}"))
 }

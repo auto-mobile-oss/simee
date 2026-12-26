@@ -230,11 +230,18 @@ fn no_qemu_is_fetched_unless_it_is_named() {
         return;
     }
     let m = mirror("ownboard");
-    for accel in [None, Some("off")] {
+    // The last two are settings with which no guest starts, KVM or not.
+    let not_a_board = "note: no guest starts with these settings, so no QEMU is fetched: ";
+    for (accel, board, said) in [
+        (None, None, "no QEMU needed: "),
+        (Some("off"), None, "no QEMU needed: "),
+        (Some("off"), Some("native"), not_a_board),
+        (None, Some("qemuu"), not_a_board),
+    ] {
         let out = Command::new(env!("CARGO_BIN_EXE_emu"))
             .args(["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-accept-licenses"])
             .args(accel.iter().flat_map(|a| ["-accel", a]))
-            .env_remove("EMU_X86_BOARD")
+            .env("EMU_X86_BOARD", board.unwrap_or_default())
             .env_remove("EMU_X86_CPU")
             .env_remove("EMU_QEMU")
             .env("SDK_TEST_BASE_URL", format!("file://{}/repo", m.root.display()))
@@ -246,8 +253,8 @@ fn no_qemu_is_fetched_unless_it_is_named() {
             .output()
             .expect("emu runs");
         let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert!(out.status.success(), "{accel:?}:\n{stdout}{stderr}");
-        assert!(stdout.contains("no QEMU needed: "), "{accel:?}: {stdout}");
-        assert!(!stderr.contains("QEMU"), "{accel:?}: {stderr}");
+        assert!(out.status.success(), "{accel:?} {board:?}:\n{stdout}{stderr}");
+        assert!(stdout.contains(said), "{accel:?} {board:?}: {stdout}");
+        assert!(!stderr.contains("QEMU"), "{accel:?} {board:?}: {stderr}");
     }
 }

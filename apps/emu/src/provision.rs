@@ -224,9 +224,16 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
 #[cfg(soft)]
 fn qemu(sdk: &Sdk, opts: &Opts) -> Result<()> {
     use emu_sdk::qemu;
-    if let Some(why) = crate::software::why_no_qemu(opts.accel) {
-        println!("no QEMU needed: {why}");
-        return Ok(());
+    match crate::software::why_no_qemu(opts.accel) {
+        Ok(None) => {}
+        Ok(Some(why)) => {
+            println!("no QEMU needed: {why}");
+            return Ok(());
+        }
+        Err(why) => {
+            println!("note: no guest starts with these settings, so no QEMU is fetched: {why}");
+            return Ok(());
+        }
     }
     if let Some(q) = crate::software::find_qemu()
         && let Ok((major, minor)) = emu_vmm::soft::check_qemu(&q)

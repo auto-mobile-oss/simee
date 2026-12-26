@@ -7,7 +7,7 @@ guest on an x86_64 Linux host without KVM, in place of QEMU's. It plugs into the
 **Status (2026-12-26).** `emu` runs x86_64 guests on it by default on x86_64 Linux without a usable KVM, and with `-accel off`
 ([section 10](#10-choosing-between-kvm-and-the-translator)). That is the owner's decision in
 [#4841](https://github.com/auto-mobile-oss/simee/issues/4841), taken before all of that issue's goals were met: some work is slower than in
-patched QEMU, and two crashes are unexplained ([where it stands](#where-it-stands)). QEMU stays behind an option for one release. Pieces 1 to
+patched QEMU, and three crashes are unexplained ([where it stands](#where-it-stands)). QEMU stays behind an option for one release. Pieces 1 to
 14 of section 9 are built, but for the group checks of section 2; piece 15 is still open.
 
 Each claim is one of:
@@ -1150,6 +1150,7 @@ Against patched QEMU on GitHub's hosted runners, 2026-12-25 and 26, 4 vCPUs, med
   time; the first run of new code; random memory loads and setting memory; page faults and `mprotect`; some Java work (maps, sorting, first runs).
 - **Crashes:** two in 3.2 hours of soak on the API 36 Play Store image, one in WebView and one in ART's garbage collector in the Google app, both
   unexplained; none on KVM beside it ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). The soaks of API 36 `default` and Google TV had none.
+  A third, of `system_server` by a call to address 0, came once after a first boot of API 35 `google_apis_ps16k`.
 
 So #4841's "faster on every row" and "no crash" are not reached. A quiet host has to repeat the comparison ([what is owed](../benchmarks-pending.md)).
 
@@ -1164,7 +1165,7 @@ So #4841's "faster on every row" and "no crash" are not reached. A quiet host ha
   fetches a QEMU only for who sets that variable, and for a host that can't run the translator (`emu_x86soft::usable`: its CPU lacks an
   instruction that the guest is offered, or the system won't let a process make code). There emu falls back to QEMU and says why.
 - **`EMU_X86_CPU`** names the CPU for `emu` and the `x86_boot` example, whether or not KVM is usable: `soft` is the
-  translator, `interpreter` its interpreter alone. It contradicts `-accel on` and `EMU_X86_BOARD=qemu`, which end the start.
+  translator, `interpreter` its interpreter alone. Both contradict `-accel on` and `EMU_X86_BOARD=qemu`, which end the start. `kvm` is KVM or an error.
 - A guest that has started never moves to another CPU. The caller names the CPU to the machine, `x86::android::run_on`
   or `x86::machine::start_with`; `Hypervisor::new` is KVM.
 
