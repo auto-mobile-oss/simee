@@ -140,6 +140,37 @@ fn a_page_that_goes_between_two_accesses_isnt_used_again() {
     }
 }
 
+/// The same in the miss of a string that a stub moves: it is an instruction of the block, and the group goes on behind it.
+#[test]
+fn a_page_that_goes_in_the_middle_of_a_string_isnt_used_again() {
+    // mov rax, [rbx]; rep movsb; mov rdx, [rbx + 8]; hlt
+    let source = [0x48, 0x8b, 3, 0xf3, 0xa4, 0x48, 0x8b, 0x53, 8, 0xf4];
+    let nothing: Take = ("nothing", false, |_, _| {});
+    for (what, _, take) in TAKES.iter().filter(|t| !t.1).chain([&nothing]) {
+        let mut rig = Rig::new();
+        let (block, _) = block(&mut rig, USER, &source, 1);
+        rig.insert(VA, FRAME, 0, PAGE);
+        start(&mut rig);
+        let s = rig.area.state();
+        (s.gpr[1], s.gpr[2], s.gpr[6], s.gpr[7]) = (5, 0x2222, VA + 0x20, OTHER + 0x20);
+        assert!(matches!(rig.run(block), Left::Miss { va, .. } if va == OTHER + 0x20), "{what}");
+        take(&mut rig, PAGE);
+        rig.insert(OTHER, OTHER_FRAME, 0, PAGE);
+        // The string needs its source again if that went.
+        let mut left = rig.resume().expect("where the miss was");
+        if let Left::Miss { va, .. } = left {
+            assert_eq!(va, VA + 0x20, "{what}");
+            rig.insert(VA, FRAME, 0, PAGE);
+            left = rig.resume().expect("where the miss was");
+        }
+        assert_eq!(left, Left::Interpret, "{what}");
+        let s = rig.area.registers();
+        assert_eq!(s.gpr[1], 0, "{what}: the string is done");
+        let (rip, loaded) = if *what == "nothing" { (PC + 9, first_word(FRAME) | 1) } else { (PC + 5, 0x2222) };
+        assert_eq!((s.rip, s.gpr[2]), (rip, loaded), "{what}");
+    }
+}
+
 /// What has nothing to do with the page leaves the group alone: a fault on the host for each miss would be dear.
 #[test]
 fn what_happens_to_other_pages_leaves_a_group_alone() {

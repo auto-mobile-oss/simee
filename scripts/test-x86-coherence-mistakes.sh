@@ -24,6 +24,8 @@ patch missed good harmless
 patch broken good nonsense
 patch moved old bad
 sed -i.bak '1s/$/\nFound by: smp other/' "$mistakes/found.patch" && rm "$mistakes/found.patch.bak"
+patch other good worse
+sed -i.bak '1s/.*/Found by: emu-x86run\/groups page\nFound by: emu-x86cache\/lib tests::link/' "$mistakes/other.patch" && rm "$mistakes/other.patch.bak"
 # The test fails for `bad` alone, and with PLAIN=fails always. With PLAIN=gone nothing has its name, which cargo calls a success.
 cat >"$tmp/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
@@ -32,6 +34,8 @@ case " $* " in
   *" --no-run "*) [[ $code != nonsense ]] ;;
   *" coherence "*" --exact "*" remap "*) [[ $code != bad && $SIMEE_X86_FULL == 1 && ${PLAIN:-} != fails ]] ;;
   *" smp "*" --exact "*" other "*) [[ $code != bad ]] ;;
+  *" -p simee-emu-x86run --test groups "*" --exact "*" page "*) [[ $code != worse ]] ;;
+  *" -p simee-emu-x86cache --lib "*" --exact "*" tests::link "*) [[ $code != worse ]] ;;
   *) exit 9 ;;
 esac || exit 1
 [[ ${PLAIN:-} == gone ]] && echo "test result: ok. 0 passed; 0 failed" || echo "test result: ok. 1 passed; 0 failed"
@@ -47,10 +51,12 @@ run() {
   rc=0
   out=$(env -u GITHUB_STEP_SUMMARY PATH="$tmp/bin:$PATH" RUNNER_TEMP="$tmp" SHARD="${shard:-0/1}" "$repo/scripts/x86-coherence-mistakes.sh" "$@" 2>/dev/null) || rc=$?
 }
-row() { sed -n "s/^| $1 | ${2:-coherence remap} | \(.*\) |\$/\1/p" <<<"$out"; }
+row() { sed -n "s#^| $1 | ${2:-coherence remap} | \(.*\) |\$#\1#p" <<<"$out"; }
 
 run found
 check "a mistake that is found by both of its tests" "$rc $(row found) $(row found "smp other")" "0 yes yes"
+run other
+check "a mistake that other crates' tests find" "$rc $(row other "emu-x86run/groups page") $(row other "emu-x86cache/lib tests::link")" "0 yes yes"
 run
 check "one of them is not found" "$rc" 1
 check "the one that is" "$(row found)" yes
@@ -71,10 +77,10 @@ printf 'mine\n' >"$repo/code"
 run found
 check "with changes that aren't committed" "$rc" 2
 run --check
-check "--check with changes that aren't committed" "$rc $(grep -c "^[a-z]*: error: " <<<"$out")" "1 4"
+check "--check with changes that aren't committed" "$rc $(grep -c "^[a-z]*: error: " <<<"$out")" "1 5"
 printf 'good\n' >"$repo/code"
 run --check
-check "--check names the one whose code has moved" "$rc $(grep -o "^moved: error: \|^1 of 4" <<<"$out" | tr -d '\n')" "1 moved: error: 1 of 4"
+check "--check names the one whose code has moved" "$rc $(grep -o "^moved: error: \|^1 of 5" <<<"$out" | tr -d '\n')" "1 moved: error: 1 of 5"
 run --check found missed
 check "--check of those that apply" "$rc $out" "0 0 of 2 patches don't apply"
 exit "$failed"

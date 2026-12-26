@@ -167,16 +167,21 @@ All of it lies within 512 bytes. The first access checks for all, the **covered*
 ```text
 first:   lea  r10, [base + low]            ; the group's lowest address
          ...                               ; the check, against 4096 - (high - low), for a write if one of them writes
-         lea  r10, [the host's address less the guest's]
-         mov  gs:[SLOT], r10               ; not for the stack: its kept entry has the difference already
+         lea  r11, [r10 - low]             ; not for the stack: its kept entry has the difference already
+         sub  r11, base                    ; the host's address less the guest's
+         mov  gs:[SLOT], r11
 covered: mov  r10, gs:[SLOT]
          mov  rax, [r10 + base + disp]     ; its own point: it can fault on the host
 ```
 
 It keeps the flags, so what stands before a covered access needs no `lahf`.
 
-**Slots.** A block may have several groups at a time, and each has a slot of its own, four in the area. A fifth group takes the slot of the one that began
-first, which ends that one: its later accesses begin a new group. The stack has one group at a time, and no slot: an access off rsp that its group
+**Not in a group:** a locked access, which has to look at its cache line anyway; one with ah to bh, during which the host's registers are
+exchanged; one with an index, a segment or a 32-bit address; a bit that a register numbers; the strings. No group begins right behind an `sti`,
+or where `stac` has changed the mode since the block's start: its way out below is an exit, and neither place may have one.
+
+**Slots.** A block may have several groups at a time, and each has a slot of its own from its first access to its last, four in the area. A group that
+finds none free is no group: each of its accesses has its own check. The stack has one group at a time, and no slot: an access off rsp that its group
 doesn't cover may put another page in the kept entry, so it ends the group. A block fills a slot before it reads it, so what an earlier block left there
 is never used.
 
@@ -186,9 +191,9 @@ translation (c), the rights (h) and the register (g). What could go wrong, one b
 
 - **(a) A fault.** The guest has to see it at the same instruction, with the same address, error code and registers. The group's check itself raises
   nothing. When it fails, the slow path calls `MISS` for the *first access alone*, with its own address, size and direction, as without a group: a fault
-  is that access's. When `MISS` comes back, the group's check is made once more. If it fails again (the range crosses a page, the page may be read but
+  is that access's. When `MISS` comes back, the group's check is made once more. If it fails again (the page may be read but
   not written, it has code, or no entry can hold it), the block leaves at this instruction, which has done nothing yet, for a **block without groups**
-  at the same address (below). There each access has its own check, and so its own fault, at its own instruction. A covered access can't fault for the guest:
+  at the same address (below). A range that crosses a page goes there at once, without `MISS`. There each access has its own check, and so its own fault, at its own instruction. A covered access can't fault for the guest:
   same page, same direction, and nothing between has changed the translation, or (c) has taken the difference away.
 - **(b) Reads and writes.** One write makes the first check one for a write, also when the first access is a read. That needs the page's dirty bit
   set, which only a write may do: the slow path asks `MISS` for a read, so nothing is set too early. The second check then fails, and the block
@@ -217,14 +222,13 @@ translation (c), the rights (h) and the register (g). What could go wrong, one b
   where a block ends. `stac` and `clac` end every group, as the code after them uses another table. A `popfq` that changes AC is the interpreter's, and so
   is every write to CR0 and CR4: the block ends. (No entry depends on WP: where a page may be read but not written there is no write tag, whatever WP
   is.) The guest is offered no protection keys: CR4.PKE is a reserved bit, and `wrpkru` an invalid opcode.
-- **Locked accesses** may be a group's first but aren't covered: they need the check for a cache line anyway.
 
 **What takes a difference away.** Every entry that a check can pass with is a copy of one in the second table (`emu_x86run`'s `Second`), the kept entries and
 the slots included. Only four of its functions take something from an entry: `remove` (a new entry needs the place, `invlpg`, a flush of a PCID or of what
 isn't global), `make_read_only` (a page is watched), `make_all_read_only` (too many are) and `clear` (a flush of everything, memory that was unmapped,
 the last space used up). Each returns a `Gone`, `#[must_use]`, and the one thing that takes a `Gone` is **`Area::gone`**, which drops the copies: from the first tables, the
-kept entries and the slots. So a new way to take an entry away doesn't build without it. `Area::select` hides entries that stay in the second table, for another PCID;
-it calls the same function, though no block goes on after it.
+kept entries and the slots. So a new way to take an entry away doesn't build without it. Two functions hide entries that stay in the second table: `Area::select`,
+for another PCID, and `renew_view`, which gives a flushed PCID a new space. Both empty all slots, though no block goes on after either.
 
 `gone` knows the entry's guest page and host page, and so its difference. It puts 2^62 into **every slot that has this difference**, and into all of them for
 `make_all_read_only` and `clear`. Not into all of them each time: the second table is full most of the time, so nearly every miss with a walk takes some
@@ -236,13 +240,12 @@ they drop goes through `gone`. `Area::resume` goes back in after a miss that the
 take nothing out of it; for a page that isn't there they come back to the block, which calls `MISS`. What they fault on is theirs, with their own point.
 `X87` only moves registers. An instruction for the interpreter ends the block, so none runs in the middle of a group.
 
-**A block without groups** is a block of its own for the same address, with a bit in its key's mode as shared blocks have one. The group's block goes there through an
-exit like any other, linked once it was taken, so a check that fails for good costs that check and a jump. Its own exits lead to the usual blocks.
+**A block without groups** is a block of its own for the same address, whose key has `CodeMode::ALONE` in its mode, which no state has. The group's block goes there through an
+exit of a kind of its own, linked once it was taken like any other, so a check that fails for good costs that check and a jump. No jump cache has such a block, and it has no outer entry: only
+that exit, in its own page, leads to it. Its own exits lead to the usual blocks.
 
-**A group that keeps failing** (a hot block whose range crosses a page each time, or that writes beside code) would still pay that at every run, and the check's miss.
-So the way out counts down a counter in the area, one of 64, by the block's address. The vCPU fills them up again every 4,096 times it enters translated code, about
-every 10 ms in a boot (52 million entries, counted). One that runs out, after 256 failures in that time, leaves for Rust, which makes the block again without groups, for its key, and remembers the
-key for as long as the block is there. Then the first check is the usual one. With `EMU_X86_COUNT=1` the failures are counted, and the blocks made again.
+**A group that keeps failing** pays that at every run: a range over a page's end some fifteen host instructions, out of line, and no stub; a store beside code or to a page
+that is only read the miss stub besides, but such a store calls it anyway. So nothing counts failures to make the block anew. With `EMU_X86_COUNT=1` the ways out are counted.
 
 **What a host fault means.** The handler can't tell a slot without a difference from a misaligned operand of 16 bytes: both are #GP. So the interpreter runs the instruction for
 either, and raises the guest's #GP where there is one, instead of the runtime.
@@ -879,7 +882,9 @@ pub struct Unit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exit { /** Offset of the 32-bit displacement to patch, a multiple of 4. */ pub at: u32, pub kind: ExitKind, pub target: u64 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExitKind { SamePage, OtherPage, Return, Indirect }
+pub enum ExitKind { SamePage, OtherPage, Return, Indirect, /** The block for this place without groups. */ Alone }
+/// With an exit's number in r10: it is of kind `Alone`.
+pub const ALONE_EXIT: u32 = 1 << 30;
 pub use emu_x86math::{FlagsAt, Point, Term};
 /// The first instruction can't be translated: interpret it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -892,6 +897,9 @@ pub mod area {
     pub const STATE: usize = 0;
     pub const REQUEST: usize = 0x400;
     pub const SAVED_FLAGS: usize = 0x808;
+    pub const GROUP: usize = 0x820;
+    pub const GROUPS: usize = 4;
+    pub const NOWHERE: u64 = 1 << 62;
     pub const STACK_ENTRY: [usize; 2] = [0x840, 0x860];
     pub const KERNEL_TLB: usize = 0x1000;
     pub const KERNEL_PAGES: usize = 0x5000;
@@ -1068,6 +1076,8 @@ pub enum Left {
     Miss { va: u64, access: Access },
     /// RIP has no block yet, or this exit isn't linked to it.
     NoBlock { from: Option<(BlockId, u16)> },
+    /// A group's check can't pass: RIP goes on in its block without groups, to which this exit isn't linked.
+    Alone { from: Option<(BlockId, u16)> },
     Request,
     Interpret,
     /// A host fault that is the guest's.

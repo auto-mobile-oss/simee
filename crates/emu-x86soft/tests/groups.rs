@@ -182,7 +182,6 @@ fn same(name: &str, how: How, covered: u64, sets: &[Set], body: impl Fn(&mut Cod
     let mut counts = Counts::default();
     let key = Key { pc: BODY, frame: BODY, mode };
     generate_counting(HostCpu::default(), &Model::ANDROID, &key, Some(1), &code, &mut Unit::default(), &mut counts).expect("a block");
-    assert_eq!(counts.covered, covered, "{name}: how many are covered");
 
     let turns = 4 * sets.len();
     assert!(REGISTERS + 128 * sets.len() as u64 <= LOG && LOG + (turns * WORDS * 8) as u64 <= LOG_END, "{name}: too many");
@@ -228,6 +227,7 @@ fn same(name: &str, how: How, covered: u64, sets: &[Set], body: impl Fn(&mut Cod
         assert!(wrong.is_empty(), "{name}: memory at {wrong:x?}");
         assert_eq!((&written, reads), (expect_written, *expect_reads), "{name}: what the device was asked");
     }
+    assert_eq!(counts.covered, covered, "{name}: how many are covered");
     first.expect("an engine").1.0
 }
 
@@ -305,6 +305,8 @@ fn a_page_isnt_dirty_before_its_store() {
     let records = same("a division in between", KERNEL, 1, &sets, |a| {
         a.mov(rsi, qword_ptr(rbx))?;
         a.div(rcx)?;
+        // It leaves the flags open.
+        a.cmp(rcx, rcx)?;
         a.mov(qword_ptr(rbx + 8), rax)
     });
     const DIRTY: u64 = 1 << 6;
@@ -322,7 +324,7 @@ fn a_store_to_code_in_a_group() {
         a.mov(rax, qword_ptr(rbx))?;
         a.mov(dword_ptr(rbx + 8), ecx)?;
         a.mov(edx, 0x1122_3344)?;
-        a.add(rsi, qword_ptr(rbx + 0x200))?;
+        a.add(rsi, qword_ptr(rbx + 0x1f0))?;
         a.mov(edi, 0x5566_7788)
     };
     let code = assemble(64, BODY, write);
@@ -431,7 +433,7 @@ fn the_stacks_known_moves() {
             a.leave()?;
             a.mov(rcx, qword_ptr(rsp))
         });
-        same("from memory to memory", how, 3, &bases(3), |a| {
+        same("from memory to memory", how, 5, &bases(3), |a| {
             a.push(qword_ptr(rbx))?;
             a.push(qword_ptr(rbx + 8))?;
             a.pop(qword_ptr(rbx + 16))?;
@@ -443,7 +445,8 @@ fn the_stacks_known_moves() {
 /// (h): `stac` and `clac` between them, and `popfq`.
 #[test]
 fn rights_that_change_in_a_block() {
-    let records = same("stac and clac", SMAP, 2, &bases(3), |a| {
+    // None begins behind `stac`: the way out would be to a block in another mode.
+    let records = same("stac and clac", SMAP, 1, &bases(3), |a| {
         a.stac()?;
         a.mov(rax, qword_ptr(rbx))?;
         a.mov(rcx, qword_ptr(rbx + 8))?;
@@ -452,6 +455,19 @@ fn rights_that_change_in_a_block() {
         a.mov(rsi, qword_ptr(rbx + 24))
     });
     let at = bases(3).iter().position(|s| s[0].1 == THERE + 0x800).expect("a base");
+    let r = &records[2 * at];
+    assert_eq!((r[VECTOR], r[ERROR], r[CR2]), (14, 1, THERE + 0x810), "a user's page after clac");
+    // The block behind the jump begins with AC set, so it may have a group from there on, and `clac` ends that.
+    let records = same("clac behind a group", SMAP, 0, &bases(3), |a| {
+        let mut next = a.create_label();
+        a.stac()?;
+        a.jmp(next)?;
+        a.set_label(&mut next)?;
+        a.mov(rax, qword_ptr(rbx))?;
+        a.mov(rcx, qword_ptr(rbx + 8))?;
+        a.clac()?;
+        a.mov(rdx, qword_ptr(rbx + 16))
+    });
     let r = &records[2 * at];
     assert_eq!((r[VECTOR], r[ERROR], r[CR2]), (14, 1, THERE + 0x810), "a user's page after clac");
     let kernels: Vec<Set> = [THERE, KERNELS].map(|p| vec![(3, p + 0x80), (4, KERNELS + 0x800)]).to_vec();
@@ -483,6 +499,8 @@ fn instructions_with_a_stub_between_them() {
             a.mov(qword_ptr(rbx + 24), rax)
         });
         same("repe cmpsb", how, 1, &sets, |a| {
+            // Which of its two pages is looked at first when the other one faults is nobody's business.
+            a.movzx(r8d, byte_ptr(rdi))?;
             a.mov(rax, qword_ptr(rbx))?;
             a.mov(ecx, 24)?;
             a.repe().cmpsb()?;
@@ -570,6 +588,51 @@ fn a_group_that_keeps_failing_stays_in_translated_code() {
         assert_eq!(ran.said, [7 * TURNS]);
         if engine == Engine::Translate {
             assert!(ran.counters.entries < 1000, "{:?}", ran.counters);
+        }
+    }
+}
+
+/// The group's page loses its place in the vCPU's tables to others, in the middle of the block: sixteen pages share four ways. Then the rest
+/// of the group is the interpreter's, and what it finds is right.
+#[test]
+fn a_group_that_loses_its_page_again_and_again() {
+    const TURNS: u32 = 50_000;
+    const AT: u64 = 0x1b_1000;
+    const STEP: u64 = 4 << 20;
+    let code = assemble(64, CODE, |a| {
+        let (mut again, mut on) = (a.create_label(), a.create_label());
+        a.mov(ebx, AT as u32)?;
+        a.mov(rsi, AT + 2 * STEP)?;
+        a.mov(ecx, TURNS)?;
+        a.xor(eax, eax)?;
+        a.set_label(&mut again)?;
+        a.add(qword_ptr(rbx), rcx)?;
+        a.add(rax, qword_ptr(rsi + 8))?;
+        a.add(qword_ptr(rbx + 8), rax)?;
+        a.xor(rax, qword_ptr(rbx + 16))?;
+        a.add(rsi, STEP as i32)?;
+        a.cmp(rsi, (AT + 18 * STEP) as i32)?;
+        a.jb(on)?;
+        a.sub(rsi, (16 * STEP) as i32)?;
+        a.set_label(&mut on)?;
+        a.dec(ecx)?;
+        a.jnz(again)?;
+        say(a, eax)?;
+        a.shr(rax, 32)?;
+        say(a, eax)?;
+        exit(a)
+    });
+    let mut first = None;
+    for engine in engines() {
+        let g = Guest::new(engine, &code);
+        // The first 2 MiB again, in large pages.
+        (4..36).step_by(2).for_each(|n| g.word(LARGE + 8 * n, 0x87));
+        g.word(AT + 16, 0x1234_5678_9abc_def0);
+        let ran = g.run();
+        let expect = first.get_or_insert_with(|| ran.said.clone());
+        assert_eq!((&ran.said, g.peek(AT)), (&*expect, u64::from(TURNS) * u64::from(TURNS + 1) / 2));
+        if engine == Engine::Translate {
+            assert!(ran.counters.entries > u64::from(TURNS) / 16, "it was never lost: {:?}", ran.counters);
         }
     }
 }

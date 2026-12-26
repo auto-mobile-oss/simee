@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Whether the tests of crates/emu-x86soft with several vCPUs still find the mistakes they are known to find (#4838): each patch in
-# tests/mistakes is one, and begins with a line `Found by: FILE TEST` for each test that has to fail. It is applied, those tests run, and
-# it is taken back. Before the first one all of those tests run without a mistake: one that fails anyway would find everything.
+# tests/mistakes is one, and begins with a line `Found by: FILE TEST` for each test that has to fail; one of another crate's is
+# `Found by: CRATE/FILE TEST`, with `lib` for FILE where it is a unit test. It is applied, those tests run, and it is taken back. Before the first one all of those tests run without a mistake: one that fails anyway would find everything.
 # x86-64 Linux only.
 #
 #   scripts/x86-coherence-mistakes.sh [NAME ...]          all of them without a name
@@ -61,10 +61,16 @@ tests_of() {
 
 # Runs the test $1, `FILE TEST`, with its output in the file $2. 0: it passed, 1: it failed or took too long, 2: it doesn't compile.
 run_test() {
-  local file test
+  local file test crate=emu-x86soft
   read -r file test <<<"$1"
-  cargo test --locked --release -p simee-emu-x86soft --test "$file" --no-run || return 2
-  timeout 10m cargo test --locked --release -p simee-emu-x86soft --test "$file" -- --exact --nocapture --test-threads=1 "$test" >"$2" 2>&1 || return 1
+  if [[ $file == */* ]]; then
+    crate=${file%/*}
+    file=${file#*/}
+  fi
+  local target=(-p "simee-$crate" --test "$file")
+  [[ $file != lib ]] || target=(-p "simee-$crate" --lib)
+  cargo test --locked --release "${target[@]}" --no-run || return 2
+  timeout 10m cargo test --locked --release "${target[@]}" -- --exact --nocapture --test-threads=1 "$test" >"$2" 2>&1 || return 1
 }
 
 for name in "${mine[@]}"; do
@@ -79,7 +85,7 @@ plain=()
 while IFS= read -r line; do plain+=("$line"); done < <(for name in "${mine[@]}"; do tests_of "$name"; done | sort -u)
 broken=0
 for found in "${plain[@]}"; do
-  log=$logs/mistake-none-${found// /-}.log
+  log=$logs/mistake-none-${found//[ \/]/-}.log
   # Also when no test has that name.
   if ! run_test "$found" "$log" || ! grep -q '^test result: ok\. 1 passed' "$log"; then
     broken=1
@@ -104,7 +110,8 @@ for name in "${mine[@]}"; do
   applied=$patch
   for found in "${tests[@]}"; do
     rc=0
-    run_test "$found" "$logs/mistake-$name-${found%% *}.log" || rc=$?
+    log=${found%% *}
+    run_test "$found" "$logs/mistake-$name-${log//\//-}.log" || rc=$?
     case $rc in
       1) said=yes ;;
       0) said="**no**" ;;
