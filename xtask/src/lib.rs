@@ -8,6 +8,7 @@
 pub mod bound;
 pub mod desktop_app;
 pub mod lanes;
+pub mod prototype_models;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -27,8 +28,9 @@ pub fn usage() -> String {
      check            what the change needs (the pre-push hook runs this)\n  \
      check --quick    linters, fmt, host clippy and tests only\n  \
      check --all      every step, whatever changed\n  \
-     docs             rewrite the generated docs (docs/api/methods/, a block of docs/mcp.md), and the clients' method file and wrappers, from the method table\n{}",
-        desktop_app::USAGE
+     docs             rewrite the generated docs (docs/api/methods/, a block of docs/mcp.md), and the clients' method file and wrappers, from the method table\n{}\n{}",
+        desktop_app::USAGE,
+        prototype_models::USAGE
     )
 }
 
@@ -115,6 +117,9 @@ fn regenerate_docs(root: &Path) -> Result<(), Failure> {
 pub fn run(args: &[String]) -> Result<(), Failure> {
     if args.first().map(String::as_str) == Some("desktop-app") {
         return desktop_app::run(&repo_root(), std::env::consts::OS, &args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("prototype-models") {
+        return prototype_models::run(&repo_root(), &args[1..]);
     }
     if let [task, pid_file] = args
         && task == "bound-probe"
