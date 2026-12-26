@@ -3,6 +3,7 @@ package dev.jasonpearson.automobile.ctrlproxy
 import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
+import dev.jasonpearson.automobile.protocol.NodeSelector
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
