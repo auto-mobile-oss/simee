@@ -348,6 +348,9 @@ class Use:
                 self.note(arm, what, re.sub(r"\d{3,}", "#", next((g for g in m.groups() if g), m[0])).strip()[:160])
         if ours := re.search(r"simee's own x86-64 CPU: vcpu0.*", text):
             (OUT / f"{self.log.stem}.counters").write_text(ours[0] + "\n")
+        for what in "blocks", "copied", "shared", "promoted", "lookups", "entries":
+            if each := re.findall(rf"vcpu\d+ Counters {{[^}}]*?\b{what}: (\d+)", text):
+                self.add(arm, f"all vCPUs' counters at the end of {self.log.stem[-5:]}: {what}, thousands", sum(map(int, each)) / 1000)
 
     def about(self, arm):
         """What the guest itself sees, once each boot."""
