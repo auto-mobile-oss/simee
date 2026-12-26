@@ -77,6 +77,12 @@ this crate accepts because the check that rejects them is not ported yet.
 mismatch and on a fixture that now matches but is still listed
 (`PROTOTYPE_CORPUS_REPORT=1 cargo test -p simee-prototype --test corpus` rewrites it).
 
+## The on-device models
+
+After changing the contract, run `cargo xtask prototype-models`: it rewrites the Kotlin and Swift models
+`ondevice/` commits (`PrototypeSpecModels.generated.kt` and `.swift`), and a test in `xtask` fails when
+either is stale. `xtask/src/prototype_models/selection.rs` says which definitions become models.
+
 ## Not yet
 
 The contract walk is complete; what is missing is the semantic modules AutoMobile runs after it
