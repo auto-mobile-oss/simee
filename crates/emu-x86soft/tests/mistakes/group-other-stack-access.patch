@@ -8,7 +8,7 @@ Found by: x86gen tests::groups::what_is_in_a_group
      /// An access off rsp that isn't covered may put another page in the kept entry.
      fn end_stack(&mut self, place: Place) {
 -        if let Place::Stack(_) = place {
-+        if let Place::Fixed(_) = place {
++        if let Place::Fixed { .. } = place {
              self.open &= !bit(RSP);
          }
      }
