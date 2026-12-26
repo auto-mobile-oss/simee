@@ -850,6 +850,15 @@ class Use:
             lines = self.log.read_text(errors="replace").splitlines()
             print(f"\n=== COUNT {arm} {what}", *[x for x in lines if x.startswith("count: vcpu")], "=== END", sep="\n", flush=True)
 
+    def part_count1(self, arm, name):
+        """`count` with one vCPU."""
+        self.cpus = 1
+        self.part_count(arm, name)
+
+    def window_launcher2oat(self, arm):
+        """dex2oat of the launcher to `speed`, which is 11 to 14 s of the same program."""
+        shell("cmd package compile -m speed -f com.android.launcher3", timeout=900)
+
     def window_idle(self, arm):
         time.sleep(max(60, self.completed + 300 - time.monotonic()))
 
