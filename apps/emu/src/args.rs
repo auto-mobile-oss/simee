@@ -105,6 +105,15 @@ options:
                     one instance at a time, reset by -wipe-data; with -read-only kept in memory
                     and never created). Stock's files are refused: anything in the SDK, the
                     AVD directory's own files, a file under a .qcow2 overlay
+  -partition-size MB
+                    how large a new user data disk is made, instead of the AVD's
+                    disk.dataPartition.size; one that exists keeps its size (-wipe-data)
+  -cache F          cache disk F instead of the AVD's own, made when missing, with -data's rules
+  -cache-size MB    how large a new cache disk is made (66)
+  -encryption-key F the disk that holds user data's encryption key instead of the AVD's own, a
+                    copy of the system image's when missing, with -data's rules
+  -sdcard F         SD card image F (mksdcard makes one) for an AVD with hw.sdCard=yes, with -data's
+                    rules, but never created or wiped; ignored with a warning when hw.sdCard=no
   -writable-system  system and vendor writes persist, as stock's: `adb root` and `adb remount`
                     make /system writable, in the AVD's own copy (<avd>/simee/system.img,
                     copied from -system F when given, and vendor.img from -vendor F);
@@ -223,10 +232,9 @@ options:
   -strict-flags     refuse any SDK emulator flag emu doesn't implement, instead of ignoring it
                     with a warning on stderr
   -simee-lenient-flags
-                    ignore the flags that change what boots (-sdcard, -cache, -datadir, ...) with a
+                    ignore the flags that change what boots (-fuchsia) with a
                     warning on stderr, instead of refusing them
-A flag that changes what boots and that emu doesn't implement (-initdata, -sdcard, -cache,
--partition-size, -datadir, -encryption-key, -writable-system, ...) is refused by name: ignoring it
+A flag that changes what boots and that emu doesn't implement (-fuchsia) is refused by name: ignoring it
 boots another device than the script asked for. Other SDK emulator flags are ignored with a warning on stderr naming them
 (the table: docs/android.md, SDK emulator flags).
 A flag stock doesn't have either is refused, as stock refuses it.
@@ -396,6 +404,12 @@ pub struct Images {
     pub system: Option<std::path::PathBuf>,
     pub vendor: Option<std::path::PathBuf>,
     pub data: Option<std::path::PathBuf>,
+    pub cache: Option<std::path::PathBuf>,
+    pub encryption_key: Option<std::path::PathBuf>,
+    pub sdcard: Option<std::path::PathBuf>,
+    /// `-partition-size` and `-cache-size`, in bytes: how large a user data or cache disk is made.
+    pub data_bytes: Option<u64>,
+    pub cache_bytes: Option<u64>,
 }
 
 impl Images {
@@ -408,6 +422,9 @@ impl Images {
             "system" | "image" => &mut self.system,
             "vendor" => &mut self.vendor,
             "data" => &mut self.data,
+            "cache" => &mut self.cache,
+            "encryption-key" => &mut self.encryption_key,
+            "sdcard" => &mut self.sdcard,
             _ => return None,
         })
     }
@@ -419,6 +436,16 @@ fn image_path(flag: &str, v: &str) -> Result<std::path::PathBuf> {
         bail!("-{flag} needs a file");
     }
     std::path::absolute(v).map_err(|e| anyhow::anyhow!("-{flag} {v}: {e}"))
+}
+
+/// `-partition-size`'s MB as bytes, refused in stock's words.
+fn partition_bytes(v: &str) -> Result<u64> {
+    const MB: std::ops::RangeInclusive<u64> = 10..=8_796_093_022_207;
+    let mb: u64 = v.parse().map_err(|_| anyhow::anyhow!("-partition-size must be followed by a positive integer"))?;
+    if !MB.contains(&mb) {
+        bail!("partition-size ({mb}) must be between {}MB and {}MB", MB.start(), MB.end());
+    }
+    Ok(mb << 20)
 }
 
 /// A flag neither emu nor stock knows, as given: refused with stock's own words and exit status
@@ -654,7 +681,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
                 let rest: Vec<String> = it.by_ref().collect();
                 o.ignored.push(format!("-qemu {}", rest.join(" ")));
             }
-            "kernel" | "ramdisk" | "system" | "image" | "vendor" | "data" => {
+            "partition-size" => o.images.data_bytes = Some(partition_bytes(&value(flag)?)?),
+            "cache-size" => {
+                let v = value(flag)?;
+                let mb = v.parse::<u64>().ok().filter(|mb| (1..=1 << 20).contains(mb));
+                o.images.cache_bytes = Some(mb.ok_or_else(|| anyhow::anyhow!("-cache-size {v}: a size in MB"))? << 20);
+            }
+            "kernel" | "ramdisk" | "system" | "image" | "vendor" | "data" | "cache" | "encryption-key" | "sdcard" => {
                 let path = image_path(flag, &value(flag)?)?;
                 if let Some(slot) = o.images.slot(flag) {
                     *slot = Some(path);
@@ -1222,12 +1255,10 @@ mod tests {
 
     #[test]
     fn flags_that_change_what_boots_are_ignored_and_classed() {
-        for f in ["-initdata i", "-sdcard c", "-partition-size 4096", "-cache c", "-encryption-key k", "-datadir d", "-fuchsia"] {
-            let o = p(&format!("-avd x -simee-lenient-flags {f} -port 5570"));
-            assert_eq!(o.ignored, [format!("-{}", f.trim_start_matches('-'))], "{f}");
-            assert_eq!(stock_flags::class_of_entry(&o.ignored[0]), Class::Boot, "{f}");
-            assert_eq!(o.port, Some(5570));
-        }
+        let o = p("-avd x -simee-lenient-flags -fuchsia -port 5570");
+        assert_eq!(o.ignored, ["-fuchsia"]);
+        assert_eq!(stock_flags::class_of_entry(&o.ignored[0]), Class::Boot);
+        assert_eq!(o.port, Some(5570));
     }
 
     fn unknown(s: &str) -> Option<String> {
@@ -1258,8 +1289,8 @@ mod tests {
 
     #[test]
     fn unsupported_and_harmless_flags_are_ignored_with_their_value() {
-        let o = p("-avd x -snapshot snap -cache-size 66 -feature -HVF -no-skin -port 5570");
-        assert_eq!(o.ignored, ["-snapshot snap", "-cache-size 66", "-feature -HVF", "-no-skin"]);
+        let o = p("-avd x -snapshot snap -radio r -feature -HVF -no-skin -port 5570");
+        assert_eq!(o.ignored, ["-snapshot snap", "-radio r", "-feature -HVF", "-no-skin"]);
         assert_eq!(o.port, Some(5570), "a switch takes no value");
         // A value the table doesn't expect stays with its flag.
         assert_eq!(p("-avd x -no-skin tty0").ignored, ["-no-skin tty0"]);
@@ -1282,36 +1313,47 @@ mod tests {
 
     #[test]
     fn default_mode_warns_about_harmless_and_unsupported_flags_and_refuses_boot_flags() {
-        assert!(parse("-avd x -no-skin -cache-size 66".split(' ').map(String::from)).is_ok());
-        for f in ["-sdcard c", "-initdata i", "-cache c", "-datadir d", "-fuchsia"] {
-            let e = err(&format!("-avd x -no-skin {f} -port 5570"));
-            let name = f.split(' ').next().expect("name");
-            assert!(e.contains(name) && e.contains("-simee-lenient-flags") && !e.contains("-no-skin"), "{f}: {e}");
-            assert!(unknown(&format!("-avd x {f}")).is_none(), "{f} is refused, not unknown");
-        }
-        // Every offender is named at once.
-        let e = err("-avd x -datadir /d -sdcard s");
-        assert!(e.contains("-datadir /d -sdcard s"), "{e}");
+        assert!(parse("-avd x -no-skin -radio r".split(' ').map(String::from)).is_ok());
+        let e = err("-avd x -no-skin -fuchsia -port 5570");
+        assert!(e.contains("-fuchsia") && e.contains("-simee-lenient-flags") && !e.contains("-no-skin"), "{e}");
+        assert!(unknown("-avd x -fuchsia").is_none(), "refused, not unknown");
     }
 
     #[test]
     fn lenient_flags_restores_the_warning_for_boot_flags() {
-        let o = p("-avd x -simee-lenient-flags -datadir /d -sdcard s -port 5570");
+        let o = p("-avd x -simee-lenient-flags -fuchsia -port 5570");
         assert!(o.lenient_flags && o.port == Some(5570));
-        assert_eq!(o.ignored, ["-datadir /d", "-sdcard s"]);
+        assert_eq!(o.ignored, ["-fuchsia"]);
         // The flag's position doesn't matter, and -strict-flags still refuses everything.
-        assert_eq!(p("-avd x -datadir /d -simee-lenient-flags").ignored, ["-datadir /d"]);
-        assert!(err("-avd x -strict-flags -simee-lenient-flags -datadir /d").contains("-strict-flags"));
+        assert_eq!(p("-avd x -fuchsia -simee-lenient-flags").ignored, ["-fuchsia"]);
+        assert!(err("-avd x -strict-flags -simee-lenient-flags -fuchsia").contains("-strict-flags"));
     }
 
     #[test]
     fn strict_flags_refuses_every_ignored_flag_by_name() {
-        let e = err("-avd x -strict-flags -cache-size 66 -no-skin -datadir /d -fuchsia");
-        for f in ["-cache-size 66", "-no-skin", "-datadir /d", "-fuchsia"] {
+        let e = err("-avd x -strict-flags -radio r -no-skin -initdata /d -fuchsia");
+        for f in ["-radio r", "-no-skin", "-initdata /d", "-fuchsia"] {
             assert!(e.contains(f), "{f}: {e}");
         }
         let o = p("-avd x -strict-flags -port 5570");
         assert!(o.strict_flags && o.ignored.is_empty());
+    }
+
+    #[test]
+    fn disk_flags_name_files_and_sizes() {
+        let o = p("-avd x -cache /c.img -encryption-key /k.img -sdcard /s.img -partition-size 4096 -cache-size 128 -strict-flags");
+        assert_eq!(o.images.cache.as_deref(), Some(std::path::absolute("/c.img").expect("path").as_path()));
+        assert!(o.images.sdcard.is_some() && o.images.encryption_key.is_some());
+        assert_eq!((o.images.data_bytes, o.images.cache_bytes), (Some(4 << 30), Some(128 << 20)));
+        // Stock 37.2.13's own words.
+        assert_eq!(err("-avd x -partition-size 1"), "partition-size (1) must be between 10MB and 8796093022207MB");
+        assert_eq!(err("-avd x -partition-size 4G"), "-partition-size must be followed by a positive integer");
+        assert!(err("-avd x -cache-size 0").contains("-cache-size 0"));
+        // Stock 37.2.13 opens the AVD's own files with these too.
+        for f in ["-datadir /d", "-initdata /i", "-init-data /i"] {
+            let o = p(&format!("-avd x {f}"));
+            assert_eq!((o.ignored.as_slice(), stock_flags::class_of_entry(f)), (&[f.to_string()][..], Class::Harmless));
+        }
     }
 
     #[test]
@@ -1322,7 +1364,6 @@ mod tests {
             (stock_flags::HARMLESS_SWITCH, false),
             (stock_flags::UNSUPPORTED_VALUE, true),
             (stock_flags::UNSUPPORTED_SWITCH, false),
-            (stock_flags::BOOT_VALUE, true),
             (stock_flags::BOOT_SWITCH, false),
         ];
         for (names, value) in tables {
@@ -1377,7 +1418,6 @@ mod tests {
             stock_flags::HARMLESS_SWITCH,
             stock_flags::UNSUPPORTED_VALUE,
             stock_flags::UNSUPPORTED_SWITCH,
-            stock_flags::BOOT_VALUE,
             stock_flags::BOOT_SWITCH,
         ] {
             for name in names {
@@ -1485,7 +1525,8 @@ mod tests {
                 ramdisk: abs("/k/ramdisk.img"),
                 system: abs("/s.img"),
                 vendor: abs("/v.img"),
-                data: abs("/d.img")
+                data: abs("/d.img"),
+                ..Images::default()
             }
         );
         assert_eq!(p("-avd x -system /a.img -image /b.img").images.system, abs("/b.img"));
