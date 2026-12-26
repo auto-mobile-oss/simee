@@ -1105,8 +1105,9 @@ that does nothing else (about five minutes with four CPUs):
 SIMEE_X86_FULL=1 cargo test --release -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1
 ```
 
-The same variable has `litmus.rs`, `mmstress.rs`, `smp.rs` and `unmap.rs` beside it run all of their rounds.
-`copies.rs` asks the same of blocks that were copied to another address, for a device's store, an eviction and host memory that goes away.
+The same variable has `litmus.rs`, `mmstress.rs`, `reclaim.rs`, `smp.rs` and `unmap.rs` beside it run all of their rounds. `reclaim.rs` is the one to run
+after a change to a TLB: whether a store is ever lost while a kernel moves, cleans and reclaims memory.
+`copies.rs` asks the coherence tests' question of blocks that were copied to another address, for a device's store, an eviction and host memory that goes away.
 `SIMEE_X86_CPUS=8` runs it with that many vCPUs, and `EMU_X86_CHECK=1` compares every block with the interpreter.
 
 `x86-coherence-nightly.yml` runs all of these every night, and a tenth of the coherence tests' rounds with 8 vCPUs. It also makes sure
