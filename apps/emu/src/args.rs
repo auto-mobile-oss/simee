@@ -89,7 +89,7 @@ options:
   -quit-after-boot T
                     exit 0 as soon as the guest reports boot completed (T, a positive number of
                     seconds, is checked; as in stock, it never ends a boot early). Not in QEMU
-                    (x86_64 Linux without KVM)
+                    (EMU_X86_BOARD=qemu on x86_64 Linux)
   -delay-adb        hold adb clients (the device shows offline) until the guest reports boot
                     completed, as stock's help says (stock 37.2.13 doesn't hold vsock adbd)
   -shell            the guest console on this terminal: stdin goes to it, its output to stdout,
@@ -138,9 +138,11 @@ options:
                     (docs/android.md, \"What emu changes in the Android image\"). For every boot of
                     one AVD: simee.image=unmodified in its config.ini. Refused together with
                     -debug-boot, -balloon and whatever else changes the image
-  -accel MODE       x86_64 Linux: auto (default: simee's own board on KVM when /dev/kvm is
-                    usable, else QEMU's TCG), on (KVM or fail), off (QEMU's TCG); -no-accel is
-                    -accel off. With -provision, off fetches a QEMU whether or not KVM is usable
+  -accel MODE       x86_64 Linux: auto (default: the guest runs on KVM when /dev/kvm is usable,
+                    else on simee's own x86-64 CPU, several times slower), on (KVM or fail), off
+                    (simee's own CPU); -no-accel is -accel off. EMU_X86_BOARD=qemu runs the guest
+                    in QEMU instead, on KVM or in its TCG, for one release, and has -provision
+                    fetch a QEMU
   -disk-cache MODE  unsafe (default: guest flushes stay in the host page cache; the disks
                     sync once when the machine stops) or fsync
   -gpu MODE         rendering mode, default auto (host GPU through MoltenVK):
@@ -178,7 +180,7 @@ options:
                     missing and kept private to you; emu refuses a path that another user owns
                     or can write to, parents included; member 0..15; the link adapter will plan
                     these, #535); the NAT and eth0 are unchanged. Apple silicon,
-                    and x86_64 Linux on KVM (not in QEMU)
+                    and x86_64 Linux (not in QEMU)
   -bt-netsim GROUP  bridge Bluetooth to GROUP's netsimd (#435): devices in one group discover and
                     pair with each other, as stock emulators on one host do. emu joins the group's
                     netsimd or starts the SDK's (emulator/netsimd); it stops itself 15 s after its
@@ -246,7 +248,7 @@ boots another device than the script asked for. Other SDK emulator flags are ign
 A flag stock doesn't have either is refused, as stock refuses it.
 ";
 
-/// Whether this build boots in software mode, the only one `-accel` chooses for: on a Mac the
+/// Whether this build boots x86_64 guests on Linux, the only ones `-accel` chooses a CPU for: on a Mac the
 /// hypervisor is the only accelerator, so there `-accel` is listed as not implemented.
 const SOFTWARE_MODE: bool = cfg!(soft);
 
@@ -261,7 +263,7 @@ pub struct Opts {
     pub version: bool,
     pub help: bool,
     pub accel_check: bool,
-    /// `-accel on|off|auto`, `-no-accel`: None is auto. Software mode only (Linux): on a Mac the
+    /// `-accel on|off|auto`, `-no-accel`: None is auto. x86_64 Linux only: on a Mac the
     /// hypervisor is the only accelerator.
     pub accel: Option<bool>,
     pub cores: Option<u32>,
@@ -1021,7 +1023,7 @@ mod tests {
         assert_eq!(p("-avd x -accel off").accel, Some(false));
         assert_eq!(p("-avd x -no-accel -port 5570").accel, Some(false));
         assert_eq!(p("-avd x -no-accel -port 5570").port, Some(5570), "-no-accel takes no value");
-        // Acted on in software mode; elsewhere `-verbose` lists it as not implemented.
+        // Acted on on x86_64 Linux; elsewhere `-verbose` lists it as not implemented.
         let ignored = if SOFTWARE_MODE { vec![] } else { vec!["-accel on".to_string()] };
         assert_eq!(p("-avd x -accel on").ignored, ignored);
         assert_eq!(p("-avd x -no-accel").ignored.is_empty(), SOFTWARE_MODE);
@@ -1142,7 +1144,7 @@ mod tests {
                 })
                 .collect();
             let o = parse(cmd.split_whitespace().skip(1).map(String::from)).unwrap_or_else(|e| panic!("{file}: `{cmd}`: {e}"));
-            // Only software mode acts on `-accel`, and only its messages name it.
+            // Only x86_64 Linux acts on `-accel`, and only its messages name it.
             let unknown: Vec<_> = o.ignored.iter().filter(|f| SOFTWARE_MODE || !f.starts_with("-accel ")).collect();
             assert!(unknown.is_empty(), "{file}: `{cmd}` has flags emu doesn't know: {unknown:?}");
         }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check, in a second, that this host can build simee's QEMU from source (software mode, #4388):
+# Check, in a second, that this host can build simee's QEMU from source (for EMU_X86_BOARD=qemu, #4388):
 # the tools and development files scripts/qemu-build.sh and scripts/bench/soft-host.sh's
 # --build-qemu need. Run it before anything slow; a missing one fails here, not twenty minutes in.
 #

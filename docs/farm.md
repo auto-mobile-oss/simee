@@ -842,7 +842,7 @@ are API methods (`simee tooling ...`, `docs/api.md`); the policy is `tooling_pol
    `tooling_cleanup` offers a golden only once its image is no longer installed, so an in-place
    switch leaves them to the build. After a rollback and re-apply a golden that already matches
    the installed revision is not listed as stale, and `rebuild` is `null`. Without the rebuild the
-   next `create` pays the first boot: 381.4 s on a fresh userdata in software mode, one run on
+   next `create` pays the first boot: 381.4 s on a fresh userdata in software mode, in QEMU, one run on
    a Firecracker VM without `/dev/kvm` ([benchmarks.md](benchmarks.md), "Software mode through
    `emu -avd`": "This host's first boot"; GitHub's runner took 243.9 s).
 
