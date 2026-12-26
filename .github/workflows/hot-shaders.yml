@@ -18,12 +18,12 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: mesa PR 16, then with fills, edges and wake-ups added, again
-  BUILDS: combo=51840822150 rest=51840825883
+  # The first is what the others are compared with: the driver before the patches and the pinned one, on simee's own board
+  BUILDS: old=gfxstream:lavapipe-26.2.8-3 new=mesa:lavapipe-26.2.8-12
   # Runs of simee-release.yml in auto-mobile-oss/gfxstream, for the builds that do not use the pinned one.
   RENDERERS: ""
   MODE: ""
-  ROUNDS: "4"
+  ROUNDS: "3"
 
 jobs:
   driver:
@@ -35,6 +35,10 @@ jobs:
         run: |
           for b in $BUILDS; do
             mkdir -p "out/${b%%=*}"
+            case ${b#*=} in
+              *:*) r=${b#*=}
+                gh release download "${r#*:}" --repo "auto-mobile-oss/${r%%:*}" --pattern '*-linux-x86_64.tar.gz' --dir "out/${b%%=*}"; continue ;;
+            esac
             gh run download "${b#*=}" --repo auto-mobile-oss/mesa --name lavapipe-linux-x86_64 --dir "out/${b%%=*}"
             (cd "out/${b%%=*}" && sha256sum -c ./*.sha256)
           done
@@ -47,9 +51,25 @@ jobs:
           name: drivers
           path: out/
 
+  simee:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: cargo build --locked --release -p simee-emu -p simee
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: simee-bin
+          path: |
+            target/release/emu
+            target/release/simee
+
   boot:
     name: boot ${{ matrix.replica }}
-    needs: driver
+    needs: [driver, simee]
     strategy:
       fail-fast: false
       matrix:
@@ -65,9 +85,6 @@ jobs:
         with:
           name: simee-bin
           path: target/release
-          # emu and simee of main with gfxstream simee-2026.12.26, from bench/hot-shaders-main.
-          run-id: 51812903365
-          github-token: ${{ github.token }}
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: drivers

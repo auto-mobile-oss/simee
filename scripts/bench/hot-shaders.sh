@@ -37,14 +37,20 @@ sh_() { with_timeout "$BENCH_ADB" -s "$serial" shell "$@" 2>/dev/null | tr -d '\
 # own PID: that process's own CPU seconds, without its children's.
 own() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk -v t="$(getconf CLK_TCK)" '{ printf "%.2f", ($12 + $13) / t }'; }
 tree() { cpu_s "$BOOT_PID"; }
-mark() { M_A=$(tree); M_E=$(own "$BOOT_PID"); M_Q=$(own "$QEMU_PID"); M_T=$(now); }
+guest() {
+  if [ -n "$QEMU_PID" ]; then own "$QEMU_PID"; return; fi
+  cat "/proc/$BOOT_PID/task"/*/stat 2>/dev/null | awk -v t="$(getconf CLK_TCK)" '/\(vcpu/ { sub(/^.*\) /, ""); n += $12 + $13 } END { printf "%.2f", n / t }'
+}
+# emu's own CPU without the guest's.
+host() { if [ -n "$QEMU_PID" ]; then own "$BOOT_PID"; else awk -v a="$(own "$BOOT_PID")" -v g="$(guest)" 'BEGIN { printf "%.2f", a - g }'; fi; }
+mark() { M_A=$(tree); M_E=$(host); M_Q=$(guest); M_T=$(now); }
 # since_mark LABEL [FRAMES]: cores of emu and of QEMU since mark, and emu's CPU per frame.
 since_mark() {
   local e q t a
   a=$(tree)
-  e=$(own "$BOOT_PID"); q=$(own "$QEMU_PID"); t=$(now)
+  e=$(host); q=$(guest); t=$(now)
   bench_sample "$ARM" "$1: emu cores" "$(awk -v a="$M_E" -v b="$e" -v s="$M_T" -v t="$t" 'BEGIN { printf "%.3f", (b - a) / (t - s) }')"
-  bench_sample "$ARM" "$1: QEMU cores" "$(awk -v a="$M_Q" -v b="$q" -v s="$M_T" -v t="$t" 'BEGIN { printf "%.3f", (b - a) / (t - s) }')"
+  bench_sample "$ARM" "$1: guest cores" "$(awk -v a="$M_Q" -v b="$q" -v s="$M_T" -v t="$t" 'BEGIN { printf "%.3f", (b - a) / (t - s) }')"
   bench_sample "$ARM" "$1: all cores" "$(awk -v a="$M_A" -v b="$a" -v s="$M_T" -v t="$t" 'BEGIN { printf "%.3f", (b - a) / (t - s) }')"
   [ "${2:-0}" -gt 0 ] || return 0
   bench_sample "$ARM" "$1: emu CPU per frame, ms" "$(awk -v a="$M_E" -v b="$e" -v f="$2" 'BEGIN { printf "%.2f", (b - a) * 1000 / f }')"
@@ -124,13 +130,12 @@ measure() {
   bench_sample "$ARM" "launcher focused, s" "$(launcher_s "$serial" "$t0" 300)"
   bench_sample "$ARM" "boot: all CPU, s" "$(tree)"
   QEMU_PID=$(pgrep -P "$BOOT_PID" -f qemu-system | head -1)
-  [ -n "$QEMU_PID" ] || { problem "no QEMU child"; android_stop "$BOOT_PID" "$port"; return 0; }
-  bench_sample "$ARM" "boot: emu CPU, s" "$(own "$BOOT_PID")"
-  bench_sample "$ARM" "boot: QEMU CPU, s" "$(own "$QEMU_PID")"
+  bench_sample "$ARM" "boot: emu CPU, s" "$(host)"
+  bench_sample "$ARM" "boot: guest CPU, s" "$(guest)"
   # What really ran: QEMU's binary, its accelerator, the renderer and the Vulkan driver.
   lib=$(awk '{ print $6 }' "/proc/$BOOT_PID/maps" | grep -E 'gfxstream_backend|libvulkan_|libvk_' | sort -u | tr '\n' ' ')
   {
-    echo "$BENCH_ROUND $ARM qemu: $(readlink "/proc/$QEMU_PID/exe") $(tr '\0' ' ' <"/proc/$QEMU_PID/cmdline" | grep -oE 'tcg[^ ]*|accel[ =]kvm[^ ]*' | head -2 | tr '\n' ' ')"
+    [ -z "$QEMU_PID" ] || echo "$BENCH_ROUND $ARM qemu: $(readlink "/proc/$QEMU_PID/exe") $(tr '\0' ' ' <"/proc/$QEMU_PID/cmdline" | grep -oE 'tcg[^ ]*|accel[ =]kvm[^ ]*' | head -2 | tr '\n' ' ')"
     echo "$BENCH_ROUND $ARM renderer: $lib"
   } >>"$evidence/facts.txt"
   grep -q "$want" <<<"$lib" || problem "no $want loaded: $lib"
