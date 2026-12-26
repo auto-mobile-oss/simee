@@ -158,6 +158,7 @@ const DEFS: &[(&str, &str)] = &[
             protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
             response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
             inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string, replay_of?: number,
+            pid?: number, process?: string, bundle_id?: string, client_port?: number,
             ws_frames?: [@ws_frame], ws_dropped?: number, ws_open?: boolean, ws_next?: number}"#),
     // A request or response body HTTPS inspection kept (#182): `data` is UTF-8 text or base64.
     ("body", r#"{content_type?: string, size: number, truncated: boolean, encoding: "utf8"|"base64", data: string, decoded?: string}"#),
