@@ -55,10 +55,10 @@ jobs:
           ./emu -create-avd race -sysdir system-images/android-36/google_apis_playstore/x86_64 -no-golden
           "$ANDROID_HOME/platform-tools/adb" start-server
       - name: On KVM
-        run: bash .github/proxy-race.sh kvm 5 90
+        run: bash .github/proxy-race.sh kvm 4 90
       - name: On simee's own CPU
         if: ${{ !cancelled() }}
-        run: bash .github/proxy-race.sh soft 3 90
+        run: bash .github/proxy-race.sh soft 4 90
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
