@@ -88,6 +88,57 @@ fn speed_of_plain_code() {
     }
 }
 
+/// Accesses near each other off one register, for which one look at the TLB is enough, and what a function does with the stack.
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_accesses_near_each_other() {
+    type Body = fn(&mut CodeAssembler) -> Result<(), IcedError>;
+    let all: [(&str, Body); 5] = [
+        ("8 loads off one register", |a| (0..8).try_for_each(|i| a.mov(rax, qword_ptr(r12 + 8 * i)))),
+        ("2 loads off one register", |a| (0..2).try_for_each(|i| a.mov(rax, qword_ptr(r12 + 8 * i)))),
+        ("4 loads and 4 stores off one register", |a| {
+            (0..4).try_for_each(|i| {
+                a.mov(rax, qword_ptr(r12 + 16 * i))?;
+                a.mov(qword_ptr(r12 + 16 * i + 8), rax)
+            })
+        }),
+        ("4 loads, each address from the one before, and the field beside it", |a| {
+            a.mov(rbx, r12)?;
+            (0..4).try_for_each(|_| {
+                a.mov(rax, qword_ptr(rbx + 8))?;
+                a.mov(rbx, qword_ptr(rbx))
+            })
+        }),
+        ("a call that saves 5 registers and has 4 locals", |a| {
+            let (mut over, mut f) = (a.create_label(), a.create_label());
+            a.call(f)?;
+            a.jmp(over)?;
+            a.set_label(&mut f)?;
+            let saved = [rbx, rbp, r13, r14, r8];
+            saved.into_iter().try_for_each(|r| a.push(r))?;
+            a.sub(rsp, 40)?;
+            (0..4).try_for_each(|i| a.mov(qword_ptr(rsp + 8 * i), rax))?;
+            (0..4).try_for_each(|i| a.add(rax, qword_ptr(rsp + 8 * i)))?;
+            a.add(rsp, 40)?;
+            saved.into_iter().rev().try_for_each(|r| a.pop(r))?;
+            a.ret()?;
+            a.set_label(&mut over)?;
+            a.nop()
+        }),
+    ];
+    for engine in engines() {
+        for (what, body) in all {
+            // [r12] has its own address, for the loads that follow one another.
+            let start: Body = |a| {
+                a.mov(r12, 0x20_0000u64)?;
+                a.mov(qword_ptr(r12), r12)
+            };
+            let (ns, _) = time(engine, rounds(engine, 100_000, 10_000_000), |_| (), start, body);
+            println!("{engine:?}: {ns:.2} ns for {what}");
+        }
+    }
+}
+
 /// One access to each of more pages than either TLB holds, less the same loop over few of them.
 #[test]
 #[ignore = "a measurement: run it in release"]
