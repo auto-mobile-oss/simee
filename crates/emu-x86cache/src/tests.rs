@@ -360,6 +360,39 @@ fn links_arrive_at_the_right_entry_or_are_refused() {
     assert!(!r.link(there, 0, bare_id));
 }
 
+/// The block in which each access has its own check is at the address of one that has groups, in the same page, and it is told apart by its mode.
+#[test]
+fn the_block_without_groups_is_reached_by_its_own_kind_of_exit_only() {
+    use ExitKind::*;
+    let r = Rig::new(1 << 16);
+    let (here, there) = (key(1, 0), key(1, 0x100));
+    let without = |k: Key| Key { mode: CodeMode(MODE | CodeMode::ALONE), ..k };
+    assert_eq!(r.cache.page(&without(there)), r.cache.page(&there), "a page has one number");
+    let from = r.publish(&here, &unit(32, 0, 5, &[(Alone, there.pc), (SamePage, there.pc)])).expect("room");
+    let usual = r.publish(&there, &unit(32, 0, 5, &[])).expect("room");
+    let bare = Unit { outer: None, ..unit(32, 0, 5, &[(SamePage, there.pc), (OtherPage, key(2, 0).pc)]) };
+    let alone = r.publish(&without(there), &bare).expect("room");
+    assert_ne!(r.entry(&there), r.entry(&without(there)));
+    assert!(!r.link(from, 0, usual) && !r.link(from, 1, alone));
+    assert!(r.link(from, 0, alone) && r.link(from, 1, usual));
+    assert_eq!(r.m.goes(r.entry(&here) + 8), r.entry(&without(there)));
+    assert_eq!(r.m.goes(r.entry(&here) + 12), r.entry(&there));
+    // Its own exits lead back to the usual blocks, in its page and in others.
+    let far = r.publish(&key(2, 0), &unit(16, 0, 5, &[])).expect("room");
+    assert!(r.link(alone, 0, usual) && r.link(alone, 1, far));
+    // Of another physical page or another state it is another block.
+    let moved = without(Key { frame: 0x5000, ..there });
+    let user = Key { mode: CodeMode((MODE ^ 0xc) | CodeMode::ALONE), ..there };
+    let from = r.publish(&key(1, 0x40), &unit(32, 0, 5, &[(Alone, there.pc)])).expect("room");
+    for other in [moved, user] {
+        let id = r.publish(&other, &bare).expect("room");
+        assert!(!r.link(from, 0, id));
+    }
+    // A store to the code takes both.
+    r.store(0x1100, 1);
+    assert!(r.find(&there).is_none() && r.find(&without(there)).is_none());
+}
+
 #[test]
 fn a_store_removes_the_blocks_from_its_lines_and_every_link_to_them() {
     let r = Rig::new(1 << 16);
@@ -1136,6 +1169,20 @@ fn a_copy_is_the_block_as_it_was_published_at_the_other_address() {
     // Copies are from the same bytes: one store takes all.
     assert_eq!(r.store(0x1040 + 69, 1), 4);
     assert_eq!(r.copy(&elsewhere(here, 5)), Copied::Nothing, "a dead block's bytes may be old");
+}
+
+#[test]
+fn a_copys_way_out_leads_to_the_block_without_groups_at_its_own_address() {
+    let r = Rig::new(1 << 16);
+    let (here, next) = (key(1, 0x40), key(1, 0x80));
+    let without = |k: Key| Key { mode: CodeMode(MODE | CodeMode::ALONE), ..k };
+    let from = r.publish_movable(&here, &unit(32, 0, 5, &[(ExitKind::Alone, next.pc)])).expect("room");
+    let bare = Unit { outer: None, ..unit(32, 0, 5, &[]) };
+    let old = r.publish(&without(next), &bare).expect("room");
+    let Copied::Block(copy) = r.copy(&elsewhere(here, 0x123)) else { panic!("it has a sibling") };
+    let new = r.publish(&without(elsewhere(next, 0x123)), &bare).expect("room");
+    assert!(!r.link(copy.id, 0, old) && !r.link(from, 0, new));
+    assert!(r.link(copy.id, 0, new) && r.link(from, 0, old));
 }
 
 #[test]

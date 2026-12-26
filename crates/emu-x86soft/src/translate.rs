@@ -217,6 +217,8 @@ pub(crate) struct Ahead {
     from: Option<(BlockId, u16)>,
     /// Links to blocks that are too new for one, and how often each was taken.
     links: Vec<(Link, u32)>,
+    /// Where a check for several accesses failed: the block without any goes on there.
+    alone: Option<u64>,
     /// It left for want of a block, so the area has no way to the next one.
     missed: bool,
     /// The last instruction was the interpreter's. Those come in runs, so the next one's name is looked up before a block's.
@@ -368,6 +370,7 @@ impl Vcpu<'_> {
                 Left::Interpret => ("for the interpreter", Why::Asked),
                 Left::NoBlock { from: Some(_) } => ("at an exit without a link", Why::default()),
                 Left::NoBlock { from: None } => ("at an address the jump cache doesn't have", Why::default()),
+                Left::Alone { .. } => ("for the block without groups", Why::default()),
                 Left::Request => ("for a request", Why::default()),
                 Left::Exception(_) => ("at an exception", Why::default()),
             };
@@ -384,9 +387,19 @@ impl Vcpu<'_> {
                 (self.ahead.from, self.ahead.missed) = (from, true);
                 Ok(())
             }
+            Left::Alone { from } => {
+                self.ahead.from = from;
+                self.without_groups()
+            }
             Left::Request => Ok(()),
             Left::Exception(e) => deliver(self.regs.get_mut(), &mut self.bus, Event::Exception(e)),
         }
+    }
+
+    /// The next block is the one for RIP in which each access has its own check. No jump finds that one, so it is found by the exit or here.
+    fn without_groups(&mut self) -> Result<(), Stop> {
+        self.ahead.alone = Some(self.regs.get().rip);
+        Ok(())
     }
 
     fn start(&mut self, code: Code<'_>, block: Block) -> Left {
@@ -480,6 +493,7 @@ impl Vcpu<'_> {
         match left {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
             Left::Exception(e) => deliver(self.regs.get_mut(), &mut self.bus, Event::Exception(e)),
+            Left::Alone { .. } => self.without_groups(),
             Left::NoBlock { .. } | Left::Request => Ok(()),
         }
     }
@@ -549,6 +563,8 @@ impl Vcpu<'_> {
         }
         let page = self.bus.code_page(s, s.rip)?;
         let at = physical(page, s.rip);
+        let alone = self.ahead.alone.take() == Some(s.rip);
+        let mode = if alone { CodeMode(mode.0 | CodeMode::ALONE) } else { mode };
         let key = Key { pc: s.rip, frame: at & !(PAGE - 1), mode };
         Some(Place { key, entry: entry(s.rip, current_pcid(s.cr3, s.cr4), page) })
     }
@@ -676,6 +692,7 @@ impl Vcpu<'_> {
     /// The interpreter's instruction, and then what it changed in the area.
     fn interpret(&mut self) -> Result<(), Stop> {
         (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
+        self.ahead.alone = None;
         self.instruction()
     }
 }
@@ -725,6 +742,68 @@ mod tests {
         let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu)));
         let said = again.expect_err("nobody else ran");
         assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("register 0: 2 interpreted, 1 generated")), "{said:?}");
+    }
+
+    /// One check stands for the block's first and last access, and pages that share its set push its page out in between. Generated code then stops at
+    /// the last one with everything before it done, which is no mistake.
+    #[test]
+    fn a_checked_block_may_lose_the_page_of_a_group() {
+        const AT: u64 = 0x8_0000;
+        const DATA: u64 = 0x9_1000;
+        const APART: u64 = 4 << 20;
+        let mut r = Rig::new(1);
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
+        // The first 2 MiB again, every 4 MiB.
+        (1..17).for_each(|n| assert!(r.inner.memory.write(0x3000 + 16 * n, &(TABLE | PRESENT | WRITABLE | USER).to_le_bytes())));
+        // add rax, [rbx]; add rcx, [rsi]; add [rbx + 8], rax; ret
+        assert!(r.inner.memory.write(AT, &[0x48, 3, 3, 0x48, 3, 0x0e, 0x48, 1, 0x43, 8, 0xc3]));
+        assert!(r.inner.memory.write(DATA, &[7]));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        for n in 0..1000 {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[0], s.gpr[4]) = (AT, n, 0x9_0800);
+            (s.gpr[3], s.gpr[6]) = (DATA, DATA + APART * (1 + n % 16));
+            // To its end, in several steps.
+            while (AT..AT + 11).contains(&cpu.regs.get().rip) {
+                assert!(cpu.translated(code).is_ok());
+            }
+            assert_eq!(cpu.regs.get().gpr[0], n + 7);
+        }
+        let Registers::Area(area) = &cpu.regs else { unreachable!("a translator has areas") };
+        assert!(area.unmade() > 100, "{} of 1000", area.unmade());
+        let c = &cpu.bus.counters;
+        assert!(c.checked > 1000 && (c.checked_in_part, c.rechecked) == (0, 0), "{c:?}");
+    }
+
+    /// An access that an earlier one has checked for is compared like any other. The interpreter reads another displacement than the block has.
+    #[test]
+    fn a_wrong_access_of_a_group_is_found() {
+        const AT: u64 = 0x8_0000;
+        const DATA: u64 = 0x9_1000;
+        let mut r = Rig::new(1);
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
+        // mov rax, [rsi]; mov rcx, [rsi + 8]; ret
+        assert!(r.inner.memory.write(AT, &[0x48, 0x8b, 6, 0x48, 0x8b, 0x4e, 8, 0xc3]));
+        assert!(r.inner.memory.write(DATA, &[1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3]));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        let run = |cpu: &mut Vcpu<'_>| {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[4], s.gpr[6]) = (AT, 0x9_0800, DATA);
+            assert!(cpu.translated(code).is_ok());
+        };
+        (0..4).for_each(|_| run(&mut cpu));
+        assert_eq!(cpu.regs.get().gpr[1], 2);
+        // Behind the cache's back.
+        assert!(r.inner.memory.write(AT + 6, &[16]));
+        let wrong = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu)));
+        let said = wrong.expect_err("it reads another word");
+        assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("register 1: 3 interpreted, 2 generated")), "{said:?}");
     }
 
     /// Another vCPU has changed the page's entry in memory, and its `invlpg` here is still to come: both may use the page until then. When

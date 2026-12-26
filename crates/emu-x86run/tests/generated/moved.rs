@@ -301,6 +301,12 @@ fn a_shift_by_nothing_keeps_the_flags_before_it() {
     on_moved_blocks(24, 80, shifts_by_nothing);
 }
 
+/// The way out to the block without groups moves too.
+#[test]
+fn groups_of_accesses_do_what_the_interpreter_does() {
+    on_moved_blocks(37, 20_000, groups_of_accesses);
+}
+
 /// These have few programs, so each is done again with its blocks from other places.
 #[test]
 fn ldmxcsr_leaves_the_flags_before_it() {

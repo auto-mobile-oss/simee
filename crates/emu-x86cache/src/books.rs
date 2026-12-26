@@ -251,13 +251,19 @@ impl Packed {
         self.place >> 24 << 12
     }
 
+    /// What a block without groups has beside its state's mode ([`CodeMode::ALONE`]).
+    fn is_alone(self) -> bool {
+        self.place & u64::from(CodeMode::ALONE) != 0
+    }
+
+    /// The state's.
     fn mode(self) -> u64 {
-        self.place & 0xff_ffff
+        unpack(self).mode.own().0.into()
     }
 
     /// The virtual page, the physical page and the mode.
     fn page(self) -> (u64, u64) {
-        (self.pc >> 12, self.place)
+        (self.pc >> 12, self.place & !u64::from(CodeMode::ALONE))
     }
 }
 
@@ -409,7 +415,7 @@ impl Books {
         let region = &self.region[at.region()];
         let b = region.blocks.get(at.index()).filter(|b| b.movable)?;
         let from = self.indexed(*at);
-        // Without one it was made when the page had no number.
+        // Without one it was made when the page had no number, or is a block without groups, which are few.
         let Some(outer) = b.outer else { return Some(false) };
         let (entry, pc) = (from.entry(), from.packed().pc);
         let by = to.pc.wrapping_sub(pc);
@@ -419,7 +425,7 @@ impl Books {
             let Some(field) = code.get_mut(at as usize..).and_then(|f| f.first_chunk_mut()) else { return Some(false) };
             *field = stub.wrapping_sub(at + 4).to_le_bytes();
             // The other kinds have none.
-            let goes = matches!(e.kind, ExitKind::SamePage | ExitKind::OtherPage);
+            let goes = matches!(e.kind, ExitKind::SamePage | ExitKind::OtherPage | ExitKind::Alone);
             let target = if goes { e.target.wrapping_add(by) } else { e.target };
             copy.exits.push(Exit::new(at, stub, e.kind, target));
         }
@@ -466,7 +472,11 @@ impl Books {
         }
         let arrives = match was.kind {
             // The vCPU has this page, so it needs no check.
-            ExitKind::SamePage if from.key.page() == to.key.page() => Some(to.entry),
+            ExitKind::SamePage | ExitKind::Alone
+                if from.key.page() == to.key.page() && to.key.is_alone() == (was.kind == ExitKind::Alone) =>
+            {
+                Some(to.entry)
+            }
             // No exit changes the mode: the interpreter does that.
             ExitKind::OtherPage if from.key.mode() == to.key.mode() => to.outer,
             _ => None,

@@ -103,12 +103,16 @@ impl Moves {
     }
 }
 
-/// Where the tables of the area start, in units of their size: all of them at the same distance from a multiple of it.
-const START: u32 = area::KERNEL_TLB as u32;
+/// Where the tables of the area start that `offset` is in one of: the current process's, or those all processes share. Each of them is a
+/// multiple of its size further on.
+const fn start(offset: usize) -> usize {
+    if offset < area::SHARED { area::USER_TLB } else { area::KERNEL_TLB }
+}
+
 const _: () = {
     let mut tables: &[usize] = &[area::KERNEL_TLB, area::USER_TLB, area::BOTH_TLB, area::KERNEL_PAGES, area::USER_PAGES];
     while let [first, rest @ ..] = tables {
-        assert!((*first - START as usize).is_multiple_of(0x4000));
+        assert!((*first - start(*first)).is_multiple_of(0x4000));
         tables = rest;
     }
     assert!(MASK < 0x4000 && area::PAGES * 4 == 0x4000);
@@ -116,8 +120,9 @@ const _: () = {
 
 /// The offset of another entry in the same table: `by` further, around its end.
 fn in_table(offset: u32, by: u32, mask: u32) -> u32 {
-    let at = offset.wrapping_sub(START);
-    (at & !mask | at.wrapping_add(by) & mask).wrapping_add(START)
+    let start = start(offset as usize) as u32;
+    let at = offset.wrapping_sub(start);
+    (at & !mask | at.wrapping_add(by) & mask).wrapping_add(start)
 }
 
 /// Puts in `out` the code that [`generate`](crate::generate) makes of the same source at `to`, given what it made at `from`, whose
