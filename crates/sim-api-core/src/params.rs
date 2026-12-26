@@ -357,13 +357,20 @@ pub fn tap_samples(p: &Value, default_hold: Duration) -> Result<Vec<Sample>, Str
     Ok(gesture::tap(at, opt_u64(p, "hold_ms").map_or(default_hold, Duration::from_millis)))
 }
 
+/// How often a swipe moves the finger: once a frame of a 60 Hz display.
+pub const SWIPE_STEP: Duration = Duration::from_millis(17);
+
 /// `swipe`: x1, y1, x2, y2, duration_ms (default 300) and settle as touch samples.
 pub fn swipe_samples(p: &Value) -> Result<Vec<Sample>, String> {
+    swipe_samples_every(p, SWIPE_STEP)
+}
+
+/// [`swipe_samples`] with a move every `step`: a drag is drawn no more often than the finger moves.
+pub fn swipe_samples_every(p: &Value, step: Duration) -> Result<Vec<Sample>, String> {
     let from = Point::new(need_f64(p, "x1")?, need_f64(p, "y1")?);
     let to = Point::new(need_f64(p, "x2")?, need_f64(p, "y2")?);
     let duration = Duration::from_millis(opt_u64(p, "duration_ms").unwrap_or(300));
     let settle = p.get("settle").and_then(Value::as_bool).unwrap_or(false);
-    let step = Duration::from_millis(17);
     Ok(match swipe_return(p, duration)? {
         Some(back) => gesture::swipe_and_return(from, to, duration, back, step, settle),
         None => gesture::swipe(from, to, duration, step, settle),
@@ -1622,6 +1629,16 @@ mod tests {
         assert_eq!(reading_json(&r(0x1120_0407, "true"))["value"], json!(true));
         assert_eq!(reading_json(&r(0x1141_0a01, "2,0"))["value"], json!([2, 0]));
         assert_eq!(reading_json(&r(0x1110_0101, "Toy Car"))["value"], json!("Toy Car"));
+    }
+
+    #[test]
+    fn a_swipe_moves_as_often_as_asked_and_takes_the_same_time() {
+        let p = json!({"x1": 0, "y1": 0, "x2": 0, "y2": 100, "duration_ms": 400});
+        let moves = |samples: &[Sample]| samples.iter().filter(|s| s.phase == Phase::Move).count();
+        assert_eq!(moves(&swipe_samples(&p).expect("a swipe")), 24);
+        let fast = swipe_samples_every(&p, Duration::from_millis(8)).expect("a swipe");
+        let took: Duration = fast.iter().filter(|s| s.phase == Phase::Move).map(|s| s.delay).sum();
+        assert_eq!((moves(&fast), took), (50, Duration::from_millis(400)));
     }
 
     #[test]
