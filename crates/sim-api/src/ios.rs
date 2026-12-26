@@ -144,6 +144,14 @@ fn simee_proxy_set(device: &Device) -> Result<bool, String> {
     Ok(sim_netshape::is_simee_proxy(&out.stdout))
 }
 
+/// `trust` chooses how an Android image takes the CA; a simulator's keychain always takes it.
+fn refuse_trust(p: &Value) -> Result<(), String> {
+    match p.get("trust") {
+        None | Some(Value::Null) => Ok(()),
+        Some(_) => Err("`trust` is for Android images: on an iOS simulator simee puts the CA in the keychain itself, so omit it".into()),
+    }
+}
+
 /// The device's trust store, where trustd keeps the roots a user (or `simctl keychain
 /// add-root-cert`) added: one row per certificate, keyed by its SHA-256.
 fn trust_store(device: &Device) -> std::path::PathBuf {
@@ -157,6 +165,7 @@ fn trust_store(device: &Device) -> std::path::PathBuf {
 /// before.
 fn inspect_on(d: &Device, p: &Value) -> Result<Value, String> {
     let limit = crate::inspect::body_limit(p)?;
+    refuse_trust(p)?;
     #[cfg(not(feature = "inspect"))]
     {
         let _ = (d, limit);
@@ -7639,6 +7648,12 @@ mod tests {
         assert!(super::replaces_shot(&(0, png, Deg0), &(0, png, Deg90)), "another turn");
         assert!(!super::replaces_shot(&(0, png, Deg0), &(0, half, Deg0)));
         assert!(!super::replaces_shot(&(1, half, Deg0), &(0, half, Deg0)), "the other screen's");
+    }
+
+    #[test]
+    fn inspecting_a_simulator_refuses_androids_trust() {
+        assert_eq!(refuse_trust(&json!({"on": true, "trust": null})), Ok(()));
+        assert!(refuse_trust(&json!({"on": true, "trust": "manual"})).is_err_and(|e| e.contains("Android") && e.contains("omit")));
     }
 
     #[test]

@@ -157,7 +157,7 @@ const DEFS: &[(&str, &str)] = &[
             bytes_up: number, bytes_down: number, millis: number, status?: number, scheme?: string, path?: string, url?: string,
             protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
             response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
-            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string,
+            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string, replay_of?: number,
             ws_frames?: [@ws_frame], ws_dropped?: number, ws_open?: boolean, ws_next?: number}"#),
     // A request or response body HTTPS inspection kept (#182): `data` is UTF-8 text or base64.
     ("body", r#"{content_type?: string, size: number, truncated: boolean, encoding: "utf8"|"base64", data: string, decoded?: string}"#),
@@ -1346,13 +1346,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("network_release", r#"{released: string, breakpoint: string, stage: "request"|"response", edited: boolean, held_ms: number}"#),
     (
         "network_replay",
-        "{flow: number, method: string, url: string, protocol: string, status: number|null, status_text: string|null, outcome: string,
+        "{flow: number, new_flow: number|null, method: string, url: string, protocol: string, status: number|null, status_text: string|null, outcome: string,
             error: string|null, millis: number, ttfb_ms: number|null, request_body_size: number, response_headers: [[string]],
             response_body_size: number|null, content_type: string|null, response_body: @body|null, trailers_dropped: number}",
     ),
     (
         "network_inspect",
-        r#"{inspecting: boolean, proxy_port?: number, guest_proxy?: string, ca?: {subject: string, sha256: string, not_after: number,
+        r#"{inspecting: boolean, proxy_port?: number, guest_proxy?: string, ca?: {label: string, subject: string, sha256: string, not_after: number,
             certificate: string}, trust?: string, trust_note?: string, body_limit?: number, was_inspecting?: boolean,
             ca_removed?: boolean, proxy_cleared?: boolean, recovered?: boolean, note?: string}"#,
     ),
@@ -1620,7 +1620,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("network_env", "{*: string}"),
     ("console", "[string]"),
     ("battery", "{level: number, ac: boolean, status: string, health: string, present: boolean}"),
-    ("cellular", "{voice: string|null, data: string|null}"),
+    ("cellular", "{voice: string|null, data: string|null, rssi?: number}"),
     ("phone_call", r#"[{direction: "inbound"|"outbound", number: string, state: string}]"#),
     (
         "audio_event",
