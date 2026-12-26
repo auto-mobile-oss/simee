@@ -113,7 +113,8 @@ check "the plan names the jobs ci-ok needs" "$([[ $needs == "$rows" ]] && echo o
 p=$(MEK_JOBS=checks,linux-lint plan pull_request "" "$mac")
 expect "MEK_JOBS plans checks out on a pull request" "$p" checks false
 expect "a job mek-route waits for may be skipped" "$p" linux-lint false
-expect "mek-route is planned then" "$p" mek-route true
+expect "mek-route itself is judged by --verify, not by the plan" "$p" mek-route false
+expect "so are its jobs with MEK_JOBS empty: it may have been set when mek-route ran" "$(plan pull_request "" "$mac")" linux-lint false
 expect "another scoped job mek owns stays planned" "$(MEK_JOBS=linux plan pull_request "" "$mac")" linux true
 expect "mek-route is not planned with MEK_JOBS empty" "$(plan pull_request "" "$mac")" mek-route false
 expect "a push plans the jobs mek-route waits for" "$(MEK_JOBS=linux-lint plan push "" "$mac")" linux-lint true

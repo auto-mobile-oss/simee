@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Should emu on Apple silicon load simee's gfxstream build by default (#2102)? One command: Google's
+# Is simee's gfxstream build right as emu's default on Apple silicon (#2102; it is since 2026-12-26)? One command: Google's
 # SDK prebuilt renderer against the fork's build, same AVDs, host and day, arms interleaved.
 #
 #   scripts/bench/renderer-default.sh --fork PATH [--google LIB64] [--api "30 33 35 36"] [--burn N]
@@ -8,7 +8,7 @@
 # --fork PATH     our build: a release's gfxstream-backend-<tag>-macos-arm64.tar.gz, or a directory
 #                 holding lib64/libgfxstream_backend.dylib (an unpacked archive, or
 #                 <sdk>/simee/renderer-fork/<tag>)
-# --google LIB64  Google's (default: the one emu loads by itself, the newer of the SDK's
+# --google LIB64  Google's (default: the one emu loads with SIMEE_RENDERER_SOURCE=prebuilt, the newer of the SDK's
 #                 emulator/lib64 and <sdk>/simee/renderer/current/lib64)
 # --api LEVELS    default 30, 33 and 36, which the answer needs, and 35, where emu picks KosmicKrisp
 #                 instead of MoltenVK, when its image is installed

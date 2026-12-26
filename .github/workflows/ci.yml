@@ -1891,8 +1891,9 @@ jobs:
           printf '%s\n' "$PLAN_JSON" >"$RUNNER_TEMP/plan.json"
           "$RUNNER_TEMP/ci-verdict/ci-verdict" result --plan "$RUNNER_TEMP/plan.json" --needs "$RUNNER_TEMP/needs.json" | tee -a "$GITHUB_STEP_SUMMARY"
       # A job `mek-route` waits for is skipped when mek passed it. The plan can't know that, so this fails a skip
-      # that mek-route didn't list (scripts/ci/mek-route.sh --verify).
-      - if: always() && github.event_name == 'pull_request' && env.MEK_JOBS != ''
+      # that mek-route didn't list (scripts/ci/mek-route.sh --verify). With MEK_JOBS empty too: a run may have read
+      # another value of it before.
+      - if: always() && github.event_name == 'pull_request'
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: bash scripts/ci/mek-route.sh --verify

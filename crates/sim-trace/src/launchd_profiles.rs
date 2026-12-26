@@ -17,7 +17,7 @@
 
 /// The iOS backend's profile names (`sim-api`'s `ios::PROFILES`, which a test keeps equal), so the
 /// Android backend can say a name it doesn't have is iOS-only.
-pub const IOS_PROFILES: &[&str] = &["slim", "automobile"];
+pub const IOS_PROFILES: &[&str] = &["slim", "slim-wallpaper", "automobile"];
 
 /// One launchd job a profile turns off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +152,16 @@ pub const fn check(jobs: &[Job], kept: &[Kept]) -> Result<(), Rejected> {
     Ok(())
 }
 
+/// Whether the executable at `path` is a wallpaper's poster extension (`EmojiPosterExtension`,
+/// `UnityPoster`, `PhotosPosterProvider`, ...), one of those PosterBoard starts to draw its gallery
+/// and leaves running (15 or 16 on an iPhone with iOS 27.2). PosterBoard itself, `postersyncd` and
+/// an installed app's own extension aren't.
+pub fn is_poster_extension(path: &str) -> bool {
+    let mut parts = path.rsplit('/');
+    let (Some(program), Some(bundle)) = (parts.next(), parts.next()) else { return false };
+    program.contains("Poster") && bundle.ends_with(".appex") && path.contains("/RuntimeRoot/")
+}
+
 /// The labels of `jobs`, in order: the list a profile disables. `N` is `jobs.len()`.
 pub const fn labels<const N: usize>(jobs: &[Job]) -> [&'static str; N] {
     assert!(jobs.len() == N, "N is the table's length");
@@ -168,6 +178,7 @@ const _: () = assert!(
     check(SLIM, KEPT).is_ok() && check(SLIM, SLIM_KEPT).is_ok(),
     "the slim table fails its check: cargo test -p simee-core launchd_profiles says why"
 );
+const _: () = assert!(same(SLIM[0].label, "com.apple.PosterBoard"), "SLIM_WALLPAPER is SLIM without its first job, PosterBoard");
 const _: () =
     assert!(check(AUTOMOBILE, KEPT).is_ok(), "the automobile table fails its check: cargo test -p simee-core launchd_profiles says why");
 
@@ -504,6 +515,14 @@ pub const KEPT: &[Kept] = &[
     Kept { label: "com.apple.identityservicesd", needed_by: "kept on purpose with the app-flow daemons (docs/farm.md)" },
 ];
 
+/// The `slim-wallpaper` profile: [`SLIM`] with PosterBoard left on, so the home and lock screens
+/// have their wallpaper (#2736). `sim-api` stops the poster extensions once the device settles
+/// ([`is_poster_extension`]); docs/farm.md has what that costs.
+pub const SLIM_WALLPAPER: &[Job] = match SLIM.split_first() {
+    Some((_, rest)) => rest,
+    None => SLIM,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -609,6 +628,38 @@ mod tests {
         let labels: [&str; SLIM.len()] = labels(SLIM);
         assert!(labels.iter().zip(SLIM).all(|(l, j)| *l == j.label));
         assert_eq!((labels[0], labels[78]), ("com.apple.PosterBoard", "com.apple.ScreenTimeSettingsAgent"));
+    }
+
+    #[test]
+    fn slim_wallpaper_is_slim_with_posterboard_on() {
+        let with: [&str; SLIM.len()] = labels(SLIM);
+        let without: [&str; SLIM_WALLPAPER.len()] = labels(SLIM_WALLPAPER);
+        assert_eq!(with[1..], without);
+        assert!(!without.contains(&"com.apple.PosterBoard"));
+        assert_eq!(check(SLIM_WALLPAPER, KEPT), Ok(()));
+    }
+
+    #[test]
+    fn only_the_runtimes_poster_extensions_are_poster_extensions() {
+        // Paths as iOS 27.2 ran them.
+        let root = "/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot";
+        for yes in [
+            "/Applications/EmojiPoster.app/Extensions/EmojiPosterExtension.appex/EmojiPosterExtension",
+            "/Applications/UnityPosterApp.app/Extensions/Unity2025Poster.appex/Unity2025Poster",
+            "/System/Library/ExtensionKit/Extensions/PhotosPosterProvider.appex/PhotosPosterProvider",
+            "/System/Library/PrivateFrameworks/AmbientUI.framework/PlugIns/InfographPoster.appex/InfographPoster",
+        ] {
+            assert!(is_poster_extension(&format!("{root}{yes}")), "{yes}");
+        }
+        for no in [
+            "/Applications/PosterBoard.app/PosterBoard",
+            "/System/Library/Frameworks/Contacts.framework/Support/postersyncd",
+            "/System/Library/CoreServices/SpringBoard.app/SpringBoard",
+        ] {
+            assert!(!is_poster_extension(&format!("{root}{no}")), "{no}");
+        }
+        assert!(!is_poster_extension("/data/Containers/Bundle/Application/1/My.app/PlugIns/MyPoster.appex/MyPoster"), "an app's own");
+        assert!(!is_poster_extension("Poster") && !is_poster_extension(""));
     }
 
     #[test]
