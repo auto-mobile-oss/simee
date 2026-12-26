@@ -70,6 +70,25 @@ Timeouts and TLS failures are [mock rules](api.md#mock-rules-network_mock).
 - **Kernel shaping:** `scripts/pf-shape.sh` (needs sudo) adds pf/dummynet pipes for the shaper's
   source-port range, for exact queuing and packet loss.
 
+**What `loss_pct` means.** It isn't the same thing on every path, and on iOS it isn't packet loss:
+
+| Path | `loss_pct: 5` |
+|---|---|
+| iOS, socket shaper (`inject`), TCP | TCP hides loss by sending again, so the app sees time, not errors: each new connection has a 5% chance of waiting 1 s longer (then again 2 s, 4 s and so on; it times out after 6 waits, which takes a high `loss_pct`), and each read or write a 5% chance of stalling 200 ms plus `latency_ms`. A congested link's shrinking window, and so its falling throughput, isn't modeled. |
+| iOS, socket shaper, UDP and QUIC | 5% of datagrams are dropped (a batch sent in one call goes as a whole). |
+| iOS, shaping proxy (`proxy`) | 5% of new connections stall for 10 s and are closed; the rest are unharmed. |
+| Android, simee's `emu` | 5% of the guest's packets are dropped, each way. |
+
+For real packet loss under an iOS app's TCP, use the kernel path (`scripts/pf-shape.sh`).
+
+**What `latency_ms` costs.** The shaper charges a round trip for the connect and for each turn from
+sending to receiving. HTTP/2 can take more turns than its requests need (control frames sent while a
+response arrives), so it can come out slower than the same latency on a real link.
+
+**Offline.** With the socket shaper an app sees what airplane mode shows it: no network path, and
+`URLSession` failing with -1009. A rule that takes one host offline leaves the path up, so calls to
+that host fail as unreachable instead (-1004 in the coverage runs).
+
 Measured coverage and limits: [docs/research/network-shaping.md](research/network-shaping.md).
 
 ## iOS audio (no driver)
