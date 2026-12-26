@@ -274,12 +274,13 @@
         @ObservationIgnored private lazy var platformDriver: PrototypePlatformDriver = {
             let driver = PrototypePlatformDriver(registry: platformRegistry, clock: clock)
             driver.realtime = realtimeModule
-            driver.onComplete = { [weak self] id, result, duration in
+            driver.onComplete = { [weak self] id, result, duration, simulated in
                 self?.apply(activity: false) { $0.completePlatformCall(
                     id,
                     result,
                     durationMs: duration,
-                    atMs: self?.clock.nowMilliseconds ?? 0
+                    atMs: self?.clock.nowMilliseconds ?? 0,
+                    simulated: simulated
                 ) }
             }
             driver.onState = { [weak self] snapshot in self?.updatePlatformState(snapshot) }
@@ -398,7 +399,7 @@
         }()
 
         /// What the runtime can do because it owns channels.
-        var realtimeCapabilities: [String] { realtimeConfig == nil ? [] : PrototypeRealtimeConfig.capabilities }
+        var realtimeCapabilities: [String] { realtimeConfig == nil ? [] : platformRegistry.realtimeCapabilities() }
 
         @ObservationIgnored private let clock: PrototypeClock
 

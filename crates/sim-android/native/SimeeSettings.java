@@ -2403,6 +2403,8 @@ public final class SimeeSettings {
             if (shot == null) {
                 return error("failed", "the guest gave no picture of display " + req.getInt("display"));
             }
+            // Where a display draws nothing its pixels are clear black; `screencap`'s are black.
+            shot.setHasAlpha(false);
             ByteArrayOutputStream png = new ByteArrayOutputStream();
             shot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, png);
             JSONObject out = new JSONObject();

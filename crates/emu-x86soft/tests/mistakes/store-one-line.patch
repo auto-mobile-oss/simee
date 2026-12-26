@@ -1,6 +1,7 @@
 Found by: coherence smc_over_the_edge_of_a_line
 Found by: invalidate whatever_is_invalidated_no_stale_block_runs
 Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
+Found by: pressure with_too_little_memory_every_page_is_its_own
 
 --- a/crates/emu-x86cache/src/cache.rs
 +++ b/crates/emu-x86cache/src/cache.rs
