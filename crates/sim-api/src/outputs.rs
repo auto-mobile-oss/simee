@@ -1310,7 +1310,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "network_shape",
         r#"{profile: @shape, proxy_port: number|null, injected: boolean, inject_mode: "none"|"launchd"|"boot", boot_injected?: boolean,
             reboot_required?: boolean, profile_path?: string,
-            commands?: [string], fail?: @net_fail, dns_flushed?: boolean}"#,
+            commands?: [string], fail?: @net_fail, dns_flushed?: boolean, warnings?: [string]}"#,
     ),
     (
         "network_state",

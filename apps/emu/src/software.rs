@@ -14,7 +14,7 @@ use anyhow::Result;
 use emu_vmm::hv::x86::{CPU_VAR, Cpu, Engine};
 use emu_vmm::soft::Accel;
 
-use crate::{args, console, display_server, instance};
+use crate::{args, console, display_server, fold, instance};
 
 /// Names the board, `native` or `qemu`; unset, KVM decides.
 const BOARD_VAR: &str = "EMU_X86_BOARD";
@@ -216,8 +216,16 @@ fn with_qemu_hint(failure: &str, named: Option<&str>) -> String {
 
 /// Runs the guest on simee's own board, on `cpu`, until it powers off, faults or is stopped, booting it again
 /// when it resets; the exit code.
-fn run_own(inst: &instance::Instance, opts: &args::Opts, cpu: Cpu, launched: std::time::Instant, stop: &Arc<AtomicBool>) -> Result<i32> {
+fn run_own(
+    inst: &instance::Instance,
+    opts: &args::Opts,
+    cpu: Cpu,
+    launched: std::time::Instant,
+    stop: &Arc<AtomicBool>,
+    fold: Option<&Arc<fold::Foldable>>,
+) -> Result<i32> {
     let mut cfg = inst.x86_config(opts, launched, cpu)?;
+    fold::announce_at_boot(&mut cfg.on_guest_event, fold);
     if opts.quit_after_boot.is_some() {
         let stopping = stop.clone();
         crate::quit_after_boot::start(inst.booted.clone(), stop.clone(), move || emu_vmm::request_stop(&stopping))?;
@@ -248,6 +256,7 @@ fn run_own(inst: &instance::Instance, opts: &args::Opts, cpu: Cpu, launched: std
                 }
                 inst.booted.store(false, Ordering::Release);
                 cfg = inst.x86_config(opts, launched, cpu)?;
+                fold::announce_at_boot(&mut cfg.on_guest_event, fold);
             }
             emu_vmm::StopReason::Fault(msg) => {
                 eprintln!("emu: guest fault: {}", fault_text(msg, cpu, named.as_deref()));
@@ -443,6 +452,8 @@ pub fn boot(
     }
 
     let stop = Arc::new(AtomicBool::new(false));
+    // A foldable, once there is one: it resets a size it forced before the guest stops.
+    let foldable: Arc<std::sync::OnceLock<Arc<fold::Foldable>>> = Arc::default();
     let held = Arc::new(crate::Held::default());
     // simee's own board's; QEMU has a limit of its own.
     if let Board::Own(cpu) = board {
@@ -450,12 +461,19 @@ pub fn boot(
     }
     {
         let stop = stop.clone();
+        let foldable = foldable.clone();
         let held = held.clone();
         std::thread::Builder::new().name("stop-watch".into()).spawn(move || {
-            // QEMU gets 10 s to quit (`emu_vmm::soft`); don't outlive that by much, and a second
-            // signal exits at once.
+            // QEMU gets 10 s to quit (`emu_vmm::soft`); don't outlive that by much. A second
+            // signal exits at once, except while a foldable's forced size is reset (4 s at most).
             let limit = std::time::Duration::from_secs(15);
-            let Some((sig, forced)) = crate::on_signal::watch(&signals, limit, || emu_vmm::request_stop(&stop)) else { return };
+            let stopping = || {
+                if let Some(f) = foldable.get() {
+                    f.release();
+                }
+                emu_vmm::request_stop(&stop);
+            };
+            let Some((sig, forced)) = crate::on_signal::watch(&signals, limit, stopping) else { return };
             match forced {
                 crate::on_signal::Forced::Second(_) => eprintln!("emu: a second signal: exiting without finishing the shutdown"),
                 crate::on_signal::Forced::Overrun => eprintln!("emu: shutdown took over 15 s; exiting"),
@@ -486,6 +504,10 @@ pub fn boot(
             );
         }
     });
+    let fold = fold::for_avd(&avd, inst.sensors.clone(), inst.display.clone(), console_port).map(Arc::new);
+    if let Some(f) = &fold {
+        let _ = foldable.set(f.clone());
+    }
     console::serve(
         inst.console_port,
         console::ConsoleInfo {
@@ -510,8 +532,7 @@ pub fn boot(
             audio_tee: crate::console::audio_tee(&avd.dir, &inst.audio_tap),
             mic: std::sync::Arc::new(emu_vmm::audio::mic::Mic::new(inst.audio_inject.clone())),
             ble: inst.ble.clone(),
-            // Foldable postures aren't wired in software mode yet.
-            fold: None,
+            fold: fold.clone(),
             // Always `None` here (neither x86 board has a balloon): `memory` reports the host's side,
             // and `memory target` says there is no balloon device.
             balloon: inst.balloon.clone(),
@@ -549,15 +570,19 @@ pub fn boot(
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{} (adb port {adb_port})", avd.name, inst.console_port);
     let code = match board {
-        Board::Own(cpu) => run_own(&inst, opts, cpu, launched, &stop)?,
-        Board::Qemu(qemu, accel, _) => match emu_vmm::soft::run(inst.soft_config(opts, qemu, accel, held.qemu_pid.clone())?, stop)? {
-            // 130 or 143 when a signal stopped it.
-            emu_vmm::soft::Exit::PowerOff | emu_vmm::soft::Exit::Stopped => crate::on_signal::stopped_code(),
-            emu_vmm::soft::Exit::Failed(why) => {
-                eprintln!("emu: {why}");
-                1
+        Board::Own(cpu) => run_own(&inst, opts, cpu, launched, &stop, fold.as_ref())?,
+        Board::Qemu(qemu, accel, _) => {
+            let mut cfg = inst.soft_config(opts, qemu, accel, held.qemu_pid.clone())?;
+            fold::announce_at_boot(&mut cfg.on_guest_event, fold.as_ref());
+            match emu_vmm::soft::run(cfg, stop)? {
+                // 130 or 143 when a signal stopped it.
+                emu_vmm::soft::Exit::PowerOff | emu_vmm::soft::Exit::Stopped => crate::on_signal::stopped_code(),
+                emu_vmm::soft::Exit::Failed(why) => {
+                    eprintln!("emu: {why}");
+                    1
+                }
             }
-        },
+        }
     };
     crate::exit_after_stop(code, &mut crate::Shutdown { inst: &inst, held: &held, avd_dir: &avd.dir, display, verbose: opts.verbose })
 }
