@@ -106,31 +106,24 @@ final class PrototypeLibraryStore {
             }
             // The SavedLayout reader intentionally permits placeholders for the MCP template.
             // Library presentations additionally require every authored image/font reference.
+            func group(_ group: PrototypeBundleGroup) -> [PrototypeBundleID: PrototypeBundleAsset] {
+                Dictionary(uniqueKeysWithValues: layout.assets.values
+                    .filter { PrototypeBundleGroup(type: $0.mediaType) == group }
+                    .map { (PrototypeBundleID($0.id), PrototypeBundleAsset(mediaType: $0.mediaType, bytes: $0.data)) })
+            }
+            let bundle = PrototypeBundle(
+                spec: layout.specData, assets: group(.assets), fonts: group(.fonts), requires: entry.requires,
+                media: group(.media)
+            )
             do {
-                _ = try PrototypeBundle.canonicalFiles(.init(
-                    spec: layout.specData,
-                    assets: { id in
-                        layout.assets[id].map { PrototypeBundleAsset(mediaType: $0.mediaType, bytes: $0.data) }
-                    },
-                    fonts: { id in
-                        layout.assets[id].map { PrototypeBundleAsset(mediaType: $0.mediaType, bytes: $0.data) }
-                    }
-                ))
+                _ = try PrototypeBundle.canonicalFiles(.init(bundle))
             } catch let failure as PrototypeBundleFailure {
                 throw PrototypeLibraryFailure(path: failure.path ?? "manifest.json", message: failure.code.rawValue)
             } catch { throw PrototypeLibraryFailure(path: "manifest.json", message: error.localizedDescription) }
             return PrototypeLibraryContent(
-                bundle: PrototypeBundle(
-                    spec: layout.specData,
-                    assets: Dictionary(uniqueKeysWithValues: layout.assets.values.filter { !$0.isFont }.map {
-                        (PrototypeBundleID($0.id), PrototypeBundleAsset(mediaType: $0.mediaType, bytes: $0.data))
-                    }),
-                    fonts: Dictionary(uniqueKeysWithValues: layout.assets.values.filter(\.isFont).map {
-                        (PrototypeBundleID($0.id), PrototypeBundleAsset(mediaType: $0.mediaType, bytes: $0.data))
-                    }), requires: entry.requires
-                ),
+                bundle: bundle,
                 assets: PrototypeAssets(
-                    images: layout.assets.filter { !$0.value.isFont }.mapValues(\.data),
+                    images: layout.assets.filter { !$0.value.isFont && !$0.value.isMedia }.mapValues(\.data),
                     fonts: layout.assets.filter { $0.value.isFont }.mapValues(\.data)
                 ), entry: entry
             )
@@ -246,10 +239,7 @@ final class PrototypeLibraryStore {
         let id = libraryId()
         let destination = try directory(id)
         try validate(bundle.spec)
-        let canonical = try PrototypeBundle.canonicalFiles(.init(
-            spec: bundle.spec, assets: { bundle.assets[PrototypeBundleID($0)] },
-            fonts: { bundle.fonts[PrototypeBundleID($0)] }
-        ), requires: bundle.requires)
+        let canonical = try PrototypeBundle.canonicalFiles(.init(bundle), requires: bundle.requires)
         let entry = PrototypeLibraryEntry(
             libraryId: id, label: label, importedAt: clock.nowMilliseconds, lastOpenedAt: clock.nowMilliseconds,
             source: source, specSha256: bundle.specSha256, requires: bundle.requires, pinned: false
@@ -263,7 +253,9 @@ final class PrototypeLibraryStore {
         manifest.removeValue(forKey: "bundleFormatVersion")
         manifest.removeValue(forKey: "specSha256")
         manifest.removeValue(forKey: "requires")
-        manifest["formatVersion"] = .number(Double(PrototypeSavedLayout.formatVersion))
+        manifest["formatVersion"] = .number(Double(
+            bundle.media.isEmpty ? PrototypeSavedLayout.formatVersion : PrototypeSavedLayout.mediaFormatVersion
+        ))
         manifest["specFile"] = .string("spec.json")
         var output = canonical.filter { $0.0 != "bundle.json" }
         try output.append(("manifest.json", JSONEncoder().encode(manifest)))
@@ -280,7 +272,9 @@ final class PrototypeLibraryStore {
         let stage = try files.makeStagingDirectory(parent: root, mode: 0o700)
         do {
             try files.excludeFromBackup(stage)
-            for folder in ["assets", "fonts"] { try files.mkdir(stage.appendingPathComponent(folder), mode: 0o700) }
+            for folder in ["assets", "fonts"] + (bundle.media.isEmpty ? [] : ["media"]) {
+                try files.mkdir(stage.appendingPathComponent(folder), mode: 0o700)
+            }
             for (path, data) in output {
                 try files.writeExclusiveNoFollow(
                     stage.appendingPathComponent(path),
@@ -327,8 +321,10 @@ final class PrototypeLibraryStore {
         throws
     {
         do {
-            try PrototypeSpecStrictValidator.validate(data: bytes, library: true)
-            let (value, _) = try PrototypeContractValidator.inspect(data: PrototypeStrictJSON.prepare(bytes))
+            let value = try PrototypeLimits.withLargeBudget {
+                try PrototypeSpecStrictValidator.validate(data: bytes, library: true)
+                return try PrototypeContractValidator.inspect(data: PrototypeStrictJSON.prepare(bytes)).0
+            }
             let missing = PrototypeStrictCapabilities.required(value.objectFields ?? [:])
                 .subtracting(supportedCapabilities ?? self.supportedCapabilities).sorted()
             if !missing.isEmpty { throw PrototypeLibraryImportFailure.needsNewerViewer(missing: missing) }

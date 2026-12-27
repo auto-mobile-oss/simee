@@ -521,6 +521,7 @@ class CtrlProxy : AccessibilityService() {
           prototypeController.clearStoredValues(id, keepSessionValues = true)
         else purgePrototypeSecureStorage(id) + prototypeStorage.clear(id)
       },
+      media = { prototypeMediaUploadController.media(it) },
     )
   }
   internal val prototypeAssetController by lazy {
