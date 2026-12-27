@@ -77,11 +77,13 @@ pub(super) fn launch(
     Ok(json!({"pid": pid, "prototype": handshake.to_json(port, &token)}))
 }
 
-/// Tells `prototype` how to reach the agent [`launch`] answered with.
-pub(super) fn remember(udid: &str, bundle: &str, launched: &Value) {
+/// Tells `prototype` how to reach the agent [`launch`] answered with; `data` is the device's data directory.
+pub(super) fn remember(udid: &str, data: &Path, bundle: &str, launched: &Value) {
     let agent = &launched["prototype"];
     if let (Some(port), Some(token)) = (agent["port"].as_u64().and_then(|p| u16::try_from(p).ok()), agent["token"].as_str()) {
-        crate::prototype::launched(udid, crate::prototype::Launched { bundle: bundle.to_owned(), port, token: token.to_owned() });
+        let container = crate::db::find_container(&data.join("Containers/Data/Application"), bundle);
+        let app = crate::prototype::Launched { bundle: bundle.to_owned(), port, token: token.to_owned(), container };
+        crate::prototype::launched(udid, app);
     }
 }
 

@@ -348,6 +348,7 @@ fn modal_name(kind: &str) -> Option<&'static str> {
         "bottomSheet" => "Sheet",
         "dialog" => "Dialog",
         "menu" => "Menu",
+        "popover" => "Popover",
         "snackbar" => "Snackbar",
         _ => return None,
     })
@@ -822,7 +823,7 @@ impl Keys {
                 self.object(node, "confirm", Self::part);
                 self.object(node, "dismiss", Self::part);
             }
-            "menu" => self.list(node, "items", Self::part),
+            "menu" | "contextMenu" => self.list(node, "items", Self::part),
             "snackbar" => self.object(node, "action", Self::part),
             "map" => self.list(node, "onMarkerTap", Self::action),
             "webView" => {
