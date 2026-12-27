@@ -156,11 +156,11 @@ impl Hypervisor {
 /// What an Android guest's machine asks for besides.
 #[cfg(hv_kvm_x86)]
 impl Hypervisor {
-    /// Lets `clock` drive the vCPUs' time. Elsewhere than on KVM it stays unbound, and its commands say so.
+    /// Lets `clock` drive the vCPUs' time. Elsewhere than on KVM it stays unbound, its commands say so, and a guest only sleeps in it.
     pub fn use_clock(&self, clock: &Arc<GuestClock>) {
         match self {
             Hypervisor::Kvm(hv) => hv.use_clock(clock),
-            Hypervisor::Soft(_) => {}
+            Hypervisor::Soft(hv) => hv.use_clock(clock),
             #[cfg(test)]
             Hypervisor::Stub(_) => {}
         }

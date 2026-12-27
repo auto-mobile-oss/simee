@@ -290,12 +290,29 @@ fn unmodified_with(avd: &Avd, opts: &Opts, timeouts: Option<&str>) -> anyhow::Re
 }
 
 /// Whether Android may sleep on this boot (`emu_avd::suspend`): on Hypervisor.framework, whose backend answers the guest's suspend, and on
-/// simee's own x86 board on Linux ([`Instance::prepare`] refuses QEMU's).
+/// simee's own x86 board on Linux ([`kept_awake`] is for QEMU's).
 fn may_suspend(avd: &Avd, opts: &Opts) -> std::result::Result<bool, String> {
     const X86_64: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
     const ARM64: bool = cfg!(target_os = "macos");
     let can = if avd.is_x86_64() { X86_64 } else { ARM64 };
     emu_avd::suspend::asked(opts.allow_suspend, avd.get(emu_avd::suspend::CONFIG_KEY), can)
+}
+
+/// `avd` without its wish to sleep, where the guest won't run on simee's own x86 board (`own_x86_board`): QEMU's has no suspend.
+/// `None` changes nothing. The flag can't be followed there and is an error.
+#[cfg(any(boots, soft))]
+pub fn kept_awake(avd: &Avd, opts: &Opts, own_x86_board: bool) -> std::result::Result<Option<Avd>, String> {
+    const WHY: &str = "a guest can sleep only on simee's own x86 board, and this boot uses QEMU's";
+    if !may_suspend(avd, opts)? || own_x86_board || !avd.is_x86_64() {
+        return Ok(None);
+    }
+    if opts.allow_suspend {
+        return Err(format!("{}: {WHY}", emu_avd::suspend::FLAG));
+    }
+    eprintln!("emu: {}=allow is left out: {WHY}", emu_avd::suspend::CONFIG_KEY);
+    let mut awake = avd.clone();
+    std::sync::Arc::make_mut(&mut awake.config).remove(emu_avd::suspend::CONFIG_KEY);
+    Ok(Some(awake))
 }
 
 #[cfg(boots)]
@@ -313,18 +330,8 @@ impl Instance {
     /// has it (`crate::software`).
     pub fn prepare(avd: &Avd, opts: &Opts, own_x86_board: bool) -> Result<Instance> {
         let unmodified = unmodified_image(avd, opts)?;
-        let mut awake = avd.clone();
-        let avd = if may_suspend(avd, opts).map_err(anyhow::Error::msg)? && avd.is_x86_64() && !own_x86_board {
-            const WHY: &str = "a guest can sleep only on simee's own x86 board, and this boot uses QEMU's";
-            if opts.allow_suspend {
-                bail!("{}: {WHY}", emu_avd::suspend::FLAG);
-            }
-            eprintln!("emu: {}=allow is left out: {WHY}", emu_avd::suspend::CONFIG_KEY);
-            std::sync::Arc::make_mut(&mut awake.config).remove(emu_avd::suspend::CONFIG_KEY);
-            &awake
-        } else {
-            avd
-        };
+        let awake = kept_awake(avd, opts, own_x86_board).map_err(anyhow::Error::msg)?;
+        let avd = awake.as_ref().unwrap_or(avd);
         let dir = emu_avd::state_dir(&avd.dir);
         emu_avd::private::private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let lock = if opts.read_only {
@@ -4481,6 +4488,24 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
             assert_eq!(property(&x86, opts), sleeps);
             assert_eq!(BootPlan::new(&x86, opts, None).cmdline.split(' ').any(|w| w == "no-kvmclock"), sleeps);
         }
+    }
+
+    #[cfg(any(boots, soft))]
+    #[test]
+    fn a_guest_on_qemus_board_is_kept_awake() {
+        let s = sdk("kept-awake");
+        let mut avd = s.env.load("x86").expect("load");
+        let flag = Opts { allow_suspend: true, ..Opts::default() };
+        let can = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        assert!(kept_awake(&avd, &Opts::default(), false).expect("not asked").is_none());
+        // Where no x86-64 guest may sleep the flag is refused for that.
+        assert!(kept_awake(&avd, &flag, false).expect_err("refused").contains(if can { "QEMU's" } else { "only on Linux" }));
+        assert_eq!(kept_awake(&avd, &flag, true).is_ok_and(|awake| awake.is_none()), can, "its own board");
+        std::sync::Arc::make_mut(&mut avd.config).insert("simee.suspend".into(), "allow".into());
+        assert!(kept_awake(&avd, &Opts::default(), true).expect("its own board").is_none());
+        let awake = kept_awake(&avd, &Opts::default(), false).expect("only the setting");
+        assert_eq!(awake.is_some(), can);
+        assert!(awake.is_none_or(|a| !BootPlan::new(&a, &Opts::default(), None).may_suspend));
     }
 
     #[test]
