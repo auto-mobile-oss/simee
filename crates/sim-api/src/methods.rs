@@ -1718,15 +1718,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "open_url",
-        "device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, backend?(auto|native|stock), set?",
-        "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\"",
+        "device, url, bundle_id?, secret?; iOS: route?(auto|app), accept_prompt?, backend?(auto|native|stock), set?",
+        "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\". \
+         secret: only its host is logged",
     ),
     (
         "install",
         "device, path | existing, if_changed?, reset_data?, backend?(auto|native|stock); Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, \
          allow_destructive_recovery?; iOS: set?",
         "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build \
-         ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. \
+         ({skipped, reason}); reset_data clears its data too. signing_sha256: the certificates it must have. \
          allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer",
     ),
     (
@@ -2053,9 +2054,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // A content provider's rows (#2476).
     (
         "content",
-        "device, action(query|insert|update|delete|call), uri, projection?, where?, sort?, values?, method?, arg?, extras?, user?, backend?(auto|native|stock)",
+        "device, action(query|insert|update|delete|call), uri, secret?, projection?, where?, sort?, values?, method?, arg?, extras?, user?, backend?(auto|native|stock)",
         "Query, insert into, update, delete from or call a content provider, for the system user or `user` (an id or current). \
-         uri is content://authority[/path]. query takes projection (a list of column names), \
+         uri is content://authority[/path]; secret as open_url's. query takes projection (a list of column names), \
          where (a SQL selection) and sort, and returns {columns, count, rows: [{column: string|null}]}: every value is a string \
          as `content` prints it (a blob is BLOB) and NULL is null; on stock, which reads the printed text, give projection when \
          a value may contain `, name=`, which without it reads as the next column (native keeps each row whole). insert takes values (name to string, number, boolean or null; a whole number past \
@@ -2479,9 +2480,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "intent",
-        "device, action | data | component, kind?(start|broadcast|service), type?, categories?, bundle_id?, extras?, flags?, user?, wait?, dry_run?, backend?(auto|native|stock)",
+        "device, action | data | component, secret?, kind?(start|broadcast|service), type?, categories?, bundle_id?, extras?, flags?, user?, wait?, dry_run?, backend?(auto|native|stock)",
         "Android: send an intent (`am start`, `am broadcast` or `am startservice`; default kind start). Give at least one of action, \
-         data or component; bundle_id restricts it to a package (`am -p`). extras is an object: a string, null, boolean, integer (int, or long past 32 \
+         data or component (secret: data as open_url's); bundle_id restricts it to a package (`am -p`). extras is an object: a string, null, boolean, integer (int, or long past 32 \
          bits), other number (float) or array of numbers or strings go by their JSON type (a string in an array can't safely hold a comma: `am` splits on it); {type, value} names one (string, null, \
          bool, int, long, float, uri, component, int_array, long_array, float_array, string_array, int_list, long_list, \
          float_list, string_list). flags are FLAG_ACTIVITY_*/FLAG_RECEIVER_* names or numbers; user is an id, current or all; \

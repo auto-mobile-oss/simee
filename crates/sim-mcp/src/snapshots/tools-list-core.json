@@ -1371,7 +1371,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\". Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, backend?(auto|native|stock), set?. Toolsets: core, apps.",
+      "description": "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\". secret: only its host is logged. Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, url, bundle_id?, secret?; iOS: route?(auto|app), accept_prompt?, backend?(auto|native|stock), set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "accept_prompt": {
@@ -1410,6 +1410,9 @@
             ],
             "type": "string"
           },
+          "secret": {
+            "type": "boolean"
+          },
           "set": {
             "type": "string"
           },
@@ -1436,7 +1439,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer. Acts on the device. Long-running: runs as a task. Needs the user's confirmation with `allow_destructive_recovery: true` (Android: it may uninstall the app with its data): an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, path | existing, if_changed?, reset_data?, backend?(auto|native|stock); Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, allow_destructive_recovery?; iOS: set?. Toolsets: core, apps.",
+      "description": "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build ({skipped, reason}); reset_data clears its data too. signing_sha256: the certificates it must have. allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer. Acts on the device. Long-running: runs as a task. Needs the user's confirmation with `allow_destructive_recovery: true`: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, path | existing, if_changed?, reset_data?, backend?(auto|native|stock); Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, allow_destructive_recovery?; iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "allow_destructive_recovery": {
