@@ -3,7 +3,8 @@
 
   An image can end in `*N`: N first boots, each from an AVD of its own, and nothing after them.
   plan   .github/x86-soft-images.txt as job outputs: a job a line, `<arm>[+<arm>...] <api>:<tag>[:<cores>x<MB>]...`
-         Arms: `soft`, what emu picks without KVM; `kvm`; `kvm@12`, KVM with 12% of a CPU for each vCPU and soft's timeouts
+         Arms: `soft`, what emu picks without KVM; `kvm`; `kvm@12`, KVM with 12% of a CPU for each vCPU and soft's timeouts;
+         `kvm~75`, KVM with SystemUI, and nothing else, stopped for 75% of its first minute (needs an image with `su`)
   run    one job, $RUN: each image from a fresh AVD, booted twice; a failed image once more from a new AVD
 """
 
@@ -31,7 +32,7 @@ def plan():
     jobs = [{"cpu": l[0], "images": [w for w in l[1:] if "=" not in w], "build": "".join(w[6:] for w in l if w.startswith("build=")), "name": re.sub(r"[^\w.-]", "-", l[0]) + "-" + re.sub(r"[^\w.-]", "-", l[1])} for l in lines]
     for n, j in enumerate(jobs):
         j["name"] += f"-{n}"
-    assert len({j["name"] for j in jobs}) == len(jobs) and all(re.fullmatch(r"soft|kvm(@\d+)?", a) for j in jobs for a in j["cpu"].split("+"))
+    assert len({j["name"] for j in jobs}) == len(jobs) and all(re.fullmatch(r"soft|kvm([@~]\d+)?", a) for j in jobs for a in j["cpu"].split("+"))
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         # `.github/x86-soft-images.build` names an earlier run whose emu these jobs take.
         build = HERE / "x86-soft-images.build"
@@ -88,6 +89,20 @@ def slow_down(pid, percent):
     return slowed
 
 
+def hold(percent, d):
+    """Stops SystemUI's process for `percent` of each 200 ms, for 60 s from when it is first there."""
+    off, on = percent * 2 / 1000, (100 - percent) * 2 / 1000
+    loop = (
+        'p=; while [ -z "$p" ]; do p=$(pidof com.android.systemui); done; echo pid $p at $(date +%T); e=$(($(date +%s)+60)); n=0; '
+        f"while [ $(date +%s) -lt $e ] && kill -STOP $p; do sleep {off:.3f}; kill -CONT $p; sleep {on:.3f}; n=$((n+1)); done; "
+        "kill -CONT $p; echo $n stops until $(date +%T)"
+    )
+    adb_bin = f'"$ANDROID_HOME/platform-tools/adb" -s emulator-{PORT} shell'
+    script = f'until {adb_bin} true; do sleep 0.1; done 2>/dev/null; exec {adb_bin} "$HOLD"'
+    with open(d / "held.txt", "wb") as f:
+        return subprocess.Popen(["bash", "-c", script], stdout=f, stderr=f, env={**os.environ, "HOLD": f"su 0 sh -c '{loop}'"}, start_new_session=True)
+
+
 def wake():
     """A watch turns its screen off after 10 s, and a picture of that is black."""
     adb("shell", "input keyevent KEYCODE_WAKEUP")
@@ -95,6 +110,7 @@ def wake():
 
 
 def boot(emu, arm, avd, once, d):
+    arm, _, held = arm.partition("~")
     cpu, _, percent = arm.partition("@")
     limit = LIMIT["soft" if percent else cpu]
     d.mkdir(parents=True)
@@ -111,6 +127,7 @@ def boot(emu, arm, avd, once, d):
     follow = f'while :; do timeout 1800 "$ANDROID_HOME/platform-tools/adb" -s emulator-{PORT} logcat -b all -v threadtime; sleep 2; done'
     with open(adb_cat, "wb") as f:
         reader = subprocess.Popen(["bash", "-c", follow], stdout=f, stderr=subprocess.DEVNULL, start_new_session=True)
+    holder = hold(int(held), d) if held else None
     slowed = 0
     while True:
         if percent and slowed < 4:
@@ -174,6 +191,11 @@ def boot(emu, arm, avd, once, d):
         (d / "host.txt").write_bytes(host.stdout)
         if m := re.search(r"VmHWM:\s+(\d+)", Path(f"/proc/{p.pid}/status").read_text() if p.poll() is None else ""):
             row["mib"] = int(m[1]) // 1024
+    if holder:
+        if holder.poll() is None:
+            os.killpg(holder.pid, signal.SIGKILL)
+        holder.wait()
+        row["note"] += " held: " + " ".join(text(d / "held.txt").split())[-120:]
     os.killpg(reader.pid, signal.SIGKILL)
     reader.wait()
     if p.poll() is None:
@@ -240,7 +262,7 @@ def run():
             os.environ.pop(name, None)
         if arm != "soft":
             os.environ["EMU_X86_BOARD"] = "native"
-        if "@" in arm:
+        if "@" in arm or ("~" in job["cpu"] and arm != "soft"):
             os.environ["EMU_TIMEOUT_MULTIPLIER"] = "10"
         subprocess.run(["sudo", "chmod", "0600" if arm == "soft" else "0666", "/dev/kvm"], check=True)
         if os.access("/dev/kvm", os.R_OK) == (arm == "soft"):
