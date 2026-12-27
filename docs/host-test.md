@@ -217,7 +217,7 @@ at build time, and a run with no `install` and no runtime says how to get one.
 start, and simee spares ART both. The jars it makes or reads out of an image hold their dex stored on a multiple of 4,
 the only place ART maps one from; any other is copied into memory first. The Mac runtime's boot jar comes compressed, so a
 copy like that is made once, under `<sdk>/simee/host-art/boot/<release>/` (about 11 MB). And beside each jar of the
-call's own dex simee writes a `.vdex` (`sim_core::vdex`), which tells ART not to check the file's checksum and structure
+call's own dex simee writes a `.dm` file holding a vdex (`sim_core::vdex`), which tells ART not to check the file's checksum and structure
 again. It says of every class that it isn't verified, so ART verifies each one when it is first used, as it does without the file. `tests`
 and `classpath` files a caller names get none. A framework read out of its image by an older simee keeps its unaligned jars: they work, only
 slower, until its directory under `<sdk>/simee/host-art/framework` is deleted. Compiling ahead with `dex2oat` isn't done yet: ART ignores compiled code once a

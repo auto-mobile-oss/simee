@@ -503,7 +503,7 @@ impl Ctx<'_> {
             let made = self.make_dex(&module, &found.work.0)?;
             // Made by this call in its own directory, so ART needn't check every byte of them at each start.
             for jar in std::iter::once(&made.tests).chain(&made.classpath) {
-                emu_hostart::mapped::trust(jar, found.build.isa).map_err(|e| e.to_string())?;
+                emu_hostart::mapped::trust(jar).map_err(|e| e.to_string())?;
             }
             emu_hostart::inputs::check(std::slice::from_ref(&made.tests)).map_err(|e| e.to_string())?;
             found.tests = vec![made.tests.clone()];

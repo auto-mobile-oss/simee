@@ -47,21 +47,18 @@ fn dexes<R: Read + Seek>(zip: &mut zip::ZipArchive<R>) -> std::io::Result<Option
     }
 }
 
-/// Writes the vdex of `jar`, a jar of dex this host just made, where a runtime of instruction set `isa`
-/// looks for it (`oat/<isa>/<name>.vdex` beside the jar). False, and no file, for a jar with no dex or with
-/// one this doesn't know, which ART then checks itself.
-pub fn trust(jar: &Path, isa: &str) -> Result<bool> {
-    let file = std::fs::File::open(jar).map_err(Error::io(jar))?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?;
+/// Writes the vdex of `jar`, a jar of dex this host just made, where ART looks for it: in `<name>.dm` beside
+/// the jar. False, and no file, for a jar with no dex or with one this doesn't know, which ART then checks itself.
+pub fn trust(jar: &Path) -> Result<bool> {
+    let bad = |e: zip::result::ZipError| Error::Setup(format!("{}: {e}", jar.display()));
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(jar).map_err(Error::io(jar))?).map_err(bad)?;
     let Some(dexes) = dexes(&mut zip).map_err(Error::io(jar))?.filter(|d| !d.is_empty()) else { return Ok(false) };
-    let dir = jar.with_file_name("oat").join(isa);
-    std::fs::create_dir_all(&dir).map_err(Error::io(&dir))?;
-    let out = dir.join(jar.file_name().unwrap_or_default()).with_extension("vdex");
-    if let Err(e) = std::fs::write(&out, vdex::unverified(&dexes)) {
-        // ART would believe what there is of it.
-        let _ = std::fs::remove_file(&out);
-        return Err(Error::io(&out)(e));
-    }
+    let mut dm = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    dm.start_file(vdex::IN_DM, stored()).map_err(bad)?;
+    dm.write_all(&vdex::unverified(&dexes)).map_err(Error::io(jar))?;
+    let out = jar.with_extension("dm");
+    // One cut short has no zip directory, so ART ignores it.
+    std::fs::write(&out, dm.finish().map_err(bad)?.get_ref()).map_err(Error::io(&out))?;
     Ok(true)
 }
 
@@ -132,8 +129,10 @@ mod tests {
         let (one, two) = (dex(2, 300), dex(1, 113));
         let path = dir.join("tests.jar");
         jar(&path, &[("a.txt", b"x"), ("classes2.dex", &two), ("classes.dex", &one), ("classes4.dex", &two)], stored());
-        assert!(trust(&path, "arm64").expect("written"));
-        let got = std::fs::read(dir.join("oat/arm64/tests.vdex")).expect("the vdex");
+        assert!(trust(&path).expect("written"));
+        let mut dm = zip::ZipArchive::new(std::fs::File::open(dir.join("tests.dm")).expect("dm")).expect("zip");
+        let mut got = Vec::new();
+        dm.by_name("primary.vdex").expect("the vdex").read_to_end(&mut got).expect("read");
         let mut z = zip::ZipArchive::new(std::fs::File::open(&path).expect("jar")).expect("zip");
         let mut crc = |n: &str| z.by_name(n).expect("entry").crc32();
         // ART stops at the first number that is missing.
@@ -142,13 +141,13 @@ mod tests {
 
         let none = dir.join("resources.jar");
         jar(&none, &[("a.txt", b"x")], stored());
-        assert!(!trust(&none, "arm64").expect("read"));
+        assert!(!trust(&none).expect("read"));
         let odd = dir.join("odd.jar");
         for bytes in [&[0; 200][..], b"dex\n"] {
             jar(&odd, &[("classes.dex", bytes)], stored());
-            assert!(!trust(&odd, "arm64").expect("read"), "left for ART to refuse");
+            assert!(!trust(&odd).expect("read"), "left for ART to refuse");
         }
-        assert!(!dir.join("oat/arm64/resources.vdex").exists() && !dir.join("oat/arm64/odd.vdex").exists());
+        assert!(!dir.join("resources.dm").exists() && !dir.join("odd.dm").exists());
     }
 
     #[test]

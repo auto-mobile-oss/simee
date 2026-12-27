@@ -1,7 +1,7 @@
 //! ART's `.vdex` file, written so the runtime trusts a jar's dex files as they are (#4718).
 //!
-//! `dex2oat` leaves a vdex beside a jar with what it found out about the classes in it. ART reads one
-//! with no `odex` too, and then skips two passes over every byte of the dex at each start: the
+//! `dex2oat` leaves a vdex with what it found out about the classes of a jar. ART takes one with no compiled
+//! code too, from a `<jar's name>.dm` beside the jar (a zip, [`IN_DM`] in it), and then skips two passes over every byte of the dex at each start: the
 //! structure check and the Adler-32 sum. The vdex here says nothing about any class (each is marked not
 //! verified), so ART verifies a class when it is first used, exactly as without the file. It takes no
 //! `dex2oat`, which the macOS runtime doesn't have, and a few bytes per class.
@@ -28,6 +28,10 @@ const SECTION: usize = 12;
 /// Checksums, dex files (none: they stay in the jar) and the verifier's data.
 const SECTIONS: usize = 3;
 const NOT_VERIFIED: u32 = u32::MAX;
+
+/// The vdex's name in a `.dm` file. The other place ART looks, `oat/<isa>/<name>.vdex`, won't do: seeing one it
+/// goes for the `odex` beside it first, and macOS's runtime aborts there, odex or not.
+pub const IN_DM: &str = "primary.vdex";
 
 /// How much of a dex file [`class_count`] reads.
 pub const HEAD: u64 = 112;

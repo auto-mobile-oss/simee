@@ -23,8 +23,6 @@ use std::path::{Path, PathBuf};
 pub struct Build {
     /// The release's name: its directory once installed, and the archive's one top directory.
     pub release: &'static str,
-    /// The instruction set, as ART names the directory of what it knows about a jar (`oat/<isa>/`).
-    pub isa: &'static str,
     /// The files, relative to its root, that a run needs; [`Build::dirs`] hold the rest.
     pub files: &'static [&'static str],
     /// The directories a run reads whole.
@@ -55,7 +53,6 @@ pub struct Build {
 /// boot image, libcore's jars, ICU and time zone data. About 92 MB of the 1.5 GB tarball.
 pub static LINUX_X86_64: Build = Build {
     release: "art-15.0.0-beta2",
-    isa: "x86_64",
     files: &[
         "bin/dalvikvm64",
         "apex/art_boot_images/javalib/x86_64/boot.art",
@@ -115,7 +112,6 @@ pub static LINUX_X86_64: Build = Build {
 /// `lib/` also holds each library's `.so` name as a link.
 pub static MACOS_ARM64: Build = Build {
     release: "art-16.0.0_r4-1",
-    isa: "arm64",
     files: &["bin/dalvikvm64", "framework/core-all.jar"],
     dirs: &["lib", "root", "LICENSES"],
     installed: "about 54 MB",
