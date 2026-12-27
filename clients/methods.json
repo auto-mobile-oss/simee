@@ -3280,6 +3280,51 @@
     },
     {
       "deprecated": null,
+      "description": "A device's performance samples as a feed, a long poll like failures_watch's: without a cursor it answers {cursor, samples: []} (where the feed stands now; `perf_series` has the past); with the cursor, the samples recorded after it, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor. Each sample is {t (Unix ms), values: {metric: number}}: the metrics recorded at that time, those of `metrics` (default frames.fps, frames.long, frames.still, cpu.pct, mem.footprint, energy.w and host.load_per_cpu; with app: that app's cpu.pct, mem.footprint and energy.w). The device is sampled once a second from the first call until 90 s after the last, with no need for `SIMEE_PERF_SAMPLE`. At most 2000 times an answer (more: true says call again); missed_possible: true says the cursor is older than the raw samples kept (24 h by default). One path (the host's store), as perf_series",
+      "input_schema": {
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "metrics": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "wait_ms": {
+            "description": "milliseconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "perf_watch",
+      "parameters": "device, metrics?, app?, cursor?, wait_ms?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "Recorded metrics per device and the span of each tier",
       "input_schema": {
         "properties": {
@@ -6282,6 +6327,35 @@
       },
       "name": "session_heartbeat",
       "parameters": "session",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when none was) and session when a broker session held it. `shutdown` leaves none, and an emulator simee didn't boot isn't followed. Needs no device",
+      "input_schema": {
+        "properties": {
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "device_incidents",
+      "parameters": "device?, limit?",
       "platforms": [
         "Android",
         "iOS"

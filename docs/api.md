@@ -1108,8 +1108,23 @@ says what an agent needs to choose and call it. The rest is here.
   late, are each delivered once. `report` is the file's text and `path` the file, `kind` is `crash`, or `watchdog` for an app the
   system killed for missing a deadline (`0x8badf00d`), `tag` is the report's `bug_type`, and `summary` names the exception, how the process
   ended and what it said (`EXC_CRASH (SIGABRT): Abort trap: 6`). macOS files a report some seconds after the crash (20 s measured for
-  Settings on iOS 27.2). No hang is reported there: `hang_watch` finds those. The perf and logs feeds (`logs {stream}` already is
-  one for logs) and the `device_incident` record of an emulator's loss stay open on #2469.
+  Settings on iOS 27.2). No hang is reported there: `hang_watch` finds those. Beside it, `logs_watch` is the log and `perf_watch` the
+  performance samples as feeds of the same kind.
+- `perf_watch` (#2469) is the performance store as a feed: what `perf_series` reads back, as it is recorded. A call without a
+  cursor answers `{cursor, samples: []}`; with one, the samples after it, oldest first, waiting up to `wait_ms` (at most
+  60000, one look every 0.5 s). A sample is `{t, values}`, the metrics recorded at that time. The cursor holds how far each
+  metric was read, because another process's sampler writes its samples out up to 10 s late: they are answered then, with
+  their own older `t`, and one time's metrics can come in two answers. The first call starts sampling the device once a
+  second, which ends 90 s after the last call; while another process samples it, that one's samples are the feed.
+- `device_incidents` (#2469) lists the emulators simee booted that went away without `shutdown`: a crash, a kill, `adb emu
+  kill`, a guest that powered off. A boot that finishes leaves `<avd>/simee/run.json`, a `shutdown` removes it, and one
+  found without its process is a loss. The process that booted the emulator reports it with the exit code or signal
+  (`watched_process_exit`); when that process has gone, as the CLI has, the next `devices`, `device_incidents` or `boot` of
+  the AVD does, without them (`discovery_miss`), so `observed_at_ms` is when it was noticed. `output_tail` is the last 64
+  lines (8 KiB) of `emu.log`, secrets masked. `last_frame` is a copy of the AVD's thumbnail (`thumbnail`, which the desktop
+  refreshes for the devices in view) when one was kept during that run. The newest 50 are kept in `incidents/` in the state
+  directory, private to the user. Not followed: an emulator simee didn't boot, or one that exits before its boot is done
+  (`boot` says why). An iOS simulator has none.
 - `hang_watch` (#184) watches an app for hangs on both platforms. Android (owner decision 2026-12-08: no root, no tracing): `start`
   reads logcat's `ActivityManager` tag every 2 s for `ANR in <package>` (with its `PID:` and `Reason:` lines; ANRs already in
   the buffer when the watch starts are not events), so it sees the system's own ANR, about 5 s for an input event (times the guest's `ro.hw_timeout_multiplier`, 10 where emu emulates the CPU). Then it looks for the main thread's stack for up to 20 s: first in the newest `/data/anr` file (the shell
