@@ -221,7 +221,7 @@ copy like that is made once, under `<sdk>/simee/host-art/boot/<release>/` (about
 call's own dex simee writes a `.dm` file holding a vdex (`sim_core::vdex`), which tells ART not to check the file's checksum and structure
 again. It says of every class that it isn't verified, so ART verifies each one when it is first used, as it does without the file. `tests`
 and `classpath` files a caller names get none. A framework read out of its image by an older simee keeps its unaligned jars: they work, only
-slower, until its directory under `<sdk>/simee/host-art/framework` is deleted. Compiling ahead with `dex2oat` isn't done yet: ART ignores compiled code once a
+slower, until its directory under `<sdk>/simee/host-art/framework` is deleted. The libraries aren't compiled ahead with `dex2oat` (#4718, closed): ART ignores compiled code once a
 jar before it on the classpath has changed, which every edit of a test does, it exists on Linux only, and it is no gain everywhere
 (rough runs in [benchmarks-pending.md](benchmarks-pending.md)).
 
