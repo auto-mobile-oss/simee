@@ -14,9 +14,9 @@ class Methods:
     def call(self, method: str, params: Optional[Dict[str, Any]] = None) -> Any:
         raise NotImplementedError
 
-    def help(self, **extra: Any) -> Any:
-        """List methods with the platforms each supports Platforms: Android, iOS."""
-        params: Dict[str, Any] = {}
+    def help(self, *, errors: Optional[bool] = None, **extra: Any) -> Any:
+        """List methods with the platforms each supports. `errors: true` lists the error codes instead: [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"errors": errors}
         params.update(extra)
         return self.call("help", {k: v for k, v in params.items() if v is not None})
 

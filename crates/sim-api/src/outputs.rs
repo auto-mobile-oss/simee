@@ -236,7 +236,11 @@ const DEFS: &[(&str, &str)] = &[
 
 /// (method, what a successful call returns). `null` is a call with nothing to report.
 pub const OUTPUTS: &[(&str, &str)] = &[
-    ("help", "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]"),
+    (
+        "help",
+        "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]
+            | [{code: string, class: string, retryable: boolean, same_device: boolean, meaning: string}]",
+    ),
     ("identity", "{build: string, exe: string|null, env: string}"),
     (
         "devtools",
