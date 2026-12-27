@@ -1985,6 +1985,24 @@ failed and no pair was dropped.
 | Warm boot, s | 6.66 | 6.63 | no clear change (-4.6 to +1.7) | 36 |
 | RSS of the process tree, MB | 2348 | 2347 | no clear change (-0.3 to +0.4) | 36 |
 
+`google_apis`: the same settings, 36 pairs on 6 other runners (3 with a Xeon 6975P-C, 1 EPYC 9V74, 1 EPYC 9V45, 1 EPYC 7763), 2026-12-27 UTC,
+[run 52068705582](https://github.com/auto-mobile-oss/simee/actions/runs/52068705582), same branch. No boot failed and no pair was dropped.
+
+| Measure, API 34 `google_apis` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.741 | 0.649 | -11% (-14 to -7) | 36 |
+| Settings scroll: the guest's cores | 0.460 | 0.364 | -21% (-24 to -17) | 36 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 6.39 | 6.85 | +6% (+3 to +9) | 36 |
+| Settings scroll: frames per second | 43.33 | 43.00 | no clear change (-1.5 to +1.7) | 36 |
+| Settings: start, ms | 620 | 598 | no clear change (-6.9 to +2.7) | 36 |
+| Launcher swipes: all cores | 1.312 | 1.173 | -11% (-13 to -8) | 36 |
+| Launcher swipes: the guest's cores | 0.804 | 0.616 | -24% (-26 to -21) | 36 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 36.75 | 39.73 | no clear change (-3.9 to +7.9) | 36 |
+| Launcher swipes: frame time p90, ms | 32 | 26 | -19% (-22 to -15) | 36 |
+| Idle: all cores | 0.058 | 0.053 | no clear change (-21.7 to +6.9) | 36 |
+| Warm boot, s | 6.50 | 6.58 | no clear change (-3.7 to +2.8) | 36 |
+| RSS of the process tree, MB | 2660 | 2662 | no clear change (-0.6 to +0.2) | 36 |
+
 ### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, one device
 
 emu on its own x86 board (its default), emu with QEMU's board on KVM (`EMU_X86_BOARD=qemu`, QEMU 11.1.3), and the SDK emulator 37.3.10, all with
