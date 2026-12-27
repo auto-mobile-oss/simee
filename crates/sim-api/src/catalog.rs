@@ -217,9 +217,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "help" | "identity" | "host" | "doctor" | "devtools" | "devices_usage" | "memory_sample" | "form_factors" | "devices"
         | "runtimes" | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats"
         | "apps" | "ca_debug_state" | "logs" | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic"
-        | "containers" | "ls" | "read" | "du" | "crash_reports" | "failures_watch" | "logs_watch" | "info" | "defaults_read"
-        | "network_state" | "network_flows" | "network_stats" | "network_env" | "audio_state" | "settle" | "admission_check"
-        | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
+        | "containers" | "ls" | "read" | "du" | "crash_reports" | "failures_watch" | "logs_watch" | "stand_ins" | "info"
+        | "defaults_read" | "network_state" | "network_flows" | "network_stats" | "network_env" | "audio_state" | "settle"
+        | "admission_check" | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
         // Reads a WAV file on the host; the first call fetches the model into simee's state directory (#2952).
         "audio_transcribe" => Read,
         // Reads APKs on the host, and a device's properties and installed signer when one is named (#5474).
@@ -893,7 +893,7 @@ pub fn group(method: &str) -> Option<Group> {
         "add_files" => Files,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
         | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" | "hang_watch" | "memory" | "crash_reports"
-        | "failures_watch" | "console" => Debug,
+        | "failures_watch" | "stand_ins" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "push_file" | "pull_file" | "defaults_read"
         | "defaults_write" | "reset_keychain" | "keychain_items" | "keystore" | "app_export" | "app_import" => Files,
         // An app's databases are files in its containers, reached as `ls` and `read` reach them.

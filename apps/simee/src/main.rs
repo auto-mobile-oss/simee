@@ -1512,6 +1512,17 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Android: what the device's apps used that it only stands in for or lacks (Google Play services,
+    /// a system service, a camera), as JSON: one entry per app and feature since the device booted.
+    StandIns {
+        device: String,
+        /// Only this app's (every app's when left out).
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// Which path reads the log: `native` (simee's guest agent), `stock` (adb) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// The events the AutoMobile SDK in a device's apps sent, as JSON: {events, cursor, dropped, connected}. Pass the
     /// `cursor` of one answer to the next for what followed.
     SdkEvents {
@@ -5174,6 +5185,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = work_params(&device, bundle_id.as_deref(), None, false, backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("alarms", params)?)?)?;
         }
+        Cmd::StandIns { device, bundle_id, backend } => {
+            let params = work_params(&device, bundle_id.as_deref(), None, false, backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("stand_ins", params)?)?)?;
+        }
         Cmd::DisplayProfile { device, cutout, nav_mode, oem, force_dark, backend, json } => {
             let params =
                 display_profile_params(&device, [("cutout", cutout), ("nav_mode", nav_mode), ("oem", oem)], force_dark, backend.as_deref());
@@ -7104,7 +7119,7 @@ fn job_params(params: &mut Value, workers: bool, run_worker: Option<String>, nam
     }
 }
 
-/// `jobs`' and `alarms`' parameters: the app, the job to run, whether to force it, and the backend.
+/// `jobs`', `alarms`' and `stand_ins`' parameters: the app, the job to run, whether to force it, and the backend.
 fn work_params(device: &str, bundle_id: Option<&str>, run: Option<i64>, force: bool, backend: Option<&str>) -> Value {
     let mut params = json!({"device": device});
     if let Some(b) = bundle_id {
@@ -7978,6 +7993,7 @@ mod tests {
         assert!(parse(&["jobs", "Pixel", "--run", "7", "--run-worker", "a"]).is_err());
         assert!(matches!(parse(&["alarms", "Pixel", "--bundle-id", "com.example.app"]), Ok(Cmd::Alarms { .. })));
         assert!(parse(&["jobs", "Pixel", "--run", "seven"]).is_err());
+        assert!(matches!(parse(&["stand-ins", "Pixel", "--bundle-id", "com.example.app"]), Ok(Cmd::StandIns { .. })));
     }
 
     /// #2484: `simee display-profile` and `simee rotate --lock` send only what was given.

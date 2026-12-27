@@ -59,6 +59,7 @@ mod android_resources;
 mod android_screen_lock;
 mod android_settings;
 mod android_settings_provider;
+mod android_stand_ins;
 mod android_state;
 mod android_system;
 mod android_transfer;

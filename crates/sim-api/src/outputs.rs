@@ -1312,6 +1312,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             through: "sqlite_locking", note: string}"#,
     ),
     ("crash_reports", "[string]"),
+    (
+        "stand_ins",
+        r#"{stand_ins: [{app: string, feature: string, instead: string, evidence: string, at: string}],
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     ("logs_watch", "{cursor: string, lines: [string], more?: boolean, missed?: boolean}"),
     (
         "failures_watch",

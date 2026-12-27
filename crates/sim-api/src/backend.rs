@@ -293,6 +293,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `log show` spawned through CoreSimulator; stock is `xcrun simctl spawn <udid> log show`.
     ("logs", Platform::Android, Support::Since(30), Support::All),
     ("logs", Platform::Ios, Support::All, Support::All),
+    // `stand_ins` (#5473) reads the same log by the same two paths.
+    ("stand_ins", Platform::Android, Support::Since(30), Support::All),
     // `signposts {action: start}` on iOS (#3305): the in-device `log stream --signpost`. Native:
     // spawned through CoreSimulator; stock: `xcrun simctl spawn <udid> log stream`. `status` and
     // `stop` act on the server's session and refuse `backend`.
@@ -638,6 +640,7 @@ mod tests {
                         include_str!("android_transfer.rs"),
                         include_str!("android_wake_unlock.rs"),
                         include_str!("android_logs.rs"),
+                        include_str!("android_stand_ins.rs"),
                         include_str!("add_files.rs"),
                         include_str!("content_seed.rs"),
                         include_str!("android_resources.rs"),
