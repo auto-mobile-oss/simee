@@ -7967,11 +7967,10 @@ mod tests {
             Ok(Cmd::ApkCheck { paths, device }) => apk_check_params(&paths, device.as_deref()),
             _ => panic!("{args:?} didn't parse"),
         };
-        assert_eq!(params(&["apk-check", "/a.apk"]), json!({"path": "/a.apk"}));
-        assert_eq!(
-            params(&["apk-check", "/a.apk", "/b.apk", "--device", "Pixel"]),
-            json!({"path": "/a.apk", "paths": ["/b.apk"], "device": "Pixel"})
-        );
+        // On Windows a path is whole only with its drive: `/a.apk` is sent with the current one.
+        let (a, b) = if cfg!(windows) { (r"D:\a.apk", r"D:\b.apk") } else { ("/a.apk", "/b.apk") };
+        assert_eq!(params(&["apk-check", a]), json!({"path": a}));
+        assert_eq!(params(&["apk-check", a, b, "--device", "Pixel"]), json!({"path": a, "paths": [b], "device": "Pixel"}));
         assert!(parse(&["apk-check"]).is_err(), "a file is needed");
     }
 
