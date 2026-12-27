@@ -153,21 +153,24 @@ The first value doesn't wake the watch: 5 s after each time the screen went off 
 
 **The graphics driver's waits, for less CPU (#5470).** When Android's graphics driver needs an answer from the renderer, it looks for it
 again and again, and sleeps only after 50 million empty looks, so in practice never. In a scroll that took 47% of the guest's CPU. On x86_64 Linux
-with KVM, emu makes the driver of the `default` and `google_apis` images of API 34 to 36 sleep after 20,000 looks: the limit, at nine places
-(eight before API 36) in each of `vulkan.ranchu.so` and `libOpenglSystemCommon.so`, on API 34 only the second.
+with KVM, emu makes the driver of the `default` and `google_apis` images of API 34 to 37 sleep after 20,000 looks: the limit, at six to nine places
+in each of `vulkan.ranchu.so` and `libOpenglSystemCommon.so`, on API 34 only the second.
 The driver's own sleeps are 1 µs and then 2, and setting timers that short took about 20% of the guest's busy CPU, so emu makes them 50 and then 100 µs
-(#5582): the first length, at five places in each library (six before API 36). Those sleeps are still shorter than the time KVM itself looks for work before it lets a halted
+(#5582): the first length, at five or six places in each library. Those sleeps are still shorter than the time KVM itself looks for work before it lets a halted
 CPU's thread sleep (200 µs on GitHub's runners), so emu also turns that off for its own VM once Android has booted. Only this VM changes, and
 no root is needed; a kernel without the setting (before 5.11) keeps its own. Other images have other builds of the driver, and emu leaves them alone.
 To turn all of it off, set `EMU_GUEST_WAITS=stock`. Measured on GitHub's runners, the sleeps of 1 and 2 µs cut all CPU by 13% in a Settings scroll and by 14% in launcher swipes on API 36, by 8 to 11%
 on API 35 and 34, and boots take no longer than before ([benchmarks](benchmarks.md#linux-with-kvm-androids-graphics-driver-sleeps-while-it-waits-5470)).
 The longer sleeps take another 3 to 9% off launcher swipes, and 6 to 7% off a Settings scroll on three of the five images measured, with no clear change on `default` of API 35 and 34
 ([benchmarks](benchmarks.md#linux-with-kvm-longer-sleeps-in-the-graphics-drivers-waits-5582)).
+On API 37.2, 37.0 and 36.1 the two together take 7 to 14% off a Settings scroll and 4 to 11% off launcher swipes
+([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-on-api-37-and-361-5623), #5623). Images with 16 KiB pages and the API 36.1 car image
+have the same builds of the driver, and the watch image of API 37.2 and the watch and TV images of API 36 one of the two, so they get the change too, unmeasured.
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
 GPU driver loaded earlier ([x86, API 33 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
-files (`sim_core::vendor_fix`, the `vendor` line of `-dry-run`). `-debug-boot`, `-balloon`, `-allow-suspend` (one jump in the vsock driver,
+files (`sim_core::vendor_fix`, the `vendor` line of `-dry-run`). `-debug-boot`, `-balloon`, `-allow-suspend` (two jumps in the vsock driver,
 [guest clock](#guest-clock)) and a CA you declare change the guest only
 when you ask for them.
 
@@ -2331,8 +2334,8 @@ it, and its uptime stands still meanwhile. An emulated device can do that too:
 - **`emu -allow-suspend`**, or `simee.suspend=allow` in the AVD's `config.ini`, lets Android sleep (`-prop qemu.allowsuspend=1` does the same). Google's images hold a wake lock from
   boot on (`emulator_wake_lock`), and the boot property `qemu.allowsuspend=1` has them let go of it. Off by default, as on the stock
   emulator: with its screen off, such a device suspends to RAM by itself, and **adb drops until it wakes**. Its alarms wake it, and so does
-  any input (`event send EV_KEY:KEY_POWER:1 EV_KEY:KEY_POWER:0` on the console). Apple silicon only so far
-  ([#5550](https://github.com/auto-mobile-oss/simee/issues/5550) is about Linux).
+  any input (`event send EV_KEY:KEY_POWER:1 EV_KEY:KEY_POWER:0` on the console). On Apple silicon, and
+  for x86_64 images on Linux; arm64 images on Linux not yet ([#5550](https://github.com/auto-mobile-oss/simee/issues/5550)).
 - **A `clock step` of 5 minutes or more** then passes as sleep: emu takes the device off its charger (on it, Android starts its nightly
   work and stays awake), turns the screen off, waits for the guest to suspend, and moves the clock to its next alarm, again and again. The wall
   clock and `elapsedRealtime()` move, `uptimeMillis()` doesn't, and alarms fire. Then the charger and the screen come back, behind the lock
@@ -2362,7 +2365,15 @@ PL031's alarm wakes it. On resume Linux resets every virtio device, and the driv
 - virtio-gpu's (up to 6.6) and vsock's on 5.15 can't suspend and go on with the queues they had, so the device keeps them until it is
   clear which it is (`VirtioDevice::keep`, `virtio/transport.rs`).
 - vsock's, from 5.18 up to at least 6.6.66, forgets to reset a count, and after two sleeps gives the device no more receive buffers, so adb hangs.
-  With `-allow-suspend`, emu gives the guest the image's own module with one jump changed, in memory (`emu_avd::suspend`).
+  With `-allow-suspend`, emu gives the guest the image's own module with two jumps changed, in memory (`emu_avd::suspend`): the driver
+  refills its queue whenever it receives, and never once it has stopped for a suspend. With the first change alone its worker could refill
+  a queue that was freed already: the guest's kernel panicked in 1 of 12 KVM runs of two `clock step 24h` each.
+
+On x86_64 the board offers ACPI's S3, and the CMOS clock's alarm wakes the guest, up to a year ahead. The guest's write that suspends it
+returns when it wakes, with its registers kept, so Linux goes on from there and not from its wake-up vector (`x86/pm.rs`). Such a guest boots
+with `no-kvmclock`: with kvm-clock, Linux asks the host how long it slept, and a `clock step` never happened. It counts time with the TSC
+either way. A step through sleep needs a host whose KVM can move the guest's clock (Linux 5.16 or newer), as any `clock step` does; on
+simee's own x86-64 CPU the guest sleeps, but `clock` commands change nothing.
 
 Virtio Wi-Fi (`EMU_VIRTIO_WIFI=1`, off by default) wasn't tried with sleep, and its driver probably doesn't come back after one.
 

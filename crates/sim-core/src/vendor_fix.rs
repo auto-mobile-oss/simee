@@ -474,17 +474,6 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         ),
         what: "Vulkan sleeps while it waits for the host (#5470)",
     },
-    // API 37.2 Wear
-    VendorFix {
-        api: 37,
-        path: "/lib64/hw/vulkan.ranchu.so",
-        sha256: "129aa4d38918998e2803c43465a6724255be02208e160e73a1e1222ee3697e12",
-        edits: &waits::<_, _, 14>(
-            [0x28_1381, 0x28_14e7, 0x28_189f, 0x28_1c58, 0x28_1e90, 0x28_2063, 0x28_2250, 0x28_24c2],
-            [0x28_1154, 0x28_1995, 0x28_1b8e, 0x28_1ce2, 0x28_1f5a, 0x28_2312],
-        ),
-        what: "Vulkan sleeps while it waits for the host (#5470)",
-    },
     // API 37.0 `default` and `google_apis`
     VendorFix {
         api: 37,
@@ -524,17 +513,6 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         edits: &waits::<_, _, 11>(
             [0x16_14cc, 0x16_1652, 0x16_1a43, 0x16_1de3, 0x16_1ffd, 0x16_22dd],
             [0x16_12b0, 0x16_1b50, 0x16_1d1e, 0x16_20de, 0x16_23b6],
-        ),
-        what: "Vulkan sleeps while it waits for the host (#5470)",
-    },
-    // API 36 TV and Wear, whose GLES library is that of `default`
-    VendorFix {
-        api: 36,
-        path: "/lib64/hw/vulkan.ranchu.so",
-        sha256: "63c56e45de8572178bf6669ff32080b0853bf11236e55ad0f4da4d14549a8a1a",
-        edits: &waits::<_, _, 14>(
-            [0x12_b4a2, 0x12_b61c, 0x12_ba30, 0x12_bd62, 0x12_be33, 0x12_bf62, 0x12_c0b6, 0x12_c272, 0x12_c3c6],
-            [0x12_b370, 0x12_bb20, 0x12_bcce, 0x12_c172, 0x12_c47a],
         ),
         what: "Vulkan sleeps while it waits for the host (#5470)",
     },

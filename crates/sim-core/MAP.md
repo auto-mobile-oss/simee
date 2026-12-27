@@ -76,6 +76,7 @@
 - `coresim_leftovers.rs` (CoreSimulator's per-device temp and log directories of devices that are gone, #2748: UDID parsing from the directory name, running UDIDs from `ps`, and the orphan verdict from known sets, running devices and the newest file's age)
 - device/runtime models (labeled with platform and form factor) and selection
 - `crop.rs` (a rectangle of the screen in its screenshot, #4778: padding, clipping, units to pixels)
+- `curl_retry.rs` (trying a download again after a failed `curl`, #5645: which exit codes and HTTP statuses are transient and how long to wait; never curl's own `--retry`, whose exit code can't be trusted on macOS 27.3.1)
 - `db_stamp.rs` (a SQLite database's change token, #185: what `db_query` answers as `token` and takes back as `if_changed`, derived from the main file and its `-wal`)
 - `debug.rs` (named values for the debug surface: render-server overlays, Dynamic Type sizes, status bar enums, biometric notifications, the shake notification and Siri's typed requests)
 - `defaults_value.rs` (`defaults_write`'s typed value, #4202: the `defaults write` flag and text for a type and a JSON value, a value that isn't of its type refused)

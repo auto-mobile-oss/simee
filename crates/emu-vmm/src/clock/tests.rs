@@ -398,6 +398,99 @@ fn a_guest_that_wakes_before_the_jump_is_not_jumped() {
     assert_eq!(rig.clock.lead_ns(), 0);
 }
 
+/// The x86 board's sleep: the vCPU that suspended the machine waits in the clock.
+#[test]
+fn the_cpu_that_sleeps_wakes_for_its_alarm_a_rouse_and_a_stop() {
+    let clock = Arc::new(GuestClock::new());
+    clock.allow_sleep();
+    let gate = clock.bind(Arc::new(Still), 1);
+    let mut seen = Seen::default();
+    gate.pass(0, &mut seen, || None);
+    let left = Arc::new(AtomicU64::new(u64::MAX));
+    let alarm = left.clone();
+    clock.set_alarm(Box::new(move || Some(alarm.load(Ordering::SeqCst)).filter(|&ns| ns != u64::MAX)));
+    let stopping = Arc::new(AtomicBool::new(false));
+    let wakes: [(&str, &dyn Fn()); 3] = [
+        ("a rouse", &|| clock.rouse()),
+        ("the alarm", &|| left.store(0, Ordering::SeqCst)),
+        ("a stop", &|| stopping.store(true, Ordering::SeqCst)),
+    ];
+    for (why, wake) in wakes {
+        left.store(u64::MAX, Ordering::SeqCst);
+        let (c, s) = (clock.clone(), stopping.clone());
+        let cpu = std::thread::spawn(move || c.sleep(0, || s.load(Ordering::SeqCst)));
+        assert!(clock.wait_asleep(true, Duration::from_secs(10)), "{why}");
+        // Out of the gate: a hold needs nobody to leave the guest.
+        gate.hold(|| {}, Duration::ZERO).expect("held");
+        gate.release(None);
+        assert!(clock.is_asleep(), "{why}");
+        wake();
+        cpu.join().expect("awake");
+        assert!(!clock.is_asleep(), "{why}");
+        gate.hold(|| {}, Duration::ZERO).expect_err("it runs again");
+    }
+}
+
+/// A step, a resume and another rate bring a sleeping guest's alarm closer: it looks again at once.
+#[test]
+fn a_change_of_the_clock_is_told_to_a_sleeping_guest() {
+    type Change = fn(&GuestClock);
+    let changes: [(&str, Change); 3] = [
+        ("a step", |c| {
+            c.step(SEC).expect("stepped");
+        }),
+        ("a resume", |c| {
+            c.resume().expect("resumed");
+        }),
+        ("a rate", |c| {
+            c.set_rate(Rate::parse("10").expect("a rate")).expect("set");
+        }),
+    ];
+    for (what, change) in changes {
+        let rig = Rig::new();
+        let told = || rig.clock.sleep.told.load(Ordering::SeqCst);
+        let before = told();
+        change(&rig.clock);
+        assert!(told() > before, "{what}");
+    }
+}
+
+/// The guest is on its way to wake for its alarm: a step that went on would make it late.
+#[test]
+fn a_step_waits_for_a_guest_whose_alarm_is_due() {
+    let rig = Rig::new();
+    let due = Arc::new(AtomicBool::new(true));
+    let next = due.clone();
+    rig.clock.set_alarm(Box::new(move || next.load(Ordering::SeqCst).then_some(0)));
+    rig.clock.fell_asleep();
+    let clock = rig.clock.clone();
+    let guest = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        let lead = clock.lead_ns();
+        due.store(false, Ordering::SeqCst);
+        clock.woke();
+        lead
+    });
+    let slept = rig.clock.step_asleep(3600 * SEC, Duration::from_millis(200)).expect("nothing to apply");
+    assert_eq!((guest.join().expect("the guest"), slept), (0, Slept { naps: 0, left_ns: 3600 * SEC }));
+}
+
+/// A counter that stands still, for a clock with no guest behind it.
+struct Still;
+
+impl ClockBackend for Still {
+    fn host_ticks(&self) -> u64 {
+        0
+    }
+    fn freq_hz(&self) -> u64 {
+        SEC
+    }
+    fn kick_all(&self) {}
+    fn apply_offset(&self, _: u64) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 #[test]
 fn only_a_sleeping_guest_is_roused() {
     let clock = GuestClock::new();

@@ -4,16 +4,17 @@
 //!
 //! What a Linux x86_64 kernel does with it: reads `SCI_EN` in PM1a control to see ACPI is on
 //! (the FADT has no `SMI_CMD`, so it must already be), uses the PM timer as a clocksource and to
-//! calibrate (`acpi_pm`), powers off by writing `SLP_TYP_S5 << 10 | SLP_EN` to PM1a control, and
+//! calibrate (`acpi_pm`), powers off by writing `SLP_TYP_S5 << 10 | SLP_EN` to PM1a control (and
+//! suspends to RAM with `SLP_TYP_S3`, where the DSDT names it), and
 //! resets by writing `RESET_VALUE` to `0xcf9` (the ACPI reset, and `reboot=pci`'s read-modify-write).
 //! Power-off and reset go to the machine as a [`StopReason`].
 //!
 //! The PM timer counts at 3.579545 MHz from [`GuestNanos`] and is 24 bits wide, wrapping at
 //! 2^24, as the FADT says (no `TMR_VAL_EXT`) and as stock's (QEMU's) is. Its overflow status
 //! (`TMR_STS`) is not raised: Linux never enables it.
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use super::layout::{PM_TMR, PM_TMR_HZ, PM1A_CNT, PM1A_EVT, RESET_PORT, SLP_TYP_S5};
+use super::layout::{PM_TMR, PM_TMR_HZ, PM1A_CNT, PM1A_EVT, RESET_PORT, SLP_TYP_S3, SLP_TYP_S5};
 use super::pio::{GuestNanos, PioDevice};
 use crate::irq::IrqLine;
 use crate::vcpu::StopReason;
@@ -49,13 +50,29 @@ pub struct Pm {
     time: Arc<dyn GuestNanos>,
     sci: Arc<dyn IrqLine>,
     power: PowerSignal,
+    /// Waits out the guest's sleep ([`Pm::on_sleep`]).
+    sleep: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+/// What a write asks of the machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Ask {
+    Stop(StopReason),
+    Sleep,
 }
 
 impl Pm {
     /// The PM block, counting `time`, raising `sci` (ISA IRQ 9) and sending power-off and reset
     /// to `power`.
     pub fn new(time: Arc<dyn GuestNanos>, sci: Arc<dyn IrqLine>, power: PowerSignal) -> Pm {
-        Pm { state: Mutex::new(State { sts: 0, en: 0, cnt: SCI_EN, reset: 0, level: false }), time, sci, power }
+        Pm { state: Mutex::new(State { sts: 0, en: 0, cnt: SCI_EN, reset: 0, level: false }), time, sci, power, sleep: OnceLock::new() }
+    }
+
+    /// Lets the guest suspend to RAM (S3): its write returns when `sleep` does, with the wake status set. The CPU keeps its registers
+    /// and doesn't start over at the FACS's waking vector as after a real S3. Linux is ready for that: once the wake status is
+    /// set it goes on from the state it saved, as it does when a machine wakes before it slept.
+    pub fn on_sleep(&self, sleep: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.sleep.set(sleep);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -95,8 +112,8 @@ impl Pm {
         }
     }
 
-    /// One byte of a write; `Some` when it asks the machine to stop.
-    fn write_byte(s: &mut State, port: u16, v: u8) -> Option<StopReason> {
+    /// One byte of a write; `Some` when it asks something of the machine.
+    fn write_byte(s: &mut State, port: u16, v: u8) -> Option<Ask> {
         let set = |reg: &mut u16, i: u16, v: u8| *reg = *reg & !(0xff << (8 * i)) | u16::from(v) << (8 * i);
         match port {
             // Status bits clear where a one is written.
@@ -109,13 +126,16 @@ impl Pm {
                 s.cnt = (cnt | SCI_EN) & !SLP_EN;
                 let typ = (cnt >> SLP_TYP_SHIFT) & 7;
                 if cnt & SLP_EN != 0 && typ == u16::from(SLP_TYP_S5) {
-                    return Some(StopReason::PowerOff);
+                    return Some(Ask::Stop(StopReason::PowerOff));
+                }
+                if cnt & SLP_EN != 0 && typ == u16::from(SLP_TYP_S3) {
+                    return Some(Ask::Sleep);
                 }
             }
             RESET_PORT => {
                 s.reset = v & !RST_CPU;
                 if v & RST_CPU != 0 {
-                    return Some(StopReason::Reset);
+                    return Some(Ask::Stop(StopReason::Reset));
                 }
             }
             _ => {}
@@ -134,16 +154,23 @@ impl PioDevice for Pm {
     }
 
     fn write(&self, port: u16, data: &[u8]) {
-        let mut stop = None;
+        let mut ask = None;
         {
             let mut s = self.lock();
             for (i, &v) in data.iter().enumerate() {
-                stop = stop.or(Self::write_byte(&mut s, port.wrapping_add(i as u16), v));
+                ask = ask.or(Self::write_byte(&mut s, port.wrapping_add(i as u16), v));
             }
             self.update(&mut s);
         }
-        if let Some(reason) = stop {
-            (self.power)(reason);
+        match ask {
+            Some(Ask::Stop(reason)) => (self.power)(reason),
+            Some(Ask::Sleep) => {
+                if let Some(sleep) = self.sleep.get() {
+                    sleep();
+                    self.signal(WAK_STS);
+                }
+            }
+            None => {}
         }
     }
 }
@@ -233,9 +260,30 @@ mod tests {
         b.bus.write(PM1A_CNT, &(cnt | typ | SLP_EN).to_le_bytes());
         assert_eq!(stops(&b), [StopReason::PowerOff]);
         assert_eq!(inw(&b, PM1A_CNT) & SLP_EN, 0, "SLP_EN is write-only");
-        // Another sleep type (S3, which the DSDT doesn't offer) doesn't stop the machine.
-        b.bus.write(PM1A_CNT, &(1 << SLP_TYP_SHIFT | SLP_EN).to_le_bytes());
-        assert_eq!(stops(&b).len(), 1);
+        // S3, which the DSDT doesn't offer unless the guest may sleep, does nothing then.
+        b.bus.write(PM1A_CNT, &(u16::from(SLP_TYP_S3) << SLP_TYP_SHIFT | SLP_EN).to_le_bytes());
+        assert_eq!((stops(&b).len(), inw(&b, PM1A_EVT) & WAK_STS), (1, 0));
+    }
+
+    /// `acpi_hw_legacy_sleep` for S3: once its write is done Linux waits for `WAK_STS`, and goes on.
+    #[test]
+    fn writing_slp_en_with_s3_returns_awake() {
+        let b = board();
+        let slept = Arc::new(Mutex::new(Vec::new()));
+        let (pm, seen) = (Arc::downgrade(&b.pm), slept.clone());
+        b.pm.on_sleep(Box::new(move || {
+            // Nobody holds the PM block's state meanwhile: other threads signal it.
+            let pm = pm.upgrade().expect("the board's");
+            pm.signal(0);
+            seen.lock().expect("lock").push(pm.lock().sts & WAK_STS);
+        }));
+        let s3 = u16::from(SLP_TYP_S3) << SLP_TYP_SHIFT;
+        b.bus.write(PM1A_CNT, &s3.to_le_bytes());
+        assert!(slept.lock().expect("lock").is_empty(), "not without SLP_EN");
+        b.bus.write(PM1A_CNT, &(s3 | SLP_EN).to_le_bytes());
+        assert_eq!(*slept.lock().expect("lock"), [0], "not awake yet");
+        assert_eq!(inw(&b, PM1A_EVT) & WAK_STS, WAK_STS);
+        assert!(stops(&b).is_empty());
     }
 
     /// The FADT's reset register (`acpi_reboot`), then `reboot=pci`'s sequence (`native_machine_
