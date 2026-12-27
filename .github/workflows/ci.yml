@@ -1520,6 +1520,7 @@ jobs:
           SIMEE_REQUIRE_MEDIAMTX: "1"
           EVENT: ${{ github.event_name }}
           STREAMING: ${{ needs.runner-scope.outputs.streaming_mac }}
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: |
           packages=()
           names=()
@@ -1579,6 +1580,7 @@ jobs:
         uses: ./.github/actions/chrome
       - if: matrix.part == 'crates' && needs.runner-scope.outputs.streaming_mac == 'true'
         # The same packages as the step above, so the same build; alone when that step had none to test.
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: |
           read -ra packages <<<"${WHEP_PACKAGES:--p simee-whep-tests}"
           cargo nextest run --locked --profile ci --cargo-profile ci "${packages[@]}" -E 'package(=simee-whep-tests)' --hide-progress-bar
@@ -1610,11 +1612,14 @@ jobs:
           shared-key: desktop
           save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --profile ci
       # nextest with the `ci` profile (desktop/.config/nextest.toml): a flaky test retries.
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: cd desktop && cargo nextest run --locked --profile ci --cargo-profile ci --hide-progress-bar
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
         run: scripts/ci/flaky-report.sh desktop/target/nextest/ci/junit.xml
@@ -1638,6 +1643,7 @@ jobs:
         if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.ondevice == 'true' }}
         env:
           RUNNER_KIND: ${{ runner.environment }}
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: |
           . scripts/xcode-env.sh
           if [[ $RUNNER_KIND == self-hosted ]]; then

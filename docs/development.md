@@ -1706,8 +1706,14 @@ checkout and at the end):
   installs into the job's home, not `~/.cargo/bin`;
 - `DEVELOPER_DIR` is set for the job (`scripts/xcode-env.sh`, then the current selection, pinned),
   never `xcode-select`;
+- every step that builds or tests waits its turn in the Mac's own build queue, waaagh
+  (`shell: bash scripts/ci/mac-grant.sh {0}`; on a hosted runner that is plain `bash -e`). It asks for 4 to 8 cores at
+  priority `review`: before the normal local builds, after a `red-main` one. A job waits at most 10 minutes in all; with
+  no grant by then, or with waaagh missing or its daemon down, the step runs without one on 4 cores, so the queue can
+  slow a job but not fail it. Each step's log says how long it waited (`mac-grant: waited 12 s`). The job has its own
+  `HOME`, so `setup` passes the owner's waaagh directory in `SIMEE_CI_WAAAGH_DIR`;
 - rust-cache is skipped (the target directory is the cache), and so is the hosted runner's
-  simulator-service warm-up;
+  simulator-service warm-up; the pinned Chrome's archive stays in the runner's directory, checked against its SHA-256 each time;
 - no `sudo`, and nothing signals a process by name. Chrome and MediaMTX run on temporary profiles
   and free ports and are stopped by the tests that start them; the runner stops anything else
   its job started. `cleanup` lists any process still running from the job's directories or its
