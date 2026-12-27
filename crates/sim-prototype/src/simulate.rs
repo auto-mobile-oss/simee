@@ -38,15 +38,15 @@ pub fn check_event(event: &str, data: &Value) -> Result<(), String> {
             "unknown platform event `{event}`: use <module>.<event> of the prototype contract, for example location.updated"
         ));
     }
-    if !data.is_object() {
+    let Some(fields) = data.as_object() else {
         return Err("`data` must be a JSON object, the event's payload".into());
-    }
+    };
     let bytes = json!({"event": event, "data": data, "simulated": true}).to_string().len();
     let most = budget();
     if bytes > most {
         return Err(format!("the event is {bytes} bytes as the prototype gets it, over the {most}-byte limit; send less `data`"));
     }
-    Ok(())
+    crate::ble::check_event(event, fields).map_err(|e| format!("`data`: {e}"))
 }
 
 /// Whether `outcome` may answer the next `call`: `{result}` or `{error: {code, message?}}`.
@@ -110,6 +110,7 @@ mod tests {
             ("share.open", json!({}), "unknown platform event"),
             ("battery.changed", json!([1]), "JSON object"),
             ("battery.changed", json!({"x": "y".repeat(4096)}), "over the 4096-byte limit"),
+            ("ble.adapter", json!({"peripherals": [{"id": "x"}]}), "`data`: peripherals[0].name must be"),
         ] {
             let e = check_event(event, &data).unwrap_err();
             assert!(e.contains(want), "{event}: {e}");

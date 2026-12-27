@@ -190,6 +190,11 @@ public final class PrototypePlatformRegistry {
             scoped[module.name] = module
             owned.append(module)
         }
+        if let ble = modules["ble"] as? PrototypeBleModule {
+            let module = ble.forPresentation()
+            scoped[module.name] = module
+            owned.append(module)
+        }
         return PrototypePlatformRegistry(modules: scoped, parent: self, presentationModules: owned)
     }
 
@@ -300,6 +305,7 @@ public final class PrototypePlatformRegistry {
             PrototypeConnectivityModule(source: connectivity),
             PrototypeLinksModule(opener: links),
             PrototypeSettingsModule(opener: settings),
+            PrototypeBleModule(),
         ] + deviceStatus
         if fakeMedia { modules.append(PrototypeFakeMediaModule()) }
         if let deviceMedia { modules += PrototypeInjectedMediaModule.all(deviceMedia) }

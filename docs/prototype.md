@@ -150,6 +150,7 @@ device. It works the same way on Android and on iOS simulators:
 | --- | --- |
 | `event: battery.changed`, `power.changed`, `audio.changed`, `connectivity.changed` with some of the module's values | `/platform/<module>` shows them, over the device's own, and the handler runs |
 | `event: location.updated` with `latitude` and `longitude` (and any of the fix's other fields) | `/platform/location` shows the fix, `location.request` answers with it, permission or not; the event carries only `accuracyM` and `approximate`, as a real one does |
+| `event: ble.adapter` with `state` and `peripherals` | the `ble.*` calls answer from those peripherals ("Bluetooth Low Energy" below) |
 | any of these with `data: {}` | back to the device's own readings |
 | `event: sensors.shake`, `biometric.attemptFailed` with `data: {}` | the handler runs |
 | `event: realtime.frame` with `channel` and `data` | the frame arrives on that channel |
@@ -208,6 +209,60 @@ CtrlProxy and the prototype agent of `prototype_launch` take items and advertise
 `prototype_platform_mediaLibrary_v1`, `_camera_v1`, `_camera_capture_v1` and `_media_items_v1`. ProtoViewer, the iOS
 Viewer, saved prototypes and stamped apps don't: no host hands those files, and they have no other way to
 get a picture.
+
+## Bluetooth Low Energy
+
+A spec with `ble` in `requires.platform` and the `bluetooth` permission can scan, connect, read, write
+and subscribe. No runtime has a radio behind it yet (#4095): on Android and iOS every call answers
+`unavailable` with the message `hardware_unavailable`, and `/platform/ble/state` is `unsupported`, until
+the host describes peripherals:
+
+```json
+{"action": "simulate", "id": "hr", "event": "ble.adapter", "data": {"peripherals": [
+  {"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [
+    {"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}]},
+    {"uuid": "180F", "characteristics": [{"uuid": "2A19", "properties": ["read"], "value": "5a"}]}]}]}}
+```
+
+| `simulate` event | Data | Effect |
+| --- | --- | --- |
+| `ble.adapter` | `state` (`on`, the default, `off` or `unauthorized`), `peripherals` | new peripherals take the old ones' place and end every link; without `peripherals` the old ones stay; `off` and `unauthorized` end every link; `{}` goes back to the device |
+| `ble.notification` | `device`, `characteristic`, `value` (hex) | sets the value; the handler runs when the prototype subscribed, with `{device, service, characteristic, value}`, or `error` in place of `value` when the codec can't read it |
+| `ble.connection` | `device`, `connection: disconnected` | the link is lost and its subscriptions end; the handler runs |
+
+| Call | Arguments | Result |
+| --- | --- | --- |
+| `ble.scan` | `services`, `namePrefix`, `durationMs` (100 to 8000, default 2000), all optional | after that time, `[{id, name, rssi, connectable, services}]`, strongest first; a device with any of `services` matches |
+| `ble.connect` | `device` | `{device, name, services: [{uuid, characteristics: [{uuid, properties}]}]}` |
+| `ble.disconnect` | `device` | `{device, connection}`, connected or not |
+| `ble.read` | `device`, `service`, `characteristic`, `decode` | the decoded value |
+| `ble.write` | the same three, `value`, `encode`, `withResponse` (default true) | `{bytes}`; without a response the characteristic needs `write_no_response`, else `write` |
+| `ble.subscribe`, `ble.unsubscribe` | the same three; `decode` to subscribe | `{device, service, characteristic}` |
+
+A UUID is given as 4 or 8 hex digits or in full, and comes back in lower case, short (`180d`) when it can be.
+`decode` is `utf8`, `hex`, `base64`, `uint8`, `uint16le`, `int16le`, `uint32le`, `float32le`,
+`gatt.battery_level` or `gatt.heart_rate_measurement`; `encode` is any but the `gatt.` ones. To keep
+notifications in `/data`, handle the event:
+`{"ble.notification": [{"type": "setData", "path": "/data/heart", "value": {"event": "/value"}}]}`, or
+`upsertData` keyed by `/characteristic` for several.
+
+`/platform/ble` has `state`, `scanning`, `connected` (how many links), and `connection` with the `device`
+it is about: the last one whose link changed. A failed call's message is one word to test for:
+
+| Code | Messages |
+| --- | --- |
+| `unavailable` | `hardware_unavailable`, `adapter_off`, `device_not_found`, `connection_failed` (not `connectable`), `not_connected`, `too_many_connections`, `too_many_subscriptions` |
+| `permission_denied` | `bluetooth_unauthorized` |
+| `invalid_args` | `service_not_found`, `characteristic_not_found`, `encode_length`, `encode_range`, `encode_format` |
+| `unsupported` | `not_readable`, `not_writable`, `not_notifiable` |
+| `platform_error` | `decode_length`, `decode_range`, `decode_format` |
+
+Limits: 8 peripherals, 8 services each, 16 characteristics a service, 512 bytes a value, 4 links and 16
+subscriptions at once; one `simulate` event is at most 4096 bytes, which is reached first. Links,
+subscriptions and peripherals belong to one prototype and end with it. A simulated link is made at once,
+so `connection` is never `connecting`, and a link the host turns off with the adapter has no
+`ble.connection` event of its own. The CtrlProxy app and the iOS agent advertise
+`prototype_platform_ble_v1`; ProtoViewer and embedded renderers don't.
 
 ## ProtoViewer
 
@@ -278,17 +333,17 @@ field of the first row left after `where`, `sort` and `limit`, as it is in the d
 
 `crates/sim-prototype/testdata/prototype-spec/` is AutoMobile's shared corpus, copied at commit
 `c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (`NOTICE.md` has the license), plus simee's own `derive-first-*`; `ondevice/`
-links to it and to the contract, so both sides read one copy (#4056). It holds 496 valid
-specs, 2189 invalid ones with the path (and for some, the message) each must be rejected at, 118
+links to it and to the contract, so both sides read one copy (#4056). It holds 498 valid
+specs, 2203 invalid ones with the path (and for some, the message) each must be rejected at, 118
 patch cases and the revision case. AutoMobile's TypeScript, Kotlin and Swift validators all run
 it; this crate runs it in `tests/corpus.rs` and `tests/patch.rs`.
 
 | Corpus | Result |
 | --- | --- |
-| `valid/` (496) | all accepted |
+| `valid/` (498) | all accepted |
 | `patch/` (118) | all behave as recorded, including the seven whose patched spec must fail validation |
 | `invalid/` (2189) | 2000 rejected at the recorded path, with the recorded message where every host compares it |
-| capability sets of the valid specs | the gate table names exactly the recorded set for all 496 |
+| capability sets of the valid specs | the gate table names exactly the recorded set for all 498 |
 
 No invalid spec is rejected at a different path than the corpus names: the other 189 are specs
 this crate accepts because the check that rejects them is not ported yet.
