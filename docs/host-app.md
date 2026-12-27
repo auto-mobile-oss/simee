@@ -1,0 +1,77 @@
+# host_app: an app's screen with no emulator (experimental)
+
+`host_app` (#4487) starts an APK's activity on **host ART**, Android's runtime as a process on this host, does a
+list of steps in it, says what each showed, and ends. No device, no emulator, no KVM, and nothing left running.
+
+It is experimental. No Android system runs behind the app: simee answers what the app asks of one, and where it
+only had a default answer it says so. Use it to see a screen quickly; use a device to decide that an app works.
+
+```bash
+simee host-app app-debug.apk --install                      # start the launcher's activity and list its elements
+simee host-app app-debug.apk --step 'tap Settings' --step 'screenshot settings.png' --step back
+simee host-app app-debug.apk --steps-file login.steps --strict
+```
+
+The method is `host_app` (`simee call host_app '{...}'`, and an MCP tool, a task there). It is Android only and
+names no device. It has a native path only: the stock path, the same steps on a booted device, doesn't exist yet.
+
+## What it needs
+
+An Apple silicon Mac or Linux x86_64, with the runtime, layoutlib and system image that
+[host_test](host-test.md)'s `framework` takes; `--install` fetches the first two, checked against their pins. The
+first run also builds a small C library, which needs a C compiler (`xcode-select --install`, or gcc or clang).
+
+**The app's code runs as you, with no sandbox round it.** It can read and write what you can. Run only APKs you
+trust.
+
+## Steps
+
+| Step | What it does |
+|---|---|
+| `observe` | lists the window's elements (`elements`, as the `observe` method does) |
+| `screenshot [PATH]` | a PNG of the 1080 x 2400 screen, in the answer when there is no path |
+| `tap TEXT`, `tap X,Y` | taps the element whose whole text or description is TEXT, or a point |
+| `hold TEXT`, `hold X,Y` | a long press |
+| `swipe X,Y X,Y [MS]` | a drag from the first point to the second |
+| `text TEXT` | types into the focused field |
+| `back` | the back button |
+
+A step that can't be done ends the run, and the ones after it are not in the answer. Every step says what the
+window's texts are, which activity is on top and whether the app went `home`.
+
+## What stood in for the system
+
+`stood_in` lists what got only a default answer, at the start and then for the step that used it first:
+
+| `kind` | What it is |
+|---|---|
+| `service` | a call to a system service that simee has no answer of its own for |
+| `native` | a framework function in C++ that isn't there |
+| `library` | a native library in the APK: host ART loads none yet (#5573) |
+| `outside` | another app, a dialog, a share sheet, the network |
+
+`from` is the app's own line that asked, when there is one. An entry has `harmless`, with the reason, when it is on
+the reviewed list (`sim_core::host_app`): someone read what the framework does with the answer, and it can't
+change what the app does or shows. `exact` is true only when every entry is on that list. **`exact: false` means
+the screen may differ from a device's; `exact: true` doesn't promise that it won't**: the limits below hold either way.
+
+`--strict` ends the run at the first entry that isn't on the list (`status: refused`), and refuses an APK with an
+unreviewed native library before it starts.
+
+**Today the list is short (32 entries), and starting any app makes calls that aren't on it** (which permissions were split,
+how the first window is registered). So `exact` is always false for now and `--strict` ends in the start. Without
+`--strict`, `stood_in` is the useful part: read what your step added.
+
+## Known limits
+
+- No on-screen keyboard is drawn, and `text` puts its characters straight into the field.
+- A window that forbids screenshots (`FLAG_SECURE`) is shown all the same.
+- Pages of a pager that are off the screen are listed as if they were on it.
+- A swipe's fling ends 75 to 143 px further along than on an emulator (three swipes of one list).
+- The network looks offline. Permissions are granted without a dialog. Every system setting is unset.
+- Other apps don't exist: a share sheet or a browser is listed as `outside` and nothing opens.
+- A `native` entry never has a `from`, and under `--strict` the run ends after the piece of work that called it, not
+  inside it.
+- A native library is listed because the APK has it, whether or not the app loads it.
+- One screen: 1080 x 2400 at 420 dpi, English (United States), light theme.
+- The first version was tried with one app on an Apple silicon Mac. No run on Linux has been made.
