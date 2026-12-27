@@ -51,6 +51,10 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
 - ProtoViewer comes without its agent (owner decision, #2527:
   the Koog-based ProtoViewer agent is not ported). `OpenSourceLicensesTest` reads `../LICENSE`
   (`ondevice/android/LICENSE`) where upstream reads the repository root's.
+- ProtoViewer asks for its terms of use before the first share, and a release build pins its web view (#4065),
+  adapted from AutoMobile's open pull requests auto-mobile#19518 and #19515. Changed here: the terms are bundled
+  (`res/raw/terms_of_use.txt`, the pull request's text) and shown in the app, because their page isn't published, and a
+  tapped link on a pinned page opens in the browser.
 - Trimming the SDK to its in-app features is #2478.
 - #5363: a Compose `testTag` is asked for (`refreshWithExtraData`) on a node that offers one, so an app
   without `testTagsAsResourceId` has its tags (`TestTagReader`). The calls take at most 1 s of a snapshot.
@@ -60,3 +64,9 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
   validator refuses `lastGenerated` in a platform callback with no `generate` of its own.
 - #4056: `PrototypeSpecModels.generated.kt` (and the iOS agent's `.swift`) is written by simee's
   `cargo xtask prototype-models`, a port of upstream's TypeScript generator.
+- #4055: CtrlProxy keeps device media items a host puts there (`put_prototype_media_item`, `list_`, `read_` and
+  `remove_prototype_media`; `item` on the upload's begin), answers a queued pick or capture with them, and
+  image nodes resolve `{data}` bindings to them. The message types are simee's own; the iOS agent has them too.
+- #4094: `auth.signIn` and `auth.signOut` run on a built-in fake identity provider: `PrototypeAuthModule` and `PrototypeSignInSheet`, registered in CtrlProxy and the app shell.
+  `test/fixtures/prototype-auth/` is simee's, and the Kotlin and Swift rules both replay it.
+- #4074: a scroll's `edgeEffect` is drawn as a gradient fade and `prototype_scroll_edge_effect_v1` is advertised.

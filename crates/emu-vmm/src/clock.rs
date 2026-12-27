@@ -231,6 +231,18 @@ impl Gate {
         self.cv.notify_all();
     }
 
+    /// vCPU `idx`, out since [`Gate::out`], goes on: waits while a hold is on. Its next [`Gate::pass`] hands it what changed.
+    pub fn back(&self, idx: usize) {
+        let mut s = self.lock();
+        while s.held && !s.stopping {
+            s = self.cv.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
+        if !s.stopping {
+            s.running |= 1 << idx;
+            s.ran |= 1 << idx;
+        }
+    }
+
     /// Whether a step wants [`Gate::publish`].
     pub fn is_collecting(&self) -> bool {
         self.collecting.load(Ordering::Relaxed)
@@ -371,6 +383,23 @@ pub struct StepReport {
     pub status: Status,
 }
 
+/// What [`GuestClock::step_asleep`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slept {
+    /// Times the guest slept on the way: it wakes for its alarms.
+    pub naps: u64,
+    /// What is left of the step, in nanoseconds: 0 unless the guest wouldn't sleep.
+    pub left_ns: u64,
+}
+
+/// Most naps a step through sleep is cut into. Alarms closer together than that share of the step fire together, late, as Android's
+/// own do while it dozes.
+const NAPS: u64 = 16;
+/// How often the guest's alarm is looked at once it is due ([`crate::devices::pl031`]'s watch, and some).
+const ALARM_MAX: Duration = Duration::from_millis(500);
+/// How long a guest whose alarm is due is waited for, on a busy host.
+const WAKING_MAX: Duration = Duration::from_secs(5);
+
 /// How long a vCPU's host-side WFI waits for its timer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimerWait {
@@ -409,7 +438,27 @@ pub struct GuestClock {
     frozen: (Mutex<bool>, Condvar),
     /// Host time when unbound: nanoseconds since this.
     origin: Instant,
+    sleep: Slumber,
 }
+
+/// The guest's suspend to RAM: Linux stops `CLOCK_MONOTONIC` (Android's uptime) for as long, and takes the time that passed from the
+/// counter when it wakes.
+#[derive(Default)]
+struct Slumber {
+    /// The guest may suspend; otherwise it isn't told that it can.
+    allowed: AtomicBool,
+    asleep: Mutex<bool>,
+    changed: Condvar,
+    /// How often [`GuestClock::sleep`] was told to look again; written under `asleep`.
+    told: AtomicU64,
+    /// When someone last wanted the guest awake.
+    roused: Mutex<Option<Instant>>,
+    /// How far the RTC's next alarm is, in nanoseconds of guest time (`None`: none set).
+    alarm: Mutex<Option<NextAlarm>>,
+}
+
+/// See [`GuestClock::set_alarm`].
+pub type NextAlarm = Box<dyn Fn() -> Option<u64> + Send>;
 
 impl Default for GuestClock {
     fn default() -> GuestClock {
@@ -436,7 +485,111 @@ impl GuestClock {
             driving: AtomicBool::new(false),
             frozen: (Mutex::new(false), Condvar::new()),
             origin: Instant::now(),
+            sleep: Slumber::default(),
         }
+    }
+
+    /// Lets the guest suspend to RAM. Call before it boots: Linux asks once.
+    pub fn allow_sleep(&self) {
+        self.sleep.allowed.store(true, Ordering::SeqCst);
+    }
+
+    pub fn may_sleep(&self) -> bool {
+        self.sleep.allowed.load(Ordering::SeqCst)
+    }
+
+    pub fn is_asleep(&self) -> bool {
+        *locked(&self.sleep.asleep)
+    }
+
+    /// The guest suspended: its last vCPU says so, and [`GuestClock::woke`] when it starts again.
+    pub fn fell_asleep(&self) {
+        /// More than Linux takes from suspending its drivers to the sleep itself.
+        const FALLING_ASLEEP: Duration = Duration::from_secs(1);
+        locked(&self.sleep.roused).take_if(|at| at.elapsed() >= FALLING_ASLEEP);
+        self.set_asleep(true);
+    }
+
+    pub fn woke(&self) {
+        self.set_asleep(false);
+    }
+
+    /// Has [`GuestClock::sleep`] look again.
+    pub(crate) fn tell_sleeper(&self) {
+        let _asleep = locked(&self.sleep.asleep);
+        self.sleep.told.fetch_add(1, Ordering::SeqCst);
+        self.sleep.changed.notify_all();
+    }
+
+    fn set_asleep(&self, now: bool) {
+        *locked(&self.sleep.asleep) = now;
+        self.sleep.changed.notify_all();
+    }
+
+    /// Wakes the guest if it sleeps, as the power key does a phone: what the host has for it (input) can't reach it otherwise, since the
+    /// drivers are suspended too. A guest just about to sleep wakes again at once: its drivers were suspended first.
+    pub fn rouse(&self) {
+        if !self.may_sleep() {
+            return;
+        }
+        *locked(&self.sleep.roused) = Some(Instant::now());
+        self.tell_sleeper();
+        if self.is_asleep()
+            && let Some(b) = self.bound()
+        {
+            b.backend.kick_all();
+        }
+    }
+
+    /// Whether a sleeping guest is wanted awake ([`GuestClock::rouse`]), by a call since it fell asleep or while it was about to.
+    pub fn take_rouse(&self) -> bool {
+        locked(&self.sleep.roused).take().is_some()
+    }
+
+    /// The guest's last vCPU, `idx`, suspended the machine on a board whose alarm can't wake it by itself: waits until the alarm is due,
+    /// someone rouses the guest ([`GuestClock::rouse`]) or `stopping` says so. The vCPU is out of the clock's gate meanwhile.
+    pub fn sleep(&self, idx: usize, stopping: impl Fn() -> bool) {
+        /// What a stop, or a change of the clock that nobody told of, costs at most.
+        const LOOK: Duration = Duration::from_secs(1);
+        /// For an alarm that stays just ahead: the guest's clock is frozen.
+        const LEAST: Duration = Duration::from_millis(1);
+        let gate = self.bound().map(|b| b.gate.clone());
+        if let Some(gate) = &gate {
+            gate.out(idx);
+        }
+        self.fell_asleep();
+        loop {
+            // Before the look at what wakes it: what changes after that is told.
+            let told = self.sleep.told.load(Ordering::SeqCst);
+            if stopping() || self.take_rouse() {
+                break;
+            }
+            let alarm = locked(&self.sleep.alarm).as_ref().and_then(|next| next());
+            if alarm == Some(0) {
+                break;
+            }
+            let wait = alarm.map_or(LOOK, |ns| Duration::from_nanos(ns).clamp(LEAST, LOOK));
+            let asleep = locked(&self.sleep.asleep);
+            if self.sleep.told.load(Ordering::SeqCst) == told {
+                drop(self.sleep.changed.wait_timeout(asleep, wait));
+            }
+        }
+        self.woke();
+        if let Some(gate) = &gate {
+            gate.back(idx);
+        }
+    }
+
+    /// `next` says how far the alarm is that wakes the guest.
+    pub fn set_alarm(&self, next: NextAlarm) {
+        *locked(&self.sleep.alarm) = Some(next);
+    }
+
+    /// Waits until the guest sleeps, or is awake, at most `limit`; whether it is.
+    pub fn wait_asleep(&self, asleep: bool, limit: Duration) -> bool {
+        let now = locked(&self.sleep.asleep);
+        let (now, _) = self.sleep.changed.wait_timeout_while(now, limit, |now| *now != asleep).unwrap_or_else(PoisonError::into_inner);
+        *now == asleep
     }
 
     /// Binds the clock to a guest about to boot on `backend` with `cpus` vCPUs: real time,
@@ -487,6 +640,11 @@ impl GuestClock {
             *frozen = now;
             self.frozen.1.notify_all();
         }
+    }
+
+    /// Whether a hypervisor follows this clock, so that its commands reach a guest.
+    pub fn is_bound(&self) -> bool {
+        self.bound().is_some()
     }
 
     fn bound(&self) -> Option<Arc<Bound>> {
@@ -647,6 +805,44 @@ impl GuestClock {
         self.plain.store(locked(&self.model).is_plain(), Ordering::SeqCst);
         self.wake_driver();
         Ok(StepReport { substeps, deadlines, status: self.status() })
+    }
+
+    /// Moves guest time forward by `ns` while the guest sleeps, so its uptime stays where it is: to its next alarm, which wakes it, and
+    /// on from there once it sleeps again. Waits up to `patience` for it to fall asleep each time, and gives up when it doesn't
+    /// (the screen is on, or an app holds a wake lock).
+    pub fn step_asleep(&self, ns: u64, patience: Duration) -> Result<Slept, ClockError> {
+        let mut slept = Slept { naps: 0, left_ns: ns };
+        if self.is_frozen() {
+            return Ok(slept);
+        }
+        while slept.left_ns > 0 && self.wait_asleep(true, patience) {
+            let alarm = locked(&self.sleep.alarm).as_ref().and_then(|next| next()).unwrap_or(u64::MAX);
+            // About to wake for it: time that passes now would make it late.
+            if alarm == 0 && self.wait_asleep(false, WAKING_MAX) {
+                continue;
+            }
+            let jump = alarm.max(ns / NAPS).min(slept.left_ns);
+            let mut asleep = false;
+            self.change(|m, host, floor| {
+                // With the vCPUs held: a guest that sleeps now runs nothing before the jump is done, and one that woke since must not
+                // see it.
+                asleep = self.is_asleep();
+                if asleep {
+                    let ticks = m.ns_to_ticks(jump);
+                    m.advance(ticks, host, floor);
+                }
+            })?;
+            if !asleep {
+                continue;
+            }
+            self.tell_sleeper();
+            slept.naps += 1;
+            slept.left_ns -= jump;
+            if alarm <= jump {
+                self.wait_asleep(false, ALARM_MAX);
+            }
+        }
+        Ok(slept)
     }
 
     /// Sets the frozen flag from the model and the gate: frozen time with the vCPUs held.

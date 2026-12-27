@@ -117,7 +117,11 @@ contributors, so the imported tree stays Apache-2.0 under `ondevice/android/LICE
   `notifications.scheduledFired` are sent; a completion event counts the calls its follow-ups start; a
   channel effect applies whole or not at all, and its headers are text; and the first permissions pass
   reports a change since the baseline.
+- #4074, the prototype agent: under `theme.design: platform` a switch, a segmented button and a select are UIKit's
+  controls, and a checkbox and a radio group follow iOS's checkmarks (`PrototypePlatformInputs.swift`).
 - AutoMobile's other iOS projects (`XCTestRunner`, the network shaper, the CarPlay and HID helpers)
   are not part of this import; the runner does not depend on them.
 - The build is `scripts/ondevice-build.sh`, unsigned (`CODE_SIGNING_ALLOWED=NO`) like upstream's
   simulator builds, with the Xcode versions it is checked with pinned there (`XCODE_SUPPORTED`).
+- #4094: `auth.signIn` and `auth.signOut` run on a built-in fake identity provider: `PrototypeAuthModule` and `PrototypeSignInSheet`, registered in the prototype agent where the app has a Keychain.
+  `test/fixtures/prototype-auth/` is simee's, and the Kotlin and Swift rules both replay it.

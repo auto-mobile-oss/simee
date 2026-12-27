@@ -32,6 +32,8 @@ pub struct Request<'a> {
     pub framework: Option<&'a Framework>,
     /// The runner's arguments, without `--results`.
     pub runner_args: &'a [String],
+    /// A directory of libraries the process finds by name, after the runtime's own.
+    pub libraries: Option<&'a Path>,
     /// The directory the process runs in (a module's own, as Gradle runs its tests).
     pub cwd: Option<&'a Path>,
     pub timeout: Duration,
@@ -291,6 +293,7 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
     let launch = host_art::launch(&Input {
         runtime: req.runtime.root(),
         build: req.runtime.build(),
+        boot_dir: req.runtime.boot_dir(),
         data_dir: &data,
         classpath: &classpath,
         framework: req.framework,
@@ -298,6 +301,13 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
     });
     let mut command = Command::new(&launch.program);
     command.args(&launch.args).envs(launch.env.iter().map(|(k, v)| (k, v)));
+    if let Some(dir) = req.libraries {
+        let name = if cfg!(target_os = "macos") { "DYLD_LIBRARY_PATH" } else { "LD_LIBRARY_PATH" };
+        let own = launch.env.iter().find(|(k, _)| k == name).map(|(_, v)| PathBuf::from(v));
+        let path =
+            std::env::join_paths(own.into_iter().chain([dir.to_owned()])).map_err(|e| Error::Setup(format!("{}: {e}", dir.display())))?;
+        command.env(name, path);
+    }
     if let Some(cwd) = req.cwd {
         command.current_dir(cwd);
     }
@@ -357,6 +367,7 @@ mod tests {
             classpath: &[],
             framework: None,
             runner_args: &[],
+            libraries: None,
             cwd: None,
             timeout,
             output_limit: limit,
@@ -416,6 +427,7 @@ echo hello from a test
             classpath: &[PathBuf::from("/x/tests.jar")],
             framework: None,
             runner_args: &["--filter".into(), "A#b".into()],
+            libraries: None,
             cwd: Some(&dir),
             timeout: Duration::from_secs(20),
             output_limit: 1024,
@@ -496,6 +508,7 @@ echo hello from a test
             classpath: &[],
             framework: None,
             runner_args: &[],
+            libraries: None,
             cwd: None,
             timeout: Duration::from_secs(60),
             output_limit: 1024,
@@ -567,6 +580,7 @@ echo hello from a test
             classpath: &[],
             framework: None,
             runner_args: &[],
+            libraries: None,
             cwd: None,
             timeout: Duration::from_secs(5),
             output_limit: 10,

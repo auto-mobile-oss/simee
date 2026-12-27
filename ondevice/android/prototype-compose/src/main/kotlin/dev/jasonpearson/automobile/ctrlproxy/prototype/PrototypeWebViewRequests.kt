@@ -29,9 +29,11 @@ internal data class PrototypeWebIntercept(
   val redirectHops: Int = 0,
 )
 
+/** A [pinned] page loads no subframe document, so an embedded frame can't be browsed (#4065). */
 internal class PrototypeWebViewRequests(
   private val origins: List<String>,
   private val fetcher: PrototypeWebFetcher,
+  private val pinned: Boolean = false,
 ) {
   @Suppress("ReturnCount") // Each outcome either transfers or closes the response stream.
   fun serve(
@@ -52,7 +54,7 @@ internal class PrototypeWebViewRequests(
         fetched.body.close()
         return blocked(current, mainFrame)
       }
-      if (fetched.status !in 300..399) return PrototypeWebIntercept(fetched)
+      if (fetched.status !in 300..399) return document(fetched, mainFrame, headers)
       fetched.body.close()
       val next =
         fetched.redirectLocation?.let { resolve(current, it) }
@@ -68,6 +70,17 @@ internal class PrototypeWebViewRequests(
         )
       current = next
     }
+  }
+
+  private fun document(
+    fetched: PrototypeWebFetchResult,
+    mainFrame: Boolean,
+    requestHeaders: Map<String, String>,
+  ): PrototypeWebIntercept {
+    if (mainFrame || !pinned || pinnedSubresource(fetched.headers, requestHeaders))
+      return PrototypeWebIntercept(fetched)
+    fetched.body.close()
+    return empty(403, "Forbidden")
   }
 
   private fun allowed(url: String, mainFrame: Boolean): Boolean =

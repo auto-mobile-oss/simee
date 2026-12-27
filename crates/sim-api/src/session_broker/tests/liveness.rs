@@ -101,7 +101,7 @@ fn the_idle_window_starts_when_the_device_is_ready() {
     let ready = T + 40_000;
     assert!(is_open(&mut t, &dir, id, ready + IDLE_MS - 1));
     assert_eq!(state(&mut t, &dir, id, ready + IDLE_MS), ended("idle_timeout"));
-    assert_eq!(t.called("reset").len(), 1);
+    assert_eq!(t.resets("apply"), 1);
     assert!(t.leases.is_empty());
 }
 
@@ -145,7 +145,7 @@ fn a_session_whose_heartbeat_stops_is_released_within_ten_seconds_by_the_scan() 
     .expect("released");
     assert!(due > last + 8_000 && due <= last + 10_000, "released {} ms after the last heartbeat", due - last);
     assert_eq!(state(&mut t, &dir, &id, due), ended("owner_lapsed"));
-    assert_eq!(t.called("reset").len(), 1);
+    assert_eq!(t.resets("apply"), 1);
     let err = heartbeat(&dir, &json!({"session": id}), due + 1).expect_err("over");
     assert!(err.starts_with("session_ended:") && err.contains("owner_lapsed"), "{err}");
     assert!(heartbeat(&dir, &json!({"session": "nosuch"}), due).expect_err("unknown").starts_with("session_ended: no session"));

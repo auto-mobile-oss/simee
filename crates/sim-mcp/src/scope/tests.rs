@@ -6,6 +6,8 @@ use crate::backend::fake::{Fake, Scratch};
 use crate::rpc::{EXT_TASKS, META_CLIENT_CAPS, META_VERSION, MODERN};
 use crate::server::Timing;
 
+const ENDED: &str = "session_ended: session `s-1` was closed";
+
 fn target<'a>(session: &'a str, device: &'a str) -> Target<'a> {
     Target { session, device, owner: "session:s-1" }
 }
@@ -31,7 +33,7 @@ fn a_token_belongs_to_one_session_until_it_is_revoked() {
     assert!(scopes.check(Some("Bearer not-a-token")).is_none());
     assert!(scopes.check(None).is_none());
     // Revoked: refused from then on, and the sessions it opened are told it ended.
-    assert_eq!(scopes.revoke("s-1").len(), 1);
+    assert_eq!(scopes.revoke("s-1", ENDED).len(), 1);
     assert!(scopes.check(Some(&token_of(&one))).is_none());
     assert!(one.ended());
     assert!(scopes.check(Some(&token_of(&two))).is_some(), "another session's token is untouched");
@@ -40,11 +42,44 @@ fn a_token_belongs_to_one_session_until_it_is_revoked() {
 }
 
 #[test]
+fn an_ended_token_is_known_for_a_while_by_its_hash_alone() {
+    let scopes = Scopes::default();
+    let one = mint(&scopes, "s-1", "phone-a", &Ask::default()).expect("mint");
+    let header = token_of(&one);
+    assert_eq!(scopes.why_ended(Some(&header)), None, "a live token hasn't ended");
+    scopes.revoke("s-1", ENDED);
+    assert_eq!(scopes.why_ended(Some(&header)).as_deref(), Some(ENDED));
+    assert_eq!(scopes.why_ended(Some("Bearer never-issued")), None);
+    assert_eq!(scopes.why_ended(None), None);
+    // What is kept is not the token, and doesn't pass for it.
+    let kept = lock(&scopes.ended)[0].hash.clone();
+    assert_ne!(kept, one.token());
+    let presented = format!("Bearer {kept}");
+    assert!(scopes.check(Some(&presented)).is_none() && scopes.why_ended(Some(&presented)).is_none());
+    assert_eq!(scopes.why_ended_at(Some(&header), Instant::now() + ENDED_KEPT), None, "then it is as unknown as any");
+    assert!(lock(&scopes.ended).is_empty());
+}
+
+#[test]
+fn only_so_many_ended_tokens_are_kept() {
+    let scopes = Scopes::default();
+    let first = token_of(&mint(&scopes, "s-1", "phone-a", &Ask::default()).expect("mint"));
+    scopes.revoke("s-1", ENDED);
+    for _ in 0..MAX_ENDED {
+        lock(&scopes.ended).push_back(Ended { hash: "x".into(), why: ENDED.into(), at: Instant::now() });
+    }
+    let last = token_of(&mint(&scopes, "s-1", "phone-a", &Ask::default()).expect("mint"));
+    scopes.revoke("s-1", ENDED);
+    assert_eq!(lock(&scopes.ended).len(), MAX_ENDED);
+    assert!(scopes.why_ended(Some(&first)).is_none() && scopes.why_ended(Some(&last)).is_some());
+}
+
+#[test]
 fn opening_a_session_again_replaces_its_token() {
     let scopes = Scopes::default();
     let first = mint(&scopes, "s-1", "phone-a", &Ask::default()).expect("mint");
     let second = mint(&scopes, "s-1", "phone-a", &Ask::default()).expect("mint");
-    assert!(scopes.check(Some(&token_of(&first))).is_none());
+    assert!(scopes.check(Some(&token_of(&first))).is_none() && first.ended());
     assert!(scopes.check(Some(&token_of(&second))).is_some());
 }
 
@@ -146,7 +181,7 @@ fn the_token_file_is_private_and_goes_when_the_token_does() {
     assert_eq!(file, dir.join("s-1.token"));
     assert_eq!(std::fs::metadata(&file).expect("meta").permissions().mode() & 0o777, 0o600);
     assert_eq!(std::fs::read_to_string(&file).expect("read").trim(), scope.token());
-    scopes.revoke("s-1");
+    scopes.revoke("s-1", ENDED);
     assert!(!file.exists(), "revoking removes the file");
     let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
 }
@@ -283,7 +318,7 @@ fn a_replayed_open_replaces_the_token_and_never_closes_the_session() {
     let third = open(json!({"reissue": true})).expect("reissues")["mcp"]["token"].clone();
     assert!(live(&second).is_none() && live(&third).is_some());
     // With no token before it, there is none to give.
-    scopes.revoke("s-1");
+    scopes.revoke("s-1", "closed");
     assert!(open(json!({"reissue": true})).expect("reissues").get("mcp").is_none());
     assert!(fake.called("session_close").is_empty());
 }

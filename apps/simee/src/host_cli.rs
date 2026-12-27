@@ -14,8 +14,11 @@ use sim_core::host_config::{APPLIED, Applied, HostConfig, parse, pool_args, pool
 /// Where a host's config is by default.
 pub const DEFAULT_PATH: &str = "/etc/simee/host.toml";
 
-/// How long a server waits before it tries again what an apply couldn't do (a pool to delete with
-/// a member in use).
+/// How long a server waits before it first tries again what an apply couldn't do: a pool pass held a
+/// pool to delete for a moment. Each further wait is twice as long, up to [`RETRY`].
+const FIRST_RETRY: Duration = Duration::from_secs(2);
+
+/// The longest wait before another try, for what takes longer (a pool to delete with a member in use).
 const RETRY: Duration = Duration::from_secs(30);
 
 #[derive(clap::Subcommand, Clone, Debug)]
@@ -46,7 +49,18 @@ pub fn load(path: &Path) -> Result<HostConfig> {
 
 fn checked(text: &str) -> Result<HostConfig, String> {
     let c = parse(text)?;
-    for (key, p) in [("state_dir", &c.state_dir), ("socket", &c.socket), ("logging.file", &c.log_file)] {
+    for (key, p) in [
+        ("state_dir", &c.state_dir),
+        ("cache_dir", &c.cache_dir),
+        ("download_dir", &c.download_dir),
+        ("run_dir", &c.run_dir),
+        ("avd_dir", &c.avd_dir),
+        ("android_sdk_dir", &c.android_sdk_dir),
+        ("ios_device_set", &c.ios_device_set),
+        ("xcode_dir", &c.xcode_dir),
+        ("socket", &c.socket),
+        ("logging.file", &c.log_file),
+    ] {
         if let Some(p) = p.as_ref().filter(|p| !p.is_absolute()) {
             return Err(format!("`{key}` is {}; use an absolute path", p.display()));
         }
@@ -190,7 +204,7 @@ fn apply(config: &HostConfig, state: &Path, call: Call<'_>) -> Result<Value> {
 }
 
 /// Applies `config` for a server about to serve, then again at each SIGHUP (the file as it is
-/// then) and every [`RETRY`] while something it asks for couldn't be done. Settings only a restart
+/// then) and, waiting up to [`RETRY`], while something it asks for couldn't be done. Settings only a restart
 /// takes are named in the log. `name` is `serve` or `mcp`.
 pub fn keep_applied(name: &'static str, path: &Path, config: &HostConfig) -> Result<()> {
     let state = state()?;
@@ -210,8 +224,9 @@ pub fn keep_applied(name: &'static str, path: &Path, config: &HostConfig) -> Res
             // Its own sender keeps the channel open where there is no SIGHUP.
             let _keep = keep;
             let mut current = started.clone();
+            let mut wait = FIRST_RETRY;
             loop {
-                match hangups.recv_timeout(RETRY) {
+                match hangups.recv_timeout(wait) {
                     Ok(()) => match load(&path) {
                         Ok(c) => {
                             say(&format!("simee: read {} again", path.display()));
@@ -220,13 +235,14 @@ pub fn keep_applied(name: &'static str, path: &Path, config: &HostConfig) -> Res
                                 say(&format!("simee: {} changed: restart the service for that", restart.join(", ")));
                             }
                             current = c;
+                            wait = FIRST_RETRY;
                         }
                         Err(e) => {
                             sim_core::serve_log::error("simee", &format!("simee: the host config is left as it was: {e:#}"));
                             continue;
                         }
                     },
-                    Err(RecvTimeoutError::Timeout) if pending => {}
+                    Err(RecvTimeoutError::Timeout) if pending => wait = RETRY.min(wait * 2),
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
@@ -316,6 +332,7 @@ mod tests {
     fn a_value_the_server_would_refuse_is_refused_when_the_file_is_read() {
         for (text, what) in [
             ("state_dir = \"var/simee\"", "state_dir"),
+            ("run_dir = \"run\"", "run_dir"),
             ("[mcp]\ntoolsets = [\"nope\"]", "mcp.toolsets"),
             ("[mcp]\nhttp = \"nowhere\"", "mcp.http"),
         ] {

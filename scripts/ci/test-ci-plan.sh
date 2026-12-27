@@ -34,7 +34,7 @@ p=$(plan pull_request "" "$none")
 expect "a docs-only pull request skips lint-test" "$p" lint-test false
 expect "a docs-only pull request skips windows" "$p" windows false
 expect "a pull request always runs checks" "$p" checks true
-expect "a pull request always runs linux (it scopes itself)" "$p" linux true
+expect "a pull request always runs kvm-arm64-smoke (it scopes itself)" "$p" kvm-arm64-smoke true
 expect "a pull request leaves lock-rules to mek" "$p" lock-rules missing
 expect "a pull request skips lint-intel" "$p" lint-intel false
 expect "a pull request skips emu-release" "$p" emu-release false
@@ -115,7 +115,10 @@ expect "MEK_JOBS plans checks out on a pull request" "$p" checks false
 expect "a job mek-route waits for may be skipped" "$p" linux-lint false
 expect "mek-route itself is judged by --verify, not by the plan" "$p" mek-route false
 expect "so are its jobs with MEK_JOBS empty: it may have been set when mek-route ran" "$(plan pull_request "" "$mac")" linux-lint false
-expect "another scoped job mek owns stays planned" "$(MEK_JOBS=linux plan pull_request "" "$mac")" linux true
+expect "another scoped job mek owns stays planned" "$(MEK_JOBS=kvm-arm64-smoke plan pull_request "" "$mac")" kvm-arm64-smoke true
+expect "linux may be skipped: mek-route waits for it" "$(MEK_JOBS=linux plan pull_request "" "$mac")" linux false
+expect "linux-host may be skipped: --verify judges it" "$(MEK_JOBS=linux plan pull_request "" "$mac")" linux-host false
+expect "a push plans linux" "$(MEK_JOBS=linux plan push "" "$mac")" linux true
 expect "mek-route is not planned with MEK_JOBS empty" "$(plan pull_request "" "$mac")" mek-route false
 expect "a push plans the jobs mek-route waits for" "$(MEK_JOBS=linux-lint plan push "" "$mac")" linux-lint true
 expect "a push doesn't plan mek-route" "$(MEK_JOBS=linux-lint plan push "" "$mac")" mek-route false
@@ -188,10 +191,10 @@ if command -v ci-verdict >/dev/null; then
   jq -c 'with_entries(if .key as $k | ["lint-test","windows","windows-openh264","lint-intel","emu-release"] | index($k) then .value.result = "skipped" else . end)' "$work/needs.json" >"$work/n2.json"
   mv "$work/n2.json" "$work/needs.json"
   check "docs-only is green" "$([[ $(verdict) == green ]] && echo ok || echo red)"
-  needs linux skipped >"$work/needs.json"
+  needs kvm-arm64-smoke skipped >"$work/needs.json"
   jq -c 'with_entries(if .key as $k | ["lint-test","windows","windows-openh264","lint-intel","emu-release"] | index($k) then .value.result = "skipped" else . end)' "$work/needs.json" >"$work/n2.json"
   mv "$work/n2.json" "$work/needs.json"
-  check "linux skipped by a wrong if: is red" "$([[ $(verdict) == red ]] && echo ok || echo green)"
+  check "kvm-arm64-smoke skipped by a wrong if: is red" "$([[ $(verdict) == red ]] && echo ok || echo green)"
 else
   echo "skip: ci-verdict is not installed; the verdict step is checked by the pull request's own ci-ok"
 fi

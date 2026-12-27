@@ -152,15 +152,10 @@ fn popfq_loads_the_flags_it_may_and_a_single_step_comes_after_the_next_instructi
     assert_eq!(ran.said, expect.collect::<Vec<u32>>());
 }
 
-/// The host may keep the vCPU's thread waiting at any point, and a period that is over by then is one more interrupt: when the tenth
-/// handler returns, IF is on until `cli`. So the guest counts its halts, and says how many interrupts there were and when each halt
-/// ended. No delay brings the tenth interrupt before ten periods are over, or an eleventh before eleven.
-#[test]
-fn a_periodic_timer_ends_every_halt() {
-    const HALTS: u32 = 10;
-    /// Of the crystal's 1 MHz: 2 ms.
-    const PERIOD: u32 = 2000;
-    let code = assemble(64, CODE, |a| {
+/// A guest with a periodic timer of `period` ticks of the crystal's 1 MHz, which halts so many times. It says when it set the timer, when
+/// each halt ended, and how many interrupts there were.
+fn halts(halts: u32, period: u32) -> Vec<u8> {
+    assemble(64, CODE, |a| {
         // The TSC without its low bits, so that 32 of them last for minutes.
         let say_when = |a: &mut CodeAssembler| {
             now(a)?;
@@ -174,9 +169,9 @@ fn a_periodic_timer_ends_every_halt() {
         a.mov(dword_ptr(rsi + 0x3e0), 0xb)?;
         a.mov(dword_ptr(rsi + 0x320), 1 << 17 | 0x40)?;
         a.xor(edi, edi)?;
-        a.mov(ebx, HALTS)?;
+        a.mov(ebx, halts)?;
         say_when(a)?;
-        a.mov(dword_ptr(rsi + 0x380), PERIOD)?;
+        a.mov(dword_ptr(rsi + 0x380), period)?;
         a.set_label(&mut again)?;
         a.sti()?;
         a.hlt()?;
@@ -190,27 +185,71 @@ fn a_periodic_timer_ends_every_halt() {
         a.inc(edi)?;
         a.mov(dword_ptr(rsi + 0xb0), 0)?;
         a.iretq()
-    });
+    })
+}
+
+/// How long after the timer was set each halt ended, in the counts the guest says times in, and how many interrupts there were.
+fn ends_of(ran: &Ran, halts: u32) -> (Vec<u64>, u32) {
+    assert_eq!((&ran.end, ran.said.len()), (&End::Stopped, halts as usize + 2), "{ran:?}");
+    let (ticks, times) = ran.said.split_last().expect("what it said");
+    (times[1..].iter().map(|t| t.wrapping_sub(times[0]).into()).collect(), *ticks)
+}
+
+/// The host may keep the vCPU's thread waiting at any point, and a period that is over by then is one more interrupt: when the last
+/// handler returns, IF is on until `cli`. So the guest says how many interrupts there were and when each halt ended, and is only asked for
+/// what no delay changes: the tenth interrupt doesn't come before ten periods are over, or an eleventh before eleven. That none comes late
+/// is the next test's, which doesn't depend on the host.
+#[test]
+fn a_periodic_timer_ends_every_halt() {
+    const HALTS: u32 = 10;
+    /// 2 ms.
+    const PERIOD: u32 = 2000;
+    let code = halts(HALTS, PERIOD);
     let period = (tsc_hz() * u64::from(PERIOD) / 1_000_000) >> 10;
     for engine in engines() {
-        // Whether the period is too long shows only when the host is in time. That is asked of one halt in all the runs, and a longer
-        // period can't look like a shorter one: a halt that ends late never makes the time since the start less.
-        let in_time = (0..20).any(|_| {
-            let begin = Instant::now();
-            let ran = Guest::new(engine, &code).run();
-            let took = begin.elapsed();
-            assert_eq!((&ran.end, ran.said.len()), (&End::Stopped, HALTS as usize + 2), "{engine:?}: {ran:?}");
-            let (ticks, times) = ran.said.split_last().expect("what it said");
-            let since: Vec<u64> = times[1..].iter().map(|t| t.wrapping_sub(times[0]).into()).collect();
-            assert!(*ticks >= HALTS, "{engine:?}: {ticks} interrupts ended {HALTS} halts");
-            // By the guest's clock but for what is rounded, and by the host's but for its rate, which was measured.
-            let last = (u64::from(*ticks), &since[HALTS as usize - 1]);
-            let early = (1..).zip(&since).chain([last]).find(|(n, t)| *t * 100 < n * period * 99);
-            assert_eq!(early, None, "{engine:?}: so many periods of {period} weren't over then, {ticks} at the end: {since:?}");
-            assert!(took >= Duration::from_micros(u64::from(PERIOD)) * *ticks * 9 / 10, "{engine:?}: {ticks} periods took {took:?}");
-            (1..).zip(&since).any(|(n, t)| *t < 2 * n * period)
-        });
-        assert!(in_time, "{engine:?}: no halt ended before two periods were over");
+        let begin = Instant::now();
+        let ran = Guest::new(engine, &code).run();
+        let took = begin.elapsed();
+        let (since, ticks) = ends_of(&ran, HALTS);
+        assert!(ticks >= HALTS, "{engine:?}: {ticks} interrupts ended {HALTS} halts");
+        // By the guest's clock but for what is rounded, and by the host's but for its rate, which was measured.
+        let last = (u64::from(ticks), &since[HALTS as usize - 1]);
+        let early = (1..).zip(&since).chain([last]).find(|(n, t)| *t * 100 < n * period * 99);
+        assert_eq!(early, None, "{engine:?}: so many periods of {period} weren't over then, {ticks} at the end: {since:?}");
+        assert!(took >= Duration::from_micros(u64::from(PERIOD)) * ticks * 9 / 10, "{engine:?}: {ticks} periods took {took:?}");
+    }
+}
+
+/// Goes on a little each time the thread that made it looks, and stands still for the others: time is what the vCPU does, whatever the
+/// host does meanwhile.
+struct Looks {
+    counter: AtomicU64,
+    step: u64,
+    whose: std::thread::ThreadId,
+}
+
+impl Clock for Looks {
+    fn now(&self) -> Option<u64> {
+        let step = if std::thread::current().id() == self.whose { self.step } else { 0 };
+        Some(self.counter.fetch_add(step, Ordering::Relaxed) + step)
+    }
+}
+
+/// Each halt ends when its period does, not before and not long after, and there is one interrupt for each.
+#[test]
+fn a_periodic_timer_is_on_time() {
+    const HALTS: u32 = 4;
+    /// 20 ms, by the clock of the test's: 50 looks at it. The host is waited for at every other one, so more would take long on a slow one.
+    const PERIOD: u32 = 20_000;
+    let code = halts(HALTS, PERIOD);
+    let counts = tsc_hz() * u64::from(PERIOD) / 1_000_000;
+    let period = counts >> 10;
+    for engine in engines() {
+        // [`Guest::run`] runs the first vCPU on the thread that calls it.
+        let clock = Looks { counter: AtomicU64::new(1 << 32), step: counts / 50, whose: std::thread::current().id() };
+        let (since, ticks) = ends_of(&Guest::with_clock(engine, &code, Arc::new(clock)).run(), HALTS);
+        let off = (1..).zip(&since).find(|(n, t)| *t * 100 < n * period * 99 || **t > n * period + period / 5);
+        assert_eq!((off, ticks), (None, HALTS), "{engine:?}: periods of {period}: {since:?}");
     }
 }
 

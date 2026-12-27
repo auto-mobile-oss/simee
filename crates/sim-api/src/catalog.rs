@@ -248,7 +248,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Writes the video at `out`; reads the clip and draws on the host's CPU (#3605).
         "demo_render" => Act,
         // Runs the code in the files it is given, on the host (host ART) or through Gradle (#4486).
-        "host_test" => Danger,
+        "host_app" | "host_test" => Danger,
         // Runs the build code of the project it is given, on the host (#4784).
         "build_app" => Danger,
         "pool_run" => Act,
@@ -424,6 +424,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "kill"
         | "app_export"
         | "export" => Danger,
+        // The old directory goes once the copy is checked. Without `dry_run: false` it plans (`call_effect`).
+        "relocate" => Destroy,
         "delete" | "erase" | "shutdown" | "rm" | "uninstall" | "terminate" | "reset_keychain" | "clear_container" | "write"
         | "defaults_write" | "app_import" => Destroy,
         // A device back at its baseline (#2464): uninstalls apps and clears their data; `status` only reads.
@@ -664,6 +666,9 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
             return Some(Effect::Act);
         }
     }
+    if method == "relocate" && !crate::relocate::executes(params) {
+        return Some(Effect::Read);
+    }
     if method == "reclaim" && !crate::storage::executes(params) {
         return Some(Effect::Read);
     }
@@ -789,8 +794,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "tooling_install" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup"
         | "tooling_xcode" | "tooling_sdk" | "tooling_images" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
-        | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "device_snapshot" | "info"
-        | "park" | "unpark" | "device_lease" | "journal" | "journal_revert" => Lifecycle,
+        | "settle" | "profile" | "clone" | "rename" | "relocate" | "export" | "import" | "shutdown" | "erase" | "reset"
+        | "device_snapshot" | "info" | "park" | "unpark" | "device_lease" | "journal" | "journal_revert" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
@@ -808,6 +813,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "pools"
         | "demo_list"
         | "demo_render"
+        | "host_app"
         | "host_test"
         | "build_app"
         | "pool_run"

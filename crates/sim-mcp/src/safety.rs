@@ -205,6 +205,7 @@ const LIFECYCLE: &[&str] = &[
     "clone",
     "create",
     "import",
+    "relocate",
     "erase",
     "reclaim",
     "tooling_cleanup",
@@ -276,6 +277,17 @@ impl Safety {
             seal: RandomState::new(),
             resolutions: Mutex::default(),
         }
+    }
+
+    /// Another `Safety` with `narrow` applied to every client's rules, named ones included, and the
+    /// same audit log: a server bound to one session (`crate::bind`).
+    pub fn narrowed(&self, narrow: impl Fn(&mut ClientPolicy)) -> Safety {
+        let named = self.named.iter().map(|(name, rules)| {
+            let mut policy = (**rules).clone();
+            narrow(&mut policy);
+            (name.clone(), Arc::new(policy))
+        });
+        Safety { named: named.collect(), ..self.scoped(&narrow) }
     }
 
     /// The rules a client with no policy of its own gets.
@@ -423,6 +435,14 @@ impl Safety {
         let policy = self.policy_for(client);
         if policy.read_only && !tools::read_only_call(tool, args) {
             return Verdict::Refuse(read_only_refusal(tool));
+        }
+        // One session's client acts as that session's owner and no other (its call that names none does).
+        if let Some(own) = &policy.owner
+            && let Some(owner) = args.get("owner").filter(|o| !o.is_null() && o.as_str() != Some(own))
+        {
+            return Verdict::Refuse(format!(
+                "{REFUSED}`{tool}` names the owner {owner}, which this client may not act as (it acts as `{own}`, its session's): leave `owner` out (docs/mcp-safety.md)"
+            ));
         }
         if tool == "console"
             && let Some(refusal) = console_refusal(args)
@@ -1711,6 +1731,15 @@ impl Backend for Guard {
                     }
                 }
                 // A link shows both its members: one the client may not see hides it.
+                // Another device's sessions, which `simee://sessions` reads too (#5461).
+                "sessions" | "session_watch" => {
+                    let rows = if method == "sessions" { "sessions" } else { "events" };
+                    if let Some(rows) = result[rows].as_array_mut() {
+                        // A row has the device's id and not its name, which the policy may go by.
+                        let named = |id: &str| self.permit("sessions", id, None, None, true).is_ok();
+                        rows.retain(|r| self.visible(r, "device") || r["device"].as_str().is_some_and(named));
+                    }
+                }
                 "links" => {
                     if let Some(rows) = result.as_array_mut() {
                         rows.retain(|r| r["members"].as_array().into_iter().flatten().all(|m| self.visible(m, "device")));

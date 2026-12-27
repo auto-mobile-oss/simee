@@ -514,12 +514,16 @@ impl Adb {
     pub fn launcher(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<LauncherActivity, String> {
         use sim_core::intent::User;
         // An activity is looked up for one user: with `all`, the current one's.
-        let user = user.filter(|u| **u != User::All).map(|u| format!("--user {} ", u.arg())).unwrap_or_default();
+        let one = user.filter(|u| **u != User::All);
+        let user = one.map(|u| format!("--user {} ", u.arg())).unwrap_or_default();
         for (leanback, intent) in [(false, LAUNCHER_INTENT), (true, LEANBACK_INTENT)] {
             let line = format!("cmd package query-activities --brief --components {user}{intent} {package}");
             if let Some(component) = launcher_component(&self.shell(&line, self.deadlines.query)?, package) {
                 return Ok(LauncherActivity { component, leanback });
             }
+        }
+        if let Ok(false) = self.is_installed_for(package, one) {
+            return Err(format!("`{package}` isn't installed on this device: `apps` lists the packages that are"));
         }
         Err(format!("{package} has no launcher activity (is it installed? `apps` lists what is)"))
     }
@@ -1465,11 +1469,13 @@ mod tests {
     fn launch_failures_say_why() {
         let f = fixture("launchfail");
         let none = f.adb.launch("com.missing.app", true).expect_err("not installed");
-        assert_eq!(none, "com.missing.app has no launcher activity (is it installed? `apps` lists what is)");
+        assert_eq!(none, "`com.missing.app` isn't installed on this device: `apps` lists the packages that are");
+        let hidden = f.adb.launch("com.work.app", true).expect_err("installed, for one user, with no launcher activity");
+        assert_eq!(hidden, "com.work.app has no launcher activity (is it installed? `apps` lists what is)");
         let gone = f.adb.launch("com.example.crash", true).expect_err("activity is gone");
         assert!(gone.starts_with("launching com.example.crash: Error: Activity class"), "{gone}");
         assert!(f.adb.launch("com.example;reboot", true).expect_err("not a package").contains("isn't a package name"));
-        assert_eq!(f.calls.calls().len(), 4, "the bad name never reached adb: {:?}", f.calls.calls());
+        assert_eq!(f.calls.calls().len(), 12, "the bad name never reached adb: {:?}", f.calls.calls());
         std::fs::remove_dir_all(&f.root).ok();
     }
 

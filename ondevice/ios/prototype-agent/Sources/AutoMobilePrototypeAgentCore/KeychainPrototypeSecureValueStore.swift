@@ -33,6 +33,21 @@
         let client: any KeychainClient
         init(client: any KeychainClient = SystemKeychainClient()) { self.client = client }
 
+        /// Where the fake identity provider keeps its sessions (#4094), or nil in an app that has no
+        /// Keychain access group (`errSecMissingEntitlement`: it was signed without an application
+        /// identifier). Asking about an item nobody stores changes nothing. A locked device is no
+        /// refusal: the Keychain is there.
+        static func authSessions(client: any KeychainClient = SystemKeychainClient())
+            -> SecurePrototypeAuthSessionStore?
+        {
+            let store = KeychainPrototypeSecureValueStore(client: client)
+            var probe = store.query(id: "auth#", key: "#probe")
+            probe[kSecMatchLimit as String] = kSecMatchLimitOne
+            let status = client.copyMatching(probe).0
+            guard [errSecSuccess, errSecItemNotFound, errSecInteractionNotAllowed].contains(status) else { return nil }
+            return SecurePrototypeAuthSessionStore(values: store)
+        }
+
         struct Failure: Error, CustomNSError {
             let status: OSStatus
             static var errorDomain: String { NSOSStatusErrorDomain }
