@@ -276,7 +276,9 @@ The other disk flags (#3592), measured against stock 37.2.13 on an API 30 AVD (g
   the display's rate (the developer option "Force peak refresh rate"), unless something set it before. The setting stays in the AVD's
   user data; `settings put system min_refresh_rate 0`
   turns it off for good. With `-unmodified-image` emu leaves it alone.
-  simee's swipes move the finger once a frame of the AVD's `hw.lcd.vsync` too: every 8 ms at 120 Hz, every 17 ms up to 60 Hz.
+  simee's gestures move the finger at least once a frame of the AVD's `hw.lcd.vsync` too: every 8 ms or less at 120 Hz,
+  about every 17 ms up to 60 Hz. That holds for swipes on any display, scrolls, drags, pinches and other multi-finger gestures, the pen
+  and a touchpad. The display socket sends every client the display's rate, not 60 frames a second at most, and a trace's frames are judged against that rate.
   Drawing twice as often costs CPU, and without KVM the guest can't keep up with 120 Hz: each frame takes longer there, so leave
   such an AVD at 60 Hz unless the test needs the rate.
 - `-webcam-list` prints stock's lines, in the same order with the same ids. `-camera-back` and
@@ -2250,6 +2252,21 @@ The PIT, RTC and HPET count the same guest time. A halted x86 vCPU waits in the 
 for its deadline with a kick. `clock vtimer` stays a `KO` there: the TSC isn't the host's monotonic
 clock, so a recording maps the guest's stamps by its adb pair. `scripts/ci/x86-native-clock.sh` checks
 all of this from inside a guest whose four CPUs are busy reading four clocks.
+
+**A step of a day restarts Android's framework** ([#5037](https://github.com/auto-mobile-oss/simee/issues/5037)), and
+the apps that were open go with it. Each of its 256 jumps is 337 s of uptime, and Android's watchdog ends `system_server` when a thread
+looks blocked for 60 s. On API 36, one step of an hour and five of a day restarted it in 50 of 50 runs on KVM, mostly at each
+day's step; Hypervisor.framework does the same. Until a long step passes as sleep does (decided on 2026-12-26: the
+wall clock and `elapsedRealtime()` will move, uptime won't), raise the watchdog's limit around it:
+
+```bash
+adb -s emulator-5554 shell settings put global system_server_watchdog_timeout_ms 604800000
+# then `clock step 24h` on the console, and when it has answered:
+adb -s emulator-5554 shell settings delete global system_server_watchdog_timeout_ms
+```
+
+With that, 1 of 50 runs still restarted (API 36 `default` on KVM), and Android reported about 100 apps a run as not responding.
+`EMU_TIMEOUT_MULTIPLIER` doesn't help.
 
 Not yet verified on a device (#187's checks, which need a Mac):
 

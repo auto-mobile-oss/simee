@@ -757,6 +757,12 @@ fn dims(n: &A11yNode) -> bool {
         || n.identifier.as_deref() == Some("PopoverDismissRegion")
 }
 
+/// Whether `n` is a view UIKit gives no touches (`user_interaction_enabled` is false). A dimming view
+/// always counts as touched: the presentation around it takes the touch.
+fn untouched(n: &A11yNode) -> bool {
+    !dims(n) && n.native.get("user_interaction_enabled").and_then(Value::as_bool) == Some(false)
+}
+
 /// Whether `n`, in an app's window `window`, draws nothing of its own over a node whose box is
 /// `node`: it spans the window (and isn't a dimming view, [`dims`]), or it is an unlabeled group
 /// with no actions holding the node's box.
@@ -781,9 +787,20 @@ fn stand_in(n: &A11yNode) -> bool {
 /// child that draws there. Children are searched even where their parent's box doesn't hold the
 /// point: an accessibility box isn't clipped to its parent's (a floating bar's search field sits
 /// under a group of no size). An element scrolled out of sight (`visible: false`) claims nothing.
-fn top<'a>(n: &'a A11yNode, x: i32, y: i32, passes: &dyn Fn(&A11yNode) -> bool, path: &mut Vec<&'a A11yNode>) -> bool {
+/// Neither does one `dead` names, with all that is inside it.
+fn top<'a>(
+    n: &'a A11yNode,
+    x: i32,
+    y: i32,
+    dead: &dyn Fn(&A11yNode) -> bool,
+    passes: &dyn Fn(&A11yNode) -> bool,
+    path: &mut Vec<&'a A11yNode>,
+) -> bool {
+    if dead(n) {
+        return false;
+    }
     path.push(n);
-    if n.children.iter().rev().any(|c| top(c, x, y, passes, path)) {
+    if n.children.iter().rev().any(|c| top(c, x, y, dead, passes, path)) {
         return true;
     }
     // A row scrolled out of its list (`visible: false`) draws nothing where its box says (#4190).
@@ -835,7 +852,7 @@ fn above(
     let framed = |n: &A11yNode| switcher && ios_windows::frames(n, o);
     let passes =
         |n: &A11yNode| stand_in(n) || if w.kind == WindowKind::Application { host(n, whole, node) } else { spans(n, whole) || framed(n) };
-    if top(&w.root, x, y, &passes, &mut path) {
+    if top(&w.root, x, y, &|_| false, &passes, &mut path) {
         return path.last().map(|n| cover(w, id, n, (x, y)));
     }
     if windowed && w.pid != own.pid || (w.kind == WindowKind::Alert || super::ios_ax::covers_apps(w)) && draws(&w.root, whole) {
@@ -868,8 +885,11 @@ fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, line
     let view = lineage.iter().rev().find(|n| n.native.contains_key("remote_offset")).and_then(|n| n.bounds);
     let in_view =
         |n: &A11yNode| !dims(n) && view.is_some_and(|v| n.native.get("remote_view").and_then(Value::as_bool) == Some(true) && spans(n, v));
+    // UIKit gives a view with user interaction off no touch, nor anything inside it (an iPad menu's
+    // glass, drawn after its list on iOS 27.2, #5498). What holds the node is still looked into.
+    let dead = |n: &A11yNode| untouched(n) && !lineage.iter().any(|l| std::ptr::eq(*l, n));
     let mut path = Vec::new();
-    if !top(&w.root, x, y, &|n| host(n, whole, node) || in_view(n), &mut path) {
+    if !top(&w.root, x, y, &dead, &|n| host(n, whole, node) || in_view(n), &mut path) {
         return None;
     }
     let target = lineage.last()?;
