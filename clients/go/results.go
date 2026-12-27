@@ -5880,6 +5880,28 @@ type RecordingsResult struct {
 	Recordings []RecordingSummary `json:"recordings"`
 }
 
+// RelocateResult is part of a result.
+type RelocateResult struct {
+	Blocked *string `json:"blocked,omitzero"`
+	Bytes   float64 `json:"bytes"`
+	Clones  bool    `json:"clones"`
+	// One of "reflink", "sparse copy", "copy".
+	Copied     *string  `json:"copied,omitzero"`
+	Device     string   `json:"device"`
+	DryRun     bool     `json:"dry_run"`
+	Executed   bool     `json:"executed"`
+	Files      float64  `json:"files"`
+	FreeBytes  *float64 `json:"free_bytes,omitzero"`
+	From       string   `json:"from"`
+	KeepsHoles bool     `json:"keeps_holes"`
+	NeedsBytes float64  `json:"needs_bytes"`
+	Next       *string  `json:"next,omitzero"`
+	Note       *string  `json:"note,omitzero"`
+	PlanToken  string   `json:"plan_token"`
+	Resumes    bool     `json:"resumes"`
+	To         string   `json:"to"`
+}
+
 // RenameResult is part of a result.
 type RenameResult struct {
 	Device   string  `json:"device"`

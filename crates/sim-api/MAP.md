@@ -136,6 +136,7 @@ the JSON-lines unix socket API:
 - `prototype_export.rs` (`prototype_export`, #2533: a spec as Compose, SwiftUI or an embed envelope with `sim_prototype`'s exporters, on the host)
 - `ready.rs` (`ready`, #4280: the pools' books, running devices, leases, goldens and backends read for `sim_core::host_ready`'s judgment, starting no process)
 - `refuse_early.rs` (what a call is refused for by its parameters alone, read before a parked device is unparked for it (#4541): iOS's table of per-method functions (Android's is `android::EARLY`), the input, app and settings parameter checks the iOS handlers share with it, and the test that sorts every unparking method with parameters into a table or `refuse_early_later.txt`, a baseline that only shrinks)
+- `relocate.rs` (`relocate`, #5613: a stopped AVD moved to another AVD home after a reviewed plan; the work is `emu_avd::relocate`)
 - `route.rs` (`location_route` (#191): a GPX or KML route or point list played as timed location updates on both platforms, one player thread per device paced on the monotonic clock)
 - `scene.rs` (`scene_get` and `scene_set` (#156): the process-wide state of the 3D view's scene (rules in `sim_body::scene`), which the desktop draws and writes its own gestures back to through `publish`)
 - `scene_play/` (`scene_play` (#254): a scripted run of the 3D scene, each planned call a `scene_set` at its time on one clock, with `stop` and `status`; a long-running method; tests in `scene_play/tests.rs`)

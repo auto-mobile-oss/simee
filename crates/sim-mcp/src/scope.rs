@@ -63,6 +63,7 @@ pub fn is_fleet(tool: &str) -> bool {
         "clone",
         "import",
         "rename",
+        "relocate",
         "erase",
         "boot_many",
         "reclaim",
