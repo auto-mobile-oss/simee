@@ -19,6 +19,7 @@ class PrototypeExitResources {
 
   private val owners = linkedMapOf<Any, Exit>()
   private var cleanup: (() -> Unit)? = null
+  private val drops = mutableListOf<() -> Unit>()
 
   @Synchronized
   fun retain(
@@ -34,9 +35,9 @@ class PrototypeExitResources {
     val pending =
       synchronized(this) {
         owners.remove(owner)
-        if (owners.isEmpty()) cleanup.also { cleanup = null } else null
+        if (owners.isEmpty()) pending() else emptyList()
       }
-    pending?.invoke()
+    pending.forEach { it() }
   }
 
   fun whenIdle(block: () -> Unit) {
@@ -51,16 +52,26 @@ class PrototypeExitResources {
     if (idle) block()
   }
 
+  /** [whenIdle] for work that a later dismissal's must not replace: each block runs once. */
+  fun afterExits(block: () -> Unit) {
+    val idle = synchronized(this) { owners.isEmpty().also { if (!it) drops += block } }
+    if (idle) block()
+  }
+
+  /** The waiting cleanup, taken out; callers hold the lock. */
+  private fun pending(): List<() -> Unit> =
+    (drops + listOfNotNull(cleanup)).also {
+      drops.clear()
+      cleanup = null
+    }
+
   fun drain() {
     val (exits, pending) =
       synchronized(this) {
-        (owners.values.toList() to cleanup).also {
-          owners.clear()
-          cleanup = null
-        }
+        (owners.values.toList() to pending()).also { owners.clear() }
       }
     exits.forEach { it.finish() }
-    pending?.invoke()
+    pending.forEach { it() }
   }
 
   @Synchronized

@@ -38,6 +38,11 @@ pub const XCODE_LICENSE: &str = "Xcode and Apple SDKs Agreement";
 /// Where `xcodes` puts an Xcode unless told otherwise; simee names it explicitly.
 pub const XCODE_DIR: &str = "/Applications";
 
+/// Where simee installs an Xcode: `$SIMEE_XCODE_DIR` (#5612), else [`XCODE_DIR`].
+pub fn xcode_dir() -> String {
+    sim_core::dirs::xcode_dir().map_or_else(|| XCODE_DIR.to_owned(), |d| d.display().to_string())
+}
+
 /// The platforms `xcodebuild -downloadPlatform` takes, as `runtimes` names them.
 pub const RUNTIMES: &[(&str, AppleOs)] =
     &[("iOS", AppleOs::Ios), ("watchOS", AppleOs::WatchOs), ("tvOS", AppleOs::TvOs), ("visionOS", AppleOs::VisionOs)];
@@ -181,9 +186,9 @@ fn version_text(v: Version) -> String {
     if v.patch == 0 { format!("{}.{}", v.major, v.minor) } else { format!("{}.{}.{}", v.major, v.minor, v.patch) }
 }
 
-/// The app `xcodes install` makes in [`XCODE_DIR`]: `Xcode-26.4.0.app`.
+/// The app `xcodes install` makes in [`xcode_dir`]: `Xcode-26.4.0.app`.
 pub fn xcodes_app(v: Version) -> String {
-    format!("{XCODE_DIR}/Xcode-{}.{}.{}.app", v.major, v.minor, v.patch)
+    format!("{}/Xcode-{}.{}.{}.app", xcode_dir().trim_end_matches('/'), v.major, v.minor, v.patch)
 }
 
 /// One command of the plan.
@@ -377,7 +382,7 @@ pub fn plan(probe: &Probe, req: &Request) -> Plan {
                 "install".into(),
                 version_text(v),
                 "--directory".into(),
-                XCODE_DIR.into(),
+                xcode_dir(),
                 "--aria2".into(),
                 probe.bin(&probe.aria2, "aria2c"),
                 "--experimental-unxip".into(),

@@ -47,9 +47,15 @@ actor PrototypeMediaUploadReceiver {
     /// The stored file of `id`, for a player.
     func url(_ id: String) -> URL? { stored[id].map { url(file: $0.fileName) } }
 
-    func begin(id: String, mimeType: String, size: Int, sha256: String) throws {
+    /// Hands the file of a stored upload to the caller, to become a device media item (#4055).
+    func take(_ id: String) -> (info: Stored, file: URL)? {
+        stored.removeValue(forKey: id).map { ($0, url(file: $0.fileName)) }
+    }
+
+    /// `item` uploads become device media items, so images are allowed too.
+    func begin(id: String, mimeType: String, size: Int, sha256: String, item: Bool = false) throws {
         let check = try PrototypeMediaUploadCheck(
-            id: id, mimeType: mimeType, size: size, sha256: sha256, limits: limits
+            id: id, mimeType: mimeType, size: size, sha256: sha256, item: item, limits: limits
         )
         // A new begin for an id restarts its upload.
         abort(id: id)
@@ -197,7 +203,7 @@ actor PrototypeMediaUploadReceiver {
 
 /// One of the four media requests, read from a frame.
 enum PrototypeMediaUploadRequest: Equatable {
-    case begin(id: String, mimeType: String, size: Int, sha256: String)
+    case begin(id: String, mimeType: String, size: Int, sha256: String, item: Bool = false)
     case chunk(id: String, offset: Int, base64: String)
     case commit(id: String, file: String?)
     case abort(id: String)
@@ -215,7 +221,9 @@ enum PrototypeMediaUploadRequest: Equatable {
             guard let mimeType = message["mimeType"] as? String, let size = Self.whole(message["size"]),
                   let sha256 = message["sha256"] as? String
             else { return nil }
-            self = .begin(id: id, mimeType: mimeType, size: size, sha256: sha256)
+            self = .begin(
+                id: id, mimeType: mimeType, size: size, sha256: sha256, item: message["item"] as? Bool == true
+            )
         case Self.types[1]:
             guard let offset = Self.whole(message["offset"]), let base64 = message["dataBase64"] as? String
             else { return nil }
@@ -230,7 +238,7 @@ enum PrototypeMediaUploadRequest: Equatable {
     }
 
     /// A whole number that fits an `Int`; JSON's `true` is no number.
-    private static func whole(_ value: Any?) -> Int? {
+    static func whole(_ value: Any?) -> Int? {
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
         return Int(exactly: number.doubleValue)
     }
@@ -241,8 +249,8 @@ extension PrototypeMediaUploadReceiver {
     func answer(_ request: PrototypeMediaUploadRequest) -> PrototypeMediaRefused? {
         do {
             switch request {
-            case let .begin(id, mimeType, size, sha256):
-                try begin(id: id, mimeType: mimeType, size: size, sha256: sha256)
+            case let .begin(id, mimeType, size, sha256, item):
+                try begin(id: id, mimeType: mimeType, size: size, sha256: sha256, item: item)
             case let .chunk(id, offset, base64): try chunk(id: id, offset: offset, base64: base64)
             case let .commit(id, file): try commit(id: id, file: file)
             case let .abort(id): abort(id: id)
