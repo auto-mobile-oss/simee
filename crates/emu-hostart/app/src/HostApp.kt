@@ -72,6 +72,8 @@ object HostApp {
     val answered = if (android.os.Build.VERSION.SDK_INT >= 36) emptyMap() else manager
     field(ServiceManager::class.java, "sServiceManager").set(null, Fake(answered).implement(Class.forName("android.os.IServiceManager"), answered))
     val app = App(File(apk), File(work, "app").apply { mkdirs() })
+    Loaded.unpack(File(apk), File(app.info.nativeLibraryDir))
+    Natives.loadsLibraries()
     val stack = Stack(app, config)
     fakes.answers = services(app, config, stack)
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }
@@ -85,6 +87,7 @@ object HostApp {
     screen.settle()
     crash?.let { error("the app crashed $it") }
     write("started", JSONObject().put("package", app.name).put("activity", component.className).put("ms", ms(began)).put("stood_in", StoodIn.take()))
+    Loaded.check(thread)
     val session = Session(screen)
     for (step in steps) if (!perform(step, session, stack, screen)) return
   }

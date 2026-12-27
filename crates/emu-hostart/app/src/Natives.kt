@@ -40,6 +40,14 @@ object Natives {
   /** VirtualRefBasePtr's two natives, for real. */
   @JvmStatic external fun strongRefs(pointer: Class<*>): Boolean
 
+  /** System.loadLibrary takes Android's own libraries too (native/loader.c); original is what it was. */
+  @JvmStatic external fun loader(runtime: Class<*>, original: Long): Boolean
+
+  fun loadsLibraries() {
+    val m = Runtime::class.java.declaredMethods.single { it.name == "nativeLoad" && it.parameterCount == 3 }
+    check(loader(Runtime::class.java, entryOf(m))) { "Runtime.nativeLoad was not replaced" }
+  }
+
   /** Never defined: what an unregistered native's entry looks like. */
   @JvmStatic external fun missing()
 

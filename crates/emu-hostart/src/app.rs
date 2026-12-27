@@ -22,7 +22,7 @@ use crate::{Error, Result, lock};
 /// The program.
 pub const DEX: &[u8] = include_bytes!("../app/HostApp.dex");
 /// The native half's source.
-pub const NATIVE: &str = include_str!("../app/native/hostapp.c");
+pub const NATIVE: &str = concat!(include_str!("../app/native/hostapp.c"), include_str!("../app/native/loader.c"));
 /// Its main class.
 const MAIN: &str = "simee.host.HostApp";
 
