@@ -116,21 +116,27 @@ pub fn leeway(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome) ->
     (checked && is_state(insn.op())).then_some("which fault of a misaligned operand of fxsave or fxrstor comes first")
 }
 
+/// What an AMD CPU stores of the last x87 instruction, where nothing else differs.
+pub fn saved_pointers(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
+    // Nothing runs after an instruction that saves them (`crate::leeway::pointers_cut`), and it ran if RIP is past it.
+    let last = insns.last().filter(|i| saves_pointers(i) && i.pc() != first.rip)?;
+    if differences.iter().any(|d| d.what != "memory") {
+        return None;
+    }
+    let mut free = Vec::new();
+    for a in accesses(case, last, first) {
+        free.extend(bytes(last, &a).filter(|(n, _)| is_free(last, *n)).map(|(_, b)| home(linear(case, first, &b))));
+    }
+    // They are stored only while an exception is pending, and MXCSR's mask has a bit 17 (APM 5, FXSAVE).
+    let found = changed(case, first, second).iter().all(|at| free.contains(at));
+    found.then_some("the pointers and opcode that fnstenv, fnsave and fxsave store, and MXCSR's mask")
+}
+
 /// The same where the first is an AMD CPU, for what isn't so on Intel's.
 pub fn on_amd(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
     let only = |what: &str| differences.iter().all(|d| d.what == what);
-    // Nothing runs after an instruction that saves them (`crate::leeway::amd_cut`), and it ran if RIP is past it.
-    if let Some(last) = insns.last().filter(|i| saves_pointers(i) && i.pc() != first.rip)
-        && only("memory")
-    {
-        let mut free = Vec::new();
-        for a in accesses(case, last, first) {
-            free.extend(bytes(last, &a).filter(|(n, _)| is_free(last, *n)).map(|(_, b)| home(linear(case, first, &b))));
-        }
-        // They are stored only while an exception is pending, and MXCSR's mask has a bit 17 (APM 5, FXSAVE).
-        if changed(case, first, second).iter().all(|at| free.contains(at)) {
-            return Some("the pointers and opcode that fnstenv, fnsave and fxsave store, and MXCSR's mask");
-        }
+    if let Some(why) = saved_pointers(case, insns, first, second, differences) {
+        return Some(why);
     }
     let insn = at(insns, first);
     if let Some(insn) = insn.filter(|i| is(&first.end, &[SS, GP, PF, AC]) && raises(case, i, first, &first.end)) {

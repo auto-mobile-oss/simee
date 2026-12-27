@@ -15,6 +15,7 @@ use simee_emu_x86diff::engine::{Engine, Planted};
 use simee_emu_x86diff::forms::{Group, offered};
 use simee_emu_x86diff::interpreter::Interpreter;
 use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
+use simee_emu_x86diff::leeway::{amd_itself, pointers_cut};
 use simee_emu_x86diff::outcome::{End, Outcome};
 
 fn kvm() -> Option<Kvm> {
@@ -360,7 +361,12 @@ fn a_cpu_agrees_with_itself() {
     let mut wrong = 0;
     for mode in [Mode::Bits64, Mode::Bits32, Mode::Bits16] {
         let plan = Plan { modes: vec![mode], cases: 24, threads: 4, ..Plan::default() };
-        let report = campaign::run(&plan, &Checked::engine, &real, &campaign::all).expect("both engines");
+        let report = if is_amd() {
+            campaign::run(&Plan { cut: pointers_cut, ..plan }, &Checked::engine, &real, &amd_itself)
+        } else {
+            campaign::run(&plan, &Checked::engine, &real, &campaign::all)
+        };
+        let report = report.expect("both engines");
         println!("{}-bit code:\n{report}", mode.bits());
         wrong += usize::from(!report.passed());
     }

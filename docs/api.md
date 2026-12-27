@@ -1181,10 +1181,10 @@ says what an agent needs to choose and call it. The rest is here.
   gesture; AutoMobile's `boomerang` sends two.
 - `scroll` (#1243): planned in `sim_core::scroll`. A stroke moves 2 pixels per millisecond (60 to 400 ms), rests 150 ms where it
   lifts so the velocity at the lift is zero, and the next one touches down 40 ms later; at most 32 strokes a call (a longer scroll is
-  refused, not cut short). A stroke stays 8% in from each side of the screen and within a quarter of the side of (x, y);
-  one that would leave that span lifts and comes down again on the span's far side of the axis it ran out of, on the content
-  the first stroke touched, not a navigation or tab bar. No stroke but a whole scroll's one is shorter than 40 pixels (past
-  every platform's touch slop): a shorter leftover joins the stroke before it. A delta under a pixel plans nothing. Stream
+  refused, not cut short). A stroke stays 8% in from each side of the screen. A scroll longer than
+  the way from (x, y) to there is several equal strokes, each down at (x, y) again, so in the same view however short it is (#5533).
+  Only a point with less than an eighth of the side ahead of it is moved back, to have that much or what the scroll needs; give a
+  point away from the end the finger moves toward, as that start can be outside a very short view at the screen's edge. A delta under a pixel plans nothing. Stream
   `wheel` events behind a scroll still waiting add to it. Android drags through its touch path: its display-socket wheel is the rotary encoder, which
   goes to the focused view and only vertically. Each stroke loses the platform's touch slop
   (about 10 points) before the content moves. Stream input's `wheel` and the desktop's wheel and trackpad call it.

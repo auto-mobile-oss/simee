@@ -15,12 +15,12 @@ import org.robolectric.annotation.Config
 class PrototypeDeferredAssetCleanupTest {
   private val worker = TestScope()
   private val host = FakePrototypeHost()
-  private var clears = 0
+  private val drops = mutableListOf<Set<String>>()
   private val controller =
     PrototypeController(
       host,
       PrototypeResultSink { _, success, error -> check(success) { error.orEmpty() } },
-      clearAssets = { clears++ },
+      retireAssets = { PrototypeAssetRelease { drops += it } },
       requestScope = worker,
     )
 
@@ -39,11 +39,11 @@ class PrototypeDeferredAssetCleanupTest {
     exits.retain(owner)
     controller.dismiss(null, "panel", null)
     worker.runCurrent()
-    assertEquals(0, clears)
+    assertEquals(0, drops.size)
     exits.release(owner)
-    assertEquals(0, clears)
+    assertEquals(0, drops.size)
     worker.runCurrent()
-    assertEquals(1, clears)
+    assertEquals(listOf(emptySet<String>()), drops)
   }
 
   @Test
@@ -54,11 +54,11 @@ class PrototypeDeferredAssetCleanupTest {
     host.beforeShow = { gate.await() }
     val show = launch(start = CoroutineStart.UNDISPATCHED) { controller.show(null, spec()) }
     worker.runCurrent()
-    assertEquals(0, clears)
+    assertEquals(0, drops.size)
     gate.complete(Unit)
     show.join()
     worker.runCurrent()
-    assertEquals(0, clears)
+    assertTrue("the shown spec's strings are in use", "Panel" in drops.single())
   }
 
   @Test
@@ -67,6 +67,6 @@ class PrototypeDeferredAssetCleanupTest {
     worker.cancel()
     controller.destroy()
     worker.runCurrent()
-    assertEquals(1, clears)
+    assertEquals(listOf(emptySet<String>()), drops)
   }
 }

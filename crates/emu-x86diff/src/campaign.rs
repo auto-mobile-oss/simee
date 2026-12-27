@@ -306,10 +306,13 @@ fn end_name(end: &End) -> String {
 
 /// Why neither engine's answer says anything, if so.
 fn no_answer(a: &Outcome, b: &Outcome) -> Option<String> {
-    [a, b].into_iter().find_map(|o| match &o.end {
+    let why = |o: &Outcome| match &o.end {
         End::Unsupported(why) => Some(why.clone()),
         _ => None,
-    })
+    };
+    // Past the last slot KVM names the exit that such an access makes, and not whose address it was.
+    let other = why(b).filter(|w| w == forms::OTHER_SLOTS);
+    other.or_else(|| why(a)).or_else(|| why(b))
 }
 
 #[allow(clippy::too_many_arguments)]
