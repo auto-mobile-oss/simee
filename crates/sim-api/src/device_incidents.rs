@@ -22,7 +22,6 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
 /// Records that a broker session, held since `since_ms`, lost `device`: on the incident its
 /// emulator's exit left, or on one of its own when there is none (a simulator, an emulator simee
 /// didn't boot).
-#[cfg_attr(not(test), expect(dead_code, reason = "for `session_broker::fail`, where a session ends with `device_lost`"))]
 pub(crate) fn session_lost(dir: &IncidentDir, device: &str, session: SessionSnapshot, since_ms: u64, now_ms: u64) -> std::io::Result<()> {
     if dir.attach_session(device, session.clone(), since_ms, now_ms)?.is_some() {
         return Ok(());

@@ -327,8 +327,9 @@ AutoMobile has (`sim_core::broker::liveness`).
 ### Pool
 
 A named set of devices kept for one requirement: `{name, requirement, warm_min, max, idle_ttl_s,
-reset, max_uses, park}`. Members are devices the broker created (tagged `created_by:
-"broker:<pool>"`); simee never adopts, resets or deletes a device it did not create for a pool.
+reset, max_uses, park}`. Members are devices the pool created (tagged `created_by: "pool"`, a tag
+having no room for the pool's name; the pool's book says which are its own) or `candidates` it was
+given, devices that existed already; simee never resets or deletes a device it did not create for a pool.
 Each member has a state: `creating`, `warming` (booting and settling), `idle` (leased to
 `pool:<name>`, parked where the platform allows), `assigned` (leased to a session), `resetting`,
 `quarantined`, `destroying`. A pool lives until `pool_delete`; its members until they are reaped,
@@ -626,10 +627,22 @@ and log captures defaulting their `path` into `dir`; oversized replies spilling 
 
 | Method | Effect | Parameters | Result |
 | --- | --- | --- | --- |
-| `pool_set` | Set | name, platform, candidates?, warm_min?(0), max?, idle_ttl_s?(1800), max_uses?(20), park?(true), quarantine_after?(3) (built, #3572: `requirements` and `reset` are not yet) | the pool's file |
+| `pool_set` | Set | name, platform?, candidates?, requirements?, warm_min?(0), max?, idle_ttl_s?(1800), reset?(clean_apps), max_uses?(20), park?(true), quarantine_after?(3) | the pool's file |
 | `pools` | Read | name? | each pool, its members and their states, and what the policy plans next |
-| `pool_drain` (task) | Destroy | name, confirm? | each idle member destroyed or `cleanup_pending`; assigned members finish their sessions first |
-| `pool_delete` | Destroy | name, confirm (built, #3572: required) | drains, then forgets the pool |
+| `pool_run` (task) | Act | name? | one pass: what the policy asked for and what was done |
+| `pool_drain` (task) | Destroy | name, confirm | each idle member destroyed or `cleanup_pending`; an assigned member goes on the first pass after its session ends; nothing boots until `pool_set` |
+| `pool_delete` | Destroy | name, confirm | drains, then forgets the pool; refused while a member is assigned |
+
+A member fails when its boot does, when it stops by itself, or when a session finds it doesn't work;
+`quarantine_after` failures with neither a clean session nor 15 minutes up in between quarantine it.
+`session_open` takes a matching idle member before any other device and never a quarantined one. It marks the
+member with `pool_runner::assign` once it has the lease and gives it back with
+`pool_runner::release` before the lease ends, saying how its own `reset` (the ladder's `clean_apps`)
+went. From there [the ladder](#reset-2464) goes on for a device the pool created: `baseline` is `erase`
+and a boot on the next pass, `destroy` is `delete`. A pass reads the leases too, so a session that never
+told the pool is still seen; one that ended that way counts as dirty. A device is let go under the
+pool's own lease. `scripts/pool-check.sh` runs all of it on real devices, four per platform. Not yet:
+`pool` in `session_open`'s parameters, and default pools per requirement digest.
 
 ### Plans (#2467, #2468)
 
@@ -651,8 +664,7 @@ Each feed is a method of its own with observe's cursor long-poll: `perf_watch`, 
 frame path), read by `device_incidents {device?, limit?}` (built for emulators simee booted). It is
 written where the loss is seen, by whichever process that is, so it is kept in
 `<state dir>/incidents/`, not in the broker store. A session that ends with `device_lost` names
-itself on its device's incident, or opens one (`device_incidents::session_lost`; the call from the
-session's end is not made yet).
+itself on its device's incident, or opens one (`device_incidents::session_lost`).
 
 ### The backend rule (#2428)
 
