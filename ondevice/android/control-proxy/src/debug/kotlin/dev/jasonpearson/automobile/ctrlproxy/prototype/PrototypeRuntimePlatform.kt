@@ -34,6 +34,7 @@ internal fun prototypeRuntimePlatform(
           },
         ) +
         PrototypeAuthModule.keystoreBacked(context) +
+        PrototypeCommerceModule.keystoreBacked(context) +
         PrototypeLocationModule(
           AndroidLocationSource(context, activity?.let { AndroidLocationPrompt(it, prompts) }),
         ) +

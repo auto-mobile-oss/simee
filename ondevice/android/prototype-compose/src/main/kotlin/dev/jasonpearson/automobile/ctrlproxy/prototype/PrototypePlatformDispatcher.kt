@@ -214,7 +214,10 @@ internal class PrototypePlatformDispatcher(
     exclusively { settle(call, result) }
   }
 
-  /** A queued sign-in still signs in, so its module turns the outcome into its own answer. */
+  /**
+   * A queued sign-in or purchase still takes effect, so its module turns the outcome into its own
+   * answer.
+   */
   private fun scriptedResult(
     call: Pending,
     args: JsonObject?,
@@ -286,16 +289,17 @@ internal class PrototypePlatformDispatcher(
     val DEFAULT_TIMEOUT_MS = PrototypePlatformCalls.defaultTimeoutMs
 
     /**
-     * How long a call may take, or null to wait. A permission dialog and the account chooser wait
-     * for the user even with a `timeoutMs`: an elapsed deadline must not report an error while the
-     * user can still answer. The share sheet waits too, unless the action sets `timeoutMs`: the
-     * default is far shorter than choosing where to share. Teardown still ends all three. The
-     * prompt of a [PrototypePromptingModule] comes before the deadline starts.
+     * How long a call may take, or null to wait. A permission dialog, the account chooser and the
+     * purchase sheet wait for the user even with a `timeoutMs`: an elapsed deadline must not report
+     * an error while the user can still answer. The share sheet waits too, unless the action sets
+     * `timeoutMs`: the default is far shorter than choosing where to share. Teardown still ends
+     * them all. The prompt of a [PrototypePromptingModule] comes before the deadline starts.
      */
     fun deadlineMs(action: PrototypePlatformAction): Long? =
       when (action.call) {
         "permissions.request",
-        PrototypeAuthModule.SIGN_IN -> null
+        PrototypeAuthModule.SIGN_IN,
+        PrototypeCommerceModule.PURCHASE -> null
         "share.open" -> action.timeoutMs?.toLong()
         else -> (action.timeoutMs ?: DEFAULT_TIMEOUT_MS).toLong()
       }

@@ -100,7 +100,8 @@
                     .hostAuthorities() : [:],
                 biometric: LAContextPrototypeBiometricSource(),
                 secureStorage: secureStorage,
-                auth: KeychainPrototypeSecureValueStore.authSessions(),
+                auth: KeychainPrototypeSecureValueStore.moduleStore("auth"),
+                commerce: KeychainPrototypeSecureValueStore.moduleStore("commerce"),
                 share: UIKitShareSheet(),
                 fakeMedia: true
             )

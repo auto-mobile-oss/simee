@@ -125,3 +125,5 @@ contributors, so the imported tree stays Apache-2.0 under `ondevice/android/LICE
   simulator builds, with the Xcode versions it is checked with pinned there (`XCODE_SUPPORTED`).
 - #4094: `auth.signIn` and `auth.signOut` run on a built-in fake identity provider: `PrototypeAuthModule` and `PrototypeSignInSheet`, registered in the prototype agent where the app has a Keychain.
   `test/fixtures/prototype-auth/` is simee's, and the Kotlin and Swift rules both replay it.
+- #4094: `commerce.purchase` and `commerce.restore` run on a built-in fake store: `PrototypeStoreSession`, `PrototypeCommerceModule` and `PrototypePurchaseSheet`, registered in the prototype agent where the app has a Keychain.
+  `test/fixtures/prototype-store/` is simee's, and the Kotlin and Swift rules both replay it. `PrototypeModuleStore` keeps what both fakes store.

@@ -42,6 +42,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthSessions
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBase64Decoder
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeChannelHostLink
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeCommerceModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeController
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeFontCache
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeForegroundTracker
@@ -51,6 +52,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeHostLink
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeImageCache
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeImeWindow
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaUploadController
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePurchases
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRefreshCoalescer
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureValueStores
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeStoragePersistence
@@ -509,11 +511,13 @@ class CtrlProxy : AccessibilityService() {
   }
 
   // Overlay shows only reconcile plain values. Secure storage belongs to Activity hosts and is
-  // touched here solely by explicit reset/removal, which also ends a fake sign-in (#4094).
+  // touched here solely by explicit reset/removal, which also ends a fake sign-in and what the fake
+  // store sold (#4094).
   internal suspend fun purgePrototypeSecureStorage(id: String): Int =
     kotlinx.coroutines.withContext(Dispatchers.IO) {
       PrototypeSecureValueStores.inDirectory(prototypeStorageRoot(filesDir)).delete(id) +
-        PrototypeAuthSessions.clear(id, PrototypeAuthModule.store(this@CtrlProxy))
+        PrototypeAuthSessions.clear(id, PrototypeAuthModule.store(this@CtrlProxy)) +
+        PrototypePurchases.clear(id, PrototypeCommerceModule.store(this@CtrlProxy))
     }
 
   internal val savedPrototypeController by lazy {

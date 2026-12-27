@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
@@ -337,7 +338,9 @@ class PrototypeRuntime(
 
   fun timerReports(): List<PrototypeTimerReport> = timerEngine.reports()
 
-  suspend fun advanceClock(ms: Int): Int = timerEngine.advance(ms)
+  /** Steps the timers, then the ends of the fake store's subscriptions (#4094). */
+  suspend fun advanceClock(ms: Int): Int =
+    timerEngine.advance(ms).also { commerceModule?.advance(ms.toLong()) }
 
   /** Host-only outcome queue, scoped to this shown runtime. */
   fun queueCallOutcome(call: String, outcome: JsonObject) {
@@ -592,7 +595,7 @@ class PrototypeRuntime(
     }
   }
 
-  private var chooserWatch: Job? = null
+  private var ownSheetWatch: Job? = null
 
   private val authModule: PrototypeAuthModule?
     get() = platformRegistry.modules.firstNotNullOfOrNull { it as? PrototypeAuthModule }
@@ -601,32 +604,52 @@ class PrototypeRuntime(
   internal val signInChooser: StateFlow<PrototypeSignInChooser?>?
     get() = authModule?.chooser
 
+  private val commerceModule: PrototypeCommerceModule?
+    get() = platformRegistry.modules.firstNotNullOfOrNull { it as? PrototypeCommerceModule }
+
+  /** The sheet `commerce.purchase` waits on, when the spec sells something; drawn over all else. */
+  internal val purchaseOffer: StateFlow<PrototypePurchaseOffer?>?
+    get() = commerceModule?.offer
+
+  private val ownSheetOpen: Boolean
+    get() = purchaseOffer?.value != null || signInChooser?.value != null
+
+  /** Cancels the runtime's own topmost sheet; false when none is open. */
+  private fun closeOwnSheet(): Boolean {
+    val offer = purchaseOffer?.value
+    if (offer != null) offer.cancel() else signInChooser?.value?.cancel() ?: return false
+    return true
+  }
+
   /** Start streams only after the host has installed this runtime in its surface table. */
   fun startPlatformModules() {
     platformRegistry.modules.filterIsInstance<PrototypeAssetAwareModule>().forEach {
       it.useAssets(uploadAssets)
     }
     configureSpecModules()
-    // A restored sign-in is in the first frame, not a frame after a signed-out one (#4094).
-    authModule?.let { publishModuleState(it.name, it.state.value) }
+    // A restored sign-in or purchase is in the first frame, not a frame after its absence (#4094).
+    listOfNotNull(authModule, commerceModule).forEach {
+      publishModuleState(it.name, it.state.value)
+    }
     platformDispatcher.subscribe()
     platformModulesStarted = true
     startPlatformUpdates()
-    watchSignInChooser()
+    watchOwnSheets()
   }
 
-  /** Has the host look again at what Back does whenever the account chooser opens or closes. */
-  private fun watchSignInChooser() {
-    chooserWatch?.cancel()
-    chooserWatch = signInChooser?.let { chooser ->
-      requestScope.launch { chooser.drop(1).collect { exclusively {} } }
-    }
+  /** Has the host look again at what Back does whenever the runtime's own sheet opens or closes. */
+  private fun watchOwnSheets() {
+    ownSheetWatch?.cancel()
+    val sheets = listOfNotNull(signInChooser?.drop(1), purchaseOffer?.drop(1))
+    ownSheetWatch =
+      if (sheets.isEmpty()) null
+      else requestScope.launch { sheets.merge().collect { exclusively {} } }
   }
 
   /** Hosts call this under their lock before replacement, reset or dismissal. */
   suspend fun cancelPlatformCalls() {
     platformModulesStarted = false
-    chooserWatch?.cancel()
+    ownSheetWatch?.cancel()
     stopPlatformUpdates()
     platformDispatcher.cancel()
   }
@@ -794,7 +817,7 @@ class PrototypeRuntime(
   private fun allocateRevision(): Long = nextRevision?.invoke() ?: (current.revision + 1L)
 
   fun close() {
-    chooserWatch?.cancel()
+    ownSheetWatch?.cancel()
     platformRegistry.modules.filterIsInstance<PrototypePermissionsModule>().forEach { it.detach() }
     locationModules().forEach { it.detach() }
     sensorsModules().forEach { it.detach() }
@@ -1226,11 +1249,8 @@ class PrototypeRuntime(
   /** Framework-free Back policy; the controller serializes this with other interactions. */
   suspend fun popTopmostStack(): Boolean {
     if (!current.active) return false
-    // The account chooser covers the page, so it is what Back closes (#4094).
-    signInChooser?.value?.let {
-      it.cancel()
-      return true
-    }
+    // The runtime's own sheet covers the page, so it is what Back closes (#4094).
+    if (closeOwnSheet()) return true
     val root = renderModel().root
     val drawer = modalPrototypeSheets(root).lastOrNull { it.role == "drawer" }
     if (drawer != null) {
@@ -1251,7 +1271,7 @@ class PrototypeRuntime(
   /** Focus and Back dispatch use exactly the same visible target selection. */
   fun hasPoppableStack(model: PrototypeRenderModel = renderModel()): Boolean =
     current.active &&
-      (signInChooser?.value != null ||
+      (ownSheetOpen ||
         runtimeAdaptiveBack(model.root) != null ||
         modalPrototypeSheets(model.root).any { it.role == "drawer" } ||
         stackPopTarget(model.root, current.stacks) != null)
@@ -1266,7 +1286,7 @@ class PrototypeRuntime(
   }
 
   internal fun backPreview(): PrototypeRuntimeSnapshot? {
-    if (signInChooser?.value != null) return null
+    if (ownSheetOpen) return null
     if (runtimeAdaptiveBack(renderModel().root) != null) return null
     if (modalPrototypeSheets(renderModel().root).any { it.role == "drawer" }) return null
     val id = stackPopTarget(renderModel().root, current.stacks) ?: return null
@@ -1906,6 +1926,11 @@ class PrototypeRuntime(
     module: PrototypeStagedCallModule,
   ): PlatformError? {
     val into = call.action.into ?: module.defaultInto(call.action.call)
+    if (into == null) {
+      val refused = if (error == null) module.commit(call.id) else error
+      publishModuleState(module.name, module.state.value)
+      return refused
+    }
     val removes = module.removesInto(call.action.call)
     fun meta(reported: PlatformError?) =
       PrototypeDataWrite.Set(

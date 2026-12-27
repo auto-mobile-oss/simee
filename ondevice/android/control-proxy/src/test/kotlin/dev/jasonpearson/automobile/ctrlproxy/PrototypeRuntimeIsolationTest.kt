@@ -222,6 +222,7 @@ class PrototypeRuntimeIsolationTest {
     private val SERVICE_MODULES =
       setOf(
         "auth",
+        "commerce",
         "haptics",
         "sound",
         "location",

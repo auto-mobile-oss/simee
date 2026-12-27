@@ -104,6 +104,7 @@ final class PrototypePlatformDriver {
         registry.configure(sensorsBlock: spec.sensorsBlock, sessionID: sessionID)
         registry.configureMedia(for: spec)
         registry.configureAuth(for: spec)
+        registry.configureCommerce(for: spec)
         do {
             return try spec.replacingPlatform(snapshot())
         } catch {
@@ -111,6 +112,7 @@ final class PrototypePlatformDriver {
             registry.configure(sensorsBlock: previousSensorsBlock, sessionID: previousSessionID)
             registry.configureMedia(for: previousSpec)
             registry.configureAuth(for: previousSpec)
+            registry.configureCommerce(for: previousSpec)
             subscribe()
             throw error
         }
@@ -122,6 +124,7 @@ final class PrototypePlatformDriver {
         for (name, module) in registry.modules
             where module is PrototypeSensorsModule || module is PrototypeLocationModule
             || module is PrototypeFakeMediaModule || module is PrototypeAuthModule
+            || module is PrototypeCommerceModule
         {
             subscriptions.removeValue(forKey: name)?.cancel()
         }
@@ -197,7 +200,7 @@ final class PrototypePlatformDriver {
         registry.modules[call.moduleName] as? any PrototypeStagedCallModule
     }
 
-    /// A queued sign-in still signs in, so its module turns the outcome into its own answer.
+    /// A queued sign-in or purchase still takes effect, so its module turns the outcome into its own answer.
     private func staged(_ call: PlatformCall, _ outcome: PlatformCallResult) -> PlatformCallResult {
         stagedModule(call)?.outcome(call, outcome) ?? outcome
     }
@@ -215,10 +218,10 @@ final class PrototypePlatformDriver {
         return module.commit(call.callId) ?? result
     }
 
-    /// Permission prompts and the account chooser wait for the user, including when the action
-    /// specifies timeoutMs.
+    /// Permission prompts, the account chooser and the purchase sheet wait for the user, including when
+    /// the action specifies timeoutMs.
     nonisolated static func hasDeadline(_ call: String) -> Bool {
-        call != "permissions.request" && call != "auth.signIn"
+        !["permissions.request", PrototypeAuthModule.signIn, PrototypeCommerceModule.purchase].contains(call)
     }
 
     nonisolated static func invalidArguments(_ call: PlatformCall) -> PlatformCallResult? {

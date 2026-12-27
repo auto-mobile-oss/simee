@@ -349,7 +349,7 @@ final class PrototypeAgent: NSObject {
             self?.updateAccessibility(session: session)
             self?.applyInterfaceStyle(session: session)
         }
-        model.onSignInChooserChange = { [weak self] in
+        model.onOwnSheetChange = { [weak self] in
             guard let self else { return }
             updateAccessibility(session: self.model.session)
         }
@@ -544,7 +544,7 @@ final class PrototypeAgent: NSObject {
     /// XCUITest snapshot honours; SwiftUI's `accessibilityHidden` inside one hosting view is not.
     private func updateAccessibility(session: PrototypeSession, force: Bool = false) {
         let flags = PrototypeHostAccessibility(
-            session: session, windowShown: window?.isHidden == false, signInOpen: model.signInChooser != nil
+            session: session, windowShown: window?.isHidden == false, ownSheetOpen: model.ownSheetOpen
         )
         guard force || flags != appliedAccessibility else { return }
         appliedAccessibility = flags
@@ -758,7 +758,7 @@ final class PrototypeAgent: NSObject {
     private func showPrototype(_ message: [String: Any], result: ProtocolResult) throws {
         let spec = try decode(PrototypeSpec.self, message["spec"])
         if let refusal = model.platformRegistry.notificationRefusal(for: spec) { return result(false, refusal) }
-        if let refusal = model.platformRegistry.authRefusal(for: spec) { return result(false, refusal) }
+        if let refusal = model.platformRegistry.keychainRefusal(for: spec) { return result(false, refusal) }
         // The host resolves element anchors to bounds (#9316); drawing one that it did not
         // would silently misplace the node, so the show is refused and nothing changes.
         if let path = spec.root.unresolvedAnchorPath() {

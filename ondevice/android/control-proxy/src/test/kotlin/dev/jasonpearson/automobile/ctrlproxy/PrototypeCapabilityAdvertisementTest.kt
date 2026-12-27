@@ -100,6 +100,7 @@ class PrototypeCapabilityAdvertisementTest {
         "prototype_platform_auth_v1",
         "prototype_platform_battery_v1",
         "prototype_platform_ble_v1",
+        "prototype_platform_commerce_v1",
         "prototype_platform_connectivity_v1",
         "prototype_platform_haptics_v1",
         "prototype_platform_links_v1",

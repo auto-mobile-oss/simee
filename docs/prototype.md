@@ -182,6 +182,8 @@ device. It works the same way on Android and on iOS simulators:
 | any of these with `data: {}` | back to the device's own readings |
 | `event: sensors.shake`, `biometric.attemptFailed` with `data: {}` | the handler runs |
 | `event: auth.sessionExpired` with `data: {}` | the fake sign-in ends as if its time were up, and the handler runs; refused when nobody is signed in |
+| `event: commerce.entitlementsChanged` with `data: {productId, change}` | a held product changes: `renew`, `expire`, `refund`, `gracePeriod` or `billingRetry`; the handler runs when what is held changed |
+| `event: commerce.entitlementsChanged` with `data: {transactionId, resolution}` | the open `pending` or `deferred` purchase is `approved` or `declined` |
 | `event: realtime.frame` with `channel` and `data` | the frame arrives on that channel |
 | `call` with `outcome: {result}` or `{error}` | the next such call gets that answer |
 
@@ -327,8 +329,49 @@ iOS prototype agent. ProtoViewer and an embedded prototype view don't have it. O
 app signed without an application identifier can't use the Keychain: there the agent doesn't advertise
 `prototype_platform_auth_v1`, and refuses the spec with the reason.
 
-Not yet: a fake store. A spec with `commerce` validates, but no runtime runs `purchase` or `restore`, and none
-advertises `prototype_platform_commerce_v1`. Real identity providers are not planned here.
+Real identity providers are not planned here.
+
+## Selling with the built-in fake store
+
+A spec with a `commerce` block and `commerce` in `requires.platform` can sell its catalog's products
+without any store (#4094). `commerce.purchase {productId}` opens a sheet that the runtime draws in the
+prototype's own window: titled "Simulated purchase", marked "No real charge", with the product's title, its
+price as the block writes it ("7 days free, then 4.99 USD per month"), Cancel and Confirm. It copies no
+store's look and asks for no payment details. The buttons carry the ids `__purchaseSheet/cancel` and
+`__purchaseSheet/confirm`. A tap outside the sheet, or Back on Android, cancels.
+
+- **Buying** answers `{status: "purchased", transactionId}`, written to `into` when the action has one, and sets
+  `/platform/commerce/lastTransaction` to `{transactionId, productId, status}`. A subscription or a
+  non-consumable joins `/platform/commerce/entitlements` (`{productId: "active"}`) and
+  `commerce.entitlementsChanged` runs its handler with `{productId, change: "purchased"}`; a consumable
+  changes only the last transaction. If `/data` can't hold the result or the device can't store the
+  purchase, the call fails with `platform_error` and nothing is bought.
+- **What can't be bought** fails with `platform_error` before any sheet opens: a product the catalog
+  doesn't list, or one already held ("pro is already owned"). A second purchase while the sheet is open is
+  `too_many_in_flight`.
+- **Subscriptions end** after the trial and one `period`, with `change: "expire"`; they don't renew by
+  themselves. A day is 24 hours, a month 30 days and a year 365. One without a `period` doesn't end by itself. The
+  time counts while the prototype is away, and what ended then is reported at the next show.
+  `advance_time_ms` brings every end closer by that much, and that outlives a relaunch.
+- **Relaunch and restore.** The entitlements and the last transaction are kept per prototype id, encrypted
+  as the fake sign-in is, and the next show of that id starts with them. `commerce.restore` reads them
+  again and answers `{entitlements: {productId: status}}`; it changes nothing that was there.
+  `clear_storage` deletes them and empties the prototype if it is shown.
+- **From the host**, `simulate` with `call: commerce.purchase` answers the next purchase without the sheet:
+  `{result: {status: "purchased"}}`, `"deferred"` or `"pending"` (nothing is held yet), each with a
+  `transactionId` of your own if you like, or `{error: {code, message?}}`. `cancelled` stays; any other
+  code arrives as `platform_error`. Send `commerce.entitlementsChanged` with `{transactionId, resolution}` to
+  settle a deferred or pending purchase; only the last transaction can be open. With `{productId, change}`,
+  `renew` starts a new period now, without the trial, `gracePeriod` and `billingRetry` hold the subscription
+  until the next change, and `expire` and `refund` end it.
+
+A transaction id names a simulated purchase and proves nothing: there is no receipt and no token. Logs don't
+carry it, and a failed write is reported by the error's type alone.
+
+`status` reports the module's mode as `fake`. It is where the fake sign-in is: CtrlProxy, the Android app
+shell and the iOS prototype agent (Keychain service `dev.automobile.prototype.commerce#<id>`, with the same
+limits), not ProtoViewer or an embedded prototype view. Google Play Billing and StoreKit are not planned
+here.
 
 ## Input and errors
 
