@@ -1315,7 +1315,7 @@ mod tests {
     #[test]
     fn a_loaded_host_with_idle_cpus_admits_and_a_busy_one_holds() {
         use Verdict::{Admit, Hold};
-        // The limit is 24 on 16 CPUs.
+        // The limit is 48 on 16 CPUs.
         assert_eq!(verdicts(&[84.0; 3], 45), [(Admit, Admit); 3]);
         assert_eq!(verdicts(&[84.0; 3], 5), [(Hold, Hold); 3]);
     }
@@ -1323,8 +1323,8 @@ mod tests {
     #[test]
     fn a_load_that_moves_around_the_limit_gives_one_verdict() {
         use Verdict::{Admit, Hold};
-        // One iOS boot adds 2.8, so its own limit is a load of 21.2, left under 16.96.
-        let got = verdicts(&[20.0, 24.5, 23.0, 25.0, 20.0, 24.1, 19.0, 21.0, 16.0, 20.0], 5);
+        // One iOS boot adds 2.8, so its own limit is a load of 45.2, left under 36.16.
+        let got = verdicts(&[44.0, 48.5, 47.0, 49.0, 44.0, 48.1, 38.0, 42.0, 35.0, 44.0], 5);
         let host: Vec<Verdict> = got.iter().map(|v| v.0).collect();
         let one: Vec<Verdict> = got.iter().map(|v| v.1).collect();
         assert_eq!(host, [Admit, Hold, Hold, Hold, Hold, Hold, Admit, Admit, Admit, Admit]);

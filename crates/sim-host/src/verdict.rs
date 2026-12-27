@@ -15,7 +15,9 @@ use crate::{Level, Psi, PsiResource, ThermalState};
 
 pub use sim_core::broker::verdict::Verdict;
 
-/// The admission limits: spectra's defaults, and `min_idle_pct`, simee's own (#5479).
+/// The admission limits: spectra's defaults, except `max_load_per_cpu` (spectra's is 1.5; simee's
+/// is higher because builds sharing the host are paced by their own scheduler) and `min_idle_pct`,
+/// simee's own (#5479).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Thresholds {
     /// Hold when the 1-minute load is at or above this times the CPU count and the CPUs are less
@@ -32,7 +34,7 @@ pub struct Thresholds {
 
 impl Default for Thresholds {
     fn default() -> Self {
-        Thresholds { max_load_per_cpu: 1.5, min_idle_pct: 20.0, min_free_gb: 8.0, backoff_free_gb: 4.0 }
+        Thresholds { max_load_per_cpu: 3.0, min_idle_pct: 20.0, min_free_gb: 8.0, backoff_free_gb: 4.0 }
     }
 }
 
@@ -170,8 +172,8 @@ pub fn decide(r: &Reading, t: &Thresholds) -> Decision {
     Decision { verdict, reason: reasons[0].clone(), reasons, load_limit: limit }
 }
 
-/// "25.00 is at or above the limit 24.00 (1.5 x 16 CPUs)", or for one that was and hasn't fallen
-/// far enough since: "21.00 is below the limit 24.00 (1.5 x 16 CPUs) it reached, but not below 19.20".
+/// "49.00 is at or above the limit 48.00 (3 x 16 CPUs)", or for one that was and hasn't fallen
+/// far enough since: "42.00 is below the limit 48.00 (3 x 16 CPUs) it reached, but not below 38.40".
 fn against(load: Steady, limit: f64, of: &str) -> String {
     if load.now >= limit {
         format!("{:.2} is at or above the limit {limit:.2} {of}", load.now)
@@ -305,22 +307,22 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_spectras_and_the_idle_limit() {
-        assert_eq!(Thresholds::default(), Thresholds { max_load_per_cpu: 1.5, min_idle_pct: 20.0, min_free_gb: 8.0, backoff_free_gb: 4.0 });
+    fn the_default_limits() {
+        assert_eq!(Thresholds::default(), Thresholds { max_load_per_cpu: 3.0, min_idle_pct: 20.0, min_free_gb: 8.0, backoff_free_gb: 4.0 });
     }
 
     #[test]
     fn the_verdict_table() {
         // (load1, cpus, mem, verdict, reason fragment)
         let cases = [
-            (Some(1.0), 4, mem(Some(16), Level::Normal), Verdict::Admit, "below the limit 6.00 and available memory 16.0 GiB"),
+            (Some(1.0), 4, mem(Some(16), Level::Normal), Verdict::Admit, "below the limit 12.00 and available memory 16.0 GiB"),
             (Some(1.0), 4, mem(None, Level::Normal), Verdict::Admit, "memory pressure is normal"),
             (Some(1.0), 4, mem(Some(3), Level::Normal), Verdict::Backoff, "below the backoff threshold 4.0 GiB"),
             (Some(99.0), 4, mem(Some(3), Level::Normal), Verdict::Backoff, "backoff"), // backoff outranks hold
             (Some(1.0), 4, mem(None, Level::Critical), Verdict::Backoff, "the kernel reports critical memory pressure"),
             (Some(1.0), 4, mem(Some(16), Level::Critical), Verdict::Backoff, "PSI stalls report critical memory pressure"),
-            (Some(6.0), 4, mem(Some(16), Level::Normal), Verdict::Hold, "at or above the limit 6.00 (1.5 x 4 CPUs)"),
-            (Some(5.99), 4, mem(Some(16), Level::Normal), Verdict::Admit, "below the limit"),
+            (Some(12.0), 4, mem(Some(16), Level::Normal), Verdict::Hold, "at or above the limit 12.00 (3 x 4 CPUs)"),
+            (Some(11.99), 4, mem(Some(16), Level::Normal), Verdict::Admit, "below the limit"),
             (Some(1.0), 4, mem(Some(6), Level::Normal), Verdict::Hold, "below the minimum 8.0 GiB"),
             (Some(1.0), 4, mem(Some(8), Level::Normal), Verdict::Admit, "at least 8.0 GiB"), // exactly at a threshold passes
             (Some(1.0), 4, mem(Some(4), Level::Normal), Verdict::Hold, "below the minimum"), // 4 GiB is not below backoff
@@ -328,7 +330,7 @@ mod tests {
             (Some(1.0), 4, mem(Some(16), Level::Warning), Verdict::Hold, "PSI stalls report memory pressure (warning)"),
             (Some(1.0), 4, None, Verdict::Hold, "memory could not be read"),
             (None, 4, mem(Some(16), Level::Normal), Verdict::Hold, "load could not be read"),
-            (Some(0.0), 0, mem(Some(16), Level::Normal), Verdict::Admit, "limit 1.50"), // zero CPUs count as one
+            (Some(0.0), 0, mem(Some(16), Level::Normal), Verdict::Admit, "limit 3.00"), // zero CPUs count as one
         ];
         for (load, cpus, m, want, frag) in cases {
             let got = d(load, cpus, m);
@@ -348,13 +350,13 @@ mod tests {
         assert_eq!(idle.verdict, Verdict::Admit);
         assert_eq!(
             idle.reason,
-            "1-minute load 84.00 is at or above the limit 24.00 (1.5 x 16 CPUs), but the CPUs are 45% idle (at least 20%), and memory pressure is normal"
+            "1-minute load 84.00 is at or above the limit 48.00 (3 x 16 CPUs), but the CPUs are 45% idle (at least 20%), and memory pressure is normal"
         );
         let busy = at(Some(4.0), ok, None);
         assert_eq!(busy.verdict, Verdict::Hold);
         assert_eq!(
             busy.reason,
-            "load: 1-minute load 84.00 is at or above the limit 24.00 (1.5 x 16 CPUs), and the CPUs are 4% idle, under 20%"
+            "load: 1-minute load 84.00 is at or above the limit 48.00 (3 x 16 CPUs), and the CPUs are 4% idle, under 20%"
         );
         assert_eq!(at(None, ok, None).verdict, Verdict::Hold, "no idle time read: the load alone judges");
         // Memory and heat hold as before, however idle the CPUs are.

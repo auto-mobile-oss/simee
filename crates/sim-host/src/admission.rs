@@ -857,7 +857,7 @@ pub(crate) mod tests {
         let mac64 = host(64, 59.0, false, 16, 2.0, None);
         // (host, items, verdict, admissible, a fragment of the first reason)
         let cases: Vec<(HostState, Vec<Item>, Verdict, usize, &str)> = vec![
-            // 3 x 3.764 GB of 68.7 GB: 41% to 57%; load 2 + 7.5 = 9.5 under 24.
+            // 3 x 3.764 GB of 68.7 GB: 41% to 57%; load 2 + 7.5 = 9.5 under 48.
             (
                 mac64.clone(),
                 items(3, Android, Some(Phone)),
@@ -865,7 +865,7 @@ pub(crate) mod tests {
                 3,
                 "3 more Android phone devices would take memory used from 41% to 57%",
             ),
-            (mac64.clone(), items(3, Android, Some(Phone)), Verdict::Admit, 3, "the 1-minute load from 2.00 to 9.50 (limit 24.00)"),
+            (mac64.clone(), items(3, Android, Some(Phone)), Verdict::Admit, 3, "the 1-minute load from 2.00 to 9.50 (limit 48.00)"),
             // 32 GiB: each phone is 11% of it: 42% to 86% at 4 (hold at 85), 97% at 5 (backoff at 95).
             (host(32, 58.0, false, 16, 2.0, None), items(3, Android, Some(Phone)), Verdict::Admit, 3, "from 42% to 75%"),
             (
@@ -882,10 +882,10 @@ pub(crate) mod tests {
                 3,
                 "at or above the backoff limit 95%",
             ),
-            // Load: 4 CPUs at 2.0, limit 6.0; one phone adds 2.5 (4.5), two 5.0 (7.0).
-            (host(64, 59.0, false, 4, 2.0, None), items(1, Android, Some(Phone)), Verdict::Admit, 1, "load from 2.00 to 4.50"),
+            // Load: 2 CPUs at 2.0, limit 6.0; one phone adds 2.5 (4.5), two 5.0 (7.0).
+            (host(64, 59.0, false, 2, 2.0, None), items(1, Android, Some(Phone)), Verdict::Admit, 1, "load from 2.00 to 4.50"),
             (
-                host(64, 59.0, false, 4, 2.0, None),
+                host(64, 59.0, false, 2, 2.0, None),
                 items(2, Android, Some(Phone)),
                 Verdict::Hold,
                 1,
@@ -937,10 +937,10 @@ pub(crate) mod tests {
         assert_eq!(judged(&h, &items(1, Platform::Android, phone)).verdict, Verdict::Hold, "no idle time read");
         // 45% of 16 CPUs is 7.2 cores: two boots of 2.5 fit, three don't.
         h.idle_pct = Some(Steady::new(45.0));
-        h.now = Decision { verdict: Verdict::Admit, reason: String::new(), reasons: Vec::new(), load_limit: 24.0 };
+        h.now = Decision { verdict: Verdict::Admit, reason: String::new(), reasons: Vec::new(), load_limit: 48.0 };
         let one = judged(&h, &items(1, Platform::Android, phone));
         assert_eq!(one.verdict, Verdict::Admit, "{:?}", one.reasons);
-        assert!(one.reasons[0].contains("from 84.00 to 86.50 (limit 24.00, but the CPUs are 45% idle"), "{:?}", one.reasons);
+        assert!(one.reasons[0].contains("from 84.00 to 86.50 (limit 48.00, but the CPUs are 45% idle"), "{:?}", one.reasons);
         assert_eq!(one.predicted.cpu_idle_pct, Some(Span { now: 45.0, after: 29.4 }));
         let three = judged(&h, &items(3, Platform::Android, phone));
         assert_eq!((three.verdict, three.predicted.admissible), (Verdict::Hold, 2));
