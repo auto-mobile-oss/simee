@@ -696,7 +696,9 @@ pub(crate) fn drain(t: &mut dyn Methods, state: &Path, name: &str, confirm: bool
         return Err(format!("`{name}` isn't a pool name"));
     }
     if !confirm {
-        return Err(format!("missing parameter `confirm`: pool_drain shuts down pool `{name}`'s members and deletes those it created: pass confirm: true"));
+        return Err(format!(
+            "missing parameter `confirm`: pool_drain shuts down pool `{name}`'s members and deletes those it created: pass confirm: true"
+        ));
     }
     let mut config = load_config(state, name)?;
     let _held = lock_pool(state, name)?;
