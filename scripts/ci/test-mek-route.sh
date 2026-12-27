@@ -64,7 +64,7 @@ route ''
 want "MEK_JOBS empty waits for nothing" 0 ,
 EVENT=push route linux-lint
 want "a push waits for nothing" 0 ,
-route linux
+route ondevice-android
 want "a job that isn't routed here is left alone" 0 ,
 
 reset
@@ -139,7 +139,7 @@ want "GitHub's API refuses: the jobs run here, and it says so" 0 , "refused the 
 # ci-ok's check of the skips.
 verify() { # wasm's result, mek-route's result, its done list (the other jobs passed here)
   local j others=
-  for j in linux-lint linux-tls-off mac-cross-lint windows-cross-lint; do others+="\"$j\":{\"result\":\"success\"},"; done
+  for j in linux linux-lint linux-tls-off mac-cross-lint windows-cross-lint; do others+="\"$j\":{\"result\":\"success\"},"; done
   rc=0
   out=$(MEK_JOBS=${JOBS-wasm} GITHUB_EVENT_NAME=pull_request NEEDS_JSON="{$others\"wasm\":{\"result\":\"$1\"},\"mek-route\":{\"result\":\"$2\",\"outputs\":{\"done\":\"$3\"}}}" \
     bash "$here/mek-route.sh" --verify 2>&1) || rc=$?
@@ -167,6 +167,21 @@ want "verify: MEK_JOBS set after mek-route was skipped" 0 ""
 rc=0
 out=$(NEEDS_JSON='{"mek-route":{"result":"success","outputs":{"done":",wasm,"}}}' bash "$here/mek-route.sh" --verify 2>&1) || rc=$?
 want "verify: a job missing from the needs is red" 1 "" "::error::linux-lint is missing"
+linux_verify() { # linux-host's result, linux's (default: mek answered it)
+  local j others=
+  for j in linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm; do others+="\"$j\":{\"result\":\"success\"},"; done
+  rc=0
+  out=$(NEEDS_JSON="{$others\"linux\":{\"result\":\"${2:-skipped}\"},\"linux-host\":{\"result\":\"$1\"},\"mek-route\":{\"result\":\"success\",\"outputs\":{\"done\":\",linux,\"}}}" \
+    bash "$here/mek-route.sh" --verify 2>&1) || rc=$?
+}
+linux_verify success
+want "verify: linux on mek, the rest of its tests here" 0 ""
+for result in skipped failure cancelled; do
+  linux_verify "$result"
+  want "verify: linux on mek with linux-host $result is red" 1 "" "::error::mek answered linux"
+done
+linux_verify skipped success
+want "verify: linux ran here, so linux-host needn't" 0 ""
 
 reset
 c "mek / linux-tls-off" success Passed | answer
@@ -175,6 +190,19 @@ want "linux-tls-off: mek passed it" 0 ,linux-tls-off,
 c "mek / linux-tls-off" neutral Skipped | answer
 route linux-tls-off
 want "linux-tls-off: a skip by mek runs it on GitHub" 0 , "no answer"
+
+{ c "mek / linux-tests-1" success Passed && c "mek / linux-tests-2" ""; } | answer answer.1
+{ c "mek / linux-tests-1" success Passed && c "mek / linux-tests-2" success Passed; } | answer
+rm -f "$work/s/reads"
+route linux
+want "linux: both halves of the tests have to pass" 0 ,linux,
+{ c "mek / linux-tests-1" success Passed && c "mek / linux-tests-2" failure "Failed with exit code 100"; } | answer
+rm -f "$work/s/answer.1"
+route linux
+want "linux: a failed half is red" 1 ,linux, "::error::linux"
+{ c "mek / linux-tests-1" success Passed && c "mek / linux-tests-2" failure "No machine"; } | answer
+route linux
+want "linux: a half without a machine runs the job on GitHub" 0 , "runs here"
 
 # The map and mek's pipeline name the same reports.
 want_reports=$(sed -n 's/^routed=(\(.*\))$/\1/p' "$here/mek-route.sh" | tr ' ' '\n' | while read -r j; do

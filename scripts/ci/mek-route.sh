@@ -23,14 +23,16 @@
 #      repository's runs has 1,000 requests an hour for all of them), JOB_SCOPE (default scripts/ci/job-scope.sh).
 set -uo pipefail
 
-routed=(linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm)
+routed=(linux linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm)
 
 # The checks (`report:` names in mek/pull-request.js) that stand for JOB. `name` has to pass whenever the job has
 # work; `name:scope` only when that scope of ci-scope.py is true; `name?` may be skipped by mek: it runs again,
 # with other features, crates the job's other checks cover. `linux-tls-off` has no other check, and its tests read
-# files that aren't Rust (docs/, ondevice/), which mek doesn't count for it, so a skip sends it to GitHub.
+# files that aren't Rust (docs/, ondevice/), which mek doesn't count for it, so a skip sends it to GitHub. So it is for `linux`,
+# whose tests that mek's machines can't run are ci.yml's `linux-host`: --verify wants that job green when mek answered `linux`.
 checks() {
   case $1 in
+    linux) echo "linux-tests-1 linux-tests-2" ;;
     linux-lint) echo "linux-lint linux-doc linux-lint-codecs?" ;;
     linux-tls-off) echo "linux-tls-off" ;;
     mac-cross-lint) echo "mac-lint:lint mac-doc:lint mac-lint-desktop:desktop" ;;
@@ -67,6 +69,11 @@ case ${1:-} in
         rc=1
       fi
     done
+    host=$(jq -r '."linux-host".result // "missing"' <<<"$needs") || exit 1
+    if [[ $(jq -r '.linux.result // "missing"' <<<"$needs") == skipped && $host != success ]]; then
+      echo "::error::mek answered linux, and linux-host, which runs the tests mek can't, is $host"
+      rc=1
+    fi
     exit "$rc"
     ;;
   "") ;;
