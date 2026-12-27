@@ -1251,7 +1251,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, warning?: string,
             software_keyboard?: "brought up", backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
-    ("system_alert_policy", r#"{mode: "off"|"report"|"allow"|"deny"|"allow_once", match: [{text_contains?: string, button?: string, leave?: true}]}"#),
+    ("system_alert_policy", r#"{mode: "off"|"report"|"allow"|"deny"|"allow_once", match: [{text_contains?: string, button?: string, leave?: boolean}]}"#),
     (
         "system_alert",
         r#"{alert: null|{kind: "anr"|"crash"|"permission"|"location"|"paste"|"chooser"|"other", title: string|null, message: string|null,
