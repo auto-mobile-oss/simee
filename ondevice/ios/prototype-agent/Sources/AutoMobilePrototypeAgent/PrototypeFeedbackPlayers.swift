@@ -101,6 +101,7 @@
                     .hostAuthorities() : [:],
                 biometric: LAContextPrototypeBiometricSource(),
                 secureStorage: secureStorage,
+                share: UIKitShareSheet(),
                 fakeMedia: true,
                 deviceMedia: deviceMedia
             )

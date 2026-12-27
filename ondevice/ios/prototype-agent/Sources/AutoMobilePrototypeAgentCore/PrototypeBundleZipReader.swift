@@ -4,21 +4,29 @@ import Foundation
 #endif
 
 enum PrototypeBundleZipReader {
+    /// The entries in order. Media is a slice of `data`, not a copy, and has a budget of its own: what
+    /// everything else may expand to, and the compression ratio, count only the other entries, so a
+    /// stored video can't pay for a bomb.
     static func read(_ data: Data) throws -> [(String, Data)] {
         try bundleRequire(data.count <= PrototypeBundle.maxCompressedBytes, .archiveTooLarge)
-        let directory = PrototypeBundleZipDirectory(bytes: Array(data))
+        let directory = PrototypeBundleZipDirectory(data)
         let entries = try directory.read()
-        let compressedTotal = entries.reduce(0) { $0 + $1.compressed }
-        var expanded = 0
+        let compressedTotal = entries.reduce(0) { $0 + (PrototypeBundle.isMedia($1.name) ? 0 : $1.compressed) }
+        var plain = 0
+        var media = 0
         return try entries.map { entry in
             let cap = PrototypeBundle.cap(entry.name)
             try bundleRequire(entry.expanded <= cap, .entryTooLarge, entry.name)
-            let budgets: [(Int, PrototypeBundleCode)] = [
-                (cap, .entryTooLarge), (PrototypeBundle.maxExpandedBytes - expanded, .expandedTooLarge),
-                (compressedTotal * PrototypeBundle.maxRatio - expanded, .ratioExceeded),
-            ]
+            let isMedia = PrototypeBundle.isMedia(entry.name)
+            let budgets: [(Int, PrototypeBundleCode)] = [(cap, .entryTooLarge)] + (isMedia ? [
+                (PrototypeBundle.maxMediaTotalBytes - media, .expandedTooLarge),
+            ] : [
+                (PrototypeBundle.maxPlainBytes - plain, .expandedTooLarge),
+                (compressedTotal * PrototypeBundle.maxRatio - plain, .ratioExceeded),
+            ])
             let budget = budgets.dropFirst().reduce(budgets[0]) { $1.0 < $0.0 ? $1 : $0 }
-            let input = Data(directory.bytes[entry.start ..< entry.end])
+            let slice = directory.bytes[entry.start ..< entry.end]
+            let input = isMedia ? slice : Data(slice)
             let output: Data
             if entry.method == 0 {
                 try bundleRequire(input.count <= budget.0, budget.1, entry.name)
@@ -26,7 +34,7 @@ enum PrototypeBundleZipReader {
             } else {
                 output = try inflate(input, limit: budget.0, code: budget.1, path: entry.name)
             }
-            expanded += output.count
+            if isMedia { media += output.count } else { plain += output.count }
             try bundleRequire(output.count == entry.expanded, .sizeMismatch, entry.name)
             try bundleRequire(crc32(output) == entry.crc, .crcMismatch, entry.name)
             return (entry.name, output)

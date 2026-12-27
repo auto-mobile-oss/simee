@@ -19,6 +19,8 @@ android_lib_module(
         "//ondevice/android/control-proxy:main_files",
     ],
     robolectric_sdks = [24, 26, 28, 30, 33, 35],
+    # Robolectric closes a content provider's file descriptor by reflection.
+    test_jvm_flags = ["--add-opens=java.base/java.io=ALL-UNNAMED"],
     test_deps = [
         "@maven//:androidx_compose_ui_ui_test_junit4",
         "@maven//:io_mockk_mockk",

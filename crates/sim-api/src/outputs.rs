@@ -236,7 +236,11 @@ const DEFS: &[(&str, &str)] = &[
 
 /// (method, what a successful call returns). `null` is a call with nothing to report.
 pub const OUTPUTS: &[(&str, &str)] = &[
-    ("help", "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]"),
+    (
+        "help",
+        "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]
+            | [{code: string, class: string, retryable: boolean, same_device: boolean, meaning: string}]",
+    ),
     ("identity", "{build: string, exe: string|null, env: string}"),
     (
         "devtools",
@@ -554,6 +558,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{device: string, from: number, to: number, series: [{metric: string, unit: string|null, tier: "raw"|"mid"|"long",
             step_ms: number, raw: boolean, points: [{t: number, min: number, max: number, mean: number, p95: number,
             count: number}]}], records: [@perf_record], note?: string}"#,
+    ),
+    (
+        "perf_watch",
+        "{device: string, cursor: string, samples: [{t: number, values: object}], more?: boolean, missed_possible?: boolean, note?: string}",
     ),
     (
         "perf_metrics",
@@ -1590,6 +1598,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "sessions",
         r#"{sessions: [{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
             admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: object, close_reason?: string}]}"#,
+    ),
+    (
+        "device_incidents",
+        r#"{incidents: [{id: string, observed_at_ms: number, updated_at_ms: number, device: string, avd_name?: string,
+            detection: "watched_process_exit"|"discovery_miss"|"adb_transport_failure"|"adb_server_reset"|"serial_reuse",
+            process_exit?: {code: number|null, signal?: string}, output_tail?: string, output_unavailable?: "adopted", last_adb_state?: string,
+            last_frame?: string, session?: {session: string, state: "recovering"|"active"|"awaiting_device"|"released", last_heartbeat_ms: number,
+            has_received_heartbeat: boolean, heartbeat_timeout_ms: number}, replacement_device?: string,
+            recovery: {policy: {on_loss: boolean, max_attempts: number}, attempts: [{attempt: number, outcome: "failed"|"succeeded"}],
+            outcome?: "recovered"|"exhausted"|"not_attempted"}}], note?: string}"#,
     ),
     ("session_heartbeat", "{session: string}"),
     (

@@ -78,6 +78,7 @@ class PrototypeDeviceMediaTest {
       lifecycle = PrototypeLifecycle(FakePrototypeTimer(), 500),
       departedMedia = media::departed,
       requestScope = backgroundScope,
+      hostFactory = { FakePrototypeHost() },
       platform = Platform(PrototypeInjectedMediaModule.all(media::lookup)),
     )
 
@@ -113,9 +114,9 @@ class PrototypeDeviceMediaTest {
       """{"id":"$id","window":{"placement":{"type":"fullscreen"}},"data":{},
         "requires":{"platform":["mediaLibrary","camera"]},"root":{"type":"column","children":[
         {"type":"button","id":"pick","label":"Pick","onTap":[
-          {"type":"platform","call":"mediaLibrary.pick","args":{$pick},"into":"/picked"}]},
+          {"type":"platform","call":"mediaLibrary.pick","args":{$pick},"into":"/data/picked"}]},
         {"type":"button","id":"shoot","label":"Shoot","onTap":[
-          {"type":"platform","call":"camera.capture","args":{"media":{"value":"video"}},"into":"/shot"}]}]}}""",
+          {"type":"platform","call":"camera.capture","args":{"media":{"value":"video"}},"into":"/data/shot"}]}]}}""",
     )
 
   private fun outcome(vararg ids: String) =
@@ -132,6 +133,11 @@ class PrototypeDeviceMediaTest {
     runCurrent()
   }
 
+  private suspend fun PrototypeController.shown(spec: PrototypeSpec, replaceOthers: Boolean = true) {
+    show(null, spec, replaceOthers = replaceOthers)
+    assertTrue(replies.last().text.orEmpty(), replies.last().ok)
+  }
+
   private fun PrototypeController.data(key: String) =
     checkNotNull(activeRuntime).current.spec.data?.get(key)
 
@@ -139,7 +145,7 @@ class PrototypeDeviceMediaTest {
   fun `a pick gets one item, or a list when it asked for more`() = runTest {
     val controller = controller()
     val items = items(controller)
-    controller.show(null, spec())
+    controller.shown(spec())
     val one = items.inject().items.single()
     assertEquals("injected", one.getValue("source").jsonPrimitive.content)
     controller.queueCallOutcome(null, "draft", "mediaLibrary.pick", outcome("media:item-1"))
@@ -147,7 +153,7 @@ class PrototypeDeviceMediaTest {
     tap(controller, "pick")
     assertEquals(one, controller.data("picked"))
 
-    controller.show(null, spec(pick = """"media":{"value":"imagesAndVideos"},"maxItems":{"value":3}"""))
+    controller.shown(spec(pick = """"media":{"value":"imagesAndVideos"},"maxItems":{"value":3}"""))
     // The same prototype keeps what it was given.
     items.list(null, "draft")
     assertEquals(listOf(one), replies.last().items)
@@ -170,7 +176,7 @@ class PrototypeDeviceMediaTest {
   fun `an answer the call didn't ask for fails it and writes nothing`() = runTest {
     val controller = controller()
     val items = items(controller)
-    controller.show(null, spec())
+    controller.shown(spec())
     items.inject()
     items.inject()
     items.inject(mimeType = "video/mp4")
@@ -197,7 +203,7 @@ class PrototypeDeviceMediaTest {
   fun `a queued result names items that are here`() = runTest {
     val controller = controller()
     val items = items(controller)
-    controller.show(null, spec())
+    controller.shown(spec())
     items.inject()
     items.inject()
     for ((call, result) in
@@ -220,7 +226,7 @@ class PrototypeDeviceMediaTest {
   @Test
   fun `a call nobody answered is unavailable`() = runTest {
     val controller = controller()
-    controller.show(null, spec())
+    controller.shown(spec())
     tap(controller, "pick")
     val data = checkNotNull(controller.activeRuntime).current.spec.data.toString()
     assertTrue(data, "unavailable" in data)
@@ -230,7 +236,7 @@ class PrototypeDeviceMediaTest {
   fun `items come back byte for byte, thumbnails too, and only to their prototype`() = runTest {
     val controller = controller()
     val items = items(controller)
-    controller.show(null, spec())
+    controller.shown(spec())
     val bytes = ByteArray(1024 * 1024 + 7) { it.toByte() }
     items.inject(bytes = bytes)
     items.read(null, "draft", "media:item-1", 0)
@@ -240,7 +246,7 @@ class PrototypeDeviceMediaTest {
     items.read(null, "draft", "media:item-1/thumb", 0)
     assertArrayEquals(byteArrayOf(9), chunks.last().first)
 
-    controller.show(null, spec("other"), replaceOthers = false)
+    controller.shown(spec("other"), replaceOthers = false)
     items.read(null, "other", "media:item-1", 0)
     assertEquals("unknown_item", replies.last().text)
     items.remove(null, "other", listOf("media:item-1"))
@@ -255,7 +261,7 @@ class PrototypeDeviceMediaTest {
     val controller = controller()
     val items = items(controller)
     assertEquals("unknown_prototype", items.inject().text)
-    controller.show(null, spec())
+    controller.shown(spec())
     items.put(null, "draft", "never", null)
     assertEquals("unknown_upload", replies.last().text)
     assertEquals("unsupported_mime_type", items.inject(mimeType = "text/vtt").text)
@@ -267,7 +273,7 @@ class PrototypeDeviceMediaTest {
   fun `a dismissal drops its own items once its window is gone`() = runTest {
     val controller = controller()
     val items = items(controller)
-    controller.show(null, spec())
+    controller.shown(spec())
     items.inject()
     val exits = checkNotNull(host.requests.last().exitResources)
     val window = Any()
@@ -277,7 +283,7 @@ class PrototypeDeviceMediaTest {
     // The window on its way out still draws the picture.
     assertNotNull(store.lookup("media:item-1"))
     // A new prototype of the same id has its own items, and the old cleanup leaves them.
-    controller.show(null, spec())
+    controller.shown(spec())
     items.list(null, "draft")
     assertTrue(replies.last().items.isEmpty())
     items.inject()
@@ -288,7 +294,7 @@ class PrototypeDeviceMediaTest {
     assertEquals(2, itemRoot.list().orEmpty().size)
 
     // Replaced by another id: the same.
-    controller.show(null, spec("other"))
+    controller.shown(spec("other"))
     runCurrent()
     assertTrue(store.list().isEmpty())
   }
@@ -297,7 +303,7 @@ class PrototypeDeviceMediaTest {
   fun `the image source answers for items and leaves uploads alone`() = runTest {
     val controller = controller()
     val items = items(controller)
-    controller.show(null, spec())
+    controller.shown(spec())
     items.inject()
     items.inject(mimeType = "video/mp4")
     val assets = PrototypeAssetStore(FakePrototypeAssetFiles())

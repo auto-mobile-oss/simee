@@ -253,6 +253,12 @@ class CtrlProxy : AccessibilityService() {
               prototypeController.readClipboard(block)
           },
         ),
+        // Built on use: the tracker reads the package name, which the service has no context for
+        // yet.
+        object : dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSystemSheetGate {
+          override suspend fun <T> around(block: suspend () -> T): T =
+            prototypeForeground.around(block)
+        },
       ),
     )
   }
@@ -528,6 +534,7 @@ class CtrlProxy : AccessibilityService() {
           prototypeController.clearStoredValues(id, keepSessionValues = true)
         else purgePrototypeSecureStorage(id) + prototypeStorage.clear(id)
       },
+      media = { prototypeMediaUploadController.media(it) },
     )
   }
   internal val prototypeAssetController by lazy {
