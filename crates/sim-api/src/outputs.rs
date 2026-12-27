@@ -437,7 +437,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("admission_check", "@admission"),
     (
         "farm_status",
-        r#"{ceiling: number|null, running: number, devices: [object], queue: [{position: number, pid: number, method: string,
+        r#"{ceiling: number|null, limits: [{scope: string, used: number, limit: number, remaining: number}], running: number,
+            devices: [object], queue: [{position: number, pid: number, method: string,
             subject: string, devices: [string], state: "waiting"|"booting", waited_s: number, booting_s?: number}],
             headroom: [{platform: string, form_factor: string, admissible: number, verdict: "admit"|"hold"|"backoff",
             reasons: [string]}], dir: string|null, recordings: {dir: string, recordings: number, bytes: number,
@@ -448,7 +449,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{ready: boolean, reasons: [string],
             capacity: {ios: {free: number|null, max: number|null}, android: {free: number|null, max: number|null}}}",
     ),
-    ("farm_ceiling", "{ceiling: number|null, android: number|null, ios: number|null, by_form_factor: {name: number}}"),
+    ("farm_ceiling", "{ceiling: number|null, android: number|null, ios: number|null, android_vcpus: number|null, android_boots: number|null, ios_boots: number|null, by_form_factor: {name: number}}"),
     (
         "device_lease",
         "{device: string, action: string, held: boolean, holder?: {owner: string, expires_in_s: number, persist: boolean}|null,

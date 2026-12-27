@@ -33,7 +33,7 @@ sealed interface PrototypeShareResolution {
     }
 }
 
-/** Pure share contract; intentionally does not register a system-sheet driver. */
+/** Pure share contract; `PrototypeShareModule` runs the call against the system share sheet. */
 object PrototypeShare {
   val MAX_PROTOTYPE_SHARE_TEXT_BYTES =
     PrototypeSpecContract.limits.getValue("MAX_PROTOTYPE_SHARE_TEXT_BYTES").jsonPrimitive.int
@@ -63,4 +63,20 @@ object PrototypeShare {
 
   fun resolvePrototypeShare(args: JsonObject, inputs: JsonObject): PrototypeShareResolution =
     PrototypeShareResolver.resolvePrototypeShare(args, inputs)
+
+  /**
+   * Fills the `{key}`, `{data:/pointer}`, `{item.field}` and `{index}` placeholders in one
+   * `share.open` argument whose binding a runtime already resolved, and the `{data}` entries of
+   * `images`. A placeholder that [inputs] (`state`, `data`, `item`, `index`) cannot fill stays as
+   * written.
+   */
+  fun bindArgument(name: String, value: JsonElement, inputs: JsonObject): JsonElement =
+    PrototypeShareResolver.bindArgument(name, value, inputs)
+
+  /**
+   * [resolvePrototypeShare] for arguments that are plain values already. [inputs] hold the `assets`
+   * inventory and, once the sheet closed, its `outcome` and `target`.
+   */
+  fun resolveBoundShare(args: JsonObject, inputs: JsonObject): PrototypeShareResolution =
+    PrototypeShareResolver.resolveBound(args, inputs)
 }

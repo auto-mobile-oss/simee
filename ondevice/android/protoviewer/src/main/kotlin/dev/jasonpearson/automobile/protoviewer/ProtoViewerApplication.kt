@@ -73,7 +73,11 @@ class ProtoViewerApplication : Application() {
       CanonicalLibrarySharer(repository, DirectoryLibraryExports(File(app.cacheDir, "export")), ids)
     val importer =
       ValidatedLibraryImporter(
-        setOf(app.packageName, "${app.packageName}.exports"),
+        setOf(
+          app.packageName,
+          "${app.packageName}.exports",
+          "${app.packageName}.prototype.share",
+        ),
         ImportContent { uri ->
           app.contentResolver.openInputStream(uri.toUri())
             ?: throw IOException("Content unavailable")
@@ -270,7 +274,10 @@ class ProtoViewerServices(
 internal fun protoViewerMcpAbout(versionCode: Long, versionName: String?): McpAbout =
   McpAbout(versionCode, versionName, protoViewerCapabilities)
 
-/** Capabilities of the renderer and the app-owned modules registered by ViewerActivity. */
+/**
+ * Capabilities of the renderer and the app-owned modules registered by ViewerActivity. `share` is
+ * not one: every spec here is a library spec, whose validation refuses the sensitive `share.open`.
+ */
 internal val protoViewerCapabilities: Set<String>
   get() =
     AutoMobilePrototype.capabilities +

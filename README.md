@@ -266,6 +266,7 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 | [Debugging](docs/debugging.md) | the iOS debug surface, network shaping, audio, Android counters |
 | [Desktop window](docs/desktop.md) | the window, its shortcuts and per-device controls |
 | [Android backend](docs/android.md) | emu status, provisioning, performance notes |
+| [Apps checked to launch](docs/launched-apps.md) | public Android apps, with version, image and command |
 | [Architecture](docs/architecture.md) | layers, process model, design decisions |
 | [Development](docs/development.md) | requirements, checks against real devices |
 

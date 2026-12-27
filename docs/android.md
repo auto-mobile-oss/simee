@@ -133,12 +133,12 @@ its boots weren't counted.
 
 **The graphics driver's waits, for less CPU (#5470).** When Android's graphics driver needs an answer from the renderer, it looks for it
 again and again, and sleeps only after 50 million empty looks, so in practice never. In a scroll that took 47% of the guest's CPU. On x86_64 Linux
-with KVM, emu makes the driver of API 36's and API 35's `default` and `google_apis` images sleep after 20,000 looks: one number at nine places
-(eight on API 35) in each of `vulkan.ranchu.so` and `libOpenglSystemCommon.so`. Those sleeps are shorter than the time KVM itself looks for work before it lets a halted
+with KVM, emu makes the driver of the `default` and `google_apis` images of API 34 to 36 sleep after 20,000 looks: one number at nine places
+(eight before API 36) in each of `vulkan.ranchu.so` and `libOpenglSystemCommon.so`, on API 34 only the second. Those sleeps are shorter than the time KVM itself looks for work before it lets a halted
 CPU's thread sleep (200 µs on GitHub's runners), so emu also turns that off for its own VM once Android has booted. Only this VM changes, and
 no root is needed; a kernel without the setting (before 5.11) keeps its own. Other images have other builds of the driver, and emu leaves them alone.
-To turn off both, set `EMU_GUEST_WAITS=stock`. Measured on GitHub's runners, all CPU falls by 13% in a Settings scroll and by 14% in launcher swipes on API 36, by 8%
-and 9% on API 35, and boots take no longer than before ([benchmarks](benchmarks.md#linux-with-kvm-androids-graphics-driver-sleeps-while-it-waits-5470)).
+To turn off both, set `EMU_GUEST_WAITS=stock`. Measured on GitHub's runners, all CPU falls by 13% in a Settings scroll and by 14% in launcher swipes on API 36, by 8 to 11%
+on API 35 and 34, and boots take no longer than before ([benchmarks](benchmarks.md#linux-with-kvm-androids-graphics-driver-sleeps-while-it-waits-5470)).
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the

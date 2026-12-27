@@ -341,6 +341,12 @@ pub fn state_dir() -> Option<PathBuf> {
     sim_core::state_dir::state_dir()
 }
 
+/// Where a call whose `params` carry the owner of an open session with an artifact directory leaves
+/// the output `name`: `outputs/<name>` in it (#4283).
+pub fn session_output(params: &serde_json::Value, name: &str) -> Option<PathBuf> {
+    session_broker::saved::output(params, name)
+}
+
 /// The user's state directory, as `$SIMEE_STATE_DIR` and the home directory say, whatever this
 /// process was given instead ([`state_dir`] is the one to use).
 pub fn user_state_dir() -> Option<PathBuf> {
@@ -491,6 +497,7 @@ impl<S> std::ops::Deref for TestStore<S> {
 pub fn default_device_set() -> Result<Option<String>, String> {
     params::device_set(&serde_json::Value::Null)
 }
+pub use farm::sets_limits as sets_farm_limits;
 pub use inspect::reveals_secrets;
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
 pub use outputs::{output_def, output_schema, output_schema_with_refs};
