@@ -313,9 +313,18 @@ impl Instance {
     /// has it (`crate::software`).
     pub fn prepare(avd: &Avd, opts: &Opts, own_x86_board: bool) -> Result<Instance> {
         let unmodified = unmodified_image(avd, opts)?;
-        if may_suspend(avd, opts).map_err(anyhow::Error::msg)? && avd.is_x86_64() && !own_x86_board {
-            bail!("-allow-suspend and simee.suspend=allow need simee's own x86 board, and this boot uses QEMU's");
-        }
+        let mut awake = avd.clone();
+        let avd = if may_suspend(avd, opts).map_err(anyhow::Error::msg)? && avd.is_x86_64() && !own_x86_board {
+            const WHY: &str = "a guest can sleep only on simee's own x86 board, and this boot uses QEMU's";
+            if opts.allow_suspend {
+                bail!("{}: {WHY}", emu_avd::suspend::FLAG);
+            }
+            eprintln!("emu: {}=allow is left out: {WHY}", emu_avd::suspend::CONFIG_KEY);
+            std::sync::Arc::make_mut(&mut awake.config).remove(emu_avd::suspend::CONFIG_KEY);
+            &awake
+        } else {
+            avd
+        };
         let dir = emu_avd::state_dir(&avd.dir);
         emu_avd::private::private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let lock = if opts.read_only {

@@ -397,6 +397,8 @@ pub struct Slept {
 const NAPS: u64 = 16;
 /// How often the guest's alarm is looked at once it is due ([`crate::devices::pl031`]'s watch, and some).
 const ALARM_MAX: Duration = Duration::from_millis(500);
+/// How long a guest whose alarm is due is waited for, on a busy host.
+const WAKING_MAX: Duration = Duration::from_secs(5);
 
 /// How long a vCPU's host-side WFI waits for its timer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -447,6 +449,8 @@ struct Slumber {
     allowed: AtomicBool,
     asleep: Mutex<bool>,
     changed: Condvar,
+    /// How often [`GuestClock::sleep`] was told to look again; written under `asleep`.
+    told: AtomicU64,
     /// When someone last wanted the guest awake.
     roused: Mutex<Option<Instant>>,
     /// How far the RTC's next alarm is, in nanoseconds of guest time (`None`: none set).
@@ -511,8 +515,9 @@ impl GuestClock {
     }
 
     /// Has [`GuestClock::sleep`] look again.
-    fn tell_sleeper(&self) {
+    pub(crate) fn tell_sleeper(&self) {
         let _asleep = locked(&self.sleep.asleep);
+        self.sleep.told.fetch_add(1, Ordering::SeqCst);
         self.sleep.changed.notify_all();
     }
 
@@ -546,20 +551,26 @@ impl GuestClock {
     pub fn sleep(&self, idx: usize, stopping: impl Fn() -> bool) {
         /// What a stop, or a change of the clock that nobody told of, costs at most.
         const LOOK: Duration = Duration::from_secs(1);
+        /// For an alarm that stays just ahead: the guest's clock is frozen.
+        const LEAST: Duration = Duration::from_millis(1);
         let gate = self.bound().map(|b| b.gate.clone());
         if let Some(gate) = &gate {
             gate.out(idx);
         }
         self.fell_asleep();
-        while !stopping() && !self.take_rouse() {
+        loop {
+            // Before the look at what wakes it: what changes after that is told.
+            let told = self.sleep.told.load(Ordering::SeqCst);
+            if stopping() || self.take_rouse() {
+                break;
+            }
             let alarm = locked(&self.sleep.alarm).as_ref().and_then(|next| next());
             if alarm == Some(0) {
                 break;
             }
-            let wait = alarm.map_or(LOOK, |ns| Duration::from_nanos(ns).min(LOOK));
+            let wait = alarm.map_or(LOOK, |ns| Duration::from_nanos(ns).clamp(LEAST, LOOK));
             let asleep = locked(&self.sleep.asleep);
-            // Asked again under the lock: a call since the last look has nobody to notify.
-            if locked(&self.sleep.roused).is_none() {
+            if self.sleep.told.load(Ordering::SeqCst) == told {
                 drop(self.sleep.changed.wait_timeout(asleep, wait));
             }
         }
@@ -629,6 +640,11 @@ impl GuestClock {
             *frozen = now;
             self.frozen.1.notify_all();
         }
+    }
+
+    /// Whether a hypervisor follows this clock, so that its commands reach a guest.
+    pub fn is_bound(&self) -> bool {
+        self.bound().is_some()
     }
 
     fn bound(&self) -> Option<Arc<Bound>> {
@@ -801,6 +817,10 @@ impl GuestClock {
         }
         while slept.left_ns > 0 && self.wait_asleep(true, patience) {
             let alarm = locked(&self.sleep.alarm).as_ref().and_then(|next| next()).unwrap_or(u64::MAX);
+            // About to wake for it: time that passes now would make it late.
+            if alarm == 0 && self.wait_asleep(false, WAKING_MAX) {
+                continue;
+            }
             let jump = alarm.max(ns / NAPS).min(slept.left_ns);
             let mut asleep = false;
             self.change(|m, host, floor| {

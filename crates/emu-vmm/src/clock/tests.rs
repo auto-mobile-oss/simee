@@ -431,6 +431,26 @@ fn the_cpu_that_sleeps_wakes_for_its_alarm_a_rouse_and_a_stop() {
     }
 }
 
+/// The guest is on its way to wake for its alarm: a step that went on would make it late.
+#[test]
+fn a_step_waits_for_a_guest_whose_alarm_is_due() {
+    let rig = Rig::new();
+    let due = Arc::new(AtomicBool::new(true));
+    let next = due.clone();
+    rig.clock.set_alarm(Box::new(move || next.load(Ordering::SeqCst).then_some(0)));
+    rig.clock.fell_asleep();
+    let clock = rig.clock.clone();
+    let guest = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        let lead = clock.lead_ns();
+        due.store(false, Ordering::SeqCst);
+        clock.woke();
+        lead
+    });
+    let slept = rig.clock.step_asleep(3600 * SEC, Duration::from_millis(200)).expect("nothing to apply");
+    assert_eq!((guest.join().expect("the guest"), slept), (0, Slept { naps: 0, left_ns: 3600 * SEC }));
+}
+
 /// A counter that stands still, for a clock with no guest behind it.
 struct Still;
 

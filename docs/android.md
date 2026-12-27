@@ -2331,7 +2331,8 @@ PL031's alarm wakes it. On resume Linux resets every virtio device, and the driv
 On x86_64 the board offers ACPI's S3, and the CMOS clock's alarm wakes the guest, up to a year ahead. The guest's write that suspends it
 returns when it wakes, with its registers kept, so Linux goes on from there and not from its wake-up vector (`x86/pm.rs`). Such a guest boots
 with `no-kvmclock`: with kvm-clock, Linux asks the host how long it slept, and a `clock step` never happened. It counts time with the TSC
-either way.
+either way. A step through sleep needs a host whose KVM can move the guest's clock (Linux 5.16 or newer), as any `clock step` does; on
+simee's own x86-64 CPU the guest sleeps, but `clock` commands change nothing.
 
 Virtio Wi-Fi (`EMU_VIRTIO_WIFI=1`, off by default) wasn't tried with sleep, and its driver probably doesn't come back after one.
 
