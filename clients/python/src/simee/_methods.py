@@ -428,6 +428,12 @@ class Methods:
         params.update(extra)
         return self.call("perf_series", {k: v for k, v in params.items() if v is not None})
 
+    def perf_watch(self, *, device: str, app: Optional[str] = None, cursor: Optional[str] = None, metrics: Optional[List[Any]] = None, platform: Optional[Literal["ios", "android"]] = None, wait_ms: Optional[int] = None, **extra: Any) -> Any:
+        """A device's performance samples as a feed, a long poll like failures_watch's: without a cursor it answers {cursor, samples: []} (where the feed stands now; `perf_series` has the past); with the cursor, the samples recorded after it, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor. Each sample is {t (Unix ms), values: {metric: number}}: the metrics recorded at that time, those of `metrics` (default frames.fps, frames.long, frames.still, cpu.pct, mem.footprint, energy.w and host.load_per_cpu; with app: that app's cpu.pct, mem.footprint and energy.w). The device is sampled once a second from the first call until 90 s after the last, with no need for `SIMEE_PERF_SAMPLE`. At most 2000 times an answer (more: true says call again); missed_possible: true says the cursor is older than the raw samples kept (24 h by default). One path (the host's store), as perf_series Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "app": app, "cursor": cursor, "metrics": metrics, "platform": platform, "wait_ms": wait_ms}
+        params.update(extra)
+        return self.call("perf_watch", {k: v for k, v in params.items() if v is not None})
+
     def perf_metrics(self, *, device: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> Any:
         """Recorded metrics per device and the span of each tier Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "platform": platform}
@@ -835,6 +841,12 @@ class Methods:
         params: Dict[str, Any] = {"session": session}
         params.update(extra)
         return self.call("session_heartbeat", {k: v for k, v in params.items() if v is not None})
+
+    def device_incidents(self, *, device: Optional[str] = None, limit: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> Any:
+        """The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when none was) and session when a broker session held it. `shutdown` leaves none, and an emulator simee didn't boot isn't followed. Needs no device Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "limit": limit, "platform": platform}
+        params.update(extra)
+        return self.call("device_incidents", {k: v for k, v in params.items() if v is not None})
 
     def sessions(self, *, all: Optional[bool] = None, **extra: Any) -> Any:
         """The broker's open sessions (#3434), each as `session_open` returned it; `all` (default false) adds the closed and failed ones, kept as receipts for the retention (30 days). A session that ended says why in `close_reason`: session_close, idle_timeout, owner_lapsed (no heartbeat) or device_lost. Recovery runs first: a session whose time is up is closed, a device that is gone fails it (`failed`, its receipt `destroyed`), a live one is reattached. Needs no device Platforms: Android, iOS."""
@@ -2240,6 +2252,7 @@ METHOD_NAMES = (
     "links",
     "link_status",
     "perf_series",
+    "perf_watch",
     "perf_metrics",
     "perf_records",
     "perf_record",
@@ -2308,6 +2321,7 @@ METHOD_NAMES = (
     "session_open",
     "session_close",
     "session_heartbeat",
+    "device_incidents",
     "sessions",
     "a11y_tree",
     "a11y_element",
