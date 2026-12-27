@@ -149,11 +149,10 @@ pub fn polyline(points: &[(i32, i32)], steps: u32, button: bool, eraser: bool) -
     out
 }
 
-/// `samples`, spread evenly over `duration`, with the moves between them that keep the pen moving at least every `step`, for a display
-/// that draws that often. Unchanged at 60 Hz and below.
+/// `samples`, spread evenly over `duration`, with the moves between them that keep the pen moving at least every `step`.
 pub fn finer(samples: &[PenSample], duration: Duration, step: Duration) -> Vec<PenSample> {
     let moves = samples.iter().filter(|s| s.phase == PenPhase::Move).count();
-    if step.is_zero() || step >= crate::gesture::FRAME || moves == 0 {
+    if step.is_zero() || moves == 0 {
         return samples.to_vec();
     }
     // The downs, ups and leaves take a share of the time too.
@@ -204,7 +203,7 @@ mod tests {
         let plan = polyline(&[(0, 0), (120, 0)], 10, false, false);
         let ms = Duration::from_millis;
         assert_eq!(finer(&plan, ms(60), ms(8)), plan, "often enough already");
-        assert_eq!(finer(&plan, ms(3000), ms(17)), plan, "60 Hz is unchanged");
+        assert_eq!(finer(&plan, ms(3000), ms(17)).len(), 1 + 10 * 18 + 2, "a slow stroke at 60 Hz");
         let fast = finer(&plan, ms(300), ms(8));
         assert_eq!(fast.len(), 1 + 10 * 4 + 2);
         assert_eq!((fast[0], fast[4], fast[40]), (plan[0], plan[1], plan[10]));

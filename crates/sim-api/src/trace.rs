@@ -630,7 +630,18 @@ fn android(
     let d = android.device(udid)?;
     let act = |adb: Adb, backend| {
         let task = Task::new(udid, Platform::Android, o.clone(), backend);
-        go(traces, store.clone(), method, task, Box::new(Perfetto { adb, recording: None, pid: None, refresh_hz: d.refresh_hz() }))
+        go(
+            traces,
+            store.clone(),
+            method,
+            task,
+            Box::new(Perfetto {
+                adb,
+                recording: None,
+                pid: None,
+                refresh_hz: d.refresh_hz().unwrap_or(sim_trace::frames::DEFAULT_VSYNC_HZ),
+            }),
+        )
     };
     crate::backend::run(
         method,

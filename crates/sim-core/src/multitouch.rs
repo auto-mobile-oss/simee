@@ -614,7 +614,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fast_display_gets_a_drags_moves_every_frame_and_its_hold_whole() {
+    fn a_display_gets_a_drags_moves_every_frame_and_its_hold_whole() {
         let req = DragAndDropRequest {
             from: Point::new(360.0, 900.0),
             to: Point::new(360.0, 500.0),
@@ -623,14 +623,15 @@ mod tests {
             release_hold_ms: None,
         };
         let plan = plan_drag_and_drop(&req, PHONE).expect("a plan").samples;
-        let step = Duration::from_millis(8);
-        assert_eq!(crate::gesture::finer(&plan, STEP), plan, "60 Hz is unchanged");
-        let fast = crate::gesture::finer(&plan, step);
-        assert_eq!(fast[..2], plan[..2], "the long press, then the first move");
-        assert!(fast[2..fast.len() - 1].iter().all(|s| s.phase == Phase::Move && s.delay <= step), "{fast:?}");
-        assert_eq!(fast.last(), plan.last(), "held on the target before the lift");
-        let took = |s: &[Sample]| s.iter().map(|s| s.delay).sum::<Duration>();
-        assert!(took(&plan).abs_diff(took(&fast)) < Duration::from_micros(1));
+        for step in [STEP, Duration::from_millis(8)] {
+            let fast = crate::gesture::finer(&plan, step);
+            assert_eq!(fast[..2], plan[..2], "the long press, then the first move");
+            assert!(fast[2..fast.len() - 1].iter().all(|s| s.phase == Phase::Move && s.delay <= step), "{fast:?}");
+            assert!(plan.iter().all(|p| fast.iter().any(|f| f.point == p.point)), "through every point of the plan");
+            assert_eq!(fast.last(), plan.last(), "held on the target before the lift");
+            let took = |s: &[Sample]| s.iter().map(|s| s.delay).sum::<Duration>();
+            assert!(took(&plan).abs_diff(took(&fast)) < Duration::from_micros(1));
+        }
     }
 
     #[test]
