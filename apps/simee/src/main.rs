@@ -2272,19 +2272,31 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// Android: post a local notification and read it back.
+    /// Post a notification: Android's is local and read back, iOS's is a push to `--bundle-id`.
     NotificationPost {
         device: String,
         /// The notification's text.
         text: String,
         #[arg(long)]
         title: Option<String>,
-        /// Its handle (default `simee`); the same tag replaces the last post.
+        /// iOS: the app the push goes to.
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// Android: its handle (default `simee`); the same tag replaces the last post.
         #[arg(long)]
         tag: Option<String>,
-        /// An image file to show as its big picture.
+        /// Android: an image file to show as its big picture.
         #[arg(long)]
         picture: Option<std::path::PathBuf>,
+        /// Android: the channel's id, made when it isn't there.
+        #[arg(long)]
+        channel: Option<String>,
+        /// Android: the channel's importance: min, low, default or high.
+        #[arg(long, requires = "channel")]
+        importance: Option<String>,
+        /// Android: a button, as JSON: `{"label": "Open", "intent": {"data": "https://example.com"}}`. Up to 3.
+        #[arg(long = "action", value_parser = json_value)]
+        actions: Vec<serde_json::Value>,
         /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
@@ -5566,9 +5578,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let r = call("notifications", json!({"device": device, "bundle_id": bundle_id, "backend": backend}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
-        Cmd::NotificationPost { device, text, title, tag, picture, backend } => {
+        Cmd::NotificationPost { device, text, title, bundle_id, tag, picture, channel, importance, actions, backend } => {
             let picture = picture.map(std::path::absolute).transpose()?;
-            let p = json!({"device": device, "text": text, "title": title, "tag": tag, "picture": picture, "backend": backend});
+            let actions = (!actions.is_empty()).then_some(actions);
+            let p = json!({"device": device, "text": text, "title": title, "bundle_id": bundle_id, "tag": tag, "picture": picture,
+                "channel": channel, "importance": importance, "actions": actions, "backend": backend});
             let r = call("notification_post", p)?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
@@ -6857,6 +6871,10 @@ fn element(s: &str) -> Result<Value, String> {
         return serde_json::from_str(s).map_err(|e| format!("not a selector's JSON: {e}"));
     }
     if s.trim().is_empty() { Err("name an element: its text, or a selector as JSON".into()) } else { Ok(json!({"text": s})) }
+}
+
+fn json_value(s: &str) -> Result<Value, String> {
+    serde_json::from_str(s).map_err(|e| format!("not JSON: {e}"))
 }
 
 /// A form's field on the command line: `<text on it>=<value>`, where `on` and `off` set a switch.
@@ -8432,6 +8450,13 @@ mod tests {
             parse(&["notification-post", "Pixel", "hi", "--picture", "a.png"]),
             Ok(Cmd::NotificationPost { picture: Some(_), .. })
         ));
+        let open = r#"{"label": "Open", "intent": {"data": "https://example.com"}}"#;
+        assert!(matches!(
+            parse(&["notification-post", "Pixel", "hi", "--channel", "a", "--importance", "high", "--action", open, "--action", open]),
+            Ok(Cmd::NotificationPost { ref actions, .. }) if actions.len() == 2 && actions[0]["label"] == "Open"
+        ));
+        assert!(parse(&["notification-post", "Pixel", "hi", "--importance", "high"]).is_err(), "a channel's");
+        assert!(parse(&["notification-post", "Pixel", "hi", "--action", "Open"]).is_err(), "not JSON");
     }
 
     #[test]

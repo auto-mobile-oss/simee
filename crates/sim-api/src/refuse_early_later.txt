@@ -110,7 +110,6 @@ network_replay
 network_shape
 network_stats
 notification_policy
-notification_post
 notifications
 notify
 observe
