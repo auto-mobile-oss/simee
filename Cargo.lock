@@ -3688,6 +3688,10 @@ name = "simee-emu-lapic"
 version = "0.5.1"
 
 [[package]]
+name = "simee-emu-libset"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-netpkt"
 version = "0.5.1"
 

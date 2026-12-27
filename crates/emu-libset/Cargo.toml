@@ -1,0 +1,23 @@
+[package]
+name = "simee-emu-libset"
+description = "What a loader of Android's native libraries keeps track of: which are loaded, in what order, by whom, and whose symbols they see."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["android", "elf", "loader", "jni"]
+categories = ["emulators"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[features]
+# The planted bugs of the Tear model (`tear/src/native_libs.rs`). Nothing else turns it on.
+tear = []
+
+[lints]
+workspace = true
