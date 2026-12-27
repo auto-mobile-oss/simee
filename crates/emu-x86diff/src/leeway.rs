@@ -137,9 +137,9 @@ pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
     })
 }
 
-/// Why an AMD CPU may differ from itself. FXSAVE stores the x87's pointers only while an exception is pending (APM 5), and
-/// so does the host's save of a guest's state: after a switch to another thread between the two they are 0. Seen on an
-/// EPYC 9V45, once in some 100,000 cases. For cases cut by [`pointers_cut`].
+/// Why an AMD CPU may differ from itself. Its FXSAVE and XSAVE store the x87's pointers only while an exception is pending
+/// (APM 5), and the host saves a guest's state with one: switched to another thread and back, the guest finds them 0. An
+/// EPYC 9V45 stored them in one of two runs. For cases cut by [`pointers_cut`].
 pub fn amd_itself(case: &Case, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<String> {
     let why = vectors::saved_pointers(case, &case.instructions(), first, second, differences);
     why.map(|why| format!("AMD: {why}"))
