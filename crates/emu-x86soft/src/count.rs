@@ -61,6 +61,7 @@ impl Count {
                 let _ = writeln!(text, "{:>14} {}", area.tally(what), what.name());
             }
             let _ = writeln!(text, "{:>14} first TLB's misses", area.misses());
+            let _ = writeln!(text, "{:>14} accesses that faulted on the host: the interpreter's", area.unmade());
             let s = area.serialized();
             for (n, why) in [(s.wanted, "a new block or a forgotten one"), (s.all, "links"), (s.moved, "a move to another CPU")] {
                 let _ = writeln!(text, "{n:>14} serialized on the way in: {why}");
