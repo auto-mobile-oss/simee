@@ -4,6 +4,9 @@ tap Settings
 tap you@somewhere.net
 back
 tap Demos
+tap Open UX Flow
+back
+back
 tap Discover
 swipe 540,1900,540,500,1500
 swipe 540,1900,540,600,1500
