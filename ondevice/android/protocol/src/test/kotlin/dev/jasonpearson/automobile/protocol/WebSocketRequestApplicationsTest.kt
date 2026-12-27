@@ -204,6 +204,32 @@ class WebSocketRequestApplicationsTest : WebSocketRequestTestSupport() {
   }
 
   @Test
+  fun `device media requests round trip byte identical shared literals`() {
+    val sha = "a".repeat(64)
+    val literals =
+      listOf(
+        """{"type":"put_prototype_asset_begin","requestId":"b","id":"up","mimeType":"image/png","size":3,"sha256":"$sha","item":true}""",
+        """{"type":"put_prototype_media_item","requestId":"p","id":"draft","upload":"up","name":"a.png"}""",
+        """{"type":"list_prototype_media","requestId":"l","id":"draft"}""",
+        """{"type":"read_prototype_media","requestId":"r","id":"draft","item":"media:1/thumb","offset":1048576}""",
+        """{"type":"remove_prototype_media","requestId":"d","id":"draft","items":["media:1"]}""",
+      )
+    for (literal in literals) {
+      assertEquals(literal, json.encodeToString(json.decodeFromString<WebSocketRequest>(literal)))
+    }
+    for (literal in
+      listOf(
+        """{"type":"put_prototype_media_item","requestId":"r","id":"draft"}""",
+        """{"type":"read_prototype_media","requestId":"r","id":"draft","item":"media:1"}""",
+        """{"type":"remove_prototype_media","requestId":"r","id":"draft"}""",
+      )) {
+      assertFailsWith<SerializationException>(literal) {
+        json.decodeFromString<WebSocketRequest>(literal)
+      }
+    }
+  }
+
+  @Test
   fun `chunked media upload requests reject missing required fields`() {
     for (literal in
       listOf(

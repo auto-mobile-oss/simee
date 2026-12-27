@@ -503,7 +503,7 @@ enum PrototypeModeValue: Decodable, Equatable, Sendable, ExpressibleByStringLite
         switch self {
         case let .single(value): value
         case let .modes(light, darkValue): dark ? darkValue : light
-        // Resolved by the media runtime; until then the slot is empty and draws the placeholder.
+        // `PrototypeMediaItems.resolve` found no item there: the slot is empty and draws the placeholder.
         case .data: ""
         }
     }

@@ -45,7 +45,15 @@ final class PrototypePlatformDriver {
         ) {
             return refusal
         }
+        if let result = outcome.objectFields?["result"], let refusal = scripting(call)?.refusal(
+            call: call, result: result
+        ) { return refusal }
         return outcomes.enqueue(call: call, outcome: outcome)
+    }
+
+    /// The module that reads a result the host queued for `call`, when it isn't the result itself.
+    private func scripting(_ call: String) -> (any PrototypeScriptedResultModule)? {
+        registry.modules[String(call.prefix(while: { $0 != "." }))] as? any PrototypeScriptedResultModule
     }
 
     /// A write changed `/data`: a queued player's items follow it.
@@ -160,7 +168,7 @@ final class PrototypePlatformDriver {
         }
         let registry = registry
         let scriptedResult = outcomes.hasQueued(call: job.call.call)
-            ? Self.invalidArguments(job.call) ?? outcomes.consume(call: job.call.call).map { staged(job.call, $0) }
+            ? Self.invalidArguments(job.call) ?? outcomes.consume(call: job.call.call).map { answer(job.call, $0) }
             : nil
         let realtime = realtime
         calls[id] = Task { [weak self] in
@@ -197,9 +205,12 @@ final class PrototypePlatformDriver {
         registry.modules[call.moduleName] as? any PrototypeStagedCallModule
     }
 
-    /// A queued sign-in still signs in, so its module turns the outcome into its own answer.
-    private func staged(_ call: PlatformCall, _ outcome: PlatformCallResult) -> PlatformCallResult {
-        stagedModule(call)?.outcome(call, outcome) ?? outcome
+    /// A queued outcome as the call gets it, since what it means can depend on the call: a queued pick
+    /// names media items (#4055), and a queued sign-in still signs in (#4094).
+    private func answer(_ call: PlatformCall, _ outcome: PlatformCallResult) -> PlatformCallResult {
+        if let module = stagedModule(call) { return module.outcome(call, outcome) }
+        guard case let .success(value) = outcome, let module = scripting(call.call) else { return outcome }
+        return module.scripted(call, result: value)
     }
 
     /// A staged module's change waits for the write: a result `/data` can't hold signs nobody in, and a
