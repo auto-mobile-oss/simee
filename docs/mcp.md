@@ -873,8 +873,10 @@ A harness that starts `simee mcp --http` for its own use can have it clean up af
 simee mcp --http 127.0.0.1:8377-8387 --pid-file "$RUN/mcp.pid" --launcher-pid $$ --orphan-idle 60
 ```
 
-- `--pid-file PATH` writes `{"pid", "addr", "version", "token_file"}` once the server listens, so a
-  harness reads the port that was bound (the one a range chose) and the token file from it. The file is
+- `--pid-file PATH` writes `{"pid", "addr", "url", "version", "token_file", "state_dir"}` once the server
+  listens, so a harness reads the port that was bound (the one a range chose) and the token file from it.
+  `url` is the endpoint, `http://127.0.0.1:8379/mcp` or `https://` with TLS, the same as the `listening on`
+  line's; `addr` is its `host:port` only, with no scheme or path. The file is
   written under a temporary name and renamed (atomic), mode 0600. A file left by a process that is gone
   is replaced; one naming a running process is refused: the server binds, then exits with an error. The server
   removes it on a clean exit and on the SIGINT/SIGTERM drain (not on a second signal or `SIGKILL`;

@@ -20,7 +20,7 @@
     },
     {
       "deprecated": null,
-      "description": "This process's build, executable and environment (hashed): the CLI forwards a command to a server only when they match its own",
+      "description": "This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table), executable and environment (hashed), app (`simee`, or `simee-desktop` for the window) and state_dir. The CLI forwards a command to a server only when they all match its own",
       "input_schema": {
         "properties": {},
         "type": "object"

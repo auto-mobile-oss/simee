@@ -21,7 +21,7 @@ class Methods:
         return self.call("help", {k: v for k, v in params.items() if v is not None})
 
     def identity(self, **extra: Any) -> Any:
-        """This process's build, executable and environment (hashed): the CLI forwards a command to a server only when they match its own Platforms: Android, iOS."""
+        """This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table), executable and environment (hashed), app (`simee`, or `simee-desktop` for the window) and state_dir. The CLI forwards a command to a server only when they all match its own Platforms: Android, iOS."""
         params: Dict[str, Any] = {}
         params.update(extra)
         return self.call("identity", {k: v for k, v in params.items() if v is not None})
