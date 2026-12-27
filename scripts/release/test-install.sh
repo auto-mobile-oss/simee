@@ -208,16 +208,16 @@ SIMEE_VERSION=9.9.9 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-setup
 check "a missing archive fails, naming it" "$(is contains "$out" "couldn't download file://$work/r1/simee-v9.9.9-$linux.tar.gz")"
 
 # macOS 27.3.1's curl exits 0 after its last retry failed (#5645), with nothing saved or a part.
-for left in ':' 'printf part >"$out"'; do
+for left in nothing part; do
   cat >"$stubs/curl" <<EOF
 #!/bin/sh
 while [ \$# -gt 0 ]; do [ "\$1" = -o ] && out=\$2; shift; done
-$(sed 's/^://' <<<"$left")
+[ $left = nothing ] || printf part >"\$out"
 exit 0
 EOF
   chmod +x "$stubs/curl"
   SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-setup
-  check "a curl that exits 0 without the archive fails ($left)" "$(is test "$rc" -ne 0 -a ! -e "$h/.simee")"
+  check "a curl that exits 0 and saves $left fails" "$(is test "$rc" -ne 0 -a ! -e "$h/.simee")"
 done
 rm "$stubs/curl"
 
