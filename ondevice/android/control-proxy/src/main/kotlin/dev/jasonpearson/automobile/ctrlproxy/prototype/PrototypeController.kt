@@ -80,6 +80,14 @@ interface PrototypeReplySink {
    */
   suspend fun sendMediaRefusal(requestId: String?, code: String, error: String) =
     send(requestId, false, error)
+
+  /** The device media items a request made or listed (#4055). */
+  suspend fun sendMediaItems(requestId: String?, items: List<JsonObject>) =
+    send(requestId, true, null)
+
+  /** One chunk of a device media item, and the size of the whole. */
+  suspend fun sendMediaChunk(requestId: String?, dataBase64: String, size: Long) =
+    send(requestId, true, null)
 }
 
 /** Every reply the prototype controllers send; the rest default to the base reply. */
@@ -192,6 +200,11 @@ class PrototypeController(
    * prototype that uses them). Not called for a show replacement or a temporary lock-screen hide.
    */
   private val retireAssets: () -> PrototypeAssetRelease = { PrototypeAssetRelease {} },
+  /**
+   * Names what the device media store holds for prototypes that have just left (#4055); what it
+   * returns drops exactly that, and runs once their windows are gone.
+   */
+  private val departedMedia: (Set<String>) -> (() -> Unit) = { {} },
   /** Whether the asset store holds [id]; `show` reports referenced ids that fail. */
   private val hasAsset: (String) -> Boolean = { true },
   /** Decoded-image cache the rendered prototype draws `image` nodes from. */
@@ -373,7 +386,24 @@ class PrototypeController(
   )
 
   // Mutations run under mutex; readers and capture use an immutable ordered snapshot.
-  @Volatile private var surfaces: Map<String, Surface> = emptyMap()
+  @Volatile
+  private var surfaces: Map<String, Surface> = emptyMap()
+    set(value) {
+      val gone = field.keys - value.keys
+      field = value
+      if (gone.isNotEmpty()) dropMedia(departedMedia(gone))
+    }
+
+  private fun dropMedia(drop: () -> Unit) =
+    // On the asset cleanup's scope: it outlives the service's own, and never runs on the caller.
+    exitResources.afterExits { assetCleanupScope.launch { drop() } }
+
+  /** Runs [block] while the prototype [id] is shown, so what it does can't outlive a dismissal. */
+  internal suspend fun whileShown(id: String, block: () -> Unit): Boolean = mutex.withLock {
+    val shown = !destroyed && surfaces[id]?.runtime?.current?.active == true
+    if (shown) block()
+    shown
+  }
 
   internal suspend fun <T> readClipboard(read: () -> T): T {
     val surface =
@@ -580,6 +610,10 @@ class PrototypeController(
         PrototypeBiometricModule.CAPABILITY in platform.registry.capabilities,
     ) {
       "The biometric module requires a foreground Activity host"
+    }
+    // The camera module here only takes a host's answer to `camera.capture`.
+    require(!prototypeHasCameraPreview(spec.root)) {
+      "cameraPreview needs a live camera, which this runtime doesn't have"
     }
     guardPrototypeTree(spec.root)
     requireResolvedPrototypeAnchors(spec.root)

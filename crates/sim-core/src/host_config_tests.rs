@@ -190,3 +190,12 @@ form_factor = "phone"
     let bad = parse(&text.replace("\"phone\"", "\"toaster\"")).unwrap_err();
     assert!(bad.contains("pools[0]"), "{bad}");
 }
+
+/// #5612: a variable of the platform's wins over the file, and the file sets those variables.
+#[test]
+fn device_directories_go_under_the_platforms_variables() {
+    let c = parse("avd_dir = \"/a\"\nandroid_sdk_dir = \"/s\"\nios_device_set = \"/i\"\nxcode_dir = \"/x\"").unwrap();
+    let with = |set: &[&str]| -> Vec<&'static str> { c.env(|k| set.contains(&k)).into_iter().map(|(k, _)| k).collect() };
+    assert_eq!(with(&[]), ["SIMEE_IOS_DEVICE_SET", "SIMEE_XCODE_DIR", "ANDROID_AVD_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT"]);
+    assert_eq!(with(&["ANDROID_USER_HOME", "ANDROID_SDK_ROOT"]), ["SIMEE_IOS_DEVICE_SET", "SIMEE_XCODE_DIR"]);
+}

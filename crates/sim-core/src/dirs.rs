@@ -15,6 +15,12 @@ pub const CACHE_ENV: &str = "SIMEE_CACHE_DIR";
 pub const DOWNLOAD_ENV: &str = "SIMEE_DOWNLOAD_DIR";
 /// Names the run directory.
 pub const RUN_ENV: &str = "SIMEE_RUN_DIR";
+/// Names the directory AVDs are in (#5612), over `ANDROID_AVD_HOME`.
+pub const AVD_ENV: &str = "SIMEE_AVD_DIR";
+/// Names the Android SDK, over `ANDROID_HOME` and `ANDROID_SDK_ROOT`.
+pub const SDK_ENV: &str = "SIMEE_ANDROID_SDK_DIR";
+/// Names the directory simee installs Xcodes in.
+pub const XCODE_ENV: &str = "SIMEE_XCODE_DIR";
 
 /// The longest socket directory [`short_socket_dir`] takes from the run directory: with the longest
 /// name put in it the path still fits macOS's 103 bytes.
@@ -65,6 +71,22 @@ pub fn locks_dir() -> Option<PathBuf> {
     locks_from(&env)
 }
 
+/// Where Xcodes are installed when `$SIMEE_XCODE_DIR` says so; it is looked in for them too.
+pub fn xcode_dir() -> Option<PathBuf> {
+    named(&env, XCODE_ENV)
+}
+
+/// The platform's own variables that [`AVD_ENV`] and [`SDK_ENV`] stand for, where `var` doesn't
+/// have them so already: with these set, `adb`, `avdmanager` and every other child process sees the
+/// devices and the SDK simee sees.
+pub fn platform_vars(var: &dyn Fn(&str) -> Option<OsString>) -> Vec<(&'static str, OsString)> {
+    [(AVD_ENV, "ANDROID_AVD_HOME"), (SDK_ENV, "ANDROID_HOME"), (SDK_ENV, "ANDROID_SDK_ROOT")]
+        .into_iter()
+        .filter_map(|(ours, theirs)| Some((theirs, named(var, ours)?.into_os_string())))
+        .filter(|(theirs, dir)| var(theirs).as_ref() != Some(dir))
+        .collect()
+}
+
 /// The directory for sockets whose own place is too deep for a socket path: `$SIMEE_RUN_DIR/s`
 /// when it is short enough itself, else `None` (the caller's private directory in `/tmp`).
 pub fn short_socket_dir() -> Option<PathBuf> {
@@ -78,7 +100,8 @@ fn short_from(var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 /// One directory as `doctor` and `identity` report it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Row {
-    /// `state`, `cache`, `downloads` or `run`; or, only while its variable is set, a part of one
+    /// `state`, `cache`, `downloads` or `run`; `avd`, `android_sdk`, `ios_device_set` or `xcode`
+    /// (`sim-api` adds those, #5612); or, only while its variable is set, a part of one
     /// that is somewhere else (`NARROWER`).
     pub name: &'static str,
     /// `None`: there is none (no home directory, or no downloads are kept).
@@ -151,6 +174,13 @@ mod tests {
     fn a_redirected_cache_leaves_the_locks_where_every_emulator_looks() {
         let v = vars(&[("HOME", "/h"), (CACHE_ENV, "/c")]);
         assert_eq!(locks_from(&v), Some("/h/Library/Caches/simee".into()));
+    }
+
+    #[test]
+    fn the_platforms_variables_follow_simees() {
+        assert!(platform_vars(&vars(&[("ANDROID_HOME", "/sdk")])).is_empty(), "nothing of ours is set");
+        let v = vars(&[(AVD_ENV, "/a"), (SDK_ENV, "/s"), ("ANDROID_HOME", "/other"), ("ANDROID_SDK_ROOT", "/s")]);
+        assert_eq!(platform_vars(&v), [("ANDROID_AVD_HOME", OsString::from("/a")), ("ANDROID_HOME", OsString::from("/s"))]);
     }
 
     #[test]
