@@ -53,7 +53,7 @@ env:
   # steps (scripts/ci/job-scope.sh), the others (checks, lint-test, windows, windows-openh264) don't start
   # (their `if:`, and scripts/ci/ci-plan.sh plans them out), and `ci-ok` takes mek's verdict instead
   # (tinkworks/mek#161). Empty: none. A push, a merge group and a dispatch still run every job.
-  MEK_JOBS: ${{ vars.MEK_JOBS }}
+  MEK_JOBS: ${{ 'linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,linux' }}
 
 jobs:
   # `runner-scope` decides for the jobs on a scarce or slow runner (`lint-test` on a Mac, `windows`
@@ -160,7 +160,7 @@ jobs:
   # Markdown's links, offline). Not part of scoping: they take about 2 minutes, so a job every test waited for would have delayed every test by that much (docs/build.md
   # "Folding the small jobs"). `ci-ok` waits for them.
   checks:
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',checks,')) && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',checks,') || contains(format(',{0},', vars.MEK_JOBS), ',all,')))
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',checks,')) && !(github.event_name == 'pull_request' && (contains(format(',{0},', 'linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,linux'), ',checks,') || contains(format(',{0},', 'linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,linux'), ',all,')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -201,7 +201,7 @@ jobs:
   # scripts/script-tests-exceptions.txt, with the reason. A dispatch or MEK_JOBS that names `checks`
   # names this job too: it was a step of that job.
   script-tests:
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',checks,') || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',script-tests,')) && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',script-tests,') || contains(format(',{0},', vars.MEK_JOBS), ',checks,') || contains(format(',{0},', vars.MEK_JOBS), ',all,')))
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',checks,') || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',script-tests,')) && !(github.event_name == 'pull_request' && (contains(format(',{0},', 'linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,linux'), ',script-tests,') || contains(format(',{0},', 'linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,linux'), ',checks,') || contains(format(',{0},', 'linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,linux'), ',all,')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -289,7 +289,7 @@ jobs:
   # GitHub's runners are the fallback: mek being down, slow, out of machines or at its monthly limit costs time,
   # never a red `ci-ok`. A command that failed on mek fails this job. Skipped with MEK_JOBS empty and on any other event.
   mek-route:
-    if: github.event_name == 'pull_request' && vars.MEK_JOBS != ''
+    if: github.event_name == 'pull_request' && 'linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,linux' != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -639,7 +639,7 @@ jobs:
   # It starts at once, beside mek. `ci-ok` wants it green when mek answered `linux` (scripts/ci/mek-route.sh --verify). When mek had no
   # answer `linux` runs all of it, these included.
   linux-host:
-    if: github.event_name == 'pull_request' && contains(format(',{0},', vars.MEK_JOBS), ',linux,')
+    if: github.event_name == 'pull_request' && contains(format(',{0},', 'linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,linux'), ',linux,')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -1107,7 +1107,7 @@ jobs:
     # Beside the Linux jobs, not after them: the wait put about 4 minutes in front of the run's longest job
     # (docs/build.md "Windows beside the Linux jobs"). `runner-scope`'s `windows` scope: on a pull request only
     # Windows-only files or the `ci:windows` label (#4219).
-    if: ${{ !cancelled() && needs.runner-scope.outputs.windows == 'true' && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows,')) && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',windows,') || contains(format(',{0},', vars.MEK_JOBS), ',all,'))) }}
+    if: ${{ !cancelled() && needs.runner-scope.outputs.windows == 'true' && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows,')) && !(github.event_name == 'pull_request' && (contains(format(',{0},', 'linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,linux'), ',windows,') || contains(format(',{0},', 'linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,linux'), ',all,'))) }}
     runs-on: windows-latest
     # 60: the desktop's tests alone now take about 29 min here (1747-1752 s on 2026-12-05), and
     # `cargo xtask check` about 41 min in all; at 45 the job was canceled in its post steps after
@@ -1185,7 +1185,7 @@ jobs:
     # Beside the Linux jobs, not after them: the wait put about 4 minutes in front of the run's longest job
     # (docs/build.md "Windows beside the Linux jobs"). `runner-scope`'s `windows` scope: on a pull request only
     # Windows-only files or the `ci:windows` label (#4219).
-    if: ${{ !cancelled() && needs.runner-scope.outputs.windows == 'true' && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-openh264,')) && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',windows-openh264,') || contains(format(',{0},', vars.MEK_JOBS), ',all,'))) }}
+    if: ${{ !cancelled() && needs.runner-scope.outputs.windows == 'true' && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-openh264,')) && !(github.event_name == 'pull_request' && (contains(format(',{0},', 'linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,linux'), ',windows-openh264,') || contains(format(',{0},', 'linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,linux'), ',all,'))) }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -1460,7 +1460,7 @@ jobs:
 
   lint-test:
     needs: [runner-scope, mac-route]
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && github.event_name != 'push' && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true') && needs.runner-scope.outputs.pr_mac != 'false' && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',lint-test,') || contains(format(',{0},', vars.MEK_JOBS), ',all,')))
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && github.event_name != 'push' && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true') && needs.runner-scope.outputs.pr_mac != 'false' && !(github.event_name == 'pull_request' && (contains(format(',{0},', 'linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,linux'), ',lint-test,') || contains(format(',{0},', 'linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,linux'), ',all,')))
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     # Two halves on two Macs at once (each step took its turn on one before, about 4.5 minutes):
     # `crates` is the macOS crates' tests and the WHEP browser tests; `apps` is the desktop workspace,
@@ -1816,7 +1816,7 @@ jobs:
     # 5 minutes, or 60 while mek owns jobs (MEK_JOBS): mek's verdict, taken for a job with no check of its own,
     # waits for every job of its pipeline, the Windows jobs it starts on GitHub's runners too (about 40 minutes
     # at most). A job with its own check (scripts/ci/job-scope.sh `report`) reads it in its own job instead.
-    timeout-minutes: ${{ vars.MEK_JOBS != '' && 60 || 5 }}
+    timeout-minutes: ${{ 'linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,linux' != '' && 60 || 5 }}
     permissions:
       contents: read
       actions: read # the run's jobs, for the lost-runner check
