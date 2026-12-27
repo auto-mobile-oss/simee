@@ -200,7 +200,7 @@ crate:
   `audio_capture_start`, `stream_start`, `stream_stop` and `network_har` (it replaces the file it writes) are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `reset`, `device_snapshot`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`, `push_file`, `pull_file`,
-  `reset_keychain`, `keychain_items` (`action: list`, its default, only reads), `keystore`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`, `plan_run`, `plan_suite`, `host_test`, `build_app`, `sdk_request`,
+  `reset_keychain`, `keychain_items` (`action: list`, its default, only reads), `keystore`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`, `plan_run`, `plan_suite`, `host_app`, `host_test`, `build_app`, `sdk_request`,
   `unlink`, `perf_baseline`, `perf_record_delete`, `mem_artifact_delete`, `perf_retention`, `recording_export`, `recording_delete`, `pool_drain`, `pool_delete`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_images` (it installs or removes system images), `tooling_setup`, `tooling_xcode` (`action: remove` moves an Xcode to the Trash; a pin, a list and a dry run don't), `reclaim` (`perf_retention`: a shorter retention deletes history, so a call that names a limit confirms; one that only reads doesn't). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
   is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
@@ -223,7 +223,8 @@ crate:
   recommends `max_size: 1024` and `format: "jpeg"` for reading the screen, a small fraction of the
   PNG's bytes; the block's `mimeType` follows the format, and a resized image's structure adds
   `image_width` and `image_height` beside the screen's `width` and `height` (coordinates stay in
-  the screen's units; docs/api.md "screenshot"). It doesn't take the API's `path`: writing a
+  the screen's units; docs/api.md "screenshot"). The structure also has `captured_ns` and a `uri` that reads the
+  image again ([Large results and host files](#large-results-and-host-files)). It doesn't take the API's `path`: writing a
   file anywhere on the host isn't something a read-only tool may do, so the schema leaves it out
   and a call that passes it gets a tool error. Other results are JSON as text and as
   `structuredContent` (the text a summary line with `SIMEE_MCP_SHORT_TEXT=1`, for a big result).
@@ -565,7 +566,12 @@ ones); one that isn't running is an internal error that says so.
 A result over 64 KiB of JSON is kept as a file (#4774). The answer then has a line of text saying so,
 a `resource_link` to `simee://outputs/{id}`, and a `structuredContent` that still matches the tool's
 output schema, with its lists emptied and its long texts cut. `SIMEE_MCP_INLINE_MAX_BYTES` sets the
-size; `0` sends every result inline. An answer with a picture is always sent whole.
+size; `0` sends every result inline. An answer that is a picture is always sent whole.
+
+A picture is kept as a file too (#5507): beside its image block, `structuredContent` of `screenshot`,
+`recording_frame`, `thumbnail`, `wait_idle` and `scene_render`, and `screenshot` in that of `observe` and
+`watch` with `screenshot: true`, has `uri` (a `simee://outputs/{id}` that reads as the image),
+`mime_type` and `bytes`. A client that passes on only the structure still has the picture.
 
 A result that names a file on simee's host carries a link to that file too: an exported recording, a
 crash report, a HAR, a performance record, a pulled file. A client on another machine reads it over
@@ -576,7 +582,7 @@ the connection it already has.
   never cut inside a character; anything that isn't text is base64 in `blob`.
 - An output can be read for an hour, by the client that made the call (its bearer token over HTTP),
   while the device policy still allows that call. After that, or once the file is gone, the read says
-  it expired. The newest 256 are kept.
+  it expired. The newest 256 are kept, at most 64 of them pictures kept this way.
 - Clients of the 2025-03-26 revision, which has no `resource_link`, are sent every result inline.
 - In a broker session opened with `artifacts`, a kept result goes to `outputs/` in the session's directory
   instead, and stays there.
@@ -873,8 +879,10 @@ A harness that starts `simee mcp --http` for its own use can have it clean up af
 simee mcp --http 127.0.0.1:8377-8387 --pid-file "$RUN/mcp.pid" --launcher-pid $$ --orphan-idle 60
 ```
 
-- `--pid-file PATH` writes `{"pid", "addr", "version", "token_file"}` once the server listens, so a
-  harness reads the port that was bound (the one a range chose) and the token file from it. The file is
+- `--pid-file PATH` writes `{"pid", "addr", "url", "version", "token_file", "state_dir"}` once the server
+  listens, so a harness reads the port that was bound (the one a range chose) and the token file from it.
+  `url` is the endpoint, `http://127.0.0.1:8379/mcp` or `https://` with TLS, the same as the `listening on`
+  line's; `addr` is its `host:port` only, with no scheme or path. The file is
   written under a temporary name and renamed (atomic), mode 0600. A file left by a process that is gone
   is replaced; one naming a running process is refused: the server binds, then exits with an error. The server
   removes it on a clean exit and on the SIGINT/SIGTERM drain (not on a second signal or `SIGKILL`;

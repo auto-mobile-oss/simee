@@ -51,6 +51,7 @@ mod host;
 mod link;
 mod media;
 
+pub(crate) use assets::images;
 use assets::{Asset, assets, upload};
 use host::Host;
 use host::mocks::{self, Mocks};

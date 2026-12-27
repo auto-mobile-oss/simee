@@ -39,6 +39,10 @@ struct Fake {
     restore_answer: Value,
     platform: &'static str,
     goldens: Value,
+    /// The device set's directory: a call that reads the simulators is refused without it, as #409 has it.
+    set: Option<PathBuf>,
+    /// The hardware each device that isn't a `pixel_8` was made as.
+    hardware: BTreeMap<String, &'static str>,
     /// What `failures_watch` and `logs_watch` have after the open.
     failures: Value,
     log: Vec<&'static str>,
@@ -65,6 +69,8 @@ impl Fake {
             restore_answer: json!({"clean": true, "failed": []}),
             platform: "android",
             goldens: json!([]),
+            set: None,
+            hardware: BTreeMap::new(),
             failures: json!([]),
             log: Vec::new(),
             calls: Vec::new(),
@@ -107,6 +113,11 @@ impl Methods for Fake {
         if self.admits_at.is_some_and(|at| self.clock.get() >= at) {
             self.verdict = "admit";
         }
+        if matches!(method, "devices" | "runtimes" | "device_types")
+            && let Some(set) = self.set.as_ref().filter(|s| !s.is_dir())
+        {
+            return Err(format!("the device set {} doesn't exist: `create` a device in it to make it", set.display()));
+        }
         match method {
             "failures_watch" if params["cursor"].is_null() => Ok(json!({"cursor": "f1", "failures": []})),
             "failures_watch" => Ok(json!({"cursor": "f2", "failures": self.failures})),
@@ -143,7 +154,7 @@ impl Methods for Fake {
                     .iter()
                     .map(|(id, st)| {
                         json!({"udid": id, "name": id, "state": st, "platform": self.platform, "form_factor": "phone",
-                        "sub_platform": "android", "device_type_id": "pixel_8", "available": true,
+                        "sub_platform": "android", "device_type_id": self.hardware.get(id).copied().unwrap_or("pixel_8"), "available": true,
                         "runtime_id": "system-images;android-35;google_apis;arm64-v8a"})
                     })
                     .collect(),
@@ -151,6 +162,11 @@ impl Methods for Fake {
             "farm_status" => {
                 Ok(json!({"headroom": [{"platform": "android", "verdict": self.verdict}, {"platform": "ios", "verdict": self.verdict}]}))
             }
+            "runtimes" if self.platform == "ios" => Ok(json!([{"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
+                "name": "iOS 27.2", "version": "27.2", "build": "1", "available": true, "platform": "ios"}])),
+            "device_types" if self.platform == "ios" => Ok(json!([{"identifier": IPHONE, "name": "iPhone 17", "model": "iPhone18,3",
+                "product_family": "iPhone", "screen_width": 1.0, "screen_height": 1.0, "screen_scale": 3.0,
+                "platform": "ios", "form_factor": "phone"}])),
             "runtimes" => Ok(json!([35, 36].map(|api| json!({
                 "identifier": format!("system-images;android-{api};google_apis;arm64-v8a"), "name": format!("Android {api}"),
                 "version": api.to_string(), "build": "1", "available": true, "platform": "android"})))),
@@ -162,9 +178,11 @@ impl Methods for Fake {
             "create" => {
                 let name = params["name"].as_str().expect("name").to_owned();
                 self.devices.insert(name.clone(), "Shutdown");
-                Ok(json!({"udid": name, "name": name, "state": "Shutdown", "platform": "android", "form_factor": params["form_factor"],
-                    "sub_platform": "android", "device_type_id": params["device"].as_str().unwrap_or("custom"), "available": true,
-                    "runtime_id": params["system_image"]}))
+                let made = |ios: &str, android: &str| params[if self.platform == "ios" { ios } else { android }].clone();
+                let hardware = made("device_type", "device");
+                Ok(json!({"udid": name, "name": name, "state": "Shutdown", "platform": self.platform, "form_factor": params["form_factor"],
+                    "sub_platform": self.platform, "device_type_id": hardware.as_str().unwrap_or("custom"), "available": true,
+                    "runtime_id": made("runtime", "system_image")}))
             }
             "apps" => Ok(json!(self.apps.get(&device).cloned().unwrap_or_default())),
             // The app a file holds is its name: `/tmp/x/com.example.apk` is `com.example`.
@@ -236,6 +254,8 @@ impl Methods for Fake {
         Ok((DevicePlatform::Android, p["device"].as_str().unwrap_or_default().to_owned()))
     }
 }
+
+const IPHONE: &str = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
 
 fn state_dir(name: &str) -> sim_core::scratch::Scratch {
     sim_core::scratch::Scratch::new(&format!("simee-sessions-{name}"))
@@ -467,6 +487,60 @@ fn session_open_refuses_apps_it_cannot_put_on_a_device() {
     assert!(err.starts_with("app_unavailable: install") && err.contains("INSTALL_PARSE_FAILED"), "{err}");
     assert!(t.leases.is_empty());
     assert_eq!(t.devices["a"], "Booted", "a device that ran keeps running");
+}
+
+/// `hardware.exact` is the device type: a device somebody named or numbered like one isn't it (#5567).
+#[test]
+fn a_device_named_like_the_hardware_is_not_that_hardware() {
+    let open_exact = |device: &str, hardware: Option<&'static str>, exact: &str| {
+        let dir = state_dir("exact");
+        let mut t = Fake::new(&[(device, "Booted")]);
+        t.hardware.extend(hardware.map(|h| (device.to_owned(), h)));
+        let out = t.open(&dir, &json!({"requirements": {"platform": "android", "hardware": {"exact": exact}}}));
+        (out.map(|o| o["admission"].clone()), t.called("create").len())
+    };
+    // The fake's rows carry the id as both `udid` and `name`.
+    for name in ["Pixel Tablet", "pixel_tablet"] {
+        assert_eq!(open_exact(name, None, name), (Ok(json!("create")), 1), "{name} is a pixel_8");
+    }
+    let (refused, made) = open_exact("my phone", None, "my phone");
+    assert!(refused.expect_err("no hardware is called that").starts_with("unsupported_hardware:") && made == 0);
+    // The id, or the display name of its type, still finds the hardware, whatever the device is called.
+    for exact in ["pixel_tablet", "PIXEL_TABLET", "Pixel Tablet"] {
+        assert_eq!(open_exact("a", Some("pixel_tablet"), exact), (Ok(json!("reuse")), 0), "{exact}");
+    }
+    // A profile `device_types` doesn't list is the AVD's own `hw.device.name`.
+    assert_eq!(open_exact("a", None, "pixel_8"), (Ok(json!("reuse")), 0));
+}
+
+/// A namespace's first iOS open makes the namespace's device set (#5505); a set somebody named and
+/// mistyped is refused as every read of it is (#409).
+#[test]
+fn session_open_makes_only_the_namespaces_own_device_set() {
+    let dir = state_dir("own-set");
+    let resolved = |p: &Path| crate::params::device_set_with(&json!({"set": p.to_str()}), None).expect("a set").expect("named");
+    let own = PathBuf::from(resolved(&dir.join("ios-set")));
+    let p = json!({"requirements": {"platform": "ios", "hardware": {"exact": "iPhone18,3"}}});
+    let ios = |set: &Path| {
+        let mut t = Fake::new(&[]);
+        (t.platform, t.set) = ("ios", Some(set.to_owned()));
+        t
+    };
+
+    let android = json!({"requirements": {"platform": "android"}});
+    make_own_set(&dir, own.to_str(), &android).expect("nothing to do");
+    assert!(!own.exists(), "an Android open leaves it alone");
+    make_own_set(&dir, own.to_str(), &p).expect("makes it");
+    let mut t = ios(&own);
+    let out = t.open(&dir, &p).expect("opens");
+    assert_eq!((&out["created"], &out["admission"]), (&json!(true), &json!("create")));
+    assert_eq!(t.called("create")[0]["device_type"], IPHONE);
+
+    let typo = PathBuf::from(resolved(&dir.join("ios-sett")));
+    make_own_set(&dir, typo.to_str(), &p).expect("not its business");
+    assert!(!typo.exists());
+    let err = ios(&typo).open(&dir, &p).expect_err("refused");
+    assert!(err.contains("ios-sett doesn't exist") && err.contains("create"), "{err}");
 }
 
 #[test]

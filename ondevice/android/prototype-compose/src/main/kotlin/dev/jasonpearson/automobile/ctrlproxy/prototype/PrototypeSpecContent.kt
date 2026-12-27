@@ -969,19 +969,19 @@ private fun RenderPrototypeNodeContent(
           scrollModifier
             .then(viewport)
             .boundedScrollViewport(vertical = false)
-            .prototypeFadeEdges(scroll, true, source.fadeEdges)
+            .prototypeFadeEdges(scroll, true, source.drawnFadeEdges())
             .horizontalScroll(scroll)
         else if (refresh != null)
           scrollModifier
             .then(viewport)
             .boundedScrollViewport(vertical = true)
-            .prototypeFadeEdges(scroll, false, source.fadeEdges, reverse)
+            .prototypeFadeEdges(scroll, false, source.drawnFadeEdges(), reverse)
             .verticalScroll(scroll, reverseScrolling = reverse)
         else
           scrollModifier
             .then(viewport)
             .boundedScrollViewport(vertical = true)
-            .prototypeFadeEdges(scroll, false, source?.fadeEdges, reverse)
+            .prototypeFadeEdges(scroll, false, source?.drawnFadeEdges(), reverse)
             .verticalScroll(scroll, reverseScrolling = reverse)
       if (chat != null) PrototypeChatScrollEffects(chat, scroll, anchors, interact)
       val content: @Composable BoxScope.() -> Unit = {

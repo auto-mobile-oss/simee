@@ -401,6 +401,8 @@ class PrototypeRuntime(
     data: JsonObject,
     simulated: Boolean = false,
   ) {
+    // A permission dialog only pauses the Activity, so no foreground event restarts the updates.
+    if (name == "permissions.changed") locationModules().forEach { it.resubscribeOnGrantChange() }
     if (!current.active || name.substringBefore('.') !in current.spec.requires?.platform.orEmpty())
       return
     val previousEvent = eventData

@@ -453,9 +453,9 @@
             case "textField":
                 PrototypeTextFieldView(node: node, model: model)
             case "switch":
-                switchView
+                if platformInputs { PrototypePlatformSwitchView(node: node, model: model) } else { switchView }
             case "checkbox":
-                checkboxView
+                if platformInputs { PrototypePlatformCheckboxView(node: node, model: model) } else { checkboxView }
             case "pasteButton":
                 PasteButton(payloadType: String.self) { values in
                     if let into = node.into { model.paste(values.first ?? "", into: into) }
@@ -490,7 +490,11 @@
             case "card":
                 PrototypeCardView(node: node, model: model, style: style, cornerRadius: cardCornerRadius)
             case "radioGroup":
-                PrototypeRadioGroupView(node: node, model: model, style: style)
+                if platformInputs {
+                    PrototypePlatformRadioGroupView(node: node, model: model, style: style)
+                } else {
+                    PrototypeRadioGroupView(node: node, model: model, style: style)
+                }
             case "listItem":
                 PrototypeListItemView(node: node, model: model, style: style)
             case "iconButton":
@@ -503,7 +507,11 @@
                     label: node.plainText(state: model.state, pager: pagerPosition, derived: derivedContext)
                 )
             case "segmentedButton":
-                PrototypeSegmentedButtonView(node: node, model: model)
+                if platformInputs {
+                    PrototypePlatformSegmentedView(node: node, model: model)
+                } else {
+                    PrototypeSegmentedButtonView(node: node, model: model)
+                }
             case "topAppBar":
                 PrototypeTopAppBarView(node: node, model: model, style: style, title: interpolated(node.title))
             case "divider":
@@ -545,7 +553,11 @@
             case "menu":
                 PrototypeMenuView(node: node, model: model)
             case "select":
-                PrototypeSelectView(node: node, model: model)
+                if platformInputs {
+                    PrototypePlatformSelectView(node: node, model: model)
+                } else {
+                    PrototypeSelectView(node: node, model: model)
+                }
             case "contextMenu":
                 PrototypeContextMenuView(node: node, model: model)
             case "snackbar":
@@ -838,6 +850,8 @@
         }
 
         // MARK: Controls
+
+        private var platformInputs: Bool { model.spec?.theme?.drawsPlatformInputs == true }
 
         private var isOn: Bool {
             model.state[node.stateKey ?? ""]?.boolValue ?? false

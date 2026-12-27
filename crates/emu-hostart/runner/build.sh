@@ -13,7 +13,8 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-cache=${SIMEE_RUNNER_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/simee/runner}
+# shellcheck source=../pinned.sh
+source "$here/../pinned.sh"
 check=0
 [[ ${1:-} == --check ]] && check=1
 
@@ -26,19 +27,7 @@ pins=(
   "opentest4j-1.3.0.jar https://repo1.maven.org/maven2/org/opentest4j/opentest4j/1.3.0/opentest4j-1.3.0.jar 48e2df636cab6563ced64dcdff8abb2355627cb236ef0bf37598682ddf742f1b"
   "r8-9.6.3.jar https://maven.google.com/com/android/tools/r8/9.6.3/r8-9.6.3.jar 1b6a1ae2e088c7821256c71e1e5df7b0d0b1e4ed397bede779bfe116754895ac"
 )
-mkdir -p "$cache"
-for p in "${pins[@]}"; do
-  read -r name url sha <<<"$p"
-  if [[ ! -s $cache/$name ]] || [[ $(sha256sum "$cache/$name" | cut -d' ' -f1) != "$sha" ]]; then
-    curl -fsSL --retry 3 -o "$cache/$name.part" "$url"
-    [[ $(sha256sum "$cache/$name.part" | cut -d' ' -f1) == "$sha" ]] || {
-      echo "$name: SHA-256 differs from the pin" >&2
-      rm -f "$cache/$name.part"
-      exit 1
-    }
-    mv "$cache/$name.part" "$cache/$name"
-  fi
-done
+fetch_pinned "${pins[@]}"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

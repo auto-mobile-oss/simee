@@ -24,8 +24,14 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.suspendCancellableCoroutine
 
-/** Platform providers only: no Play services. Construction never touches the context. */
-class AndroidLocationSource(private val context: Context) : PrototypeLocationSource {
+/**
+ * Platform providers only: no Play services. Construction never touches the context. Without a
+ * [prompt], which needs an Activity, a missing grant is a refusal.
+ */
+class AndroidLocationSource(
+  private val context: Context,
+  override val prompt: PrototypeLocationPrompt? = null,
+) : PrototypeLocationSource {
   private val manager by lazy { context.getSystemService(LocationManager::class.java) }
   private val enabled = MutableStateFlow(false)
   // Enabled platform providers; each change re-selects the provider of every live subscription.
@@ -228,6 +234,7 @@ class AndroidLocationSource(private val context: Context) : PrototypeLocationSou
   @Synchronized
   override fun close() {
     closed = true
+    prompt?.close()
     closings.value++
     val pending =
       synchronized(cancellations) { cancellations.toList().also { cancellations.clear() } }

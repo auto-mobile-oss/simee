@@ -39,6 +39,7 @@ const RULES: &[(&str, Rule)] = &[
     ("plan_run", plan_run),
     ("screenshot_compare", compare),
     ("screen_compare", compare),
+    ("host_app", host_app),
     ("host_test", host_test),
     ("build_app", build_app),
     ("apk_check", apk_check),
@@ -59,6 +60,11 @@ fn build_app(_: &Value, r: &Value) -> Option<String> {
         "timeout" => Some(format!("the build was stopped at its deadline after {} ms (give a longer timeout_s)", r["duration_ms"])),
         _ => Some(format!("the build failed: {first}")),
     }
+}
+
+/// `host_app`'s run didn't do all its steps: which one, or how it ended.
+fn host_app(_: &Value, r: &Value) -> Option<String> {
+    (r["ok"] == json!(false)).then(|| r["error"].as_str().unwrap_or("the run didn't finish").to_owned())
 }
 
 /// `host_test`'s run didn't pass: the tests that failed, or how the process ended.

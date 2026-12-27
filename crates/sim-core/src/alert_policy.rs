@@ -6,8 +6,8 @@
 //! caller's ([`Io`]).
 //!
 //! - A [`Policy`] is a [`Mode`] (`report`, `allow`, `deny`, `allow_once`) and optional [`Match`]
-//!   entries that name a button for an alert whose text contains something, in any language. A
-//!   match entry wins over the mode; `report` leaves what no entry answers.
+//!   entries that name a button for an alert whose text contains something, in any language, or say
+//!   to `leave` it showing (#5480). A match entry wins over the mode; `report` leaves what no entry answers.
 //! - The mode answers only an OS permission prompt (permission, location, paste): an ANR, a crash
 //!   or an app's own dialog is never answered by mode, only by a match entry, and an ANR of a
 //!   system process only ever with Wait ([`crate::system_alert::pick`]).
@@ -74,19 +74,31 @@ impl Mode {
     }
 }
 
-/// Answers an alert by naming a button: on alerts whose text contains `text_contains` (any alert
-/// when it is `None`), press the button labeled `button`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// On alerts whose text contains `text_contains` (any alert when it is `None`), press the button
+/// labeled `button`, or leave the alert showing when that is `None` (`leave: true`, #5480).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Match {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub text_contains: Option<String>,
-    pub button: String,
+    pub button: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+impl Match {
+    fn to_json(&self) -> Value {
+        let mut o = match &self.button {
+            Some(label) => json!({"button": label}),
+            None => json!({"leave": true}),
+        };
+        if let Some(text) = &self.text_contains {
+            o["text_contains"] = json!(text);
+        }
+        o
+    }
+}
+
+/// A device's policy. Its JSON is `{mode, match}`: [`Policy::parse`] reads what [`Policy::to_json`] writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy {
     pub mode: Mode,
-    #[serde(rename = "match", skip_serializing_if = "Vec::is_empty")]
     pub matches: Vec<Match>,
 }
 
@@ -94,12 +106,27 @@ pub struct Policy {
 pub const MAX_MATCHES: usize = 32;
 
 impl Policy {
-    /// The `match` parameter: an array of `{text_contains?, button}`.
+    /// The policy in `{mode, match?}`; `mode: off` is `Ok(None)`. Other fields are left alone.
+    pub fn parse(p: &Value) -> Result<Option<Policy>, String> {
+        let mode = p.get("mode").and_then(Value::as_str).ok_or_else(|| format!("`mode` is one of {}", Mode::CHOICES))?;
+        let (mode, matches) = (Mode::parse(mode)?, Policy::matches_from(p.get("match"))?);
+        Ok(mode.map(|mode| Policy { mode, matches }))
+    }
+
+    /// `{mode, match}`; no policy is mode `off`.
+    pub fn to_json(policy: Option<&Policy>) -> Value {
+        match policy {
+            None => json!({"mode": "off", "match": []}),
+            Some(p) => json!({"mode": p.mode.as_str(), "match": p.matches.iter().map(Match::to_json).collect::<Vec<_>>()}),
+        }
+    }
+
+    /// The `match` parameter: an array of `{text_contains?, button | leave: true}`.
     pub fn matches_from(value: Option<&Value>) -> Result<Vec<Match>, String> {
         let list = match value {
             None | Some(Value::Null) => return Ok(Vec::new()),
             Some(Value::Array(a)) => a,
-            Some(_) => return Err("`match` is a list of {text_contains?, button}".into()),
+            Some(_) => return Err("`match` is a list of {text_contains?, button | leave: true}".into()),
         };
         if list.len() > MAX_MATCHES {
             return Err(format!("`match` has at most {MAX_MATCHES} entries, not {}", list.len()));
@@ -107,12 +134,25 @@ impl Policy {
         list.iter()
             .enumerate()
             .map(|(i, entry)| {
-                let o = entry.as_object().ok_or_else(|| format!("`match[{i}]` is an object {{text_contains?, button}}"))?;
-                if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "text_contains" | "button")) {
-                    return Err(format!("`match[{i}].{k}` isn't a field: use text_contains and button"));
+                let o = entry.as_object().ok_or_else(|| format!("`match[{i}]` is an object {{text_contains?, button | leave: true}}"))?;
+                if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "text_contains" | "button" | "leave")) {
+                    return Err(format!("`match[{i}].{k}` isn't a field: use text_contains and button or leave"));
                 }
-                let button = o.get("button").and_then(Value::as_str).map(str::trim).filter(|b| !b.is_empty());
-                let button = button.ok_or_else(|| format!("`match[{i}].button` is the label of the button to press"))?.to_owned();
+                let leave = match o.get("leave") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(leave)) => *leave,
+                    Some(other) => return Err(format!("`match[{i}].leave` is true or false, not {other}")),
+                };
+                let named = o.get("button").filter(|b| !b.is_null());
+                let button = match named {
+                    Some(_) if leave => {
+                        return Err(format!("`match[{i}]` has a `button` to press and `leave`, which presses none: give one"));
+                    }
+                    None if leave => None,
+                    named => Some(named.and_then(Value::as_str).map(str::trim).filter(|b| !b.is_empty()).map(str::to_owned).ok_or_else(
+                        || format!("`match[{i}].button` is the label of the button to press (or `leave: true` leaves the alert showing)"),
+                    )?),
+                };
                 let text_contains = match o.get("text_contains") {
                     None | Some(Value::Null) => None,
                     Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
@@ -131,6 +171,8 @@ pub enum Decision {
     Report,
     /// Nothing answers it: no match entry fits, and the mode doesn't answer this alert.
     Unmatched,
+    /// A match entry leaves it showing on purpose.
+    Leave,
     Press(Button),
 }
 
@@ -150,8 +192,9 @@ pub fn decide(alert: &Alert, policy: &Policy) -> Decision {
         if entry.text_contains.as_ref().is_some_and(|t| !text.contains(&t.to_lowercase())) {
             continue;
         }
+        let Some(label) = &entry.button else { return Decision::Leave };
         // `pick` keeps its refusals: an ANR of a system process is answered with Wait only.
-        if let Ok(button) = pick(alert, &Press::Label(entry.button.clone())) {
+        if let Ok(button) = pick(alert, &Press::Label(label.clone())) {
             return Decision::Press(button);
         }
     }
@@ -210,12 +253,14 @@ pub struct Answer {
 }
 
 /// What one run of the gate did.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     pub phase: &'static str,
     pub answered: Vec<Answer>,
     /// Alerts it left, reads and presses that failed: each a sentence.
     pub warnings: Vec<String>,
+    /// The alert a match entry left showing (`leave`).
+    pub left: Option<Alert>,
     /// Reads of the screen.
     pub reads: u32,
 }
@@ -228,11 +273,16 @@ impl Report {
 
     /// Nothing seen and nothing said: a result need not mention it.
     pub fn is_quiet(&self) -> bool {
-        self.answered.is_empty() && self.warnings.is_empty()
+        self.answered.is_empty() && self.warnings.is_empty() && self.left.is_none()
     }
 
     pub fn to_json(&self) -> Value {
-        json!({"answered": self.answered, "warnings": self.warnings, "reads": self.reads})
+        let mut o = json!({"answered": self.answered, "warnings": self.warnings, "reads": self.reads});
+        if let Some(alert) = &self.left {
+            o["left"] = json!(true);
+            o["alert"] = json!({"kind": alert.kind, "title": alert.title, "message": alert.message});
+        }
+        o
     }
 }
 
@@ -265,7 +315,7 @@ fn layout_key(alert: &Alert) -> String {
 
 /// Answers the alerts showing, as `policy` says, until none is, three are answered, or one stays.
 pub fn run(phase: Phase, policy: &Policy, io: &mut dyn Io) -> Report {
-    let mut report = Report { phase: phase.as_str(), answered: Vec::new(), warnings: Vec::new(), reads: 0 };
+    let mut report = Report { phase: phase.as_str(), answered: Vec::new(), warnings: Vec::new(), left: None, reads: 0 };
     let mut last: Option<(String, String)> = None;
     let mut answered = 0u32;
     loop {
@@ -278,7 +328,8 @@ pub fn run(phase: Phase, policy: &Policy, io: &mut dyn Io) -> Report {
                 .push(format!("the {} is still showing after pressing \"{label}\"; it was left for you to answer", describe(&alert)));
             return report;
         }
-        if answered >= MAX_ANSWERS_PER_ACTION {
+        let mut decision = decide(&alert, policy);
+        if answered >= MAX_ANSWERS_PER_ACTION && decision != Decision::Leave {
             report.warnings.push(format!(
                 "the {} is showing after {answered} alerts were answered {} this action; it was left for you to answer",
                 describe(&alert),
@@ -287,7 +338,6 @@ pub fn run(phase: Phase, policy: &Policy, io: &mut dyn Io) -> Report {
             return report;
         }
         let mut alert = alert;
-        let mut decision = decide(&alert, policy);
         if matches!(decision, Decision::Press(_)) {
             // A dialog raised by the action is still animating in when first read: wait until two
             // reads agree before pressing.
@@ -298,6 +348,10 @@ pub fn run(phase: Phase, policy: &Policy, io: &mut dyn Io) -> Report {
             decision = decide(&alert, policy);
         }
         match decision {
+            Decision::Leave => {
+                report.left = Some(alert);
+                return report;
+            }
             Decision::Report => {
                 report.warnings.push(format!(
                     "the {} is showing (buttons {}); the report policy left it for you to answer",

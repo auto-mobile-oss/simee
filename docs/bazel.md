@@ -44,6 +44,16 @@ GitHub's cache what Bazel fetches, unpacked (the rules, the crates' sources, the
 runner's Swift compiler, which rules_swift asks for its abilities for 23 s though nothing here uses it, and checks the
 BUILD files beside `bazel test`, not before it. In tinkworks/rust-build the first two took the job from 84 s to 27 s.
 
+### When grotz stops answering
+
+On 2026-12-27, between 07:40 and 08:11 UTC, simee's grotz stopped answering three times, 8 to 10 minutes each, while
+six or more `ondevice-android` jobs overlapped. Every job stopped in the same minutes ("18 actions, 0 running"), and
+took 24 to 42 minutes instead of 2 to 15. The machine was idle: no CPU, disk or network traffic, and about 160 calls
+open. It answered again when Bazel gave up on those calls, after the 10 minutes `.bazelrc` allowed. More or bigger
+machines don't help with that. `--config=cache` now allows a cache call 60 s, Bazel's default, so the same stop should cost
+about a minute; `--config=rbe` keeps 10 minutes, for actions that run on grotz. Bazel fails a build whose first call, for
+the server's capabilities, is never answered.
+
 ## What it covers
 
 - **BUILD files from Cargo.** `scripts/bazel-gen.py` writes every crate's `BUILD.bazel` and the
