@@ -66,7 +66,7 @@ pub(crate) fn gauges(r: &mut Registry, from: &Sources) {
             }
         }
         for (pool, n) in crate::pool_runner::warm(state) {
-            r.set("simee_pool_warm", "Pool members warm and unassigned.", &[("pool", &pool)], n as f64);
+            r.set("simee_pool_warm", "Pool members warm and unassigned.", &[("pool", pool.as_str())], n as f64);
         }
         ceiling(r, &sim_host::farm::Farm::at(state.join("farm")));
     }
