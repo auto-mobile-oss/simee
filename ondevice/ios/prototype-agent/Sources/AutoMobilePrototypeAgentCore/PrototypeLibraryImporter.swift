@@ -46,7 +46,7 @@ struct PrototypeLibraryImporter {
                 bundle = try readBundle(bytes)
                 try store.validate(bundle.spec, supportedCapabilities: supportedCapabilities)
             } else {
-                let spec = try PrototypeStrictJSON.prepare(bytes)
+                let spec = try PrototypeLimits.withLargeBudget { try PrototypeStrictJSON.prepare(bytes) }
                 try store.validate(spec, supportedCapabilities: supportedCapabilities)
                 // Reuse transport reference completeness, including font references.
                 _ = try PrototypeBundle.canonicalFiles(.init(spec: spec, assets: { _ in nil }, fonts: { _ in nil }))
@@ -66,7 +66,7 @@ struct PrototypeLibraryImporter {
             }
             let fields = try JSONDecoder().decode(
                 [String: JSONValue].self,
-                from: PrototypeStrictJSON.prepare(bundle.spec)
+                from: PrototypeLimits.withLargeBudget { try PrototypeStrictJSON.prepare(bundle.spec) }
             )
             let label = label ?? fields["id"]?.stringValue ?? fields["window"]?.objectFields?["title"]?.stringValue
                 ?? "Imported prototype"

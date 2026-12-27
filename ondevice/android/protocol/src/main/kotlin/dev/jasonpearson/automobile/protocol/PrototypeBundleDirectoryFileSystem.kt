@@ -54,12 +54,17 @@ class PrototypeBundleDirectoryFileSystem(root: Path) : PrototypeBundleCommitFile
     Files.createDirectory(path, permissions(mode))
   }
 
-  override fun writeExclusiveNoFollow(path: Path, bytes: ByteArray) {
+  override fun writeExclusiveNoFollow(path: Path, bytes: ByteArray) =
+    writeExclusiveNoFollow(path, PrototypeContent.of(bytes))
+
+  override fun writeExclusiveNoFollow(path: Path, content: PrototypeContent) {
     assertRealDirectory(checkNotNull(path.parent))
     Files.newByteChannel(path, setOf(CREATE_NEW, WRITE, NOFOLLOW_LINKS), permissions(384)).use {
       channel ->
-      val buffer = ByteBuffer.wrap(bytes)
-      while (buffer.hasRemaining()) channel.write(buffer)
+      content.forEachChunk { bytes, count ->
+        val buffer = ByteBuffer.wrap(bytes, 0, count)
+        while (buffer.hasRemaining()) channel.write(buffer)
+      }
     }
   }
 

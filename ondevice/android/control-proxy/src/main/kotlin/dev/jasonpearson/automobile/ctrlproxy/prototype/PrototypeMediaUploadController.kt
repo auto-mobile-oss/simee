@@ -1,5 +1,7 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
+import dev.jasonpearson.automobile.protocol.PrototypeContent
+import dev.jasonpearson.automobile.protocol.PrototypeMediaAsset
 import dev.jasonpearson.automobile.protocol.PrototypeMediaResult
 import dev.jasonpearson.automobile.protocol.PrototypeMediaUploadReceiver
 import kotlin.coroutines.CoroutineContext
@@ -36,6 +38,13 @@ class PrototypeMediaUploadController(
       receiver.abort(id)
       null
     }
+
+  /** The committed file of [id] uploaded in this session, for saving a prototype that names it. */
+  fun media(id: String): PrototypeMediaAsset? {
+    dropEarlierSession()
+    val info = receiver.lookup(id) ?: return null
+    return receiver.file(id)?.let { PrototypeMediaAsset(info.mimeType, PrototypeContent.of(it)) }
+  }
 
   /** Drops every upload and stored media file, as when the prototype session ends. */
   fun clear() = receiver.clear()
