@@ -112,7 +112,7 @@ jobs:
           echo "PERF_BIN=$p" >> "$GITHUB_ENV"
       - name: Provision
         run: |
-          target/release/emu -provision 35 -tag default -abi x86_64
+          target/release/emu -provision 35 -tag google_apis -abi x86_64
           target/release/emu -provision-renderer
           target/release/emu -accel-check || true
       - name: Trial
