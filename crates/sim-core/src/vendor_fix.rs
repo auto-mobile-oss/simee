@@ -328,6 +328,46 @@ pub const FENCE_WAIT_WEAR34_X86: VendorFix = VendorFix {
     ..FENCE_WAIT_API35_X86
 };
 
+/// Empty looks for the host's reply after which the guest's graphics driver sleeps between looks, as shipped and with
+/// [`SLEEPING_WAITS`]. The compare's immediate is one more.
+const LOOKS_SHIPPED: [u8; 4] = 50_000_001u32.to_le_bytes();
+const LOOKS_SOON: [u8; 4] = 20_001u32.to_le_bytes();
+
+/// The same change at each place.
+const fn looks<const N: usize>(at: [u64; N]) -> [Edit; N] {
+    let mut out = [Edit { at: 0, before: &LOOKS_SHIPPED, after: &LOOKS_SOON }; N];
+    let mut i = 0;
+    while i < N {
+        out[i].at = at[i];
+        i += 1;
+    }
+    out
+}
+
+/// The API 36 x86_64 graphics libraries (`default` and `google_apis` have the same), whose waits for the host
+/// (`AddressSpaceStream::speculativeRead` and the ring's own) look 50,000,000 times before their first sleep, so they spin
+/// for the whole wait: 47% of the guest's CPU in a scroll (#5470). With these they sleep after 20,000 looks. Each place is the
+/// immediate of a `cmp r64, 50000001`.
+///
+/// Not in [`FIXES`]: nothing is broken without them, and they were only measured on KVM, so a boot asks for them by itself
+/// (`emu_avd::vendor_fix::sleeping_waits`).
+pub const SLEEPING_WAITS: &[VendorFix] = &[
+    VendorFix {
+        api: 36,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "85b07a0e50ca242965619808690af90e4a85e1459df879bf72d2de2441a4d797",
+        edits: &looks([0x12_c1b2, 0x12_c32c, 0x12_c740, 0x12_ca72, 0x12_cb43, 0x12_cc72, 0x12_cdc6, 0x12_cf82, 0x12_d0d6]),
+        what: "Vulkan sleeps while it waits for the host (#5470)",
+    },
+    VendorFix {
+        api: 36,
+        path: "/lib64/libOpenglSystemCommon.so",
+        sha256: "559a4a51929f46733fbed0ce12b43fc0e79cbffefe20be410dbf15955682fbe9",
+        edits: &looks([0xfbd2, 0xfd4c, 0x1_0160, 0x1_0492, 0x1_0563, 0x1_0692, 0x1_07e6, 0x1_09a2, 0x1_0af6]),
+        what: "GLES sleeps while it waits for the host (#5470)",
+    },
+];
+
 /// Every fix emu knows.
 pub const FIXES: &[VendorFix] = &[
     ALLOCATOR_YV12_API35,
@@ -537,6 +577,17 @@ mod tests {
         assert_eq!((a[10], u32::from_le_bytes(a[11..15].try_into().expect("4 bytes"))), (0xb9, 1_000_000));
         assert_eq!(u32::from_le_bytes(a[25..29].try_into().expect("4 bytes")), 1000);
         assert_eq!(u32::from_le_bytes(b[24..28].try_into().expect("4 bytes")), 1000);
+    }
+
+    #[test]
+    fn the_sleeping_waits_change_only_the_limit_and_are_no_ones_fix() {
+        assert_eq!((LOOKS_SHIPPED, LOOKS_SOON), ([0x81, 0xf0, 0xfa, 0x02], [0x21, 0x4e, 0, 0]));
+        for fix in SLEEPING_WAITS {
+            assert_eq!((fix.api, fix.edits.len()), (36, 9), "{}", fix.path);
+            assert!(fix.edits.windows(2).all(|w| w[0].at + 4 <= w[1].at), "in order, none over another");
+            assert!(fix.edits.iter().all(|e| e.before == LOOKS_SHIPPED && e.after == LOOKS_SOON));
+            assert!(!FIXES.contains(fix), "a boot asks for these by themselves");
+        }
     }
 
     #[test]
