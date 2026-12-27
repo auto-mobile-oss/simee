@@ -1534,6 +1534,69 @@ class DeviceFinishResultSwatchesItem(TypedDict):
     label: str
 
 
+class _DeviceIncidentsResult(TypedDict):
+    incidents: List[DeviceIncidentsResultIncidentsItem]
+
+
+class DeviceIncidentsResult(_DeviceIncidentsResult, total=False):
+    note: str
+
+
+class _DeviceIncidentsResultIncidentsItem(TypedDict):
+    detection: Literal["watched_process_exit", "discovery_miss", "adb_transport_failure", "adb_server_reset", "serial_reuse"]
+    device: str
+    id: str
+    observed_at_ms: float
+    recovery: DeviceIncidentsResultIncidentsItemRecovery
+    updated_at_ms: float
+
+
+class DeviceIncidentsResultIncidentsItem(_DeviceIncidentsResultIncidentsItem, total=False):
+    avd_name: str
+    last_adb_state: str
+    last_frame: str
+    output_tail: str
+    output_unavailable: Literal["adopted"]
+    process_exit: DeviceIncidentsResultIncidentsItemProcessExit
+    replacement_device: str
+    session: DeviceIncidentsResultIncidentsItemSession
+
+
+class _DeviceIncidentsResultIncidentsItemProcessExit(TypedDict):
+    code: Optional[float]
+
+
+class DeviceIncidentsResultIncidentsItemProcessExit(_DeviceIncidentsResultIncidentsItemProcessExit, total=False):
+    signal: str
+
+
+class _DeviceIncidentsResultIncidentsItemRecovery(TypedDict):
+    attempts: List[DeviceIncidentsResultIncidentsItemRecoveryAttemptsItem]
+    policy: DeviceIncidentsResultIncidentsItemRecoveryPolicy
+
+
+class DeviceIncidentsResultIncidentsItemRecovery(_DeviceIncidentsResultIncidentsItemRecovery, total=False):
+    outcome: Literal["recovered", "exhausted", "not_attempted"]
+
+
+class DeviceIncidentsResultIncidentsItemRecoveryAttemptsItem(TypedDict):
+    attempt: float
+    outcome: Literal["failed", "succeeded"]
+
+
+class DeviceIncidentsResultIncidentsItemRecoveryPolicy(TypedDict):
+    max_attempts: float
+    on_loss: bool
+
+
+class DeviceIncidentsResultIncidentsItemSession(TypedDict):
+    has_received_heartbeat: bool
+    heartbeat_timeout_ms: float
+    last_heartbeat_ms: float
+    session: str
+    state: Literal["recovering", "active", "awaiting_device", "released"]
+
+
 class _DeviceLeaseResult(TypedDict):
     action: str
     device: str
@@ -2530,6 +2593,15 @@ class HapticsResultEventsItemPatternItem(TypedDict):
 class HardwareKeyboardResult(TypedDict):
     backend_used: Literal["native", "stock"]
     on: bool
+
+
+HelpResult2Item = TypedDict("HelpResult2Item", {
+    "class": "str",
+    "code": "str",
+    "meaning": "str",
+    "retryable": "bool",
+    "same_device": "bool",
+})
 
 
 class _HelpResultItem(TypedDict):
@@ -4612,6 +4684,23 @@ class PerfSeriesResultSeriesItemPointsItem(TypedDict):
     min: float
     p95: float
     t: float
+
+
+class _PerfWatchResult(TypedDict):
+    cursor: str
+    device: str
+    samples: List[PerfWatchResultSamplesItem]
+
+
+class PerfWatchResult(_PerfWatchResult, total=False):
+    missed_possible: bool
+    more: bool
+    note: str
+
+
+class PerfWatchResultSamplesItem(TypedDict):
+    t: float
+    values: Dict[str, Any]
 
 
 class PhoneCallResultItem(TypedDict):
