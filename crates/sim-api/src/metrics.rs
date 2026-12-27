@@ -49,6 +49,16 @@ pub(crate) fn record_call(method: &str, took: Duration, result: &Result<Value, S
     if !enabled() {
         return;
     }
+    if method == "unpark"
+        && let Ok(r) = result
+    {
+        crate::farm_metrics::unpark_done(r, took);
+    }
+    count_call(&mut registry(), method, took, result, before);
+}
+
+/// [`record_call`]'s counting, on `r`.
+fn count_call(r: &mut Registry, method: &str, took: Duration, result: &Result<Value, String>, before: u64) {
     let (code, class) = match result {
         Ok(_) => ("ok", None),
         Err(e) => {
@@ -56,13 +66,7 @@ pub(crate) fn record_call(method: &str, took: Duration, result: &Result<Value, S
             (d.code, Some(d.class))
         }
     };
-    if method == "unpark"
-        && let Ok(r) = result
-    {
-        crate::farm_metrics::unpark_done(r, took);
-    }
     let method = if code == "unknown_method" { "unknown" } else { method };
-    let mut r = registry();
     r.inc("simee_calls", "API calls by method and result code (ok, or the error code).", &[("method", method), ("code", code)], 1.0);
     r.observe("simee_call_seconds", "API call time in seconds.", CALL_SECONDS, &[("method", method)], took.as_secs_f64());
     if class == Some(Class::Capacity) && refused() == before {
@@ -268,28 +272,38 @@ pub(crate) mod tests {
         out
     }
 
+    /// On counters of its own: the process's are every test's when they run in one process, as Bazel's do.
     #[test]
-    fn calls_are_counted_and_served_on_loopback_only() {
-        assert!(start("0.0.0.0:0").is_err());
-        let addr = start("127.0.0.1:0").expect("bind");
-        record_call("tap", Duration::from_millis(40), &Ok(Value::Null), refused());
-        record_call("tap", Duration::from_millis(40), &Err("no such device".into()), refused());
-        record_call("nonsense", Duration::from_millis(1), &Err("unknown method `nonsense`; call `help`".into()), refused());
+    fn calls_are_counted_by_method_and_code() {
+        let mut r = Registry::default();
+        count_call(&mut r, "tap", Duration::from_millis(40), &Ok(Value::Null), refused());
+        count_call(&mut r, "tap", Duration::from_millis(40), &Err("no such device".into()), refused());
+        count_call(&mut r, "nonsense", Duration::from_millis(1), &Err("unknown method `nonsense`; call `help`".into()), refused());
         // A refused boot inside a call that fails with it is one refusal.
         let held = Err("admission hold: ceiling: 1 devices run and the farm's ceiling is 1".into());
         let before = refused();
-        record_call("boot", Duration::from_millis(1), &held, refused());
-        record_call("plan_run", Duration::from_millis(1), &held, before);
-        record_call("boot", Duration::from_millis(1), &held, refused());
+        count_call(&mut r, "boot", Duration::from_millis(1), &held, refused());
+        count_call(&mut r, "plan_run", Duration::from_millis(1), &held, before);
+        count_call(&mut r, "boot", Duration::from_millis(1), &held, refused());
+        let body = r.render();
+        check(&body).expect("valid OpenMetrics");
+        assert_eq!(value(&body, "simee_admission_refusals_total{code=\"host_hold\"}"), Some(2.0), "{body}");
+        assert!(body.contains("simee_calls_total{code=\"ok\",method=\"tap\"} 1\n"), "{body}");
+        assert!(body.contains("code=\"unknown_method\",method=\"unknown\"} 1\n"), "{body}");
+        assert!(body.contains("simee_call_seconds_count{method=\"tap\"} 2\n"), "{body}");
+    }
+
+    #[test]
+    fn calls_are_served_on_loopback_only() {
+        assert!(start("0.0.0.0:0").is_err());
+        let addr = start("127.0.0.1:0").expect("bind");
+        record_call("tap", Duration::from_millis(40), &Ok(Value::Null), refused());
         let reply = get(addr, "/metrics");
         assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
         assert!(reply.contains("application/openmetrics-text"), "{reply}");
         let body = reply.split("\r\n\r\n").nth(1).expect("body");
         check(body).expect("valid OpenMetrics");
-        assert_eq!(value(body, "simee_admission_refusals_total{code=\"host_hold\"}"), Some(2.0), "{body}");
-        assert!(body.contains("simee_calls_total{code=\"ok\",method=\"tap\"} 1\n"), "{body}");
-        assert!(body.contains("code=\"unknown_method\",method=\"unknown\"} 1\n"), "{body}");
-        assert!(body.contains("simee_call_seconds_count{method=\"tap\"} 2\n"), "{body}");
+        assert!(value(body, "simee_calls_total{code=\"ok\",method=\"tap\"}") >= Some(1.0), "{body}");
         assert!(body.contains("simee_up 1\n"));
         assert!(get(addr, "/other").starts_with("HTTP/1.1 404"));
     }

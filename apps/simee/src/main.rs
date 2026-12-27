@@ -15,6 +15,7 @@ mod desktop_cli;
 mod doctor;
 mod fast_args;
 mod generic_cli;
+mod host_app_cli;
 mod host_cli;
 mod host_test_cli;
 mod license_cli;
@@ -1383,12 +1384,19 @@ enum Cmd {
     /// Make or replace a device pool: writes its file after checking the settings.
     PoolSet {
         name: String,
-        /// `android` or `ios`.
+        /// `android` or `ios`; default the requirements' own.
         #[arg(long)]
-        platform: String,
+        platform: Option<String>,
         /// The devices the pool may boot and hold, in the order it takes them.
         #[arg(long = "candidate")]
         candidates: Vec<String>,
+        /// What the devices the pool creates are, as JSON: `{"platform":"ios","form_factor":"phone"}`.
+        /// Without it the pool creates none.
+        #[arg(long)]
+        requirements: Option<String>,
+        /// How far a created member is reset after a session: `journal`, `clean_apps`, `baseline` or `destroy`.
+        #[arg(long)]
+        reset: Option<String>,
         /// Members to keep booted or booting.
         #[arg(long)]
         warm_min: Option<u32>,
@@ -1404,11 +1412,19 @@ enum Cmd {
         /// Park idle members when the host is under pressure (default true).
         #[arg(long)]
         park: Option<bool>,
-        /// Failed boots in a row before a member is left alone.
+        /// Failures in a row before a member is left alone.
         #[arg(long)]
         quarantine_after: Option<u64>,
     },
-    /// Delete a device pool: shuts down its idle members and removes its files; refused while any member is assigned.
+    /// Empty a device pool and keep it empty until `pool-set` sets it again: devices it created are deleted, candidates shut
+    /// down; a member in use goes once its session ends.
+    PoolDrain {
+        name: String,
+        /// Confirm the drain.
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Delete a device pool: shuts down its idle members, deletes the devices it created and removes its files; refused while any member is assigned.
     PoolDelete {
         name: String,
         /// Confirm the delete.
@@ -2257,19 +2273,31 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// Android: post a local notification and read it back.
+    /// Post a notification: Android's is local and read back, iOS's is a push to `--bundle-id`.
     NotificationPost {
         device: String,
         /// The notification's text.
         text: String,
         #[arg(long)]
         title: Option<String>,
-        /// Its handle (default `simee`); the same tag replaces the last post.
+        /// iOS: the app the push goes to.
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// Android: its handle (default `simee`); the same tag replaces the last post.
         #[arg(long)]
         tag: Option<String>,
-        /// An image file to show as its big picture.
+        /// Android: an image file to show as its big picture.
         #[arg(long)]
         picture: Option<std::path::PathBuf>,
+        /// Android: the channel's id, made when it isn't there.
+        #[arg(long)]
+        channel: Option<String>,
+        /// Android: the channel's importance: min, low, default or high.
+        #[arg(long, requires = "channel")]
+        importance: Option<String>,
+        /// Android: a button, as JSON: `{"label": "Open", "intent": {"data": "https://example.com"}}`. Up to 3.
+        #[arg(long = "action", value_parser = json_value)]
+        actions: Vec<serde_json::Value>,
         /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
@@ -2474,6 +2502,10 @@ enum Cmd {
         #[command(subcommand)]
         command: DemoCmd,
     },
+    /// Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host, with no
+    /// emulator, does the steps given and prints what the screen says after each. Lists what only got a stand-in's
+    /// answer; exits non-zero unless every step was done. Runs the app's code with no sandbox: only APKs you trust.
+    HostApp(host_app_cli::HostAppArgs),
     /// An Android module's JUnit tests with no emulator and no KVM: on host ART, Android's runtime as a
     /// process on this host (`--tests` the dex files, Linux x86_64), or through the project's Gradle
     /// unit test task (`--project`, `--module`). Prints each test that didn't pass and `am instrument`'s
@@ -2663,14 +2695,14 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// A prototype spec as Compose or SwiftUI code, or as an embed envelope; prints it, or writes --output
+    /// A prototype spec as Compose or SwiftUI code, as an embed envelope, or as a web page; prints it, or writes --output
     PrototypeExport {
         /// The spec, as a file path or JSON text.
         spec: String,
-        /// compose, swiftui or embed.
+        /// compose, swiftui, embed or web (one HTML file to open in a browser).
         #[arg(long, default_value = "compose")]
         format: String,
-        /// The file to write; without it the code is printed.
+        /// The file to write, which web needs; without it the code is printed.
         #[arg(long, short)]
         output: Option<std::path::PathBuf>,
         /// compose: the Kotlin package.
@@ -2679,6 +2711,12 @@ enum Cmd {
         /// Replace a file that has other contents.
         #[arg(long)]
         overwrite: bool,
+        /// web: the device frame to draw in (default pixel-9).
+        #[arg(long)]
+        frame: Option<String>,
+        /// web: an image the spec names, as id=path (repeat for more).
+        #[arg(long = "asset", value_name = "ID=PATH")]
+        assets: Vec<String>,
     },
     /// Wake the screen and dismiss the lock screen (Android: with the PIN when the lock is secure);
     /// prints the result: the steps it took and the screen's state after
@@ -5037,15 +5075,20 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Pools { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pools", json!({"name": name}))?)?)?,
-        Cmd::PoolSet { name, platform, candidates, warm_min, max, idle_ttl_s, max_uses, park, quarantine_after } => {
-            let mut params = json!({"name": name, "platform": platform, "warm_min": warm_min, "max": max, "idle_ttl_s": idle_ttl_s,
-                "max_uses": max_uses, "park": park, "quarantine_after": quarantine_after});
+        Cmd::PoolSet { name, platform, candidates, requirements, reset, warm_min, max, idle_ttl_s, max_uses, park, quarantine_after } => {
+            let requirements: Option<serde_json::Value> =
+                requirements.as_deref().map(serde_json::from_str).transpose().context("--requirements isn't JSON")?;
+            let mut params = json!({"name": name, "platform": platform, "requirements": requirements, "reset": reset,
+                "warm_min": warm_min, "max": max, "idle_ttl_s": idle_ttl_s, "max_uses": max_uses, "park": park, "quarantine_after": quarantine_after});
             if !candidates.is_empty() {
                 params["candidates"] = json!(candidates);
             }
             // An unset flag is left out, so the pool's file gets the default.
             params.as_object_mut().into_iter().for_each(|o| o.retain(|_, v| !v.is_null()));
             writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_set", params)?)?)?
+        }
+        Cmd::PoolDrain { name, confirm } => {
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_drain", json!({"name": name, "confirm": confirm}))?)?)?
         }
         Cmd::PoolDelete { name, confirm } => {
             writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_delete", json!({"name": name, "confirm": confirm}))?)?)?
@@ -5546,9 +5589,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let r = call("notifications", json!({"device": device, "bundle_id": bundle_id, "backend": backend}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
-        Cmd::NotificationPost { device, text, title, tag, picture, backend } => {
+        Cmd::NotificationPost { device, text, title, bundle_id, tag, picture, channel, importance, actions, backend } => {
             let picture = picture.map(std::path::absolute).transpose()?;
-            let p = json!({"device": device, "text": text, "title": title, "tag": tag, "picture": picture, "backend": backend});
+            let actions = (!actions.is_empty()).then_some(actions);
+            let p = json!({"device": device, "text": text, "title": title, "bundle_id": bundle_id, "tag": tag, "picture": picture,
+                "channel": channel, "importance": importance, "actions": actions, "backend": backend});
             let r = call("notification_post", p)?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
@@ -5693,6 +5738,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
         Cmd::Golden { command } => golden(command, &mut call, out, err)?,
         Cmd::Demo { command } => demo(command, &mut call, out)?,
+        Cmd::HostApp(a) => {
+            // As for `host-test`: the app's process is in a group of its own.
+            sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
+            host_app_cli::run(a, &mut |method, params| transport.call_here(method, params), out)?;
+        }
         Cmd::HostTest(a) => {
             // The test processes are in groups of their own, which a Ctrl-C doesn't reach: the call runs
             // here, sees the signal and ends them.
@@ -5751,10 +5801,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 "timeout_ms": timeout_ms, "bundle_id": bundle_id, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("ctrlproxy", params)?)?)?;
         }
-        Cmd::PrototypeExport { spec, format, output, package, overwrite } => {
+        Cmd::PrototypeExport { spec, format, output, package, overwrite, frame, assets } => {
             let path = output.map(std::path::absolute).transpose()?;
             let mut params = json!({"spec": spec, "format": format});
             put(&mut params, [("path", json!(path)), ("package", json!(package)), ("overwrite", json!(overwrite.then_some(true)))]);
+            put(&mut params, [("frame", json!(frame)), ("assets", asset_files(&assets)?)]);
             let r = call("prototype_export", params)?;
             for w in r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 writeln!(err, "simee: left out: {w}")?;
@@ -6839,6 +6890,10 @@ fn element(s: &str) -> Result<Value, String> {
     if s.trim().is_empty() { Err("name an element: its text, or a selector as JSON".into()) } else { Ok(json!({"text": s})) }
 }
 
+fn json_value(s: &str) -> Result<Value, String> {
+    serde_json::from_str(s).map_err(|e| format!("not JSON: {e}"))
+}
+
 /// A form's field on the command line: `<text on it>=<value>`, where `on` and `off` set a switch.
 fn form_field(s: &str) -> Result<Value, String> {
     // A selector's JSON may hold a `=` of its own.
@@ -7025,6 +7080,16 @@ fn wake_and_unlock_params(device: &str, pin: Option<String>, timeout: Option<u64
     params
 }
 
+/// `--asset id=path` flags as the API's `assets`, absent without any.
+fn asset_files(flags: &[String]) -> Result<Value> {
+    let mut files = Vec::new();
+    for a in flags {
+        let (id, path) = a.split_once('=').with_context(|| format!("--asset is id=path, not `{a}`"))?;
+        files.push(json!({"id": id, "path": std::path::absolute(path)?}));
+    }
+    Ok(if files.is_empty() { Value::Null } else { json!(files) })
+}
+
 /// `simee prototype`'s parameters for `simulate` and `save`.
 #[derive(Args, Clone, Debug, Default)]
 struct PrototypeMore {
@@ -7062,18 +7127,13 @@ impl PrototypeMore {
         let read = |name: &str, v: &Option<String>| -> Result<Value> {
             v.as_deref().map_or(Ok(Value::Null), |t| serde_json::from_str(t).with_context(|| format!("--{name} isn't JSON")))
         };
-        let mut files = Vec::new();
-        for a in &self.assets {
-            let (id, path) = a.split_once('=').with_context(|| format!("--asset is id=path, not `{a}`"))?;
-            files.push(json!({"id": id, "path": std::path::absolute(path)?}));
-        }
         Ok([
             ("advance_time_ms", json!(self.advance_time_ms)),
             ("event", json!(self.event)),
             ("data", read("data", &self.data)?),
             ("call", json!(self.call)),
             ("outcome", read("outcome", &self.outcome)?),
-            ("assets", if files.is_empty() { Value::Null } else { json!(files) }),
+            ("assets", asset_files(&self.assets)?),
             ("label", json!(self.label)),
             ("icon", json!(self.icon)),
             ("pin", json!(self.pin.then_some(true))),
@@ -8412,6 +8472,13 @@ mod tests {
             parse(&["notification-post", "Pixel", "hi", "--picture", "a.png"]),
             Ok(Cmd::NotificationPost { picture: Some(_), .. })
         ));
+        let open = r#"{"label": "Open", "intent": {"data": "https://example.com"}}"#;
+        assert!(matches!(
+            parse(&["notification-post", "Pixel", "hi", "--channel", "a", "--importance", "high", "--action", open, "--action", open]),
+            Ok(Cmd::NotificationPost { ref actions, .. }) if actions.len() == 2 && actions[0]["label"] == "Open"
+        ));
+        assert!(parse(&["notification-post", "Pixel", "hi", "--importance", "high"]).is_err(), "a channel's");
+        assert!(parse(&["notification-post", "Pixel", "hi", "--action", "Open"]).is_err(), "not JSON");
     }
 
     #[test]

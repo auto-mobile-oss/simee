@@ -38,6 +38,7 @@ internal fun prototypeRuntimePlatform(
         ) +
         PrototypeNotificationsModule(AndroidNotificationSource(context)) +
         PrototypeSensorsModule(AndroidSensorSource(context)) +
+        PrototypeBleModule() +
         PrototypeConnectivityModule(AndroidConnectivitySource(context)) +
         PrototypeDeviceStatusModule(DeviceStatusKind.BATTERY, AndroidBatteryStatusSource(context)) +
         PrototypeDeviceStatusModule(DeviceStatusKind.POWER, AndroidPowerStatusSource(context)) +

@@ -455,6 +455,8 @@ const NEVER: &[&str] = &[
     "mem_artifacts",
     "mem_artifact",
     "mem_artifact_delete",
+    // An APK's activity, on this host (#4487).
+    "host_app",
     // A Gradle module's or dex files' tests, on this host (#4486).
     "host_test",
     // A project's app, built on this host (#4784).
@@ -485,6 +487,7 @@ const NEVER: &[&str] = &[
     "tooling_xcode",
     "pools",
     "pool_set",
+    "pool_drain",
     "pool_delete",
     "device_incidents",
     "sessions",
