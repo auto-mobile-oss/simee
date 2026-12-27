@@ -216,8 +216,8 @@ pub struct Resolved<'a> {
     pub mode: Mode,
     /// The window the node is in, as `Window::id`.
     pub window: i64,
-    /// The other matches a `unique` query counted as one with `node`, iOS's row drawn twice
-    /// ([`names_its_content`]). AutoMobile refuses such a query, so an answer says so (#4580).
+    /// The other matches a `unique` query counted as one with `node`, iOS's row listed twice.
+    /// AutoMobile refuses such a query, so an answer says so (#4580).
     pub merged: Vec<&'a Node>,
 }
 
