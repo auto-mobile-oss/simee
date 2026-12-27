@@ -41,6 +41,8 @@ struct Fake {
     restore_answer: Value,
     platform: &'static str,
     goldens: Value,
+    /// The state directory `reset` keeps its records in; without one it has every device's.
+    records: Option<PathBuf>,
     /// The device set's directory: a call that reads the simulators is refused without it, as #409 has it.
     set: Option<PathBuf>,
     /// The hardware each device that isn't a `pixel_8` was made as.
@@ -72,6 +74,7 @@ impl Fake {
             restore_answer: json!({"clean": true, "failed": []}),
             platform: "android",
             goldens: json!([]),
+            records: None,
             set: None,
             hardware: BTreeMap::new(),
             failures: json!([]),
@@ -88,6 +91,11 @@ impl Fake {
 
     fn methods(&self) -> Vec<&str> {
         self.calls.iter().map(|(m, _)| m.as_str()).collect()
+    }
+
+    /// How many times `reset` was asked for `action`.
+    fn resets(&self, action: &str) -> usize {
+        self.called("reset").iter().filter(|p| p["action"] == action).count()
     }
 
     fn called(&self, method: &str) -> Vec<&Value> {
@@ -228,7 +236,18 @@ impl Methods for Fake {
                 Ok(json!({"boot_s": 1.0}))
             }
             "reset" if self.reset_fails.contains(&device) => Err(self.reset_error.clone()),
-            "reset" => Ok(self.reset_answer.clone()),
+            "reset" => {
+                let record = self.records.as_ref().map(|d| d.join("baselines").join(self.platform).join(format!("{device}.json")));
+                match record {
+                    Some(path) if params["action"] == "capture" => {
+                        std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
+                        std::fs::write(path, "{}").expect("record");
+                    }
+                    Some(path) if !path.is_file() => return Err(format!("no_baseline: {device} has no baseline")),
+                    _ => {}
+                }
+                Ok(self.reset_answer.clone())
+            }
             "device_lease" => {
                 let owner = params["owner"].as_str().unwrap_or_default();
                 match params["action"].as_str() {
@@ -360,8 +379,7 @@ fn session_close_resets_and_releases_the_lease() {
     assert_eq!(out["released"], true);
     assert_eq!(out["reset"], true);
     assert_eq!(out["receipt"]["release"]["outcome"], "clean");
-    assert_eq!(t.called("reset").len(), 1);
-    assert_eq!(t.called("reset")[0]["device"], "a");
+    assert_eq!((t.resets("apply"), &t.called("reset")[0]["device"]), (1, &json!("a")));
     assert!(t.leases.is_empty());
     assert!(out.get("reset_reason").is_none() && out.get("already_closed").is_none(), "{out}");
     // A second close is the first one's answer, and touches no device.
@@ -525,6 +543,7 @@ fn a_device_named_like_the_hardware_is_not_that_hardware() {
 
 /// A namespace's first iOS open makes the namespace's device set (#5505); a set somebody named and
 /// mistyped is refused as every read of it is (#409).
+#[cfg(unix)] // a device set is a `/`-rooted path (iOS simulators, macOS hosts); a Windows temp dir is not
 #[test]
 fn session_open_makes_only_the_namespaces_own_device_set() {
     let dir = state_dir("own-set");
@@ -703,6 +722,51 @@ fn sessions_are_found_by_the_label_and_owner_their_client_gave() {
         assert!(err.starts_with("invalid_requirement:") && err.contains("`label` must be"), "{bad}: {err}");
     }
     assert_eq!(t.leases.len(), taken);
+}
+
+/// A device nobody recorded is recorded when a session gets it, once, before the session's apps (#5570).
+#[test]
+fn session_open_records_a_baseline_on_a_device_that_has_none() {
+    for state in ["Booted", "Shutdown"] {
+        let dir = state_dir("admission-baseline");
+        let app = dir.join("com.example.apk");
+        std::fs::write(&app, b"apk").expect("app");
+        let mut t = Fake::new(&[("a", state)]);
+        t.records = Some(dir.to_path_buf());
+        let mut p = want();
+        p["requirements"]["apps"] = json!([app]);
+        let first = t.open(&dir, &p).expect("opens");
+        assert_eq!(first["receipt"]["acquisition"]["reset_baseline"], json!({"kind": "admission", "unverified": true}));
+        let at = |m: &str| t.methods().iter().position(|c| *c == m).expect("called");
+        assert!(at("reset") < at("install"), "{:?}", t.methods());
+        assert_eq!(t.called("reset")[0]["owner"], first["owner"]);
+        let closed = close(&mut t, &dir, &json!({"session": first["session"]}), 2_000).expect("closes");
+        assert_eq!((&closed["clean"], &closed["reset"]), (&json!(true), &json!(true)), "{closed}");
+        let second = t.open(&dir, &p).expect("opens again");
+        assert_eq!(second["receipt"]["acquisition"]["reset_baseline"], json!({"kind": "recorded"}));
+        assert_eq!(t.resets("capture"), 1, "a device with a baseline keeps it");
+    }
+}
+
+#[test]
+fn a_device_whose_baseline_cannot_be_taken_is_admitted_and_says_so() {
+    let dir = state_dir("no-baseline");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    t.records = Some(dir.to_path_buf());
+    t.reset_fails.insert("a".into());
+    t.reset_error = "the read failed".into();
+    let out = t.open(&dir, &want()).expect("opens");
+    assert_eq!(out["receipt"]["acquisition"]["reset_baseline"], json!({"kind": "no_baseline", "error": "the read failed"}));
+    // One the open puts at a state is known to be at it, and one just made is new.
+    let dir = state_dir("known-baseline");
+    let mut t = Fake::new(&[("b", "Booted")]);
+    t.records = Some(dir.to_path_buf());
+    t.snapshots.insert("b".into(), vec!["s".into()]);
+    let out = t.open(&dir, &at_state("s")).expect("opens");
+    assert_eq!(out["receipt"]["acquisition"]["reset_baseline"], json!({"kind": "admission"}));
+    let tablet = json!({"requirements": {"platform": "android", "form_factor": "tablet"}});
+    let out = t.open(&dir, &tablet).expect("creates");
+    assert_eq!(out["receipt"]["acquisition"]["reset_baseline"], json!({"kind": "created"}));
 }
 
 #[test]
@@ -958,7 +1022,7 @@ fn without_a_provider_a_session_never_touches_one() {
     assert_eq!((out["device"].as_str(), out.get("remote")), (Some("a"), None));
     close_with(&mut t, &dir, &mut providers, &json!({"session": out["session"]}), 2_000).expect("closes");
     assert!(w.borrow().log.is_empty());
-    assert_eq!(t.called("reset").len(), 1);
+    assert_eq!(t.resets("apply"), 1);
     // A record written before providers existed has no `remote` and still reads.
     let old = r#"{"session":"s","owner":"o","device":"d","platform":"android","requirement":{"platform":"android"},"state":"open","expires_at_ms":1,"receipt":{"session":"s","profile":"p","acquisition":null,"release":null}}"#;
     assert!(serde_json::from_str::<Record>(old).expect("old record").remote.is_none());

@@ -59,7 +59,13 @@ pub fn docs_command() -> (&'static str, Vec<&'static str>) {
 }
 
 /// The generated doc files `cargo xtask docs` may rewrite, under the repository root.
-const DOC_FILES: [&str; 4] = ["docs/api/methods", "docs/mcp.md", "clients/methods.json", "clients/python/src/simee/_methods.py"];
+const DOC_FILES: [&str; 5] = [
+    "docs/api/methods",
+    "docs/mcp.md",
+    "clients/methods.json",
+    "clients/python/src/simee/_methods.py",
+    "clients/python/src/simee/results.py",
+];
 
 /// The environment the generator test runs with: bless mode, and the checkout to write into. The
 /// test's own `CARGO_MANIFEST_DIR` is a path baked in when it was built, which a moved or reused

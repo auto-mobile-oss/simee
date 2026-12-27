@@ -3,20 +3,26 @@ import itertools
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import weakref
 from contextlib import contextmanager
 from types import TracebackType
-from typing import Any, Dict, Iterator, Optional, Tuple, Type
+from typing import Any, Callable, Dict, Iterator, Mapping, Optional, Tuple, Type, TypeVar, Union
 
 from ._methods import Methods
-from .errors import ApiError, ConnectError, ProtocolError, SimeeError, from_message
+from .errors import ApiError, ConnectError, ProtocolError, SimeeError, from_reply
 
 _WINDOWS = sys.platform == "win32"
 
 # How often an open session's heartbeat is sent: the server gives a silent client 8 s.
 HEARTBEAT_S = 2.0
+
+# How long `simee` may take to start a server: it gives up by itself after 10 s.
+START_S = 20.0
+
+T = TypeVar("T")
 
 
 def default_endpoint() -> str:
@@ -42,6 +48,24 @@ def default_endpoint() -> str:
             h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
         return "/tmp/simee-%08x.sock" % h
     return os.path.join(os.environ.get("TMPDIR") or "/tmp", "simee.sock")
+
+
+def _start_server(endpoint: str, simee: str) -> None:
+    """Have the CLI start `simee serve` on `endpoint`, as its own `--autostart` does: detached, one
+    server for commands started together, its log and PID in `<state dir>/serve/`.
+    """
+    env = {**os.environ, "SIMEE_SOCKET": endpoint, "SIMEE_REQUIRE_SERVER": "1"}
+    env.pop("SIMEE_IN_PROCESS", None)
+    try:
+        # Any command a server answers will do; `form-factors` needs no device.
+        done = subprocess.run(
+            [simee, "--autostart", "form-factors"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=START_S
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ConnectError(f"no simee server at {endpoint}, and starting one failed: {e}") from e
+    if done.returncode != 0:
+        why = done.stderr.decode(errors="replace").strip()
+        raise ConnectError(f"no simee server at {endpoint}, and starting one failed: {why}")
 
 
 class _Pipe:
@@ -95,11 +119,21 @@ class Client(Methods):
     A broker session opened through a client is heartbeated from a thread of its own until
     `session_close` or the client's `close()`: the server releases a session about 10 seconds after
     its last heartbeat, and 2 minutes after the last call that carries its `owner`.
+
+    With `start`, connecting starts a server when none answers: `True` runs the `simee` on `PATH`, a
+    string is the executable's path. The server keeps running when the client is gone.
     """
 
-    def __init__(self, endpoint: Optional[str] = None, timeout: Optional[float] = None, heartbeat: float = HEARTBEAT_S) -> None:
+    def __init__(
+        self,
+        endpoint: Optional[str] = None,
+        timeout: Optional[float] = None,
+        heartbeat: float = HEARTBEAT_S,
+        start: Union[bool, str] = False,
+    ) -> None:
         self.endpoint = endpoint or default_endpoint()
         self.timeout = timeout
+        self._start = "simee" if start is True else start
         self._conn: Any = None
         self._buf = b""
         self._ids = itertools.count(1)
@@ -121,20 +155,28 @@ class Client(Methods):
         if self._conn is not None:
             return
         try:
-            if _WINDOWS:
-                self._conn = _Pipe(self.endpoint)
-            else:
-                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                sock.settimeout(self.timeout)
-                try:
-                    sock.connect(self.endpoint)
-                except OSError:
-                    sock.close()
+            try:
+                self._conn = self._open()
+            except (FileNotFoundError, ConnectionRefusedError):
+                if not self._start:
                     raise
-                self._conn = sock
+                _start_server(self.endpoint, self._start)
+                self._conn = self._open()
         except OSError as e:
             raise ConnectError(f"no simee server at {self.endpoint}: {e} (start one with `simee serve`)") from e
         self._buf = b""
+
+    def _open(self) -> Any:
+        if _WINDOWS:
+            return _Pipe(self.endpoint)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        try:
+            sock.connect(self.endpoint)
+        except OSError:
+            sock.close()
+            raise
+        return sock
 
     def close(self) -> None:
         """Close the connection and stop the heartbeats of the sessions still open; a later call opens a new one."""
@@ -193,7 +235,7 @@ class Client(Methods):
                     raise
                 raise ConnectError(f"the connection to {self.endpoint} failed: {e}") from e
         if reply.get("ok") is not True:
-            raise from_message(str(reply.get("error", "error")))
+            raise from_reply(reply)
         result = reply.get("result")
         if method == "session_open" and isinstance(result, dict) and isinstance(result.get("session"), str):
             self._start_heartbeat(result["session"])
@@ -227,6 +269,30 @@ class Client(Methods):
         """Call `method` with `params` and return its result; a failure raises `ApiError`."""
         return self.call_binary(method, params, binary=False)[0]
 
+    def follow(self, feed: Callable[..., T], **params: Any) -> Iterator[T]:
+        """Follow a live feed: `for answer in client.follow(client.logs_watch, device="booted")`.
+
+        `feed` is a method that takes a `cursor` and answers with the next one: `watch` (the UI),
+        `logs_watch`, `failures_watch`, `prefs_watch` or `sdk_events`. The first answer says where the
+        feed stands; each later one holds what came since. It ends when the server says the feed
+        `ended`, and otherwise goes on until the loop is left. It has a connection of its own, so the
+        client's other calls go on meanwhile. `wait_ms` is how long one call waits for news.
+        """
+        params.setdefault("wait_ms", 30_000)
+        timeout = None if self.timeout is None else self.timeout + params["wait_ms"] / 1000
+        name = feed.__name__
+        with Client(self.endpoint, timeout=timeout) as own:
+            first = True
+            while True:
+                answer = own.call(name, {k: v for k, v in params.items() if v is not None})
+                ended = answer.get("ended") is True
+                if first or ended or answer.get("cursor") != params.get("cursor"):
+                    yield answer
+                if ended:
+                    return
+                first = False
+                params["cursor"] = answer.get("cursor")
+
     @contextmanager
     def session(self, requirements: Dict[str, Any]) -> Iterator["Session"]:
         """Open a broker session (`session_open`) and close it (`session_close`) on exit.
@@ -252,7 +318,7 @@ class Client(Methods):
 class Session:
     """What `session_open` returned: the id, the device and the lease owner."""
 
-    def __init__(self, client: Client, opened: Dict[str, Any]) -> None:
+    def __init__(self, client: Client, opened: Mapping[str, Any]) -> None:
         self.client = client
         self.info = opened
         self.id: str = opened["session"]
@@ -265,3 +331,7 @@ class Session:
         full = {"device": self.device, "owner": self.owner}
         full.update(params or {})
         return self.client.call(method, full)
+
+    def follow(self, feed: Callable[..., T], **params: Any) -> Iterator[T]:
+        """`client.follow`, with this session's device and owner filled in where the call has none."""
+        return self.client.follow(feed, **{"device": self.device, "owner": self.owner, **params})
