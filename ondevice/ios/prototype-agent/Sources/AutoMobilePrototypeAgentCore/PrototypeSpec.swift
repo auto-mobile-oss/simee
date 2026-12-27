@@ -1093,6 +1093,8 @@ final class PrototypeNode: Decodable {
     let showUserLocation: Bool?
     let onMarkerTap: [JSONValue]?
     let onCameraIdle: [String: JSONValue]?
+    /// A `videoPlayer`'s fields (#4078).
+    let video: PrototypeVideoNode?
     /// Gesture-only nodes have the same touch target and accessibility semantics as tap nodes.
     var isInteractive: Bool {
         onTap != nil || onLongPress != nil || onDoubleTap != nil
@@ -1312,6 +1314,7 @@ final class PrototypeNode: Decodable {
         showUserLocation = try container.decodeIfPresent(Bool.self, forKey: .showUserLocation)
         onMarkerTap = try container.decodeIfPresent([JSONValue].self, forKey: .onMarkerTap)
         onCameraIdle = try container.decodeIfPresent([String: JSONValue].self, forKey: .onCameraIdle)
+        video = decodedType == "videoPlayer" ? try PrototypeVideoNode(from: decoder) : nil
     }
 
     /// Android's `resolvePrototypeStyle`: every `styleWhen` entry whose condition holds is merged over
@@ -1360,6 +1363,7 @@ final class PrototypeNode: Decodable {
     func collectAssets(into ids: inout Set<String>) {
         // A {light, dark} pair references both ids, whichever mode is drawn.
         ids.formUnion(asset?.values ?? [])
+        if let poster = video?.poster { ids.insert(poster) }
         for fallback in [imagePlaceholder, imageError] {
             if let asset = fallback?.objectFields?["asset"]?.stringValue { ids.insert(asset) }
         }

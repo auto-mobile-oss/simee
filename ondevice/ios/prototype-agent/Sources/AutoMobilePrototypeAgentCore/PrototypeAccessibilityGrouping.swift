@@ -10,7 +10,7 @@ func prototypeAccessibilityGrouping(type: String, tappable: Bool) -> Accessibili
     if [
         "radioGroup", "segmentedButton", "select", "menu", "contextMenu", "popover", "topAppBar", "searchBar",
         "dialog", "snackbar",
-        "bottomSheet", "drawer", "map", "webView",
+        "bottomSheet", "drawer", "map", "webView", "videoPlayer",
     ].contains(type) {
         return .contain
     }

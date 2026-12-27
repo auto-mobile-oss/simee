@@ -1,0 +1,137 @@
+import Foundation
+
+/// The `error` values of `/platform/media/players/<id>` (#4078).
+enum PrototypeMediaError: String {
+    case sourceNotFound = "source_not_found"
+    case decode, network
+    case unsupportedFormat = "unsupported_format"
+    case blockedEgress = "blocked_egress"
+}
+
+/// One native player: what a media module needs from a media library, Kotlin's `PrototypeVideoPlayer`.
+@MainActor
+protocol PrototypeVideoPlayer: AnyObject {
+    var phase: PrototypeVideoPhase { get }
+    /// Whether it plays, or will as soon as it has loaded enough.
+    var playing: Bool { get }
+    var buffering: Bool { get }
+    var positionMs: Int { get }
+    /// -1 while unknown.
+    var durationMs: Int { get }
+    /// The picture's width over its height, or nil before it is known.
+    var aspect: Double? { get }
+
+    /// Loads `file` paused at `startMs`. Called once, before anything else.
+    func load(_ file: PrototypeMediaFile, startMs: Int)
+    func play()
+    func pause()
+    func seek(_ positionMs: Int)
+    func setRate(_ rate: Double)
+    func setVolume(_ volume: Double)
+    func setLoop(_ loop: Bool)
+    /// Draws into `surface`, a view of the engine's own kind, or nowhere.
+    func show(_ surface: AnyObject?)
+    /// Frees the decoder and gives up the surface. Idempotent; the player is unusable afterwards.
+    func close()
+}
+
+enum PrototypeVideoPhase: String {
+    case loading, ready, ended
+}
+
+@MainActor
+protocol PrototypeVideoPlayerListener: AnyObject {
+    /// Anything a player tells of itself may have changed.
+    func playerChanged()
+    /// Playback reached the end of a source that doesn't loop.
+    func playerEnded()
+    func playerFailed(_ code: PrototypeMediaError, _ note: String)
+}
+
+/// A media library behind the `media` module; the one that ships is AVFoundation's `AVPlayer`.
+@MainActor
+protocol PrototypeVideoEngine {
+    /// The player holds `listener` for as long as it lives, until `close`.
+    func makePlayer(_ listener: any PrototypeVideoPlayerListener) -> any PrototypeVideoPlayer
+}
+
+struct PrototypeMediaFile: Equatable, Sendable {
+    let url: URL
+    let mimeType: String
+}
+
+/// Where this process keeps uploaded media: what `PrototypeMediaUploadReceiver` stored, for players on
+/// the main actor.
+@MainActor
+final class PrototypeMediaLibrary {
+    static let shared = PrototypeMediaLibrary()
+    private var files: [String: PrototypeMediaFile] = [:]
+
+    func find(_ id: String) -> PrototypeMediaFile? { files[id] }
+
+    func put(_ id: String, _ file: PrototypeMediaFile?) { files[id] = file }
+
+    func clear() { files = [:] }
+}
+
+/// What a contract `mediaSource` names, once resolved: a file the player opens, or why not.
+enum PrototypePlayableMedia: Equatable {
+    case playable(PrototypeMediaFile)
+    /// The code is the contract's; the note says why in words.
+    case refused(PrototypeMediaError, String)
+
+    /// `{asset}` is an uploaded file, and `{data}` a `/data` string that names one. A URL is refused
+    /// here, before any player sees it: no fetch goes around the prototype's egress policy.
+    @MainActor
+    static func resolve(
+        _ source: JSONValue?, data: [String: JSONValue]?, library: PrototypeMediaLibrary
+    )
+        -> PrototypePlayableMedia
+    {
+        guard let fields = source?.objectFields else {
+            return .refused(.unsupportedFormat, "the player has no source")
+        }
+        if let id = fields["asset"]?.stringValue { return file(id, library) }
+        if fields["url"] != nil { return remote }
+        if let sample = fields["sample"]?.stringValue {
+            return .refused(.sourceNotFound, "the built-in sample '\(sample)' isn't generated yet")
+        }
+        guard let path = fields["data"]?.stringValue else {
+            return .refused(.sourceNotFound, "the source names nothing")
+        }
+        let value = PrototypeDataWrite.pointer(ofPath: path)
+            .flatMap { PrototypeDataPointer.resolve(data, pointer: $0) }
+        if let nested = value?.objectFields, nested["data"] == nil {
+            return resolve(value, data: data, library: library)
+        }
+        guard let named = value?.stringValue else {
+            return .refused(.sourceNotFound, "\(path) names no media")
+        }
+        return named.contains("://") ? remote : file(named, library)
+    }
+
+    private static let remote = refused(
+        .blockedEgress, "media from a URL isn't played yet, only uploads"
+    )
+
+    @MainActor
+    private static func file(_ id: String, _ library: PrototypeMediaLibrary) -> PrototypePlayableMedia {
+        guard let file = library.find(id) else {
+            return .refused(.sourceNotFound, "no uploaded media '\(id)'")
+        }
+        if let note = unplayable(file.mimeType) { return .refused(.unsupportedFormat, note) }
+        return .playable(file)
+    }
+
+    /// Why AVFoundation can't open a container, or nil when it can.
+    private static func unplayable(_ mimeType: String) -> String? {
+        let kind = mimeType.split(separator: "/").last.map(String.init) ?? ""
+        let name: String
+        switch kind {
+        case "webm": name = "WebM"
+        case "ogg": name = "Ogg"
+        default: return nil
+        }
+        return "iOS can't open \(name) files; upload an MP4 with H.264 or HEVC video and AAC audio"
+    }
+}

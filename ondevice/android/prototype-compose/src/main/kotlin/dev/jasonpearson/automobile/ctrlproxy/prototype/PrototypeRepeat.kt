@@ -866,7 +866,7 @@ private fun PrototypeNode.bound(instance: RepeatInstance): PrototypeNode {
         visibleWhen = visibleWhen,
         stateKey = stateKey?.let(instance::interpolate),
       )
-    // Contract only (#14253, #14239, #14202): no renderer draws these media nodes yet.
+    // Contract only (#14253, #14239, #14202): a `castButton` has no renderer yet.
     is PrototypeVideoPlayerNode ->
       copy(
         semantics = semantics,

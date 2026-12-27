@@ -4,21 +4,22 @@ import android.app.Activity
 import android.content.Context
 import androidx.activity.ComponentActivity
 import dev.jasonpearson.automobile.prototype.*
+import dev.jasonpearson.automobile.prototype.video.media3.Media3PrototypeVideoEngine
 
 /**
- * The haptics, sound, connectivity, links and settings modules, the clipboard, and the contract
- * test module and fake media player module (#14257) debug builds carry.
+ * The haptics, sound, connectivity, links, settings and media player modules, the clipboard, and
+ * the contract test module debug builds carry.
  */
 internal fun prototypeRuntimePlatform(
   context: Context,
   clipboard: PrototypeClipboard? = null,
+  media: PrototypeMediaUris = PrototypeMediaUris.None,
 ): PrototypePlatform =
   PrototypePlatform(
     PrototypeCaptureModules.retain(
       prototypeFeedbackModules(context) +
         listOfNotNull(
           TestPlatformModule(),
-          FakeMediaPlatformModule(),
           clipboard?.let { PrototypeClipboardModule(it) },
         ) +
         listOfNotNull(
@@ -28,6 +29,7 @@ internal fun prototypeRuntimePlatform(
             PrototypePermissionsModule(androidPrototypePermissionSources(it))
           },
         ) +
+        PrototypeMediaModule(Media3PrototypeVideoEngine(context), media) +
         PrototypeLocationModule(AndroidLocationSource(context)) +
         PrototypeNotificationsModule(AndroidNotificationSource(context)) +
         PrototypeSensorsModule(AndroidSensorSource(context)) +

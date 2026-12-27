@@ -230,19 +230,24 @@ class PrototypeRuntimeIsolationTest {
         "audio",
         "links",
         "settings",
+        "media",
       )
     private val ACTIVITY_IDENTITY_MODULES = setOf("biometric", "secureStorage")
     private val ACTIVITY_MODULES = SERVICE_MODULES + ACTIVITY_IDENTITY_MODULES + "permissions"
     private val SERVICE_PERMISSIONED_MODULES = setOf("location", "notifications", "sensors")
     private val ACTIVITY_PERMISSIONED_MODULES = SERVICE_PERMISSIONED_MODULES + "permissions"
-    private val debugModules = if (BuildConfig.DEBUG) setOf("test", "media") else emptySet()
+    private val debugModules = if (BuildConfig.DEBUG) setOf("test") else emptySet()
     /**
      * Per-call capabilities a registered module deliberately does not advertise, so the host
-     * refuses those calls: notifications are only posted at once (#4092).
+     * refuses those calls: notifications are only posted at once (#4092), and a player has one
+     * source, not a queue (#4078).
      */
     private val EXEMPT_CALL_CAPABILITIES =
-      mapOf("notifications" to setOf("prototype_platform_notifications_scheduled_v1"))
-    /** Of [debugModules], the ones whose calls need permissions: the fake media player has none. */
+      mapOf(
+        "notifications" to setOf("prototype_platform_notifications_scheduled_v1"),
+        "media" to setOf("prototype_platform_media_queue_v1"),
+      )
+    /** Of [debugModules], the ones whose calls need permissions. */
     private val debugPermissionedModules = if (BuildConfig.DEBUG) setOf("test") else emptySet()
 
     // These requirements live in Kotlin validators, outside the per-call JSON contract.

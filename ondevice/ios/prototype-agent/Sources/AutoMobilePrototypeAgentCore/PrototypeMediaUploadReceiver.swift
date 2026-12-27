@@ -47,6 +47,11 @@ actor PrototypeMediaUploadReceiver {
     /// The stored file of `id`, for a player.
     func url(_ id: String) -> URL? { stored[id].map { url(file: $0.fileName) } }
 
+    /// `url` with the type it was uploaded as: the file's own name has no extension to tell it by.
+    func file(_ id: String) -> PrototypeMediaFile? {
+        stored[id].map { PrototypeMediaFile(url: url(file: $0.fileName), mimeType: $0.mimeType) }
+    }
+
     func begin(id: String, mimeType: String, size: Int, sha256: String) throws {
         let check = try PrototypeMediaUploadCheck(
             id: id, mimeType: mimeType, size: size, sha256: sha256, limits: limits

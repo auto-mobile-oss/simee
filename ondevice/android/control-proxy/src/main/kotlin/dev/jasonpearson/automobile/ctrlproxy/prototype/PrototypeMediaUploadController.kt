@@ -37,6 +37,11 @@ class PrototypeMediaUploadController(
       null
     }
 
+  /** Where a player reads the stored media [id]; null for one of an earlier observer session. */
+  @Synchronized
+  fun uri(id: String): String? =
+    if (session() == ownerSession) receiver.file(id)?.toURI()?.toString() else null
+
   /** Drops every upload and stored media file, as when the prototype session ends. */
   fun clear() = receiver.clear()
 

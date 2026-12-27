@@ -248,6 +248,7 @@ class CtrlProxy : AccessibilityService() {
             prototypeController.readClipboard(block)
         },
       ),
+      { id -> prototypeMediaUploadController.uri(id) },
     )
   }
   internal val prototypePlatform by prototypePlatformDelegate

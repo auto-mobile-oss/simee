@@ -4,14 +4,16 @@ import android.app.Activity
 import android.content.Context
 import androidx.activity.ComponentActivity
 import dev.jasonpearson.automobile.prototype.*
+import dev.jasonpearson.automobile.prototype.video.media3.Media3PrototypeVideoEngine
 
 /**
- * Haptics, sound, the clipboard, connectivity, outbound links and settings deep links need no
- * runtime permission the overlay would have to request.
+ * Haptics, sound, media players, the clipboard, connectivity, outbound links and settings deep
+ * links need no runtime permission the overlay would have to request.
  */
 internal fun prototypeRuntimePlatform(
   context: Context,
   clipboard: PrototypeClipboard? = null,
+  media: PrototypeMediaUris = PrototypeMediaUris.None,
 ): PrototypePlatform =
   PrototypePlatform(
     PrototypeCaptureModules.retain(
@@ -24,6 +26,7 @@ internal fun prototypeRuntimePlatform(
             PrototypePermissionsModule(androidPrototypePermissionSources(it))
           },
         ) +
+        PrototypeMediaModule(Media3PrototypeVideoEngine(context), media) +
         PrototypeLocationModule(AndroidLocationSource(context)) +
         PrototypeNotificationsModule(AndroidNotificationSource(context)) +
         PrototypeSensorsModule(AndroidSensorSource(context)) +

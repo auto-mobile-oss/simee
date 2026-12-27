@@ -854,13 +854,19 @@ final class PrototypeAgent: NSObject {
         }
         afterMediaWork { [media] in
             let refused = await media.answer(request)
+            if refused == nil, case let .commit(id, _) = request {
+                await PrototypeMediaLibrary.shared.put(id, media.file(id))
+            }
             result(refused == nil, refused?.message, extra: refused.map { ["mediaCode": $0.code.rawValue] } ?? [:])
         }
     }
 
     /// The files an earlier run of the app left belong to no host.
     private func dropEarlierMedia() {
-        afterMediaWork { [media] in await media.clear() }
+        afterMediaWork { [media] in
+            PrototypeMediaLibrary.shared.clear()
+            await media.clear()
+        }
     }
 
     private func afterMediaWork(_ work: @escaping @MainActor () async -> Void) {
@@ -902,7 +908,10 @@ final class PrototypeAgent: NSObject {
             model.hostDisconnected()
             let endsWithHost = model.mode.endsWithHost
             afterMediaWork { [media] in
-                if endsWithHost { await media.clear() } else { await media.abortAll() }
+                if endsWithHost {
+                    PrototypeMediaLibrary.shared.clear()
+                    await media.clear()
+                } else { await media.abortAll() }
             }
             // Calls still waiting on the host (a persistent prototype outlives it) cannot be answered.
             model.requestDriver?.hostDisconnected()

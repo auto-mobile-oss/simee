@@ -134,6 +134,23 @@ class ProtoViewerCapabilitiesTest {
   }
 
   @Test
+  fun videoIsForOtherAppsAndIsRefusedHere() {
+    // docs/protoviewer/privacy.md: a prototype here has a description, images and fonts.
+    val capabilities = protoViewerMcpAbout(42, "test").capabilities
+    assertEquals(
+      emptyList<String>(),
+      capabilities.filter { it.startsWith("prototype_platform_media") },
+    )
+    val video =
+      """{"id":"clip","window":{"placement":{"type":"fullscreen"}},"requires":{"platform":["media"]},"root":{"type":"videoPlayer","id":"clip","source":{"asset":"clip"}}}"""
+    assertEquals(
+      "Unsupported capabilities: prototype_platform_media_v1",
+      refusal(video, capabilities),
+    )
+    assertEquals(null, refusal(video, capabilities + "prototype_platform_media_v1"))
+  }
+
+  @Test
   fun aHostWithoutTheMapModuleRefusesAMapWithTheReasonItGivesToday() {
     val without = protoViewerMcpAbout(42, "test").capabilities - mapCapabilities
     assertEquals(

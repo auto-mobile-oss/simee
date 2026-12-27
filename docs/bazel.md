@@ -266,7 +266,7 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
 - **Dependency boundaries.** `//ondevice/android:dependency_boundaries` (CI runs it) fails when the
   prototype renderer, the saved-prototype store, the template app, ProtoViewer or CtrlProxy packages a
   module or a library it must not, however deep: ProtoViewer must stay free of CtrlProxy's accessibility and
-  input code, and CtrlProxy of MapLibre (#4098), for two. Each module's `dependency_boundary` lists what it may have (`bazel/android/boundary.bzl`).
+  input code and of Media3 (#4078), and CtrlProxy of MapLibre (#4098), for three. Each module's `dependency_boundary` lists what it may have (`bazel/android/boundary.bzl`).
 - **Switches for the tests.** `--test_arg=--jvm_flag=-Dname=value` sets a system property in the test's JVM
   and `--test_env=NAME=value` an environment variable. A test that writes to the checkout also needs
   `--strategy=TestRunner=local` (outside Bazel's sandbox) and an absolute path.
