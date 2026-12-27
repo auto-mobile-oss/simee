@@ -9,7 +9,7 @@ use std::ffi::c_void;
 
 use emu_x86cache::Block;
 use emu_x86cpu::{CpuState, Msrs, offset, rflags, seg};
-use emu_x86gen::area;
+use emu_x86gen::{ALONE_EXIT, area};
 use emu_x86walk::{Access, By, Operation};
 
 use crate::area::{Area, Resume, own};
@@ -28,7 +28,7 @@ pub(crate) mod reason {
     pub const INDIRECT_POLL: u32 = 6;
     /// An exception of the host's CPU.
     pub const FAULT: u32 = 7;
-    /// An access through a kept entry that holds nothing.
+    /// An access through a kept entry that holds nothing, or by a difference that was taken away, or to a misaligned operand.
     pub const KEPT: u32 = 8;
     /// The interpreter's turn, at the address in r11.
     pub const LEAVE: u32 = 9;
@@ -86,7 +86,7 @@ pub(crate) fn landing() -> usize {
     (&raw const simee_x86run_landing).addr()
 }
 
-// Everything in here addresses the area through GS. The first byte of `STATE` is the area's.
+// Everything in here addresses the area through GS.
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
@@ -227,10 +227,11 @@ std::arch::global_asm!(
     // Which table: by what the code may use, not by the page.
     "test r11d, {ACCESS_USER}",
     "jz 40f",
-    "add eax, {USER_TLB} - {KERNEL_TLB}",
+    // 64 bits: the user's is below the kernel's.
+    "add rax, {USER_TLB} - {KERNEL_TLB}",
     "test r11d, {ACCESS_KERNEL}",
     "jz 40f",
-    "add eax, {BOTH_TLB} - {USER_TLB}",
+    "add rax, {BOTH_TLB} - {USER_TLB}",
     "mov byte ptr gs:[{BOTH}], 1",
     "40:",
     "mov gs:[rax + {KERNEL_TLB}], rsi",
@@ -258,6 +259,10 @@ std::arch::global_asm!(
     "mov gs:[{STACK_KERNEL}], rsi",
     "mov gs:[{STACK_KERNEL} + 8], rsi",
     "mov gs:[{STACK_KERNEL} + 16], rcx",
+    // For the accesses that one through the entry checks for: the host's page less the guest's.
+    "mov rdx, rcx",
+    "sub rdx, rsi",
+    "mov gs:[{STACK_KERNEL} + 24], rdx",
     "jmp 50b",
     "61:",
     "test r11d, {ACCESS_KERNEL}",
@@ -265,6 +270,9 @@ std::arch::global_asm!(
     "mov gs:[{STACK_USER}], rsi",
     "mov gs:[{STACK_USER} + 8], rsi",
     "mov gs:[{STACK_USER} + 16], rcx",
+    "mov rdx, rcx",
+    "sub rdx, rsi",
+    "mov gs:[{STACK_USER} + 24], rdx",
     "jmp 50b",
     "80:",
     "mov dword ptr gs:[{REASON}], {INTERPRET}",
@@ -412,7 +420,7 @@ std::arch::global_asm!(
     "and ecx, 12",
     "cmp ecx, 12",
     "jne 72f",
-    "add eax, {USER_JUMPS} - {KERNEL_JUMPS}",
+    "add rax, {USER_JUMPS} - {KERNEL_JUMPS}",
     "72:",
     "mov rcx, gs:[rax + {KERNEL_JUMPS} + 8]",
     "cmp gs:[rax + {KERNEL_JUMPS}], r11",
@@ -429,15 +437,16 @@ std::arch::global_asm!(
     "sahf",
     "mov rax, gs:[{GPR}]",
     "jmp r10",
-    // Another address is in its first place. It may be in the others of that line.
+    // Another address is in its first place. It may be in the others of that line. All 64 bits: for a program's rax is negative,
+    // its table is below the kernel's.
     "65:",
-    "xor eax, 16",
+    "xor rax, 16",
     "cmp gs:[rax + {KERNEL_JUMPS}], r11",
     "je 66f",
-    "xor eax, 48",
+    "xor rax, 48",
     "cmp gs:[rax + {KERNEL_JUMPS}], r11",
     "je 66f",
-    "xor eax, 16",
+    "xor rax, 16",
     "cmp gs:[rax + {KERNEL_JUMPS}], r11",
     "jne 70f",
     "66:",
@@ -1035,7 +1044,7 @@ impl Area {
             reason::EXIT => {
                 jump(self);
                 let from = code.offset(site - 1).and_then(|o| blocks.block(o)).map(|id| (id, r10 as u16));
-                return Left::NoBlock { from };
+                return if r10 as u32 & ALONE_EXIT != 0 { Left::Alone { from } } else { Left::NoBlock { from } };
             }
             reason::INDIRECT => {
                 jump(self);
@@ -1067,6 +1076,10 @@ impl Area {
                 Left::Miss { va, access }
             }
             reason::POLL => Left::Request,
+            reason::KEPT => {
+                self.unmade += 1;
+                Left::Interpret
+            }
             reason::FAULT => Left::Exception(fault::exception(self.get(own::TRAP), self.registers())),
             _ => Left::Interpret,
         }
