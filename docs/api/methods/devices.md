@@ -7,4 +7,4 @@
 - **MCP toolsets:** `core`, `lifecycle`
 - **Parameters:** `booted?, platform?(android|ios), form_factor?, brief?; iOS: set?`
 
-List devices (platform, form factor, sub-platform, links, `lease`: who holds it, or null); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups
+List devices, their links and `lease` (its holder, or null); an AVD this host can't boot has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 allows old ones); `brief` skips lookups
