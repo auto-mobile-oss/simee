@@ -1654,6 +1654,7 @@ mod tests {
             (Platform::Ios, "wait_idle") => text(crate::idle::options(crate::idle::QUIET, p)),
             (_, "highlight") => text(crate::highlight::options(p)),
             (_, "screenshot") => text(crate::highlight::wanted(p)),
+            (_, "observe" | "watch") => text(crate::observe_shot::wanted(p)),
             (_, "wake_and_unlock") => text(crate::android_wake_unlock::plan(platform, p).map(|plan| plan.timeout)),
             (_, "wait_for") => {
                 let mut p = p.clone();
