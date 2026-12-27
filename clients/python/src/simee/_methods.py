@@ -14,9 +14,9 @@ class Methods:
     def call(self, method: str, params: Optional[Dict[str, Any]] = None) -> Any:
         raise NotImplementedError
 
-    def help(self, **extra: Any) -> Any:
-        """List methods with the platforms each supports Platforms: Android, iOS."""
-        params: Dict[str, Any] = {}
+    def help(self, *, errors: Optional[bool] = None, **extra: Any) -> Any:
+        """List methods with the platforms each supports. `errors: true` lists the error codes instead: [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"errors": errors}
         params.update(extra)
         return self.call("help", {k: v for k, v in params.items() if v is not None})
 
@@ -278,6 +278,12 @@ class Methods:
         params.update(extra)
         return self.call("farm_status", {k: v for k, v in params.items() if v is not None})
 
+    def ready(self, *, set: Optional[str] = None, **extra: Any) -> Any:
+        """Whether this host can take work, for a load balancer to poll (`simee mcp --http` serves it as `GET /readyz`): `ready`, `reasons` (why not: a platform the pools need that can't run, a golden the host config names that is missing, a pool below its `warm_min`, every device the ceiling allows running and held) and `capacity`, per platform the sessions it can still take (`free`: room under the ceiling and running devices nobody holds) and the devices it may run (`max`), null without a limit. Reads files and samples already taken: starts no process Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"set": set}
+        params.update(extra)
+        return self.call("ready", {k: v for k, v in params.items() if v is not None})
+
     def farm_ceiling(self, *, android: Optional[int] = None, by_form_factor: Optional[Any] = None, ceiling: Optional[int] = None, ios: Optional[int] = None, **extra: Any) -> Any:
         """Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices and `by_form_factor` ({"tablet": 1}) of each form factor, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is set by default). Each limit judges on its own: a boot past any is held (admission wait waits, refuse fails) with the reason. Returns ceiling, android, ios, by_form_factor Platforms: Android, iOS."""
         params: Dict[str, Any] = {"android": android, "by_form_factor": by_form_factor, "ceiling": ceiling, "ios": ios}
@@ -421,6 +427,12 @@ class Methods:
         params: Dict[str, Any] = {"device": device, "metrics": metrics, "app": app, "from": from_, "last_s": last_s, "platform": platform, "step_s": step_s, "to": to}
         params.update(extra)
         return self.call("perf_series", {k: v for k, v in params.items() if v is not None})
+
+    def perf_watch(self, *, device: str, app: Optional[str] = None, cursor: Optional[str] = None, metrics: Optional[List[Any]] = None, platform: Optional[Literal["ios", "android"]] = None, wait_ms: Optional[int] = None, **extra: Any) -> Any:
+        """A device's performance samples as a feed, a long poll like failures_watch's: without a cursor it answers {cursor, samples: []} (where the feed stands now; `perf_series` has the past); with the cursor, the samples recorded after it, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor. Each sample is {t (Unix ms), values: {metric: number}}: the metrics recorded at that time, those of `metrics` (default frames.fps, frames.long, frames.still, cpu.pct, mem.footprint, energy.w and host.load_per_cpu; with app: that app's cpu.pct, mem.footprint and energy.w). The device is sampled once a second from the first call until 90 s after the last, with no need for `SIMEE_PERF_SAMPLE`. At most 2000 times an answer (more: true says call again); missed_possible: true says the cursor is older than the raw samples kept (24 h by default). One path (the host's store), as perf_series Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "app": app, "cursor": cursor, "metrics": metrics, "platform": platform, "wait_ms": wait_ms}
+        params.update(extra)
+        return self.call("perf_watch", {k: v for k, v in params.items() if v is not None})
 
     def perf_metrics(self, *, device: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> Any:
         """Recorded metrics per device and the span of each tier Platforms: Android, iOS."""
@@ -812,9 +824,9 @@ class Methods:
         params.update(extra)
         return self.call("pool_delete", {k: v for k, v in params.items() if v is not None})
 
-    def session_open(self, *, requirements: Dict[str, Any], artifacts: Optional[Dict[str, Any]] = None, idle_s: Optional[int] = None, mcp: Optional[Dict[str, Any]] = None, one_shot: Optional[bool] = None, provider: Optional[str] = None, timeout_s: Optional[int] = None, **extra: Any) -> Any:
-        """Open a broker session (#3434, docs/design/session-broker.md "Session"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its lease (owner `session:<id>`). The session lasts while it is used: it is released 2 minutes after the last call that carries its `owner` ends, never during one, and about 10 s after its client's last `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as `simee session-open` says: only the idle window ends its session, and `idle_s` (120-3600, default 120) may make it longer. Any other client's `idle_s` is refused, and `simee mcp` and the clients in `clients/` refuse `one_shot`. A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second open of one requirement gets the next device. When no device matches, one is created and booted (`created: true`, tagged `created_by: broker`, which `reclaim {created_by}` selects; its `reset` baseline is recorded first): the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, the release of the image's API level). `apps` are ids that must be installed, or absolute paths of apps to install (`installed` lists the apps that weren't on the device; `session_close` removes them). One deadline, `timeout_s` (1-3600, default 600), covers create, boot, the device answering and the installs; the idle window starts when the device is ready. Refused with a retryable code and `retry_after_ms` when every match is held (`device_cap`), or the host is on `hold` (`host_hold`) or `backoff` (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. Returns session, device, platform, owner, admission, lease {owner}, liveness {one_shot, idle_s, heartbeat_s?} and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. Not yet: calls don't default their `path` into `dir`, `capture` is recorded but starts nothing, and `incidents` is empty. `mcp` {toolsets?, tools_disabled?} (#4282, only through `simee mcp --http`, which has the listener) also returns `mcp` {url, token_file}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that the session's end revokes; `simee mcp` heartbeats such a session for as long as it runs. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. Not yet: `state` is recorded, not restored; `admission: wait` queues nothing; an app that was installed already and is updated from its path keeps the update. Android and iOS Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"requirements": requirements, "artifacts": artifacts, "idle_s": idle_s, "mcp": mcp, "one_shot": one_shot, "provider": provider, "timeout_s": timeout_s}
+    def session_open(self, *, requirements: Dict[str, Any], admission: Optional[Literal["wait", "refuse"]] = None, artifacts: Optional[Dict[str, Any]] = None, idle_s: Optional[int] = None, mcp: Optional[Dict[str, Any]] = None, one_shot: Optional[bool] = None, provider: Optional[str] = None, timeout_s: Optional[int] = None, **extra: Any) -> Any:
+        """Open a broker session (#3434, docs/design/session-broker.md "Session"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its lease (owner `session:<id>`). The session lasts while it is used: it is released 2 minutes after the last call that carries its `owner` ends, never during one, and about 10 s after its client's last `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as `simee session-open` says: only the idle window ends its session, and `idle_s` (120-3600, default 120) may make it longer. Any other client's `idle_s` is refused, and `simee mcp` and the clients in `clients/` refuse `one_shot`. A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second open of one requirement gets the next device. When no device matches, one is created and booted (`created: true`, tagged `created_by: broker`, which `reclaim {created_by}` selects; its `reset` baseline is recorded first): the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, the release of the image's API level). `apps` are ids that must be installed, or absolute paths of apps to install (`installed` lists the apps that weren't on the device; `session_close` removes them). One deadline, `timeout_s` (1-3600, default 600), covers create, boot, the device answering and the installs; the idle window starts when the device is ready. Refused with a retryable code and `retry_after_ms` when every match is held (`device_cap`), or the host is on `hold` (`host_hold`) or `backoff` (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. `admission: wait` queues instead of refusing with those three capacity codes (#5455): the open joins the farm's boot queue (`farm_status` lists it), holds no lease while it waits, and gets a device in arrival order once one is free and, when it must boot, the host admits it; after `timeout_s`, which counts the wait too, it fails with the code it waited on. The receipt's `admission_wait_ms` is the wait. The default is `refuse`. `requirements.state` names a baseline the device is put at before the session is returned: a `device_snapshot` on a matching device (Android and iOS), or on iOS a golden (`golden_list`'s name or UDID), which the session gets a clone of, reset to it for later sessions. Only a device that has it matches; the receipt's `baseline` {name, kind: snapshot|golden, golden?} says what was restored, and `state_unavailable` that nothing has it or that it couldn't all be put back (the device is given back). Apps installed since a snapshot stay, as `device_snapshot` leaves them. Returns session, device, platform, owner, admission, lease {owner}, liveness {one_shot, idle_s, heartbeat_s?} and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. Not yet: calls don't default their `path` into `dir`, `capture` is recorded but starts nothing, and `incidents` is empty. `mcp` {toolsets?, tools_disabled?, inline_token?(false)} (#4282, only through `simee mcp --http`, which has the listener) also returns `mcp` {url, token_file}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that the session's end revokes. `inline_token: true` returns the token too, as `mcp.token`, for a client that can't read this host's files (#5456): it is in that reply only, never in the audit log or the stored session. `simee mcp` heartbeats such a session for as long as it runs. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. Not yet: an app that was installed already and is updated from its path keeps the update. Android and iOS Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"requirements": requirements, "admission": admission, "artifacts": artifacts, "idle_s": idle_s, "mcp": mcp, "one_shot": one_shot, "provider": provider, "timeout_s": timeout_s}
         params.update(extra)
         return self.call("session_open", {k: v for k, v in params.items() if v is not None})
 
@@ -829,6 +841,12 @@ class Methods:
         params: Dict[str, Any] = {"session": session}
         params.update(extra)
         return self.call("session_heartbeat", {k: v for k, v in params.items() if v is not None})
+
+    def device_incidents(self, *, device: Optional[str] = None, limit: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> Any:
+        """The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when none was) and session when a broker session held it. `shutdown` leaves none, and an emulator simee didn't boot isn't followed. Needs no device Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "limit": limit, "platform": platform}
+        params.update(extra)
+        return self.call("device_incidents", {k: v for k, v in params.items() if v is not None})
 
     def sessions(self, *, all: Optional[bool] = None, **extra: Any) -> Any:
         """The broker's open sessions (#3434), each as `session_open` returned it; `all` (default false) adds the closed and failed ones, kept as receipts for the retention (30 days). A session that ended says why in `close_reason`: session_close, idle_timeout, owner_lapsed (no heartbeat) or device_lost. Recovery runs first: a session whose time is up is closed, a device that is gone fails it (`failed`, its receipt `destroyed`), a live one is reattached. Needs no device Platforms: Android, iOS."""
@@ -2208,6 +2226,7 @@ METHOD_NAMES = (
     "scene_locate",
     "scene_tap",
     "farm_status",
+    "ready",
     "farm_ceiling",
     "device_lease",
     "journal",
@@ -2233,6 +2252,7 @@ METHOD_NAMES = (
     "links",
     "link_status",
     "perf_series",
+    "perf_watch",
     "perf_metrics",
     "perf_records",
     "perf_record",
@@ -2301,6 +2321,7 @@ METHOD_NAMES = (
     "session_open",
     "session_close",
     "session_heartbeat",
+    "device_incidents",
     "sessions",
     "a11y_tree",
     "a11y_element",

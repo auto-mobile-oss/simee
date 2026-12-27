@@ -51,12 +51,16 @@ struct PrototypeBundle: Sendable {
     let assets: [PrototypeBundleID: PrototypeBundleAsset]
     let fonts: [PrototypeBundleID: PrototypeBundleAsset]
     let requires: [String]
+    /// Video, audio and captions. A bundle that was read shares its bytes instead of copying them.
+    var media: [PrototypeBundleID: PrototypeBundleAsset] = [:]
     var specSha256: String { Self.sha256(spec) }
 
     /// Retry identity excludes labels/provenance and advisory capabilities, but includes all resource bytes.
     var importIdentity: String {
         var fields = [specSha256]
-        for (group, resources) in [("images", assets), ("fonts", fonts)] {
+        // A bundle without media keeps the identity it had before media existed.
+        let groups = [("images", assets), ("fonts", fonts)] + (media.isEmpty ? [] : [("media", media)])
+        for (group, resources) in groups {
             fields.append(contentsOf: [group, String(resources.count)])
             for (id, asset) in resources.sorted(by: { $0.key.bytes.lexicographicallyPrecedes($1.key.bytes) }) {
                 fields.append(contentsOf: [id.string, asset.mediaType, asset.sha256])
@@ -70,11 +74,17 @@ struct PrototypeBundle: Sendable {
         return Self.sha256(canonical)
     }
 
-    static let maxEntries = 36
-    static let maxSpecBytes = 1_048_576
+    /// `bundle.json`, `spec.json`, and the images and fonts.
+    static let maxPlainEntries = 36
+    static let maxMediaEntries = PrototypeMediaFiles.maxCount
+    static let maxEntries = maxPlainEntries + maxMediaEntries
+    static let maxSpecBytes = PrototypeLimits.largeSpecBytes
     static let maxManifestBytes = 65536
     static let assetLimits = PrototypeSavedLayoutLimits()
-    static let maxExpandedBytes = assetLimits.maxTotalBytes + maxSpecBytes + maxManifestBytes
+    /// What everything but media may expand to; media has a total of its own.
+    static let maxPlainBytes = assetLimits.maxTotalBytes + maxSpecBytes + maxManifestBytes
+    static let maxMediaTotalBytes = PrototypeMediaFiles.maxTotalBytes
+    static let maxExpandedBytes = maxPlainBytes + maxMediaTotalBytes
     static let maxCompressedBytes = maxExpandedBytes
     static let maxRatio = 100
     static let maxJSONDepth = 64
@@ -83,9 +93,12 @@ struct PrototypeBundle: Sendable {
         SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
 
+    static func isMedia(_ name: String) -> Bool { name.hasPrefix("media/") }
+
     static func cap(_ name: String) -> Int {
         if name == "spec.json" { return maxSpecBytes }
         if name == "bundle.json" { return maxManifestBytes }
+        if isMedia(name) { return PrototypeMediaFiles.cap(name.hasSuffix(".vtt") ? "text/vtt" : "") }
         return name.hasPrefix("fonts/") ? assetLimits.maxFontBytes : assetLimits.maxImageBytes
     }
 }

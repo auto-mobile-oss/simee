@@ -1927,6 +1927,44 @@ branch `bench/hot-shaders-waits`, which is not merged.
 | Warm boot, s | 4.95 | 4.96 | no clear change (-1.5 to +1.4) | 36 |
 | RSS of the process tree, MB | 2397 | 2400 | no clear change (-0.1 to +0.2) | 36 |
 
+**API 35**, the same comparison and settings, with its own builds of the driver (acb2a78b2, 2026-12-27 UTC). `default`: 36 pairs, 6 on each of 6
+`ubuntu-24.04` runners (4 with a Xeon 6975P-C, 1 Xeon 8573C, 1 EPYC 9V74, so AMD is one runner of the six),
+[run 52031420228](https://github.com/auto-mobile-oss/simee/actions/runs/52031420228), branch `bench/hot-shaders-api35`, which is not merged. No boot
+failed and no pair was dropped.
+
+| Measure, API 35 `default` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.677 | 0.617 | -8% (-11 to -5) | 36 |
+| Settings scroll: the guest's cores | 0.390 | 0.311 | -18% (-20 to -15) | 36 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 6.59 | 6.83 | +4% (+2 to +7) | 36 |
+| Settings scroll: frames per second | 43.70 | 43.61 | no clear change (-0.9 to +2.1) | 36 |
+| Settings: start, ms | 385 | 346 | -6% (-9 to -2) | 36 |
+| Launcher swipes: all cores | 0.705 | 0.635 | -9% (-11 to -7) | 36 |
+| Launcher swipes: the guest's cores | 0.386 | 0.294 | -22% (-25 to -19) | 36 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 14.05 | 14.54 | +3% (+1 to +5) | 36 |
+| Launcher swipes: frame time p90, ms | 23 | 17 | -25% (-30 to -19) | 36 |
+| Idle: all cores | 0.043 | 0.042 | no clear change (-9.1 to +1.5) | 36 |
+| Warm boot, s | 5.20 | 5.18 | -2% (-4 to -0.6) | 36 |
+| RSS of the process tree, MB | 2528 | 2528 | no clear change (-0.3 to +0.3) | 36 |
+
+`google_apis`: the same settings, 36 pairs on 6 other runners (1 with a Xeon 8370C, 1 Xeon 8573C, 1 EPYC 9V45, 1 EPYC 9V74, 2 EPYC 7763), 2026-12-27 UTC,
+[run 52041552915](https://github.com/auto-mobile-oss/simee/actions/runs/52041552915), same branch. No boot failed and no pair was dropped.
+
+| Measure, API 35 `google_apis` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.899 | 0.846 | -8% (-10 to -5) | 36 |
+| Settings scroll: the guest's cores | 0.549 | 0.479 | -14% (-18 to -11) | 36 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 7.64 | 7.94 | +4% (+2 to +6) | 36 |
+| Settings scroll: frames per second | 43.84 | 43.70 | no clear change (-1.8 to +1.0) | 36 |
+| Settings: start, ms | 535 | 547 | no clear change (-3.0 to +4.9) | 36 |
+| Launcher swipes: all cores | 1.043 | 0.974 | -9% (-12 to -5) | 36 |
+| Launcher swipes: the guest's cores | 0.593 | 0.483 | -21% (-26 to -15) | 36 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 17.92 | 18.42 | +3% (+0.5 to +5) | 36 |
+| Launcher swipes: frame time p90, ms | 44 | 36 | -22% (-27 to -17) | 36 |
+| Idle: all cores | 0.077 | 0.078 | no clear change (-11.2 to +16.3) | 36 |
+| Warm boot, s | 7.51 | 7.29 | no clear change (-2.4 to +0.8) | 36 |
+| RSS of the process tree, MB | 2758 | 2757 | no clear change (-0.2 to +0.1) | 36 |
+
 ### Linux without KVM: simee's own x86-64 CPU and patched QEMU (#4841)
 
 One build of emu (a6bcd51aa) as a user without KVM gets it, on [simee's own x86-64 CPU](android.md#software-mode-linux-without-kvm), against the same

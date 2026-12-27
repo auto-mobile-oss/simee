@@ -252,3 +252,27 @@ fn a_scoped_endpoint_needs_an_authenticated_server_and_a_valid_ask() {
     assert!(!is_error(&reply), "{reply}");
     assert!(reply["result"]["structuredContent"]["mcp"].is_null(), "{reply}");
 }
+
+/// #5456: a client that can't read the token file connects with the value from the reply.
+#[test]
+fn the_token_asked_for_inline_works_on_its_device_until_the_session_closes() {
+    let mut farm = Farm::new("scope-inline");
+    farm.fake.answer("session_open", Ok(opened("s-one", "phone-a")));
+    let call = json!({"name": "session_open", "arguments": {"requirements": {"platform": "android"}, "mcp": {"inline_token": true}}});
+    let reply = farm.admin.call("tools/call", call);
+    let mcp = &reply["result"]["structuredContent"]["mcp"];
+    assert_eq!(mcp["url"], format!("http://{}/mcp", farm.running.addr()));
+    let token = mcp["token"].as_str().unwrap_or_else(|| panic!("a token: {reply}")).to_owned();
+    let mut client = farm.scoped(&token);
+    let shot = |device: &str| json!({"name": "screenshot", "arguments": {"device": device}});
+    client.call("tools/call", shot("phone-a"));
+    assert_eq!(farm.fake.called("screenshot").len(), 1, "its own device is reached");
+    let refused = client.call("tools/call", shot("phone-b"));
+    assert!(is_error(&refused) && farm.fake.called("screenshot").len() == 1, "{refused}");
+    farm.fake.answer("session_close", Ok(json!({"session": "s-one", "closed": true})));
+    farm.admin.call("tools/call", json!({"name": "session_close", "arguments": {"session": "s-one"}}));
+    let mut fresh = Client::connect(farm.running.addr());
+    fresh.token = Some(token);
+    let (reply, _) = fresh.request("tools/call", modern(shot("phone-a"), false));
+    assert_eq!(reply.status, 401, "{reply:?}");
+}

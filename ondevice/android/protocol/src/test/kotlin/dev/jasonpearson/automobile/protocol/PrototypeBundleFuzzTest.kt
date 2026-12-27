@@ -162,7 +162,12 @@ class PrototypeBundleFuzzTest {
     }
 
     fun bundle(spec: ByteArray, manifest: ByteArray = manifest(spec)) =
-      PrototypeBundleZipWriter.write(linkedMapOf("bundle.json" to manifest, "spec.json" to spec))
+      PrototypeBundleZipWriter.write(
+        linkedMapOf(
+          "bundle.json" to PrototypeContent.of(manifest),
+          "spec.json" to PrototypeContent.of(spec),
+        ),
+      )
 
     fun read(bytes: ByteArray, label: String): PrototypeBundleReadResult {
       val start = System.nanoTime()
@@ -283,7 +288,7 @@ class PrototypeBundleFuzzTest {
 
   @Test
   fun `compression ratio over the cap is rejected`() {
-    // 1 MiB (the spec cap) of zeros deflates to ~1 KiB: a ratio far above the 100x limit.
+    // 4 MiB (the spec cap) of zeros deflates to ~4 KiB: a ratio far above the 100x limit.
     val bytes =
       zip(listOf(Part("spec.json", ByteArray(PrototypeBundleLimits.MAX_SPEC_BYTES), true)))
     assertRejected(PrototypeBundleErrorCode.ratio_exceeded, bytes, "ratio bomb")

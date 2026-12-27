@@ -32,6 +32,7 @@ use crate::hostfs::OpenOptionsExt;
 pub mod baseline;
 pub mod budget;
 pub mod codec;
+pub mod feed;
 pub mod live;
 pub mod record;
 pub mod stats;
