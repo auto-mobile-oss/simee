@@ -23,7 +23,7 @@ done
 arms="${names[*]}"
 for d in "${dirs[@]}"; do [ -f "$d/vulkan/libvulkan_lvp.so" ] || bench_die "no lavapipe in $d"; done
 android_env
-image_dir system-images/android-34/default/x86_64
+image_dir system-images/android-34/google_apis/x86_64
 android_port "$port"
 bench_start hot-shaders
 emu_ready
