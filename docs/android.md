@@ -3538,7 +3538,10 @@ touchscreen, in 24 warm boots each on GitHub runners: -4150 to -2970 ms on API 3
 37.2 `default`, where 2 boots were late and one of them had no touchscreen.
 
 So emu loads `virtio_input.ko` in first-stage init too (`emu_avd::balloon_driver::input`), in the same archive
-and on the same boards as the GPU's driver. The stock emulator and arm64 images weren't checked for this.
+and on the same boards as the GPU's driver. With and without it, 66 boots each per image, taking turns on 6
+GitHub runners: boots without a touchscreen went from 4 to 0 on 36.1 `google_apis`, 2 to 0 on 37.0 `default` and
+3 to 0 on 37.2 `default`, with no clear change in warm boot time. The stock emulator and arm64 images weren't
+checked for this.
 
 ### Vulkan memory on API 34 and older (#5317)
 
