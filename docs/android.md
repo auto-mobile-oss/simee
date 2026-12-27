@@ -89,7 +89,7 @@ because they make a boot faster or keep known faults away.
 | --- | --- |
 | `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
 | The GPU driver in the first stage | x86_64, API 33 and later: on a busy host the graphics allocator can crash and the boot never ends (#5423); with kernel 6.12 and later (API 37) a boot takes about 5 s longer, and surfaceflinger restarts once |
-| The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang; on Wear OS 34, 35 and 36 the sensor service restarts each time the screen goes off |
+| The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang; on Wear OS 34, 35 and 36 the sensor service restarts as the screen goes off or on |
 | Sleeping while it waits for the renderer | API 36 on x86_64 Linux with KVM: Android takes more CPU while it draws |
 | Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
 | The USB properties of API 36 watches | Wear OS 36 and 36.1: in some boots adb goes `offline` as Android finishes booting and stays so until the next boot |
@@ -131,8 +131,8 @@ As shipped, adb also loses the device for about 1 s at the end of each good boot
 offline in 1 of 60 boots before and in 0 of 42 after, too few to tell. The arm64 image of 36 has the same init files and `services.jar`;
 its boots weren't counted.
 
-**The wrist tilt sensor of Wear OS 34, 35 and 36, to keep the sensor service running (#5447).** Android turns this sensor on each time
-the screen goes off, to wake the watch when the arm is raised. In these images the sensor HAL
+**The wrist tilt sensor of Wear OS 34, 35 and 36, to keep the sensor service running (#5447).** Android turns this sensor on as
+the screen goes off or on, to wake the watch when the arm is raised. In these images the sensor HAL
 (`android.hardware.sensors@2.1-impl.ranchu.so`) has no first value for it and ends its own process (`unexpected sensor type: 26`), so
 the sensor service restarts each time, on the stock emulator too. Google's images from Wear OS 36.1 on have the missing case: the
 sensor starts with the value 1. emu adds the same to the older builds, one per version and ABI, known by the file's SHA-256

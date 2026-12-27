@@ -433,10 +433,10 @@ const A64_ONE: u32 = 0x1e2e_1000; // fmov s0, #1.0
 /// The sensors HAL of Wear OS 34, 35 and 36, which ends its own process when an app or Android itself turns the wrist tilt
 /// sensor on (#5447): `MultihalSensors::activationOnChangeSensorEvent` makes the first event of each sensor that reports
 /// changes, and calls `__android_log_assert` for a type it has no case for, which `WRIST_TILT_GESTURE` (26) is. Android
-/// turns it on each time the screen goes off, so the service restarts each time. Google's own builds have the case from
+/// turns it on as the screen goes off or on, so the service restarts each time. Google's own builds have the case from
 /// Wear OS 36.1 on (value 1.0, sent as any other event), and these edits add the same: on x86_64 as the entry of type 26
-/// in the `switch`'s table, on arm64 as one more compare. The new code is in the padding after `.text` (in Wear OS 34
-/// x86_64, after the function). Wear OS 33's HAL has no such check.
+/// in the `switch`'s table, on arm64 as one more compare. The new code is in the padding after the last of the executable
+/// segment (in Wear OS 34 x86_64, after the function). Wear OS 33's HAL has no such check.
 ///
 /// Not in [`FIXES`]: arm64's API 36 build is also the phones', which don't have the sensor and need no change, so only a
 /// boot that has it asks for them (`emu_avd::vendor_fix::for_image`).
@@ -640,6 +640,10 @@ mod tests {
                 // Where the shipped branch went, or for the nop the instruction after it.
                 assert_eq!(branch_target(from, word(enter.before, 0)).unwrap_or(from + 4), other);
                 let last = code.after.len() / 4 - 1;
+                assert_eq!(word(code.after, 2), 0x1e20_1000 | 0x70 << 13, "fmov s0, #1.0");
+                if last == 4 {
+                    assert_eq!(word(code.after, 3), 0x2a00_03e0 | 1 << 16 | 9, "mov w9, w1");
+                }
                 assert_eq!(branch_target(cave + last as u64 * 4, word(code.after, last)), Some(store));
             } else {
                 // The table starts at type 5, and its entries are from its own start.

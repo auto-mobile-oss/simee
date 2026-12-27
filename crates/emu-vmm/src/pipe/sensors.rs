@@ -19,7 +19,7 @@
 //! stock feed below API 31. (Only on API 29 does stock's feed show on-change sensors repeated
 //! values; API 30's HAL drops them too.)
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -69,8 +69,8 @@ const WRIST_TILT: &str = "wrist-tilt";
 /// Shared, live sensor values.
 pub struct Sensors {
     values: Mutex<HashMap<String, Vec<f32>>>,
-    /// How many wrist tilts there were ([`Sensors::sent`]).
-    tilts: AtomicU32,
+    /// How many wrist tilts there were, and the last one's value ([`Sensors::sent`]).
+    tilt: Mutex<(u32, f32)>,
     /// Bitmask of sensor handles the device has (`sim_core::goldfish::sensor_mask`).
     pub mask: u32,
     /// How open streams send events.
@@ -90,7 +90,7 @@ impl Sensors {
     pub fn new(mask: u32) -> Sensors {
         let rest = |name: &str| sim_core::goldfish::sensor_default(name).unwrap_or_default().iter().map(|v| *v as f32).collect();
         let v: HashMap<String, Vec<f32>> = sim_core::goldfish::SENSORS.iter().map(|n| ((*n).to_owned(), rest(n))).collect();
-        Sensors { values: Mutex::new(v), tilts: AtomicU32::new(0), mask, feed: Feed::Stock, watchers: Mutex::default() }
+        Sensors { values: Mutex::new(v), tilt: Mutex::default(), mask, feed: Feed::Stock, watchers: Mutex::default() }
     }
 
     /// The same sensors, fed to the guest as `feed` says.
@@ -121,6 +121,7 @@ impl Sensors {
 
     pub fn set(&self, name: &str, values: Vec<f32>) -> bool {
         let name = Self::protocol_name(name);
+        let first = values.first().copied();
         let changed = {
             let mut v = self.values.lock().unwrap_or_else(|e| e.into_inner());
             match v.get_mut(name) {
@@ -128,13 +129,14 @@ impl Sensors {
                 _ => return false,
             }
         };
-        // A gesture has no state: the same value again is another tilt.
-        let tilted = name == WRIST_TILT;
-        if tilted {
-            self.tilts.fetch_add(1, Ordering::Relaxed);
+        // A gesture has no state: the same value again is another tilt, and 0 is none.
+        let tilt = first.filter(|v| name == WRIST_TILT && *v != 0.0);
+        if let Some(value) = tilt {
+            let mut last = self.tilt.lock().unwrap_or_else(|e| e.into_inner());
+            *last = (last.0 + 1, value);
         }
         // Outside the values lock: a stream takes its own lock, then reads values.
-        if changed || tilted {
+        if changed || tilt.is_some() {
             let watchers: Vec<Arc<Stream>> =
                 self.watchers.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(Weak::upgrade).collect();
             for s in watchers {
@@ -148,16 +150,15 @@ impl Sensors {
         self.values.lock().unwrap_or_else(|e| e.into_inner()).get(Self::protocol_name(name)).cloned()
     }
 
-    /// The numbers of `name`'s event line: its values, and for a wrist tilt the number of the tilt, as stock sends it.
-    /// The HAL passes a tilt on when its number is a new one and drops a line without any. It starts from -1, which is
+    /// The numbers of `name`'s event line: its values, and for a wrist tilt the last tilt's value and number, as stock sends
+    /// them. The HAL passes a tilt on when its number is a new one and drops a line without any. It starts from -1, which is
     /// what goes out until the first tilt.
     fn sent(&self, name: &str) -> Option<Vec<f32>> {
-        let mut values = self.get(name)?;
-        if Self::protocol_name(name) == WRIST_TILT {
-            let tilts = self.tilts.load(Ordering::Relaxed);
-            values.push(if tilts == 0 { -1.0 } else { tilts as f32 });
+        if Self::protocol_name(name) != WRIST_TILT {
+            return self.get(name);
         }
-        Some(values)
+        let (number, value) = *self.tilt.lock().unwrap_or_else(|e| e.into_inner());
+        Some(vec![value, if number == 0 { -1.0 } else { number as f32 }])
     }
 }
 
@@ -775,6 +776,12 @@ mod tests {
             assert!(sensors.set(WRIST_TILT, vec![1.0]), "the same value again is another tilt");
             assert_eq!(batch(&rx, Duration::from_secs(2)).expect("a tilt"), [want]);
         }
+        // Back to 0, as a replayed trace leaves it, isn't a tilt, and doesn't take the place of one not sent yet.
+        assert!(sensors.set(WRIST_TILT, vec![0.0]));
+        assert_eq!(sensors.sent(WRIST_TILT), Some(vec![1.0, 2.0]));
+        assert!(sensors.set(WRIST_TILT, vec![1.0]) && sensors.set(WRIST_TILT, vec![0.0]));
+        assert_eq!(batch(&rx, Duration::from_secs(2)).expect("a tilt"), ["wrist-tilt:1:3"]);
+        assert_eq!(sensors.get(WRIST_TILT), Some(vec![0.0]));
         pipe.closed();
     }
 
