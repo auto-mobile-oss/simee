@@ -2722,25 +2722,21 @@
             "type": "array"
           },
           "cpu_idle_pct": {
-            "anyOf": [
-              {
-                "properties": {
-                  "judged": {
-                    "type": "number"
-                  },
-                  "now": {
-                    "type": "number"
-                  }
-                },
-                "required": [
-                  "now",
-                  "judged"
-                ],
-                "type": "object"
+            "properties": {
+              "judged": {
+                "type": "number"
               },
-              {
-                "type": "null"
+              "now": {
+                "type": "number"
               }
+            },
+            "required": [
+              "now",
+              "judged"
+            ],
+            "type": [
+              "object",
+              "null"
             ]
           },
           "history_note": {
@@ -2785,25 +2781,21 @@
             "type": "string"
           },
           "load1": {
-            "anyOf": [
-              {
-                "properties": {
-                  "judged": {
-                    "type": "number"
-                  },
-                  "now": {
-                    "type": "number"
-                  }
-                },
-                "required": [
-                  "now",
-                  "judged"
-                ],
-                "type": "object"
+            "properties": {
+              "judged": {
+                "type": "number"
               },
-              {
-                "type": "null"
+              "now": {
+                "type": "number"
               }
+            },
+            "required": [
+              "now",
+              "judged"
+            ],
+            "type": [
+              "object",
+              "null"
             ]
           },
           "load_trend": {
