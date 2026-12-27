@@ -216,6 +216,9 @@ pub struct Resolved<'a> {
     pub mode: Mode,
     /// The window the node is in, as `Window::id`.
     pub window: i64,
+    /// The other matches a `unique` query counted as one with `node`, iOS's row drawn twice
+    /// ([`names_its_content`]). AutoMobile refuses such a query, so an answer says so (#4580).
+    pub merged: Vec<&'a Node>,
 }
 
 impl Resolved<'_> {
@@ -897,6 +900,14 @@ pub(super) fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit], ios: boo
     }
 }
 
+/// The matches [`pick`] counted as one with `hit`, for a `unique` query.
+fn merged<'a>(flat: &[Flat<'a>], q: &Query, ranked: &[Hit], hit: Hit, ios: bool) -> Vec<&'a Node> {
+    if !ios || q.index.is_some() || q.strategy != Strategy::Unique {
+        return Vec::new();
+    }
+    ranked.iter().filter(|h| names_its_content(flat, hit.target, h.target)).map(|h| flat[h.target].node).collect()
+}
+
 /// Whether `inner` is what UIKit puts in `outer` under the same name (#4520): a descendant with
 /// `outer`'s label inside a clickable `outer`, and either `outer`'s identifier or none and not
 /// clickable itself. iOS 27.2's Settings gives each row a cell, the content it draws (same
@@ -972,7 +983,7 @@ fn legacy<'a>(frame: &'a ObserveFrame, q: &Query) -> Result<Vec<Resolved<'a>>, E
 fn resolved<'a>(flat: &[Flat<'a>], frame: &'a ObserveFrame, h: Hit, mode: Mode) -> Option<Resolved<'a>> {
     let node = flat[h.target].node;
     let window = frame.windows.iter().filter(|w| w.root.is_some()).nth(flat[h.target].window)?.id;
-    Some(Resolved { node, matched: flat[h.source].node, bounds: node.bounds?, mode, window })
+    Some(Resolved { node, matched: flat[h.source].node, bounds: node.bounds?, mode, window, merged: Vec::new() })
 }
 
 /// Every node the query finds, best first: what `index` counts. For a caller that wants more than
@@ -1060,7 +1071,8 @@ pub fn resolve_field<'a>(frame: &'a ObserveFrame, q: &Query) -> Option<Resolved<
     let (mut found, mode) = matched_in(&flat, (visible(&flat, scope), scope), q, ios, Hints::Only).ok()?;
     rank(&flat, &mut found, Intent::Tap, ios);
     let ranked: Vec<Hit> = found.into_iter().map(|n| Hit { target: n, source: n }).collect();
-    resolved(&flat, frame, *pick(&flat, q, &ranked, ios).ok()?, mode)
+    let hit = *pick(&flat, q, &ranked, ios).ok()?;
+    Some(Resolved { merged: merged(&flat, q, &ranked, hit, ios), ..resolved(&flat, frame, hit, mode)? })
 }
 
 fn resolve_visible<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Result<Resolved<'a>, Error> {
@@ -1069,5 +1081,6 @@ fn resolve_visible<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Re
     let scope = scope_of(&flat, q, ios, None, q.strategy == Strategy::Unique)?;
     let (ranked, mode) = hits(&flat, q, ios, intent, scope)?;
     let hit = *pick(&flat, q, &ranked, ios)?;
-    resolved(&flat, frame, hit, mode).ok_or(Error::NotFound)
+    let found = resolved(&flat, frame, hit, mode).ok_or(Error::NotFound)?;
+    Ok(Resolved { merged: merged(&flat, q, &ranked, hit, ios), ..found })
 }
