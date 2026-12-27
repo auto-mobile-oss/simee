@@ -398,6 +398,54 @@ fn a_guest_that_wakes_before_the_jump_is_not_jumped() {
     assert_eq!(rig.clock.lead_ns(), 0);
 }
 
+/// The x86 board's sleep: the vCPU that suspended the machine waits in the clock.
+#[test]
+fn the_cpu_that_sleeps_wakes_for_its_alarm_a_rouse_and_a_stop() {
+    let clock = Arc::new(GuestClock::new());
+    clock.allow_sleep();
+    let gate = clock.bind(Arc::new(Still), 1);
+    let mut seen = Seen::default();
+    gate.pass(0, &mut seen, || None);
+    let left = Arc::new(AtomicU64::new(u64::MAX));
+    let alarm = left.clone();
+    clock.set_alarm(Box::new(move || Some(alarm.load(Ordering::SeqCst)).filter(|&ns| ns != u64::MAX)));
+    let stopping = Arc::new(AtomicBool::new(false));
+    let wakes: [(&str, &dyn Fn()); 3] = [
+        ("a rouse", &|| clock.rouse()),
+        ("the alarm", &|| left.store(0, Ordering::SeqCst)),
+        ("a stop", &|| {
+            left.store(u64::MAX, Ordering::SeqCst);
+            stopping.store(true, Ordering::SeqCst);
+        }),
+    ];
+    for (why, wake) in wakes {
+        let (c, s) = (clock.clone(), stopping.clone());
+        let cpu = std::thread::spawn(move || c.sleep(0, || s.load(Ordering::SeqCst)));
+        assert!(clock.wait_asleep(true, Duration::from_secs(10)), "{why}");
+        // Out of the gate: a hold needs nobody to leave the guest.
+        gate.hold(|| {}, Duration::ZERO).expect("held");
+        gate.release(None);
+        assert!(clock.is_asleep(), "{why}");
+        wake();
+        cpu.join().expect("awake");
+        assert!(!clock.is_asleep(), "{why}");
+        gate.hold(|| {}, Duration::ZERO).expect_err("it runs again");
+    }
+}
+
+/// A counter that stands still, for a clock with no guest behind it.
+struct Still;
+
+impl ClockBackend for Still {
+    fn host_ticks(&self) -> u64 {
+        0
+    }
+    fn freq_hz(&self) -> u64 {
+        SEC
+    }
+    fn kick_all(&self) {}
+}
+
 #[test]
 fn only_a_sleeping_guest_is_roused() {
     let clock = GuestClock::new();

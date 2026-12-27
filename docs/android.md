@@ -2295,8 +2295,8 @@ it, and its uptime stands still meanwhile. An emulated device can do that too:
 - **`emu -allow-suspend`**, or `simee.suspend=allow` in the AVD's `config.ini`, lets Android sleep (`-prop qemu.allowsuspend=1` does the same). Google's images hold a wake lock from
   boot on (`emulator_wake_lock`), and the boot property `qemu.allowsuspend=1` has them let go of it. Off by default, as on the stock
   emulator: with its screen off, such a device suspends to RAM by itself, and **adb drops until it wakes**. Its alarms wake it, and so does
-  any input (`event send EV_KEY:KEY_POWER:1 EV_KEY:KEY_POWER:0` on the console). Apple silicon only so far
-  ([#5550](https://github.com/auto-mobile-oss/simee/issues/5550) is about Linux).
+  any input (`event send EV_KEY:KEY_POWER:1 EV_KEY:KEY_POWER:0` on the console). On Apple silicon, and
+  for x86_64 images on Linux; arm64 images on Linux not yet ([#5550](https://github.com/auto-mobile-oss/simee/issues/5550)).
 - **A `clock step` of 5 minutes or more** then passes as sleep: emu takes the device off its charger (on it, Android starts its nightly
   work and stays awake), turns the screen off, waits for the guest to suspend, and moves the clock to its next alarm, again and again. The wall
   clock and `elapsedRealtime()` move, `uptimeMillis()` doesn't, and alarms fire. Then the charger and the screen come back, behind the lock
@@ -2327,6 +2327,11 @@ PL031's alarm wakes it. On resume Linux resets every virtio device, and the driv
   clear which it is (`VirtioDevice::keep`, `virtio/transport.rs`).
 - vsock's, from 5.18 up to at least 6.6.66, forgets to reset a count, and after two sleeps gives the device no more receive buffers, so adb hangs.
   With `-allow-suspend`, emu gives the guest the image's own module with one jump changed, in memory (`emu_avd::suspend`).
+
+On x86_64 the board offers ACPI's S3, and the CMOS clock's alarm wakes the guest, up to a year ahead. The guest's write that suspends it
+returns when it wakes, with its registers kept, so Linux goes on from there and not from its wake-up vector (`x86/pm.rs`). Such a guest boots
+with `no-kvmclock`: with kvm-clock, Linux asks the host how long it slept, and a `clock step` never happened. It counts time with the TSC
+either way.
 
 Virtio Wi-Fi (`EMU_VIRTIO_WIFI=1`, off by default) wasn't tried with sleep, and its driver probably doesn't come back after one.
 

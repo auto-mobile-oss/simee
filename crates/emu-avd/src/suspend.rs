@@ -43,7 +43,7 @@ pub fn asked(flag: bool, config: Option<&str>, can: bool) -> Result<bool, String
         Some("allow") => true,
         Some(other) => return Err(format!("{CONFIG_KEY}={other}: expected allow or never")),
     };
-    const WHERE: &str = "a guest can sleep only on Apple silicon so far (#5550)";
+    const WHERE: &str = "an arm64 guest can sleep only on Apple silicon, an x86_64 one only on Linux (#5550)";
     if flag && !can {
         return Err(format!("{FLAG}: {WHERE}"));
     }
@@ -61,6 +61,34 @@ const FILE_0644: u32 = 0o100_644;
 const CHECK: [u32; 4] = [0x7100_011f, 0x1a88_a508, 0x6b88_053f, 0x5400_006a];
 const NOP: u32 = 0xd503_201f;
 const ELF_ARM64: [u8; 2] = [183, 0];
+
+/// The same on x86-64, in API 34's to 37.2's drivers: `shr $31, %ecx; add %eax, %ecx; sar %ecx; cmp %ecx, <rx_buf_nr>(%r14); jge` over
+/// the call. `None` is a byte of the field's place, which differs between kernels.
+const CHECK_X86: [Option<u8>; 16] = [
+    Some(0xc1),
+    Some(0xe9),
+    Some(0x1f),
+    Some(0x01),
+    Some(0xc1),
+    Some(0xd1),
+    Some(0xf9),
+    Some(0x41),
+    Some(0x39),
+    Some(0x8e),
+    None,
+    None,
+    None,
+    None,
+    Some(0x7d),
+    Some(0x0c),
+];
+const NOPS_X86: [u8; 2] = [0x90; 2];
+const ELF_X86: [u8; 2] = [62, 0];
+
+/// Kernel command line of an x86-64 guest that may sleep. With kvm-clock, Linux asks the host for the wall clock when it wakes, and a
+/// `clock step` never happened; without it, it reads the board's RTC, which follows the guest's clock. It counts time with the TSC
+/// either way.
+pub const X86_CMDLINE: &str = "no-kvmclock";
 /// A signed module ends in the signature, 12 bytes that end in its length (big-endian), and this.
 const SIGNED: &[u8] = b"~Module signature appended~\n";
 
@@ -77,17 +105,21 @@ pub fn archive(ramdisk: &[u8]) -> Result<Vec<u8>, String> {
 
 /// The module `ko` with the refill unconditional and without its signature.
 fn fixed(ko: &[u8]) -> Result<Vec<u8>, String> {
-    if ko.get(..4) != Some(b"\x7fELF") || ko.get(18..20) != Some(&ELF_ARM64) {
-        return Err("the vsock driver isn't an arm64 module".into());
-    }
-    let check: Vec<u8> = CHECK.iter().flat_map(|w| w.to_le_bytes()).collect();
-    let mut at = (0..ko.len().saturating_sub(check.len() - 1)).step_by(4).filter(|&i| ko[i..].starts_with(&check));
+    let (check, nops): (Vec<Option<u8>>, Vec<u8>) = match (ko.get(..4), ko.get(18..20)) {
+        (Some(b"\x7fELF"), Some(m)) if *m == ELF_ARM64 => {
+            (CHECK.iter().flat_map(|w| w.to_le_bytes()).map(Some).collect(), NOP.to_le_bytes().to_vec())
+        }
+        (Some(b"\x7fELF"), Some(m)) if *m == ELF_X86 => (CHECK_X86.to_vec(), NOPS_X86.to_vec()),
+        _ => return Err("the vsock driver isn't an arm64 or x86-64 module".into()),
+    };
+    let is_check = |w: &[u8]| w.iter().zip(&check).all(|(b, want)| want.is_none_or(|want| want == *b));
+    let mut at = ko.windows(check.len()).enumerate().filter(|(_, w)| is_check(w)).map(|(i, _)| i);
     let (Some(first), None) = (at.next(), at.next()) else {
         return Err("the vsock driver's refill check isn't there once".into());
     };
     let mut ko = unsigned(ko)?.to_vec();
-    let jump = first + check.len() - 4;
-    ko.get_mut(jump..jump + 4).ok_or("the vsock driver's signature is longer than its code")?.copy_from_slice(&NOP.to_le_bytes());
+    let end = first + check.len();
+    ko.get_mut(end - nops.len()..end).ok_or("the vsock driver's signature is longer than its code")?.copy_from_slice(&nops);
     Ok(ko)
 }
 
@@ -144,14 +176,31 @@ mod tests {
     }
 
     #[test]
+    fn an_x86_drivers_jump_goes_wherever_its_count_is_kept() {
+        for (pad, place) in [(1, 0xccu32), (2, 0x11c)] {
+            let mut ko = vec![0u8; 64 + pad];
+            ko[..4].copy_from_slice(b"\x7fELF");
+            ko[18] = 62;
+            let mut place = place.to_le_bytes().into_iter();
+            ko.extend(CHECK_X86.iter().map(|b| b.unwrap_or_else(|| place.next().expect("four"))));
+            ko.extend([0x49, 0x83]);
+            let new = fixed(&ko).expect("fixed");
+            let at = 64 + pad + 14;
+            assert_eq!((new[..at] == ko[..at], &new[at..at + 2], new[at + 2..] == ko[at + 2..]), (true, &[0x90, 0x90][..], true));
+        }
+    }
+
+    #[test]
     fn a_driver_that_looks_otherwise_stays_as_it_is() {
         assert!(fixed(&module(0)).expect_err("none").contains("once"));
         assert!(fixed(&module(2)).expect_err("two").contains("once"));
         assert!(fixed(&signed(module(1), 5000)).expect_err("signature").contains("cut short"));
         assert!(fixed(&signed(module(1), 170)).expect_err("signature").contains("longer"));
-        let mut x86 = module(1);
-        x86[18] = 62;
-        assert!(fixed(&x86).expect_err("x86").contains("arm64"));
+        let mut other = module(1);
+        other[18] = 40;
+        assert!(fixed(&other).expect_err("arm").contains("arm64 or x86-64"));
+        other[18] = 62;
+        assert!(fixed(&other).expect_err("arm64's code").contains("once"));
         assert!(archive(&crate::testing::ramdisk("", "")).expect_err("no driver").contains(MODULE));
     }
 
@@ -166,7 +215,7 @@ mod tests {
 
     /// `SIMEE_RAMDISKS=a:b cargo nextest run -p simee-emu-avd --run-ignored only suspend`: ramdisks as Google ships them.
     #[test]
-    #[ignore = "needs SIMEE_RAMDISKS, the ramdisk.img of arm64 images from API 34 on"]
+    #[ignore = "needs SIMEE_RAMDISKS, the ramdisk.img of images from API 34 on"]
     fn googles_images_have_the_check() {
         for path in std::env::var("SIMEE_RAMDISKS").expect("SIMEE_RAMDISKS").split(':') {
             archive(&std::fs::read(path).expect(path)).unwrap_or_else(|why| panic!("{path}: {why}"));

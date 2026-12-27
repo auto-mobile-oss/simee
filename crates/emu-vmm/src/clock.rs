@@ -231,6 +231,18 @@ impl Gate {
         self.cv.notify_all();
     }
 
+    /// vCPU `idx`, out since [`Gate::out`], goes on: waits while a hold is on. Its next [`Gate::pass`] hands it what changed.
+    pub fn back(&self, idx: usize) {
+        let mut s = self.lock();
+        while s.held && !s.stopping {
+            s = self.cv.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
+        if !s.stopping {
+            s.running |= 1 << idx;
+            s.ran |= 1 << idx;
+        }
+    }
+
     /// Whether a step wants [`Gate::publish`].
     pub fn is_collecting(&self) -> bool {
         self.collecting.load(Ordering::Relaxed)
@@ -498,6 +510,12 @@ impl GuestClock {
         self.set_asleep(false);
     }
 
+    /// Has [`GuestClock::sleep`] look again.
+    fn tell_sleeper(&self) {
+        let _asleep = locked(&self.sleep.asleep);
+        self.sleep.changed.notify_all();
+    }
+
     fn set_asleep(&self, now: bool) {
         *locked(&self.sleep.asleep) = now;
         self.sleep.changed.notify_all();
@@ -510,6 +528,7 @@ impl GuestClock {
             return;
         }
         *locked(&self.sleep.roused) = Some(Instant::now());
+        self.tell_sleeper();
         if self.is_asleep()
             && let Some(b) = self.bound()
         {
@@ -520,6 +539,34 @@ impl GuestClock {
     /// Whether a sleeping guest is wanted awake ([`GuestClock::rouse`]), by a call since it fell asleep or while it was about to.
     pub fn take_rouse(&self) -> bool {
         locked(&self.sleep.roused).take().is_some()
+    }
+
+    /// The guest's last vCPU, `idx`, suspended the machine on a board whose alarm can't wake it by itself: waits until the alarm is due,
+    /// someone rouses the guest ([`GuestClock::rouse`]) or `stopping` says so. The vCPU is out of the clock's gate meanwhile.
+    pub fn sleep(&self, idx: usize, stopping: impl Fn() -> bool) {
+        /// What a stop, or a change of the clock that nobody told of, costs at most.
+        const LOOK: Duration = Duration::from_secs(1);
+        let gate = self.bound().map(|b| b.gate.clone());
+        if let Some(gate) = &gate {
+            gate.out(idx);
+        }
+        self.fell_asleep();
+        while !stopping() && !self.take_rouse() {
+            let alarm = locked(&self.sleep.alarm).as_ref().and_then(|next| next());
+            if alarm == Some(0) {
+                break;
+            }
+            let wait = alarm.map_or(LOOK, |ns| Duration::from_nanos(ns).min(LOOK));
+            let asleep = locked(&self.sleep.asleep);
+            // Asked again under the lock: a call since the last look has nobody to notify.
+            if locked(&self.sleep.roused).is_none() {
+                drop(self.sleep.changed.wait_timeout(asleep, wait));
+            }
+        }
+        self.woke();
+        if let Some(gate) = &gate {
+            gate.back(idx);
+        }
     }
 
     /// `next` says how far the alarm is that wakes the guest.
@@ -768,6 +815,7 @@ impl GuestClock {
             if !asleep {
                 continue;
             }
+            self.tell_sleeper();
             slept.naps += 1;
             slept.left_ns -= jump;
             if alarm <= jump {
