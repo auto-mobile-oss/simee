@@ -164,6 +164,9 @@ After changing the contract, run `cargo xtask prototype-models`: it rewrites the
 `ondevice/` commits (`PrototypeSpecModels.generated.kt` and `.swift`), and a test in `xtask` fails when
 either is stale. `xtask/src/prototype_models/selection.rs` says which definitions become models.
 
+What each renderer advertises is written with them, from `crates/sim-prototype/contract/prototype-capabilities.json`:
+a new capability is one row there, with the renderers that have it.
+
 ## Not yet
 
 The contract walk is complete; what is missing is the semantic modules AutoMobile runs after it
