@@ -20,6 +20,7 @@ use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 
 use crate::Report;
+use crate::cpu_load::{self, Steady};
 use crate::verdict::{Decision, Thresholds, Verdict};
 
 const MB: u64 = 1_000_000;
@@ -213,7 +214,9 @@ impl Default for Limits {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostState {
     pub cpus: usize,
-    pub load1: Option<f64>,
+    pub load1: Option<Steady>,
+    /// Percent of CPU time idle over the last minute.
+    pub idle_pct: Option<Steady>,
     pub memory_total_bytes: Option<u64>,
     /// Linux `MemAvailable`; `None` on macOS, which judges by the kernel's level and percent.
     pub memory_available_bytes: Option<u64>,
@@ -245,7 +248,8 @@ impl HostState {
         let m = r.snapshot.memory.as_ref();
         HostState {
             cpus: r.snapshot.cpus,
-            load1: r.snapshot.load.map(|l| l.one),
+            load1: r.load1,
+            idle_pct: r.cpu_idle_pct,
             memory_total_bytes: m.map(|m| m.total_bytes),
             memory_available_bytes: m.and_then(|m| m.available_bytes),
             memory_free_pct: m.and_then(|m| m.free_percent),
@@ -317,6 +321,8 @@ pub struct Predicted {
     /// Available bytes now and after (Linux); `None` on macOS.
     pub memory_available_bytes: Option<Span>,
     pub load: Option<LoadSpan>,
+    /// Percent of CPU time idle over the last minute, and what the boots would leave of it.
+    pub cpu_idle_pct: Option<Span>,
 }
 
 /// The verdict on starting new devices, every reason, and the prediction behind it.
@@ -377,6 +383,7 @@ struct Judged {
     used: Option<Span>,
     avail: Option<Span>,
     load: Option<LoadSpan>,
+    idle: Option<Span>,
 }
 
 /// What `costs` take at their worst: at most `concurrency` of them (the first) boot at once, the
@@ -402,7 +409,9 @@ fn judge(host: &HostState, subject: &str, costs: &[&Cost], concurrency: usize, l
         Span { now: round1(now), after: round1(now + boot_mem as f64 / total as f64 * 100.0) }
     });
     let avail = host.memory_available_bytes.map(|a| Span { now: a as f64, after: (a as f64 - boot_mem as f64).max(0.0) });
-    let load = host.load1.map(|l| LoadSpan { now: round2(l), after: round2(l + boot_cpu / 100.0), limit: host.now.load_limit });
+    let boot_cores = boot_cpu / 100.0;
+    let load = host.load1.map(|l| LoadSpan { now: round2(l.now), after: round2(l.now + boot_cores), limit: host.now.load_limit });
+    let idle = host.idle_pct.map(|i| Span { now: round1(i.now), after: round1((i.now - boot_cpu / host.cpus.max(1) as f64).max(0.0)) });
     let (mut back, mut hold) = (Vec::new(), Vec::new());
     if let Some(u) = used {
         let line = |lim: f64, what: &str| {
@@ -428,9 +437,11 @@ fn judge(host: &HostState, subject: &str, costs: &[&Cost], concurrency: usize, l
             hold.push(line("minimum", limits.host.min_free_gb));
         }
     }
-    if let Some(l) = load.filter(|l| l.after >= l.limit) {
+    let cpu = host.load1.map(|l| cpu_load::judge(l, host.idle_pct, host.now.load_limit, limits.host.min_idle_pct, boot_cores, host.cpus));
+    if let (Some(l), Some(cpu_load::Judged::Over(why))) = (load, &cpu) {
+        let at = if l.after >= l.limit { "at or above" } else { "still too near" };
         hold.push(format!(
-            "load: {subject} would take the 1-minute load from {:.2} to {:.2} while booting, at or above the limit {:.2}",
+            "load: {subject} would take the 1-minute load from {:.2} to {:.2} while booting, {at} the limit {:.2}, and {why}",
             l.now, l.after, l.limit
         ));
     }
@@ -445,12 +456,16 @@ fn judge(host: &HostState, subject: &str, costs: &[&Cost], concurrency: usize, l
             parts.push(format!("memory used from {:.0}% to {:.0}%", u.now, u.after));
         }
         if let Some(l) = load {
-            parts.push(format!("the 1-minute load from {:.2} to {:.2} (limit {:.2})", l.now, l.after, l.limit));
+            let idle = match &cpu {
+                Some(cpu_load::Judged::Idle(why)) => format!(", but {why}"),
+                _ => String::new(),
+            };
+            parts.push(format!("the 1-minute load from {:.2} to {:.2} (limit {:.2}{idle})", l.now, l.after, l.limit));
         }
         let what = if parts.is_empty() { "nothing this host can measure".to_owned() } else { parts.join(" and ") };
         (Verdict::Admit, vec![format!("{subject} would take {what}")])
     };
-    Judged { verdict, reasons, used, avail, load }
+    Judged { verdict, reasons, used, avail, load, idle }
 }
 
 /// The verdict on starting `items` now: the prediction judged on `host` (memory used against
@@ -481,8 +496,15 @@ pub fn admit(
     let subject = subject(items);
     let refs: Vec<&Cost> = each.iter().collect();
     let host_blocks = host.now.verdict != Verdict::Admit;
-    let Judged { mut verdict, mut reasons, used, avail, load } = if items.is_empty() {
-        Judged { verdict: Verdict::Admit, reasons: vec!["no new device: nothing to admit".to_owned()], used: None, avail: None, load: None }
+    let Judged { mut verdict, mut reasons, used, avail, load, idle } = if items.is_empty() {
+        Judged {
+            verdict: Verdict::Admit,
+            reasons: vec!["no new device: nothing to admit".to_owned()],
+            used: None,
+            avail: None,
+            load: None,
+            idle: None,
+        }
     } else {
         judge(host, &subject, &refs, concurrency, limits)
     };
@@ -516,6 +538,7 @@ pub fn admit(
             memory_used_pct: used,
             memory_available_bytes: avail,
             load,
+            cpu_idle_pct: idle,
         },
     }
 }
@@ -690,7 +713,8 @@ pub(crate) mod tests {
         let total = total_gib * GB;
         let avail = linux.then(|| (total as f64 * free_pct / 100.0) as u64);
         let reading = Reading {
-            load1: Some(load1),
+            load1: Some(Steady::new(load1)),
+            idle_pct: None,
             cpus,
             mem: Some(MemReading { available_bytes: avail, level: Level::Normal }),
             thermal,
@@ -698,7 +722,8 @@ pub(crate) mod tests {
         };
         HostState {
             cpus,
-            load1: Some(load1),
+            load1: Some(Steady::new(load1)),
+            idle_pct: None,
             memory_total_bytes: Some(total),
             memory_available_bytes: avail,
             memory_free_pct: Some(free_pct),
@@ -903,6 +928,23 @@ pub(crate) mod tests {
             assert!(a.reasons.iter().any(|r| r.contains(frag)), "{:?} should contain {frag:?}", a.reasons);
             assert_eq!(a.predicted.devices, it.len());
         }
+    }
+
+    #[test]
+    fn idle_cpus_admit_as_many_boots_as_fit_in_them() {
+        let phone = Some(FormFactor::Phone);
+        let mut h = host(256, 80.0, false, 16, 84.0, None);
+        assert_eq!(judged(&h, &items(1, Platform::Android, phone)).verdict, Verdict::Hold, "no idle time read");
+        // 45% of 16 CPUs is 7.2 cores: two boots of 2.5 fit, three don't.
+        h.idle_pct = Some(Steady::new(45.0));
+        h.now = Decision { verdict: Verdict::Admit, reason: String::new(), reasons: Vec::new(), load_limit: 24.0 };
+        let one = judged(&h, &items(1, Platform::Android, phone));
+        assert_eq!(one.verdict, Verdict::Admit, "{:?}", one.reasons);
+        assert!(one.reasons[0].contains("from 84.00 to 86.50 (limit 24.00, but the CPUs are 45% idle"), "{:?}", one.reasons);
+        assert_eq!(one.predicted.cpu_idle_pct, Some(Span { now: 45.0, after: 29.4 }));
+        let three = judged(&h, &items(3, Platform::Android, phone));
+        assert_eq!((three.verdict, three.predicted.admissible), (Verdict::Hold, 2));
+        assert!(three.reasons[0].ends_with("the CPUs are 45% idle and booting takes 47%"), "{:?}", three.reasons);
     }
 
     #[test]

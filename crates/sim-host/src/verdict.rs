@@ -9,16 +9,21 @@
 
 use serde::Serialize;
 
+use crate::cpu_load::{Judged, Steady, judge};
 use crate::hogs::Hog;
 use crate::{Level, Psi, PsiResource, ThermalState};
 
 pub use sim_core::broker::verdict::Verdict;
 
-/// The admission limits: spectra's defaults.
+/// The admission limits: spectra's defaults, and `min_idle_pct`, simee's own (#5479).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Thresholds {
-    /// Hold when the 1-minute load is at or above this times the CPU count.
+    /// Hold when the 1-minute load is at or above this times the CPU count and the CPUs are less
+    /// than `min_idle_pct` idle.
     pub max_load_per_cpu: f64,
+    /// Admit above the load limit while the CPUs are at least this percent idle over the last
+    /// minute. Chosen, not measured: a fifth of 16 CPUs is 3.2 cores, and a boot takes 2.5 to 2.8.
+    pub min_idle_pct: f64,
     /// Hold below this much available memory (GiB; where a byte count is known: Linux).
     pub min_free_gb: f64,
     /// Back off below this much available memory (GiB; where a byte count is known: Linux).
@@ -27,7 +32,7 @@ pub struct Thresholds {
 
 impl Default for Thresholds {
     fn default() -> Self {
-        Thresholds { max_load_per_cpu: 1.5, min_free_gb: 8.0, backoff_free_gb: 4.0 }
+        Thresholds { max_load_per_cpu: 1.5, min_idle_pct: 20.0, min_free_gb: 8.0, backoff_free_gb: 4.0 }
     }
 }
 
@@ -57,7 +62,9 @@ pub const BATTERY_BACKOFF_PCT: u8 = 20;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reading {
     /// The 1-minute load, `None` when it could not be read.
-    pub load1: Option<f64>,
+    pub load1: Option<Steady>,
+    /// Percent of CPU time idle over the last minute, `None` before two samples have been taken.
+    pub idle_pct: Option<Steady>,
     pub cpus: usize,
     /// `None` when memory could not be read.
     pub mem: Option<MemReading>,
@@ -88,7 +95,8 @@ fn pressure_source(m: &MemReading) -> &'static str {
 const GIB: f64 = (1u64 << 30) as f64;
 
 /// Backoff first, then hold, then admit; a reading exactly at a threshold passes it. A missing
-/// load or memory reading fails closed (hold): this gates starting more work. Thermal `serious`
+/// load or memory reading fails closed (hold): this gates starting more work. A load at its limit
+/// holds only while the CPUs have little idle time ([`crate::cpu_load`]). Thermal `serious`
 /// holds and `critical` backs off; on battery holds (below [`BATTERY_BACKOFF_PCT`] it backs off),
 /// and so does Low Power Mode. Each reason names its signal.
 pub fn decide(r: &Reading, t: &Thresholds) -> Decision {
@@ -112,12 +120,20 @@ pub fn decide(r: &Reading, t: &Thresholds) -> Decision {
     {
         back.push(format!("power: on battery at {c}%, below {BATTERY_BACKOFF_PCT}%: shed devices or plug in"));
     }
+    let mut load = String::new();
     match r.load1 {
-        Some(l) if l >= limit => {
-            hold.push(format!("load: 1-minute load {l:.2} is at or above the limit {limit:.2} ({} x {cpus} CPUs)", t.max_load_per_cpu))
-        }
         None => hold.push("load: load could not be read".to_owned()),
-        _ => {}
+        Some(l) => {
+            let at = format!("1-minute load {}", against(l, limit, &format!("({} x {cpus} CPUs)", t.max_load_per_cpu)));
+            match judge(l, r.idle_pct, limit, t.min_idle_pct, 0.0, cpus) {
+                Judged::Under => {
+                    let idle = r.idle_pct.map(|i| format!(" (the CPUs are {:.0}% idle)", i.now)).unwrap_or_default();
+                    load = format!("1-minute load {:.2} is below the limit {limit:.2}{idle}", l.now);
+                }
+                Judged::Idle(why) => load = format!("{at}, but {why},"),
+                Judged::Over(why) => hold.push(format!("load: {at}, and {why}")),
+            }
+        }
     }
     match (r.mem, avail_gb) {
         (None, _) => hold.push("memory: memory could not be read".to_owned()),
@@ -149,10 +165,19 @@ pub fn decide(r: &Reading, t: &Thresholds) -> Decision {
             Some(a) => format!("available memory {a:.1} GiB is at least {:.1} GiB", t.min_free_gb),
             None => "memory pressure is normal".to_owned(),
         };
-        let load = r.load1.unwrap_or_default();
-        (Verdict::Admit, vec![format!("1-minute load {load:.2} is below the limit {limit:.2} and {mem}")])
+        (Verdict::Admit, vec![format!("{load} and {mem}")])
     };
     Decision { verdict, reason: reasons[0].clone(), reasons, load_limit: limit }
+}
+
+/// "25.00 is at or above the limit 24.00 (1.5 x 16 CPUs)", or for one that was and hasn't fallen
+/// far enough since: "21.00 is below the limit 24.00 (1.5 x 16 CPUs) it reached, but not below 19.20".
+fn against(load: Steady, limit: f64, of: &str) -> String {
+    if load.now >= limit {
+        format!("{:.2} is at or above the limit {limit:.2} {of}", load.now)
+    } else {
+        format!("{:.2} is below the limit {limit:.2} {of} it reached, but not below {:.2}", load.now, limit * crate::cpu_load::LOAD_RELEASE)
+    }
 }
 
 /// Folds the known offenders among `hogs` into a decision: each is a hold reason that starts
@@ -276,12 +301,12 @@ mod tests {
     }
 
     fn d(load1: Option<f64>, cpus: usize, mem: Option<MemReading>) -> Decision {
-        decide(&Reading { load1, cpus, mem, thermal: None, power: None }, &Thresholds::default())
+        decide(&Reading { load1: load1.map(Steady::new), idle_pct: None, cpus, mem, thermal: None, power: None }, &Thresholds::default())
     }
 
     #[test]
-    fn defaults_are_spectras() {
-        assert_eq!(Thresholds::default(), Thresholds { max_load_per_cpu: 1.5, min_free_gb: 8.0, backoff_free_gb: 4.0 });
+    fn defaults_are_spectras_and_the_idle_limit() {
+        assert_eq!(Thresholds::default(), Thresholds { max_load_per_cpu: 1.5, min_idle_pct: 20.0, min_free_gb: 8.0, backoff_free_gb: 4.0 });
     }
 
     #[test]
@@ -312,8 +337,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn idle_cpus_admit_above_the_load_limit_and_change_nothing_else() {
+        let at = |idle: Option<f64>, mem: Option<MemReading>, thermal| {
+            let load1 = Some(Steady::new(84.0));
+            decide(&Reading { load1, idle_pct: idle.map(Steady::new), cpus: 16, mem, thermal, power: None }, &Thresholds::default())
+        };
+        let ok = mem(None, Level::Normal);
+        let idle = at(Some(45.0), ok, None);
+        assert_eq!(idle.verdict, Verdict::Admit);
+        assert_eq!(
+            idle.reason,
+            "1-minute load 84.00 is at or above the limit 24.00 (1.5 x 16 CPUs), but the CPUs are 45% idle (at least 20%), and memory pressure is normal"
+        );
+        let busy = at(Some(4.0), ok, None);
+        assert_eq!(busy.verdict, Verdict::Hold);
+        assert_eq!(
+            busy.reason,
+            "load: 1-minute load 84.00 is at or above the limit 24.00 (1.5 x 16 CPUs), and the CPUs are 4% idle, under 20%"
+        );
+        assert_eq!(at(None, ok, None).verdict, Verdict::Hold, "no idle time read: the load alone judges");
+        // Memory and heat hold as before, however idle the CPUs are.
+        assert_eq!(at(Some(90.0), mem(None, Level::Warning), None).verdict, Verdict::Hold);
+        assert_eq!(at(Some(90.0), mem(Some(3), Level::Normal), None).verdict, Verdict::Backoff);
+        assert_eq!(at(Some(90.0), ok, Some(ThermalState::Serious)).verdict, Verdict::Hold);
+    }
+
     fn full(thermal: Option<ThermalState>, power: Option<PowerReading>) -> Decision {
-        let r = Reading { load1: Some(1.0), cpus: 4, mem: mem(None, Level::Normal), thermal, power };
+        let r = Reading { load1: Some(Steady::new(1.0)), idle_pct: None, cpus: 4, mem: mem(None, Level::Normal), thermal, power };
         decide(&r, &Thresholds::default())
     }
 
@@ -360,7 +411,10 @@ mod tests {
     #[test]
     fn the_load_limit_is_rounded_to_two_decimals() {
         let t = Thresholds { max_load_per_cpu: 1.1, ..Thresholds::default() };
-        let got = decide(&Reading { load1: Some(3.3), cpus: 3, mem: mem(None, Level::Normal), thermal: None, power: None }, &t);
+        let got = decide(
+            &Reading { load1: Some(Steady::new(3.3)), idle_pct: None, cpus: 3, mem: mem(None, Level::Normal), thermal: None, power: None },
+            &t,
+        );
         assert_eq!((got.load_limit, got.verdict), (3.3, Verdict::Hold), "1.1 x 3 is 3.30 and 3.30 is at the limit");
     }
 

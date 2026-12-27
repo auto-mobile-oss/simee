@@ -5,6 +5,7 @@
 Host health for simulator farms: load, memory pressure, swap, disk, an admit/hold/backoff verdict and per-device usage, sampled without forking.
 
 - `admission.rs`: what new devices would add to the host's load
+- `cpu_load.rs`: the load rule (#5479): the 1-minute load against its limit, CPU idle time that admits above it, and the margins that keep a verdict steady
 - `farm.rs`: the farm's shared state (#207): the boot admission queue (ticket files) and the device ceiling, in one directory per user
 - `hogs.rs`: host processes outside the devices that spin or respawn, classified from sampled process tables, with hints for known daemons
 - `parse.rs`: parsers for what the kernel reports: `/proc/loadavg`, `meminfo`, `pressure/*`, `stat` and macOS's `vm.loadavg` and `vm.swapusage` structs, pure over bytes
