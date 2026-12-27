@@ -6,6 +6,7 @@
 //! SIMEE_E2E_HOST_APP=/path/to/playground-app-debug.apk cargo nextest run -p simee --test e2e_host_app --run-ignored all
 //! ```
 
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
@@ -32,22 +33,41 @@ const STEPS: [(&str, &str); 18] = [
     ("text hello", "hello"),
 ];
 
+/// The answer of `simee host-app`, with whether it exited 0.
+fn host_app(args: &[&str]) -> (bool, Value) {
+    let out = Command::new(env!("CARGO_BIN_EXE_simee")).arg("host-app").args(args).arg("--json").output().expect("simee runs");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let v = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr)));
+    (out.status.success(), v)
+}
+
+/// `apk` without its native libraries, which `--strict` refuses an APK for.
+fn without_libraries(apk: &str, to: &Path) {
+    let mut from = zip::ZipArchive::new(std::fs::File::open(apk).expect("the APK")).expect("a zip");
+    let mut out = zip::ZipWriter::new(std::fs::File::create(to).expect("a copy"));
+    for i in 0..from.len() {
+        let entry = from.by_index_raw(i).expect("an entry");
+        if !entry.name().starts_with("lib/") {
+            out.raw_copy_file(entry).expect("copied");
+        }
+    }
+    out.finish().expect("written");
+}
+
 #[test]
 #[ignore = "needs host ART, a system image and the Playground's APK in SIMEE_E2E_HOST_APP"]
 fn the_playgrounds_screens_are_walked() {
     let Ok(apk) = std::env::var("SIMEE_E2E_HOST_APP") else { return eprintln!("skipped: SIMEE_E2E_HOST_APP isn't set") };
     let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app");
     let png = dir.join("last.png");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_simee"));
-    command.args(["host-app", &apk, "--json"]);
+    let shot = format!("screenshot {}", png.display());
+    let mut args = vec![apk.as_str()];
     for (step, _) in STEPS {
-        command.args(["--step", step]);
+        args.extend(["--step", step]);
     }
-    command.arg("--step").arg(format!("screenshot {}", png.display())).args(["--step", "observe"]);
-    let out = command.output().expect("simee runs");
-    let text = String::from_utf8_lossy(&out.stdout);
-    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr)));
-    assert!(out.status.success(), "{v:#}");
+    args.extend(["--step", &shot, "--step", "observe"]);
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
     assert_eq!((v["status"].as_str(), v["package"].as_str()), (Some("done"), Some("dev.jasonpearson.automobile.playground")));
     for (i, (step, want)) in STEPS.iter().enumerate() {
         let texts = v["steps"][i]["texts"].as_array().expect("texts");
@@ -56,4 +76,17 @@ fn the_playgrounds_screens_are_walked() {
     let picture = std::fs::read(&png).expect("the picture");
     assert!(picture.starts_with(b"\x89PNG") && picture.len() > 20_000, "a drawn screen: {} bytes", picture.len());
     assert!(!v["steps"][19]["elements"].as_array().expect("elements").is_empty());
+}
+
+/// Nothing a start needs is left to a stand-in nobody has read: strict lets it through.
+#[test]
+#[ignore = "needs host ART, a system image and the Playground's APK in SIMEE_E2E_HOST_APP"]
+fn a_start_is_exact() {
+    let Ok(apk) = std::env::var("SIMEE_E2E_HOST_APP") else { return eprintln!("skipped: SIMEE_E2E_HOST_APP isn't set") };
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-strict");
+    let plain = dir.join("plain.apk");
+    without_libraries(&apk, &plain);
+    let (passed, v) = host_app(&[plain.to_str().expect("a path"), "--strict"]);
+    assert!(passed, "{v:#}");
+    assert_eq!((v["status"].as_str(), v["exact"].as_bool()), (Some("done"), Some(true)));
 }
