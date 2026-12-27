@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use emu_hvf::GuestRam;
 use emu_pciaddr::{MsixByte, PENDING, doorbell, msix_byte};
 
-use super::transport::Core;
+use super::transport::{Core, STATUS_FAILED};
 use super::{ID_BLOCK, ID_NET, INT_CONFIG, INT_USED_RING, Interrupt, InterruptMessage, VirtioDevice, queue_bit};
 use crate::bus::{MmioDevice, le_value, set_le};
 use crate::devices::pci::{Bar, BarKind, ConfigSpace, PciConfig, PciFunction};
@@ -166,6 +166,11 @@ impl Msix {
     /// A vector the driver may give: one in the table, else none.
     fn valid(&self, v: u32) -> u16 {
         if (v as usize) < self.table.len() { v as u16 } else { NO_VECTOR }
+    }
+
+    fn forget_vectors(&mut self) {
+        self.config_vector = NO_VECTOR;
+        self.queue_vectors.fill(NO_VECTOR);
     }
 
     /// The vectors of a raise, as a set: each queue's in `queues`, and the config vector.
@@ -492,6 +497,14 @@ impl VirtioPci {
         }
     }
 
+    /// The driver sets the device up or takes it down: a reset that was put off
+    /// ([`transport::Core::reset`]) happens now, and the vectors go with it.
+    fn forget(&self, s: &mut State) {
+        if s.core.forget() {
+            self.router.lock().forget_vectors();
+        }
+    }
+
     fn common_write(&self, offset: u64, data: &[u8]) {
         if data.len() == 8 {
             // A 64-bit store to a queue address: its two halves.
@@ -510,6 +523,7 @@ impl VirtioPci {
                 s.core.write_driver_features(sel, v);
             }
             (0x10, 2) => {
+                self.forget(&mut s);
                 let mut m = self.router.lock();
                 m.config_vector = m.valid(v);
             }
@@ -517,20 +531,25 @@ impl VirtioPci {
                 if v == 0 {
                     s.core.reset();
                     let mut m = self.router.lock();
-                    m.config_vector = NO_VECTOR;
-                    m.queue_vectors.fill(NO_VECTOR);
+                    if !s.core.keeps() {
+                        m.forget_vectors();
+                    }
                     // What the last driver missed isn't the next one's.
                     m.pending = 0;
                     drop(m);
                     self.router.isr.ack(u32::MAX);
                 } else {
+                    if s.core.keeps() && v & STATUS_FAILED != 0 {
+                        self.forget(&mut s);
+                    }
                     s.core.write_status(v, &self.mem, &self.irq);
                 }
             }
             (0x16, 2) => s.queue_sel = v as u16,
             (0x18, 2) => {
                 let max = u32::from(s.core.queue_max_size());
-                if let Some(q) = s.core.queues.get_mut(sel)
+                self.forget(&mut s);
+                if let Some(q) = s.core.queue_mut(sel)
                     && !q.ready
                     && v.is_power_of_two()
                     && v <= max
@@ -539,6 +558,7 @@ impl VirtioPci {
                 }
             }
             (0x1a, 2) => {
+                self.forget(&mut s);
                 let mut m = self.router.lock();
                 let v = m.valid(v);
                 if let Some(qv) = m.queue_vectors.get_mut(sel) {
@@ -547,7 +567,8 @@ impl VirtioPci {
             }
             (0x1c, 2) => {
                 let max = u32::from(s.core.queue_max_size());
-                if let Some(q) = s.core.queues.get_mut(sel)
+                self.forget(&mut s);
+                if let Some(q) = s.core.queue_mut(sel)
                     && v == 1
                 {
                     if q.num == 0 {
@@ -557,7 +578,8 @@ impl VirtioPci {
                 }
             }
             (0x20..=0x37, 4) => {
-                if let Some(q) = s.core.queues.get_mut(sel) {
+                self.forget(&mut s);
+                if let Some(q) = s.core.queue_mut(sel) {
                     let field = match offset {
                         0x20 | 0x24 => &mut q.desc,
                         0x28 | 0x2c => &mut q.driver,
@@ -1230,6 +1252,66 @@ mod tests {
         b.set32(RNG_SLOT, cap + 12, 1);
         b.set32(RNG_SLOT, cap + 16, STATUS_ACKNOWLEDGE);
         assert_eq!(Common(b.f(RNG_SLOT)).status(), STATUS_ACKNOWLEDGE, "a status write through the window");
+    }
+
+    /// A guest that resumes resets a function whose driver can't suspend and sets it running again: its queues'
+    /// vectors are still the driver's, and one interrupt comes for what the reset may have hidden.
+    #[test]
+    fn a_resuming_guest_keeps_the_vectors_and_an_ending_driver_does_not() {
+        struct Gpu;
+        impl VirtioDevice for Gpu {
+            fn device_id(&self) -> u32 {
+                16
+            }
+            fn features(&self) -> u64 {
+                0
+            }
+            fn num_queues(&self) -> usize {
+                1
+            }
+            fn read_config(&self, _offset: u64, _data: &mut [u8]) {}
+            fn activate(&mut self, _act: crate::virtio::Activation) -> Result<(), String> {
+                Ok(())
+            }
+            fn notify(&mut self, _queue: u16) {}
+            fn reset(&mut self) {}
+            fn resumes_without_driver(&self) -> bool {
+                true
+            }
+        }
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let msi = Arc::new(TestMsi::default());
+        let bars = VirtioPciBars { msix: 0xc000_0000, cfg: 0xc008_0000 };
+        let f = VirtioPci::new(Box::new(Gpu), mem, Arc::new(TestLine::default()), msi.clone(), bars);
+        f.config_write(f.msix_cap + 2, &(u16::from(MSIX_ENABLE) << 8).to_le_bytes());
+        msix_entry(&f, 1, 0x42);
+        let c = Common(&f);
+        let up = |queues: bool| {
+            c.set_status(0);
+            c.w(0x08, 4, 1);
+            c.w(0x0c, 4, F_VERSION_1 >> 32);
+            c.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK);
+            if queues {
+                c.w(0x10, 2, 0);
+                c.w(0x16, 2, 0);
+                c.w(0x1a, 2, 1);
+                c.w(0x20, 8, RAM_BASE + 0x1000);
+                c.w(0x1c, 2, 1);
+            }
+            c.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK);
+        };
+        up(true);
+        let _ = msi.take();
+        up(false);
+        assert_eq!([c.r(0x10, 2), c.r(0x1a, 2), c.r(0x1c, 2), c.r(0x20, 8)], [0, 1, 1, RAM_BASE + 0x1000]);
+        assert_eq!(msi.take().iter().map(|m| m.1).collect::<Vec<_>>(), [0x42]);
+        // The driver ends: it resets and takes its vectors away.
+        c.set_status(0);
+        c.w(0x1a, 2, u64::from(NO_VECTOR));
+        up(false);
+        assert_eq!([c.r(0x10, 2), c.r(0x1a, 2)], [u64::from(NO_VECTOR); 2]);
+        assert_eq!(c.r(0x1c, 2), 0, "no queue");
+        assert!(msi.take().is_empty());
     }
 
     /// A device with nothing but shared memory regions.

@@ -1,11 +1,15 @@
 //! ARM PL031 real-time clock: seconds since the epoch, from the host clock moved by however far
 //! the guest's clock leads it ([`GuestClock::lead_ns`]: steps, freezes and rates, #187), so the
 //! wall time the guest reads at boot and after a suspend agrees with its counter.
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+//!
+//! Its alarm wakes a sleeping guest: the interrupt is raised once the time in the match register has come. A thread
+//! watches for that while one is set.
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::bus::{MmioDevice, le_value, set_le};
 use crate::clock::GuestClock;
+use crate::irq::IrqLine;
 
 const DR: u64 = 0x00;
 const MR: u64 = 0x04;
@@ -23,10 +27,22 @@ struct State {
     offset: i64,
     mr: u32,
     imsc: u32,
+    /// The match register's time is still to come.
+    armed: bool,
+    /// It came: the raw interrupt status.
+    due: bool,
+    /// A thread watches the alarm.
+    watched: bool,
 }
+
+/// How often the alarm is looked at. The register counts seconds, and the guest's clock may step at any time.
+const WATCH: Duration = Duration::from_millis(100);
 
 pub struct Pl031 {
     state: Mutex<State>,
+    irq: Option<Arc<dyn IrqLine>>,
+    /// Itself, for the thread that watches the alarm.
+    this: Weak<Pl031>,
     clock: Option<Arc<GuestClock>>,
     /// The host's wall time in seconds: [`host_secs`] outside tests.
     wall: fn() -> i64,
@@ -34,7 +50,7 @@ pub struct Pl031 {
 
 impl Default for Pl031 {
     fn default() -> Pl031 {
-        Pl031 { state: Mutex::default(), clock: None, wall: host_secs }
+        Pl031 { state: Mutex::default(), irq: None, this: Weak::new(), clock: None, wall: host_secs }
     }
 }
 
@@ -43,6 +59,11 @@ fn host_secs() -> i64 {
 }
 
 impl Pl031 {
+    /// The board's RTC: its time follows `clock`'s and its alarm raises `irq`.
+    pub fn new(clock: Arc<GuestClock>, irq: Arc<dyn IrqLine>) -> Arc<Pl031> {
+        Arc::new_cyclic(|this| Pl031 { irq: Some(irq), this: this.clone(), ..Pl031::with_clock(clock) })
+    }
+
     /// An RTC whose time follows `clock`'s.
     pub fn with_clock(clock: Arc<GuestClock>) -> Pl031 {
         Pl031 { clock: Some(clock), ..Pl031::default() }
@@ -59,18 +80,61 @@ impl Pl031 {
         let lead = self.clock.as_ref().map_or(0, |c| c.lead_ns().div_euclid(1_000_000_000));
         (self.wall)() + lead
     }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Arms the alarm for the match register's time, unless that is past: the register compares for
+    /// equality, 32 bits wide, so half of all times are ahead.
+    fn arm(&self, s: &mut State) {
+        s.armed = s.mr.wrapping_sub((self.now() + s.offset) as u32) < 1 << 31;
+        if !s.armed || s.watched || self.irq.is_none() {
+            return;
+        }
+        let this = self.this.clone();
+        let watch = move || {
+            crate::device_thread();
+            while this.upgrade().is_some_and(|rtc| rtc.watch()) {
+                std::thread::sleep(WATCH);
+            }
+        };
+        match std::thread::Builder::new().name("rtc-alarm".into()).spawn(watch) {
+            Ok(_) => s.watched = true,
+            Err(e) => eprintln!("emu: no thread for the clock's alarm: {e}"),
+        }
+    }
+
+    /// Raises an alarm whose time has come. Whether one is still to come.
+    fn watch(&self) -> bool {
+        let mut s = self.lock();
+        if s.armed && ((self.now() + s.offset) as u32).wrapping_sub(s.mr) < 1 << 31 {
+            s.armed = false;
+            s.due = true;
+            self.drive(&s);
+        }
+        s.watched = s.armed;
+        s.armed
+    }
+
+    fn drive(&self, s: &State) {
+        if let Some(irq) = &self.irq {
+            irq.set(s.due && s.imsc != 0);
+        }
+    }
 }
 
 impl MmioDevice for Pl031 {
     fn read(&self, offset: u64, data: &mut [u8]) {
-        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let s = self.lock();
         let v: u32 = match offset {
             DR => (self.now() + s.offset) as u32,
             MR => s.mr,
             LR => (self.now() + s.offset) as u32,
             CR => 1,
             IMSC => s.imsc,
-            RIS | MIS => 0,
+            RIS => u32::from(s.due),
+            MIS => u32::from(s.due) & s.imsc,
             0xfe0..=0xffc => u32::from(ID[((offset - 0xfe0) / 4) as usize]),
             _ => 0,
         };
@@ -79,12 +143,26 @@ impl MmioDevice for Pl031 {
 
     fn write(&self, offset: u64, data: &[u8]) {
         let v = le_value(data) as u32;
-        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut s = self.lock();
         match offset {
-            LR => s.offset = i64::from(v) - self.now(),
-            MR => s.mr = v,
-            IMSC => s.imsc = v & 1,
-            ICR | CR => {}
+            LR => {
+                s.offset = i64::from(v) - self.now();
+                if s.armed {
+                    self.arm(&mut s);
+                }
+            }
+            MR => {
+                s.mr = v;
+                self.arm(&mut s);
+            }
+            IMSC => {
+                s.imsc = v & 1;
+                self.drive(&s);
+            }
+            ICR if v & 1 != 0 => {
+                s.due = false;
+                self.drive(&s);
+            }
             _ => {}
         }
     }
@@ -104,6 +182,45 @@ mod tests {
         rtc.write(LR, &1000u32.to_le_bytes());
         rtc.read(DR, &mut b);
         assert!((u32::from_le_bytes(b) as i64 - 1000).abs() <= 1);
+    }
+
+    /// As Linux's driver sets one: the match register, then the interrupt mask; its handler clears it.
+    #[test]
+    fn the_alarm_raises_the_interrupt_when_its_time_comes() {
+        let line = Arc::new(crate::irq::TestLine::default());
+        let rtc = Pl031::new(Arc::new(GuestClock::new()), line.clone());
+        let read = |reg| {
+            let mut b = [0u8; 4];
+            rtc.read(reg, &mut b);
+            u32::from_le_bytes(b)
+        };
+        let write = |reg, v: u32| rtc.write(reg, &v.to_le_bytes());
+        let until_due = || {
+            let start = std::time::Instant::now();
+            while read(RIS) == 0 {
+                assert!(start.elapsed() < Duration::from_secs(60), "the alarm didn't come");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        write(IMSC, 1);
+        write(MR, read(DR) - 1);
+        assert!(!rtc.lock().armed, "a time that has passed isn't waited for");
+        for _ in 0..2 {
+            let at = read(DR) + 1;
+            write(MR, at);
+            until_due();
+            assert!(read(DR) >= at);
+            assert_eq!((read(MIS), line.level()), (1, true));
+            write(IMSC, 0);
+            assert_eq!((read(RIS), read(MIS), line.level()), (1, 0, false), "masked");
+            write(IMSC, 1);
+            write(ICR, 1);
+            assert_eq!((read(RIS), line.level()), (0, false), "cleared");
+        }
+        // A new match replaces one that hasn't come.
+        write(MR, read(DR) + 1000);
+        write(MR, read(DR) + 1);
+        until_due();
     }
 
     /// The fake host time both the guest clock's backend and the RTC's wall read, in ns.

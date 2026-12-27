@@ -6,7 +6,7 @@ use std::sync::Arc;
 use emu_hvf::GuestRam;
 
 use super::queue::QueueConfig;
-use super::{Activation, Interrupt, VirtioDevice};
+use super::{Activation, Interrupt, VirtioDevice, queue_bit};
 
 pub const STATUS_ACKNOWLEDGE: u32 = 1;
 pub const STATUS_DRIVER: u32 = 2;
@@ -33,12 +33,15 @@ pub struct Core {
     pub queues: Vec<QueueRegs>,
     pub status: u32,
     pub activated: bool,
+    /// The driver reset a device that [`VirtioDevice::resumes_without_driver`] while it ran: the features and queues
+    /// it had. The device itself hasn't been told yet.
+    kept: Option<(u64, Vec<QueueRegs>)>,
 }
 
 impl Core {
     pub fn new(dev: Option<Box<dyn VirtioDevice>>) -> Core {
         let nq = dev.as_ref().map_or(0, |d| d.num_queues());
-        Core { dev, driver_features: 0, queues: vec![QueueRegs::default(); nq], status: 0, activated: false }
+        Core { dev, driver_features: 0, queues: vec![QueueRegs::default(); nq], status: 0, activated: false, kept: None }
     }
 
     /// The features offered: the device's and VERSION_1; none for an empty slot.
@@ -78,12 +81,24 @@ impl Core {
             new &= !STATUS_FEATURES_OK;
         }
         self.status = new | (self.status & (STATUS_ACKNOWLEDGE | STATUS_DRIVER));
+        if self.status & STATUS_FAILED != 0 {
+            self.forget();
+        }
         self.try_activate(mem, irq);
     }
 
     /// Device reset: the device forgets its queues, the transport its negotiation.
+    ///
+    /// A running device whose driver can't suspend keeps its own state for now, because this may be the guest
+    /// resuming: the kernel then negotiates again and sets DRIVER_OK without setting up a queue, and the device goes
+    /// on ([`Core::try_activate`]). A driver that starts or ends touches a queue first ([`Core::queue_mut`]), which
+    /// resets the device then. Either follows within microseconds.
     pub fn reset(&mut self) {
-        if let Some(d) = self.dev.as_mut() {
+        if self.activated && self.dev.as_ref().is_some_and(|d| d.resumes_without_driver()) {
+            self.kept = Some((self.driver_features, self.queues.clone()));
+        } else if self.kept.is_none()
+            && let Some(d) = self.dev.as_mut()
+        {
             d.reset();
         }
         self.status = 0;
@@ -92,6 +107,26 @@ impl Core {
         for q in &mut self.queues {
             *q = QueueRegs::default();
         }
+    }
+
+    /// Whether [`Core::reset`] put the device's own reset off.
+    pub fn keeps(&self) -> bool {
+        self.kept.is_some()
+    }
+
+    /// Resets the device now if [`Core::reset`] put that off: the driver isn't resuming. Whether it had.
+    pub fn forget(&mut self) -> bool {
+        let kept = self.kept.take().is_some();
+        if kept && let Some(d) = self.dev.as_mut() {
+            d.reset();
+        }
+        kept
+    }
+
+    /// Queue `sel`'s registers, for a driver that sets it up or takes it down.
+    pub fn queue_mut(&mut self, sel: usize) -> Option<&mut QueueRegs> {
+        self.forget();
+        self.queues.get_mut(sel)
     }
 
     /// The driver's notification of `queue`; ignored before DRIVER_OK.
@@ -106,6 +141,23 @@ impl Core {
     fn try_activate(&mut self, mem: &Arc<GuestRam>, irq: &Arc<Interrupt>) {
         if self.activated || self.status & STATUS_DRIVER_OK == 0 {
             return;
+        }
+        if let Some((features, queues)) = self.kept.take() {
+            if features == self.driver_features {
+                self.queues = queues;
+                self.activated = true;
+                // An interrupt from before the reset may have been acknowledged with it, and a kick lost.
+                irq.raise_queues(self.queues.iter().enumerate().filter(|(_, q)| q.ready).fold(0, |b, (i, _)| b | queue_bit(i)));
+                if let Some(d) = self.dev.as_mut() {
+                    for i in (0..self.queues.len()).filter(|&i| self.queues[i].ready) {
+                        d.notify(i as u16);
+                    }
+                }
+                return;
+            }
+            if let Some(d) = self.dev.as_mut() {
+                d.reset();
+            }
         }
         let feats = self.driver_features;
         let configs: Vec<Option<QueueConfig>> = self

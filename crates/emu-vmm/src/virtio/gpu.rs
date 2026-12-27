@@ -340,6 +340,9 @@ impl VirtioDevice for Gpu {
     fn reset(&mut self) {
         self.stop_worker();
     }
+    fn resumes_without_driver(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Default)]
