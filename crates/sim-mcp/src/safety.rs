@@ -15,7 +15,9 @@
 //! Confirmation is never granted by the server. A client that can be asked (MCP elicitation) is asked
 //! for every call, whatever the arguments say: an agent can write `confirm: true` as easily as
 //! anything else, so for such a client it counts for nothing. A client that can't be asked has to
-//! pass `confirm: true`, which its user is told to leave to a person to agree to.
+//! pass `confirm: true`, which its user is told to leave to a person to agree to. The one exception is a
+//! person's own, made ahead of time: whoever opened a broker session over the socket may have named tools that
+//! run unasked on that session's device (`preauthorized`, #5506).
 
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeSet, HashMap};
@@ -527,7 +529,7 @@ impl Safety {
             }
         }
         let known: Vec<Resolved> = resolved.iter().filter_map(|(_, r)| r.as_ref().ok().cloned()).collect();
-        let mut prepared = Prepared { args: changed, resolved: known };
+        let mut prepared = Prepared { args: changed, resolved: known, preauthorized: None };
         if !asks {
             return Verdict::Go(prepared);
         }
@@ -549,6 +551,12 @@ impl Safety {
             if all_ours {
                 return Verdict::Go(prepared);
             }
+        }
+        if sometimes.is_none()
+            && let Some(session) = preauthorized(&policy, tool, args, &resolved)
+        {
+            prepared.preauthorized = Some(session.to_owned());
+            return Verdict::Go(prepared);
         }
         // The pair an `unlink {link}` removes, by its members' names (the id alone says nothing).
         let pair = if tool == "unlink" { linked_members(backend, tool, args).unwrap_or_default() } else { Vec::new() };
@@ -674,12 +682,37 @@ pub struct Prepared {
     pub args: Option<Value>,
     /// The devices the call names, as they were before it ran.
     resolved: Vec<Resolved>,
+    /// The session whose opener preauthorized it, for the audit log.
+    pub(crate) preauthorized: Option<String>,
 }
 
 impl Prepared {
     pub fn args<'a>(&'a self, sent: &'a Value) -> &'a Value {
         self.args.as_ref().unwrap_or(sent)
     }
+}
+
+/// Whether a session's opener may preauthorize `tool`: one that always confirms, about the one device it
+/// must name, and that a session's token is served.
+pub fn may_preauthorize(tool: &str) -> bool {
+    CONFIRM.contains(&tool) && device_param(tool) == Some(true) && !crate::scope::is_fleet(tool)
+}
+
+/// The session whose opener named `tool` ahead of time, when the call is on that session's own device: named by
+/// its id as written, in the default device set, and resolved to that id. Anything else (another spelling, a
+/// device of the same name on the other platform) is asked about as ever, and so is a tool the server's policy
+/// asks to confirm.
+fn preauthorized<'a>(
+    policy: &'a ClientPolicy,
+    tool: &str,
+    args: &Value,
+    resolved: &[(String, Result<Resolved, String>)],
+) -> Option<&'a str> {
+    let grant = policy.preauthorized.as_ref().filter(|g| g.tools.contains(tool))?;
+    let own = policy.default_device.as_deref()?;
+    let [(query, Ok(device))] = resolved else { return None };
+    let on_its_own = query == own && device.udid == own && call_set(args).is_none();
+    (on_its_own && may_preauthorize(tool) && !policy.confirm_also.contains(tool)).then_some(&*grant.session)
 }
 
 /// What a client is asked to agree to.

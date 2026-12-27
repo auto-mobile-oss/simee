@@ -24,6 +24,11 @@
 //! (never from the caller's or the server's), narrowed again: so none can do more than that first one. They end with
 //! the session, or after their own `ttl_s`.
 //!
+//! `preauthorized` (#5506) names destructive tools whose confirmation the session's opener gives ahead of time. It is
+//! taken over the socket only, never over MCP, where the caller may be the agent the confirmation is there to stop. The
+//! grant is part of the token's rules: on the session's device alone, gone with the token. A later token has none
+//! unless it is asked for, again over the socket, and only one the first token has.
+//!
 //! The token's client can't heartbeat the session (it is served no session tools), so the server
 //! does for as long as it runs (`Keeper`): the session ends 2 minutes after the client's last call.
 
@@ -41,8 +46,8 @@ use sim_core::error_detail::coded;
 use crate::backend::Backend;
 use crate::http::{bearer, same};
 use crate::keeper::Keeper;
-use crate::policy::ClientPolicy;
-use crate::safety::Safety;
+use crate::policy::{ClientPolicy, Grant};
+use crate::safety::{Safety, may_preauthorize};
 use crate::server::Server;
 use crate::tools::{self, Toolsets};
 
@@ -91,12 +96,16 @@ pub struct Ask {
     pub tools_disabled: Vec<String>,
     /// Whether the reply carries the token itself beside its file.
     pub inline_token: bool,
+    /// Destructive tools to run on the session's device without a confirmation.
+    pub preauthorized: Vec<String>,
 }
 
 impl Ask {
     /// Reads `session_open`'s `mcp` object.
     pub fn parse(value: &Value) -> Result<Ask, String> {
-        let Value::Object(fields) = value else { return Err("`mcp` is an object: {toolsets?, tools_disabled?, inline_token?}".into()) };
+        let Value::Object(fields) = value else {
+            return Err("`mcp` is an object: {toolsets?, tools_disabled?, inline_token?, preauthorized?}".into());
+        };
         Ask::read(fields, "mcp.")
     }
 
@@ -122,10 +131,35 @@ impl Ask {
                     ask.tools_disabled = names;
                 }
                 "inline_token" => ask.inline_token = value.as_bool().ok_or_else(|| format!("`{at}inline_token` is true or false"))?,
-                other => return Err(format!("unknown key `{at}{other}` (choose from toolsets, tools_disabled, inline_token)")),
+                "preauthorized" => {
+                    let names = list("preauthorized")?;
+                    if let Some(name) = names.iter().find(|t| !may_preauthorize(t)) {
+                        let choices: Vec<&str> = crate::safety::CONFIRM.iter().copied().filter(|t| may_preauthorize(t)).collect();
+                        return Err(format!("`{at}preauthorized`: `{name}` can't be (choose from {})", choices.join(", ")));
+                    }
+                    ask.preauthorized = names;
+                }
+                other => {
+                    return Err(format!("unknown key `{at}{other}` (choose from toolsets, tools_disabled, inline_token, preauthorized)"));
+                }
             }
         }
         Ok(ask)
+    }
+
+    /// The grant asked for, within what `policy` (the server's, or the session's first token's) lets it be.
+    fn grant(&self, session: &str, policy: &ClientPolicy, first: Option<&ClientPolicy>) -> Result<Option<Grant>, String> {
+        let held = |t: &str| first.is_none_or(|p| p.preauthorized.as_ref().is_some_and(|g| g.tools.contains(t)));
+        for tool in &self.preauthorized {
+            if !held(tool) {
+                return Err(format!("`{tool}` wasn't preauthorized when session `{session}` was opened, so no later token can have it"));
+            }
+            if policy.confirm_also.contains(tool) {
+                return Err(format!("the server's policy asks to confirm `{tool}`, so it can't be preauthorized"));
+            }
+        }
+        let tools: std::collections::BTreeSet<String> = self.preauthorized.iter().cloned().collect();
+        Ok((!tools.is_empty()).then(|| Grant { session: session.to_owned(), tools }))
     }
 
     /// Takes from `policy` what isn't asked for; nothing here adds to it.
@@ -276,9 +310,11 @@ impl Scopes {
             return Err(format!("session id `{session}` can't name a token file"));
         }
         confinable(&base.default_policy(), device)?;
+        let grant = ask.grant(session, &base.default_policy(), None)?;
         let mut narrowed = Ok(());
         let safety = Arc::new(base.scoped(|p| {
             confine(p, device, owner);
+            p.preauthorized = grant;
             narrowed = ask.narrow(p);
         }));
         narrowed?;
@@ -342,7 +378,13 @@ impl Scopes {
             at => at.flatten(),
         };
         let mut narrowed = Ok(());
-        let safety = Arc::new(first.safety.scoped(|p| narrowed = ask.narrow(p)));
+        let had = first.safety.default_policy();
+        let grant = ask.grant(session, &had, Some(&had)).map_err(|e| coded("bad_request", e))?;
+        let safety = Arc::new(first.safety.scoped(|p| {
+            // The first token's grant isn't passed on: only what this ask names.
+            p.preauthorized = grant;
+            narrowed = ask.narrow(p);
+        }));
         narrowed?;
         let random = |bytes| sim_core::entropy::hex(bytes).map_err(|e| format!("no random token: {e}"));
         let token = random(32)?;
@@ -538,7 +580,7 @@ impl Scoping {
         let bad = |why: String| coded("bad_request", why);
         if let Some(extra) = tools::unknown_arguments("session_token", params) {
             return Err(bad(format!(
-                "`session_token` has no parameter `{extra}`; it takes session, toolsets, tools_disabled, ttl_s, inline_token"
+                "`session_token` has no parameter `{extra}`; it takes session, toolsets, tools_disabled, ttl_s, inline_token, preauthorized"
             )));
         }
         let session = params["session"]
@@ -550,10 +592,11 @@ impl Scoping {
                 Some(seconds.as_u64().filter(|s| *s > 0).ok_or_else(|| bad("`ttl_s` is a whole number of seconds, 1 or more".into()))?)
             }
         };
-        let asked = ["toolsets", "tools_disabled", "inline_token"].iter().filter(|k| !params[**k].is_null());
+        let asked = ["toolsets", "tools_disabled", "inline_token", "preauthorized"].iter().filter(|k| !params[**k].is_null());
         let ask = Ask::read(&asked.map(|k| ((*k).to_owned(), params[*k].clone())).collect(), "").map_err(bad)?;
         let dir = self.ready()?;
-        self.scopes.first(session)?;
+        let first = self.scopes.first(session)?;
+        self.usable(&first.safety.default_policy(), &ask).map_err(bad)?;
         call("session_heartbeat", &json!({"session": session}))?;
         let (scope, file) = self.scopes.narrow(session, &ask, ttl.map(Duration::from_secs), Some(dir))?;
         let (tools, dropped) = self.given(&scope, &ask)?;
@@ -563,6 +606,19 @@ impl Scoping {
             answer["ttl_s"] = json!(seconds);
         }
         Ok(answer)
+    }
+
+    /// Refuses a preauthorized tool that a token with the rules of `policy`, narrowed as `ask` says, couldn't call at all.
+    fn usable(&self, policy: &ClientPolicy, ask: &Ask) -> Result<(), String> {
+        let mut own = policy.clone();
+        ask.narrow(&mut own)?;
+        let served = crate::selection::listed(&own, &self.serves);
+        match ask.preauthorized.iter().find(|t| !served.contains(&t.as_str())) {
+            Some(tool) => Err(format!(
+                "`{tool}` can't be preauthorized: the token's own rules refuse it (the server's policy and tools, `toolsets` and `tools_disabled`)"
+            )),
+            None => Ok(()),
+        }
     }
 
     /// The tools `scope` is served, and those of the toolsets asked for that it isn't.
@@ -599,6 +655,9 @@ impl Scoping {
             Some(value) => Ask::parse(&value)?,
         };
         let dir = self.ready()?;
+        // Before a device is taken.
+        ask.grant("", &self.base.default_policy(), None)?;
+        self.usable(&self.base.default_policy(), &ask)?;
         let mut opened = call("session_open", &params)?;
         let minted = (|| {
             let session = opened["session"].as_str().ok_or("session_open answered no session")?;
@@ -650,7 +709,21 @@ impl McpFront for Scoping {
 }
 
 impl Backend for Scoping {
+    /// A call over MCP, whoever makes it: it can't preauthorize anything, since it may be an agent's.
     fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+        let asked = match method {
+            "session_open" => &params["mcp"]["preauthorized"],
+            "session_token" => &params["preauthorized"],
+            _ => &Value::Null,
+        };
+        if !asked.is_null() {
+            return Err(coded(
+                "bad_request",
+                format!(
+                    "`{method}`: `preauthorized` is taken over `simee serve`'s socket only, from whoever runs the agent, and never over MCP (docs/mcp-safety.md)"
+                ),
+            ));
+        }
         McpFront::call(self, method, params, &mut |method, params| self.inner.call(method, params))
     }
 

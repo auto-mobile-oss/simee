@@ -371,7 +371,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "artifacts" if method == "session_open" => Obj,
         "session" if matches!(method, "session_close" | "session_heartbeat" | "session_token") => Str,
         // session_token (#5506): what narrows the session's first token, and how long the new one lasts.
-        "toolsets" | "tools_disabled" if method == "session_token" => Strings,
+        "toolsets" | "tools_disabled" | "preauthorized" if method == "session_token" => Strings,
         "ttl_s" if method == "session_token" => Int,
         "inline_token" if method == "session_token" => Bool,
         "all" if method == "sessions" => Bool,

@@ -63,6 +63,16 @@ pub struct ClientPolicy {
     pub default_device: Option<String>,
     /// The lease owner its calls on that device carry (the session's), when they name none.
     pub owner: Option<String>,
+    /// Destructive tools that run without a confirmation, on `default_device` alone. Set only for a session-scoped
+    /// token whose session was opened with them over the socket ([`crate::scope`]); a policy file has no key for it.
+    pub preauthorized: Option<Grant>,
+}
+
+/// What a session's opener agreed to ahead of time (#5506).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grant {
+    pub session: String,
+    pub tools: BTreeSet<String>,
 }
 
 impl Default for ClientPolicy {
@@ -76,6 +86,7 @@ impl Default for ClientPolicy {
             tools_disabled: BTreeSet::new(),
             default_device: None,
             owner: None,
+            preauthorized: None,
         }
     }
 }

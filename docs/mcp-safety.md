@@ -239,6 +239,24 @@ after `ttl_s` seconds of the host being awake, and then gets `401` with `code: "
 session was opened: over the socket (`simee session-token`) or by an MCP client with the server's own token. A session's token is never served
 `session_token`, and a client limited to some devices gets one only for a session on a device it may touch.
 
+**Tools preauthorized for the session (#5506).** An unattended run that clears an app's data between tests has nobody to ask.
+Whoever opens the session can agree ahead of time: `session_open {mcp: {preauthorized: ["clear_container", "uninstall", "kill"]}}`
+over `simee serve`'s socket. Nothing is preauthorized by default. The named tools then run without a confirmation, and:
+
+- only on **that session's own device**, named by its id or left out. A call on another device is refused as ever, and one that
+  could mean another (a `set`, or a device of the same name on the other platform) is asked about;
+- only for **tokens that carry the grant**. A later token has none unless `session_token {preauthorized}` names it, and only
+  one the session was opened with;
+- **never at an agent's word**: over MCP `preauthorized` is refused, whatever the client's token. An agent that can run commands on
+  the host as you can also reach the socket: keep it from that;
+- not for a tool the token's own rules refuse (the server's policy and tools, the ask's `toolsets` and `tools_disabled`): naming one
+  refuses the open, before a device is taken;
+- not for a tool the server's policy lists in `confirm`, one that destroys more for some arguments than the confirmation
+  names, or a tool that acts on the host or the fleet;
+- until the **session ends**, when its tokens do.
+
+Every other tool confirms as before. Each preauthorized call has `preauthorized: {session, tool}` in the audit log. A policy file has no key for this.
+
 Not yet: no CLI flag for the toolsets' default.
 
 Over stdio there is no token: `simee mcp --session <id>` binds the whole server to one open session, with
@@ -310,6 +328,7 @@ test and smoke runs, so their calls stay out of the user's own log. One call's l
 | `duration_ms` | How long the server took, including a wait for the person's answer in the earlier revisions' flow |
 | `detail` | Why it was refused or failed, shortened |
 | `admission` | The verdict a boot came back with |
+| `preauthorized` | `{session, tool}` when the call ran without a confirmation because the session's opener had named the tool |
 
 A task (a `boot` for a client with the tasks extension) is logged when it ends, as it ended. A call
 for a tool that doesn't exist is logged as refused with the name the client gave.

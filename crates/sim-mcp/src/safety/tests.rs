@@ -1347,3 +1347,63 @@ fn a_session_token_is_judged_by_its_sessions_device() {
     let (read_only, _) = guarded(r#"{"default": {"read_only": true}}"#);
     assert!(read_only.call("session_token", &json!({"session": "a"})).expect_err("a token acts").starts_with(REFUSED));
 }
+
+/// #5506: the grant is for the session's device as written and as resolved, and gives way to the server's policy.
+#[test]
+fn a_preauthorized_call_is_on_the_sessions_very_device() {
+    /// `Pixel` is an AVD, and also the name of a simulator.
+    struct Twins;
+    impl Backend for Twins {
+        fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+            let ios = params["platform"] == "ios";
+            match (method, params["device"].as_str()) {
+                ("info", Some("Pixel")) if ios => Ok(json!({"device": {"udid": "U-SIM", "name": "Pixel", "state": "Booted"}})),
+                ("info", Some("Pixel" | "emulator-5554" | "booted")) => {
+                    Ok(json!({"device": {"udid": "Pixel", "name": "Pixel", "state": "Booted"}}))
+                }
+                ("info", _) => Err("no device matches".into()),
+                other => Err(format!("unexpected {other:?}")),
+            }
+        }
+    }
+    let with = |change: fn(&mut ClientPolicy)| {
+        Safety::default().scoped(|p| {
+            crate::scope::confine(p, "Pixel", "session:s-1");
+            p.preauthorized = Some(crate::policy::Grant {
+                session: "s-1".into(),
+                tools: ["clear_container".to_owned(), "network_replay".to_owned()].into(),
+            });
+            change(p);
+        })
+    };
+    let safety = with(|_| ());
+    let check = |safety: &Safety, tool: &str, args: Value| safety.check(&Twins, "agent", tool, &args);
+    match check(&safety, "clear_container", json!({"device": "Pixel", "bundle_id": "a", "confirm": true})) {
+        Verdict::Go(prepared) => {
+            assert_eq!(prepared.preauthorized.as_deref(), Some("s-1"));
+            assert_eq!(prepared.args, Some(json!({"device": "Pixel", "bundle_id": "a"})), "the client's `confirm` never counts");
+        }
+        _ => panic!("preauthorized"),
+    }
+    for args in [
+        json!({"device": "Pixel", "platform": "ios"}),
+        json!({"device": "emulator-5554"}),
+        json!({"device": "booted"}),
+        json!({}),
+        json!({"device": "Pixel", "set": "/other"}),
+        json!({"device": ["Pixel"]}),
+    ] {
+        assert!(!matches!(check(&safety, "clear_container", args.clone()), Verdict::Go(_)), "{args}");
+    }
+    assert!(matches!(check(&safety, "uninstall", json!({"device": "Pixel"})), Verdict::Confirm(..)), "not named");
+    // The server's own rules come first.
+    let asks = with(|p| {
+        let _ = p.confirm_also.insert("clear_container".into());
+    });
+    assert!(matches!(check(&asks, "clear_container", json!({"device": "Pixel"})), Verdict::Confirm(..)));
+    let reads = with(|p| p.read_only = true);
+    assert!(matches!(check(&reads, "clear_container", json!({"device": "Pixel"})), Verdict::Refuse(_)));
+    // A grant with no session device behind it is none.
+    let loose = with(|p| p.default_device = None);
+    assert!(!matches!(check(&loose, "clear_container", json!({"device": "Pixel"})), Verdict::Go(_)));
+}

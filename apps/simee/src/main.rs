@@ -1509,6 +1509,9 @@ enum Cmd {
         /// End it after this many seconds, if the session lasts that long.
         #[arg(long)]
         ttl_s: Option<u64>,
+        /// Tools the session was opened with preauthorized that this token keeps (comma-separated; default: none).
+        #[arg(long, value_delimiter = ',')]
+        preauthorized: Option<Vec<String>>,
     },
     /// Reset a broker session's device and release its lease.
     SessionClose { session: String },
@@ -5339,8 +5342,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 )?)?
             )?
         }
-        Cmd::SessionToken { session, toolsets, tools_disabled, ttl_s } => {
-            let params = json!({"session": session, "toolsets": toolsets, "tools_disabled": tools_disabled, "ttl_s": ttl_s});
+        Cmd::SessionToken { session, toolsets, tools_disabled, ttl_s, preauthorized } => {
+            let params = json!({"session": session, "toolsets": toolsets, "tools_disabled": tools_disabled, "ttl_s": ttl_s,
+                "preauthorized": preauthorized});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("session_token", params)?)?)?
         }
         Cmd::SessionClose { session } => {

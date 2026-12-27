@@ -350,3 +350,76 @@ fn a_token_with_a_ttl_ends_before_its_session_and_says_so() {
     let refused = scopes.narrow("s-1", &Ask::default(), Some(Duration::MAX), None).expect_err("too long");
     assert!(refused.starts_with("bad_request: "), "{refused}");
 }
+
+/// #5506: the audit log names the grant on each preauthorized call, and never a token.
+#[test]
+fn the_audit_log_names_the_grant() {
+    let scratch = Scratch::new("grant-audit");
+    let log_path = scratch.0.join("audit.log");
+    let log = crate::audit::AuditLog::open(crate::audit::Config::new(log_path.clone())).expect("audit log");
+    let confirms = crate::policy::Policy::default().with_default(|p| {
+        let _ = p.confirm_also.insert("kill".into());
+    });
+    let base = Safety::new(confirms, Some(log));
+    let scopes = Scopes::default();
+    let refused = scopes.mint(target("s-1", "phone"), &ask(json!({"preauthorized": ["kill"]})), &base, None).expect_err("the policy asks");
+    assert!(refused.contains("policy asks to confirm `kill`"), "{refused}");
+    let (scope, _) = scopes.mint(target("s-1", "phone"), &ask(json!({"preauthorized": ["clear_container"]})), &base, None).expect("mint");
+    let fake = Arc::new(Fake::with_devices());
+    fake.answer("info", Ok(json!({"device": {"udid": "phone", "name": "phone", "state": "Booted"}})));
+    let (tx, rx) = channel::<String>();
+    let tx = Mutex::new(tx);
+    let sink: crate::tasks::Sink = Arc::new(move |line| drop(lock(&tx).send(line)));
+    let server = Server::with_safety(fake.clone(), sink, Timing::default(), Toolsets::all(), scope.safety().clone());
+    for tool in ["clear_container", "uninstall", "screenshot"] {
+        let params = json!({"name": tool, "arguments": {"bundle_id": "a"}, "_meta": {META_VERSION: MODERN, META_CLIENT_CAPS: {}}});
+        server.handle_line(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}).to_string());
+        rx.recv_timeout(Duration::from_secs(10)).expect("a reply");
+    }
+    assert_eq!((fake.called("clear_container").len(), fake.called("uninstall").len()), (1, 0));
+    let log = std::fs::read_to_string(&log_path).expect("audit log");
+    let lines: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).expect("json")).collect();
+    let grant = |tool: &str| lines.iter().find(|l| l["tool"] == tool).expect("logged")["preauthorized"].clone();
+    assert_eq!(grant("clear_container"), json!({"session": "s-1", "tool": "clear_container"}));
+    assert!(grant("uninstall").is_null() && grant("screenshot").is_null());
+    assert!(!log.contains(scope.token()));
+}
+
+/// #5506: the server's policy and tools bound what a session's opener can agree to.
+#[test]
+fn a_tool_the_servers_policy_refuses_cant_be_preauthorized() {
+    let open = |change: fn(&mut ClientPolicy), serves: Toolsets| {
+        let scratch = Scratch::new("grant-policy");
+        let fake = Arc::new(Fake::with_devices());
+        fake.answer("session_open", Ok(json!({"session": "s-1", "device": "phone", "owner": "session:s-1"})));
+        let scoping = Scoping {
+            inner: fake.clone(),
+            scopes: Arc::new(Scopes::default()),
+            base: Arc::new(Safety::default().scoped(change)),
+            serves,
+            url: "http://127.0.0.1:1/mcp".into(),
+            dir: Some(scratch.0.join("tokens")),
+            authenticated: true,
+            keeper: Keeper::new(fake.clone(), Duration::from_secs(60)),
+        };
+        let params = json!({"requirements": {}, "mcp": {"preauthorized": ["clear_container"]}});
+        let opened = McpFront::call(&scoping, "session_open", &params, &mut |m, p| fake.call(m, p));
+        assert_eq!(opened.is_err(), fake.called("session_open").is_empty(), "a refusal takes no device: {opened:?}");
+        opened
+    };
+    assert!(open(|_| (), Toolsets::all()).is_ok());
+    let refusals = [
+        open(|p| p.read_only = true, Toolsets::all()),
+        open(|p| p.toolsets = Some(Toolsets::parse("host").expect("a toolset")), Toolsets::all()),
+        open(|_| (), Toolsets::parse("host").expect("a toolset")),
+        open(
+            |p| {
+                let _ = p.confirm_also.insert("clear_container".into());
+            },
+            Toolsets::all(),
+        ),
+    ];
+    for refused in refusals {
+        assert!(refused.expect_err("refused").contains("can't be preauthorized"));
+    }
+}
