@@ -32,11 +32,15 @@ pub const LONG_RUNNING: &[&str] = &[
     // Draws every frame of a clip in software and encodes them (#3605).
     "demo_render",
     // Starts host ART processes (or Gradle) over a module's tests, each allowed up to `timeout_s` (900 by default), and installs the pinned runtime on the first call (#4486).
+    "host_app",
     "host_test",
     // Runs a project's own build, up to `timeout_s` (1200 by default) (#4784).
     "build_app",
     // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).
     "car_start",
+    // Creates and boots a pool's devices, erases or deletes others (#2466).
+    "pool_run",
+    "pool_drain",
     // Boots a device when none matching is running (#3434).
     "session_open",
     // Resets the device, and on iOS waits up to 25 s for a crash report when the session captures them (#4283).

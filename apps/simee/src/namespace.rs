@@ -93,6 +93,19 @@ pub fn rerun(name: &str, derived: &ns::Derived) -> Result<std::convert::Infallib
     rerun_with(vars, "in the namespace")
 }
 
+/// `--state-dir`: runs this command again with `SIMEE_STATE_DIR` set to `dir`, made absolute, unless
+/// it already is. Refused in a namespace, whose own state directory and socket it would split.
+pub fn enter_state_dir(dir: &Path, namespace: Option<&str>) -> Result<()> {
+    if let Some(name) = namespace {
+        anyhow::bail!("--state-dir and the namespace `{name}` (--namespace or SIMEE_NAMESPACE) both name a state directory: use one");
+    }
+    let dir = std::path::absolute(dir).with_context(|| format!("--state-dir {}", dir.display()))?;
+    if std::env::var_os("SIMEE_STATE_DIR").is_some_and(|v| v == *dir.as_os_str()) {
+        return Ok(());
+    }
+    match rerun_with(vec![("SIMEE_STATE_DIR", dir.into())], "with --state-dir")? {}
+}
+
 /// Runs this command again with `vars` set; `why` ends the error's "re-running simee". Never
 /// returns on unix; elsewhere it ends with the child's exit code.
 pub fn rerun_with(vars: Vec<(&'static str, OsString)>, why: &str) -> Result<std::convert::Infallible> {

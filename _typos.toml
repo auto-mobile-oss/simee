@@ -53,6 +53,8 @@ extend-exclude = [
   # name misspelled keys on purpose): both projects must run the same bytes.
   "crates/sim-prototype/contract/",
   "crates/sim-prototype/testdata/prototype-spec/",
+  # The script AutoMobile builds for its prototype web page, minified (#2533).
+  "crates/sim-prototype/src/web_page/page.js",
   # The doc comments the prototype model generator writes into the imported Android and iOS sources
   # below, in upstream's spelling (#4056).
   "xtask/src/prototype_models/selection.rs",

@@ -31,7 +31,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** Bounded window/resource budget for concurrently shown prototypes. */
 const val MAX_CONCURRENT_PROTOTYPES = 4
@@ -183,12 +185,13 @@ class PrototypeController(
   /** Decides whether a non-default display can host the prototype; the default always can. */
   private val displays: PrototypeDisplayProvider = PrototypeDisplayProvider { true },
   /**
-   * Drops every uploaded asset when the last surface ends: dismissal or abandonment, unbind,
-   * destroy, a dismiss-all with nothing showing, and the last client disconnecting (even with
-   * nothing showing, since assets are uploaded before the prototype that uses them). Not called for
-   * a show replacement or a temporary lock-screen hide.
+   * Marks every asset uploaded so far when the last surface ends; the release it returns drops
+   * them once the dismissed windows are gone, and never what was uploaded since. The last surface
+   * ends by dismissal or abandonment, unbind, destroy, a dismiss-all with nothing showing, and the
+   * last client disconnecting (even with nothing showing, since assets are uploaded before the
+   * prototype that uses them). Not called for a show replacement or a temporary lock-screen hide.
    */
-  private val clearAssets: () -> Unit = {},
+  private val retireAssets: () -> PrototypeAssetRelease = { PrototypeAssetRelease {} },
   /** Whether the asset store holds [id]; `show` reports referenced ids that fail. */
   private val hasAsset: (String) -> Boolean = { true },
   /** Decoded-image cache the rendered prototype draws `image` nodes from. */
@@ -977,20 +980,43 @@ class PrototypeController(
 
   /** Asset cleanup is ancillary: it must never suppress a dismissal, event or lifecycle step. */
   private fun releaseAssets() {
+    // Now, before the caller answers: what a host uploads after that belongs to its next prototype.
+    val release =
+      try {
+        retireAssets()
+      } catch (error: Exception) {
+        Log.w("PrototypeController", "Prototype asset cleanup failed", error)
+        return
+      }
     exitResources.whenIdle {
       // Cleanup survives service cancellation, on the same worker dispatcher as requests.
       assetCleanupScope.launch {
         mutex.withLock {
-          if (surfaces.isEmpty()) {
-            try {
-              clearAssets()
-            } catch (error: Exception) {
-              Log.w("PrototypeController", "Prototype asset cleanup failed", error)
-            }
+          try {
+            // A prototype shown since may name files from before the dismissal; it keeps those.
+            val inUse = surfaces.values.flatMapTo(HashSet()) { specStrings(it.runtime) }
+            // A stopped service has no next prototype, so whatever arrived meanwhile goes too.
+            (if (destroyed) retireAssets() else release).drop(inUse)
+          } catch (error: Exception) {
+            Log.w("PrototypeController", "Prototype asset cleanup failed", error)
           }
         }
       }
     }
+  }
+
+  /** Every string in the shown spec: a superset of the asset ids it can name, media included. */
+  private fun specStrings(runtime: PrototypeRuntime): Set<String> {
+    val strings = HashSet<String>()
+    fun visit(element: JsonElement) {
+      when (element) {
+        is JsonPrimitive -> if (element.isString) strings += element.content
+        is JsonArray -> element.forEach(::visit)
+        is JsonObject -> element.values.forEach(::visit)
+      }
+    }
+    visit(json.encodeToJsonElement(PrototypeSpec.serializer(), runtime.current.spec))
+    return strings
   }
 
   internal suspend fun interact(runtime: PrototypeRuntime, interaction: PrototypeInteraction) =
@@ -1604,6 +1630,6 @@ class PrototypeController(
     surfaces = remaining
     foreground.release()
     if (selected.isNotEmpty() && remaining.isEmpty()) notifyDetached()
-    releaseAssets()
+    if (remaining.isEmpty()) releaseAssets()
   }
 }
