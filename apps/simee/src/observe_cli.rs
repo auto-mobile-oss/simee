@@ -271,7 +271,8 @@ pub struct SystemAlertPolicyArgs {
     /// Set the policy: `off` (clears it), `report`, `allow`, `deny` or `allow_once`. Without it, reads it.
     #[arg(long)]
     pub mode: Option<String>,
-    /// Buttons to press by alert text, a JSON list: `[{"text_contains":"location","button":"Don't allow"}]`.
+    /// Buttons to press by alert text, a JSON list: `[{"text_contains":"location","button":"Don't allow"}]`;
+    /// `"leave":true` instead of `button` leaves that alert showing.
     #[arg(long = "match")]
     pub matches: Option<String>,
 }

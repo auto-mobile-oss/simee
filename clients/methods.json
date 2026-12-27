@@ -7034,9 +7034,17 @@
     },
     {
       "deprecated": null,
-      "description": "Two-finger pinch about pixel (x, y) (default: screen center) from distance_start to distance_end apart (or scale times the start; direction picks defaults), turning rotation_degrees (-360 to 360) along an arc, over duration_ms (1-10000, default 300)",
+      "description": "Two-finger pinch about pixel (x, y) (or coordinate_space, as tap's; default: screen center) from distance_start to distance_end pixels apart (or scale times the start; direction picks defaults), turning rotation_degrees (-360 to 360) along an arc, over duration_ms (1-10000, default 300)",
       "input_schema": {
         "properties": {
+          "coordinate_space": {
+            "enum": [
+              "absolute",
+              "normalized",
+              "percent"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -7118,7 +7126,7 @@
         "type": "object"
       },
       "name": "pinch",
-      "parameters": "device, x?, y?, direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+      "parameters": "device, x?, y?, coordinate_space?(absolute|normalized|percent), direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -7126,7 +7134,7 @@
     },
     {
       "deprecated": null,
-      "description": "2-5 fingers (default 2) in a row about (x, y) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction",
+      "description": "2-5 fingers (default 2) in a row about (x, y) (pixels, or coordinate_space, as tap's) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction. finger_spacing and distance are always pixels",
       "input_schema": {
         "properties": {
           "action": {
@@ -7134,6 +7142,14 @@
               "tap",
               "long_press",
               "swipe"
+            ],
+            "type": "string"
+          },
+          "coordinate_space": {
+            "enum": [
+              "absolute",
+              "normalized",
+              "percent"
             ],
             "type": "string"
           },
@@ -7218,7 +7234,7 @@
         "type": "object"
       },
       "name": "multi_touch",
-      "parameters": "device, action(tap|long_press|swipe), x?, y?, fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+      "parameters": "device, action(tap|long_press|swipe), x?, y?, coordinate_space?(absolute|normalized|percent), fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -7226,9 +7242,17 @@
     },
     {
       "deprecated": null,
-      "description": "One finger along points [{x, y, duration_ms?}] (2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000)",
+      "description": "One finger along points [{x, y, duration_ms?}] (pixels, or coordinate_space, as tap's; 2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000)",
       "input_schema": {
         "properties": {
+          "coordinate_space": {
+            "enum": [
+              "absolute",
+              "normalized",
+              "percent"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -7293,7 +7317,7 @@
         "type": "object"
       },
       "name": "drag_path",
-      "parameters": "device, points, hold_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+      "parameters": "device, points, coordinate_space?(absolute|normalized|percent), hold_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -7301,9 +7325,17 @@
     },
     {
       "deprecated": null,
-      "description": "Press `from` for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to `to` over duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. Each end is {x, y} or a selector, as tap's (both on one screen; looked for search_ms). iOS icon_drags: true first lets home-screen icons drag (iOS 27.2 SpringBoard pauses them; a shim in SpringBoard clears that, restarting SpringBoard once, until false or shutdown)",
+      "description": "Press `from` for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to `to` over duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. Each end is {x, y} (pixels, or coordinate_space, as tap's) or a selector, as tap's (both on one screen; looked for search_ms). iOS icon_drags: true first lets home-screen icons drag (iOS 27.2 SpringBoard pauses them; a shim in SpringBoard clears that, restarting SpringBoard once, until false or shutdown)",
       "input_schema": {
         "properties": {
+          "coordinate_space": {
+            "enum": [
+              "absolute",
+              "normalized",
+              "percent"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -7381,7 +7413,7 @@
         "type": "object"
       },
       "name": "drag_and_drop",
-      "parameters": "device, from, to, search_ms?, hold_ms?, duration_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
+      "parameters": "device, from, to, coordinate_space?(absolute|normalized|percent), search_ms?, hold_ms?, duration_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
       "platforms": [
         "Android",
         "iOS"
@@ -14590,7 +14622,7 @@
     },
     {
       "deprecated": null,
-      "description": "The device's opt-in answer to system alerts (#4471), off until set, applied before and after each `act`, `tap`, `swipe`, `type`, `key`, `button`, `drag_and_drop`, `drag_path`, `pinch` and `multi_touch` (and plan step) of the device, as AutoMobile's SystemAlertPolicy is. Without mode it reads the policy: {mode, match}. With mode it sets it whole (off clears it): report only says what is showing, allow presses the first allow button, deny the first deny one, allow_once a one-time grant where the alert offers one, else allow. A mode answers an OS permission prompt only (permission, location); an ANR, a crash or an app's own dialog is answered only by a match entry: a list of {text_contains?, button}, the button to press (a label, matched whole, ignoring case, so any language) on an alert whose title or message contains the text (any alert without it); a match entry wins over the mode, and an ANR of a system process is still only ever answered with Wait. Each action's alerts: up to 3 answered, each once two reads 250 ms apart (8 at most) agree on its text and buttons' places, and one still showing after its answer is left; the action's result says what was answered or left in system_alerts {mode, before, after}, each {answered, warnings, reads}, and a read or press that fails is a warning, never a failure of the action. The policy is kept in the memory of the process serving the API and ends with it (a CLI call run in-process, with no `simee serve` to forward to, doesn't outlast itself: pass `system_alerts` on the action instead); `system_alerts` on a call overrides it for that call. No backend of its own: the reads and presses take the action's `backend`",
+      "description": "The device's opt-in answer to system alerts (#4471), off until set, applied before and after each `act`, `tap`, `swipe`, `type`, `key`, `button`, `drag_and_drop`, `drag_path`, `pinch` and `multi_touch` (and plan step) of the device, as AutoMobile's SystemAlertPolicy is. Without mode it reads the policy: {mode, match}. With mode it sets it whole (off clears it): report only says what is showing, allow presses the first allow button, deny the first deny one, allow_once a one-time grant where the alert offers one, else allow. A mode answers an OS permission prompt only (permission, location); an ANR, a crash or an app's own dialog is answered only by a match entry: a list of {text_contains?, button}, the button to press (a label, matched whole, ignoring case, so any language) on an alert whose title or message contains the text (any alert without it), or {text_contains?, leave: true}, which leaves that alert showing for a test of the undecided state while the mode answers the others: a phase that ends on it says left: true and alert {kind, title, message}, with no warning; a match entry wins over the mode, and an ANR of a system process is still only ever answered with Wait. Each action's alerts: up to 3 answered, each once two reads 250 ms apart (8 at most) agree on its text and buttons' places, and one still showing after its answer is left; the action's result says what was answered or left in system_alerts {mode, before, after}, each {answered, warnings, reads}, and a read or press that fails is a warning, never a failure of the action. The policy is kept in the memory of the process serving the API and ends with it (a CLI call run in-process, with no `simee serve` to forward to, doesn't outlast itself: pass `system_alerts` on the action instead); `system_alerts` on a call overrides it for that call. No backend of its own: the reads and presses take the action's `backend`",
       "input_schema": {
         "properties": {
           "device": {
