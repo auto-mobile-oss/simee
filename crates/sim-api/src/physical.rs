@@ -228,6 +228,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     // Reads clip files on the host; no device (#3605).
     "demo_list",
     "demo_render",
+    "requirement_resolve",
     "session_open",
     "session_close",
     "session_heartbeat",
@@ -635,6 +636,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "demo_list",
     "build_app",
     "demo_render",
+    "requirement_resolve",
     "session_open",
     "session_close",
     "session_heartbeat",

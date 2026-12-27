@@ -350,7 +350,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "park" if method == "pool_set" => Bool,
         // session_open, session_close, session_heartbeat, sessions (#3434): the requirement, a one-shot client and
         // its idle window (#5119), a session's id, closed ones too.
-        "requirements" if method == "session_open" => Obj,
+        "requirements" if matches!(method, "session_open" | "requirement_resolve") => Obj,
         "one_shot" if method == "session_open" => Bool,
         "idle_s" if method == "session_open" => Int,
         // session_open's scoped MCP endpoint (#4282): {toolsets?, tools_disabled?, inline_token?}, served by `simee mcp --http`.

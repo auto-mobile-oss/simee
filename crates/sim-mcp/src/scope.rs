@@ -60,6 +60,7 @@ pub fn is_fleet(tool: &str) -> bool {
         "devices_usage",
         "runtimes",
         "admission_check",
+        "requirement_resolve",
         "device_lease",
         "unlink",
     ];

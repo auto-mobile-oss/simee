@@ -29,6 +29,7 @@
     {"method": "reclaim", "phase": "read", "params": {"platform": "{plat}", "created_by": "e2e", "dry_run": true}, "timeout": 300},
     {"method": "storage_mark", "phase": "read", "params": {"items": ["{device}"], "keep": true, "platform": "{plat}"}, "after": [{"method": "storage_mark", "params": {"items": ["{device}"], "keep": false, "platform": "{plat}"}}]},
     {"method": "admission_check", "phase": "read", "params": {"platform": "{plat}"}},
+    {"method": "requirement_resolve", "phase": "read", "params": {"requirements": {"platform": "{plat}"}}},
     {"method": "farm_status", "phase": "read"},
     {"method": "ready", "phase": "read"},
     {"method": "farm_ceiling", "phase": "read", "params": {}},
