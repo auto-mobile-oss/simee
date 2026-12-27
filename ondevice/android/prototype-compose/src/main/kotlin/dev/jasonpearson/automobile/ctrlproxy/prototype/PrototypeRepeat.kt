@@ -858,7 +858,8 @@ private fun PrototypeNode.bound(instance: RepeatInstance): PrototypeNode {
         shared = shared,
         visibleWhen = visibleWhen,
       )
-    // Contract only (#14309): no renderer draws a map yet.
+    // The markers' own placeholders stay for the marker rows (PrototypeMapTap, #4098); a marker
+    // alias that repeats this row's name shadows it.
     is PrototypeMapNode ->
       copy(
         semantics = semantics,
@@ -867,6 +868,12 @@ private fun PrototypeNode.bound(instance: RepeatInstance): PrototypeNode {
         styleWhen = styleWhen,
         shared = shared,
         visibleWhen = visibleWhen,
+        camera = camera?.boundText("data", instance),
+        markers = markers?.boundText("path", instance),
+        polylines = polylines?.map { it.boundText("path", instance) },
+        onMarkerTap =
+          if (markers?.get("as") == JsonPrimitive(instance.alias)) onMarkerTap
+          else onMarkerTap?.map { it.bound(instance) },
       )
     is PrototypeWebViewNode ->
       copy(
@@ -1018,6 +1025,12 @@ private fun RepeatInstance.platformArgument(
       else -> value
     }
   return JsonObject(binding + ("value" to bind(literal)))
+}
+
+/** This object with the text at [key] interpolated; anything else there stays. */
+private fun JsonObject.boundText(key: String, instance: RepeatInstance): JsonObject {
+  val text = (this[key] as? JsonPrimitive)?.takeIf { it.isString } ?: return this
+  return JsonObject(this + (key to JsonPrimitive(instance.interpolate(text.content))))
 }
 
 private fun PrototypeAction.bound(instance: RepeatInstance): PrototypeAction =
@@ -1243,3 +1256,52 @@ private fun shieldPrototypeRowScalar(scalar: PrototypeScalar): PrototypeScalar =
   else scalar
 
 internal fun unshieldPrototypeRowText(text: String): String = text.replace("{$ROW_SHIELD", "{")
+
+/**
+ * A data row bound to its repeat alias outside a repeat, for what a row owns beyond its place in
+ * the tree: a map marker's fields and the actions its tap runs (#4098). [source] is the row as
+ * `/data` holds it; [item] its scalar members.
+ */
+internal class PrototypeRowBinding(
+  alias: String,
+  item: Map<String, PrototypeScalar>,
+  index: Int,
+  source: JsonObject = JsonObject(item.mapValues { EmitContextResolver.scalar(it.value) }),
+) {
+  private val instance = RepeatInstance(alias, item, index, source)
+
+  /** [text] with `{alias.field}` and `{index}` replaced; an unknown field stays as written. */
+  fun interpolate(text: String): String = instance.interpolate(text)
+
+  /**
+   * [actions] with the same replacements in every field a repeat row binds, and in the literal
+   * strings of an emit's context, which a repeat leaves alone and iOS binds for a marker.
+   */
+  fun actions(actions: List<PrototypeAction>): List<PrototypeAction> = actions.map {
+    emitLiterals(it).bound(instance)
+  }
+
+  private fun emitLiterals(action: PrototypeAction): PrototypeAction =
+    when (action) {
+      is PrototypeEmitAction ->
+        action.copy(context = action.context?.mapValues { literal(it.value) })
+      is PrototypeStartTimerAction -> action.copy(actions = action.actions.map(::emitLiterals))
+      is PrototypeRequestAction ->
+        action.copy(
+          onSuccess = action.onSuccess?.map(::emitLiterals),
+          onError = action.onError?.map(::emitLiterals),
+        )
+      is PrototypePlatformAction ->
+        action.copy(
+          onSuccess = action.onSuccess?.map(::emitLiterals),
+          onError = action.onError?.map(::emitLiterals),
+        )
+      else -> action
+    }
+
+  private fun literal(binding: JsonObject): JsonObject {
+    val text = (binding["value"] as? JsonPrimitive)?.takeIf { it.isString } ?: return binding
+    val value = EmitContextResolver.scalar(instance.interpolateTyped(text.content))
+    return JsonObject(binding + ("value" to value))
+  }
+}

@@ -15,6 +15,7 @@ class ProtoViewerCapabilitiesTest {
     private lateinit var locationSpec: String
     private lateinit var biometricSpec: String
     private lateinit var permissionsSpec: String
+    private lateinit var mapSpec: String
 
     @JvmStatic
     @BeforeClass
@@ -32,6 +33,11 @@ class ProtoViewerCapabilitiesTest {
       permissionsSpec =
         generateSequence(File(System.getProperty("user.dir") ?: ".").absoluteFile) { it.parentFile }
           .map { File(it, "test/fixtures/prototype-spec/valid/platform-permissions-request.json") }
+          .first { it.isFile }
+          .readText()
+      mapSpec =
+        generateSequence(File(System.getProperty("user.dir") ?: ".").absoluteFile) { it.parentFile }
+          .map { File(it, "test/fixtures/prototype-spec/valid/map-node.json") }
           .first { it.isFile }
           .readText()
       Fixtures.spec
@@ -113,5 +119,40 @@ class ProtoViewerCapabilitiesTest {
     assertEquals(42L, about.versionCode)
     assertEquals("test", about.versionName)
     assertTrue("prototype_platform_location_v1" in about.capabilities)
+  }
+
+  private val mapCapabilities =
+    setOf("prototype_platform_map_v1", "prototype_platform_map_maplibre_v1")
+
+  private fun mapSpec(backend: String): String =
+    mapSpec.replace("\"type\": \"map\"", "\"type\": \"map\", \"backend\": \"$backend\"").also {
+      assertTrue(it != mapSpec)
+    }
+
+  private fun refusal(spec: String, capabilities: Set<String>): String? =
+    (PrototypeSpecValidator.validate(spec, capabilities, library = true)
+        as? PrototypeSpecValidation.Failure)
+      ?.error
+      ?.message
+
+  @Test
+  fun reportedCapabilitiesAcceptAMapWithTheMapLibreBackendAndNoOther() {
+    val capabilities = protoViewerMcpAbout(42, "test").capabilities
+    assertTrue(capabilities.containsAll(mapCapabilities))
+    assertEquals(null, refusal(mapSpec, capabilities))
+    assertEquals(null, refusal(mapSpec("maplibre"), capabilities))
+    assertEquals(
+      "Unsupported capabilities: prototype_platform_map_google_v1",
+      refusal(mapSpec("google"), capabilities),
+    )
+  }
+
+  @Test
+  fun aHostWithoutTheMapModuleRefusesAMapWithTheReasonItGivesToday() {
+    val without = protoViewerMcpAbout(42, "test").capabilities - mapCapabilities
+    assertEquals(
+      "Unsupported capabilities: prototype_platform_map_v1",
+      refusal(mapSpec, without),
+    )
   }
 }

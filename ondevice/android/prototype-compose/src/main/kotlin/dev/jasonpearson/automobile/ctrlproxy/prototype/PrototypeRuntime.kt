@@ -392,7 +392,15 @@ class PrototypeRuntime(
     val previousEvent = eventData
     eventData = data
     try {
-      handle(PrototypeInteraction.Tap(current.spec.platform?.on?.get(name).orEmpty()))
+      val handlers = current.spec.platform?.on?.get(name).orEmpty()
+      // A marker tap fills `markerId` the way a real tap does, so a simulated one reads the same.
+      val markerId =
+        if (name == PrototypeMap.MARKER_TAP_EVENT) PrototypeMapModule.markerId(data) else null
+      handle(
+        PrototypeInteraction.Tap(
+          if (markerId != null) PrototypeMapTap.stamp(handlers, markerId) else handlers,
+        ),
+      )
     } finally {
       eventData = previousEvent
     }
@@ -470,6 +478,7 @@ class PrototypeRuntime(
         is PrototypeLocationModule -> it.session(requestScope)
         is PrototypeSensorsModule -> it.session(requestScope)
         is PrototypeWebViewModule -> it.session()
+        is PrototypeMapModule -> it.session()
         is PrototypePerRuntimeModule -> it.session(requestScope)
         else -> it
       }
