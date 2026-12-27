@@ -72,17 +72,9 @@ command -v bazelisk >/dev/null || command -v bazel >/dev/null || bench_skip "no 
 [ -d "$project" ] || bench_die "no project at $project"
 export SIMEE_IN_PROCESS=1
 
-# run_once ARM SPEC: one run. Sets RUN_WALL and RUN_TESTS (s) and RUN_OK (the tests that passed), or
-# all three to "failed" and RUN_WHY.
-run_once() {
-  local backend=native t0 line answer="$BENCH_WORK/answer.json"
-  RUN_WHY=""
-  [ "$1" = bazel ] && backend=stock
-  t0=$(now)
-  BENCH_CALL_TIMEOUT=1800 with_timeout "$BENCH_SIMEE" host-test --project "$project" --module "${2%@*}" \
-    --jobs "${2##*@}" --backend "$backend" --json >"$answer" 2>"$BENCH_WORK/run.err"
-  RUN_WALL=$(since "$t0" 3)
-  line=$(python3 -I - "$answer" "$backend" <<'PY'
+# read_answer FILE BACKEND: "SECONDS PASSED" of the answer in FILE, or "why" and what is wrong with it.
+read_answer() {
+  python3 -I - "$1" "$2" <<'PY'
 import json, sys
 
 try:
@@ -98,7 +90,19 @@ elif v.get("passed") is not True or not v.get("ok"):
 else:
     print(f"{v['duration_ms'] / 1000:.3f} {v['ok']}")
 PY
-  )
+}
+
+# run_once ARM SPEC: one run. Sets RUN_WALL and RUN_TESTS (s) and RUN_OK (the tests that passed), or
+# all three to "failed" and RUN_WHY.
+run_once() {
+  local backend=native t0 line answer="$BENCH_WORK/answer.json"
+  RUN_WHY=""
+  [ "$1" = bazel ] && backend=stock
+  t0=$(now)
+  BENCH_CALL_TIMEOUT=1800 with_timeout "$BENCH_SIMEE" host-test --project "$project" --module "${2%@*}" \
+    --jobs "${2##*@}" --backend "$backend" --json >"$answer" 2>"$BENCH_WORK/run.err"
+  RUN_WALL=$(since "$t0" 3)
+  line=$(read_answer "$answer" "$backend")
   case $line in
     [0-9]*)
       RUN_TESTS=${line% *}
