@@ -23,7 +23,7 @@ done
 arms="${names[*]}"
 for d in "${dirs[@]}"; do [ -f "$d/vulkan/libvulkan_lvp.so" ] || bench_die "no lavapipe in $d"; done
 android_env
-image_dir system-images/android-36/default/x86_64
+image_dir "system-images/android-$IMAGE_API/$IMAGE_TAG/x86_64"
 android_port "$port"
 bench_start hot-shaders
 emu_ready
@@ -181,7 +181,7 @@ measure() {
     echo "$BENCH_ROUND $ARM renderer: $lib"
   } >>"$evidence/facts.txt"
   grep -q "$want" <<<"$lib" || problem "no $want loaded: $lib"
-  grep -E 'Gfxstream feature (Async|VulkanBatched)|sleeps while it waits|trial: guest sleep|halted vCPUs' "$log" | sort -u >>"$evidence/facts.txt"
+  grep -E 'Gfxstream feature (Async|VulkanBatched)|sleeps while it waits|bench: short sleeps|halted vCPUs' "$log" | sort -u >>"$evidence/facts.txt"
   grep -m1 'guest CPU on' "$log" >>"$evidence/facts.txt"
   sha256sum "$(awk '/libvulkan_lvp/ { print $6; exit }' "/proc/$BOOT_PID/maps")" >>"$evidence/facts.txt"
   sleep "$settle"
@@ -233,8 +233,8 @@ for ARM in "${order[@]}"; do
     echo "0 $ARM first boot $BOOT_S" >>"$evidence/facts.txt"
     # A trial of nothing: stop before the long part.
     grep -q 'sleeps while it waits' "$evidence/0-$ARM-emu.log" || bench_die "the $ARM arm does not sleep"
-    if [ "$ARM" = now ]; then grep -q 'trial: guest sleep' "$evidence/0-$ARM-emu.log" && bench_die "the $ARM arm is changed"
-    else [ "$(grep -cE 'trial: guest sleep .*: [1-9][0-9]* places' "$evidence/0-$ARM-emu.log")" = 2 ] || bench_die "the $ARM arm has no longer sleeps"; fi
+    if [ "$ARM" = now ]; then grep -q 'bench: short sleeps' "$evidence/0-$ARM-emu.log" || bench_die "the $ARM arm is changed"
+    else grep -q 'bench: short sleeps' "$evidence/0-$ARM-emu.log" && bench_die "the $ARM arm has the short sleeps"; fi
     sleep 60
     kill -0 "$BOOT_PID" 2>/dev/null || problem "emu died after its first boot"
   else problem "the first boot failed"; fi

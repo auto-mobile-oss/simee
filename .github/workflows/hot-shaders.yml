@@ -18,9 +18,9 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # One build of emu: the guest's sleeps as they are now (1 us, then 2), 50 us then 100, and each twice the last up to 1 ms
-  BUILDS: now=mesa:lavapipe-26.2.8-12 f50=mesa:lavapipe-26.2.8-12 grow=mesa:lavapipe-26.2.8-12
-  ARM_ENV: f50=EMU_GUEST_SLEEP=50 grow=EMU_GUEST_SLEEP=grow
+  # One build of emu (#5582): the short sleeps of before, and the longer ones
+  BUILDS: now=mesa:lavapipe-26.2.8-12 long=mesa:lavapipe-26.2.8-12
+  ARM_ENV: now=EMU_GUEST_SLEEP_SHORT=1
   # Runs of simee-release.yml in auto-mobile-oss/gfxstream, for the builds that do not use the pinned one.
   RENDERERS: ""
   MODE: ""
@@ -69,11 +69,13 @@ jobs:
             target/release/simee
 
   boot:
-    name: boot ${{ matrix.replica }}
+    name: boot ${{ matrix.image }} ${{ matrix.replica }}
     needs: [driver, simee]
     strategy:
       fail-fast: false
+      max-parallel: 12
       matrix:
+        image: [36-default, 35-default, 35-google_apis, 34-default, 34-google_apis]
         replica: [0, 1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -111,8 +113,12 @@ jobs:
           "$p" --version
           echo "PERF_BIN=$p" >> "$GITHUB_ENV"
       - name: Provision
+        env:
+          IMAGE: ${{ matrix.image }}
         run: |
-          target/release/emu -provision 36 -tag default -abi x86_64
+          target/release/emu -provision "${IMAGE%%-*}" -tag "${IMAGE#*-}" -abi x86_64
+          echo "IMAGE_API=${IMAGE%%-*}" >> "$GITHUB_ENV"
+          echo "IMAGE_TAG=${IMAGE#*-}" >> "$GITHUB_ENV"
           target/release/emu -provision-renderer
           target/release/emu -accel-check || true
       - name: Trial
@@ -156,7 +162,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: boot-${{ matrix.replica }}
+          name: boot-${{ matrix.image }}-${{ matrix.replica }}
           path: bench/results/
           if-no-files-found: ignore
 # second try: the first had the wrong hashes
