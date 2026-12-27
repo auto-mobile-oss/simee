@@ -79,7 +79,7 @@ default to `%LOCALAPPDATA%\simee\run\seg`, and the recorder owner's
 | --- | --- | --- | --- | --- |
 | State | `--state-dir` | `SIMEE_STATE_DIR` | `state_dir` | above |
 | Cache: what simee can make again (built helpers, unpacked kernels, renderer checks) | `--cache-dir` | `SIMEE_CACHE_DIR` | `cache_dir` | `~/Library/Caches/simee`, on Linux too |
-| Kept downloads: SDK packages (`sdk/`) and iOS runtime images (`runtimes/`), looked at before downloading | `--download-dir` | `SIMEE_DOWNLOAD_DIR` | `download_dir` | none are kept |
+| Kept downloads: SDK packages (`sdk/`) and iOS runtime images (`runtimes/`), and `install.sh`'s release archives (`simee/`), looked at before downloading | `--download-dir` | `SIMEE_DOWNLOAD_DIR` | `download_dir` | none are kept |
 | Run: locks (console ports, disk files), network segments, sockets whose own path would be too long | `--run-dir` | `SIMEE_RUN_DIR` | `run_dir` | locks in `~/Library/Caches/simee`, segments in `$XDG_RUNTIME_DIR/simee` or `~/.simee/run`, sockets in `/tmp/simee-<uid>` |
 | Performance store, recordings | | `SIMEE_PERF_DIR` | | `SIMEE_STATE_DIR/perf`, else `~/.simee/perf` |
 | Temporary files | | `TMPDIR` | | the system's |
@@ -88,7 +88,8 @@ default to `%LOCALAPPDATA%\simee\run\seg`, and the recorder owner's
 A flag wins over its variable, the variable over `host.toml`. A narrower variable wins over these: `SIMEE_SDK_CACHE` and
 `SIMEE_RUNTIME_CACHE` over the kept downloads, `SIMEE_LOG_DIR` and `SIMEE_MCP_AUDIT_DIR` over the state directory. Child
 processes (`emu`, an auto-started server) get the same directories, and `identity` and `doctor` list them with what set each
-(`directories`). A client must name the same ones as its server, as for every `SIMEE_*` variable.
+(`directories`: `name`, `path` and `set_by`, a variable or `default`), and a narrower variable's directory while one is set
+(`perf`, `sdk_downloads`, `runtime_downloads`, `logs`, `mcp_audit`). A client must name the same ones as its server, as for every `SIMEE_*` variable.
 
 - **Share one run directory per host.** Two simees with different ones don't see each other's locks, so two emulators could
   open one `-data` file. That is why the locks don't follow `--cache-dir`.

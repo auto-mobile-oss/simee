@@ -78,7 +78,8 @@ fn short_from(var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 /// One directory as `doctor` and `identity` report it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Row {
-    /// `state`, `cache`, `downloads` or `run`.
+    /// `state`, `cache`, `downloads` or `run`; or, only while its variable is set, a part of one
+    /// that is somewhere else ([`NARROWER`]).
     pub name: &'static str,
     /// `None`: there is none (no home directory, or no downloads are kept).
     pub path: Option<String>,
@@ -91,14 +92,41 @@ fn row(var: &dyn Fn(&str) -> Option<OsString>, name: &'static str, key: &'static
     Row { name, path: path.map(|p| p.display().to_string()), set_by: if set { key } else { "default" } }
 }
 
+/// Variables that move one part of a directory above and win over it, so a caller who named the
+/// directory can see that part went elsewhere: the row's name and the variable.
+const NARROWER: [(&str, &str); 5] = [
+    ("perf", "SIMEE_PERF_DIR"),
+    ("sdk_downloads", "SIMEE_SDK_CACHE"),
+    ("runtime_downloads", "SIMEE_RUNTIME_CACHE"),
+    ("logs", "SIMEE_LOG_DIR"),
+    ("mcp_audit", "SIMEE_MCP_AUDIT_DIR"),
+];
+
+fn narrower(var: &dyn Fn(&str) -> Option<OsString>) -> Vec<Row> {
+    let row = |(name, key): (&'static str, &'static str)| {
+        let set = var(key).filter(|v| !v.is_empty())?;
+        let path = match name {
+            // The store ignores a relative one.
+            "perf" => Some(PathBuf::from(&set)).filter(|p| p.is_absolute())?,
+            // This one may be a mirror's URL.
+            "runtime_downloads" if set.to_string_lossy().contains("://") => PathBuf::from(&set),
+            _ => named(var, key)?,
+        };
+        Some(Row { name, path: Some(path.display().to_string()), set_by: key })
+    };
+    NARROWER.into_iter().filter_map(row).collect()
+}
+
 /// Every directory of this process and what set it.
 pub fn report() -> Vec<Row> {
-    vec![
+    let mut rows = vec![
         row(&env, "state", "SIMEE_STATE_DIR", crate::state_dir::state_dir().as_deref()),
         row(&env, "cache", CACHE_ENV, cache_dir().as_deref()),
         row(&env, "downloads", DOWNLOAD_ENV, named(&env, DOWNLOAD_ENV).as_deref()),
         row(&env, "run", RUN_ENV, locks_dir().as_deref()),
-    ]
+    ];
+    rows.extend(narrower(&env));
+    rows
 }
 
 #[cfg(all(test, unix))]
@@ -136,6 +164,15 @@ mod tests {
         assert_eq!(short_from(&vars(&[(RUN_ENV, "/r")])), Some("/r/s".into()));
         assert_eq!(short_from(&vars(&[(RUN_ENV, "/a/run/directory/that/is/much/too/deep/for/any/unix/socket/path")])), None);
         assert_eq!(short_from(&vars(&[("HOME", "/h")])), None);
+    }
+
+    #[test]
+    fn a_narrower_variable_has_a_row_only_while_it_counts() {
+        assert!(narrower(&vars(&[("SIMEE_LOG_DIR", ""), ("SIMEE_PERF_DIR", "relative")])).is_empty());
+        let rows = narrower(&vars(&[("SIMEE_PERF_DIR", "/p"), ("SIMEE_RUNTIME_CACHE", "https://m.example/r")]));
+        let got: Vec<_> = rows.iter().map(|r| (r.name, r.path.as_deref(), r.set_by)).collect();
+        let want = [("perf", Some("/p"), "SIMEE_PERF_DIR"), ("runtime_downloads", Some("https://m.example/r"), "SIMEE_RUNTIME_CACHE")];
+        assert_eq!(got, want);
     }
 
     #[test]

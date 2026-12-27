@@ -81,6 +81,7 @@ run() { # home, args...
     ${SIMEE_VERSION+SIMEE_VERSION="$SIMEE_VERSION"} \
     ${SIMEE_RELEASE_URL+SIMEE_RELEASE_URL="$SIMEE_RELEASE_URL"} \
     ${SIMEE_INSTALL_DIR+SIMEE_INSTALL_DIR="$SIMEE_INSTALL_DIR"} \
+    ${SIMEE_DOWNLOAD_DIR+SIMEE_DOWNLOAD_DIR="$SIMEE_DOWNLOAD_DIR"} \
     ${SIMEE_INSTALL_OS+SIMEE_INSTALL_OS="$SIMEE_INSTALL_OS"} \
     ${SIMEE_INSTALL_ARCH+SIMEE_INSTALL_ARCH="$SIMEE_INSTALL_ARCH"} \
     ${FAKE_UID+FAKE_UID="$FAKE_UID"} ${FAKE_QUARANTINED+FAKE_QUARANTINED=1} \
@@ -140,6 +141,47 @@ check "SIMEE_INSTALL_DIR installs there" "$(is test -x "$h/by-var/simee" -a ! -e
 SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-setup --no-modify-path --prefix "$h/by-flag"
 check "--prefix wins over it" "$(is test -x "$h/by-flag/simee")"
 unset SIMEE_INSTALL_DIR
+check "nothing unpacked is left behind" "$(is test -z "$(find "$h/by-var" "$h/by-flag" -name '.install.??????')")"
+
+# SIMEE_DOWNLOAD_DIR keeps the archive, and the next install needs no network (#5611).
+h=$work/home-kept
+kept=$h/downloads/simee/simee-v1.0.0-$linux.tar.gz
+export SIMEE_DOWNLOAD_DIR=$h/downloads
+SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-setup --no-modify-path --prefix "$h/a"
+check "the archive and its .sha256 are kept" "$(is test -f "$kept" -a -f "$kept.sha256")"
+SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/nowhere run "$h" --no-setup --no-modify-path --prefix "$h/b"
+check "a kept archive installs with nothing to download from" "$(is test "$rc" -eq 0 -a -x "$h/b/simee")"
+echo damaged >>"$kept"
+SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/nowhere run "$h" --no-setup --no-modify-path --prefix "$h/c"
+check "a damaged kept archive is not installed" "$(is test "$rc" -ne 0 -a ! -e "$h/c")"
+SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-setup --no-modify-path --prefix "$h/c"
+check "  and is downloaded again" "$(is test "$rc" -eq 0 -a -x "$h/c/simee")"
+check "  which mends the kept one" "$(is cmp -s "$kept" "$work/r1/${kept##*/}")"
+unset SIMEE_DOWNLOAD_DIR
+
+# Another install holding .install.lock is waited for.
+if command -v flock >/dev/null; then hold=(flock 9); else hold=(lockf -s 9); fi
+h=$work/home-lock
+mkdir -p "$h/bin"
+if (exec 9>>"$h/bin/.install.lock" && "${hold[@]}") 2>/dev/null; then
+  (
+    exec 9>>"$h/bin/.install.lock"
+    "${hold[@]}"
+    touch "$h/held"
+    sleep 2
+    touch "$h/released"
+  ) &
+  for _ in $(seq 100); do
+    [ -e "$h/held" ] && break
+    sleep 0.1
+  done
+  SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-setup --no-modify-path --prefix "$h/bin"
+  check "waits for another install, then installs" "$(is test "$rc" -eq 0 -a -e "$h/released" -a -x "$h/bin/simee")"
+  check "  and says it waits" "$(is contains "$out" "waiting for another install")"
+  wait
+else
+  echo "skip: no flock command that takes a descriptor"
+fi
 
 h=$work/home3
 SIMEE_VERSION=v1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-modify-path
