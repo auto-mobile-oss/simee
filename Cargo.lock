@@ -3608,6 +3608,10 @@ name = "simee-emu-diskmath"
 version = "0.5.1"
 
 [[package]]
+name = "simee-emu-elfmath"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-erofsmath"
 version = "0.5.1"
 
