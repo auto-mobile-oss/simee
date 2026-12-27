@@ -222,6 +222,7 @@ final class PrototypeAgent: NSObject {
         agent.server = server
         agent.installRequestDriver()
         PrototypeURLDelivery.inbox.attach(model)
+        agent.dropEarlierMedia()
         server.start()
     }
 
@@ -289,6 +290,10 @@ final class PrototypeAgent: NSObject {
     private var appliedAccessibility = PrototypeHostAccessibility.hidden
 
     private let testHooksEnabled: Bool
+    /// Video, audio and captions (#4053), in files; images stay in the model.
+    private let media = PrototypeMediaUploadReceiver(directory: PrototypeMediaUploadReceiver.appDirectory)
+    /// The last media request: the next one waits for it, so they run in the order they came.
+    private var mediaWork: Task<Void, Never>?
     /// Authenticated host connections, as last reported by the server on the main queue.
     private var connectedClients = 0
     /// Hide-for-screenshot hold (#9305); the prototype window stays hidden while it is active.
@@ -352,6 +357,7 @@ final class PrototypeAgent: NSObject {
         observeKeyboard()
         observeAssistiveEscape()
         observeStorageFlush()
+        dropEarlierMedia()
         server.start()
         self.server = server
         installRequestDriver()
@@ -800,6 +806,8 @@ final class PrototypeAgent: NSObject {
         switch type {
         case "put_prototype_asset":
             putAsset(message, result: result)
+        case _ where PrototypeMediaUploadRequest.types.contains(type):
+            putMedia(type, message: message, result: result)
         case "remove_prototype_asset":
             if let id = message["id"] as? String { model.removeAsset(id) }
             result(true)
@@ -848,6 +856,29 @@ final class PrototypeAgent: NSObject {
         result(true)
     }
 
+    private func putMedia(_ type: String, message: [String: Any], result: ProtocolResult) {
+        guard let request = PrototypeMediaUploadRequest(type: type, message: message) else {
+            return result(false, "\(type) has a missing or malformed field")
+        }
+        afterMediaWork { [media] in
+            let refused = await media.answer(request)
+            result(refused == nil, refused?.message, extra: refused.map { ["mediaCode": $0.code.rawValue] } ?? [:])
+        }
+    }
+
+    /// The files an earlier run of the app left belong to no host.
+    private func dropEarlierMedia() {
+        afterMediaWork { [media] in await media.clear() }
+    }
+
+    private func afterMediaWork(_ work: @escaping @MainActor () async -> Void) {
+        let earlier = mediaWork
+        mediaWork = Task {
+            await earlier?.value
+            await work()
+        }
+    }
+
     private func reportStatus(includeLocation: Bool, result: ProtocolResult) {
         for pending in outbox.drainForInspect() {
             server?.broadcast(pending)
@@ -877,6 +908,10 @@ final class PrototypeAgent: NSObject {
         connectedClients = count
         if count < 1 {
             model.hostDisconnected()
+            let endsWithHost = model.mode.endsWithHost
+            afterMediaWork { [media] in
+                if endsWithHost { await media.clear() } else { await media.abortAll() }
+            }
             // Calls still waiting on the host (a persistent prototype outlives it) cannot be answered.
             model.requestDriver?.hostDisconnected()
         }

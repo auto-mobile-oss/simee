@@ -174,7 +174,7 @@ struct PrototypeSession {
         guard let root = spec?.root else { return [] }
         func visit(_ node: PrototypeNode, _ path: String) -> [(String, [PrototypeAction])] {
             guard node.visibleWhen?.holds(state) ?? true else { return [] }
-            if ["bottomSheet", "dialog", "menu", "snackbar"].contains(node.type),
+            if ["bottomSheet", "dialog", "menu", "popover", "snackbar"].contains(node.type),
                !(node.openWhen?.holds(state) ?? false) { return [] }
             let own = node.onAppear.map { [(path, $0)] } ?? []
             return own + node.currentChildEntries(path: path, pages: pages, stacks: stacks, state: state)

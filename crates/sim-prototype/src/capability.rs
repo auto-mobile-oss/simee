@@ -180,6 +180,7 @@ pub const GATES: &[Gate] = &[
     g::RICH_TEXT,
     g::LINKIFY,
     g::MENUS,
+    g::CONTEXT_MENU,
     p::STACK,
     g::REDUCED_MOTION,
     g::SHARED_ELEMENT_V2,
