@@ -2,16 +2,22 @@ name: Bench Linux KVM
 
 # Linux with KVM numbers from GitHub's x86_64 Ubuntu runner: boot (cold and warm), memory, idle
 # CPU, screenshot latency and frame pacing, scripts/bench/linux-kvm.sh. Nightly and on demand, never
-# on a push or a pull request: a run takes about 40 minutes. emu runs twice a round, with QEMU running
-# the CPU and on its own x86 board (#4812), their order alternating. A hosted runner is a shared VM, so the
-# run records its profile and load, passes --no-quiet-gate, and its numbers are labeled "GitHub
-# runner" (docs/research/linux-kvm-bench.md). The result is one JSON file, an artifact, and a table
-# in the job summary. The stock emulator boots on the same runner in the same job (the stock arm).
-# Runner results are never published (summarize.py check calls a run without the quiet gate not
-# publishable); they are the artifact, the history and research notes. The job summary shows the
-# check's verdict on both results. On main, the history job appends a run whose only check reasons
+# on a push or a pull request: a run takes about 75 minutes. Three arms take turns in every round, each
+# round starting one arm later: emu on its own x86 board, emu with QEMU running the CPU, and the SDK's stock
+# emulator (#4812). A hosted runner is a shared VM, so the run records its profile and load, passes
+# --no-quiet-gate, and its numbers are labeled "GitHub runner" (docs/research/linux-kvm-bench.md). The
+# result is one JSON file, an artifact, and a table in the job summary, with summarize.py check's
+# verdict (a run without the quiet gate is not publishable under the quiet-host protocol).
+#
+# A manual run picks a suite: `nightly`, the same as the schedule; `one-device`, which adds a Compose
+# list's scroll, taps to the first changed frame, and disk and network throughput; or `four-devices`,
+# four devices at once: boots, memory, idle CPU. `runners` repeats the suite on that many runners at once,
+# whose CPUs GitHub picks; scripts/bench/paired.py puts their results together, as docs/benchmarks.md "Shared
+# hosted machines" needs (6 runners with 3 rounds each).
+#
+# On main, the history job appends a nightly run whose only check reasons
 # are the quiet gate and noise, and that started on an unsaturated runner, to
-# history/linux-kvm.jsonl on the bench-data branch, with the stock arm's medians beside it, and
+# history/linux-kvm.jsonl on the bench-data branch, and
 # opens, updates or closes one issue labeled bench-regression: a measure worse than the median of
 # the last non-regressed runs on the same CPU model is a regression, and the baseline stays frozen while it lasts (scripts/bench/linux-history.py;
 # docs/research/linux-kvm-bench.md "History and regressions"). A run's load is held to 1 per CPU,
@@ -26,9 +32,21 @@ on:
         description: Rounds (boots) per measure
         default: "5"
         type: string
+      suite:
+        description: What to measure
+        default: nightly
+        type: choice
+        options: [nightly, one-device, one-device-lavapipe, two-devices, four-devices]
+      runners:
+        description: Runners to repeat it on, each with its own result
+        default: "1"
+        type: choice
+        options: ["1", "2", "3", "6"]
 
+# One run at a time on main, whose runs write the history. A branch's runs write nothing and each has
+# its own runner, so they neither wait for the nightly run nor push it out of the queue.
 concurrency:
-  group: bench-linux
+  group: ${{ github.ref == 'refs/heads/main' && 'bench-linux' || format('bench-linux-{0}', github.run_id) }}
   cancel-in-progress: false
 
 permissions:
@@ -49,10 +67,42 @@ env:
   STOCK_SHA256: a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26
 
 jobs:
+  # The Compose list the one-device suite scrolls: a release build of a sample with 500 rows.
+  scroll-app:
+    name: Compose sample
+    if: startsWith(inputs.suite, 'one-device')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - working-directory: docs/research/compose-trace/sample
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          JAVA_HOME=$JAVA_HOME_17_X64 gradle --no-daemon -q assemblePlainRelease
+          find . -name '*.apk' -exec cp {} "$RUNNER_TEMP/scroll.apk" \;
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scroll-app
+          path: ${{ runner.temp }}/scroll.apk
+          if-no-files-found: error
+
   bench:
-    name: bench (kvm)
+    name: bench (kvm)${{ matrix.n > 1 && format(' {0}', matrix.n) || '' }}
+    needs: scroll-app
+    if: ${{ !cancelled() && needs.scroll-app.result != 'failure' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # The benchmark step starts no round that wouldn't fit in its --budget (150), so a slow runner ends
+    # with the rounds it finished instead of a timeout.
+    timeout-minutes: 210
+    strategy:
+      fail-fast: false
+      matrix:
+        n: ${{ fromJSON(inputs.runners == '6' && '[1,2,3,4,5,6]' || inputs.runners == '3' && '[1,2,3]' || inputs.runners == '2' && '[1,2]' || '[1]') }}
+    env:
+      SUITE: ${{ inputs.suite || 'nightly' }}
+      RUNNER_N: ${{ matrix.n }}
     steps:
       # Everything outside the checkout lives under the runner's temp dir. The runner exports
       # ANDROID_SDK_ROOT for its preinstalled SDK, and emu prefers it, so both point at ours.
@@ -100,12 +150,37 @@ jobs:
           make -j"$(nproc)"
           make install
       - run: $EMU_QEMU -version
-      - run: cargo build --locked --release -p simee-emu -p simee
+      # One at a time, as linux-kvm.sh builds them: together they share features, and the script would build
+      # emu again after the settle step below, just before the first boot.
+      - run: cargo build --locked --release -p simee-emu
+      - run: cargo build --locked --release -p simee
       - name: Provision
         run: target/release/emu -provision 36 -tag default -abi x86_64
       # The renderer is fetched on demand: fetch it now, so the first cold boot doesn't pay for it.
       - run: target/release/emu -provision-renderer
       - run: target/release/emu -accel-check
+      - if: env.SUITE == 'one-device'
+        run: cargo build --locked --release -p simee-api --example input_latency
+      - if: startsWith(env.SUITE, 'one-device')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: scroll-app
+          path: ${{ runner.temp }}
+      # The stock emulator has its own SDK that links this one's image, platform-tools and renderer. The
+      # benchmark runs with it as ANDROID_HOME, so every arm reads one image. A download that fails
+      # leaves the run without this arm (a control, not the regression signal), and says so.
+      - name: Stock emulator
+        id: stock
+        continue-on-error: true
+        run: |
+          stock_sdk="$RUNNER_TEMP/stock-sdk"
+          mkdir -p "$stock_sdk"
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/$STOCK_ZIP" "https://dl.google.com/android/repository/$STOCK_ZIP"
+          echo "$STOCK_SHA256  $RUNNER_TEMP/$STOCK_ZIP" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/$STOCK_ZIP" -d "$stock_sdk"
+          rm "$RUNNER_TEMP/$STOCK_ZIP"
+          for d in platform-tools system-images simee; do ln -s "$ANDROID_HOME/$d" "$stock_sdk/$d"; done
+          "$stock_sdk/emulator/emulator" -version | head -1
       # The build, the downloads and the apt installs above have just loaded the runner. Let the
       # 1-minute load fall, and record what is left in the run's own record.
       - name: Let the runner settle
@@ -119,40 +194,38 @@ jobs:
           ps -eo pcpu,comm --sort=-pcpu | head -6
       - name: Benchmark
         env:
-          ROUNDS: ${{ github.event.inputs.rounds || '5' }}
+          ROUNDS: ${{ inputs.rounds || '5' }}
+          STOCK: ${{ steps.stock.outcome }}
         run: |
           case "$ROUNDS" in '' | *[!0-9]*) echo "rounds must be a number"; exit 2 ;; *) ;; esac
-          scripts/bench/linux-kvm.sh --arms "native emu" --rounds "$ROUNDS" --port 5700 --no-quiet-gate --out bench/results
+          # The first boot on a runner reads everything from a cold host: another arm has it on each runner.
+          case $((RUNNER_N % 3)) in
+            1) arms="native emu stock" ;;
+            2) arms="emu stock native" ;;
+            *) arms="stock native emu" ;;
+          esac
+          # simee's board against the stock emulator on the renderer nearest to simee's, and on its own choice.
+          if [ "$SUITE" = one-device-lavapipe ]; then
+            [ "$STOCK" = success ] || { echo "the stock emulator didn't install"; exit 1; }
+            arms=${arms/emu/stock-lavapipe}
+          fi
+          if [ "$STOCK" = success ]; then
+            export ANDROID_HOME="$RUNNER_TEMP/stock-sdk" ANDROID_SDK_ROOT="$RUNNER_TEMP/stock-sdk"
+          else
+            arms=${arms/stock/}
+            echo "::warning::the stock emulator didn't install: this run has no stock arm"
+          fi
+          suite=()
+          case "$SUITE" in
+            one-device) suite=(--scroll-apk "$RUNNER_TEMP/scroll.apk" --taps 60 --io) ;;
+            one-device-lavapipe) suite=(--scroll-apk "$RUNNER_TEMP/scroll.apk") ;;
+            two-devices) suite=(--devices 2) ;;
+            four-devices) suite=(--devices 4) ;;
+            *) ;;
+          esac
+          scripts/bench/linux-kvm.sh --arms "$arms" "${suite[@]}" --rounds "$ROUNDS" --budget 150 --port 5700 --no-quiet-gate --out bench/results
           cat bench/results/linux-kvm-summary.md >> "$GITHUB_STEP_SUMMARY"
-      # The stock arm: emu against the SDK emulator on this runner, in this job, cold and warm boots
-      # of a new AVD per round (scripts/bench/android-boot.sh, the arms' order alternating), after
-      # the measures above so its boots never overlap them. It is a comparison, not the regression
-      # signal, so a failure here (a download, the stock emulator) is shown and doesn't fail the run.
-      # The stock emulator has its own SDK that links this one's image, platform-tools and renderer.
-      # Its emu runs the guest in QEMU, as in every run the history holds (`stock arm: emu`): emu's own
-      # board, the default on KVM, would be a step there with no change behind it. The measures above
-      # have that board as `emu-native`.
-      - name: Stock emulator arm
-        continue-on-error: true
-        env:
-          EMU_X86_BOARD: qemu
-        run: |
-          stock_sdk="$RUNNER_TEMP/stock-sdk"
-          mkdir -p "$stock_sdk"
-          curl -sSfL --retry 3 -o "$RUNNER_TEMP/$STOCK_ZIP" "https://dl.google.com/android/repository/$STOCK_ZIP"
-          echo "$STOCK_SHA256  $RUNNER_TEMP/$STOCK_ZIP" | sha256sum -c -
-          unzip -q "$RUNNER_TEMP/$STOCK_ZIP" -d "$stock_sdk"
-          for d in platform-tools system-images simee; do ln -s "$ANDROID_HOME/$d" "$stock_sdk/$d"; done
-          "$stock_sdk/emulator/emulator" -version | head -1
-          ANDROID_HOME="$stock_sdk" ANDROID_SDK_ROOT="$stock_sdk" \
-            scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320 --port 5720 \
-            --rounds 3 --out bench/results-stock --no-quiet-gate | tee bench-stock.md
-          {
-            echo "### emu (in QEMU, EMU_X86_BOARD=qemu) against the stock emulator on this runner (GitHub runner, Linux with KVM)"
-            echo
-            cat bench-stock.md
-          } >> "$GITHUB_STEP_SUMMARY"
-      # The protocol's verdict on each result (scripts/bench/summarize.py check). A hosted runner's
+      # The protocol's verdict on the result (scripts/bench/summarize.py check). A hosted runner's
       # run is never publishable (the quiet gate is off), so the verdict is shown, not enforced
       # here: the history job admits a run only when the gate and noise are its sole reasons.
       - name: Publishability
@@ -160,7 +233,7 @@ jobs:
         run: |
           shopt -s nullglob
           files=()
-          for f in bench/results/linux-kvm-*.json bench/results-stock/android-boot-*.json; do
+          for f in bench/results/linux-kvm-*.json; do
             case "$f" in *.host.json) ;; *) files+=("$f") ;; esac
           done
           [ "${#files[@]}" -gt 0 ] || exit 0
@@ -191,20 +264,20 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bench-linux-kvm
+          name: bench-linux-kvm${{ matrix.n > 1 && format('-{0}', matrix.n) || '' }}
           path: |
             bench/results/
-            bench/results-stock/
             ${{ runner.temp }}/avd/*/simee/console.log
           if-no-files-found: ignore
 
   # The history: one line per run on the bench-data branch, and an issue when a measure regresses.
-  # Only on main, so a manual run of a branch never writes to the history. It needs the run to have
-  # produced a result; a failed benchmark leaves the history as it was.
+  # Only on main, so a manual run of a branch never writes to the history, and only the nightly suite,
+  # whose measures the history holds. It needs the run to have produced a result; a failed benchmark
+  # leaves the history as it was. (`!cancelled()`: the skipped scroll-app job would skip this one too.)
   history:
     name: history and regressions
     needs: bench
-    if: github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && needs.bench.result == 'success' && github.ref == 'refs/heads/main' && (inputs.suite || 'nightly') == 'nightly' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -238,7 +311,7 @@ jobs:
           git checkout --orphan bench-data
           git rm -rfq .
       # The history's own tests, on fixtures, before it touches the branch.
-      - run: bash src/scripts/bench/test-linux-history.sh
+      - run: bash src/scripts/bench/test-linux-history.sh && python3 -I src/scripts/bench/paired.py test
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bench-linux-kvm
@@ -254,19 +327,12 @@ jobs:
             case "$f" in *.host.json) ;; *) result=$f ;; esac
           done
           [ -n "$result" ] || { echo "no linux-kvm result in the artifact"; exit 1; }
-          # The stock arm's result, when its step produced one: recorded as `stock arm: <arm>`
-          # (the pinned SDK emulator as a control that never regresses), or left out with a reason.
-          # With no file the record still says so (`stock_left_out`), never silence.
-          stock=(--stock-missing "no result file (the stock step failed or was skipped)")
-          for f in result/**/android-boot-*.json; do
-            case "$f" in *.host.json) ;; *) stock=(--stock "$f") ;; esac
-          done
           py=src/scripts/bench/linux-history.py
           # Exit 4: the run may not enter the history: summarize.py check gave a reason other than
           # the quiet gate and noise (fewer than 3 rounds, --quick, thermal pressure), or the runner
           # was loaded when measuring began. It stays in the artifact and changes nothing else.
           rstatus=0
-          python3 -I "$py" record "$result" "${stock[@]}" --run "$RUN_URL" --sha "$GITHUB_SHA" > record.json 2> why.txt || rstatus=$?
+          python3 -I "$py" record "$result" --run "$RUN_URL" --sha "$GITHUB_SHA" > record.json 2> why.txt || rstatus=$?
           if [ "$rstatus" = 4 ]; then
             { echo "Not entered in the Linux KVM history ([run]($RUN_URL)): $(cat why.txt)"; } | tee -a "$GITHUB_STEP_SUMMARY"
             echo "entered=false" >> "$GITHUB_OUTPUT"
@@ -282,7 +348,6 @@ jobs:
           python3 -I "$py" compare data/history/linux-kvm.jsonl record.json --append > report.md || status=$?
           cat report.md >> "$GITHUB_STEP_SUMMARY"
           cp "$result" "data/history/linux-kvm-$(date -u +%Y%m%d)-$GITHUB_RUN_ID.json"
-          [ "${stock[0]}" != --stock ] || cp "${stock[1]}" "data/history/linux-kvm-stock-$(date -u +%Y%m%d)-$GITHUB_RUN_ID.json"
           echo "status=$status" >> "$GITHUB_OUTPUT"
           [ "$status" = 0 ] || [ "$status" = 3 ] || [ "$status" = 5 ]
       - name: Commit the history

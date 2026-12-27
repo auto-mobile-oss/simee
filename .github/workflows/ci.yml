@@ -731,6 +731,8 @@ jobs:
     timeout-minutes: 25
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
+      # Seconds a guest of the x86-64 translator's tests may take (crates/emu-x86soft/tests/rig): under coverage some need over 60.
+      SIMEE_X86_PATIENCE: "240"
       # The profile file name under target/llvm-cov-target (cargo-llvm-cov sets LLVM_PROFILE_FILE
       # itself and only takes the name from here). A pool of 8 files per test binary that every
       # process merges into at exit (`%8m`, no `%p`), instead of cargo-llvm-cov's one file per
@@ -1630,7 +1632,9 @@ jobs:
   lint-intel:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-intel,')) && ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch'))
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    # Everything here builds cold: 30 minutes up to the desktop's build, which was cut off after 15 at
+    # 45 (2026-12-26, run 51970069276).
+    timeout-minutes: 75
     permissions:
       contents: read
     steps:
