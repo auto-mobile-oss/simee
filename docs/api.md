@@ -73,6 +73,51 @@ first), the perf store and its recordings default to `%LOCALAPPDATA%\simee\perf`
 default to `%LOCALAPPDATA%\simee\run\seg`, and the recorder owner's
 `owner.sock` has no Windows form yet: another process's call to it answers `unsupported`.
 
+**Directories** (#5611). Everything simee writes is under one of these, on macOS and Linux:
+
+| What | Flag | Variable | `host.toml` | Default |
+| --- | --- | --- | --- | --- |
+| State | `--state-dir` | `SIMEE_STATE_DIR` | `state_dir` | above |
+| Cache: what simee can make again (built helpers, unpacked kernels, renderer checks) | `--cache-dir` | `SIMEE_CACHE_DIR` | `cache_dir` | `~/Library/Caches/simee`, on Linux too |
+| Kept downloads: SDK packages (`sdk/`) and iOS runtime images (`runtimes/`), and `install.sh`'s release archives (`simee/`), looked at before downloading | `--download-dir` | `SIMEE_DOWNLOAD_DIR` | `download_dir` | none are kept |
+| Run: locks (console ports, disk files), network segments, sockets whose own path would be too long | `--run-dir` | `SIMEE_RUN_DIR` | `run_dir` | locks in `~/Library/Caches/simee`, segments in `$XDG_RUNTIME_DIR/simee` or `~/.simee/run`, sockets in `/tmp/simee-<uid>` |
+| Performance store, recordings | | `SIMEE_PERF_DIR` | | `SIMEE_STATE_DIR/perf`, else `~/.simee/perf` |
+| Temporary files | | `TMPDIR` | | the system's |
+| simee itself | `install.sh --prefix` | `SIMEE_INSTALL_DIR` | | `~/.simee/bin` |
+
+A flag wins over its variable, the variable over `host.toml`. A narrower variable wins over these: `SIMEE_SDK_CACHE` and
+`SIMEE_RUNTIME_CACHE` over the kept downloads, `SIMEE_LOG_DIR` and `SIMEE_MCP_AUDIT_DIR` over the state directory. Child
+processes (`emu`, an auto-started server) get the same directories, and `identity` and `doctor` list them with what set each
+(`directories`: `name`, `path` and `set_by`, a variable or `default`), and a narrower variable's directory while one is set
+(`perf`, `sdk_downloads`, `runtime_downloads`, `logs`, `mcp_audit`). A client must name the same ones as its server, as for every `SIMEE_*` variable.
+
+- **Share one run directory per host.** Two simees with different ones don't see each other's locks, so two emulators could
+  open one `-data` file. That is why the locks don't follow `--cache-dir`.
+- A run directory of more than 58 bytes is too deep for a socket: those sockets then stay in `/tmp/simee-<uid>`.
+- An SDK package is unpacked, and its unfinished download kept, inside the SDK (`<sdk>/.downloads`), so that installing it is a rename.
+- adb's key, the emulator's console token and its running-emulator files stay where Android's own tools look for them.
+
+**Where devices, images and SDKs are** (#5612). These set what the platform's own tools read, so `adb`, `avdmanager` and
+`simctl` can see the same devices:
+
+| What | Flag | Variable | `host.toml` | What tools simee runs get |
+| --- | --- | --- | --- | --- |
+| Android virtual devices | `--avd-dir` | `SIMEE_AVD_DIR` | `avd_dir` | `ANDROID_AVD_HOME` |
+| Android SDK, its system images, simee's renderer | `--android-sdk-dir` | `SIMEE_ANDROID_SDK_DIR` | `android_sdk_dir` | `ANDROID_HOME`, `ANDROID_SDK_ROOT` |
+| Simulators (a device set) | `--ios-device-set`, or `--set` for one command | `SIMEE_IOS_DEVICE_SET` | `ios_device_set` | `simctl --set` |
+| Xcodes simee installs, and one more place it looks for them | `--xcode-dir` | `SIMEE_XCODE_DIR` | `xcode_dir` | `xcodes --directory` |
+
+- **Order, the first that is set:** the flag, simee's variable, the platform's variables (`ANDROID_AVD_HOME`,
+  `ANDROID_EMULATOR_HOME`, `ANDROID_USER_HOME`; `ANDROID_HOME`, `ANDROID_SDK_ROOT`), `host.toml`, the saved SDK location
+  (`tooling_sdk`), the platform's default.
+- **Changing one moves nothing.** `doctor` says when the usual AVD directory still has devices.
+- For other tools in your own shell, `doctor` prints the `export` line. `emu` reads simee's variables itself.
+- An SDK directory that doesn't exist yet is where installs go.
+- `identity` and `doctor` list these too: `avd`, `android_sdk` and, on a Mac, `ios_device_set` (`path` is null for the
+  default set) and `xcode`. `identity` has them as they were when the server first answered.
+- **Installed iOS runtimes can't be moved.** macOS keeps them in `/System/Library/AssetsV2`, and `simctl runtime add` takes
+  no other place, so they stay on the startup disk. Only the downloaded images can go elsewhere (`--download-dir`).
+
 **Per-call overhead** (#202). Measured with `cargo run --release -p simee-api --example api_overhead --
 before=<old simee> after=target/release/simee`: a private `simee serve` and `simee mcp` per binary,
 rounds interleaved, the median of 5 (Apple M3 Max, 16 cores, 2026-11-27, host load 19 to 22):

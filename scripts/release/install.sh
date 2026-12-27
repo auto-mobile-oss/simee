@@ -17,7 +17,7 @@
 # Options:
 #   --no-setup        install only; don't run `simee setup`
 #   --no-modify-path  leave the shell's startup files alone
-#   --prefix DIR      install into DIR instead of ~/.simee/bin
+#   --prefix DIR      install into DIR instead of ~/.simee/bin; or SIMEE_INSTALL_DIR=DIR
 #   --version V       install release V (0.5.1) instead of the latest; or SIMEE_VERSION=V
 #   -h, --help        this text
 #
@@ -44,8 +44,11 @@ that directory to PATH in your shell's startup files, then runs `simee setup`. N
 
   --no-setup        install only; don't run `simee setup`
   --no-modify-path  leave the shell's startup files alone
-  --prefix DIR      install into DIR instead of ~/.simee/bin
+  --prefix DIR      install into DIR instead of ~/.simee/bin; or SIMEE_INSTALL_DIR=DIR
   --version V       install release V (0.5.1) instead of the latest; or SIMEE_VERSION=V
+
+With SIMEE_DOWNLOAD_DIR=DIR set, the archive and its .sha256 are kept in DIR/simee and used from
+there when they are there already: with --version, that needs no network.
 USAGE
 }
 
@@ -160,10 +163,64 @@ check_macos() { # dir
   fi
 }
 
+# Whether $1/$name.tar.gz is what its .sha256 says; $got is its SHA-256, or $why says what is wrong.
+checked() {
+  why="$name.tar.gz.sha256 holds no SHA-256"
+  want=$(cut -d' ' -f1 <"$1/$name.tar.gz.sha256" | tr '[:upper:]' '[:lower:]')
+  case "$want" in
+    *[!0-9a-f]* | "") return 1 ;;
+    *) ;;
+  esac
+  [ ${#want} -eq 64 ] || return 1
+  got=$(sha256_of "$1/$name.tar.gz") || exit 1
+  why="$name.tar.gz's SHA-256 is $got, but $name.tar.gz.sha256 says $want: the download is damaged or was altered"
+  [ "$want" = "$got" ]
+}
+
+# Keeps the checked archive in $1 for the next install. Renamed into place, the .sha256 last, so
+# that another install never reads half a file; a directory that can't be written costs a warning.
+keep_archive() {
+  if ! { mkdir -p "$1" && part=$(mktemp -d "$1/.part.XXXXXX"); } 2>/dev/null; then
+    say "warning: couldn't write to $1, so the download isn't kept"
+    return 0
+  fi
+  if ! { cp "$tmp/$name.tar.gz" "$tmp/$name.tar.gz.sha256" "$part/" &&
+    mv -f "$part/$name.tar.gz" "$1/$name.tar.gz" &&
+    mv -f "$part/$name.tar.gz.sha256" "$1/$name.tar.gz.sha256"; } 2>/dev/null; then
+    say "warning: couldn't write to $1, so the download isn't kept"
+  fi
+  rm -rf "$part"
+}
+
+# One installer at a time in $1: an exclusive flock(2) on .install.lock, which the client SDKs take
+# too, held on descriptor 9 until it is closed. The file stays: deleting it would let two in.
+lock() {
+  exec 9>>"$1/.install.lock" || err "couldn't write to $1"
+  if command -v flock >/dev/null 2>&1; then
+    flock -n 9 && return 0
+    say "waiting for another install into $1"
+    flock 9 || err "couldn't lock $1/.install.lock"
+    return 0
+  fi
+  if command -v lockf >/dev/null 2>&1; then
+    lockf -s -t 0 9 2>/dev/null
+    case $? in
+      0) return 0 ;;
+      75) # EX_TEMPFAIL: held.
+        say "waiting for another install into $1"
+        lockf -s 9 || err "couldn't lock $1/.install.lock"
+        return 0
+        ;;
+      *) ;; # An older lockf takes no descriptor.
+    esac
+  fi
+  say "note: this host has no flock command, so don't run two installs into $1 at once"
+}
+
 main() {
   setup=1
   path=1
-  prefix=${HOME:?HOME is not set}/.simee/bin
+  prefix=${SIMEE_INSTALL_DIR:-${HOME:?HOME is not set}/.simee/bin}
   version=${SIMEE_VERSION:-}
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -209,33 +266,45 @@ main() {
   esac
 
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/simee-install.XXXXXX") || err "couldn't make a temporary directory"
-  trap 'rm -rf "$tmp"' EXIT
+  new=
+  trap 'rm -rf "$tmp" ${new:+"$new"}' EXIT
   trap 'exit 1' INT TERM HUP
 
-  say "downloading simee $version for $t"
-  curl -fSL --retry 3 --proto '=https,file' -o "$tmp/$name.tar.gz" "$base/$name.tar.gz" ||
-    err "couldn't download $base/$name.tar.gz"
-  curl -fsSL --retry 3 --proto '=https,file' -o "$tmp/$name.tar.gz.sha256" "$base/$name.tar.gz.sha256" ||
-    err "couldn't download $base/$name.tar.gz.sha256"
-
-  want=$(cut -d' ' -f1 <"$tmp/$name.tar.gz.sha256" | tr '[:upper:]' '[:lower:]')
-  got=$(sha256_of "$tmp/$name.tar.gz") || exit 1
-  case "$want" in
-    *[!0-9a-f]* | "") err "$name.tar.gz.sha256 holds no SHA-256; nothing was installed" ;;
-    *) ;;
+  keep=${SIMEE_DOWNLOAD_DIR:+$SIMEE_DOWNLOAD_DIR/simee}
+  case "$keep" in
+    "" | /*) ;;
+    *) keep=$(pwd)/$keep ;;
   esac
-  [ ${#want} -eq 64 ] || err "$name.tar.gz.sha256 holds no SHA-256; nothing was installed"
-  if [ "$want" != "$got" ]; then
-    err "$name.tar.gz's SHA-256 is $got, but $name.tar.gz.sha256 says $want: the download is damaged or was altered, so nothing was installed"
+  from=
+  if [ -n "$keep" ] && [ -f "$keep/$name.tar.gz" ] && [ -f "$keep/$name.tar.gz.sha256" ]; then
+    if checked "$keep"; then
+      from=$keep
+      say "using $keep/$name.tar.gz"
+    else
+      say "$keep: $why; downloading it again"
+    fi
+  fi
+  if [ -z "$from" ]; then
+    say "downloading simee $version for $t"
+    curl -fSL --retry 3 --proto '=https,file' -o "$tmp/$name.tar.gz" "$base/$name.tar.gz" ||
+      err "couldn't download $base/$name.tar.gz"
+    curl -fsSL --retry 3 --proto '=https,file' -o "$tmp/$name.tar.gz.sha256" "$base/$name.tar.gz.sha256" ||
+      err "couldn't download $base/$name.tar.gz.sha256"
+    checked "$tmp" || err "$why, so nothing was installed"
+    from=$tmp
+    if [ -n "$keep" ]; then keep_archive "$keep"; fi
   fi
   say "SHA-256 checked: $got"
 
-  mkdir "$tmp/x" || err "couldn't make a temporary directory"
-  tar -xzf "$tmp/$name.tar.gz" -C "$tmp/x" || err "couldn't unpack $name.tar.gz"
-  src=$tmp/x/$name
+  mkdir -p "$prefix" || err "couldn't create $prefix"
+  lock "$prefix"
+  # Unpacked in the install directory, so that each move below is a rename: from another file
+  # system it would be a copy, which an interruption leaves half written.
+  new=$(mktemp -d "$prefix/.install.XXXXXX") || err "couldn't write to $prefix"
+  tar -xzf "$from/$name.tar.gz" -C "$new" || err "couldn't unpack $name.tar.gz"
+  src=$new/$name
   if [ ! -x "$src/simee" ] || [ ! -x "$src/emu" ]; then err "$name.tar.gz has no simee and emu"; fi
 
-  mkdir -p "$prefix" || err "couldn't create $prefix"
   # Renames, not copies: a running simee keeps its old file, and macOS never sees a signed binary
   # change in place. emulator/emu stays a hard link of emu (tar keeps it one).
   for f in "$src"/*; do
@@ -247,6 +316,8 @@ main() {
     if [ -d "$f" ]; then rm -rf "${prefix:?}/$n"; fi
     mv -f "$f" "$prefix/$n" || err "couldn't install $n into $prefix"
   done
+  rm -rf "$new"
+  exec 9>&- # The lock: setup, below, must not hold it.
   if [ "${SIMEE_INSTALL_OS:-$(uname -s)}" = Darwin ]; then check_macos "$prefix"; fi
   say "installed simee $version in $prefix"
 

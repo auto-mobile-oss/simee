@@ -880,6 +880,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
+import java.util.concurrent.CountDownLatch;
 
 public final class SimeeUiBudgetHarness {
     static Map<String, String> extras(String... kv) {
@@ -942,11 +943,13 @@ public final class SimeeUiBudgetHarness {
         String guard = "";
         try {
             guard += SimeeUi.guarded(7, 2000, 5000, () -> "ok").value + " ";
+            CountDownLatch slow = new CountDownLatch(1);
             guard += (SimeeUi.guarded(8, 50, 5000, () -> {
-                Thread.sleep(600);
+                slow.await();
                 return "late";
             }).skipped ? "slow-skipped" : "slow-read") + " ";
             guard += (SimeeUi.guarded(8, 2000, 5000, () -> "again").skipped ? "stuck-skipped" : "stuck-read") + " ";
+            slow.countDown();
             guard += "other-" + SimeeUi.guarded(9, 2000, 5000, () -> "ok").value;
         } catch (Exception e) {
             guard = "error " + e;
@@ -965,14 +968,20 @@ public final class SimeeUiBudgetHarness {
             SimeeUi.guarded(21, 2000, 5000, () -> "b");
             awaitIdle();
             pool = before > 0 && SimeeUi.POOL.getPoolSize() == before ? "reused" : "new-thread";
-            pool += SimeeUi.guarded(22, 50, 600, () -> {
-                Thread.sleep(150);
-                return "late";
-            }).skipped ? "" : " not-skipped";
-            Thread.sleep(300);
+            // A late read ends only once its miss is seen, so a busy host can't let it finish in time. One
+            // key stays quarantined for a minute, the other for less than the sleep.
+            CountDownLatch late = new CountDownLatch(1);
+            for (int key = 22; key <= 23; key++) {
+                pool += SimeeUi.guarded(key, 50, key == 22 ? 60_000 : 100, () -> {
+                    late.await();
+                    return "late";
+                }).skipped ? "" : " not-skipped";
+            }
+            late.countDown();
+            awaitIdle();
+            Thread.sleep(200);
             pool += SimeeUi.guarded(22, 2000, 600, () -> "x").skipped ? " quarantined-after-done" : " read-too-soon";
-            Thread.sleep(500);
-            pool += SimeeUi.guarded(22, 2000, 600, () -> "x").skipped ? " still-skipped" : " read-after-quarantine";
+            pool += SimeeUi.guarded(23, 2000, 600, () -> "x").skipped ? " still-skipped" : " read-after-quarantine";
         } catch (Exception e) {
             pool = "error " + e;
         }
@@ -1017,19 +1026,21 @@ public final class SimeeUiBudgetHarness {
         }
     }
 
-    /** Every worker stuck: the next read is `rejected` (it never started), not a timeout. Leaves the pool full. */
+    /** Every worker stuck: the next read is `rejected` (it never started), not a timeout. */
     static String full() {
         try {
             awaitIdle();
             String out = "";
+            CountDownLatch stuck = new CountDownLatch(1);
             for (int i = 0; i < SimeeUi.POOL.getMaximumPoolSize(); i++) {
                 SimeeUi.Read<String> r = SimeeUi.guarded(100 + i, 20, 5000, () -> {
-                    Thread.sleep(1500);
+                    stuck.await();
                     return "late";
                 });
                 out += r.skipped && !r.rejected ? "t" : "?";
             }
             SimeeUi.Read<String> over = SimeeUi.guarded(200, 20, 5000, () -> "x");
+            stuck.countDown();
             return out + " " + (over.skipped ? "skipped" : "read") + (over.rejected ? "-rejected" : "-started");
         } catch (Exception e) {
             return "error " + e;
@@ -1043,29 +1054,33 @@ public final class SimeeUiBudgetHarness {
      */
     static String lateReads() {
         try {
-            // The pool is full of the workers `full` left stuck: wait for them.
+            // The workers `full` held may still be ending: wait for them.
             awaitIdle();
             java.util.List<Object> windows = new java.util.ArrayList<>();
             SimeeUi.windowRecycler = windows::add;
             Object first = blank(android.view.accessibility.AccessibilityWindowInfo.class);
+            CountDownLatch before = new CountDownLatch(1);
             SimeeUi.afterTimeout = () -> {
+                before.countDown();
                 try {
-                    Thread.sleep(400);
+                    awaitIdle();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
             };
             SimeeUi.Read<Object> r = SimeeUi.guarded(30, 50, 5000, () -> {
-                Thread.sleep(150);
+                before.await();
                 return first;
             });
             String out = (r.skipped ? "skipped " : "read ") + windows.size();
             SimeeUi.afterTimeout = () -> {};
             Object second = blank(android.view.accessibility.AccessibilityWindowInfo.class);
+            CountDownLatch after = new CountDownLatch(1);
             SimeeUi.guarded(31, 50, 5000, () -> {
-                Thread.sleep(150);
+                after.await();
                 return second;
             });
+            after.countDown();
             for (int i = 0; i < 100 && windows.size() < 2; i++) {
                 Thread.sleep(20);
             }
