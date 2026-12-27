@@ -29,6 +29,8 @@ mod bind;
 #[cfg(test)]
 mod client_gen;
 #[cfg(test)]
+mod client_go;
+#[cfg(test)]
 mod client_types;
 pub mod daemon;
 #[cfg(test)]
