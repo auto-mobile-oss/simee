@@ -18,8 +18,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { arm: main, ref: e40edc8b1c6f4c7cc60436be854027adb74d31d5 }
-          - { arm: fix, ref: f0e92104a39a2e04da34b07213811a04228bbe61 }
+          - { arm: main, ref: 1093d8af0a2f2273067c4727b2dd7c803426e3e6 }
+          - { arm: fix, ref: 66108a46f4b2c1bc00de65b5670d8c3cc7889420 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,9 +43,9 @@ jobs:
       fail-fast: false
       max-parallel: 12
       matrix:
-        image: [37.2-android-wear-signed, 36-android-tv]
-        replica: [0]
-        rounds: [2]
+        image: [37.2-android-wear-signed, 36-android-tv, 36-google_apis]
+        replica: [0, 1]
+        rounds: [5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
