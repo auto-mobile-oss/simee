@@ -1,0 +1,10 @@
+1	qemu	memory: a random load in 64 MiB, ns	150.711	
+2	qemu	memory: a random load in 64 MiB, ns	158.53	
+3	qemu	memory: a random load in 64 MiB, ns	156.963	
+4	qemu	memory: a random load in 64 MiB, ns	234.869	
+5	qemu	memory: a random load in 64 MiB, ns	161.427	
+1	soft	memory: a random load in 64 MiB, ns	238.983	
+2	soft	memory: a random load in 64 MiB, ns	233.313	
+3	soft	memory: a random load in 64 MiB, ns	254.205	
+4	soft	memory: a random load in 64 MiB, ns	262.574	
+5	soft	memory: a random load in 64 MiB, ns	240.01	

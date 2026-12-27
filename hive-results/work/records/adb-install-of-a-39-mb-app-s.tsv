@@ -1,0 +1,10 @@
+1	qemu	adb install of a 39 MB app, s	2.9808468960000027	
+2	qemu	adb install of a 39 MB app, s	2.301943869499155	
+3	qemu	adb install of a 39 MB app, s	2.628828769999018	
+4	qemu	adb install of a 39 MB app, s	2.6960263155015127	
+5	qemu	adb install of a 39 MB app, s	2.7122550914991734	
+1	soft	adb install of a 39 MB app, s	1.8053587545000482	
+2	soft	adb install of a 39 MB app, s	1.8986583184978372	
+3	soft	adb install of a 39 MB app, s	1.9983071424976515	
+4	soft	adb install of a 39 MB app, s	2.1165776790003292	
+5	soft	adb install of a 39 MB app, s	1.9322483755022404	

@@ -1,0 +1,10 @@
+1	qemu	floating point: libm's sin, exp and pow, ns	1308.953	
+2	qemu	floating point: libm's sin, exp and pow, ns	1497.754	
+3	qemu	floating point: libm's sin, exp and pow, ns	1327.338	
+4	qemu	floating point: libm's sin, exp and pow, ns	1313.526	
+5	qemu	floating point: libm's sin, exp and pow, ns	1292.083	
+1	soft	floating point: libm's sin, exp and pow, ns	158.034	
+2	soft	floating point: libm's sin, exp and pow, ns	143.968	
+3	soft	floating point: libm's sin, exp and pow, ns	149.338	
+4	soft	floating point: libm's sin, exp and pow, ns	148.197	
+5	soft	floating point: libm's sin, exp and pow, ns	142.589	

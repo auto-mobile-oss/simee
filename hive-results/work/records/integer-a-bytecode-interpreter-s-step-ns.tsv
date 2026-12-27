@@ -1,0 +1,10 @@
+1	qemu	integer: a bytecode interpreter's step, ns	14.812	
+2	qemu	integer: a bytecode interpreter's step, ns	14.881	
+3	qemu	integer: a bytecode interpreter's step, ns	15.29	
+4	qemu	integer: a bytecode interpreter's step, ns	14.761	
+5	qemu	integer: a bytecode interpreter's step, ns	14.708	
+1	soft	integer: a bytecode interpreter's step, ns	94.867	
+2	soft	integer: a bytecode interpreter's step, ns	102.033	
+3	soft	integer: a bytecode interpreter's step, ns	102.55	
+4	soft	integer: a bytecode interpreter's step, ns	106.495	
+5	soft	integer: a bytecode interpreter's step, ns	98.289	

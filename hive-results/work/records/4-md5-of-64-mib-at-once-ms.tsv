@@ -1,0 +1,10 @@
+1	qemu	4 md5 of 64 MiB at once, ms	1261.6737880016444	
+2	qemu	4 md5 of 64 MiB at once, ms	1167.9914359992836	
+3	qemu	4 md5 of 64 MiB at once, ms	1219.633947002876	
+4	qemu	4 md5 of 64 MiB at once, ms	1216.711678000138	
+5	qemu	4 md5 of 64 MiB at once, ms	1123.7812879990088	
+1	soft	4 md5 of 64 MiB at once, ms	1159.7361819985963	
+2	soft	4 md5 of 64 MiB at once, ms	1239.7824850013421	
+3	soft	4 md5 of 64 MiB at once, ms	1306.608150000102	
+4	soft	4 md5 of 64 MiB at once, ms	1254.6556090019294	
+5	soft	4 md5 of 64 MiB at once, ms	1181.6725649987347	

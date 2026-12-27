@@ -1,0 +1,10 @@
+1	qemu	adb shell pm list packages, ms	451.1786309994932	
+2	qemu	adb shell pm list packages, ms	453.17634800085216	
+3	qemu	adb shell pm list packages, ms	574.102013000811	
+4	qemu	adb shell pm list packages, ms	510.22906100115506	
+5	qemu	adb shell pm list packages, ms	469.6154489975015	
+1	soft	adb shell pm list packages, ms	551.1550839983101	
+2	soft	adb shell pm list packages, ms	512.0669930001895	
+3	soft	adb shell pm list packages, ms	586.5381750008964	
+4	soft	adb shell pm list packages, ms	530.761424000957	
+5	soft	adb shell pm list packages, ms	538.2571939990157	
