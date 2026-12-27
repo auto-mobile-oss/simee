@@ -114,7 +114,7 @@ fn broadcasts(to: &Path) -> Option<()> {
 }
 
 fn sdk_root() -> Option<PathBuf> {
-    let named = ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().find_map(|n| std::env::var_os(n)).map(PathBuf::from);
+    let named = ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().find_map(std::env::var_os).map(PathBuf::from);
     let home = || {
         std::env::var_os("HOME").map(|h| Path::new(&h).join(if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" }))
     };
