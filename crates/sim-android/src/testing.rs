@@ -2092,6 +2092,8 @@ case "$2" in
     # The foreground app's frame report (#665's Tier B).
     "dumpsys gfxinfo com.example.app") printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
     "dumpsys gfxinfo com.example.app reset") ;;
+    "dumpsys gfxinfo com.example.app framestats")
+      printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n---PROFILEDATA---\nFlags,FrameCompleted,\n0,1000000000,\n0,1008000000,\n0,1016000000,\n0,2000000000,\n0,2008000000,\n---PROFILEDATA---\n';;
     # wait_idle's stock count (#2448): a still app, two processes.
     "dumpsys gfxinfo com.example.app | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 120\n  Total frames rendered: 4\n';;
     "dumpsys gfxinfo com.example.other | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 9\n';;

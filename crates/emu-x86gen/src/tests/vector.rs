@@ -86,7 +86,7 @@ fn register_forms_are_the_guests_own_bytes() {
 }
 
 /// call gs:[area::stub::X87]
-const LOADED: [u8; 8] = [0x65, 0xff, 0x14, 0x25, 0xb0, 0x08, 0, 0];
+const LOADED: [u8; 8] = [0x65, 0xff, 0x14, 0x25, 0xb0, 0xc8, 1, 0];
 
 /// Once in a block, before the first that needs them.
 #[test]

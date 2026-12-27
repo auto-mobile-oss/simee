@@ -365,7 +365,20 @@ public final class SimeeRunner {
     Map<String, ?> faces = (Map<String, ?>) sf.getMethod("buildSystemTypefaces", fc, Map.class).invoke(null, config, fallback);
     tf.getMethod("initSystemDefaultTypefaces", Map.class, List.class, Map.class)
         .invoke(null, fallback, fc.getMethod("getAliases").invoke(config), faces);
-    tf.getMethod("setSystemFontMap", Map.class).invoke(null, faces);
+    // setSystemFontMap writes Typeface's static finals (DEFAULT, ...) through JNI. ART 16, the Mac's
+    // runtime, aborts on that unless the process targets API 36 or earlier, and a host runtime has no
+    // target. Only for this call: with a target, ART also verifies dex files in the background and
+    // leaves a .vdex beside them.
+    Class<?> vm = Class.forName("dalvik.system.VMRuntime");
+    Object runtime = vm.getMethod("getRuntime").invoke(null);
+    Method target = vm.getDeclaredMethod("setTargetSdkVersionNative", int.class);
+    target.setAccessible(true);
+    target.invoke(runtime, 36);
+    try {
+      tf.getMethod("setSystemFontMap", Map.class).invoke(null, faces);
+    } finally {
+      target.invoke(runtime, 0); // none again
+    }
   }
 
   /** A main Looper on this thread, which tests (a Handler on Looper.getMainLooper()) expect. */

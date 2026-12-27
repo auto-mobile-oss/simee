@@ -1572,12 +1572,13 @@ fn rotary_ticks(p: &Value) -> Result<i32, String> {
 
 /// `stylus`'s samples and their duration, and with `tilt` the guest agent's request that plays them
 /// instead: the emulated pen has no tilt to report (#4785).
-fn stylus_request(p: &Value) -> Result<(Vec<sim_core::stylus::PenSample>, Duration, Option<Value>), String> {
+fn stylus_request(p: &Value, step: Duration) -> Result<(Vec<sim_core::stylus::PenSample>, Duration, Option<Value>), String> {
     let (samples, duration) = crate::params::stylus_samples(p)?;
     let tilted = match p.get("tilt") {
         None | Some(Value::Null) => None,
         Some(v) => {
             let tilt = v.as_f64().ok_or("`tilt` must be a number of radians")?;
+            let samples = sim_core::stylus::finer(&samples, duration, step);
             Some(sim_core::motion_inject::tilted_pen(&samples, tilt, duration)?)
         }
     };
@@ -1714,7 +1715,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("select", |p| select_request(p).map(drop)),
     ("rotary", |p| rotary_request(p).map(drop)),
     ("touchpad", |p| touchpad_request(p).map(drop)),
-    ("stylus", |p| stylus_request(p).map(drop)),
+    ("stylus", |p| stylus_request(p, crate::params::SWIPE_STEP).map(drop)),
     ("pointer", |p| crate::android_motion::hover_request(p).map(drop)),
     ("uninstall", |p| {
         package_user(p)?;
@@ -2733,7 +2734,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             Touchpad::Phase { at, phase } => null(d.touchpad(at.0, at.1, phase)),
         },
         "stylus" => {
-            let (samples, duration, tilted) = stylus_request(p)?;
+            let (samples, duration, tilted) = stylus_request(p, d.touch_step())?;
             null(match tilted {
                 Some(request) => crate::android_motion::send(&android, &d, "stylus", &request),
                 None => d.stylus(&samples, duration),

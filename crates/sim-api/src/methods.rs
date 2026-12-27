@@ -504,7 +504,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `script` or `demo`, on the take's own clock, so frame `i` is at `i / fps` and a take is the same on any host and any run, down to the MP4's bytes where OpenH264 encodes it (one encoder thread, so the host's core count can't change the slices; VideoToolbox's bytes are its own). Each step \
          is applied at its planned time over its own duration and ease, starting from the scene `scene_set` keeps (which a take leaves as it \
          is); each frame is `scene_render`'s picture of `device` at that moment (studio light, no environment). `output` is `{path?, \
-         frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|gpu|software), codec?(h264|hevc_main10|prores_4444|prores_4444_xq), \
+         frames_dir?, fps?(30, at most 120), width?(1280), height?(800), renderer?(auto|gpu|software), codec?(h264|hevc_main10|prores_4444|prores_4444_xq), \
          bitrate?, crf?, supersample?(1 to 4, 2), png_depth?(8|16)}`: `path` an H.264 .mp4 (VideoToolbox on macOS, \
          OpenH264 on Linux and Windows builds with the `openh264` feature; without one the answer is `unsupported`), `frames_dir` a PNG \
          sequence (`frame-000001.png`, ...), either or both. Master output (#3004): `bitrate` is the video's average in bits per second (100000 to \
@@ -922,7 +922,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          hangs (the longest main-thread stalls with the stack that ran in each), window (one stretch: its busiest functions, threads and hangs) \
          or frames (Android: late frames with what took their time, FrameTimeline's reasons, the garbage collector's share; each part says \
          `unavailable` and why where the trace has none). Reads a Perfetto trace or an Instruments recording (a Mac with xctrace) by `id`; \
-         from_ms/to_ms count from the trace's start; limit is 20 rows by default and at most 100, depth 6 (at most 24), hang_ms 100, refresh_hz 60; answers are bounded (20 children a node, 256 MiB of trace). \
+         from_ms/to_ms count from the trace's start; limit is 20 rows by default and at most 100, depth 6 (at most 24), hang_ms 100, refresh_hz the recorded display's (60 where the record has none); answers are bounded (20 children a node, 256 MiB of trace). \
          One path (the stored file): no stock tool reads one, so `backend` does not apply",
     ),
     (
@@ -1082,12 +1082,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "An app's own frame report, read only when asked (Android: at most every 5 s per app, repeated reads share the read and age_ms says how \
          old; iOS reads its stream's last window each call): Android's `dumpsys gfxinfo` for the foreground app or bundle_id (total and janky frames, percentiles, missed \
          vsyncs, slow UI thread, deadline missed, since the app's stats were last reset; no frames since: percentiles and \
-         janky_pct null; reset (Android's): true zeroes them after the read, uncached). iOS (bundle_id or pid, which must be running; \
+         janky_pct null; reset (Android's): true zeroes them after the read, uncached). Both: fps_moving, the frames a second \
+         while something moved (over moving_s; gaps of 250 ms or more are an idle app, counted in idle_gaps and left out; Android's from the \
+         last 120 frames at most), to read beside refresh_hz, the display's rate (null on a device with no AVD). iOS (bundle_id or pid, which must be running; \
          window_s, 10 s by default, and refresh_hz are iOS's): the same fields from Core Animation's Commit signposts in the device's unified log, \
          read by one `log stream --signpost` that the first call starts (and waits up to 3 s on) and that stops after 2 minutes \
          without a call: a frame is the interval between two commits, janky is one over 1.5 vsync periods (refresh_hz, 60 unless \
          given), missed_vsync is round(interval / period) - 1 of those, slow_ui_thread counts UIKit UpdateSequences longer than a \
-         period; adds hitch_ms (time over the period), worst_ms, idle_gaps (gaps of 250 ms or more are an idle app, not frames), \
+         period; adds hitch_ms (time over the period), worst_ms, \
          covered_s and streaming_s. high_input_latency, slow_bitmap_uploads, slow_draw_commands and deadline_missed are absent, \
          named with their reasons in `unavailable`. Instruments' Animation Hitches doesn't run on a simulator",
     ),
@@ -2248,7 +2250,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "prototype",
-        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, backend?(auto|native|stock); iOS: set?",
+        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage|define_backend|clear_backend|backend_log|publish), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, mock_backends?, backend_id?, definition?, since?, room?, frame?, backend?(auto|native|stock); iOS: set?",
         "A prototype spec shown, patched, dismissed and read on the device: on Android through CtrlProxy's WebSocket \
          (the CtrlProxy app must be running; the host reaches it over an `adb forward`), on an iOS simulator through the prototype agent \
          in the app the same server's last `prototype_launch` started, whose window draws over it, one prototype at a time. show: spec (an object, JSON text or a file \
@@ -2272,7 +2274,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          carry simulated: true, and inspect shows the module's mode as simulated. A module that can't simulate answers unsupported (permissions.changed, webview.navigate, a module the prototype's host lacks). save: spec, label? (default the spec's id), icon? (an \
          asset's id) and pin? keep it on the device, and ask the launcher for a home-screen shortcut, which a person confirms; a refused pin is pin_error, the save stands. \
          list_saved and delete_saved (id) go with it; these three are Android only. clear_storage (id) drops the values a prototype stored. assets on show and save: [{id, path}], host files sent first: images \
-         (4 MiB), fonts (2 MiB), .agsl shaders, and video, audio (64 MiB) and WebVTT; iOS takes images only. One connection per device, kept between calls; a broken one is reported and dropped, never \
+         (4 MiB), fonts (2 MiB), .agsl shaders, and video, audio (64 MiB) and WebVTT; iOS takes images only. define_backend (#2532): backend_id and definition (an object, JSON text or a file path) make a server \
+         in this process that answers the spec's requests to https://<backend_id>.mock.automobile.invalid and its channels to wss:// there (`via` host, the default), with \
+         no network: {collections?: {name: [items with id]}, routes?: [{method, path, status?, headers?, body?, delayMs?}], faults?: [{path, method?, status, every|rate}], \
+         latencyMs?: {min, max}, seed?, rooms?: [{path: '/rooms/:id', onConnect?: [frame], echo?, relay?, timeline?: [{afterMs, frame}]}], broadcasts?: {collection: \
+         {room: '/rooms/{item:/room}', frame, on?: [POST|PUT|PATCH]}}, actors?: [{on: {route: 'POST /path/:id'}|every+maxRuns, afterMs?, do: [{afterMs?, append|update|remove: \
+         collection, id?, value?}]}]}; it replaces the device's backend of that id and closes its channels, and returns {backend: {id, origin, collections, ...}}. mock_backends on show: \
+         {backend_id: definition}, defined first. backend_log (backend_id, since?): {backend_log}, the requests and room frames seen, the latest 200. publish (backend_id, room, frame) \
+         speaks to a room as the other side: {backend: {delivered}}. clear_backend (backend_id) removes one. One connection per device, kept between calls; a broken one is reported and dropped, never \
          replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb and simctl \
          have no command for a prototype. Returns {backend_used}",
     ),
@@ -3138,11 +3147,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "db_tables",
         "device, bundle_id, path, snapshot?; iOS: set?; Android: root?",
         "A database's tables and views with their columns, {name, type, sql, columns: [{name, type, not_null, default, pk}]}, \
-         read as db_query reads",
+         read as db_query reads. In a Core Data or SwiftData store a table also says its entities and a column its attribute, with its \
+         attribute_type or the entity its relationship leads to",
     ),
     (
         "db_query",
-        "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?, if_changed?; iOS: set?; Android: root?",
+        "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?, if_changed?; iOS: set?, core_data?; Android: root?",
         "Read with the platform's own `sqlite3` (the host's on iOS, the guest's as the app on Android): read-only, at most \
          limit rows (500 unless asked), {columns, rows, row_count, truncated, token}; a BLOB value is {base64} (the same on both platforms, as \
          params take it), never a string. params binds ?1 or :name ({\"1\": v}, \
@@ -3151,7 +3161,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and the WAL index's header, read before the query; if_changed: <token> (sent with the same path and sql) answers {unchanged: true, token} from those alone while they are the same, so a \
          poller re-reads only after the app commits. Android `root: true` (db_query and db_tables; #2563) is for an app that isn't debuggable, \
          which run-as refuses: it runs as root (adbd's own, else `su 0`; never `adb root`, which restarts adbd) and reads a copy made in \
-         /data/local/tmp, so the app's own files are never opened by root; a device with no root fails before anything runs",
+         /data/local/tmp, so the app's own files are never opened by root; a device with no root fails before anything runs. iOS `core_data: true` (#2518) reads a \
+         Core Data or SwiftData store by its model's names, which the store itself holds: every entity is a table in the first statement of sql, \
+         `SELECT title, publishedAt FROM BookEntry WHERE isRead = 0`, with its attributes, Z_PK (the row's id), a to-one relationship as the Z_PK it \
+         leads to, a date as ISO 8601 text and a UUID as text; the raw tables (ZBOOKENTRY) stay readable beside them. An attribute that shares \
+         its name with another entity's in the same table can't be told apart: it is left out and a note names it",
     ),
     (
         "db_exec",

@@ -12,6 +12,7 @@ mod embed_export;
 mod library_modules;
 mod limits;
 mod mock;
+mod mock_rooms;
 mod motion;
 mod patch;
 mod placeholders;

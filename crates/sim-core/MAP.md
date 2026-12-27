@@ -72,6 +72,7 @@
 - `console.rs` (what console commands end or delete, whose names emu's console parser shares)
 - `contrast/` (a pixel-based WCAG 2.x contrast check: text-like regions found in a screenshot, each one's foreground and background estimated, those below the required ratio reported; no view hierarchy read)
 - `coordinate_space.rs` (`tap` and `swipe`'s `coordinate_space`, #4785: normalized or percent points as pixels of the screen, never past its edge)
+- `core_data.rs` (Core Data and SwiftData stores by their own names, #2518: the model a store keeps in `Z_MODELCACHE` read from its keyed archive, laid over the database's tables, and the common table expressions that let SQL name entities and attributes)
 - `coresim_leftovers.rs` (CoreSimulator's per-device temp and log directories of devices that are gone, #2748: UDID parsing from the directory name, running UDIDs from `ps`, and the orphan verdict from known sets, running devices and the newest file's age)
 - device/runtime models (labeled with platform and form factor) and selection
 - `crop.rs` (a rectangle of the screen in its screenshot, #4778: padding, clipping, units to pixels)

@@ -4,10 +4,10 @@ Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
 
 --- a/crates/emu-x86run/src/area.rs
 +++ b/crates/emu-x86run/src/area.rs
-@@ -503,9 +503,7 @@ impl Area {
-         self.clock += 1;
+@@ -507,9 +507,7 @@ impl Area {
          // The process's stack page is in the shared part.
          self.empty_kept(1);
+         self.lose_differences(None);
 -        if changed {
 -            self.hide_local_kernel();
 -        }
